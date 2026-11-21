@@ -112,6 +112,25 @@ impl Config {
     }
 }
 
+/// Resolve a path written in the config file: a leading `~` or `~/` is the home
+/// directory, and a relative path is relative to the directory holding the config
+/// file, not to wherever tde was started. Absolute paths are returned as is.
+pub fn resolve_config_path(raw: &str, config_path: &Path) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix('~')
+        && (rest.is_empty() || rest.starts_with('/'))
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest.trim_start_matches('/'));
+    }
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        return path.to_owned();
+    }
+    config_path
+        .parent()
+        .map_or_else(|| path.to_owned(), |dir| dir.join(path))
+}
+
 /// The parser's message without the parts the error already carries or that only
 /// make sense to a caller of the library: the trailing ` at line L, column C` and the
 /// hint to relax `DuplicateKeyPolicy`.
@@ -155,6 +174,35 @@ mod tests {
             }) => (line, column, message),
             other => panic!("expected a parse error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn config_paths_resolve_against_the_config_dir_and_home() {
+        let config = Path::new("/path/to/tde/config.yaml");
+        assert_eq!(
+            resolve_config_path("colors.json", config),
+            PathBuf::from("/path/to/tde/colors.json")
+        );
+        assert_eq!(
+            resolve_config_path("../wal/colors.json", config),
+            PathBuf::from("/path/to/tde/../wal/colors.json")
+        );
+        assert_eq!(
+            resolve_config_path("/abs/colors.json", config),
+            PathBuf::from("/abs/colors.json")
+        );
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(
+                resolve_config_path("~/.cache/wal/colors.json", config),
+                home.join(".cache/wal/colors.json")
+            );
+            assert_eq!(resolve_config_path("~", config), home);
+        }
+        // Only `~` and `~/` are the home directory; `~user` is a relative name.
+        assert_eq!(
+            resolve_config_path("~user/colors.json", config),
+            PathBuf::from("/path/to/tde/~user/colors.json")
+        );
     }
 
     #[test]

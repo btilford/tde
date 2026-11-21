@@ -9,10 +9,13 @@
 # Images are digest-pinned: a tag is mutable, so a rebuild could turn a job red
 # (or green) with no commit here.
 
+# The guards come first and the Rust gates last: a stage waits for every job in
+# the stages before it, so a red Rust job must never stop secret-scan from running.
+# For the same reason no Rust job sits in `validate`.
 stages:
   - validate
-  - test
   - security
+  - test
 
 # Limit pipelines to merge requests, tags and the default branch. Without it a
 # push to a branch with an open MR makes two pipelines, and a job with no `rules`
@@ -91,7 +94,7 @@ secret-scan:
 
 rust-fmt:
   extends: .rust
-  stage: validate
+  stage: test
   cache: []
   script:
     - rustup component add rustfmt

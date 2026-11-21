@@ -86,9 +86,13 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
-    let config_path = match &cli.config {
-        Some(p) => p.clone(),
-        None => Config::default_path()?,
+    // Resolved only by the commands that read the config, so `tde config schema`
+    // and the stubs work with no home directory at all.
+    let config_path = || -> Result<PathBuf> {
+        match &cli.config {
+            Some(p) => Ok(p.clone()),
+            None => Ok(Config::default_path()?),
+        }
     };
     match cli.command {
         Command::Portal | Command::P => not_implemented("portal"),
@@ -98,7 +102,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Bookmark => not_implemented("bookmark"),
         Command::Keys => not_implemented("keys"),
         Command::Snapshot => not_implemented("snapshot"),
-        Command::Theme(args) => theme(&config_path, &args),
+        Command::Theme(ref args) => theme(&config_path()?, args),
         Command::Config(ConfigCommand::Schema) => {
             emit(&format!(
                 "{}\n",
@@ -107,12 +111,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Config(ConfigCommand::Path) => {
-            emit(&format!("{}\n", config_path.display()))?;
+            emit(&format!("{}\n", config_path()?.display()))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Config(ConfigCommand::Check) => {
-            Config::load_from(&config_path)?;
-            emit(&format!("{}: ok\n", config_path.display()))?;
+            let path = config_path()?;
+            Config::load_from(&path)?;
+            emit(&format!("{}: ok\n", path.display()))?;
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -129,7 +134,7 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
     let palette_path = args
         .palette
         .clone()
-        .or_else(|| config.theme.palette.as_deref().map(PathBuf::from));
+        .or_else(|| config.theme.palette_path(config_path));
     let (palette, palette_name) = match &palette_path {
         Some(p) => {
             let json = std::fs::read_to_string(p)

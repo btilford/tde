@@ -1,8 +1,9 @@
 # The tde workspace (decision 17). One crate per layer; split a repo only for a second
 # language. tde-daemon and tde-mcp are placeholders until their stories land.
 #
-# Exact versions only (`=` is implied by Cargo.lock; the manifest names the exact
-# release so a `cargo update` is a reviewed diff, not a drift). Renovate bumps both.
+# External dependencies are pinned exactly (`=x.y.z`). A bare "x.y.z" is a caret
+# range in Cargo, so `cargo update` could move it silently; with `=` every bump is a
+# reviewed manifest diff. Renovate (rangeStrategy "bump") keeps the pins current.
 [workspace]
 resolver = "3"
 members = [
@@ -30,14 +31,14 @@ tde-adapters = { path = "crates/tde-adapters", version = "0.1.0" }
 tde-store = { path = "crates/tde-store", version = "0.1.0" }
 tde-tui = { path = "crates/tde-tui", version = "0.1.0" }
 
-anyhow = "1.0.104"
-clap = { version = "4.6.9", features = ["derive", "env"] }
-dirs = "7.0.0"
-schemars = "1.2.3"
-serde = { version = "1.0.229", features = ["derive"] }
-serde-saphyr = "2.2.0"
-serde_json = "1.0.154"
-thiserror = "2.0.21"
+anyhow = "=1.0.104"
+clap = { version = "=4.6.9", features = ["derive", "env"] }
+dirs = "=7.0.0"
+schemars = "=1.2.3"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde-saphyr = "=2.2.0"
+serde_json = "=1.0.154"
+thiserror = "=2.0.21"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

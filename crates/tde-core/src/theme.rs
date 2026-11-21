@@ -18,6 +18,12 @@ use crate::kind::State;
 /// The minimum contrast of `text.muted` on `bg.selected` (WCAG AA, decision 39).
 pub const MIN_MUTED_CONTRAST: f64 = 4.5;
 
+/// The minimum contrast of `bg.selected` against the terminal background. Below this
+/// the selected row's fill is invisible and selection is shown by nothing but text.
+/// A low bar on purpose: it catches a fill that equals (or nearly equals) the
+/// background, such as ANSI 0 in most palettes, not a merely subtle one.
+pub const MIN_SELECTED_FILL_CONTRAST: f64 = 1.2;
+
 /// The config spellings of the 16 ANSI colors, by index.
 pub const ANSI_NAMES: [&str; 16] = [
     "black",
@@ -291,30 +297,35 @@ pub struct Theme {
 }
 
 impl Default for Theme {
-    /// The 16-ANSI-color default. `text.muted` (bright black) on `bg.selected`
-    /// (black) is 5.3:1 under the xterm palette.
+    /// The 16-ANSI-color default.
+    ///
+    /// `bg.selected` is blue, not black: ANSI 0 is the terminal background in most
+    /// palettes, which would make the selected row's fill invisible. `text.muted` is
+    /// white (ANSI 7), which most palettes set dimmer than the foreground, and reads
+    /// 7.5:1 on the blue fill under xterm. `status.idle` follows the foreground so its
+    /// glyph does not vanish into the fill.
     fn default() -> Self {
         Self {
             status_blocked: Color::Ansi(3),
             status_done: Color::Ansi(2),
             status_working: Color::Ansi(6),
-            status_idle: Color::Ansi(4),
+            status_idle: Color::Default,
             status_error: Color::Ansi(1),
             status_quiet: Color::Ansi(8),
             border_focus: Color::Ansi(4),
             accent: Color::Ansi(5),
-            text_muted: Color::Ansi(8),
-            bg_selected: Color::Ansi(0),
+            text_muted: Color::Ansi(7),
+            bg_selected: Color::Ansi(4),
         }
     }
 }
 
-/// One contrast-lint failure.
+/// One contrast-lint failure: `fg` drawn on `bg` is below `min`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finding {
-    /// The foreground token.
+    /// The token in front.
     pub fg: &'static str,
-    /// The background token.
+    /// The token (or `terminal background`) behind it.
     pub bg: &'static str,
     /// The measured ratio.
     pub ratio: f64,
@@ -383,20 +394,32 @@ impl Theme {
     }
 
     /// Lint the theme under `palette`. Empty means it passes.
+    ///
+    /// - `text.muted` on `bg.selected` reaches [`MIN_MUTED_CONTRAST`] (decision 39).
+    /// - `bg.selected` stands out from the terminal background by
+    ///   [`MIN_SELECTED_FILL_CONTRAST`], so the selected row is visible.
     pub fn check(&self, palette: &Palette) -> Vec<Finding> {
-        let fg = self.text_muted.resolve(palette, Layer::Foreground);
-        let bg = self.bg_selected.resolve(palette, Layer::Background);
-        let ratio = fg.contrast(bg);
-        if ratio < MIN_MUTED_CONTRAST {
-            vec![Finding {
-                fg: "text.muted",
-                bg: "bg.selected",
-                ratio,
-                min: MIN_MUTED_CONTRAST,
-            }]
-        } else {
-            Vec::new()
-        }
+        let muted = self.text_muted.resolve(palette, Layer::Foreground);
+        let selected = self.bg_selected.resolve(palette, Layer::Background);
+        let rules = [
+            (
+                "text.muted",
+                "bg.selected",
+                muted.contrast(selected),
+                MIN_MUTED_CONTRAST,
+            ),
+            (
+                "bg.selected",
+                "terminal background",
+                selected.contrast(palette.background),
+                MIN_SELECTED_FILL_CONTRAST,
+            ),
+        ];
+        rules
+            .into_iter()
+            .filter(|&(_, _, ratio, min)| ratio < min)
+            .map(|(fg, bg, ratio, min)| Finding { fg, bg, ratio, min })
+            .collect()
     }
 }
 
@@ -406,7 +429,8 @@ impl Theme {
 #[serde(default, deny_unknown_fields)]
 pub struct ThemeConfig {
     /// A wallust `colors.json` to resolve ANSI colors with (for `tde theme --check`).
-    /// Read only, never written.
+    /// `~` is the home directory; a relative path is relative to this config file's
+    /// directory. Read only, never written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub palette: Option<String>,
     /// `status.*` tokens.
@@ -420,6 +444,16 @@ pub struct ThemeConfig {
     pub text: TextColors,
     /// `bg.*` tokens.
     pub bg: BgColors,
+}
+
+impl ThemeConfig {
+    /// `palette` as a path: `~` expanded, relative paths taken from the directory of
+    /// the config file at `config_path`.
+    pub fn palette_path(&self, config_path: &std::path::Path) -> Option<std::path::PathBuf> {
+        self.palette
+            .as_deref()
+            .map(|raw| crate::config::resolve_config_path(raw, config_path))
+    }
 }
 
 /// `theme.status`
@@ -478,12 +512,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_theme_uses_only_ansi_colors() {
+    fn default_theme_uses_only_terminal_colors() {
         for (token, color) in Theme::default().tokens() {
             assert!(
-                matches!(color, Color::Ansi(i) if i < 16),
+                matches!(color, Color::Default | Color::Ansi(0..16)),
                 "{token} is {color}"
             );
+        }
+    }
+
+    #[test]
+    fn default_selected_fill_is_not_the_terminal_background() {
+        let theme = Theme::default();
+        assert_ne!(theme.bg_selected, Color::Default);
+        assert_ne!(theme.bg_selected, Color::Ansi(0));
+        let fill = theme
+            .bg_selected
+            .resolve(&Palette::XTERM, Layer::Background);
+        assert_ne!(fill, Palette::XTERM.background);
+    }
+
+    #[test]
+    fn selected_fill_equal_to_background_fails_check() {
+        for bg_selected in [Color::Ansi(0), Color::Default] {
+            let theme = Theme {
+                bg_selected,
+                text_muted: Color::Ansi(15),
+                ..Theme::default()
+            };
+            let findings = theme.check(&Palette::XTERM);
+            assert_eq!(findings.len(), 1, "{bg_selected}: {findings:?}");
+            assert_eq!(
+                (findings[0].fg, findings[0].bg),
+                ("bg.selected", "terminal background")
+            );
+            assert!((findings[0].ratio - 1.0).abs() < 1e-9);
         }
     }
 
@@ -500,7 +563,7 @@ mod tests {
             ..Theme::default()
         };
         let findings = theme.check(&Palette::XTERM);
-        assert_eq!(findings.len(), 1);
+        assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0].fg, "text.muted");
         assert!(findings[0].ratio < MIN_MUTED_CONTRAST);
     }
