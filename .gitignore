@@ -1,0 +1,39 @@
+# Rust build output.
+/target
+
+# Agent + editor machine-local state. Ignored in the repo, not only in a global
+# excludesfile, so the rule travels with the code: on a fresh clone elsewhere these
+# would show up untracked and one `git add -A` publishes them. .mcp.json holds an
+# absolute local path; a shared .claude/settings.json stays committable.
+.claude/settings.local.json
+.claude/worktrees/
+.mcp.json
+.aider*
+.opencode/
+CLAUDE.local.md
+
+# Environment files. Never tracked: `.env` is the most common committed-credential
+# filename there is.
+.env
+.env.*
+!.env.example
+.envrc
+.direnv/
+
+# Local state tde itself writes, if ever pointed at the tree (event log, DB).
+*.log
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+*.db-wal
+*.db-shm
+/.tde/
+
+# Editor scratch and backups: the classic way a secret-bearing file gets committed
+# under a name nobody greps for.
+*.bak
+*.orig
+*.rej
+*.swp
+*~

@@ -1,0 +1,6 @@
+# Allowlist for `wt step copy-ignored` (worktrunk). Files must be BOTH gitignored
+# and listed here to be copied into a new worktree. Without this file copy-ignored
+# copies EVERY ignored path, target/ included.
+.env
+.mcp.json
+.claude/settings.local.json

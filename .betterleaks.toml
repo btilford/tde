@@ -1,0 +1,134 @@
+title = "tde betterleaks config"
+
+# Inherit betterleaks' full default rule set, then add the custom rules below.
+# Rules and the structured-config allowlist are copied from ~/dotfiles/.betterleaks.toml
+# (the source of the custom rules for every public repo). Each custom rule caught a
+# real secret that the default set scanned straight past. Do not remove one without a
+# replacement, and keep changes in step with dotfiles.
+#
+# Secrets only. Home paths, emails, host IPs and private names are not credentials and
+# pass every rule here clean; scripts/no-local-values.sh is the gate for those.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "npmrc-authtoken"
+description = "npm registry _authToken (Nexus/Artifactory/npmjs)"
+regex = '''_authToken\s*=\s*\S+'''
+
+[[rules]]
+id = "google-app-password"
+description = "Google app password — four lowercase 4-char groups"
+regex = '''(?i)(password|passwd|pwd)\s*[:=]\s*["']?[a-z]{4}( [a-z]{4}){3}["']?'''
+
+[[rules]]
+id = "bare-secret-export"
+description = "export SECRET=/PASSWORD=/TOKEN= with a literal value"
+# The [^"'$] guard permits `export SECRET="$FROM_ENV"` and catches literals.
+regex = '''export\s+(SECRET|PASSWORD|TOKEN|API_KEY)\s*=\s*["'][^"'$][^"']*["']'''
+
+# Structured-config credentials — a JSON/JSONC key whose name says "secret" and
+# whose value is a literal. This is the shape an MCP server's `env` block takes,
+# and the default rule set plus all three rules above scan straight past it: a
+# real UniFi controller password sat in `opencode/.config/opencode/opencode.json`
+# from 2026-05-21 to 2026-06-06 and is STILL in history, through a full
+# `filter-repo` rewrite that was verified with `gitleaks git` and reported clean.
+# `bare-secret-export` does not cover it because nothing is exported — the value
+# is a JSON string.
+#
+# The leading [^"$<{] on the value is what keeps this quiet: it admits
+# "${FROM_ENV}", "$VAR", "<your-token-here>" and "{{template}}" — the placeholder
+# forms every `.example` file in this repo uses — and rejects a literal. The
+# {8,} floor keeps short sentinels like "changeme" and "none" out.
+[[rules]]
+id = "json-credential-value"
+description = "JSON/JSONC credential key with a literal value (MCP env blocks, app configs)"
+regex = '''(?i)"[A-Za-z0-9_-]*(?:password|passwd|secret|token|api_?key|credential)[A-Za-z0-9_-]*"\s*:\s*"([^"$<{][^"]{7,})"'''
+# The capture group is the VALUE, and secretGroup points at it. Without this the
+# reported (and --redact-ed) secret is the whole `"key": "value"` match, which
+# both leaks the key name into a redacted report and makes fingerprints noisier.
+secretGroup = 1
+# Cheap pre-filter: betterleaks only runs the regex on a chunk containing one of
+# these, and the regex cannot match without one anyway.
+keywords = [
+  "password",
+  "passwd",
+  "secret",
+  "token",
+  "api_key",
+  "apikey",
+  "credential",
+]
+
+
+# Same shape in YAML, where the key is unquoted. `docker/.docker/mcp/config.yaml`
+# is exactly this and once held a live Google app password. Unquoted values are
+# matched too, so `password: hunter2` is caught, but a bare `${VAR}`, `<...>`,
+# `{{...}}`, `*anchor` or an empty value is not.
+#
+# The whitespace classes are `[ \t]`, never `\s`: `\s` matches a newline, so
+# `\s*:\s*` let an empty `api_key:` borrow the VALUE OFF THE NEXT LINE and report
+# the innocent key below it. Caught by a fixture that was supposed to be clean.
+[[rules]]
+id = "yaml-credential-value"
+description = "YAML credential key with a literal value"
+# The value may not contain `(){};,`: an unquoted YAML scalar and a line of
+# JavaScript are the same shape to a regex, and
+# `claude-code/.claude/hooks/caveman-stats.js` produced four findings on lines
+# like `output_tokens: parsed.outputTokens,`. A real secret containing a brace, a
+# semicolon or a comma is possible but rare; a line of code with none of the
+# three is rarer still — the object literal's trailing comma is what catches it.
+regex = '''(?im)^[ \t]*[A-Za-z0-9_-]*(?:password|passwd|secret|token|api_?key|credential)[A-Za-z0-9_-]*[ \t]*:[ \t]*["']?([^"'$<{*&\s(){};,][^"'\n(){};,]{7,})["']?[ \t]*$'''
+secretGroup = 1
+keywords = [
+  "password",
+  "passwd",
+  "secret",
+  "token",
+  "api_key",
+  "apikey",
+  "credential",
+]
+
+
+# One allowlist, both rules. `targetRules` (v8.25+) scopes a top-level allowlist
+# to named rules instead of applying globally — which is what makes it safe to
+# write these exemptions once instead of keeping two copies of them in step.
+# Everything here is a REFERENCE or a placeholder: literal in form, carrying no
+# credential. Every entry is a real line in this repo.
+[[allowlists]]
+description = "structured-config placeholders and indirection, not values"
+targetRules = ["json-credential-value", "yaml-credential-value"]
+regexTarget = "match"
+regexes = [
+  # "!printenv PI_API_KEY" — pi-agent resolves the value by running the command
+  '''"\s*:\s*"!''',
+  ''':[ \t]*["']?!''',
+  # op:// (1Password), infisical://, vault:// — reference syntaxes, not secrets
+  '''"\s*:\s*"(op|infisical|vault|keyring|secret)://''',
+  ''':[ \t]*["']?(op|infisical|vault|keyring|secret)://''',
+  # YOUR_API_KEY_HERE and friends
+  '''(?i)"\s*:\s*"(your|my)[_ -]?[a-z0-9_ -]*(key|token|secret|password)[_ -]?(here)?"''',
+  '''(?i):[ \t]*["']?(your|my)[_ -]?[a-z0-9_ -]*(key|token|secret|password)[_ -]?(here)?["']?[ \t]*$''',
+  # changeme / placeholder / redacted / xxxx
+  '''(?i)"\s*:\s*"(change[_-]?me|replace[_-]?me|example|placeholder|redacted|todo|none|null|x{4,})"''',
+  '''(?i):[ \t]*["']?(change[_-]?me|replace[_-]?me|example|placeholder|redacted|todo|none|null|x{4,})["']?[ \t]*$''',
+  # A bare SCREAMING_SNAKE value is a variable's NAME, not its value —
+  # `"token": "HOME_ASSISTANT_TOKEN"` in weather.example.json, and the
+  # deliberately-absent `"NO_SUCH_SECRET"` fixture in visual-capture.sh.
+  '''"\s*:\s*"[A-Z][A-Z0-9_]{3,}"''',
+  ''':[ \t]*["']?[A-Z][A-Z0-9_]{3,}["']?[ \t]*$''',
+]
+# Second layer, matched against the captured VALUE (secretGroup) rather than the
+# whole line. Deliberately short: a stopword is a substring test, so listing
+# "password" here would silently exempt a real value that contains it.
+
+[[allowlists]]
+description = "filter-repo redaction marker — a scrubbed secret, never a real one"
+regexTarget = "line"
+regexes = ['''\*\*\*REMOVED\*\*\*''']
+
+# NO `paths` allowlists here, deliberately. A path allowlist matches on file path in
+# EVERY scan mode, `betterleaks git` (history) as well as `betterleaks dir` (working
+# tree), so allowlisting a path to silence a live file also blinds the gate to every
+# secret that file ever contained in history. Exempt by FORM, never by path.

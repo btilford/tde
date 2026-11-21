@@ -1,0 +1,26 @@
+# tde
+
+A terminal development environment for projects, sessions and coding agents.
+
+**Status: planning.** There is no code yet. The Rust workspace is the next step.
+
+## Why
+
+Work spreads across many repos, worktrees, hosts, multiplexer sessions and coding
+agents. Existing tools each show one slice: session finders do not show agents, agent
+dashboards assume one fixed repo-to-worktree layout and one multiplexer, and status
+popups have no grouping or history. Ideas get captured and then wait.
+
+tde's job: continue or start work from any device, and know within seconds where every
+piece of work stands.
+
+## Principles
+
+- tde owns no work data. Issues, notes, merge requests and code stay with their
+  owners; tde keeps links, its own event log and history, and writes back to the owner.
+- Everything is an adapter: hosts and multiplexers, work sources, notification sinks.
+- Agents report their own status through hooks. tde never scrapes screens.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,46 @@
+{
+  // Renovate config, carried over from clipborg. Dormant until a Renovate runner is pointed
+  // at this project. Committed with the bootstrap so the exact pins in mise.toml, the CI
+  // image digests and (later) Cargo.toml have something keeping them current; an
+  // unmaintained pin is a stale dependency wearing a security hat.
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: [
+    "config:recommended",
+  ],
+  timezone: "America/Denver",
+  schedule: ["before 9am on monday"],
+  // Security fixes do not wait for Monday.
+  vulnerabilityAlerts: {
+    enabled: true,
+    schedule: ["at any time"],
+  },
+  osvVulnerabilityAlerts: true,
+  lockFileMaintenance: {
+    enabled: true,
+    schedule: ["before 9am on the first day of the month"],
+  },
+  packageRules: [
+    {
+      description: "Exact versions in Cargo.toml, not carets — the lockfile is committed and CI should test what ships.",
+      matchManagers: ["cargo"],
+      rangeStrategy: "bump",
+    },
+    {
+      description: "Patch/minor crate updates land as one PR; majors get reviewed one at a time.",
+      matchManagers: ["cargo"],
+      matchUpdateTypes: ["minor", "patch"],
+      groupName: "cargo minor/patch",
+    },
+    {
+      description: "CI image digest bumps together — they are mechanical and reviewed as a set.",
+      matchManagers: ["gitlabci"],
+      groupName: "ci images",
+      pinDigests: true,
+    },
+    {
+      description: "mise tool pins (hk, betterleaks, rust) stay exact.",
+      matchManagers: ["mise"],
+      rangeStrategy: "pin",
+    },
+  ],
+}

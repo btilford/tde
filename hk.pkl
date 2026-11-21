@@ -1,0 +1,69 @@
+/// Git hooks via hk (https://hk.jdx.dev).
+///
+/// No per-clone install where ~/dotfiles' git package is stowed: its
+/// hk.gitconfig registers hk as a config-based git hook (git 2.54+) for every
+/// repo carrying an hk.pkl. Otherwise: `mise run hooks`. Never
+/// `hk install --global` (it pins a mise install path into a stowed ~/.gitconfig).
+///
+/// Two gates, both on pre-commit AND commit-msg, because a commit message is
+/// published exactly like file content and pre-commit cannot see it:
+///
+///   betterleaks      credentials (default rules + the dotfiles custom rules)
+///   no-local-values  private content that is not a credential: home paths,
+///                    emails, host IPs, phone numbers, and the machine's
+///                    untracked denylists (hostnames, employer/client names)
+///
+/// The same two gates run in CI (.gitlab-ci.yml), where --no-verify cannot
+/// skip them.
+amends "package://github.com/jdx/hk/releases/download/v2.8.0/hk@2.8.0#/Config.pkl"
+
+local betterleaks_files = "betterleaks dir -c .betterleaks.toml --no-banner --redact {{files}}"
+
+hooks {
+  ["pre-commit"] {
+    stash = "git"
+    steps {
+      // hk stashes unstaged changes first, so the files on disk here ARE the
+      // staged content.
+      ["betterleaks"] {
+        types = List("text")
+        check = betterleaks_files
+      }
+      // Reads `git diff --cached` itself, so it sees exactly what is staged,
+      // including deletions-with-additions that a file list would not show.
+      ["no-local-values"] {
+        check = "scripts/no-local-values.sh"
+      }
+      // The Rust workspace does not exist yet (story tde-workspace-scaffold).
+      // Guarded so the hook is a no-op until Cargo.toml lands, then becomes the
+      // epic's lint gate with no hook edit. Tighten nothing here without CI.
+      ["clippy"] {
+        glob = List("*.rs", "Cargo.toml", "Cargo.lock")
+        check = "if [ -f Cargo.toml ]; then cargo clippy --all-targets -- -D warnings; else echo 'clippy: no Cargo.toml yet, skipped'; fi"
+      }
+    }
+  }
+
+  ["commit-msg"] {
+    steps {
+      ["betterleaks"] {
+        check = "betterleaks dir -c .betterleaks.toml --no-banner --redact {{commit_msg_file}}"
+      }
+      ["no-local-values"] {
+        check = "scripts/no-local-values.sh --message {{commit_msg_file}}"
+      }
+    }
+  }
+
+  ["check"] {
+    steps {
+      ["betterleaks"] {
+        types = List("text")
+        check = betterleaks_files
+      }
+      ["no-local-values"] {
+        check = "scripts/no-local-values.sh --all"
+      }
+    }
+  }
+}
