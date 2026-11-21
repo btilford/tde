@@ -1,0 +1,16 @@
+//! Config, theme and icons shared by every tde crate.
+//!
+//! - [`config`]: the strict, typed loader for `~/.config/tde/config.yaml` (decision 51).
+//! - [`theme`]: semantic color tokens, palettes and the contrast lint (decisions 14, 39).
+//! - [`icons`]: glyphs for each entity kind and state in three sets (decision 39).
+//! - [`kind`]: the entity kinds and states those glyphs and colors are keyed on.
+
+pub mod config;
+pub mod icons;
+pub mod kind;
+pub mod theme;
+
+pub use config::{Config, ConfigError};
+pub use icons::IconSet;
+pub use kind::{EntityKind, State};
+pub use theme::{Color, Palette, Theme};

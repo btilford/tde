@@ -1,0 +1,19 @@
+[package]
+name = "tde-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The tde binary."
+
+[[bin]]
+name = "tde"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tde-core.workspace = true
+
+[lints]
+workspace = true

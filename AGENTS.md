@@ -5,9 +5,10 @@ Guidance for coding agents working in this repo. `CLAUDE.md` is a symlink to thi
 ## What this repo is
 
 tde, a terminal development environment for projects, sessions and coding agents.
-Status: planning. The Rust workspace (Cargo workspace: `tde-core`, `tde-proto`,
-`tde-adapters`, `tde-store`, `tde-daemon`, `tde-cli`, `tde-tui`, `tde-mcp`) does not
-exist yet; it is the first implementation story.
+Status: early. The Cargo workspace is in place (`crates/`: `tde-core`, `tde-proto`,
+`tde-adapters`, `tde-store`, `tde-daemon`, `tde-cli`, `tde-tui`, `tde-mcp`). The
+binary `tde` is in `tde-cli`. Config, theme tokens and icon sets are in `tde-core`.
+Most subcommands are stubs that print "not implemented yet".
 
 ## Gates: read before your first commit
 
@@ -52,9 +53,16 @@ hk check --all          # both, through hk
 - Stacked branches through git-spice (`git-spice branch create`, `git-spice branch
   submit --no-prompt`), not raw `git push`.
 
-## Once the workspace exists
+## Rust workspace
 
 Gates: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-`cargo test --workspace`. Exact crate versions in `Cargo.toml` and a committed
-`Cargo.lock`. The `clippy` step in `hk.pkl` is already wired and activates when
-`Cargo.toml` appears; add the CI jobs in the same change.
+`cargo test --workspace` and `cargo deny check`, all run in CI on Linux
+(`.gitlab-ci.yml`). Locally, `hk.pkl` runs clippy on commit; run the rest by hand.
+
+- Exact crate versions in `[workspace.dependencies]` and a committed `Cargo.lock`.
+- No crate-level `#![allow(clippy::...)]` to get to green. Do not widen `deny.toml`.
+- Keep code portable: no Linux-only APIs outside `cfg`. macOS (tier 1) and Windows
+  (tier 2) have no CI runner yet; `cargo check --target aarch64-apple-darwin` and
+  `--target x86_64-pc-windows-msvc` typecheck them from Linux.
+- tde never writes `~/.config/tde/config.yaml` or any rc file. Tests use
+  `--config` or `TDE_CONFIG` with a scratch path.

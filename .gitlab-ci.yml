@@ -1,15 +1,17 @@
 # CI: the unskippable half of the repo's guards. The hk hooks (hk.pkl) are the
 # fast local half and `--no-verify` bypasses them; these jobs it cannot touch.
 #
-# Only the two content gates run today. The Rust gates (fmt, clippy -D warnings,
-# test --workspace on Linux/macOS/Windows) arrive with the workspace in story
-# tde-workspace-scaffold.
+# Two content gates (private-content, secret-scan) and the Rust gates (fmt,
+# clippy -D warnings, test --workspace, cargo deny). The Rust gates run on Linux
+# only: the instance has one Linux docker runner, so macOS (tier 1) and Windows
+# (tier 2) jobs wait for a runner or a GitHub mirror.
 #
 # Images are digest-pinned: a tag is mutable, so a rebuild could turn a job red
 # (or green) with no commit here.
 
 stages:
   - validate
+  - test
   - security
 
 # Limit pipelines to merge requests, tags and the default branch. Without it a
@@ -69,3 +71,60 @@ secret-scan:
     # --redact: job logs are a published surface, so a finding must not print
     # the secret it found.
     - betterleaks git . -c .betterleaks.toml --no-banner --redact --exit-code 1
+
+# ── Rust gates ────────────────────────────────────────────────────────────────
+# Same commands as hk.pkl and AGENTS.md. The image is rust:1.97.1-slim-trixie, the
+# toolchain mise.toml pins; it ships without rustfmt and clippy, so each job adds
+# the one it needs.
+.rust:
+  extends: .run-always
+  image: rust:1.97.1-slim-trixie@sha256:8e8cf8f7fd54a2d23d5a743b3a03f56e26b6c774276c33fa0595111704ebb15c
+  variables:
+    CARGO_HOME: "$CI_PROJECT_DIR/.cargo-home"
+    CARGO_TERM_COLOR: always
+  cache:
+    key:
+      files: [Cargo.lock]
+    paths:
+      - .cargo-home/registry/
+      - target/
+
+rust-fmt:
+  extends: .rust
+  stage: validate
+  cache: []
+  script:
+    - rustup component add rustfmt
+    - cargo fmt --all --check
+
+rust-clippy:
+  extends: .rust
+  stage: test
+  script:
+    - rustup component add clippy
+    - cargo clippy --locked --all-targets -- -D warnings
+
+rust-test:
+  extends: .rust
+  stage: test
+  script:
+    - cargo test --locked --workspace
+
+# deny.toml: advisories, bans, licenses, sources. The binary is the upstream
+# release, checksum-pinned, so the job does not compile cargo-deny every run.
+rust-deny:
+  extends: .rust
+  stage: test
+  cache: []
+  variables:
+    CARGO_DENY_VERSION: "0.20.2"
+    CARGO_DENY_SHA256: "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl
+    - name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+    - curl -fsSLo /tmp/deny.tar.gz "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${name}.tar.gz"
+    - echo "${CARGO_DENY_SHA256}  /tmp/deny.tar.gz" | sha256sum -c -
+    - tar -xzf /tmp/deny.tar.gz -C /tmp
+    - install -m 0755 "/tmp/${name}/cargo-deny" /usr/local/bin/cargo-deny
+  script:
+    - cargo deny --locked check advisories bans licenses sources

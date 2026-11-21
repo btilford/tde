@@ -1,0 +1,49 @@
+# The tde workspace (decision 17). One crate per layer; split a repo only for a second
+# language. tde-daemon and tde-mcp are placeholders until their stories land.
+#
+# Exact versions only (`=` is implied by Cargo.lock; the manifest names the exact
+# release so a `cargo update` is a reviewed diff, not a drift). Renovate bumps both.
+[workspace]
+resolver = "3"
+members = [
+  "crates/tde-core",
+  "crates/tde-proto",
+  "crates/tde-adapters",
+  "crates/tde-store",
+  "crates/tde-daemon",
+  "crates/tde-cli",
+  "crates/tde-tui",
+  "crates/tde-mcp",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+# No `repository`, `homepage` or `rust-version` yet: the canonical remote is a private
+# host, and an MSRV nobody tests is a claim, not a guarantee.
+
+[workspace.dependencies]
+tde-core = { path = "crates/tde-core", version = "0.1.0" }
+tde-proto = { path = "crates/tde-proto", version = "0.1.0" }
+tde-adapters = { path = "crates/tde-adapters", version = "0.1.0" }
+tde-store = { path = "crates/tde-store", version = "0.1.0" }
+tde-tui = { path = "crates/tde-tui", version = "0.1.0" }
+
+anyhow = "1.0.104"
+clap = { version = "4.6.9", features = ["derive", "env"] }
+dirs = "7.0.0"
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde-saphyr = "2.2.0"
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
