@@ -252,7 +252,8 @@ fn state_glyphs_carry_their_theme_color_as_a_second_cue() {
     let buf = draw_buf(&mut p, 120, 24);
     let s = lines(&buf);
     let (y, _) = line_with(&s, "? ◆ api-refactor");
-    assert_eq!(cell_at(&buf, &s, y, "? ◆").fg, TuiColor::Yellow);
+    // Decision 50: blocked is red.
+    assert_eq!(cell_at(&buf, &s, y, "? ◆").fg, TuiColor::Red);
     let (y, _) = line_with(&s, "✓ ◆ api-docs-sync");
     assert_eq!(cell_at(&buf, &s, y, "✓").fg, TuiColor::Green);
 }

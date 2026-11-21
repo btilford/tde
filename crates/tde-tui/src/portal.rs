@@ -131,7 +131,7 @@ impl Portal {
         self
     }
 
-    /// Starting in `mode` (`tde find --mode`).
+    /// Starting in `mode` (`tde portal --mode`).
     #[must_use]
     pub fn with_mode(mut self, mode: Mode) -> Self {
         self.mode = mode;
