@@ -47,9 +47,27 @@ fn every_planned_subcommand_exists() {
 
 #[test]
 fn stubs_say_not_implemented_and_fail() {
-    let o = tde(&["portal"]);
+    let o = tde(&["hook"]);
     assert!(!o.status.success());
     assert!(stderr(&o).contains("not implemented yet"), "{}", stderr(&o));
+}
+
+/// The portal is full screen: with no terminal it says so and exits, rather than
+/// waiting on a tty it cannot draw to.
+#[test]
+fn portal_without_a_terminal_fails_fast() {
+    let dir = scratch("portal-no-tty");
+    let p = dir.join("config.yaml");
+    let p = p.to_str().expect("utf-8 path");
+    for cmd in ["portal", "p"] {
+        let o = tde(&["--config", p, cmd, "--fake"]);
+        assert!(!o.status.success(), "{cmd}");
+        assert!(
+            stderr(&o).contains("needs a terminal"),
+            "{cmd}: {}",
+            stderr(&o)
+        );
+    }
 }
 
 #[test]

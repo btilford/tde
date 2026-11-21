@@ -71,6 +71,34 @@ impl Adapter for Fake {
     }
 }
 
+/// Open history for the mockup, as `(item, visits, last visit)`: what a frecency
+/// store would hold after a few days of use. The portal has no store yet (a later
+/// story persists it), so demos and tests seed an in-memory one from this.
+pub fn mockup_visits() -> Vec<(ItemId, u32, i64)> {
+    let on = |kind, host: &str, key: &str| ItemId::on_host(kind, &HostId::new(host), key);
+    let mut v = vec![
+        (
+            on(EntityKind::Session, "host-b", "rex/api-refactor"),
+            12,
+            FAKE_NOW - 2 * MINUTE,
+        ),
+        (
+            on(EntityKind::Session, "host-a", "tmux/dotfiles"),
+            8,
+            FAKE_NOW - HOUR,
+        ),
+        (
+            on(EntityKind::Conversation, "host-a", "api auth middleware"),
+            1,
+            FAKE_NOW - 3 * DAY,
+        ),
+    ];
+    if let Some(api) = ItemId::project("git@example.com:team/api.git") {
+        v.push((api, 5, FAKE_NOW - DAY));
+    }
+    v
+}
+
 /// Collects items and hands out the ids it built them with. Everything is built in
 /// the current `profile`, so the work tree is one switch rather than an argument on
 /// every row.
@@ -656,6 +684,17 @@ mod tests {
         let g = Graph::build(items).expect("valid");
         assert_eq!(g.len(), base + 200 * 3);
         assert!(g.items().filter(|i| i.kind() == EntityKind::Agent).count() > 200);
+    }
+
+    #[test]
+    fn mockup_visits_name_items_of_the_mockup() {
+        let g = graph();
+        let visits = mockup_visits();
+        assert!(!visits.is_empty());
+        for (id, n, at) in visits {
+            assert!(g.get(&id).is_some(), "{id} is not in the mockup");
+            assert!(n > 0 && at <= FAKE_NOW, "{id}");
+        }
     }
 
     #[test]

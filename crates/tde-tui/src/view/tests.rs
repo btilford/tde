@@ -1,0 +1,409 @@
+//! The portal drawn into a ratatui `TestBackend`, checked against the canvas boards:
+//! Main and FinderWide (slim rows), FinderPhone (rich rows), StateHostsDown,
+//! StateNoResults and StateFirstRun.
+
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::style::Color as TuiColor;
+use tde_adapters::fake::{FAKE_NOW, mockup_visits};
+use tde_adapters::{Adapter, Fake};
+use tde_core::{
+    Detail, Graph, HostId, IconSet, Item, ItemId, LinkKind, Profile, ProfileFilter, Theme,
+};
+
+use super::*;
+use crate::entry::Entries;
+use crate::portal::Key;
+use crate::rank::MemoryFrecency;
+
+fn personal() -> Portal {
+    let g = Graph::build(Fake::mockup().snapshot().expect("snapshot")).expect("graph");
+    Portal::new(
+        Entries::build(&g.view(ProfileFilter::only(Profile::Personal))),
+        FAKE_NOW,
+    )
+    .with_frecency(MemoryFrecency::from_visits(mockup_visits()))
+}
+
+fn draw_buf(portal: &mut Portal, w: u16, h: u16) -> Buffer {
+    let look = Look::new(Theme::default(), IconSet::Unicode);
+    let mut t = Terminal::new(TestBackend::new(w, h)).expect("terminal");
+    t.draw(|f| {
+        let area = f.area();
+        render(portal, &look, area, f.buffer_mut());
+    })
+    .expect("draw");
+    t.backend().buffer().clone()
+}
+
+fn lines(buf: &Buffer) -> Vec<String> {
+    let a = buf.area;
+    (0..a.height)
+        .map(|y| (0..a.width).map(|x| buf[(x, y)].symbol()).collect())
+        .collect()
+}
+
+fn draw(portal: &mut Portal, w: u16, h: u16) -> Vec<String> {
+    lines(&draw_buf(portal, w, h))
+}
+
+fn line_with<'a>(screen: &'a [String], needle: &str) -> (usize, &'a str) {
+    screen
+        .iter()
+        .enumerate()
+        .find(|(_, l)| l.contains(needle))
+        .map(|(i, l)| (i, l.as_str()))
+        .unwrap_or_else(|| panic!("no line with {needle:?} in\n{}", screen.join("\n")))
+}
+
+fn type_str(p: &mut Portal, s: &str) {
+    for c in s.chars() {
+        p.handle(Key::Char(c));
+    }
+}
+
+/// The cell under the first char of `needle` on line `y`.
+fn cell_at<'a>(
+    buf: &'a Buffer,
+    screen: &[String],
+    y: usize,
+    needle: &str,
+) -> &'a ratatui::buffer::Cell {
+    let col = screen[y]
+        .chars()
+        .position(|_| true)
+        .and_then(|_| {
+            let byte = screen[y].find(needle)?;
+            Some(screen[y][..byte].chars().count())
+        })
+        .unwrap_or_else(|| panic!("{needle:?} not on line {y}"));
+    let x = u16::try_from(col).expect("col");
+    let y = u16::try_from(y).expect("row");
+    &buf[(x, y)]
+}
+
+#[test]
+fn tabs_show_every_mode_with_its_count() {
+    let mut p = personal();
+    let s = draw(&mut p, 80, 24);
+    let (_, tabs) = line_with(&s, "All 10");
+    for want in ["Sessions 5", "Agents 5", "Projects 3", "Bookmarks 4"] {
+        assert!(tabs.contains(want), "{want} not in {tabs}");
+    }
+}
+
+#[test]
+fn narrow_tabs_use_glyphs_not_abbreviations() {
+    // FinderPhone: "All 152  λ 118  □ 9 ...", review finding 10.
+    let mut p = personal();
+    let s = draw(&mut p, 50, 30);
+    let (_, tabs) = line_with(&s, "All 10");
+    for want in ["❯ 5", "◆ 5", "▣ 3", "★ 4"] {
+        assert!(tabs.contains(want), "{want} not in {tabs}");
+    }
+    assert!(!tabs.contains("Sessions"));
+}
+
+#[test]
+fn the_current_tab_is_filled_and_follows_brackets() {
+    let mut p = personal();
+    p.handle(Key::Esc);
+    p.handle(Key::Char(']'));
+    let buf = draw_buf(&mut p, 80, 24);
+    let s = lines(&buf);
+    let (y, _) = line_with(&s, "Sessions 5");
+    assert_eq!(cell_at(&buf, &s, y, "Sessions").bg, TuiColor::Blue);
+    assert_ne!(cell_at(&buf, &s, y, "All").bg, TuiColor::Blue);
+}
+
+#[test]
+fn header_counts_hosts_and_only_shows_alerts_that_exist() {
+    let mut p = personal();
+    let s = draw(&mut p, 80, 24);
+    assert!(s[0].starts_with("╭─ tde · portal "), "{}", s[0]);
+    assert!(
+        s[0].contains("4 hosts · 1 down · 1 loading · 2 need you ─╮"),
+        "{}",
+        s[0]
+    );
+    // The phone header drops the host count and the subtitle, keeps the alerts.
+    let s = draw(&mut p, 50, 30);
+    assert!(s[0].starts_with("╭─ tde ─"), "{}", s[0]);
+    assert!(
+        s[0].contains("1 down · 1 loading · 2 need you ─╮"),
+        "{}",
+        s[0]
+    );
+}
+
+#[test]
+fn opens_in_search_with_a_slash_prompt_and_a_mode_aware_line() {
+    let mut p = personal();
+    let s = draw(&mut p, 80, 24);
+    let (_, search) = line_with(&s, "/ type to search…");
+    assert!(search.contains("10 of 10"));
+    let (_, mode) = line_with(&s, "INSERT");
+    assert!(mode.contains("esc normal"));
+    assert!(!mode.contains("] [ mode"), "] is typed in insert");
+
+    p.handle(Key::Esc);
+    let s = draw(&mut p, 80, 24);
+    let (_, mode) = line_with(&s, "NORMAL");
+    assert!(mode.contains("/ search") && mode.contains("] [ mode"));
+    assert!(!mode.contains("esc normal"));
+}
+
+#[test]
+fn slim_rows_are_one_line_with_word_host_and_age() {
+    // Main board: `▌? λ api-refactor claude    blocked  homelab   2m`.
+    let mut p = personal();
+    p.preview = true;
+    type_str(&mut p, "api");
+    let s = draw(&mut p, 120, 24);
+    let (y, row) = line_with(&s, "? ◆ api-refactor claude");
+    for want in ["blocked", "host-b", "2m"] {
+        assert!(row.contains(want), "{want} not in {row}");
+    }
+    assert!(row.contains("r ?"), "bookmark key on the row: {row}");
+    // The next line is another row, not a detail line.
+    assert!(!s[y + 1].contains("claude ·"), "{}", s[y + 1]);
+    let (_, done) = line_with(&s, "✓ ◆ api-docs-sync opencode");
+    assert!(done.contains("done") && done.contains("host-a") && done.contains("9m"));
+    let (_, saved) = line_with(&s, "≡ api auth middleware");
+    assert!(saved.contains("saved") && saved.contains("3d"));
+}
+
+#[test]
+fn rich_rows_put_agent_host_and_state_on_a_second_line() {
+    // FinderPhone: `✓ λ api-docs-sync   9m` / `opencode · laptop · done`.
+    let mut p = personal();
+    type_str(&mut p, "api");
+    let s = draw(&mut p, 50, 30);
+    let (y, first) = line_with(&s, "✓ ◆ api-docs-sync");
+    assert!(first.contains("9m"));
+    assert!(!first.contains("opencode"), "agent moves to line two");
+    assert!(
+        s[y + 1].contains("opencode · host-a · done"),
+        "{}",
+        s[y + 1]
+    );
+    let (y, _) = line_with(&s, "· ❯ api-ios-build");
+    assert!(
+        s[y + 1].contains("session · host-d · cached"),
+        "{}",
+        s[y + 1]
+    );
+    let (y, _) = line_with(&s, "? ◆ api-refactor");
+    assert!(s[y + 1].contains("claude · host-b · blocked"));
+    assert!(
+        s[y + 2].contains("? Bash command: rm -rf dist/"),
+        "{}",
+        s[y + 2]
+    );
+}
+
+#[test]
+fn every_row_shows_its_host_label_local_or_remote() {
+    for preview in [true, false] {
+        let mut p = personal();
+        p.preview = preview;
+        let s = draw(&mut p, 120, 60);
+        let rows: Vec<_> = p.visible().cloned().collect();
+        assert!(
+            rows.iter().any(|r| r.host.as_str() != "host-a"),
+            "has remote rows"
+        );
+        for r in rows {
+            let glyph = IconSet::Unicode.kind(r.kind);
+            let (y, line) = line_with(&s, &format!("{glyph} {} ", r.name));
+            let host_line = if preview { line } else { s[y + 1].as_str() };
+            assert!(
+                host_line.contains(r.host.as_str()),
+                "{} (preview {preview}): no host in {host_line}",
+                r.name
+            );
+        }
+    }
+}
+
+#[test]
+fn more_agents_show_as_plus_n() {
+    let g = Graph::build(Fake::mockup().snapshot().expect("snapshot")).expect("graph");
+    let mut entries = Entries::build(&g.view(ProfileFilter::only(Profile::Personal)));
+    for r in &mut entries.rows {
+        if r.name == "api-refactor" && r.row == crate::entry::RowKind::Session {
+            r.more_agents = 2;
+        }
+    }
+    let mut p = Portal::new(entries, FAKE_NOW);
+    p.preview = true;
+    let s = draw(&mut p, 120, 24);
+    line_with(&s, "api-refactor claude +2");
+    p.preview = false;
+    let s = draw(&mut p, 80, 24);
+    line_with(&s, "claude +2 · host-b · blocked");
+}
+
+#[test]
+fn state_glyphs_carry_their_theme_color_as_a_second_cue() {
+    let mut p = personal();
+    p.preview = true;
+    let buf = draw_buf(&mut p, 120, 24);
+    let s = lines(&buf);
+    let (y, _) = line_with(&s, "? ◆ api-refactor");
+    assert_eq!(cell_at(&buf, &s, y, "? ◆").fg, TuiColor::Yellow);
+    let (y, _) = line_with(&s, "✓ ◆ api-docs-sync");
+    assert_eq!(cell_at(&buf, &s, y, "✓").fg, TuiColor::Green);
+}
+
+#[test]
+fn the_first_row_is_selected_with_a_bar_and_a_fill() {
+    let mut p = personal();
+    p.preview = true;
+    let buf = draw_buf(&mut p, 120, 24);
+    let s = lines(&buf);
+    let (y, row) = line_with(&s, "▌");
+    assert!(
+        row.contains("api-refactor"),
+        "blocked, pinned row first: {row}"
+    );
+    assert_eq!(cell_at(&buf, &s, y, "api-refactor").bg, TuiColor::Blue);
+}
+
+#[test]
+fn typed_matches_are_highlighted_in_the_name() {
+    let mut p = personal();
+    p.preview = true;
+    type_str(&mut p, "api");
+    let buf = draw_buf(&mut p, 120, 24);
+    let s = lines(&buf);
+    let (y, _) = line_with(&s, "fix api rate limits");
+    assert_eq!(cell_at(&buf, &s, y, "api rate").fg, TuiColor::Magenta);
+    assert_ne!(cell_at(&buf, &s, y, "fix").fg, TuiColor::Magenta);
+}
+
+#[test]
+fn hosts_down_board_shows_a_banner_and_dim_cached_rows() {
+    let mut p = personal();
+    p.preview = true;
+    let buf = draw_buf(&mut p, 80, 24);
+    let s = lines(&buf);
+    line_with(&s, "✗ 1 host unreachable · showing cache");
+    let (y, row) = line_with(&s, "· ❯ api-ios-build");
+    assert!(row.contains("cached") && row.contains("host-d"), "{row}");
+    assert_eq!(
+        cell_at(&buf, &s, y, "api-ios-build").fg,
+        TuiColor::Gray,
+        "dim"
+    );
+    let (y, _) = line_with(&s, "dotfiles");
+    assert_ne!(
+        cell_at(&buf, &s, y, "dotfiles").fg,
+        TuiColor::Gray,
+        "local stays normal"
+    );
+    line_with(&s, "◔ host-c: loading…");
+}
+
+#[test]
+fn no_results_board_names_the_mode_and_offers_next_steps() {
+    let mut p = personal();
+    p.handle(Key::Esc);
+    p.handle(Key::Char(']'));
+    p.handle(Key::Char('/'));
+    type_str(&mut p, "xyzzy");
+    let s = draw(&mut p, 80, 24);
+    line_with(&s, "/ xyzzy");
+    line_with(&s, "0 of 5");
+    line_with(&s, "No session matches \"xyzzy\"");
+    line_with(&s, "esc [ search All instead (10 items)");
+    line_with(&s, "C-u clear the query");
+    line_with(&s, "esc ]] search Projects, to start a new session");
+    line_with(&s, "◔ host-c is still loading. More may appear.");
+
+    // In normal mode the brackets need no `esc`.
+    p.handle(Key::Esc);
+    let s = draw(&mut p, 80, 24);
+    line_with(&s, "        [ search All instead");
+}
+
+fn lone_host() -> Item {
+    let h = HostId::new("host-a");
+    Item::new(
+        ItemId::host(&h),
+        "host-a",
+        h,
+        Profile::Personal,
+        Detail::Host { local: true },
+    )
+}
+
+#[test]
+fn first_run_board_lists_what_is_missing() {
+    let g = Graph::build([lone_host()]).expect("graph");
+    let mut p = Portal::new(Entries::build(&g), FAKE_NOW);
+    let s = draw(&mut p, 80, 24);
+    assert!(s[0].contains(" 1 host ─╮"), "{}", s[0]);
+    line_with(&s, "GETTING STARTED");
+    line_with(&s, "★ No bookmarks yet.");
+    line_with(
+        &s,
+        "⌂ Only this machine is known. Add hosts: tde host import ssh",
+    );
+    line_with(&s, "◫ No roots set.");
+    line_with(&s, "◆ No agent hooks. Status needs them: tde setup claude");
+    assert!(
+        !s.iter().any(|l| l.contains("search Projects")),
+        "nothing to search"
+    );
+}
+
+#[test]
+fn first_run_lines_hide_once_their_item_exists() {
+    let h = HostId::new("host-a");
+    let root = Item::new(
+        ItemId::on_host(tde_core::EntityKind::Root, &h, "/path/to/src"),
+        "/path/to/src",
+        h.clone(),
+        Profile::Personal,
+        Detail::Root {
+            path: "/path/to/src".to_owned(),
+        },
+    );
+    let project = Item::new(
+        ItemId::local_project(&h, "/path/to/src/notes"),
+        "notes",
+        h.clone(),
+        Profile::Personal,
+        Detail::Project { remote: None },
+    )
+    .child_of(&root.id);
+    let bookmark = Item::new(
+        ItemId::on_host(tde_core::EntityKind::Bookmark, &h, "n"),
+        "notes",
+        h,
+        Profile::Personal,
+        Detail::Bookmark { key: Some('n') },
+    )
+    .link(LinkKind::Bookmarked, &project.id);
+    let g = Graph::build([lone_host(), root, project, bookmark]).expect("graph");
+    let mut p = Portal::new(Entries::build(&g), FAKE_NOW);
+    let s = draw(&mut p, 80, 24);
+    line_with(&s, "GETTING STARTED");
+    assert!(!s.iter().any(|l| l.contains("No bookmarks")));
+    assert!(!s.iter().any(|l| l.contains("No roots")));
+    line_with(&s, "Only this machine is known");
+    line_with(&s, "n   ▣ notes");
+
+    // The mockup has everything: no block at all.
+    let s = draw(&mut personal(), 80, 24);
+    assert!(!s.iter().any(|l| l.contains("GETTING STARTED")));
+}
+
+#[test]
+fn a_tiny_window_does_not_panic() {
+    let mut p = personal();
+    let s = draw(&mut p, 10, 3);
+    assert!(s[0].starts_with("tde: windo"));
+}
