@@ -336,7 +336,7 @@ fn lone_host() -> Item {
         "host-a",
         h,
         Profile::Personal,
-        Detail::Host { local: true },
+        Detail::host(true),
     )
 }
 

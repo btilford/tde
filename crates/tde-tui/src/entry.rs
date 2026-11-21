@@ -31,7 +31,7 @@ impl HostStatus {
     /// while their adapters are still loading.
     pub fn of(item: &Item) -> Self {
         match (&item.detail, item.state) {
-            (Detail::Host { local: true }, _) => Self::Local,
+            (Detail::Host { local: true, .. }, _) => Self::Local,
             (_, Some(State::Error)) => Self::Down,
             (_, Some(State::Working)) => Self::Loading,
             _ => Self::Up,
