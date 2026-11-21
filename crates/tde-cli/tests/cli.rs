@@ -235,3 +235,47 @@ fn schema_and_stubs_do_not_resolve_the_config_path() {
         .expect("run tde");
     assert!(o.status.success(), "{}", stderr(&o));
 }
+
+fn snapshot_json(args: &[&str]) -> serde_json::Value {
+    let o = tde(args);
+    assert!(o.status.success(), "{}", stderr(&o));
+    serde_json::from_slice(&o.stdout).expect("json")
+}
+
+#[test]
+fn snapshot_json_reports_this_machine_as_one_local_host() {
+    let s = snapshot_json(&["snapshot", "--json"]);
+    assert_eq!(s["version"], 1);
+    let items = s["items"].as_array().expect("items");
+    let hosts: Vec<_> = items.iter().filter(|i| i["kind"] == "host").collect();
+    assert_eq!(hosts.len(), 1, "{s}");
+    assert_eq!(hosts[0]["local"], true);
+    for item in items {
+        assert!(item["host"].is_string(), "{item}");
+        assert!(item["profile"].is_string(), "{item}");
+    }
+}
+
+#[test]
+fn snapshot_personal_view_of_the_sample_data_has_no_work_item() {
+    let all = snapshot_json(&["snapshot", "--json", "--fake"]);
+    let all = all["items"].as_array().expect("items");
+    assert!(all.iter().any(|i| i["profile"] == "work"));
+
+    let personal = snapshot_json(&["snapshot", "--json", "--fake", "--profile", "personal"]);
+    let personal = personal["items"].as_array().expect("items");
+    assert!(!personal.is_empty());
+    assert!(personal.iter().all(|i| i["profile"] == "personal"));
+}
+
+#[test]
+fn snapshot_schema_matches_the_committed_file() {
+    let o = tde(&["snapshot", "--schema"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let committed = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../schema/snapshot.schema.json"
+    ))
+    .expect("committed schema");
+    assert_eq!(stdout(&o), committed);
+}

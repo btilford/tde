@@ -3,7 +3,7 @@ name = "tde-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Config, theme and icons shared by every tde crate."
+description = "Config, theme, icons and the entity model shared by every tde crate."
 
 [dependencies]
 dirs.workspace = true

@@ -41,16 +41,17 @@ impl IconSet {
         match self {
             // Font Awesome and Material Design ranges of Nerd Fonts v3.
             Self::Nerd => match kind {
-                K::Host => "\u{f233}",     // nf-fa-server
-                K::Root => "\u{f07c}",     // nf-fa-folder_open
-                K::Project => "\u{f07b}",  // nf-fa-folder
-                K::Worktree => "\u{f126}", // nf-fa-code_fork
-                K::WorkItem => "\u{f0ae}", // nf-fa-tasks
-                K::Session => "\u{f120}",  // nf-fa-terminal
-                K::Window => "\u{f2d0}",   // nf-fa-window_maximize
-                K::Pane => "\u{f0db}",     // nf-fa-columns
-                K::Agent => "\u{f06a9}",   // nf-md-robot
-                K::Bookmark => "\u{f02e}", // nf-fa-bookmark
+                K::Host => "\u{f233}",         // nf-fa-server
+                K::Root => "\u{f07c}",         // nf-fa-folder_open
+                K::Project => "\u{f07b}",      // nf-fa-folder
+                K::Worktree => "\u{f126}",     // nf-fa-code_fork
+                K::WorkItem => "\u{f0ae}",     // nf-fa-tasks
+                K::Session => "\u{f120}",      // nf-fa-terminal
+                K::Window => "\u{f2d0}",       // nf-fa-window_maximize
+                K::Pane => "\u{f0db}",         // nf-fa-columns
+                K::Agent => "\u{f06a9}",       // nf-md-robot
+                K::Conversation => "\u{f086}", // nf-fa-comments
+                K::Bookmark => "\u{f02e}",     // nf-fa-bookmark
             },
             Self::Unicode => match kind {
                 K::Host => "⌂",
@@ -62,6 +63,7 @@ impl IconSet {
                 K::Window => "□",
                 K::Pane => "▯",
                 K::Agent => "◆",
+                K::Conversation => "≡",
                 K::Bookmark => "★",
             },
             Self::Ascii => match kind {
@@ -74,6 +76,7 @@ impl IconSet {
                 K::Window => "N",
                 K::Pane => "|",
                 K::Agent => "A",
+                K::Conversation => "C",
                 K::Bookmark => "B",
             },
         }

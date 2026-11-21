@@ -1,0 +1,447 @@
+{
+  "$defs": {
+    "HostId": {
+      "description": "The name of a host, as tde knows it (the config name or ssh alias, not a DNS name).",
+      "type": "string"
+    },
+    "Item": {
+      "description": "One entity, as a source reports it.",
+      "oneOf": [
+        {
+          "description": "A machine tde reaches.",
+          "properties": {
+            "kind": {
+              "const": "host",
+              "type": "string"
+            },
+            "local": {
+              "description": "True for the machine tde runs on.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "local"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A projects directory.",
+          "properties": {
+            "kind": {
+              "const": "root",
+              "type": "string"
+            },
+            "path": {
+              "description": "Its path on the item's host.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A repo or directory.",
+          "properties": {
+            "kind": {
+              "const": "project",
+              "type": "string"
+            },
+            "remote": {
+              "description": "The git remote URL as configured, if any. The id is derived from it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A checkout of a project on one host: a clone or a linked worktree.",
+          "properties": {
+            "ahead": {
+              "default": 0,
+              "description": "Commits ahead of upstream.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "behind": {
+              "default": 0,
+              "description": "Commits behind upstream.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "branch": {
+              "description": "The checked-out branch; `None` when detached.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "changed": {
+              "default": 0,
+              "description": "Changed files in the working tree.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "worktree",
+              "type": "string"
+            },
+            "path": {
+              "description": "Its path on the item's host.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A story, issue, handoff or plan file. tde links to it and never owns it.",
+          "properties": {
+            "kind": {
+              "const": "work_item",
+              "type": "string"
+            },
+            "reference": {
+              "description": "Its key in that system, for example a note path or an issue number.",
+              "type": "string"
+            },
+            "source": {
+              "description": "The system that owns it, for example `vault` or `gitlab`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "source",
+            "reference"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A multiplexer session.",
+          "properties": {
+            "attached": {
+              "default": false,
+              "description": "Whether a client is attached.",
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "session",
+              "type": "string"
+            },
+            "mux": {
+              "description": "The multiplexer: `rex`, `tmux` or `zellij`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "mux"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A multiplexer window or tab.",
+          "properties": {
+            "index": {
+              "description": "Its index in the session.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "window",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "index"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Rex block or tmux pane.",
+          "properties": {
+            "command": {
+              "description": "The foreground command.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cwd": {
+              "description": "The working directory.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "pane",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A coding agent.",
+          "properties": {
+            "kind": {
+              "const": "agent",
+              "type": "string"
+            },
+            "message": {
+              "description": "The message of its last status hook, for example what it is blocked on.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "program": {
+              "description": "The agent program, for example `claude`, `opencode` or `pi`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "program"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A saved agent conversation that can be resumed.",
+          "properties": {
+            "kind": {
+              "const": "conversation",
+              "type": "string"
+            },
+            "program": {
+              "description": "The agent program that saved it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "program"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A bookmark. Its target is its `bookmarked` link.",
+          "properties": {
+            "key": {
+              "description": "The jump key, if one is set.",
+              "maxLength": 1,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "bookmark",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "changed_at": {
+          "description": "Last activity, in seconds since the Unix epoch.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "host": {
+          "$ref": "#/$defs/HostId",
+          "description": "The host it lives on. For a project, which spans hosts, the host it was first\nseen on; its clones carry their own."
+        },
+        "id": {
+          "$ref": "#/$defs/ItemId",
+          "description": "Its stable key."
+        },
+        "links": {
+          "description": "Its other outgoing edges.",
+          "items": {
+            "$ref": "#/$defs/Link"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "The name tde shows.",
+          "type": "string"
+        },
+        "parents": {
+          "description": "The items that contain this one. More than one is allowed.",
+          "items": {
+            "$ref": "#/$defs/ItemId"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "$ref": "#/$defs/Profile",
+          "description": "Where its data may go."
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/State"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Live state, when the source knows one. Status is data, not hierarchy."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "host",
+        "profile"
+      ],
+      "type": "object"
+    },
+    "ItemId": {
+      "description": "A stable item key, `<kind>:<...>`. Two sources that report the same thing must\nbuild the same id, which is what the constructors are for.",
+      "type": "string"
+    },
+    "Link": {
+      "description": "An outgoing edge declared by an item.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/LinkKind",
+          "description": "What the edge means."
+        },
+        "to": {
+          "$ref": "#/$defs/ItemId",
+          "description": "The item it points at."
+        }
+      },
+      "required": [
+        "kind",
+        "to"
+      ],
+      "type": "object"
+    },
+    "LinkKind": {
+      "description": "The kinds of edge an item can declare in `links` (everything but `contains`).",
+      "oneOf": [
+        {
+          "const": "runs",
+          "description": "Pane → agent.",
+          "type": "string"
+        },
+        {
+          "const": "tracks",
+          "description": "Work item → session, worktree or pane.",
+          "type": "string"
+        },
+        {
+          "const": "bookmarked",
+          "description": "Bookmark → any item.",
+          "type": "string"
+        }
+      ]
+    },
+    "Profile": {
+      "description": "Where an item's data may go (principle 4). There is no \"both\": an item is one or\nthe other, and the daemon never links or replicates across the two.",
+      "oneOf": [
+        {
+          "const": "personal",
+          "description": "Personal projects and data.",
+          "type": "string"
+        },
+        {
+          "const": "work",
+          "description": "An employer's or client's projects and data.",
+          "type": "string"
+        }
+      ]
+    },
+    "State": {
+      "description": "The state of an entity (decision 39). Each has its own glyph; color is a second\ncue, never the only one.",
+      "oneOf": [
+        {
+          "const": "blocked",
+          "description": "Waiting on the user.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "Finished, result not seen yet.",
+          "type": "string"
+        },
+        {
+          "const": "working",
+          "description": "Running.",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "Alive and waiting for input.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Failed.",
+          "type": "string"
+        },
+        {
+          "const": "quiet",
+          "description": "Nothing live: quiet or cached.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Every item one tde instance can see, at one moment.",
+  "properties": {
+    "items": {
+      "description": "The items, each with its host and profile.",
+      "items": {
+        "$ref": "#/$defs/Item"
+      },
+      "type": "array"
+    },
+    "version": {
+      "description": "The wire format version, [`SNAPSHOT_VERSION`].",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "items"
+  ],
+  "title": "Snapshot",
+  "type": "object"
+}

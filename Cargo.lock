@@ -465,6 +465,10 @@ dependencies = [
 [[package]]
 name = "tde-adapters"
 version = "0.1.0"
+dependencies = [
+ "tde-core",
+ "thiserror",
+]
 
 [[package]]
 name = "tde-cli"
@@ -473,7 +477,9 @@ dependencies = [
  "anyhow",
  "clap",
  "serde_json",
+ "tde-adapters",
  "tde-core",
+ "tde-proto",
 ]
 
 [[package]]
@@ -499,6 +505,12 @@ version = "0.1.0"
 [[package]]
 name = "tde-proto"
 version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "tde-core",
+]
 
 [[package]]
 name = "tde-store"

@@ -1,3 +1,88 @@
-//! Source and multiplexer adapters (sessions, agents, projects, bookmarks).
+//! Source and multiplexer adapters (principle 2, decision 11).
 //!
-//! Empty until story tde-entity-model-adapters.
+//! An adapter turns what a source exposes (files, command output) into
+//! [`tde_core::Item`]s. Adapters are pure: they read through a [`Runner`], never
+//! `std::process` directly, so a test hands them fixtures and the daemon can later
+//! run the same code against a remote host.
+//!
+//! - [`Adapter`]: the trait every source implements.
+//! - [`runner`]: the one seam for command execution, with a real and a fixture runner.
+//! - [`host::LocalHost`]: the machine tde runs on.
+//! - [`fake::Fake`]: the mockup data, for tests, demos and the benchmark.
+
+pub mod fake;
+pub mod host;
+pub mod runner;
+
+use thiserror::Error;
+
+use tde_core::Item;
+
+pub use fake::Fake;
+pub use host::LocalHost;
+pub use runner::{CommandOutput, FixtureRunner, Runner, SystemRunner};
+
+/// A source of items.
+pub trait Adapter {
+    /// A short name for messages, for example `tmux` or `fake`.
+    fn name(&self) -> &str;
+
+    /// Everything the source knows now. Items may repeat a project another adapter
+    /// also reports (same remote); build a [`tde_core::Graph`] to merge and check them.
+    fn snapshot(&self) -> Result<Vec<Item>, AdapterError>;
+
+    /// A stream of changes, for the daemon. Declared so adapters are shaped for it;
+    /// no adapter implements it until the daemon story does.
+    fn subscribe(&self) -> Result<Subscription, AdapterError> {
+        Err(AdapterError::Unsupported {
+            adapter: self.name().to_owned(),
+            operation: "subscribe",
+        })
+    }
+}
+
+/// A change stream from [`Adapter::subscribe`]. Opaque until the daemon story gives
+/// it events.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Subscription {}
+
+/// Why an adapter could not report.
+#[derive(Debug, Error)]
+pub enum AdapterError {
+    /// A command could not be started.
+    #[error("{program}: {source}")]
+    Spawn {
+        /// The program.
+        program: String,
+        /// Why.
+        #[source]
+        source: std::io::Error,
+    },
+    /// A command ran and failed.
+    #[error("{program} exited with {code}: {stderr}", code = code.map_or_else(|| "a signal".to_owned(), |c| c.to_string()))]
+    Failed {
+        /// The program.
+        program: String,
+        /// Its exit code, `None` when killed by a signal.
+        code: Option<i32>,
+        /// Its standard error, trimmed.
+        stderr: String,
+    },
+    /// A command's output was not what the adapter expects.
+    #[error("{adapter}: {message}")]
+    Parse {
+        /// The adapter.
+        adapter: String,
+        /// What was wrong.
+        message: String,
+    },
+    /// The adapter does not do this yet.
+    #[error("{adapter}: {operation} is not implemented")]
+    Unsupported {
+        /// The adapter.
+        adapter: String,
+        /// The operation.
+        operation: &'static str,
+    },
+}

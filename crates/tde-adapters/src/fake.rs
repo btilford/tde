@@ -1,0 +1,630 @@
+//! The portal mockup's data as an adapter, for tests, demos and the benchmark.
+//!
+//! It mirrors the shape of the mockup boards (four hosts, one down and one still
+//! loading; an `api` project cloned on every host with three agents in different
+//! states; saved conversations; bookmarks), plus a work-profile project on the local
+//! host so the profile gate has something to keep out. Every path, host and remote is
+//! a placeholder: `/path/to/...`, `host-a` to `host-d`, `example.com`.
+//!
+//! Like real per-host adapters, it reports the `api` project once per host, with a
+//! different spelling of the remote on one of them; [`tde_core::Graph::build`] merges
+//! the copies.
+
+use tde_core::{Detail, EntityKind, HostId, Item, ItemId, LinkKind, Profile, State};
+
+use crate::{Adapter, AdapterError};
+
+/// The "now" the fake data is relative to, in seconds since the Unix epoch. Fixed so
+/// ages and orderings are the same on every run.
+pub const FAKE_NOW: i64 = 1_800_000_000;
+
+const MINUTE: i64 = 60;
+const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
+
+/// The mockup data, optionally padded with idle agents to benchmark size.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Fake {
+    extra_agents: usize,
+}
+
+impl Fake {
+    /// Exactly the mockup data.
+    pub const fn mockup() -> Self {
+        Self { extra_agents: 0 }
+    }
+
+    /// The mockup plus `n` idle agents, each in its own session and pane on `host-c`.
+    /// For the benchmark, which needs portal-sized lists (the mockup shows 118 agents).
+    pub const fn with_extra_agents(n: usize) -> Self {
+        Self { extra_agents: n }
+    }
+}
+
+impl Adapter for Fake {
+    fn name(&self) -> &str {
+        "fake"
+    }
+
+    fn snapshot(&self) -> Result<Vec<Item>, AdapterError> {
+        let mut b = Builder::default();
+        mockup(&mut b);
+        for i in 0..self.extra_agents {
+            let wt = b.worktree_id("host-c", "/path/to/src/api");
+            let name = format!("api-task-{i:03}");
+            let s = b.session("host-c", "tmux", &name, &wt, State::Idle);
+            let ago = i64::try_from(i).unwrap_or(i64::MAX).saturating_mul(MINUTE);
+            b.agent_in(
+                "host-c",
+                &s,
+                &format!("%{}", 100 + i),
+                "/path/to/src/api",
+                AgentRow {
+                    program: "claude",
+                    message: None,
+                    state: State::Idle,
+                    changed_at: FAKE_NOW.saturating_sub(ago),
+                },
+            );
+        }
+        Ok(b.items)
+    }
+}
+
+/// Collects items and hands out the ids it built them with. Everything is built in
+/// the current `profile`, so the work tree is one switch rather than an argument on
+/// every row.
+struct Builder {
+    items: Vec<Item>,
+    profile: Profile,
+}
+
+impl Default for Builder {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            profile: Profile::Personal,
+        }
+    }
+}
+
+/// The agent half of a mockup row.
+struct AgentRow<'a> {
+    program: &'a str,
+    message: Option<&'a str>,
+    state: State,
+    changed_at: i64,
+}
+
+impl Builder {
+    fn push(&mut self, item: Item) -> ItemId {
+        let id = item.id.clone();
+        self.items.push(item);
+        id
+    }
+
+    fn host(&mut self, name: &str, local: bool, state: State) -> ItemId {
+        let h = HostId::new(name);
+        self.push(
+            Item::new(
+                ItemId::host(&h),
+                name,
+                h,
+                Profile::Personal,
+                Detail::Host { local },
+            )
+            .with_state(state),
+        )
+    }
+
+    fn root(&mut self, host: &str, path: &str) -> ItemId {
+        let h = HostId::new(host);
+        self.push(Item::new(
+            ItemId::on_host(EntityKind::Root, &h, path),
+            path,
+            h,
+            self.profile,
+            Detail::Root {
+                path: path.to_owned(),
+            },
+        ))
+    }
+
+    fn project(&mut self, host: &str, name: &str, remote: &str, root: &ItemId) -> ItemId {
+        let id = ItemId::project(remote).unwrap_or_else(|| {
+            ItemId::local_project(&HostId::new(host), &format!("/path/to/src/{name}"))
+        });
+        self.push(
+            Item::new(
+                id,
+                name,
+                HostId::new(host),
+                self.profile,
+                Detail::Project {
+                    remote: Some(remote.to_owned()),
+                },
+            )
+            .child_of(root),
+        )
+    }
+
+    fn local_project(&mut self, host: &str, name: &str, path: &str, root: &ItemId) -> ItemId {
+        let h = HostId::new(host);
+        self.push(
+            Item::new(
+                ItemId::local_project(&h, path),
+                name,
+                h,
+                Profile::Personal,
+                Detail::Project { remote: None },
+            )
+            .child_of(root),
+        )
+    }
+
+    fn worktree_id(&self, host: &str, path: &str) -> ItemId {
+        ItemId::on_host(EntityKind::Worktree, &HostId::new(host), path)
+    }
+
+    fn worktree(
+        &mut self,
+        host: &str,
+        name: &str,
+        path: &str,
+        branch: &str,
+        (ahead, changed): (u32, u32),
+        project: &ItemId,
+    ) -> ItemId {
+        let id = self.worktree_id(host, path);
+        self.push(
+            Item::new(
+                id,
+                name,
+                HostId::new(host),
+                self.profile,
+                Detail::Worktree {
+                    path: path.to_owned(),
+                    branch: Some(branch.to_owned()),
+                    ahead,
+                    behind: 0,
+                    changed,
+                },
+            )
+            .child_of(project),
+        )
+    }
+
+    fn session(
+        &mut self,
+        host: &str,
+        mux: &str,
+        name: &str,
+        parent: &ItemId,
+        state: State,
+    ) -> ItemId {
+        let h = HostId::new(host);
+        self.push(
+            Item::new(
+                ItemId::on_host(EntityKind::Session, &h, &format!("{mux}/{name}")),
+                name,
+                h,
+                self.profile,
+                Detail::Session {
+                    mux: mux.to_owned(),
+                    attached: false,
+                },
+            )
+            .with_state(state)
+            .child_of(parent),
+        )
+    }
+
+    /// A pane in `session` running an agent. Returns the agent's id.
+    fn agent_in(
+        &mut self,
+        host: &str,
+        session: &ItemId,
+        pane: &str,
+        cwd: &str,
+        row: AgentRow<'_>,
+    ) -> ItemId {
+        let AgentRow {
+            program,
+            message,
+            state,
+            changed_at,
+        } = row;
+        let h = HostId::new(host);
+        let agent = self.push(
+            Item::new(
+                ItemId::on_host(EntityKind::Agent, &h, pane),
+                program,
+                h.clone(),
+                self.profile,
+                Detail::Agent {
+                    program: program.to_owned(),
+                    message: message.map(str::to_owned),
+                },
+            )
+            .with_state(state)
+            .changed_at(changed_at),
+        );
+        self.push(
+            Item::new(
+                ItemId::on_host(EntityKind::Pane, &h, pane),
+                pane,
+                h,
+                self.profile,
+                Detail::Pane {
+                    cwd: Some(cwd.to_owned()),
+                    command: Some(program.to_owned()),
+                },
+            )
+            .with_state(state)
+            .changed_at(changed_at)
+            .child_of(session)
+            .link(LinkKind::Runs, &agent),
+        );
+        agent
+    }
+
+    fn conversation(&mut self, host: &str, title: &str, parent: &ItemId, ago: i64) -> ItemId {
+        let h = HostId::new(host);
+        self.push(
+            Item::new(
+                ItemId::on_host(EntityKind::Conversation, &h, title),
+                title,
+                h,
+                self.profile,
+                Detail::Conversation {
+                    program: "claude".to_owned(),
+                },
+            )
+            .changed_at(FAKE_NOW - ago)
+            .child_of(parent),
+        )
+    }
+
+    fn bookmark(&mut self, key: char, name: &str, target: &ItemId) -> ItemId {
+        let h = HostId::new("host-a");
+        self.push(
+            Item::new(
+                ItemId::on_host(EntityKind::Bookmark, &h, &key.to_string()),
+                name,
+                h,
+                self.profile,
+                Detail::Bookmark { key: Some(key) },
+            )
+            .link(LinkKind::Bookmarked, target),
+        )
+    }
+
+    fn work_item(
+        &mut self,
+        source: &str,
+        reference: &str,
+        name: &str,
+        project: &ItemId,
+        tracks: &ItemId,
+        state: State,
+    ) -> ItemId {
+        let h = HostId::new("host-a");
+        self.push(
+            Item::new(
+                ItemId::on_host(EntityKind::WorkItem, &h, &format!("{source}/{reference}")),
+                name,
+                h,
+                self.profile,
+                Detail::WorkItem {
+                    source: source.to_owned(),
+                    reference: reference.to_owned(),
+                },
+            )
+            .with_state(state)
+            .child_of(project)
+            .link(LinkKind::Tracks, tracks),
+        )
+    }
+}
+
+fn mockup(b: &mut Builder) {
+    // Hosts: the local one, an always-on server, a VPS still loading, a Mac that is down.
+    b.host("host-a", true, State::Idle);
+    b.host("host-b", false, State::Idle);
+    b.host("host-c", false, State::Working);
+    b.host("host-d", false, State::Error);
+
+    let src_a = b.root("host-a", "/path/to/src");
+    let wts_b = b.root("host-b", "/path/to/worktrees");
+    let src_c = b.root("host-c", "/path/to/src");
+    let src_d = b.root("host-d", "/path/to/src");
+
+    // One repo, four hosts, two remote spellings: one project after the merge.
+    let ssh = "git@example.com:team/api.git";
+    let api = b.project("host-a", "api", ssh, &src_a);
+    b.project("host-b", "api", ssh, &wts_b);
+    b.project("host-c", "api", "https://example.com/team/api", &src_c);
+    b.project("host-d", "api", ssh, &src_d);
+
+    let wt_a = b.worktree("host-a", "api", "/path/to/src/api", "master", (0, 0), &api);
+    let wt_b = b.worktree(
+        "host-b",
+        "api",
+        "/path/to/worktrees/api-v2/api",
+        "feat/api-v2",
+        (2, 3),
+        &api,
+    );
+    let wt_c = b.worktree(
+        "host-c",
+        "api",
+        "/path/to/src/api",
+        "feat/gateway-tests",
+        (1, 0),
+        &api,
+    );
+    let wt_d = b.worktree("host-d", "api", "/path/to/src/api", "master", (0, 0), &api);
+
+    // The three agents of the results list, plus the cached session on the down host.
+    let refactor = b.session("host-b", "rex", "api-refactor", &wt_b, State::Blocked);
+    b.agent_in(
+        "host-b",
+        &refactor,
+        "1",
+        "/path/to/worktrees/api-v2/api",
+        AgentRow {
+            program: "claude",
+            message: Some("Bash command: rm -rf dist/"),
+            state: State::Blocked,
+            changed_at: FAKE_NOW - 2 * MINUTE,
+        },
+    );
+    let docs = b.session("host-a", "tmux", "api-docs-sync", &wt_a, State::Done);
+    b.agent_in(
+        "host-a",
+        &docs,
+        "%3",
+        "/path/to/src/api",
+        AgentRow {
+            program: "opencode",
+            message: None,
+            state: State::Done,
+            changed_at: FAKE_NOW - 9 * MINUTE,
+        },
+    );
+    let gateway = b.session("host-c", "tmux", "api-gateway-tests", &wt_c, State::Working);
+    b.agent_in(
+        "host-c",
+        &gateway,
+        "%1",
+        "/path/to/src/api",
+        AgentRow {
+            program: "pi",
+            message: None,
+            state: State::Working,
+            changed_at: FAKE_NOW,
+        },
+    );
+    b.session("host-d", "tmux", "api-ios-build", &wt_d, State::Quiet);
+
+    b.conversation("host-a", "api auth middleware", &wt_a, 3 * DAY);
+    b.conversation("host-b", "fix api rate limits", &wt_b, 5 * DAY);
+
+    let dotfiles = b.project(
+        "host-a",
+        "dotfiles",
+        "git@example.com:me/dotfiles.git",
+        &src_a,
+    );
+    let wt_dot = b.worktree(
+        "host-a",
+        "dotfiles",
+        "/path/to/src/dotfiles",
+        "master",
+        (0, 1),
+        &dotfiles,
+    );
+    b.session("host-a", "tmux", "dotfiles", &wt_dot, State::Idle);
+    let notes = b.local_project("host-a", "notes", "/path/to/src/notes", &src_a);
+
+    b.work_item(
+        "vault",
+        "Roadmap/Stories/api-v2",
+        "api v2 routes",
+        &api,
+        &refactor,
+        State::Blocked,
+    );
+
+    b.bookmark('a', "api", &api);
+    b.bookmark('d', "dotfiles", &dotfiles);
+    b.bookmark('n', "notes", &notes);
+    b.bookmark('r', "api-refactor", &refactor);
+
+    // Work profile, on the same local host. None of it may reach a personal view.
+    b.profile = Profile::Work;
+    let work = b.root("host-a", "/path/to/work");
+    let billing = b.project(
+        "host-a",
+        "billing",
+        "git@example.com:corp/billing.git",
+        &work,
+    );
+    let wt_bill = b.worktree(
+        "host-a",
+        "billing",
+        "/path/to/work/billing",
+        "fix/rounding",
+        (1, 1),
+        &billing,
+    );
+    let bill_s = b.session("host-a", "tmux", "billing-fix", &wt_bill, State::Working);
+    b.agent_in(
+        "host-a",
+        &bill_s,
+        "%7",
+        "/path/to/work/billing",
+        AgentRow {
+            program: "claude",
+            message: None,
+            state: State::Working,
+            changed_at: FAKE_NOW - MINUTE,
+        },
+    );
+    b.work_item(
+        "tracker",
+        "WORK-1",
+        "invoice rounding",
+        &billing,
+        &bill_s,
+        State::Working,
+    );
+    b.conversation("host-a", "billing refactor plan", &wt_bill, DAY);
+    b.bookmark('b', "billing", &billing);
+    b.profile = Profile::Personal;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use tde_core::{Graph, ProfileFilter};
+
+    use super::*;
+
+    fn graph() -> Graph {
+        Graph::build(Fake::mockup().snapshot().expect("snapshot")).expect("valid model")
+    }
+
+    /// The acceptance test for the profile gate: the fake data has work items of
+    /// every kind that carries data, and a personal-only view shows none of them.
+    /// Remove the filter (or make `allows` return true) and this fails.
+    #[test]
+    fn a_work_item_never_appears_in_a_personal_only_view() {
+        let g = graph();
+        let work: Vec<_> = g.items().filter(|i| i.profile == Profile::Work).collect();
+        assert!(
+            work.iter().any(|i| i.kind() == EntityKind::WorkItem),
+            "fixture must hold a work-profile work item"
+        );
+        assert!(work.len() >= 7, "fixture must hold a work-profile tree");
+
+        let personal = g.view(ProfileFilter::only(Profile::Personal));
+        assert!(!personal.is_empty());
+        for item in personal.items() {
+            assert_eq!(item.profile, Profile::Personal, "{} leaked", item.id);
+        }
+        for w in &work {
+            assert!(personal.get(&w.id).is_none(), "{} leaked", w.id);
+        }
+
+        let raw = Fake::mockup().snapshot().expect("snapshot");
+        assert!(
+            ProfileFilter::only(Profile::Personal)
+                .apply(&raw)
+                .all(|i| i.profile == Profile::Personal)
+        );
+    }
+
+    #[test]
+    fn a_work_only_view_shows_no_personal_item() {
+        let g = graph().view(ProfileFilter::only(Profile::Work));
+        assert!(!g.is_empty());
+        assert!(g.items().all(|i| i.profile == Profile::Work));
+    }
+
+    #[test]
+    fn every_item_names_a_known_host() {
+        let g = graph();
+        let hosts: HashSet<_> = g
+            .items()
+            .filter(|i| i.kind() == EntityKind::Host)
+            .map(|i| i.host.clone())
+            .collect();
+        assert_eq!(hosts.len(), 4);
+        for item in g.items() {
+            assert!(hosts.contains(&item.host), "{} on unknown host", item.id);
+        }
+    }
+
+    #[test]
+    fn api_is_one_project_with_a_clone_on_every_host() {
+        let g = graph();
+        let api = ItemId::project("git@example.com:team/api.git").expect("id");
+        assert_eq!(api.as_str(), "project:example.com/team/api");
+        let item = g.get(&api).expect("api project");
+        assert_eq!(item.parents.len(), 4, "a root on each host");
+        let mut hosts: Vec<_> = g.clones(&api).iter().map(|c| c.host.to_string()).collect();
+        hosts.sort();
+        assert_eq!(hosts, ["host-a", "host-b", "host-c", "host-d"]);
+    }
+
+    #[test]
+    fn covers_every_entity_kind() {
+        let g = graph();
+        let kinds: HashSet<_> = g.items().map(Item::kind).collect();
+        for k in EntityKind::ALL {
+            // The mockup has no windows: Rex blocks sit in the session directly.
+            if k != EntityKind::Window {
+                assert!(kinds.contains(&k), "no {}", k.name());
+            }
+        }
+    }
+
+    #[test]
+    fn agents_match_the_mockup_states() {
+        let g = graph();
+        let states: Vec<_> = g
+            .items()
+            .filter(|i| i.kind() == EntityKind::Agent && i.profile == Profile::Personal)
+            .map(|i| (i.name.as_str(), i.host.as_str(), i.state))
+            .collect();
+        for want in [
+            ("claude", "host-b", Some(State::Blocked)),
+            ("opencode", "host-a", Some(State::Done)),
+            ("pi", "host-c", Some(State::Working)),
+        ] {
+            assert!(states.contains(&want), "{want:?} not in {states:?}");
+        }
+    }
+
+    /// This is a public repo: the fake data must stay placeholders.
+    #[test]
+    fn only_placeholder_paths_hosts_and_remotes() {
+        for item in Fake::mockup().snapshot().expect("snapshot") {
+            assert!(
+                ["host-a", "host-b", "host-c", "host-d"].contains(&item.host.as_str()),
+                "{}",
+                item.host
+            );
+            match &item.detail {
+                Detail::Root { path } | Detail::Worktree { path, .. } => {
+                    assert!(path.starts_with("/path/to/"), "{path}");
+                }
+                Detail::Project {
+                    remote: Some(remote),
+                } => assert!(remote.contains("example.com"), "{remote}"),
+                Detail::Pane { cwd: Some(cwd), .. } => {
+                    assert!(cwd.starts_with("/path/to/"), "{cwd}");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn extra_agents_scale_the_data_and_stay_valid() {
+        let base = graph().len();
+        let items = Fake::with_extra_agents(200).snapshot().expect("snapshot");
+        let g = Graph::build(items).expect("valid");
+        assert_eq!(g.len(), base + 200 * 3);
+        assert!(g.items().filter(|i| i.kind() == EntityKind::Agent).count() > 200);
+    }
+
+    #[test]
+    fn snapshot_is_deterministic() {
+        let a = Fake::mockup().snapshot().expect("a");
+        let b = Fake::mockup().snapshot().expect("b");
+        assert_eq!(a, b);
+    }
+}
