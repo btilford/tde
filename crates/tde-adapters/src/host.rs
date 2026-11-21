@@ -4,7 +4,12 @@ use tde_core::{Detail, HostId, Item, ItemId, Profile};
 
 use crate::{Adapter, AdapterError, Runner};
 
-/// Reports the local host, named by `hostname`.
+/// Files that hold the host name, read in order before falling back to `hostname`.
+const HOSTNAME_FILES: [&str; 2] = ["/proc/sys/kernel/hostname", "/etc/hostname"];
+
+/// Reports the local host. Its name comes from the kernel (`/proc/sys/kernel/hostname`),
+/// then `/etc/hostname`, then the `hostname` program, so a minimal Linux container
+/// with no `hostname` binary still has a name, and macOS and Windows use the program.
 ///
 /// The host carries the profile of the source that reports it. A machine holds data
 /// of both profiles without joining them, because items reach their host through
@@ -21,9 +26,16 @@ impl<R: Runner> LocalHost<R> {
         Self { runner, profile }
     }
 
-    /// The host's name as `hostname` prints it, without any domain.
+    /// The host's short name, without any domain.
     pub fn host_id(&self) -> Result<HostId, AdapterError> {
-        let out = self.runner.stdout("hostname", &[])?;
+        let from_file = HOSTNAME_FILES
+            .iter()
+            .filter_map(|p| self.runner.read(p).ok())
+            .find(|s| !s.trim().is_empty());
+        let out = match from_file {
+            Some(s) => s,
+            None => self.runner.stdout("hostname", &[])?,
+        };
         let name = out.trim();
         let name = name.split_once('.').map_or(name, |(short, _)| short);
         if name.is_empty() {
@@ -70,6 +82,24 @@ mod tests {
         assert_eq!(h.host.as_str(), "host-a");
         assert_eq!(h.profile, Profile::Personal);
         assert_eq!(h.detail, Detail::Host { local: true });
+    }
+
+    #[test]
+    fn kernel_hostname_wins_and_needs_no_binary() {
+        let r = FixtureRunner::new()
+            .with_file("/proc/sys/kernel/hostname", "host-b\n")
+            .with_file("/etc/hostname", "host-c\n");
+        let id = LocalHost::new(r, Profile::Personal).host_id().expect("id");
+        assert_eq!(id.as_str(), "host-b");
+    }
+
+    #[test]
+    fn etc_hostname_is_next_and_blank_files_are_skipped() {
+        let r = FixtureRunner::new()
+            .with_file("/proc/sys/kernel/hostname", "\n")
+            .with_file("/etc/hostname", "host-c.example.com\n");
+        let id = LocalHost::new(r, Profile::Personal).host_id().expect("id");
+        assert_eq!(id.as_str(), "host-c");
     }
 
     #[test]

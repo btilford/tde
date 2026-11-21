@@ -1,5 +1,6 @@
-//! The one seam for running commands. Adapters take a `&dyn Runner` (or a generic
-//! one), so tests inject fixtures and nothing else in an adapter touches a process.
+//! The one seam for an adapter's inputs: running commands and reading files.
+//! Adapters take a `&dyn Runner` (or a generic one), so tests inject fixtures and
+//! nothing else in an adapter touches a process or the file system.
 
 use std::collections::HashMap;
 use std::io;
@@ -49,6 +50,9 @@ pub trait Runner {
     /// Run `program` with `args`. `Err` only when it could not be started.
     fn run(&self, program: &str, args: &[&str]) -> io::Result<CommandOutput>;
 
+    /// Read a whole file as UTF-8.
+    fn read(&self, path: &str) -> io::Result<String>;
+
     /// Run and return standard output, failing on a spawn error or non-zero exit.
     fn stdout(&self, program: &str, args: &[&str]) -> Result<String, AdapterError> {
         let out = self
@@ -82,13 +86,19 @@ impl Runner for SystemRunner {
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         })
     }
+
+    fn read(&self, path: &str) -> io::Result<String> {
+        std::fs::read_to_string(path)
+    }
 }
 
-/// Answers from a table of canned outputs, keyed by the command line joined with
-/// spaces. An unknown command fails to start, as a missing program would.
+/// Answers from tables of canned outputs, keyed by the command line joined with
+/// spaces, and canned files, keyed by path. An unknown command fails to start, as a
+/// missing program would; an unknown file is not found.
 #[derive(Debug, Clone, Default)]
 pub struct FixtureRunner {
     outputs: HashMap<String, CommandOutput>,
+    files: HashMap<String, String>,
 }
 
 impl FixtureRunner {
@@ -103,6 +113,13 @@ impl FixtureRunner {
         self.outputs.insert(command_line.to_owned(), output);
         self
     }
+
+    /// Answer reads of `path` with `contents`.
+    #[must_use]
+    pub fn with_file(mut self, path: &str, contents: &str) -> Self {
+        self.files.insert(path.to_owned(), contents.to_owned());
+        self
+    }
 }
 
 impl Runner for FixtureRunner {
@@ -113,6 +130,12 @@ impl Runner for FixtureRunner {
             .join(" ");
         self.outputs.get(&key).cloned().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, format!("no fixture for `{key}`"))
+        })
+    }
+
+    fn read(&self, path: &str) -> io::Result<String> {
+        self.files.get(path).cloned().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, format!("no fixture file `{path}`"))
         })
     }
 }

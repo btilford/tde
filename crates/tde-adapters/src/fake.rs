@@ -511,7 +511,7 @@ mod tests {
 
         let personal = g.view(ProfileFilter::only(Profile::Personal));
         assert!(!personal.is_empty());
-        for item in personal.items() {
+        for item in personal.items().filter(|i| i.kind() != EntityKind::Host) {
             assert_eq!(item.profile, Profile::Personal, "{} leaked", item.id);
         }
         for w in &work {
@@ -522,15 +522,52 @@ mod tests {
         assert!(
             ProfileFilter::only(Profile::Personal)
                 .apply(&raw)
-                .all(|i| i.profile == Profile::Personal)
+                .all(|i| i.profile == Profile::Personal || i.kind() == EntityKind::Host)
+        );
+        assert!(
+            ProfileFilter::only(Profile::Personal)
+                .apply(&raw)
+                .all(|i| i.profile != Profile::Work)
         );
     }
 
+    /// A machine is not work data: a work-only view keeps every host and its state,
+    /// and still shows no personal item of any other kind.
     #[test]
-    fn a_work_only_view_shows_no_personal_item() {
-        let g = graph().view(ProfileFilter::only(Profile::Work));
-        assert!(!g.is_empty());
-        assert!(g.items().all(|i| i.profile == Profile::Work));
+    fn a_work_only_view_keeps_its_hosts_and_drops_personal_items() {
+        let g = graph();
+        let work = g.view(ProfileFilter::only(Profile::Work));
+        let hosts: Vec<_> = work
+            .items()
+            .filter(|i| i.kind() == EntityKind::Host)
+            .map(|i| (i.host.as_str(), i.state))
+            .collect();
+        assert_eq!(
+            hosts,
+            [
+                ("host-a", Some(State::Idle)),
+                ("host-b", Some(State::Idle)),
+                ("host-c", Some(State::Working)),
+                ("host-d", Some(State::Error)),
+            ]
+        );
+        let others: Vec<_> = work
+            .items()
+            .filter(|i| i.kind() != EntityKind::Host)
+            .collect();
+        assert!(!others.is_empty());
+        for item in others {
+            assert_eq!(item.profile, Profile::Work, "{} leaked", item.id);
+        }
+        let personal_ids: Vec<_> = g
+            .items()
+            .filter(|i| i.profile == Profile::Personal && i.kind() != EntityKind::Host)
+            .map(|i| i.id.clone())
+            .collect();
+        assert!(!personal_ids.is_empty());
+        for id in &personal_ids {
+            assert!(work.get(id).is_none(), "{id} leaked");
+        }
     }
 
     #[test]

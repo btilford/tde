@@ -140,9 +140,11 @@ pub fn remote_key(url: &str) -> Option<String> {
         }
         rest.split_once('/')?
     } else {
-        // scp-like `[user@]host:path`. A colon after a slash is a local path.
+        // scp-like `[user@]host:path`. A colon after a slash is a local path, and so
+        // is a single-letter authority: a Windows drive (`C:\src\api`), as git
+        // itself reads it.
         let (authority, path) = url.split_once(':')?;
-        if authority.contains('/') {
+        if authority.contains('/') || authority.len() == 1 {
             return None;
         }
         (authority, path)
@@ -335,7 +337,8 @@ pub struct Item {
     /// The host it lives on. For a project, which spans hosts, the host it was first
     /// seen on; its clones carry their own.
     pub host: HostId,
-    /// Where its data may go.
+    /// Where its data may go. A host carries the profile of the source that reported
+    /// it, but every view shows hosts whatever their profile ([`ProfileFilter::admits`]).
     pub profile: Profile,
     /// Live state, when the source knows one. Status is data, not hierarchy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -545,12 +548,19 @@ impl ProfileFilter {
         }
     }
 
+    /// Whether this view may show `item`. Hosts are always shown: a machine is not
+    /// work or personal data, and every view needs its hosts' state (local, loading,
+    /// down). Hosts never take part in an edge, so showing one links nothing.
+    pub const fn admits(self, item: &Item) -> bool {
+        matches!(item.detail, Detail::Host { .. }) || self.allows(item.profile)
+    }
+
     /// The items this view may show, in order.
     pub fn apply<'a, I>(self, items: I) -> impl Iterator<Item = &'a Item>
     where
         I: IntoIterator<Item = &'a Item>,
     {
-        items.into_iter().filter(move |i| self.allows(i.profile))
+        items.into_iter().filter(move |i| self.admits(i))
     }
 }
 
@@ -703,14 +713,15 @@ impl Graph {
         self.items.values().filter(move |i| &i.host == host)
     }
 
-    /// The part of the graph a view may show. Edges never cross profiles, so the
-    /// result is still a valid graph.
+    /// The part of the graph a view may show: the items of the allowed profiles, plus
+    /// every host. Edges never cross profiles and never touch a host, so the result is
+    /// still a valid graph.
     pub fn view(&self, filter: ProfileFilter) -> Self {
         Self {
             items: self
                 .items
                 .iter()
-                .filter(|(_, i)| filter.allows(i.profile))
+                .filter(|(_, i)| filter.admits(i))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
         }
@@ -781,6 +792,8 @@ mod tests {
         for url in [
             "/srv/git/api.git",
             "file:///srv/git/api",
+            "C:\\src\\api",
+            "c:/src/api.git",
             "./api",
             "",
             "host:",

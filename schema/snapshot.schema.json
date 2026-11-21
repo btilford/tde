@@ -305,7 +305,7 @@
         },
         "profile": {
           "$ref": "#/$defs/Profile",
-          "description": "Where its data may go."
+          "description": "Where its data may go. A host carries the profile of the source that reported\nit, but every view shows hosts whatever their profile ([`ProfileFilter::admits`])."
         },
         "state": {
           "anyOf": [
