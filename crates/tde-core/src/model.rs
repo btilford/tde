@@ -16,7 +16,7 @@
 //!   ([`ItemId::project`]), so the same repo seen on two hosts is one project, and each
 //!   clone is a [`Detail::Worktree`] child that carries its own host.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use schemars::JsonSchema;
@@ -41,6 +41,11 @@ pub enum Profile {
 impl Profile {
     /// Both profiles.
     pub const ALL: [Self; 2] = [Self::Personal, Self::Work];
+
+    /// Both profiles, as a set: the default for a host.
+    pub fn all() -> BTreeSet<Self> {
+        Self::ALL.into_iter().collect()
+    }
 
     /// The name tde shows and accepts.
     pub const fn name(self) -> &'static str {
@@ -229,6 +234,11 @@ pub enum Detail {
     Host {
         /// True for the machine tde runs on.
         local: bool,
+        /// The views that show this host. One laptop can hold both profiles, so the
+        /// default is both; a work-issued machine is `[work]` and never shows in a
+        /// personal view ([`ProfileFilter::admits`]).
+        #[serde(default = "Profile::all")]
+        profiles: BTreeSet<Profile>,
     },
     /// A projects directory.
     Root {
@@ -309,6 +319,14 @@ pub enum Detail {
 }
 
 impl Detail {
+    /// A host shown in both profiles' views.
+    pub fn host(local: bool) -> Self {
+        Self::Host {
+            local,
+            profiles: Profile::all(),
+        }
+    }
+
     /// The entity kind this detail describes.
     pub const fn kind(&self) -> EntityKind {
         match self {
@@ -338,7 +356,7 @@ pub struct Item {
     /// seen on; its clones carry their own.
     pub host: HostId,
     /// Where its data may go. A host carries the profile of the source that reported
-    /// it, but every view shows hosts whatever their profile ([`ProfileFilter::admits`]).
+    /// it; which views show the host is its `Detail::Host::profiles`, not this.
     pub profile: Profile,
     /// Live state, when the source knows one. Status is data, not hierarchy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -548,11 +566,15 @@ impl ProfileFilter {
         }
     }
 
-    /// Whether this view may show `item`. Hosts are always shown: a machine is not
-    /// work or personal data, and every view needs its hosts' state (local, loading,
-    /// down). Hosts never take part in an edge, so showing one links nothing.
-    pub const fn admits(self, item: &Item) -> bool {
-        matches!(item.detail, Detail::Host { .. }) || self.allows(item.profile)
+    /// Whether this view may show `item`. A host is shown when the view allows any
+    /// of its `profiles`: a machine is not work or personal data, and one laptop can
+    /// hold both, but a work-only machine stays out of a personal view (principle 4).
+    /// Hosts never take part in an edge, so showing one links nothing.
+    pub fn admits(self, item: &Item) -> bool {
+        match &item.detail {
+            Detail::Host { profiles, .. } => profiles.iter().any(|p| self.allows(*p)),
+            _ => self.allows(item.profile),
+        }
     }
 
     /// The items this view may show, in order.
@@ -714,7 +736,7 @@ impl Graph {
     }
 
     /// The part of the graph a view may show: the items of the allowed profiles, plus
-    /// every host. Edges never cross profiles and never touch a host, so the result is
+    /// the hosts any of them may see. Edges never cross profiles and never touch a host, so the result is
     /// still a valid graph.
     pub fn view(&self, filter: ProfileFilter) -> Self {
         Self {
@@ -869,7 +891,7 @@ mod tests {
             "host-a",
             host("host-a"),
             Profile::Personal,
-            Detail::Host { local: true },
+            Detail::host(true),
         );
         let wt = worktree("host-a", "/p", &h.id, Profile::Personal);
         let err = Graph::build([h, wt]).expect_err("host is not a parent");
@@ -903,6 +925,46 @@ mod tests {
         .child_of(&s.id);
         let err = Graph::build([s, pane]).expect_err("host mismatch");
         assert!(matches!(err, ModelError::HostMismatch { .. }), "{err}");
+    }
+
+    #[test]
+    fn a_host_shows_only_in_the_views_its_profiles_allow() {
+        let shared = Item::new(
+            ItemId::host(&host("host-a")),
+            "host-a",
+            host("host-a"),
+            Profile::Personal,
+            Detail::host(true),
+        );
+        let work_only = Item::new(
+            ItemId::host(&host("host-w")),
+            "host-w",
+            host("host-w"),
+            Profile::Work,
+            Detail::Host {
+                local: false,
+                profiles: [Profile::Work].into_iter().collect(),
+            },
+        );
+        let personal = ProfileFilter::only(Profile::Personal);
+        let work = ProfileFilter::only(Profile::Work);
+        // Premise: the shared host's item profile is personal, so a work view can only
+        // show it through `profiles`.
+        assert_eq!(shared.profile, Profile::Personal);
+        assert!(personal.admits(&shared) && work.admits(&shared));
+        assert!(work.admits(&work_only));
+        assert!(
+            !personal.admits(&work_only),
+            "work-only host in a personal view"
+        );
+        assert!(ProfileFilter::ALL.admits(&work_only));
+    }
+
+    #[test]
+    fn a_host_without_profiles_in_json_defaults_to_both() {
+        let json = r#"{"id":"host:host-a","name":"host-a","host":"host-a","profile":"personal","kind":"host","local":true}"#;
+        let item: Item = serde_json::from_str(json).expect("de");
+        assert_eq!(item.detail, Detail::host(true));
     }
 
     #[test]

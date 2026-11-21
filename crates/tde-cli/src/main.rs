@@ -12,7 +12,9 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use tde_adapters::{Adapter, Fake, LocalHost, SystemRunner};
 use tde_core::theme::Layer;
-use tde_core::{Config, EntityKind, Graph, IconSet, Palette, Profile, ProfileFilter, State, Theme};
+use tde_core::{
+    Config, Detail, EntityKind, Graph, IconSet, Item, Palette, Profile, ProfileFilter, State, Theme,
+};
 use tde_proto::Snapshot;
 
 #[derive(Debug, Parser)]
@@ -199,12 +201,22 @@ fn render_snapshot(snapshot: &Snapshot) -> String {
             item.kind().name(),
             state,
             item.host,
-            item.profile.name(),
+            profile_label(item),
             item.name,
             item.id
         );
     }
     out
+}
+
+/// The profile column: an item's own profile, or for a host the views that show it
+/// (`both` for a machine that holds both profiles).
+fn profile_label(item: &Item) -> &'static str {
+    match &item.detail {
+        Detail::Host { profiles, .. } if profiles.len() > 1 => "both",
+        Detail::Host { profiles, .. } => profiles.first().map_or("none", |p| p.name()),
+        _ => item.profile.name(),
+    }
 }
 
 fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {

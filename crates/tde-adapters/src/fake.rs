@@ -111,7 +111,7 @@ impl Builder {
                 name,
                 h,
                 Profile::Personal,
-                Detail::Host { local },
+                Detail::host(local),
             )
             .with_state(state),
         )

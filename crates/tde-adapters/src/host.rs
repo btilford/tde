@@ -60,7 +60,7 @@ impl<R: Runner> Adapter for LocalHost<R> {
             host.to_string(),
             host,
             self.profile,
-            Detail::Host { local: true },
+            Detail::host(true),
         )])
     }
 }
@@ -81,7 +81,7 @@ mod tests {
         assert_eq!(h.id.as_str(), "host:host-a");
         assert_eq!(h.host.as_str(), "host-a");
         assert_eq!(h.profile, Profile::Personal);
-        assert_eq!(h.detail, Detail::Host { local: true });
+        assert_eq!(h.detail, Detail::host(true));
     }
 
     #[test]

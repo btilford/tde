@@ -17,6 +17,18 @@
             "local": {
               "description": "True for the machine tde runs on.",
               "type": "boolean"
+            },
+            "profiles": {
+              "default": [
+                "personal",
+                "work"
+              ],
+              "description": "The views that show this host. One laptop can hold both profiles, so the\ndefault is both; a work-issued machine is `[work]` and never shows in a\npersonal view ([`ProfileFilter::admits`]).",
+              "items": {
+                "$ref": "#/$defs/Profile"
+              },
+              "type": "array",
+              "uniqueItems": true
             }
           },
           "required": [
@@ -305,7 +317,7 @@
         },
         "profile": {
           "$ref": "#/$defs/Profile",
-          "description": "Where its data may go. A host carries the profile of the source that reported\nit, but every view shows hosts whatever their profile ([`ProfileFilter::admits`])."
+          "description": "Where its data may go. A host carries the profile of the source that reported\nit; which views show the host is its `Detail::Host::profiles`, not this."
         },
         "state": {
           "anyOf": [

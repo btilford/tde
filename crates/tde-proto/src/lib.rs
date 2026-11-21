@@ -92,7 +92,7 @@ mod tests {
             "host-a",
             h,
             Profile::Personal,
-            Detail::Host { local: true },
+            Detail::host(true),
         )]);
         let json = serde_json::to_string(&s).expect("ser");
         assert_eq!(serde_json::from_str::<Snapshot>(&json).expect("de"), s);
