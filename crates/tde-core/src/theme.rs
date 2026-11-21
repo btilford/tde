@@ -303,12 +303,13 @@ impl Default for Theme {
     /// palettes, which would make the selected row's fill invisible. `text.muted` is
     /// white (ANSI 7), which most palettes set dimmer than the foreground, and reads
     /// 7.5:1 on the blue fill under xterm. `status.idle` follows the foreground so its
-    /// glyph does not vanish into the fill.
+    /// glyph does not vanish into the fill. Status colors follow decision 50: blocked
+    /// and error share red and differ by glyph, working is yellow, done is green.
     fn default() -> Self {
         Self {
-            status_blocked: Color::Ansi(3),
+            status_blocked: Color::Ansi(1),
             status_done: Color::Ansi(2),
-            status_working: Color::Ansi(6),
+            status_working: Color::Ansi(3),
             status_idle: Color::Default,
             status_error: Color::Ansi(1),
             status_quiet: Color::Ansi(8),

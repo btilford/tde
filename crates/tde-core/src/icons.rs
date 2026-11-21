@@ -84,7 +84,7 @@ impl IconSet {
         use State as S;
         match self {
             Self::Nerd => match state {
-                S::Blocked => "\u{f128}", // nf-fa-question
+                S::Blocked => "\u{f256}", // nf-fa-hand_paper_o (decision 47)
                 S::Done => "\u{f00c}",    // nf-fa-check
                 S::Working => "\u{f110}", // nf-fa-spinner
                 S::Idle => "\u{f10c}",    // nf-fa-circle_o
