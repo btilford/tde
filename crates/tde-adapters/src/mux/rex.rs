@@ -17,7 +17,7 @@
 use serde_json::Value;
 use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
 
-use super::{Env, Ids, Mux, NewSession, check_name, json_list, json_str};
+use super::{Env, Ids, Mux, NewSession, Warnings, check_name, json_list, json_str};
 use crate::{Adapter, AdapterError, Runner};
 
 /// The block type whose blocks are terminals, with a `process` method.
@@ -38,6 +38,7 @@ pub struct Rex<R> {
     profile: Profile,
     env: Env,
     server: Option<String>,
+    warnings: Warnings,
 }
 
 impl<R: Runner> Rex<R> {
@@ -49,6 +50,7 @@ impl<R: Runner> Rex<R> {
             profile,
             env,
             server: None,
+            warnings: Warnings::default(),
         }
     }
 
@@ -228,13 +230,17 @@ impl<R: Runner + Sync> Adapter for Rex<R> {
         let mut terminals = Vec::new();
         for id in &ids {
             // A session that cannot be listed (it ended between the two calls) keeps
-            // its row without windows rather than failing the whole snapshot.
+            // its row without windows rather than failing the whole snapshot; the
+            // error goes to `warnings`.
             let mut found = Vec::new();
             let mut blocks = Vec::new();
-            if self.windows(id, &mut found, &mut blocks).is_ok() {
-                let base = items.len();
-                terminals.extend(blocks.into_iter().map(|(i, b)| (base + i, b)));
-                items.append(&mut found);
+            match self.windows(id, &mut found, &mut blocks) {
+                Ok(()) => {
+                    let base = items.len();
+                    terminals.extend(blocks.into_iter().map(|(i, b)| (base + i, b)));
+                    items.append(&mut found);
+                }
+                Err(e) => self.warnings.push(e),
             }
         }
         self.fill_processes(&mut items, &terminals);
@@ -245,6 +251,10 @@ impl<R: Runner + Sync> Adapter for Rex<R> {
 impl<R: Runner + Sync> Mux for Rex<R> {
     fn kind(&self) -> MuxKind {
         MuxKind::Rex
+    }
+
+    fn warnings(&self) -> Vec<AdapterError> {
+        self.warnings.take()
     }
 
     fn current(&self) -> Result<Option<ItemId>, AdapterError> {
@@ -454,7 +464,12 @@ mod tests {
                 "rex block call -b block:01a2-0211 process",
                 CommandOutput::ok(NVIM),
             );
-        let items = rex(r, Env::default()).snapshot().expect("snapshot");
+        let x = rex(r, Env::default());
+        let items = x.snapshot().expect("snapshot");
+        let warnings = x.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(matches!(warnings[0], AdapterError::Failed { .. }));
+        assert!(x.warnings().is_empty(), "draining");
         let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(
             ids,

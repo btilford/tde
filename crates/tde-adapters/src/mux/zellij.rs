@@ -9,7 +9,9 @@ use std::collections::BTreeSet;
 
 use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
 
-use super::{Env, Ids, Mux, NewSession, check_name, json_bool, json_list, json_str, json_u64};
+use super::{
+    Env, Ids, Mux, NewSession, Warnings, check_name, json_bool, json_list, json_str, json_u64,
+};
 use crate::{Adapter, AdapterError, Runner};
 
 /// zellij on one host.
@@ -19,6 +21,7 @@ pub struct Zellij<R> {
     ids: Ids,
     profile: Profile,
     env: Env,
+    warnings: Warnings,
 }
 
 impl<R: Runner> Zellij<R> {
@@ -29,6 +32,7 @@ impl<R: Runner> Zellij<R> {
             ids: Ids::new(host, MuxKind::Zellij),
             profile,
             env,
+            warnings: Warnings::default(),
         }
     }
 
@@ -131,10 +135,12 @@ impl<R: Runner> Adapter for Zellij<R> {
             .collect();
         for (name, _) in &sessions {
             // A session that cannot be listed (it ended between the two calls) keeps
-            // its row without tabs rather than failing the whole snapshot.
+            // its row without tabs rather than failing the whole snapshot; the
+            // error goes to `warnings`.
             let mut found = Vec::new();
-            if self.panes(name, &mut found).is_ok() {
-                items.append(&mut found);
+            match self.panes(name, &mut found) {
+                Ok(()) => items.append(&mut found),
+                Err(e) => self.warnings.push(e),
             }
         }
         Ok(items)
@@ -144,6 +150,10 @@ impl<R: Runner> Adapter for Zellij<R> {
 impl<R: Runner> Mux for Zellij<R> {
     fn kind(&self) -> MuxKind {
         MuxKind::Zellij
+    }
+
+    fn warnings(&self) -> Vec<AdapterError> {
+        self.warnings.take()
     }
 
     fn current(&self) -> Result<Option<ItemId>, AdapterError> {
@@ -360,8 +370,16 @@ old [Created 3days ago] (EXITED - attach to resurrect)
                 "zellij --session=notes action list-panes --json",
                 CommandOutput::ok("[]"),
             );
-        let items = zellij(r, Env::default()).snapshot().expect("snapshot");
+        let z = zellij(r, Env::default());
+        let items = z.snapshot().expect("snapshot");
         assert_eq!(items.len(), 2, "both sessions, no tabs");
+        let warnings = z.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].to_string().contains("api not found"),
+            "{}",
+            warnings[0]
+        );
     }
 
     #[test]

@@ -155,6 +155,35 @@ pub trait Mux: Adapter {
 
     /// Kill a session.
     fn kill(&self, session: &ItemId) -> Result<(), AdapterError>;
+
+    /// What the last [`Adapter::snapshot`] skipped past rather than failed on, for
+    /// example a session that could not be listed. Draining: a second call returns
+    /// nothing until the next snapshot.
+    fn warnings(&self) -> Vec<AdapterError> {
+        Vec::new()
+    }
+}
+
+/// The errors an adapter skips past during a snapshot, kept for [`Mux::warnings`].
+#[derive(Debug, Default)]
+pub(crate) struct Warnings(std::sync::Mutex<Vec<AdapterError>>);
+
+impl Warnings {
+    pub(crate) fn push(&self, e: AdapterError) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(e);
+    }
+
+    pub(crate) fn take(&self) -> Vec<AdapterError> {
+        std::mem::take(
+            &mut *self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
 }
 
 /// The adapter for `kind` on the local host, boxed so a caller holds whichever

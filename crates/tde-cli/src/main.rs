@@ -475,6 +475,9 @@ fn local_items(config: &Config) -> Result<(Vec<Item>, Option<ItemId>)> {
         Ok(found) => items.extend(found),
         Err(e) => warn(&e),
     }
+    for e in mux.warnings() {
+        warn(&e);
+    }
     let current = mux.current().unwrap_or_else(|e| {
         warn(&e);
         None

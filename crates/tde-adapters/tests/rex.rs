@@ -17,13 +17,55 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use tde_adapters::mux::{Env, Mux, NewSession, Rex};
-use tde_adapters::{Adapter, SystemRunner};
+use tde_adapters::{Adapter, CommandOutput, Runner};
 use tde_core::{Detail, EntityKind, Graph, HostId, Item, Profile};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-/// Variables that would point a `rex` command at the user's own server or client.
-const REX_VARS: [&str; 4] = ["REX_SESSION", "REX_BLOCK", "REX_SERVER", "REX_CLIENT"];
+/// Variables that would point a command at the user's own multiplexer: Rex's
+/// session, block, server and client, and tmux's and zellij's. Stripped from the
+/// server and from every command the adapter runs, so nothing here inherits the
+/// session the tests were started from.
+const MUX_VARS: [&str; 10] = [
+    "REX_SESSION",
+    "REX_BLOCK",
+    "REX_SERVER",
+    "REX_CLIENT",
+    "TMUX",
+    "TMUX_PANE",
+    "TMUX_TMPDIR",
+    "ZELLIJ",
+    "ZELLIJ_SESSION_NAME",
+    "ZELLIJ_PANE_ID",
+];
+
+/// A command with [`MUX_VARS`] removed.
+fn clean(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    for v in MUX_VARS {
+        cmd.env_remove(v);
+    }
+    cmd
+}
+
+/// Runs real processes, like `SystemRunner`, without [`MUX_VARS`].
+#[derive(Debug, Clone, Copy)]
+struct CleanRunner;
+
+impl Runner for CleanRunner {
+    fn run(&self, program: &str, args: &[&str]) -> std::io::Result<CommandOutput> {
+        let out = clean(program).args(args).output()?;
+        Ok(CommandOutput {
+            code: out.status.code(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
+    }
+
+    fn read(&self, path: &str) -> std::io::Result<String> {
+        std::fs::read_to_string(path)
+    }
+}
 
 /// A private Rex server, stopped and removed on drop.
 struct Server {
@@ -35,7 +77,7 @@ struct Server {
 impl Server {
     /// A fresh, empty server, or `None` when rex is not installed.
     fn start() -> Option<Self> {
-        if Command::new("rex").arg("version").output().is_err() {
+        if clean("rex").arg("version").output().is_err() {
             assert!(
                 std::env::var_os("TDE_REQUIRE_REX").is_none(),
                 "TDE_REQUIRE_REX is set but rex is not on PATH"
@@ -53,7 +95,7 @@ impl Server {
         std::fs::write(dir.join("init.lua"), "").expect("empty config");
         let socket = dir.join("rex.sock");
         let address = format!("unix://{}", socket.display());
-        let mut cmd = Command::new("rex");
+        let mut cmd = clean("rex");
         cmd.args(["server", "run", "--listen", &address, "--restore=false"])
             .arg("--state-dir")
             .arg(dir.join("state"))
@@ -61,9 +103,6 @@ impl Server {
             .arg(dir.join("init.lua"))
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        for v in REX_VARS {
-            cmd.env_remove(v);
-        }
         let child = cmd.spawn().expect("start rex server");
         let server = Self {
             child,
@@ -78,7 +117,7 @@ impl Server {
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             if socket.exists()
-                && Command::new("rex")
+                && clean("rex")
                     .args(["--autostart=false", "-S", &self.address, "ls", "-q"])
                     .output()
                     .is_ok_and(|o| o.status.success())
@@ -90,9 +129,9 @@ impl Server {
         panic!("private rex server did not come up at {}", self.address);
     }
 
-    fn adapter(&self) -> Rex<SystemRunner> {
+    fn adapter(&self) -> Rex<CleanRunner> {
         Rex::new(
-            SystemRunner,
+            CleanRunner,
             HostId::new("host-a"),
             Profile::Personal,
             Env::default(),
