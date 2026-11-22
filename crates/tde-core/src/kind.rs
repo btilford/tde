@@ -1,12 +1,13 @@
 //! Entity kinds and states.
 //!
-//! Only the names live here: the entity model itself is story tde-entity-model-adapters.
-//! Icons and theme colors are keyed on these, so the lists are the single source.
+//! Only the names live here; the entity model itself is in [`crate::model`]. Icons and
+//! theme colors are keyed on these, so the lists are the single source.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Every kind of entity tde shows (epic "Model").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EntityKind {
     /// A machine tde reaches, local or remote.
@@ -27,13 +28,15 @@ pub enum EntityKind {
     Pane,
     /// A coding agent.
     Agent,
+    /// A saved agent conversation that can be resumed.
+    Conversation,
     /// A bookmark to any other entity.
     Bookmark,
 }
 
 impl EntityKind {
     /// All kinds, in display order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Host,
         Self::Root,
         Self::Project,
@@ -43,6 +46,7 @@ impl EntityKind {
         Self::Window,
         Self::Pane,
         Self::Agent,
+        Self::Conversation,
         Self::Bookmark,
     ];
 
@@ -58,6 +62,7 @@ impl EntityKind {
             Self::Window => "window",
             Self::Pane => "pane",
             Self::Agent => "agent",
+            Self::Conversation => "conversation",
             Self::Bookmark => "bookmark",
         }
     }
@@ -65,7 +70,7 @@ impl EntityKind {
 
 /// The state of an entity (decision 39). Each has its own glyph; color is a second
 /// cue, never the only one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     /// Waiting on the user.

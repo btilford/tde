@@ -10,8 +10,12 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
+use tde_adapters::{Adapter, Fake, LocalHost, SystemRunner};
 use tde_core::theme::Layer;
-use tde_core::{Config, EntityKind, IconSet, Palette, State, Theme};
+use tde_core::{
+    Config, Detail, EntityKind, Graph, IconSet, Item, Palette, Profile, ProfileFilter, State, Theme,
+};
+use tde_proto::Snapshot;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -46,8 +50,8 @@ enum Command {
     Keys,
     /// Show the theme, or lint it with --check.
     Theme(ThemeArgs),
-    /// Save or restore a snapshot.
-    Snapshot,
+    /// Print every local item: hosts, projects, sessions, agents, bookmarks.
+    Snapshot(SnapshotArgs),
     /// Inspect the config file.
     #[command(subcommand)]
     Config(ConfigCommand),
@@ -62,6 +66,37 @@ struct ThemeArgs {
     /// from the config, then the xterm palette.
     #[arg(long, value_name = "PATH")]
     palette: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct SnapshotArgs {
+    /// Print the snapshot as JSON (the tde-proto wire format).
+    #[arg(long)]
+    json: bool,
+    /// Print the JSON Schema of the wire format instead.
+    #[arg(long, conflicts_with_all = ["json", "fake", "profile"])]
+    schema: bool,
+    /// Report the built-in sample data instead of this machine.
+    #[arg(long)]
+    fake: bool,
+    /// Show only items of this profile.
+    #[arg(long, value_enum)]
+    profile: Option<ProfileArg>,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum ProfileArg {
+    Personal,
+    Work,
+}
+
+impl From<ProfileArg> for Profile {
+    fn from(p: ProfileArg) -> Self {
+        match p {
+            ProfileArg::Personal => Self::Personal,
+            ProfileArg::Work => Self::Work,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -101,7 +136,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Host => not_implemented("host"),
         Command::Bookmark => not_implemented("bookmark"),
         Command::Keys => not_implemented("keys"),
-        Command::Snapshot => not_implemented("snapshot"),
+        Command::Snapshot(ref args) => snapshot(args),
         Command::Theme(ref args) => theme(&config_path()?, args),
         Command::Config(ConfigCommand::Schema) => {
             emit(&format!(
@@ -126,6 +161,62 @@ fn run(cli: Cli) -> Result<ExitCode> {
 fn not_implemented(name: &str) -> Result<ExitCode> {
     eprintln!("tde {name}: not implemented yet");
     Ok(ExitCode::FAILURE)
+}
+
+fn snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
+    if args.schema {
+        emit(&format!(
+            "{}\n",
+            serde_json::to_string_pretty(&Snapshot::schema())?
+        ))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    // No mux or project adapters yet (stories tde-mux-adapters, tde-project-sources):
+    // this machine reports only itself. Its profile becomes per-source config then.
+    let items = if args.fake {
+        Fake::mockup().snapshot()?
+    } else {
+        LocalHost::new(SystemRunner, Profile::Personal).snapshot()?
+    };
+    let graph = Graph::build(items)?;
+    let filter = args
+        .profile
+        .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
+    let snapshot = Snapshot::new(graph.view(filter).into_items());
+    if args.json {
+        emit(&format!("{}\n", serde_json::to_string_pretty(&snapshot)?))?;
+    } else {
+        emit(&render_snapshot(&snapshot))?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn render_snapshot(snapshot: &Snapshot) -> String {
+    let mut out = String::new();
+    for item in &snapshot.items {
+        let state = item.state.map_or("-", State::name);
+        let _ = writeln!(
+            out,
+            "{:<12} {:<8} {:<8} {:<8} {}  {}",
+            item.kind().name(),
+            state,
+            item.host,
+            profile_label(item),
+            item.name,
+            item.id
+        );
+    }
+    out
+}
+
+/// The profile column: an item's own profile, or for a host the views that show it
+/// (`both` for a machine that holds both profiles).
+fn profile_label(item: &Item) -> &'static str {
+    match &item.detail {
+        Detail::Host { profiles, .. } if profiles.len() > 1 => "both",
+        Detail::Host { profiles, .. } => profiles.first().map_or("none", |p| p.name()),
+        _ => item.profile.name(),
+    }
 }
 
 fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
