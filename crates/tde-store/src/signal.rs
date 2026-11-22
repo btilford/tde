@@ -140,9 +140,9 @@ pub fn from_hook(agent: &str, event: &str, payload: &Value) -> Option<Hooked> {
 fn claude(event: &str, p: &Value) -> Option<Signal> {
     Some(match event {
         "SessionStart" => Signal::SessionStart,
-        // PostToolUse runs after every tool call, so it also leaves "blocked" once a
-        // permission prompt is answered.
-        "UserPromptSubmit" | "PostToolUse" => Signal::Working,
+        // Not PostToolUse: it fires on every tool call with the tool's full output.
+        // An answered permission prompt therefore shows blocked until the turn ends.
+        "UserPromptSubmit" => Signal::Working,
         "PermissionRequest" => Signal::Blocked {
             kind: BlockKind::Approval,
             message: text(p, &["tool_name"]).or_else(|| text(p, &["message"])),
@@ -310,6 +310,7 @@ mod tests {
             })
         ));
         assert_eq!(sig("claude", "PreToolUse", &p), None);
+        assert_eq!(sig("claude", "PostToolUse", &p), None, "too heavy to hook");
     }
 
     #[test]

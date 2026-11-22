@@ -166,6 +166,14 @@ impl Statuses {
         events.sort_by_key(|e| e.at);
         let mut by_key: BTreeMap<String, Status> = BTreeMap::new();
         for e in events {
+            // "Viewed" marks an agent that exists; it never starts one, and the tool
+            // that sent it (a tmux focus hook, the portal) is not the agent.
+            if e.signal == Signal::Viewed {
+                if let Some(s) = by_key.get_mut(&e.key()) {
+                    s.apply(&e.signal, e.at);
+                }
+                continue;
+            }
             let s = by_key.entry(e.key()).or_insert_with(|| Status::new(e));
             if e.source == Source::Rex {
                 s.from_rex = true;
@@ -219,6 +227,15 @@ impl Statuses {
     pub fn agent_id(host: &HostId, key: &str, status: &Status) -> ItemId {
         let key = status.pane.key().unwrap_or_else(|| key.to_owned());
         ItemId::on_host(EntityKind::Agent, host, &key)
+    }
+
+    /// The status key of an agent item id on `host`, the inverse of
+    /// [`Statuses::agent_id`]: `agent:<host>:<key>` gives `<key>`.
+    pub fn key_of<'a>(host: &HostId, id: &'a ItemId) -> Option<&'a str> {
+        id.as_str()
+            .strip_prefix("agent:")?
+            .strip_prefix(host.as_str())?
+            .strip_prefix(':')
     }
 
     /// The agent ids whose result the user has seen, for `Portal::with_viewed`.
@@ -326,6 +343,32 @@ mod tests {
             ev(3, Signal::Done),
         ]);
         assert!(st.viewed(&host).is_empty());
+    }
+
+    #[test]
+    fn a_viewed_event_marks_but_never_creates_or_renames() {
+        let mut v = ev(1, Signal::Viewed);
+        v.agent = "tmux".into();
+        let st = Statuses::fold(std::slice::from_ref(&v));
+        assert!(st.is_empty(), "no agent in that pane");
+        let st = Statuses::fold(&[ev(0, Signal::Done), v]);
+        let s = st.get("tmux:%1").expect("status");
+        assert!(s.viewed);
+        assert_eq!(s.agent, "claude");
+    }
+
+    #[test]
+    fn agent_ids_map_back_to_keys() {
+        let host = HostId::new("host-a");
+        let st = Statuses::fold(&[ev(0, Signal::Done)]);
+        let s = st.get("tmux:%1").expect("status");
+        let id = Statuses::agent_id(&host, "tmux:%1", s);
+        assert_eq!(Statuses::key_of(&host, &id), Some("tmux:%1"));
+        assert_eq!(Statuses::key_of(&HostId::new("host-b"), &id), None);
+        assert_eq!(
+            Statuses::key_of(&host, &ItemId::new("session:host-a:x")),
+            None
+        );
     }
 
     #[test]

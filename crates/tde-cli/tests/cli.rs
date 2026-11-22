@@ -618,13 +618,56 @@ fn setup_claude_merges_reports_and_uninstalls_in_a_scratch_home() {
     assert!(o.status.success(), "{}", stderr(&o));
     let merged = fs::read_to_string(&settings).expect("read");
     assert!(merged.contains("atuin hook claude-code") && merged.contains("tde hook claude Stop"));
-    assert!(home.join(".claude/settings.json.tde-backup").exists());
+    let backups = || {
+        fs::read_dir(home.join(".claude"))
+            .expect("dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("settings.json.tde-backup-"))
+            .count()
+    };
+    assert_eq!(backups(), 1);
     let o = tde(&["setup", "claude", "--home", h, "--status"]);
     assert!(o.status.success(), "{}", stdout(&o));
     assert!(stdout(&o).contains("installed"));
     let o = tde(&["setup", "claude", "--home", h, "--uninstall"]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(fs::read_to_string(&settings).expect("read"), original);
+    assert_eq!(backups(), 2, "the first backup is never overwritten");
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_writes_through_a_symlink_and_keeps_the_mode() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let home = scratch("setup-symlink");
+    let real = home.join("dotfiles/settings.json");
+    fs::create_dir_all(real.parent().expect("parent")).expect("mkdir");
+    fs::write(&real, "{}\n").expect("write");
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).expect("chmod");
+    fs::create_dir_all(home.join(".claude")).expect("mkdir");
+    let link = home.join(".claude/settings.json");
+    symlink(&real, &link).expect("symlink");
+
+    let o = tde(&["setup", "claude", "--home", home.to_str().expect("utf-8")]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("is a symlink"), "{}", stdout(&o));
+    let meta = fs::symlink_metadata(&link).expect("meta");
+    assert!(meta.file_type().is_symlink(), "the link survives");
+    assert!(
+        fs::read_to_string(&real)
+            .expect("read")
+            .contains("tde hook claude Stop")
+    );
+    let mode = fs::metadata(&real).expect("meta").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert!(
+        !fs::read_dir(home.join("dotfiles"))
+            .expect("dir")
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().contains("tde-backup")),
+        "backups stay next to the link, out of the dotfiles repo"
+    );
 }
 
 #[test]
@@ -710,6 +753,35 @@ fn setup_plugins_install_and_never_remove_a_foreign_file() {
     );
     assert!(!tde(&["setup", "pi", "--home", h]).status.success());
     assert_eq!(fs::read_to_string(&pi).expect("read"), "my own extension\n");
+}
+
+#[test]
+fn tmux_init_marks_the_focused_pane_viewed() {
+    let o = tde(&["shell", "init", "tmux"]);
+    assert!(o.status.success());
+    let s = stdout(&o);
+    assert!(
+        s.contains("pane-focus-in") && s.contains("tde hook tmux viewed"),
+        "{s}"
+    );
+
+    // The event it sends marks a done agent in that pane, and only that one.
+    let dir = scratch("tmux-viewed");
+    let state = dir.to_str().expect("utf-8");
+    for (agent, event, pane) in [
+        ("claude", "Stop", "%1"),
+        ("tmux", "viewed", "%1"),
+        ("tmux", "viewed", "%2"),
+    ] {
+        let o = tde_piped(
+            &["hook", agent, event],
+            "{}",
+            &[("TDE_STATE_DIR", state), ("TMUX_PANE", pane)],
+        );
+        assert!(o.status.success(), "{}", stderr(&o));
+    }
+    let log = read_events(&dir);
+    assert_eq!(log.matches(r#""type":"viewed""#).count(), 2, "{log}");
 }
 
 #[test]

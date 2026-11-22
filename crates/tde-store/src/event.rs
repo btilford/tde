@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::signal::Signal;
 
+/// How many days of events the log keeps. The portal reads the last week.
+pub const KEEP_DAYS: i64 = 14;
+
 /// The log could not be read or written.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -142,6 +145,51 @@ pub struct Event {
 }
 
 impl Event {
+    /// A "the user looked at it" event for the status under `key` (see
+    /// [`crate::Statuses::key_of`]), from `by` (for example `portal` or `tmux`).
+    pub fn viewed(key: &str, by: &str, at: i64) -> Self {
+        let (pane, session) = match key.split_once(':') {
+            Some(("tmux", id)) => (
+                Panes {
+                    tmux: Some(id.to_owned()),
+                    ..Panes::default()
+                },
+                None,
+            ),
+            Some(("zellij", id)) => (
+                Panes {
+                    zellij: Some(id.to_owned()),
+                    ..Panes::default()
+                },
+                None,
+            ),
+            Some(("rex", id)) => (
+                Panes {
+                    rex: Some(id.to_owned()),
+                    ..Panes::default()
+                },
+                None,
+            ),
+            Some((_, session)) => (Panes::default(), Some(session.to_owned())),
+            None => (Panes::default(), None),
+        };
+        // A session key is `<agent>:<session>`, so the event must carry that agent.
+        let agent = match key.split_once(':') {
+            Some((a, _)) if pane.is_empty() => a.to_owned(),
+            _ => by.to_owned(),
+        };
+        Self {
+            at,
+            agent,
+            event: "viewed".into(),
+            session,
+            pane,
+            cwd: None,
+            signal: Signal::Viewed,
+            source: Source::Hook,
+        }
+    }
+
     /// The key a status is tracked under: the pane when the hook knows it, else the
     /// agent's session. Hermes is always keyed on its session, since its hooks never
     /// see a pane (see [`crate::hermes`]).
@@ -193,21 +241,55 @@ impl EventLog {
         &self.dir
     }
 
-    /// Append one event to the file of its day.
+    /// Append one event to the file of its day. The directory is owner-only (0700)
+    /// and each file 0600: the log names projects and what agents are blocked on.
+    /// The first event of a new day prunes day files older than [`KEEP_DAYS`].
     pub fn append(&self, event: &Event) -> Result<(), StoreError> {
-        fs::create_dir_all(&self.dir).map_err(io_err(&self.dir))?;
+        let mut dir = fs::DirBuilder::new();
+        dir.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            dir.mode(0o700);
+        }
+        dir.create(&self.dir).map_err(io_err(&self.dir))?;
         let path = self.dir.join(format!("{}.jsonl", utc_date(event.at)));
         let mut line = serde_json::to_string(event).map_err(|e| StoreError::Io {
             path: path.clone(),
             source: e.into(),
         })?;
         line.push('\n');
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(io_err(&path))?;
-        f.write_all(line.as_bytes()).map_err(io_err(&path))
+        let new_day = !path.exists();
+        let mut opts = OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&path).map_err(io_err(&path))?;
+        f.write_all(line.as_bytes()).map_err(io_err(&path))?;
+        if new_day {
+            self.prune(event.at, KEEP_DAYS)?;
+        }
+        Ok(())
+    }
+
+    /// Delete day files more than `keep` days before `now`'s day.
+    pub fn prune(&self, now: i64, keep: i64) -> Result<(), StoreError> {
+        let cutoff = format!("{}.jsonl", utc_date(now - keep * 86_400));
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return Ok(());
+        };
+        for e in entries.filter_map(Result::ok) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // Day files only: YYYY-MM-DD.jsonl sorts by date.
+            if name.len() == cutoff.len() && name.ends_with(".jsonl") && name < cutoff {
+                let p = e.path();
+                fs::remove_file(&p).map_err(io_err(&p))?;
+            }
+        }
+        Ok(())
     }
 
     /// Every event of the last `days` day files, oldest first. A missing directory is
@@ -266,6 +348,32 @@ mod tests {
     }
 
     #[test]
+    fn a_new_day_prunes_old_files_and_the_log_is_owner_only() {
+        let dir = scratch("prune");
+        let log = EventLog::new(&dir);
+        let day = 86_400;
+        let t0 = 1_795_262_400; // 2026-11-21
+        log.append(&ev(t0 - 20 * day, Signal::Done)).expect("old");
+        fs::write(log.dir().join("notes.txt"), "kept").expect("write");
+        log.append(&ev(t0 - 3 * day, Signal::Done)).expect("recent");
+        log.append(&ev(t0, Signal::Done)).expect("today");
+        let mut names: Vec<String> = fs::read_dir(log.dir())
+            .expect("dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["2026-11-18.jsonl", "2026-11-21.jsonl", "notes.txt"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = |p: &Path| fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+            assert_eq!(mode(&log.dir().join("2026-11-21.jsonl")), 0o600);
+            assert_eq!(mode(log.dir()), 0o700);
+        }
+    }
+
+    #[test]
     fn utc_dates() {
         assert_eq!(utc_date(0), "1970-01-01");
         assert_eq!(utc_date(951_782_400), "2000-02-29");
@@ -285,6 +393,19 @@ mod tests {
         assert_eq!(p.zellij, None, "empty counts as unset");
         assert_eq!(p.key().as_deref(), Some("tmux:%7"));
         assert!(Panes::from_env(|_| None).is_empty());
+    }
+
+    #[test]
+    fn viewed_events_land_on_the_key_they_name() {
+        for key in [
+            "tmux:%3",
+            "zellij:7",
+            "rex:block:1",
+            "hermes:local-1",
+            "pi:abc",
+        ] {
+            assert_eq!(Event::viewed(key, "portal", 0).key(), key);
+        }
     }
 
     #[test]

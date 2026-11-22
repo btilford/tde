@@ -39,11 +39,12 @@ fn record(args: &HookArgs) -> anyhow::Result<()> {
     if args.agent == "rex" {
         return rex_stream(&log);
     }
-    let mut text = String::new();
     // A hook always pipes a payload; at a terminal there is none to wait for.
-    if !io::stdin().is_terminal() {
-        io::stdin().read_to_string(&mut text)?;
-    }
+    let text = if io::stdin().is_terminal() {
+        String::new()
+    } else {
+        read_capped(io::stdin().lock())?
+    };
     record_one(
         &log,
         &args.agent,
@@ -52,6 +53,22 @@ fn record(args: &HookArgs) -> anyhow::Result<()> {
         Panes::from_env(|k| std::env::var(k).ok()),
         unix_now(),
     )
+}
+
+/// The largest payload tde parses. Status needs a few small fields; anything bigger
+/// is some event's full tool output or history, so it is read no further and the
+/// event is decoded from its name alone.
+const PAYLOAD_MAX: u64 = 1 << 20;
+
+/// Up to [`PAYLOAD_MAX`] bytes of `r`. Over the cap: empty, so nothing past it is
+/// parsed. The rest is left unread; the agent sees a closed pipe, which hooks ignore.
+fn read_capped(r: impl io::Read) -> io::Result<String> {
+    let mut buf = Vec::new();
+    r.take(PAYLOAD_MAX + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > PAYLOAD_MAX {
+        return Ok(String::new());
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 /// Decode and append one event. An event tde ignores writes nothing and is not an
@@ -101,6 +118,20 @@ mod tests {
     use tde_store::Signal;
 
     use super::*;
+
+    #[test]
+    fn payloads_over_the_cap_are_not_parsed() {
+        let small = br#"{"session_id":"s"}"#;
+        assert_eq!(
+            read_capped(&small[..]).expect("read"),
+            r#"{"session_id":"s"}"#
+        );
+        let max = usize::try_from(PAYLOAD_MAX).expect("fits");
+        let exact = vec![b' '; max];
+        assert_eq!(read_capped(&exact[..]).expect("read").len(), max);
+        let big = vec![b' '; max + 10];
+        assert!(read_capped(&big[..]).expect("read").is_empty());
+    }
 
     #[test]
     fn hermes_events_drop_the_gateway_pane_and_ignored_events_write_nothing() {

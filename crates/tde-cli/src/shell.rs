@@ -1,4 +1,5 @@
-//! `tde shell init <shell>`: hooks for command start, end and exit code (decision 25).
+//! `tde shell init <shell>`: hooks for command start, end and exit code (decision 25),
+//! and for tmux, the focus hook that marks an agent's result as seen (decision 26).
 //! tde prints them; it never edits an rc file. Add `eval "$(tde shell init zsh)"`
 //! (or the bash or fish form) to your own rc.
 //!
@@ -16,6 +17,8 @@ pub enum Shell {
     Bash,
     /// fish, through the fish_preexec and fish_postexec events.
     Fish,
+    /// tmux: focusing a pane marks its agent's result as seen (decision 26).
+    Tmux,
 }
 
 const ZSH: &str = r#"# tde shell hooks (zsh): eval "$(tde shell init zsh)"
@@ -57,11 +60,19 @@ function _tde_postexec --on-event fish_postexec
 end
 "#;
 
+const TMUX: &str = r#"# tde (tmux): focusing a pane marks its agent's finished result as seen.
+#   tde shell init tmux > ~/.config/tmux/tde.conf
+#   then, in your tmux.conf:  source-file -q ~/.config/tmux/tde.conf
+set -g focus-events on
+set-hook -ga pane-focus-in 'run-shell -b "TMUX_PANE=#{pane_id} tde hook tmux viewed </dev/null >/dev/null 2>&1"'
+"#;
+
 /// The hook script for `shell`.
 pub const fn init(shell: Shell) -> &'static str {
     match shell {
         Shell::Zsh => ZSH,
         Shell::Bash => BASH,
         Shell::Fish => FISH,
+        Shell::Tmux => TMUX,
     }
 }

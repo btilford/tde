@@ -524,9 +524,18 @@ fn unix_now() -> i64 {
 /// The agents on `host` whose done result the user has seen, from the last week of
 /// the event log (decision 26), keyed by agent item id.
 fn viewed_agents(host: &tde_core::HostId) -> Result<HashSet<tde_core::ItemId>> {
-    let log = tde_store::EventLog::new(&tde_store::state_dir()?);
-    let events = log.read_recent(7).context("reading the event log")?;
-    Ok(tde_store::Statuses::fold(&events).viewed(host))
+    let dir = tde_store::state_dir()?;
+    let events = tde_store::EventLog::new(&dir)
+        .read_recent(7)
+        .context("reading the event log")?;
+    let mut statuses = tde_store::Statuses::fold(&events);
+    // Hermes sessions get their pane from tde's launch record. Pane argv (the second
+    // source) needs the mux adapters, so none is passed yet.
+    let launches = tde_store::hermes::Launches::new(&dir)
+        .read()
+        .context("reading the launch record")?;
+    tde_store::hermes::attach_panes(&mut statuses, &launches, &[]);
+    Ok(statuses.viewed(host))
 }
 
 fn snapshot(config_path: &Path, args: &SnapshotArgs) -> Result<ExitCode> {

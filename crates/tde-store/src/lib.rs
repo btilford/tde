@@ -21,6 +21,6 @@ pub mod rex;
 pub mod signal;
 pub mod status;
 
-pub use event::{Event, EventLog, Panes, Source, StoreError, state_dir};
+pub use event::{Event, EventLog, KEEP_DAYS, Panes, Source, StoreError, state_dir};
 pub use signal::{BlockKind, Signal};
 pub use status::{Phase, Status, Statuses};

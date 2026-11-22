@@ -127,8 +127,10 @@ fn a_viewed_agent_no_longer_needs_you_on_its_session_row() {
     let p = portal().with_viewed(HashSet::from([done]));
     assert_eq!(p.need_you(), 1, "only the blocked one is left");
     let first: Vec<_> = p.visible().take(5).map(|e| e.name.as_str()).collect();
+    assert_eq!(first.len(), 5, "{first:?}");
     assert_ne!(
-        first[4], "api-docs-sync",
+        first.get(4),
+        Some(&"api-docs-sync"),
         "the session row dropped out of tier 2"
     );
 }

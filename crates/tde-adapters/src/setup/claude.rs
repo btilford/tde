@@ -7,12 +7,11 @@
 use super::json::Json;
 use super::{Report, SetupError, hook_command, is_tde_hook};
 
-/// The events tde hooks, workmux's set plus the session bounds. `PostToolUse` leaves
-/// "blocked" once a permission prompt is answered; `StopFailure` is a failed turn.
-pub const EVENTS: [&str; 8] = [
+/// The events tde hooks: the story's set, plus `StopFailure` for a failed turn. Not
+/// `PostToolUse`: it fires on every tool call and pipes the tool's whole output.
+pub const EVENTS: [&str; 7] = [
     "SessionStart",
     "UserPromptSubmit",
-    "PostToolUse",
     "PermissionRequest",
     "Notification",
     "Stop",
@@ -54,43 +53,77 @@ fn group_commands(group: &Json) -> Vec<&str> {
     }
 }
 
-/// Drop tde's hooks from one event's group list, and groups left empty by that.
-fn strip(groups: &mut Vec<Json>) {
-    for g in groups.iter_mut() {
-        if let Json::Object(m) = g
-            && let Some((_, Json::Array(hooks))) = m.iter_mut().find(|(k, _)| k == "hooks")
-        {
-            hooks.retain(|h| {
-                !h.get("command")
-                    .and_then(Json::as_str)
-                    .is_some_and(|c| is_tde_hook(c, AGENT))
-            });
+fn is_tde(hook: &Json) -> bool {
+    hook.get("command")
+        .and_then(Json::as_str)
+        .is_some_and(|c| is_tde_hook(c, AGENT))
+}
+
+/// Drop tde's hooks from one event's groups, and the groups tde's removal emptied.
+/// A group that was empty before stays. Whether anything was removed.
+fn strip(groups: &mut Vec<Json>) -> bool {
+    let mut emptied = vec![false; groups.len()];
+    let mut removed = false;
+    for (g, emptied) in groups.iter_mut().zip(emptied.iter_mut()) {
+        if let Some(Json::Array(hooks)) = g.get_mut("hooks") {
+            let n = hooks.len();
+            hooks.retain(|h| !is_tde(h));
+            if hooks.len() < n {
+                removed = true;
+                *emptied = hooks.is_empty();
+            }
         }
     }
-    groups.retain(|g| !matches!(g.get("hooks"), Some(Json::Array(h)) if h.is_empty()));
+    let mut it = emptied.into_iter();
+    groups.retain(|_| !it.next().unwrap_or(false));
+    removed
+}
+
+/// Strip every event except those in `keep`, and drop the events tde's removal
+/// emptied (an event that was `[]` or `null` before stays). Whether anything changed.
+fn strip_events(events: &mut Vec<(String, Json)>, keep: &[&str]) -> bool {
+    let mut drop = Vec::new();
+    let mut changed = false;
+    for (name, v) in events.iter_mut() {
+        if keep.contains(&name.as_str()) {
+            continue;
+        }
+        if let Json::Array(groups) = v
+            && strip(groups)
+        {
+            changed = true;
+            if groups.is_empty() {
+                drop.push(name.clone());
+            }
+        }
+    }
+    events.retain(|(k, _)| !drop.contains(k));
+    changed
 }
 
 /// `text` (the current file, `None` when missing) with tde's hooks for every event,
 /// running `bin`. Already installed with this `bin`: the text comes back unchanged.
-/// A tde hook with another `bin` is replaced.
+/// A tde hook with another `bin`, or on an event tde no longer hooks, is removed.
 pub fn install(text: Option<&str>, bin: &str) -> Result<String, SetupError> {
     let mut root = parse(text)?;
-    let mut changed = false;
     let hooks = root
         .entry("hooks", || Json::Object(Vec::new()))
         .ok_or_else(|| shape("not an object"))?;
-    if !matches!(hooks, Json::Object(_)) {
+    let Json::Object(events) = hooks else {
         return Err(shape("\"hooks\" is not an object"));
-    }
+    };
+    let mut changed = strip_events(events, &EVENTS);
     for event in EVENTS {
         let cmd = hook_command(bin, AGENT, event);
         let Some(Json::Array(groups)) = hooks.entry(event, || Json::Array(Vec::new())) else {
             return Err(shape(&format!("\"hooks.{event}\" is not an array")));
         };
-        if groups
+        let current = groups
             .iter()
-            .any(|g| group_commands(g).contains(&cmd.as_str()))
-        {
+            .flat_map(group_commands)
+            .filter(|c| is_tde_hook(c, AGENT))
+            .collect::<Vec<_>>();
+        if current == [cmd.as_str()] {
             continue;
         }
         strip(groups);
@@ -106,30 +139,18 @@ pub fn install(text: Option<&str>, bin: &str) -> Result<String, SetupError> {
     }
 }
 
-/// `text` without tde's hooks. Events and the `hooks` object are removed only when
-/// tde's removal empties them.
+/// `text` without tde's hooks. An event, and the `hooks` object, are removed only
+/// when tde's removal empties them; anything already empty stays as it was.
 pub fn uninstall(text: &str) -> Result<String, SetupError> {
     let mut root = parse(Some(text))?;
-    let before = root.clone();
-    let mut empty_hooks = false;
-    if let Some(Json::Object(events)) = root.entry("hooks", || Json::Null) {
-        for (_, v) in events.iter_mut() {
-            if let Json::Array(groups) = v {
-                let had = !groups.is_empty();
-                strip(groups);
-                if had && groups.is_empty() {
-                    *v = Json::Null;
-                }
-            }
-        }
-        events.retain(|(_, v)| *v != Json::Null);
-        empty_hooks = events.is_empty();
-    }
-    if empty_hooks || root.get("hooks") == Some(&Json::Null) {
-        root.remove("hooks");
-    }
-    if root == before {
+    let Some(Json::Object(events)) = root.get_mut("hooks") else {
         return Ok(text.to_owned());
+    };
+    if !strip_events(events, &[]) {
+        return Ok(text.to_owned());
+    }
+    if events.is_empty() {
+        root.remove("hooks");
     }
     Ok(root.to_pretty())
 }
@@ -254,6 +275,25 @@ mod tests {
         assert_eq!(r.missing.len(), EVENTS.len());
         let fresh = install(None, "tde").expect("install");
         assert_eq!(uninstall(&fresh).expect("uninstall"), "{}\n");
+    }
+
+    #[test]
+    fn empty_groups_and_events_of_other_tools_survive() {
+        let text = "{\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"matcher\": \"\",\n        \"hooks\": []\n      }\n    ],\n    \"PreToolUse\": [],\n    \"PostToolUse\": null\n  }\n}\n";
+        let out = install(Some(text), "tde").expect("install");
+        assert!(out.contains("\"matcher\": \"\""), "empty group kept: {out}");
+        assert!(out.contains("\"PreToolUse\": []") && out.contains("\"PostToolUse\": null"));
+        assert_eq!(uninstall(&out).expect("uninstall"), text);
+        let empty = "{\n  \"hooks\": {}\n}\n";
+        assert_eq!(uninstall(empty).expect("uninstall"), empty);
+    }
+
+    #[test]
+    fn install_removes_tde_hooks_from_events_it_no_longer_uses() {
+        let old = r#"{"hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "tde hook claude PostToolUse"}]}]}}"#;
+        let out = install(Some(old), "tde").expect("install");
+        assert!(!out.contains("PostToolUse"), "{out}");
+        assert!(status(Some(&out)).expect("status").complete());
     }
 
     #[test]

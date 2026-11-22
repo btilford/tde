@@ -71,29 +71,81 @@ fn read_opt(path: &Path) -> Result<Option<String>> {
     }
 }
 
-/// Write `text` to `path` if it changed: backup, temp file, rename.
+/// Write `text` to `path` if it changed.
+///
+/// - A symlinked config (a stow package) is written through: tde writes the file the
+///   link points at, so the link survives, and says so.
+/// - The old content is first saved next to `path` as `<name>.tde-backup-<time>`,
+///   never overwriting an earlier backup, so the first one always holds the file as
+///   it was before tde ever touched it.
+/// - The new content goes to a temp file created with the original file's mode (no
+///   window where it is more readable than the original), then renamed over the
+///   target, so an interrupted write never leaves half a config behind.
 fn write_if_changed(path: &Path, old: Option<&str>, text: &str) -> Result<bool> {
     if old == Some(text) {
         return Ok(false);
     }
     let ctx = || format!("writing {}", shown(path));
-    if let Some(dir) = path.parent() {
+    let target = if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        let t = fs::canonicalize(path).with_context(ctx)?;
+        println!("{} is a symlink: writing {}", shown(path), shown(&t));
+        t
+    } else {
+        path.to_owned()
+    };
+    if let Some(dir) = target.parent() {
         fs::create_dir_all(dir).with_context(ctx)?;
     }
-    if old.is_some() {
-        let mut backup = path.as_os_str().to_owned();
-        backup.push(".tde-backup");
-        fs::copy(path, PathBuf::from(backup)).with_context(ctx)?;
+    let perms = fs::metadata(&target).ok().map(|m| m.permissions());
+    if let Some(old) = old {
+        let backup = backup_path(path);
+        write_new(&backup, old, perms.as_ref()).with_context(ctx)?;
+        println!("saved the previous file as {}", shown(&backup));
     }
-    let mut tmp: OsString = path.as_os_str().to_owned();
-    tmp.push(".tde-tmp");
-    let tmp = PathBuf::from(tmp);
-    fs::write(&tmp, text).with_context(ctx)?;
-    if let Ok(meta) = fs::metadata(path) {
-        fs::set_permissions(&tmp, meta.permissions()).with_context(ctx)?;
-    }
-    fs::rename(&tmp, path).with_context(ctx)?;
+    let tmp = with_suffix(&target, ".tde-tmp");
+    let _ = fs::remove_file(&tmp);
+    write_new(&tmp, text, perms.as_ref()).with_context(ctx)?;
+    fs::rename(&tmp, &target).with_context(ctx)?;
     Ok(true)
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut s: OsString = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// `<path>.tde-backup-<unix time>`, with `-<n>` added when that name is taken.
+fn backup_path(path: &Path) -> PathBuf {
+    let base = with_suffix(path, &format!(".tde-backup-{}", crate::unix_now()));
+    if !base.exists() {
+        return base;
+    }
+    (1..)
+        .map(|n| with_suffix(&base, &format!("-{n}")))
+        .find(|p| !p.exists())
+        .unwrap_or(base)
+}
+
+/// Create `path` (it must not exist) holding `text`, with `perms` (else owner-only)
+/// from the moment it exists.
+fn write_new(path: &Path, text: &str, perms: Option<&fs::Permissions>) -> io::Result<()> {
+    use std::io::Write as _;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        opts.mode(perms.map_or(0o600, |p| p.mode() & 0o777));
+    }
+    let mut f = opts.open(path)?;
+    f.write_all(text.as_bytes())?;
+    // The umask may have narrowed the mode; restore the original exactly. This never
+    // widens past the original file's own permissions.
+    if let Some(p) = perms {
+        f.set_permissions(p.clone())?;
+    }
+    f.sync_all()
 }
 
 fn print_report(what: &str, r: &Report) {
@@ -204,6 +256,11 @@ fn run_hermes(args: &SetupArgs, home: &Path) -> Result<ExitCode> {
             wanted.len() - unapproved,
             wanted.len()
         );
+        // The fallback without hooks: gateway activity from the WAL's mtime. It can
+        // tell working from idle, never blocked.
+        let activity = tde_store::hermes::wal_state_in(&dir, crate::unix_now(), 10)
+            .map_or("unknown (no state.db-wal)", tde_core::State::name);
+        println!("gateway activity (state.db-wal fallback): {activity}");
         match hermes_cli(&dir, &["hooks", "list"]) {
             Ok(out) => {
                 println!("hermes hooks list:");
