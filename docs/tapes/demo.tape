@@ -1,0 +1,69 @@
+# README demo: a tour of every shipped feature, rendered to docs/demo.gif.
+#
+#   mise run media:demo
+#
+# Grows by one section per feature. A story that ships a user-visible feature adds
+# its section here, in the order a new user would meet it, and re-renders. Keep each
+# section short (aim for 5-10 seconds) so the whole tour stays under a minute.
+# Sample data only (`--fake`): the demo must never show this machine.
+
+Output docs/demo.gif
+
+# 120 x 32 cells (see pixels() in scripts/media.py). Every Set goes before the env
+# tape: VHS drops a Set that follows a command, and Env is a command.
+Set Width 1151
+Set Height 627
+Source docs/tapes/settings.tape
+Source target/media/env.tape
+
+Hide
+Type "clear"
+Enter
+Show
+
+## Portal: open it (tde-portal-list-search)
+Type "tde portal --fake"
+Sleep 500ms
+Enter
+Sleep 2s
+
+## Portal: fuzzy search, matches highlighted, ranking by need-you then recency
+Type "bil"
+Sleep 1.5s
+Ctrl+U
+Sleep 400ms
+Type "apisync"
+Sleep 1.5s
+Ctrl+U
+Sleep 600ms
+
+## Portal: modes, ] and [ in normal mode
+Escape
+Sleep 600ms
+Type "]"
+Sleep 1s
+Type "]"
+Sleep 1s
+Type "]"
+Sleep 1s
+Type "]"
+Sleep 1s
+Type "["
+Sleep 800ms
+
+## Portal: search within a mode, / to type again
+Type "/"
+Sleep 300ms
+Type "fix"
+Sleep 1.5s
+Escape
+Type "q"
+Sleep 500ms
+
+## Profiles: a work view shows work items only (tde-entity-model-adapters)
+Type "tde portal --fake --profile work"
+Sleep 500ms
+Enter
+Sleep 2s
+Ctrl+C
+Sleep 800ms

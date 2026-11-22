@@ -37,3 +37,6 @@ CLAUDE.local.md
 *.rej
 *.swp
 *~
+
+# Python bytecode from scripts/.
+__pycache__/

@@ -1,0 +1,36 @@
+# Portal screenshots. One scene per block; scripts/media.sh runs each block in a
+# fresh `tde portal --fake` at every size it lists.
+#
+#   @scene <name> [sizes=180,120,80,50] [args=<extra tde portal args>]
+#   Shot <name>     -> docs/screenshots/<name>-<cols>.png
+#
+# Everything else is plain VHS. The portal opens in insert mode on the All tab.
+
+@scene all
+Shot portal-all
+
+@scene search
+Type "bil"
+Shot portal-search
+
+@scene no-results
+Type "zzqx"
+Shot portal-no-results
+
+@scene normal sizes=120
+Escape
+Shot portal-normal
+
+@scene modes sizes=120
+Escape
+Type "]"
+Shot portal-sessions
+Type "]"
+Shot portal-agents
+Type "]"
+Shot portal-projects
+Type "]"
+Shot portal-bookmarks
+
+@scene profile-work sizes=120 args=--profile work
+Shot portal-profile-work

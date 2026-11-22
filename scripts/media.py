@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""Capture tde's screenshots and README demo with VHS.
+
+    scripts/media.py shots [--scene NAME ...]   docs/screenshots/*.png + index
+    scripts/media.py demo                       docs/demo.gif
+    scripts/media.py all                        both
+    scripts/media.py mr [--print]               media section of this branch's MR
+
+Screenshots come from the scene files in docs/tapes/scenes/. Each `@scene` block runs
+in a fresh `tde portal --fake` at every size it lists, and each `Shot <name>` line
+becomes docs/screenshots/<name>-<cols>.png. The committed PNGs are the CURRENT look of
+every surface: docs link them and design reviews read them. History lives outside the
+repo (scripts/archive-screenshots.sh).
+
+The demo is docs/tapes/demo.tape, a hand-written tour that grows by one section per
+feature.
+
+Privacy: captures run with --fake sample data only, under a throwaway HOME inside
+target/, so no real host, path or session can reach a committed image. The committed
+tapes name no local path; the paths live in target/media/env.tape, generated per run.
+
+Needs vhs (pinned in mise.toml), plus ttyd and ffmpeg on PATH, and the JetBrainsMono
+Nerd Font. oxipng and gifsicle shrink the output when installed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WORK = ROOT / "target" / "media"
+SCENES = ROOT / "docs" / "tapes" / "scenes"
+SHOTS = ROOT / "docs" / "screenshots"
+DEMO_TAPE = ROOT / "docs" / "tapes" / "demo.tape"
+DEMO_OUT = ROOT / "docs" / "demo.gif"
+
+# The four board widths from the design canvas: wide, main, 80-column, phone.
+SIZES = {180: 48, 120: 40, 80: 24, 50: 40}
+
+# Cell size for docs/tapes/settings.tape (JetBrainsMono Nerd Font Mono, 14px,
+# padding 20), fitted to `tput cols` / `tput lines` at six window sizes in VHS 0.12.1.
+# pixels() aims at the middle of a cell, so rounding cannot tip it into the next
+# column. Every run re-checks the column count, so a font or VHS change fails loudly
+# instead of capturing the wrong width. Rows are approximate and not checked.
+CELL_W, CELL_H, PAD_W, PAD_H = 8.98, 18.75, 69, 18
+
+# VHS writes a Screenshot on the next frame, not at the command, so a key typed right
+# after it lands in the image. Settle before, and let the frame flush after.
+SETTLE = "Sleep 500ms"
+
+
+@dataclass
+class Scene:
+    name: str
+    sizes: list[int]
+    args: str
+    body: list[str] = field(default_factory=list)
+
+
+def pixels(cols: int, rows: int) -> tuple[int, int]:
+    return round(PAD_W + (cols + 0.5) * CELL_W), round(PAD_H + (rows + 0.5) * CELL_H)
+
+
+def parse_scenes() -> list[Scene]:
+    scenes: list[Scene] = []
+    for path in sorted(SCENES.glob("*.tape")):
+        for n, raw in enumerate(path.read_text().splitlines(), 1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("@scene"):
+                head, _, args = line.partition(" args=")
+                parts = head.split()
+                sizes = list(SIZES)
+                for opt in parts[2:]:
+                    if opt.startswith("sizes="):
+                        sizes = [int(s) for s in opt[6:].split(",")]
+                bad = [s for s in sizes if s not in SIZES]
+                if len(parts) < 2 or bad:
+                    sys.exit(f"{path.name}:{n}: bad @scene line (sizes must be in {list(SIZES)})")
+                scenes.append(Scene(parts[1], sizes, args.strip()))
+            elif not scenes:
+                sys.exit(f"{path.name}:{n}: command before the first @scene")
+            else:
+                scenes[-1].body.append(line)
+    names = [s.name for s in scenes]
+    if dupes := {n for n in names if names.count(n) > 1}:
+        sys.exit(f"duplicate scene names: {sorted(dupes)}")
+    return scenes
+
+
+def run(cmd: list[str], **kw) -> None:
+    subprocess.run(cmd, cwd=ROOT, check=True, **kw)
+
+
+def prepare() -> None:
+    """Build the binary and write the env tape every capture sources."""
+    for tool in ("vhs", "ttyd", "ffmpeg"):
+        if not shutil.which(tool):
+            sys.exit(f"{tool} not found on PATH (vhs: `mise install`; ttyd, ffmpeg: system packages)")
+    run(["cargo", "build", "--release", "--locked", "--quiet", "-p", "tde-cli"])
+    home = WORK / "home"
+    shutil.rmtree(home, ignore_errors=True)
+    for sub in (".config", ".local/state", ".local/share", ".cache"):
+        (home / sub).mkdir(parents=True)
+    env = {
+        "HOME": home,
+        "XDG_CONFIG_HOME": home / ".config",
+        "XDG_STATE_HOME": home / ".local/state",
+        "XDG_DATA_HOME": home / ".local/share",
+        "XDG_CACHE_HOME": home / ".cache",
+        "PATH": f"{ROOT / 'target' / 'release'}:/usr/local/bin:/usr/bin:/bin",
+        "PS1": "$ ",
+        "TZ": "UTC",
+        "LANG": "C.UTF-8",
+    }
+    (WORK / "env.tape").write_text(
+        "# Generated by scripts/media.py for this run. Not committed.\n"
+        + "".join(f'Env {k} "{v}"\n' for k, v in env.items())
+    )
+
+
+def header(cols: int, rows: int, output: Path) -> list[str]:
+    width, height = pixels(cols, rows)
+    # VHS drops a `Set` that follows any other command, and `Env` is a command, so
+    # every Set (ours, then settings.tape's) goes before the env tape.
+    return [
+        f"Output {output.relative_to(ROOT)}",
+        f"Set Width {width}",
+        f"Set Height {height}",
+        "Source docs/tapes/settings.tape",
+        f"Source {(WORK / 'env.tape').relative_to(ROOT)}",
+    ]
+
+
+def size_tape(cols: int, scenes: list[Scene]) -> Path:
+    rows = SIZES[cols]
+    probe = WORK / f"cols-{cols}"
+    probe.unlink(missing_ok=True)
+    lines = header(cols, rows, WORK / f"shots-{cols}.gif")
+    lines += ["Hide", f'Type "tput cols > {probe.relative_to(ROOT)}"', "Enter", "Sleep 300ms"]
+    for scene in scenes:
+        if cols not in scene.sizes:
+            continue
+        lines += ["Hide", f'Type "clear; tde portal --fake {scene.args}"', "Enter", "Sleep 1.5s", "Show"]
+        for cmd in scene.body:
+            if cmd.startswith("Shot "):
+                name = cmd[5:].strip()
+                if not re.fullmatch(r"[a-z0-9-]+", name):
+                    sys.exit(f"scene {scene.name}: bad shot name {name!r}")
+                out = (SHOTS / f"{name}-{cols}.png").relative_to(ROOT)
+                lines += [SETTLE, f"Screenshot {out}", SETTLE]
+            else:
+                lines.append(cmd)
+        lines += ["Hide", "Ctrl+C", "Sleep 300ms"]
+    tape = WORK / f"shots-{cols}.tape"
+    tape.write_text("\n".join(lines) + "\n")
+    return tape
+
+
+def shots(only: list[str]) -> None:
+    scenes = parse_scenes()
+    if only:
+        missing = set(only) - {s.name for s in scenes}
+        if missing:
+            sys.exit(f"unknown scene(s): {sorted(missing)}")
+        scenes = [s for s in scenes if s.name in only]
+    else:
+        # A full run owns the folder: a shot dropped from the scenes disappears too.
+        for old in SHOTS.glob("*.png"):
+            old.unlink()
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    sizes = sorted({c for s in scenes for c in s.sizes}, reverse=True)
+    procs = {
+        cols: subprocess.Popen(["vhs", str(size_tape(cols, scenes).relative_to(ROOT))],
+                               cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        for cols in sizes
+    }
+    failed = False
+    for cols, proc in procs.items():
+        _, err = proc.communicate()
+        probe = WORK / f"cols-{cols}"
+        got = probe.read_text().strip() if probe.exists() else "nothing"
+        if proc.returncode != 0:
+            print(f"vhs failed at {cols} columns:\n{err.decode(errors='replace')}", file=sys.stderr)
+            failed = True
+        elif got != str(cols):
+            print(f"terminal was {got} columns, wanted {cols}: re-measure CELL_W in {__file__}",
+                  file=sys.stderr)
+            failed = True
+    if failed:
+        sys.exit(1)
+    shrink(sorted(SHOTS.glob("*.png")))
+    write_index()
+
+
+def shrink(pngs: list[Path]) -> None:
+    if shutil.which("oxipng") and pngs:
+        run(["oxipng", "-q", "-o2", "--strip", "safe", *map(str, pngs)])
+
+
+def write_index() -> None:
+    """docs/screenshots/README.md: every shot, widest first, in scene order."""
+    order: list[str] = []
+    for scene in parse_scenes():
+        order += [c[5:].strip() for c in scene.body if c.startswith("Shot ")]
+    out = [
+        "# Screenshots",
+        "",
+        "The current look of every surface, captured from `tde portal --fake`.",
+        "**Generated: do not edit.** Run `mise run media:shots` after changing a surface.",
+        "Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).",
+        "",
+    ]
+    for name in order:
+        files = sorted(SHOTS.glob(f"{name}-*.png"),
+                       key=lambda p: -int(p.stem.rsplit("-", 1)[1]))
+        if not files:
+            continue
+        out += [f"## {name}", ""]
+        for f in files:
+            cols = f.stem.rsplit("-", 1)[1]
+            out += [f"**{cols} columns**", "", f"![{name} at {cols} columns]({f.name})", ""]
+    (SHOTS / "README.md").write_text("\n".join(out))
+
+
+def demo() -> None:
+    lines = DEMO_TAPE.read_text().splitlines()
+    if "Source target/media/env.tape" not in lines:
+        sys.exit("demo.tape must `Source target/media/env.tape` (after its Set lines)")
+    run(["vhs", str(DEMO_TAPE.relative_to(ROOT))], stdout=subprocess.DEVNULL)
+    if shutil.which("gifsicle"):
+        run(["gifsicle", "-O3", "--batch", str(DEMO_OUT)])
+    print(f"{DEMO_OUT.relative_to(ROOT)}: {DEMO_OUT.stat().st_size // 1024} KiB")
+
+
+MR_START, MR_END = "<!-- media:start -->", "<!-- media:end -->"
+MEDIA_PATHS = ("docs/screenshots", "docs/demo.gif")
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=ROOT, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def web_url() -> str:
+    """Project web URL from the origin remote. Read at run time: never committed."""
+    url = git("remote", "get-url", "origin")
+    url = re.sub(r"^(?:ssh://)?(?:git@|https://)([^:/]+)[:/]", r"https://\1/", url)
+    return re.sub(r"\.git$", "", url)
+
+
+def mr_section() -> str:
+    """Markdown for the media this branch adds, changes or removes.
+
+    Links pin to commits, not branch names, so the MR keeps showing what was
+    reviewed after later pushes or a merge: "after" is this branch's HEAD, "before"
+    is the merge base with master.
+    """
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    head = git("rev-parse", "HEAD")
+    pushed = git("ls-remote", "origin", f"refs/heads/{branch}").split("\t")[0]
+    if pushed != head:
+        sys.exit("HEAD is not pushed yet: submit the branch first, so the links resolve")
+    base = git("merge-base", "HEAD", "origin/master")
+    rows = git("diff", "--name-status", "--no-renames", base, head, "--", *MEDIA_PATHS)
+    web = web_url()
+
+    def raw(sha: str, path: str) -> str:
+        return f"{web}/-/raw/{sha}/{path}"
+
+    def img(sha: str, path: str) -> str:
+        return f"![{Path(path).stem}]({raw(sha, path)})"
+
+    changed, added, removed, demo_line = [], [], [], ""
+    for row in rows.splitlines():
+        status, path = row.split("\t", 1)
+        if path.endswith(".gif"):
+            if status != "D":
+                demo_line = f"**Demo** ([full size]({raw(head, path)})):\n\n{img(head, path)}\n"
+        elif path.endswith(".png"):
+            {"M": changed, "A": added, "D": removed}.get(status[0], changed).append(path)
+    if not (changed or added or removed or demo_line):
+        return ""
+
+    out = [MR_START, "## Screenshots", "",
+           f"Generated by `mise run media` at {head[:8]}. "
+           f"Gallery: [docs/screenshots]({web}/-/blob/{head}/docs/screenshots/README.md).", ""]
+    if demo_line:
+        out += [demo_line]
+    if changed:
+        out += ["### Changed", "", "| Shot | Before | After |", "|---|---|---|"]
+        out += [f"| `{Path(p).stem}` | {img(base, p)} | {img(head, p)} |" for p in changed]
+        out += [""]
+    if added:
+        out += ["### Added", ""]
+        # A few new shots show expanded; a whole new set stays folded to keep the MR short.
+        tag = "<details open>" if len(added) <= 6 else "<details>"
+        for p in added:
+            out += [f"{tag}<summary><code>{Path(p).stem}</code></summary>", "",
+                    img(head, p), "", "</details>", ""]
+    if removed:
+        out += ["### Removed", ""] + [f"- `{Path(p).stem}`" for p in removed] + [""]
+    out.append(MR_END)
+    return "\n".join(out)
+
+
+def mr(print_only: bool) -> None:
+    section = mr_section()
+    if print_only:
+        print(section or "(no media changes on this branch)")
+        return
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    found = json.loads(subprocess.run(
+        ["glab", "mr", "list", "--source-branch", branch, "-F", "json"],
+        cwd=ROOT, check=True, capture_output=True, text=True).stdout or "[]")
+    if not found:
+        sys.exit(f"no open MR for {branch}: run `git-spice branch submit` first")
+    iid = found[0]["iid"]
+    desc = json.loads(subprocess.run(
+        ["glab", "mr", "view", str(iid), "-F", "json"],
+        cwd=ROOT, check=True, capture_output=True, text=True).stdout)["description"] or ""
+    pattern = re.compile(re.escape(MR_START) + r".*?" + re.escape(MR_END), re.S)
+    if pattern.search(desc):
+        new = pattern.sub(lambda _: section, desc).strip()
+    elif section:
+        new = f"{desc.rstrip()}\n\n{section}"
+    else:
+        new = desc
+    if new == desc:
+        print(f"!{iid}: media section already current")
+        return
+    subprocess.run(["glab", "api", "-X", "PUT", f"projects/:id/merge_requests/{iid}",
+                    "-f", f"description={new}"],
+                   cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
+    print(f"!{iid}: media section {'updated' if section else 'removed'}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("what", choices=["shots", "demo", "all", "mr"])
+    ap.add_argument("--scene", action="append", default=[], help="only this scene (repeatable)")
+    ap.add_argument("--print", action="store_true", help="mr: print the section, change nothing")
+    a = ap.parse_args()
+    if a.what == "mr":
+        mr(a.print)
+        return
+    WORK.mkdir(parents=True, exist_ok=True)
+    prepare()
+    if a.what in ("shots", "all"):
+        shots(a.scene)
+    if a.what in ("demo", "all"):
+        demo()
+
+
+if __name__ == "__main__":
+    main()
