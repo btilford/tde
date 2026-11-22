@@ -30,8 +30,9 @@ pub struct Config {
 /// A config file that could not be read or parsed.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    /// The file exists but could not be read.
-    #[error("{}: {source}", path.display())]
+    /// The file exists but could not be read. The cause is the error's `source`,
+    /// not repeated in its message, so a printed chain names it once.
+    #[error("{}: cannot read", path.display())]
     Io {
         /// The config path.
         path: PathBuf,

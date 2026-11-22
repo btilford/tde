@@ -24,9 +24,15 @@ strict parser. So `0x1F`, `007`, `1e3`, `.inf` or a huge integer mean the same
 whether or not the value was merged.
 
 A `config.yaml` that exists but cannot be read (a directory, a dangling symlink) is
-an error, and so is a dangling symlink, a directory named `*.yaml` or a `*.yml`
-file in `config.d/`: drop-ins
-must end in `.yaml`, and a misnamed one is rejected rather than silently ignored.
+an error. In `config.d/`, a `*.yaml` entry that is a directory or a dangling symlink
+is an error, and so is a `*.yml` file: drop-ins must end in `.yaml`, and a misnamed
+one is rejected rather than silently ignored. Every other entry (dotfiles, other
+extensions) is ignored.
+
+When more than one file is in use, two YAML features are errors, with the file,
+line and column: the merge key `<<` (it would expand after the files merge, so an
+earlier file could win over a later one) and a tag on a map or list. Write the keys
+out instead. A single file on its own may still use both.
 
 ### Relative paths in drop-ins
 

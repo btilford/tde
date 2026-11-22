@@ -157,7 +157,7 @@ fn load_typed<T: DeserializeOwned + Default>(
         1 => {
             // One file is exactly that file's strict parse; the tree only supplies
             // the origins and never changes the value.
-            if let Ok(root) = tree(&texts[0], 0, &files[0]) {
+            if let Ok(root) = tree(&texts[0], 0, &files[0], false) {
                 record(&root, "", &files, &mut origins, named);
             }
             let config = typed.pop().unwrap_or_default();
@@ -166,7 +166,7 @@ fn load_typed<T: DeserializeOwned + Default>(
         _ => {
             let mut merged = Node::Map(Vec::new(), Pos::default());
             for (i, text) in texts.iter().enumerate() {
-                let layer = tree(text, i, &files[i])?;
+                let layer = tree(text, i, &files[i], true)?;
                 merge(&mut merged, layer, "", &files, &mut origins, named);
             }
             let emitted = emit(&merged);
@@ -294,8 +294,14 @@ impl Node {
 
 /// Parse one file's text into a tree. Anchors are resolved by copying the anchored
 /// node. An empty or null document is an empty map.
-fn tree(text: &str, file: usize, path: &Path) -> Result<Node, ConfigError> {
+///
+/// With `layering` (more than one file), what the merge cannot carry faithfully is
+/// an error naming the file, line and column instead of a silently different value:
+/// the YAML merge key `<<`, whose expansion would happen after the files merge and
+/// let an earlier file win, and a tag on a map or list, which the emitter would drop.
+fn tree(text: &str, file: usize, path: &Path, layering: bool) -> Result<Node, ConfigError> {
     let mut b = Builder {
+        layering,
         parser: Parser::new_from_str(text),
         anchors: HashMap::new(),
         file,
@@ -324,6 +330,7 @@ fn is_null(text: &str) -> bool {
 }
 
 struct Builder<'a> {
+    layering: bool,
     parser: Parser<'a, serde_saphyr::granit_parser::StrInput<'a>>,
     anchors: HashMap<usize, Node>,
     file: usize,
@@ -371,12 +378,40 @@ impl<'a> Builder<'a> {
     }
 
     fn unexpected(&self, span: &Span, what: &str) -> ConfigError {
-        let at = self.pos(span);
+        self.error_at(
+            self.pos(span),
+            format!("unsupported in a layered config: {what}"),
+        )
+    }
+
+    fn error_at(&self, at: Pos, message: String) -> ConfigError {
         ConfigError::Parse {
             path: self.path.to_owned(),
             line: at.line,
             column: at.col,
-            message: format!("unsupported in a layered config: {what}"),
+            message,
+        }
+    }
+
+    fn reject_collection_tag(&self, span: &Span, tag: Option<&Tag>) -> Result<(), ConfigError> {
+        match tag {
+            Some(t) if self.layering => Err(self.error_at(
+                // Point at the tag itself, not at the collection it is attached to.
+                span.tag_start.map_or_else(
+                    || self.pos(span),
+                    |m| Pos {
+                        file: self.file,
+                        line: m.line() as u64,
+                        col: m.col() as u64 + 1,
+                    },
+                ),
+                format!(
+                    "a tag on a map or list ({}) is not supported when config.d drop-ins \
+                     are in use; remove the tag",
+                    tag_text(t)
+                ),
+            )),
+            _ => Ok(()),
         }
     }
 
@@ -399,7 +434,8 @@ impl<'a> Builder<'a> {
                     .cloned()
                     .ok_or_else(|| self.unexpected(&span, "an alias to an unknown anchor"));
             }
-            Event::SequenceStart(_, anchor, _) => {
+            Event::SequenceStart(_, anchor, tag) => {
+                self.reject_collection_tag(&span, tag.as_deref())?;
                 let mut items = Vec::new();
                 loop {
                     match self.next()? {
@@ -410,7 +446,8 @@ impl<'a> Builder<'a> {
                 }
                 (Node::Seq(items, at), anchor)
             }
-            Event::MappingStart(_, anchor, _) => {
+            Event::MappingStart(_, anchor, tag) => {
+                self.reject_collection_tag(&span, tag.as_deref())?;
                 let mut entries = Vec::new();
                 loop {
                     let (e, s) = match self.next()? {
@@ -419,6 +456,17 @@ impl<'a> Builder<'a> {
                         None => return Err(self.unexpected(&span, "an unterminated map")),
                     };
                     let key = match self.node(e, s)? {
+                        Node::Scalar(k)
+                            if self.layering && k.style == ScalarStyle::Plain && k.text == "<<" =>
+                        {
+                            return Err(self.error_at(
+                                k.at,
+                                "the YAML merge key `<<` is not supported when config.d \
+                                 drop-ins are in use: it would expand after the files \
+                                 merge, so an earlier file could win; write the keys out"
+                                    .to_owned(),
+                            ));
+                        }
                         Node::Scalar(k) => k,
                         _ => return Err(self.unexpected(&s, "a map or list as a key")),
                     };
@@ -790,7 +838,7 @@ mod tests {
         let mut base = Node::Map(Vec::new(), Pos::default());
         let mut origins = Origins::new();
         for (i, text) in texts.iter().enumerate() {
-            let layer = tree(text, i, &files[i]).expect("yaml");
+            let layer = tree(text, i, &files[i], true).expect("yaml");
             merge(&mut base, layer, "", &files, &mut origins, named);
         }
         let text = emit(&base).text;
@@ -901,7 +949,7 @@ mod tests {
         else {
             panic!("expected a parse error");
         };
-        let root = tree(text, 0, Path::new("x")).expect("tree");
+        let root = tree(text, 0, Path::new("x"), true).expect("tree");
         let Node::Map(top, _) = root else { panic!() };
         let Node::Map(bg, _) = &top[0].1 else {
             panic!()
@@ -933,7 +981,7 @@ mod tests {
             let text = fs::read_to_string(f).expect("read");
             merge(
                 &mut base,
-                tree(&text, i, f).expect("tree"),
+                tree(&text, i, f, true).expect("tree"),
                 "",
                 &files,
                 &mut origins,
@@ -1014,6 +1062,62 @@ mod tests {
         fs::create_dir_all(dir.join("config.d/10-a.yaml")).expect("dir");
         let err = load(&dir.join("config.yaml")).expect_err("directory drop-in");
         assert!(err.to_string().contains("10-a.yaml"), "{err}");
+    }
+
+    #[test]
+    fn merge_keys_are_rejected_when_layering() {
+        let dir = scratch("merge-key");
+        write(&dir, "config.yaml", "theme:\n  status:\n    done: green\n");
+        write(
+            &dir,
+            "config.d/10-a.yaml",
+            "theme:\n  status:\n    <<: {done: red}\n",
+        );
+        let err = load(&dir.join("config.yaml")).expect_err("merge key");
+        let text = err.to_string();
+        assert!(text.contains("10-a.yaml:3:5"), "{text}");
+        assert!(text.contains("<<"), "{text}");
+
+        // Alone, the drop-in is exactly its own parse, merge key and all.
+        fs::remove_file(dir.join("config.yaml")).expect("rm");
+        let want = plain_parse("theme:\n  status:\n    <<: {done: red}\n");
+        let got = load(&dir.join("config.yaml")).map(|l| l.config);
+        assert_eq!(got.map_err(|_| ()), want.map_err(|_| ()));
+    }
+
+    #[test]
+    fn a_quoted_merge_key_is_an_ordinary_key() {
+        // Only the plain `<<` is the merge key; a quoted one is checked as a key
+        // like any other (and here is unknown).
+        let dir = scratch("quoted-merge-key");
+        write(&dir, "config.yaml", "icons: ascii\n");
+        write(&dir, "config.d/10-a.yaml", "theme:\n  \"<<\": red\n");
+        let err = load(&dir.join("config.yaml")).expect_err("unknown key");
+        assert!(err.to_string().contains("unknown field"), "{err}");
+    }
+
+    #[test]
+    fn tagged_maps_and_lists_are_rejected_when_layering() {
+        for text in ["theme: !!map\n  accent: red\n", "k: !!seq [1]\n"] {
+            let t = tree(text, 0, Path::new("x.yaml"), true);
+            let Err(ConfigError::Parse {
+                line,
+                column,
+                message,
+                ..
+            }) = t
+            else {
+                panic!("{text:?}: expected an error, got {t:?}");
+            };
+            // The error points at the tag token itself.
+            let tag_col = text.find('!').map(|i| i as u64 + 1);
+            assert_eq!((line, Some(column)), (1, tag_col), "{message}");
+            assert!(message.contains("tag"), "{message}");
+            assert!(
+                tree(text, 0, Path::new("x.yaml"), false).is_ok(),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]
