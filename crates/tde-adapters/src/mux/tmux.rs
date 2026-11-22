@@ -1,6 +1,6 @@
 //! tmux, through `tmux list-*` with formats.
 //!
-//! One tab-separated line per object; the free-text field (a name, a path) is always
+//! One line per object, fields split by [`SEP`]; the free-text field (a name, a path) is always
 //! last, so a space or colon in it cannot shift the columns. Sessions are keyed by
 //! name (`session:<host>:tmux/<name>`), which outlives a server restart where tmux's
 //! own `$N` ids do not; windows and panes by tmux's server-wide `@N` and `%N` ids.
@@ -10,9 +10,12 @@ use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
 use super::{Env, Ids, Mux, NewSession};
 use crate::{Adapter, AdapterError, Runner};
 
-const SESSIONS: &str = "#{session_attached}\t#{session_activity}\t#{session_name}";
-const WINDOWS: &str = "#{window_id}\t#{window_index}\t#{session_name}\t#{window_name}";
-const PANES: &str = "#{pane_id}\t#{window_id}\t#{pane_current_command}\t#{pane_current_path}";
+/// Between fields. Printable on purpose: tmux rewrites a tab or any other control
+/// character in format output to `_` unless the locale is UTF-8, as in CI.
+const SEP: &str = "|~|";
+const SESSIONS: &str = "#{session_attached}|~|#{session_activity}|~|#{session_name}";
+const WINDOWS: &str = "#{window_id}|~|#{window_index}|~|#{session_name}|~|#{window_name}";
+const PANES: &str = "#{pane_id}|~|#{window_id}|~|#{pane_current_command}|~|#{pane_current_path}";
 
 /// The tmux server of this context: the one `$TMUX` names, or a private one
 /// ([`Tmux::on_socket`]).
@@ -227,9 +230,9 @@ fn lines(out: &str) -> impl Iterator<Item = &str> {
         .filter(|l| !l.is_empty())
 }
 
-/// Split a line into exactly `N` tab-separated fields; the last takes the rest.
+/// Split a line into exactly `N` fields at [`SEP`]; the last takes the rest.
 fn fields<const N: usize>(line: &str) -> Option<[&str; N]> {
-    let mut it = line.splitn(N, '\t');
+    let mut it = line.splitn(N, SEP);
     let mut out = [""; N];
     for slot in &mut out {
         *slot = it.next()?;
@@ -259,16 +262,16 @@ mod tests {
         FixtureRunner::new()
             .with(
                 &key(&["list-sessions", "-F", SESSIONS]),
-                CommandOutput::ok("1\t1700000000\tapi\n0\t1700000100\tnotes: daily\n"),
+                CommandOutput::ok("1|~|1700000000|~|api\n0|~|1700000100|~|notes: daily\n"),
             )
             .with(
                 &key(&["list-windows", "-a", "-F", WINDOWS]),
-                CommandOutput::ok("@1\t0\tapi\tnvim\n@2\t1\tapi\tshell\n@3\t0\tnotes: daily\tmain\n"),
+                CommandOutput::ok("@1|~|0|~|api|~|nvim\n@2|~|1|~|api|~|shell\n@3|~|0|~|notes: daily|~|main\n"),
             )
             .with(
                 &key(&["list-panes", "-a", "-F", PANES]),
                 CommandOutput::ok(
-                    "%1\t@1\tnvim\t/path/to/api\n%2\t@2\tzsh\t/path/to/api/src\n%3\t@3\tclaude\t/path/to/my notes\n",
+                    "%1|~|@1|~|nvim|~|/path/to/api\n%2|~|@2|~|zsh|~|/path/to/api/src\n%3|~|@3|~|claude|~|/path/to/my notes\n",
                 ),
             )
     }
