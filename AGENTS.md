@@ -66,3 +66,19 @@ Gates: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
   `--target x86_64-pc-windows-msvc` typecheck them from Linux.
 - tde never writes `~/.config/tde/config.yaml` or any rc file. Tests use
   `--config` or `TDE_CONFIG` with a scratch path.
+
+## Screenshots and the demo
+
+Every user-visible change keeps the pictures current, in the same merge request:
+
+- **Changed how a surface looks?** Run `mise run media:shots` and commit the
+  updated `docs/screenshots/` (PNGs and the generated `README.md`). Those files are
+  the current look of each surface: the docs link them and design reviews read them.
+- **Added a surface or a state?** Add a scene to `docs/tapes/scenes/` first.
+- **Shipped a feature?** Add its section to `docs/tapes/demo.tape`, in the order a
+  new user meets it, then run `mise run media:demo` and commit `docs/demo.gif`.
+
+Captures use `--fake` sample data under a throwaway HOME in `target/`, never this
+machine. Do not point a tape at real data, and never put a local path in a tape.
+`docs/media.md` has the details. History of past screenshots lives outside the repo
+(`mise run media:archive`).

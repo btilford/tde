@@ -1,0 +1,3 @@
+# Generated media: never diff or merge as text.
+*.png binary
+*.gif binary

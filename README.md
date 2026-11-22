@@ -2,7 +2,14 @@
 
 A terminal development environment for projects, sessions and coding agents.
 
-**Status: planning.** There is no code yet. The Rust workspace is the next step.
+**Status: early.** The portal lists and searches sessions, agents, projects and
+bookmarks from built-in sample data (`tde portal --fake`). Multiplexer and agent
+adapters come next.
+
+![tde portal demo](docs/demo.gif)
+
+More: [screenshots of every surface](docs/screenshots/README.md) ·
+[how they are made](docs/media.md).
 
 ## Why
 

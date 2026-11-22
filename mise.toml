@@ -11,11 +11,13 @@
 #   mise run lint:secrets   betterleaks over TRACKED content, same as CI
 #   mise run lint:private   private-content gate over the whole tree, same as CI
 #   mise run lint:history   betterleaks over full history of every pushable ref
+#   mise run media          screenshots + README demo (docs/media.md)
 
 [tools]
 betterleaks = "1.8.1" # same version as the CI image digest in .gitlab-ci.yml
 hk = "2.8.0"          # same version hk.pkl amends
 rust = "1.97.1"       # toolchain for the workspace (story tde-workspace-scaffold)
+"aqua:charmbracelet/vhs" = "0.12.1" # screenshots and demo; needs ttyd + ffmpeg on PATH
 
 [tasks.hooks]
 description = "Install git hooks (hk) into this clone"
@@ -46,3 +48,19 @@ description = "betterleaks over the FULL git history of every PUSHABLE ref"
 # refs/spice/* is git-spice's local state ref. It is never pushed, and its cache
 # key trips generic-api-key, so it is excluded by REF rather than by an allowlist.
 run = "betterleaks git . -c .betterleaks.toml --no-banner --redact --log-opts='--all --not --glob=refs/spice/*'"
+
+[tasks.media]
+description = "Re-capture every screenshot and the README demo"
+run = "scripts/media.py all"
+
+[tasks."media:shots"]
+description = "Re-capture docs/screenshots/ from docs/tapes/scenes/"
+run = "scripts/media.py shots"
+
+[tasks."media:demo"]
+description = "Re-render docs/demo.gif from docs/tapes/demo.tape"
+run = "scripts/media.py demo"
+
+[tasks."media:archive"]
+description = "Copy changed screenshots into the history archive ($TDE_SCREENSHOT_ARCHIVE)"
+run = "scripts/archive-screenshots.sh"
