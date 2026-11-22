@@ -1,0 +1,407 @@
+//! What a hook event means, per agent.
+//!
+//! Every source maps onto the same few [`Signal`]s, so one state machine
+//! ([`crate::Status`]) serves them all. An event a source fires that tde does not
+//! care about maps to `None` and is never written.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// What the agent is blocked on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockKind {
+    /// A tool or command needs approval.
+    Approval,
+    /// The agent asked a question.
+    Clarify,
+    /// A sudo password prompt.
+    Sudo,
+    /// Waiting on input of another kind.
+    Input,
+}
+
+impl BlockKind {
+    /// The name tde shows.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Approval => "approval",
+            Self::Clarify => "clarify",
+            Self::Sudo => "sudo",
+            Self::Input => "input",
+        }
+    }
+}
+
+/// One step of the state machine.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Signal {
+    /// A session opened.
+    SessionStart,
+    /// A turn is running.
+    Working,
+    /// Waiting on the user.
+    Blocked {
+        /// On what.
+        kind: BlockKind,
+        /// The agent's text, for example the tool it wants to run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    /// The user answered, or the request timed out (`denied`).
+    Unblocked {
+        /// Timed out or refused.
+        #[serde(default)]
+        denied: bool,
+    },
+    /// A turn finished.
+    Done,
+    /// A turn failed.
+    Failed {
+        /// Why, when the agent said.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    /// Alive, waiting for a prompt (interrupted, or a shell command that succeeded).
+    Idle,
+    /// The session closed.
+    SessionEnd,
+    /// The user looked at the agent's result.
+    Viewed,
+}
+
+/// A hook event, decoded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hooked {
+    /// Its signal.
+    pub signal: Signal,
+    /// The agent's session id.
+    pub session: Option<String>,
+    /// The agent's working directory.
+    pub cwd: Option<String>,
+}
+
+/// Messages are shown on one row: keep them short.
+const MESSAGE_MAX: usize = 200;
+
+fn text(v: &Value, path: &[&str]) -> Option<String> {
+    let mut cur = v;
+    for k in path {
+        cur = cur.get(k)?;
+    }
+    let s = cur.as_str()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let mut out: String = s.chars().take(MESSAGE_MAX).collect();
+    if s.chars().count() > MESSAGE_MAX {
+        out.push('…');
+    }
+    Some(out)
+}
+
+/// Decode `tde hook <agent> <event>` with `payload` on stdin. `None` for an event tde
+/// ignores. The agent and event names are matched exactly as the integrations send
+/// them; `viewed` works for every agent.
+pub fn from_hook(agent: &str, event: &str, payload: &Value) -> Option<Hooked> {
+    let signal = if event == "viewed" {
+        Some(Signal::Viewed)
+    } else {
+        match agent {
+            "claude" => claude(event, payload),
+            "hermes" => hermes(event, payload),
+            "opencode" => opencode(event, payload),
+            "pi" => pi(event),
+            "shell" => shell(event, payload),
+            _ => None,
+        }
+    }?;
+    let session = match agent {
+        "opencode" => text(payload, &["properties", "sessionID"])
+            .or_else(|| text(payload, &["properties", "info", "id"])),
+        _ => text(payload, &["session_id"]).or_else(|| text(payload, &["sessionId"])),
+    };
+    // Hermes hooks run in the gateway: the payload cwd is the gateway's, not the
+    // session's (decision 25).
+    let cwd = if agent == "hermes" {
+        None
+    } else {
+        text(payload, &["cwd"])
+    };
+    Some(Hooked {
+        signal,
+        session,
+        cwd,
+    })
+}
+
+/// Claude Code hooks: the set `tde setup claude` installs.
+fn claude(event: &str, p: &Value) -> Option<Signal> {
+    Some(match event {
+        "SessionStart" => Signal::SessionStart,
+        // PostToolUse runs after every tool call, so it also leaves "blocked" once a
+        // permission prompt is answered.
+        "UserPromptSubmit" | "PostToolUse" => Signal::Working,
+        "PermissionRequest" => Signal::Blocked {
+            kind: BlockKind::Approval,
+            message: text(p, &["tool_name"]).or_else(|| text(p, &["message"])),
+        },
+        "Notification" => {
+            let kind = match p.get("notification_type").and_then(Value::as_str) {
+                // Fires a minute after Stop: the turn is already done, not blocked.
+                Some("idle_prompt" | "auth_success") => return None,
+                Some("permission_prompt") => BlockKind::Approval,
+                Some("elicitation_dialog") => BlockKind::Clarify,
+                _ => BlockKind::Input,
+            };
+            Signal::Blocked {
+                kind,
+                message: text(p, &["message"]),
+            }
+        }
+        "Stop" => Signal::Done,
+        "StopFailure" => Signal::Failed {
+            message: text(p, &["error"]).or_else(|| text(p, &["message"])),
+        },
+        "SessionEnd" => Signal::SessionEnd,
+        _ => return None,
+    })
+}
+
+/// Hermes shell hooks (v0.23.1). Event kwargs are under `extra`. `pre_llm_call` is
+/// deliberately absent: its payload carries the whole conversation every turn.
+fn hermes(event: &str, p: &Value) -> Option<Signal> {
+    let extra = p.get("extra").unwrap_or(&Value::Null);
+    let flag = |k: &str| extra.get(k).and_then(Value::as_bool).unwrap_or(false);
+    Some(match event {
+        "on_session_open" | "on_session_start" => Signal::SessionStart,
+        "on_stream_start" => Signal::Working,
+        "on_human_input_request" => Signal::Blocked {
+            kind: match extra.get("kind").and_then(Value::as_str) {
+                Some("approval") => BlockKind::Approval,
+                Some("clarify") => BlockKind::Clarify,
+                Some("sudo") => BlockKind::Sudo,
+                _ => BlockKind::Input,
+            },
+            message: text(extra, &["prompt"]),
+        },
+        "on_human_input_resolved" => Signal::Unblocked {
+            // The default approvals.timeout is 300 s, then the request is denied.
+            denied: matches!(
+                extra.get("outcome").and_then(Value::as_str),
+                Some("timed out" | "timed_out" | "timeout" | "withdrawn" | "failed")
+            ),
+        },
+        // Fires once per turn, despite the name.
+        "on_session_end" if flag("failed") => Signal::Failed {
+            message: text(extra, &["turn_exit_reason"]),
+        },
+        "on_session_end" => Signal::Done,
+        "agent_loop_stopped" => Signal::Idle,
+        "on_session_finalize" => Signal::SessionEnd,
+        _ => return None,
+    })
+}
+
+/// The opencode plugin in `integrations/opencode/` forwards bus events by type.
+fn opencode(event: &str, p: &Value) -> Option<Signal> {
+    Some(match event {
+        "session.created" => Signal::SessionStart,
+        "session.status" => {
+            match p
+                .pointer("/properties/status/type")
+                .and_then(Value::as_str)?
+            {
+                "busy" | "retry" => Signal::Working,
+                "idle" => return None, // session.idle follows and means done
+                _ => return None,
+            }
+        }
+        "session.idle" => Signal::Done,
+        "session.error" => Signal::Failed {
+            message: text(p, &["properties", "error", "name"]),
+        },
+        "permission.asked" | "permission.updated" => Signal::Blocked {
+            kind: BlockKind::Approval,
+            message: text(p, &["properties", "title"])
+                .or_else(|| text(p, &["properties", "permission"])),
+        },
+        "permission.replied" => Signal::Unblocked {
+            denied: p
+                .pointer("/properties/response")
+                .or_else(|| p.pointer("/properties/reply"))
+                .and_then(Value::as_str)
+                == Some("reject"),
+        },
+        "session.deleted" => Signal::SessionEnd,
+        _ => return None,
+    })
+}
+
+/// The pi extension in `integrations/pi/` forwards its lifecycle events.
+fn pi(event: &str) -> Option<Signal> {
+    Some(match event {
+        "session_start" => Signal::SessionStart,
+        "agent_start" => Signal::Working,
+        "agent_end" => Signal::Done,
+        "session_shutdown" => Signal::SessionEnd,
+        _ => return None,
+    })
+}
+
+/// `tde shell init`: a command started, or ended with `exit_code`.
+fn shell(event: &str, p: &Value) -> Option<Signal> {
+    Some(match event {
+        "start" => Signal::Working,
+        "end" => match p.get("exit_code").and_then(Value::as_i64) {
+            Some(0) | None => Signal::Idle,
+            Some(code) => Signal::Failed {
+                message: Some(format!("exit {code}")),
+            },
+        },
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn sig(agent: &str, event: &str, p: &Value) -> Option<Signal> {
+        from_hook(agent, event, p).map(|h| h.signal)
+    }
+
+    #[test]
+    fn claude_events() {
+        let p = json!({"session_id": "abc", "cwd": "/path/to/project"});
+        let h = from_hook("claude", "UserPromptSubmit", &p).expect("mapped");
+        assert_eq!(h.signal, Signal::Working);
+        assert_eq!(h.session.as_deref(), Some("abc"));
+        assert_eq!(h.cwd.as_deref(), Some("/path/to/project"));
+        assert_eq!(sig("claude", "Stop", &p), Some(Signal::Done));
+        assert_eq!(
+            sig("claude", "PermissionRequest", &json!({"tool_name": "Bash"})),
+            Some(Signal::Blocked {
+                kind: BlockKind::Approval,
+                message: Some("Bash".into())
+            })
+        );
+        assert_eq!(
+            sig(
+                "claude",
+                "Notification",
+                &json!({"notification_type": "idle_prompt", "message": "waiting"})
+            ),
+            None,
+            "the idle reminder after Stop is not a block"
+        );
+        assert!(matches!(
+            sig(
+                "claude",
+                "Notification",
+                &json!({"message": "needs permission"})
+            ),
+            Some(Signal::Blocked {
+                kind: BlockKind::Input,
+                ..
+            })
+        ));
+        assert_eq!(sig("claude", "PreToolUse", &p), None);
+    }
+
+    #[test]
+    fn hermes_events_follow_the_story_map() {
+        let p = |extra: Value| json!({"session_id": "local-1", "cwd": "/gateway", "extra": extra});
+        let h = from_hook("hermes", "on_stream_start", &p(json!({}))).expect("mapped");
+        assert_eq!(h.signal, Signal::Working);
+        assert_eq!(h.session.as_deref(), Some("local-1"));
+        assert_eq!(h.cwd, None, "the payload cwd is the gateway's");
+        assert_eq!(
+            sig(
+                "hermes",
+                "on_human_input_request",
+                &p(json!({"kind": "sudo", "prompt": "password"}))
+            ),
+            Some(Signal::Blocked {
+                kind: BlockKind::Sudo,
+                message: Some("password".into())
+            })
+        );
+        assert_eq!(
+            sig(
+                "hermes",
+                "on_human_input_resolved",
+                &p(json!({"outcome": "timed out"}))
+            ),
+            Some(Signal::Unblocked { denied: true })
+        );
+        assert_eq!(
+            sig(
+                "hermes",
+                "on_session_end",
+                &p(json!({"completed": true, "failed": false}))
+            ),
+            Some(Signal::Done)
+        );
+        assert!(matches!(
+            sig("hermes", "on_session_end", &p(json!({"failed": true}))),
+            Some(Signal::Failed { .. })
+        ));
+        assert_eq!(
+            sig("hermes", "agent_loop_stopped", &p(json!({}))),
+            Some(Signal::Idle)
+        );
+        assert_eq!(
+            sig("hermes", "on_session_finalize", &p(json!({}))),
+            Some(Signal::SessionEnd)
+        );
+        assert_eq!(sig("hermes", "pre_llm_call", &p(json!({}))), None);
+    }
+
+    #[test]
+    fn opencode_pi_and_shell_events() {
+        let perm = json!({"type": "permission.asked", "properties": {"sessionID": "ses_1", "title": "Run ls"}});
+        let h = from_hook("opencode", "permission.asked", &perm).expect("mapped");
+        assert_eq!(h.session.as_deref(), Some("ses_1"));
+        assert!(matches!(h.signal, Signal::Blocked { .. }));
+        assert_eq!(
+            sig("opencode", "session.idle", &json!({})),
+            Some(Signal::Done)
+        );
+        assert_eq!(
+            sig(
+                "opencode",
+                "session.status",
+                &json!({"properties": {"status": {"type": "busy"}}})
+            ),
+            Some(Signal::Working)
+        );
+        assert_eq!(sig("pi", "agent_end", &json!({})), Some(Signal::Done));
+        assert_eq!(
+            sig("shell", "end", &json!({"exit_code": 0})),
+            Some(Signal::Idle)
+        );
+        assert_eq!(
+            sig("shell", "end", &json!({"exit_code": 2})),
+            Some(Signal::Failed {
+                message: Some("exit 2".into())
+            })
+        );
+        assert_eq!(sig("anything", "viewed", &json!({})), Some(Signal::Viewed));
+        assert_eq!(sig("unknown-agent", "Stop", &json!({})), None);
+    }
+
+    #[test]
+    fn long_messages_are_cut() {
+        let long = "x".repeat(500);
+        let Some(Signal::Blocked { message, .. }) =
+            sig("claude", "Notification", &json!({ "message": long }))
+        else {
+            panic!("blocked");
+        };
+        assert_eq!(message.expect("message").chars().count(), MESSAGE_MAX + 1);
+    }
+}

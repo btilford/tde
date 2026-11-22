@@ -1,5 +1,5 @@
 use tde_adapters::{Adapter, Fake};
-use tde_core::{Graph, KeyPreset, Profile, ProfileFilter};
+use tde_core::{Graph, KeyPreset, Profile, ProfileFilter, State};
 
 use super::*;
 use crate::keys::Keymap;
@@ -112,6 +112,25 @@ fn empty_query_puts_bookmarks_then_the_blocked_agent_first() {
     assert!(first[..4].iter().all(|(_, pinned)| *pinned), "{first:?}");
     assert_eq!(first[4].0, "api-docs-sync");
     assert_eq!(p.need_you(), 2);
+}
+
+#[test]
+fn a_viewed_agent_no_longer_needs_you_on_its_session_row() {
+    let p = portal();
+    let done = p
+        .entries()
+        .rows
+        .iter()
+        .find(|r| r.row == crate::entry::RowKind::Agent && r.state == Some(State::Done))
+        .and_then(|r| r.agent.clone())
+        .expect("the mockup has a done agent");
+    let p = portal().with_viewed(HashSet::from([done]));
+    assert_eq!(p.need_you(), 1, "only the blocked one is left");
+    let first: Vec<_> = p.visible().take(5).map(|e| e.name.as_str()).collect();
+    assert_ne!(
+        first[4], "api-docs-sync",
+        "the session row dropped out of tier 2"
+    );
 }
 
 #[test]

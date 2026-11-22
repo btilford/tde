@@ -12,10 +12,12 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+dirs.workspace = true
 serde_json.workspace = true
 tde-adapters.workspace = true
 tde-core.workspace = true
 tde-proto.workspace = true
+tde-store.workspace = true
 tde-tui.workspace = true
 
 [lints]

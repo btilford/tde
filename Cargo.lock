@@ -1671,6 +1671,8 @@ dependencies = [
 name = "tde-adapters"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde-saphyr",
  "serde_json",
  "tde-core",
  "thiserror 2.0.21",
@@ -1682,10 +1684,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "dirs",
  "serde_json",
  "tde-adapters",
  "tde-core",
  "tde-proto",
+ "tde-store",
  "tde-tui",
 ]
 
@@ -1722,6 +1726,13 @@ dependencies = [
 [[package]]
 name = "tde-store"
 version = "0.1.0"
+dependencies = [
+ "dirs",
+ "serde",
+ "serde_json",
+ "tde-core",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "tde-tui"

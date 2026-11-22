@@ -116,6 +116,10 @@ def prepare() -> None:
         "XDG_STATE_HOME": home / ".local/state",
         "XDG_DATA_HOME": home / ".local/share",
         "XDG_CACHE_HOME": home / ".cache",
+        # Pinned, not inherited: a capture that runs `tde setup` or `tde hook` must
+        # only ever write inside the throwaway home.
+        "CLAUDE_CONFIG_DIR": home / ".claude",
+        "TDE_STATE_DIR": home / ".local/state/tde",
         "PATH": f"{ROOT / 'target' / 'release'}:/usr/local/bin:/usr/bin:/bin",
         "PS1": "$ ",
         "TZ": "UTC",

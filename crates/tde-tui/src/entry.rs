@@ -90,6 +90,10 @@ pub struct Entry {
     /// The row's directory: a session's first pane cwd, a project's clone. For
     /// `$EDITOR` and copy path.
     pub path: Option<String>,
+    /// The agent the row carries: its own id on an agent row, the lead agent on a
+    /// session row. "Viewed" is keyed on it, so viewing an agent also demotes the
+    /// session row that shows it (decision 26).
+    pub agent: Option<ItemId>,
 }
 
 impl Entry {
@@ -137,6 +141,11 @@ impl Entry {
             Some(State::Done) => !viewed,
             _ => false,
         }
+    }
+
+    /// The id the viewed set is keyed on: the agent's, else the row's own.
+    pub fn viewed_key(&self) -> &ItemId {
+        self.agent.as_ref().unwrap_or(&self.id)
     }
 
     /// The text fuzzy search matches: the name first, so match positions below its
@@ -261,6 +270,7 @@ impl Entries {
                 mark: None,
                 session: None,
                 path: None,
+                agent: None,
             };
             match &item.detail {
                 Detail::Session { .. } => {
@@ -271,6 +281,7 @@ impl Entries {
                     e.path = cwd_of.get(&item.id).cloned();
                     if let Some(lead) = agents.first() {
                         e.kind = EntityKind::Agent;
+                        e.agent = Some(lead.id.clone());
                         e.program = Some(lead.name.clone());
                         e.state = lead.state.or(item.state);
                         e.message = agent_message(lead);
@@ -285,6 +296,7 @@ impl Entries {
                 }
                 Detail::Agent { .. } => {
                     let mut e = base(RowKind::Agent, EntityKind::Agent);
+                    e.agent = Some(item.id.clone());
                     e.program = Some(item.name.clone());
                     e.message = agent_message(item);
                     if let Some(s) = session_of.get(&item.id) {
@@ -362,6 +374,7 @@ impl Entries {
                         mark: key,
                         session: None,
                         path: None,
+                        agent: None,
                     });
                 }
             }

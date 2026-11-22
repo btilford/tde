@@ -1,0 +1,304 @@
+//! `tde setup <agent>`: install, check or remove tde's status hooks.
+//!
+//! The merges are pure ([`tde_adapters::setup`]); this module only reads and writes.
+//! Every write goes through a temp file and a rename, after copying the old file to
+//! `<name>.tde-backup`, so an interrupted setup never leaves half a config behind.
+//! `--home` points everything at a scratch home directory, which is how the tests
+//! (and anyone trying it out) run it without touching the real configs.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, ValueEnum};
+use tde_adapters::setup::plugin::{self, Found, Plugin};
+use tde_adapters::setup::{Report, claude, hermes};
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum Agent {
+    /// Claude Code: hooks in ~/.claude/settings.json.
+    Claude,
+    /// Hermes: shell hooks in ~/.hermes/config.yaml, plus the consent allowlist.
+    Hermes,
+    /// opencode: a plugin in ~/.config/opencode/plugins/.
+    Opencode,
+    /// pi: an extension in ~/.pi/agent/extensions/.
+    Pi,
+}
+
+#[derive(Debug, Args)]
+pub struct SetupArgs {
+    /// The agent to set up.
+    #[arg(value_enum)]
+    agent: Agent,
+    /// Report what is installed; change nothing.
+    #[arg(long, conflicts_with = "uninstall")]
+    status: bool,
+    /// Remove tde's hooks, and only tde's.
+    #[arg(long)]
+    uninstall: bool,
+    /// The home directory whose configs to edit, instead of yours.
+    #[arg(long, value_name = "DIR")]
+    home: Option<PathBuf>,
+    /// The tde command the hooks run. Claude runs hooks in your shell, so `tde` on
+    /// PATH is the default there; Hermes runs them from its gateway service, whose
+    /// PATH may differ, so this binary's full path is the default for Hermes.
+    #[arg(long, value_name = "CMD")]
+    bin: Option<String>,
+}
+
+pub fn run(args: &SetupArgs) -> Result<ExitCode> {
+    let home = match &args.home {
+        Some(h) => h.clone(),
+        None => dirs::home_dir().context("cannot determine the home directory")?,
+    };
+    match args.agent {
+        Agent::Claude => run_claude(args, &home),
+        Agent::Hermes => run_hermes(args, &home),
+        Agent::Opencode => run_plugin(args, &home, plugin::OPENCODE),
+        Agent::Pi => run_plugin(args, &home, plugin::PI),
+    }
+}
+
+fn read_opt(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", shown(path))),
+    }
+}
+
+/// Write `text` to `path` if it changed: backup, temp file, rename.
+fn write_if_changed(path: &Path, old: Option<&str>, text: &str) -> Result<bool> {
+    if old == Some(text) {
+        return Ok(false);
+    }
+    let ctx = || format!("writing {}", shown(path));
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).with_context(ctx)?;
+    }
+    if old.is_some() {
+        let mut backup = path.as_os_str().to_owned();
+        backup.push(".tde-backup");
+        fs::copy(path, PathBuf::from(backup)).with_context(ctx)?;
+    }
+    let mut tmp: OsString = path.as_os_str().to_owned();
+    tmp.push(".tde-tmp");
+    let tmp = PathBuf::from(tmp);
+    fs::write(&tmp, text).with_context(ctx)?;
+    if let Ok(meta) = fs::metadata(path) {
+        fs::set_permissions(&tmp, meta.permissions()).with_context(ctx)?;
+    }
+    fs::rename(&tmp, path).with_context(ctx)?;
+    Ok(true)
+}
+
+fn print_report(what: &str, r: &Report) {
+    let state = if r.complete() {
+        "installed"
+    } else if r.installed.is_empty() {
+        "not installed"
+    } else {
+        "partly installed"
+    };
+    println!("{what}: {state}");
+    if !r.installed.is_empty() {
+        println!("  hooked:  {}", r.installed.join(", "));
+    }
+    if !r.missing.is_empty() && !r.installed.is_empty() {
+        println!("  missing: {}", r.missing.join(", "));
+    }
+    println!("  other tools' hooks left alone: {}", r.others);
+}
+
+fn done(path: &Path, changed: bool, verb: &str) {
+    if changed {
+        println!("{verb} {}", shown(path));
+    } else {
+        println!("{}: already up to date", shown(path));
+    }
+}
+
+fn claude_settings(home: &Path, explicit_home: bool) -> PathBuf {
+    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !explicit_home && !d.is_empty()) {
+        Some(d) => PathBuf::from(d).join("settings.json"),
+        None => home.join(".claude").join("settings.json"),
+    }
+}
+
+fn run_claude(args: &SetupArgs, home: &Path) -> Result<ExitCode> {
+    let path = claude_settings(home, args.home.is_some());
+    let old = read_opt(&path)?;
+    let at = || shown(&path);
+    if args.status {
+        let r = claude::status(old.as_deref()).with_context(at)?;
+        print_report(&at(), &r);
+        return Ok(exit(r.complete()));
+    }
+    let new = if args.uninstall {
+        match &old {
+            Some(t) => claude::uninstall(t).with_context(at)?,
+            None => {
+                println!("{}: no file, nothing to remove", at());
+                return Ok(ExitCode::SUCCESS);
+            }
+        }
+    } else {
+        claude::install(old.as_deref(), args.bin.as_deref().unwrap_or("tde")).with_context(at)?
+    };
+    let changed = write_if_changed(&path, old.as_deref(), &new)?;
+    done(
+        &path,
+        changed,
+        if args.uninstall {
+            "removed tde hooks from"
+        } else {
+            "added tde hooks to"
+        },
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn this_binary() -> Result<String> {
+    let exe = std::env::current_exe().context("finding this tde binary")?;
+    let exe = exe.canonicalize().unwrap_or(exe);
+    exe.to_str()
+        .map(str::to_owned)
+        .context("this tde binary's path is not UTF-8; pass --bin")
+}
+
+/// `hermes` (or `$TDE_HERMES_BIN`) with `HERMES_HOME` pointing at `hermes_home`.
+fn hermes_cli(hermes_home: &Path, args: &[&str]) -> io::Result<std::process::Output> {
+    let bin = std::env::var_os("TDE_HERMES_BIN").unwrap_or_else(|| "hermes".into());
+    Command::new(bin)
+        .args(args)
+        .env("HERMES_HOME", hermes_home)
+        .output()
+}
+
+fn run_hermes(args: &SetupArgs, home: &Path) -> Result<ExitCode> {
+    let dir = home.join(".hermes");
+    let config = dir.join("config.yaml");
+    let allow = dir.join("shell-hooks-allowlist.json");
+    let at = |p: &Path| shown(p);
+    let Some(old) = read_opt(&config)? else {
+        bail!(
+            "{}: not found; is Hermes installed for this home?",
+            shown(&config)
+        );
+    };
+    let old_allow = read_opt(&allow)?;
+
+    if args.status {
+        let r = hermes::status_config(&old).with_context(|| at(&config))?;
+        print_report(&at(&config), &r);
+        let approved = hermes::approved(old_allow.as_deref()).with_context(|| at(&allow))?;
+        let wanted = hermes::installed(&old).with_context(|| at(&config))?;
+        let unapproved = wanted.iter().filter(|w| !approved.contains(w)).count();
+        println!(
+            "{}: {} of {} tde hooks approved",
+            at(&allow),
+            wanted.len() - unapproved,
+            wanted.len()
+        );
+        match hermes_cli(&dir, &["hooks", "list"]) {
+            Ok(out) => {
+                println!("hermes hooks list:");
+                print!("{}", String::from_utf8_lossy(&out.stdout));
+            }
+            Err(e) => println!("hermes hooks list: not run ({e})"),
+        }
+        return Ok(exit(r.complete() && unapproved == 0));
+    }
+
+    if args.uninstall {
+        let ours = hermes::installed(&old).with_context(|| at(&config))?;
+        let new = hermes::uninstall_config(&old).with_context(|| at(&config))?;
+        let changed = write_if_changed(&config, Some(&old), &new)?;
+        done(&config, changed, "removed tde hooks from");
+        if let Some(t) = &old_allow {
+            let new = hermes::uninstall_allowlist(t).with_context(|| at(&allow))?;
+            let changed = write_if_changed(&allow, Some(t), &new)?;
+            done(&allow, changed, "removed tde approvals from");
+        }
+        let mut commands: Vec<&str> = ours.iter().map(|(_, c)| c.as_str()).collect();
+        commands.dedup();
+        for c in commands {
+            // The allowlist is already clean; revoke tells a running gateway now.
+            if let Err(e) = hermes_cli(&dir, &["hooks", "revoke", c]) {
+                println!("hermes hooks revoke: not run ({e})");
+                break;
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let bin = match &args.bin {
+        Some(b) => b.clone(),
+        None => this_binary()?,
+    };
+    let new = hermes::install_config(&old, &bin).with_context(|| at(&config))?;
+    let new_allow = hermes::install_allowlist(old_allow.as_deref(), &hermes::commands(&bin))
+        .with_context(|| at(&allow))?;
+    // Both merges succeeded before either file is written.
+    let changed = write_if_changed(&config, Some(&old), &new)?;
+    done(&config, changed, "added tde hooks to");
+    let changed = write_if_changed(&allow, old_allow.as_deref(), &new_allow)?;
+    done(&allow, changed, "approved tde hooks in");
+    println!("the Hermes gateway picks them up within about 30 s, no restart needed");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_plugin(args: &SetupArgs, home: &Path, p: Plugin) -> Result<ExitCode> {
+    let path = home.join(p.path);
+    let old = read_opt(&path)?;
+    let found = p.found(old.as_deref());
+    let at = shown(&path);
+    if args.status {
+        let word = match found {
+            Found::Missing => "not installed",
+            Found::Current => "installed",
+            Found::Stale => "installed, from another tde version (run tde setup again)",
+            Found::Foreign => "a file tde did not write is in the way",
+        };
+        println!("{at}: {word}");
+        return Ok(exit(found == Found::Current));
+    }
+    match (found, args.uninstall) {
+        (Found::Foreign, _) => {
+            bail!(
+                "{at}: not written by tde (no `{}` marker); leaving it alone",
+                plugin::MARKER
+            )
+        }
+        (Found::Missing, true) => println!("{at}: not installed, nothing to remove"),
+        (_, true) => {
+            fs::remove_file(&path).with_context(|| format!("removing {at}"))?;
+            println!("removed {at}");
+        }
+        (_, false) => {
+            let changed = write_if_changed(&path, old.as_deref(), p.content)?;
+            done(&path, changed, "installed");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+const fn exit(ok: bool) -> ExitCode {
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// `path` for messages, with the home directory shown as `~`.
+fn shown(path: &Path) -> String {
+    match dirs::home_dir().and_then(|h| path.strip_prefix(h).ok().map(Path::to_owned)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}

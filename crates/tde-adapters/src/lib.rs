@@ -10,11 +10,13 @@
 //! - [`host::LocalHost`]: the machine tde runs on.
 //! - [`mux`]: Rex, tmux and zellij, and the [`mux::Mux`] actions the portal calls.
 //! - [`fake::Fake`]: the mockup data, for tests, demos and the benchmark.
+//! - [`setup`]: `tde setup <agent>`, merging status hooks into agents' configs.
 
 pub mod fake;
 pub mod host;
 pub mod mux;
 pub mod runner;
+pub mod setup;
 
 use thiserror::Error;
 
