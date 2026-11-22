@@ -380,3 +380,77 @@ fn clicks_select_then_open_and_tabs_change_mode() {
         "a miss does nothing"
     );
 }
+
+#[test]
+fn kill_targets_the_session_once_for_a_session_and_its_agent_row() {
+    let mut p = portal();
+    let session = p
+        .entries()
+        .rows
+        .iter()
+        .find(|e| e.row == RowKind::Session && e.program.is_some())
+        .cloned()
+        .expect("a session running an agent");
+    let sid = session.session.clone().expect("session id");
+    // Select the session row and its agent row (the agent row is in Agents mode).
+    p.handle(Key::Esc);
+    while p
+        .visible()
+        .nth(p.cursor())
+        .is_some_and(|e| e.id != session.id)
+    {
+        p.handle(Key::Char('j'));
+    }
+    p.handle(Key::Char(' '));
+    p.handle(Key::Char(']'));
+    p.handle(Key::Char(']'));
+    assert_eq!(p.mode(), Mode::Agents);
+    while p
+        .visible()
+        .nth(p.cursor())
+        .is_some_and(|e| !(e.row == RowKind::Agent && e.session.as_ref() == Some(&sid)))
+    {
+        let before = p.cursor();
+        p.handle(Key::Char('j'));
+        assert_ne!(before, p.cursor(), "the agent row is listed");
+    }
+    p.handle(Key::Char(' '));
+    assert_eq!(p.selection_len(), 2);
+    p.handle(Key::Char('x'));
+    let Some(Overlay::Confirm(t)) = p.overlay().cloned() else {
+        panic!("no confirm card");
+    };
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert_eq!(t[0].id, sid, "the session's id, not the agent's");
+    assert_eq!(t[0].name, session.name);
+}
+
+#[test]
+fn an_agent_row_renames_its_session() {
+    let mut p = portal();
+    p.handle(Key::Esc);
+    p.handle(Key::Char(']'));
+    p.handle(Key::Char(']'));
+    while p
+        .visible()
+        .nth(p.cursor())
+        .is_some_and(|e| e.row != RowKind::Agent || e.session.is_none())
+    {
+        p.handle(Key::Char('j'));
+    }
+    let sid = p
+        .visible()
+        .nth(p.cursor())
+        .and_then(|e| e.session.clone())
+        .expect("session");
+    p.handle(Key::Char('r'));
+    p.handle(Key::Ctrl('u'));
+    typed(&mut p, "new-name");
+    match p.handle(Key::Enter) {
+        Outcome::Run(Request::Rename { target, name }) => {
+            assert_eq!(target.id, sid);
+            assert_eq!(name, "new-name");
+        }
+        other => panic!("{other:?}"),
+    }
+}

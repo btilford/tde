@@ -125,6 +125,9 @@ pub enum KeyError {
         /// The prefix.
         prefix: String,
     },
+    /// A key sequence where the multiplexer takes one key after its prefix.
+    #[error("{0}: tmux binds one key after the prefix, not a sequence")]
+    Sequence(String),
     /// A plain character bound in insert mode, where characters are typed.
     #[error("{0} is typed into the search in insert mode; bind it in normal mode")]
     Typed(String),
@@ -443,6 +446,10 @@ impl Keymap {
     pub fn from_config(config: &KeysConfig) -> Result<Self, KeyError> {
         let mut map = Self::preset(config.preset);
         map.prefix = parse_keys(&config.prefix)?;
+        // A preset key on the prefix gives way (fzf's C-a under a C-a prefix); only
+        // a binding the user writes is refused.
+        let prefix = map.prefix.clone();
+        map.bindings.retain(|b| !prefix_of(&prefix, &b.keys));
         for (ctx, table) in [
             (Context::Normal, &config.normal),
             (Context::Insert, &config.insert),
@@ -669,11 +676,20 @@ mod tests {
             err(config(&[], &[("x", "tde:kill")])),
             KeyError::Typed(_)
         ));
+        // A preset key on the prefix is dropped, not an error.
         let mut c = config(&[], &[]);
-        c.prefix = "C-k".to_owned();
+        c.preset = KeyPreset::Fzf;
+        c.prefix = "C-a".to_owned();
+        let map = Keymap::from_config(&c).expect("fzf under a C-a prefix");
+        assert_eq!(map.lookup(Context::Insert, &[Key::Ctrl('a')]), Lookup::None);
+        assert_eq!(
+            map.lookup(Context::Insert, &[Key::Ctrl('s')]),
+            Lookup::Run(Action::ModeSessions)
+        );
+        c.normal.insert("C-a".to_owned(), "tde:kill".to_owned());
         assert!(
             matches!(err(c), KeyError::Prefix { .. }),
-            "a preset key on the prefix is refused"
+            "a user binding on the prefix is refused"
         );
     }
 }

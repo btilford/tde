@@ -9,7 +9,12 @@ use crate::ItemId;
 /// What an action acts on: the row's item, with what the multiplexer needs to find it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Target {
-    /// The item, for example a session or a project.
+    /// The item. For [`MuxActions::kill`] and [`MuxActions::rename`] this is always
+    /// the **session's** id, as the mux adapter reported it, even when the user
+    /// picked the session's agent row. For [`MuxActions::switch`] and
+    /// [`MuxActions::new_session`] it is the row's item (a session, agent, project
+    /// or saved conversation); for [`MuxActions::send`], the session or agent row
+    /// whose pane runs the agent.
     pub id: ItemId,
     /// Its name as shown, for example the session name.
     pub name: String,

@@ -337,7 +337,7 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
             .map(|k| parse_keys(k).with_context(|| format!("keys.launch: {k}")))
             .collect::<Result<Vec<_>>>()?;
         emit(&match mux {
-            MuxArg::Tmux => bindfiles::export_tmux(&launch),
+            MuxArg::Tmux => bindfiles::export_tmux(&launch).context("keys.launch")?,
             MuxArg::Rex => bindfiles::export_rex(keymap.prefix(), &launch),
         })?;
         return Ok(ExitCode::SUCCESS);

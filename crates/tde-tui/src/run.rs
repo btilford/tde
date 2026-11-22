@@ -10,6 +10,7 @@ use ratatui::crossterm::event::{
     KeyModifiers, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 use ratatui::layout::Position;
 use tde_core::{MuxActions, Target};
 
@@ -221,6 +222,17 @@ fn start(mouse: bool) -> io::Result<ratatui::DefaultTerminal> {
     Ok(terminal)
 }
 
+/// Take the terminal back after `$EDITOR`. Not [`start`]: `ratatui::try_init`
+/// would install its panic hook again on every edit.
+fn resume(mouse: bool) -> io::Result<()> {
+    enable_raw_mode()?;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    if mouse {
+        execute!(io::stdout(), EnableMouseCapture)?;
+    }
+    Ok(())
+}
+
 fn stop(mouse: bool) -> io::Result<()> {
     if mouse {
         execute!(io::stdout(), DisableMouseCapture)?;
@@ -276,7 +288,7 @@ pub fn run(
                     let done = carry_out(&req, mux, opts);
                     if matches!(req, Request::Edit(_)) && !opts.fake {
                         // The editor had the terminal; take it back.
-                        terminal = start(opts.mouse)?;
+                        resume(opts.mouse)?;
                         terminal.clear()?;
                     }
                     if done.close && done.result.is_ok() {

@@ -257,6 +257,31 @@ fn target(e: &Entry) -> Target {
     }
 }
 
+/// The session a session or agent row belongs to, as a [`Target`]: what
+/// [`tde_core::MuxActions::kill`] and `rename` act on. An agent row names its
+/// session, so its target is the session's id, not the agent's.
+fn session_target(e: &Entry) -> Option<Target> {
+    if !matches!(e.row, RowKind::Session | RowKind::Agent) {
+        return None;
+    }
+    e.session.as_ref().map(|id| Target {
+        id: id.clone(),
+        name: e.name.clone(),
+        path: e.path.clone(),
+    })
+}
+
+/// `targets` with each id once, first wins.
+fn dedupe(targets: impl IntoIterator<Item = Target>) -> Vec<Target> {
+    let mut out: Vec<Target> = Vec::new();
+    for t in targets {
+        if !out.iter().any(|o| o.id == t.id) {
+            out.push(t);
+        }
+    }
+    out
+}
+
 fn plural(n: usize, one: &str) -> String {
     if n == 1 {
         format!("1 {one}")
@@ -424,21 +449,25 @@ impl Portal {
     /// The rows an action applies to: the selection in list order, else the cursor's
     /// row.
     pub fn targets(&self) -> Vec<Target> {
-        let sel: Vec<Target> = (0..self.order.len())
+        self.chosen().into_iter().map(target).collect()
+    }
+
+    /// The rows behind [`Portal::targets`].
+    fn chosen(&self) -> Vec<&Entry> {
+        let mut out: Vec<&Entry> = (0..self.order.len())
             .filter(|&i| self.is_selected(i))
-            .map(|i| target(&self.entries.rows[self.order[i]]))
+            .map(|i| &self.entries.rows[self.order[i]])
             .collect();
         // Selected rows hidden by the query or mode still count.
-        let mut out = sel;
         for id in &self.selected {
-            if !out.iter().any(|t| &t.id == id)
+            if !out.iter().any(|e| &e.id == id)
                 && let Some(e) = self.entries.rows.iter().find(|e| &e.id == id)
             {
-                out.push(target(e));
+                out.push(e);
             }
         }
         if out.is_empty() {
-            out.extend(self.cursor_entry().map(target));
+            out.extend(self.cursor_entry());
         }
         out
     }
@@ -490,29 +519,22 @@ impl Portal {
         self.cursor = self.cursor.saturating_add_signed(delta).min(n - 1);
     }
 
+    /// The sessions behind the chosen session and agent rows, each once: a session
+    /// and its own agent row are one session to kill or rename.
     fn kill_targets(&self) -> Vec<Target> {
-        self.targets()
-            .into_iter()
-            .filter(|t| {
-                self.entries
-                    .rows
-                    .iter()
-                    .any(|e| e.id == t.id && matches!(e.row, RowKind::Session | RowKind::Agent))
-            })
-            .collect()
+        dedupe(self.chosen().into_iter().filter_map(session_target))
     }
 
+    /// The chosen rows that run an agent, each once.
     fn agent_targets(&self) -> Vec<Target> {
-        self.targets()
-            .into_iter()
-            .filter(|t| {
-                self.entries.rows.iter().any(|e| {
-                    e.id == t.id
-                        && matches!(e.row, RowKind::Session | RowKind::Agent)
-                        && e.program.is_some()
+        dedupe(
+            self.chosen()
+                .into_iter()
+                .filter(|e| {
+                    matches!(e.row, RowKind::Session | RowKind::Agent) && e.program.is_some()
                 })
-            })
-            .collect()
+                .map(target),
+        )
     }
 
     fn prompt(&mut self, kind: PromptKind, text: String, targets: Vec<Target>) -> Outcome {

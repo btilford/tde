@@ -9,7 +9,7 @@
 
 use std::fmt::Write as _;
 
-use crate::keys::{Binding, Key, Keymap, format_keys};
+use crate::keys::{Binding, Key, KeyError, Keymap, format_keys};
 
 /// A key a multiplexer binds without its prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,12 +175,20 @@ pub fn parse_tmux(text: &str) -> MuxBinds {
                 let mut args = w[1..].iter();
                 while let Some(a) = args.next() {
                     match a.as_str() {
-                        "-n" => table = "root".to_owned(),
-                        "-T" => table = args.next().cloned().unwrap_or_default(),
-                        "-N" => {
-                            args.next();
+                        // A flag cluster, `-n` or `-rn` or `-rT root`: `n` is the
+                        // root table, and `T` and `N` take the next word.
+                        f if f.starts_with('-') && f.len() > 1 => {
+                            for c in f[1..].chars() {
+                                match c {
+                                    'n' => table = "root".to_owned(),
+                                    'T' => table = args.next().cloned().unwrap_or_default(),
+                                    'N' => {
+                                        args.next();
+                                    }
+                                    _ => {}
+                                }
+                            }
                         }
-                        f if f.starts_with('-') && f.len() > 1 => {}
                         k => {
                             key = Some(k.to_owned());
                             break;
@@ -422,8 +430,12 @@ pub fn to_rex(k: Key) -> String {
     }
 }
 
-/// The `.tmux.conf` lines that open the portal on `prefix <launch>`.
-pub fn export_tmux(launch: &[Vec<Key>]) -> String {
+/// The `.tmux.conf` lines that open the portal on `prefix <launch>`. tmux binds
+/// one key after the prefix, so a sequence (`g g`) is refused.
+pub fn export_tmux(launch: &[Vec<Key>]) -> Result<String, KeyError> {
+    if let Some(seq) = launch.iter().find(|k| k.len() != 1) {
+        return Err(KeyError::Sequence(format_keys(seq)));
+    }
     let mut out = String::from(
         "# tde key bindings for .tmux.conf, printed by `tde keys export tmux`.\n\
          # tde never writes this file: keep these lines in your dotfiles.\n",
@@ -436,7 +448,7 @@ pub fn export_tmux(launch: &[Vec<Key>]) -> String {
             seq.join(" ")
         );
     }
-    out
+    Ok(out)
 }
 
 /// The `keys.lua` lines that open the portal on `prefix <launch>`. They name the
@@ -502,6 +514,7 @@ bind-key -T root F2 new-window
 bind-key -T copy-mode-vi v send -X begin-selection
 bind r source-file ~/.tmux.conf
 bind -N "a note" -r h resize-pane -L
+bind -rn C-l select-pane -R
 bind -n "C-odd key" display hi
 "#;
 
@@ -523,7 +536,10 @@ for _, k in ipairs({ "h", "l" }) do rex.bind("ctrl+" .. k, "focus") end
         let b = parse_tmux(TMUX);
         assert_eq!(b.prefix, vec![Key::Ctrl('a')]);
         let keys: Vec<Key> = b.root.iter().map(|r| r.key).collect();
-        assert_eq!(keys, vec![Key::Ctrl('k'), Key::Alt('x'), Key::F(2)]);
+        assert_eq!(
+            keys,
+            vec![Key::Ctrl('k'), Key::Alt('x'), Key::F(2), Key::Ctrl('l')]
+        );
         assert_eq!(b.root[0].line, 5);
         assert_eq!(b.skipped.len(), 1, "{:?}", b.skipped);
         assert_eq!(parse_tmux("").prefix, vec![Key::Ctrl('b')]);
@@ -578,7 +594,11 @@ for _, k in ipairs({ "h", "l" }) do rex.bind("ctrl+" .. k, "focus") end
     #[test]
     fn export_prints_bind_lines_under_the_prefix() {
         let launch = vec![vec![Key::Ctrl('s')], vec![Key::Char('S')]];
-        let t = export_tmux(&launch);
+        let t = export_tmux(&launch).expect("one key each");
+        assert_eq!(
+            export_tmux(&[vec![Key::Char('g'), Key::Char('g')]]),
+            Err(KeyError::Sequence("g g".to_owned()))
+        );
         assert!(
             t.contains("bind-key C-s display-popup -E -w 80% -h 70% \"tde portal\"\n"),
             "{t}"
