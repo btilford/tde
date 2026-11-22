@@ -113,25 +113,28 @@ impl Layered {
 /// gives the defaults.
 pub fn load(path: &Path) -> Result<Layered, ConfigError> {
     let mut files = Vec::new();
-    if path.is_file() {
-        files.push(path.to_owned());
+    // Only a missing file is absent: a directory, a dangling symlink or an
+    // unreadable file is an error, reported when it is read below.
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => files.push(path.to_owned()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(ConfigError::Io {
+                path: path.to_owned(),
+                source,
+            });
+        }
     }
     files.extend(drop_ins(&path.with_file_name(DROP_IN_DIR))?);
 
-    let mut merged = Value::Object(Map::new());
-    let mut origins = BTreeMap::new();
-    for file in &files {
-        let text = std::fs::read_to_string(file).map_err(|source| ConfigError::Io {
-            path: file.clone(),
-            source,
-        })?;
-        // Strict per file, so the error carries this file's line and column.
-        Config::parse(&text, file)?;
-        let layer = untyped(&text, file)?;
-        merge(&mut merged, layer, "", file, &mut origins, NAMED_LISTS);
-    }
-    let config = serde_json::from_value(merged).map_err(|e| ConfigError::Merge {
-        message: e.to_string(),
+    let (merged, origins) = read_layers(&files, NAMED_LISTS)?;
+    // Type the merged result through the same strict path as a single file, so a
+    // value coerces the same way whether or not it was merged.
+    let config = Config::parse(&merged.to_string(), path).map_err(|e| ConfigError::Merge {
+        message: match e {
+            ConfigError::Parse { message, .. } => format!("merged config: {message}"),
+            other => other.to_string(),
+        },
     })?;
     Ok(Layered {
         config,
@@ -140,8 +143,30 @@ pub fn load(path: &Path) -> Result<Layered, ConfigError> {
     })
 }
 
+/// Read each file (strictly, on its own) and merge them in order.
+fn read_layers(
+    files: &[PathBuf],
+    named: &[&str],
+) -> Result<(Value, BTreeMap<String, PathBuf>), ConfigError> {
+    let mut merged = Value::Object(Map::new());
+    let mut origins = BTreeMap::new();
+    for file in files {
+        let text = std::fs::read_to_string(file).map_err(|source| ConfigError::Io {
+            path: file.clone(),
+            source,
+        })?;
+        // Strict per file, so the error carries this file's line and column.
+        Config::parse(&text, file)?;
+        let layer = untyped(&text, file)?;
+        merge(&mut merged, layer, "", file, &mut origins, named);
+    }
+    Ok((merged, origins))
+}
+
 /// The `*.yaml` files in `dir`, by file name. A missing directory is empty.
-/// Dotfiles (editor swap files and the like) are skipped.
+/// Dotfiles (editor swap files and the like) and subdirectories are skipped. A
+/// `*.yml` file is an error rather than silently ignored, and so is an entry that
+/// cannot be inspected (a dangling symlink).
 fn drop_ins(dir: &Path) -> Result<Vec<PathBuf>, ConfigError> {
     let io_err = |source: io::Error| ConfigError::Io {
         path: dir.to_owned(),
@@ -156,7 +181,26 @@ fn drop_ins(dir: &Path) -> Result<Vec<PathBuf>, ConfigError> {
     for entry in entries {
         let path = entry.map_err(io_err)?.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if path.is_file() && !name.starts_with('.') && path.extension() == Some("yaml".as_ref()) {
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.extension() == Some("yml".as_ref()) {
+            return Err(ConfigError::Merge {
+                message: format!(
+                    "{}: drop-ins must end in .yaml, not .yml; rename the file",
+                    path.display()
+                ),
+            });
+        }
+        if path.extension() != Some("yaml".as_ref()) {
+            continue;
+        }
+        // Follows symlinks, so a dangling one is an error naming the link.
+        let meta = std::fs::metadata(&path).map_err(|source| ConfigError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        if meta.is_file() {
             found.push(path);
         }
     }
@@ -418,6 +462,133 @@ mod tests {
             );
         }
         (base, origins)
+    }
+
+    #[test]
+    fn merged_values_coerce_like_a_single_file() {
+        // `palette: 123` loads from one file (the parser coerces a number to the
+        // string field); merging must not change that.
+        let dir = scratch("coerce");
+        write(&dir, "config.yaml", "theme:\n  palette: 123\n");
+        let single = Config::parse("theme:\n  palette: 123\n", Path::new("c.yaml"));
+        let single = single.expect("single file loads");
+        let l = load(&dir.join("config.yaml")).expect("merged load");
+        assert_eq!(l.config, single);
+        write(&dir, "config.d/10-a.yaml", "icons: ascii\n");
+        let l = load(&dir.join("config.yaml")).expect("merged with a drop-in");
+        assert_eq!(l.config.theme, single.theme);
+    }
+
+    #[test]
+    fn a_directory_as_config_yaml_is_an_error() {
+        let dir = scratch("dir-config");
+        fs::create_dir_all(dir.join("config.yaml")).expect("dir");
+        let err = load(&dir.join("config.yaml")).expect_err("directory");
+        assert!(err.to_string().contains("config.yaml"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlinks_are_errors_naming_the_link() {
+        let dir = scratch("dangling");
+        std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("config.d/10-link.yaml"))
+            .expect("symlink");
+        let err = load(&dir.join("config.yaml")).expect_err("dangling drop-in");
+        assert!(err.to_string().contains("10-link.yaml"), "{err}");
+        fs::remove_file(dir.join("config.d/10-link.yaml")).expect("rm");
+        std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("config.yaml")).expect("symlink");
+        let err = load(&dir.join("config.yaml")).expect_err("dangling config.yaml");
+        assert!(err.to_string().contains("config.yaml"), "{err}");
+    }
+
+    #[test]
+    fn yml_drop_ins_are_rejected_not_ignored() {
+        let dir = scratch("yml");
+        write(&dir, "config.d/10-a.yml", "icons: ascii\n");
+        let err = load(&dir.join("config.yaml")).expect_err(".yml");
+        assert!(err.to_string().contains("10-a.yml"), "{err}");
+    }
+
+    #[test]
+    fn named_lists_merge_across_real_files() {
+        let dir = scratch("named-files");
+        write(
+            &dir,
+            "a.yaml",
+            "l:\n  - {name: one, n: 1}\n  - {name: two, n: 2}\n",
+        );
+        write(&dir, "b.yaml", "l:\n  - {name: two, n: 20}\n");
+        let files = [dir.join("a.yaml"), dir.join("b.yaml")];
+        // `l` is no field of `Config`, so the strict per-file check would reject it;
+        // exercise the merge on the files' untyped values directly.
+        let mut base = Value::Object(Map::new());
+        let mut origins = BTreeMap::new();
+        for f in &files {
+            let text = fs::read_to_string(f).expect("read");
+            let layer = untyped(&text, f).expect("yaml");
+            merge(&mut base, layer, "", f, &mut origins, &["l"]);
+        }
+        assert_eq!(
+            base["l"],
+            serde_json::json!([{"name": "one", "n": 1}, {"name": "two", "n": 20}])
+        );
+        assert!(origins["l[two]"].ends_with("b.yaml"));
+    }
+
+    /// Every list of named entries in the config types must be declared in
+    /// [`NAMED_LISTS`], and every declared path must be such a list. A new field that
+    /// is a list of `name`d entries fails here until it is declared.
+    #[test]
+    fn named_lists_declaration_matches_the_schema() {
+        let schema = Config::schema();
+        let mut found = Vec::new();
+        walk(&schema, &schema, "", 0, &mut found);
+        found.sort();
+        found.dedup();
+        let mut declared: Vec<String> = NAMED_LISTS.iter().map(|s| (*s).to_owned()).collect();
+        declared.sort();
+        assert_eq!(
+            found, declared,
+            "NAMED_LISTS (layers.rs) must list exactly the schema's arrays of named entries"
+        );
+    }
+
+    fn walk(root: &Value, node: &Value, path: &str, depth: usize, out: &mut Vec<String>) {
+        if depth > 16 {
+            return;
+        }
+        if let Some(r) = node.get("$ref").and_then(Value::as_str)
+            && let Some(target) = r.strip_prefix('#').and_then(|p| root.pointer(p))
+        {
+            return walk(root, target, path, depth + 1, out);
+        }
+        for key in ["anyOf", "oneOf", "allOf"] {
+            for alt in node
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                walk(root, alt, path, depth + 1, out);
+            }
+        }
+        if let Some(items) = node.get("items") {
+            let item = match items.get("$ref").and_then(Value::as_str) {
+                Some(r) => r.strip_prefix('#').and_then(|p| root.pointer(p)),
+                None => Some(items),
+            };
+            if item.is_some_and(|i| i.pointer("/properties/name").is_some()) {
+                out.push(path.to_owned());
+            }
+        }
+        for (k, v) in node
+            .get("properties")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            walk(root, v, &join(path, k), depth + 1, out);
+        }
     }
 
     #[test]

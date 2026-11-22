@@ -17,7 +17,19 @@ name. Dotfiles and non-`.yaml` files are ignored. `config.yaml` may be absent.
   its path is in `NAMED_LISTS` (`crates/tde-core/src/layers.rs`); that is declared
   per field, never guessed from the data.
 
-Each file is strict on its own, so an error names that file, line and column.
+Each file is strict on its own, so an error names that file, line and column. After
+merging, the result is checked once more through the same strict path, so a value
+means the same whether or not it was merged.
+
+A `config.yaml` that exists but cannot be read (a directory, a dangling symlink) is
+an error, and so is a dangling symlink or a `*.yml` file in `config.d/`: drop-ins
+must end in `.yaml`, and a misnamed one is rejected rather than silently ignored.
+
+### Relative paths in drop-ins
+
+A relative `theme.palette` resolves against the directory holding `config.yaml` (the
+directory of the `--config` path), never against `config.d/` and never against the
+working directory, whichever file set it. `~` is the home directory.
 
 ## Editor support (JSON Schema)
 
