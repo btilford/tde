@@ -13,7 +13,9 @@
 //! - `program_status_changed`: an OSC 7501 report. `payload.id` is the record id
 //!   (`""` for the program's root record); `payload.record` holds `state`, `kind`,
 //!   `app`, `effective_app` and `msg` (already base64-decoded). Only the root record
-//!   is read: child records are a program's sub-tasks, not the agent.
+//!   is read: child records are a program's sub-tasks, not the agent. The app names
+//!   the agent, normalized with [`crate::signal::agent_name`] (`claude-code` is
+//!   `claude`, as its hooks say).
 //! - `program_status_removed`: `ids` dropped, with a `reason`: `clear` (the program
 //!   cleared it) or `child_exited` (Rex drops `working` and `blocked` when the
 //!   process exits; `done` and `error` survive). The root record going away means the
@@ -55,7 +57,9 @@ fn program_status(record: &Value) -> Option<(Signal, Option<String>)> {
         "error" => Signal::Failed { message },
         _ => return None,
     };
-    let app = text(record, "effective_app").or_else(|| text(record, "app"));
+    let app = text(record, "effective_app")
+        .or_else(|| text(record, "app"))
+        .map(|a| crate::signal::agent_name(&a));
     Some((signal, app))
 }
 
@@ -147,7 +151,7 @@ mod tests {
             .collect();
         let probe = "rex:block:01a20100-631b-7291-9d37-f1f15ae5218b";
         let first: Vec<_> = got.iter().take(8).collect();
-        let s = |sig: Signal| (probe.to_owned(), "claude-code".to_owned(), sig);
+        let s = |sig: Signal| (probe.to_owned(), "claude".to_owned(), sig);
         assert_eq!(
             first,
             [

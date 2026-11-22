@@ -63,7 +63,7 @@ pub const QUIET_AFTER: i64 = 15 * 60;
 impl Status {
     fn new(e: &Event) -> Self {
         Self {
-            agent: e.agent.clone(),
+            agent: crate::signal::agent_name(&e.agent),
             phase: Phase::Idle,
             last: e.at,
             viewed: false,
@@ -181,7 +181,7 @@ impl Statuses {
                 continue;
             }
             if e.agent != "rex" {
-                s.agent.clone_from(&e.agent);
+                s.agent = crate::signal::agent_name(&e.agent);
             }
             if e.session.is_some() {
                 s.session.clone_from(&e.session);
@@ -355,6 +355,33 @@ mod tests {
         let s = st.get("tmux:%1").expect("status");
         assert!(s.viewed);
         assert_eq!(s.agent, "claude");
+    }
+
+    #[test]
+    fn the_agent_name_does_not_depend_on_which_source_spoke_first() {
+        let rex = |at, agent: &str| Event {
+            agent: agent.into(),
+            source: Source::Rex,
+            pane: Panes {
+                rex: Some("block:1".into()),
+                ..Panes::default()
+            },
+            ..ev(at, Signal::Working)
+        };
+        let hook = |at| Event {
+            pane: Panes {
+                rex: Some("block:1".into()),
+                ..Panes::default()
+            },
+            ..ev(at, blocked())
+        };
+        for events in [
+            [rex(0, "claude-code"), hook(1)],
+            [hook(0), rex(1, "claude-code")],
+        ] {
+            let st = Statuses::fold(&events);
+            assert_eq!(st.get("rex:block:1").expect("status").agent, "claude");
+        }
     }
 
     #[test]

@@ -104,6 +104,20 @@ fn text(v: &Value, path: &[&str]) -> Option<String> {
     Some(out)
 }
 
+/// The one name tde shows for an agent program, whichever source reported it. Hooks
+/// say `claude`; Rex reports the OSC 7501 `app`, which Claude Code sets to
+/// `claude-code`. Unknown names pass through, lowercased.
+pub fn agent_name(name: &str) -> String {
+    let n = name.trim().to_ascii_lowercase();
+    match n.as_str() {
+        "claude-code" | "claude_code" | "claudecode" => "claude".to_owned(),
+        "opencode-ai" | "open-code" => "opencode".to_owned(),
+        "pi-coding-agent" | "pi-agent" => "pi".to_owned(),
+        "hermes-agent" => "hermes".to_owned(),
+        _ => n,
+    }
+}
+
 /// Decode `tde hook <agent> <event>` with `payload` on stdin. `None` for an event tde
 /// ignores. The agent and event names are matched exactly as the integrations send
 /// them; `viewed` works for every agent.
@@ -396,6 +410,14 @@ mod tests {
         );
         assert_eq!(sig("anything", "viewed", &json!({})), Some(Signal::Viewed));
         assert_eq!(sig("unknown-agent", "Stop", &json!({})), None);
+    }
+
+    #[test]
+    fn agent_names_are_one_per_program() {
+        assert_eq!(agent_name("claude-code"), "claude");
+        assert_eq!(agent_name("Claude"), "claude");
+        assert_eq!(agent_name("pi-coding-agent"), "pi");
+        assert_eq!(agent_name("cargo"), "cargo");
     }
 
     #[test]

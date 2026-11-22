@@ -1,5 +1,9 @@
 //! `tde shell init <shell>`: hooks for command start, end and exit code (decision 25),
 //! and for tmux, the focus hook that marks an agent's result as seen (decision 26).
+//! tmux has no "the user is looking" event, only focus changes, so a result that
+//! lands in the pane already focused stays not-viewed until the pane is focused
+//! again. Recording viewed when the portal switches to an agent is the follow-up
+//! that closes that gap.
 //! tde prints them; it never edits an rc file. Add `eval "$(tde shell init zsh)"`
 //! (or the bash or fish form) to your own rc.
 //!
@@ -61,6 +65,9 @@ end
 "#;
 
 const TMUX: &str = r#"# tde (tmux): focusing a pane marks its agent's finished result as seen.
+# Only focusing in counts: an agent that finishes in the pane you are already in
+# stays "not viewed" until you leave and come back (or switch to it from the
+# portal, once the portal records that).
 #   tde shell init tmux > ~/.config/tmux/tde.conf
 #   then, in your tmux.conf:  source-file -q ~/.config/tmux/tde.conf
 set -g focus-events on

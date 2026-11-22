@@ -644,6 +644,34 @@ fn setup_claude_merges_reports_and_uninstalls_in_a_scratch_home() {
 
 #[cfg(unix)]
 #[test]
+fn setup_refuses_a_dangling_symlink_and_names_its_target() {
+    use std::os::unix::fs::symlink;
+    let home = scratch("setup-dangling");
+    fs::create_dir_all(home.join(".claude")).expect("mkdir");
+    let link = home.join(".claude/settings.json");
+    // Relative, as stow writes them.
+    symlink("../dotfiles/claude/settings.json", &link).expect("symlink");
+    let o = tde(&["setup", "claude", "--home", home.to_str().expect("utf-8")]);
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(
+        err.contains("does not exist") && err.contains("dotfiles/claude/settings.json"),
+        "{err}"
+    );
+    assert!(
+        fs::symlink_metadata(&link)
+            .expect("meta")
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        !home.join("dotfiles").exists(),
+        "nothing created at the target"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn setup_writes_through_a_symlink_and_keeps_the_mode() {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     let home = scratch("setup-symlink");

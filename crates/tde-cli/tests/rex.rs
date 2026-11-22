@@ -217,5 +217,8 @@ fn rex_program_status_reaches_the_event_log() {
         log.contains(r#""kind":"approval","message":"Run tests?""#),
         "{log}"
     );
-    assert!(log.contains(r#""agent":"claude-code""#), "{log}");
+    assert!(
+        log.contains(r#""agent":"claude""#),
+        "app claude-code is logged as claude: {log}"
+    );
 }

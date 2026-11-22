@@ -268,6 +268,16 @@ impl EventLog {
             opts.mode(0o600);
         }
         let mut f = opts.open(&path).map_err(io_err(&path))?;
+        // Modes on create only cover new paths: tighten a directory or day file an
+        // earlier build left more open.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700))
+                .map_err(io_err(&self.dir))?;
+            f.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(io_err(&path))?;
+        }
         f.write_all(line.as_bytes()).map_err(io_err(&path))?;
         if new_day {
             self.prune(event.at, KEEP_DAYS)?;
@@ -371,6 +381,24 @@ mod tests {
             assert_eq!(mode(&log.dir().join("2026-11-21.jsonl")), 0o600);
             assert_eq!(mode(log.dir()), 0o700);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn append_tightens_a_log_an_earlier_build_left_open() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = scratch("tighten");
+        let log = EventLog::new(&dir);
+        let day = log.dir().join("2026-11-21.jsonl");
+        fs::create_dir_all(log.dir()).expect("mkdir");
+        fs::write(&day, "").expect("write");
+        fs::set_permissions(log.dir(), fs::Permissions::from_mode(0o755)).expect("chmod");
+        fs::set_permissions(&day, fs::Permissions::from_mode(0o644)).expect("chmod");
+        log.append(&ev(1_795_262_400, Signal::Done))
+            .expect("append");
+        let mode = |p: &Path| fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode(log.dir()), 0o700);
+        assert_eq!(mode(&day), 0o600);
     }
 
     #[test]

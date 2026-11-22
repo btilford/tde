@@ -87,7 +87,15 @@ fn write_if_changed(path: &Path, old: Option<&str>, text: &str) -> Result<bool> 
     }
     let ctx = || format!("writing {}", shown(path));
     let target = if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
-        let t = fs::canonicalize(path).with_context(ctx)?;
+        let t = link_target(path).with_context(ctx)?;
+        if !t.exists() {
+            bail!(
+                "{} is a symlink to {}, which does not exist (a stow package not \
+                 installed?); fix or remove the link, then run tde setup again",
+                shown(path),
+                shown(&t)
+            );
+        }
         println!("{} is a symlink: writing {}", shown(path), shown(&t));
         t
     } else {
@@ -107,6 +115,24 @@ fn write_if_changed(path: &Path, old: Option<&str>, text: &str) -> Result<bool> 
     write_new(&tmp, text, perms.as_ref()).with_context(ctx)?;
     fs::rename(&tmp, &target).with_context(ctx)?;
     Ok(true)
+}
+
+/// Where a symlink chain ends, followed with `read_link` (a relative target is
+/// relative to its link's directory), so a dangling link still names its target.
+fn link_target(path: &Path) -> io::Result<PathBuf> {
+    let mut p = path.to_owned();
+    // The same bound as the kernel's ELOOP.
+    for _ in 0..40 {
+        if !fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Ok(p);
+        }
+        let t = fs::read_link(&p)?;
+        p = match p.parent() {
+            Some(dir) if t.is_relative() => dir.join(t),
+            _ => t,
+        };
+    }
+    Err(io::Error::other("too many levels of symbolic links"))
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
