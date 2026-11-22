@@ -63,20 +63,63 @@ impl Env {
     }
 }
 
-/// The multiplexer of this context (decision 12). `$TMUX` means tmux, also tmux
-/// inside Rex or zellij: the innermost wins, and tmux is the one that sets a variable
-/// only its own panes inherit. Then zellij, for zellij started inside Rex. Then
-/// `$REX_SESSION` means Rex. Otherwise `default`, the config's `default_mux`.
-pub fn detect(env: &Env, default: MuxKind) -> MuxKind {
+/// The multiplexer of this context (decision 12); the innermost wins.
+///
+/// - `$TMUX` alone means tmux, also tmux inside Rex.
+/// - `$TMUX` and zellij's variables together are ambiguous, because each passes its
+///   variables to what it starts: zellij inside tmux inherits `$TMUX_PANE`, and a
+///   tmux server started inside zellij hands `$ZELLIJ` to its panes. tde asks tmux
+///   what runs in `$TMUX_PANE`: `zellij` there means zellij is inside it, and so is
+///   the inner one. A tmux that does not answer (it exited after starting zellij)
+///   also means zellij.
+/// - zellij's variables without `$TMUX` mean zellij, also zellij inside Rex.
+/// - `$REX_SESSION` means Rex.
+/// - Otherwise `default`, the config's `default_mux`, which may be none.
+pub fn detect(env: &Env, default: Option<MuxKind>, runner: &impl Runner) -> Option<MuxKind> {
+    let zellij = env.zellij.is_some() || env.zellij_session.is_some();
     if env.tmux.is_some() {
-        MuxKind::Tmux
-    } else if env.zellij.is_some() || env.zellij_session.is_some() {
-        MuxKind::Zellij
+        if zellij && tmux_runs_zellij(env, runner) {
+            Some(MuxKind::Zellij)
+        } else {
+            Some(MuxKind::Tmux)
+        }
+    } else if zellij {
+        Some(MuxKind::Zellij)
     } else if env.rex_session.is_some() {
-        MuxKind::Rex
+        Some(MuxKind::Rex)
     } else {
         default
     }
+}
+
+/// Whether the tmux pane in `$TMUX_PANE` runs zellij, or tmux cannot say.
+fn tmux_runs_zellij(env: &Env, runner: &impl Runner) -> bool {
+    let Some(pane) = &env.tmux_pane else {
+        return true;
+    };
+    runner
+        .stdout(
+            "tmux",
+            &[
+                "display-message",
+                "-p",
+                "-t",
+                pane,
+                "#{pane_current_command}",
+            ],
+        )
+        .map_or(true, |out| out.trim() == "zellij")
+}
+
+/// Refuse a session name a multiplexer CLI would read as a flag, or that is empty.
+pub(crate) fn check_name(mux: MuxKind, name: &str) -> Result<(), AdapterError> {
+    if name.is_empty() || name.starts_with('-') {
+        return Err(AdapterError::BadName {
+            adapter: mux.name().to_owned(),
+            name: name.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// A session to create.
@@ -116,7 +159,7 @@ pub trait Mux: Adapter {
 
 /// The adapter for `kind` on the local host, boxed so a caller holds whichever
 /// [`detect`] chose.
-pub fn local<R: Runner + 'static>(
+pub fn local<R: Runner + Sync + 'static>(
     kind: MuxKind,
     runner: R,
     host: HostId,
@@ -235,6 +278,7 @@ pub(crate) fn json_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{CommandOutput, FixtureRunner};
 
     fn env(vars: &[(&str, &str)]) -> Env {
         Env::from_lookup(|k| {
@@ -245,39 +289,78 @@ mod tests {
     }
 
     #[test]
-    fn tmux_wins_even_inside_rex_or_zellij() {
+    fn tmux_wins_inside_rex() {
+        let e = env(&[("TMUX", "/tmp/tmux-1/default,1,0"), ("REX_SESSION", "s1")]);
+        assert_eq!(detect(&e, Some(MuxKind::Rex), &none()), Some(MuxKind::Tmux));
+    }
+
+    fn none() -> FixtureRunner {
+        FixtureRunner::new()
+    }
+
+    fn pane_runs(command: &str) -> FixtureRunner {
+        FixtureRunner::new().with(
+            "tmux display-message -p -t %4 #{pane_current_command}",
+            CommandOutput::ok(format!("{command}\n")),
+        )
+    }
+
+    #[test]
+    fn tmux_and_zellij_together_ask_tmux_which_is_inside() {
         let e = env(&[
             ("TMUX", "/tmp/tmux-1/default,1,0"),
-            ("REX_SESSION", "s1"),
+            ("TMUX_PANE", "%4"),
             ("ZELLIJ", "0"),
+            ("ZELLIJ_SESSION_NAME", "api"),
         ]);
-        assert_eq!(detect(&e, MuxKind::Rex), MuxKind::Tmux);
+        // zellij started inside tmux: the tmux pane runs zellij.
+        assert_eq!(
+            detect(&e, None, &pane_runs("zellij")),
+            Some(MuxKind::Zellij)
+        );
+        // tmux started inside zellij: the tmux pane runs tde's shell.
+        assert_eq!(detect(&e, None, &pane_runs("zsh")), Some(MuxKind::Tmux));
+        // tmux is gone: only zellij is left.
+        assert_eq!(detect(&e, None, &none()), Some(MuxKind::Zellij));
     }
 
     #[test]
     fn rex_session_without_tmux_is_rex() {
         let e = env(&[("REX_SESSION", "s1"), ("REX_BLOCK", "b1")]);
-        assert_eq!(detect(&e, MuxKind::Tmux), MuxKind::Rex);
+        assert_eq!(detect(&e, Some(MuxKind::Tmux), &none()), Some(MuxKind::Rex));
     }
 
     #[test]
     fn zellij_inside_rex_is_zellij() {
         let e = env(&[("REX_SESSION", "s1"), ("ZELLIJ", "0")]);
-        assert_eq!(detect(&e, MuxKind::Tmux), MuxKind::Zellij);
+        assert_eq!(
+            detect(&e, Some(MuxKind::Tmux), &none()),
+            Some(MuxKind::Zellij)
+        );
     }
 
     #[test]
     fn neither_is_the_configured_default() {
         for k in MuxKind::ALL {
-            assert_eq!(detect(&Env::default(), k), k);
+            assert_eq!(detect(&Env::default(), Some(k), &none()), Some(k));
         }
+        assert_eq!(detect(&Env::default(), None, &none()), None);
     }
 
     #[test]
     fn empty_variables_count_as_unset() {
         let e = env(&[("TMUX", ""), ("REX_SESSION", "s1")]);
         assert_eq!(e.tmux, None);
-        assert_eq!(detect(&e, MuxKind::Tmux), MuxKind::Rex);
+        assert_eq!(detect(&e, Some(MuxKind::Tmux), &none()), Some(MuxKind::Rex));
+    }
+
+    #[test]
+    fn names_that_read_as_flags_are_refused() {
+        for bad in ["", "-x", "--help"] {
+            let err = check_name(MuxKind::Tmux, bad).expect_err("bad");
+            assert!(matches!(err, AdapterError::BadName { .. }), "{err}");
+        }
+        check_name(MuxKind::Tmux, "api-2").expect("fine");
     }
 
     #[test]

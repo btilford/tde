@@ -30,5 +30,5 @@ pub use model::{
     Detail, Edge, EdgeKind, Graph, HostId, Item, ItemId, Link, LinkKind, ModelError, Profile,
     ProfileFilter,
 };
-pub use mux::MuxKind;
+pub use mux::{DefaultMux, MuxKind};
 pub use theme::{Color, Palette, Theme};

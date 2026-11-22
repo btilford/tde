@@ -1,20 +1,24 @@
 //! tmux, through `tmux list-*` with formats.
 //!
-//! One line per object, fields split by [`SEP`]; the free-text field (a name, a path) is always
-//! last, so a space or colon in it cannot shift the columns. Sessions are keyed by
+//! One line per object, fields split by [`SEP`]. Each line has at most one free-text
+//! field (a name, a path) and it comes last, so whatever it holds cannot shift the
+//! columns; windows name their session by tmux's `$N` id. Sessions are keyed by
 //! name (`session:<host>:tmux/<name>`), which outlives a server restart where tmux's
 //! own `$N` ids do not; windows and panes by tmux's server-wide `@N` and `%N` ids.
 
+use std::collections::{HashMap, HashSet};
+
 use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
 
-use super::{Env, Ids, Mux, NewSession};
+use super::{Env, Ids, Mux, NewSession, check_name};
 use crate::{Adapter, AdapterError, Runner};
 
 /// Between fields. Printable on purpose: tmux rewrites a tab or any other control
 /// character in format output to `_` unless the locale is UTF-8, as in CI.
 const SEP: &str = "|~|";
-const SESSIONS: &str = "#{session_attached}|~|#{session_activity}|~|#{session_name}";
-const WINDOWS: &str = "#{window_id}|~|#{window_index}|~|#{session_name}|~|#{window_name}";
+const SESSIONS: &str =
+    "#{session_id}|~|#{session_attached}|~|#{session_activity}|~|#{session_name}";
+const WINDOWS: &str = "#{window_id}|~|#{window_index}|~|#{session_id}|~|#{window_name}";
 const PANES: &str = "#{pane_id}|~|#{window_id}|~|#{pane_current_command}|~|#{pane_current_path}";
 
 /// The tmux server of this context: the one `$TMUX` names, or a private one
@@ -82,12 +86,15 @@ impl<R: Runner> Tmux<R> {
         )
     }
 
-    fn sessions(&self) -> Result<Vec<Item>, AdapterError> {
+    /// The sessions, and each one's name by its `$N` id.
+    fn sessions(&self) -> Result<(Vec<Item>, HashMap<String, String>), AdapterError> {
         let out = self.list(&["list-sessions", "-F", SESSIONS])?;
-        lines(&out)
+        let mut names = HashMap::new();
+        let items = lines(&out)
             .map(|l| {
-                let [attached, activity, name] = fields::<3>(l)
+                let [id, attached, activity, name] = fields::<4>(l)
                     .ok_or_else(|| self.ids.parse_error(format!("bad session line `{l}`")))?;
+                names.insert(id.to_owned(), name.to_owned());
                 let mut item = self.item(
                     EntityKind::Session,
                     name,
@@ -102,42 +109,54 @@ impl<R: Runner> Tmux<R> {
                 }
                 Ok(item)
             })
-            .collect()
+            .collect::<Result<_, AdapterError>>()?;
+        Ok((items, names))
     }
 
-    fn windows(&self) -> Result<Vec<Item>, AdapterError> {
+    /// The windows of the listed sessions. One whose session is not in `sessions`
+    /// was created between the two calls and waits for the next snapshot.
+    fn windows(&self, sessions: &HashMap<String, String>) -> Result<Vec<Item>, AdapterError> {
         let out = self.list(&["list-windows", "-a", "-F", WINDOWS])?;
-        lines(&out)
-            .map(|l| {
-                let [id, index, session, name] = fields::<4>(l)
-                    .ok_or_else(|| self.ids.parse_error(format!("bad window line `{l}`")))?;
-                let index = index
-                    .parse()
-                    .map_err(|_| self.ids.parse_error(format!("bad window index `{index}`")))?;
-                Ok(self
-                    .item(EntityKind::Window, id, name, Detail::Window { index })
-                    .child_of(&self.ids.id(EntityKind::Session, session)))
-            })
-            .collect()
+        let mut items = Vec::new();
+        for l in lines(&out) {
+            let [id, index, session, name] = fields::<4>(l)
+                .ok_or_else(|| self.ids.parse_error(format!("bad window line `{l}`")))?;
+            let index = index
+                .parse()
+                .map_err(|_| self.ids.parse_error(format!("bad window index `{index}`")))?;
+            let Some(session) = sessions.get(session) else {
+                continue;
+            };
+            items.push(
+                self.item(EntityKind::Window, id, name, Detail::Window { index })
+                    .child_of(&self.ids.id(EntityKind::Session, session)),
+            );
+        }
+        Ok(items)
     }
 
-    fn panes(&self) -> Result<Vec<Item>, AdapterError> {
+    /// The panes of the listed windows, by the same rule as [`Tmux::windows`].
+    fn panes(&self, windows: &HashSet<ItemId>) -> Result<Vec<Item>, AdapterError> {
         let out = self.list(&["list-panes", "-a", "-F", PANES])?;
         lines(&out)
-            .map(|l| {
-                let [id, window, command, cwd] = fields::<4>(l)
-                    .ok_or_else(|| self.ids.parse_error(format!("bad pane line `{l}`")))?;
-                Ok(self
-                    .item(
-                        EntityKind::Pane,
-                        id,
-                        id,
-                        Detail::Pane {
-                            cwd: non_empty(cwd),
-                            command: non_empty(command),
-                        },
-                    )
-                    .child_of(&self.ids.id(EntityKind::Window, window)))
+            .filter_map(|l| {
+                let Some([id, window, command, cwd]) = fields::<4>(l) else {
+                    return Some(Err(self.ids.parse_error(format!("bad pane line `{l}`"))));
+                };
+                let window = self.ids.id(EntityKind::Window, window);
+                windows.contains(&window).then(|| {
+                    Ok(self
+                        .item(
+                            EntityKind::Pane,
+                            id,
+                            id,
+                            Detail::Pane {
+                                cwd: non_empty(cwd),
+                                command: non_empty(command),
+                            },
+                        )
+                        .child_of(&window))
+                })
             })
             .collect()
     }
@@ -160,9 +179,11 @@ impl<R: Runner> Adapter for Tmux<R> {
     }
 
     fn snapshot(&self) -> Result<Vec<Item>, AdapterError> {
-        let mut items = self.sessions()?;
-        items.extend(self.windows()?);
-        items.extend(self.panes()?);
+        let (mut items, names) = self.sessions()?;
+        let windows = self.windows(&names)?;
+        let ids: HashSet<ItemId> = windows.iter().map(|w| w.id.clone()).collect();
+        items.extend(windows);
+        items.extend(self.panes(&ids)?);
         Ok(items)
     }
 }
@@ -191,6 +212,7 @@ impl<R: Runner> Mux for Tmux<R> {
     }
 
     fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError> {
+        check_name(MuxKind::Tmux, &new.name)?;
         let mut args = vec![
             "new-session",
             "-d",
@@ -213,8 +235,24 @@ impl<R: Runner> Mux for Tmux<R> {
 
     fn rename(&self, session: &ItemId, name: &str) -> Result<ItemId, AdapterError> {
         let old = self.ids.session(session)?;
-        self.tmux(&["rename-session", "-t", &format!("={old}"), name])?;
-        Ok(self.ids.id(EntityKind::Session, name))
+        check_name(MuxKind::Tmux, name)?;
+        // tmux rewrites `.` and `:` in a name, so rename by the session's `$N` id
+        // and read back the name it kept.
+        let id = self.tmux(&[
+            "display-message",
+            "-p",
+            "-t",
+            &format!("={old}"),
+            "#{session_id}",
+        ])?;
+        let id = id.trim();
+        self.tmux(&["rename-session", "-t", id, name])?;
+        let out = self.tmux(&["display-message", "-p", "-t", id, "#{session_name}"])?;
+        let kept = out.trim_end_matches(['\r', '\n']);
+        Ok(self.ids.id(
+            EntityKind::Session,
+            if kept.is_empty() { name } else { kept },
+        ))
     }
 
     fn kill(&self, session: &ItemId) -> Result<(), AdapterError> {
@@ -262,16 +300,20 @@ mod tests {
         FixtureRunner::new()
             .with(
                 &key(&["list-sessions", "-F", SESSIONS]),
-                CommandOutput::ok("1|~|1700000000|~|api\n0|~|1700000100|~|notes: daily\n"),
+                CommandOutput::ok(
+                    "$1|~|1|~|1700000000|~|api\n$2|~|0|~|1700000100|~|notes daily\n",
+                ),
             )
             .with(
                 &key(&["list-windows", "-a", "-F", WINDOWS]),
-                CommandOutput::ok("@1|~|0|~|api|~|nvim\n@2|~|1|~|api|~|shell\n@3|~|0|~|notes: daily|~|main\n"),
+                CommandOutput::ok(
+                    "@1|~|0|~|$1|~|nvim\n@2|~|1|~|$1|~|shell\n@3|~|0|~|$2|~|main |~| odd\n@9|~|0|~|$9|~|raced\n",
+                ),
             )
             .with(
                 &key(&["list-panes", "-a", "-F", PANES]),
                 CommandOutput::ok(
-                    "%1|~|@1|~|nvim|~|/path/to/api\n%2|~|@2|~|zsh|~|/path/to/api/src\n%3|~|@3|~|claude|~|/path/to/my notes\n",
+                    "%1|~|@1|~|nvim|~|/path/to/api\n%2|~|@2|~|zsh|~|/path/to/api/src\n%3|~|@3|~|claude|~|/path/to/my notes\n%9|~|@9|~|zsh|~|/path/to/raced\n",
                 ),
             )
     }
@@ -298,7 +340,7 @@ mod tests {
             ids,
             [
                 "session:host-a:tmux/api",
-                "session:host-a:tmux/notes: daily",
+                "session:host-a:tmux/notes daily",
                 "window:host-a:tmux/@1",
                 "window:host-a:tmux/@2",
                 "window:host-a:tmux/@3",
@@ -317,7 +359,7 @@ mod tests {
         assert_eq!(items[0].changed_at, Some(1_700_000_000));
         assert_eq!(
             items[4].parents,
-            [ItemId::new("session:host-a:tmux/notes: daily")]
+            [ItemId::new("session:host-a:tmux/notes daily")]
         );
         assert_eq!(
             items[7].detail,
@@ -348,10 +390,10 @@ mod tests {
     fn current_session_comes_from_tmux_pane() {
         let r = FixtureRunner::new().with(
             &key(&["display-message", "-p", "-t", "%3", "#{session_name}"]),
-            CommandOutput::ok("notes: daily\n"),
+            CommandOutput::ok("notes daily\n"),
         );
         let cur = tmux(r, inside("%3")).current().expect("current");
-        assert_eq!(cur, Some(ItemId::new("session:host-a:tmux/notes: daily")));
+        assert_eq!(cur, Some(ItemId::new("session:host-a:tmux/notes daily")));
     }
 
     #[test]
@@ -414,11 +456,19 @@ mod tests {
                 CommandOutput::ok("web\n"),
             )
             .with(
-                &key(&["rename-session", "-t", "=web", "site"]),
+                &key(&["display-message", "-p", "-t", "=web", "#{session_id}"]),
+                CommandOutput::ok("$4\n"),
+            )
+            .with(
+                &key(&["rename-session", "-t", "$4", "site.v2"]),
                 CommandOutput::ok(""),
             )
             .with(
-                &key(&["kill-session", "-t", "=site"]),
+                &key(&["display-message", "-p", "-t", "$4", "#{session_name}"]),
+                CommandOutput::ok("site_v2\n"),
+            )
+            .with(
+                &key(&["kill-session", "-t", "=site_v2"]),
                 CommandOutput::ok(""),
             );
         let t = tmux(r, Env::default());
@@ -430,9 +480,24 @@ mod tests {
             })
             .expect("create");
         assert_eq!(id.as_str(), "session:host-a:tmux/web");
-        let id = t.rename(&id, "site").expect("rename");
-        assert_eq!(id.as_str(), "session:host-a:tmux/site");
+        let id = t.rename(&id, "site.v2").expect("rename");
+        assert_eq!(
+            id.as_str(),
+            "session:host-a:tmux/site_v2",
+            "the name tmux kept"
+        );
         t.kill(&id).expect("kill");
+        for bad in ["-x", ""] {
+            let err = t.rename(&id, bad).expect_err("flag-like");
+            assert!(matches!(err, AdapterError::BadName { .. }), "{err}");
+            let new = NewSession {
+                name: bad.to_owned(),
+                cwd: "/path/to/web".to_owned(),
+                command: None,
+            };
+            let err = t.create(&new).expect_err("flag-like");
+            assert!(matches!(err, AdapterError::BadName { .. }), "{err}");
+        }
     }
 
     #[test]

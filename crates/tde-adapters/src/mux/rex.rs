@@ -17,11 +17,17 @@
 use serde_json::Value;
 use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
 
-use super::{Env, Ids, Mux, NewSession, json_list, json_str};
+use super::{Env, Ids, Mux, NewSession, check_name, json_list, json_str};
 use crate::{Adapter, AdapterError, Runner};
 
 /// The block type whose blocks are terminals, with a `process` method.
 const TERMINAL: &str = "com.superlogical.terminal";
+
+/// A terminal block's foreground cwd and program, either may be unknown.
+type Process = (Option<String>, Option<String>);
+
+/// How many `rex block call` processes run at once.
+const PARALLEL: usize = 8;
 
 /// Rex on one host: this machine's server, or another one by its `rex hosts` label
 /// or address ([`Rex::on_server`]).
@@ -92,8 +98,14 @@ impl<R: Runner> Rex<R> {
         )
     }
 
-    /// One session's windows and their blocks.
-    fn windows(&self, session: &str, items: &mut Vec<Item>) -> Result<(), AdapterError> {
+    /// One session's windows and their blocks, appended to `items`. Each terminal
+    /// block's index in `items` goes to `terminals`, for [`Rex::fill_processes`].
+    fn windows(
+        &self,
+        session: &str,
+        items: &mut Vec<Item>,
+        terminals: &mut Vec<(usize, String)>,
+    ) -> Result<(), AdapterError> {
         let v = self.json(&["window", "ls", "-s", session, "--json", "--short=false"])?;
         let windows = v.get("windows").and_then(Value::as_array);
         for (index, w) in windows.into_iter().flatten().enumerate() {
@@ -122,19 +134,19 @@ impl<R: Runner> Rex<R> {
             for b in blocks {
                 let id = json_str(b, &["block_id"])
                     .ok_or_else(|| self.ids.parse_error("block without a block_id"))?;
-                let (cwd, command) = if json_str(b, &["creator_name"]).as_deref() == Some(TERMINAL)
-                {
-                    self.process(&id)
-                } else {
-                    (None, None)
-                };
+                if json_str(b, &["creator_name"]).as_deref() == Some(TERMINAL) {
+                    terminals.push((items.len(), id.clone()));
+                }
                 let name = json_str(b, &["label"]).unwrap_or_else(|| id.clone());
                 items.push(
                     self.item(
                         EntityKind::Pane,
                         &format!("{session}/{id}"),
                         &name,
-                        Detail::Pane { cwd, command },
+                        Detail::Pane {
+                            cwd: None,
+                            command: None,
+                        },
                     )
                     .child_of(&window_id),
                 );
@@ -143,9 +155,32 @@ impl<R: Runner> Rex<R> {
         Ok(())
     }
 
+    /// Fill in each terminal block's cwd and program. One `rex block call` per block,
+    /// run [`PARALLEL`] at a time, so a portal over many blocks opens in a few round
+    /// trips rather than one per block.
+    fn fill_processes(&self, items: &mut [Item], terminals: &[(usize, String)])
+    where
+        R: Sync,
+    {
+        for chunk in terminals.chunks(PARALLEL) {
+            let found: Vec<(usize, Process)> = std::thread::scope(|s| {
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|(i, block)| s.spawn(move || (*i, self.process(block))))
+                    .collect();
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            });
+            for (i, (cwd, command)) in found {
+                if let Some(item) = items.get_mut(i) {
+                    item.detail = Detail::Pane { cwd, command };
+                }
+            }
+        }
+    }
+
     /// A terminal block's foreground cwd and program. A block that cannot say (it
     /// just exited, or its program is gone) is still listed, without them.
-    fn process(&self, block: &str) -> (Option<String>, Option<String>) {
+    fn process(&self, block: &str) -> Process {
         let Ok(v) = self.json(&["block", "call", "-b", block, "process"]) else {
             return (None, None);
         };
@@ -164,7 +199,7 @@ impl<R: Runner> Rex<R> {
     }
 }
 
-impl<R: Runner> Adapter for Rex<R> {
+impl<R: Runner + Sync> Adapter for Rex<R> {
     fn name(&self) -> &str {
         MuxKind::Rex.name()
     }
@@ -190,14 +225,24 @@ impl<R: Runner> Adapter for Rex<R> {
             ));
             ids.push(id);
         }
+        let mut terminals = Vec::new();
         for id in &ids {
-            self.windows(id, &mut items)?;
+            // A session that cannot be listed (it ended between the two calls) keeps
+            // its row without windows rather than failing the whole snapshot.
+            let mut found = Vec::new();
+            let mut blocks = Vec::new();
+            if self.windows(id, &mut found, &mut blocks).is_ok() {
+                let base = items.len();
+                terminals.extend(blocks.into_iter().map(|(i, b)| (base + i, b)));
+                items.append(&mut found);
+            }
         }
+        self.fill_processes(&mut items, &terminals);
         Ok(items)
     }
 }
 
-impl<R: Runner> Mux for Rex<R> {
+impl<R: Runner + Sync> Mux for Rex<R> {
     fn kind(&self) -> MuxKind {
         MuxKind::Rex
     }
@@ -229,6 +274,7 @@ impl<R: Runner> Mux for Rex<R> {
     }
 
     fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError> {
+        check_name(MuxKind::Rex, &new.name)?;
         let mut args = vec!["new", &new.name, "--cwd", &new.cwd, "--json"];
         if let Some(cmd) = &new.command {
             args.extend(["--", "sh", "-c", cmd]);
@@ -241,6 +287,7 @@ impl<R: Runner> Mux for Rex<R> {
 
     fn rename(&self, session: &ItemId, name: &str) -> Result<ItemId, AdapterError> {
         let id = self.ids.session(session)?;
+        check_name(MuxKind::Rex, name)?;
         self.rex(&["session", "rename", id, name])?;
         // Keyed by Rex's id, which a rename keeps.
         Ok(session.clone())
@@ -389,6 +436,59 @@ mod tests {
         );
         assert_eq!(items[8].name, "block:01a2-0211");
         Graph::build(items).expect("a valid graph");
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_listed_keeps_its_row_and_spares_the_rest() {
+        let r = FixtureRunner::new()
+            .with("rex ls --json --short=false", CommandOutput::ok(SESSIONS))
+            .with(
+                &format!("rex window ls -s {S1} --json --short=false"),
+                CommandOutput::failed(1, "Error: session not found\n"),
+            )
+            .with(
+                &format!("rex window ls -s {S2} --json --short=false"),
+                CommandOutput::ok(S2_WINDOWS),
+            )
+            .with(
+                "rex block call -b block:01a2-0211 process",
+                CommandOutput::ok(NVIM),
+            );
+        let items = rex(r, Env::default()).snapshot().expect("snapshot");
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "session:host-a:rex/session:01a2-0001",
+                "session:host-a:rex/session:01a2-0002",
+                "window:host-a:rex/session:01a2-0002/window:01a2-0021",
+                "pane:host-a:rex/session:01a2-0002/block:01a2-0211",
+            ]
+        );
+        assert_eq!(
+            items[3].detail,
+            Detail::Pane {
+                cwd: Some("/path/to/api/src".to_owned()),
+                command: Some("nvim".to_owned())
+            },
+            "process details land on the right row after a skipped session"
+        );
+    }
+
+    #[test]
+    fn flag_like_names_are_refused() {
+        let x = rex(FixtureRunner::new(), Env::default());
+        let new = NewSession {
+            name: "--help".to_owned(),
+            cwd: "/path/to/web".to_owned(),
+            command: None,
+        };
+        let err = x.create(&new).expect_err("flag");
+        assert!(matches!(err, AdapterError::BadName { .. }), "{err}");
+        let err = x
+            .rename(&ItemId::new(format!("session:host-a:rex/{S1}")), "-x")
+            .expect_err("flag");
+        assert!(matches!(err, AdapterError::BadName { .. }), "{err}");
     }
 
     #[test]

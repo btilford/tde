@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
 
-use super::{Env, Ids, Mux, NewSession, json_bool, json_list, json_str, json_u64};
+use super::{Env, Ids, Mux, NewSession, check_name, json_bool, json_list, json_str, json_u64};
 use crate::{Adapter, AdapterError, Runner};
 
 /// zellij on one host.
@@ -58,18 +58,11 @@ impl<R: Runner> Zellij<R> {
             }
             other => other?,
         };
-        Ok(out
-            .lines()
-            .filter(|l| !l.contains("EXITED"))
-            .filter_map(|l| {
-                let name = l.split_whitespace().next()?;
-                Some((name.to_owned(), l.trim_end().ends_with("(current)")))
-            })
-            .collect())
+        Ok(out.lines().filter_map(parse_session).collect())
     }
 
     fn panes(&self, session: &str, items: &mut Vec<Item>) -> Result<(), AdapterError> {
-        let out = self.zellij(&["--session", session, "action", "list-panes", "--json"])?;
+        let out = self.zellij(&[&session_flag(session), "action", "list-panes", "--json"])?;
         let session_id = self.ids.id(EntityKind::Session, session);
         let mut tabs = BTreeSet::new();
         for p in json_list(&out, &["panes"], &self.ids)? {
@@ -137,7 +130,12 @@ impl<R: Runner> Adapter for Zellij<R> {
             })
             .collect();
         for (name, _) in &sessions {
-            self.panes(name, &mut items)?;
+            // A session that cannot be listed (it ended between the two calls) keeps
+            // its row without tabs rather than failing the whole snapshot.
+            let mut found = Vec::new();
+            if self.panes(name, &mut found).is_ok() {
+                items.append(&mut found);
+            }
         }
         Ok(items)
     }
@@ -159,21 +157,23 @@ impl<R: Runner> Mux for Zellij<R> {
     fn switch(&self, target: &ItemId) -> Result<(), AdapterError> {
         let (kind, key) = self.ids.parse(target)?;
         let mut args = vec!["action", "switch-session"];
-        match kind {
-            EntityKind::Session => args.push(key),
+        let session = match kind {
+            EntityKind::Session => key,
             _ => {
                 let (session, inner) = key
                     .rsplit_once('/')
                     .ok_or_else(|| self.ids.foreign(target))?;
-                args.push(session);
                 args.push(if kind == EntityKind::Window {
                     "--tab-position"
                 } else {
                     "--pane-id"
                 });
                 args.push(inner);
+                session
             }
-        }
+        };
+        // After `--`, a session name is never read as a flag.
+        args.extend(["--", session]);
         if self.env.zellij.is_none() && self.env.zellij_session.is_none() {
             return Err(AdapterError::Unsupported {
                 adapter: MuxKind::Zellij.name().to_owned(),
@@ -184,6 +184,7 @@ impl<R: Runner> Mux for Zellij<R> {
     }
 
     fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError> {
+        check_name(MuxKind::Zellij, &new.name)?;
         self.zellij(&[
             "attach",
             "--create-background",
@@ -194,8 +195,7 @@ impl<R: Runner> Mux for Zellij<R> {
         ])?;
         if let Some(cmd) = &new.command {
             self.zellij(&[
-                "--session",
-                &new.name,
+                &session_flag(&new.name),
                 "action",
                 "new-pane",
                 "--in-place",
@@ -213,14 +213,33 @@ impl<R: Runner> Mux for Zellij<R> {
 
     fn rename(&self, session: &ItemId, name: &str) -> Result<ItemId, AdapterError> {
         let old = self.ids.session(session)?;
-        self.zellij(&["--session", old, "action", "rename-session", name])?;
+        check_name(MuxKind::Zellij, name)?;
+        self.zellij(&[&session_flag(old), "action", "rename-session", name])?;
         Ok(self.ids.id(EntityKind::Session, name))
     }
 
     fn kill(&self, session: &ItemId) -> Result<(), AdapterError> {
         let name = self.ids.session(session)?;
-        self.zellij(&["kill-session", name]).map(drop)
+        self.zellij(&["kill-session", "--", name]).map(drop)
     }
+}
+
+/// `--session=<name>`: one argument, so a name starting with `-` stays a value.
+fn session_flag(name: &str) -> String {
+    format!("--session={name}")
+}
+
+/// One `list-sessions --no-formatting` line, `<name> [Created <age> ago] <notes>`,
+/// as the name and whether it is this client's session. Exited sessions (kept for
+/// resurrection) are not live and give `None`. The name is everything before the
+/// last ` [Created `, so a name with spaces or the word `EXITED` in it survives.
+fn parse_session(line: &str) -> Option<(String, bool)> {
+    let line = line.trim_end();
+    let (name, rest) = line.rsplit_once(" [Created ").unwrap_or((line, ""));
+    if name.is_empty() || rest.contains("(EXITED") {
+        return None;
+    }
+    Some((name.to_owned(), rest.ends_with("(current)")))
 }
 
 #[cfg(test)]
@@ -251,11 +270,11 @@ old [Created 3days ago] (EXITED - attach to resurrect)
                 CommandOutput::ok(SESSIONS),
             )
             .with(
-                "zellij --session api action list-panes --json",
+                "zellij --session=api action list-panes --json",
                 CommandOutput::ok(API_PANES),
             )
             .with(
-                "zellij --session notes action list-panes --json",
+                "zellij --session=notes action list-panes --json",
                 CommandOutput::ok("[]"),
             )
     }
@@ -309,6 +328,55 @@ old [Created 3days ago] (EXITED - attach to resurrect)
     }
 
     #[test]
+    fn session_names_may_hold_spaces_and_the_word_exited() {
+        assert_eq!(
+            parse_session("my EXITED work [Created 2h ago] (current)"),
+            Some(("my EXITED work".to_owned(), true))
+        );
+        assert_eq!(
+            parse_session("notes [Created 10m ago]"),
+            Some(("notes".to_owned(), false))
+        );
+        assert_eq!(
+            parse_session("old [Created 3days ago] (EXITED - attach to resurrect)"),
+            None
+        );
+        assert_eq!(parse_session("bare"), Some(("bare".to_owned(), false)));
+        assert_eq!(parse_session(""), None);
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_listed_keeps_its_row() {
+        let r = FixtureRunner::new()
+            .with(
+                "zellij list-sessions --no-formatting",
+                CommandOutput::ok(SESSIONS),
+            )
+            .with(
+                "zellij --session=api action list-panes --json",
+                CommandOutput::failed(1, "Session api not found\n"),
+            )
+            .with(
+                "zellij --session=notes action list-panes --json",
+                CommandOutput::ok("[]"),
+            );
+        let items = zellij(r, Env::default()).snapshot().expect("snapshot");
+        assert_eq!(items.len(), 2, "both sessions, no tabs");
+    }
+
+    #[test]
+    fn flag_like_names_are_refused() {
+        let z = zellij(FixtureRunner::new(), Env::default());
+        let new = NewSession {
+            name: "-x".to_owned(),
+            cwd: "/path/to/web".to_owned(),
+            command: None,
+        };
+        let err = z.create(&new).expect_err("flag");
+        assert!(matches!(err, AdapterError::BadName { .. }), "{err}");
+    }
+
+    #[test]
     fn no_sessions_is_an_empty_snapshot() {
         let r = FixtureRunner::new().with(
             "zellij list-sessions --no-formatting",
@@ -333,13 +401,16 @@ old [Created 3days ago] (EXITED - attach to resurrect)
     #[test]
     fn switch_goes_to_the_session_tab_or_pane() {
         let r = FixtureRunner::new()
-            .with("zellij action switch-session notes", CommandOutput::ok(""))
             .with(
-                "zellij action switch-session api --tab-position 1",
+                "zellij action switch-session -- notes",
                 CommandOutput::ok(""),
             )
             .with(
-                "zellij action switch-session api --pane-id terminal_2",
+                "zellij action switch-session --tab-position 1 -- api",
+                CommandOutput::ok(""),
+            )
+            .with(
+                "zellij action switch-session --pane-id terminal_2 -- api",
                 CommandOutput::ok(""),
             );
         let z = zellij(r, inside("api"));
@@ -367,14 +438,14 @@ old [Created 3days ago] (EXITED - attach to resurrect)
                 CommandOutput::ok(""),
             )
             .with(
-                "zellij --session web action new-pane --in-place --close-replaced-pane --cwd /path/to/web -- sh -c claude",
+                "zellij --session=web action new-pane --in-place --close-replaced-pane --cwd /path/to/web -- sh -c claude",
                 CommandOutput::ok("terminal_1\n"),
             )
             .with(
-                "zellij --session web action rename-session site",
+                "zellij --session=web action rename-session site",
                 CommandOutput::ok(""),
             )
-            .with("zellij kill-session site", CommandOutput::ok(""));
+            .with("zellij kill-session -- site", CommandOutput::ok(""));
         let z = zellij(r, Env::default());
         let id = z
             .create(&NewSession {

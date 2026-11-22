@@ -89,6 +89,14 @@ pub enum AdapterError {
         /// The id.
         id: ItemId,
     },
+    /// A name the multiplexer's CLI would misread: empty, or starting with `-`.
+    #[error("{adapter}: {name:?} is not a usable session name")]
+    BadName {
+        /// The adapter.
+        adapter: String,
+        /// The name.
+        name: String,
+    },
     /// The adapter does not do this yet.
     #[error("{adapter}: {operation} is not implemented")]
     Unsupported {

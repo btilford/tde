@@ -7,25 +7,13 @@ use serde::{Deserialize, Serialize};
 
 /// A terminal multiplexer.
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    Default,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-    JsonSchema,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "lowercase")]
 pub enum MuxKind {
     /// Rex, through the `rex` CLI.
     Rex,
     /// tmux, through `tmux list-*` formats.
-    #[default]
     Tmux,
     /// zellij, through `zellij action` and `list-sessions`.
     Zellij,
@@ -51,6 +39,34 @@ impl fmt::Display for MuxKind {
     }
 }
 
+/// The config's `default_mux`: the multiplexer to use when tde runs inside none
+/// (decision 12), or `none` to use no multiplexer there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DefaultMux {
+    /// Rex.
+    Rex,
+    /// tmux, on its default socket.
+    #[default]
+    Tmux,
+    /// zellij.
+    Zellij,
+    /// No multiplexer outside one: tde reports only the host.
+    None,
+}
+
+impl DefaultMux {
+    /// The multiplexer this names, if any.
+    pub const fn kind(self) -> Option<MuxKind> {
+        match self {
+            Self::Rex => Some(MuxKind::Rex),
+            Self::Tmux => Some(MuxKind::Tmux),
+            Self::Zellij => Some(MuxKind::Zellij),
+            Self::None => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,5 +79,12 @@ mod tests {
             let back: MuxKind = serde_json::from_str(&json).expect("de");
             assert_eq!(back, k);
         }
+    }
+
+    #[test]
+    fn default_mux_none_names_no_multiplexer() {
+        let none: DefaultMux = serde_json::from_str("\"none\"").expect("none");
+        assert_eq!(none.kind(), None);
+        assert_eq!(DefaultMux::default().kind(), Some(MuxKind::Tmux));
     }
 }

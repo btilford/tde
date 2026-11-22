@@ -453,14 +453,17 @@ fn plural_keys(n: usize) -> String {
 }
 
 /// This machine: its host item, the sessions of the one multiplexer of this context
-/// (decision 12), and the session tde runs in. A multiplexer that cannot be read is
+/// (decision 12), and the session tde runs in. Outside every multiplexer with
+/// `default_mux: none`, only the host. A multiplexer that cannot be read is
 /// reported and skipped, so the portal still opens; one that is not installed is
 /// skipped quietly.
 fn local_items(config: &Config) -> Result<(Vec<Item>, Option<ItemId>)> {
     let host = LocalHost::new(SystemRunner, Profile::Personal);
     let mut items = host.snapshot()?;
     let env = Env::from_process();
-    let kind = mux::detect(&env, config.default_mux);
+    let Some(kind) = mux::detect(&env, config.default_mux.kind(), &SystemRunner) else {
+        return Ok((items, None));
+    };
     let mux = mux::local(kind, SystemRunner, host.host_id()?, Profile::Personal, env);
     let warn = |e: &AdapterError| {
         if !matches!(e, AdapterError::Spawn { source, .. } if source.kind() == io::ErrorKind::NotFound)
