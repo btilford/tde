@@ -113,7 +113,8 @@ impl Tier {
 pub struct Signals<'a> {
     /// The session the portal was opened from. It ranks last.
     pub current: Option<&'a ItemId>,
-    /// Rows whose done result the user has seen.
+    /// Agents whose done result the user has seen, by agent item id. A row is viewed
+    /// when the agent it carries is ([`Entry::viewed_key`]).
     pub viewed: &'a HashSet<ItemId>,
     /// Open history.
     pub frecency: &'a dyn Frecency,
@@ -212,8 +213,8 @@ pub fn rank(
         let (a, b) = (&rows[ia], &rows[ib]);
         let first = ca.cmp(&cb); // current last
         if query.is_empty() {
-            let ta = Tier::of(a, signals.viewed.contains(&a.id));
-            let tb = Tier::of(b, signals.viewed.contains(&b.id));
+            let ta = Tier::of(a, signals.viewed.contains(a.viewed_key()));
+            let tb = Tier::of(b, signals.viewed.contains(b.viewed_key()));
             first
                 .then(ta.cmp(&tb))
                 .then_with(|| by_frecency(a, b))
@@ -255,6 +256,7 @@ mod tests {
             mark: None,
             session: Some(ItemId::new(format!("session:host-a:{name}"))),
             path: None,
+            agent: None,
         }
     }
 
@@ -350,6 +352,26 @@ mod tests {
         f.viewed.insert(rows[1].id.clone());
         f.frecency = MemoryFrecency::from_visits([(rows[0].id.clone(), 3, 9_900)]);
         assert_eq!(f.rank(&rows, ""), ["blocked", "visited", "done"]);
+    }
+
+    #[test]
+    fn viewing_an_agent_demotes_the_session_row_that_carries_it() {
+        let agent = ItemId::new("agent:host-a:%1");
+        let rows = vec![
+            entry("visited"),
+            Entry {
+                agent: Some(agent.clone()),
+                ..with_state("done", State::Done)
+            },
+        ];
+        let mut f = Fixture::new();
+        f.frecency = MemoryFrecency::from_visits([(rows[0].id.clone(), 3, 9_900)]);
+        assert_eq!(f.rank(&rows, ""), ["done", "visited"]);
+        // Keyed by the session row's id: not the agent, so it still needs you.
+        f.viewed.insert(rows[1].id.clone());
+        assert_eq!(f.rank(&rows, ""), ["done", "visited"]);
+        f.viewed = HashSet::from([agent]);
+        assert_eq!(f.rank(&rows, ""), ["visited", "done"]);
     }
 
     #[test]

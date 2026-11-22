@@ -338,7 +338,8 @@ impl Portal {
         self
     }
 
-    /// With the rows whose done result has been seen.
+    /// With the agents whose done result has been seen, by agent item id (from the
+    /// event log). A session row counts as viewed when its lead agent is.
     #[must_use]
     pub fn with_viewed(mut self, viewed: HashSet<ItemId>) -> Self {
         self.viewed = viewed;
@@ -1218,9 +1219,9 @@ impl Portal {
         self.now
     }
 
-    /// Whether the row was viewed.
-    pub fn viewed(&self, id: &ItemId) -> bool {
-        self.viewed.contains(id)
+    /// Whether the row was viewed: the agent it carries, or the row itself.
+    pub fn viewed(&self, entry: &Entry) -> bool {
+        self.viewed.contains(entry.viewed_key())
     }
 
     /// The char positions in `entry`'s name that the query matched.
@@ -1243,7 +1244,7 @@ impl Portal {
         self.entries
             .rows
             .iter()
-            .filter(|r| r.in_mode(Mode::Sessions) && r.needs_you(self.viewed(&r.id)))
+            .filter(|r| r.in_mode(Mode::Sessions) && r.needs_you(self.viewed(r)))
             .count()
     }
 

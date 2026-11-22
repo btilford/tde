@@ -3,6 +3,11 @@
 //! The subcommand tree is fixed here so later stories fill commands in rather than
 //! reshaping the CLI. Commands that have no story yet say so and exit non-zero.
 
+mod hook;
+mod setup;
+mod shell;
+
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -48,10 +53,13 @@ enum Command {
     Portal(PortalArgs),
     /// Shorthand for `tde portal`.
     P(PortalArgs),
-    /// Receive a status hook from an agent or shell.
-    Hook,
-    /// Set up tde on this machine.
-    Setup,
+    /// Receive a status hook from an agent or shell (payload on stdin).
+    Hook(hook::HookArgs),
+    /// Install, check (--status) or remove (--uninstall) an agent's status hooks.
+    Setup(setup::SetupArgs),
+    /// Shell integration.
+    #[command(subcommand)]
+    Shell(ShellCommand),
     /// Manage remote hosts.
     Host,
     /// Manage bookmarks.
@@ -184,6 +192,17 @@ impl From<ProfileArg> for Profile {
 }
 
 #[derive(Debug, Subcommand)]
+enum ShellCommand {
+    /// Print hooks that report command start, end and exit code. Never edits an rc
+    /// file: add `eval "$(tde shell init zsh)"` to yours.
+    Init {
+        /// The shell.
+        #[arg(value_enum)]
+        shell: shell::Shell,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum ConfigCommand {
     /// Print the JSON Schema for config.yaml.
     Schema,
@@ -221,8 +240,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
     };
     match cli.command {
         Command::Portal(ref args) | Command::P(ref args) => portal(&config_path()?, args),
-        Command::Hook => not_implemented("hook"),
-        Command::Setup => not_implemented("setup"),
+        Command::Hook(ref args) => Ok(hook::run(args)),
+        Command::Setup(ref args) => setup::run(args),
+        Command::Shell(ShellCommand::Init { shell }) => {
+            emit(shell::init(shell))?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Host => not_implemented("host"),
         Command::Bookmark => not_implemented("bookmark"),
         Command::Keys(ref args) => keys(&config_path()?, args),
@@ -267,19 +290,24 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     let look = Look::new(Theme::from_config(&config.theme), config.icons);
     // No project adapters yet: this machine reports itself and its multiplexer.
     // Frecency lives in memory (no store yet).
-    let (items, current, now, frecency) = if args.fake {
+    let (items, current, now, frecency, viewed) = if args.fake {
         (
             Fake::mockup().snapshot()?,
             None,
             FAKE_NOW,
             MemoryFrecency::from_visits(mockup_visits()),
+            HashSet::new(),
         )
     } else {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
         let (items, current) = local_items(&config)?;
-        (items, current, now, MemoryFrecency::new())
+        let host = LocalHost::new(SystemRunner, Profile::Personal);
+        (
+            items,
+            current,
+            unix_now(),
+            MemoryFrecency::new(),
+            viewed_agents(&host.host_id()?)?,
+        )
     };
     let filter = args
         .profile
@@ -298,6 +326,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     let portal = Portal::new(Entries::build(&graph), now)
         .with_frecency(frecency)
         .with_current(current)
+        .with_viewed(viewed)
         .with_mode(args.mode.into())
         .with_keymap(keymap)
         .with_multi(args.multi)
@@ -483,6 +512,30 @@ fn local_items(config: &Config) -> Result<(Vec<Item>, Option<ItemId>)> {
         None
     });
     Ok((items, current))
+}
+
+/// Now, in seconds since the Unix epoch.
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// The agents on `host` whose done result the user has seen, from the last week of
+/// the event log (decision 26), keyed by agent item id.
+fn viewed_agents(host: &tde_core::HostId) -> Result<HashSet<tde_core::ItemId>> {
+    let dir = tde_store::state_dir()?;
+    let events = tde_store::EventLog::new(&dir)
+        .read_recent(7)
+        .context("reading the event log")?;
+    let mut statuses = tde_store::Statuses::fold(&events);
+    // Hermes sessions get their pane from tde's launch record. Pane argv (the second
+    // source) needs the mux adapters, so none is passed yet.
+    let launches = tde_store::hermes::Launches::new(&dir)
+        .read()
+        .context("reading the launch record")?;
+    tde_store::hermes::attach_panes(&mut statuses, &launches, &[]);
+    Ok(statuses.viewed(host))
 }
 
 fn snapshot(config_path: &Path, args: &SnapshotArgs) -> Result<ExitCode> {

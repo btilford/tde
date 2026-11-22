@@ -60,7 +60,8 @@ fn version_prints_the_lowercase_name() {
 #[test]
 fn every_planned_subcommand_exists() {
     for cmd in [
-        "portal", "p", "hook", "setup", "host", "bookmark", "keys", "theme", "snapshot", "config",
+        "portal", "p", "hook", "setup", "shell", "host", "bookmark", "keys", "theme", "snapshot",
+        "config",
     ] {
         let o = tde(&[cmd, "--help"]);
         assert!(o.status.success(), "{cmd}: {}", stderr(&o));
@@ -69,7 +70,7 @@ fn every_planned_subcommand_exists() {
 
 #[test]
 fn stubs_say_not_implemented_and_fail() {
-    let o = tde(&["hook"]);
+    let o = tde(&["host"]);
     assert!(!o.status.success());
     assert!(stderr(&o).contains("not implemented yet"), "{}", stderr(&o));
 }
@@ -511,4 +512,325 @@ fn portal_json_needs_multi() {
     let o = tde(&["portal", "--json"]);
     assert!(!o.status.success());
     assert!(stderr(&o).contains("--multi"), "{}", stderr(&o));
+}
+
+/// Run tde with stdin and extra environment.
+fn tde_piped(args: &[&str], stdin: &str, env: &[(&str, &str)]) -> Output {
+    use std::io::Write as _;
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tde"));
+    cmd.args(args)
+        .env_remove("TDE_CONFIG")
+        .env_remove("TMUX_PANE")
+        .env_remove("REX_BLOCK")
+        .env_remove("ZELLIJ_PANE_ID")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().expect("spawn tde");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stdin.as_bytes())
+        .expect("write stdin");
+    child.wait_with_output().expect("wait")
+}
+
+fn read_events(state: &std::path::Path) -> String {
+    let dir = state.join("events");
+    let mut out = String::new();
+    for e in fs::read_dir(dir).expect("events dir") {
+        out.push_str(&fs::read_to_string(e.expect("entry").path()).expect("read"));
+    }
+    out
+}
+
+#[test]
+fn hook_appends_an_event_with_the_pane() {
+    let dir = scratch("hook-event");
+    let state = dir.to_str().expect("utf-8");
+    let o = tde_piped(
+        &["hook", "claude", "PermissionRequest"],
+        r#"{"session_id":"s1","tool_name":"Bash","prompt":"never stored"}"#,
+        &[("TDE_STATE_DIR", state), ("TMUX_PANE", "%4")],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let log = read_events(&dir);
+    assert!(log.contains(r#""tmux":"%4""#), "{log}");
+    assert!(log.contains(r#""type":"blocked""#), "{log}");
+    assert!(
+        !log.contains("never stored"),
+        "payloads are not kept: {log}"
+    );
+}
+
+#[test]
+fn hook_never_fails_the_agent() {
+    // No writable state dir: the error goes to stderr, the exit stays 0.
+    let dir = scratch("hook-unwritable");
+    let file = dir.join("a-file");
+    fs::write(&file, "").expect("write");
+    let o = tde_piped(
+        &["hook", "claude", "Stop"],
+        "{}",
+        &[("TDE_STATE_DIR", file.to_str().expect("utf-8"))],
+    );
+    assert!(o.status.success());
+    assert!(!stderr(&o).is_empty());
+    let o = tde_piped(
+        &["hook", "nobody", "nothing"],
+        "garbage",
+        &[("TDE_STATE_DIR", file.to_str().expect("utf-8"))],
+    );
+    assert!(o.status.success());
+}
+
+#[test]
+fn hook_rex_streams_rex_events() {
+    let dir = scratch("hook-rex");
+    // Shaped as a private Rex server emits them (crates/tde-store/tests/fixtures).
+    let status = r#"{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"block_event","payload":{"block_id":"block:9","creator_name":"com.superlogical.terminal","name":"program_status_changed","payload":{"id":"","record":{"state":"blocked","kind":"permission","app":"claude-code","effective_app":"claude-code","msg":"Run tests?"},"reason":"report"}}}}}"#;
+    let line = r#"{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"block_event","payload":{"block_id":"block:9","name":"child_exited","payload":{"exit_code":1}}}}}"#;
+    let o = tde_piped(
+        &["hook", "rex", "events"],
+        &format!("{status}\n{line}\n{{\"type\":\"other\"}}\n"),
+        &[("TDE_STATE_DIR", dir.to_str().expect("utf-8"))],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let log = read_events(&dir);
+    assert_eq!(log.lines().count(), 2, "{log}");
+    assert!(log.contains(r#""rex":"block:9""#) && log.contains(r#""source":"rex""#));
+    assert!(
+        log.contains(r#""kind":"approval","message":"Run tests?""#),
+        "{log}"
+    );
+}
+
+#[test]
+fn setup_claude_merges_reports_and_uninstalls_in_a_scratch_home() {
+    let home = scratch("setup-claude");
+    let settings = home.join(".claude/settings.json");
+    fs::create_dir_all(settings.parent().expect("parent")).expect("mkdir");
+    let original = "{\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"atuin hook claude-code\"\n          }\n        ]\n      }\n    ]\n  }\n}\n";
+    fs::write(&settings, original).expect("write");
+    let h = home.to_str().expect("utf-8");
+
+    let o = tde(&["setup", "claude", "--home", h, "--status"]);
+    assert!(!o.status.success(), "not installed yet");
+    let o = tde(&["setup", "claude", "--home", h]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let merged = fs::read_to_string(&settings).expect("read");
+    assert!(merged.contains("atuin hook claude-code") && merged.contains("tde hook claude Stop"));
+    let backups = || {
+        fs::read_dir(home.join(".claude"))
+            .expect("dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("settings.json.tde-backup-"))
+            .count()
+    };
+    assert_eq!(backups(), 1);
+    let o = tde(&["setup", "claude", "--home", h, "--status"]);
+    assert!(o.status.success(), "{}", stdout(&o));
+    assert!(stdout(&o).contains("installed"));
+    let o = tde(&["setup", "claude", "--home", h, "--uninstall"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(fs::read_to_string(&settings).expect("read"), original);
+    assert_eq!(backups(), 2, "the first backup is never overwritten");
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_refuses_a_dangling_symlink_and_names_its_target() {
+    use std::os::unix::fs::symlink;
+    let home = scratch("setup-dangling");
+    fs::create_dir_all(home.join(".claude")).expect("mkdir");
+    let link = home.join(".claude/settings.json");
+    // Relative, as stow writes them.
+    symlink("../dotfiles/claude/settings.json", &link).expect("symlink");
+    let o = tde(&["setup", "claude", "--home", home.to_str().expect("utf-8")]);
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(
+        err.contains("does not exist") && err.contains("dotfiles/claude/settings.json"),
+        "{err}"
+    );
+    assert!(
+        fs::symlink_metadata(&link)
+            .expect("meta")
+            .file_type()
+            .is_symlink()
+    );
+    assert!(
+        !home.join("dotfiles").exists(),
+        "nothing created at the target"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_writes_through_a_symlink_and_keeps_the_mode() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let home = scratch("setup-symlink");
+    let real = home.join("dotfiles/settings.json");
+    fs::create_dir_all(real.parent().expect("parent")).expect("mkdir");
+    fs::write(&real, "{}\n").expect("write");
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).expect("chmod");
+    fs::create_dir_all(home.join(".claude")).expect("mkdir");
+    let link = home.join(".claude/settings.json");
+    symlink(&real, &link).expect("symlink");
+
+    let o = tde(&["setup", "claude", "--home", home.to_str().expect("utf-8")]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("is a symlink"), "{}", stdout(&o));
+    let meta = fs::symlink_metadata(&link).expect("meta");
+    assert!(meta.file_type().is_symlink(), "the link survives");
+    assert!(
+        fs::read_to_string(&real)
+            .expect("read")
+            .contains("tde hook claude Stop")
+    );
+    let mode = fs::metadata(&real).expect("meta").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert!(
+        !fs::read_dir(home.join("dotfiles"))
+            .expect("dir")
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().contains("tde-backup")),
+        "backups stay next to the link, out of the dotfiles repo"
+    );
+}
+
+#[test]
+fn setup_hermes_writes_hooks_and_the_allowlist_in_a_scratch_home() {
+    let home = scratch("setup-hermes");
+    let dir = home.join(".hermes");
+    fs::create_dir_all(&dir).expect("mkdir");
+    let original =
+        "model:\n  default: x\nhooks:\n  pre_tool_call:\n    - command: /path/to/vault-db.sh\n";
+    fs::write(dir.join("config.yaml"), original).expect("write");
+    let h = home.to_str().expect("utf-8");
+    // Never run a real hermes from a test.
+    let no_hermes = [("TDE_HERMES_BIN", "/nonexistent/hermes")];
+
+    let o = tde_piped(
+        &["setup", "hermes", "--home", h, "--bin", "/path/to/tde"],
+        "",
+        &no_hermes,
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let config = fs::read_to_string(dir.join("config.yaml")).expect("read");
+    assert!(config.contains("/path/to/vault-db.sh"));
+    assert!(config.contains("\"/path/to/tde hook hermes on_human_input_request\""));
+    let allow = fs::read_to_string(dir.join("shell-hooks-allowlist.json")).expect("read");
+    assert!(allow.contains("\"event\": \"on_stream_start\""), "{allow}");
+    let o = tde_piped(
+        &["setup", "hermes", "--home", h, "--status"],
+        "",
+        &no_hermes,
+    );
+    assert!(o.status.success(), "{}", stdout(&o));
+    assert!(
+        stdout(&o).contains("8 of 8 tde hooks approved"),
+        "{}",
+        stdout(&o)
+    );
+
+    let o = tde_piped(
+        &["setup", "hermes", "--home", h, "--uninstall"],
+        "",
+        &no_hermes,
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        fs::read_to_string(dir.join("config.yaml")).expect("read"),
+        original
+    );
+    let allow = fs::read_to_string(dir.join("shell-hooks-allowlist.json")).expect("read");
+    assert!(!allow.contains("tde hook"), "{allow}");
+}
+
+#[test]
+fn setup_plugins_install_and_never_remove_a_foreign_file() {
+    let home = scratch("setup-plugins");
+    let h = home.to_str().expect("utf-8");
+    let o = tde(&["setup", "opencode", "--home", h]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let path = home.join(".config/opencode/plugins/tde.js");
+    assert!(
+        fs::read_to_string(&path)
+            .expect("read")
+            .contains("tde-integration")
+    );
+    assert!(
+        tde(&["setup", "opencode", "--home", h, "--status"])
+            .status
+            .success()
+    );
+    assert!(
+        tde(&["setup", "opencode", "--home", h, "--uninstall"])
+            .status
+            .success()
+    );
+    assert!(!path.exists());
+
+    let pi = home.join(".pi/agent/extensions/tde.ts");
+    fs::create_dir_all(pi.parent().expect("parent")).expect("mkdir");
+    fs::write(&pi, "my own extension\n").expect("write");
+    assert!(
+        !tde(&["setup", "pi", "--home", h, "--uninstall"])
+            .status
+            .success()
+    );
+    assert!(!tde(&["setup", "pi", "--home", h]).status.success());
+    assert_eq!(fs::read_to_string(&pi).expect("read"), "my own extension\n");
+}
+
+#[test]
+fn tmux_init_marks_the_focused_pane_viewed() {
+    let o = tde(&["shell", "init", "tmux"]);
+    assert!(o.status.success());
+    let s = stdout(&o);
+    assert!(
+        s.contains("pane-focus-in") && s.contains("tde hook tmux viewed"),
+        "{s}"
+    );
+
+    // The event it sends marks a done agent in that pane, and only that one.
+    let dir = scratch("tmux-viewed");
+    let state = dir.to_str().expect("utf-8");
+    for (agent, event, pane) in [
+        ("claude", "Stop", "%1"),
+        ("tmux", "viewed", "%1"),
+        ("tmux", "viewed", "%2"),
+    ] {
+        let o = tde_piped(
+            &["hook", agent, event],
+            "{}",
+            &[("TDE_STATE_DIR", state), ("TMUX_PANE", pane)],
+        );
+        assert!(o.status.success(), "{}", stderr(&o));
+    }
+    let log = read_events(&dir);
+    assert_eq!(log.matches(r#""type":"viewed""#).count(), 2, "{log}");
+}
+
+#[test]
+fn shell_init_prints_hooks_for_each_shell() {
+    for (shell, marker) in [
+        ("zsh", "add-zsh-hook precmd"),
+        ("bash", "PROMPT_COMMAND"),
+        ("fish", "fish_postexec"),
+    ] {
+        let o = tde(&["shell", "init", shell]);
+        assert!(o.status.success());
+        let s = stdout(&o);
+        assert!(
+            s.contains(marker) && s.contains("tde hook shell end"),
+            "{shell}: {s}"
+        );
+    }
 }

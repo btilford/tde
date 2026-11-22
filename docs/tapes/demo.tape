@@ -123,3 +123,16 @@ Enter
 Sleep 2s
 Ctrl+C
 Sleep 800ms
+
+## Agent status: hooks merged into the agent's own config (tde-hook-status)
+Type "tde setup claude"
+Sleep 500ms
+Enter
+Sleep 1.5s
+Type "tde setup claude --status"
+Sleep 500ms
+Enter
+Sleep 3s
+Type "clear"
+Enter
+Sleep 300ms

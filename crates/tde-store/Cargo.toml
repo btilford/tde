@@ -3,8 +3,14 @@ name = "tde-store"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Local state tde owns: the agent event log and the status it folds into."
 
 [dependencies]
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tde-core.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true
