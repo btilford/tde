@@ -6,6 +6,7 @@ license.workspace = true
 description = "Source and multiplexer adapters for tde."
 
 [dependencies]
+serde_json.workspace = true
 tde-core.workspace = true
 thiserror.workspace = true
 

@@ -4,8 +4,30 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+/// Variables that place a process inside a multiplexer. Every test runs tde without
+/// them, so no test reaches a user's tmux, Rex or zellij.
+const MUX_VARS: [&str; 8] = [
+    "TMUX",
+    "TMUX_PANE",
+    "REX_SESSION",
+    "REX_BLOCK",
+    "REX_SERVER",
+    "ZELLIJ",
+    "ZELLIJ_SESSION_NAME",
+    "ZELLIJ_PANE_ID",
+];
+
+/// The tde binary, outside any multiplexer.
+fn bin() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tde"));
+    for v in MUX_VARS {
+        cmd.env_remove(v);
+    }
+    cmd
+}
+
 fn tde(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_tde"))
+    bin()
         .args(args)
         .env_remove("TDE_CONFIG")
         .output()
@@ -100,7 +122,7 @@ fn missing_config_is_defaults_and_is_never_created() {
 #[test]
 fn default_path_follows_xdg_config_home() {
     let dir = scratch("xdg");
-    let o = Command::new(env!("CARGO_BIN_EXE_tde"))
+    let o = bin()
         .args(["config", "path"])
         .env_remove("TDE_CONFIG")
         .env("XDG_CONFIG_HOME", &dir)
@@ -202,7 +224,7 @@ fn theme_palette_is_relative_to_the_config_file_not_the_cwd() {
     fs::write(dir.join("conf/wal/colors.json"), flat_palette()).expect("write");
     let config = dir.join("conf/config.yaml");
     fs::write(&config, "theme:\n  palette: wal/colors.json\n").expect("write");
-    let o = Command::new(env!("CARGO_BIN_EXE_tde"))
+    let o = bin()
         .args([
             "--config",
             config.to_str().expect("utf-8"),
@@ -225,7 +247,7 @@ fn theme_palette_expands_tilde() {
     fs::write(dir.join("home/.cache/wal/colors.json"), flat_palette()).expect("write");
     let config = dir.join("config.yaml");
     fs::write(&config, "theme:\n  palette: ~/.cache/wal/colors.json\n").expect("write");
-    let o = Command::new(env!("CARGO_BIN_EXE_tde"))
+    let o = bin()
         .args([
             "--config",
             config.to_str().expect("utf-8"),
@@ -244,7 +266,7 @@ fn theme_palette_expands_tilde() {
 fn schema_and_stubs_do_not_resolve_the_config_path() {
     // With no HOME and no XDG_CONFIG_HOME the default path may be unresolvable;
     // commands that do not read the config must not care.
-    let o = Command::new(env!("CARGO_BIN_EXE_tde"))
+    let o = bin()
         .args(["config", "schema"])
         .env_remove("TDE_CONFIG")
         .env_remove("HOME")
@@ -262,12 +284,23 @@ fn snapshot_json(args: &[&str]) -> serde_json::Value {
 
 #[test]
 fn snapshot_json_reports_this_machine_as_one_local_host() {
-    let s = snapshot_json(&["snapshot", "--json"]);
+    // `default_mux: none` and no multiplexer variables: the real snapshot path, with
+    // no multiplexer, so the test never lists a user's sessions.
+    let dir = scratch("snapshot-no-mux");
+    let config = dir.join("config.yaml");
+    fs::write(&config, "default_mux: none\n").expect("write config");
+    let s = snapshot_json(&[
+        "--config",
+        config.to_str().expect("utf-8"),
+        "snapshot",
+        "--json",
+    ]);
     assert_eq!(s["version"], 1);
     let items = s["items"].as_array().expect("items");
     let hosts: Vec<_> = items.iter().filter(|i| i["kind"] == "host").collect();
     assert_eq!(hosts.len(), 1, "{s}");
     assert_eq!(hosts[0]["local"], true);
+    assert_eq!(items.len(), 1, "only the host: {s}");
     for item in items {
         assert!(item["host"].is_string(), "{item}");
         assert!(item["profile"].is_string(), "{item}");

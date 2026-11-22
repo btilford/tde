@@ -1,0 +1,425 @@
+//! Multiplexer adapters: Rex, tmux and zellij (decisions 2, 12, 27, 28).
+//!
+//! A context has exactly one multiplexer ([`detect`]); tde never merges two into one
+//! context. Each adapter reports that multiplexer's sessions, windows and panes as
+//! items, and acts on them through [`Mux`], the surface the portal's keys call.
+//!
+//! Ids name their multiplexer, `<kind>:<host>:<mux>/<key>`, so a tmux pane and a Rex
+//! block can never collide, and an adapter refuses an id that is not its own
+//! ([`AdapterError::Foreign`]).
+
+pub mod rex;
+pub mod tmux;
+pub mod zellij;
+
+use tde_core::{EntityKind, HostId, ItemId, MuxKind, Profile};
+
+use crate::{Adapter, AdapterError, Runner};
+
+pub use rex::Rex;
+pub use tmux::Tmux;
+pub use zellij::Zellij;
+
+/// The environment variables that place tde inside a multiplexer.
+///
+/// Read once ([`Env::from_process`]) and passed in, so detection and "which session
+/// am I in" are tested without touching the real environment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Env {
+    /// `$TMUX`: the tmux socket, pid and session index.
+    pub tmux: Option<String>,
+    /// `$TMUX_PANE`: the pane tde runs in, for example `%12`.
+    pub tmux_pane: Option<String>,
+    /// `$REX_SESSION`: the Rex session id.
+    pub rex_session: Option<String>,
+    /// `$REX_BLOCK`: the Rex block id.
+    pub rex_block: Option<String>,
+    /// `$ZELLIJ`: set inside zellij.
+    pub zellij: Option<String>,
+    /// `$ZELLIJ_SESSION_NAME`: the zellij session.
+    pub zellij_session: Option<String>,
+    /// `$ZELLIJ_PANE_ID`: the zellij terminal pane number.
+    pub zellij_pane: Option<String>,
+}
+
+impl Env {
+    /// The variables of this process. Empty values count as unset.
+    pub fn from_process() -> Self {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    /// The variables as `lookup` reports them. Empty values count as unset.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let get = |k: &str| lookup(k).filter(|v| !v.is_empty());
+        Self {
+            tmux: get("TMUX"),
+            tmux_pane: get("TMUX_PANE"),
+            rex_session: get("REX_SESSION"),
+            rex_block: get("REX_BLOCK"),
+            zellij: get("ZELLIJ"),
+            zellij_session: get("ZELLIJ_SESSION_NAME"),
+            zellij_pane: get("ZELLIJ_PANE_ID"),
+        }
+    }
+}
+
+/// The multiplexer of this context (decision 12); the innermost wins.
+///
+/// - `$TMUX` alone means tmux, also tmux inside Rex.
+/// - `$TMUX` and zellij's variables together are ambiguous, because each passes its
+///   variables to what it starts: zellij inside tmux inherits `$TMUX_PANE`, and a
+///   tmux server started inside zellij hands `$ZELLIJ` to its panes. tde asks tmux
+///   what runs in `$TMUX_PANE`: `zellij` there means zellij is inside it, and so is
+///   the inner one. A tmux that does not answer (it exited after starting zellij)
+///   also means zellij.
+/// - zellij's variables without `$TMUX` mean zellij, also zellij inside Rex.
+/// - `$REX_SESSION` means Rex.
+/// - Otherwise `default`, the config's `default_mux`, which may be none.
+pub fn detect(env: &Env, default: Option<MuxKind>, runner: &impl Runner) -> Option<MuxKind> {
+    let zellij = env.zellij.is_some() || env.zellij_session.is_some();
+    if env.tmux.is_some() {
+        if zellij && tmux_runs_zellij(env, runner) {
+            Some(MuxKind::Zellij)
+        } else {
+            Some(MuxKind::Tmux)
+        }
+    } else if zellij {
+        Some(MuxKind::Zellij)
+    } else if env.rex_session.is_some() {
+        Some(MuxKind::Rex)
+    } else {
+        default
+    }
+}
+
+/// Whether the tmux pane in `$TMUX_PANE` runs zellij, or tmux cannot say.
+fn tmux_runs_zellij(env: &Env, runner: &impl Runner) -> bool {
+    let Some(pane) = &env.tmux_pane else {
+        return true;
+    };
+    runner
+        .stdout(
+            "tmux",
+            &[
+                "display-message",
+                "-p",
+                "-t",
+                pane,
+                "#{pane_current_command}",
+            ],
+        )
+        .map_or(true, |out| out.trim() == "zellij")
+}
+
+/// Refuse a session name a multiplexer CLI would read as a flag, or that is empty.
+pub(crate) fn check_name(mux: MuxKind, name: &str) -> Result<(), AdapterError> {
+    if name.is_empty() || name.starts_with('-') {
+        return Err(AdapterError::BadName {
+            adapter: mux.name().to_owned(),
+            name: name.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// A session to create.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSession {
+    /// Its name.
+    pub name: String,
+    /// The working directory of its first pane.
+    pub cwd: String,
+    /// A shell command to start in it instead of a shell, for example an agent.
+    pub command: Option<String>,
+}
+
+/// What the portal does with a multiplexer. Every target is an item id this adapter
+/// reported; an id of another multiplexer or host is refused, never guessed at.
+pub trait Mux: Adapter {
+    /// Which multiplexer this is.
+    fn kind(&self) -> MuxKind;
+
+    /// The session tde runs in, from `$TMUX_PANE`, `$REX_SESSION` or
+    /// `$ZELLIJ_SESSION_NAME`. `None` outside this multiplexer.
+    fn current(&self) -> Result<Option<ItemId>, AdapterError>;
+
+    /// Bring the client to a session, window or pane.
+    fn switch(&self, target: &ItemId) -> Result<(), AdapterError>;
+
+    /// Create a session, detached, and return its id. Switch to it with
+    /// [`Mux::switch`].
+    fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError>;
+
+    /// Rename a session and return its new id.
+    fn rename(&self, session: &ItemId, name: &str) -> Result<ItemId, AdapterError>;
+
+    /// Kill a session.
+    fn kill(&self, session: &ItemId) -> Result<(), AdapterError>;
+
+    /// What the last [`Adapter::snapshot`] skipped past rather than failed on, for
+    /// example a session that could not be listed. Draining: a second call returns
+    /// nothing until the next snapshot.
+    fn warnings(&self) -> Vec<AdapterError> {
+        Vec::new()
+    }
+}
+
+/// The errors an adapter skips past during a snapshot, kept for [`Mux::warnings`].
+#[derive(Debug, Default)]
+pub(crate) struct Warnings(std::sync::Mutex<Vec<AdapterError>>);
+
+impl Warnings {
+    pub(crate) fn push(&self, e: AdapterError) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(e);
+    }
+
+    pub(crate) fn take(&self) -> Vec<AdapterError> {
+        std::mem::take(
+            &mut *self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+}
+
+/// The adapter for `kind` on the local host, boxed so a caller holds whichever
+/// [`detect`] chose.
+pub fn local<R: Runner + Sync + 'static>(
+    kind: MuxKind,
+    runner: R,
+    host: HostId,
+    profile: Profile,
+    env: Env,
+) -> Box<dyn Mux> {
+    match kind {
+        MuxKind::Rex => Box::new(Rex::new(runner, host, profile, env)),
+        MuxKind::Tmux => Box::new(Tmux::new(runner, host, profile, env)),
+        MuxKind::Zellij => Box::new(Zellij::new(runner, host, profile, env)),
+    }
+}
+
+/// Builds and reads back the ids of one multiplexer on one host.
+#[derive(Debug, Clone)]
+pub(crate) struct Ids {
+    host: HostId,
+    mux: MuxKind,
+}
+
+impl Ids {
+    pub(crate) const fn new(host: HostId, mux: MuxKind) -> Self {
+        Self { host, mux }
+    }
+
+    pub(crate) const fn host(&self) -> &HostId {
+        &self.host
+    }
+
+    /// `<kind>:<host>:<mux>/<key>`.
+    pub(crate) fn id(&self, kind: EntityKind, key: &str) -> ItemId {
+        ItemId::on_host(kind, &self.host, &format!("{}/{key}", self.mux.name()))
+    }
+
+    /// The kind and key of one of our ids, or [`AdapterError::Foreign`].
+    pub(crate) fn parse<'a>(&self, id: &'a ItemId) -> Result<(EntityKind, &'a str), AdapterError> {
+        for kind in [EntityKind::Session, EntityKind::Window, EntityKind::Pane] {
+            let prefix = format!("{}:{}:{}/", kind.name(), self.host, self.mux.name());
+            if let Some(key) = id.as_str().strip_prefix(&prefix)
+                && !key.is_empty()
+            {
+                return Ok((kind, key));
+            }
+        }
+        Err(self.foreign(id))
+    }
+
+    /// The key of one of our session ids.
+    pub(crate) fn session<'a>(&self, id: &'a ItemId) -> Result<&'a str, AdapterError> {
+        match self.parse(id)? {
+            (EntityKind::Session, key) => Ok(key),
+            _ => Err(self.foreign(id)),
+        }
+    }
+
+    pub(crate) fn foreign(&self, id: &ItemId) -> AdapterError {
+        AdapterError::Foreign {
+            adapter: self.mux.name().to_owned(),
+            id: id.clone(),
+        }
+    }
+
+    pub(crate) fn parse_error(&self, message: impl Into<String>) -> AdapterError {
+        AdapterError::Parse {
+            adapter: self.mux.name().to_owned(),
+            message: message.into(),
+        }
+    }
+}
+
+/// The first of `keys` that `v` has as a string (or a number, as text).
+pub(crate) fn json_str(v: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|k| match v.get(*k)? {
+        serde_json::Value::String(s) if !s.is_empty() => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    })
+}
+
+/// The first of `keys` that `v` has as a boolean.
+pub(crate) fn json_bool(v: &serde_json::Value, keys: &[&str]) -> Option<bool> {
+    keys.iter().find_map(|k| v.get(*k)?.as_bool())
+}
+
+/// The first of `keys` that `v` has as a non-negative integer.
+pub(crate) fn json_u64(v: &serde_json::Value, keys: &[&str]) -> Option<u64> {
+    keys.iter().find_map(|k| v.get(*k)?.as_u64())
+}
+
+/// A JSON list: either the top-level array, or the array under the first of
+/// `wrappers` (`{"sessions": [...]}`).
+pub(crate) fn json_list(
+    text: &str,
+    wrappers: &[&str],
+    ids: &Ids,
+) -> Result<Vec<serde_json::Value>, AdapterError> {
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| ids.parse_error(format!("bad JSON: {e}")))?;
+    match v {
+        serde_json::Value::Array(a) => Ok(a),
+        serde_json::Value::Null => Ok(Vec::new()),
+        serde_json::Value::Object(mut o) => wrappers
+            .iter()
+            .find_map(|w| match o.remove(*w) {
+                Some(serde_json::Value::Array(a)) => Some(a),
+                _ => None,
+            })
+            .ok_or_else(|| ids.parse_error("expected a JSON list")),
+        _ => Err(ids.parse_error("expected a JSON list")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CommandOutput, FixtureRunner};
+
+    fn env(vars: &[(&str, &str)]) -> Env {
+        Env::from_lookup(|k| {
+            vars.iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| (*v).to_owned())
+        })
+    }
+
+    #[test]
+    fn tmux_wins_inside_rex() {
+        let e = env(&[("TMUX", "/tmp/tmux-1/default,1,0"), ("REX_SESSION", "s1")]);
+        assert_eq!(detect(&e, Some(MuxKind::Rex), &none()), Some(MuxKind::Tmux));
+    }
+
+    fn none() -> FixtureRunner {
+        FixtureRunner::new()
+    }
+
+    fn pane_runs(command: &str) -> FixtureRunner {
+        FixtureRunner::new().with(
+            "tmux display-message -p -t %4 #{pane_current_command}",
+            CommandOutput::ok(format!("{command}\n")),
+        )
+    }
+
+    #[test]
+    fn tmux_and_zellij_together_ask_tmux_which_is_inside() {
+        let e = env(&[
+            ("TMUX", "/tmp/tmux-1/default,1,0"),
+            ("TMUX_PANE", "%4"),
+            ("ZELLIJ", "0"),
+            ("ZELLIJ_SESSION_NAME", "api"),
+        ]);
+        // zellij started inside tmux: the tmux pane runs zellij.
+        assert_eq!(
+            detect(&e, None, &pane_runs("zellij")),
+            Some(MuxKind::Zellij)
+        );
+        // tmux started inside zellij: the tmux pane runs tde's shell.
+        assert_eq!(detect(&e, None, &pane_runs("zsh")), Some(MuxKind::Tmux));
+        // tmux is gone: only zellij is left.
+        assert_eq!(detect(&e, None, &none()), Some(MuxKind::Zellij));
+    }
+
+    #[test]
+    fn rex_session_without_tmux_is_rex() {
+        let e = env(&[("REX_SESSION", "s1"), ("REX_BLOCK", "b1")]);
+        assert_eq!(detect(&e, Some(MuxKind::Tmux), &none()), Some(MuxKind::Rex));
+    }
+
+    #[test]
+    fn zellij_inside_rex_is_zellij() {
+        let e = env(&[("REX_SESSION", "s1"), ("ZELLIJ", "0")]);
+        assert_eq!(
+            detect(&e, Some(MuxKind::Tmux), &none()),
+            Some(MuxKind::Zellij)
+        );
+    }
+
+    #[test]
+    fn neither_is_the_configured_default() {
+        for k in MuxKind::ALL {
+            assert_eq!(detect(&Env::default(), Some(k), &none()), Some(k));
+        }
+        assert_eq!(detect(&Env::default(), None, &none()), None);
+    }
+
+    #[test]
+    fn empty_variables_count_as_unset() {
+        let e = env(&[("TMUX", ""), ("REX_SESSION", "s1")]);
+        assert_eq!(e.tmux, None);
+        assert_eq!(detect(&e, Some(MuxKind::Tmux), &none()), Some(MuxKind::Rex));
+    }
+
+    #[test]
+    fn names_that_read_as_flags_are_refused() {
+        for bad in ["", "-x", "--help"] {
+            let err = check_name(MuxKind::Tmux, bad).expect_err("bad");
+            assert!(matches!(err, AdapterError::BadName { .. }), "{err}");
+        }
+        check_name(MuxKind::Tmux, "api-2").expect("fine");
+    }
+
+    #[test]
+    fn ids_round_trip_and_refuse_other_muxes_and_hosts() {
+        let ids = Ids::new(HostId::new("host-a"), MuxKind::Tmux);
+        let s = ids.id(EntityKind::Session, "api");
+        assert_eq!(s.as_str(), "session:host-a:tmux/api");
+        assert_eq!(ids.session(&s).expect("ours"), "api");
+        let p = ids.id(EntityKind::Pane, "%3");
+        assert_eq!(ids.parse(&p).expect("ours"), (EntityKind::Pane, "%3"));
+        assert!(ids.session(&p).is_err(), "a pane is not a session");
+
+        let rex = Ids::new(HostId::new("host-a"), MuxKind::Rex).id(EntityKind::Session, "api");
+        let other_host =
+            Ids::new(HostId::new("host-b"), MuxKind::Tmux).id(EntityKind::Session, "api");
+        for id in [rex, other_host, ItemId::new("project:example.com/team/api")] {
+            let err = ids.parse(&id).expect_err("foreign");
+            assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
+        }
+    }
+
+    #[test]
+    fn json_lists_may_be_wrapped_or_empty() {
+        let ids = Ids::new(HostId::new("host-a"), MuxKind::Rex);
+        assert_eq!(json_list("", &[], &ids).expect("empty").len(), 0);
+        assert_eq!(json_list("null", &[], &ids).expect("null").len(), 0);
+        assert_eq!(json_list("[{}, {}]", &[], &ids).expect("array").len(), 2);
+        let wrapped = json_list(r#"{"sessions": [{}]}"#, &["sessions"], &ids).expect("wrapped");
+        assert_eq!(wrapped.len(), 1);
+        assert!(json_list("{}", &["sessions"], &ids).is_err());
+        assert!(json_list("not json", &[], &ids).is_err());
+    }
+}

@@ -67,6 +67,31 @@
       ],
       "description": "`default`, one of the 16 ANSI color names, or a quoted \"#rrggbb\"."
     },
+    "DefaultMux": {
+      "description": "The config's `default_mux`: the multiplexer to use when tde runs inside none\n(decision 12), or `none` to use no multiplexer there.",
+      "oneOf": [
+        {
+          "const": "rex",
+          "description": "Rex.",
+          "type": "string"
+        },
+        {
+          "const": "tmux",
+          "description": "tmux, on its default socket.",
+          "type": "string"
+        },
+        {
+          "const": "zellij",
+          "description": "zellij.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No multiplexer outside one: tde reports only the host.",
+          "type": "string"
+        }
+      ]
+    },
     "IconSet": {
       "description": "Which glyph set to draw with: `icons: nerd | unicode | ascii`.",
       "oneOf": [
@@ -305,6 +330,11 @@
   "additionalProperties": false,
   "description": "The whole config file. Every key is optional.",
   "properties": {
+    "default_mux": {
+      "$ref": "#/$defs/DefaultMux",
+      "default": "tmux",
+      "description": "The multiplexer to use outside tmux, Rex and zellij (decision 12), or `none`."
+    },
     "icons": {
       "$ref": "#/$defs/IconSet",
       "default": "nerd",

@@ -1,0 +1,632 @@
+//! Rex, through the `rex` CLI (decision 28).
+//!
+//! - `rex ls --json` lists sessions (`{"sessions": [{"session_id", "label"}]}`).
+//! - `rex window ls -s <session> --json` gives one session's windows, each with its
+//!   layers and their blocks.
+//! - `rex block call -b <block> process` gives a terminal block's foreground process
+//!   and its cwd.
+//! - `rex -S <host> do session.select` switches; `rex new`, `rex session rename` and
+//!   `rex kill` create, rename and kill.
+//!
+//! Rex ids (`session:<uuid>`, `window:<uuid>`, `block:<uuid>`) are stable across
+//! renames, so items are keyed by them: `session:<host>:rex/<session>`,
+//! `window:<host>:rex/<session>/<window>` and `pane:<host>:rex/<session>/<block>`.
+//! `$REX_SESSION` holds the same full session id. The session is part of a window or
+//! block key so a switch can select the session first, then focus inside it.
+
+use serde_json::Value;
+use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
+
+use super::{Env, Ids, Mux, NewSession, Warnings, check_name, json_list, json_str};
+use crate::{Adapter, AdapterError, Runner};
+
+/// The block type whose blocks are terminals, with a `process` method.
+const TERMINAL: &str = "com.superlogical.terminal";
+
+/// A terminal block's foreground cwd and program, either may be unknown.
+type Process = (Option<String>, Option<String>);
+
+/// How many `rex block call` processes run at once.
+const PARALLEL: usize = 8;
+
+/// Rex on one host: this machine's server, or another one by its `rex hosts` label
+/// or address ([`Rex::on_server`]).
+#[derive(Debug)]
+pub struct Rex<R> {
+    runner: R,
+    ids: Ids,
+    profile: Profile,
+    env: Env,
+    server: Option<String>,
+    warnings: Warnings,
+}
+
+impl<R: Runner> Rex<R> {
+    /// The local Rex server, reported as `host` under `profile`.
+    pub fn new(runner: R, host: HostId, profile: Profile, env: Env) -> Self {
+        Self {
+            runner,
+            ids: Ids::new(host, MuxKind::Rex),
+            profile,
+            env,
+            server: None,
+            warnings: Warnings::default(),
+        }
+    }
+
+    /// Talk to `server` (`rex -S <server>`): a host label from `rex hosts`, or an
+    /// address. The host id given to [`Rex::new`] should name that host. tde does not
+    /// run inside a server it reaches this way, so it has no current session there.
+    #[must_use]
+    pub fn on_server(mut self, server: impl Into<String>) -> Self {
+        self.server = Some(server.into());
+        self.env = Env::default();
+        self
+    }
+
+    /// The labels of the hosts `rex hosts` lists.
+    pub fn hosts(&self) -> Result<Vec<String>, AdapterError> {
+        let out = self.runner.stdout("rex", &["hosts", "--json"])?;
+        Ok(json_list(&out, &["hosts"], &self.ids)?
+            .iter()
+            .filter_map(|h| json_str(h, &["label", "name"]))
+            .collect())
+    }
+
+    fn rex(&self, args: &[&str]) -> Result<String, AdapterError> {
+        let mut full: Vec<&str> = Vec::with_capacity(args.len() + 2);
+        if let Some(s) = &self.server {
+            full.extend(["-S", s.as_str()]);
+        }
+        full.extend_from_slice(args);
+        self.runner.stdout("rex", &full)
+    }
+
+    fn json(&self, args: &[&str]) -> Result<Value, AdapterError> {
+        let out = self.rex(args)?;
+        serde_json::from_str(&out).map_err(|e| {
+            self.ids
+                .parse_error(format!("bad JSON from rex {}: {e}", args.join(" ")))
+        })
+    }
+
+    fn item(&self, kind: EntityKind, key: &str, name: &str, detail: Detail) -> Item {
+        Item::new(
+            self.ids.id(kind, key),
+            name,
+            self.ids.host().clone(),
+            self.profile,
+            detail,
+        )
+    }
+
+    /// One session's windows and their blocks, appended to `items`. Each terminal
+    /// block's index in `items` goes to `terminals`, for [`Rex::fill_processes`].
+    fn windows(
+        &self,
+        session: &str,
+        items: &mut Vec<Item>,
+        terminals: &mut Vec<(usize, String)>,
+    ) -> Result<(), AdapterError> {
+        let v = self.json(&["window", "ls", "-s", session, "--json", "--short=false"])?;
+        let windows = v.get("windows").and_then(Value::as_array);
+        for (index, w) in windows.into_iter().flatten().enumerate() {
+            let id = json_str(w, &["window_id"])
+                .ok_or_else(|| self.ids.parse_error("window without a window_id"))?;
+            let key = format!("{session}/{id}");
+            let name = json_str(w, &["label"]).unwrap_or_else(|| id.clone());
+            items.push(
+                self.item(
+                    EntityKind::Window,
+                    &key,
+                    &name,
+                    Detail::Window {
+                        index: u32::try_from(index).unwrap_or(u32::MAX),
+                    },
+                )
+                .child_of(&self.ids.id(EntityKind::Session, session)),
+            );
+            let window_id = self.ids.id(EntityKind::Window, &key);
+            let layers = w.get("layers").and_then(Value::as_array);
+            let blocks = layers
+                .into_iter()
+                .flatten()
+                .filter_map(|l| l.get("blocks").and_then(Value::as_array))
+                .flatten();
+            for b in blocks {
+                let id = json_str(b, &["block_id"])
+                    .ok_or_else(|| self.ids.parse_error("block without a block_id"))?;
+                if json_str(b, &["creator_name"]).as_deref() == Some(TERMINAL) {
+                    terminals.push((items.len(), id.clone()));
+                }
+                let name = json_str(b, &["label"]).unwrap_or_else(|| id.clone());
+                items.push(
+                    self.item(
+                        EntityKind::Pane,
+                        &format!("{session}/{id}"),
+                        &name,
+                        Detail::Pane {
+                            cwd: None,
+                            command: None,
+                        },
+                    )
+                    .child_of(&window_id),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Fill in each terminal block's cwd and program. One `rex block call` per block,
+    /// run [`PARALLEL`] at a time, so a portal over many blocks opens in a few round
+    /// trips rather than one per block.
+    fn fill_processes(&self, items: &mut [Item], terminals: &[(usize, String)])
+    where
+        R: Sync,
+    {
+        for chunk in terminals.chunks(PARALLEL) {
+            let found: Vec<(usize, Process)> = std::thread::scope(|s| {
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|(i, block)| s.spawn(move || (*i, self.process(block))))
+                    .collect();
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            });
+            for (i, (cwd, command)) in found {
+                if let Some(item) = items.get_mut(i) {
+                    item.detail = Detail::Pane { cwd, command };
+                }
+            }
+        }
+    }
+
+    /// A terminal block's foreground cwd and program. A block that cannot say (it
+    /// just exited, or its program is gone) is still listed, without them.
+    fn process(&self, block: &str) -> Process {
+        let Ok(v) = self.json(&["block", "call", "-b", block, "process"]) else {
+            return (None, None);
+        };
+        let p = v
+            .get("foreground")
+            .filter(|p| p.is_object())
+            .or_else(|| v.get("child"));
+        p.map_or((None, None), |p| {
+            (json_str(p, &["cwd"]), json_str(p, &["name"]))
+        })
+    }
+
+    fn select(&self, session: &str) -> Result<(), AdapterError> {
+        self.rex(&["do", "session.select", &format!("session={session}")])
+            .map(drop)
+    }
+}
+
+impl<R: Runner + Sync> Adapter for Rex<R> {
+    fn name(&self) -> &str {
+        MuxKind::Rex.name()
+    }
+
+    fn snapshot(&self) -> Result<Vec<Item>, AdapterError> {
+        let out = self.rex(&["ls", "--json", "--short=false"])?;
+        let sessions = json_list(&out, &["sessions"], &self.ids)?;
+        let mut ids = Vec::with_capacity(sessions.len());
+        let mut items = Vec::new();
+        for s in &sessions {
+            let id = json_str(s, &["session_id"])
+                .ok_or_else(|| self.ids.parse_error("session without a session_id"))?;
+            let name = json_str(s, &["label"]).unwrap_or_else(|| id.clone());
+            // `rex ls` does not say which sessions a client shows.
+            items.push(self.item(
+                EntityKind::Session,
+                &id,
+                &name,
+                Detail::Session {
+                    mux: MuxKind::Rex.name().to_owned(),
+                    attached: false,
+                },
+            ));
+            ids.push(id);
+        }
+        let mut terminals = Vec::new();
+        for id in &ids {
+            // A session that cannot be listed (it ended between the two calls) keeps
+            // its row without windows rather than failing the whole snapshot; the
+            // error goes to `warnings`.
+            let mut found = Vec::new();
+            let mut blocks = Vec::new();
+            match self.windows(id, &mut found, &mut blocks) {
+                Ok(()) => {
+                    let base = items.len();
+                    terminals.extend(blocks.into_iter().map(|(i, b)| (base + i, b)));
+                    items.append(&mut found);
+                }
+                Err(e) => self.warnings.push(e),
+            }
+        }
+        self.fill_processes(&mut items, &terminals);
+        Ok(items)
+    }
+}
+
+impl<R: Runner + Sync> Mux for Rex<R> {
+    fn kind(&self) -> MuxKind {
+        MuxKind::Rex
+    }
+
+    fn warnings(&self) -> Vec<AdapterError> {
+        self.warnings.take()
+    }
+
+    fn current(&self) -> Result<Option<ItemId>, AdapterError> {
+        Ok(self
+            .env
+            .rex_session
+            .as_deref()
+            .map(|s| self.ids.id(EntityKind::Session, s)))
+    }
+
+    fn switch(&self, target: &ItemId) -> Result<(), AdapterError> {
+        match self.ids.parse(target)? {
+            (EntityKind::Session, session) => self.select(session),
+            (kind, key) => {
+                let (session, inner) = key
+                    .split_once('/')
+                    .ok_or_else(|| self.ids.foreign(target))?;
+                self.select(session)?;
+                let noun = if kind == EntityKind::Window {
+                    "window"
+                } else {
+                    "block"
+                };
+                self.rex(&[noun, "focus", inner]).map(drop)
+            }
+        }
+    }
+
+    fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError> {
+        check_name(MuxKind::Rex, &new.name)?;
+        let mut args = vec!["new", &new.name, "--cwd", &new.cwd, "--json"];
+        if let Some(cmd) = &new.command {
+            args.extend(["--", "sh", "-c", cmd]);
+        }
+        let v = self.json(&args)?;
+        let id = json_str(&v, &["session_id"])
+            .ok_or_else(|| self.ids.parse_error("rex new printed no session_id"))?;
+        Ok(self.ids.id(EntityKind::Session, &id))
+    }
+
+    fn rename(&self, session: &ItemId, name: &str) -> Result<ItemId, AdapterError> {
+        let id = self.ids.session(session)?;
+        check_name(MuxKind::Rex, name)?;
+        self.rex(&["session", "rename", id, name])?;
+        // Keyed by Rex's id, which a rename keeps.
+        Ok(session.clone())
+    }
+
+    fn kill(&self, session: &ItemId) -> Result<(), AdapterError> {
+        let id = self.ids.session(session)?;
+        self.rex(&["kill", id]).map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tde_core::Graph;
+
+    use super::*;
+    use crate::{CommandOutput, FixtureRunner};
+
+    // Shapes captured from rex against a private server; ids shortened.
+    const S1: &str = "session:01a2-0001";
+    const S2: &str = "session:01a2-0002";
+
+    const SESSIONS: &str = r#"{"sessions": [
+      {"session_id": "session:01a2-0001", "label": "api"},
+      {"session_id": "session:01a2-0002", "label": "notes"}
+    ]}"#;
+
+    const S1_WINDOWS: &str = r#"{
+      "revision": 3, "session_id": "session:01a2-0001", "label": "api",
+      "active_window_id": "window:01a2-0011",
+      "windows": [
+        {"window_id": "window:01a2-0011", "label": "edit",
+         "focused_block_id": "block:01a2-0111",
+         "layers": [{"layer_id": "layer:1", "kind": "tiled", "blocks": [
+           {"block_id": "block:01a2-0111", "label": "shell",
+            "creator_name": "com.superlogical.terminal",
+            "flavor": "com.superlogical.terminal.shell"}
+         ]}]},
+        {"window_id": "window:01a2-0012", "label": "run",
+         "layers": [
+           {"layer_id": "layer:2", "kind": "tiled", "blocks": [
+             {"block_id": "block:01a2-0121", "label": "shell",
+              "creator_name": "com.superlogical.terminal"}]},
+           {"layer_id": "layer:3", "kind": "floating", "blocks": [
+             {"block_id": "block:01a2-0122", "label": "docs",
+              "creator_name": "com.example.browser"}]}
+         ]}
+      ]
+    }"#;
+
+    const S2_WINDOWS: &str = r#"{"session_id": "session:01a2-0002", "windows": [
+      {"window_id": "window:01a2-0021", "label": "main", "layers": [{"blocks": [
+        {"block_id": "block:01a2-0211", "creator_name": "com.superlogical.terminal"}
+      ]}]}
+    ]}"#;
+
+    const NVIM: &str = r#"{"last_exit": null,
+      "child": {"pid": 10, "name": "fish", "cwd": "/path/to/api"},
+      "foreground": {"pid": 11, "name": "nvim", "cwd": "/path/to/api/src"},
+      "home": "/path/to/home"}"#;
+
+    fn listing(prefix: &str) -> FixtureRunner {
+        let k = |rest: &str| format!("rex {prefix}{rest}");
+        FixtureRunner::new()
+            .with(&k("ls --json --short=false"), CommandOutput::ok(SESSIONS))
+            .with(
+                &k(&format!("window ls -s {S1} --json --short=false")),
+                CommandOutput::ok(S1_WINDOWS),
+            )
+            .with(
+                &k(&format!("window ls -s {S2} --json --short=false")),
+                CommandOutput::ok(S2_WINDOWS),
+            )
+            .with(
+                &k("block call -b block:01a2-0111 process"),
+                CommandOutput::ok(NVIM),
+            )
+            .with(
+                &k("block call -b block:01a2-0121 process"),
+                CommandOutput::ok(
+                    r#"{"last_exit": null, "foreground": null,
+                  "child": {"name": "sleep", "cwd": "/path/to/api"}}"#,
+                ),
+            )
+            .with(
+                &k("block call -b block:01a2-0211 process"),
+                CommandOutput::failed(1, "Error: block exited\n"),
+            )
+    }
+
+    fn rex(r: FixtureRunner, env: Env) -> Rex<FixtureRunner> {
+        Rex::new(r, HostId::new("host-a"), Profile::Personal, env)
+    }
+
+    #[test]
+    fn lists_sessions_windows_and_blocks_with_their_cwd() {
+        let items = rex(listing(""), Env::default())
+            .snapshot()
+            .expect("snapshot");
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "session:host-a:rex/session:01a2-0001",
+                "session:host-a:rex/session:01a2-0002",
+                "window:host-a:rex/session:01a2-0001/window:01a2-0011",
+                "pane:host-a:rex/session:01a2-0001/block:01a2-0111",
+                "window:host-a:rex/session:01a2-0001/window:01a2-0012",
+                "pane:host-a:rex/session:01a2-0001/block:01a2-0121",
+                "pane:host-a:rex/session:01a2-0001/block:01a2-0122",
+                "window:host-a:rex/session:01a2-0002/window:01a2-0021",
+                "pane:host-a:rex/session:01a2-0002/block:01a2-0211",
+            ]
+        );
+        assert_eq!(items[0].name, "api");
+        assert_eq!(items[4].name, "run");
+        assert_eq!(items[4].detail, Detail::Window { index: 1 });
+        let pane = |n: usize| items[n].detail.clone();
+        assert_eq!(
+            pane(3),
+            Detail::Pane {
+                cwd: Some("/path/to/api/src".to_owned()),
+                command: Some("nvim".to_owned())
+            },
+            "the foreground process wins"
+        );
+        assert_eq!(
+            pane(5),
+            Detail::Pane {
+                cwd: Some("/path/to/api".to_owned()),
+                command: Some("sleep".to_owned())
+            },
+            "no foreground falls back to the child"
+        );
+        let none = Detail::Pane {
+            cwd: None,
+            command: None,
+        };
+        assert_eq!(pane(6), none, "a non-terminal block has no process");
+        assert_eq!(pane(8), none, "a failed process call still lists the block");
+        assert_eq!(
+            items[6].parents,
+            [ItemId::new(
+                "window:host-a:rex/session:01a2-0001/window:01a2-0012"
+            )]
+        );
+        assert_eq!(items[8].name, "block:01a2-0211");
+        Graph::build(items).expect("a valid graph");
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_listed_keeps_its_row_and_spares_the_rest() {
+        let r = FixtureRunner::new()
+            .with("rex ls --json --short=false", CommandOutput::ok(SESSIONS))
+            .with(
+                &format!("rex window ls -s {S1} --json --short=false"),
+                CommandOutput::failed(1, "Error: session not found\n"),
+            )
+            .with(
+                &format!("rex window ls -s {S2} --json --short=false"),
+                CommandOutput::ok(S2_WINDOWS),
+            )
+            .with(
+                "rex block call -b block:01a2-0211 process",
+                CommandOutput::ok(NVIM),
+            );
+        let x = rex(r, Env::default());
+        let items = x.snapshot().expect("snapshot");
+        let warnings = x.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(matches!(warnings[0], AdapterError::Failed { .. }));
+        assert!(x.warnings().is_empty(), "draining");
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "session:host-a:rex/session:01a2-0001",
+                "session:host-a:rex/session:01a2-0002",
+                "window:host-a:rex/session:01a2-0002/window:01a2-0021",
+                "pane:host-a:rex/session:01a2-0002/block:01a2-0211",
+            ]
+        );
+        assert_eq!(
+            items[3].detail,
+            Detail::Pane {
+                cwd: Some("/path/to/api/src".to_owned()),
+                command: Some("nvim".to_owned())
+            },
+            "process details land on the right row after a skipped session"
+        );
+    }
+
+    #[test]
+    fn flag_like_names_are_refused() {
+        let x = rex(FixtureRunner::new(), Env::default());
+        let new = NewSession {
+            name: "--help".to_owned(),
+            cwd: "/path/to/web".to_owned(),
+            command: None,
+        };
+        let err = x.create(&new).expect_err("flag");
+        assert!(matches!(err, AdapterError::BadName { .. }), "{err}");
+        let err = x
+            .rename(&ItemId::new(format!("session:host-a:rex/{S1}")), "-x")
+            .expect_err("flag");
+        assert!(matches!(err, AdapterError::BadName { .. }), "{err}");
+    }
+
+    #[test]
+    fn no_sessions_is_an_empty_snapshot() {
+        let r = FixtureRunner::new().with(
+            "rex ls --json --short=false",
+            CommandOutput::ok(r#"{"sessions": []}"#),
+        );
+        assert!(rex(r, Env::default()).snapshot().expect("ok").is_empty());
+    }
+
+    #[test]
+    fn current_session_is_rex_session() {
+        let env = Env {
+            rex_session: Some(S2.to_owned()),
+            rex_block: Some("block:01a2-0211".to_owned()),
+            ..Env::default()
+        };
+        let cur = rex(FixtureRunner::new(), env).current().expect("current");
+        assert_eq!(
+            cur,
+            Some(ItemId::new("session:host-a:rex/session:01a2-0002"))
+        );
+    }
+
+    #[test]
+    fn a_remote_server_is_reached_with_dash_s_and_has_no_current_session() {
+        let env = Env {
+            rex_session: Some("session:local".to_owned()),
+            ..Env::default()
+        };
+        let r = listing("-S host-b ").with(
+            &format!("rex -S host-b do session.select session={S1}"),
+            CommandOutput::ok(""),
+        );
+        let remote = Rex::new(r, HostId::new("host-b"), Profile::Personal, env).on_server("host-b");
+        assert_eq!(remote.current().expect("current"), None);
+        let items = remote.snapshot().expect("snapshot");
+        assert!(items.iter().all(|i| i.host.as_str() == "host-b"));
+        remote
+            .switch(&ItemId::new(format!("session:host-b:rex/{S1}")))
+            .expect("switch");
+    }
+
+    #[test]
+    fn switching_to_a_block_selects_its_session_then_focuses_it() {
+        let r = FixtureRunner::new()
+            .with(
+                &format!("rex do session.select session={S1}"),
+                CommandOutput::ok(""),
+            )
+            .with("rex block focus block:01a2-0121", CommandOutput::ok(""))
+            .with("rex window focus window:01a2-0012", CommandOutput::ok(""));
+        let x = rex(r, Env::default());
+        x.switch(&ItemId::new(format!(
+            "pane:host-a:rex/{S1}/block:01a2-0121"
+        )))
+        .expect("block");
+        x.switch(&ItemId::new(format!(
+            "window:host-a:rex/{S1}/window:01a2-0012"
+        )))
+        .expect("window");
+    }
+
+    #[test]
+    fn create_rename_and_kill() {
+        let r = FixtureRunner::new()
+            .with(
+                "rex new web --cwd /path/to/web --json -- sh -c claude --resume",
+                CommandOutput::ok(
+                    r#"{"session_id": "session:01a2-0003", "initial_windows": [
+                      {"window_id": "window:01a2-0031", "block_ids": ["block:01a2-0311"], "revision": 1}
+                    ]}"#,
+                ),
+            )
+            .with(
+                "rex session rename session:01a2-0003 site",
+                CommandOutput::ok(""),
+            )
+            .with("rex kill session:01a2-0003", CommandOutput::ok(""));
+        let x = rex(r, Env::default());
+        let id = x
+            .create(&NewSession {
+                name: "web".to_owned(),
+                cwd: "/path/to/web".to_owned(),
+                command: Some("claude --resume".to_owned()),
+            })
+            .expect("create");
+        assert_eq!(id.as_str(), "session:host-a:rex/session:01a2-0003");
+        assert_eq!(
+            x.rename(&id, "site").expect("rename"),
+            id,
+            "ids survive a rename"
+        );
+        x.kill(&id).expect("kill");
+    }
+
+    #[test]
+    fn never_acts_on_another_multiplexer() {
+        let x = rex(FixtureRunner::new(), Env::default());
+        let err = x
+            .kill(&ItemId::new(format!("session:host-a:tmux/{S1}")))
+            .expect_err("foreign");
+        assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
+    }
+
+    #[test]
+    fn hosts_lists_labels() {
+        let r = FixtureRunner::new().with(
+            "rex hosts --json",
+            CommandOutput::ok(r#"[{"label": "host-b"}, {"name": "host-c"}, {}]"#),
+        );
+        let hosts = rex(r, Env::default()).hosts().expect("hosts");
+        assert_eq!(hosts, ["host-b", "host-c"]);
+    }
+
+    #[test]
+    fn a_session_without_an_id_is_a_parse_error() {
+        let r = FixtureRunner::new().with(
+            "rex ls --json --short=false",
+            CommandOutput::ok(r#"{"sessions": [{"label": "x"}]}"#),
+        );
+        let err = rex(r, Env::default()).snapshot().expect_err("bad");
+        assert!(matches!(err, AdapterError::Parse { .. }), "{err}");
+    }
+}

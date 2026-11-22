@@ -12,12 +12,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use tde_adapters::fake::{FAKE_NOW, mockup_visits};
-use tde_adapters::{Adapter, Fake, LocalHost, SystemRunner};
+use tde_adapters::mux::{self, Env};
+use tde_adapters::{Adapter, AdapterError, Fake, LocalHost, SystemRunner};
 use tde_core::config::resolve_config_path;
 use tde_core::theme::Layer;
 use tde_core::{
-    Config, Detail, EntityKind, Graph, IconSet, Item, MuxActions, Palette, Profile, ProfileFilter,
-    State, Target, Theme,
+    Config, Detail, EntityKind, Graph, IconSet, Item, ItemId, MuxActions, Palette, Profile,
+    ProfileFilter, State, Target, Theme,
 };
 use tde_proto::Snapshot;
 use tde_tui::keys::{Context as KeyContext, parse_keys};
@@ -225,7 +226,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Host => not_implemented("host"),
         Command::Bookmark => not_implemented("bookmark"),
         Command::Keys(ref args) => keys(&config_path()?, args),
-        Command::Snapshot(ref args) => snapshot(args),
+        Command::Snapshot(ref args) => snapshot(&config_path()?, args),
         Command::Theme(ref args) => theme(&config_path()?, args),
         Command::Config(ConfigCommand::Schema) => {
             emit(&format!(
@@ -264,11 +265,12 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     }
     let config = Config::load_from(config_path)?;
     let look = Look::new(Theme::from_config(&config.theme), config.icons);
-    // As for `snapshot`: no mux or project adapters yet, so this machine reports only
-    // itself, which is the first-run state. Frecency lives in memory (no store yet).
-    let (items, now, frecency) = if args.fake {
+    // No project adapters yet: this machine reports itself and its multiplexer.
+    // Frecency lives in memory (no store yet).
+    let (items, current, now, frecency) = if args.fake {
         (
             Fake::mockup().snapshot()?,
+            None,
             FAKE_NOW,
             MemoryFrecency::from_visits(mockup_visits()),
         )
@@ -276,11 +278,8 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-        (
-            LocalHost::new(SystemRunner, Profile::Personal).snapshot()?,
-            now,
-            MemoryFrecency::new(),
-        )
+        let (items, current) = local_items(&config)?;
+        (items, current, now, MemoryFrecency::new())
     };
     let filter = args
         .profile
@@ -293,11 +292,12 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     let mux: &mut dyn MuxActions = if args.fake {
         &mut fake_mux
     } else {
-        // The mux adapters (story tde-mux-adapters) plug in here.
+        // Bridging the mux adapters to these actions is story tde-portal-mux-wiring.
         &mut no_mux
     };
     let portal = Portal::new(Entries::build(&graph), now)
         .with_frecency(frecency)
+        .with_current(current)
         .with_mode(args.mode.into())
         .with_keymap(keymap)
         .with_multi(args.multi)
@@ -452,7 +452,40 @@ fn plural_keys(n: usize) -> String {
     }
 }
 
-fn snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
+/// This machine: its host item, the sessions of the one multiplexer of this context
+/// (decision 12), and the session tde runs in. Outside every multiplexer with
+/// `default_mux: none`, only the host. A multiplexer that cannot be read is
+/// reported and skipped, so the portal still opens; one that is not installed is
+/// skipped quietly.
+fn local_items(config: &Config) -> Result<(Vec<Item>, Option<ItemId>)> {
+    let host = LocalHost::new(SystemRunner, Profile::Personal);
+    let mut items = host.snapshot()?;
+    let env = Env::from_process();
+    let Some(kind) = mux::detect(&env, config.default_mux.kind(), &SystemRunner) else {
+        return Ok((items, None));
+    };
+    let mux = mux::local(kind, SystemRunner, host.host_id()?, Profile::Personal, env);
+    let warn = |e: &AdapterError| {
+        if !matches!(e, AdapterError::Spawn { source, .. } if source.kind() == io::ErrorKind::NotFound)
+        {
+            eprintln!("tde: {kind}: {e}");
+        }
+    };
+    match mux.snapshot() {
+        Ok(found) => items.extend(found),
+        Err(e) => warn(&e),
+    }
+    for e in mux.warnings() {
+        warn(&e);
+    }
+    let current = mux.current().unwrap_or_else(|e| {
+        warn(&e);
+        None
+    });
+    Ok((items, current))
+}
+
+fn snapshot(config_path: &Path, args: &SnapshotArgs) -> Result<ExitCode> {
     if args.schema {
         emit(&format!(
             "{}\n",
@@ -460,12 +493,12 @@ fn snapshot(args: &SnapshotArgs) -> Result<ExitCode> {
         ))?;
         return Ok(ExitCode::SUCCESS);
     }
-    // No mux or project adapters yet (stories tde-mux-adapters, tde-project-sources):
-    // this machine reports only itself. Its profile becomes per-source config then.
+    // No project adapters yet (story tde-project-sources): this machine reports
+    // itself and its multiplexer. Their profile becomes per-source config then.
     let items = if args.fake {
         Fake::mockup().snapshot()?
     } else {
-        LocalHost::new(SystemRunner, Profile::Personal).snapshot()?
+        local_items(&Config::load_from(config_path)?)?.0
     };
     let graph = Graph::build(items)?;
     let filter = args

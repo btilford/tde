@@ -113,6 +113,22 @@ rust-test:
   script:
     - cargo test --locked --workspace
 
+# The tmux adapter against a real tmux server on a private socket
+# (crates/tde-adapters/tests/tmux.rs). tmux is pinned to the image's Debian release;
+# TDE_REQUIRE_TMUX makes a missing tmux fail the job instead of skipping the tests.
+# rust-test runs the same tests without tmux, where they skip.
+rust-tmux:
+  extends: .rust
+  stage: test
+  variables:
+    TMUX_VERSION: "3.5a-3"
+    TDE_REQUIRE_TMUX: "1"
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends "tmux=${TMUX_VERSION}"
+    - tmux -V
+  script:
+    - cargo test --locked -p tde-adapters --test tmux
+
 # deny.toml: advisories, bans, licenses, sources. The binary is the upstream
 # release, checksum-pinned, so the job does not compile cargo-deny every run.
 rust-deny:
