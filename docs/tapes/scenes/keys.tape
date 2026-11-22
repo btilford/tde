@@ -1,0 +1,44 @@
+# Keys, the actions menu, which-key and multi-select (story tde-portal-keys-actions).
+# Same format as portal.tape. The portal opens in insert mode on the All tab.
+
+# C-k replaces the preview at 80 columns and wider, and is a bottom sheet at 50.
+@scene actions
+Ctrl+K
+Shot portal-actions
+
+@scene kill-confirm sizes=120,50
+Escape
+Type "x"
+Shot portal-kill-confirm
+
+# which-key after a pending key, and the marks after '.
+@scene which-key sizes=120,50
+Escape
+Type "g"
+Shot portal-which-key
+Escape
+Type "'"
+Shot portal-which-key-marks
+
+# ? opens every key, tde's and the multiplexer's, and filters as you type.
+@scene key-menu sizes=120,50
+Escape
+Type "?"
+Shot portal-key-menu
+Type "mode"
+Shot portal-key-menu-filter
+
+# v for a range, space to keep it, then space on single rows.
+@scene multi-select sizes=120,50
+Escape
+Type "vj"
+Shot portal-visual
+Space
+Type "jj"
+Space
+Shot portal-multi-select
+
+@scene command-line sizes=120
+Escape
+Type ":mode projects"
+Shot portal-command-line

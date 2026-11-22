@@ -1,15 +1,23 @@
-//! The portal's state and the keys this story handles (decisions 20 and 35).
+//! The portal's state and keys (decisions 20, 22, 23, 32, 33, 35 and 37).
 //!
 //! The portal opens in search (insert): typed characters go to the query. `Esc` goes
-//! to normal mode, where `]` and `[` cycle the modes and `/` returns to search. The
-//! `C-k` menu, selection movement and multi-select come with the keys-and-actions
-//! story. [`Portal::handle`] is pure: a key in, the new state, no terminal.
+//! to normal mode, where the [`Keymap`] decides what each key does: moving, modes,
+//! visual range and multi-select, letter actions, the `C-k` actions menu, `?` for
+//! every key and `:` for the command line. A key that starts a longer binding waits,
+//! and the view shows which keys can follow (which-key).
+//!
+//! [`Portal::handle`] is pure: a key in, the new state and an [`Outcome`] out. An
+//! action that needs the outside world (the multiplexer, `$EDITOR`, the clipboard)
+//! comes back as [`Outcome::Run`] with a [`Request`] for the caller to carry out;
+//! the caller reports back with [`Portal::finish`].
 
 use std::collections::HashSet;
 
-use tde_core::ItemId;
+use ratatui::layout::Rect;
+use tde_core::{ItemId, MuxKey, Target};
 
-use crate::entry::{Entries, Entry};
+use crate::entry::{Entries, Entry, RowKind};
+use crate::keys::{Action, Context, Group, Key, Keymap, Lookup, format_keys};
 use crate::mode::Mode;
 use crate::rank::{Frecency, MemoryFrecency, Search, Signals, rank};
 
@@ -20,39 +28,64 @@ pub enum InputMode {
     Insert,
     /// Keys are commands.
     Normal,
+    /// Normal mode with a range growing from where `v` was pressed.
+    Visual,
 }
 
-/// A key, already decoded from the terminal, so the portal never sees crossterm.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Key {
-    /// A printable character.
-    Char(char),
-    /// Escape.
-    Esc,
-    /// Backspace.
-    Backspace,
-    /// `C-u`: clear the query (readline's kill-line).
-    CtrlU,
-    /// `C-c`: close the portal.
-    CtrlC,
-    /// Anything else. Ignored.
-    Other,
+/// Something the caller carries out for the portal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    /// Switch to the row's session, or start it. The portal closes after.
+    Switch(Target),
+    /// Start a session named `name` in the target's directory.
+    New {
+        /// Where.
+        target: Target,
+        /// The session name.
+        name: String,
+    },
+    /// Rename a session.
+    Rename {
+        /// The session.
+        target: Target,
+        /// The new name.
+        name: String,
+    },
+    /// Kill these sessions. The user has confirmed.
+    Kill(Vec<Target>),
+    /// Open `$EDITOR` in the target's directory.
+    Edit(Target),
+    /// Copy these paths, one per line.
+    CopyPath(Vec<Target>),
+    /// Send text to these agents.
+    Send {
+        /// The agents' rows.
+        targets: Vec<Target>,
+        /// What to type.
+        text: String,
+    },
+    /// Run a multiplexer key chosen in the `?` menu.
+    MuxKey(MuxKey),
+    /// `--multi`: the selection is the answer. The portal closes after.
+    Accept(Vec<Target>),
 }
 
 /// What the caller should do after a key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// Keep going.
     Continue,
     /// Close the portal.
     Quit,
+    /// Carry this out, then call [`Portal::finish`].
+    Run(Request),
 }
 
 /// Which row variant to draw (decision 34).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RowStyle {
     /// One line: state, kind, name, state word, host, age. Used while the preview
-    /// shows, since the preview header carries the details.
+    /// (or the actions menu in its place) shows, since that pane carries the details.
     Slim,
     /// Two lines, with the agent, host and state under the name. Used with no preview.
     Rich,
@@ -63,6 +96,120 @@ impl RowStyle {
     pub const fn for_preview(shown: bool) -> Self {
         if shown { Self::Slim } else { Self::Rich }
     }
+}
+
+/// The `C-k` menu, in order, with each item's key inside the menu (decision 20).
+pub const MENU: [(char, Action, &str); 9] = [
+    ('s', Action::Switch, "switch"),
+    ('n', Action::NewSession, "new session"),
+    ('r', Action::Rename, "rename"),
+    ('x', Action::Kill, "kill"),
+    ('e', Action::Edit, "$EDITOR"),
+    ('y', Action::CopyPath, "copy path"),
+    ('b', Action::Mark, "bookmark"),
+    ('a', Action::Send, "send to agent"),
+    (':', Action::Command, "command line"),
+];
+
+/// What a text prompt is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PromptKind {
+    /// The new name of the session.
+    Rename,
+    /// The name of a new session.
+    New,
+    /// Text for the agents.
+    Send,
+    /// The `:` command line (decision 22).
+    Command,
+}
+
+impl PromptKind {
+    /// The mode-line label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Rename => "RENAME",
+            Self::New => "NEW",
+            Self::Send => "SEND",
+            Self::Command => ":",
+        }
+    }
+}
+
+/// What a `?` menu entry runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelpRun {
+    /// A tde action.
+    Tde(Action),
+    /// A multiplexer key.
+    Mux(MuxKey),
+}
+
+/// One `?` menu entry (decision 23).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelpItem {
+    /// The heading it sits under: `tde · move`, `tmux`.
+    pub group: String,
+    /// The keys, as written.
+    pub keys: String,
+    /// What it does.
+    pub what: String,
+    /// What Enter runs.
+    pub run: HelpRun,
+}
+
+impl HelpItem {
+    fn matches(&self, query: &str) -> bool {
+        let hay = format!("{} {} {}", self.group, self.keys, self.what).to_lowercase();
+        query
+            .to_lowercase()
+            .split_whitespace()
+            .all(|t| hay.contains(t))
+    }
+}
+
+/// A panel over the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Overlay {
+    /// The `C-k` menu: in the preview's place at 80 columns and wider, a bottom
+    /// sheet below that (decision 32).
+    Actions {
+        /// The highlighted item of [`MENU`].
+        cursor: usize,
+    },
+    /// The `?` menu of every key, searchable.
+    Help {
+        /// The filter.
+        query: String,
+        /// The highlighted entry among the matches.
+        cursor: usize,
+    },
+    /// Kill asks first.
+    Confirm(Vec<Target>),
+    /// A one-line text prompt in the mode line.
+    Prompt {
+        /// What for.
+        kind: PromptKind,
+        /// The text so far.
+        text: String,
+        /// The rows it applies to.
+        targets: Vec<Target>,
+    },
+}
+
+/// What a mouse click landed on (decision 37). The view records these as it draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Hit {
+    /// A row, by its place in the list.
+    Row(usize),
+    /// A mode tab.
+    Tab(Mode),
+    /// An item of [`MENU`].
+    Menu(usize),
+    /// The kill card's answer: `true` kills.
+    Confirm(bool),
+    /// A `?` menu entry, by its place among the matches.
+    Help(usize),
 }
 
 /// The portal.
@@ -81,11 +228,67 @@ pub struct Portal {
     frecency: Box<dyn FrecencyDebug>,
     now: i64,
     search: Search,
+    keymap: Keymap,
+    cursor: usize,
+    /// The first row drawn; the view keeps the cursor in sight.
+    pub(crate) top: usize,
+    selected: Vec<ItemId>,
+    anchor: Option<usize>,
+    pending: Vec<Key>,
+    arg_for: Option<Action>,
+    overlay: Option<Overlay>,
+    flash: Option<String>,
+    multi: bool,
+    mux_keys: Vec<MuxKey>,
+    pub(crate) hits: Vec<(Rect, Hit)>,
 }
 
 /// [`Frecency`] plus `Debug`, so [`Portal`] can derive it.
 pub trait FrecencyDebug: Frecency + std::fmt::Debug {}
 impl<T: Frecency + std::fmt::Debug> FrecencyDebug for T {}
+
+const PAGE: usize = 10;
+
+fn target(e: &Entry) -> Target {
+    Target {
+        id: e.id.clone(),
+        name: e.name.clone(),
+        path: e.path.clone(),
+    }
+}
+
+/// The session a session or agent row belongs to, as a [`Target`]: what
+/// [`tde_core::MuxActions::kill`] and `rename` act on. An agent row names its
+/// session, so its target is the session's id, not the agent's.
+fn session_target(e: &Entry) -> Option<Target> {
+    if !matches!(e.row, RowKind::Session | RowKind::Agent) {
+        return None;
+    }
+    e.session.as_ref().map(|id| Target {
+        id: id.clone(),
+        name: e.name.clone(),
+        path: e.path.clone(),
+    })
+}
+
+/// `targets` with each id once, first wins.
+fn dedupe(targets: impl IntoIterator<Item = Target>) -> Vec<Target> {
+    let mut out: Vec<Target> = Vec::new();
+    for t in targets {
+        if !out.iter().any(|o| o.id == t.id) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+fn plural(n: usize, one: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {one}s")
+    }
+}
 
 impl Portal {
     /// A portal over `entries` at time `now`, in All mode and search.
@@ -102,6 +305,18 @@ impl Portal {
             frecency: Box::new(MemoryFrecency::new()),
             now,
             search: Search::new(),
+            keymap: Keymap::default(),
+            cursor: 0,
+            top: 0,
+            selected: Vec::new(),
+            anchor: None,
+            pending: Vec::new(),
+            arg_for: None,
+            overlay: None,
+            flash: None,
+            multi: false,
+            mux_keys: Vec::new(),
+            hits: Vec::new(),
         };
         p.refresh();
         p
@@ -139,7 +354,29 @@ impl Portal {
         self
     }
 
+    /// With this keymap instead of the vi preset.
+    #[must_use]
+    pub fn with_keymap(mut self, keymap: Keymap) -> Self {
+        self.keymap = keymap;
+        self
+    }
+
+    /// `--multi`: Enter answers with the selection instead of switching.
+    #[must_use]
+    pub const fn with_multi(mut self, multi: bool) -> Self {
+        self.multi = multi;
+        self
+    }
+
+    /// With the multiplexer's keys, for the `?` menu.
+    #[must_use]
+    pub fn with_mux_keys(mut self, keys: Vec<MuxKey>) -> Self {
+        self.mux_keys = keys;
+        self
+    }
+
     fn refresh(&mut self) {
+        let keep = self.cursor_entry().map(|e| e.id.clone());
         let signals = Signals {
             current: self.current.as_ref(),
             viewed: &self.viewed,
@@ -153,48 +390,739 @@ impl Portal {
             &signals,
             &mut self.search,
         );
+        // Typing re-ranks: the best match is selected. Other changes (a bookmark,
+        // a kill) keep the cursor on its row when it is still there.
+        self.cursor = keep
+            .and_then(|id| {
+                self.order
+                    .iter()
+                    .position(|&i| self.entries.rows[i].id == id)
+            })
+            .unwrap_or(0);
+        self.clamp();
     }
 
-    fn clear_query(&mut self) {
-        self.query.clear();
+    /// After the query or mode changes: re-rank and select the best row.
+    fn requery(&mut self) {
         self.refresh();
+        self.cursor = 0;
+        self.top = 0;
+    }
+
+    fn clamp(&mut self) {
+        self.cursor = self.cursor.min(self.order.len().saturating_sub(1));
+        if let Some(a) = self.anchor {
+            self.anchor = Some(a.min(self.order.len().saturating_sub(1)));
+        }
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.anchor = None;
+        if self.input == InputMode::Visual {
+            self.input = InputMode::Normal;
+        }
+        self.requery();
+    }
+
+    fn cursor_entry(&self) -> Option<&Entry> {
+        self.order.get(self.cursor).map(|&i| &self.entries.rows[i])
+    }
+
+    fn visual_range(&self) -> Option<(usize, usize)> {
+        self.anchor
+            .map(|a| (a.min(self.cursor), a.max(self.cursor)))
+    }
+
+    /// Whether the row at `index` in the list is selected (toggled or in the range).
+    pub fn is_selected(&self, index: usize) -> bool {
+        if let Some((lo, hi)) = self.visual_range()
+            && (lo..=hi).contains(&index)
+        {
+            return true;
+        }
+        self.order
+            .get(index)
+            .is_some_and(|&i| self.selected.contains(&self.entries.rows[i].id))
+    }
+
+    /// The rows an action applies to: the selection in list order, else the cursor's
+    /// row.
+    pub fn targets(&self) -> Vec<Target> {
+        self.chosen().into_iter().map(target).collect()
+    }
+
+    /// The rows behind [`Portal::targets`].
+    fn chosen(&self) -> Vec<&Entry> {
+        let mut out: Vec<&Entry> = (0..self.order.len())
+            .filter(|&i| self.is_selected(i))
+            .map(|i| &self.entries.rows[self.order[i]])
+            .collect();
+        // Selected rows hidden by the query or mode still count.
+        for id in &self.selected {
+            if !out.iter().any(|e| &e.id == id)
+                && let Some(e) = self.entries.rows.iter().find(|e| &e.id == id)
+            {
+                out.push(e);
+            }
+        }
+        if out.is_empty() {
+            out.extend(self.cursor_entry());
+        }
+        out
+    }
+
+    /// How many rows are selected.
+    pub fn selection_len(&self) -> usize {
+        let range = self.visual_range().map_or(0, |(lo, hi)| hi - lo + 1);
+        let outside = self
+            .selected
+            .iter()
+            .filter(|id| {
+                !self.visual_range().is_some_and(|(lo, hi)| {
+                    (lo..=hi).any(|i| self.entries.rows[self.order[i]].id == **id)
+                })
+            })
+            .count();
+        range + outside
+    }
+
+    fn commit_visual(&mut self) {
+        if let Some((lo, hi)) = self.visual_range() {
+            for i in lo..=hi {
+                let id = self.entries.rows[self.order[i]].id.clone();
+                if !self.selected.contains(&id) {
+                    self.selected.push(id);
+                }
+            }
+        }
+        self.anchor = None;
+        self.input = InputMode::Normal;
+    }
+
+    fn toggle_cursor(&mut self) {
+        let Some(id) = self.cursor_entry().map(|e| e.id.clone()) else {
+            return;
+        };
+        if let Some(pos) = self.selected.iter().position(|s| *s == id) {
+            self.selected.remove(pos);
+        } else {
+            self.selected.push(id);
+        }
+    }
+
+    fn step(&mut self, delta: isize) {
+        let n = self.order.len();
+        if n == 0 {
+            return;
+        }
+        self.cursor = self.cursor.saturating_add_signed(delta).min(n - 1);
+    }
+
+    /// The sessions behind the chosen session and agent rows, each once: a session
+    /// and its own agent row are one session to kill or rename.
+    fn kill_targets(&self) -> Vec<Target> {
+        dedupe(self.chosen().into_iter().filter_map(session_target))
+    }
+
+    /// The chosen rows that run an agent, each once.
+    fn agent_targets(&self) -> Vec<Target> {
+        dedupe(
+            self.chosen()
+                .into_iter()
+                .filter(|e| {
+                    matches!(e.row, RowKind::Session | RowKind::Agent) && e.program.is_some()
+                })
+                .map(target),
+        )
+    }
+
+    fn prompt(&mut self, kind: PromptKind, text: String, targets: Vec<Target>) -> Outcome {
+        self.overlay = Some(Overlay::Prompt {
+            kind,
+            text,
+            targets,
+        });
+        Outcome::Continue
+    }
+
+    /// The next free bookmark letter for `name` (decision 33): its first letter if
+    /// free, else the next free a-z, then A-Z.
+    fn free_letter(&self, name: &str) -> Option<char> {
+        let taken: HashSet<char> = self.entries.rows.iter().filter_map(|e| e.mark).collect();
+        let first = name
+            .chars()
+            .next()
+            .map(|c| c.to_ascii_lowercase())
+            .filter(char::is_ascii_lowercase);
+        first
+            .into_iter()
+            .chain('a'..='z')
+            .chain('A'..='Z')
+            .find(|c| !taken.contains(c))
+    }
+
+    fn bookmark(&mut self, letter: Option<char>) {
+        let Some(&i) = self.order.get(self.cursor) else {
+            return;
+        };
+        let name = self.entries.rows[i].name.clone();
+        let letter = match letter {
+            Some(c) => {
+                for e in &mut self.entries.rows {
+                    if e.mark == Some(c) {
+                        e.mark = None;
+                    }
+                }
+                Some(c)
+            }
+            None if self.entries.rows[i].pinned => {
+                let e = &mut self.entries.rows[i];
+                e.pinned = false;
+                e.mark = None;
+                self.flash = Some(format!("removed the bookmark on {name}"));
+                self.refresh();
+                return;
+            }
+            None => self.free_letter(&name),
+        };
+        let e = &mut self.entries.rows[i];
+        e.pinned = true;
+        e.mark = letter;
+        self.entries.has_bookmarks = true;
+        self.flash = Some(match letter {
+            Some(c) => format!("bookmarked {name} on '{c}"),
+            None => format!("bookmarked {name}"),
+        });
+        self.refresh();
+    }
+
+    fn jump(&mut self, c: char) -> Outcome {
+        match self.entries.rows.iter().find(|e| e.mark == Some(c)) {
+            Some(e) => Outcome::Run(Request::Switch(target(e))),
+            None => {
+                self.flash = Some(format!("no bookmark on '{c}"));
+                Outcome::Continue
+            }
+        }
+    }
+
+    /// Do `action`, as its key would.
+    pub fn act(&mut self, action: Action) -> Outcome {
+        let none = |p: &mut Self| {
+            p.flash = Some(format!("no {} here", p.mode.noun()));
+            Outcome::Continue
+        };
+        match action {
+            Action::Switch => {
+                if self.multi {
+                    let t = self.targets();
+                    return if t.is_empty() {
+                        none(self)
+                    } else {
+                        Outcome::Run(Request::Accept(t))
+                    };
+                }
+                return match self.cursor_entry() {
+                    Some(e) => Outcome::Run(Request::Switch(target(e))),
+                    None => none(self),
+                };
+            }
+            Action::NewSession => {
+                return match self.cursor_entry() {
+                    Some(e) => {
+                        let name = e.name.clone();
+                        let t = vec![target(e)];
+                        self.prompt(PromptKind::New, name, t)
+                    }
+                    None => none(self),
+                };
+            }
+            Action::Rename => {
+                let t = self.kill_targets();
+                return match t.first() {
+                    Some(first) => {
+                        let name = first.name.clone();
+                        self.prompt(PromptKind::Rename, name, t[..1].to_vec())
+                    }
+                    None => {
+                        self.flash = Some("rename: select a session".to_owned());
+                        Outcome::Continue
+                    }
+                };
+            }
+            Action::Kill => {
+                let t = self.kill_targets();
+                if t.is_empty() {
+                    self.flash = Some("kill: select a session".to_owned());
+                } else {
+                    self.overlay = Some(Overlay::Confirm(t));
+                }
+            }
+            Action::Edit => {
+                return match self.cursor_entry() {
+                    Some(e) if e.path.is_some() => Outcome::Run(Request::Edit(target(e))),
+                    Some(e) => {
+                        self.flash = Some(format!("{} has no directory", e.name));
+                        Outcome::Continue
+                    }
+                    None => none(self),
+                };
+            }
+            Action::CopyPath => {
+                let t: Vec<Target> = self
+                    .targets()
+                    .into_iter()
+                    .filter(|t| t.path.is_some())
+                    .collect();
+                if t.is_empty() {
+                    self.flash = Some("no path to copy".to_owned());
+                } else {
+                    return Outcome::Run(Request::CopyPath(t));
+                }
+            }
+            Action::Mark => self.bookmark(None),
+            Action::Send => {
+                let t = self.agent_targets();
+                if t.is_empty() {
+                    self.flash = Some("send: select an agent".to_owned());
+                } else {
+                    return self.prompt(PromptKind::Send, String::new(), t);
+                }
+            }
+            Action::Command => {
+                let t = self.targets();
+                return self.prompt(PromptKind::Command, String::new(), t);
+            }
+            Action::MarkAs | Action::Jump => self.arg_for = Some(action),
+            Action::Down => self.step(1),
+            Action::Up => self.step(-1),
+            Action::Top => self.cursor = 0,
+            Action::Bottom => self.cursor = self.order.len().saturating_sub(1),
+            Action::PageDown => self.step(PAGE.cast_signed()),
+            Action::PageUp => self.step(-PAGE.cast_signed()),
+            Action::NextMode => self.set_mode(self.mode.next()),
+            Action::PrevMode => self.set_mode(self.mode.prev()),
+            Action::ModeAll => self.set_mode(Mode::All),
+            Action::ModeSessions => self.set_mode(Mode::Sessions),
+            Action::ModeAgents => self.set_mode(Mode::Agents),
+            Action::ModeProjects => self.set_mode(Mode::Projects),
+            Action::ModeBookmarks => self.set_mode(Mode::Bookmarks),
+            Action::Visual => {
+                if self.anchor.is_some() {
+                    self.commit_visual();
+                } else if !self.order.is_empty() {
+                    self.anchor = Some(self.cursor);
+                    self.input = InputMode::Visual;
+                }
+            }
+            Action::Toggle => {
+                if self.anchor.is_some() {
+                    self.commit_visual();
+                } else {
+                    self.toggle_cursor();
+                }
+            }
+            Action::ToggleDown => {
+                self.toggle_cursor();
+                self.step(1);
+            }
+            Action::ToggleUp => {
+                self.toggle_cursor();
+                self.step(-1);
+            }
+            Action::Search => {
+                self.anchor = None;
+                self.input = InputMode::Insert;
+            }
+            Action::Normal => self.input = InputMode::Normal,
+            Action::ClearQuery => {
+                self.query.clear();
+                self.requery();
+            }
+            Action::DeleteChar => {
+                self.query.pop();
+                self.requery();
+            }
+            Action::Actions => {
+                if self.order.is_empty() {
+                    return none(self);
+                }
+                self.overlay = Some(Overlay::Actions { cursor: 0 });
+            }
+            Action::Help => {
+                self.overlay = Some(Overlay::Help {
+                    query: String::new(),
+                    cursor: 0,
+                });
+            }
+            Action::Back => {
+                if self.anchor.is_some() {
+                    self.anchor = None;
+                    self.input = InputMode::Normal;
+                } else if !self.selected.is_empty() {
+                    self.selected.clear();
+                } else {
+                    return Outcome::Quit;
+                }
+            }
+            Action::Quit => return Outcome::Quit,
+        }
+        Outcome::Continue
     }
 
     /// Handle one key.
     pub fn handle(&mut self, key: Key) -> Outcome {
-        if key == Key::CtrlC {
+        if key == Key::Ctrl('c') {
             return Outcome::Quit;
         }
-        match self.input {
-            InputMode::Insert => match key {
-                Key::Esc => self.input = InputMode::Normal,
-                Key::Char(c) => {
+        self.flash = None;
+        if self.overlay.is_some() {
+            return self.handle_overlay(key);
+        }
+        if let Some(a) = self.arg_for.take() {
+            return match (a, key) {
+                (Action::MarkAs, Key::Char(c)) if c.is_ascii_alphabetic() => {
+                    self.bookmark(Some(c));
+                    Outcome::Continue
+                }
+                (Action::Jump, Key::Char(c)) => self.jump(c),
+                _ => Outcome::Continue,
+            };
+        }
+        let ctx = self.context();
+        self.pending.push(key);
+        match self.keymap.lookup(ctx, &self.pending) {
+            Lookup::Run(a) => {
+                self.pending.clear();
+                self.act(a)
+            }
+            Lookup::Pending(_) => Outcome::Continue,
+            Lookup::None => {
+                let typed = self.pending.len() == 1 && ctx == Context::Insert;
+                self.pending.clear();
+                if let (true, Key::Char(c)) = (typed, key) {
                     self.query.push(c);
-                    self.refresh();
+                    self.requery();
                 }
-                Key::Backspace => {
-                    self.query.pop();
-                    self.refresh();
+                Outcome::Continue
+            }
+        }
+    }
+
+    fn help_matches(&self, query: &str) -> Vec<HelpItem> {
+        self.help_items()
+            .into_iter()
+            .filter(|h| h.matches(query))
+            .collect()
+    }
+
+    /// Every `?` menu entry: tde's keys by group, then the multiplexer's.
+    pub fn help_items(&self) -> Vec<HelpItem> {
+        let mut out: Vec<HelpItem> = Vec::new();
+        let mut groups: Vec<Group> = Action::ALL.iter().map(|a| a.group()).collect();
+        groups.dedup();
+        for g in groups {
+            for a in Action::ALL.iter().filter(|a| a.group() == g) {
+                let mut keys = self.keymap.keys_for(Context::Normal, *a);
+                for k in self.keymap.keys_for(Context::Insert, *a) {
+                    if !keys.contains(&k) {
+                        keys.push(k);
+                    }
                 }
-                Key::CtrlU => self.clear_query(),
-                Key::CtrlC | Key::Other => {}
+                if keys.is_empty() {
+                    continue;
+                }
+                let suffix = if a.takes_char() { " {letter}" } else { "" };
+                out.push(HelpItem {
+                    group: format!("tde · {}", g.label()),
+                    keys: keys
+                        .iter()
+                        .map(|k| format!("{k}{suffix}"))
+                        .collect::<Vec<_>>()
+                        .join("  "),
+                    what: a.what().to_owned(),
+                    run: HelpRun::Tde(*a),
+                });
+            }
+        }
+        for k in &self.mux_keys {
+            out.push(HelpItem {
+                group: k.mux.clone(),
+                keys: k.keys.clone(),
+                what: k.action.clone(),
+                run: HelpRun::Mux(k.clone()),
+            });
+        }
+        out
+    }
+
+    fn run_menu(&mut self, i: usize) -> Outcome {
+        self.overlay = None;
+        MENU.get(i)
+            .map_or(Outcome::Continue, |(_, a, _)| self.act(*a))
+    }
+
+    fn run_help(&mut self, item: Option<HelpItem>) -> Outcome {
+        self.overlay = None;
+        match item.map(|h| h.run) {
+            Some(HelpRun::Tde(a)) => self.act(a),
+            Some(HelpRun::Mux(k)) => Outcome::Run(Request::MuxKey(k)),
+            None => Outcome::Continue,
+        }
+    }
+
+    fn handle_overlay(&mut self, key: Key) -> Outcome {
+        let Some(overlay) = self.overlay.take() else {
+            return Outcome::Continue;
+        };
+        match overlay {
+            Overlay::Actions { cursor } => {
+                let n = MENU.len();
+                let cursor = match key {
+                    Key::Esc | Key::Ctrl('k') | Key::Char('q') => return Outcome::Continue,
+                    Key::Enter => return self.run_menu(cursor),
+                    Key::Char('j') | Key::Down | Key::Ctrl('n') | Key::Tab => (cursor + 1) % n,
+                    Key::Char('k') | Key::Up | Key::Ctrl('p') | Key::BackTab => {
+                        (cursor + n - 1) % n
+                    }
+                    Key::Char(c) => match MENU.iter().position(|(k, _, _)| *k == c) {
+                        Some(i) => return self.run_menu(i),
+                        None => cursor,
+                    },
+                    _ => cursor,
+                };
+                self.overlay = Some(Overlay::Actions { cursor });
+            }
+            Overlay::Help { mut query, cursor } => {
+                let n = self.help_matches(&query).len();
+                let mut cursor = cursor;
+                match key {
+                    Key::Esc => return Outcome::Continue,
+                    Key::Enter => {
+                        let item = self.help_matches(&query).into_iter().nth(cursor);
+                        return self.run_help(item);
+                    }
+                    Key::Down | Key::Ctrl('n') | Key::Ctrl('j') => {
+                        cursor = (cursor + 1).min(n.saturating_sub(1));
+                    }
+                    Key::Up | Key::Ctrl('p') => cursor = cursor.saturating_sub(1),
+                    Key::Backspace => {
+                        query.pop();
+                        cursor = 0;
+                    }
+                    Key::Ctrl('u') => {
+                        query.clear();
+                        cursor = 0;
+                    }
+                    Key::Char(c) => {
+                        query.push(c);
+                        cursor = 0;
+                    }
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::Help { query, cursor });
+            }
+            Overlay::Confirm(targets) => match key {
+                Key::Char('y' | 'Y') => return Outcome::Run(Request::Kill(targets)),
+                Key::Char('n' | 'N' | 'q') | Key::Esc => {}
+                _ => self.overlay = Some(Overlay::Confirm(targets)),
             },
-            InputMode::Normal => match key {
-                Key::Char(']') => {
-                    self.mode = self.mode.next();
-                    self.refresh();
+            Overlay::Prompt {
+                kind,
+                mut text,
+                targets,
+            } => {
+                match key {
+                    Key::Esc => return Outcome::Continue,
+                    Key::Enter => return self.submit(kind, text.trim().to_owned(), targets),
+                    Key::Backspace => {
+                        text.pop();
+                    }
+                    Key::Ctrl('u') => text.clear(),
+                    Key::Char(c) => text.push(c),
+                    _ => {}
                 }
-                Key::Char('[') => {
-                    self.mode = self.mode.prev();
-                    self.refresh();
-                }
-                Key::Char('/') => self.input = InputMode::Insert,
-                Key::Char('q') => return Outcome::Quit,
-                Key::CtrlU => self.clear_query(),
-                _ => {}
-            },
+                self.overlay = Some(Overlay::Prompt {
+                    kind,
+                    text,
+                    targets,
+                });
+            }
         }
         Outcome::Continue
+    }
+
+    fn submit(&mut self, kind: PromptKind, text: String, targets: Vec<Target>) -> Outcome {
+        let first = targets.first().cloned();
+        match (kind, first) {
+            (PromptKind::Command, _) => self.command(&text),
+            (_, _) if text.is_empty() => Outcome::Continue,
+            (PromptKind::Rename, Some(target)) => {
+                Outcome::Run(Request::Rename { target, name: text })
+            }
+            (PromptKind::New, Some(target)) => Outcome::Run(Request::New { target, name: text }),
+            (PromptKind::Send, Some(_)) => Outcome::Run(Request::Send { targets, text }),
+            _ => Outcome::Continue,
+        }
+    }
+
+    /// Run a `:` command line (decision 22, the portal's verbs).
+    pub fn command(&mut self, line: &str) -> Outcome {
+        let line = line.trim().trim_start_matches(':');
+        let (verb, rest) = line
+            .split_once(' ')
+            .map_or((line, ""), |(v, r)| (v, r.trim()));
+        let with_text = |p: &mut Self, kind: PromptKind, action: Action| {
+            if rest.is_empty() {
+                return p.act(action);
+            }
+            let targets = match kind {
+                PromptKind::Send => p.agent_targets(),
+                PromptKind::Rename => p.kill_targets(),
+                _ => p.targets(),
+            };
+            p.submit(kind, rest.to_owned(), targets)
+        };
+        match verb {
+            "" => Outcome::Continue,
+            "q" | "quit" | "close" => Outcome::Quit,
+            "switch" => self.act(Action::Switch),
+            "kill" => self.act(Action::Kill),
+            "edit" | "e" => self.act(Action::Edit),
+            "yank" => self.act(Action::CopyPath),
+            "bookmark" => self.act(Action::Mark),
+            "keys" => self.act(Action::Help),
+            "rename" => with_text(self, PromptKind::Rename, Action::Rename),
+            "new" => with_text(self, PromptKind::New, Action::NewSession),
+            "send" => with_text(self, PromptKind::Send, Action::Send),
+            "mode" => match Mode::ALL
+                .iter()
+                .find(|m| m.label().eq_ignore_ascii_case(rest))
+            {
+                Some(m) => {
+                    self.set_mode(*m);
+                    Outcome::Continue
+                }
+                None => {
+                    self.flash =
+                        Some("mode: one of all, sessions, agents, projects, bookmarks".to_owned());
+                    Outcome::Continue
+                }
+            },
+            other => {
+                self.flash = Some(format!("unknown command :{other}"));
+                Outcome::Continue
+            }
+        }
+    }
+
+    /// Report how a [`Request`] went: the message shows in the mode line, and a
+    /// kill or rename that worked updates the rows at once.
+    pub fn finish(&mut self, request: &Request, result: Result<String, String>) {
+        match result {
+            Ok(msg) => {
+                match request {
+                    Request::Kill(targets) => {
+                        self.entries.rows.retain(|e| {
+                            !targets
+                                .iter()
+                                .any(|t| t.id == e.id || e.session.as_ref() == Some(&t.id))
+                        });
+                        self.selected.clear();
+                        self.anchor = None;
+                        if self.input == InputMode::Visual {
+                            self.input = InputMode::Normal;
+                        }
+                    }
+                    Request::Rename { target, name } => {
+                        for e in &mut self.entries.rows {
+                            if e.id == target.id || e.session.as_ref() == Some(&target.id) {
+                                e.name.clone_from(name);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                self.refresh();
+                self.flash = (!msg.is_empty()).then_some(msg);
+            }
+            Err(e) => self.flash = Some(e),
+        }
+    }
+
+    /// A mouse click at a cell (decision 37). `double` is a double click. A click on
+    /// the selected row, or a double click on any row, opens it.
+    pub fn click(&mut self, x: u16, y: u16, double: bool) -> Outcome {
+        self.flash = None;
+        let Some(hit) = self
+            .hits
+            .iter()
+            .rev()
+            .find(|(r, _)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom())
+            .map(|(_, h)| *h)
+        else {
+            return Outcome::Continue;
+        };
+        match hit {
+            Hit::Row(i) => {
+                if matches!(
+                    self.overlay,
+                    Some(Overlay::Help { .. } | Overlay::Prompt { .. })
+                ) {
+                    return Outcome::Continue;
+                }
+                if (i == self.cursor || double) && self.overlay.is_none() {
+                    return self.act(Action::Switch);
+                }
+                self.cursor = i.min(self.order.len().saturating_sub(1));
+            }
+            Hit::Tab(m) => {
+                self.overlay = None;
+                self.set_mode(m);
+            }
+            // A menu item is an action: one click runs it (decision 37).
+            Hit::Menu(i) => return self.run_menu(i),
+            Hit::Confirm(yes) => {
+                if let Some(Overlay::Confirm(t)) = self.overlay.take()
+                    && yes
+                {
+                    return Outcome::Run(Request::Kill(t));
+                }
+            }
+            Hit::Help(i) => {
+                if let Some(Overlay::Help { query, cursor }) = &self.overlay {
+                    if *cursor == i || double {
+                        let item = self.help_matches(query).into_iter().nth(i);
+                        return self.run_help(item);
+                    }
+                    let query = query.clone();
+                    self.overlay = Some(Overlay::Help { query, cursor: i });
+                }
+            }
+        }
+        Outcome::Continue
+    }
+
+    /// The mouse wheel: three rows down (`true`) or up.
+    pub fn wheel(&mut self, down: bool) {
+        let d: isize = if down { 3 } else { -3 };
+        if let Some(Overlay::Help { query, cursor }) = &self.overlay {
+            let n = self.help_matches(query).len();
+            let c = cursor.saturating_add_signed(d).min(n.saturating_sub(1));
+            let query = query.clone();
+            self.overlay = Some(Overlay::Help { query, cursor: c });
+            return;
+        }
+        self.step(d);
+    }
+
+    /// The keymap context keys are looked up in.
+    pub const fn context(&self) -> Context {
+        match self.input {
+            InputMode::Insert => Context::Insert,
+            InputMode::Normal | InputMode::Visual => Context::Normal,
+        }
     }
 
     /// The current mode.
@@ -210,6 +1138,59 @@ impl Portal {
     /// The search query.
     pub fn query(&self) -> &str {
         &self.query
+    }
+
+    /// The keymap.
+    pub const fn keymap(&self) -> &Keymap {
+        &self.keymap
+    }
+
+    /// The open panel, if any.
+    pub const fn overlay(&self) -> Option<&Overlay> {
+        self.overlay.as_ref()
+    }
+
+    /// The `?` menu entries that match its filter, when it is open.
+    pub fn help_shown(&self) -> Vec<HelpItem> {
+        match &self.overlay {
+            Some(Overlay::Help { query, .. }) => self.help_matches(query),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The keys pressed so far toward a longer binding, and the action waiting for
+    /// its letter, for which-key.
+    pub fn pending(&self) -> (&[Key], Option<Action>) {
+        (&self.pending, self.arg_for)
+    }
+
+    /// The bindings that can follow the pending keys.
+    pub fn continuations(&self) -> Vec<(String, Action)> {
+        if self.pending.is_empty() {
+            return Vec::new();
+        }
+        match self.keymap.lookup(self.context(), &self.pending) {
+            Lookup::Pending(bs) => bs
+                .into_iter()
+                .map(|b| (format_keys(&b.keys[self.pending.len()..]), b.action))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The message from the last action, until the next key.
+    pub fn flash(&self) -> Option<&str> {
+        self.flash.as_deref()
+    }
+
+    /// Whether `--multi` is on.
+    pub const fn multi(&self) -> bool {
+        self.multi
+    }
+
+    /// The cursor's place in the list.
+    pub const fn cursor(&self) -> usize {
+        self.cursor
     }
 
     /// The row style the preview flag picks.
@@ -265,111 +1246,15 @@ impl Portal {
             .filter(|r| r.in_mode(Mode::Sessions) && r.needs_you(self.viewed(&r.id)))
             .count()
     }
+
+    /// Describe the targets for a card: `api-refactor`, or `3 sessions`.
+    pub fn describe(targets: &[Target]) -> String {
+        match targets {
+            [one] => one.name.clone(),
+            many => plural(many.len(), "session"),
+        }
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use tde_adapters::{Adapter, Fake};
-    use tde_core::{Graph, Profile, ProfileFilter};
-
-    use super::*;
-
-    fn portal() -> Portal {
-        let g = Graph::build(Fake::mockup().snapshot().expect("snapshot")).expect("graph");
-        Portal::new(
-            Entries::build(&g.view(ProfileFilter::only(Profile::Personal))),
-            tde_adapters::fake::FAKE_NOW,
-        )
-    }
-
-    fn typed(p: &mut Portal, s: &str) {
-        for c in s.chars() {
-            p.handle(Key::Char(c));
-        }
-    }
-
-    #[test]
-    fn opens_in_search_and_typing_filters() {
-        let mut p = portal();
-        assert_eq!(p.input(), InputMode::Insert);
-        assert_eq!(p.mode(), Mode::All);
-        let all = p.shown();
-        typed(&mut p, "dotf");
-        assert_eq!(p.query(), "dotf");
-        assert!(p.shown() < all);
-        assert!(p.visible().all(|e| e.haystack().contains("dotf")));
-        p.handle(Key::Backspace);
-        assert_eq!(p.query(), "dot");
-        p.handle(Key::CtrlU);
-        assert_eq!(p.query(), "");
-        assert_eq!(p.shown(), all);
-    }
-
-    #[test]
-    fn brackets_are_typed_in_insert_and_cycle_in_normal() {
-        let mut p = portal();
-        p.handle(Key::Char(']'));
-        assert_eq!(p.mode(), Mode::All);
-        assert_eq!(p.query(), "]");
-        p.handle(Key::CtrlU);
-
-        p.handle(Key::Esc);
-        assert_eq!(p.input(), InputMode::Normal);
-        p.handle(Key::Char(']'));
-        assert_eq!(p.mode(), Mode::Sessions);
-        p.handle(Key::Char(']'));
-        assert_eq!(p.mode(), Mode::Agents);
-        p.handle(Key::Char('['));
-        p.handle(Key::Char('['));
-        p.handle(Key::Char('['));
-        assert_eq!(p.mode(), Mode::Bookmarks);
-        assert!(p.visible().all(|e| e.pinned));
-        assert_eq!(p.query(), "", "normal-mode keys never reach the query");
-
-        p.handle(Key::Char('/'));
-        assert_eq!(p.input(), InputMode::Insert);
-        typed(&mut p, "q");
-        assert_eq!(p.query(), "q", "q is typed in insert, not quit");
-    }
-
-    #[test]
-    fn mode_change_keeps_the_query() {
-        let mut p = portal();
-        typed(&mut p, "api");
-        p.handle(Key::Esc);
-        p.handle(Key::Char(']'));
-        assert_eq!(p.query(), "api");
-        assert!(p.visible().all(|e| e.in_mode(Mode::Sessions)));
-    }
-
-    #[test]
-    fn quits_on_ctrl_c_anywhere_and_q_in_normal() {
-        let mut p = portal();
-        assert_eq!(p.handle(Key::CtrlC), Outcome::Quit);
-        p.handle(Key::Esc);
-        assert_eq!(p.handle(Key::Char('q')), Outcome::Quit);
-    }
-
-    #[test]
-    fn empty_query_puts_bookmarks_then_the_blocked_agent_first() {
-        let p = portal();
-        let first: Vec<_> = p
-            .visible()
-            .take(5)
-            .map(|e| (e.name.as_str(), e.pinned))
-            .collect();
-        // The four bookmarks (api-refactor is blocked and bookmarked), then the done
-        // agent's session.
-        assert!(first[..4].iter().all(|(_, pinned)| *pinned), "{first:?}");
-        assert_eq!(first[4].0, "api-docs-sync");
-        assert_eq!(p.need_you(), 2);
-    }
-
-    #[test]
-    fn row_style_follows_the_preview_flag() {
-        let mut p = portal();
-        assert_eq!(p.row_style(), RowStyle::Rich);
-        p.preview = true;
-        assert_eq!(p.row_style(), RowStyle::Slim);
-    }
-}
+mod tests;

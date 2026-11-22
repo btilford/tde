@@ -1,0 +1,86 @@
+//! Key and mouse settings in the config file (decisions 20, 23, 27 and 37).
+//!
+//! The config holds key specs as text. `tde-tui` parses them into a keymap, so a bad
+//! spec is reported when a surface or `tde keys` loads the config. tde reads the
+//! multiplexer bind files named here and never writes them: `tde keys export`
+//! prints the lines for dotfiles to hold.
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// The keymap a surface starts from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyPreset {
+    /// vi keys (decision 20): opens in search, `Esc` for normal mode, `j`/`k`/`gg`/`G`,
+    /// `]`/`[` for modes, `v` and `space` to select, letter actions.
+    #[default]
+    Vi,
+    /// The vi keys plus fzf's: `Tab`/`S-Tab` toggle the selection, `C-a` All,
+    /// `C-s` Sessions, `C-g` Agents, `C-x` Projects, `C-o` Bookmarks, `C-]` cycle.
+    Fzf,
+}
+
+/// `keys:` in the config file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct KeysConfig {
+    /// The keymap to start from: `vi` (the default) or `fzf`.
+    pub preset: KeyPreset,
+    /// The multiplexer prefix, which tde never binds (decision 20). Write it as tde
+    /// writes keys: `C-b`, `C-a`, `M-space`.
+    pub prefix: String,
+    /// Normal-mode keys added over the preset: a key spec to an action name, for
+    /// example `x: tde:kill` or `"d d": tde:kill`. `none` unbinds the key. Run
+    /// `tde keys` for the action names.
+    pub normal: BTreeMap<String, String>,
+    /// Insert-mode (search) keys added over the preset, in the same form. Plain
+    /// characters are always typed into the query in insert mode.
+    pub insert: BTreeMap<String, String>,
+    /// Keys after the prefix that open the portal, for `tde keys export`
+    /// (decision 27). Default `C-s` and `S`.
+    pub launch: Vec<String>,
+    /// Rex's `keys.lua`, for `tde keys --check`. Relative to the config file's
+    /// directory; `~` is the home directory. Read only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rex: Option<String>,
+    /// tmux's `.tmux.conf`, for `tde keys --check`. Same rules as `rex`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tmux: Option<String>,
+}
+
+impl Default for KeysConfig {
+    fn default() -> Self {
+        Self {
+            preset: KeyPreset::Vi,
+            prefix: "C-b".to_owned(),
+            normal: BTreeMap::new(),
+            insert: BTreeMap::new(),
+            launch: vec!["C-s".to_owned(), "S".to_owned()],
+            rex: None,
+            tmux: None,
+        }
+    }
+}
+
+/// `mouse:` in the config file: mouse and touch support, on by default (decision 37).
+/// The keyboard always works; this only stops tde capturing the mouse, so the
+/// terminal keeps plain text selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct Mouse(pub bool);
+
+impl Default for Mouse {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+impl Mouse {
+    /// Whether tde captures mouse events.
+    pub const fn on(self) -> bool {
+        self.0
+    }
+}

@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::icons::IconSet;
+use crate::keys::{KeysConfig, Mouse};
 use crate::theme::ThemeConfig;
 
 /// The whole config file. Every key is optional.
@@ -25,6 +26,10 @@ pub struct Config {
     pub icons: IconSet,
     /// Semantic color tokens. Unset tokens keep the 16-ANSI-color default.
     pub theme: ThemeConfig,
+    /// Keymap preset, key overrides and the multiplexer bind files to check.
+    pub keys: KeysConfig,
+    /// Mouse and touch: `true` (the default) or `false`.
+    pub mouse: Mouse,
 }
 
 /// A config file that could not be read or parsed.
@@ -266,6 +271,29 @@ mod tests {
         assert_eq!(theme.text_muted, Color::Ansi(15));
         assert_eq!(theme.status_blocked, Color::Ansi(11));
         assert_eq!(theme.accent.to_string(), "#112233");
+    }
+
+    #[test]
+    fn keys_and_mouse_parse_with_their_defaults() {
+        let d = Config::default();
+        assert!(d.mouse.on(), "mouse is on by default");
+        assert_eq!(d.keys.preset, crate::KeyPreset::Vi);
+        assert_eq!(d.keys.prefix, "C-b");
+        let config = parse(
+            "mouse: false\n\
+             keys:\n  \
+               preset: fzf\n  \
+               normal:\n    \"d d\": tde:kill\n  \
+               tmux: ~/.tmux.conf\n",
+        )
+        .expect("valid");
+        assert!(!config.mouse.on());
+        assert_eq!(config.keys.preset, crate::KeyPreset::Fzf);
+        assert_eq!(
+            config.keys.normal.get("d d").map(String::as_str),
+            Some("tde:kill")
+        );
+        assert!(parse("keys:\n  preset: emacs\n").is_err());
     }
 
     #[test]

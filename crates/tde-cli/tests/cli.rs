@@ -344,6 +344,104 @@ fn config_show_merges_drop_ins_and_names_origins() {
     );
 }
 
+fn tde_with(config: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_tde"))
+        .arg("--config")
+        .arg(config)
+        .args(args)
+        .env_remove("TDE_CONFIG")
+        .output()
+        .expect("run tde")
+}
+
+#[test]
+fn keys_lists_every_action_with_its_keys() {
+    let dir = scratch("keys-list");
+    let o = tde_with(&dir.join("config.yaml"), &["keys"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    let line = |name: &str| {
+        out.lines()
+            .find(|l| l.starts_with(&format!("{name} ")))
+            .unwrap_or_else(|| panic!("no {name} in\n{out}"))
+            .to_owned()
+    };
+    assert!(line("tde:actions").contains("C-k"));
+    assert!(line("tde:kill").contains(" x "));
+    assert!(line("tde:top").contains("g g"));
+    assert!(out.contains("prefix C-b is never bound"));
+}
+
+#[test]
+fn keys_follow_the_config_and_refuse_the_prefix() {
+    let dir = scratch("keys-config");
+    let p = dir.join("config.yaml");
+    fs::write(
+        &p,
+        "keys:\n  preset: fzf\n  normal:\n    \"d d\": tde:kill\n    x: none\n",
+    )
+    .expect("write");
+    let out = stdout(&tde_with(&p, &["keys"]));
+    let kill = out
+        .lines()
+        .find(|l| l.starts_with("tde:kill "))
+        .expect("kill");
+    assert!(kill.contains("d d") && !kill.contains(" x "), "{kill}");
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("tde:mode-sessions ") && l.contains("C-s"))
+    );
+
+    fs::write(&p, "keys:\n  normal:\n    \"C-b k\": tde:kill\n").expect("write");
+    let o = tde_with(&p, &["keys"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("multiplexer prefix"), "{}", stderr(&o));
+}
+
+#[test]
+fn keys_check_lists_collisions_from_bind_files_in_config_or_flags() {
+    let dir = scratch("keys-check");
+    let tmux = dir.join("tmux.conf");
+    fs::write(
+        &tmux,
+        "# fixture\nbind-key -n C-k select-pane -U\nbind c new-window\n",
+    )
+    .expect("write");
+    let rex = dir.join("keys.lua");
+    fs::write(
+        &rex,
+        "rex.bind(\"ctrl+b>c\", \"client.tab.new\")\nrex.bind(\"alt+r\", \"reload\")\n",
+    )
+    .expect("write");
+    let p = dir.join("config.yaml");
+    fs::write(&p, "keys:\n  tmux: tmux.conf\n").expect("write");
+
+    let o = tde_with(&p, &["keys", "--check"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(
+        out.contains("tde:actions") && out.contains("tmux.conf:2"),
+        "{out}"
+    );
+    assert!(out.contains("1 collision"), "{out}");
+
+    let o = tde_with(
+        &dir.join("none.yaml"),
+        &["keys", "--check", "--rex", rex.to_str().expect("utf-8")],
+    );
+    assert!(o.status.success(), "{}", stdout(&o));
+    assert!(stdout(&o).contains("no collisions"));
+
+    let o = tde_with(&dir.join("none.yaml"), &["keys", "--check"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("no bind files"));
+    // tde only reads bind files.
+    assert_eq!(
+        fs::read_to_string(&tmux).expect("read"),
+        "# fixture\nbind-key -n C-k select-pane -U\nbind c new-window\n"
+    );
+}
+
 #[test]
 fn config_check_names_the_bad_drop_in() {
     let dir = scratch("config-bad-drop-in");
@@ -353,4 +451,31 @@ fn config_check_names_the_bad_drop_in() {
     let o = tde(&["--config", main.to_str().expect("utf-8"), "config", "check"]);
     assert!(!o.status.success());
     assert!(stderr(&o).contains("20-bad.yaml:2:1"), "{}", stderr(&o));
+}
+
+#[test]
+fn keys_export_prints_bind_lines_for_each_mux() {
+    let dir = scratch("keys-export");
+    let p = dir.join("config.yaml");
+    let tmux = stdout(&tde_with(&p, &["keys", "export", "tmux"]));
+    assert!(tmux.contains("bind-key C-s display-popup -E"), "{tmux}");
+    let rex = stdout(&tde_with(&p, &["keys", "export", "rex"]));
+    assert!(
+        rex.contains("rex.bind(\"ctrl+b>ctrl+s\", \"tde_portal\")"),
+        "{rex}"
+    );
+    fs::write(&p, "keys:\n  launch: [\"M-p\"]\n").expect("write");
+    let tmux = stdout(&tde_with(&p, &["keys", "export", "tmux"]));
+    assert!(
+        tmux.contains("bind-key M-p ") && !tmux.contains("C-s"),
+        "{tmux}"
+    );
+    assert!(!dir.join("tmux.conf").exists() && !dir.join("keys.lua").exists());
+}
+
+#[test]
+fn portal_json_needs_multi() {
+    let o = tde(&["portal", "--json"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("--multi"), "{}", stderr(&o));
 }

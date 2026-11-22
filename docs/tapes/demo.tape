@@ -60,6 +60,62 @@ Escape
 Type "q"
 Sleep 500ms
 
+## Portal: keys and actions, j k to move, C-k for the actions menu (tde-portal-keys-actions)
+Type "tde portal --fake"
+Sleep 500ms
+Enter
+Sleep 1.5s
+Escape
+Sleep 300ms
+Type "jjjj"
+Sleep 800ms
+Ctrl+K
+Sleep 1.5s
+Type "j"
+Sleep 400ms
+Type "j"
+Sleep 800ms
+Escape
+Sleep 400ms
+
+## Portal: which-key after g, ? for every key
+Type "g"
+Sleep 1.2s
+Type "g"
+Sleep 500ms
+Type "?"
+Sleep 1.2s
+Type "kill"
+Sleep 1.5s
+Escape
+Sleep 400ms
+
+## Portal: v and space to multi-select, kill asks first
+Type "vj"
+Sleep 800ms
+Space
+Sleep 300ms
+Type "jjj"
+Space
+Sleep 1s
+Type "x"
+Sleep 1.5s
+Type "n"
+Sleep 500ms
+Ctrl+C
+Sleep 600ms
+
+## Portal: --multi --json prints the selection
+Type "tde portal --fake --multi --json"
+Sleep 500ms
+Enter
+Sleep 1.2s
+Escape
+Type " j "
+Sleep 800ms
+Enter
+Sleep 2s
+
 ## Profiles: a work view shows work items only (tde-entity-model-adapters)
 Type "tde portal --fake --profile work"
 Sleep 500ms

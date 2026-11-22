@@ -87,6 +87,9 @@ pub struct Entry {
     pub mark: Option<char>,
     /// The session the row belongs to, for the "current session last" rule.
     pub session: Option<ItemId>,
+    /// The row's directory: a session's first pane cwd, a project's clone. For
+    /// `$EDITOR` and copy path.
+    pub path: Option<String>,
 }
 
 impl Entry {
@@ -208,6 +211,7 @@ impl Entries {
 
         // The agents of each session, through its panes (directly or in windows).
         let mut agents_of: HashMap<&ItemId, Vec<&Item>> = HashMap::new();
+        let mut cwd_of: HashMap<&ItemId, String> = HashMap::new();
         let mut session_of: HashMap<&ItemId, &Item> = HashMap::new();
         for session in graph.items().filter(|i| i.kind() == EntityKind::Session) {
             let mut panes: Vec<&Item> = Vec::new();
@@ -222,6 +226,12 @@ impl Entries {
                     ),
                     _ => {}
                 }
+            }
+            if let Some(cwd) = panes.iter().find_map(|p| match &p.detail {
+                Detail::Pane { cwd, .. } => cwd.clone(),
+                _ => None,
+            }) {
+                cwd_of.insert(&session.id, cwd);
             }
             for pane in panes {
                 for l in pane.links.iter().filter(|l| l.kind == LinkKind::Runs) {
@@ -250,6 +260,7 @@ impl Entries {
                 pinned: false,
                 mark: None,
                 session: None,
+                path: None,
             };
             match &item.detail {
                 Detail::Session { .. } => {
@@ -257,6 +268,7 @@ impl Entries {
                     agents.sort_by_key(|a| (lead_rank(a.state), std::cmp::Reverse(a.changed_at)));
                     let mut e = base(RowKind::Session, EntityKind::Session);
                     e.session = Some(item.id.clone());
+                    e.path = cwd_of.get(&item.id).cloned();
                     if let Some(lead) = agents.first() {
                         e.kind = EntityKind::Agent;
                         e.program = Some(lead.name.clone());
@@ -278,6 +290,7 @@ impl Entries {
                     if let Some(s) = session_of.get(&item.id) {
                         e.name = s.name.clone();
                         e.session = Some(s.id.clone());
+                        e.path = cwd_of.get(&s.id).cloned();
                     }
                     rows.push(e);
                 }
@@ -294,6 +307,9 @@ impl Entries {
                     if let Some(c) = clones.iter().min_by_key(|c| host_order(status(&c.host))) {
                         e.host = c.host.clone();
                         e.host_status = status(&c.host);
+                        if let Detail::Worktree { path, .. } = &c.detail {
+                            e.path = Some(path.clone());
+                        }
                     }
                     e.changed_at = clones
                         .iter()
@@ -345,6 +361,7 @@ impl Entries {
                         pinned: true,
                         mark: key,
                         session: None,
+                        path: None,
                     });
                 }
             }

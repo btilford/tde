@@ -1,0 +1,629 @@
+//! Multiplexer bind files, read for `tde keys --check` and written as text by
+//! `tde keys export` (decisions 20 and 27). tde never writes these files: dotfiles
+//! holds the bind lines.
+//!
+//! The parsers are best effort. They read `bind-key` and `set -g prefix` from
+//! `.tmux.conf`, and `rex.bind("...")` with a literal key from `keys.lua`. A
+//! binding they cannot read (a key built at run time, a mode) is listed as skipped,
+//! never guessed.
+
+use std::fmt::Write as _;
+
+use crate::keys::{Binding, Key, KeyError, Keymap, format_keys};
+
+/// A key a multiplexer binds without its prefix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootBind {
+    /// The key.
+    pub key: Key,
+    /// The line as written.
+    pub text: String,
+    /// The 1-based line number.
+    pub line: usize,
+}
+
+/// What one bind file binds, as far as tde can tell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MuxBinds {
+    /// `tmux` or `rex`.
+    pub mux: &'static str,
+    /// The prefix keys (tmux's `prefix` and `prefix2`).
+    pub prefix: Vec<Key>,
+    /// Keys bound with no prefix.
+    pub root: Vec<RootBind>,
+    /// Lines that bind something tde could not read: line number and text.
+    pub skipped: Vec<(usize, String)>,
+}
+
+/// Split a tmux command line into words, honouring quotes and stopping at `#`.
+fn words(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut started = false;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"'), '\\') => {
+                if let Some(n) = chars.next() {
+                    cur.push(n);
+                }
+            }
+            (Some(_), c) => cur.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                started = true;
+            }
+            (None, '\\') => {
+                if let Some(n) = chars.next() {
+                    cur.push(n);
+                    started = true;
+                }
+            }
+            (None, '#') if !started && cur.is_empty() => break,
+            (None, c) if c.is_whitespace() => {
+                if started || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                    started = false;
+                }
+            }
+            (None, c) => {
+                cur.push(c);
+                started = true;
+            }
+        }
+    }
+    if started || !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// A key in tmux's notation (`C-k`, `M-x`, `Escape`, `BTab`, `a`).
+pub fn tmux_key(s: &str) -> Option<Key> {
+    let named = [
+        ("Escape", Key::Esc),
+        ("Enter", Key::Enter),
+        ("Tab", Key::Tab),
+        ("BTab", Key::BackTab),
+        ("BSpace", Key::Backspace),
+        ("Space", Key::Char(' ')),
+        ("Up", Key::Up),
+        ("Down", Key::Down),
+        ("Left", Key::Left),
+        ("Right", Key::Right),
+        ("PPage", Key::PageUp),
+        ("PageUp", Key::PageUp),
+        ("NPage", Key::PageDown),
+        ("PageDown", Key::PageDown),
+        ("Home", Key::Home),
+        ("End", Key::End),
+    ];
+    if let Some((_, k)) = named.iter().find(|(n, _)| n.eq_ignore_ascii_case(s)) {
+        return Some(*k);
+    }
+    if let Some(n) = s
+        .strip_prefix(['F', 'f'])
+        .and_then(|n| n.parse::<u8>().ok())
+    {
+        return (1..=12).contains(&n).then_some(Key::F(n));
+    }
+    let one = |rest: &str| -> Option<char> {
+        if rest.eq_ignore_ascii_case("space") {
+            return Some(' ');
+        }
+        let mut cs = rest.chars();
+        match (cs.next(), cs.next()) {
+            (Some(c), None) => Some(c.to_ascii_lowercase()),
+            _ => None,
+        }
+    };
+    if s.chars().count() > 2 {
+        if let Some(rest) = s.strip_prefix("C-") {
+            return one(rest).map(Key::Ctrl);
+        }
+        if let Some(rest) = s.strip_prefix("M-") {
+            return one(rest).map(Key::Alt);
+        }
+        return None;
+    }
+    if let Some(rest) = s.strip_prefix('^') {
+        return one(rest).map(Key::Ctrl);
+    }
+    let mut cs = s.chars();
+    match (cs.next(), cs.next()) {
+        (Some(c), None) => Some(Key::Char(c)),
+        _ => None,
+    }
+}
+
+/// Read a `.tmux.conf`.
+pub fn parse_tmux(text: &str) -> MuxBinds {
+    let mut out = MuxBinds {
+        mux: "tmux",
+        prefix: Vec::new(),
+        root: Vec::new(),
+        skipped: Vec::new(),
+    };
+    let mut prefix_set = false;
+    for (i, raw) in text.lines().enumerate() {
+        let line = i + 1;
+        let w = words(raw.trim());
+        let Some(cmd) = w.first() else { continue };
+        match cmd.as_str() {
+            "set" | "set-option" => {
+                let mut it = w[1..].iter().skip_while(|a| a.starts_with('-'));
+                let (Some(opt), Some(val)) = (it.next(), it.next()) else {
+                    continue;
+                };
+                if opt == "prefix" || opt == "prefix2" {
+                    if opt == "prefix" {
+                        prefix_set = true;
+                        out.prefix.retain(|_| false);
+                    }
+                    match tmux_key(val) {
+                        Some(k) => out.prefix.push(k),
+                        None if val == "None" => {}
+                        None => out.skipped.push((line, raw.trim().to_owned())),
+                    }
+                }
+            }
+            "bind" | "bind-key" => {
+                let mut table = "prefix".to_owned();
+                let mut key = None;
+                let mut args = w[1..].iter();
+                while let Some(a) = args.next() {
+                    match a.as_str() {
+                        // A flag cluster, `-n` or `-rn` or `-rT root`: `n` is the
+                        // root table, and `T` and `N` take the next word.
+                        f if f.starts_with('-') && f.len() > 1 => {
+                            for c in f[1..].chars() {
+                                match c {
+                                    'n' => table = "root".to_owned(),
+                                    'T' => table = args.next().cloned().unwrap_or_default(),
+                                    'N' => {
+                                        args.next();
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        k => {
+                            key = Some(k.to_owned());
+                            break;
+                        }
+                    }
+                }
+                if table != "root" {
+                    continue;
+                }
+                match key.as_deref().and_then(tmux_key) {
+                    Some(k) => out.root.push(RootBind {
+                        key: k,
+                        text: raw.trim().to_owned(),
+                        line,
+                    }),
+                    None => out.skipped.push((line, raw.trim().to_owned())),
+                }
+            }
+            _ => {}
+        }
+    }
+    if !prefix_set && out.prefix.is_empty() {
+        out.prefix.push(Key::Ctrl('b'));
+    }
+    out
+}
+
+/// A key in Rex's notation (`ctrl+k`, `alt+r`, `shift+s`, `space`). `None` for keys a
+/// terminal program never sees (`cmd+…`) or cannot tell apart (`ctrl+shift+…`).
+pub fn rex_key(s: &str) -> Option<Key> {
+    let parts: Vec<&str> = s.split('+').collect();
+    let (base, mods) = parts.split_last()?;
+    let base = if base.is_empty() && s.ends_with('+') {
+        "+"
+    } else {
+        base
+    };
+    let has = |m: &str| mods.iter().any(|x| x.eq_ignore_ascii_case(m));
+    if has("cmd") || has("super") || (has("ctrl") && has("shift")) {
+        return None;
+    }
+    let named = [
+        ("escape", Key::Esc),
+        ("esc", Key::Esc),
+        ("enter", Key::Enter),
+        ("return", Key::Enter),
+        ("tab", Key::Tab),
+        ("backspace", Key::Backspace),
+        ("space", Key::Char(' ')),
+        ("up", Key::Up),
+        ("down", Key::Down),
+        ("left", Key::Left),
+        ("right", Key::Right),
+        ("pageup", Key::PageUp),
+        ("pagedown", Key::PageDown),
+        ("home", Key::Home),
+        ("end", Key::End),
+    ];
+    let lower = base.to_ascii_lowercase();
+    let c = match named.iter().find(|(n, _)| *n == lower) {
+        Some((_, Key::Char(c))) => *c,
+        Some((_, Key::Tab)) if has("shift") => return Some(Key::BackTab),
+        Some((_, k)) if mods.is_empty() => return Some(*k),
+        Some(_) => return None,
+        None => {
+            let mut cs = base.chars();
+            match (cs.next(), cs.next()) {
+                (Some(c), None) => c,
+                _ => return None,
+            }
+        }
+    };
+    if has("ctrl") {
+        return Some(Key::Ctrl(c.to_ascii_lowercase()));
+    }
+    if has("alt") || has("opt") {
+        return Some(Key::Alt(c.to_ascii_lowercase()));
+    }
+    if has("shift") {
+        return c
+            .is_ascii_alphabetic()
+            .then(|| Key::Char(c.to_ascii_uppercase()));
+    }
+    Some(Key::Char(c))
+}
+
+/// The first string literal in `s`, and whether the argument is only that literal.
+fn first_literal(s: &str) -> Option<(String, bool)> {
+    let s = s.trim_start();
+    let q = s.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let body = &s[1..];
+    let end = body.find(q)?;
+    let rest = body[end + 1..].trim_start();
+    Some((
+        body[..end].to_owned(),
+        rest.starts_with(',') || rest.starts_with(')'),
+    ))
+}
+
+/// Read a Rex `keys.lua` (or any Lua file that calls `rex.bind`).
+pub fn parse_rex(text: &str) -> MuxBinds {
+    let mut out = MuxBinds {
+        mux: "rex",
+        prefix: Vec::new(),
+        root: Vec::new(),
+        skipped: Vec::new(),
+    };
+    let add_prefix = |k: Key, out: &mut MuxBinds| {
+        if !out.prefix.contains(&k) {
+            out.prefix.push(k);
+        }
+    };
+    for (i, raw) in text.lines().enumerate() {
+        let line = i + 1;
+        let code = raw.split("--").next().unwrap_or("");
+        // `local P = "ctrl+b>"`: a prefix kept in a variable.
+        if let Some((_, rhs)) = code.split_once('=')
+            && let Some((lit, true)) = first_literal(&format!("{},", rhs.trim()))
+            && let Some(p) = lit.strip_suffix('>')
+            && !p.contains('>')
+        {
+            if let Some(k) = rex_key(p) {
+                add_prefix(k, &mut out);
+            }
+            continue;
+        }
+        let Some(at) = code.find("rex.bind(") else {
+            continue;
+        };
+        let arg = &code[at + "rex.bind(".len()..];
+        let Some((lit, whole)) = first_literal(arg) else {
+            out.skipped.push((line, raw.trim().to_owned()));
+            continue;
+        };
+        if !whole {
+            out.skipped.push((line, raw.trim().to_owned()));
+            continue;
+        }
+        // `mode/key` binds only inside a mode.
+        if lit.len() > 1 && lit.contains('/') {
+            continue;
+        }
+        if let Some((first, _)) = lit.split_once('>') {
+            if let Some(k) = rex_key(first) {
+                add_prefix(k, &mut out);
+            }
+            continue;
+        }
+        // A key only the app sees (cmd+…) has no key here, and cannot collide.
+        if let Some(k) = rex_key(&lit) {
+            out.root.push(RootBind {
+                key: k,
+                text: raw.trim().to_owned(),
+                line,
+            });
+        }
+    }
+    out
+}
+
+/// A tde key that a multiplexer takes first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Collision<'a> {
+    /// The tde binding.
+    pub binding: &'a Binding,
+    /// The multiplexer.
+    pub mux: &'static str,
+    /// `prefix`, or the root binding's line as written.
+    pub what: String,
+    /// The bind file line, 0 for the default prefix.
+    pub line: usize,
+}
+
+/// Every tde binding whose first key the multiplexer takes first: its prefix, or a
+/// key it binds without the prefix.
+pub fn collisions<'a>(keymap: &'a Keymap, binds: &MuxBinds) -> Vec<Collision<'a>> {
+    let mut out = Vec::new();
+    for b in keymap.bindings() {
+        let first = b.keys[0];
+        if binds.prefix.contains(&first) {
+            out.push(Collision {
+                binding: b,
+                mux: binds.mux,
+                what: format!("the {} prefix", binds.mux),
+                line: 0,
+            });
+        }
+        for r in binds.root.iter().filter(|r| r.key == first) {
+            out.push(Collision {
+                binding: b,
+                mux: binds.mux,
+                what: r.text.clone(),
+                line: r.line,
+            });
+        }
+    }
+    out
+}
+
+/// A key in tmux's notation, for export.
+pub fn to_tmux(k: Key) -> String {
+    match k {
+        Key::Char(' ') => "Space".to_owned(),
+        Key::Char(c) => c.to_string(),
+        Key::Ctrl(c) => format!("C-{c}"),
+        Key::Alt(c) => format!("M-{c}"),
+        Key::Esc => "Escape".to_owned(),
+        Key::Enter => "Enter".to_owned(),
+        Key::Tab => "Tab".to_owned(),
+        Key::BackTab => "BTab".to_owned(),
+        Key::Backspace => "BSpace".to_owned(),
+        Key::Up => "Up".to_owned(),
+        Key::Down => "Down".to_owned(),
+        Key::Left => "Left".to_owned(),
+        Key::Right => "Right".to_owned(),
+        Key::PageUp => "PPage".to_owned(),
+        Key::PageDown => "NPage".to_owned(),
+        Key::Home => "Home".to_owned(),
+        Key::End => "End".to_owned(),
+        Key::F(n) => format!("F{n}"),
+        Key::Other => String::new(),
+    }
+}
+
+/// A key in Rex's notation, for export. Keys are unshifted: `S` is `shift+s`.
+pub fn to_rex(k: Key) -> String {
+    match k {
+        Key::Char(' ') => "space".to_owned(),
+        Key::Char(c) if c.is_ascii_uppercase() => format!("shift+{}", c.to_ascii_lowercase()),
+        Key::Char(c) => c.to_string(),
+        Key::Ctrl(' ') => "ctrl+space".to_owned(),
+        Key::Ctrl(c) => format!("ctrl+{c}"),
+        Key::Alt(c) => format!("alt+{c}"),
+        Key::Esc => "escape".to_owned(),
+        Key::BackTab => "shift+tab".to_owned(),
+        Key::PageUp => "pageup".to_owned(),
+        Key::PageDown => "pagedown".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+/// The `.tmux.conf` lines that open the portal on `prefix <launch>`. tmux binds
+/// one key after the prefix, so a sequence (`g g`) is refused.
+pub fn export_tmux(launch: &[Vec<Key>]) -> Result<String, KeyError> {
+    if let Some(seq) = launch.iter().find(|k| k.len() != 1) {
+        return Err(KeyError::Sequence(format_keys(seq)));
+    }
+    let mut out = String::from(
+        "# tde key bindings for .tmux.conf, printed by `tde keys export tmux`.\n\
+         # tde never writes this file: keep these lines in your dotfiles.\n",
+    );
+    for keys in launch {
+        let seq: Vec<String> = keys.iter().map(|k| to_tmux(*k)).collect();
+        let _ = writeln!(
+            out,
+            "bind-key {} display-popup -E -w 80% -h 70% \"tde portal\"",
+            seq.join(" ")
+        );
+    }
+    Ok(out)
+}
+
+/// The `keys.lua` lines that open the portal on `prefix <launch>`. They name the
+/// action `tde_portal`, which runs `tde portal` in a floating layer; dotfiles
+/// defines it beside its other popups.
+pub fn export_rex(prefix: &[Key], launch: &[Vec<Key>]) -> String {
+    let mut out = String::from(
+        "-- tde key bindings for keys.lua, printed by `tde keys export rex`.\n\
+         -- tde never writes this file: keep these lines in your dotfiles.\n\
+         -- tde_portal is your action that runs `tde portal` in a floating layer.\n",
+    );
+    let p: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
+    for keys in launch {
+        let mut seq = p.clone();
+        seq.extend(keys.iter().map(|k| to_rex(*k)));
+        let _ = writeln!(out, "rex.bind(\"{}\", \"tde_portal\")", seq.join(">"));
+    }
+    out
+}
+
+/// The collisions as `tde keys --check` prints them: one line per tde key and
+/// multiplexer binding, naming every context the key is bound in.
+pub fn describe(found: &[Collision<'_>], file: &str) -> Vec<String> {
+    let mut out: Vec<(String, Vec<&str>)> = Vec::new();
+    for c in found {
+        let at = if c.line == 0 {
+            String::new()
+        } else {
+            format!(" ({file}:{})", c.line)
+        };
+        let head = format!(
+            "{:<8} {:<16}",
+            format_keys(&c.binding.keys),
+            c.binding.action.name()
+        );
+        let tail = format!("collides with {}{at}", c.what);
+        let key = format!("{head}\u{0}{tail}");
+        match out.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, ctx)) => ctx.push(c.binding.context.name()),
+            None => out.push((key, vec![c.binding.context.name()])),
+        }
+    }
+    out.into_iter()
+        .map(|(k, ctx)| {
+            let (head, tail) = k.split_once('\u{0}').unwrap_or((&k, ""));
+            format!("{head} {:<14} {tail}", ctx.join(", "))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keys::{Action, Context};
+
+    const TMUX: &str = r#"
+# a fixture, not anyone's real config
+set -g prefix C-a
+unbind C-b
+bind-key -n C-k select-pane -U   # navigator
+bind -n M-x run-shell "echo hi"
+bind-key -T root F2 new-window
+bind-key -T copy-mode-vi v send -X begin-selection
+bind r source-file ~/.tmux.conf
+bind -N "a note" -r h resize-pane -L
+bind -rn C-l select-pane -R
+bind -n "C-odd key" display hi
+"#;
+
+    const REX: &str = r#"
+local P = "ctrl+b>"
+local function bind(k, action) rex.bind(P .. k, action) end
+bind("c", "client.tab.new")
+rex.bind("ctrl+b>d", "client.detach")
+rex.bind("ctrl+j", "smart_focus") -- root
+rex.bind("cmd+k", "clear")
+rex.bind("alt+r", "client.config.reload")
+rex.bind("ctrl+shift+v", "pane.paste")
+rex.bind("resize/left", "pane.resize")
+for _, k in ipairs({ "h", "l" }) do rex.bind("ctrl+" .. k, "focus") end
+"#;
+
+    #[test]
+    fn tmux_prefix_root_keys_and_skips() {
+        let b = parse_tmux(TMUX);
+        assert_eq!(b.prefix, vec![Key::Ctrl('a')]);
+        let keys: Vec<Key> = b.root.iter().map(|r| r.key).collect();
+        assert_eq!(
+            keys,
+            vec![Key::Ctrl('k'), Key::Alt('x'), Key::F(2), Key::Ctrl('l')]
+        );
+        assert_eq!(b.root[0].line, 5);
+        assert_eq!(b.skipped.len(), 1, "{:?}", b.skipped);
+        assert_eq!(parse_tmux("").prefix, vec![Key::Ctrl('b')]);
+    }
+
+    #[test]
+    fn rex_prefix_root_keys_and_skips() {
+        let b = parse_rex(REX);
+        assert_eq!(b.prefix, vec![Key::Ctrl('b')]);
+        let keys: Vec<Key> = b.root.iter().map(|r| r.key).collect();
+        assert_eq!(keys, vec![Key::Ctrl('j'), Key::Alt('r')]);
+        // `P .. k` and `"ctrl+" .. k` are built at run time.
+        assert_eq!(b.skipped.len(), 2, "{:?}", b.skipped);
+    }
+
+    #[test]
+    fn collisions_name_the_tde_key_and_the_mux_line() {
+        let map = Keymap::preset(tde_core::KeyPreset::Fzf);
+        let tmux = parse_tmux(TMUX);
+        let found = collisions(&map, &tmux);
+        let has = |k: Key, a: Action| {
+            found
+                .iter()
+                .any(|c| c.binding.keys[0] == k && c.binding.action == a)
+        };
+        assert!(
+            has(Key::Ctrl('a'), Action::ModeAll),
+            "fzf C-a is the tmux prefix here"
+        );
+        assert!(has(Key::Ctrl('k'), Action::Actions));
+        let line = found
+            .iter()
+            .find(|c| c.binding.keys[0] == Key::Ctrl('k'))
+            .map(|c| c.line);
+        assert_eq!(line, Some(5));
+        let rex = collisions(&map, &parse_rex(REX));
+        assert!(
+            rex.iter()
+                .any(|c| c.binding.action == Action::Down && c.binding.context == Context::Insert)
+        );
+        assert!(collisions(&Keymap::default(), &parse_rex("")).is_empty());
+        let lines = describe(&found, "tmux.conf");
+        let ck: Vec<&String> = lines.iter().filter(|l| l.starts_with("C-k ")).collect();
+        assert_eq!(ck.len(), 1, "{lines:?}");
+        assert!(
+            ck[0].contains("insert, normal") && ck[0].contains("(tmux.conf:5)"),
+            "{}",
+            ck[0]
+        );
+    }
+
+    #[test]
+    fn export_prints_bind_lines_under_the_prefix() {
+        let launch = vec![vec![Key::Ctrl('s')], vec![Key::Char('S')]];
+        let t = export_tmux(&launch).expect("one key each");
+        assert_eq!(
+            export_tmux(&[vec![Key::Char('g'), Key::Char('g')]]),
+            Err(KeyError::Sequence("g g".to_owned()))
+        );
+        assert!(
+            t.contains("bind-key C-s display-popup -E -w 80% -h 70% \"tde portal\"\n"),
+            "{t}"
+        );
+        assert!(t.contains("bind-key S display-popup"), "{t}");
+        let r = export_rex(&[Key::Ctrl('b')], &launch);
+        assert!(
+            r.contains("rex.bind(\"ctrl+b>ctrl+s\", \"tde_portal\")"),
+            "{r}"
+        );
+        assert!(
+            r.contains("rex.bind(\"ctrl+b>shift+s\", \"tde_portal\")"),
+            "{r}"
+        );
+        // What export prints, check reads back.
+        assert!(parse_tmux(&t).root.is_empty());
+        assert!(parse_rex(&r).root.is_empty());
+    }
+
+    #[test]
+    fn tmux_words_honour_quotes_and_comments() {
+        assert_eq!(
+            words(r#"bind -n "C-k" run 'a b' # c"#),
+            vec!["bind", "-n", "C-k", "run", "a b"]
+        );
+        assert_eq!(words("# only a comment"), Vec::<String>::new());
+    }
+}

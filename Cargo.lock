@@ -1730,6 +1730,7 @@ dependencies = [
  "ratatui",
  "tde-adapters",
  "tde-core",
+ "thiserror 2.0.21",
  "unicode-width",
 ]
 

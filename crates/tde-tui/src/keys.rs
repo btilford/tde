@@ -1,0 +1,695 @@
+//! Keys, actions and the keymap (decisions 20 and 23).
+//!
+//! A [`Key`] is one decoded key press. A key spec is text, as the config and
+//! `tde keys` write it: tokens split by spaces, each a named key (`esc`, `enter`,
+//! `tab`, `S-tab`, `space`, `bs`, `up`, `pgdn`, `f1` ...), a modified key (`C-k`,
+//! `M-x`), one character, or a run of characters typed in order (`gg`). The
+//! [`Keymap`] binds key sequences to [`Action`]s per [`Context`], starting from a
+//! [`KeyPreset`] and applying the config's overrides. It refuses a binding that
+//! starts with the multiplexer prefix.
+
+use std::fmt;
+
+use tde_core::{KeyPreset, KeysConfig};
+
+/// A key, already decoded from the terminal, so the portal never sees crossterm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Key {
+    /// A printable character. Space is `Char(' ')`.
+    Char(char),
+    /// Control plus a character, lowercase: `C-k` is `Ctrl('k')`.
+    Ctrl(char),
+    /// Alt (meta) plus a character.
+    Alt(char),
+    /// Escape.
+    Esc,
+    /// Enter.
+    Enter,
+    /// Tab.
+    Tab,
+    /// Shift-Tab.
+    BackTab,
+    /// Backspace.
+    Backspace,
+    /// Arrow up.
+    Up,
+    /// Arrow down.
+    Down,
+    /// Arrow left.
+    Left,
+    /// Arrow right.
+    Right,
+    /// Page up.
+    PageUp,
+    /// Page down.
+    PageDown,
+    /// Home.
+    Home,
+    /// End.
+    End,
+    /// A function key, `F(1)` to `F(12)`.
+    F(u8),
+    /// Anything else. Never bound.
+    Other,
+}
+
+const NAMED: &[(&str, Key)] = &[
+    ("esc", Key::Esc),
+    ("escape", Key::Esc),
+    ("enter", Key::Enter),
+    ("ret", Key::Enter),
+    ("tab", Key::Tab),
+    ("s-tab", Key::BackTab),
+    ("btab", Key::BackTab),
+    ("space", Key::Char(' ')),
+    ("spc", Key::Char(' ')),
+    ("bs", Key::Backspace),
+    ("backspace", Key::Backspace),
+    ("up", Key::Up),
+    ("down", Key::Down),
+    ("left", Key::Left),
+    ("right", Key::Right),
+    ("pgup", Key::PageUp),
+    ("pageup", Key::PageUp),
+    ("pgdn", Key::PageDown),
+    ("pagedown", Key::PageDown),
+    ("home", Key::Home),
+    ("end", Key::End),
+];
+
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Char(' ') => f.write_str("space"),
+            Self::Char(c) => write!(f, "{c}"),
+            Self::Ctrl(' ') => f.write_str("C-space"),
+            Self::Ctrl(c) => write!(f, "C-{c}"),
+            Self::Alt(' ') => f.write_str("M-space"),
+            Self::Alt(c) => write!(f, "M-{c}"),
+            Self::Esc => f.write_str("esc"),
+            Self::Enter => f.write_str("enter"),
+            Self::Tab => f.write_str("tab"),
+            Self::BackTab => f.write_str("S-tab"),
+            Self::Backspace => f.write_str("bs"),
+            Self::Up => f.write_str("up"),
+            Self::Down => f.write_str("down"),
+            Self::Left => f.write_str("left"),
+            Self::Right => f.write_str("right"),
+            Self::PageUp => f.write_str("pgup"),
+            Self::PageDown => f.write_str("pgdn"),
+            Self::Home => f.write_str("home"),
+            Self::End => f.write_str("end"),
+            Self::F(n) => write!(f, "f{n}"),
+            Self::Other => f.write_str("?"),
+        }
+    }
+}
+
+/// A key spec that does not parse.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum KeyError {
+    /// The spec is empty.
+    #[error("empty key")]
+    Empty,
+    /// A token is not a key.
+    #[error("{0:?} is not a key")]
+    Bad(String),
+    /// The action name is unknown.
+    #[error("unknown action {0:?} (run `tde keys` for the names)")]
+    UnknownAction(String),
+    /// A binding starts with the multiplexer prefix.
+    #[error("{keys} starts with the multiplexer prefix {prefix}; tde never binds it")]
+    Prefix {
+        /// The binding.
+        keys: String,
+        /// The prefix.
+        prefix: String,
+    },
+    /// A key sequence where the multiplexer takes one key after its prefix.
+    #[error("{0}: tmux binds one key after the prefix, not a sequence")]
+    Sequence(String),
+    /// A plain character bound in insert mode, where characters are typed.
+    #[error("{0} is typed into the search in insert mode; bind it in normal mode")]
+    Typed(String),
+}
+
+fn modified(rest: &str, wrap: fn(char) -> Key) -> Option<Key> {
+    if rest.eq_ignore_ascii_case("space") {
+        return Some(wrap(' '));
+    }
+    let mut cs = rest.chars();
+    match (cs.next(), cs.next()) {
+        (Some(c), None) => Some(wrap(c.to_ascii_lowercase())),
+        _ => None,
+    }
+}
+
+fn token(t: &str) -> Result<Vec<Key>, KeyError> {
+    let lower = t.to_ascii_lowercase();
+    if let Some((_, k)) = NAMED.iter().find(|(n, _)| *n == lower) {
+        return Ok(vec![*k]);
+    }
+    if let Some(n) = lower.strip_prefix('f').and_then(|n| n.parse::<u8>().ok())
+        && (1..=12).contains(&n)
+    {
+        return Ok(vec![Key::F(n)]);
+    }
+    if t.chars().count() > 2 {
+        if let Some(rest) = t.strip_prefix("C-") {
+            return modified(rest, Key::Ctrl)
+                .map(|k| vec![k])
+                .ok_or_else(|| KeyError::Bad(t.into()));
+        }
+        if let Some(rest) = t.strip_prefix("M-") {
+            return modified(rest, Key::Alt)
+                .map(|k| vec![k])
+                .ok_or_else(|| KeyError::Bad(t.into()));
+        }
+    }
+    let keys: Vec<Key> = t.chars().map(Key::Char).collect();
+    if keys.is_empty() || t.chars().any(char::is_control) {
+        return Err(KeyError::Bad(t.into()));
+    }
+    Ok(keys)
+}
+
+/// Parse a key spec into the sequence it stands for.
+pub fn parse_keys(spec: &str) -> Result<Vec<Key>, KeyError> {
+    let mut out = Vec::new();
+    for t in spec.split_whitespace() {
+        out.extend(token(t)?);
+    }
+    if out.is_empty() {
+        return Err(KeyError::Empty);
+    }
+    Ok(out)
+}
+
+/// A key sequence as the config writes it: `g g`, `C-k`, `m`.
+pub fn format_keys(keys: &[Key]) -> String {
+    keys.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A group of actions, for the `?` menu and `tde keys`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Group {
+    /// The row actions, also in the `C-k` menu.
+    Act,
+    /// Moving the cursor.
+    Move,
+    /// Changing the mode tab.
+    Modes,
+    /// Selecting rows.
+    Select,
+    /// The portal itself: search, menus, closing.
+    Portal,
+}
+
+impl Group {
+    /// The group's heading.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Act => "actions",
+            Self::Move => "move",
+            Self::Modes => "modes",
+            Self::Select => "select",
+            Self::Portal => "portal",
+        }
+    }
+}
+
+macro_rules! actions {
+    ($($v:ident => $name:literal, $group:ident, $what:literal;)*) => {
+        /// Something a key does. Names are `tde:<verb>` (decision 53a).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum Action {
+            $(#[doc = $what] $v,)*
+        }
+
+        impl Action {
+            /// Every action, in `tde keys` order.
+            pub const ALL: &'static [Self] = &[$(Self::$v,)*];
+
+            /// The name config and `tde keys` use.
+            pub const fn name(self) -> &'static str {
+                match self { $(Self::$v => $name,)* }
+            }
+
+            /// What it does, in a few words.
+            pub const fn what(self) -> &'static str {
+                match self { $(Self::$v => $what,)* }
+            }
+
+            /// Its group.
+            pub const fn group(self) -> Group {
+                match self { $(Self::$v => Group::$group,)* }
+            }
+        }
+    };
+}
+
+actions! {
+    Switch => "tde:switch", Act, "switch to it, or start it (the natural action)";
+    NewSession => "tde:new", Act, "new session here";
+    Rename => "tde:rename", Act, "rename the session";
+    Kill => "tde:kill", Act, "kill the session (asks first)";
+    Edit => "tde:edit", Act, "open $EDITOR in its directory";
+    CopyPath => "tde:copy-path", Act, "copy its path";
+    Mark => "tde:bookmark", Act, "bookmark it on the next free letter";
+    Send => "tde:send", Act, "send text to its agent";
+    Command => "tde:command", Act, "command line";
+    MarkAs => "tde:mark", Act, "bookmark it on the next letter typed";
+    Jump => "tde:jump", Act, "jump to the bookmark on the next letter typed";
+    Down => "tde:down", Move, "down one row";
+    Up => "tde:up", Move, "up one row";
+    Top => "tde:top", Move, "first row";
+    Bottom => "tde:bottom", Move, "last row";
+    PageDown => "tde:page-down", Move, "down a page";
+    PageUp => "tde:page-up", Move, "up a page";
+    NextMode => "tde:next-mode", Modes, "next mode";
+    PrevMode => "tde:prev-mode", Modes, "previous mode";
+    ModeAll => "tde:mode-all", Modes, "All";
+    ModeSessions => "tde:mode-sessions", Modes, "Sessions";
+    ModeAgents => "tde:mode-agents", Modes, "Agents";
+    ModeProjects => "tde:mode-projects", Modes, "Projects";
+    ModeBookmarks => "tde:mode-bookmarks", Modes, "Bookmarks";
+    Visual => "tde:visual", Select, "visual range";
+    Toggle => "tde:toggle", Select, "select or unselect the row";
+    ToggleDown => "tde:toggle-down", Select, "select the row, then down";
+    ToggleUp => "tde:toggle-up", Select, "select the row, then up";
+    Search => "tde:search", Portal, "search (insert mode)";
+    Normal => "tde:normal", Portal, "normal mode";
+    ClearQuery => "tde:clear", Portal, "clear the search";
+    DeleteChar => "tde:delete-char", Portal, "delete a character";
+    Actions => "tde:actions", Portal, "actions menu";
+    Help => "tde:keys", Portal, "all keys, searchable";
+    Back => "tde:back", Portal, "leave visual, clear the selection, then close";
+    Quit => "tde:close", Portal, "close";
+}
+
+impl Action {
+    /// The action with this name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|a| a.name() == name)
+    }
+
+    /// Whether the key after this binding is its argument (`m` then a letter).
+    pub const fn takes_char(self) -> bool {
+        matches!(self, Self::MarkAs | Self::Jump)
+    }
+}
+
+/// Which keymap a key is looked up in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Context {
+    /// Search: unbound characters are typed.
+    Insert,
+    /// Normal and visual mode.
+    Normal,
+}
+
+impl Context {
+    /// The name `tde keys` shows.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Insert => "insert",
+            Self::Normal => "normal",
+        }
+    }
+}
+
+/// One binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    /// The context it applies in.
+    pub context: Context,
+    /// The key sequence.
+    pub keys: Vec<Key>,
+    /// What it does.
+    pub action: Action,
+}
+
+/// The result of looking up the keys pressed so far.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lookup<'a> {
+    /// A whole binding.
+    Run(Action),
+    /// The start of one or more bindings: these continue it (which-key).
+    Pending(Vec<&'a Binding>),
+    /// Nothing starts this way.
+    None,
+}
+
+/// Every binding of a surface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keymap {
+    bindings: Vec<Binding>,
+    prefix: Vec<Key>,
+}
+
+type Spec = (&'static str, Action);
+
+const SHARED: &[Spec] = &[
+    ("C-c", Action::Quit),
+    ("C-k", Action::Actions),
+    ("enter", Action::Switch),
+    ("down", Action::Down),
+    ("up", Action::Up),
+    ("pgdn", Action::PageDown),
+    ("pgup", Action::PageUp),
+    ("C-u", Action::ClearQuery),
+    ("f1", Action::Help),
+];
+
+const VI_INSERT: &[Spec] = &[
+    ("esc", Action::Normal),
+    ("bs", Action::DeleteChar),
+    ("C-n", Action::Down),
+    ("C-p", Action::Up),
+];
+
+const VI_NORMAL: &[Spec] = &[
+    ("esc", Action::Back),
+    ("q", Action::Quit),
+    ("j", Action::Down),
+    ("k", Action::Up),
+    ("g g", Action::Top),
+    ("home", Action::Top),
+    ("G", Action::Bottom),
+    ("end", Action::Bottom),
+    ("C-d", Action::PageDown),
+    ("]", Action::NextMode),
+    ("[", Action::PrevMode),
+    ("/", Action::Search),
+    ("i", Action::Search),
+    ("?", Action::Help),
+    (":", Action::Command),
+    ("v", Action::Visual),
+    ("space", Action::Toggle),
+    ("x", Action::Kill),
+    ("r", Action::Rename),
+    ("b", Action::Mark),
+    ("e", Action::Edit),
+    ("y", Action::CopyPath),
+    ("m", Action::MarkAs),
+    ("'", Action::Jump),
+];
+
+/// fzf's keys, in both contexts (decision 20).
+const FZF: &[Spec] = &[
+    ("tab", Action::ToggleDown),
+    ("S-tab", Action::ToggleUp),
+    ("C-a", Action::ModeAll),
+    ("C-s", Action::ModeSessions),
+    ("C-g", Action::ModeAgents),
+    ("C-x", Action::ModeProjects),
+    ("C-o", Action::ModeBookmarks),
+    ("C-]", Action::NextMode),
+    ("C-j", Action::Down),
+];
+
+fn prefix_of(a: &[Key], b: &[Key]) -> bool {
+    a.len() <= b.len() && b[..a.len()] == *a
+}
+
+impl Keymap {
+    /// The preset's keymap, with no overrides, around the `C-b` prefix.
+    pub fn preset(preset: KeyPreset) -> Self {
+        let mut map = Self {
+            bindings: Vec::new(),
+            prefix: vec![Key::Ctrl('b')],
+        };
+        let mut add = |context: Context, specs: &[Spec]| {
+            for (spec, action) in specs {
+                // The presets are constants that the tests parse.
+                if let Ok(keys) = parse_keys(spec) {
+                    map.bind(context, keys, *action);
+                }
+            }
+        };
+        for ctx in [Context::Insert, Context::Normal] {
+            add(ctx, SHARED);
+        }
+        add(Context::Insert, VI_INSERT);
+        add(Context::Normal, VI_NORMAL);
+        if preset == KeyPreset::Fzf {
+            add(Context::Insert, FZF);
+            add(Context::Normal, FZF);
+        }
+        map
+    }
+
+    /// The keymap the config asks for: its preset, then its overrides.
+    pub fn from_config(config: &KeysConfig) -> Result<Self, KeyError> {
+        let mut map = Self::preset(config.preset);
+        map.prefix = parse_keys(&config.prefix)?;
+        // A preset key on the prefix gives way (fzf's C-a under a C-a prefix); only
+        // a binding the user writes is refused.
+        let prefix = map.prefix.clone();
+        map.bindings.retain(|b| !prefix_of(&prefix, &b.keys));
+        for (ctx, table) in [
+            (Context::Normal, &config.normal),
+            (Context::Insert, &config.insert),
+        ] {
+            for (spec, name) in table {
+                let keys = parse_keys(spec)?;
+                if ctx == Context::Insert && matches!(keys.first(), Some(Key::Char(_))) {
+                    return Err(KeyError::Typed(spec.clone()));
+                }
+                if name == "none" {
+                    map.bindings
+                        .retain(|b| !(b.context == ctx && b.keys == keys));
+                    continue;
+                }
+                let action =
+                    Action::from_name(name).ok_or_else(|| KeyError::UnknownAction(name.clone()))?;
+                map.bind(ctx, keys, action);
+            }
+        }
+        map.check_prefix()?;
+        Ok(map)
+    }
+
+    /// Bind `keys` in `context`. A binding on the same keys, or one that would hide
+    /// this one or be hidden by it (`g` and `g g`), is replaced.
+    fn bind(&mut self, context: Context, keys: Vec<Key>, action: Action) {
+        self.bindings.retain(|b| {
+            b.context != context || !(prefix_of(&b.keys, &keys) || prefix_of(&keys, &b.keys))
+        });
+        self.bindings.push(Binding {
+            context,
+            keys,
+            action,
+        });
+    }
+
+    fn check_prefix(&self) -> Result<(), KeyError> {
+        if let Some(b) = self
+            .bindings
+            .iter()
+            .find(|b| prefix_of(&self.prefix, &b.keys))
+        {
+            return Err(KeyError::Prefix {
+                keys: format_keys(&b.keys),
+                prefix: format_keys(&self.prefix),
+            });
+        }
+        Ok(())
+    }
+
+    /// Every binding, in the order they were made.
+    pub fn bindings(&self) -> &[Binding] {
+        &self.bindings
+    }
+
+    /// The multiplexer prefix this keymap stays off.
+    pub fn prefix(&self) -> &[Key] {
+        &self.prefix
+    }
+
+    /// Look up the keys pressed so far in `context`.
+    pub fn lookup(&self, context: Context, pressed: &[Key]) -> Lookup<'_> {
+        let mut pending = Vec::new();
+        for b in self.bindings.iter().filter(|b| b.context == context) {
+            if b.keys == pressed {
+                return Lookup::Run(b.action);
+            }
+            if prefix_of(pressed, &b.keys) {
+                pending.push(b);
+            }
+        }
+        if pending.is_empty() {
+            Lookup::None
+        } else {
+            Lookup::Pending(pending)
+        }
+    }
+
+    /// The keys bound to `action` in `context`, shortest first, for hints.
+    pub fn keys_for(&self, context: Context, action: Action) -> Vec<String> {
+        let mut out: Vec<&Binding> = self
+            .bindings
+            .iter()
+            .filter(|b| b.context == context && b.action == action)
+            .collect();
+        // Letters before named keys (`j` over `down`, `?` over `f1`), then shorter.
+        out.sort_by_key(|b| (!matches!(b.keys[0], Key::Char(_)), b.keys.len()));
+        out.into_iter().map(|b| format_keys(&b.keys)).collect()
+    }
+
+    /// The first key bound to `action` in `context`, for the mode line.
+    pub fn hint(&self, context: Context, action: Action) -> Option<String> {
+        self.keys_for(context, action).into_iter().next()
+    }
+}
+
+impl Default for Keymap {
+    fn default() -> Self {
+        Self::preset(KeyPreset::Vi)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    #[test]
+    fn key_specs_parse_and_print_back() {
+        for (spec, keys) in [
+            ("C-k", vec![Key::Ctrl('k')]),
+            ("g g", vec![Key::Char('g'), Key::Char('g')]),
+            ("gg", vec![Key::Char('g'), Key::Char('g')]),
+            ("space", vec![Key::Char(' ')]),
+            ("S-tab", vec![Key::BackTab]),
+            ("M-x", vec![Key::Alt('x')]),
+            ("C-]", vec![Key::Ctrl(']')]),
+            ("f1", vec![Key::F(1)]),
+            ("G", vec![Key::Char('G')]),
+            ("esc", vec![Key::Esc]),
+        ] {
+            assert_eq!(parse_keys(spec), Ok(keys.clone()), "{spec}");
+            assert_eq!(parse_keys(&format_keys(&keys)), Ok(keys), "{spec}");
+        }
+        assert_eq!(parse_keys(""), Err(KeyError::Empty));
+        assert!(parse_keys("C-xy").is_err());
+    }
+
+    #[test]
+    fn every_preset_spec_parses() {
+        for (spec, _) in SHARED.iter().chain(VI_INSERT).chain(VI_NORMAL).chain(FZF) {
+            assert!(parse_keys(spec).is_ok(), "{spec}");
+        }
+        let n = SHARED.len() * 2 + VI_INSERT.len() + VI_NORMAL.len();
+        assert_eq!(Keymap::preset(KeyPreset::Vi).bindings().len(), n);
+    }
+
+    #[test]
+    fn action_names_round_trip_and_are_unique() {
+        for a in Action::ALL {
+            assert_eq!(Action::from_name(a.name()), Some(*a));
+            assert!(a.name().starts_with("tde:"));
+        }
+    }
+
+    #[test]
+    fn vi_is_the_default_and_never_binds_the_prefix() {
+        let map = Keymap::default();
+        assert_eq!(
+            map.lookup(Context::Normal, &[Key::Char('j')]),
+            Lookup::Run(Action::Down)
+        );
+        assert_eq!(
+            map.lookup(Context::Insert, &[Key::Ctrl('k')]),
+            Lookup::Run(Action::Actions)
+        );
+        assert_eq!(map.lookup(Context::Insert, &[Key::Char('j')]), Lookup::None);
+        assert!(
+            matches!(map.lookup(Context::Normal, &[Key::Char('g')]), Lookup::Pending(v) if v.len() == 1)
+        );
+        assert!(map.bindings().iter().all(|b| b.keys[0] != Key::Ctrl('b')));
+        assert_eq!(map.lookup(Context::Insert, &[Key::Tab]), Lookup::None);
+    }
+
+    #[test]
+    fn fzf_adds_its_keys() {
+        let map = Keymap::preset(KeyPreset::Fzf);
+        assert_eq!(
+            map.lookup(Context::Insert, &[Key::Tab]),
+            Lookup::Run(Action::ToggleDown)
+        );
+        assert_eq!(
+            map.lookup(Context::Insert, &[Key::Ctrl('s')]),
+            Lookup::Run(Action::ModeSessions)
+        );
+        assert_eq!(
+            map.lookup(Context::Normal, &[Key::Char('j')]),
+            Lookup::Run(Action::Down)
+        );
+    }
+
+    fn config(normal: &[(&str, &str)], insert: &[(&str, &str)]) -> KeysConfig {
+        let map = |kv: &[(&str, &str)]| -> BTreeMap<String, String> {
+            kv.iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        KeysConfig {
+            normal: map(normal),
+            insert: map(insert),
+            ..KeysConfig::default()
+        }
+    }
+
+    #[test]
+    fn config_overrides_replace_unbind_and_refuse() {
+        let map = Keymap::from_config(&config(
+            &[("d d", "tde:kill"), ("x", "none"), ("g", "tde:top")],
+            &[],
+        ))
+        .expect("valid");
+        assert_eq!(
+            map.lookup(Context::Normal, &[Key::Char('d'), Key::Char('d')]),
+            Lookup::Run(Action::Kill)
+        );
+        assert_eq!(map.lookup(Context::Normal, &[Key::Char('x')]), Lookup::None);
+        // `g` replaced `g g`, which it would have hidden.
+        assert_eq!(
+            map.lookup(Context::Normal, &[Key::Char('g')]),
+            Lookup::Run(Action::Top)
+        );
+
+        let err = |c: KeysConfig| Keymap::from_config(&c).expect_err("refused");
+        assert!(matches!(
+            err(config(&[("C-b x", "tde:kill")], &[])),
+            KeyError::Prefix { .. }
+        ));
+        assert!(matches!(
+            err(config(&[("x", "tde:nope")], &[])),
+            KeyError::UnknownAction(_)
+        ));
+        assert!(matches!(
+            err(config(&[], &[("x", "tde:kill")])),
+            KeyError::Typed(_)
+        ));
+        // A preset key on the prefix is dropped, not an error.
+        let mut c = config(&[], &[]);
+        c.preset = KeyPreset::Fzf;
+        c.prefix = "C-a".to_owned();
+        let map = Keymap::from_config(&c).expect("fzf under a C-a prefix");
+        assert_eq!(map.lookup(Context::Insert, &[Key::Ctrl('a')]), Lookup::None);
+        assert_eq!(
+            map.lookup(Context::Insert, &[Key::Ctrl('s')]),
+            Lookup::Run(Action::ModeSessions)
+        );
+        c.normal.insert("C-a".to_owned(), "tde:kill".to_owned());
+        assert!(
+            matches!(err(c), KeyError::Prefix { .. }),
+            "a user binding on the prefix is refused"
+        );
+    }
+}

@@ -9,6 +9,7 @@ description = "Terminal UI surfaces for tde: the portal first."
 nucleo-matcher.workspace = true
 ratatui.workspace = true
 tde-core.workspace = true
+thiserror.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]

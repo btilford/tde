@@ -7,16 +7,22 @@
 //! - [`kind`]: the entity kinds and states those glyphs and colors are keyed on.
 //! - [`model`]: items, edges, project identity and the profile gate (decision 5,
 //!   principle 4).
+//! - [`keys`]: key and mouse settings (decisions 20, 37).
+//! - [`actions`]: the multiplexer actions surfaces call, behind a trait.
 
+pub mod actions;
 pub mod config;
 pub mod icons;
+pub mod keys;
 pub mod kind;
 pub mod layers;
 pub mod model;
 pub mod theme;
 
+pub use actions::{MuxActions, MuxError, MuxKey, Target};
 pub use config::{Config, ConfigError};
 pub use icons::IconSet;
+pub use keys::{KeyPreset, KeysConfig, Mouse};
 pub use kind::{EntityKind, State};
 pub use model::{
     Detail, Edge, EdgeKind, Graph, HostId, Item, ItemId, Link, LinkKind, ModelError, Profile,
