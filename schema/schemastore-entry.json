@@ -1,0 +1,6 @@
+{
+  "name": "tde config",
+  "description": "Configuration for tde, a terminal development environment for projects, sessions and coding agents.",
+  "fileMatch": ["**/tde/config.yaml", "**/tde/config.d/*.yaml"],
+  "url": "https://example.com/tde/schema/config.schema.json"
+}

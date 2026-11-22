@@ -1,0 +1,65 @@
+# Config
+
+tde reads `config.yaml` plus drop-ins from `config.d/` beside it. It never writes
+either. `tde config path` prints the path, `tde config check` loads and validates,
+`tde config show [--origin]` prints the effective config, and `tde config schema`
+prints the JSON Schema.
+
+## Drop-ins and merge rules
+
+Files apply in order: `config.yaml` (optional), then `config.d/*.yaml` by file
+name. Dotfiles and non-`.yaml` files are ignored. `config.yaml` may be absent.
+
+- Maps merge key by key.
+- Scalars and plain lists replace the earlier value.
+- Named-entry lists merge by each entry's `name`: a later file replaces the whole
+  entry of that name, and a new name is appended. A list is a named-entry list when
+  its path is in `NAMED_LISTS` (`crates/tde-core/src/layers.rs`); that is declared
+  per field, never guessed from the data.
+
+Each file is strict on its own, so an error names that file, line and column. A single
+file is exactly that file's own parse. Several files are merged as YAML nodes that
+keep each scalar's source text and style, and the merged YAML goes through the same
+strict parser. So `0x1F`, `007`, `1e3`, `.inf` or a huge integer mean the same
+whether or not the value was merged.
+
+A `config.yaml` that exists but cannot be read (a directory, a dangling symlink) is
+an error. In `config.d/`, a `*.yaml` entry that is a directory or a dangling symlink
+is an error, and so is a `*.yml` file: drop-ins must end in `.yaml`, and a misnamed
+one is rejected rather than silently ignored. Every other entry (dotfiles, other
+extensions) is ignored.
+
+When more than one file is in use, two YAML features are errors, with the file,
+line and column: the merge key `<<` (it would expand after the files merge, so an
+earlier file could win over a later one) and a tag on a map or list. Write the keys
+out instead. A single file on its own may still use both.
+
+### Relative paths in drop-ins
+
+A relative `theme.palette` resolves against the directory holding `config.yaml` (the
+directory of the `--config` path), never against `config.d/` and never against the
+working directory, whichever file set it. `~` is the home directory.
+
+## Editor support (JSON Schema)
+
+`schema/config.schema.json` is generated from the config types and committed. A test
+(`committed_schema_is_current`, run by `rust-test` in CI) fails when it drifts;
+regenerate with:
+
+```sh
+tde config schema > schema/config.schema.json
+```
+
+Point an editor at it with a modeline at the top of `config.yaml`:
+
+```yaml
+# yaml-language-server: $schema=/path/to/tde/schema/config.schema.json
+```
+
+JetBrains, VS Code (YAML extension) and Neovim (`yamlls`) all honor it.
+
+### SchemaStore
+
+`schema/schemastore-entry.json` is the catalog entry for SchemaStore, matching
+`**/tde/config.yaml` and `**/tde/config.d/*.yaml`. Its `url` is a placeholder until
+the schema has a public home. Submitting it is a separate, manual step.

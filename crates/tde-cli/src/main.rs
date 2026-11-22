@@ -144,6 +144,12 @@ enum ConfigCommand {
     Path,
     /// Load the config and report errors. tde never writes the file.
     Check,
+    /// Print the effective config: `config.yaml` plus `config.d/*.yaml`, merged.
+    Show {
+        /// Name the file that set each value.
+        #[arg(long)]
+        origin: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -184,6 +190,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Config(ConfigCommand::Path) => {
             emit(&format!("{}\n", config_path()?.display()))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Config(ConfigCommand::Show { origin }) => {
+            let layered = tde_core::layers::load(&config_path()?)?;
+            emit(&layered.render(origin))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Config(ConfigCommand::Check) => {

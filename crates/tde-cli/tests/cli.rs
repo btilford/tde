@@ -297,3 +297,60 @@ fn snapshot_schema_matches_the_committed_file() {
     .expect("committed schema");
     assert_eq!(stdout(&o), committed);
 }
+
+#[test]
+fn config_schema_matches_the_committed_file() {
+    let o = tde(&["config", "schema"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let committed = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../schema/config.schema.json"
+    ))
+    .expect("committed schema");
+    assert_eq!(stdout(&o), committed);
+}
+
+#[test]
+fn config_show_merges_drop_ins_and_names_origins() {
+    let dir = scratch("config-show");
+    fs::create_dir_all(dir.join("config.d")).expect("config.d");
+    let main = dir.join("config.yaml");
+    fs::write(&main, "icons: ascii\n").expect("write");
+    fs::write(
+        dir.join("config.d/10-accent.yaml"),
+        "theme:\n  accent: green\n",
+    )
+    .expect("write");
+    let p = main.to_str().expect("utf-8");
+
+    let o = tde(&["--config", p, "config", "show"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("icons: \"ascii\""), "{}", stdout(&o));
+    assert!(stdout(&o).contains("accent: \"green\""), "{}", stdout(&o));
+    assert!(!stdout(&o).contains('#'), "{}", stdout(&o));
+
+    let o = tde(&["--config", p, "config", "show", "--origin"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(
+        out.lines()
+            .any(|l| l.contains("icons") && l.ends_with("config.yaml")),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.contains("accent") && l.ends_with("10-accent.yaml")),
+        "{out}"
+    );
+}
+
+#[test]
+fn config_check_names_the_bad_drop_in() {
+    let dir = scratch("config-bad-drop-in");
+    fs::create_dir_all(dir.join("config.d")).expect("config.d");
+    fs::write(dir.join("config.d/20-bad.yaml"), "icons: nerd\nbogus: 1\n").expect("write");
+    let main = dir.join("config.yaml");
+    let o = tde(&["--config", main.to_str().expect("utf-8"), "config", "check"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("20-bad.yaml:2:1"), "{}", stderr(&o));
+}
