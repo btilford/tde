@@ -7,6 +7,7 @@ tde's pictures are generated from scripts, so they are cheap to keep current.
 | Current screenshot of every surface | `docs/screenshots/` ([gallery](screenshots/README.md)) | `mise run media:shots` |
 | README demo | `docs/demo.gif` | `mise run media:demo` |
 | Both | | `mise run media` |
+| Media section in this branch's MR | MR description | `mise run media:mr` |
 | Past screenshots | outside the repo (`$TDE_SCREENSHOT_ARCHIVE`) | `mise run media:archive` |
 
 Requirements: `vhs` (pinned in `mise.toml`), `ttyd` and `ffmpeg` on `PATH`, and the
@@ -46,6 +47,23 @@ PNG, so a shot removed from the scenes disappears too.
 
 Append a section to `docs/tapes/demo.tape` under a `## <feature> (<story>)` comment. Keep
 it to 5-10 seconds. Leave a `Sleep` after each step so a viewer can read it.
+
+## In the merge request
+
+After pushing (`git-spice branch submit`), run `mise run media:mr`. It compares
+`docs/screenshots/` and `docs/demo.gif` with the merge base and writes a Screenshots
+section into the open MR's description:
+
+- the demo GIF, if it changed;
+- a Before / After table for each changed shot;
+- each new shot (expanded when there are six or fewer), and the names of removed ones.
+
+Image links point at commits, not the branch, so the MR keeps showing what was
+reviewed after later pushes or the merge. The section sits between
+`<!-- media:start -->` and `<!-- media:end -->` markers and is replaced on each run;
+the rest of the description is left alone. `scripts/media.py mr --print` shows the
+section without changing the MR. It refuses to run until HEAD is pushed, so no link
+points at a commit the forge does not have.
 
 ## History
 

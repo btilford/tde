@@ -78,6 +78,12 @@ Every user-visible change keeps the pictures current, in the same merge request:
 - **Shipped a feature?** Add its section to `docs/tapes/demo.tape`, in the order a
   new user meets it, then run `mise run media:demo` and commit `docs/demo.gif`.
 
+- **Then show the reviewer.** After `git-spice branch submit`, run `mise run media:mr`.
+  It writes a Screenshots section into the MR description: the demo, a before/after
+  table for each changed shot, and the new and removed ones, linked to the pushed
+  commit. It replaces its own section on re-run, so run it after every push that
+  touches `docs/screenshots/` or `docs/demo.gif`.
+
 Captures use `--fake` sample data under a throwaway HOME in `target/`, never this
 machine. Do not point a tape at real data, and never put a local path in a tape.
 `docs/media.md` has the details. History of past screenshots lives outside the repo
