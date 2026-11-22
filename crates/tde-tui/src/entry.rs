@@ -1,0 +1,554 @@
+//! Portal rows, built from the entity graph (decision 38: the portal flattens).
+//!
+//! [`Entries::build`] turns a [`Graph`] into the rows every mode draws from: one per
+//! session (carrying its lead agent), one per agent, one per saved conversation, one
+//! per project, and one per bookmark whose target has no row of its own. A bookmark
+//! on a row puts its jump key on that row instead of a second row, so the target
+//! shows once. Build from a profile view ([`Graph::view`]); this module never widens
+//! one.
+
+use std::collections::{BTreeMap, HashMap};
+
+use tde_core::{Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, State};
+
+use crate::mode::Mode;
+
+/// How tde currently reaches a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HostStatus {
+    /// The machine tde runs on.
+    Local,
+    /// A remote host that answered.
+    Up,
+    /// A remote host whose items are still arriving.
+    Loading,
+    /// A remote host that did not answer: its rows are the cache (decision 40).
+    Down,
+}
+
+impl HostStatus {
+    /// A host item's status. Hosts report `error` when unreachable and `working`
+    /// while their adapters are still loading.
+    pub fn of(item: &Item) -> Self {
+        match (&item.detail, item.state) {
+            (Detail::Host { local: true, .. }, _) => Self::Local,
+            (_, Some(State::Error)) => Self::Down,
+            (_, Some(State::Working)) => Self::Loading,
+            _ => Self::Up,
+        }
+    }
+}
+
+/// What a row stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RowKind {
+    /// A session, carrying its lead agent if it has one.
+    Session,
+    /// One agent.
+    Agent,
+    /// A saved agent conversation.
+    Conversation,
+    /// A project.
+    Project,
+    /// A bookmark whose target has no row of its own.
+    Bookmark,
+}
+
+/// One portal row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The item the row acts on.
+    pub id: ItemId,
+    /// What the row stands for.
+    pub row: RowKind,
+    /// The kind whose glyph the row shows. A session running an agent shows the agent
+    /// glyph, so the row reads as the agent's (decision 38).
+    pub kind: EntityKind,
+    /// The name shown: the session name for session and agent rows.
+    pub name: String,
+    /// The agent program for session and agent rows, the saving program for a
+    /// conversation.
+    pub program: Option<String>,
+    /// More agents in the same session, shown as `+N`.
+    pub more_agents: usize,
+    /// The live state, before the host's reachability is applied.
+    pub state: Option<State>,
+    /// The agent's last status message, for example what it is blocked on.
+    pub message: Option<String>,
+    /// The host shown on the row.
+    pub host: HostId,
+    /// That host's status.
+    pub host_status: HostStatus,
+    /// Last activity, in seconds since the Unix epoch.
+    pub changed_at: Option<i64>,
+    /// Whether a bookmark points at the row: it is pinned (decision 26).
+    pub pinned: bool,
+    /// The bookmark's jump key, when it has one.
+    pub mark: Option<char>,
+    /// The session the row belongs to, for the "current session last" rule.
+    pub session: Option<ItemId>,
+}
+
+impl Entry {
+    /// Whether the row comes from the cache of a host that is down.
+    pub fn cached(&self) -> bool {
+        self.host_status == HostStatus::Down
+    }
+
+    /// The state to show: a cached row is quiet whatever it last reported.
+    pub fn shown_state(&self) -> Option<State> {
+        if self.cached() {
+            Some(State::Quiet)
+        } else {
+            self.state
+        }
+    }
+
+    /// The state word: `cached`, `saved`, or the state's name.
+    pub fn word(&self) -> Option<&'static str> {
+        if self.cached() {
+            return Some("cached");
+        }
+        if self.row == RowKind::Conversation {
+            return Some("saved");
+        }
+        self.state.map(State::name)
+    }
+
+    /// Whether this row is in `mode`.
+    pub fn in_mode(&self, mode: Mode) -> bool {
+        match mode {
+            Mode::All => self.row != RowKind::Agent,
+            Mode::Sessions => self.row == RowKind::Session,
+            Mode::Agents => matches!(self.row, RowKind::Agent | RowKind::Conversation),
+            Mode::Projects => self.row == RowKind::Project,
+            Mode::Bookmarks => self.pinned,
+        }
+    }
+
+    /// Whether the row needs the user (decision 26): a blocked agent, or one that is
+    /// done and not viewed. Cached rows never do: their state is old.
+    pub fn needs_you(&self, viewed: bool) -> bool {
+        match self.shown_state() {
+            Some(State::Blocked) => true,
+            Some(State::Done) => !viewed,
+            _ => false,
+        }
+    }
+
+    /// The text fuzzy search matches: the name first, so match positions below its
+    /// length are in the name, then the program and host.
+    pub fn haystack(&self) -> String {
+        let mut s = self.name.clone();
+        if let Some(p) = &self.program {
+            s.push(' ');
+            s.push_str(p);
+        }
+        s.push(' ');
+        s.push_str(self.host.as_str());
+        s
+    }
+}
+
+/// A host and its status, for the header and the banners.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostInfo {
+    /// The host.
+    pub id: HostId,
+    /// Its status.
+    pub status: HostStatus,
+}
+
+/// The rows of one graph, plus what the header and the first-run block need.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Entries {
+    /// Every row, in a stable order (by kind, then id).
+    pub rows: Vec<Entry>,
+    /// Every host, ordered by name.
+    pub hosts: Vec<HostInfo>,
+    /// Whether any bookmark exists.
+    pub has_bookmarks: bool,
+    /// Whether any projects root is known.
+    pub has_roots: bool,
+    /// Whether any agent has reported a state, which needs its status hooks.
+    pub has_agent_status: bool,
+}
+
+/// Which agent leads a session row: the one that most needs the user.
+const fn lead_rank(state: Option<State>) -> u8 {
+    match state {
+        Some(State::Blocked) => 0,
+        Some(State::Done) => 1,
+        Some(State::Error) => 2,
+        Some(State::Working) => 3,
+        Some(State::Idle) => 4,
+        Some(State::Quiet) => 5,
+        None => 6,
+    }
+}
+
+impl Entries {
+    /// The rows of `graph`.
+    pub fn build(graph: &Graph) -> Self {
+        let hosts: BTreeMap<HostId, HostStatus> = graph
+            .items()
+            .filter(|i| i.kind() == EntityKind::Host)
+            .map(|i| (i.host.clone(), HostStatus::of(i)))
+            .collect();
+        let status = |h: &HostId| hosts.get(h).copied().unwrap_or(HostStatus::Up);
+
+        // One pass for the child index, instead of a scan per session.
+        let mut children: HashMap<&ItemId, Vec<&Item>> = HashMap::new();
+        for item in graph.items() {
+            for p in &item.parents {
+                children.entry(p).or_default().push(item);
+            }
+        }
+        let kids = |id: &ItemId| children.get(id).map_or(&[][..], Vec::as_slice);
+
+        // The agents of each session, through its panes (directly or in windows).
+        let mut agents_of: HashMap<&ItemId, Vec<&Item>> = HashMap::new();
+        let mut session_of: HashMap<&ItemId, &Item> = HashMap::new();
+        for session in graph.items().filter(|i| i.kind() == EntityKind::Session) {
+            let mut panes: Vec<&Item> = Vec::new();
+            for c in kids(&session.id) {
+                match c.kind() {
+                    EntityKind::Pane => panes.push(c),
+                    EntityKind::Window => panes.extend(
+                        kids(&c.id)
+                            .iter()
+                            .copied()
+                            .filter(|p| p.kind() == EntityKind::Pane),
+                    ),
+                    _ => {}
+                }
+            }
+            for pane in panes {
+                for l in pane.links.iter().filter(|l| l.kind == LinkKind::Runs) {
+                    if let Some(agent) = graph.get(&l.to) {
+                        agents_of.entry(&session.id).or_default().push(agent);
+                        session_of.insert(&agent.id, session);
+                    }
+                }
+            }
+        }
+
+        let mut rows = Vec::new();
+        for item in graph.items() {
+            let base = |row: RowKind, kind: EntityKind| Entry {
+                id: item.id.clone(),
+                row,
+                kind,
+                name: item.name.clone(),
+                program: None,
+                more_agents: 0,
+                state: item.state,
+                message: None,
+                host: item.host.clone(),
+                host_status: status(&item.host),
+                changed_at: item.changed_at,
+                pinned: false,
+                mark: None,
+                session: None,
+            };
+            match &item.detail {
+                Detail::Session { .. } => {
+                    let mut agents = agents_of.get(&item.id).cloned().unwrap_or_default();
+                    agents.sort_by_key(|a| (lead_rank(a.state), std::cmp::Reverse(a.changed_at)));
+                    let mut e = base(RowKind::Session, EntityKind::Session);
+                    e.session = Some(item.id.clone());
+                    if let Some(lead) = agents.first() {
+                        e.kind = EntityKind::Agent;
+                        e.program = Some(lead.name.clone());
+                        e.state = lead.state.or(item.state);
+                        e.message = agent_message(lead);
+                        e.more_agents = agents.len() - 1;
+                        e.changed_at = agents
+                            .iter()
+                            .filter_map(|a| a.changed_at)
+                            .chain(item.changed_at)
+                            .max();
+                    }
+                    rows.push(e);
+                }
+                Detail::Agent { .. } => {
+                    let mut e = base(RowKind::Agent, EntityKind::Agent);
+                    e.program = Some(item.name.clone());
+                    e.message = agent_message(item);
+                    if let Some(s) = session_of.get(&item.id) {
+                        e.name = s.name.clone();
+                        e.session = Some(s.id.clone());
+                    }
+                    rows.push(e);
+                }
+                Detail::Conversation { program } => {
+                    let mut e = base(RowKind::Conversation, EntityKind::Conversation);
+                    e.program = Some(program.clone());
+                    rows.push(e);
+                }
+                Detail::Project { .. } => {
+                    let mut e = base(RowKind::Project, EntityKind::Project);
+                    // A project spans hosts: show the clone tde can reach best, the
+                    // local one first. Cached only when every clone is down.
+                    let clones = graph.clones(&item.id);
+                    if let Some(c) = clones.iter().min_by_key(|c| host_order(status(&c.host))) {
+                        e.host = c.host.clone();
+                        e.host_status = status(&c.host);
+                    }
+                    e.changed_at = clones
+                        .iter()
+                        .filter_map(|c| c.changed_at)
+                        .chain(item.changed_at)
+                        .max();
+                    rows.push(e);
+                }
+                _ => {}
+            }
+        }
+
+        // Bookmarks: a key on the target's row, or a row of their own.
+        let mut has_bookmarks = false;
+        let mut own = Vec::new();
+        for bm in graph.items().filter(|i| i.kind() == EntityKind::Bookmark) {
+            has_bookmarks = true;
+            let Detail::Bookmark { key } = bm.detail else {
+                continue;
+            };
+            let target = bm
+                .links
+                .iter()
+                .find(|l| l.kind == LinkKind::Bookmarked)
+                .map(|l| &l.to);
+            let on_row = target.and_then(|t| {
+                rows.iter_mut()
+                    .find(|r| &r.id == t && r.row != RowKind::Agent)
+            });
+            match on_row {
+                Some(r) => {
+                    r.pinned = true;
+                    r.mark = r.mark.or(key);
+                }
+                None => {
+                    let host_status = status(&bm.host);
+                    own.push(Entry {
+                        id: bm.id.clone(),
+                        row: RowKind::Bookmark,
+                        kind: EntityKind::Bookmark,
+                        name: bm.name.clone(),
+                        program: None,
+                        more_agents: 0,
+                        state: None,
+                        message: None,
+                        host: bm.host.clone(),
+                        host_status,
+                        changed_at: bm.changed_at,
+                        pinned: true,
+                        mark: key,
+                        session: None,
+                    });
+                }
+            }
+        }
+        rows.extend(own);
+
+        let has_agent_status = graph
+            .items()
+            .any(|i| i.kind() == EntityKind::Agent && i.state.is_some());
+        Self {
+            rows,
+            hosts: hosts
+                .into_iter()
+                .map(|(id, status)| HostInfo { id, status })
+                .collect(),
+            has_bookmarks,
+            has_roots: graph.items().any(|i| i.kind() == EntityKind::Root),
+            has_agent_status,
+        }
+    }
+
+    /// The number of rows in `mode`.
+    pub fn count(&self, mode: Mode) -> usize {
+        self.rows.iter().filter(|r| r.in_mode(mode)).count()
+    }
+
+    /// The hosts with this status.
+    pub fn hosts_with(&self, status: HostStatus) -> impl Iterator<Item = &HostInfo> {
+        self.hosts.iter().filter(move |h| h.status == status)
+    }
+}
+
+fn agent_message(agent: &Item) -> Option<String> {
+    match &agent.detail {
+        Detail::Agent { message, .. } => message.clone(),
+        _ => None,
+    }
+}
+
+const fn host_order(s: HostStatus) -> u8 {
+    match s {
+        HostStatus::Local => 0,
+        HostStatus::Up => 1,
+        HostStatus::Loading => 2,
+        HostStatus::Down => 3,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tde_adapters::{Adapter, Fake};
+    use tde_core::{Profile, ProfileFilter};
+
+    use super::*;
+
+    fn entries(filter: ProfileFilter) -> Entries {
+        let g = Graph::build(Fake::mockup().snapshot().expect("snapshot")).expect("graph");
+        Entries::build(&g.view(filter))
+    }
+
+    fn row<'a>(e: &'a Entries, row: RowKind, name: &str) -> &'a Entry {
+        e.rows
+            .iter()
+            .find(|r| r.row == row && r.name == name)
+            .unwrap_or_else(|| panic!("no {row:?} row {name}"))
+    }
+
+    #[test]
+    fn one_row_per_session_carrying_its_agent() {
+        let e = entries(ProfileFilter::only(Profile::Personal));
+        let sessions: Vec<_> = e
+            .rows
+            .iter()
+            .filter(|r| r.row == RowKind::Session)
+            .collect();
+        // api-refactor, api-docs-sync, api-gateway-tests, api-ios-build, dotfiles.
+        assert_eq!(sessions.len(), 5);
+        let r = row(&e, RowKind::Session, "api-refactor");
+        assert_eq!(r.kind, EntityKind::Agent);
+        assert_eq!(r.program.as_deref(), Some("claude"));
+        assert_eq!(r.state, Some(State::Blocked));
+        assert_eq!(r.message.as_deref(), Some("Bash command: rm -rf dist/"));
+        assert_eq!(r.host.as_str(), "host-b");
+        let plain = row(&e, RowKind::Session, "dotfiles");
+        assert_eq!(plain.kind, EntityKind::Session);
+        assert_eq!(plain.program, None);
+    }
+
+    #[test]
+    fn extra_agents_in_one_session_become_plus_n() {
+        let mut items = Fake::mockup().snapshot().expect("snapshot");
+        // A second, idle agent in the blocked session.
+        let h = HostId::new("host-b");
+        let s = ItemId::on_host(EntityKind::Session, &h, "rex/api-refactor");
+        let agent = Item::new(
+            ItemId::on_host(EntityKind::Agent, &h, "2"),
+            "pi",
+            h.clone(),
+            Profile::Personal,
+            Detail::Agent {
+                program: "pi".to_owned(),
+                message: None,
+            },
+        )
+        .with_state(State::Idle);
+        let pane = Item::new(
+            ItemId::on_host(EntityKind::Pane, &h, "2"),
+            "2",
+            h,
+            Profile::Personal,
+            Detail::Pane {
+                cwd: None,
+                command: None,
+            },
+        )
+        .child_of(&s)
+        .link(LinkKind::Runs, &agent.id);
+        items.extend([agent, pane]);
+        let e = Entries::build(&Graph::build(items).expect("graph"));
+        let r = row(&e, RowKind::Session, "api-refactor");
+        assert_eq!(r.more_agents, 1);
+        assert_eq!(r.program.as_deref(), Some("claude"), "blocked agent leads");
+        // Agents mode still lists each agent on its own.
+        let agents: Vec<_> = e
+            .rows
+            .iter()
+            .filter(|r| r.row == RowKind::Agent && r.name == "api-refactor")
+            .collect();
+        assert_eq!(agents.len(), 2);
+    }
+
+    #[test]
+    fn agents_mode_lists_each_agent_by_its_session_name() {
+        let e = entries(ProfileFilter::only(Profile::Personal));
+        let mut agents: Vec<_> = e
+            .rows
+            .iter()
+            .filter(|r| r.row == RowKind::Agent)
+            .map(|r| (r.name.as_str(), r.program.as_deref()))
+            .collect();
+        agents.sort_unstable();
+        assert_eq!(
+            agents,
+            [
+                ("api-docs-sync", Some("opencode")),
+                ("api-gateway-tests", Some("pi")),
+                ("api-refactor", Some("claude")),
+            ]
+        );
+        assert!(
+            e.rows
+                .iter()
+                .all(|r| r.row != RowKind::Agent || !r.in_mode(Mode::All))
+        );
+    }
+
+    #[test]
+    fn bookmarks_mark_their_targets_rather_than_repeat_them() {
+        let e = entries(ProfileFilter::only(Profile::Personal));
+        assert_eq!(row(&e, RowKind::Project, "api").mark, Some('a'));
+        assert_eq!(row(&e, RowKind::Session, "api-refactor").mark, Some('r'));
+        assert_eq!(e.count(Mode::Bookmarks), 4);
+        assert!(e.rows.iter().all(|r| r.row != RowKind::Bookmark));
+        assert!(e.has_bookmarks);
+    }
+
+    #[test]
+    fn rows_on_a_down_host_are_cached_and_quiet() {
+        let e = entries(ProfileFilter::ALL);
+        let r = row(&e, RowKind::Session, "api-ios-build");
+        assert!(r.cached());
+        assert_eq!(r.shown_state(), Some(State::Quiet));
+        assert_eq!(r.word(), Some("cached"));
+        assert!(!row(&e, RowKind::Session, "dotfiles").cached());
+        let statuses: Vec<_> = e.hosts.iter().map(|h| h.status).collect();
+        assert_eq!(
+            statuses,
+            [
+                HostStatus::Local,
+                HostStatus::Up,
+                HostStatus::Loading,
+                HostStatus::Down
+            ]
+        );
+    }
+
+    #[test]
+    fn a_project_shows_its_local_clone() {
+        let e = entries(ProfileFilter::ALL);
+        let api = row(&e, RowKind::Project, "api");
+        assert_eq!(api.host.as_str(), "host-a");
+        assert_eq!(api.host_status, HostStatus::Local);
+    }
+
+    #[test]
+    fn counts_follow_the_profile_view() {
+        let personal = entries(ProfileFilter::only(Profile::Personal));
+        let all = entries(ProfileFilter::ALL);
+        assert!(personal.rows.iter().all(|r| r.name != "billing-fix"));
+        assert_eq!(
+            all.count(Mode::Sessions),
+            personal.count(Mode::Sessions) + 1
+        );
+        assert_eq!(personal.count(Mode::Projects), 3);
+        assert_eq!(personal.hosts.len(), 4, "hosts show in every view");
+    }
+}

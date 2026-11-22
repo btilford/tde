@@ -4,18 +4,21 @@
 //! reshaping the CLI. Commands that have no story yet say so and exit non-zero.
 
 use std::fmt::Write as _;
-use std::io::{self, Write as _};
+use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
+use tde_adapters::fake::{FAKE_NOW, mockup_visits};
 use tde_adapters::{Adapter, Fake, LocalHost, SystemRunner};
 use tde_core::theme::Layer;
 use tde_core::{
     Config, Detail, EntityKind, Graph, IconSet, Item, Palette, Profile, ProfileFilter, State, Theme,
 };
 use tde_proto::Snapshot;
+use tde_tui::{Entries, Look, MemoryFrecency, Mode, Portal};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -35,9 +38,9 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Open the portal: find and switch to sessions, agents, projects and bookmarks.
-    Portal,
+    Portal(PortalArgs),
     /// Shorthand for `tde portal`.
-    P,
+    P(PortalArgs),
     /// Receive a status hook from an agent or shell.
     Hook,
     /// Set up tde on this machine.
@@ -82,6 +85,40 @@ struct SnapshotArgs {
     /// Show only items of this profile.
     #[arg(long, value_enum)]
     profile: Option<ProfileArg>,
+}
+
+#[derive(Debug, Args)]
+struct PortalArgs {
+    /// Show the built-in sample data instead of this machine.
+    #[arg(long)]
+    fake: bool,
+    /// Show only items of this profile.
+    #[arg(long, value_enum)]
+    profile: Option<ProfileArg>,
+    /// The mode to open in.
+    #[arg(long, value_enum, default_value = "all")]
+    mode: ModeArg,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum ModeArg {
+    All,
+    Sessions,
+    Agents,
+    Projects,
+    Bookmarks,
+}
+
+impl From<ModeArg> for Mode {
+    fn from(m: ModeArg) -> Self {
+        match m {
+            ModeArg::All => Self::All,
+            ModeArg::Sessions => Self::Sessions,
+            ModeArg::Agents => Self::Agents,
+            ModeArg::Projects => Self::Projects,
+            ModeArg::Bookmarks => Self::Bookmarks,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -130,7 +167,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
     };
     match cli.command {
-        Command::Portal | Command::P => not_implemented("portal"),
+        Command::Portal(ref args) | Command::P(ref args) => portal(&config_path()?, args),
         Command::Hook => not_implemented("hook"),
         Command::Setup => not_implemented("setup"),
         Command::Host => not_implemented("host"),
@@ -161,6 +198,42 @@ fn run(cli: Cli) -> Result<ExitCode> {
 fn not_implemented(name: &str) -> Result<ExitCode> {
     eprintln!("tde {name}: not implemented yet");
     Ok(ExitCode::FAILURE)
+}
+
+fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
+    if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
+        eprintln!("tde portal: needs a terminal (stdin and stdout must be a tty)");
+        return Ok(ExitCode::FAILURE);
+    }
+    let config = Config::load_from(config_path)?;
+    let look = Look::new(Theme::from_config(&config.theme), config.icons);
+    // As for `snapshot`: no mux or project adapters yet, so this machine reports only
+    // itself, which is the first-run state. Frecency lives in memory (no store yet).
+    let (items, now, frecency) = if args.fake {
+        (
+            Fake::mockup().snapshot()?,
+            FAKE_NOW,
+            MemoryFrecency::from_visits(mockup_visits()),
+        )
+    } else {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        (
+            LocalHost::new(SystemRunner, Profile::Personal).snapshot()?,
+            now,
+            MemoryFrecency::new(),
+        )
+    };
+    let filter = args
+        .profile
+        .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
+    let graph = Graph::build(items)?.view(filter);
+    let portal = Portal::new(Entries::build(&graph), now)
+        .with_frecency(frecency)
+        .with_mode(args.mode.into());
+    tde_tui::run(portal, &look).context("portal")?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn snapshot(args: &SnapshotArgs) -> Result<ExitCode> {

@@ -34,6 +34,9 @@ tde-tui = { path = "crates/tde-tui", version = "0.1.0" }
 anyhow = "=1.0.104"
 clap = { version = "=4.6.9", features = ["derive", "env"] }
 dirs = "=7.0.0"
+nucleo-matcher = "=0.3.1"
+ratatui = "=0.30.2"
+unicode-width = "=0.2.3"
 schemars = "=1.2.3"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde-saphyr = "=2.2.0"
