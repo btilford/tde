@@ -5,6 +5,7 @@
 //! - [`theme`]: semantic color tokens, palettes and the contrast lint (decisions 14, 39).
 //! - [`icons`]: glyphs for each entity kind and state in three sets (decision 39).
 //! - [`kind`]: the entity kinds and states those glyphs and colors are keyed on.
+//! - [`mux`]: the multiplexer kinds (decision 12).
 //! - [`model`]: items, edges, project identity and the profile gate (decision 5,
 //!   principle 4).
 //! - [`keys`]: key and mouse settings (decisions 20, 37).
@@ -17,6 +18,7 @@ pub mod keys;
 pub mod kind;
 pub mod layers;
 pub mod model;
+pub mod mux;
 pub mod theme;
 
 pub use actions::{MuxActions, MuxError, MuxKey, Target};
@@ -28,4 +30,5 @@ pub use model::{
     Detail, Edge, EdgeKind, Graph, HostId, Item, ItemId, Link, LinkKind, ModelError, Profile,
     ProfileFilter,
 };
+pub use mux::MuxKind;
 pub use theme::{Color, Palette, Theme};

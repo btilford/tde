@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::icons::IconSet;
 use crate::keys::{KeysConfig, Mouse};
+use crate::mux::MuxKind;
 use crate::theme::ThemeConfig;
 
 /// The whole config file. Every key is optional.
@@ -30,6 +31,8 @@ pub struct Config {
     pub keys: KeysConfig,
     /// Mouse and touch: `true` (the default) or `false`.
     pub mouse: Mouse,
+    /// The multiplexer to use outside tmux, Rex and zellij (decision 12).
+    pub default_mux: MuxKind,
 }
 
 /// A config file that could not be read or parsed.
@@ -327,6 +330,16 @@ mod tests {
             err.to_string().starts_with("/path/to/config.yaml:1:1: "),
             "{err}"
         );
+    }
+
+    #[test]
+    fn default_mux_is_tmux_and_names_rex_tmux_or_zellij() {
+        let path = Path::new("/path/to/config.yaml");
+        assert_eq!(Config::default().default_mux, MuxKind::Tmux);
+        let c = Config::parse("default_mux: rex\n", path).expect("rex");
+        assert_eq!(c.default_mux, MuxKind::Rex);
+        let err = Config::parse("default_mux: screen\n", path).expect_err("unknown");
+        assert!(err.to_string().contains("screen"), "{err}");
     }
 
     #[test]

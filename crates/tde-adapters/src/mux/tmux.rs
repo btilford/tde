@@ -1,0 +1,446 @@
+//! tmux, through `tmux list-*` with formats.
+//!
+//! One tab-separated line per object; the free-text field (a name, a path) is always
+//! last, so a space or colon in it cannot shift the columns. Sessions are keyed by
+//! name (`session:<host>:tmux/<name>`), which outlives a server restart where tmux's
+//! own `$N` ids do not; windows and panes by tmux's server-wide `@N` and `%N` ids.
+
+use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
+
+use super::{Env, Ids, Mux, NewSession};
+use crate::{Adapter, AdapterError, Runner};
+
+const SESSIONS: &str = "#{session_attached}\t#{session_activity}\t#{session_name}";
+const WINDOWS: &str = "#{window_id}\t#{window_index}\t#{session_name}\t#{window_name}";
+const PANES: &str = "#{pane_id}\t#{window_id}\t#{pane_current_command}\t#{pane_current_path}";
+
+/// The tmux server of this context: the one `$TMUX` names, or a private one
+/// ([`Tmux::on_socket`]).
+#[derive(Debug)]
+pub struct Tmux<R> {
+    runner: R,
+    ids: Ids,
+    profile: Profile,
+    env: Env,
+    socket: Option<String>,
+}
+
+impl<R: Runner> Tmux<R> {
+    /// tmux on `host`, reported under `profile`.
+    pub fn new(runner: R, host: HostId, profile: Profile, env: Env) -> Self {
+        Self {
+            runner,
+            ids: Ids::new(host, MuxKind::Tmux),
+            profile,
+            env,
+            socket: None,
+        }
+    }
+
+    /// Talk to the server on socket `name` (`tmux -L <name>`) instead of the default.
+    /// Tests use this so they never reach a user's running tmux.
+    #[must_use]
+    pub fn on_socket(mut self, name: impl Into<String>) -> Self {
+        self.socket = Some(name.into());
+        self
+    }
+
+    fn tmux(&self, args: &[&str]) -> Result<String, AdapterError> {
+        let mut full: Vec<&str> = Vec::with_capacity(args.len() + 2);
+        if let Some(s) = &self.socket {
+            full.extend(["-L", s.as_str()]);
+        }
+        full.extend_from_slice(args);
+        self.runner.stdout("tmux", &full)
+    }
+
+    /// Like [`Tmux::tmux`], but a missing server is an empty answer.
+    fn list(&self, args: &[&str]) -> Result<String, AdapterError> {
+        match self.tmux(args) {
+            Err(AdapterError::Failed { stderr, .. })
+                if stderr.contains("no server running")
+                    || stderr.contains("error connecting to")
+                    || stderr.contains("server exited unexpectedly")
+                    || stderr.contains("no sessions") =>
+            {
+                Ok(String::new())
+            }
+            other => other,
+        }
+    }
+
+    fn item(&self, kind: EntityKind, key: &str, name: &str, detail: Detail) -> Item {
+        Item::new(
+            self.ids.id(kind, key),
+            name,
+            self.ids.host().clone(),
+            self.profile,
+            detail,
+        )
+    }
+
+    fn sessions(&self) -> Result<Vec<Item>, AdapterError> {
+        let out = self.list(&["list-sessions", "-F", SESSIONS])?;
+        lines(&out)
+            .map(|l| {
+                let [attached, activity, name] = fields::<3>(l)
+                    .ok_or_else(|| self.ids.parse_error(format!("bad session line `{l}`")))?;
+                let mut item = self.item(
+                    EntityKind::Session,
+                    name,
+                    name,
+                    Detail::Session {
+                        mux: MuxKind::Tmux.name().to_owned(),
+                        attached: attached.parse::<u32>().is_ok_and(|n| n > 0),
+                    },
+                );
+                if let Ok(t) = activity.parse::<i64>() {
+                    item = item.changed_at(t);
+                }
+                Ok(item)
+            })
+            .collect()
+    }
+
+    fn windows(&self) -> Result<Vec<Item>, AdapterError> {
+        let out = self.list(&["list-windows", "-a", "-F", WINDOWS])?;
+        lines(&out)
+            .map(|l| {
+                let [id, index, session, name] = fields::<4>(l)
+                    .ok_or_else(|| self.ids.parse_error(format!("bad window line `{l}`")))?;
+                let index = index
+                    .parse()
+                    .map_err(|_| self.ids.parse_error(format!("bad window index `{index}`")))?;
+                Ok(self
+                    .item(EntityKind::Window, id, name, Detail::Window { index })
+                    .child_of(&self.ids.id(EntityKind::Session, session)))
+            })
+            .collect()
+    }
+
+    fn panes(&self) -> Result<Vec<Item>, AdapterError> {
+        let out = self.list(&["list-panes", "-a", "-F", PANES])?;
+        lines(&out)
+            .map(|l| {
+                let [id, window, command, cwd] = fields::<4>(l)
+                    .ok_or_else(|| self.ids.parse_error(format!("bad pane line `{l}`")))?;
+                Ok(self
+                    .item(
+                        EntityKind::Pane,
+                        id,
+                        id,
+                        Detail::Pane {
+                            cwd: non_empty(cwd),
+                            command: non_empty(command),
+                        },
+                    )
+                    .child_of(&self.ids.id(EntityKind::Window, window)))
+            })
+            .collect()
+    }
+
+    fn require_client(&self, operation: &'static str) -> Result<(), AdapterError> {
+        if self.env.tmux.is_some() {
+            Ok(())
+        } else {
+            Err(AdapterError::Unsupported {
+                adapter: MuxKind::Tmux.name().to_owned(),
+                operation,
+            })
+        }
+    }
+}
+
+impl<R: Runner> Adapter for Tmux<R> {
+    fn name(&self) -> &str {
+        MuxKind::Tmux.name()
+    }
+
+    fn snapshot(&self) -> Result<Vec<Item>, AdapterError> {
+        let mut items = self.sessions()?;
+        items.extend(self.windows()?);
+        items.extend(self.panes()?);
+        Ok(items)
+    }
+}
+
+impl<R: Runner> Mux for Tmux<R> {
+    fn kind(&self) -> MuxKind {
+        MuxKind::Tmux
+    }
+
+    fn current(&self) -> Result<Option<ItemId>, AdapterError> {
+        let (Some(_), Some(pane)) = (&self.env.tmux, &self.env.tmux_pane) else {
+            return Ok(None);
+        };
+        let out = self.tmux(&["display-message", "-p", "-t", pane, "#{session_name}"])?;
+        let name = out.trim_end_matches(['\r', '\n']);
+        Ok((!name.is_empty()).then(|| self.ids.id(EntityKind::Session, name)))
+    }
+
+    fn switch(&self, target: &ItemId) -> Result<(), AdapterError> {
+        let target = match self.ids.parse(target)? {
+            (EntityKind::Session, name) => format!("={name}"),
+            (_, id) => id.to_owned(),
+        };
+        self.require_client("switch outside a tmux client")?;
+        self.tmux(&["switch-client", "-t", &target]).map(drop)
+    }
+
+    fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError> {
+        let mut args = vec![
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{session_name}",
+            "-s",
+            &new.name,
+            "-c",
+            &new.cwd,
+        ];
+        if let Some(cmd) = &new.command {
+            args.push(cmd);
+        }
+        let out = self.tmux(&args)?;
+        let name = out.trim_end_matches(['\r', '\n']);
+        let name = if name.is_empty() { &new.name } else { name };
+        Ok(self.ids.id(EntityKind::Session, name))
+    }
+
+    fn rename(&self, session: &ItemId, name: &str) -> Result<ItemId, AdapterError> {
+        let old = self.ids.session(session)?;
+        self.tmux(&["rename-session", "-t", &format!("={old}"), name])?;
+        Ok(self.ids.id(EntityKind::Session, name))
+    }
+
+    fn kill(&self, session: &ItemId) -> Result<(), AdapterError> {
+        let name = self.ids.session(session)?;
+        self.tmux(&["kill-session", "-t", &format!("={name}")])
+            .map(drop)
+    }
+}
+
+fn lines(out: &str) -> impl Iterator<Item = &str> {
+    out.lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| !l.is_empty())
+}
+
+/// Split a line into exactly `N` tab-separated fields; the last takes the rest.
+fn fields<const N: usize>(line: &str) -> Option<[&str; N]> {
+    let mut it = line.splitn(N, '\t');
+    let mut out = [""; N];
+    for slot in &mut out {
+        *slot = it.next()?;
+    }
+    Some(out)
+}
+
+fn non_empty(s: &str) -> Option<String> {
+    (!s.is_empty()).then(|| s.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use tde_core::Graph;
+
+    use super::*;
+    use crate::{CommandOutput, FixtureRunner};
+
+    fn key(args: &[&str]) -> String {
+        std::iter::once("tmux")
+            .chain(args.iter().copied())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn listing() -> FixtureRunner {
+        FixtureRunner::new()
+            .with(
+                &key(&["list-sessions", "-F", SESSIONS]),
+                CommandOutput::ok("1\t1700000000\tapi\n0\t1700000100\tnotes: daily\n"),
+            )
+            .with(
+                &key(&["list-windows", "-a", "-F", WINDOWS]),
+                CommandOutput::ok("@1\t0\tapi\tnvim\n@2\t1\tapi\tshell\n@3\t0\tnotes: daily\tmain\n"),
+            )
+            .with(
+                &key(&["list-panes", "-a", "-F", PANES]),
+                CommandOutput::ok(
+                    "%1\t@1\tnvim\t/path/to/api\n%2\t@2\tzsh\t/path/to/api/src\n%3\t@3\tclaude\t/path/to/my notes\n",
+                ),
+            )
+    }
+
+    fn tmux(r: FixtureRunner, env: Env) -> Tmux<FixtureRunner> {
+        Tmux::new(r, HostId::new("host-a"), Profile::Personal, env)
+    }
+
+    fn inside(pane: &str) -> Env {
+        Env {
+            tmux: Some("/tmp/tmux-0/default,1,0".to_owned()),
+            tmux_pane: Some(pane.to_owned()),
+            ..Env::default()
+        }
+    }
+
+    #[test]
+    fn lists_sessions_windows_and_panes_with_their_cwd() {
+        let items = tmux(listing(), Env::default())
+            .snapshot()
+            .expect("snapshot");
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "session:host-a:tmux/api",
+                "session:host-a:tmux/notes: daily",
+                "window:host-a:tmux/@1",
+                "window:host-a:tmux/@2",
+                "window:host-a:tmux/@3",
+                "pane:host-a:tmux/%1",
+                "pane:host-a:tmux/%2",
+                "pane:host-a:tmux/%3",
+            ]
+        );
+        assert_eq!(
+            items[0].detail,
+            Detail::Session {
+                mux: "tmux".to_owned(),
+                attached: true
+            }
+        );
+        assert_eq!(items[0].changed_at, Some(1_700_000_000));
+        assert_eq!(
+            items[4].parents,
+            [ItemId::new("session:host-a:tmux/notes: daily")]
+        );
+        assert_eq!(
+            items[7].detail,
+            Detail::Pane {
+                cwd: Some("/path/to/my notes".to_owned()),
+                command: Some("claude".to_owned())
+            }
+        );
+        Graph::build(items).expect("a valid graph");
+    }
+
+    #[test]
+    fn no_server_is_an_empty_snapshot() {
+        let none = CommandOutput::failed(1, "no server running on /tmp/tmux-0/default\n");
+        let r = FixtureRunner::new()
+            .with(&key(&["list-sessions", "-F", SESSIONS]), none.clone())
+            .with(&key(&["list-windows", "-a", "-F", WINDOWS]), none.clone())
+            .with(&key(&["list-panes", "-a", "-F", PANES]), none);
+        assert!(
+            tmux(r, Env::default())
+                .snapshot()
+                .expect("empty")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn current_session_comes_from_tmux_pane() {
+        let r = FixtureRunner::new().with(
+            &key(&["display-message", "-p", "-t", "%3", "#{session_name}"]),
+            CommandOutput::ok("notes: daily\n"),
+        );
+        let cur = tmux(r, inside("%3")).current().expect("current");
+        assert_eq!(cur, Some(ItemId::new("session:host-a:tmux/notes: daily")));
+    }
+
+    #[test]
+    fn outside_tmux_there_is_no_current_session() {
+        let cur = tmux(FixtureRunner::new(), Env::default())
+            .current()
+            .expect("ok");
+        assert_eq!(cur, None);
+    }
+
+    #[test]
+    fn switch_targets_sessions_exactly_and_panes_by_id() {
+        let r = FixtureRunner::new()
+            .with(
+                &key(&["switch-client", "-t", "=api"]),
+                CommandOutput::ok(""),
+            )
+            .with(&key(&["switch-client", "-t", "%2"]), CommandOutput::ok(""));
+        let t = tmux(r, inside("%1"));
+        t.switch(&ItemId::new("session:host-a:tmux/api"))
+            .expect("session");
+        t.switch(&ItemId::new("pane:host-a:tmux/%2")).expect("pane");
+    }
+
+    #[test]
+    fn switch_outside_a_client_is_unsupported() {
+        let err = tmux(FixtureRunner::new(), Env::default())
+            .switch(&ItemId::new("session:host-a:tmux/api"))
+            .expect_err("no client");
+        assert!(matches!(err, AdapterError::Unsupported { .. }), "{err}");
+    }
+
+    #[test]
+    fn never_acts_on_another_multiplexer() {
+        let t = tmux(FixtureRunner::new(), inside("%1"));
+        for id in ["session:host-a:rex/api", "session:host-b:tmux/api"] {
+            let err = t.switch(&ItemId::new(id)).expect_err("foreign");
+            assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
+            let err = t.kill(&ItemId::new(id)).expect_err("foreign");
+            assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
+        }
+    }
+
+    #[test]
+    fn create_rename_and_kill() {
+        let r = FixtureRunner::new()
+            .with(
+                &key(&[
+                    "new-session",
+                    "-d",
+                    "-P",
+                    "-F",
+                    "#{session_name}",
+                    "-s",
+                    "web",
+                    "-c",
+                    "/path/to/web",
+                    "claude",
+                ]),
+                CommandOutput::ok("web\n"),
+            )
+            .with(
+                &key(&["rename-session", "-t", "=web", "site"]),
+                CommandOutput::ok(""),
+            )
+            .with(
+                &key(&["kill-session", "-t", "=site"]),
+                CommandOutput::ok(""),
+            );
+        let t = tmux(r, Env::default());
+        let id = t
+            .create(&NewSession {
+                name: "web".to_owned(),
+                cwd: "/path/to/web".to_owned(),
+                command: Some("claude".to_owned()),
+            })
+            .expect("create");
+        assert_eq!(id.as_str(), "session:host-a:tmux/web");
+        let id = t.rename(&id, "site").expect("rename");
+        assert_eq!(id.as_str(), "session:host-a:tmux/site");
+        t.kill(&id).expect("kill");
+    }
+
+    #[test]
+    fn a_private_socket_prefixes_every_call() {
+        let r = FixtureRunner::new().with(
+            "tmux -L tde-test kill-session -t =api",
+            CommandOutput::ok(""),
+        );
+        tmux(r, Env::default())
+            .on_socket("tde-test")
+            .kill(&ItemId::new("session:host-a:tmux/api"))
+            .expect("kill");
+    }
+}

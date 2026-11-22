@@ -8,18 +8,21 @@
 //! - [`Adapter`]: the trait every source implements.
 //! - [`runner`]: the one seam for command execution, with a real and a fixture runner.
 //! - [`host::LocalHost`]: the machine tde runs on.
+//! - [`mux`]: Rex, tmux and zellij, and the [`mux::Mux`] actions the portal calls.
 //! - [`fake::Fake`]: the mockup data, for tests, demos and the benchmark.
 
 pub mod fake;
 pub mod host;
+pub mod mux;
 pub mod runner;
 
 use thiserror::Error;
 
-use tde_core::Item;
+use tde_core::{Item, ItemId};
 
 pub use fake::Fake;
 pub use host::LocalHost;
+pub use mux::{Mux, NewSession};
 pub use runner::{CommandOutput, FixtureRunner, Runner, SystemRunner};
 
 /// A source of items.
@@ -76,6 +79,15 @@ pub enum AdapterError {
         adapter: String,
         /// What was wrong.
         message: String,
+    },
+    /// An id this adapter did not report: another multiplexer's, or another host's.
+    /// Adapters refuse rather than guess, so two multiplexers never mix (decision 12).
+    #[error("{adapter}: {id} is not one of mine")]
+    Foreign {
+        /// The adapter.
+        adapter: String,
+        /// The id.
+        id: ItemId,
     },
     /// The adapter does not do this yet.
     #[error("{adapter}: {operation} is not implemented")]

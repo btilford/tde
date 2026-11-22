@@ -1671,6 +1671,7 @@ dependencies = [
 name = "tde-adapters"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "tde-core",
  "thiserror 2.0.21",
 ]

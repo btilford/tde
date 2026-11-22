@@ -164,6 +164,26 @@
       "description": "`mouse:` in the config file: mouse and touch support, on by default (decision 37).\nThe keyboard always works; this only stops tde capturing the mouse, so the\nterminal keeps plain text selection.",
       "type": "boolean"
     },
+    "MuxKind": {
+      "description": "A terminal multiplexer.",
+      "oneOf": [
+        {
+          "const": "rex",
+          "description": "Rex, through the `rex` CLI.",
+          "type": "string"
+        },
+        {
+          "const": "tmux",
+          "description": "tmux, through `tmux list-*` formats.",
+          "type": "string"
+        },
+        {
+          "const": "zellij",
+          "description": "zellij, through `zellij action` and `list-sessions`.",
+          "type": "string"
+        }
+      ]
+    },
     "StatusColors": {
       "additionalProperties": false,
       "description": "`theme.status`",
@@ -305,6 +325,11 @@
   "additionalProperties": false,
   "description": "The whole config file. Every key is optional.",
   "properties": {
+    "default_mux": {
+      "$ref": "#/$defs/MuxKind",
+      "default": "tmux",
+      "description": "The multiplexer to use outside tmux, Rex and zellij (decision 12)."
+    },
     "icons": {
       "$ref": "#/$defs/IconSet",
       "default": "nerd",
