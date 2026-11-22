@@ -1,0 +1,281 @@
+//! The config file, `~/.config/tde/config.yaml` (decision 51).
+//!
+//! YAML with a JSON Schema generated from these types ([`Config::schema`], printed by
+//! `tde config schema`). The loader is strict and typed: unknown keys and duplicate
+//! keys are errors, booleans are YAML 1.2 only (`no` is not `false`), numbers are not
+//! octal, and every error names the line and column. A missing file means the
+//! defaults. tde reads this file and never writes it.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::icons::IconSet;
+use crate::theme::ThemeConfig;
+
+/// The whole config file. Every key is optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(title = "tde config")]
+pub struct Config {
+    /// Glyph set for entity kinds and states.
+    pub icons: IconSet,
+    /// Semantic color tokens. Unset tokens keep the 16-ANSI-color default.
+    pub theme: ThemeConfig,
+}
+
+/// A config file that could not be read or parsed.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// The file exists but could not be read.
+    #[error("{}: {source}", path.display())]
+    Io {
+        /// The config path.
+        path: PathBuf,
+        /// The underlying error.
+        source: io::Error,
+    },
+    /// The file is not a valid config.
+    #[error("{}:{line}:{column}: {message}", path.display())]
+    Parse {
+        /// The config path.
+        path: PathBuf,
+        /// 1-based line, 0 when the parser gave no position.
+        line: u64,
+        /// 1-based column, 0 when the parser gave no position.
+        column: u64,
+        /// What is wrong.
+        message: String,
+    },
+    /// No config directory could be determined (no home directory).
+    #[error("cannot determine the config directory: no home directory")]
+    NoConfigDir,
+}
+
+impl Config {
+    /// The default config path: `$XDG_CONFIG_HOME/tde/config.yaml`, falling back to
+    /// `~/.config/tde/config.yaml`. The same path on macOS (not `~/Library`), so
+    /// dotfiles stow one layout everywhere. On Windows, the roaming app-data folder.
+    pub fn default_path() -> Result<PathBuf, ConfigError> {
+        config_dir()
+            .map(|d| d.join("tde").join("config.yaml"))
+            .ok_or(ConfigError::NoConfigDir)
+    }
+
+    /// Load the config from the default path.
+    pub fn load() -> Result<Self, ConfigError> {
+        Self::load_from(&Self::default_path()?)
+    }
+
+    /// Load the config from `path`. A missing file gives the defaults.
+    pub fn load_from(path: &Path) -> Result<Self, ConfigError> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text, path),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(source) => Err(ConfigError::Io {
+                path: path.to_owned(),
+                source,
+            }),
+        }
+    }
+
+    /// Parse config text. `path` is only used in error messages.
+    pub fn parse(text: &str, path: &Path) -> Result<Self, ConfigError> {
+        // An empty or comment-only file is a valid, empty config.
+        if text
+            .lines()
+            .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
+        {
+            return Ok(Self::default());
+        }
+        let mut options = serde_saphyr::Options::default();
+        options.duplicate_keys = serde_saphyr::DuplicateKeyPolicy::Error;
+        options.strict_booleans = true;
+        options.legacy_octal_numbers = false;
+        options.with_snippet = false;
+        serde_saphyr::from_str_with_options(text, options).map_err(|e| {
+            let (line, column) = e.location().map_or((0, 0), |l| (l.line(), l.column()));
+            ConfigError::Parse {
+                path: path.to_owned(),
+                line,
+                column,
+                message: clean_message(&e.to_string()),
+            }
+        })
+    }
+
+    /// The JSON Schema for the config file.
+    pub fn schema() -> serde_json::Value {
+        serde_json::Value::from(schemars::schema_for!(Config))
+    }
+}
+
+/// Resolve a path written in the config file: a leading `~` or `~/` is the home
+/// directory, and a relative path is relative to the directory holding the config
+/// file, not to wherever tde was started. Absolute paths are returned as is.
+pub fn resolve_config_path(raw: &str, config_path: &Path) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix('~')
+        && (rest.is_empty() || rest.starts_with('/'))
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest.trim_start_matches('/'));
+    }
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        return path.to_owned();
+    }
+    config_path
+        .parent()
+        .map_or_else(|| path.to_owned(), |dir| dir.join(path))
+}
+
+/// The parser's message without the parts the error already carries or that only
+/// make sense to a caller of the library: the trailing ` at line L, column C` and the
+/// hint to relax `DuplicateKeyPolicy`.
+fn clean_message(raw: &str) -> String {
+    let msg = raw.rsplit_once(" at line ").map_or(raw, |(head, _)| head);
+    let msg = msg
+        .split_once(", set DuplicateKeyPolicy")
+        .map_or(msg, |(head, _)| head);
+    msg.to_owned()
+}
+
+#[cfg(unix)]
+fn config_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| dirs::home_dir().map(|h| h.join(".config")))
+}
+
+#[cfg(not(unix))]
+fn config_dir() -> Option<PathBuf> {
+    dirs::config_dir()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{Color, Theme};
+
+    fn parse(text: &str) -> Result<Config, ConfigError> {
+        Config::parse(text, Path::new("/path/to/config.yaml"))
+    }
+
+    fn parse_err(text: &str) -> (u64, u64, String) {
+        match parse(text) {
+            Err(ConfigError::Parse {
+                line,
+                column,
+                message,
+                ..
+            }) => (line, column, message),
+            other => panic!("expected a parse error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn config_paths_resolve_against_the_config_dir_and_home() {
+        let config = Path::new("/path/to/tde/config.yaml");
+        assert_eq!(
+            resolve_config_path("colors.json", config),
+            PathBuf::from("/path/to/tde/colors.json")
+        );
+        assert_eq!(
+            resolve_config_path("../wal/colors.json", config),
+            PathBuf::from("/path/to/tde/../wal/colors.json")
+        );
+        assert_eq!(
+            resolve_config_path("/abs/colors.json", config),
+            PathBuf::from("/abs/colors.json")
+        );
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(
+                resolve_config_path("~/.cache/wal/colors.json", config),
+                home.join(".cache/wal/colors.json")
+            );
+            assert_eq!(resolve_config_path("~", config), home);
+        }
+        // Only `~` and `~/` are the home directory; `~user` is a relative name.
+        assert_eq!(
+            resolve_config_path("~user/colors.json", config),
+            PathBuf::from("/path/to/tde/~user/colors.json")
+        );
+    }
+
+    #[test]
+    fn empty_and_comment_only_files_are_defaults() {
+        assert_eq!(parse("").ok(), Some(Config::default()));
+        assert_eq!(parse("# nothing\n\n").ok(), Some(Config::default()));
+    }
+
+    #[test]
+    fn missing_file_is_defaults() {
+        let path = std::env::temp_dir().join("tde-test-no-such-dir/config.yaml");
+        assert_eq!(Config::load_from(&path).ok(), Some(Config::default()));
+    }
+
+    #[test]
+    fn full_config_parses() {
+        let config = parse(
+            "icons: ascii\n\
+             theme:\n  \
+               palette: /path/to/colors.json\n  \
+               accent: \"#112233\"\n  \
+               text:\n    muted: bright-white\n  \
+               status:\n    blocked: bright-yellow\n",
+        )
+        .expect("valid");
+        assert_eq!(config.icons, IconSet::Ascii);
+        let theme = Theme::from_config(&config.theme);
+        assert_eq!(theme.text_muted, Color::Ansi(15));
+        assert_eq!(theme.status_blocked, Color::Ansi(11));
+        assert_eq!(theme.accent.to_string(), "#112233");
+    }
+
+    #[test]
+    fn unknown_key_is_rejected_with_line_and_column() {
+        let (line, column, message) = parse_err("icons: nerd\ntheme:\n  accnet: red\n");
+        assert_eq!((line, column), (3, 3), "{message}");
+        assert!(message.contains("accnet"), "{message}");
+        assert!(
+            !message.contains(" at line "),
+            "location repeated: {message}"
+        );
+    }
+
+    #[test]
+    fn duplicate_key_is_rejected_with_line_and_column() {
+        let (line, column, message) = parse_err("icons: nerd\nicons: ascii\n");
+        assert_eq!((line, column), (2, 1), "{message}");
+        assert_eq!(message, "duplicate mapping key: icons");
+    }
+
+    #[test]
+    fn bad_enum_value_is_rejected_with_line() {
+        let (line, _, message) = parse_err("theme:\n  bg:\n    selected: grey\n");
+        assert_eq!(line, 3, "{message}");
+    }
+
+    #[test]
+    fn error_display_has_path_line_and_column() {
+        let err = parse("bogus: 1\n").expect_err("unknown key");
+        assert!(
+            err.to_string().starts_with("/path/to/config.yaml:1:1: "),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn schema_names_every_top_level_key_and_forbids_others() {
+        let schema = Config::schema();
+        let props = schema["properties"].as_object().expect("properties");
+        assert!(props.contains_key("icons") && props.contains_key("theme"));
+        assert_eq!(
+            schema["additionalProperties"],
+            serde_json::Value::Bool(false)
+        );
+    }
+}

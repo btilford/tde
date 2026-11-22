@@ -1,0 +1,107 @@
+//! Entity kinds and states.
+//!
+//! Only the names live here: the entity model itself is story tde-entity-model-adapters.
+//! Icons and theme colors are keyed on these, so the lists are the single source.
+
+use serde::{Deserialize, Serialize};
+
+/// Every kind of entity tde shows (epic "Model").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityKind {
+    /// A machine tde reaches, local or remote.
+    Host,
+    /// A projects directory.
+    Root,
+    /// A repo or directory.
+    Project,
+    /// A git or jj worktree of a project.
+    Worktree,
+    /// A story, issue, handoff or plan file.
+    WorkItem,
+    /// A multiplexer session.
+    Session,
+    /// A multiplexer window.
+    Window,
+    /// A Rex block or tmux pane.
+    Pane,
+    /// A coding agent.
+    Agent,
+    /// A bookmark to any other entity.
+    Bookmark,
+}
+
+impl EntityKind {
+    /// All kinds, in display order.
+    pub const ALL: [Self; 10] = [
+        Self::Host,
+        Self::Root,
+        Self::Project,
+        Self::Worktree,
+        Self::WorkItem,
+        Self::Session,
+        Self::Window,
+        Self::Pane,
+        Self::Agent,
+        Self::Bookmark,
+    ];
+
+    /// The name tde shows and accepts, for example `work_item`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Root => "root",
+            Self::Project => "project",
+            Self::Worktree => "worktree",
+            Self::WorkItem => "work_item",
+            Self::Session => "session",
+            Self::Window => "window",
+            Self::Pane => "pane",
+            Self::Agent => "agent",
+            Self::Bookmark => "bookmark",
+        }
+    }
+}
+
+/// The state of an entity (decision 39). Each has its own glyph; color is a second
+/// cue, never the only one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// Waiting on the user.
+    Blocked,
+    /// Finished, result not seen yet.
+    Done,
+    /// Running.
+    Working,
+    /// Alive and waiting for input.
+    Idle,
+    /// Failed.
+    Error,
+    /// Nothing live: quiet or cached.
+    Quiet,
+}
+
+impl State {
+    /// All states, in display order.
+    pub const ALL: [Self; 6] = [
+        Self::Blocked,
+        Self::Done,
+        Self::Working,
+        Self::Idle,
+        Self::Error,
+        Self::Quiet,
+    ];
+
+    /// The name tde shows and accepts, for example `blocked`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Blocked => "blocked",
+            Self::Done => "done",
+            Self::Working => "working",
+            Self::Idle => "idle",
+            Self::Error => "error",
+            Self::Quiet => "quiet",
+        }
+    }
+}
