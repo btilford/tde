@@ -1,32 +1,244 @@
-//! The terminal loop: draw, read a key, hand it to the portal.
+//! The terminal loop: draw, read a key or a mouse event, hand it to the portal, and
+//! carry out what it asks for.
 
-use std::io;
+use std::io::{self, Write as _};
+use std::process::Command;
+use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEventKind,
+};
+use ratatui::crossterm::execute;
 use ratatui::layout::Position;
+use tde_core::{MuxActions, Target};
 
-use crate::portal::{Key, Outcome, Portal};
+use crate::keys::Key;
+use crate::portal::{Outcome, Portal, Request};
 use crate::view::{Look, render};
 
 /// Decode a crossterm key into the portal's own [`Key`].
 pub fn decode(k: KeyEvent) -> Key {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = k.modifiers.contains(KeyModifiers::ALT);
     match k.code {
-        KeyCode::Char('c') if ctrl => Key::CtrlC,
-        KeyCode::Char('u') if ctrl => Key::CtrlU,
-        KeyCode::Char(_) if ctrl => Key::Other,
+        // Terminals send C-\ C-] C-^ C-_ as 0x1c-0x1f, which crossterm reads as C-4..C-7.
+        KeyCode::Char(c @ '4'..='7') if ctrl => Key::Ctrl(match c {
+            '4' => '\\',
+            '5' => ']',
+            '6' => '^',
+            _ => '_',
+        }),
+        KeyCode::Char(c) if ctrl => Key::Ctrl(c.to_ascii_lowercase()),
+        KeyCode::Char(c) if alt => Key::Alt(c),
         KeyCode::Char(c) => Key::Char(c),
         KeyCode::Esc => Key::Esc,
+        KeyCode::Enter => Key::Enter,
+        KeyCode::Tab => Key::Tab,
+        KeyCode::BackTab => Key::BackTab,
         KeyCode::Backspace => Key::Backspace,
+        KeyCode::Up => Key::Up,
+        KeyCode::Down => Key::Down,
+        KeyCode::Left => Key::Left,
+        KeyCode::Right => Key::Right,
+        KeyCode::PageUp => Key::PageUp,
+        KeyCode::PageDown => Key::PageDown,
+        KeyCode::Home => Key::Home,
+        KeyCode::End => Key::End,
+        KeyCode::F(n) => Key::F(n),
         _ => Key::Other,
     }
 }
 
+/// How the loop runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Capture the mouse (config `mouse`, decision 37).
+    pub mouse: bool,
+    /// Sample data: `$EDITOR` is described, not started, since the paths are made up.
+    pub fake: bool,
+}
+
+/// How the portal closed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Exit {
+    /// `--multi`: the rows accepted with Enter. `None` when the portal closed
+    /// without an answer.
+    pub accepted: Option<Vec<Target>>,
+}
+
+/// Two clicks on one cell within this long are a double click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
+/// Standard base64, for OSC 52.
+pub fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(T[((n >> (18 - 6 * i)) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Copy text to the clipboard with OSC 52, which reaches the local clipboard
+/// through ssh and tmux (`set-clipboard on`).
+fn copy(text: &str) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
+    out.flush()
+}
+
+/// What carrying out a request came to.
+struct Done {
+    result: Result<String, String>,
+    close: bool,
+    accepted: Option<Vec<Target>>,
+}
+
+impl Done {
+    fn msg(result: Result<String, String>) -> Self {
+        Self {
+            result,
+            close: false,
+            accepted: None,
+        }
+    }
+}
+
+fn each(
+    targets: &[Target],
+    mut f: impl FnMut(&Target) -> Result<(), tde_core::MuxError>,
+) -> Result<(), String> {
+    let errors: Vec<String> = targets
+        .iter()
+        .filter_map(|t| f(t).err().map(|e| format!("{}: {e}", t.name)))
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+fn edit(path: &str, opts: Options) -> Result<String, String> {
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| "vi".to_owned());
+    if opts.fake {
+        return Ok(format!("{editor} would open {path} (sample data)"));
+    }
+    let mut words = editor.split_whitespace();
+    let program = words.next().unwrap_or("vi");
+    stop(opts.mouse).map_err(|e| e.to_string())?;
+    let status = Command::new(program)
+        .args(words)
+        .arg(".")
+        .current_dir(path)
+        .status();
+    match status {
+        Ok(s) if s.success() => Ok(String::new()),
+        Ok(s) => Err(format!("{editor} exited with {s}")),
+        Err(e) => Err(format!("{editor}: {e}")),
+    }
+}
+
+fn carry_out(req: &Request, mux: &mut dyn MuxActions, opts: Options) -> Done {
+    match req {
+        Request::Switch(t) => match mux.switch(t) {
+            Ok(()) => Done {
+                result: Ok(String::new()),
+                close: true,
+                accepted: None,
+            },
+            Err(e) => Done::msg(Err(format!("switch {}: {e}", t.name))),
+        },
+        Request::New { target, name } => match mux.new_session(target, name) {
+            Ok(()) => Done {
+                result: Ok(String::new()),
+                close: true,
+                accepted: None,
+            },
+            Err(e) => Done::msg(Err(format!("new {name}: {e}"))),
+        },
+        Request::Rename { target, name } => Done::msg(
+            mux.rename(target, name)
+                .map(|()| format!("renamed {} to {name}", target.name))
+                .map_err(|e| format!("rename: {e}")),
+        ),
+        Request::Kill(targets) => Done::msg(
+            each(targets, |t| mux.kill(t))
+                .map(|()| format!("killed {}", Portal::describe(targets))),
+        ),
+        Request::Send { targets, text } => Done::msg(
+            each(targets, |t| mux.send(t, text))
+                .map(|()| format!("sent to {}", Portal::describe(targets))),
+        ),
+        Request::Edit(t) => Done::msg(edit(t.path.as_deref().unwrap_or("."), opts)),
+        Request::CopyPath(targets) => {
+            let text: Vec<&str> = targets.iter().filter_map(|t| t.path.as_deref()).collect();
+            Done::msg(
+                copy(&text.join("\n"))
+                    .map(|()| match text.as_slice() {
+                        [one] => format!("copied {one}"),
+                        many => format!("copied {} paths", many.len()),
+                    })
+                    .map_err(|e| e.to_string()),
+            )
+        }
+        Request::MuxKey(k) => match mux.run_key(k) {
+            Ok(()) => Done {
+                result: Ok(String::new()),
+                close: true,
+                accepted: None,
+            },
+            Err(e) => Done::msg(Err(format!("{}: {e}", k.keys))),
+        },
+        Request::Accept(t) => Done {
+            result: Ok(String::new()),
+            close: true,
+            accepted: Some(t.clone()),
+        },
+    }
+}
+
+fn start(mouse: bool) -> io::Result<ratatui::DefaultTerminal> {
+    let terminal = ratatui::try_init()?;
+    if mouse {
+        execute!(io::stdout(), EnableMouseCapture)?;
+    }
+    Ok(terminal)
+}
+
+fn stop(mouse: bool) -> io::Result<()> {
+    if mouse {
+        execute!(io::stdout(), DisableMouseCapture)?;
+    }
+    ratatui::try_restore()
+}
+
 /// Run the portal full screen until it closes. The terminal is restored on every
 /// path out, panics included (ratatui's panic hook).
-pub fn run(mut portal: Portal, look: &Look) -> io::Result<()> {
-    let mut terminal = ratatui::try_init()?;
-    let result = (|| -> io::Result<()> {
+pub fn run(
+    mut portal: Portal,
+    look: &Look,
+    mux: &mut dyn MuxActions,
+    opts: Options,
+) -> io::Result<Exit> {
+    let mut terminal = start(opts.mouse)?;
+    let mut last_click: Option<(u16, u16, Instant)> = None;
+    let result = (|| -> io::Result<Exit> {
         loop {
             terminal.draw(|f| {
                 let area = f.area();
@@ -34,32 +246,139 @@ pub fn run(mut portal: Portal, look: &Look) -> io::Result<()> {
                     f.set_cursor_position(Position::new(x, y));
                 }
             })?;
-            if let Event::Key(k) = event::read()?
-                && k.kind == KeyEventKind::Press
-                && portal.handle(decode(k)) == Outcome::Quit
-            {
-                return Ok(());
+            let outcome = match event::read()? {
+                Event::Key(k) if k.kind == KeyEventKind::Press => portal.handle(decode(k)),
+                Event::Mouse(m) if opts.mouse => match m.kind {
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        let now = Instant::now();
+                        let double = last_click.is_some_and(|(x, y, at)| {
+                            x == m.column && y == m.row && now.duration_since(at) < DOUBLE_CLICK
+                        });
+                        last_click = (!double).then_some((m.column, m.row, now));
+                        portal.click(m.column, m.row, double)
+                    }
+                    MouseEventKind::ScrollDown => {
+                        portal.wheel(true);
+                        Outcome::Continue
+                    }
+                    MouseEventKind::ScrollUp => {
+                        portal.wheel(false);
+                        Outcome::Continue
+                    }
+                    _ => Outcome::Continue,
+                },
+                _ => Outcome::Continue,
+            };
+            match outcome {
+                Outcome::Continue => {}
+                Outcome::Quit => return Ok(Exit::default()),
+                Outcome::Run(req) => {
+                    let done = carry_out(&req, mux, opts);
+                    if matches!(req, Request::Edit(_)) && !opts.fake {
+                        // The editor had the terminal; take it back.
+                        terminal = start(opts.mouse)?;
+                        terminal.clear()?;
+                    }
+                    if done.close && done.result.is_ok() {
+                        return Ok(Exit {
+                            accepted: done.accepted,
+                        });
+                    }
+                    portal.finish(&req, done.result);
+                }
             }
         }
     })();
-    ratatui::try_restore()?;
+    stop(opts.mouse)?;
     result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake_mux::RecordingMux;
 
     #[test]
-    fn decodes_the_keys_this_story_handles() {
+    fn decodes_keys_with_their_modifiers() {
         let k = |code, m| decode(KeyEvent::new(code, m));
-        assert_eq!(k(KeyCode::Char('c'), KeyModifiers::CONTROL), Key::CtrlC);
-        assert_eq!(k(KeyCode::Char('u'), KeyModifiers::CONTROL), Key::CtrlU);
-        assert_eq!(k(KeyCode::Char('k'), KeyModifiers::CONTROL), Key::Other);
+        assert_eq!(k(KeyCode::Char('c'), KeyModifiers::CONTROL), Key::Ctrl('c'));
+        assert_eq!(k(KeyCode::Char('k'), KeyModifiers::CONTROL), Key::Ctrl('k'));
+        assert_eq!(k(KeyCode::Char('5'), KeyModifiers::CONTROL), Key::Ctrl(']'));
+        assert_eq!(k(KeyCode::Char('x'), KeyModifiers::ALT), Key::Alt('x'));
         assert_eq!(k(KeyCode::Char(']'), KeyModifiers::NONE), Key::Char(']'));
         assert_eq!(k(KeyCode::Char('A'), KeyModifiers::SHIFT), Key::Char('A'));
         assert_eq!(k(KeyCode::Esc, KeyModifiers::NONE), Key::Esc);
         assert_eq!(k(KeyCode::Backspace, KeyModifiers::NONE), Key::Backspace);
-        assert_eq!(k(KeyCode::Enter, KeyModifiers::NONE), Key::Other);
+        assert_eq!(k(KeyCode::Enter, KeyModifiers::NONE), Key::Enter);
+        assert_eq!(k(KeyCode::BackTab, KeyModifiers::SHIFT), Key::BackTab);
+        assert_eq!(k(KeyCode::F(1), KeyModifiers::NONE), Key::F(1));
+    }
+
+    #[test]
+    fn base64_matches_the_rfc_vectors() {
+        for (i, o) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(i.as_bytes()), o);
+        }
+    }
+
+    fn t(name: &str) -> Target {
+        Target {
+            id: tde_core::ItemId::new(format!("session:{name}")),
+            name: name.to_owned(),
+            path: Some("/path/to/project".to_owned()),
+        }
+    }
+
+    #[test]
+    fn requests_go_through_the_mux_trait() {
+        let mut mux = RecordingMux::sample();
+        let opts = Options {
+            mouse: false,
+            fake: true,
+        };
+        let d = carry_out(&Request::Switch(t("api")), &mut mux, opts);
+        assert!(d.close);
+        let d = carry_out(&Request::Kill(vec![t("a"), t("b")]), &mut mux, opts);
+        assert_eq!(d.result, Ok("killed 2 sessions".to_owned()));
+        assert!(!d.close);
+        carry_out(
+            &Request::Rename {
+                target: t("a"),
+                name: "c".to_owned(),
+            },
+            &mut mux,
+            opts,
+        );
+        carry_out(
+            &Request::Send {
+                targets: vec![t("a")],
+                text: "go on".to_owned(),
+            },
+            &mut mux,
+            opts,
+        );
+        let d = carry_out(&Request::Edit(t("a")), &mut mux, opts);
+        assert!(
+            d.result.is_ok_and(|m| m.contains("/path/to/project")),
+            "fake never starts an editor"
+        );
+        let d = carry_out(&Request::Accept(vec![t("a")]), &mut mux, opts);
+        assert_eq!(d.accepted, Some(vec![t("a")]));
+        assert_eq!(
+            mux.calls,
+            vec![
+                "switch api",
+                "kill a",
+                "kill b",
+                "rename a c",
+                "send a go on"
+            ]
+        );
     }
 }

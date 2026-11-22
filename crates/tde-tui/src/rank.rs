@@ -254,6 +254,7 @@ mod tests {
             pinned: false,
             mark: None,
             session: Some(ItemId::new(format!("session:host-a:{name}"))),
+            path: None,
         }
     }
 

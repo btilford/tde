@@ -25,8 +25,9 @@ use tde_core::{Color, EntityKind, IconSet, State, Theme};
 use unicode_width::UnicodeWidthStr;
 
 use crate::entry::{Entry, HostStatus, RowKind};
+use crate::keys::{Action, Context};
 use crate::mode::Mode;
-use crate::portal::{InputMode, Portal, RowStyle};
+use crate::portal::{Hit, InputMode, MENU, Overlay, Portal, PromptKind, RowStyle};
 
 /// A theme color as ratatui draws it. ANSI colors stay ANSI, so the terminal's
 /// palette (Ghostty, Rex, wallust) decides the RGB.
@@ -177,13 +178,34 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// Draw the portal into `buf`. Returns where the search cursor goes in insert mode.
+/// The width of the actions pane that takes the preview's place (decision 32).
+const SIDE_MIN: usize = 80;
+
+fn rect(x: usize, y: usize, w: usize, h: usize) -> Rect {
+    let c = |v: usize| u16::try_from(v).unwrap_or(u16::MAX);
+    Rect::new(c(x), c(y), c(w), c(h))
+}
+
+/// A body line and what a click on it hits.
+type Line_ = (Vec<Span<'static>>, Option<Hit>);
+
+/// Lines drawn as a block, with click targets relative to its top left:
+/// `(x, y, width, height, hit)`.
+#[derive(Debug, Default)]
+struct Panel {
+    lines: Vec<Vec<Span<'static>>>,
+    hits: Vec<(usize, usize, usize, usize, Hit)>,
+}
+
+/// Draw the portal into `buf`. Returns where the terminal cursor goes: the search
+/// in insert mode, or the text of an open prompt. Records what each click hits.
 pub fn render(
     portal: &mut Portal,
     look: &Look,
     area: Rect,
     buf: &mut Buffer,
 ) -> Option<(u16, u16)> {
+    portal.hits.clear();
     let w = usize::from(area.width);
     let h = usize::from(area.height);
     if w < 24 || h < 8 {
@@ -195,6 +217,7 @@ pub fn render(
         );
         return None;
     }
+    let (ax, ay) = (usize::from(area.x), usize::from(area.y));
     // A one-column margin inside the frame on both sides, as on the boards.
     let iw = w - 4;
     let border = Style::new();
@@ -221,7 +244,13 @@ pub fn render(
     // Header.
     let top = header(portal, look, w);
     buf.set_line(area.x, area.y, &Line::from(top), area.width);
-    put(1, tabs(portal, look, iw), buf);
+    let (tab_spans, tab_spots) = tabs(portal, look, iw);
+    for (m, x, tw) in tab_spots {
+        portal
+            .hits
+            .push((rect(ax + 2 + x, ay + 1, tw, 1), Hit::Tab(m)));
+    }
+    put(1, tab_spans, buf);
     rule(2, "├", "━", "┤", Look::fg(look.theme.border_focus), buf);
 
     // Search line.
@@ -237,26 +266,121 @@ pub fn render(
     } else {
         left.push(Span::raw(portal.query().to_owned()));
     }
-    let right = vec![Span::styled(
+    let mut right = Vec::new();
+    let chosen = portal.selection_len();
+    if chosen > 0 || portal.multi() {
+        right.push(Span::styled(
+            format!("{chosen} selected · "),
+            look.accent().add_modifier(Modifier::BOLD),
+        ));
+    }
+    right.push(Span::styled(
         format!("{} of {total} ", portal.shown()),
         look.muted(),
-    )];
+    ));
     put(3, spread(left, right, iw), buf);
     put(4, Vec::new(), buf);
 
     // Body.
     let body_top = 5;
-    let body_end = h - 3;
-    let lines = body(portal, look, iw);
-    for y in body_top..body_end {
-        let spans = lines.get(y - body_top).cloned().unwrap_or_default();
-        put(y, spans, buf);
+    let body_h = h - 3 - body_top;
+    let overlay = portal.overlay().cloned();
+    let card = matches!(overlay, Some(Overlay::Actions { .. } | Overlay::Confirm(_)));
+    let side = card && w >= SIDE_MIN;
+    let mut help_cursor = None;
+    let lines: Vec<Line_> = if let Some(Overlay::Help { query, cursor }) = &overlay {
+        let (l, at) = help_body(portal, look, query, *cursor, body_h, iw);
+        help_cursor = Some((
+            area.x + 2 + u16::try_from(at).unwrap_or(0),
+            area.y + u16::try_from(body_top).unwrap_or(0),
+        ));
+        l
+    } else {
+        let side_w = (iw / 3).clamp(30, 44);
+        let list_w = if side { iw - side_w - 3 } else { iw };
+        let bottom = if card && !side {
+            sheet(portal, look, overlay.as_ref(), list_w)
+        } else if portal.overlay().is_none() {
+            which_key(portal, look, list_w)
+        } else {
+            Panel::default()
+        };
+        let avail = body_h.saturating_sub(bottom.lines.len()).max(1);
+        let style = if side {
+            RowStyle::Slim
+        } else {
+            portal.row_style()
+        };
+        let mut list = body(portal, look, list_w, avail, style);
+        list.truncate(avail);
+        while list.len() < avail {
+            list.push((Vec::new(), None));
+        }
+        let panel = if side {
+            side_panel(portal, look, overlay.as_ref(), side_w)
+        } else {
+            Panel::default()
+        };
+        let px = ax + 2 + list_w + 3;
+        for &(x, y, hw, hh, hit) in &panel.hits {
+            portal
+                .hits
+                .push((rect(px + x, ay + body_top + y, hw, hh), hit));
+        }
+        let mut out = Vec::new();
+        for (i, (spans, hit)) in list.into_iter().enumerate() {
+            if !side {
+                out.push((spans, hit));
+                continue;
+            }
+            // List, a divider, the pane: the pane's hits are recorded here, the
+            // list's below with the rest.
+            let mut l = fit(spans, list_w);
+            let pad_n = list_w.saturating_sub(width(&l));
+            l.push(Span::raw(" ".repeat(pad_n)));
+            l.push(Span::styled(" │ ", look.muted()));
+            l.extend(fit(panel.lines.get(i).cloned().unwrap_or_default(), side_w));
+            if let Some(hit) = hit {
+                portal
+                    .hits
+                    .push((rect(ax + 2, ay + body_top + i, list_w, 1), hit));
+            }
+            out.push((l, None));
+        }
+        let base = body_top + out.len();
+        for &(x, y, hw, hh, hit) in &bottom.hits {
+            portal
+                .hits
+                .push((rect(ax + 2 + x, ay + base + y, hw, hh), hit));
+        }
+        out.extend(bottom.lines.into_iter().map(|l| (l, None)));
+        out
+    };
+    for y in 0..body_h {
+        let (spans, hit) = lines.get(y).cloned().unwrap_or_default();
+        if let Some(hit) = hit {
+            portal
+                .hits
+                .push((rect(ax + 2, ay + body_top + y, iw, 1), hit));
+        }
+        put(body_top + y, spans, buf);
     }
 
     rule(h - 3, "├", "─", "┤", border, buf);
-    put(h - 2, mode_line(portal, look), buf);
+    let (mode, prompt_x) = mode_line(portal, look, iw);
+    put(h - 2, mode, buf);
     rule(h - 1, "╰", "─", "╯", border, buf);
-    (portal.input() == InputMode::Insert).then_some((cursor_x, area.y + 3))
+    if let Some(x) = prompt_x {
+        return Some((
+            area.x + 2 + u16::try_from(x).unwrap_or(0),
+            area.y + u16::try_from(h - 2).unwrap_or(0),
+        ));
+    }
+    if help_cursor.is_some() {
+        return help_cursor;
+    }
+    (portal.input() == InputMode::Insert && portal.overlay().is_none())
+        .then_some((cursor_x, area.y + 3))
 }
 
 fn header(portal: &Portal, look: &Look, w: usize) -> Vec<Span<'static>> {
@@ -314,14 +438,21 @@ fn header(portal: &Portal, look: &Look, w: usize) -> Vec<Span<'static>> {
     fit(left, w)
 }
 
-fn tabs(portal: &Portal, look: &Look, iw: usize) -> Vec<Span<'static>> {
+/// The tabs, and where each one sits: `(mode, x, width)` within the line.
+fn tabs(
+    portal: &Portal,
+    look: &Look,
+    iw: usize,
+) -> (Vec<Span<'static>>, Vec<(Mode, usize, usize)>) {
     let e = portal.entries();
     let build = |words: bool| {
         let mut out = Vec::new();
+        let mut spots = Vec::new();
         for (i, m) in Mode::ALL.into_iter().enumerate() {
             if i > 0 {
                 out.push(Span::raw("  "));
             }
+            let x = width(&out);
             let label = match (words, m.icon_kind()) {
                 (false, Some(k)) => look.icons.kind(k).to_owned(),
                 _ => m.label().to_owned(),
@@ -334,68 +465,203 @@ fn tabs(portal: &Portal, look: &Look, iw: usize) -> Vec<Span<'static>> {
                 out.push(Span::styled(format!(" {label} "), look.muted()));
                 out.push(Span::raw(format!("{n} ")));
             }
+            spots.push((m, x, width(&out) - x));
         }
-        out
+        (out, spots)
     };
     let words = build(true);
-    if width(&words) <= iw {
+    if width(&words.0) <= iw {
         words
     } else {
         build(false)
     }
 }
 
-fn mode_line(portal: &Portal, look: &Look) -> Vec<Span<'static>> {
-    // Hints follow the mode (decision 39): in insert, `]` and `/` are typed.
-    let (name, color, hints): (&str, Color, &[(&str, &str)]) = match portal.input() {
-        InputMode::Insert => (
-            " INSERT ",
-            look.theme.status_done,
-            &[("esc", "normal"), ("C-u", "clear"), ("C-c", "close")],
-        ),
-        InputMode::Normal => (
-            " NORMAL ",
-            look.theme.border_focus,
-            &[("/", "search"), ("] [", "mode"), ("q", "close")],
-        ),
-    };
-    let mut out = vec![
-        Span::styled(
-            name,
-            Look::fg(color).add_modifier(Modifier::REVERSED | Modifier::BOLD),
-        ),
-        Span::raw(" "),
-    ];
-    for (k, what) in hints {
-        out.push(Span::raw("  "));
-        out.push(Span::styled((*k).to_owned(), look.muted()));
-        out.push(Span::raw(format!(" {what}")));
-    }
-    out
+fn badge(name: &str, color: Color) -> Span<'static> {
+    Span::styled(
+        name.to_owned(),
+        Look::fg(color).add_modifier(Modifier::REVERSED | Modifier::BOLD),
+    )
 }
 
-/// The body lines: first-run block, hosts-down banner, then the rows or the empty
-/// state.
-fn body(portal: &mut Portal, look: &Look, iw: usize) -> Vec<Vec<Span<'static>>> {
-    let mut out = getting_started(portal, look);
+fn hints(out: &mut Vec<Span<'static>>, look: &Look, pairs: &[(String, &str)]) {
+    for (k, what) in pairs {
+        out.push(Span::raw("  "));
+        out.push(Span::styled(k.clone(), look.muted()));
+        out.push(Span::raw(format!(" {what}")));
+    }
+}
+
+/// The mode line. Hints follow the mode (decisions 23 and 39): in insert, `]` and `/`
+/// are typed, so they are not offered. An open prompt is edited here, and the
+/// second value is where its cursor goes.
+fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Option<usize>) {
+    let map = portal.keymap();
+    let key = |ctx: Context, a: Action| map.hint(ctx, a);
+    let k = |s: &str| s.to_owned();
+    let mut out = Vec::new();
+    let mut pairs: Vec<(String, &str)> = Vec::new();
+    match portal.overlay() {
+        Some(Overlay::Prompt {
+            kind,
+            text,
+            targets,
+        }) => {
+            out.push(badge(&format!(" {} ", kind.label()), look.theme.accent));
+            out.push(Span::raw(" "));
+            if *kind != PromptKind::Command {
+                out.push(Span::styled(
+                    format!("{} › ", Portal::describe(targets)),
+                    look.muted(),
+                ));
+            }
+            out.push(Span::raw(text.clone()));
+            let x = width(&out);
+            let mut right = Vec::new();
+            hints(
+                &mut right,
+                look,
+                &[(k("enter"), "ok"), (k("esc"), "cancel")],
+            );
+            return (spread(out, right, iw), Some(x));
+        }
+        Some(Overlay::Actions { .. }) => {
+            out.push(badge(" ACTIONS ", look.theme.accent));
+            pairs.extend([
+                (k("j k"), "move"),
+                (k("enter"), "run"),
+                (k("letter"), "run it"),
+                (k("esc"), "back"),
+            ]);
+        }
+        Some(Overlay::Help { .. }) => {
+            out.push(badge(" KEYS ", look.theme.accent));
+            pairs.extend([
+                (k("type"), "filter"),
+                (k("↑ ↓"), "move"),
+                (k("enter"), "run"),
+                (k("esc"), "back"),
+            ]);
+        }
+        Some(Overlay::Confirm(_)) => {
+            out.push(badge(" KILL? ", look.theme.status_error));
+            pairs.extend([(k("y"), "kill"), (k("n"), "cancel")]);
+        }
+        None => {
+            let (pending, arg) = portal.pending();
+            match portal.input() {
+                InputMode::Insert => {
+                    out.push(badge(" INSERT ", look.theme.status_done));
+                    let ctx = Context::Insert;
+                    for (a, what) in [
+                        (Action::Normal, "normal"),
+                        (Action::Actions, "actions"),
+                        (Action::ClearQuery, "clear"),
+                        (Action::Quit, "close"),
+                    ] {
+                        if let Some(h) = key(ctx, a) {
+                            pairs.push((h, what));
+                        }
+                    }
+                }
+                InputMode::Normal | InputMode::Visual => {
+                    let visual = portal.input() == InputMode::Visual;
+                    if visual {
+                        out.push(badge(" VISUAL ", look.theme.accent));
+                    } else {
+                        out.push(badge(" NORMAL ", look.theme.border_focus));
+                    }
+                    if !pending.is_empty() || arg.is_some() {
+                        let mut typed = crate::keys::format_keys(pending);
+                        if let Some(a) = arg {
+                            typed =
+                                format!("{} …", map.hint(Context::Normal, a).unwrap_or_default());
+                        }
+                        out.push(Span::raw(" "));
+                        out.push(Span::styled(
+                            typed,
+                            look.accent().add_modifier(Modifier::BOLD),
+                        ));
+                        pairs.push((k("esc"), "cancel"));
+                    } else if visual {
+                        let ctx = Context::Normal;
+                        for (a, what) in [
+                            (Action::Toggle, "keep"),
+                            (Action::Actions, "act on range"),
+                            (Action::Back, "cancel"),
+                        ] {
+                            if let Some(h) = key(ctx, a) {
+                                pairs.push((h, what));
+                            }
+                        }
+                    } else {
+                        let ctx = Context::Normal;
+                        if let Some(h) = key(ctx, Action::Search) {
+                            pairs.push((h, "search"));
+                        }
+                        if let (Some(n), Some(p)) =
+                            (key(ctx, Action::NextMode), key(ctx, Action::PrevMode))
+                        {
+                            pairs.push((format!("{n} {p}"), "mode"));
+                        }
+                        for (a, what) in [
+                            (Action::Actions, "actions"),
+                            (Action::Visual, "select"),
+                            (Action::Help, "keys"),
+                            (Action::Quit, "close"),
+                        ] {
+                            if let Some(h) = key(ctx, a) {
+                                pairs.push((h, what));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.push(Span::raw(" "));
+    hints(&mut out, look, &pairs);
+    let right = portal
+        .flash()
+        .map(|f| vec![Span::styled(format!("{f} "), look.accent())])
+        .unwrap_or_default();
+    if right.is_empty() {
+        (out, None)
+    } else {
+        // The message wins over the hints: it says what just happened.
+        (spread(out, right, iw), None)
+    }
+}
+
+/// The body lines: first-run block, hosts-down banner, then the rows from the one
+/// at the top of the window, or the empty state. Scrolls to keep the cursor's row
+/// in the `avail` lines.
+fn body(portal: &mut Portal, look: &Look, iw: usize, avail: usize, style: RowStyle) -> Vec<Line_> {
+    let mut out: Vec<Line_> = getting_started(portal, look)
+        .into_iter()
+        .map(|l| (l, None))
+        .collect();
     let down: Vec<String> = portal
         .entries()
         .hosts_with(HostStatus::Down)
         .map(|h| h.id.to_string())
         .collect();
     if !down.is_empty() {
-        out.push(vec![
-            Span::raw("  "),
-            Span::styled(
-                format!(
-                    "{} {} unreachable · showing cache",
-                    look.icons.state(State::Error),
-                    plural(down.len(), "host", "hosts")
+        out.push((
+            vec![
+                Span::raw("  "),
+                Span::styled(
+                    format!(
+                        "{} {} unreachable · showing cache",
+                        look.icons.state(State::Error),
+                        plural(down.len(), "host", "hosts")
+                    ),
+                    look.state(State::Error),
                 ),
-                look.state(State::Error),
-            ),
-        ]);
-        out.push(Vec::new());
+            ],
+            None,
+        ));
+        out.push((Vec::new(), None));
     }
     let loading: Vec<String> = portal
         .entries()
@@ -404,37 +670,60 @@ fn body(portal: &mut Portal, look: &Look, iw: usize) -> Vec<Vec<Span<'static>>> 
         .collect();
 
     if portal.shown() == 0 {
-        out.extend(empty_state(portal, look, &loading));
+        out.extend(
+            empty_state(portal, look, &loading)
+                .into_iter()
+                .map(|l| (l, None)),
+        );
         return out;
     }
 
-    let style = portal.row_style();
     let rows: Vec<Entry> = portal.visible().cloned().collect();
+    let cursor = portal.cursor();
+    let mut drawn: Vec<Vec<Vec<Span<'static>>>> = Vec::with_capacity(rows.len());
     for (i, e) in rows.iter().enumerate() {
         let matches = portal.name_matches(&e.name, &e.haystack());
-        let sel = i == 0;
-        let lines = match style {
+        let sel = Sel {
+            cursor: i == cursor,
+            chosen: portal.is_selected(i),
+        };
+        let mut lines = match style {
             RowStyle::Slim => vec![slim(e, &matches, sel, portal.now(), look, iw)],
             RowStyle::Rich => rich(e, &matches, sel, portal.now(), look, iw),
         };
-        let n = lines.len();
-        for l in lines {
-            out.push(if sel { select(l, look, iw) } else { l });
+        if sel.cursor {
+            lines = lines.into_iter().map(|l| select(l, look, iw)).collect();
         }
-        if style == RowStyle::Rich && n > 0 {
-            out.push(Vec::new());
+        if style == RowStyle::Rich {
+            lines.push(Vec::new());
+        }
+        drawn.push(lines);
+    }
+    // Keep the cursor's row in the window.
+    let room = avail.saturating_sub(out.len()).max(1);
+    let mut top = portal.top.min(cursor);
+    while top < cursor && drawn[top..=cursor].iter().map(Vec::len).sum::<usize>() > room {
+        top += 1;
+    }
+    portal.top = top;
+    for (i, lines) in drawn.into_iter().enumerate().skip(top) {
+        for l in lines {
+            out.push((l, Some(Hit::Row(i))));
         }
     }
     if !loading.is_empty() {
         if style == RowStyle::Slim {
-            out.push(Vec::new());
+            out.push((Vec::new(), None));
         }
         for h in loading {
-            out.push(vec![
-                Span::raw("   "),
-                Span::styled(look.icons.state(State::Working), look.state(State::Working)),
-                Span::styled(format!(" {h}: loading…"), look.muted()),
-            ]);
+            out.push((
+                vec![
+                    Span::raw("   "),
+                    Span::styled(look.icons.state(State::Working), look.state(State::Working)),
+                    Span::styled(format!(" {h}: loading…"), look.muted()),
+                ],
+                None,
+            ));
         }
     }
     out
@@ -452,16 +741,320 @@ fn select(mut l: Vec<Span<'static>>, look: &Look, iw: usize) -> Vec<Span<'static
         .collect()
 }
 
-fn bar(sel: bool, look: &Look) -> Span<'static> {
-    if sel {
-        Span::styled("▌", look.accent())
+/// How a row is marked: the cursor's row, and rows in the selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Sel {
+    cursor: bool,
+    chosen: bool,
+}
+
+/// The first column: `▌` on the cursor's row, `●` on selected rows (no state glyph
+/// uses either).
+fn bar(sel: Sel, look: &Look) -> Span<'static> {
+    let check = if look.icons == IconSet::Ascii {
+        "*"
     } else {
-        Span::raw(" ")
+        "●"
+    };
+    match (sel.cursor, sel.chosen) {
+        (_, true) => Span::styled(check, look.accent().add_modifier(Modifier::BOLD)),
+        (true, false) => Span::styled("▌", look.accent()),
+        (false, false) => Span::raw(" "),
     }
 }
 
+/// The `C-k` menu or the kill card, in the preview's place (decision 32).
+fn side_panel(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> Panel {
+    let mut p = Panel::default();
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    match overlay {
+        Some(Overlay::Actions { cursor }) => {
+            p.lines.push(vec![
+                Span::styled("ACTIONS", bold),
+                Span::styled(
+                    format!(" · {}", Portal::describe(&portal.targets())),
+                    look.muted(),
+                ),
+            ]);
+            p.lines.push(Vec::new());
+            for (i, (key, _, label)) in MENU.iter().enumerate() {
+                let mut l = vec![
+                    bar(
+                        Sel {
+                            cursor: i == *cursor,
+                            chosen: false,
+                        },
+                        look,
+                    ),
+                    Span::styled(
+                        format!(" {key}  "),
+                        look.accent().add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw((*label).to_owned()),
+                ];
+                if i == *cursor {
+                    l = select(l, look, w);
+                }
+                p.hits.push((0, p.lines.len(), w, 1, Hit::Menu(i)));
+                p.lines.push(l);
+            }
+        }
+        Some(Overlay::Confirm(targets)) => {
+            p.lines.push(vec![Span::styled(
+                format!("Kill {}?", Portal::describe(targets)),
+                look.state(State::Error).add_modifier(Modifier::BOLD),
+            )]);
+            p.lines.push(Vec::new());
+            for t in targets.iter().take(6) {
+                p.lines.push(vec![Span::raw(format!("  {}", t.name))]);
+            }
+            p.lines.push(Vec::new());
+            p.lines.push(vec![Span::styled(
+                "Its panes and agents stop.",
+                look.muted(),
+            )]);
+            p.lines.push(Vec::new());
+            let y = p.lines.len();
+            let (line, spots) = buttons(
+                look,
+                &[
+                    ("y", "kill", Hit::Confirm(true)),
+                    ("n", "cancel", Hit::Confirm(false)),
+                ],
+                12,
+            );
+            for (x, bw, hit) in spots {
+                p.hits.push((x, y, bw, 1, hit));
+            }
+            p.lines.push(line);
+        }
+        _ => {}
+    }
+    p
+}
+
+/// Padded buttons with a blank cell between them: the line, and each button's
+/// `(x, width, hit)`.
+fn buttons(
+    look: &Look,
+    items: &[(&str, &str, Hit)],
+    bw: usize,
+) -> (Vec<Span<'static>>, Vec<(usize, usize, Hit)>) {
+    let mut out = Vec::new();
+    let mut spots = Vec::new();
+    for (i, (key, label, hit)) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(Span::raw(" "));
+        }
+        let x = width(&out);
+        let text = pad(&format!(" {key}  {label}"), bw);
+        out.push(Span::styled(text, look.selected()));
+        spots.push((x, bw, *hit));
+    }
+    (out, spots)
+}
+
+/// The `C-k` menu or the kill card as a bottom sheet, below 80 columns (decision 32).
+/// Buttons are two lines tall with a blank cell between them, so a tap on the
+/// phone lands on one (decision 37).
+fn sheet(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> Panel {
+    let mut p = Panel::default();
+    let title = match overlay {
+        Some(Overlay::Confirm(t)) => format!(" kill {}? ", Portal::describe(t)),
+        _ => format!(" actions · {} ", Portal::describe(&portal.targets())),
+    };
+    let tw = title.width();
+    p.lines.push(vec![
+        Span::styled("── ".to_owned(), look.muted()),
+        Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
+        Span::styled("─".repeat(w.saturating_sub(tw + 3)), look.muted()),
+    ]);
+    let items: Vec<(String, &str, Hit, bool)> = match overlay {
+        Some(Overlay::Actions { cursor }) => MENU
+            .iter()
+            .enumerate()
+            .map(|(i, (k, _, label))| (k.to_string(), *label, Hit::Menu(i), i == *cursor))
+            .collect(),
+        Some(Overlay::Confirm(_)) => vec![
+            ("y".to_owned(), "kill", Hit::Confirm(true), false),
+            ("n".to_owned(), "cancel", Hit::Confirm(false), false),
+        ],
+        _ => Vec::new(),
+    };
+    let per = if w >= 60 { 3 } else { 2 };
+    let bw = (w.saturating_sub(per - 1)) / per;
+    for row in items.chunks(per) {
+        let y = p.lines.len();
+        let mut line = Vec::new();
+        for (i, (key, label, hit, on)) in row.iter().enumerate() {
+            if i > 0 {
+                line.push(Span::raw(" "));
+            }
+            let x = width(&line);
+            let style = if *on {
+                look.selected().add_modifier(Modifier::BOLD)
+            } else {
+                look.selected()
+            };
+            line.push(Span::styled(pad(&format!(" {key}  {label}"), bw), style));
+            p.hits.push((x, y, bw, 2, *hit));
+        }
+        p.lines.push(line);
+        p.lines.push(Vec::new());
+    }
+    p
+}
+
+/// which-key: what can follow the keys pressed so far (decision 23).
+fn which_key(portal: &Portal, look: &Look, w: usize) -> Panel {
+    let mut p = Panel::default();
+    let (pending, arg) = portal.pending();
+    let cells: Vec<(String, String)> = match arg {
+        Some(Action::MarkAs) => {
+            let mut v = vec![("a-z".to_owned(), "bookmark on that letter".to_owned())];
+            v.extend(portal.entries().rows.iter().filter_map(|e| {
+                e.mark
+                    .map(|m| (m.to_string(), format!("taken: {}", e.name)))
+            }));
+            v
+        }
+        Some(_) => {
+            let mut v: Vec<(String, String)> = portal
+                .entries()
+                .rows
+                .iter()
+                .filter_map(|e| e.mark.map(|m| (m.to_string(), e.name.clone())))
+                .collect();
+            v.sort();
+            if v.is_empty() {
+                v.push(("".to_owned(), "no bookmarks yet".to_owned()));
+            }
+            v
+        }
+        None if !pending.is_empty() => portal
+            .continuations()
+            .into_iter()
+            .map(|(k, a)| (k, a.what().to_owned()))
+            .collect(),
+        None => return p,
+    };
+    let title = match arg {
+        Some(a) => format!(
+            " {} … ",
+            portal.keymap().hint(Context::Normal, a).unwrap_or_default()
+        ),
+        None => format!(" {} … ", crate::keys::format_keys(pending)),
+    };
+    p.lines.push(vec![
+        Span::styled("── ".to_owned(), look.muted()),
+        Span::styled(title.clone(), look.accent().add_modifier(Modifier::BOLD)),
+        Span::styled(
+            "─".repeat(w.saturating_sub(title.width() + 3)),
+            look.muted(),
+        ),
+    ]);
+    let cw = 26.min(w);
+    let per = (w / cw).max(1);
+    for row in cells.chunks(per) {
+        let mut line = Vec::new();
+        for (k, what) in row {
+            let cell = vec![
+                Span::styled(
+                    format!(" {}", pad(k, 4)),
+                    look.accent().add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(what.clone()),
+            ];
+            let mut cell = fit(cell, cw - 1);
+            let n = cw.saturating_sub(width(&cell));
+            cell.push(Span::raw(" ".repeat(n)));
+            line.extend(cell);
+        }
+        p.lines.push(line);
+    }
+    p
+}
+
+/// The `?` menu (decision 23): a filter line, then every key grouped, scrolled to
+/// keep the highlighted entry in view. Returns the lines and where the filter's
+/// cursor goes.
+fn help_body(
+    portal: &Portal,
+    look: &Look,
+    query: &str,
+    cursor: usize,
+    h: usize,
+    w: usize,
+) -> (Vec<Line_>, usize) {
+    let items = portal.help_shown();
+    let total = portal.help_items().len();
+    let mut out: Vec<Line_> = Vec::new();
+    let head = vec![
+        Span::styled(" KEYS ", Style::new().add_modifier(Modifier::BOLD)),
+        Span::styled(" / ", look.accent().add_modifier(Modifier::BOLD)),
+        if query.is_empty() {
+            Span::styled("type to filter…", look.muted())
+        } else {
+            Span::raw(query.to_owned())
+        },
+        Span::styled(format!("   {} of {total}", items.len()), look.muted()),
+    ];
+    let at = " KEYS  / ".width() + query.width();
+    out.push((head, None));
+    out.push((Vec::new(), None));
+    let mut lines: Vec<Line_> = Vec::new();
+    let mut cursor_line = 0;
+    let mut group = String::new();
+    for (i, item) in items.iter().enumerate() {
+        if item.group != group {
+            group.clone_from(&item.group);
+            if !lines.is_empty() {
+                lines.push((Vec::new(), None));
+            }
+            lines.push((
+                vec![Span::styled(
+                    format!("  {}", group.to_uppercase()),
+                    look.muted().add_modifier(Modifier::BOLD),
+                )],
+                None,
+            ));
+        }
+        if i == cursor {
+            cursor_line = lines.len();
+        }
+        let mut l = vec![
+            bar(
+                Sel {
+                    cursor: i == cursor,
+                    chosen: false,
+                },
+                look,
+            ),
+            Span::styled(format!("   {}", pad(&item.keys, 16)), look.accent()),
+            Span::raw(format!(" {}", item.what)),
+        ];
+        if i == cursor {
+            l = select(l, look, w);
+        }
+        lines.push((l, Some(Hit::Help(i))));
+    }
+    if items.is_empty() {
+        lines.push((
+            vec![Span::styled(
+                format!("   No key matches \"{query}\""),
+                look.muted(),
+            )],
+            None,
+        ));
+    }
+    let room = h.saturating_sub(out.len()).max(1);
+    let skip = (cursor_line + 1).saturating_sub(room);
+    out.extend(lines.into_iter().skip(skip));
+    (out, at)
+}
+
 /// The left part both row styles share: selection bar, mark, state, kind, name.
-fn lead(e: &Entry, matches: &[usize], sel: bool, look: &Look) -> Vec<Span<'static>> {
+fn lead(e: &Entry, matches: &[usize], sel: Sel, look: &Look) -> Vec<Span<'static>> {
     let dim = e.cached();
     let mut out = vec![bar(sel, look)];
     out.push(match e.mark {
@@ -506,7 +1099,7 @@ fn agents_badge(e: &Entry) -> Option<String> {
 fn slim(
     e: &Entry,
     matches: &[usize],
-    sel: bool,
+    sel: Sel,
     now: i64,
     look: &Look,
     iw: usize,
@@ -541,7 +1134,7 @@ fn slim(
 fn rich(
     e: &Entry,
     matches: &[usize],
-    sel: bool,
+    sel: Sel,
     now: i64,
     look: &Look,
     iw: usize,

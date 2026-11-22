@@ -14,7 +14,7 @@ use tde_core::{
 
 use super::*;
 use crate::entry::Entries;
-use crate::portal::Key;
+use crate::keys::Key;
 use crate::rank::MemoryFrecency;
 
 fn personal() -> Portal {
@@ -407,4 +407,181 @@ fn a_tiny_window_does_not_panic() {
     let mut p = personal();
     let s = draw(&mut p, 10, 3);
     assert!(s[0].starts_with("tde: windo"));
+}
+
+/// Where `needle` starts on screen, as a cell position.
+fn spot(screen: &[String], needle: &str) -> (u16, u16) {
+    let (y, line) = line_with(screen, needle);
+    let byte = line.find(needle).expect("found");
+    let x = line[..byte].chars().count();
+    (u16::try_from(x).expect("x"), u16::try_from(y).expect("y"))
+}
+
+#[test]
+fn actions_menu_takes_the_preview_place_at_80_columns_and_wider() {
+    let mut p = personal();
+    p.handle(Key::Ctrl('k'));
+    for w in [80, 120, 180] {
+        let s = draw(&mut p, w, 30);
+        let (_, head) = line_with(&s, "ACTIONS · api-refactor");
+        // The list stays on the left, in slim rows (the word sits on the row).
+        assert!(head.contains("│ ACTIONS"), "{w}: {head}");
+        let (_, row) = line_with(&s, "◆ api-refac");
+        assert!(row.contains("blocked"), "{w}: {row}");
+        for (k, _, label) in MENU {
+            line_with(&s, &format!("{k}  {label}"));
+        }
+        let (_, mode) = line_with(&s, "j k move");
+        assert!(mode.contains("esc back"), "{w}");
+    }
+}
+
+#[test]
+fn actions_menu_is_a_bottom_sheet_on_the_phone_with_the_row_still_visible() {
+    let mut p = personal();
+    p.handle(Key::Ctrl('k'));
+    let s = draw(&mut p, 50, 40);
+    let (title, _) = line_with(&s, "actions · api-refactor");
+    let (row, _) = line_with(&s, "▌r ? ◆ api-refactor");
+    assert!(row < title, "the selected row stays above the sheet");
+    // Two buttons a row, a blank line under each row.
+    let (y, line) = line_with(&s, "s  switch");
+    assert!(line.contains("n  new session"), "{line}");
+    assert!(s[y + 1].trim_matches(['│', ' ']).is_empty(), "{}", s[y + 1]);
+}
+
+#[test]
+fn menu_items_and_sheet_buttons_are_clickable() {
+    let mut p = personal();
+    p.handle(Key::Ctrl('k'));
+    let s = draw(&mut p, 120, 30);
+    let (x, y) = spot(&s, "x  kill");
+    p.click(x, y, false);
+    assert!(
+        matches!(p.overlay(), Some(Overlay::Confirm(_))),
+        "{:?}",
+        p.overlay()
+    );
+    // The kill card's buttons, then the sheet's two-line buttons.
+    let s = draw(&mut p, 50, 30);
+    let (x, y) = spot(&s, "n  cancel");
+    p.click(x, y + 1, false);
+    assert_eq!(p.overlay(), None, "the line under a button is part of it");
+    p.handle(Key::Ctrl('k'));
+    let s = draw(&mut p, 50, 40);
+    let (x, y) = spot(&s, "r  rename");
+    p.click(x + 3, y, false);
+    assert!(matches!(p.overlay(), Some(Overlay::Prompt { .. })));
+}
+
+#[test]
+fn tabs_and_rows_are_clickable() {
+    let mut p = personal();
+    let s = draw(&mut p, 120, 30);
+    let (x, y) = spot(&s, "Projects");
+    p.click(x, y, false);
+    assert_eq!(p.mode(), Mode::Projects);
+    let s = draw(&mut p, 120, 30);
+    let (x, y) = spot(&s, "notes");
+    p.click(x, y, false);
+    assert_eq!(
+        p.visible().nth(p.cursor()).map(|e| e.name.as_str()),
+        Some("notes")
+    );
+    let s = draw(&mut p, 120, 30);
+    let (_, line) = line_with(&s, "notes");
+    assert!(line.contains('▌'), "the clicked row is selected: {line}");
+}
+
+#[test]
+fn which_key_lists_what_follows_a_pending_key() {
+    let mut p = personal();
+    p.handle(Key::Esc);
+    p.handle(Key::Char('g'));
+    let s = draw(&mut p, 80, 24);
+    line_with(&s, "g … ");
+    line_with(&s, "g   first row");
+    let (_, mode) = line_with(&s, "NORMAL");
+    assert!(mode.contains("esc cancel"), "{mode}");
+    p.handle(Key::Esc);
+    // `'` lists the marks to jump to.
+    p.handle(Key::Char('\''));
+    let s = draw(&mut p, 80, 24);
+    line_with(&s, "r   api-refactor");
+    p.handle(Key::Esc);
+    let s = draw(&mut p, 80, 24);
+    assert!(
+        !s.iter().any(|l| l.contains("first row")),
+        "hints go with the key"
+    );
+}
+
+#[test]
+fn help_menu_lists_keys_by_group_and_filters() {
+    let mut p = personal().with_mux_keys(vec![tde_core::MuxKey {
+        mux: "tmux".to_owned(),
+        keys: "C-b c".to_owned(),
+        action: "new-window".to_owned(),
+    }]);
+    p.handle(Key::Esc);
+    p.handle(Key::Char('?'));
+    let s = draw(&mut p, 80, 24);
+    line_with(&s, "TDE · ACTIONS");
+    line_with(&s, "type to filter…");
+    for c in "window".chars() {
+        p.handle(Key::Char(c));
+    }
+    let s = draw(&mut p, 80, 24);
+    line_with(&s, "TMUX");
+    line_with(&s, "C-b c");
+    line_with(&s, "1 of");
+}
+
+#[test]
+fn visual_and_selected_rows_are_marked_and_counted() {
+    let mut p = personal();
+    p.handle(Key::Esc);
+    p.handle(Key::Char('v'));
+    p.handle(Key::Char('j'));
+    let s = draw(&mut p, 80, 24);
+    line_with(&s, "2 selected");
+    let (_, mode) = line_with(&s, "VISUAL");
+    assert!(mode.contains("space keep"), "{mode}");
+    // Both rows carry the mark on every line of the row.
+    line_with(&s, "│ ●r ? ◆ api-refactor");
+    line_with(&s, "│ ●a   ▣ api");
+    assert!(!s.iter().any(|l| l.starts_with("│ ●d")), "{}", s.join("\n"));
+}
+
+#[test]
+fn the_cursor_row_scrolls_into_view() {
+    let mut p = personal();
+    p.handle(Key::Esc);
+    p.handle(Key::Char('G'));
+    let s = draw(&mut p, 50, 20);
+    let last = p.visible().last().map(|e| e.name.clone()).expect("rows");
+    let (_, line) = line_with(&s, &last);
+    assert!(line.contains('▌'), "{}", s.join("\n"));
+    p.handle(Key::Char('g'));
+    p.handle(Key::Char('g'));
+    let s = draw(&mut p, 50, 20);
+    line_with(&s, "▌r ? ◆ api-refactor");
+}
+
+#[test]
+fn prompts_edit_in_the_mode_line_with_the_cursor_there() {
+    let mut p = personal();
+    p.handle(Key::Esc);
+    p.handle(Key::Char(':'));
+    for c in "mode".chars() {
+        p.handle(Key::Char(c));
+    }
+    let look = Look::new(Theme::default(), IconSet::Unicode);
+    let mut t = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+    let mut at = None;
+    t.draw(|f| at = render(&mut p, &look, f.area(), f.buffer_mut()))
+        .expect("draw");
+    let s = lines(t.backend().buffer());
+    let (y, line) = line_with(&s, " :  mode");
+    assert_eq!(at.map(|(_, y)| usize::from(y)), Some(y), "{line}");
 }

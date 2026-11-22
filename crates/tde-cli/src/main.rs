@@ -13,12 +13,18 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use tde_adapters::fake::{FAKE_NOW, mockup_visits};
 use tde_adapters::{Adapter, Fake, LocalHost, SystemRunner};
+use tde_core::config::resolve_config_path;
 use tde_core::theme::Layer;
 use tde_core::{
-    Config, Detail, EntityKind, Graph, IconSet, Item, Palette, Profile, ProfileFilter, State, Theme,
+    Config, Detail, EntityKind, Graph, IconSet, Item, MuxActions, Palette, Profile, ProfileFilter,
+    State, Target, Theme,
 };
 use tde_proto::Snapshot;
-use tde_tui::{Entries, Look, MemoryFrecency, Mode, Portal};
+use tde_tui::keys::{Context as KeyContext, parse_keys};
+use tde_tui::{
+    Action, Entries, Keymap, Look, MemoryFrecency, Mode, NoMux, Options, Portal, RecordingMux,
+    bindfiles,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -50,7 +56,7 @@ enum Command {
     /// Manage bookmarks.
     Bookmark,
     /// Show key bindings and check them for collisions.
-    Keys,
+    Keys(KeysArgs),
     /// Show the theme, or lint it with --check.
     Theme(ThemeArgs),
     /// Print every local item: hosts, projects, sessions, agents, bookmarks.
@@ -58,6 +64,40 @@ enum Command {
     /// Inspect the config file.
     #[command(subcommand)]
     Config(ConfigCommand),
+}
+
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+struct KeysArgs {
+    /// List tde keys that the multiplexer takes first: its prefix, or keys bound
+    /// with no prefix in keys.lua or .tmux.conf. Exits 1 on a collision.
+    #[arg(long)]
+    check: bool,
+    /// Rex keys.lua to check. Defaults to keys.rex in the config.
+    #[arg(long, value_name = "PATH", requires = "check")]
+    rex: Option<PathBuf>,
+    /// tmux .tmux.conf to check. Defaults to keys.tmux in the config.
+    #[arg(long, value_name = "PATH", requires = "check")]
+    tmux: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<KeysCommand>,
+}
+
+#[derive(Debug, Subcommand)]
+enum KeysCommand {
+    /// Print the bind lines that open tde from the multiplexer, for dotfiles to
+    /// keep. tde never writes them.
+    Export {
+        /// The multiplexer.
+        #[arg(value_enum)]
+        mux: MuxArg,
+    },
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum MuxArg {
+    Rex,
+    Tmux,
 }
 
 #[derive(Debug, Args)]
@@ -98,6 +138,12 @@ struct PortalArgs {
     /// The mode to open in.
     #[arg(long, value_enum, default_value = "all")]
     mode: ModeArg,
+    /// Select several rows (`v`, `space`); Enter prints the selection and closes.
+    #[arg(long)]
+    multi: bool,
+    /// With --multi, print the selection as JSON.
+    #[arg(long, requires = "multi")]
+    json: bool,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -178,7 +224,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Setup => not_implemented("setup"),
         Command::Host => not_implemented("host"),
         Command::Bookmark => not_implemented("bookmark"),
-        Command::Keys => not_implemented("keys"),
+        Command::Keys(ref args) => keys(&config_path()?, args),
         Command::Snapshot(ref args) => snapshot(args),
         Command::Theme(ref args) => theme(&config_path()?, args),
         Command::Config(ConfigCommand::Schema) => {
@@ -240,11 +286,170 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         .profile
         .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
     let graph = Graph::build(items)?.view(filter);
+    let keymap = Keymap::from_config(&config.keys)
+        .with_context(|| format!("{}: keys", config_path.display()))?;
+    let mut fake_mux = RecordingMux::sample();
+    let mut no_mux = NoMux;
+    let mux: &mut dyn MuxActions = if args.fake {
+        &mut fake_mux
+    } else {
+        // The mux adapters (story tde-mux-adapters) plug in here.
+        &mut no_mux
+    };
     let portal = Portal::new(Entries::build(&graph), now)
         .with_frecency(frecency)
-        .with_mode(args.mode.into());
-    tde_tui::run(portal, &look).context("portal")?;
+        .with_mode(args.mode.into())
+        .with_keymap(keymap)
+        .with_multi(args.multi)
+        .with_mux_keys(mux.keys());
+    let opts = Options {
+        mouse: config.mouse.on(),
+        fake: args.fake,
+    };
+    let exit = tde_tui::run(portal, &look, mux, opts).context("portal")?;
+    if let Some(targets) = exit.accepted {
+        emit(&render_selection(&targets, args.json)?)?;
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+/// `--multi` output: JSON objects with `--json`, else one id per line.
+fn render_selection(targets: &[Target], json: bool) -> Result<String> {
+    if json {
+        let rows: Vec<serde_json::Value> = targets
+            .iter()
+            .map(|t| serde_json::json!({ "id": t.id.to_string(), "name": t.name, "path": t.path }))
+            .collect();
+        return Ok(format!("{}\n", serde_json::to_string_pretty(&rows)?));
+    }
+    Ok(targets.iter().map(|t| format!("{}\n", t.id)).collect())
+}
+
+fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
+    let config = Config::load_from(config_path)?;
+    let keymap = Keymap::from_config(&config.keys)
+        .with_context(|| format!("{}: keys", config_path.display()))?;
+    if let Some(KeysCommand::Export { mux }) = &args.command {
+        let launch = config
+            .keys
+            .launch
+            .iter()
+            .map(|k| parse_keys(k).with_context(|| format!("keys.launch: {k}")))
+            .collect::<Result<Vec<_>>>()?;
+        emit(&match mux {
+            MuxArg::Tmux => bindfiles::export_tmux(&launch),
+            MuxArg::Rex => bindfiles::export_rex(keymap.prefix(), &launch),
+        })?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if args.check {
+        return check_keys(config_path, &config, &keymap, args);
+    }
+    emit(&render_keys(&keymap))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Every action with its normal and insert keys.
+fn render_keys(keymap: &Keymap) -> String {
+    let mut out = format!(
+        "{:<20} {:<18} {:<18} {}\n",
+        "ACTION", "NORMAL", "INSERT", "WHAT"
+    );
+    for a in Action::ALL {
+        let n = keymap.keys_for(KeyContext::Normal, *a).join("  ");
+        let i = keymap.keys_for(KeyContext::Insert, *a).join("  ");
+        let _ = writeln!(out, "{:<20} {:<18} {:<18} {}", a.name(), n, i, a.what());
+    }
+    let _ = writeln!(
+        out,
+        "\nprefix {} is never bound. In insert mode, unbound characters are typed.",
+        tde_tui::keys::format_keys(keymap.prefix())
+    );
+    out
+}
+
+fn check_keys(
+    config_path: &Path,
+    config: &Config,
+    keymap: &Keymap,
+    args: &KeysArgs,
+) -> Result<ExitCode> {
+    let from_config =
+        |v: &Option<String>| v.as_deref().map(|p| resolve_config_path(p, config_path));
+    let files: Vec<(&str, PathBuf)> = [
+        (
+            "rex",
+            args.rex.clone().or_else(|| from_config(&config.keys.rex)),
+        ),
+        (
+            "tmux",
+            args.tmux.clone().or_else(|| from_config(&config.keys.tmux)),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(m, p)| p.map(|p| (m, p)))
+    .collect();
+    if files.is_empty() {
+        anyhow::bail!(
+            "keys --check: no bind files; pass --rex or --tmux, or set keys.rex or keys.tmux"
+        );
+    }
+    let mut out = String::new();
+    let mut found = 0;
+    for (mux, path) in files {
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let binds = if mux == "rex" {
+            bindfiles::parse_rex(&text)
+        } else {
+            bindfiles::parse_tmux(&text)
+        };
+        let shown = path.display().to_string();
+        let hits = bindfiles::collisions(keymap, &binds);
+        found += bindfiles::describe(&hits, &shown).len();
+
+        let _ = writeln!(
+            out,
+            "{mux}: {} ({} with no prefix, prefix {})",
+            shown,
+            plural_keys(binds.root.len()),
+            binds
+                .prefix
+                .iter()
+                .map(|k| bindfiles::to_tmux(*k))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        for line in bindfiles::describe(&hits, &shown) {
+            let _ = writeln!(out, "  {line}");
+        }
+        for (line, text) in &binds.skipped {
+            let _ = writeln!(out, "  not checked ({shown}:{line}): {text}");
+        }
+    }
+    if found == 0 {
+        out.push_str("no collisions\n");
+    } else {
+        let _ = writeln!(
+            out,
+            "{found} collision{}",
+            if found == 1 { "" } else { "s" }
+        );
+    }
+    emit(&out)?;
+    Ok(if found == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn plural_keys(n: usize) -> String {
+    if n == 1 {
+        "1 key".to_owned()
+    } else {
+        format!("{n} keys")
+    }
 }
 
 fn snapshot(args: &SnapshotArgs) -> Result<ExitCode> {

@@ -87,6 +87,83 @@
         }
       ]
     },
+    "KeyPreset": {
+      "description": "The keymap a surface starts from.",
+      "oneOf": [
+        {
+          "const": "vi",
+          "description": "vi keys (decision 20): opens in search, `Esc` for normal mode, `j`/`k`/`gg`/`G`,\n`]`/`[` for modes, `v` and `space` to select, letter actions.",
+          "type": "string"
+        },
+        {
+          "const": "fzf",
+          "description": "The vi keys plus fzf's: `Tab`/`S-Tab` toggle the selection, `C-a` All,\n`C-s` Sessions, `C-g` Agents, `C-x` Projects, `C-o` Bookmarks, `C-]` cycle.",
+          "type": "string"
+        }
+      ]
+    },
+    "KeysConfig": {
+      "additionalProperties": false,
+      "description": "`keys:` in the config file.",
+      "properties": {
+        "insert": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Insert-mode (search) keys added over the preset, in the same form. Plain\ncharacters are always typed into the query in insert mode.",
+          "type": "object"
+        },
+        "launch": {
+          "default": [
+            "C-s",
+            "S"
+          ],
+          "description": "Keys after the prefix that open the portal, for `tde keys export`\n(decision 27). Default `C-s` and `S`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "normal": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Normal-mode keys added over the preset: a key spec to an action name, for\nexample `x: tde:kill` or `\"d d\": tde:kill`. `none` unbinds the key. Run\n`tde keys` for the action names.",
+          "type": "object"
+        },
+        "prefix": {
+          "default": "C-b",
+          "description": "The multiplexer prefix, which tde never binds (decision 20). Write it as tde\nwrites keys: `C-b`, `C-a`, `M-space`.",
+          "type": "string"
+        },
+        "preset": {
+          "$ref": "#/$defs/KeyPreset",
+          "default": "vi",
+          "description": "The keymap to start from: `vi` (the default) or `fzf`."
+        },
+        "rex": {
+          "description": "Rex's `keys.lua`, for `tde keys --check`. Relative to the config file's\ndirectory; `~` is the home directory. Read only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tmux": {
+          "description": "tmux's `.tmux.conf`, for `tde keys --check`. Same rules as `rex`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Mouse": {
+      "description": "`mouse:` in the config file: mouse and touch support, on by default (decision 37).\nThe keyboard always works; this only stops tde capturing the mouse, so the\nterminal keeps plain text selection.",
+      "type": "boolean"
+    },
     "StatusColors": {
       "additionalProperties": false,
       "description": "`theme.status`",
@@ -232,6 +309,25 @@
       "$ref": "#/$defs/IconSet",
       "default": "nerd",
       "description": "Glyph set for entity kinds and states."
+    },
+    "keys": {
+      "$ref": "#/$defs/KeysConfig",
+      "default": {
+        "insert": {},
+        "launch": [
+          "C-s",
+          "S"
+        ],
+        "normal": {},
+        "prefix": "C-b",
+        "preset": "vi"
+      },
+      "description": "Keymap preset, key overrides and the multiplexer bind files to check."
+    },
+    "mouse": {
+      "$ref": "#/$defs/Mouse",
+      "default": true,
+      "description": "Mouse and touch: `true` (the default) or `false`."
     },
     "theme": {
       "$ref": "#/$defs/ThemeConfig",

@@ -5,11 +5,16 @@
 //! - [`entry`]: rows built from the entity graph, one per session (decision 38).
 //! - [`mode`]: the tabs and their order (decision 20).
 //! - [`rank`]: nucleo search, frecency and the ranking tiers (decision 26).
-//! - [`portal`]: the state and the keys this story handles (decision 35).
+//! - [`keys`]: keys, actions and the keymap with its presets (decisions 20, 23).
+//! - [`portal`]: the state, the keys and the actions menu (decisions 20, 32, 35).
 //! - [`view`]: drawing through ratatui, after the canvas boards (decisions 34, 39, 40).
-//! - [`run()`]: the terminal loop.
+//! - [`bindfiles`]: reading multiplexer bind files, for `tde keys`.
+//! - [`run()`]: the terminal loop, mouse included (decision 37).
 
+pub mod bindfiles;
 pub mod entry;
+pub mod fake_mux;
+pub mod keys;
 pub mod mode;
 pub mod portal;
 pub mod rank;
@@ -17,8 +22,10 @@ pub mod run;
 pub mod view;
 
 pub use entry::{Entries, Entry, HostStatus, RowKind};
+pub use fake_mux::{NoMux, RecordingMux};
+pub use keys::{Action, Context, Key, KeyError, Keymap};
 pub use mode::Mode;
-pub use portal::{InputMode, Key, Outcome, Portal, RowStyle};
+pub use portal::{InputMode, Outcome, Portal, Request, RowStyle};
 pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
-pub use run::run;
+pub use run::{Exit, Options, run};
 pub use view::{Look, render};

@@ -1,0 +1,382 @@
+use tde_adapters::{Adapter, Fake};
+use tde_core::{Graph, KeyPreset, Profile, ProfileFilter};
+
+use super::*;
+use crate::keys::Keymap;
+
+fn portal() -> Portal {
+    let g = Graph::build(Fake::mockup().snapshot().expect("snapshot")).expect("graph");
+    Portal::new(
+        Entries::build(&g.view(ProfileFilter::only(Profile::Personal))),
+        tde_adapters::fake::FAKE_NOW,
+    )
+}
+
+fn typed(p: &mut Portal, s: &str) {
+    for c in s.chars() {
+        p.handle(Key::Char(c));
+    }
+}
+
+fn names(targets: &[Target]) -> Vec<&str> {
+    targets.iter().map(|t| t.name.as_str()).collect()
+}
+
+fn cursor_name(p: &Portal) -> String {
+    p.visible()
+        .nth(p.cursor())
+        .map(|e| e.name.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn opens_in_search_and_typing_filters() {
+    let mut p = portal();
+    assert_eq!(p.input(), InputMode::Insert);
+    assert_eq!(p.mode(), Mode::All);
+    let all = p.shown();
+    typed(&mut p, "dotf");
+    assert_eq!(p.query(), "dotf");
+    assert!(p.shown() < all);
+    assert!(p.visible().all(|e| e.haystack().contains("dotf")));
+    p.handle(Key::Backspace);
+    assert_eq!(p.query(), "dot");
+    p.handle(Key::Ctrl('u'));
+    assert_eq!(p.query(), "");
+    assert_eq!(p.shown(), all);
+}
+
+#[test]
+fn brackets_are_typed_in_insert_and_cycle_in_normal() {
+    let mut p = portal();
+    p.handle(Key::Char(']'));
+    assert_eq!(p.mode(), Mode::All);
+    assert_eq!(p.query(), "]");
+    p.handle(Key::Ctrl('u'));
+
+    p.handle(Key::Esc);
+    assert_eq!(p.input(), InputMode::Normal);
+    p.handle(Key::Char(']'));
+    assert_eq!(p.mode(), Mode::Sessions);
+    p.handle(Key::Char(']'));
+    assert_eq!(p.mode(), Mode::Agents);
+    p.handle(Key::Char('['));
+    p.handle(Key::Char('['));
+    p.handle(Key::Char('['));
+    assert_eq!(p.mode(), Mode::Bookmarks);
+    assert!(p.visible().all(|e| e.pinned));
+    assert_eq!(p.query(), "", "normal-mode keys never reach the query");
+
+    p.handle(Key::Char('/'));
+    assert_eq!(p.input(), InputMode::Insert);
+    typed(&mut p, "q");
+    assert_eq!(p.query(), "q", "q is typed in insert, not quit");
+}
+
+#[test]
+fn mode_change_keeps_the_query() {
+    let mut p = portal();
+    typed(&mut p, "api");
+    p.handle(Key::Esc);
+    p.handle(Key::Char(']'));
+    assert_eq!(p.query(), "api");
+    assert!(p.visible().all(|e| e.in_mode(Mode::Sessions)));
+}
+
+#[test]
+fn quits_on_ctrl_c_anywhere_q_in_normal_and_esc_when_nothing_is_left() {
+    let mut p = portal();
+    assert_eq!(p.handle(Key::Ctrl('c')), Outcome::Quit);
+    p.handle(Key::Esc);
+    assert_eq!(p.handle(Key::Char('q')), Outcome::Quit);
+    // Esc in normal backs out of visual, then the selection, then closes.
+    p.handle(Key::Char(' '));
+    p.handle(Key::Char('v'));
+    assert_eq!(p.handle(Key::Esc), Outcome::Continue);
+    assert_eq!(p.input(), InputMode::Normal);
+    assert_eq!(p.handle(Key::Esc), Outcome::Continue);
+    assert_eq!(p.selection_len(), 0);
+    assert_eq!(p.handle(Key::Esc), Outcome::Quit);
+}
+
+#[test]
+fn empty_query_puts_bookmarks_then_the_blocked_agent_first() {
+    let p = portal();
+    let first: Vec<_> = p
+        .visible()
+        .take(5)
+        .map(|e| (e.name.as_str(), e.pinned))
+        .collect();
+    // The four bookmarks (api-refactor is blocked and bookmarked), then the done
+    // agent's session.
+    assert!(first[..4].iter().all(|(_, pinned)| *pinned), "{first:?}");
+    assert_eq!(first[4].0, "api-docs-sync");
+    assert_eq!(p.need_you(), 2);
+}
+
+#[test]
+fn row_style_follows_the_preview_flag() {
+    let mut p = portal();
+    assert_eq!(p.row_style(), RowStyle::Rich);
+    p.preview = true;
+    assert_eq!(p.row_style(), RowStyle::Slim);
+}
+
+#[test]
+fn j_k_gg_and_g_move_the_cursor_and_typing_resets_it() {
+    let mut p = portal();
+    p.handle(Key::Esc);
+    p.handle(Key::Char('j'));
+    p.handle(Key::Char('j'));
+    assert_eq!(p.cursor(), 2);
+    p.handle(Key::Char('k'));
+    assert_eq!(p.cursor(), 1);
+    p.handle(Key::Char('G'));
+    assert_eq!(p.cursor(), p.shown() - 1);
+    p.handle(Key::Char('g'));
+    assert_eq!(
+        p.continuations(),
+        vec![("g".to_owned(), Action::Top)],
+        "which-key"
+    );
+    p.handle(Key::Char('g'));
+    assert_eq!(p.cursor(), 0);
+    assert!(p.continuations().is_empty());
+    p.handle(Key::Down);
+    p.handle(Key::Char('/'));
+    typed(&mut p, "a");
+    assert_eq!(p.cursor(), 0, "a new query selects the best match");
+}
+
+#[test]
+fn enter_switches_to_the_cursor_row() {
+    let mut p = portal();
+    p.handle(Key::Down);
+    let name = cursor_name(&p);
+    match p.handle(Key::Enter) {
+        Outcome::Run(Request::Switch(t)) => assert_eq!(t.name, name),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn visual_range_and_space_build_a_selection_for_multi() {
+    let mut p = portal().with_multi(true);
+    p.handle(Key::Esc);
+    p.handle(Key::Char('v'));
+    assert_eq!(p.input(), InputMode::Visual);
+    p.handle(Key::Char('j'));
+    assert_eq!(p.selection_len(), 2);
+    p.handle(Key::Char(' '));
+    assert_eq!(p.input(), InputMode::Normal, "space keeps the range");
+    p.handle(Key::Char('j'));
+    p.handle(Key::Char('j'));
+    p.handle(Key::Char(' '));
+    assert_eq!(p.selection_len(), 3);
+    let want: Vec<String> = p
+        .visible()
+        .enumerate()
+        .filter(|(i, _)| [0, 1, 3].contains(i))
+        .map(|(_, e)| e.name.clone())
+        .collect();
+    match p.handle(Key::Enter) {
+        Outcome::Run(Request::Accept(t)) => assert_eq!(names(&t), want),
+        other => panic!("{other:?}"),
+    }
+    // space again unselects.
+    p.handle(Key::Char(' '));
+    assert_eq!(p.selection_len(), 2);
+}
+
+#[test]
+fn fzf_preset_tab_toggles_and_ctrl_keys_pick_modes() {
+    let mut p = portal().with_keymap(Keymap::preset(KeyPreset::Fzf));
+    p.handle(Key::Tab);
+    p.handle(Key::Tab);
+    assert_eq!(p.selection_len(), 2);
+    assert_eq!(p.cursor(), 2);
+    p.handle(Key::BackTab);
+    assert_eq!(p.selection_len(), 3);
+    p.handle(Key::Ctrl('x'));
+    assert_eq!(p.mode(), Mode::Projects);
+    p.handle(Key::Ctrl(']'));
+    assert_eq!(p.mode(), Mode::Bookmarks);
+    assert_eq!(p.query(), "");
+}
+
+#[test]
+fn ctrl_k_opens_the_menu_and_each_item_runs() {
+    let mut p = portal();
+    p.handle(Key::Ctrl('k'));
+    assert_eq!(p.overlay(), Some(&Overlay::Actions { cursor: 0 }));
+    p.handle(Key::Char('j'));
+    assert_eq!(p.overlay(), Some(&Overlay::Actions { cursor: 1 }));
+    p.handle(Key::Esc);
+    assert_eq!(p.overlay(), None);
+    // Every item does something: a request, a prompt, a card or a message.
+    for (i, (k, _, _)) in MENU.iter().enumerate() {
+        let mut p = portal();
+        p.handle(Key::Ctrl('k'));
+        let out = p.handle(Key::Char(*k));
+        let did = matches!(out, Outcome::Run(_)) || p.overlay().is_some() || p.flash().is_some();
+        assert!(did, "menu item {i} ({k}) did nothing");
+    }
+}
+
+#[test]
+fn kill_asks_first_and_applies_to_the_selection() {
+    let mut p = portal();
+    p.handle(Key::Esc);
+    p.handle(Key::Char('j'));
+    p.handle(Key::Char('j'));
+    p.handle(Key::Char('j'));
+    p.handle(Key::Char('j'));
+    let name = cursor_name(&p);
+    assert_eq!(name, "api-docs-sync");
+    p.handle(Key::Char('x'));
+    let Some(Overlay::Confirm(t)) = p.overlay().cloned() else {
+        panic!("no confirm card");
+    };
+    assert_eq!(names(&t), vec![name.as_str()]);
+    assert_eq!(p.handle(Key::Char('n')), Outcome::Continue);
+    assert_eq!(p.overlay(), None);
+    p.handle(Key::Char('x'));
+    let out = p.handle(Key::Char('y'));
+    let Outcome::Run(req @ Request::Kill(_)) = out else {
+        panic!("{out:?}");
+    };
+    let before = p.entries().rows.len();
+    p.finish(&req, Ok("killed api-docs-sync".to_owned()));
+    assert!(p.entries().rows.len() < before);
+    assert!(p.visible().all(|e| e.name != name));
+    assert_eq!(p.flash(), Some("killed api-docs-sync"));
+}
+
+#[test]
+fn rename_prompts_with_the_name_and_returns_the_new_one() {
+    let mut p = portal();
+    p.handle(Key::Esc);
+    while p
+        .visible()
+        .nth(p.cursor())
+        .is_some_and(|e| e.row != RowKind::Session)
+    {
+        p.handle(Key::Char('j'));
+    }
+    let old = cursor_name(&p);
+    p.handle(Key::Char('r'));
+    let Some(Overlay::Prompt {
+        kind: PromptKind::Rename,
+        text,
+        ..
+    }) = p.overlay().cloned()
+    else {
+        panic!("no prompt");
+    };
+    assert_eq!(text, old);
+    p.handle(Key::Ctrl('u'));
+    typed(&mut p, "renamed");
+    let out = p.handle(Key::Enter);
+    let Outcome::Run(req @ Request::Rename { .. }) = out else {
+        panic!("{out:?}");
+    };
+    p.finish(&req, Ok(String::new()));
+    assert!(p.visible().any(|e| e.name == "renamed"));
+}
+
+#[test]
+fn bookmarks_take_the_next_free_letter_and_jump() {
+    let mut p = portal();
+    p.handle(Key::Esc);
+    p.handle(Key::Char('G'));
+    let name = cursor_name(&p);
+    p.handle(Key::Char('b'));
+    let e = p.visible().find(|e| e.name == name).expect("row");
+    assert!(e.pinned);
+    let letter = e.mark.expect("a letter");
+    assert!(p.flash().is_some_and(|f| f.contains(&name)));
+    p.handle(Key::Char('m'));
+    assert_eq!(p.pending().1, Some(Action::MarkAs));
+    p.handle(Key::Char('z'));
+    assert!(p.visible().any(|e| e.mark == Some('z')));
+    p.handle(Key::Char('\''));
+    match p.handle(Key::Char(letter)) {
+        Outcome::Run(Request::Switch(t)) => assert_eq!(t.name, name),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn help_lists_tde_and_mux_keys_and_filters() {
+    let mux = vec![MuxKey {
+        mux: "tmux".to_owned(),
+        keys: "C-b c".to_owned(),
+        action: "new-window".to_owned(),
+    }];
+    let mut p = portal().with_mux_keys(mux.clone());
+    p.handle(Key::Esc);
+    p.handle(Key::Char('?'));
+    let all = p.help_shown();
+    assert!(
+        all.iter()
+            .any(|h| h.what.contains("actions menu") && h.keys.contains("C-k"))
+    );
+    assert!(all.iter().any(|h| h.group == "tmux"));
+    assert!(all.iter().any(|h| h.keys.contains("m {letter}")));
+    typed(&mut p, "new-win");
+    assert_eq!(p.help_shown().len(), 1);
+    assert_eq!(
+        p.handle(Key::Enter),
+        Outcome::Run(Request::MuxKey(mux[0].clone()))
+    );
+    assert_eq!(p.overlay(), None);
+    // A tde entry runs its action.
+    p.handle(Key::Char('?'));
+    typed(&mut p, "last row");
+    p.handle(Key::Enter);
+    assert_eq!(p.cursor(), p.shown() - 1);
+}
+
+#[test]
+fn command_line_runs_portal_verbs() {
+    let mut p = portal();
+    p.handle(Key::Esc);
+    p.handle(Key::Char(':'));
+    typed(&mut p, "mode projects");
+    p.handle(Key::Enter);
+    assert_eq!(p.mode(), Mode::Projects);
+    p.handle(Key::Char(':'));
+    typed(&mut p, "bogus");
+    p.handle(Key::Enter);
+    assert_eq!(p.flash(), Some("unknown command :bogus"));
+    assert_eq!(p.command("q"), Outcome::Quit);
+}
+
+#[test]
+fn clicks_select_then_open_and_tabs_change_mode() {
+    let mut p = portal();
+    p.hits = vec![
+        (Rect::new(0, 5, 40, 1), Hit::Row(0)),
+        (Rect::new(0, 6, 40, 1), Hit::Row(1)),
+        (Rect::new(10, 1, 8, 1), Hit::Tab(Mode::Projects)),
+    ];
+    assert_eq!(p.click(3, 6, false), Outcome::Continue);
+    assert_eq!(p.cursor(), 1);
+    assert!(matches!(
+        p.click(3, 6, false),
+        Outcome::Run(Request::Switch(_))
+    ));
+    assert!(
+        matches!(p.click(3, 5, true), Outcome::Run(Request::Switch(_))),
+        "double click"
+    );
+    p.click(12, 1, false);
+    assert_eq!(p.mode(), Mode::Projects);
+    p.wheel(true);
+    assert_eq!(p.cursor(), 2.min(p.shown() - 1));
+    assert_eq!(
+        p.click(79, 30, false),
+        Outcome::Continue,
+        "a miss does nothing"
+    );
+}
