@@ -49,6 +49,12 @@ pub enum ConfigError {
         /// What is wrong.
         message: String,
     },
+    /// The files each parse, but together they are not a valid config.
+    #[error("{message}")]
+    Merge {
+        /// What is wrong.
+        message: String,
+    },
     /// No config directory could be determined (no home directory).
     #[error("cannot determine the config directory: no home directory")]
     NoConfigDir,
@@ -69,16 +75,10 @@ impl Config {
         Self::load_from(&Self::default_path()?)
     }
 
-    /// Load the config from `path`. A missing file gives the defaults.
+    /// Load the config from `path` plus the `config.d/*.yaml` drop-ins beside it
+    /// (see [`crate::layers`]). Nothing present gives the defaults.
     pub fn load_from(path: &Path) -> Result<Self, ConfigError> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text, path),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(source) => Err(ConfigError::Io {
-                path: path.to_owned(),
-                source,
-            }),
-        }
+        crate::layers::load(path).map(|l| l.config)
     }
 
     /// Parse config text. `path` is only used in error messages.
@@ -90,12 +90,7 @@ impl Config {
         {
             return Ok(Self::default());
         }
-        let mut options = serde_saphyr::Options::default();
-        options.duplicate_keys = serde_saphyr::DuplicateKeyPolicy::Error;
-        options.strict_booleans = true;
-        options.legacy_octal_numbers = false;
-        options.with_snippet = false;
-        serde_saphyr::from_str_with_options(text, options).map_err(|e| {
+        serde_saphyr::from_str_with_options(text, strict_options()).map_err(|e| {
             let (line, column) = e.location().map_or((0, 0), |l| (l.line(), l.column()));
             ConfigError::Parse {
                 path: path.to_owned(),
@@ -110,6 +105,16 @@ impl Config {
     pub fn schema() -> serde_json::Value {
         serde_json::Value::from(schemars::schema_for!(Config))
     }
+}
+
+/// The parser options every config file is read with.
+pub(crate) fn strict_options() -> serde_saphyr::Options {
+    let mut options = serde_saphyr::Options::default();
+    options.duplicate_keys = serde_saphyr::DuplicateKeyPolicy::Error;
+    options.strict_booleans = true;
+    options.legacy_octal_numbers = false;
+    options.with_snippet = false;
+    options
 }
 
 /// Resolve a path written in the config file: a leading `~` or `~/` is the home
@@ -209,6 +214,23 @@ mod tests {
     fn empty_and_comment_only_files_are_defaults() {
         assert_eq!(parse("").ok(), Some(Config::default()));
         assert_eq!(parse("# nothing\n\n").ok(), Some(Config::default()));
+    }
+
+    #[test]
+    fn committed_schema_is_current() {
+        let want = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&Config::schema()).expect("json")
+        );
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../schema/config.schema.json"
+        );
+        let have = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(
+            have == want,
+            "schema/config.schema.json is stale: run `tde config schema > schema/config.schema.json`"
+        );
     }
 
     #[test]

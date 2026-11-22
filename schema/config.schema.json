@@ -1,0 +1,249 @@
+{
+  "$defs": {
+    "BgColors": {
+      "additionalProperties": false,
+      "description": "`theme.bg`",
+      "properties": {
+        "selected": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The selected row."
+        }
+      },
+      "type": "object"
+    },
+    "BorderColors": {
+      "additionalProperties": false,
+      "description": "`theme.border`",
+      "properties": {
+        "focus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The focused pane's divider."
+        }
+      },
+      "type": "object"
+    },
+    "Color": {
+      "anyOf": [
+        {
+          "enum": [
+            "default",
+            "black",
+            "red",
+            "green",
+            "yellow",
+            "blue",
+            "magenta",
+            "cyan",
+            "white",
+            "bright-black",
+            "bright-red",
+            "bright-green",
+            "bright-yellow",
+            "bright-blue",
+            "bright-magenta",
+            "bright-cyan",
+            "bright-white"
+          ],
+          "type": "string"
+        },
+        {
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "type": "string"
+        }
+      ],
+      "description": "`default`, one of the 16 ANSI color names, or a quoted \"#rrggbb\"."
+    },
+    "IconSet": {
+      "description": "Which glyph set to draw with: `icons: nerd | unicode | ascii`.",
+      "oneOf": [
+        {
+          "const": "nerd",
+          "description": "Nerd Font glyphs (needs a patched font).",
+          "type": "string"
+        },
+        {
+          "const": "unicode",
+          "description": "Plain Unicode symbols that any modern font has.",
+          "type": "string"
+        },
+        {
+          "const": "ascii",
+          "description": "7-bit ASCII only.",
+          "type": "string"
+        }
+      ]
+    },
+    "StatusColors": {
+      "additionalProperties": false,
+      "description": "`theme.status`",
+      "properties": {
+        "blocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Waiting on the user."
+        },
+        "done": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Finished, result not seen yet."
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Failed."
+        },
+        "idle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Waiting for input."
+        },
+        "quiet": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Quiet or cached."
+        },
+        "working": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Running."
+        }
+      },
+      "type": "object"
+    },
+    "TextColors": {
+      "additionalProperties": false,
+      "description": "`theme.text`",
+      "properties": {
+        "muted": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Secondary text. Must reach 4.5:1 on `bg.selected`."
+        }
+      },
+      "type": "object"
+    },
+    "ThemeConfig": {
+      "additionalProperties": false,
+      "description": "The `theme:` section of the config. Every token is optional and overrides the\ndefault theme.",
+      "properties": {
+        "accent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`accent`"
+        },
+        "bg": {
+          "$ref": "#/$defs/BgColors",
+          "default": {},
+          "description": "`bg.*` tokens."
+        },
+        "border": {
+          "$ref": "#/$defs/BorderColors",
+          "default": {},
+          "description": "`border.*` tokens."
+        },
+        "palette": {
+          "description": "A wallust `colors.json` to resolve ANSI colors with (for `tde theme --check`).\n`~` is the home directory; a relative path is relative to this config file's\ndirectory. Read only, never written.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/StatusColors",
+          "default": {},
+          "description": "`status.*` tokens."
+        },
+        "text": {
+          "$ref": "#/$defs/TextColors",
+          "default": {},
+          "description": "`text.*` tokens."
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The whole config file. Every key is optional.",
+  "properties": {
+    "icons": {
+      "$ref": "#/$defs/IconSet",
+      "default": "nerd",
+      "description": "Glyph set for entity kinds and states."
+    },
+    "theme": {
+      "$ref": "#/$defs/ThemeConfig",
+      "default": {
+        "bg": {},
+        "border": {},
+        "status": {},
+        "text": {}
+      },
+      "description": "Semantic color tokens. Unset tokens keep the 16-ANSI-color default."
+    }
+  },
+  "title": "tde config",
+  "type": "object"
+}
