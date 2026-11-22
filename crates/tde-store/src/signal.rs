@@ -17,6 +17,8 @@ pub enum BlockKind {
     Clarify,
     /// A sudo password prompt.
     Sudo,
+    /// A login, token or credential (OSC 7501 `kind=auth`).
+    Auth,
     /// Waiting on input of another kind.
     Input,
 }
@@ -28,6 +30,7 @@ impl BlockKind {
             Self::Approval => "approval",
             Self::Clarify => "clarify",
             Self::Sudo => "sudo",
+            Self::Auth => "auth",
             Self::Input => "input",
         }
     }

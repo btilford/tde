@@ -6,7 +6,7 @@
 //! exits 0: problems go to stderr, which agents log rather than act on.
 //!
 //! `tde hook rex events` is the other entry: it reads `rex events --json` lines until
-//! EOF, so `rex events --json -s <session> | tde hook rex events` streams Rex's own
+//! EOF, so `rex events --json --all | tde hook rex events` streams Rex's own
 //! status into the same log.
 
 use std::io::{self, BufRead as _, IsTerminal as _, Read as _};

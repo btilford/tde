@@ -13,7 +13,8 @@
 //! - [`status`]: the state machine, the viewed set and the Rex precedence rule.
 //! - [`hermes`]: session-to-pane mapping and the `state.db` fallback, because Hermes
 //!   hooks run in its gateway and carry no pane.
-//! - [`rex`]: `rex events --json` lines, read before hooks in Rex.
+//! - [`rex`]: `rex events --json --all` lines (OSC 7501 program status), read before
+//!   hooks in Rex.
 
 pub mod event;
 pub mod hermes;

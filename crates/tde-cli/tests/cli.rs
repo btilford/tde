@@ -591,16 +591,22 @@ fn hook_never_fails_the_agent() {
 #[test]
 fn hook_rex_streams_rex_events() {
     let dir = scratch("hook-rex");
+    // Shaped as a private Rex server emits them (crates/tde-store/tests/fixtures).
+    let status = r#"{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"block_event","payload":{"block_id":"block:9","creator_name":"com.superlogical.terminal","name":"program_status_changed","payload":{"id":"","record":{"state":"blocked","kind":"permission","app":"claude-code","effective_app":"claude-code","msg":"Run tests?"},"reason":"report"}}}}}"#;
     let line = r#"{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"block_event","payload":{"block_id":"block:9","name":"child_exited","payload":{"exit_code":1}}}}}"#;
     let o = tde_piped(
         &["hook", "rex", "events"],
-        &format!("{line}\n{{\"type\":\"other\"}}\n"),
+        &format!("{status}\n{line}\n{{\"type\":\"other\"}}\n"),
         &[("TDE_STATE_DIR", dir.to_str().expect("utf-8"))],
     );
     assert!(o.status.success(), "{}", stderr(&o));
     let log = read_events(&dir);
-    assert_eq!(log.lines().count(), 1, "{log}");
+    assert_eq!(log.lines().count(), 2, "{log}");
     assert!(log.contains(r#""rex":"block:9""#) && log.contains(r#""source":"rex""#));
+    assert!(
+        log.contains(r#""kind":"approval","message":"Run tests?""#),
+        "{log}"
+    );
 }
 
 #[test]
