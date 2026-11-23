@@ -354,17 +354,21 @@ fn adopted_feature(template: &PathTemplate, home: &Path, wt: &git::GitWorktree) 
         .or_else(|| {
             wt.path
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
+                .and_then(|n| path_component(&n.to_string_lossy()))
         })
         .unwrap_or_else(|| "unknown".to_owned())
 }
 
 fn adopt(ctx: &Ctx<'_>, template: &PathTemplate, args: &AdoptArgs) -> Result<ExitCode> {
-    // A feature is a directory name in `worktree.path`: no `/`, `.` or `..`.
+    // A feature is a directory name in `worktree.path`: it must be what
+    // `path_component` would make of itself (letters, digits, `.`, `_`, `-`).
     if let Some(f) = &args.feature
         && path_component(f).as_deref() != Some(f.as_str())
     {
-        anyhow::bail!("--feature `{f}` is not a directory name");
+        anyhow::bail!(
+            "--feature `{f}` is not a directory name: use letters, digits, `.`, `_` and `-` \
+             (no leading `-` or `.`, at most 64 bytes)"
+        );
     }
     let repos = if args.repos.is_empty() {
         vec![std::env::current_dir().context("current directory")?]
@@ -763,6 +767,20 @@ mod tests {
         assert_eq!(
             adopted_feature(&tpl, home, &wt("/elsewhere/spike", None)),
             "spike"
+        );
+        // The directory name is cleaned too, never used raw.
+        assert_eq!(
+            adopted_feature(&tpl, home, &wt("/elsewhere/-rf", None)),
+            "rf"
+        );
+        assert_eq!(
+            adopted_feature(&tpl, home, &wt("/elsewhere/my wt", None)),
+            "my-wt"
+        );
+        // Nothing usable in the branch or the directory: the fixed fallback.
+        assert_eq!(
+            adopted_feature(&tpl, home, &wt("/elsewhere/---", Some("..."))),
+            "unknown"
         );
     }
 }

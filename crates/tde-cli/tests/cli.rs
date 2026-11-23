@@ -1809,3 +1809,39 @@ fn context_follows_the_focused_pane_of_a_private_tmux() {
     let screen = t.tmux(&["capture-pane", "-p", "-t", "%0"]);
     assert!(screen.contains("This pane runs sleep"), "{screen}");
 }
+
+#[test]
+fn worktree_record_made_under_the_old_rule_still_loads_and_lists() {
+    let Some(b) = GitBox::new("wt-oldrule") else {
+        return;
+    };
+    b.repo("api");
+    b.worktree("api", "home/worktrees/tmp-a/api", "br-a");
+    b.worktree("api", "home/worktrees/tmp-b/web", "br-b");
+    let repo = b.path("api");
+    let repo = repo.to_str().expect("utf-8");
+    b.ok(&["worktree", "adopt", repo]);
+    // Rewrite the records to what the old, looser rule stored.
+    let db = rusqlite::Connection::open(b.path("state/tde.db")).expect("open db");
+    db.execute(
+        "UPDATE worktrees SET feature = 'my feature' WHERE branch = 'br-a'",
+        [],
+    )
+    .expect("update");
+    db.execute(
+        "UPDATE worktrees SET feature = 'a--b' WHERE branch = 'br-b'",
+        [],
+    )
+    .expect("update");
+    drop(db);
+
+    let rows = b.ls_json();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let text = b.ok(&["worktree", "ls", "--feature", "my feature"]);
+    assert!(text.contains("my feature"), "{text}");
+    assert!(!text.contains("a--b"), "--feature filters: {text}");
+    // Re-adopting reports them as recorded and does not duplicate them.
+    let again = b.ok(&["worktree", "adopt", repo]);
+    assert_eq!(again.matches("(already)").count(), 2, "{again}");
+    assert_eq!(b.ls_json().len(), 2);
+}
