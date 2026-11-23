@@ -23,7 +23,7 @@ tab lists the acceptance criteria, links and agents instead of counting them.
 | `]` `[` | next and previous tab (also Tab and Shift-Tab) |
 | `A` | Checks: every repo's items, or only this worktree's |
 | `j` `k` | scroll |
-| `q`, Esc | close |
+| `c` | hide (close; also `q` and Esc) |
 
 ## Following focus
 

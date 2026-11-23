@@ -21,56 +21,93 @@ const fn state(s: TodoStatus) -> CheckState {
     }
 }
 
-/// One agent's list as it stands.
+/// Move `check` to `to`, recording who ticked it when it becomes done.
+fn advance(check: &mut Check, to: CheckState, by: &str, at: i64) {
+    if to == CheckState::Done && check.state != CheckState::Done {
+        check.ticked = Some(Tick {
+            at,
+            by: by.to_owned(),
+        });
+    } else if to != CheckState::Done {
+        check.ticked = None;
+    }
+    check.state = to;
+}
+
+fn added(text: &str, by: &str, at: i64) -> Check {
+    let mut c = Check::new(text, CheckSource::Agent);
+    c.added = Some(Tick {
+        at,
+        by: by.to_owned(),
+    });
+    c
+}
+
+/// One agent's lists as they stand. The two kinds are kept apart: a whole-list
+/// write (`TodoWrite`, `todo.updated`) replaces only the whole list, never the
+/// tasks the task tools added one by one, and the reverse.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct List {
-    /// `(task id, check)`. Whole-list events have no ids and use the text.
-    items: Vec<(String, Check)>,
+    /// The last whole list, in its order.
+    todos: Vec<Check>,
+    /// `(task id, check)`, in creation order.
+    tasks: Vec<(String, Check)>,
 }
 
 impl List {
-    fn set(&mut self, id: &str, content: Option<&str>, to: Option<CheckState>, by: &str, at: i64) {
-        let pos = self.items.iter().position(|(i, _)| i == id);
+    fn is_empty(&self) -> bool {
+        self.todos.is_empty() && self.tasks.is_empty()
+    }
+
+    fn task(&mut self, id: &str, content: Option<&str>, to: Option<CheckState>, by: &str, at: i64) {
+        let pos = self.tasks.iter().position(|(i, _)| i == id);
         let check = match pos {
-            Some(p) => &mut self.items[p].1,
+            Some(p) => &mut self.tasks[p].1,
             None => {
                 let Some(text) = content else {
                     // An update to a task tde never saw created: nothing to show.
                     return;
                 };
-                let mut c = Check::new(text, CheckSource::Agent);
-                c.added = Some(Tick {
-                    at,
-                    by: by.to_owned(),
-                });
-                self.items.push((id.to_owned(), c));
-                &mut self.items.last_mut().expect("just pushed").1
+                self.tasks.push((id.to_owned(), added(text, by, at)));
+                &mut self.tasks.last_mut().expect("just pushed").1
             }
         };
         if let Some(text) = content {
             text.clone_into(&mut check.text);
         }
         if let Some(to) = to {
-            if to == CheckState::Done && check.state != CheckState::Done {
-                check.ticked = Some(Tick {
-                    at,
-                    by: by.to_owned(),
-                });
-            } else if to != CheckState::Done {
-                check.ticked = None;
-            }
-            check.state = to;
+            advance(check, to, by, at);
         }
     }
 
+    /// The new whole list. Each item takes over the first old item with its words
+    /// that no earlier item took, so it keeps when it was added and ticked; a list
+    /// that names the same words twice gets two items, each with its own history.
     fn replace(&mut self, items: &[crate::signal::Todo], by: &str, at: i64) {
-        let old = std::mem::take(&mut self.items);
+        let old = std::mem::take(&mut self.todos);
+        let mut used = vec![false; old.len()];
         for t in items {
-            if let Some((_, c)) = old.iter().find(|(_, c)| c.same_text(&t.content)) {
-                self.items.push((t.content.clone(), c.clone()));
-            }
-            self.set(&t.content, Some(&t.content), Some(state(t.status)), by, at);
+            let prior = old
+                .iter()
+                .enumerate()
+                .find(|(i, c)| !used[*i] && c.same_text(&t.content))
+                .map(|(i, c)| {
+                    used[i] = true;
+                    c.clone()
+                });
+            let mut c = prior.unwrap_or_else(|| added(&t.content, by, at));
+            t.content.clone_into(&mut c.text);
+            advance(&mut c, state(t.status), by, at);
+            self.todos.push(c);
         }
+    }
+
+    fn checks(&self) -> Vec<Check> {
+        self.todos
+            .iter()
+            .chain(self.tasks.iter().map(|(_, c)| c))
+            .cloned()
+            .collect()
     }
 }
 
@@ -100,9 +137,9 @@ impl Todos {
                 } => {
                     let list = by_key.entry(e.key()).or_default();
                     if *deleted {
-                        list.items.retain(|(i, _)| i != id);
+                        list.tasks.retain(|(i, _)| i != id);
                     } else {
-                        list.set(id, content.as_deref(), status.map(state), &by, e.at);
+                        list.task(id, content.as_deref(), status.map(state), &by, e.at);
                     }
                 }
                 // A new session starts a new list.
@@ -112,16 +149,14 @@ impl Todos {
                 _ => {}
             }
         }
-        by_key.retain(|_, l| !l.items.is_empty());
+        by_key.retain(|_, l| !l.is_empty());
         Self { by_key }
     }
 
-    /// The checks under status key `key`, in the agent's order.
+    /// The checks under status key `key`: the whole list in the agent's order,
+    /// then the tasks in the order they were created.
     pub fn get(&self, key: &str) -> Vec<Check> {
-        self.by_key
-            .get(key)
-            .map(|l| l.items.iter().map(|(_, c)| c.clone()).collect())
-            .unwrap_or_default()
+        self.by_key.get(key).map(List::checks).unwrap_or_default()
     }
 
     /// The status keys that have a list.
@@ -219,5 +254,75 @@ mod tests {
         ev.push(del);
         let left = Todos::fold(&ev).get("tmux:%1");
         assert!(!left.iter().any(|c| c.text == "Write the changelog entry"));
+    }
+
+    fn todo_event(at: i64, items: &[(&str, TodoStatus)]) -> Event {
+        Event {
+            at,
+            agent: "claude".into(),
+            event: "PostToolUse".into(),
+            session: Some("abc".into()),
+            pane: Panes {
+                tmux: Some("%1".into()),
+                ..Panes::default()
+            },
+            cwd: None,
+            signal: Signal::Todos {
+                items: items
+                    .iter()
+                    .map(|(c, s)| crate::signal::Todo {
+                        content: (*c).to_owned(),
+                        status: *s,
+                    })
+                    .collect(),
+            },
+            source: crate::Source::Hook,
+        }
+    }
+
+    #[test]
+    fn the_same_words_twice_are_two_items_with_their_own_history() {
+        use TodoStatus::{Completed, Pending};
+        let ev = [
+            todo_event(
+                10,
+                &[("Run the suite", Completed), ("Run the suite", Pending)],
+            ),
+            todo_event(
+                20,
+                &[("Run the suite", Completed), ("Run the suite", Completed)],
+            ),
+        ];
+        let got = Todos::fold(&ev).get("tmux:%1");
+        let ticks: Vec<_> = got
+            .iter()
+            .map(|c| (c.state, c.ticked.as_ref().map(|t| t.at)))
+            .collect();
+        // The first was ticked at 10 and stays so; the second was ticked at 20.
+        assert_eq!(
+            ticks,
+            [(CheckState::Done, Some(10)), (CheckState::Done, Some(20))]
+        );
+    }
+
+    #[test]
+    fn a_whole_list_write_keeps_the_tasks_and_a_task_keeps_the_list() {
+        use TodoStatus::{InProgress, Pending};
+        let mut create = todo_event(20, &[]);
+        create.signal = Signal::Task {
+            id: "1".into(),
+            content: Some("Task from TaskCreate".into()),
+            status: Some(InProgress),
+            deleted: false,
+        };
+        let ev = [
+            todo_event(10, &[("From TodoWrite", Pending)]),
+            create,
+            todo_event(30, &[("From TodoWrite", InProgress), ("Another", Pending)]),
+        ];
+        let got = Todos::fold(&ev).get("tmux:%1");
+        let texts: Vec<_> = got.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, ["From TodoWrite", "Another", "Task from TaskCreate"]);
+        assert_eq!(got[2].state, CheckState::Active);
     }
 }

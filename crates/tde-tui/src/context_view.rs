@@ -390,6 +390,16 @@ fn agents(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
     out
 }
 
+/// Whether a pane's command is an interactive shell.
+fn is_shell(command: &str) -> bool {
+    let name = command.rsplit('/').next().unwrap_or(command);
+    let name = name.trim_start_matches('-');
+    matches!(
+        name,
+        "sh" | "bash" | "zsh" | "fish" | "nu" | "dash" | "ksh" | "tcsh" | "elvish" | "xonsh"
+    )
+}
+
 /// SurfEmpty: no work item for this pane.
 fn empty(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
     let p = s.place();
@@ -405,7 +415,10 @@ fn empty(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
         )],
         Vec::new(),
     ];
+    let shell = p.command.as_deref().is_some_and(is_shell);
     let what = match (&p.command, &p.cwd) {
+        (Some(_), Some(d)) if shell => format!("This pane is a plain shell in {d}."),
+        (Some(_), None) if shell => "This pane is a plain shell.".to_owned(),
         (Some(c), Some(d)) => format!("This pane runs {c} in {d}."),
         (None, Some(d)) => format!("This pane is in {d}."),
         (Some(c), None) => format!("This pane runs {c}."),
@@ -457,6 +470,16 @@ fn mode_line(s: &Sidebar, look: &Look) -> Spans {
         Span::raw(" "),
         crate::view::badge(" NOR ", look.theme.accent),
     ];
+    // A problem replaces the hints until it clears: the sidebar owns the screen,
+    // so nothing is ever printed over it.
+    if let Some(problem) = s.status() {
+        out.push(Span::raw("  "));
+        out.push(Span::styled(
+            format!("{} {problem}", look.icons.state(State::Error)),
+            look.state(State::Error),
+        ));
+        return out;
+    }
     let mut pairs: Vec<(String, &str)> = Vec::new();
     if s.tabs().len() > 1 {
         pairs.push(("] [".into(), "tab"));
@@ -474,7 +497,7 @@ fn mode_line(s: &Sidebar, look: &Look) -> Spans {
             },
         ));
     }
-    pairs.push(("q".into(), "close"));
+    pairs.push(("c".into(), "hide"));
     hints(&mut out, look, &pairs);
     out
 }

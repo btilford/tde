@@ -25,8 +25,8 @@ fn dotfiles() -> ItemId {
 }
 
 /// The agent's todo list in the refactor pane, as the store folds it.
-fn todos(key: &str) -> Vec<Check> {
-    if key != "rex:1" {
+fn todos(key: &PaneKey) -> Vec<Check> {
+    if key.host.as_str() != "host-b" || key.key != "rex:1" {
         return Vec::new();
     }
     let mut done =
@@ -196,6 +196,9 @@ fn every_tab_draws_in_42_columns_and_full_in_50() {
     assert!(checks.contains("+ 3 more in docs, gateway"), "{checks}");
     assert!(checks.contains("DEFINITION OF DONE"), "{checks}");
     let full = draw(&sidebar_on(&refactor_pane()).with_full(true), 50, 30);
+    for line in full.lines() {
+        assert!(line.width() <= 50, "--full overflows: {line}");
+    }
     assert!(full.contains("ACCEPTANCE"), "{full}");
     assert!(
         full.contains("story · in-progress · size M · API v2"),
@@ -223,19 +226,90 @@ fn the_empty_state_names_the_pane_and_the_way_out() {
 }
 
 #[test]
-fn targets_resolve_by_id_or_name_and_panes_key_like_the_event_log() {
+fn targets_resolve_by_id_or_name_and_panes_key_by_host_and_event_log_key() {
     let g = graph();
     assert_eq!(resolve_target(&g, "dotfiles"), Some(dotfiles()));
     assert_eq!(resolve_target(&g, dotfiles().as_str()), Some(dotfiles()));
     assert_eq!(resolve_target(&g, "nope"), None);
-    assert_eq!(
-        pane_key(&ItemId::new("pane:host-a:tmux/%3"), "tmux").as_deref(),
-        Some("tmux:%3")
-    );
-    assert_eq!(
-        pane_key(&ItemId::new("pane:host-a:rex/session:1/block:2"), "rex").as_deref(),
-        Some("rex:block:2")
-    );
+    let pane = |id: &str, host: &str| {
+        tde_core::Item::new(
+            ItemId::new(id),
+            "p",
+            HostId::new(host),
+            Profile::Personal,
+            tde_core::Detail::Pane {
+                cwd: None,
+                command: None,
+            },
+        )
+    };
+    let a = pane_key(&pane("pane:host-a:tmux/%3", "host-a"), "tmux").expect("key");
+    assert_eq!((a.host.as_str(), a.key.as_str()), ("host-a", "tmux:%3"));
+    // The same tmux pane id on another host is another key.
+    let b = pane_key(&pane("pane:host-c:tmux/%3", "host-c"), "tmux").expect("key");
+    assert_ne!(a, b);
+    let r = pane_key(&pane("pane:host-a:rex/session:1/block:2", "host-a"), "rex").expect("key");
+    assert_eq!(r.key, "rex:block:2");
     assert_eq!(Tab::parse("checks"), Some(Tab::Checks));
     assert_eq!(Follow::parse("focus"), Follow::Focus);
+}
+
+#[test]
+fn a_problem_shows_in_the_status_line_and_clears() {
+    let mut s = sidebar_on(&refactor_pane());
+    s.set_status(Some("tmux: no server running".to_owned()));
+    let out = draw(&s, 42, 20);
+    let last = out.lines().rev().nth(1).expect("mode line");
+    assert!(last.contains("tmux: no server running"), "{out}");
+    assert!(
+        !last.contains("hide"),
+        "the problem replaces the hints: {last}"
+    );
+    s.set_status(None);
+    let out = draw(&s, 42, 20);
+    assert!(
+        out.lines()
+            .rev()
+            .nth(1)
+            .expect("mode line")
+            .contains("c hide"),
+        "{out}"
+    );
+    s.key(Key::Char('c'));
+    assert!(s.closed(), "c hides");
+}
+
+#[test]
+fn a_plain_shell_says_so_in_the_empty_state() {
+    let g = Graph::build(vec![
+        tde_core::Item::new(
+            ItemId::new("session:h:tmux/scratch"),
+            "scratch",
+            HostId::new("h"),
+            Profile::Personal,
+            tde_core::Detail::Session {
+                mux: "tmux".into(),
+                attached: true,
+            },
+        ),
+        tde_core::Item::new(
+            ItemId::new("pane:h:tmux/%1"),
+            "%1",
+            HostId::new("h"),
+            Profile::Personal,
+            tde_core::Detail::Pane {
+                cwd: Some("/path/to/src/scratch".into()),
+                command: Some("zsh".into()),
+            },
+        )
+        .child_of(&ItemId::new("session:h:tmux/scratch")),
+    ])
+    .expect("graph");
+    let mut s = Sidebar::new(g, FAKE_NOW);
+    s.show(Some(&ItemId::new("pane:h:tmux/%1")), &NoWork, &|_| {
+        Vec::new()
+    });
+    let out = draw(&s, 50, 16);
+    assert!(out.contains("This pane is a plain shell in"), "{out}");
+    assert!(out.contains("c hide"), "{out}");
 }

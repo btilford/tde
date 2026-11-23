@@ -16,8 +16,8 @@
 //!   several ([`Sidebar::checks`]).
 
 use tde_core::{
-    Anchor, Check, CheckState, Detail, EntityKind, Graph, Item, ItemId, LinkKind, State, WorkItem,
-    WorkItemSource,
+    Anchor, Check, CheckState, Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, State,
+    WorkItem, WorkItemSource,
 };
 
 use crate::keys::Key;
@@ -175,13 +175,26 @@ pub fn resolve_target(graph: &Graph, target: &str) -> Option<ItemId> {
     named(EntityKind::Session).or_else(|| named(EntityKind::Pane))
 }
 
-/// The status-log key of a pane (`tmux:%3`, `rex:<block>`), the key agent todo
-/// lists are kept under (the event log keys). `mux` is the session's.
-pub fn pane_key(pane: &ItemId, mux: &str) -> Option<String> {
-    let rest = pane.as_str().strip_prefix("pane:")?;
+/// Where an agent's todo list is kept: the host the pane is on, and the event-log
+/// key of the pane there (`tmux:%3`, `rex:<block>`). Pane ids repeat across hosts
+/// (every tmux server has a `%1`), so the host is part of the key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PaneKey {
+    /// The pane's host.
+    pub host: HostId,
+    /// The status-log key on that host.
+    pub key: String,
+}
+
+/// The [`PaneKey`] of a pane item. `mux` is its session's.
+pub fn pane_key(pane: &Item, mux: &str) -> Option<PaneKey> {
+    let rest = pane.id.as_str().strip_prefix("pane:")?;
     let (_, key) = rest.split_once(':')?;
     let last = key.rsplit('/').next()?;
-    (!last.is_empty()).then(|| format!("{mux}:{last}"))
+    (!last.is_empty()).then(|| PaneKey {
+        host: pane.host.clone(),
+        key: format!("{mux}:{last}"),
+    })
 }
 
 /// The panes of a session, through its windows or directly.
@@ -289,6 +302,7 @@ pub struct Sidebar {
     tab: Tab,
     scroll: usize,
     quit: bool,
+    status: Option<String>,
 }
 
 impl Sidebar {
@@ -308,6 +322,7 @@ impl Sidebar {
             tab: Tab::Ticket,
             scroll: 0,
             quit: false,
+            status: None,
         }
     }
 
@@ -360,7 +375,7 @@ impl Sidebar {
         &mut self,
         id: Option<&ItemId>,
         source: &dyn WorkItemSource,
-        todos: &dyn Fn(&str) -> Vec<Check>,
+        todos: &dyn Fn(&PaneKey) -> Vec<Check>,
     ) {
         let item = id.and_then(|i| self.graph.get(i));
         let session = item.and_then(|i| ancestor(&self.graph, i, EntityKind::Session));
@@ -407,11 +422,11 @@ impl Sidebar {
             Vec::new()
         };
         // Todo lists of every agent pane on this work, the focused one first.
-        let mut keys: Vec<String> = Vec::new();
+        let mut keys: Vec<PaneKey> = Vec::new();
         if let (Some(i), Some(s)) = (item, session)
             && i.kind() == EntityKind::Pane
             && let Detail::Session { mux, .. } = &s.detail
-            && let Some(k) = pane_key(&i.id, mux)
+            && let Some(k) = pane_key(i, mux)
         {
             keys.push(k);
         }
@@ -420,7 +435,7 @@ impl Sidebar {
                 continue;
             };
             for p in panes_of(&self.graph, s) {
-                if let Some(k) = pane_key(&p.id, mux)
+                if let Some(k) = pane_key(p, mux)
                     && !keys.contains(&k)
                 {
                     keys.push(k);
@@ -428,11 +443,21 @@ impl Sidebar {
             }
         }
         self.agent_checks = if self.work.is_some() {
-            keys.iter().flat_map(|k| todos(k)).collect()
+            keys.iter().flat_map(todos).collect()
         } else {
             Vec::new()
         };
         self.scroll = 0;
+    }
+
+    /// A problem for the status line (a snapshot that failed), or `None`.
+    pub fn set_status(&mut self, status: Option<String>) {
+        self.status = status;
+    }
+
+    /// The status line's problem, if any.
+    pub fn status(&self) -> Option<&str> {
+        self.status.as_deref()
     }
 
     /// Where focus is.
@@ -570,7 +595,7 @@ impl Sidebar {
     }
 
     /// Answer one key: `]` `[` cycle tabs, `A` all worktrees, `j` `k` scroll,
-    /// `q` or Esc close.
+    /// `c` hide (close: the layout reopens it), also `q` or Esc.
     pub fn key(&mut self, key: Key) {
         match key {
             Key::Char(']') | Key::Tab => self.cycle(true),
@@ -579,7 +604,7 @@ impl Sidebar {
             Key::Char('j') | Key::Down => self.scroll += 1,
             Key::Char('k') | Key::Up => self.scroll = self.scroll.saturating_sub(1),
             Key::Char('g') | Key::Home => self.scroll = 0,
-            Key::Char('q') | Key::Esc | Key::Ctrl('c') => self.quit = true,
+            Key::Char('c' | 'q') | Key::Esc | Key::Ctrl('c') => self.quit = true,
             _ => {}
         }
     }

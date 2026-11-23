@@ -15,15 +15,16 @@ use clap::Args;
 use serde_json::Value;
 use tde_adapters::fake::{FAKE_NOW, FAKE_TODO_HOOKS, FAKE_TODO_PANE};
 use tde_adapters::mux::MuxBridge;
-use tde_adapters::{Adapter, Fake, FakeWork};
+use tde_adapters::{Adapter, Fake, FakeWork, LocalHost, SystemRunner};
 use tde_core::{
-    Check, Config, EntityKind, Graph, HostId, ItemId, NoWork, ProfileFilter, Theme, WorkItemSource,
+    Check, Config, EntityKind, Graph, HostId, ItemId, NoWork, Profile, ProfileFilter, Theme,
+    WorkItemSource,
 };
 use tde_store::{Event, EventLog, Panes, Source, Todos, signal};
-use tde_tui::context::resolve_target;
+use tde_tui::context::{PaneKey, resolve_target};
 use tde_tui::{Feed, Follow, Look, Sidebar, Tab};
 
-use crate::{ProfileArg, local, unix_now};
+use crate::{ProfileArg, local_with, unix_now};
 
 #[derive(Debug, Args)]
 pub struct ContextArgs {
@@ -94,22 +95,50 @@ struct CliFeed {
     bridge: Option<MuxBridge>,
     source: Box<dyn WorkItemSource>,
     todos: Todos,
+    /// The host whose event log `todos` folds: this machine (host-b for --fake).
+    host: Option<HostId>,
     config: Option<Config>,
     filter: ProfileFilter,
     fake: bool,
+    /// What the last snapshot could not read, for the status line.
+    snapshot_problem: Option<String>,
+    /// Why the last focus read failed, for the status line.
+    focus_problem: Option<String>,
 }
 
 impl Feed for CliFeed {
     fn focus(&mut self) -> Option<ItemId> {
         let bridge = self.bridge.as_ref()?;
-        let focused = bridge.focused().ok().flatten()?;
+        let focused = match bridge.focused() {
+            Ok(f) => {
+                self.focus_problem = None;
+                f?
+            }
+            Err(e) => {
+                self.focus_problem = Some(format!("{}: {e}", bridge.kind()));
+                return None;
+            }
+        };
         // On the sidebar itself: keep showing the pane the user came from.
         (Some(&focused) != bridge.own_pane().as_ref()).then_some(focused)
     }
 
     fn snapshot(&mut self) -> Option<Graph> {
-        let items = local(self.config.as_ref()?).ok()?.items;
-        Graph::build(items).ok().map(|g| g.view(self.filter))
+        let mut problems = Vec::new();
+        let found = local_with(self.config.as_ref()?, &mut |w| problems.push(w));
+        let graph = found
+            .map_err(|e| format!("{e:#}"))
+            .and_then(|l| Graph::build(l.items).map_err(|e| e.to_string()));
+        match graph {
+            Ok(g) => {
+                self.snapshot_problem = problems.into_iter().next();
+                Some(g.view(self.filter))
+            }
+            Err(e) => {
+                self.snapshot_problem = Some(e);
+                None
+            }
+        }
     }
 
     fn reload(&mut self) {
@@ -128,8 +157,19 @@ impl Feed for CliFeed {
         self.source.as_ref()
     }
 
-    fn todos(&self, key: &str) -> Vec<Check> {
-        self.todos.get(key)
+    fn todos(&self, key: &PaneKey) -> Vec<Check> {
+        // The event log is this machine's: another host's pane has none here.
+        if self.host.as_ref() == Some(&key.host) {
+            self.todos.get(&key.key)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn status(&self) -> Option<String> {
+        self.focus_problem
+            .clone()
+            .or_else(|| self.snapshot_problem.clone())
     }
 
     fn now(&self) -> i64 {
@@ -157,13 +197,21 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
                 bridge: None,
                 source,
                 todos: Todos::fold(&fake_todo_events()),
+                host: Some(HostId::new("host-b")),
                 config: None,
                 filter,
                 fake: true,
+                snapshot_problem: None,
+                focus_problem: None,
             },
         )
     } else {
-        let found = local(&config)?;
+        // Problems found now go to the status line too, not over the screen.
+        let mut problems = Vec::new();
+        let found = local_with(&config, &mut |w| problems.push(w))?;
+        let host = LocalHost::new(SystemRunner, Profile::Personal)
+            .host_id()
+            .ok();
         let cwd =
             std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
         let bridge = found.mux.map(|m| MuxBridge::new(m, &found.items, cwd));
@@ -174,9 +222,12 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
                 bridge,
                 source: Box::new(NoWork),
                 todos: Todos::default(),
+                host,
                 config: Some(config),
                 filter,
                 fake: false,
+                snapshot_problem: problems.into_iter().next(),
+                focus_problem: None,
             },
         )
     };
@@ -223,6 +274,44 @@ mod tests {
             ["tests moved, 14 pass", "rerun bundle after cleanup"]
         );
         assert!(got[0].ticked.is_some());
+    }
+
+    fn feed() -> CliFeed {
+        CliFeed {
+            bridge: None,
+            source: Box::new(NoWork),
+            todos: Todos::fold(&fake_todo_events()),
+            host: Some(HostId::new("host-b")),
+            config: None,
+            filter: ProfileFilter::ALL,
+            fake: true,
+            snapshot_problem: None,
+            focus_problem: None,
+        }
+    }
+
+    #[test]
+    fn todo_lists_belong_to_the_host_whose_log_was_read() {
+        let f = feed();
+        let key = |host: &str| PaneKey {
+            host: HostId::new(host),
+            key: format!("rex:{FAKE_TODO_PANE}"),
+        };
+        assert_eq!(f.todos(&key("host-b")).len(), 2);
+        assert!(
+            f.todos(&key("host-c")).is_empty(),
+            "same pane id, other host"
+        );
+    }
+
+    #[test]
+    fn problems_reach_the_status_line_focus_first() {
+        let mut f = feed();
+        assert_eq!(f.status(), None);
+        f.snapshot_problem = Some("tmux: no server running".into());
+        assert_eq!(f.status().as_deref(), Some("tmux: no server running"));
+        f.focus_problem = Some("tmux: lost the client".into());
+        assert_eq!(f.status().as_deref(), Some("tmux: lost the client"));
     }
 
     #[test]

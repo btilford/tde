@@ -14,7 +14,7 @@ use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 use ratatui::layout::Position;
 use tde_core::{Check, Graph, ItemId, MuxActions, Target, WorkItemSource};
 
-use crate::context::Sidebar;
+use crate::context::{PaneKey, Sidebar};
 use crate::context_view::render_context;
 use crate::keys::Key;
 use crate::portal::{Outcome, Portal, Request};
@@ -319,8 +319,14 @@ pub trait Feed {
     fn reload(&mut self);
     /// Where work items come from.
     fn source(&self) -> &dyn WorkItemSource;
-    /// The agent checks under a status-log pane key.
-    fn todos(&self, key: &str) -> Vec<Check>;
+    /// The agent checks of one pane. Empty for a host whose event log this feed
+    /// does not read.
+    fn todos(&self, key: &PaneKey) -> Vec<Check>;
+    /// A problem to show in the status line, for example a snapshot that failed.
+    /// Never printed: the sidebar owns the screen.
+    fn status(&self) -> Option<String> {
+        None
+    }
     /// Now, in seconds since the Unix epoch.
     fn now(&self) -> i64;
 }
@@ -344,6 +350,7 @@ pub fn show(sidebar: &mut Sidebar, feed: &mut dyn Feed, id: Option<&ItemId>, ref
     sidebar.set_now(feed.now());
     let feed: &dyn Feed = feed;
     sidebar.show(id, feed.source(), &|k| feed.todos(k));
+    sidebar.set_status(feed.status());
 }
 
 /// Run the context sidebar full screen until it closes. With `follow`, it asks
