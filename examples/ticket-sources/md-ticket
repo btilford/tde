@@ -1,0 +1,121 @@
+#!/bin/sh
+# md-ticket: a tde ticket source that reads a folder of markdown notes.
+#
+#   md-ticket DIR ID
+#
+# Prints the ticket in DIR/ID.md as JSON in the format of `tde ticket schema`, or
+# exits 1 when there is no such note. POSIX sh and awk only.
+#
+# A note is YAML-ish frontmatter (one `key: value` per line, `[a, b]` for lists)
+# and a markdown body:
+#
+#   ---
+#   title: Paint the bikeshed
+#   status: in-progress
+#   type: story
+#   priority: high
+#   assignee: sam
+#   parent: DEMO-1
+#   blocked_by: [DEMO-3]
+#   points: 3
+#   due: 2026-02-01
+#   labels: [garden, diy]
+#   ---
+#   Pick a colour and paint it.
+#
+#   ## Acceptance
+#   - [x] primer on
+#   - [ ] two coats
+#
+# The body before `## Acceptance` is the description; `- [ ]` and `- [x]` items
+# under it are the acceptance criteria. `points`, `due` and `labels` become custom
+# fields (int, date, list). Every other key is ignored.
+set -eu
+
+if [ $# -ne 2 ]; then
+  echo "usage: md-ticket DIR ID" >&2
+  exit 2
+fi
+dir=$1
+id=$2
+case $id in
+  "" | .* | */* | *\\*)
+    echo "md-ticket: bad id: $id" >&2
+    exit 2
+    ;;
+esac
+note=$dir/$id.md
+if [ ! -f "$note" ]; then
+  echo "md-ticket: no note for $id" >&2
+  exit 1
+fi
+
+exec awk -v id="$id" '
+function esc(s) {
+  gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\t/, "\\t", s); gsub(/\r/, "", s)
+  return s
+}
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+function unquote(s) {
+  s = trim(s)
+  if (s ~ /^".*"$/ || s ~ /^\047.*\047$/) s = substr(s, 2, length(s) - 2)
+  return s
+}
+# A `[a, b]` value as a JSON array of strings, or of `{"id": ...}` objects.
+function list(v, objects,   n, parts, i, out, item) {
+  v = trim(v); sub(/^\[/, "", v); sub(/\]$/, "", v)
+  n = split(v, parts, ",")
+  out = ""
+  for (i = 1; i <= n; i++) {
+    item = unquote(parts[i])
+    if (item == "") continue
+    if (out != "") out = out ", "
+    out = out (objects ? "{\"id\": \"" esc(item) "\"}" : "\"" esc(item) "\"")
+  }
+  return "[" out "]"
+}
+function str(k) { return "\"" k "\": \"" esc(fm[k]) "\"" }
+
+NR == 1 && $0 == "---" { infm = 1; next }
+infm && $0 == "---" { infm = 0; body = 1; next }
+infm {
+  k = $0; sub(/:.*/, "", k); k = trim(k)
+  v = $0; sub(/^[^:]*:/, "", v)
+  fm[k] = (v ~ /^[ \t]*\[/) ? trim(v) : unquote(v)
+  next
+}
+body && /^## +Acceptance/ { acc = 1; next }
+body && /^## / { acc = 0; next }
+body && acc && /^[-*] \[[ xX]\] / {
+  done = ($0 ~ /^[-*] \[[xX]\]/) ? "true" : "false"
+  t = $0; sub(/^[-*] \[[ xX]\] /, "", t)
+  crit = crit (crit == "" ? "" : ", ") "{\"text\": \"" esc(t) "\", \"done\": " done "}"
+  next
+}
+body && !acc { desc = desc (desc == "" && $0 == "" ? "" : (desc == "" ? "" : "\\n") esc($0)) }
+
+END {
+  sub(/(\\n)+$/, "", desc)
+  out = "{\"id\": \"" esc(id) "\""
+  n = split("title status type priority assignee", keys, " ")
+  for (i = 1; i <= n; i++) if (keys[i] in fm && fm[keys[i]] != "") out = out ", " str(keys[i])
+  if (desc != "") out = out ", \"description\": \"" desc "\""
+  if (crit != "") out = out ", \"acceptance\": [" crit "]"
+  rel = ""
+  if ("parent" in fm && fm["parent"] != "") rel = "\"parent\": {\"id\": \"" esc(fm["parent"]) "\"}"
+  n = split("children blocks blocked_by depends_on related", keys, " ")
+  for (i = 1; i <= n; i++) if (keys[i] in fm) {
+    rel = rel (rel == "" ? "" : ", ") "\"" keys[i] "\": " list(fm[keys[i]], 1)
+  }
+  if (rel != "") out = out ", \"relationships\": {" rel "}"
+  f = ""
+  if ("points" in fm && fm["points"] ~ /^-?[0-9]+$/)
+    f = f (f == "" ? "" : ", ") "{\"name\": \"points\", \"type\": \"int\", \"position\": 0, \"label\": \"Points\", \"value\": " fm["points"] "}"
+  if ("due" in fm && fm["due"] != "")
+    f = f (f == "" ? "" : ", ") "{\"name\": \"due\", \"type\": \"date\", \"position\": 1, \"label\": \"Due\", \"value\": \"" esc(fm["due"]) "\"}"
+  if ("labels" in fm)
+    f = f (f == "" ? "" : ", ") "{\"name\": \"labels\", \"type\": \"list\", \"position\": 2, \"label\": \"Labels\", \"value\": " list(fm["labels"], 0) "}"
+  if (f != "") out = out ", \"fields\": [" f "]"
+  print out "}"
+}
+' "$note"

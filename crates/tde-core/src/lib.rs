@@ -26,6 +26,7 @@ pub mod mux;
 pub mod names;
 pub mod portal_view;
 pub mod theme;
+pub mod ticket;
 pub mod work;
 pub mod worktree;
 
@@ -45,7 +46,7 @@ pub use names::{BranchError, TicketId, TicketIdError, branch_name, sanitize_bran
 pub use portal_view::{BookmarksPane, PortalView, ViewLayout, ViewMode, ViewStart};
 pub use theme::{Color, Palette, PaletteError, Similar, Theme};
 pub use work::{
-    Anchor, Check, CheckSource, CheckState, NoWork, Plan, RefGroup, Reference, Tick, WorkItem,
-    WorkItemSource,
+    Anchor, Check, CheckSource, CheckState, Locus, NoWork, Plan, RefGroup, Reference, Tick,
+    WorkItem, WorkItemSource,
 };
-pub use worktree::{PathTemplate, WorktreeConfig, path_component};
+pub use worktree::{BranchTemplate, PathTemplate, WorktreeConfig, path_component};

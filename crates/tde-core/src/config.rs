@@ -20,6 +20,7 @@ use crate::lens::{GroupDef, Lens, Lenses};
 use crate::mux::DefaultMux;
 use crate::portal_view::PortalView;
 use crate::theme::ThemeConfig;
+use crate::ticket::TicketsConfig;
 use crate::worktree::WorktreeConfig;
 
 /// The whole config file. Every key is optional.
@@ -48,6 +49,9 @@ pub struct Config {
     /// Your own portal views, added to the built-in `all`, `bookmarks` and `search`
     /// (a built-in's name replaces it). Open one with `tde portal --view <name>`.
     pub views: BTreeMap<String, PortalView>,
+    /// Ticket sources: commands that print a ticket as JSON, and the patterns that
+    /// find a ticket id in a branch name.
+    pub tickets: TicketsConfig,
 }
 
 /// A config file that could not be read or parsed.
@@ -130,7 +134,10 @@ impl Config {
             .map(drop)
             .map_err(|e| ConfigError::Merge {
                 message: format!("{}: {e}", origin(&e.entry()).unwrap_or(path).display()),
-            })
+            })?;
+        self.tickets.validate().map_err(|e| ConfigError::Merge {
+            message: format!("{}: {e}", path.display()),
+        })
     }
 
     /// The built-in lenses with this config's lenses and groups merged in.

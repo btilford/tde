@@ -2453,3 +2453,228 @@ fn conversation_fake_lists_one_of_each_agent_and_never_this_machine() {
         stdout(&o)
     );
 }
+
+// ── Ticket sources (story tde-ticket-sources) ─────────────────────────────────
+
+/// A scratch HOME with a config whose ticket source is a fixture command, and tde
+/// run with every state and config path pointed into it.
+struct Tickets {
+    home: PathBuf,
+}
+
+impl Tickets {
+    fn new(name: &str, sources: &str) -> Self {
+        let home = scratch(name);
+        let config = format!(
+            "worktree:\n  path: {home}/wt/{{ticket}}/{{repo}}\n  branch: feat/{{ticket}}\ntickets:\n  id_patterns: ['(?P<id>[A-Z]+-\\d+)']\n  sources:\n{sources}",
+            home = home.display()
+        );
+        fs::write(home.join("config.yaml"), config).expect("config");
+        Self { home }
+    }
+
+    fn fixture(script: &str) -> String {
+        format!(
+            "{}/../tde-adapters/tests/fixtures/tickets/{script}",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    fn source(name: &str, script: &str) -> String {
+        format!(
+            "    - name: {name}\n      command: {}\n",
+            Self::fixture(script)
+        )
+    }
+
+    fn tde(&self, args: &[&str]) -> Output {
+        let mut cmd = bin();
+        cmd.args(args)
+            .current_dir(&self.home)
+            .env("HOME", &self.home)
+            .env("TDE_CONFIG", self.home.join("config.yaml"))
+            .env("TDE_STATE_DIR", self.home.join("state"))
+            .env("XDG_CONFIG_HOME", self.home.join("xdg-config"))
+            .env("XDG_STATE_HOME", self.home.join("xdg-state"))
+            .env("XDG_DATA_HOME", self.home.join("xdg-data"))
+            // The scratch HOME sits inside this repo's target dir: git must not
+            // find this repo above it.
+            .env(
+                "GIT_CEILING_DIRECTORIES",
+                self.home.parent().expect("parent"),
+            );
+        for var in [
+            "TMUX",
+            "TMUX_PANE",
+            "REX_SESSION",
+            "REX_CLIENT",
+            "REX_BLOCK",
+            "REX_SERVER",
+            "ZELLIJ",
+            "ZELLIJ_SESSION_NAME",
+            "ZELLIJ_PANE_ID",
+        ] {
+            cmd.env_remove(var);
+        }
+        cmd.output().expect("run tde")
+    }
+}
+
+#[test]
+fn ticket_schema_publishes_the_format() {
+    let o = tde(&["ticket", "schema"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("JSON");
+    assert_eq!(v["title"], "tde ticket");
+    for key in ["relationships", "links", "comments", "activity", "fields"] {
+        assert!(v["properties"].get(key).is_some(), "{key}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ticket_show_prints_a_ticket_as_text_or_json() {
+    let t = Tickets::new("tickets-show", &Tickets::source("demo", "ticket.sh"));
+    let o = t.tde(&["ticket", "show", "DEMO-7"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    for want in [
+        "DEMO-7  Paint the bikeshed",
+        "id given · source demo",
+        "[x] two coats",
+        "Colour: green",
+        "blocked by DEMO-3 Buy paint (done)",
+        "MR !5  https://example.com/mr/5",
+        "lee · 2026-01-02T09:30:00Z",
+    ] {
+        assert!(out.contains(want), "{want:?} missing:\n{out}");
+    }
+    let o = t.tde(&["ticket", "show", "DEMO-7", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("JSON");
+    assert_eq!(v["id"], "DEMO-7");
+    assert_eq!(v["fields"][0]["name"], "owner", "position order");
+}
+
+#[cfg(unix)]
+#[test]
+fn ticket_show_infers_the_id_from_a_branch_or_a_worktree() {
+    let t = Tickets::new("tickets-infer", &Tickets::source("demo", "ticket.sh"));
+    let o = t.tde(&["ticket", "show", "--branch", "feat/ABC-12", "--json"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("\"ABC-12\""));
+    // `feat/{ticket}` with id patterns: a branch tde did not name is read by the
+    // patterns, not taken whole by the template.
+    let o = t.tde(&["ticket", "show", "--branch", "feat/DEMO-7-paint", "--json"]);
+    assert!(
+        stdout(&o).contains("\"DEMO-7\""),
+        "{}{}",
+        stdout(&o),
+        stderr(&o)
+    );
+    let o = t.tde(&["ticket", "show", "--branch", "fix/XY-3-thing"]);
+    assert!(stdout(&o).contains("id from branch"), "{}", stdout(&o));
+    let wt = t.home.join("wt/WT-4/api");
+    fs::create_dir_all(&wt).expect("mkdir");
+    let o = t.tde(&["ticket", "show", "--worktree", wt.to_str().expect("utf8")]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("WT-4  Paint"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("id from worktree"));
+    let o = t.tde(&["ticket", "show", "--branch", "main"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("no ticket id"), "{}", stderr(&o));
+}
+
+#[cfg(unix)]
+#[test]
+fn ticket_show_refuses_bad_ids_and_branches_and_reports_sources() {
+    let sources = Tickets::source("broken", "bad-json.sh") + &Tickets::source("gone", "fail.sh");
+    let t = Tickets::new("tickets-bad", &sources);
+    let o = t.tde(&["ticket", "show", "../etc"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("ticket id"), "{}", stderr(&o));
+    let o = t.tde(&["ticket", "show", "--branch", "a..b"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("--branch"), "{}", stderr(&o));
+    let o = t.tde(&["ticket", "show", "DEMO-7"]);
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(
+        err.contains("broken:") && err.contains("not a valid ticket"),
+        "{err}"
+    );
+    assert!(
+        err.contains("gone:") && err.contains("exited with 3"),
+        "{err}"
+    );
+    let o = t.tde(&["ticket", "show", "DEMO-7", "--source", "nope"]);
+    assert!(stderr(&o).contains("no ticket source named `nope`"));
+    let o = t.tde(&["ticket", "show", "DEMO-7", "--source", "gone"]);
+    assert!(!stderr(&o).contains("broken"), "{}", stderr(&o));
+}
+
+#[test]
+fn context_pins_conflict_with_each_other_and_with_follow() {
+    for args in [
+        &["context", "--ticket", "A-1", "--branch", "feat/x"][..],
+        &["context", "--ticket", "A-1", "--worktree", "/path/to/wt"],
+        &["context", "--ticket", "A-1", "--follow", "api"],
+        &["context", "--branch", "feat/x", "--worktree", "/path/to/wt"],
+        &["context", "--branch", "feat/x", "--follow", "api"],
+        &["context", "--worktree", "/path/to/wt", "--follow", "api"],
+        &["context", "--ticket", "A-1", "--fake"],
+    ] {
+        let o = tde(args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert!(
+            stderr(&o).contains("cannot be used with"),
+            "{args:?}: {}",
+            stderr(&o)
+        );
+    }
+    let o = tde(&["ticket", "show", "A-1", "--branch", "feat/x"]);
+    assert_eq!(o.status.code(), Some(2));
+}
+
+#[test]
+fn context_refuses_a_bad_ticket_or_branch_before_anything_else() {
+    let o = tde(&["context", "--ticket", "$(id)"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("--ticket"), "{}", stderr(&o));
+    let o = tde(&["context", "--branch=-rf"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("--branch"), "{}", stderr(&o));
+}
+
+#[test]
+fn a_partial_id_argument_is_a_config_error() {
+    let t = Tickets::new(
+        "tickets-config",
+        "    - name: x\n      command: show\n      args: ['--id={id}']\n",
+    );
+    let o = t.tde(&["config", "check"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("whole argument"), "{}", stderr(&o));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_markdown_example_is_a_working_source() {
+    let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+    let source = format!(
+        "    - name: notes\n      command: {root}/examples/ticket-sources/md-ticket\n      args: [{root}/examples/ticket-sources/notes]\n"
+    );
+    let t = Tickets::new("tickets-example", &source);
+    let o = t.tde(&["ticket", "show", "DEMO-7", "--json"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("JSON");
+    assert_eq!(v["title"], "Paint the bikeshed");
+    assert_eq!(v["acceptance"][0]["done"], true);
+    assert_eq!(v["relationships"]["blocked_by"][0]["id"], "DEMO-3");
+    assert_eq!(v["fields"][0]["value"], 3);
+    assert_eq!(
+        v["fields"][2]["value"],
+        serde_json::json!(["garden", "diy"])
+    );
+    let o = t.tde(&["ticket", "show", "NOPE-1"]);
+    assert!(stderr(&o).contains("no note for NOPE-1"), "{}", stderr(&o));
+}

@@ -199,3 +199,12 @@ Sleep 3s
 Type "clear"
 Enter
 Sleep 300ms
+
+## Tickets: any tracker through a command, the id from a branch (tde-ticket-sources)
+Type "tde --config examples/ticket-sources/config.yaml ticket show --branch feat/DEMO-7-paint"
+Sleep 500ms
+Enter
+Sleep 3s
+Type "clear"
+Enter
+Sleep 300ms

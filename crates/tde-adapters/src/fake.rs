@@ -219,7 +219,27 @@ fn api_v2() -> WorkItem {
             Reference::new(RefGroup::Elsewhere, "artifact API v2 diagram ↗"),
             Reference::new(RefGroup::Elsewhere, "doc API style guide ↗"),
         ],
+        id: Some("API-142".to_owned()),
+        origin: Some("from branch".to_owned()),
+        ticket: fake_ticket().map(Box::new),
+        ..WorkItem::default()
     }
+}
+
+/// The ticket-only sections of the fake story: custom fields and a blocker, as a
+/// ticket source would print them. Invented.
+const FAKE_TICKET: &str = r#"{
+  "id": "API-142",
+  "relationships": {"blocked_by": [{"id": "API-139", "title": "gateway auth", "status": "review"}]},
+  "fields": [
+    {"name": "component", "type": "enum", "position": 0, "label": "Component",
+     "value": "routes", "options": ["routes", "auth", "docs"]},
+    {"name": "due", "type": "date", "position": 1, "label": "Due", "value": "2026-12-04"}
+  ]
+}"#;
+
+fn fake_ticket() -> Option<tde_core::ticket::Ticket> {
+    serde_json::from_str(FAKE_TICKET).ok()
 }
 
 /// The hook payloads an agent in the mockup's `api-refactor` pane sent, as Claude

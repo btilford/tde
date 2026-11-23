@@ -9,7 +9,14 @@ tde context --tab checks         # open on a tab
 tde context --follow api-refactor  # stay on one session or pane (name or item id)
 tde context --full               # the 50-column layout, for a phone
 tde context --fake               # the built-in sample data
+tde context --ticket DEMO-7      # pin one ticket, whatever has focus
+tde context --branch feat/DEMO-7 # pin the ticket a branch points at
+tde context --worktree /path/to/wt  # pin a worktree's ticket
 ```
+
+`--ticket`, `--branch` and `--worktree` each pin the sidebar like `--follow TARGET`:
+they conflict with `--follow` and with each other. A bad id or branch is refused,
+never rewritten.
 
 It is drawn for a 42-column pane; `--full` is the 50-column layout, where the Ticket
 tab lists the acceptance criteria, links and agents instead of counting them.
@@ -22,6 +29,7 @@ tab lists the acceptance criteria, links and agents instead of counting them.
 | --- | --- |
 | `]` `[` | next and previous tab (also Tab and Shift-Tab) |
 | `A` | Checks: every repo's items, or only this worktree's |
+| `r` | fetch the ticket again, past its cache |
 | `j` `k` | scroll |
 | `c` | hide (close; also `q` and Esc) |
 
@@ -59,8 +67,17 @@ Agent todo lists come from:
 ## Work items
 
 tde owns no work data. Work items come from a source (`WorkItemSource` in
-`tde-core`). Only the sample data has one today; on a real machine every pane shows
-the empty state until a ticket source is configured (a later story).
+`tde-core`): the sample data with `--fake`, and on a real machine the ticket source
+commands of `tickets.sources` ([config.md](config.md#tickets)). With none configured,
+every pane shows the empty state.
+
+The Ticket tab shows the ticket's id and where it came from (`from branch`), its
+custom fields in `position` order, its relationships, and its latest comment and
+activity. A copy kept after a failed or timed-out fetch is marked `stale` with the
+reason; a ticket still being fetched shows `loading`.
+
+`tde ticket show [ID] [--branch NAME] [--worktree PATH] [--source NAME] [--json]`
+prints the same ticket for scripts.
 
 ## In a layout
 

@@ -7,7 +7,7 @@
 //! Agent todo lists come from the event log, folded by [`tde_store::Todos`].
 
 use std::io::{self, IsTerminal as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context as _, Result};
@@ -15,10 +15,11 @@ use clap::Args;
 use serde_json::Value;
 use tde_adapters::fake::{FAKE_NOW, FAKE_TODO_HOOKS, FAKE_TODO_PANE};
 use tde_adapters::mux::MuxBridge;
+use tde_adapters::tickets::{Pin, TicketWork};
 use tde_adapters::{Adapter, Fake, FakeWork, LocalHost, SystemRunner};
 use tde_core::{
-    Check, Config, EntityKind, Graph, HostId, ItemId, NoWork, Profile, ProfileFilter, Theme,
-    WorkItemSource,
+    Check, Config, EntityKind, Graph, HostId, ItemId, Locus, NoWork, Profile, ProfileFilter, Theme,
+    TicketId, WorkItemSource,
 };
 use tde_store::{Event, EventLog, Panes, Source, Todos, signal};
 use tde_tui::context::{PaneKey, resolve_target};
@@ -36,6 +37,16 @@ pub struct ContextArgs {
     /// (its item id or its name) to stay on.
     #[arg(long, default_value = "focus", value_name = "focus|TARGET")]
     follow: String,
+    /// Show this ticket, whatever has focus. Never stored as a link.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["follow", "branch", "worktree", "fake"])]
+    ticket: Option<String>,
+    /// Show the ticket this branch name points at, whatever has focus.
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["follow", "worktree", "fake"])]
+    branch: Option<String>,
+    /// Show the ticket of this worktree (its link, branch or path), whatever has
+    /// focus.
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["follow", "fake"])]
+    worktree: Option<PathBuf>,
     /// The 50-column layout, for a phone: the Ticket tab lists the acceptance
     /// criteria, links and agents instead of counting them.
     #[arg(long)]
@@ -178,6 +189,8 @@ impl Feed for CliFeed {
 }
 
 pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
+    // A bad id or branch is an error before anything else, terminal or not.
+    let pin = pin(args)?;
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         eprintln!("tde context: needs a terminal (stdin and stdout must be a tty)");
         return Ok(ExitCode::FAILURE);
@@ -216,11 +229,18 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
             std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
         let bridge = found.mux.map(|m| MuxBridge::new(m, &found.items, cwd));
         let graph = Graph::build(found.items)?.view(filter);
+        let source: Box<dyn WorkItemSource> = if pin.is_some() || !config.tickets.sources.is_empty()
+        {
+            let setup = crate::ticket::setup(&config, config_path, None);
+            Box::new(TicketWork::new(setup).pinned(pin.as_ref().map(|(p, _)| p.clone())))
+        } else {
+            Box::new(NoWork)
+        };
         (
             graph,
             CliFeed {
                 bridge,
-                source: Box::new(NoWork),
+                source,
                 todos: Todos::default(),
                 host,
                 config: Some(config),
@@ -232,6 +252,7 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         )
     };
     let first = match &follow {
+        _ if pin.is_some() => None,
         Follow::Target(t) => Some(
             resolve_target(&graph, t)
                 .with_context(|| format!("--follow: no pane or session named `{t}`"))?,
@@ -239,9 +260,10 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         Follow::Focus if args.fake => Some(fake_focus()),
         Follow::Focus => feed.focus().or_else(|| own_pane(&feed)),
     };
-    let target = match &follow {
-        Follow::Target(t) => Some(t.clone()),
-        Follow::Focus => None,
+    let target = match (&pin, &follow) {
+        (Some((_, label)), _) => Some(label.clone()),
+        (None, Follow::Target(t)) => Some(t.clone()),
+        (None, Follow::Focus) => None,
     };
     let mut sidebar = Sidebar::new(graph, feed.now())
         .with_full(args.full)
@@ -249,9 +271,35 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
     if let Some(t) = args.tab {
         sidebar = sidebar.with_tab(t);
     }
-    let live = matches!(follow, Follow::Focus) && !args.fake;
+    let live = matches!(follow, Follow::Focus) && !args.fake && pin.is_none();
     tde_tui::run_context(sidebar, &look, &mut feed, first, live).context("context")?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// What `--ticket`, `--branch` or `--worktree` pin the sidebar to, and the header's
+/// name for it. A ticket id is checked as a [`TicketId`] and a branch with
+/// [`tde_core::branch_name`]: both are refused when invalid, never rewritten.
+fn pin(args: &ContextArgs) -> Result<Option<(Pin, String)>> {
+    if let Some(t) = &args.ticket {
+        let id = TicketId::new(t).context("--ticket")?;
+        let label = format!("ticket {id}");
+        return Ok(Some((Pin::Ticket(id), label)));
+    }
+    if let Some(b) = &args.branch {
+        let b = crate::ticket::checked_branch(b)?;
+        let label = format!("branch {b}");
+        let at = Locus {
+            worktree: None,
+            branch: Some(b),
+        };
+        return Ok(Some((Pin::At(at), label)));
+    }
+    if let Some(w) = &args.worktree {
+        let at = crate::ticket::locus_of(&crate::ticket::absolute(w));
+        let label = format!("worktree {}", w.display());
+        return Ok(Some((Pin::At(at), label)));
+    }
+    Ok(None)
 }
 
 /// With focus on the sidebar at start, the sidebar's own pane, so it shows where

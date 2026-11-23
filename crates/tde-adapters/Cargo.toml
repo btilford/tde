@@ -13,5 +13,8 @@ serde_json.workspace = true
 tde-core.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
 [lints]
 workspace = true

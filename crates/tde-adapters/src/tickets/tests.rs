@@ -1,0 +1,406 @@
+//! Ticket sources against the fixture commands in `tests/fixtures/tickets/`: POSIX
+//! shell scripts, so these tests are Unix-only.
+#![cfg(unix)]
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use tde_core::ticket::{FieldValue, Span};
+
+use super::*;
+
+fn fixture(name: &str) -> String {
+    format!(
+        "{}/tests/fixtures/tickets/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+fn source(name: &str, script: &str, args: &[&str]) -> SourceConfig {
+    SourceConfig {
+        name: name.to_owned(),
+        command: fixture(script),
+        args: args.iter().map(|a| (*a).to_owned()).collect(),
+        cache_ttl: Span(Duration::from_secs(300)),
+        timeout: Span(Duration::from_secs(10)),
+        map: BTreeMap::new(),
+        hide: Vec::new(),
+    }
+}
+
+fn id(s: &str) -> TicketId {
+    TicketId::new(s).expect("valid")
+}
+
+fn run(src: &SourceConfig) -> Result<Ticket, FetchError> {
+    run_source(src, Path::new("/path/to/config.yaml"), &id("DEMO-7"))
+}
+
+fn scratch() -> PathBuf {
+    let base = std::env::temp_dir().join(format!(
+        "tde-tickets-{}-{:?}",
+        std::process::id(),
+        thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("scratch dir");
+    base
+}
+
+#[test]
+fn a_source_prints_a_ticket_with_every_section() {
+    let t = run(&source("s", "ticket.sh", &[])).expect("ticket");
+    assert_eq!(t.id.as_str(), "DEMO-7");
+    assert_eq!(t.title.as_deref(), Some("Paint the bikeshed"));
+    assert_eq!(t.acceptance.len(), 2);
+    assert_eq!(t.relationships.blocked_by.len(), 1);
+    assert_eq!(t.links.len(), 1);
+    assert_eq!(t.comments.len(), 1);
+    assert_eq!(t.activity.len(), 1);
+    let names: Vec<_> = t.fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["owner", "colour", "points", "due", "tags", "notes", "spec"]
+    );
+    assert_eq!(t.fields[1].value, FieldValue::Text("green".into()));
+    assert_eq!(t.fields[1].options, ["green", "blue"]);
+}
+
+#[test]
+fn bad_json_a_bad_enum_and_a_failure_are_reported() {
+    let e = run(&source("s", "bad-json.sh", &[])).expect_err("bad json");
+    assert!(matches!(e, FetchError::Invalid { .. }), "{e}");
+    assert!(e.to_string().contains("not a valid ticket"), "{e}");
+    let e = run(&source("s", "bad-enum.sh", &[])).expect_err("bad enum");
+    assert!(e.to_string().contains("not one of its options"), "{e}");
+    let e = run(&source("s", "fail.sh", &[])).expect_err("exit 3");
+    assert!(
+        matches!(&e, FetchError::Failed { code: Some(3), stderr, .. } if stderr == "no ticket DEMO-7"),
+        "{e}"
+    );
+    let mut missing = source("s", "nope.sh", &[]);
+    missing.command = fixture("does-not-exist");
+    assert!(matches!(run(&missing), Err(FetchError::Spawn { .. })));
+}
+
+#[test]
+fn a_slow_source_is_killed_at_its_timeout() {
+    let mut s = source("s", "slow.sh", &[]);
+    s.timeout = Span(Duration::from_millis(200));
+    let start = Instant::now();
+    let e = run(&s).expect_err("timed out");
+    assert!(matches!(e, FetchError::Timeout { .. }), "{e}");
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn the_id_is_one_argument_after_the_args_or_in_place_of_id() {
+    let t = run(&source("s", "argv.sh", &["--id", "{id}", "--json"])).expect("ok");
+    assert_eq!(t.title.as_deref(), Some("3:--id|DEMO-7|--json"));
+    let t = run(&source("s", "counter.sh", &["/dev/null"])).expect("appended");
+    assert_eq!(t.id.as_str(), "DEMO-7");
+}
+
+fn setup(sources: Vec<SourceConfig>) -> TicketSetup {
+    TicketSetup {
+        tickets: TicketsConfig {
+            sources,
+            id_patterns: vec![
+                tde_core::ticket::IdPattern::new(r"(?P<id>[A-Z]+-\d+)").expect("pattern"),
+            ],
+        },
+        config_path: PathBuf::from("/path/to/config.yaml"),
+        path: "~/wt/{ticket}/{repo}".parse().expect("path"),
+        branch: Some("feat/{ticket}".parse().expect("branch")),
+        home: PathBuf::from("/home/user"),
+        links: HashMap::new(),
+        only: None,
+    }
+}
+
+fn at(branch: &str) -> Locus {
+    Locus {
+        worktree: None,
+        branch: Some(branch.to_owned()),
+    }
+}
+
+fn runs(file: &Path) -> usize {
+    std::fs::read_to_string(file).map_or(0, |s| s.lines().count())
+}
+
+#[test]
+fn a_ticket_is_fetched_once_then_cached_until_refresh() {
+    let dir = scratch();
+    let count = dir.join("count");
+    let c = count.to_str().expect("utf8");
+    let work = TicketWork::new(setup(vec![source("s", "counter.sh", &[c])])).blocking();
+    let w = work.locate(&[], &at("feat/ABC-1")).expect("found");
+    assert_eq!(w.title, "Counted");
+    assert_eq!(w.id.as_deref(), Some("ABC-1"));
+    assert_eq!(w.origin.as_deref(), Some("from branch"));
+    assert_eq!(w.stale, None);
+    for _ in 0..3 {
+        work.locate(&[], &at("feat/ABC-1")).expect("cached");
+    }
+    assert_eq!(runs(&count), 1, "cached for the TTL");
+    work.refresh();
+    assert!(work.changed(), "a refresh asks the sidebar to look again");
+    work.locate(&[], &at("feat/ABC-1")).expect("refetched");
+    assert_eq!(runs(&count), 2);
+    // Another id is its own entry.
+    work.locate(&[], &at("feat/ABC-2")).expect("other");
+    assert_eq!(runs(&count), 3);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_expired_entry_runs_again() {
+    let dir = scratch();
+    let count = dir.join("count");
+    let mut s = source("s", "counter.sh", &[count.to_str().expect("utf8")]);
+    s.cache_ttl = Span(Duration::ZERO);
+    let work = TicketWork::new(setup(vec![s])).blocking();
+    work.locate(&[], &at("feat/ABC-1"));
+    work.locate(&[], &at("feat/ABC-1"));
+    assert_eq!(runs(&count), 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failed_refetch_keeps_the_last_copy_marked_stale() {
+    let dir = scratch();
+    let flag = dir.join("down");
+    let work = TicketWork::new(setup(vec![source(
+        "s",
+        "flaky.sh",
+        &[flag.to_str().expect("utf8")],
+    )]))
+    .blocking();
+    let w = work.locate(&[], &at("feat/ABC-1")).expect("found");
+    assert_eq!((w.title.as_str(), w.stale.as_deref()), ("Was fine", None));
+    std::fs::write(&flag, "").expect("flag");
+    work.refresh();
+    let w = work.locate(&[], &at("feat/ABC-1")).expect("stale copy");
+    assert_eq!(w.title, "Was fine");
+    let stale = w.stale.expect("marked stale");
+    assert!(stale.contains("tracker unreachable"), "{stale}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn with_no_copy_an_error_shows_on_a_placeholder() {
+    let work = TicketWork::new(setup(vec![source("s", "fail.sh", &[])])).blocking();
+    let w = work.locate(&[], &at("feat/ABC-1")).expect("placeholder");
+    assert_eq!(w.title, "ABC-1");
+    assert!(
+        w.stale
+            .as_deref()
+            .is_some_and(|s| s.contains("exited with 3"))
+    );
+    let mut slow = source("s", "slow.sh", &[]);
+    slow.timeout = Span(Duration::from_millis(100));
+    let work = TicketWork::new(setup(vec![slow])).blocking();
+    let w = work.locate(&[], &at("feat/ABC-1")).expect("placeholder");
+    assert!(
+        w.stale.as_deref().is_some_and(|s| s.contains("killed")),
+        "{:?}",
+        w.stale
+    );
+}
+
+#[test]
+fn sources_are_tried_in_order_until_one_answers() {
+    let work = TicketWork::new(setup(vec![
+        source("broken", "bad-json.sh", &[]),
+        source("good", "ticket.sh", &[]),
+    ]))
+    .blocking();
+    let w = work.locate(&[], &at("feat/ABC-1")).expect("found");
+    assert_eq!(w.title, "Paint the bikeshed");
+    assert_eq!(w.stale, None);
+    let (t, from) = work.setup().fetch(&id("ABC-1")).expect("fetched");
+    assert_eq!((t.id.as_str(), from.as_str()), ("ABC-1", "good"));
+    let mut only = setup(vec![
+        source("broken", "bad-json.sh", &[]),
+        source("good", "ticket.sh", &[]),
+    ]);
+    only.only = Some("broken".to_owned());
+    let errors = only.fetch(&id("ABC-1")).expect_err("only the broken one");
+    assert_eq!(errors.len(), 1);
+}
+
+#[test]
+fn a_background_fetch_lands_and_says_so() {
+    let work = TicketWork::new(setup(vec![source("s", "ticket.sh", &[])]));
+    let first = work.locate(&[], &at("feat/ABC-1")).expect("placeholder");
+    // Either still running (a placeholder) or already done.
+    if first.title == "ABC-1" {
+        assert_eq!(first.meta, ["loading"]);
+    }
+    let start = Instant::now();
+    while !work.changed() {
+        assert!(start.elapsed() < Duration::from_secs(10), "never landed");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let w = work.locate(&[], &at("feat/ABC-1")).expect("found");
+    assert_eq!(w.title, "Paint the bikeshed");
+}
+
+#[test]
+fn inference_uses_links_branches_and_worktrees_and_pins() {
+    let mut s = setup(vec![source("s", "ticket.sh", &[])]);
+    let linked = PathBuf::from("/srv/linked");
+    s.links.insert(linked.clone(), "LINK-9".to_owned());
+    let work = TicketWork::new(s).blocking();
+    let wt = |p: &str, b: Option<&str>| Locus {
+        worktree: Some(PathBuf::from(p)),
+        branch: b.map(str::to_owned),
+    };
+    let origin = |l: &Locus| {
+        work.locate(&[], l)
+            .map(|w| (w.id.unwrap_or_default(), w.origin.unwrap_or_default()))
+    };
+    assert_eq!(
+        origin(&wt("/srv/linked", Some("feat/BR-1"))),
+        Some(("LINK-9".into(), "from link".into()))
+    );
+    assert_eq!(
+        origin(&wt("/home/user/wt/WT-2/api", Some("main"))),
+        Some(("WT-2".into(), "from worktree".into()))
+    );
+    assert_eq!(
+        origin(&wt("/home/user/wt/WT-2/api", Some("fix/PAT-3-x"))),
+        Some(("PAT-3".into(), "from branch".into()))
+    );
+    assert_eq!(origin(&wt("/elsewhere", Some("main"))), None, "no match");
+    let pinned = work.clone().pinned(Some(Pin::Ticket(id("ARG-4"))));
+    let w = pinned.locate(&[], &at("feat/BR-1")).expect("pinned");
+    assert_eq!(
+        (w.id.as_deref(), w.origin.as_deref()),
+        (Some("ARG-4"), Some("given"))
+    );
+    let pinned = work.pinned(Some(Pin::At(at("feat/BR-5"))));
+    let w = pinned.locate(&[], &at("feat/BR-1")).expect("pinned");
+    assert_eq!(w.id.as_deref(), Some("BR-5"));
+}
+
+#[test]
+fn programs_resolve_like_config_paths() {
+    let s = |c: &str| SourceConfig {
+        command: c.to_owned(),
+        ..source("s", "x", &[])
+    };
+    let cfg = Path::new("/path/to/tde/config.yaml");
+    assert_eq!(
+        program(&s("show-ticket"), cfg),
+        PathBuf::from("show-ticket")
+    );
+    assert_eq!(
+        program(&s("bin/show"), cfg),
+        PathBuf::from("/path/to/tde/bin/show")
+    );
+    assert_eq!(program(&s("/opt/x"), cfg), PathBuf::from("/opt/x"));
+}
+
+/// Whether `pid` is gone, waiting up to five seconds for it (and its reaping).
+fn gone(pid: i32) -> bool {
+    use nix::sys::signal::kill;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+            s.rsplit(')')
+                .next()
+                .is_some_and(|r| r.trim_start().starts_with('Z'))
+        });
+        if zombie || kill(nix::unistd::Pid::from_raw(pid), None).is_err() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+fn read_pid(file: &Path) -> i32 {
+    let start = Instant::now();
+    loop {
+        if let Some(p) = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+        {
+            return p;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "no pid file");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_timeout_kills_what_the_source_started_too() {
+    let dir = scratch();
+    let pidfile = dir.join("pid");
+    let mut s = source("s", "spawns.sh", &[pidfile.to_str().expect("utf8")]);
+    s.timeout = Span(Duration::from_millis(500));
+    let start = Instant::now();
+    let e = run(&s).expect_err("timed out");
+    assert!(matches!(e, FetchError::Timeout { .. }), "{e}");
+    assert!(start.elapsed() < Duration::from_secs(5));
+    let pid = read_pid(&pidfile);
+    assert!(gone(pid), "grandchild {pid} survived the timeout");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_leftover_holding_the_output_is_killed_after_the_answer() {
+    let dir = scratch();
+    let pidfile = dir.join("pid");
+    let s = source("s", "leaves.sh", &[pidfile.to_str().expect("utf8")]);
+    let start = Instant::now();
+    let t = run(&s).expect("answered");
+    assert_eq!(t.title.as_deref(), Some("Left one behind"));
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(gone(read_pid(&pidfile)), "leftover survived");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn too_much_output_is_too_large_not_a_failure() {
+    let e = run(&source("s", "huge.sh", &[])).expect_err("too large");
+    assert!(matches!(e, FetchError::TooLarge { .. }), "{e}");
+}
+
+#[test]
+fn a_process_outside_the_group_holding_the_output_ends_in_a_timeout() {
+    let dir = scratch();
+    let pidfile = dir.join("pid");
+    let mut s = source("s", "escapes.sh", &[pidfile.to_str().expect("utf8")]);
+    s.timeout = Span(Duration::from_secs(1));
+    let start = Instant::now();
+    let got = run(&s);
+    let took = start.elapsed();
+    if let Err(FetchError::Failed { code: Some(99), .. }) = got {
+        eprintln!("skipped: no setsid");
+        return;
+    }
+    let pid = read_pid(&pidfile);
+    // Not ours to keep: it left the group on purpose, so the test cleans it up.
+    let _ = nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid),
+        nix::sys::signal::Signal::SIGKILL,
+    );
+    assert!(
+        matches!(got, Err(FetchError::Timeout { .. })),
+        "{:?}",
+        got.map(|t| t.title)
+    );
+    assert!(took < Duration::from_millis(1800), "waited {took:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}

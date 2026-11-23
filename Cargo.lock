@@ -1743,6 +1743,7 @@ dependencies = [
 name = "tde-adapters"
 version = "0.1.0"
 dependencies = [
+ "nix 0.31.4",
  "rusqlite",
  "serde",
  "serde-saphyr",
@@ -1772,6 +1773,7 @@ name = "tde-core"
 version = "0.1.0"
 dependencies = [
  "dirs",
+ "regex",
  "schemars",
  "serde",
  "serde-saphyr",
@@ -1816,6 +1818,7 @@ version = "0.1.0"
 dependencies = [
  "nucleo-matcher",
  "ratatui",
+ "serde_json",
  "tde-adapters",
  "tde-core",
  "thiserror 2.0.21",

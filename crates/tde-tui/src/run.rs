@@ -383,11 +383,17 @@ pub fn run_context(
                     return Ok(());
                 }
             }
+            if sidebar.take_refresh() {
+                feed.source().refresh();
+            }
             let now_focus = if follow { feed.focus() } else { None };
             if now_focus.is_some() && now_focus != shown {
                 shown = now_focus;
                 show(&mut sidebar, feed, shown.as_ref(), false);
                 reloaded = Instant::now();
+            } else if feed.source().changed() {
+                // A ticket fetched in the background, or a refresh: look again.
+                show(&mut sidebar, feed, shown.as_ref(), false);
             } else if reloaded.elapsed() >= RELOAD {
                 // Panes change what they run and new ones appear: re-read them too.
                 // A fresh snapshot also clears a problem that has gone away.
