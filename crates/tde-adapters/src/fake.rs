@@ -240,6 +240,7 @@ impl Builder {
                 Detail::Session {
                     mux: mux.to_owned(),
                     attached: false,
+                    key: None,
                 },
             )
             .with_state(state)

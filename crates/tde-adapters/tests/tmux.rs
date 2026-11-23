@@ -286,3 +286,149 @@ fn the_bridge_carries_out_portal_actions() {
     let sessions = server.tmux(&["list-sessions", "-F", "#{session_name}"]);
     assert_eq!(sessions.lines().collect::<Vec<_>>(), ["seed"]);
 }
+
+/// A bridge row for `name`, as the portal holds it.
+fn row(name: &str) -> Target {
+    Target {
+        id: ItemId::new(format!("session:host-a:tmux/{name}")),
+        name: name.to_owned(),
+        path: None,
+    }
+}
+
+#[test]
+fn a_stale_row_never_kills_the_session_that_took_its_name() {
+    let cwd = scratch();
+    let Some(server) = Server::start(&cwd) else {
+        return;
+    };
+    server.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        "api",
+        "-c",
+        &cwd.display().to_string(),
+    ]);
+    let tmux = server.adapter(Env::default());
+    let items = tmux.snapshot().expect("snapshot");
+    let mut bridge = MuxBridge::new(Box::new(tmux), &items, cwd.display().to_string());
+
+    // Outside tde: `api` moves away and another session takes its name.
+    server.tmux(&["rename-session", "-t", "=api", "old-api"]);
+    server.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        "api",
+        "-c",
+        &cwd.display().to_string(),
+    ]);
+
+    bridge.kill(&row("api")).expect("kill the row's session");
+    let names = server.tmux(&["list-sessions", "-F", "#{session_name}"]);
+    let mut names: Vec<&str> = names.lines().collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["api", "seed"],
+        "the new `api` survives, `old-api` died"
+    );
+
+    // The session is gone: a second action says so and does not reach the new `api`.
+    let err = bridge.kill(&row("api")).expect_err("killed row");
+    assert!(err.to_string().contains("was killed"), "{err}");
+}
+
+#[test]
+fn a_vanished_session_is_gone_never_the_name() {
+    let cwd = scratch();
+    let Some(server) = Server::start(&cwd) else {
+        return;
+    };
+    server.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        "api",
+        "-c",
+        &cwd.display().to_string(),
+    ]);
+    let tmux = server.adapter(Env::default());
+    let items = tmux.snapshot().expect("snapshot");
+    let mut bridge = MuxBridge::new(Box::new(tmux), &items, cwd.display().to_string());
+
+    // Killed outside tde, then the name is reused by a new session.
+    server.tmux(&["kill-session", "-t", "=api"]);
+    server.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        "api",
+        "-c",
+        &cwd.display().to_string(),
+    ]);
+
+    for err in [
+        bridge.kill(&row("api")).expect_err("gone"),
+        bridge.send(&row("api"), "x").expect_err("gone"),
+        bridge.rename(&row("api"), "z").expect_err("gone"),
+    ] {
+        assert!(err.to_string().contains("session gone"), "{err}");
+    }
+    let names = server.tmux(&["list-sessions", "-F", "#{session_name}"]);
+    let mut names: Vec<&str> = names.lines().collect();
+    names.sort_unstable();
+    assert_eq!(names, ["api", "seed"], "the new `api` is untouched");
+}
+
+#[test]
+fn rename_back_keeps_the_row_on_the_same_session() {
+    let cwd = scratch();
+    let Some(server) = Server::start(&cwd) else {
+        return;
+    };
+    server.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        "a",
+        "-c",
+        &cwd.display().to_string(),
+    ]);
+    let tmux = server.adapter(Env::default());
+    let items = tmux.snapshot().expect("snapshot");
+    let mut bridge = MuxBridge::new(Box::new(tmux), &items, cwd.display().to_string());
+    let id_of = |name: &str| {
+        let sessions = server.tmux(&["list-sessions", "-F", "#{session_name} #{session_id}"]);
+        sessions
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{name} ")))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let a = id_of("a");
+    assert!(a.starts_with('$'), "{a:?}");
+
+    bridge.rename(&row("a"), "b").expect("a to b");
+    bridge.rename(&row("a"), "a").expect("b back to a");
+    // Another session takes the now free name `b`; the row must not move to it.
+    server.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        "b",
+        "-c",
+        &cwd.display().to_string(),
+    ]);
+    let x = id_of("b");
+    assert_ne!(a, x);
+    bridge.rename(&row("a"), "c").expect("a to c");
+    assert_eq!(id_of("c"), a, "the row's own session was renamed");
+    assert_eq!(id_of("b"), x, "the other session kept its name");
+    bridge.kill(&row("a")).expect("kill");
+    let names = server.tmux(&["list-sessions", "-F", "#{session_name}"]);
+    let mut names: Vec<&str> = names.lines().collect();
+    names.sort_unstable();
+    assert_eq!(names, ["b", "seed"]);
+}
