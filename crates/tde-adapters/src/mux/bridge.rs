@@ -11,8 +11,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tde_core::{EntityKind, Item, ItemId, LinkKind, MuxActions, MuxError, MuxKey, MuxKind, Target};
+use tde_core::{
+    Detail, EntityKind, Item, ItemId, LinkKind, MuxActions, MuxError, MuxKey, MuxKind, Target,
+};
 
+use super::tmux::tmux_name;
 use super::{Binding, KeyTable, Mux, NewSession};
 use crate::AdapterError;
 
@@ -40,6 +43,12 @@ pub struct MuxBridge {
     /// Rows whose session was killed. They never act again, so a later session
     /// that takes the same name is not reached through them.
     killed: HashSet<ItemId>,
+    /// Session rows whose snapshot item carried the multiplexer's own id for the
+    /// session (tmux's `$N`): the row's id to an id built on that key. Actions on
+    /// such a row go to the key, which a rename, outside tde or in it, does not
+    /// change and a new session cannot take, so a stale row never reaches another
+    /// session. A key that is gone fails; there is no fallback to the name.
+    pinned: HashMap<ItemId, ItemId>,
 }
 
 impl std::fmt::Debug for MuxBridge {
@@ -77,10 +86,19 @@ impl MuxBridge {
         let mut agent_panes: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
         let mut sessions = HashMap::new();
         let mut own = HashSet::new();
+        let mut pinned = HashMap::new();
         for item in items.iter().filter(mux_item) {
             own.insert(item.id.clone());
             match item.kind() {
                 EntityKind::Session => {
+                    if let Detail::Session { key: Some(key), .. } = &item.detail {
+                        let id = ItemId::on_host(
+                            EntityKind::Session,
+                            &item.host,
+                            &format!("{}/{key}", kind.name()),
+                        );
+                        pinned.insert(item.id.clone(), id);
+                    }
                     sessions.insert(item.name.clone(), item.id.clone());
                 }
                 EntityKind::Pane => {
@@ -113,6 +131,7 @@ impl MuxBridge {
             bindings: Vec::new(),
             moved: HashMap::new(),
             killed: HashSet::new(),
+            pinned,
         }
     }
 
@@ -128,6 +147,11 @@ impl MuxBridge {
             return Err(MuxError::Unsupported(format!("{} was killed", target.name)));
         }
         Ok(self.moved.get(&target.id).unwrap_or(&target.id).clone())
+    }
+
+    /// What to act on for a row: its pinned session if it has one, else `id`.
+    fn acting(&self, target: &Target, id: &ItemId) -> ItemId {
+        self.pinned.get(&target.id).unwrap_or(id).clone()
     }
 
     /// The session already named like `name`, as tmux would keep it.
@@ -163,6 +187,9 @@ impl MuxBridge {
 impl MuxActions for MuxBridge {
     fn switch(&mut self, target: &Target) -> Result<(), MuxError> {
         let id = self.resolve(target)?;
+        if let Some(pin) = self.pinned.get(&target.id) {
+            return self.mux.switch(pin).map_err(error);
+        }
         if let Some(pane) = self.pane_of.get(&id) {
             return self.mux.switch(pane).map_err(error);
         }
@@ -200,7 +227,8 @@ impl MuxActions for MuxBridge {
 
     fn rename(&mut self, target: &Target, name: &str) -> Result<(), MuxError> {
         let old = self.resolve(target)?;
-        let new = self.mux.rename(&old, name).map_err(error)?;
+        let acting = self.acting(target, &old);
+        let new = self.mux.rename(&acting, name).map_err(error)?;
         if new != old {
             // Rows already moved to this session follow it, and so does this row.
             // Keys are row ids only: `old` becomes a key only when it is this
@@ -224,7 +252,7 @@ impl MuxActions for MuxBridge {
 
     fn kill(&mut self, target: &Target) -> Result<(), MuxError> {
         let id = self.resolve(target)?;
-        self.mux.kill(&id).map_err(error)?;
+        self.mux.kill(&self.acting(target, &id)).map_err(error)?;
         self.sessions.retain(|_, s| *s != id);
         // This row, every row moved to the session, and the row that still holds
         // the session's id unmoved (a key in `moved` is another session's row).
@@ -253,8 +281,8 @@ impl MuxActions for MuxBridge {
             .pane_of
             .get(&id)
             .or_else(|| self.agent_panes.get(&id).and_then(|p| p.first()))
-            .unwrap_or(&id)
-            .clone();
+            .cloned()
+            .unwrap_or_else(|| self.acting(target, &id));
         self.mux.send(&to, text).map_err(error)
     }
 
@@ -300,11 +328,6 @@ fn is_of(id: &ItemId, kind: MuxKind) -> bool {
 fn entity_kind(id: &ItemId) -> Option<EntityKind> {
     let prefix = id.as_str().split(':').next()?;
     EntityKind::ALL.into_iter().find(|k| k.name() == prefix)
-}
-
-/// A session name as tmux keeps it: tmux rewrites `.` and `:` to `_`.
-fn tmux_name(name: &str) -> String {
-    name.replace(['.', ':'], "_")
 }
 
 /// An adapter's error as the portal shows it: what cannot be done here, or what the
@@ -355,6 +378,7 @@ mod tests {
         let session = || Detail::Session {
             mux: "tmux".to_owned(),
             attached: false,
+            key: None,
         };
         vec![
             item("session:host-a:tmux/api", "api", session()),
@@ -687,6 +711,152 @@ mod tests {
         }
     }
 
+    /// Sessions `api` (`$1`) and `notes_daily` (`$2`) as a snapshot reports them,
+    /// each carrying tmux's own id.
+    fn keyed_items() -> Vec<Item> {
+        let session = |name: &str, key: &str| {
+            item(
+                &format!("session:host-a:tmux/{name}"),
+                name,
+                Detail::Session {
+                    mux: "tmux".to_owned(),
+                    attached: false,
+                    key: Some(key.to_owned()),
+                },
+            )
+        };
+        vec![session("api", "$1"), session("notes_daily", "$2")]
+    }
+
+    #[test]
+    fn a_stale_row_acts_on_its_own_session_by_id_never_by_name() {
+        // `api` was renamed to `old-api` outside tde and a new session took the
+        // name `api`. The fixtures know `$1` only: a call by `=api` has no answer.
+        let r = FixtureRunner::new()
+            .with(&key(&["kill-session", "-t", "$1"]), ok())
+            .with(&key(&["switch-client", "-t", "$1"]), ok())
+            .with(&key(&["send-keys", "-t", "$1:", "-l", "--", "hi"]), ok())
+            .with(&key(&["send-keys", "-t", "$1:", "Enter"]), ok());
+        let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, inside());
+        let mut b = MuxBridge::new(Box::new(tmux), &keyed_items()[1..], "/");
+        // `notes_daily` is `$2`: no fixture, so it fails rather than reaching `$1`.
+        assert!(
+            b.kill(&t("session:host-a:tmux/notes_daily", "n", None))
+                .is_err()
+        );
+
+        let r = FixtureRunner::new()
+            .with(&key(&["kill-session", "-t", "$1"]), ok())
+            .with(&key(&["switch-client", "-t", "$1"]), ok());
+        let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, inside());
+        let mut b = MuxBridge::new(Box::new(tmux), &keyed_items(), "/");
+        let row = t("session:host-a:tmux/api", "api", None);
+        b.switch(&row).expect("by id");
+        b.kill(&row).expect("by id");
+    }
+
+    #[test]
+    fn a_row_whose_session_is_gone_fails_cleanly_and_does_not_fall_back_to_the_name() {
+        // `$1` is gone; a session now called `api` exists but is not fixtured, nor
+        // is `send-keys` to it: any fallback to `=api` would be a different error.
+        let gone = || CommandOutput::failed(1, "can't find session: $1");
+        let r = FixtureRunner::new()
+            .with(&key(&["kill-session", "-t", "$1"]), gone())
+            .with(&key(&["switch-client", "-t", "$1"]), gone())
+            .with(&key(&["send-keys", "-t", "$1:", "-l", "--", "hi"]), gone())
+            .with(
+                &key(&["display-message", "-p", "-t", "$1", "#{session_name}"]),
+                gone(),
+            )
+            .with(&key(&["rename-session", "-t", "$1", "x"]), gone());
+        let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, inside());
+        let mut b = MuxBridge::new(Box::new(tmux), &keyed_items(), "/");
+        let row = t("session:host-a:tmux/api", "api", None);
+        let session_gone = |r: Result<(), MuxError>| {
+            let err = r.expect_err("gone");
+            assert!(err.to_string().contains("session gone"), "{err}");
+        };
+        session_gone(b.switch(&row));
+        session_gone(b.send(&row, "hi"));
+        session_gone(b.rename(&row, "x"));
+        session_gone(b.kill(&row));
+    }
+
+    #[test]
+    fn rename_back_keeps_the_row_on_the_same_session() {
+        // a→b→a→c on `$1`, while another session X (`$2`) takes `b`, then `a`.
+        let script = Script::default()
+            .answer(&key(&["rename-session", "-t", "$1", "b"]), "")
+            .answer(
+                &key(&["display-message", "-p", "-t", "$1", "#{session_name}"]),
+                "b\n",
+            )
+            .answer(&key(&["rename-session", "-t", "$2", "b"]), "")
+            .answer(
+                &key(&["display-message", "-p", "-t", "$2", "#{session_name}"]),
+                "b\n",
+            )
+            .answer(&key(&["rename-session", "-t", "$1", "a"]), "")
+            .answer(
+                &key(&["display-message", "-p", "-t", "$1", "#{session_name}"]),
+                "a\n",
+            )
+            .answer(&key(&["rename-session", "-t", "$1", "c"]), "")
+            .answer(
+                &key(&["display-message", "-p", "-t", "$1", "#{session_name}"]),
+                "c\n",
+            )
+            .answer(&key(&["kill-session", "-t", "$1"]), "");
+        let calls = std::sync::Arc::clone(&script.calls);
+        let tmux = Tmux::new(script, HostId::new("host-a"), Profile::Personal, inside());
+        let mut b = MuxBridge::new(Box::new(tmux), &keyed_items(), "/");
+        let row = t("session:host-a:tmux/api", "api", None);
+        let other = t("session:host-a:tmux/notes_daily", "notes", None);
+        b.rename(&row, "b").expect("a to b");
+        b.rename(&other, "b")
+            .expect("X takes b, outside tde the name is free");
+        b.rename(&row, "a").expect("back to a");
+        b.rename(&row, "c").expect("to c");
+        b.kill(&row).expect("kill");
+        let calls = calls.lock().expect("lock");
+        assert_eq!(
+            calls.last().map(String::as_str),
+            Some("tmux kill-session -t $1"),
+            "{calls:?}"
+        );
+        assert!(
+            !calls.iter().any(|c| c.contains('=')),
+            "never by name: {calls:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_rename_read_back_still_maps_the_row() {
+        // Unkeyed row (a session made by tde): the rename lands, the read-back of
+        // its name fails, and the row must still follow the rename.
+        let r = FixtureRunner::new()
+            .with(
+                &key(&["display-message", "-p", "-t", "=api", "#{session_id}"]),
+                CommandOutput::ok("$1\n"),
+            )
+            .with(&key(&["rename-session", "-t", "$1", "site.v2"]), ok())
+            .with(&key(&["kill-session", "-t", "=site_v2"]), ok());
+        let mut b = bridge(r, inside());
+        let row = t("session:host-a:tmux/api", "api", None);
+        b.rename(&row, "site.v2").expect("the rename took");
+        b.kill(&row)
+            .expect("the row followed it, as tmux renamed it");
+
+        // Keyed row: the same failure, and the row stays on `$1`.
+        let r = FixtureRunner::new()
+            .with(&key(&["rename-session", "-t", "$1", "site"]), ok())
+            .with(&key(&["kill-session", "-t", "$1"]), ok());
+        let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, inside());
+        let mut b = MuxBridge::new(Box::new(tmux), &keyed_items(), "/");
+        b.rename(&row, "site").expect("the rename took");
+        b.kill(&row).expect("still `$1`");
+    }
+
     /// Answers each command line from a queue, in order, and records every call:
     /// for a sequence where tmux gives the same command different answers.
     #[derive(Debug, Default)]
@@ -758,6 +928,7 @@ mod tests {
                 Detail::Session {
                     mux: "tmux".to_owned(),
                     attached: false,
+                    key: None,
                 },
             )
         };

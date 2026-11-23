@@ -100,6 +100,15 @@ pub enum AdapterError {
         /// The name.
         name: String,
     },
+    /// The session an action was aimed at, by the multiplexer's own id, no longer
+    /// exists. Never retried by name: the name may belong to another session now.
+    #[error("{adapter}: session gone ({id})")]
+    SessionGone {
+        /// The adapter.
+        adapter: String,
+        /// The id of the session that is gone.
+        id: ItemId,
+    },
     /// The adapter does not do this yet.
     #[error("{adapter}: {operation} is not implemented")]
     Unsupported {

@@ -5,6 +5,11 @@
 //! columns; windows name their session by tmux's `$N` id. Sessions are keyed by
 //! name (`session:<host>:tmux/<name>`), which outlives a server restart where tmux's
 //! own `$N` ids do not; windows and panes by tmux's server-wide `@N` and `%N` ids.
+//!
+//! A name can change hands, so each session item also carries its `$N`
+//! ([`Detail::Session::key`]). A session id whose key is `$N` (`session:<host>:tmux/$3`)
+//! is acted on by that id, and when it no longer exists the action fails with
+//! [`AdapterError::SessionGone`], never by falling back to a name.
 
 use std::collections::{HashMap, HashSet};
 
@@ -102,6 +107,7 @@ impl<R: Runner> Tmux<R> {
                     Detail::Session {
                         mux: MuxKind::Tmux.name().to_owned(),
                         attached: attached.parse::<u32>().is_ok_and(|n| n > 0),
+                        key: Some(id.to_owned()),
                     },
                 );
                 if let Ok(t) = activity.parse::<i64>() {
@@ -161,6 +167,27 @@ impl<R: Runner> Tmux<R> {
             .collect()
     }
 
+    /// Run a tmux command aimed at the session `key` of `session`. A session named by
+    /// its `$N` id that tmux cannot find is [`AdapterError::SessionGone`].
+    fn on_session(
+        &self,
+        session: &ItemId,
+        key: &str,
+        args: &[&str],
+    ) -> Result<String, AdapterError> {
+        match self.tmux(args) {
+            Err(AdapterError::Failed { stderr, .. })
+                if is_session_id(key) && stderr.contains("can't find session") =>
+            {
+                Err(AdapterError::SessionGone {
+                    adapter: MuxKind::Tmux.name().to_owned(),
+                    id: session.clone(),
+                })
+            }
+            other => other,
+        }
+    }
+
     fn require_client(&self, operation: &'static str) -> Result<(), AdapterError> {
         if self.env.tmux.is_some() {
             Ok(())
@@ -203,16 +230,20 @@ impl<R: Runner> Mux for Tmux<R> {
     }
 
     fn switch(&self, target: &ItemId) -> Result<(), AdapterError> {
-        let target = match self.ids.parse(target)? {
-            (EntityKind::Session, name) => format!("={name}"),
-            (_, id) => id.to_owned(),
+        let (kind, key) = self.ids.parse(target)?;
+        let t = if kind == EntityKind::Session {
+            session_target(key)
+        } else {
+            key.to_owned()
         };
         self.require_client("switch outside a tmux client")?;
-        self.tmux(&["switch-client", "-t", &target]).map(drop)
+        self.on_session(target, key, &["switch-client", "-t", &t])
+            .map(drop)
     }
 
     fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError> {
         check_name(MuxKind::Tmux, &new.name)?;
+        check_not_id(&new.name)?;
         let mut args = vec![
             "new-session",
             "-d",
@@ -234,43 +265,53 @@ impl<R: Runner> Mux for Tmux<R> {
     }
 
     fn rename(&self, session: &ItemId, name: &str) -> Result<ItemId, AdapterError> {
-        let old = self.ids.session(session)?;
+        let key = self.ids.session(session)?;
         check_name(MuxKind::Tmux, name)?;
+        check_not_id(name)?;
         // tmux rewrites `.` and `:` in a name, so rename by the session's `$N` id
         // and read back the name it kept.
-        let id = self.tmux(&[
-            "display-message",
-            "-p",
-            "-t",
-            &format!("={old}"),
-            "#{session_id}",
-        ])?;
-        let id = id.trim();
-        self.tmux(&["rename-session", "-t", id, name])?;
-        let out = self.tmux(&["display-message", "-p", "-t", id, "#{session_name}"])?;
-        let kept = out.trim_end_matches(['\r', '\n']);
-        Ok(self.ids.id(
-            EntityKind::Session,
-            if kept.is_empty() { name } else { kept },
-        ))
+        let id = if is_session_id(key) {
+            key.to_owned()
+        } else {
+            let out = self.tmux(&[
+                "display-message",
+                "-p",
+                "-t",
+                &format!("={key}"),
+                "#{session_id}",
+            ])?;
+            out.trim().to_owned()
+        };
+        self.on_session(session, key, &["rename-session", "-t", &id, name])?;
+        // The rename is done. A failed read-back must not report it as failed, which
+        // would leave the caller's row on the old name: use the name tmux keeps.
+        let kept = self
+            .tmux(&["display-message", "-p", "-t", &id, "#{session_name}"])
+            .ok()
+            .map(|out| out.trim_end_matches(['\r', '\n']).to_owned())
+            .filter(|kept| !kept.is_empty())
+            .unwrap_or_else(|| tmux_name(name));
+        Ok(self.ids.id(EntityKind::Session, &kept))
     }
 
     fn kill(&self, session: &ItemId) -> Result<(), AdapterError> {
-        let name = self.ids.session(session)?;
-        self.tmux(&["kill-session", "-t", &format!("={name}")])
+        let key = self.ids.session(session)?;
+        self.on_session(session, key, &["kill-session", "-t", &session_target(key)])
             .map(drop)
     }
 
     fn send(&self, target: &ItemId, text: &str) -> Result<(), AdapterError> {
-        let target = match self.ids.parse(target)? {
+        let (kind, key) = self.ids.parse(target)?;
+        let t = match kind {
             // The session's active pane.
-            (EntityKind::Session, name) => format!("={name}:"),
-            (EntityKind::Pane, id) => id.to_owned(),
+            EntityKind::Session => format!("{}:", session_target(key)),
+            EntityKind::Pane => key.to_owned(),
             _ => return Err(self.ids.foreign(target)),
         };
         // `-l`: the text is typed as is, never looked up as key names.
-        self.tmux(&["send-keys", "-t", &target, "-l", "--", text])?;
-        self.tmux(&["send-keys", "-t", &target, "Enter"]).map(drop)
+        self.on_session(target, key, &["send-keys", "-t", &t, "-l", "--", text])?;
+        self.on_session(target, key, &["send-keys", "-t", &t, "Enter"])
+            .map(drop)
     }
 
     fn bindings(&self) -> Result<Vec<Binding>, AdapterError> {
@@ -290,6 +331,37 @@ impl<R: Runner> Mux for Tmux<R> {
         self.tmux(&["if-shell", "-F", "1", &binding.command])
             .map(drop)
     }
+}
+
+/// Whether a session key is tmux's own `$N` id rather than a name.
+fn is_session_id(key: &str) -> bool {
+    key.strip_prefix('$')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// tmux's target for a session key: the `$N` id as it is, a name matched exactly.
+fn session_target(key: &str) -> String {
+    if is_session_id(key) {
+        key.to_owned()
+    } else {
+        format!("={key}")
+    }
+}
+
+/// A name that reads as a `$N` id would be taken for one, so none is made.
+fn check_not_id(name: &str) -> Result<(), AdapterError> {
+    if is_session_id(name) {
+        return Err(AdapterError::BadName {
+            adapter: MuxKind::Tmux.name().to_owned(),
+            name: name.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// A session name as tmux keeps it: tmux rewrites `.` and `:` to `_`.
+pub(super) fn tmux_name(name: &str) -> String {
+    name.replace(['.', ':'], "_")
 }
 
 /// `tmux list-keys -T <table>` lines, `bind-key [-r] -T <table> <key> <command>`, as
@@ -446,7 +518,8 @@ mod tests {
             items[0].detail,
             Detail::Session {
                 mux: "tmux".to_owned(),
-                attached: true
+                attached: true,
+                key: Some("$1".to_owned())
             }
         );
         assert_eq!(items[0].changed_at, Some(1_700_000_000));
@@ -591,6 +664,32 @@ mod tests {
             let err = t.create(&new).expect_err("flag-like");
             assert!(matches!(err, AdapterError::BadName { .. }), "{err}");
         }
+    }
+
+    #[test]
+    fn a_session_id_key_is_targeted_as_the_id_and_a_vanished_one_is_gone() {
+        let gone = || CommandOutput::failed(1, "can't find session: $7");
+        let r = FixtureRunner::new()
+            .with(&key(&["kill-session", "-t", "$3"]), CommandOutput::ok(""))
+            .with(&key(&["kill-session", "-t", "$7"]), gone())
+            .with(&key(&["switch-client", "-t", "$7"]), gone());
+        let t = tmux(r, inside("%1"));
+        t.kill(&ItemId::new("session:host-a:tmux/$3"))
+            .expect("by id");
+        let id = ItemId::new("session:host-a:tmux/$7");
+        for err in [t.kill(&id), t.switch(&id)] {
+            let err = err.expect_err("gone");
+            assert!(matches!(err, AdapterError::SessionGone { .. }), "{err}");
+        }
+        // A name that reads as an id would be taken for one.
+        let err = t
+            .create(&NewSession {
+                name: "$3".to_owned(),
+                cwd: "/path/to/web".to_owned(),
+                command: None,
+            })
+            .expect_err("id-like");
+        assert!(matches!(err, AdapterError::BadName { .. }), "{err}");
     }
 
     #[test]

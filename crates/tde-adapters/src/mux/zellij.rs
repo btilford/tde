@@ -129,6 +129,7 @@ impl<R: Runner> Adapter for Zellij<R> {
                     Detail::Session {
                         mux: MuxKind::Zellij.name().to_owned(),
                         attached: *current,
+                        key: None,
                     },
                 )
             })
@@ -351,7 +352,8 @@ old [Created 3days ago] (EXITED - attach to resurrect)
             items[0].detail,
             Detail::Session {
                 mux: "zellij".to_owned(),
-                attached: true
+                attached: true,
+                key: None
             }
         );
         assert_eq!(items[4].name, "run");

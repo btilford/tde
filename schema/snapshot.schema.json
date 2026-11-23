@@ -152,6 +152,13 @@
               "description": "Whether a client is attached.",
               "type": "boolean"
             },
+            "key": {
+              "description": "The multiplexer's own id for the session, when it has one that survives a\nrename (tmux's `$N`). Ids are keyed by name, so a surface that acts on a\nsession later targets this instead and never a different session that has\nsince taken the name.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "kind": {
               "const": "session",
               "type": "string"

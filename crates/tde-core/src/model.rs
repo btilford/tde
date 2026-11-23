@@ -282,6 +282,12 @@ pub enum Detail {
         /// Whether a client is attached.
         #[serde(default)]
         attached: bool,
+        /// The multiplexer's own id for the session, when it has one that survives a
+        /// rename (tmux's `$N`). Ids are keyed by name, so a surface that acts on a
+        /// session later targets this instead and never a different session that has
+        /// since taken the name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
     },
     /// A multiplexer window or tab.
     Window {
@@ -909,6 +915,7 @@ mod tests {
             Detail::Session {
                 mux: "tmux".to_owned(),
                 attached: false,
+                key: None,
             },
         );
         let b = host("host-b");

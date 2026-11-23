@@ -225,6 +225,7 @@ impl<R: Runner + Sync> Adapter for Rex<R> {
                 Detail::Session {
                     mux: MuxKind::Rex.name().to_owned(),
                     attached: false,
+                    key: None,
                 },
             ));
             ids.push(id);
