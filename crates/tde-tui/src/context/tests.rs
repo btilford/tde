@@ -339,6 +339,7 @@ fn a_plain_shell_says_so_in_the_empty_state() {
             tde_core::Detail::Session {
                 mux: "tmux".into(),
                 attached: true,
+                key: None,
             },
         ),
         tde_core::Item::new(
