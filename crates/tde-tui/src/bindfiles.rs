@@ -506,6 +506,63 @@ pub fn export_rex(prefix: &[Key], launch: &[Vec<Key>]) -> String {
     out
 }
 
+/// Whether a view name can go into a bind line as it is: letters, digits, `-` and
+/// `_`. Another name is skipped with a comment rather than quoted for two parsers.
+fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The `.tmux.conf` lines that open `tde portal --view <name>` on `prefix <key>`, one
+/// per view with a `key`. Like [`export_tmux`], one key after the prefix.
+pub fn export_tmux_views(views: &[(String, Vec<Key>)]) -> Result<String, KeyError> {
+    if let Some((_, seq)) = views.iter().find(|(_, k)| k.len() != 1) {
+        return Err(KeyError::Sequence(format_keys(seq)));
+    }
+    let mut out = String::new();
+    for (name, keys) in views {
+        if !plain_name(name) {
+            let _ = writeln!(out, "# skipped view {name:?}: use letters, digits, - and _");
+            continue;
+        }
+        let cmd = format!("'tde portal --view {name}'");
+        let _ = writeln!(
+            out,
+            "bind-key {} if-shell -F \"#{{<:#{{client_width}},60}}\" \
+             \"display-popup -E -w 100% -h 100% -T 'tde · portal' {cmd}\" \
+             \"display-popup -E -w 80% -h 70% -T 'tde · portal' {cmd}\"",
+            to_tmux(keys[0]),
+        );
+    }
+    Ok(out)
+}
+
+/// The `keys.lua` lines for the views with a `key`: the action `tde_portal_<name>`
+/// runs `tde portal --float --view <name>`.
+pub fn export_rex_views(prefix: &[Key], views: &[(String, Vec<Key>)]) -> String {
+    let mut out = String::new();
+    let p: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
+    for (name, keys) in views {
+        if !plain_name(name) {
+            let _ = writeln!(
+                out,
+                "-- skipped view {name:?}: use letters, digits, - and _"
+            );
+            continue;
+        }
+        let mut seq = p.clone();
+        seq.extend(keys.iter().map(|k| to_rex(*k)));
+        let _ = writeln!(
+            out,
+            "rex.bind(\"{}\", \"tde_portal_{name}\") -- tde portal --float --view {name}",
+            seq.join(">")
+        );
+    }
+    out
+}
+
 /// The collisions as `tde keys --check` prints them: one line per tde key and
 /// multiplexer binding, naming every context the key is bound in.
 pub fn describe(found: &[Collision<'_>], file: &str) -> Vec<String> {
@@ -675,5 +732,28 @@ for _, k in ipairs({ "h", "l" }) do rex.bind("ctrl+" .. k, "focus") end
             vec!["bind", "-n", "C-k", "run", "a b"]
         );
         assert_eq!(words("# only a comment"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn views_with_a_key_get_their_own_bind_line() {
+        let views = vec![
+            ("agents".to_owned(), vec![Key::Char('A')]),
+            ("odd name".to_owned(), vec![Key::Char('o')]),
+        ];
+        let t = export_tmux_views(&views).expect("one key each");
+        assert!(t.contains("bind-key A if-shell"), "{t}");
+        assert!(t.contains("'tde portal --view agents'"), "{t}");
+        assert!(t.contains("# skipped view \"odd name\""), "{t}");
+        assert!(!t.contains("bind-key o"), "{t}");
+        assert_eq!(
+            export_tmux_views(&[("a".to_owned(), vec![Key::Char('g'), Key::Char('g')])]),
+            Err(KeyError::Sequence("g g".to_owned()))
+        );
+        let r = export_rex_views(&[Key::Ctrl('b')], &views);
+        assert!(
+            r.contains("rex.bind(\"ctrl+b>shift+a\", \"tde_portal_agents\")"),
+            "{r}"
+        );
+        assert!(parse_tmux(&t).root.is_empty());
     }
 }

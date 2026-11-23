@@ -354,6 +354,10 @@ impl<R: Runner> Mux for Tmux<R> {
         Ok(out)
     }
 
+    fn window_cols(&self) -> Option<u16> {
+        self.client_width(self.env.tmux_pane.as_deref())
+    }
+
     fn float(&self, float: &Float) -> Result<(), AdapterError> {
         let pane = self.env.tmux_pane.as_deref();
         // The popup is sized from the client's width, which tmux knows and this
@@ -985,5 +989,22 @@ mod tests {
             ..Env::default()
         };
         tmux(r, env).float(&f).expect("full-window popup");
+    }
+
+    #[test]
+    fn window_cols_is_the_clients_width() {
+        let r = FixtureRunner::new().with(
+            "tmux display-message -p -t %9 #{client_width}",
+            CommandOutput::ok("57\n"),
+        );
+        let env = Env {
+            tmux_pane: Some("%9".to_owned()),
+            ..Env::default()
+        };
+        assert_eq!(tmux(r, env).window_cols(), Some(57));
+        assert_eq!(
+            tmux(FixtureRunner::new(), Env::default()).window_cols(),
+            None
+        );
     }
 }

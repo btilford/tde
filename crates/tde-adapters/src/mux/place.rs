@@ -56,17 +56,9 @@ impl Size {
     }
 }
 
-/// `arg` as one shell word: itself when it is plain, else in single quotes.
-pub fn shell_quote(arg: &str) -> String {
-    let plain = !arg.is_empty()
-        && arg
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_./=:@%+,".contains(&b));
-    if plain {
-        arg.to_owned()
-    } else {
-        format!("'{}'", arg.replace('\'', r"'\''"))
-    }
+/// `text` safe to give tmux where it expands formats (`-d`): `#` becomes `##`.
+pub fn tmux_literal(text: &str) -> String {
+    text.replace('#', "##")
 }
 
 /// The arguments of `tmux display-popup` for `f`, sized by `f.cols`, the width of
@@ -83,16 +75,12 @@ pub fn tmux_popup(f: &Float, pane: Option<&str>) -> Vec<String> {
     a.extend(["-h".to_owned(), format!("{}%", s.h)]);
     a.extend(["-T".to_owned(), f.title.clone()]);
     if let Some(c) = &f.cwd {
-        a.extend(["-d".to_owned(), c.clone()]);
+        // tmux expands formats in the directory.
+        a.extend(["-d".to_owned(), tmux_literal(c)]);
     }
-    // tmux runs the last argument through `sh -c`.
-    a.push(
-        f.command
-            .iter()
-            .map(|w| shell_quote(w))
-            .collect::<Vec<_>>()
-            .join(" "),
-    );
+    // Trailing arguments are the program and its arguments: tmux runs them
+    // directly, with no shell (the user's default shell may not be POSIX).
+    a.extend(f.command.iter().cloned());
     a
 }
 
@@ -141,6 +129,72 @@ pub fn rex_layer(f: &Float, session: &str) -> String {
     .to_string()
 }
 
+/// The focused block of a Rex session's active window, from `session.view`.
+pub fn rex_focused_block(view: &serde_json::Value) -> Option<String> {
+    let active = view.get("active_window_id")?.as_str()?;
+    let window = view
+        .get("windows")?
+        .as_array()?
+        .iter()
+        .find(|w| w.get("window_id").and_then(|i| i.as_str()) == Some(active))?;
+    window.get("focused_block_id")?.as_str().map(str::to_owned)
+}
+
+/// The fraction of the window's width a block's tiled rectangle takes, from
+/// `session.view`.
+fn rex_block_fraction(node: &serde_json::Value, block: &str) -> Option<f64> {
+    if node.get("block_id").and_then(|b| b.as_str()) == Some(block)
+        && let Some(w) = node.get("rect")?.get(2)?.as_f64()
+    {
+        return Some(w);
+    }
+    match node {
+        serde_json::Value::Object(m) => m.values().find_map(|v| rex_block_fraction(v, block)),
+        serde_json::Value::Array(a) => a.iter().find_map(|v| rex_block_fraction(v, block)),
+        _ => None,
+    }
+}
+
+/// The window's width in columns: the block's columns divided by the fraction of
+/// the window it takes.
+pub fn rex_window_cols(view: &serde_json::Value, block: &str, block_cols: u64) -> Option<u16> {
+    let layers = view.get("windows")?.as_array()?.iter().find_map(|w| {
+        w.get("layers")?
+            .as_array()?
+            .iter()
+            .find_map(|l| rex_block_fraction(l.get("layout")?, block))
+    })?;
+    if layers <= 0.0 {
+        return None;
+    }
+    // Rounded: block sizes are whole columns, so the quotient is near a whole number.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let cols = (block_cols as f64 / layers).round() as u64;
+    u16::try_from(cols).ok()
+}
+
+/// The window's width from zellij's `list-panes --json`: the right edge of the
+/// tiled panes of the focused tab.
+pub fn zellij_window_cols(panes: &serde_json::Value) -> Option<u16> {
+    let list = panes
+        .as_array()
+        .or_else(|| panes.get("panes")?.as_array())?;
+    let tab = list
+        .iter()
+        .find(|p| p.get("is_focused").and_then(|f| f.as_bool()) == Some(true))?
+        .get("tab_position")?
+        .as_u64()?;
+    let right = list
+        .iter()
+        .filter(|p| {
+            p.get("tab_position").and_then(|t| t.as_u64()) == Some(tab)
+                && p.get("is_floating").and_then(|f| f.as_bool()) != Some(true)
+        })
+        .filter_map(|p| Some(p.get("pane_x")?.as_u64()? + p.get("pane_columns")?.as_u64()?))
+        .max()?;
+    u16::try_from(right).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,11 +221,23 @@ mod tests {
     }
 
     #[test]
-    fn shell_words_are_quoted_only_when_they_need_it() {
-        assert_eq!(shell_quote("--view"), "--view");
-        assert_eq!(shell_quote("my view"), "'my view'");
-        assert_eq!(shell_quote("it's"), r"'it'\''s'");
-        assert_eq!(shell_quote(""), "''");
+    fn a_hash_in_the_directory_is_not_a_format() {
+        assert_eq!(tmux_literal("/p/a#{session_name}"), "/p/a##{session_name}");
+        let mut f = float(Some(120));
+        f.cwd = Some("/p/a#{session_name}".to_owned());
+        let a = tmux_popup(&f, None);
+        assert!(a.contains(&"/p/a##{session_name}".to_owned()), "{a:?}");
+    }
+
+    #[test]
+    fn the_command_reaches_tmux_as_separate_arguments_whatever_is_in_it() {
+        let mut f = float(Some(120));
+        f.command = ["tde", "--config", r"/p/we\ird 'q' $HOME/c.yaml", "portal"]
+            .map(str::to_owned)
+            .into();
+        let a = tmux_popup(&f, None);
+        let at = a.iter().position(|w| w == "tde").expect("program");
+        assert_eq!(a[at..], f.command[..], "no quoting, no joining");
     }
 
     #[test]
@@ -180,7 +246,7 @@ mod tests {
         assert_eq!(
             a.join(" "),
             "display-popup -E -t %3 -w 80% -h 70% -T tde · portal -d /path/to/project \
-             tde portal --view 'my view'"
+             tde portal --view my view"
         );
         let narrow = tmux_popup(&float(Some(40)), None);
         assert!(narrow.join(" ").contains("-w 100% -h 100%"), "{narrow:?}");
@@ -219,5 +285,34 @@ mod tests {
         let narrow: serde_json::Value =
             serde_json::from_str(&rex_layer(&float(Some(59)), "s")).expect("json");
         assert_eq!(narrow["bounds"], json!([0.0, 0.0, 1.0, 1.0]));
+    }
+
+    #[test]
+    fn rex_window_width_is_the_block_width_over_its_share_of_the_window() {
+        let view = json!({
+            "active_window_id": "window:1",
+            "windows": [{
+                "window_id": "window:1",
+                "focused_block_id": "block:b",
+                "layers": [{"kind": "tiled", "layout": {"split": {
+                    "before": {"rect": [0.0, 0.0, 0.5, 1.0], "block_id": "block:a"},
+                    "after": {"rect": [0.5, 0.0, 0.5, 1.0], "block_id": "block:b"}}}}]
+            }]
+        });
+        assert_eq!(rex_focused_block(&view).as_deref(), Some("block:b"));
+        assert_eq!(rex_window_cols(&view, "block:b", 40), Some(80));
+        assert_eq!(rex_window_cols(&view, "block:zz", 40), None);
+    }
+
+    #[test]
+    fn zellij_window_width_is_the_right_edge_of_the_focused_tabs_tiled_panes() {
+        let panes = json!([
+            {"tab_position": 0, "is_focused": false, "pane_x": 0, "pane_columns": 200},
+            {"tab_position": 1, "is_focused": true, "pane_x": 0, "pane_columns": 40},
+            {"tab_position": 1, "is_focused": false, "pane_x": 40, "pane_columns": 40},
+            {"tab_position": 1, "is_floating": true, "pane_x": 10, "pane_columns": 500}
+        ]);
+        assert_eq!(zellij_window_cols(&panes), Some(80));
+        assert_eq!(zellij_window_cols(&json!([])), None);
     }
 }

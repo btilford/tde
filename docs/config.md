@@ -131,11 +131,15 @@ Flags beat the view: `--view <name>`, `--mode`, `--start search|normal`,
 floating layer or a zellij floating pane, centered at about 80% x 70% of the window
 and the whole window below 60 columns. It runs `tde portal` again in the layer with
 the same flags. The layer closes after a selection, on `Esc` in normal mode and on
-`q`. The multiplexer is the one of this context (decision 12); outside all of them
-the config's `default_mux` is used.
+`q`. The multiplexer is the one this process runs in, from `$TMUX`, `$REX_SESSION` or
+`$ZELLIJ`; `default_mux` is never used for it, so outside all of them `--float`
+exits with an error instead of opening a popup on some other client. The size comes
+from the window width the multiplexer reports. The popup command is passed to tmux
+as separate arguments, never through a shell.
 
 `tde keys export tmux|rex` prints the bind lines for `keys.launch` (default `C-s` and
-`S`, after the prefix) so your dotfiles hold them; tde never writes those files. The
+`S`, after the prefix) and one for each view with a `key`, running
+`tde portal --view <name>`, so your dotfiles hold them; tde never writes those files. The
 tmux lines pick the popup size with `if-shell` on `client_width`, because tmux does
 not expand formats in `display-popup -w` and `-h`. The Rex lines name an action,
 `tde_portal`, which you define as a call to `tde portal --float`.

@@ -24,8 +24,8 @@ use tde_adapters::{Adapter, AdapterError, Fake, LocalHost, SystemRunner};
 use tde_core::config::resolve_config_path;
 use tde_core::theme::Layer;
 use tde_core::{
-    Config, Detail, EntityKind, Graph, IconSet, Item, ItemId, MuxActions, MuxKind, Palette,
-    Profile, ProfileFilter, State, Target, Theme, ViewLayout, ViewMode, ViewStart,
+    Config, Detail, EntityKind, Graph, IconSet, Item, ItemId, MuxActions, Palette, Profile,
+    ProfileFilter, State, Target, Theme, ViewLayout, ViewMode, ViewStart,
 };
 use tde_proto::Snapshot;
 use tde_tui::bindfiles::MuxBinds;
@@ -175,7 +175,7 @@ struct PortalArgs {
     layout: Option<LayoutArg>,
     /// Open in the multiplexer's popup or floating layer (tmux `display-popup`, a
     /// Rex floating layer, a zellij floating pane) instead of this terminal.
-    #[arg(long, conflicts_with_all = ["fake", "multi"])]
+    #[arg(long, conflicts_with_all = ["fake", "multi", "json"])]
     float: bool,
     /// Select several rows (`v`, `space`); Enter prints the selection and closes.
     #[arg(long)]
@@ -438,9 +438,15 @@ fn portal_float(config: &Config, config_path: &Path, args: &PortalArgs) -> Resul
     // Fail on an unknown view here, in the terminal the user is looking at, rather
     // than in a layer that closes with the error.
     tde_core::portal_view::resolve(&args.view, &config.views)?;
+    // The multiplexer this process runs in, from the environment only. `default_mux`
+    // is for reading sessions from a plain terminal; here it would open a popup on
+    // whichever client of the default server was last active.
     let env = Env::from_process();
-    let Some(kind) = mux::detect(&env, config.default_mux.kind(), &SystemRunner) else {
-        eprintln!("tde portal --float: not inside tmux, Rex or zellij, and default_mux is none");
+    let Some(kind) = mux::detect(&env, None, &SystemRunner) else {
+        eprintln!(
+            "tde portal --float: not inside tmux, Rex or zellij \
+             (none of $TMUX, $REX_SESSION, $ZELLIJ is set)"
+        );
         return Ok(ExitCode::FAILURE);
     };
     let host = LocalHost::new(SystemRunner, Profile::Personal);
@@ -450,10 +456,9 @@ fn portal_float(config: &Config, config_path: &Path, args: &PortalArgs) -> Resul
     let cwd = std::env::current_dir()
         .ok()
         .map(|d| d.display().to_string());
-    // tmux sizes the popup from its own client; the others get this terminal's width.
-    let cols = (kind != MuxKind::Tmux)
-        .then(tde_tui::terminal_cols)
-        .flatten();
+    // The window the multiplexer reports (this pane may be a narrow split, and a key
+    // binding has no terminal); this terminal's width only when it cannot say.
+    let cols = m.window_cols().or_else(tde_tui::terminal_cols);
     m.float(&mux::Float {
         title: "tde · portal".to_owned(),
         command,
@@ -576,9 +581,26 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
             .iter()
             .map(|k| parse_keys(k).with_context(|| format!("keys.launch: {k}")))
             .collect::<Result<Vec<_>>>()?;
+        let views = config
+            .views
+            .iter()
+            .filter_map(|(name, v)| Some((name, v.key.as_ref()?)))
+            .map(|(name, k)| {
+                Ok((
+                    name.clone(),
+                    parse_keys(k).with_context(|| format!("views.{name}.key: {k}"))?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
         emit(&match mux {
-            MuxArg::Tmux => bindfiles::export_tmux(&launch).context("keys.launch")?,
-            MuxArg::Rex => bindfiles::export_rex(keymap.prefix(), &launch),
+            MuxArg::Tmux => {
+                bindfiles::export_tmux(&launch).context("keys.launch")?
+                    + &bindfiles::export_tmux_views(&views).context("views.<name>.key")?
+            }
+            MuxArg::Rex => {
+                bindfiles::export_rex(keymap.prefix(), &launch)
+                    + &bindfiles::export_rex_views(keymap.prefix(), &views)
+            }
         })?;
         return Ok(ExitCode::SUCCESS);
     }

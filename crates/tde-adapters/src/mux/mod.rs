@@ -256,6 +256,14 @@ pub trait Mux: Adapter {
         })
     }
 
+    /// The width in columns of the window or client the portal would float over, as
+    /// the multiplexer reports it: not this process's terminal, which may be a
+    /// narrow split of a wide window, or none at all when started from a key
+    /// binding. `None` when it cannot say.
+    fn window_cols(&self) -> Option<u16> {
+        None
+    }
+
     /// Open `float` in this multiplexer's floating layer, centered at about 80% x
     /// 70% and the whole window when narrow (decision 27). Returns once the layer is
     /// open, or, for tmux, once it closes. Run from a process inside the

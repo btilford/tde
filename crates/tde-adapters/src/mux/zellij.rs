@@ -150,6 +150,14 @@ impl<R: Runner> Adapter for Zellij<R> {
 }
 
 impl<R: Runner> Mux for Zellij<R> {
+    fn window_cols(&self) -> Option<u16> {
+        let session = self.env.zellij_session.as_deref()?;
+        let out = self
+            .zellij(&[&session_flag(session), "action", "list-panes", "--json"])
+            .ok()?;
+        place::zellij_window_cols(&serde_json::from_str(&out).ok()?)
+    }
+
     fn float(&self, float: &Float) -> Result<(), AdapterError> {
         let args = place::zellij_pane(float);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -577,5 +585,21 @@ old [Created 3days ago] (EXITED - attach to resurrect)
             CommandOutput::ok(""),
         );
         zellij(r, Env::default()).float(&f).expect("pane");
+    }
+
+    #[test]
+    fn window_cols_comes_from_the_focused_tabs_panes() {
+        let r = FixtureRunner::new().with(
+            "zellij --session=api action list-panes --json",
+            CommandOutput::ok(
+                r#"[{"tab_position":0,"is_focused":true,"pane_x":0,"pane_columns":45}]"#,
+            ),
+        );
+        let z = zellij(r, inside("api"));
+        assert_eq!(z.window_cols(), Some(45));
+        assert_eq!(
+            zellij(FixtureRunner::new(), Env::default()).window_cols(),
+            None
+        );
     }
 }

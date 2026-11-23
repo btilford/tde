@@ -2140,3 +2140,86 @@ fn portal_float_opens_a_floating_layer_in_a_private_rex_session() {
     let block = &layers[0]["blocks"][0];
     assert_eq!(block["label"], "tde · portal", "{view}");
 }
+
+/// With no multiplexer in the environment, `--float` must not fall back to the
+/// config's `default_mux`: that would run `tmux display-popup` on the default
+/// server's last active client. A stand-in `tmux` on `PATH` records any call.
+#[cfg(unix)]
+#[test]
+fn portal_float_never_runs_tmux_from_a_plain_terminal() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("portal-float-plain");
+    let bin_dir = dir.join("bin");
+    fs::create_dir_all(&bin_dir).expect("mkdir");
+    let marker = dir.join("tmux-was-run");
+    for name in ["tmux", "rex", "zellij"] {
+        let script = bin_dir.join(name);
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$0 $*\" >> {}\nexit 0\n",
+                marker.display()
+            ),
+        )
+        .expect("write");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    for default in ["tmux", "rex", "zellij"] {
+        fs::write(dir.join("config.yaml"), format!("default_mux: {default}\n")).expect("write");
+        let o = bin()
+            .arg("--config")
+            .arg(dir.join("config.yaml"))
+            .args(["portal", "--float"])
+            .env("PATH", &bin_dir)
+            .env("HOME", &dir)
+            .env("TDE_STATE_DIR", dir.join("state"))
+            .output()
+            .expect("run tde");
+        assert!(!o.status.success(), "{default}");
+        assert!(
+            stderr(&o).contains("not inside tmux, Rex or zellij"),
+            "{default}: {}",
+            stderr(&o)
+        );
+    }
+    assert!(
+        !marker.exists(),
+        "a multiplexer was run: {}",
+        fs::read_to_string(&marker).unwrap_or_default()
+    );
+}
+
+#[test]
+fn portal_float_rejects_json() {
+    let o = tde(&["portal", "--float", "--multi", "--json"]);
+    assert!(!o.status.success());
+    let o = tde(&["portal", "--float", "--json"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("cannot be used with"), "{}", stderr(&o));
+}
+
+#[test]
+fn keys_export_prints_a_bind_line_for_each_view_with_a_key() {
+    let dir = scratch("keys-export-views");
+    let p = dir.join("config.yaml");
+    fs::write(
+        &p,
+        "views:\n  agents: {mode: agents, key: A}\n  plain: {}\n",
+    )
+    .expect("write");
+    let tmux = stdout(&tde_with(&p, &["keys", "export", "tmux"]));
+    let line = tmux
+        .lines()
+        .find(|l| l.starts_with("bind-key A "))
+        .unwrap_or_else(|| panic!("{tmux}"));
+    assert!(line.contains("'tde portal --view agents'"), "{line}");
+    assert!(!tmux.contains("--view plain"), "{tmux}");
+    let rex = stdout(&tde_with(&p, &["keys", "export", "rex"]));
+    assert!(
+        rex.contains("rex.bind(\"ctrl+b>shift+a\", \"tde_portal_agents\")"),
+        "{rex}"
+    );
+    fs::write(&p, "views:\n  bad: {key: \"g g\"}\n").expect("write");
+    let o = tde_with(&p, &["keys", "export", "tmux"]);
+    assert!(!o.status.success(), "tmux binds one key after the prefix");
+}
