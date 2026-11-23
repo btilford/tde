@@ -411,23 +411,24 @@ fn rename_back_keeps_the_row_on_the_same_session() {
     assert!(a.starts_with('$'), "{a:?}");
 
     bridge.rename(&row("a"), "b").expect("a to b");
-    // Another session takes the free name `a`; the row must not move to it.
+    bridge.rename(&row("a"), "a").expect("b back to a");
+    // Another session takes the now free name `b`; the row must not move to it.
     server.tmux(&[
         "new-session",
         "-d",
         "-s",
-        "a",
+        "b",
         "-c",
         &cwd.display().to_string(),
     ]);
-    let x = id_of("a");
+    let x = id_of("b");
     assert_ne!(a, x);
-    bridge.rename(&row("a"), "c").expect("b to c");
+    bridge.rename(&row("a"), "c").expect("a to c");
     assert_eq!(id_of("c"), a, "the row's own session was renamed");
-    assert_eq!(id_of("a"), x, "the other session kept its name");
+    assert_eq!(id_of("b"), x, "the other session kept its name");
     bridge.kill(&row("a")).expect("kill");
     let names = server.tmux(&["list-sessions", "-F", "#{session_name}"]);
     let mut names: Vec<&str> = names.lines().collect();
     names.sort_unstable();
-    assert_eq!(names, ["a", "seed"]);
+    assert_eq!(names, ["b", "seed"]);
 }
