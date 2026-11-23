@@ -208,3 +208,28 @@ Sleep 3s
 Type "clear"
 Enter
 Sleep 300ms
+
+## Bookmarks as vim marks (tde-bookmarks-marks)
+Type "tde portal --fake"
+Sleep 500ms
+Enter
+Sleep 2s
+Escape
+Sleep 300ms
+Type "G"
+Sleep 600ms
+Type "b"
+Sleep 1.5s
+Type "'"
+Sleep 1.5s
+Escape
+Sleep 300ms
+Type "q"
+Sleep 500ms
+Type "tde jump --fake d"
+Sleep 500ms
+Enter
+Sleep 2s
+Type "clear"
+Enter
+Sleep 300ms

@@ -518,6 +518,16 @@ fn plain_name(name: &str) -> bool {
 /// The first key that two exported binds share, as a message: a second bind of a
 /// key silently replaces the first in tmux and Rex. `launch` opens the default view.
 pub fn duplicate_bind(launch: &[Vec<Key>], views: &[(String, Vec<Key>)]) -> Option<String> {
+    duplicate_bind_all(launch, views, &[])
+}
+
+/// [`duplicate_bind`], with `keys.jump` too: a key that starts a jump cannot also
+/// open the portal, and a key listed twice is one bind replacing the other.
+pub fn duplicate_bind_all(
+    launch: &[Vec<Key>],
+    views: &[(String, Vec<Key>)],
+    jump: &[Vec<Key>],
+) -> Option<String> {
     let mut seen: Vec<(String, String)> = launch
         .iter()
         .map(|k| (format_keys(k), "keys.launch".to_owned()))
@@ -533,6 +543,15 @@ pub fn duplicate_bind(launch: &[Vec<Key>], views: &[(String, Vec<Key>)]) -> Opti
             return Some(format!("views.{name}.key: {k} is already bound by {by}"));
         }
         seen.push((k, format!("views.{name}.key")));
+    }
+    for (i, keys) in jump.iter().enumerate() {
+        let k = format_keys(keys);
+        if jump[..i].iter().any(|o| format_keys(o) == k) {
+            return Some(format!("{k} is in keys.jump twice"));
+        }
+        if let Some((_, by)) = seen.iter().find(|(o, _)| *o == k) {
+            return Some(format!("keys.jump: {k} is already bound by {by}"));
+        }
     }
     None
 }
@@ -581,6 +600,87 @@ pub fn export_rex_views(prefix: &[Key], views: &[(String, Vec<Key>)]) -> String 
             "rex.bind(\"{}\", \"tde_portal_{name}\") -- tde portal --float --view {name}",
             seq.join(">")
         );
+    }
+    out
+}
+
+/// A key as one tmux argument: tmux reads an unquoted `'`, `"`, `#` or `;` as syntax.
+fn tmux_key_arg(k: Key) -> String {
+    match k {
+        Key::Char('"') => "'\"'".to_owned(),
+        Key::Char('\'') => "\"'\"".to_owned(),
+        Key::Char('#') => "\"#\"".to_owned(),
+        Key::Char(';') => "\"\\;\"".to_owned(),
+        other => to_tmux(other),
+    }
+}
+
+/// Every mark letter a jump bind covers: `a`-`z`, then `A`-`Z`.
+fn mark_letters() -> impl Iterator<Item = char> {
+    ('a'..='z').chain('A'..='Z')
+}
+
+/// The `.tmux.conf` lines that jump to a bookmark on `prefix <jump> <letter>`
+/// (decision 33): the key opens a key table, and each letter in it runs
+/// `tde jump <letter>`. Like [`export_tmux`], one key after the prefix.
+pub fn export_tmux_jump(jump: &[Vec<Key>]) -> Result<String, KeyError> {
+    if let Some(seq) = jump.iter().find(|k| k.len() != 1) {
+        return Err(KeyError::Sequence(format_keys(seq)));
+    }
+    let mut out = String::new();
+    for keys in jump {
+        let _ = writeln!(
+            out,
+            "# tde marks: prefix {} then a letter runs `tde jump <letter>`.",
+            format_keys(keys)
+        );
+        let _ = writeln!(
+            out,
+            "bind-key {} switch-client -T tde-jump",
+            tmux_key_arg(keys[0])
+        );
+    }
+    if !jump.is_empty() {
+        for c in mark_letters() {
+            let _ = writeln!(
+                out,
+                "bind-key -T tde-jump {c} run-shell -b \"tde jump {c} --client '#{{client_name}}'\""
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// The `keys.lua` lines that jump to a bookmark on `prefix <jump> <letter>`: the
+/// action `tde_jump_<letter>` runs `tde jump <letter>`; dotfiles defines them
+/// beside `tde_portal`.
+pub fn export_rex_jump(prefix: &[Key], jump: &[Vec<Key>]) -> String {
+    let mut out = String::new();
+    let p: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
+    for keys in jump {
+        let _ = writeln!(
+            out,
+            "-- tde marks: prefix {} then a letter runs `tde jump <letter>`.",
+            keys.iter()
+                .map(|k| to_rex(*k))
+                .collect::<Vec<_>>()
+                .join(">")
+        );
+        for c in mark_letters() {
+            let mut seq = p.clone();
+            seq.extend(keys.iter().map(|k| to_rex(*k)));
+            seq.push(to_rex(Key::Char(c)));
+            let action = if c.is_ascii_uppercase() {
+                format!("tde_jump_upper_{}", c.to_ascii_lowercase())
+            } else {
+                format!("tde_jump_{c}")
+            };
+            let _ = writeln!(
+                out,
+                "rex.bind(\"{}\", \"{action}\") -- tde jump {c}",
+                seq.join(">")
+            );
+        }
     }
     out
 }
@@ -793,5 +893,70 @@ for _, k in ipairs({ "h", "l" }) do rex.bind("ctrl+" .. k, "focus") end
             Some("views.b.key: A is already bound by views.a.key")
         );
         assert!(duplicate_bind(&[vec![Key::Char('x')], vec![Key::Char('x')]], &[]).is_some());
+    }
+}
+
+#[cfg(test)]
+mod jump_tests {
+    use super::*;
+    use crate::keys::parse_keys;
+
+    #[test]
+    fn tmux_jump_opens_a_key_table_with_a_line_per_letter() {
+        let out = export_tmux_jump(&[parse_keys("'").expect("keys")]).expect("keys");
+        assert!(
+            out.contains("bind-key \"'\" switch-client -T tde-jump\n"),
+            "{out}"
+        );
+        assert!(out.contains(
+            "bind-key -T tde-jump a run-shell -b \"tde jump a --client '#{client_name}'\"\n"
+        ));
+        assert!(out.contains(
+            "bind-key -T tde-jump Z run-shell -b \"tde jump Z --client '#{client_name}'\"\n"
+        ));
+        assert_eq!(out.matches("-T tde-jump").count(), 53);
+        assert_eq!(export_tmux_jump(&[]).expect("keys"), "");
+        assert!(export_tmux_jump(&[parse_keys("g g").expect("keys")]).is_err());
+    }
+
+    #[test]
+    fn jump_keys_are_checked_against_the_portal_binds_and_each_other() {
+        let q = parse_keys("'").expect("keys");
+        let s = parse_keys("S").expect("keys");
+        let launch = std::slice::from_ref(&s);
+        assert_eq!(
+            duplicate_bind_all(launch, &[], std::slice::from_ref(&q)),
+            None
+        );
+        assert_eq!(
+            duplicate_bind_all(launch, &[], std::slice::from_ref(&s)).as_deref(),
+            Some("keys.jump: S is already bound by keys.launch")
+        );
+        assert_eq!(
+            duplicate_bind_all(&[], &[], &[q.clone(), q]).as_deref(),
+            Some("' is in keys.jump twice")
+        );
+    }
+
+    #[test]
+    fn rex_jump_names_an_action_per_letter_with_shift_for_capitals() {
+        let prefix = parse_keys("C-b").expect("keys");
+        let out = export_rex_jump(&prefix, &[parse_keys("'").expect("keys")]);
+        assert!(
+            out.contains("rex.bind(\"ctrl+b>'>a\", \"tde_jump_a\")"),
+            "{out}"
+        );
+        assert!(
+            out.contains("rex.bind(\"ctrl+b>'>shift+q\", \"tde_jump_upper_q\")"),
+            "{out}"
+        );
+        assert_eq!(out.matches("rex.bind").count(), 52);
+    }
+
+    #[test]
+    fn syntax_keys_are_quoted_for_tmux() {
+        assert_eq!(tmux_key_arg(Key::Char('"')), "'\"'");
+        assert_eq!(tmux_key_arg(Key::Char('#')), "\"#\"");
+        assert_eq!(tmux_key_arg(Key::Char('j')), "j");
     }
 }

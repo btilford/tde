@@ -12,9 +12,11 @@
 //! - [`keys`]: key and mouse settings (decisions 20, 37).
 //! - [`actions`]: the multiplexer actions surfaces call, behind a trait.
 //! - [`names`]: branch names and ticket ids, checked before they reach a path or an argument.
+//! - [`bookmarks`]: bookmarks as vim marks, from config and the per-machine state file (decision 33).
 //! - [`work`]: work items for the context sidebar, behind a source trait (decision 43).
 
 pub mod actions;
+pub mod bookmarks;
 pub mod config;
 pub mod icons;
 pub mod keys;
@@ -31,6 +33,7 @@ pub mod work;
 pub mod worktree;
 
 pub use actions::{MuxActions, MuxError, MuxKey, Target};
+pub use bookmarks::{Assigned, BookmarkDef, Mark, MarkError, Marks, StateMark};
 pub use config::{Config, ConfigError};
 pub use icons::IconSet;
 pub use keys::{KeyPreset, KeysConfig, Mouse};

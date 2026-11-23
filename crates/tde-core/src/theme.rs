@@ -417,6 +417,9 @@ pub struct Theme {
     /// `selection`: the `●` that marks a row in the selection. Separate from `accent`
     /// so the mark does not depend on telling two palette colors apart.
     pub selection: Color,
+    /// `mark`: a bookmark's mark letter, in the bookmarks pane and on bookmarked
+    /// rows (decision 31). Yellow by default.
+    pub mark: Color,
     /// `text.muted`
     pub text_muted: Color,
     /// `bg.selected`: the selected row.
@@ -444,6 +447,7 @@ impl Default for Theme {
             border_focus: Color::Ansi(4),
             accent: Color::Ansi(5),
             selection: Color::Default,
+            mark: Color::Ansi(3),
             text_muted: Color::Dim,
             bg_selected: Color::Ansi(4),
         }
@@ -493,7 +497,7 @@ impl Theme {
     }
 
     /// Every token with its color, in display order.
-    pub fn tokens(&self) -> [(&'static str, Color); 11] {
+    pub fn tokens(&self) -> [(&'static str, Color); 12] {
         [
             ("status.blocked", self.status_blocked),
             ("status.done", self.status_done),
@@ -504,6 +508,7 @@ impl Theme {
             ("border.focus", self.border_focus),
             ("accent", self.accent),
             ("selection", self.selection),
+            ("mark", self.mark),
             ("text.muted", self.text_muted),
             ("bg.selected", self.bg_selected),
         ]
@@ -526,6 +531,7 @@ impl Theme {
         set(&mut t.border_focus, config.border.focus);
         set(&mut t.accent, config.accent);
         set(&mut t.selection, config.selection);
+        set(&mut t.mark, config.mark);
         set(&mut t.text_muted, config.text.muted);
         set(&mut t.bg_selected, config.bg.selected);
         t
@@ -656,6 +662,9 @@ pub struct ThemeConfig {
     /// `selection`: the mark on rows in the selection (default: foreground, bold).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<Color>,
+    /// `mark`: a bookmark's mark letter (default: yellow).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<Color>,
     /// `text.*` tokens.
     pub text: TextColors,
     /// `bg.*` tokens.

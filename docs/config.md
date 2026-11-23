@@ -55,6 +55,9 @@ quoted `"#rrggbb"`.
   two palette colors apart. A row that is both the cursor's and selected keeps `▌` and
   shows `●` beside the mark.
 
+- `mark` (default: yellow, bold) is a bookmark's mark letter, in the bookmarks pane
+  and on bookmarked rows.
+
 `tde theme --check` lints the colors the terminal will actually show. The palette is,
 in order: `--palette`, `theme.palette`, a wallust palette found in
 `$XDG_CACHE_HOME/wallust/` (`colors.json`, else the newest `*.json` there that parses),
@@ -142,6 +145,16 @@ as separate arguments, never through a shell.
 `tde portal --view <name>`, so your dotfiles hold them; tde never writes those files.
 A key used twice (in `keys.launch` and a view, or by two views) is refused, because a
 second bind would silently replace the first.
+
+`tde keys export` also prints the jump lines for `keys.jump` (default `'`): after the
+prefix, that key and then a mark letter run `tde jump <letter>`, with no portal. tmux
+gets a key table (`tde-jump`) with one bind per letter, a-z then A-Z. Rex gets one bind
+and one action per letter (`tde_jump_a`, and `tde_jump_upper_a` for `A`), defined like
+`tde_portal` below. `keys.jump: []` prints none, and a key that is also in
+`keys.launch`, a view, or listed twice is refused. The default `'` replaces tmux's own
+`prefix '` binding (the window-index prompt). The tmux binds pass the client that
+pressed the key (`tde jump a --client '#{client_name}'`), so the switch goes to that
+client when several are attached.
 
 The tmux lines pick the popup size with `if-shell` on `client_width`, because tmux does
 not expand formats in `display-popup -w` and `-h`. The Rex lines name an action,
@@ -305,3 +318,36 @@ JetBrains, VS Code (YAML extension) and Neovim (`yamlls`) all honor it.
 `schema/schemastore-entry.json` is the catalog entry for SchemaStore, matching
 `**/tde/config.yaml` and `**/tde/config.d/*.yaml`. Its `url` is a placeholder until
 the schema has a public home. Submitting it is a separate, manual step.
+
+## Bookmarks
+
+Bookmarks work like vim marks. In the portal, `'` and a letter jump, `m` and a letter
+bookmark the row on that letter, and `b` bookmarks it on the next free letter (or takes
+the bookmark off). Outside the portal, `tde jump <letter>` does the jump, which is what
+the `prefix '` bind lines run (see `keys.jump` above).
+
+Letters are `a`-`z` and `A`-`Z`. An automatic letter is the first letter of the name
+when it is free, then the next free `a`-`z`, then `A`-`Z`. It is sticky: removing
+another bookmark never reshuffles it. `m` and a letter moves whatever portal bookmark
+held that letter to a free letter and says so.
+
+Two sources feed one set of bookmarks:
+
+- `bookmarks:` in the config, read only to tde. A letter set here always wins. A
+  bookmark made in the portal that held it moves to the next free letter, and the
+  portal says so once.
+- The per-machine state file `bookmarks.yaml` under tde's state directory
+  (`$TDE_STATE_DIR`, else `$XDG_STATE_HOME/tde`, else `~/.local/state/tde`), written
+  by the portal. One file per machine.
+
+```yaml
+bookmarks:
+  - name: notes
+    target: project:example.com/team/notes   # an item id, see `tde snapshot`
+    key: n                                   # optional
+```
+
+`tde bookmark export` prints the bookmarks made in the portal as that YAML, so you can
+move one into your config. tde never writes the config. A bookmark whose target is not
+there now (a session that has ended) keeps its letter and is left out of the lists
+until it comes back; a session that returns under a new id is found again by its name.

@@ -2678,3 +2678,206 @@ fn the_markdown_example_is_a_working_source() {
     let o = t.tde(&["ticket", "show", "NOPE-1"]);
     assert!(stderr(&o).contains("no note for NOPE-1"), "{}", stderr(&o));
 }
+
+/// `tde` with its state directory (bookmarks.yaml) in `state`.
+fn tde_state(config: &std::path::Path, state: &std::path::Path, args: &[&str]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tde"));
+    cmd.arg("--config")
+        .arg(config)
+        .args(args)
+        .env("TDE_STATE_DIR", state);
+    for v in MUX_VARS {
+        cmd.env_remove(v);
+    }
+    cmd.env_remove("TDE_CONFIG");
+    cmd.output().expect("run tde")
+}
+
+#[test]
+fn bookmark_export_prints_portal_bookmarks_as_config_yaml() {
+    let dir = scratch("bookmark-export");
+    let state = dir.join("state");
+    let cfg = dir.join("config.yaml");
+    // Nothing yet: no output, and the config is never written.
+    let o = tde_state(&cfg, &state, &["bookmark", "export"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).is_empty());
+    assert!(stderr(&o).contains("no bookmarks made in the portal yet"));
+    fs::create_dir_all(&state).expect("state dir");
+    fs::write(
+        state.join("bookmarks.yaml"),
+        "bookmarks:\n- name: api\n  target: project:example.com/team/api\n  key: a\n  auto: true\n",
+    )
+    .expect("write");
+    let o = tde_state(&cfg, &state, &["bookmark", "export"]);
+    assert_eq!(
+        stdout(&o),
+        "bookmarks:\n- name: api\n  target: project:example.com/team/api\n  key: a\n"
+    );
+    assert!(!cfg.exists());
+}
+
+#[test]
+fn bookmark_export_does_not_repeat_config_bookmarks() {
+    let dir = scratch("bookmark-export-config");
+    let cfg = dir.join("config.yaml");
+    fs::write(
+        &cfg,
+        "bookmarks:\n  - name: notes\n    target: project:example.com/team/notes\n    key: n\n",
+    )
+    .expect("write");
+    let o = tde_state(&cfg, &dir.join("state"), &["bookmark", "export"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!stdout(&o).contains("notes"), "{}", stdout(&o));
+}
+
+#[test]
+fn a_config_bookmark_with_a_bad_or_repeated_letter_is_refused() {
+    let dir = scratch("bookmark-config-bad");
+    let cfg = dir.join("config.yaml");
+    fs::write(&cfg, "bookmarks:\n  - {name: a, target: x:1, key: \"1\"}\n").expect("write");
+    let o = tde(&["--config", cfg.to_str().expect("utf-8"), "config", "check"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("not a letter"), "{}", stderr(&o));
+    fs::write(
+        &cfg,
+        "bookmarks:\n  - {name: a, target: x:1, key: k}\n  - {name: b, target: x:2, key: k}\n",
+    )
+    .expect("write");
+    let o = tde(&["--config", cfg.to_str().expect("utf-8"), "config", "check"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("used twice"), "{}", stderr(&o));
+}
+
+#[test]
+fn a_moved_auto_mark_is_written_down_so_its_notice_shows_once() {
+    let dir = scratch("bookmark-notice");
+    let state = dir.join("state");
+    let cfg = dir.join("config.yaml");
+    fs::create_dir_all(&state).expect("state dir");
+    fs::write(&cfg, "bookmarks:\n  - {name: notes, target: x:1, key: a}\n").expect("write");
+    fs::write(
+        state.join("bookmarks.yaml"),
+        "bookmarks:\n- {name: api, target: project:example.com/team/api, key: a, auto: true}\n",
+    )
+    .expect("write");
+    let first = tde_state(&cfg, &state, &["jump", "z"]);
+    assert!(
+        stderr(&first).contains("api moved to 'b"),
+        "{}",
+        stderr(&first)
+    );
+    let second = tde_state(&cfg, &state, &["jump", "z"]);
+    assert!(!stderr(&second).contains("moved"), "{}", stderr(&second));
+    let file = fs::read_to_string(state.join("bookmarks.yaml")).expect("state file");
+    assert!(file.contains("key: b"), "{file}");
+}
+
+#[test]
+fn jump_fake_switches_to_the_bookmarked_item() {
+    let dir = scratch("jump-fake");
+    let o = tde_state(
+        &dir.join("config.yaml"),
+        &dir.join("state"),
+        &["jump", "--fake", "d"],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "switch dotfiles\n");
+}
+
+#[test]
+fn jump_refuses_a_letter_that_is_not_a_mark_and_one_with_no_bookmark() {
+    let dir = scratch("jump-bad");
+    let cfg = dir.join("config.yaml");
+    let state = dir.join("state");
+    let o = tde_state(&cfg, &state, &["jump", "--fake", "7"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("not a letter"), "{}", stderr(&o));
+    let o = tde_state(&cfg, &state, &["jump", "--fake", "x"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("no bookmark on 'x"), "{}", stderr(&o));
+}
+
+#[test]
+fn jump_outside_a_multiplexer_says_there_is_none() {
+    let dir = scratch("jump-nomux");
+    let cfg = dir.join("config.yaml");
+    let state = dir.join("state");
+    fs::create_dir_all(&state).expect("state dir");
+    // A bookmark whose target is not here: the message names it, nothing is run.
+    fs::write(
+        state.join("bookmarks.yaml"),
+        "bookmarks:\n- {name: gone, target: \"session:nowhere:tmux/gone\", key: g}\n",
+    )
+    .expect("write");
+    let o = tde_state(&cfg, &state, &["jump", "g"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("'g is gone, which is not here now"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
+fn keys_export_prints_the_jump_lines_after_the_portal_lines() {
+    let dir = scratch("keys-export-jump");
+    let p = dir.join("config.yaml");
+    let tmux = stdout(&tde_with(&p, &["keys", "export", "tmux"]));
+    assert!(
+        tmux.contains("bind-key \"'\" switch-client -T tde-jump"),
+        "{tmux}"
+    );
+    assert!(
+        tmux.contains(
+            "bind-key -T tde-jump q run-shell -b \"tde jump q --client '#{client_name}'\""
+        ),
+        "{tmux}"
+    );
+    assert!(tmux.find("tde portal").expect("portal") < tmux.find("tde-jump").expect("jump"));
+    let rex = stdout(&tde_with(&p, &["keys", "export", "rex"]));
+    assert!(
+        rex.contains("rex.bind(\"ctrl+b>'>q\", \"tde_jump_q\")"),
+        "{rex}"
+    );
+    fs::write(&p, "keys:\n  jump: []\n").expect("write");
+    let tmux = stdout(&tde_with(&p, &["keys", "export", "tmux"]));
+    assert!(!tmux.contains("tde-jump"), "{tmux}");
+    fs::write(&p, "keys:\n  jump: [\"S\"]\n").expect("write");
+    let o = tde_with(&p, &["keys", "export", "tmux"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("keys.jump: S is already bound by keys.launch"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bookmark_made_in_the_portal_lands_in_the_state_file_and_is_never_the_config() {
+    let dir = scratch("portal-bookmark-save");
+    let home = dir.display();
+    let cmd = format!(
+        "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
+         XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         {} portal; echo CLOSED; sleep 30",
+        env!("CARGO_BIN_EXE_tde")
+    );
+    let Some(t) = PrivateTmux::start_sized("bmsave", &cmd, 130) else {
+        return;
+    };
+    t.wait_for("%0", "All");
+    t.tmux(&["send-keys", "-t", "%0", "Escape"]);
+    t.tmux(&["send-keys", "-t", "%0", "m", "q"]);
+    let file = dir.join("state").join("bookmarks.yaml");
+    for _ in 0..50 {
+        if file.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let text = fs::read_to_string(&file).expect("the portal wrote the state file");
+    assert!(text.contains("key: q"), "{text}");
+    assert!(!dir.join("config").join("tde").join("config.yaml").exists());
+}

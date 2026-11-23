@@ -150,6 +150,16 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![portal-command-line at 120 columns](portal-command-line-120.png)
 
+## portal-marked
+
+**120 columns**
+
+![portal-marked at 120 columns](portal-marked-120.png)
+
+**50 columns**
+
+![portal-marked at 50 columns](portal-marked-50.png)
+
 ## portal-all
 
 **180 columns**

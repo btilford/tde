@@ -44,6 +44,10 @@ pub struct Env {
     pub zellij_session: Option<String>,
     /// `$ZELLIJ_PANE_ID`: the zellij terminal pane number.
     pub zellij_pane: Option<String>,
+    /// The tmux client a command acts for (`tde jump --client`), when it was not
+    /// started from that client's own pane, as a `run-shell` key bind is not.
+    /// Never read from the environment.
+    pub tmux_client: Option<String>,
 }
 
 impl Env {
@@ -63,6 +67,7 @@ impl Env {
             zellij: get("ZELLIJ"),
             zellij_session: get("ZELLIJ_SESSION_NAME"),
             zellij_pane: get("ZELLIJ_PANE_ID"),
+            tmux_client: None,
         }
     }
 }

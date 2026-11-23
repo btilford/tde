@@ -58,6 +58,34 @@
       },
       "type": "object"
     },
+    "BookmarkDef": {
+      "additionalProperties": false,
+      "description": "A bookmark written in the config: `bookmarks:` in `config.yaml`.",
+      "properties": {
+        "key": {
+          "description": "The mark letter, `a`-`z` or `A`-`Z`. Config wins over an auto letter.",
+          "maxLength": 1,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The name shown, and the match key when a bookmark's target has moved ids.",
+          "type": "string"
+        },
+        "target": {
+          "description": "What it points at: an item id such as `project:example.com/team/api`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "target"
+      ],
+      "type": "object"
+    },
     "BookmarksPane": {
       "description": "Whether the bookmarks pane shows beside the results.",
       "oneOf": [
@@ -302,6 +330,16 @@
           "default": {},
           "description": "Insert-mode (search) keys added over the preset, in the same form. Plain\ncharacters are always typed into the query in insert mode.",
           "type": "object"
+        },
+        "jump": {
+          "default": [
+            "'"
+          ],
+          "description": "Keys after the prefix that start a jump to a bookmark: the prefix, one of\nthese, then a mark letter, for `tde keys export` (decision 33). Default `'`;\nempty prints no jump lines.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "launch": {
           "default": [
@@ -698,6 +736,17 @@
           "default": {},
           "description": "`border.*` tokens."
         },
+        "mark": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`mark`: a bookmark's mark letter (default: yellow)."
+        },
         "palette": {
           "description": "A palette JSON (wallust's `colors.json` or the flat shape) to resolve ANSI colors\nwith (for `tde theme --check`). Without it the lint uses a wallust palette if\none is found, else xterm's. `~` is the home directory; a relative path is relative to this config file's\ndirectory. Read only, never written.",
           "type": [
@@ -843,6 +892,14 @@
   "additionalProperties": false,
   "description": "The whole config file. Every key is optional.",
   "properties": {
+    "bookmarks": {
+      "default": [],
+      "description": "Bookmarks with fixed mark letters (decision 33). Read only to tde: bookmarks\nmade in the portal live in the per-machine state file, and\n`tde bookmark export` prints them as YAML for this list. A letter set here\nalways wins over an auto letter.",
+      "items": {
+        "$ref": "#/$defs/BookmarkDef"
+      },
+      "type": "array"
+    },
     "default_mux": {
       "$ref": "#/$defs/DefaultMux",
       "default": "tmux",
@@ -865,6 +922,9 @@
       "$ref": "#/$defs/KeysConfig",
       "default": {
         "insert": {},
+        "jump": [
+          "'"
+        ],
         "launch": [
           "C-s",
           "S"
