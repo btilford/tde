@@ -92,6 +92,9 @@ pub enum MarkError {
     /// The target is bookmarked in config, which tde never writes.
     #[error("{0} is in the config: set its key there")]
     ConfigTarget(String),
+    /// Another tde holds the lock on the state file.
+    #[error("{} is locked by another tde", .0.file_name().map_or_else(|| "bookmarks.yaml".into(), |n| n.to_string_lossy()))]
+    Locked(PathBuf),
     /// All 52 letters are taken.
     #[error("every mark letter is taken")]
     Full,
@@ -532,11 +535,22 @@ pub enum Applied {
     Removed(bool),
 }
 
-/// The lock file beside the state file, held while it is read and rewritten.
-struct Lock(PathBuf);
+/// An advisory lock on a file beside the state file, held while the state file is
+/// read and rewritten. The kernel drops it when the process ends, crash included, so
+/// there is nothing stale to clean up, and the file itself is never deleted.
+struct Lock {
+    _file: std::fs::File,
+}
+
+/// How long a writer waits for another tde before it gives up.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Lock {
     fn take(state: &Path) -> Result<Self, MarkError> {
+        Self::take_for(state, LOCK_WAIT)
+    }
+
+    fn take_for(state: &Path, wait: std::time::Duration) -> Result<Self, MarkError> {
         let io_err = |source| MarkError::Io {
             path: state.to_owned(),
             source,
@@ -544,39 +558,25 @@ impl Lock {
         if let Some(dir) = state.parent() {
             std::fs::create_dir_all(dir).map_err(io_err)?;
         }
-        let path = state.with_extension("yaml.lock");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(state.with_extension("yaml.lock"))
+            .map_err(io_err)?;
+        let deadline = std::time::Instant::now() + wait;
         loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(_) => return Ok(Self(path)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    // A lock left by a process that died: older than any write takes.
-                    let stale = std::fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok())
-                        .is_some_and(|age| age > std::time::Duration::from_secs(10));
-                    if stale {
-                        let _ = std::fs::remove_file(&path);
-                    } else if std::time::Instant::now() > deadline {
-                        return Err(io_err(e));
-                    } else {
-                        std::thread::sleep(std::time::Duration::from_millis(10));
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { _file: file }),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if std::time::Instant::now() > deadline {
+                        return Err(MarkError::Locked(state.to_owned()));
                     }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
-                Err(e) => return Err(io_err(e)),
+                Err(std::fs::TryLockError::Error(e)) => return Err(io_err(e)),
             }
         }
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -829,7 +829,10 @@ mod tests {
         let (back, _) = Marks::load(&[], &path).expect("load");
         assert_eq!(back.holder('a').expect("api kept").target, "t:1");
         assert_eq!(back.holder('b').expect("app kept").target, "t:2");
-        assert!(!path.with_extension("yaml.lock").exists());
+        assert!(
+            path.with_extension("yaml.lock").exists(),
+            "the lock file stays"
+        );
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 
@@ -864,18 +867,12 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_lock_does_not_block_forever_and_a_fresh_one_is_waited_for() {
-        let path = scratch_path("stale");
+    fn a_lock_file_left_behind_does_not_block_and_is_never_deleted() {
+        let path = scratch_path("left");
         std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
         let lock = path.with_extension("yaml.lock");
+        // What a crashed tde leaves: the file, with no lock held on it.
         std::fs::write(&lock, "").expect("lock");
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        std::fs::File::options()
-            .write(true)
-            .open(&lock)
-            .expect("open")
-            .set_modified(old)
-            .expect("mtime");
         let mut m = Marks::default();
         m.apply(
             Some(&path),
@@ -885,7 +882,22 @@ mod tests {
                 letter: None,
             },
         )
-        .expect("a stale lock is broken");
+        .expect("an unheld lock file is taken");
+        assert!(lock.exists(), "the lock file is never deleted");
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+
+    #[test]
+    fn a_held_lock_times_out_with_a_clear_error() {
+        let path = scratch_path("held");
+        let held = Lock::take(&path).expect("first");
+        let err = Lock::take_for(&path, std::time::Duration::from_millis(50))
+            .err()
+            .expect("second waits, then fails");
+        assert!(matches!(err, MarkError::Locked(_)), "{err}");
+        assert_eq!(err.to_string(), "bookmarks.yaml is locked by another tde");
+        drop(held);
+        Lock::take_for(&path, std::time::Duration::from_millis(50)).expect("free again");
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 

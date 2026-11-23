@@ -642,6 +642,11 @@ impl Portal {
         let name = self.entries.rows[i].name.clone();
         let target = self.mark_target(&self.entries.rows[i]);
         let removing = letter.is_none() && self.entries.rows[i].pinned;
+        // Read before the change: a bookmark in the config stays, and says so.
+        let in_config = self
+            .marks
+            .for_target(&target)
+            .is_some_and(|m| m.from_config);
         let change = if removing {
             Change::Remove { target: &target }
         } else {
@@ -656,9 +661,11 @@ impl Portal {
         let done = self.marks.apply(self.marks_path.as_deref(), &change);
         self.flash = Some(match done {
             Ok(Applied::Removed(true)) => format!("removed the bookmark on {name}"),
-            Ok(Applied::Removed(false)) => {
+            Ok(Applied::Removed(false)) if in_config => {
                 format!("{name} is bookmarked in the config: remove it there")
             }
+            // Another portal took it off first: there is nothing left to remove.
+            Ok(Applied::Removed(false)) => format!("{name} was not bookmarked"),
             Ok(Applied::Assigned(a)) => match a.moved {
                 Some((other, Some(to))) => {
                     format!("bookmarked {name} on '{}; {other} moved to '{to}", a.key)

@@ -608,3 +608,54 @@ fn jumping_to_a_bookmark_whose_target_is_gone_says_so() {
         p.flash()
     );
 }
+
+#[test]
+fn removing_says_why_when_nothing_was_removed() {
+    let path = scratch_state("removed");
+    let mut p = portal().with_marks(Marks::default(), Some(path.clone()), &[]);
+    p.handle(Key::Esc);
+    p.handle(Key::Char('G'));
+    p.handle(Key::Char('m'));
+    p.handle(Key::Char('q'));
+    // Another portal takes it off the file first.
+    let (mut other, _) = Marks::load(&[], &path).expect("state file");
+    let target = other.holder('q').expect("q").target;
+    other
+        .apply(
+            Some(&path),
+            &tde_core::bookmarks::Change::Remove { target: &target },
+        )
+        .expect("removed");
+    p.handle(Key::Char('g'));
+    p.handle(Key::Char('g'));
+    p.handle(Key::Char('b'));
+    assert!(
+        p.flash().is_some_and(|f| f.contains("was not bookmarked")),
+        "{:?}",
+        p.flash()
+    );
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+#[test]
+fn taking_a_config_bookmark_off_says_it_lives_in_the_config() {
+    let mut p = portal();
+    p.handle(Key::Esc);
+    p.handle(Key::Char('G'));
+    let id = p.visible().nth(p.cursor()).expect("row").id.to_string();
+    let cfg = [tde_core::BookmarkDef {
+        name: "x".to_owned(),
+        target: id,
+        key: Some('k'),
+    }];
+    let mut p = p.with_marks(Marks::from_config(&cfg), None, &[]);
+    p.handle(Key::Char('g'));
+    p.handle(Key::Char('g'));
+    assert!(p.visible().next().is_some_and(|e| e.mark == Some('k')));
+    p.handle(Key::Char('b'));
+    assert!(
+        p.flash().is_some_and(|f| f.contains("in the config")),
+        "{:?}",
+        p.flash()
+    );
+}
