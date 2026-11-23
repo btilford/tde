@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use tde_adapters::mux::{Env, Mux, NewSession, Tmux};
+use tde_adapters::mux::{Env, KeyTable, Mux, MuxBridge, NewSession, Tmux};
 use tde_adapters::{Adapter, SystemRunner};
-use tde_core::{Detail, EntityKind, Graph, HostId, Item, ItemId, Profile};
+use tde_core::{Detail, EntityKind, Graph, HostId, Item, ItemId, MuxActions, Profile, Target};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -169,4 +169,120 @@ fn a_server_with_no_sessions_left_is_an_empty_snapshot() {
     tmux.kill(&ItemId::new("session:host-a:tmux/seed"))
         .expect("kill the last session");
     assert!(tmux.snapshot().expect("snapshot").is_empty());
+}
+
+impl Server {
+    fn tmux(&self, args: &[&str]) -> String {
+        let out = Command::new("tmux")
+            .args(["-L", &self.socket])
+            .args(args)
+            .env_remove("TMUX")
+            .output()
+            .expect("run tmux");
+        assert!(out.status.success(), "tmux {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// Wait up to five seconds for `pane`'s screen to show `text`.
+    fn wait_for_screen(&self, pane: &str, text: &str) -> String {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let screen = self.tmux(&["capture-pane", "-p", "-t", pane]);
+            if screen.contains(text) || std::time::Instant::now() > deadline {
+                return screen;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+#[test]
+fn send_types_text_literally_and_presses_enter() {
+    let cwd = scratch();
+    let Some(server) = Server::start(&cwd) else {
+        return;
+    };
+    let tmux = server.adapter(Env::default());
+    // `cat` prints each line it reads, so a line on screen twice was typed and sent.
+    let id = tmux
+        .create(&NewSession {
+            name: "typed".to_owned(),
+            cwd: cwd.display().to_string(),
+            command: Some("cat".to_owned()),
+        })
+        .expect("create");
+    let text = "-n C-c Enter; \"quoted\"";
+    tmux.send(&id, text).expect("send");
+    let screen = server.wait_for_screen("=typed:", &format!("{text}\n{text}"));
+    assert_eq!(
+        screen.matches(text).count(),
+        2,
+        "typed as is and submitted:\n{screen}"
+    );
+}
+
+#[test]
+fn bindings_are_the_live_root_and_prefix_tables_and_run() {
+    let cwd = scratch();
+    let Some(server) = Server::start(&cwd) else {
+        return;
+    };
+    server.tmux(&["bind-key", "-n", "F12", "new-window", "-d", "-n", "via-key"]);
+    let tmux = server.adapter(Env::default());
+    let all = tmux.bindings().expect("bindings");
+    assert!(
+        all.iter()
+            .any(|b| b.table == KeyTable::Prefix && b.keys == "C-b c" && b.command == "new-window"),
+        "the default prefix table: {all:?}"
+    );
+    let root = tmux.root_keys().expect("root keys");
+    assert!(
+        root.contains(&("F12".to_owned(), "new-window -d -n via-key".to_owned())),
+        "{root:?}"
+    );
+    assert!(
+        root.iter().all(|(k, _)| !k.starts_with("Mouse")),
+        "no mouse events: {root:?}"
+    );
+    let f12 = all.iter().find(|b| b.keys == "F12").expect("F12");
+    tmux.run_binding(f12).expect("run");
+    let windows = server.tmux(&["list-windows", "-a", "-F", "#{window_name}"]);
+    assert!(windows.lines().any(|w| w == "via-key"), "{windows}");
+}
+
+#[test]
+fn the_bridge_carries_out_portal_actions() {
+    let cwd = scratch();
+    let Some(server) = Server::start(&cwd) else {
+        return;
+    };
+    let tmux = server.adapter(Env::default());
+    let items = tmux.snapshot().expect("snapshot");
+    let mut bridge = MuxBridge::new(Box::new(tmux), &items, cwd.display().to_string());
+    let project = Target {
+        id: ItemId::new("project:example.com/team/web"),
+        name: "web".to_owned(),
+        path: Some(cwd.display().to_string()),
+    };
+    // Not inside a tmux client, so the session is made but cannot be switched to.
+    let err = bridge.switch(&project).expect_err("no client to switch");
+    assert!(err.to_string().starts_with("created web, but"), "{err}");
+    let sessions = server.tmux(&["list-sessions", "-F", "#{session_name}"]);
+    assert_eq!(sessions.lines().collect::<Vec<_>>(), ["seed", "web"]);
+
+    let web = Target {
+        id: ItemId::new("session:host-a:tmux/web"),
+        name: "web".to_owned(),
+        path: None,
+    };
+    bridge.rename(&web, "site").expect("rename");
+    bridge
+        .kill(&Target {
+            id: ItemId::new("session:host-a:tmux/site"),
+            name: "site".to_owned(),
+            path: None,
+        })
+        .expect("kill");
+    let sessions = server.tmux(&["list-sessions", "-F", "#{session_name}"]);
+    assert_eq!(sessions.lines().collect::<Vec<_>>(), ["seed"]);
 }

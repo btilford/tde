@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
 
-use super::{Env, Ids, Mux, NewSession, check_name};
+use super::{Binding, Env, Ids, KeyTable, Mux, NewSession, check_name};
 use crate::{Adapter, AdapterError, Runner};
 
 /// Between fields. Printable on purpose: tmux rewrites a tab or any other control
@@ -260,6 +260,99 @@ impl<R: Runner> Mux for Tmux<R> {
         self.tmux(&["kill-session", "-t", &format!("={name}")])
             .map(drop)
     }
+
+    fn send(&self, target: &ItemId, text: &str) -> Result<(), AdapterError> {
+        let target = match self.ids.parse(target)? {
+            // The session's active pane.
+            (EntityKind::Session, name) => format!("={name}:"),
+            (EntityKind::Pane, id) => id.to_owned(),
+            _ => return Err(self.ids.foreign(target)),
+        };
+        // `-l`: the text is typed as is, never looked up as key names.
+        self.tmux(&["send-keys", "-t", &target, "-l", "--", text])?;
+        self.tmux(&["send-keys", "-t", &target, "Enter"]).map(drop)
+    }
+
+    fn bindings(&self) -> Result<Vec<Binding>, AdapterError> {
+        let prefix = self.list(&["show-options", "-gv", "prefix"])?;
+        let prefix = prefix.trim();
+        let mut out = parse_list_keys(&self.list(&["list-keys", "-T", "root"])?, "");
+        out.extend(parse_list_keys(
+            &self.list(&["list-keys", "-T", "prefix"])?,
+            prefix,
+        ));
+        Ok(out)
+    }
+
+    fn run_binding(&self, binding: &Binding) -> Result<(), AdapterError> {
+        // tmux parses the command line itself, quoting and `{ }` blocks included;
+        // `-F 1` is a condition that always holds, so no shell is involved.
+        self.tmux(&["if-shell", "-F", "1", &binding.command])
+            .map(drop)
+    }
+}
+
+/// `tmux list-keys -T <table>` lines, `bind-key [-r] -T <table> <key> <command>`, as
+/// bindings. A prefix-table key is written after `prefix` (`C-b c`). Keys tmux
+/// escapes (`\"`, `\#`, or `'"'` in older releases) are unescaped.
+fn parse_list_keys(out: &str, prefix: &str) -> Vec<Binding> {
+    lines(out)
+        .filter_map(|l| {
+            let mut rest = l.trim_start().strip_prefix("bind-key")?;
+            let mut table = None;
+            loop {
+                let (word, after) = split_word(rest)?;
+                rest = after;
+                match word {
+                    "-T" => {
+                        let (t, after) = split_word(rest)?;
+                        table = Some(t);
+                        rest = after;
+                    }
+                    w if w.starts_with('-') && table.is_none() => {}
+                    key => {
+                        let table = match table? {
+                            "root" => KeyTable::Root,
+                            "prefix" => KeyTable::Prefix,
+                            other => KeyTable::Other(other.to_owned()),
+                        };
+                        let key = unescape_key(key);
+                        let keys = if table == KeyTable::Prefix && !prefix.is_empty() {
+                            format!("{prefix} {key}")
+                        } else {
+                            key
+                        };
+                        return Some(Binding {
+                            table,
+                            keys,
+                            command: rest.trim().to_owned(),
+                            args: Vec::new(),
+                        });
+                    }
+                }
+            }
+        })
+        .collect()
+}
+
+/// The first whitespace-separated word of `s` and what follows it.
+fn split_word(s: &str) -> Option<(&str, &str)> {
+    let s = s.trim_start();
+    if s.is_empty() {
+        return None;
+    }
+    Some(s.split_at(s.find(char::is_whitespace).unwrap_or(s.len())))
+}
+
+fn unescape_key(key: &str) -> String {
+    let b = key.as_bytes();
+    if b.len() >= 3 && (b[0] == b'\'' || b[0] == b'"') && b[b.len() - 1] == b[0] {
+        return key[1..key.len() - 1].to_owned();
+    }
+    key.strip_prefix('\\')
+        .filter(|k| !k.is_empty())
+        .unwrap_or(key)
+        .to_owned()
 }
 
 fn lines(out: &str) -> impl Iterator<Item = &str> {
@@ -510,5 +603,145 @@ mod tests {
             .on_socket("tde-test")
             .kill(&ItemId::new("session:host-a:tmux/api"))
             .expect("kill");
+    }
+
+    #[test]
+    fn send_types_literally_then_presses_enter() {
+        let r = FixtureRunner::new()
+            .with(
+                &key(&["send-keys", "-t", "%3", "-l", "--", "-n fix it; now"]),
+                CommandOutput::ok(""),
+            )
+            .with(
+                &key(&["send-keys", "-t", "%3", "Enter"]),
+                CommandOutput::ok(""),
+            )
+            .with(
+                &key(&["send-keys", "-t", "=api:", "-l", "--", "hi"]),
+                CommandOutput::ok(""),
+            )
+            .with(
+                &key(&["send-keys", "-t", "=api:", "Enter"]),
+                CommandOutput::ok(""),
+            );
+        let t = tmux(r, Env::default());
+        t.send(&ItemId::new("pane:host-a:tmux/%3"), "-n fix it; now")
+            .expect("pane");
+        t.send(&ItemId::new("session:host-a:tmux/api"), "hi")
+            .expect("session");
+        let err = t
+            .send(&ItemId::new("window:host-a:tmux/@1"), "hi")
+            .expect_err("a window has no one pane");
+        assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
+    }
+
+    const ROOT_KEYS: &str = concat!(
+        r##"bind-key    -T root C-h     if-shell -F "#{@vim}" { send-keys C-h } { select-pane -L }"##,
+        "\n",
+        r"bind-key  -T root MouseDown1Pane            select-pane -t = \; send-keys -M",
+        "\n",
+        "bind-key -r -T root M-Up resize-pane -U\n",
+    );
+    const PREFIX_KEYS: &str = concat!(
+        "bind-key    -T prefix c       new-window\n",
+        r#"bind-key    -T prefix \"      split-window"#,
+        "\n",
+        r"bind-key    -T prefix \;      last-pane",
+        "\n",
+        "bind-key    -T prefix '#'     list-buffers\n",
+        r"bind-key    -T prefix \\      send-prefix",
+        "\n",
+    );
+
+    fn bound() -> FixtureRunner {
+        FixtureRunner::new()
+            .with(
+                &key(&["show-options", "-gv", "prefix"]),
+                CommandOutput::ok("C-a\n"),
+            )
+            .with(
+                &key(&["list-keys", "-T", "root"]),
+                CommandOutput::ok(ROOT_KEYS),
+            )
+            .with(
+                &key(&["list-keys", "-T", "prefix"]),
+                CommandOutput::ok(PREFIX_KEYS),
+            )
+    }
+
+    #[test]
+    fn bindings_read_root_and_prefix_tables() {
+        let got = tmux(bound(), Env::default()).bindings().expect("bindings");
+        let pairs: Vec<(KeyTable, &str, &str)> = got
+            .iter()
+            .map(|b| (b.table.clone(), b.keys.as_str(), b.command.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                (
+                    KeyTable::Root,
+                    "C-h",
+                    "if-shell -F \"#{@vim}\" { send-keys C-h } { select-pane -L }"
+                ),
+                (
+                    KeyTable::Root,
+                    "MouseDown1Pane",
+                    r"select-pane -t = \; send-keys -M"
+                ),
+                (KeyTable::Root, "M-Up", "resize-pane -U"),
+                (KeyTable::Prefix, "C-a c", "new-window"),
+                (KeyTable::Prefix, "C-a \"", "split-window"),
+                (KeyTable::Prefix, "C-a ;", "last-pane"),
+                (KeyTable::Prefix, "C-a #", "list-buffers"),
+                (KeyTable::Prefix, "C-a \\", "send-prefix"),
+            ]
+        );
+    }
+
+    #[test]
+    fn root_keys_are_the_keyboard_keys_of_the_root_table() {
+        let got = tmux(bound(), Env::default()).root_keys().expect("root");
+        assert_eq!(
+            got,
+            [
+                (
+                    "C-h".to_owned(),
+                    "if-shell -F \"#{@vim}\" { send-keys C-h } { select-pane -L }".to_owned()
+                ),
+                ("M-Up".to_owned(), "resize-pane -U".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn no_server_binds_nothing() {
+        let none = CommandOutput::failed(1, "no server running on /tmp/tmux-0/default\n");
+        let r = FixtureRunner::new()
+            .with(&key(&["show-options", "-gv", "prefix"]), none.clone())
+            .with(&key(&["list-keys", "-T", "root"]), none.clone())
+            .with(&key(&["list-keys", "-T", "prefix"]), none);
+        assert!(
+            tmux(r, Env::default())
+                .bindings()
+                .expect("empty")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_binding_runs_through_tmux_own_parser() {
+        let r = FixtureRunner::new().with(
+            &key(&["if-shell", "-F", "1", "split-window -h"]),
+            CommandOutput::ok(""),
+        );
+        tmux(r, inside("%1"))
+            .run_binding(&Binding {
+                table: KeyTable::Prefix,
+                keys: "C-b %".to_owned(),
+                command: "split-window -h".to_owned(),
+                args: Vec::new(),
+            })
+            .expect("run");
     }
 }

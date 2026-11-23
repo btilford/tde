@@ -77,6 +77,11 @@ struct Server {
 impl Server {
     /// A fresh, empty server, or `None` when rex is not installed.
     fn start() -> Option<Self> {
+        Self::start_with("")
+    }
+
+    /// A fresh server whose `init.lua` is `config`.
+    fn start_with(config: &str) -> Option<Self> {
         if clean("rex").arg("version").output().is_err() {
             assert!(
                 std::env::var_os("TDE_REQUIRE_REX").is_none(),
@@ -92,7 +97,7 @@ impl Server {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(dir.join("state")).expect("temp dir");
-        std::fs::write(dir.join("init.lua"), "").expect("empty config");
+        std::fs::write(dir.join("init.lua"), config).expect("config");
         let socket = dir.join("rex.sock");
         let address = format!("unix://{}", socket.display());
         let mut cmd = clean("rex");
@@ -211,4 +216,87 @@ fn lists_creates_renames_and_kills_sessions_on_a_private_server() {
 
     rex.kill(&id).expect("kill");
     assert!(rex.snapshot().expect("snapshot").is_empty());
+}
+
+impl Server {
+    /// What a block shows, screen and scrollback.
+    fn capture(&self, block: &str) -> String {
+        let out = clean("rex")
+            .args([
+                "--autostart=false",
+                "-S",
+                &self.address,
+                "capture",
+                "-b",
+                block,
+            ])
+            .output()
+            .expect("rex capture");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+}
+
+#[test]
+fn send_types_text_into_a_block_and_presses_enter() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let rex = server.adapter();
+    let cwd = std::env::temp_dir().canonicalize().expect("temp dir");
+    // `cat` prints each line it reads, so a line on screen twice was typed and sent.
+    let id = rex
+        .create(&NewSession {
+            name: "typed".to_owned(),
+            cwd: cwd.display().to_string(),
+            command: Some("exec cat".to_owned()),
+        })
+        .expect("create");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let block = loop {
+        let items = rex.snapshot().expect("snapshot");
+        let running = of_kind(&items, EntityKind::Pane)
+            .into_iter()
+            .find(|p| matches!(&p.detail, Detail::Pane { command: Some(c), .. } if c == "cat"));
+        if let Some(p) = running {
+            break p.id.clone();
+        }
+        assert!(Instant::now() < deadline, "cat never started");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let text = "-n fix it; \"quoted\"";
+    rex.send(&block, text).expect("send to the block");
+    rex.send(&id, "via session").expect("send to the session");
+    let raw = block.as_str().rsplit_once('/').expect("key").1.to_owned();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let screen = loop {
+        let screen = server.capture(&raw);
+        if screen.matches("via session").count() >= 2 || Instant::now() > deadline {
+            break screen;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(screen.matches(text).count(), 2, "typed and sent:\n{screen}");
+    assert_eq!(screen.matches("via session").count(), 2, "{screen}");
+}
+
+#[test]
+fn bindings_come_from_the_server_keymap() {
+    let config = concat!(
+        "rex.bind(\"ctrl+h\", \"pane.focus\", { direction = \"left\" })\n",
+        "rex.bind(\"ctrl+b>c\", \"client.tab.new\")\n",
+    );
+    let Some(server) = Server::start_with(config) else {
+        return;
+    };
+    let rex = server.adapter();
+    let all = rex.bindings().expect("bindings");
+    let keys: Vec<(&str, &str)> = all
+        .iter()
+        .map(|b| (b.keys.as_str(), b.command.as_str()))
+        .collect();
+    assert!(keys.contains(&("ctrl+b>c", "client.tab.new")), "{keys:?}");
+    assert_eq!(
+        rex.root_keys().expect("root keys"),
+        [("ctrl+h".to_owned(), "pane.focus direction=left".to_owned())]
+    );
 }

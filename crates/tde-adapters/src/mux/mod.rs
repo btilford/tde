@@ -8,6 +8,7 @@
 //! block can never collide, and an adapter refuses an id that is not its own
 //! ([`AdapterError::Foreign`]).
 
+pub mod bridge;
 pub mod rex;
 pub mod tmux;
 pub mod zellij;
@@ -16,6 +17,7 @@ use tde_core::{EntityKind, HostId, ItemId, MuxKind, Profile};
 
 use crate::{Adapter, AdapterError, Runner};
 
+pub use bridge::MuxBridge;
 pub use rex::Rex;
 pub use tmux::Tmux;
 pub use zellij::Zellij;
@@ -133,6 +135,52 @@ pub struct NewSession {
     pub command: Option<String>,
 }
 
+/// The key table a [`Binding`] lives in.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum KeyTable {
+    /// Keys the multiplexer takes with no prefix: tmux's `root` table, a Rex binding
+    /// of one key. These are the keys a TDE surface can never receive.
+    Root,
+    /// Keys after the prefix: tmux's `prefix` table, a Rex key sequence.
+    Prefix,
+    /// Any other table or mode, by its name: a Rex mode such as `resize`.
+    Other(String),
+}
+
+/// One key the live multiplexer binds, as it reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Binding {
+    /// The table it is in.
+    pub table: KeyTable,
+    /// The keys as the multiplexer writes them: `C-h`, or `C-b c` with the prefix
+    /// first; `ctrl+h`, or `ctrl+b>c` for a Rex sequence, as `init.lua` writes it.
+    pub keys: String,
+    /// What it does, as the multiplexer writes it: a tmux command line, or a Rex
+    /// action followed by its arguments as `key=value`.
+    pub command: String,
+    /// How to run it from the CLI: for Rex, the action's `key=value` arguments, one
+    /// argument each. Empty for tmux, which takes [`Binding::command`] whole.
+    pub args: Vec<String>,
+}
+
+impl Binding {
+    /// Whether it is a mouse event (tmux's `MouseDown1Pane`, `WheelUpStatus`, ...)
+    /// rather than a key a keyboard sends.
+    pub fn is_mouse(&self) -> bool {
+        const MOUSE: [&str; 7] = [
+            "Mouse",
+            "Wheel",
+            "DoubleClick",
+            "TripleClick",
+            "SecondClick",
+            "ThirdClick",
+            "DragEnd",
+        ];
+        let last = self.keys.rsplit(' ').next().unwrap_or(&self.keys);
+        MOUSE.iter().any(|m| last.starts_with(m))
+    }
+}
+
 /// What the portal does with a multiplexer. Every target is an item id this adapter
 /// reported; an id of another multiplexer or host is refused, never guessed at.
 pub trait Mux: Adapter {
@@ -155,6 +203,37 @@ pub trait Mux: Adapter {
 
     /// Kill a session.
     fn kill(&self, session: &ItemId) -> Result<(), AdapterError>;
+
+    /// Type `text` into a pane, or into a session's active pane, then press Enter.
+    /// The text goes as one argument and is never read by a shell or as keys.
+    fn send(&self, target: &ItemId, text: &str) -> Result<(), AdapterError>;
+
+    /// The keys the running multiplexer binds in its root and prefix tables (and,
+    /// for Rex, its modes). Empty when it cannot say, as for zellij.
+    fn bindings(&self) -> Result<Vec<Binding>, AdapterError> {
+        Ok(Vec::new())
+    }
+
+    /// The live root-table bindings as `(keys, command)` pairs: the keys the
+    /// multiplexer takes before any TDE surface sees them (decision 57). Mouse
+    /// events are left out.
+    fn root_keys(&self) -> Result<Vec<(String, String)>, AdapterError> {
+        Ok(self
+            .bindings()?
+            .into_iter()
+            .filter(|b| b.table == KeyTable::Root && !b.is_mouse())
+            .map(|b| (b.keys, b.command))
+            .collect())
+    }
+
+    /// Run what a binding from [`Mux::bindings`] does, as if its keys were pressed.
+    fn run_binding(&self, binding: &Binding) -> Result<(), AdapterError> {
+        let _ = binding;
+        Err(AdapterError::Unsupported {
+            adapter: self.kind().name().to_owned(),
+            operation: "running a key binding",
+        })
+    }
 
     /// What the last [`Adapter::snapshot`] skipped past rather than failed on, for
     /// example a session that could not be listed. Draining: a second call returns

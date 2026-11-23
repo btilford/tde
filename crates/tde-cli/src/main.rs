@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use tde_adapters::fake::{FAKE_NOW, mockup_visits};
-use tde_adapters::mux::{self, Env};
+use tde_adapters::mux::{self, Env, MuxBridge};
 use tde_adapters::{Adapter, AdapterError, Fake, LocalHost, SystemRunner};
 use tde_core::config::resolve_config_path;
 use tde_core::theme::Layer;
@@ -293,20 +293,26 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     let look = Look::new(Theme::from_config(&config.theme), config.icons);
     // No project adapters yet: this machine reports itself and its multiplexer.
     // Frecency lives in memory (no store yet).
-    let (items, current, now, frecency, viewed) = if args.fake {
+    let (items, current, live_mux, now, frecency, viewed) = if args.fake {
         (
             Fake::mockup().snapshot()?,
+            None,
             None,
             FAKE_NOW,
             MemoryFrecency::from_visits(mockup_visits()),
             HashSet::new(),
         )
     } else {
-        let (items, current) = local_items(&config)?;
+        let Local {
+            items,
+            current,
+            mux,
+        } = local(&config)?;
         let host = LocalHost::new(SystemRunner, Profile::Personal);
         (
             items,
             current,
+            mux,
             unix_now(),
             MemoryFrecency::new(),
             viewed_agents(&host.host_id()?)?,
@@ -315,6 +321,13 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     let filter = args
         .profile
         .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
+    // Built before the graph takes the items: the bridge resolves agents to their
+    // panes from them.
+    let mut bridge = live_mux.map(|m| {
+        let cwd =
+            std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
+        MuxBridge::new(m, &items, cwd)
+    });
     let graph = Graph::build(items)?.view(filter);
     let keymap = Keymap::from_config(&config.keys)
         .with_context(|| format!("{}: keys", config_path.display()))?;
@@ -322,8 +335,9 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     let mut no_mux = NoMux;
     let mux: &mut dyn MuxActions = if args.fake {
         &mut fake_mux
+    } else if let Some(bridge) = bridge.as_mut() {
+        bridge
     } else {
-        // Bridging the mux adapters to these actions is story tde-portal-mux-wiring.
         &mut no_mux
     };
     let portal = Portal::new(Entries::build(&graph), now)
@@ -484,28 +498,46 @@ fn plural_keys(n: usize) -> String {
     }
 }
 
+/// This machine as the portal sees it: its items, the session tde runs in, and the
+/// multiplexer to act with.
+struct Local {
+    items: Vec<Item>,
+    current: Option<ItemId>,
+    /// `None` outside every multiplexer with `default_mux: none`, or when the
+    /// multiplexer is not installed: the portal's actions then say so.
+    mux: Option<Box<dyn mux::Mux>>,
+}
+
 /// This machine: its host item, the sessions of the one multiplexer of this context
 /// (decision 12), and the session tde runs in. Outside every multiplexer with
 /// `default_mux: none`, only the host. A multiplexer that cannot be read is
 /// reported and skipped, so the portal still opens; one that is not installed is
 /// skipped quietly.
-fn local_items(config: &Config) -> Result<(Vec<Item>, Option<ItemId>)> {
+fn local(config: &Config) -> Result<Local> {
     let host = LocalHost::new(SystemRunner, Profile::Personal);
     let mut items = host.snapshot()?;
     let env = Env::from_process();
     let Some(kind) = mux::detect(&env, config.default_mux.kind(), &SystemRunner) else {
-        return Ok((items, None));
+        return Ok(Local {
+            items,
+            current: None,
+            mux: None,
+        });
     };
     let mux = mux::local(kind, SystemRunner, host.host_id()?, Profile::Personal, env);
+    let missing = |e: &AdapterError| matches!(e, AdapterError::Spawn { source, .. } if source.kind() == io::ErrorKind::NotFound);
     let warn = |e: &AdapterError| {
-        if !matches!(e, AdapterError::Spawn { source, .. } if source.kind() == io::ErrorKind::NotFound)
-        {
+        if !missing(e) {
             eprintln!("tde: {kind}: {e}");
         }
     };
+    let mut installed = true;
     match mux.snapshot() {
         Ok(found) => items.extend(found),
-        Err(e) => warn(&e),
+        Err(e) => {
+            installed = !missing(&e);
+            warn(&e);
+        }
     }
     for e in mux.warnings() {
         warn(&e);
@@ -514,7 +546,11 @@ fn local_items(config: &Config) -> Result<(Vec<Item>, Option<ItemId>)> {
         warn(&e);
         None
     });
-    Ok((items, current))
+    Ok(Local {
+        items,
+        current,
+        mux: installed.then_some(mux),
+    })
 }
 
 /// Now, in seconds since the Unix epoch.
@@ -554,7 +590,7 @@ fn snapshot(config_path: &Path, args: &SnapshotArgs) -> Result<ExitCode> {
     let items = if args.fake {
         Fake::mockup().snapshot()?
     } else {
-        local_items(&Config::load_from(config_path)?)?.0
+        local(&Config::load_from(config_path)?)?.items
     };
     let graph = Graph::build(items)?;
     let filter = args
