@@ -9,7 +9,8 @@ adapters come next.
 ![tde portal demo](docs/demo.gif)
 
 More: [screenshots of every surface](docs/screenshots/README.md) ·
-[how they are made](docs/media.md).
+[how they are made](docs/media.md) · [config](docs/config.md) ·
+[worktrees](docs/worktrees.md).
 
 ## Why
 

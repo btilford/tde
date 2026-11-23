@@ -6,6 +6,7 @@
 mod hook;
 mod setup;
 mod shell;
+mod worktree;
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -74,6 +75,9 @@ enum Command {
     /// Inspect the config file.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Worktree records: list them with their git state, adopt existing ones, repair.
+    #[command(subcommand)]
+    Worktree(worktree::WorktreeCommand),
 }
 
 #[derive(Debug, Args)]
@@ -271,6 +275,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             emit(&layered.render(origin))?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Worktree(ref cmd) => worktree::run(cmd, &config_path()?),
         Command::Config(ConfigCommand::Check) => {
             let path = config_path()?;
             Config::load_from(&path)?;

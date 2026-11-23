@@ -18,6 +18,7 @@ use crate::keys::{KeysConfig, Mouse};
 use crate::lens::{GroupDef, Lens, Lenses};
 use crate::mux::DefaultMux;
 use crate::theme::ThemeConfig;
+use crate::worktree::WorktreeConfig;
 
 /// The whole config file. Every key is optional.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -40,6 +41,8 @@ pub struct Config {
     /// Your own groups, shown by the `group` level of a lens: matched by `path`,
     /// `repo` or `tag`, with an optional `pin` and `order`.
     pub groups: Vec<GroupDef>,
+    /// Where worktrees go: the `worktree.path` template.
+    pub worktree: WorktreeConfig,
 }
 
 /// A config file that could not be read or parsed.

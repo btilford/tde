@@ -442,6 +442,12 @@
       "description": "`mouse:` in the config file: mouse and touch support, on by default (decision 37).\nThe keyboard always works; this only stops tde capturing the mouse, so the\nterminal keeps plain text selection.",
       "type": "boolean"
     },
+    "PathTemplate": {
+      "default": "~/worktrees/{feature}/{repo}",
+      "description": "A path with the placeholders {feature}, {repo}, {branch} and {host}. A leading ~ is the home directory.",
+      "minLength": 1,
+      "type": "string"
+    },
     "Profile": {
       "description": "Where an item's data may go (principle 4). There is no \"both\": an item is one or\nthe other, and the daemon never links or replicates across the two.",
       "oneOf": [
@@ -603,6 +609,18 @@
         }
       },
       "type": "object"
+    },
+    "WorktreeConfig": {
+      "additionalProperties": false,
+      "description": "The `worktree:` section of the config.",
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/PathTemplate",
+          "default": "~/worktrees/{feature}/{repo}",
+          "description": "Where a feature's worktrees go. Placeholders: `{feature}`, `{repo}`,\n`{branch}`, `{host}`. Default `~/worktrees/{feature}/{repo}`."
+        }
+      },
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -663,6 +681,13 @@
         "text": {}
       },
       "description": "Semantic color tokens. Unset tokens keep the 16-ANSI-color default."
+    },
+    "worktree": {
+      "$ref": "#/$defs/WorktreeConfig",
+      "default": {
+        "path": "~/worktrees/{feature}/{repo}"
+      },
+      "description": "Where worktrees go: the `worktree.path` template."
     }
   },
   "title": "tde config",

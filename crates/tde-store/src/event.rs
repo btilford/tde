@@ -32,6 +32,33 @@ pub enum StoreError {
     /// No state directory could be determined (no home directory).
     #[error("cannot determine the state directory: no home directory")]
     NoStateDir,
+    /// The worktree database could not be opened, read or written.
+    #[error("{}: {source}", path.display())]
+    Db {
+        /// The database file.
+        path: PathBuf,
+        /// The underlying error.
+        source: rusqlite::Error,
+    },
+    /// The worktree database was written by a newer tde.
+    #[error(
+        "{}: schema version {found} is newer than this tde supports ({supported}); upgrade tde",
+        path.display()
+    )]
+    Schema {
+        /// The database file.
+        path: PathBuf,
+        /// The version in the file.
+        found: u32,
+        /// The newest version this tde knows.
+        supported: u32,
+    },
+    /// A path that is not UTF-8, which the database cannot hold.
+    #[error("{}: not a UTF-8 path", path.display())]
+    NotUtf8 {
+        /// The path.
+        path: PathBuf,
+    },
 }
 
 fn io_err(path: &Path) -> impl FnOnce(io::Error) -> StoreError + '_ {
