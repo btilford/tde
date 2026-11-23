@@ -1033,3 +1033,595 @@ fn theme_check_finds_a_wallust_palette_in_the_xdg_cache() {
     assert!(!o.status.success(), "{}", stderr(&o));
     assert!(stderr(&o).contains("colors.json"), "{}", stderr(&o));
 }
+
+// ── tde worktree ──────────────────────────────────────────────────────────────
+// Temp repos and worktrees under the scratch dir only, with git's global and system
+// config shut out (no user hooks, templates or push refspecs). Skips without git;
+// TDE_REQUIRE_GIT=1 (CI) makes a missing git fail instead.
+
+/// A sandbox for one worktree test: a scratch HOME, state dir and config, and git
+/// with no global or system config.
+struct GitBox {
+    dir: PathBuf,
+}
+
+impl GitBox {
+    /// `None` when git is not installed and not required.
+    fn new(name: &str) -> Option<Self> {
+        let have_git = Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !have_git {
+            assert!(
+                std::env::var_os("TDE_REQUIRE_GIT").is_none(),
+                "TDE_REQUIRE_GIT is set but git is not installed"
+            );
+            eprintln!("skipping: git not installed");
+            return None;
+        }
+        let dir = scratch(name);
+        for d in ["home", "state"] {
+            fs::create_dir_all(dir.join(d)).expect("mkdir");
+        }
+        fs::write(dir.join("gitconfig"), "").expect("empty gitconfig");
+        Some(Self { dir })
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.dir.join(rel)
+    }
+
+    fn env(&self, cmd: &mut Command) {
+        cmd.env("HOME", self.path("home"))
+            .env("GIT_CONFIG_GLOBAL", self.path("gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "tde test")
+            .env("GIT_AUTHOR_EMAIL", "user@example.com")
+            .env("GIT_COMMITTER_NAME", "tde test")
+            .env("GIT_COMMITTER_EMAIL", "user@example.com")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE");
+    }
+
+    /// Run git in `dir` (relative to the box), and require it to succeed.
+    fn git(&self, dir: &str, args: &[&str]) {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(self.path(dir)).args(args);
+        self.env(&mut cmd);
+        let o = cmd.output().expect("run git");
+        assert!(o.status.success(), "git {args:?}: {}", stderr(&o));
+    }
+
+    /// A repo `name` with one commit on `master`, pushed to a bare remote.
+    fn repo(&self, name: &str) {
+        let bare = format!("remotes/{name}.git");
+        fs::create_dir_all(self.path(&bare)).expect("mkdir");
+        self.git(&bare, &["init", "-q", "--bare", "-b", "master"]);
+        fs::create_dir_all(self.path(name)).expect("mkdir");
+        self.git(name, &["init", "-q", "-b", "master"]);
+        fs::write(self.path(name).join("README"), "x\n").expect("write");
+        self.git(name, &["add", "README"]);
+        self.git(name, &["commit", "-q", "-m", "init"]);
+        let url = self.path(&bare);
+        self.git(
+            name,
+            &["remote", "add", "origin", url.to_str().expect("utf-8")],
+        );
+        self.git(name, &["push", "-q", "-u", "origin", "master"]);
+    }
+
+    /// `git worktree add -b branch` from `repo` at `rel`.
+    fn worktree(&self, repo: &str, rel: &str, branch: &str) {
+        let at = self.path(rel);
+        fs::create_dir_all(at.parent().expect("parent")).expect("mkdir");
+        self.git(
+            repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                branch,
+                at.to_str().expect("utf-8"),
+            ],
+        );
+    }
+
+    fn tde(&self, args: &[&str]) -> Output {
+        let mut cmd = bin();
+        cmd.args(args)
+            .env("TDE_CONFIG", self.path("config.yaml"))
+            .env("TDE_STATE_DIR", self.path("state"));
+        self.env(&mut cmd);
+        cmd.output().expect("run tde")
+    }
+
+    /// tde with `PATH` set to `path` only.
+    fn tde_path(&self, args: &[&str], path: &std::path::Path) -> Output {
+        let mut cmd = bin();
+        cmd.args(args)
+            .env("TDE_CONFIG", self.path("config.yaml"))
+            .env("TDE_STATE_DIR", self.path("state"));
+        self.env(&mut cmd);
+        cmd.env("PATH", path);
+        cmd.output().expect("run tde")
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let o = self.tde(args);
+        assert!(o.status.success(), "tde {args:?}: {}", stderr(&o));
+        stdout(&o)
+    }
+
+    fn ls_json(&self) -> Vec<serde_json::Value> {
+        let out = self.ok(&["worktree", "ls", "--json"]);
+        serde_json::from_str(&out).expect("ls --json is JSON")
+    }
+}
+
+/// One repo with two linked worktrees laid out by the default template.
+fn adopted_box(name: &str) -> Option<GitBox> {
+    let b = GitBox::new(name)?;
+    b.repo("api");
+    b.worktree("api", "home/worktrees/big-change/api", "feat/big-change");
+    b.worktree("api", "home/elsewhere/spike", "spike/try");
+    let out = b.ok(&["worktree", "adopt", b.path("api").to_str().expect("utf-8")]);
+    assert_eq!(out.matches("adopted").count(), 2, "{out}");
+    Some(b)
+}
+
+#[test]
+fn worktree_adopt_imports_from_git_worktree_list_and_is_idempotent() {
+    let Some(b) = adopted_box("wt-adopt") else {
+        return;
+    };
+    let rows = b.ls_json();
+    assert_eq!(rows.len(), 2);
+    let big = rows
+        .iter()
+        .find(|r| r["branch"] == "feat/big-change")
+        .expect("big-change row");
+    assert_eq!(
+        big["feature"], "big-change",
+        "feature from the path template"
+    );
+    assert_eq!(big["repo"], "api");
+    assert_eq!(big["origin"], "adopted");
+    let spike = rows
+        .iter()
+        .find(|r| r["branch"] == "spike/try")
+        .expect("spike row");
+    assert_eq!(
+        spike["feature"], "spike-try",
+        "outside the template: the branch"
+    );
+
+    // Again, from inside a linked worktree: nothing new.
+    let out = b.ok(&[
+        "worktree",
+        "adopt",
+        b.path("home/worktrees/big-change/api")
+            .to_str()
+            .expect("utf-8"),
+    ]);
+    assert!(!out.contains("adopted"), "{out}");
+    assert_eq!(out.matches("already").count(), 2, "{out}");
+    assert_eq!(b.ls_json().len(), 2);
+}
+
+#[test]
+fn worktree_adopt_dry_run_records_nothing() {
+    let Some(b) = GitBox::new("wt-dry") else {
+        return;
+    };
+    b.repo("api");
+    b.worktree("api", "home/worktrees/f/api", "f");
+    let out = b.ok(&[
+        "worktree",
+        "adopt",
+        "--dry-run",
+        b.path("api").to_str().expect("utf-8"),
+    ]);
+    assert!(out.contains("would adopt"), "{out}");
+    assert!(b.ls_json().is_empty());
+    let out = b.ok(&["worktree", "ls"]);
+    assert!(out.contains("tde worktree adopt"), "{out}");
+}
+
+#[test]
+fn worktree_ls_shows_dirty_ahead_and_pushed() {
+    let Some(b) = adopted_box("wt-state") else {
+        return;
+    };
+    let big = "home/worktrees/big-change/api";
+    // Push the big-change branch, then commit once more and leave a file untracked.
+    b.git(big, &["push", "-q", "-u", "origin", "feat/big-change"]);
+    let rows = b.ls_json();
+    let row = |rows: &[serde_json::Value], branch: &str| {
+        rows.iter()
+            .find(|r| r["branch"] == branch)
+            .cloned()
+            .expect("row")
+    };
+    let pushed = row(&rows, "feat/big-change");
+    assert_eq!(pushed["git"]["pushed"], true, "{pushed}");
+    assert_eq!(pushed["git"]["dirty"], false);
+    assert_eq!(pushed["drift"], serde_json::Value::Null);
+    assert_eq!(
+        row(&rows, "spike/try")["git"]["pushed"],
+        false,
+        "no upstream"
+    );
+
+    fs::write(b.path(big).join("new.txt"), "x\n").expect("write");
+    b.git(big, &["add", "new.txt"]);
+    b.git(big, &["commit", "-q", "-m", "more"]);
+    fs::write(b.path(big).join("untracked.txt"), "x\n").expect("write");
+    let after = row(&b.ls_json(), "feat/big-change");
+    assert_eq!(after["git"]["ahead"], 1, "{after}");
+    assert_eq!(after["git"]["pushed"], false);
+    assert_eq!(after["git"]["dirty"], true);
+
+    let text = b.ok(&["worktree", "ls", "--feature", "big-change"]);
+    assert!(text.starts_with("FEATURE"), "{text}");
+    assert!(text.contains("dirty 1"), "{text}");
+    assert!(text.contains("1 to push"), "{text}");
+    assert!(
+        text.contains("~/worktrees/big-change/api"),
+        "home shown as ~: {text}"
+    );
+    assert!(!text.contains("spike"), "--feature filters: {text}");
+}
+
+#[test]
+fn worktree_ls_shows_drift_and_repair_fixes_only_the_record() {
+    let Some(b) = adopted_box("wt-drift") else {
+        return;
+    };
+    // By hand: delete one worktree's directory, switch the other's branch.
+    fs::remove_dir_all(b.path("home/elsewhere/spike")).expect("rm");
+    b.git(
+        "home/worktrees/big-change/api",
+        &["checkout", "-q", "-b", "feat/renamed"],
+    );
+
+    let text = b.ok(&["worktree", "ls"]);
+    assert!(text.contains("missing"), "{text}");
+    assert!(text.contains("branch now feat/renamed"), "{text}");
+    assert!(text.contains("2 records disagree with git"), "{text}");
+    let kinds: Vec<String> = b
+        .ls_json()
+        .iter()
+        .map(|r| r["drift"]["kind"].as_str().unwrap_or("").to_owned())
+        .collect();
+    assert!(kinds.contains(&"missing".to_owned()), "{kinds:?}");
+    assert!(kinds.contains(&"branch".to_owned()), "{kinds:?}");
+
+    let plan = b.ok(&["worktree", "repair", "--dry-run"]);
+    assert!(plan.contains("would forget"), "{plan}");
+    assert!(plan.contains("would branch"), "{plan}");
+    assert_eq!(b.ls_json().len(), 2, "dry run changes nothing");
+
+    let before = list_tree(&b.path("home"));
+    let out = b.ok(&["worktree", "repair"]);
+    assert!(out.contains("forget"), "{out}");
+    assert_eq!(
+        list_tree(&b.path("home")),
+        before,
+        "repair never touches files"
+    );
+
+    let rows = b.ls_json();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["branch"], "feat/renamed");
+    assert_eq!(rows[0]["drift"], serde_json::Value::Null);
+    assert!(b.ok(&["worktree", "repair"]).contains("nothing to repair"));
+}
+
+#[test]
+fn worktree_repair_follows_a_moved_worktree() {
+    let Some(b) = adopted_box("wt-move") else {
+        return;
+    };
+    b.git(
+        "api",
+        &[
+            "worktree",
+            "move",
+            b.path("home/elsewhere/spike").to_str().expect("utf-8"),
+            b.path("home/elsewhere/spike-moved")
+                .to_str()
+                .expect("utf-8"),
+        ],
+    );
+    let out = b.ok(&["worktree", "repair"]);
+    assert!(out.contains("move"), "{out}");
+    let rows = b.ls_json();
+    let spike = rows
+        .iter()
+        .find(|r| r["branch"] == "spike/try")
+        .expect("kept");
+    assert!(
+        spike["path"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("spike-moved")),
+        "{spike}"
+    );
+    assert_eq!(spike["drift"], serde_json::Value::Null);
+}
+
+#[test]
+fn worktree_path_template_comes_from_config() {
+    let Some(b) = GitBox::new("wt-template") else {
+        return;
+    };
+    fs::write(
+        b.path("config.yaml"),
+        "worktree:\n  path: ~/wt/{repo}-{feature}\n",
+    )
+    .expect("write");
+    b.repo("api");
+    b.worktree("api", "home/wt/api-big-change", "x");
+    b.ok(&["worktree", "adopt", b.path("api").to_str().expect("utf-8")]);
+    assert_eq!(b.ls_json()[0]["feature"], "big-change");
+
+    fs::write(b.path("config.yaml"), "worktree:\n  path: ~/wt/{nope}\n").expect("write");
+    let o = b.tde(&["worktree", "ls"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("unknown placeholder `{nope}`"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
+fn worktree_ls_does_not_mistake_a_surrounding_checkout_for_the_worktree() {
+    let Some(b) = adopted_box("wt-inside") else {
+        return;
+    };
+    // The worktree is deleted by hand and an empty directory left at its path,
+    // inside another checkout: git would answer for that checkout.
+    let big = b.path("home/worktrees/big-change/api");
+    fs::remove_dir_all(&big).expect("rm");
+    b.git("home/worktrees", &["init", "-q"]);
+    fs::create_dir_all(&big).expect("mkdir");
+    let rows = b.ls_json();
+    let row = rows
+        .iter()
+        .find(|r| r["feature"] == "big-change")
+        .expect("row");
+    assert_eq!(row["drift"]["kind"], "not-a-worktree", "{row}");
+    assert!(b.ok(&["worktree", "ls"]).contains("is not a git worktree"));
+}
+
+#[test]
+fn worktree_repair_keeps_an_empty_directory_unless_told_to_forget() {
+    let Some(b) = adopted_box("wt-empty") else {
+        return;
+    };
+    // An unmounted disk leaves an empty mount point where the worktree was.
+    let big = b.path("home/worktrees/big-change/api");
+    fs::remove_dir_all(&big).expect("rm");
+    fs::create_dir_all(&big).expect("mkdir");
+    b.git("api", &["worktree", "prune"]);
+
+    for args in [
+        &["worktree", "repair", "--dry-run"][..],
+        &["worktree", "repair"][..],
+    ] {
+        let out = b.ok(args);
+        assert!(out.contains("kept    big-change/api"), "{args:?}: {out}");
+        assert!(out.contains("left as is"), "{out}");
+        assert!(out.contains("--forget"), "{out}");
+        assert!(!out.contains("forget  "), "{args:?}: {out}");
+    }
+    assert_eq!(b.ls_json().len(), 2, "nothing forgotten");
+
+    // --forget names it by path: only then is it forgotten, and the files stay.
+    let before = list_tree(&b.path("home"));
+    let out = b.ok(&[
+        "worktree",
+        "repair",
+        "--forget",
+        big.to_str().expect("utf-8"),
+    ]);
+    assert!(out.contains("forget  big-change/api"), "{out}");
+    assert_eq!(list_tree(&b.path("home")), before);
+    let rows = b.ls_json();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0]["feature"], "spike-try",
+        "--forget touches only what it names"
+    );
+}
+
+#[test]
+fn worktree_repair_keeps_a_record_whose_repo_is_gone_unless_told_to_forget() {
+    let Some(b) = adopted_box("wt-norepo") else {
+        return;
+    };
+    // The repo and the worktree both vanish, as on a disk that is not mounted.
+    fs::rename(b.path("api"), b.path("api-elsewhere")).expect("mv repo");
+    fs::remove_dir_all(b.path("home/worktrees/big-change/api")).expect("rm");
+    // The other worktree's .git now points at a repo that is not there: git
+    // fails on it, so it is an error (exit 1), also left as is.
+    let o = b.tde(&["worktree", "repair"]);
+    assert!(!o.status.success());
+    assert!(
+        stdout(&o).contains("its repo is missing too"),
+        "{}",
+        stdout(&o)
+    );
+    assert!(
+        stderr(&o).contains("spike-try/api: cannot read git state"),
+        "{}",
+        stderr(&o)
+    );
+    let rows = b.tde(&["worktree", "ls", "--json"]);
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&rows.stdout).expect("json");
+    assert_eq!(rows.len(), 2);
+
+    let o = b.tde(&["worktree", "repair", "--forget", "big-change"]);
+    assert!(
+        stdout(&o).contains("forget  big-change/api"),
+        "{}",
+        stdout(&o)
+    );
+    let rows = b.tde(&["worktree", "ls", "--json"]);
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&rows.stdout).expect("json");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["feature"], "spike-try");
+}
+
+#[test]
+fn worktree_repair_dry_run_takes_no_write_lock() {
+    let Some(b) = adopted_box("wt-lock") else {
+        return;
+    };
+    fs::remove_dir_all(b.path("home/worktrees/big-change/api")).expect("rm");
+    // Another writer holds the database's write lock for the whole run.
+    let db = rusqlite::Connection::open(b.path("state/tde.db")).expect("open db");
+    db.execute_batch("BEGIN IMMEDIATE")
+        .expect("take the write lock");
+    let started = std::time::Instant::now();
+    let out = b.ok(&["worktree", "repair", "--dry-run"]);
+    assert!(out.contains("would forget"), "{out}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "dry run waited on the lock"
+    );
+    db.execute_batch("ROLLBACK").expect("release");
+}
+
+/// A git that cannot read the worktree must never cost a record: `ls` and
+/// `repair` report the error, exit non-zero and keep the record as it is.
+fn assert_git_failure_keeps_records(b: &GitBox, path: &std::path::Path, what: &str) {
+    for args in [
+        &["worktree", "repair", "--dry-run"][..],
+        &["worktree", "repair"][..],
+        &["worktree", "ls"][..],
+    ] {
+        let o = b.tde_path(args, path);
+        let (out, err) = (stdout(&o), stderr(&o));
+        assert!(!o.status.success(), "{what}: {args:?} must fail: {out}");
+        assert!(!out.contains("forget"), "{what}: {args:?}: {out}");
+        assert!(
+            err.contains("cannot read git state"),
+            "{what}: {args:?}: {err}"
+        );
+    }
+    let rows = b.ls_json();
+    assert_eq!(rows.len(), 2, "{what}: every record kept");
+    assert!(
+        rows.iter().all(|r| r["drift"].is_null()),
+        "{what}: {rows:?}"
+    );
+}
+
+#[test]
+fn worktree_repair_without_git_on_path_keeps_every_record() {
+    let Some(b) = adopted_box("wt-nogit") else {
+        return;
+    };
+    let empty = b.path("empty-bin");
+    fs::create_dir_all(&empty).expect("mkdir");
+    assert_git_failure_keeps_records(&b, &empty, "git off PATH");
+}
+
+#[cfg(unix)]
+#[test]
+fn worktree_repair_keeps_records_when_git_refuses() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Some(b) = adopted_box("wt-refuse") else {
+        return;
+    };
+    // A git that refuses every repo, as git does under a safe.directory check.
+    let bin_dir = b.path("refusing-bin");
+    fs::create_dir_all(&bin_dir).expect("mkdir");
+    let git = bin_dir.join("git");
+    fs::write(
+        &git,
+        "#!/bin/sh\necho \"fatal: detected dubious ownership in repository\" >&2\nexit 128\n",
+    )
+    .expect("write stub");
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert_git_failure_keeps_records(&b, &bin_dir, "git refuses");
+}
+
+#[test]
+fn worktree_repair_never_moves_two_records_to_one_path() {
+    let Some(b) = GitBox::new("wt-two-stale") else {
+        return;
+    };
+    b.repo("api");
+    let p = |rel: &str| b.path(rel).to_str().expect("utf-8").to_owned();
+    // Two records on one branch, both stale: adopt at A, move to B, adopt at B,
+    // then move to C, which no record names.
+    b.worktree("api", "home/w/a", "feat/one");
+    b.ok(&["worktree", "adopt", &p("api")]);
+    b.git("api", &["worktree", "move", &p("home/w/a"), &p("home/w/b")]);
+    b.ok(&["worktree", "adopt", &p("api")]);
+    b.git("api", &["worktree", "move", &p("home/w/b"), &p("home/w/c")]);
+    assert_eq!(b.ls_json().len(), 2);
+
+    let plan = b.ok(&["worktree", "repair", "--dry-run"]);
+    assert_eq!(plan.matches("would move").count(), 1, "{plan}");
+    assert_eq!(plan.matches("would forget").count(), 1, "{plan}");
+
+    let out = b.ok(&["worktree", "repair"]);
+    assert_eq!(out.matches("move").count(), 1, "{out}");
+    let rows = b.ls_json();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0]["path"]
+            .as_str()
+            .is_some_and(|x| x.ends_with("/w/c")),
+        "{rows:?}"
+    );
+    assert!(rows[0]["drift"].is_null());
+}
+
+#[test]
+fn worktree_adopt_refuses_a_dot_feature() {
+    let Some(b) = GitBox::new("wt-dots") else {
+        return;
+    };
+    b.repo("api");
+    b.worktree("api", "home/w/f", "f");
+    for bad in ["..", ".", "a/b"] {
+        let o = b.tde(&[
+            "worktree",
+            "adopt",
+            "--feature",
+            bad,
+            b.path("api").to_str().expect("utf-8"),
+        ]);
+        assert!(!o.status.success(), "--feature {bad}");
+        assert!(
+            stderr(&o).contains("not a directory name"),
+            "{}",
+            stderr(&o)
+        );
+    }
+    assert!(b.ls_json().is_empty());
+}
+
+/// Every path under `dir`, sorted: a cheap picture of the file tree.
+fn list_tree(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_owned()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).expect("read dir").flatten() {
+            let p = e.path();
+            if p.is_dir() && !p.is_symlink() {
+                stack.push(p.clone());
+            }
+            out.push(p);
+        }
+    }
+    out.sort();
+    out
+}

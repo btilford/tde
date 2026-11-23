@@ -1,0 +1,499 @@
+//! Where worktrees go: the `worktree.path` template (decision 9).
+//!
+//! A template is a path with placeholders: `{feature}`, `{repo}`, `{branch}` and
+//! `{host}`. The default, `~/worktrees/{feature}/{repo}`, makes a feature one
+//! directory with one worktree per repo inside it. A leading `~` is the home
+//! directory. Unknown placeholders and unbalanced braces are config errors.
+//!
+//! [`PathTemplate::capture`] runs the template backwards: given a path, it recovers
+//! the values that rendered it, which is how `tde worktree adopt` names the feature
+//! of a worktree that already exists.
+
+use std::borrow::Cow;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// The `worktree:` section of the config.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorktreeConfig {
+    /// Where a feature's worktrees go. Placeholders: `{feature}`, `{repo}`,
+    /// `{branch}`, `{host}`. Default `~/worktrees/{feature}/{repo}`.
+    pub path: PathTemplate,
+}
+
+/// The default path template.
+pub const DEFAULT_PATH_TEMPLATE: &str = "~/worktrees/{feature}/{repo}";
+
+/// One placeholder of a [`PathTemplate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Var {
+    /// `{feature}`.
+    Feature,
+    /// `{repo}`.
+    Repo,
+    /// `{branch}`.
+    Branch,
+    /// `{host}`.
+    Host,
+}
+
+impl Var {
+    const ALL: [Self; 4] = [Self::Feature, Self::Repo, Self::Branch, Self::Host];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Feature => "feature",
+            Self::Repo => "repo",
+            Self::Branch => "branch",
+            Self::Host => "host",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Seg {
+    Lit(String),
+    Var(Var),
+}
+
+/// A parsed `worktree.path`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathTemplate {
+    raw: String,
+    segs: Vec<Seg>,
+}
+
+/// The values a template is rendered with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Vars<'a> {
+    /// The feature (work item) name.
+    pub feature: &'a str,
+    /// The repo name.
+    pub repo: &'a str,
+    /// The branch.
+    pub branch: &'a str,
+    /// The host.
+    pub host: &'a str,
+}
+
+impl Vars<'_> {
+    fn get(&self, v: Var) -> &str {
+        match v {
+            Var::Feature => self.feature,
+            Var::Repo => self.repo,
+            Var::Branch => self.branch,
+            Var::Host => self.host,
+        }
+    }
+}
+
+/// What [`PathTemplate::capture`] recovered from a path. A placeholder the template
+/// does not use is `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Captured {
+    /// `{feature}`.
+    pub feature: Option<String>,
+    /// `{repo}`.
+    pub repo: Option<String>,
+    /// `{branch}`, as it appears in the path (`/` turned into `-`).
+    pub branch: Option<String>,
+    /// `{host}`.
+    pub host: Option<String>,
+}
+
+impl Captured {
+    fn slot(&mut self, v: Var) -> &mut Option<String> {
+        match v {
+            Var::Feature => &mut self.feature,
+            Var::Repo => &mut self.repo,
+            Var::Branch => &mut self.branch,
+            Var::Host => &mut self.host,
+        }
+    }
+}
+
+/// A `worktree.path` that is not a valid template.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TemplateError {
+    /// `{name}` where name is not a known placeholder.
+    #[error(
+        "unknown placeholder `{{{0}}}` in `{1}`: expected {{feature}}, {{repo}}, {{branch}} or {{host}}"
+    )]
+    Unknown(String, String),
+    /// A `{` with no `}`, or a `}` with no `{`.
+    #[error("unbalanced brace in `{0}`")]
+    Unbalanced(String),
+    /// The template is empty.
+    #[error("worktree.path is empty")]
+    Empty,
+    /// A value that is no directory name: empty, `.` or `..`. It would render a
+    /// path outside the template's root, or none at all.
+    #[error("{{{0}}} = `{1}` is not a directory name")]
+    BadValue(&'static str, String),
+}
+
+impl FromStr for PathTemplate {
+    type Err = TemplateError;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        if raw.trim().is_empty() {
+            return Err(TemplateError::Empty);
+        }
+        let mut segs = Vec::new();
+        let mut lit = String::new();
+        let mut rest = raw;
+        while let Some(c) = rest.chars().next() {
+            match c {
+                '{' => {
+                    let close = rest
+                        .find('}')
+                        .ok_or_else(|| TemplateError::Unbalanced(raw.to_owned()))?;
+                    let name = &rest[1..close];
+                    if name.contains('{') {
+                        return Err(TemplateError::Unbalanced(raw.to_owned()));
+                    }
+                    let var = Var::ALL
+                        .into_iter()
+                        .find(|v| v.name() == name)
+                        .ok_or_else(|| TemplateError::Unknown(name.to_owned(), raw.to_owned()))?;
+                    if !lit.is_empty() {
+                        segs.push(Seg::Lit(std::mem::take(&mut lit)));
+                    }
+                    segs.push(Seg::Var(var));
+                    rest = &rest[close + 1..];
+                }
+                '}' => return Err(TemplateError::Unbalanced(raw.to_owned())),
+                _ => {
+                    lit.push(c);
+                    rest = &rest[c.len_utf8()..];
+                }
+            }
+        }
+        if !lit.is_empty() {
+            segs.push(Seg::Lit(lit));
+        }
+        Ok(Self {
+            raw: raw.to_owned(),
+            segs,
+        })
+    }
+}
+
+impl Default for PathTemplate {
+    fn default() -> Self {
+        // The default is a valid template; a test pins that.
+        DEFAULT_PATH_TEMPLATE.parse().unwrap_or_else(|_| Self {
+            raw: DEFAULT_PATH_TEMPLATE.to_owned(),
+            segs: vec![Seg::Lit(DEFAULT_PATH_TEMPLATE.to_owned())],
+        })
+    }
+}
+
+impl fmt::Display for PathTemplate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.raw)
+    }
+}
+
+/// A value as it goes into a path: one directory name, so `/` and `\` become `-`.
+/// `None` for a value that is no directory name at all: empty, `.` or `..`.
+pub fn path_component(value: &str) -> Option<String> {
+    let c = value.replace(['/', '\\'], "-");
+    (!matches!(c.as_str(), "" | "." | "..")).then_some(c)
+}
+
+/// `raw` with a leading `~` or `~/` replaced by `home`.
+fn expand_home(raw: &str, home: &Path) -> PathBuf {
+    match raw.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            home.join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(raw),
+    }
+}
+
+impl PathTemplate {
+    /// The template as written.
+    pub fn as_str(&self) -> &str {
+        &self.raw
+    }
+
+    /// The path for `vars`, with `~` expanded against `home`. Each value becomes one
+    /// directory name ([`path_component`]), so the branch `feat/x` renders `feat-x`.
+    /// A value of `.`, `..` or nothing is an error: it would leave the template's
+    /// root.
+    pub fn render(&self, vars: &Vars<'_>, home: &Path) -> Result<PathBuf, TemplateError> {
+        let mut out = String::new();
+        for s in &self.segs {
+            match s {
+                Seg::Lit(l) => out.push_str(l),
+                Seg::Var(v) => {
+                    let raw = vars.get(*v);
+                    let c = path_component(raw)
+                        .ok_or_else(|| TemplateError::BadValue(v.name(), raw.to_owned()))?;
+                    out.push_str(&c);
+                }
+            }
+        }
+        Ok(expand_home(&out, home))
+    }
+
+    /// The values that render `path`, or `None` when the template cannot produce it.
+    /// Each placeholder matches one directory name other than `.` and `..`, and a
+    /// placeholder used twice must match the same value both times.
+    pub fn capture(&self, path: &Path, home: &Path) -> Option<Captured> {
+        // Expand `~` in the literal prefix only, by rendering the template's first
+        // literal; placeholders never hold a `~` of their own.
+        let mut segs = self.segs.clone();
+        if let Some(Seg::Lit(first)) = segs.first_mut() {
+            *first = expand_home(first, home).to_str()?.to_owned();
+        }
+        let path = path.to_str()?;
+        let mut caps = Captured::default();
+        capture(&segs, path, &mut caps).then_some(caps)
+    }
+}
+
+fn capture(segs: &[Seg], s: &str, caps: &mut Captured) -> bool {
+    let Some((first, rest)) = segs.split_first() else {
+        return s.is_empty();
+    };
+    match first {
+        Seg::Lit(l) => s
+            .strip_prefix(l.as_str())
+            .is_some_and(|t| capture(rest, t, caps)),
+        Seg::Var(v) => {
+            // Every non-empty prefix of `s` that stays inside one directory name.
+            let ends = s.char_indices().skip(1).map(|(i, _)| i).chain([s.len()]);
+            for i in ends.filter(|&i| i > 0) {
+                let head = &s[..i];
+                if head.contains('/') {
+                    break;
+                }
+                if head == "." || head == ".." {
+                    continue;
+                }
+                let before = caps.slot(*v).clone();
+                if before.as_deref().is_some_and(|b| b != head) {
+                    continue;
+                }
+                *caps.slot(*v) = Some(head.to_owned());
+                if capture(rest, &s[i..], caps) {
+                    return true;
+                }
+                *caps.slot(*v) = before;
+            }
+            false
+        }
+    }
+}
+
+impl Serialize for PathTemplate {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.raw)
+    }
+}
+
+impl<'de> Deserialize<'de> for PathTemplate {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+impl JsonSchema for PathTemplate {
+    fn schema_name() -> Cow<'static, str> {
+        "PathTemplate".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "A path with the placeholders {feature}, {repo}, {branch} and {host}. A leading ~ is the home directory.",
+            "type": "string",
+            "minLength": 1,
+            "default": DEFAULT_PATH_TEMPLATE
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(raw: &str) -> PathTemplate {
+        raw.parse().expect("valid template")
+    }
+
+    const HOME: &str = "/home/user";
+
+    fn vars() -> Vars<'static> {
+        Vars {
+            feature: "api-refactor",
+            repo: "api",
+            branch: "feat/api-refactor",
+            host: "my-host",
+        }
+    }
+
+    #[test]
+    fn default_is_valid_and_renders_feature_then_repo() {
+        let d = PathTemplate::default();
+        assert_eq!(d.as_str(), DEFAULT_PATH_TEMPLATE);
+        assert_eq!(d, t(DEFAULT_PATH_TEMPLATE));
+        assert_eq!(
+            d.render(&vars(), Path::new(HOME)).expect("render"),
+            PathBuf::from("/home/user/worktrees/api-refactor/api")
+        );
+    }
+
+    #[test]
+    fn several_repos_of_one_feature_share_its_directory() {
+        let d = PathTemplate::default();
+        let home = Path::new(HOME);
+        let api = d.render(&vars(), home).expect("render");
+        let web = d
+            .render(
+                &Vars {
+                    repo: "web",
+                    ..vars()
+                },
+                home,
+            )
+            .expect("render");
+        assert_eq!(api.parent(), web.parent());
+        assert_ne!(api, web);
+    }
+
+    #[test]
+    fn every_placeholder_renders_and_branch_slashes_flatten() {
+        let tpl = t("/srv/{host}/{repo}@{branch}/{feature}");
+        assert_eq!(
+            tpl.render(&vars(), Path::new(HOME)).expect("render"),
+            PathBuf::from("/srv/my-host/api@feat-api-refactor/api-refactor")
+        );
+    }
+
+    #[test]
+    fn bad_templates_are_errors() {
+        assert!(matches!(
+            "~/w/{nope}".parse::<PathTemplate>(),
+            Err(TemplateError::Unknown(n, _)) if n == "nope"
+        ));
+        assert!(matches!(
+            "~/w/{repo".parse::<PathTemplate>(),
+            Err(TemplateError::Unbalanced(_))
+        ));
+        assert!(matches!(
+            "~/w/repo}".parse::<PathTemplate>(),
+            Err(TemplateError::Unbalanced(_))
+        ));
+        assert!(matches!(
+            "~/w/{{repo}".parse::<PathTemplate>(),
+            Err(TemplateError::Unbalanced(_))
+        ));
+        assert_eq!("  ".parse::<PathTemplate>(), Err(TemplateError::Empty));
+    }
+
+    #[test]
+    fn capture_runs_the_template_backwards() {
+        let d = PathTemplate::default();
+        let home = Path::new(HOME);
+        let caps = d
+            .capture(Path::new("/home/user/worktrees/api-refactor/api"), home)
+            .expect("matches");
+        assert_eq!(caps.feature.as_deref(), Some("api-refactor"));
+        assert_eq!(caps.repo.as_deref(), Some("api"));
+        assert_eq!(caps.branch, None);
+        assert_eq!(d.capture(Path::new("/elsewhere/api"), home), None);
+        assert_eq!(
+            d.capture(Path::new("/home/user/worktrees/a/b/c"), home),
+            None,
+            "a placeholder is one directory name"
+        );
+    }
+
+    #[test]
+    fn capture_splits_placeholders_inside_one_component() {
+        let tpl = t("/w/{repo}-{feature}");
+        let caps = tpl
+            .capture(Path::new("/w/api-big-change"), Path::new(HOME))
+            .expect("matches");
+        assert_eq!(caps.repo.as_deref(), Some("api"));
+        assert_eq!(caps.feature.as_deref(), Some("big-change"));
+    }
+
+    #[test]
+    fn a_repeated_placeholder_must_match_the_same_value() {
+        let tpl = t("/w/{repo}/{repo}-x");
+        let home = Path::new(HOME);
+        assert!(tpl.capture(Path::new("/w/api/api-x"), home).is_some());
+        assert_eq!(tpl.capture(Path::new("/w/api/web-x"), home), None);
+    }
+
+    #[test]
+    fn render_then_capture_round_trips() {
+        let tpl = t("~/wt/{feature}/{host}/{repo}");
+        let home = Path::new(HOME);
+        let path = tpl.render(&vars(), home).expect("render");
+        let caps = tpl.capture(&path, home).expect("round trip");
+        assert_eq!(caps.feature.as_deref(), Some("api-refactor"));
+        assert_eq!(caps.host.as_deref(), Some("my-host"));
+        assert_eq!(caps.repo.as_deref(), Some("api"));
+    }
+
+    #[test]
+    fn dot_values_never_leave_the_root() {
+        let d = PathTemplate::default();
+        let home = Path::new(HOME);
+        for bad in ["..", ".", ""] {
+            let err = d
+                .render(
+                    &Vars {
+                        feature: bad,
+                        ..vars()
+                    },
+                    home,
+                )
+                .expect_err("rejected");
+            assert_eq!(err, TemplateError::BadValue("feature", bad.to_owned()));
+            assert!(
+                d.render(
+                    &Vars {
+                        repo: bad,
+                        ..vars()
+                    },
+                    home
+                )
+                .is_err(),
+                "repo {bad:?}"
+            );
+        }
+        assert!(err_text().contains("not a directory name"));
+        // Flattened slashes cannot smuggle a `..` in either.
+        let p = d
+            .render(
+                &Vars {
+                    feature: "a/..",
+                    ..vars()
+                },
+                home,
+            )
+            .expect("one name");
+        assert_eq!(p, PathBuf::from("/home/user/worktrees/a-../api"));
+        assert_eq!(path_component("../x").as_deref(), Some("..-x"));
+        // Nor does capture name `..` a feature.
+        assert_eq!(
+            d.capture(Path::new("/home/user/worktrees/../api"), home),
+            None
+        );
+    }
+
+    fn err_text() -> String {
+        TemplateError::BadValue("feature", "..".to_owned()).to_string()
+    }
+}

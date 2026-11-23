@@ -1,5 +1,5 @@
-//! Local state tde owns: the agent event log and the status it folds into. Never
-//! work data.
+//! Local state tde owns: the agent event log, the status it folds into and the
+//! worktree records. Never work data.
 //!
 //! Decision 25: agents report their own state. A hook runs `tde hook <agent> <event>`
 //! with the agent's payload on stdin; [`signal::from_hook`] turns that into one
@@ -15,13 +15,16 @@
 //!   hooks run in its gateway and carry no pane.
 //! - [`rex`]: `rex events --json --all` lines (OSC 7501 program status), read before
 //!   hooks in Rex.
+//! - [`worktree`]: worktree records in the SQLite database `tde.db`.
 
 pub mod event;
 pub mod hermes;
 pub mod rex;
 pub mod signal;
 pub mod status;
+pub mod worktree;
 
 pub use event::{Event, EventLog, KEEP_DAYS, Panes, Source, StoreError, state_dir};
 pub use signal::{BlockKind, Signal};
 pub use status::{Phase, Status, Statuses};
+pub use worktree::{Inserted, NewWorktree, Origin, Step, StepState, Worktree, WorktreeStore};

@@ -102,6 +102,22 @@ vim, so tde never receives them.
 Outside a multiplexer, or if the live read fails, it says so and checks the files
 alone. It exits 1 on a collision.
 
+## Worktrees
+
+`worktree.path` says where a feature's worktrees go. Placeholders: `{feature}`,
+`{repo}`, `{branch}` and `{host}`; a leading `~` is the home directory. Each value
+becomes one directory name, so the branch `feat/x` renders as `feat-x`; a value of
+`.` or `..` is refused, so no value can lead outside the template's root.
+
+```yaml
+worktree:
+  path: ~/worktrees/{feature}/{repo}   # the default
+```
+
+With the default, a feature that spans several repos is one directory with one
+worktree per repo inside it. An unknown placeholder is a config error. The commands
+that read it are in [worktrees.md](worktrees.md).
+
 ## Editor support (JSON Schema)
 
 `schema/config.schema.json` is generated from the config types and committed. A test

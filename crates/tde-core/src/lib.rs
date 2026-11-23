@@ -22,6 +22,7 @@ pub mod lens;
 pub mod model;
 pub mod mux;
 pub mod theme;
+pub mod worktree;
 
 pub use actions::{MuxActions, MuxError, MuxKey, Target};
 pub use config::{Config, ConfigError};
@@ -35,3 +36,4 @@ pub use model::{
 };
 pub use mux::{DefaultMux, MuxKind};
 pub use theme::{Color, Palette, PaletteError, Similar, Theme};
+pub use worktree::{PathTemplate, WorktreeConfig};
