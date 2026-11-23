@@ -71,7 +71,7 @@ fn version_prints_the_lowercase_name() {
 fn every_planned_subcommand_exists() {
     for cmd in [
         "portal", "p", "hook", "setup", "shell", "host", "bookmark", "keys", "theme", "snapshot",
-        "config",
+        "config", "context",
     ] {
         let o = tde(&[cmd, "--help"]);
         assert!(o.status.success(), "{cmd}: {}", stderr(&o));
@@ -1624,4 +1624,188 @@ fn list_tree(dir: &std::path::Path) -> Vec<PathBuf> {
     }
     out.sort();
     out
+}
+
+#[test]
+fn context_without_a_terminal_fails_fast_and_checks_its_flags() {
+    let dir = scratch("context-no-tty");
+    let p = dir.join("config.yaml");
+    let p = p.to_str().expect("utf-8 path");
+    let o = tde(&["--config", p, "context", "--fake"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("needs a terminal"), "{}", stderr(&o));
+    let o = tde(&["--config", p, "context", "--tab", "nope"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("unknown tab"), "{}", stderr(&o));
+    let o = tde(&["context", "--help"]);
+    assert!(o.status.success());
+    assert!(stdout(&o).contains("--follow"), "{}", stdout(&o));
+}
+
+#[test]
+fn hook_records_a_claude_todo_list_and_ignores_other_tools() {
+    let dir = scratch("hook-todos");
+    let state = dir.to_str().expect("utf-8");
+    let payload = r#"{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"TodoWrite","tool_input":{"todos":[{"content":"Run the suite","status":"in_progress","activeForm":"Running"}]},"tool_response":{"oldTodos":[],"newTodos":[]}}"#;
+    let o = tde_piped(
+        &["hook", "claude", "PostToolUse"],
+        payload,
+        &[("TDE_STATE_DIR", state), ("TMUX_PANE", "%4")],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let o = tde_piped(
+        &["hook", "claude", "PostToolUse"],
+        r#"{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"ls"},"tool_response":{"stdout":"never stored"}}"#,
+        &[("TDE_STATE_DIR", state), ("TMUX_PANE", "%4")],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let log = read_events(&dir);
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(log.contains(r#""type":"todos""#), "{log}");
+    assert!(
+        log.contains("Run the suite") && log.contains("in_progress"),
+        "{log}"
+    );
+    assert!(!log.contains("never stored"), "{log}");
+}
+
+#[test]
+fn setup_claude_hooks_only_the_todo_and_task_tools_after_each_call() {
+    let home = scratch("setup-claude-todos");
+    let h = home.to_str().expect("utf-8");
+    let o = tde(&["setup", "claude", "--home", h]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(home.join(".claude/settings.json")).expect("read"),
+    )
+    .expect("json");
+    let groups = v["hooks"]["PostToolUse"].as_array().expect("PostToolUse");
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["matcher"], "TodoWrite|TaskCreate|TaskUpdate");
+    assert_eq!(
+        groups[0]["hooks"][0]["command"],
+        "tde hook claude PostToolUse"
+    );
+    let o = tde(&["setup", "claude", "--home", h, "--status"]);
+    assert!(o.status.success(), "{}", stdout(&o));
+}
+
+/// A private tmux server for the context sidebar, killed on drop.
+#[cfg(unix)]
+struct PrivateTmux(String);
+
+#[cfg(unix)]
+impl PrivateTmux {
+    fn start(name: &str, cmd: &str) -> Option<Self> {
+        if Command::new("tmux").arg("-V").output().is_err() {
+            assert!(
+                std::env::var_os("TDE_REQUIRE_TMUX").is_none(),
+                "TDE_REQUIRE_TMUX is set but tmux is not on PATH"
+            );
+            eprintln!("skipping: tmux is not on PATH");
+            return None;
+        }
+        let socket = format!("tde-ctx-{name}-{}", std::process::id());
+        let mut c = Command::new("tmux");
+        for v in MUX_VARS {
+            c.env_remove(v);
+        }
+        let ok = c
+            .args(["-L", &socket, "-f", "/dev/null", "new-session", "-d"])
+            .args(["-x", "42", "-y", "30", cmd])
+            .status()
+            .expect("tmux")
+            .success();
+        assert!(ok, "private tmux server");
+        Some(Self(socket))
+    }
+
+    fn tmux(&self, args: &[&str]) -> String {
+        let o = Command::new("tmux")
+            .arg("-L")
+            .arg(&self.0)
+            .args(args)
+            .output()
+            .expect("tmux");
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+
+    /// A pane's screen, once it shows `want` (up to ten seconds: the sidebar
+    /// re-reads panes every five).
+    fn wait_for(&self, pane: &str, want: &str) -> String {
+        let mut screen = String::new();
+        for _ in 0..100 {
+            screen = self.tmux(&["capture-pane", "-p", "-t", pane]);
+            if screen.contains(want) {
+                return screen;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("`{want}` never appeared:\n{screen}");
+    }
+}
+
+#[cfg(unix)]
+impl Drop for PrivateTmux {
+    fn drop(&mut self) {
+        let _ = Command::new("tmux")
+            .args(["-L", &self.0, "kill-server"])
+            .status();
+    }
+}
+
+/// `tde context` in a pane of a scratch home: TMUX comes from the private server.
+#[cfg(unix)]
+fn context_cmd(dir: &std::path::Path, args: &str) -> String {
+    let home = dir.display();
+    format!(
+        "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
+         XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         {} context {args}; sleep 30",
+        env!("CARGO_BIN_EXE_tde")
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn context_fake_draws_tabs_and_cycles_them_with_brackets() {
+    let dir = scratch("context-fake");
+    let Some(t) = PrivateTmux::start("fake", &context_cmd(&dir, "--fake")) else {
+        return;
+    };
+    let screen = t.wait_for("%0", "follows focus");
+    assert!(
+        screen.contains("[Ticket] Checks Plan Links Agents"),
+        "{screen}"
+    );
+    assert!(screen.contains("Move v1 handlers to v2 routes"), "{screen}");
+    t.tmux(&["send-keys", "-t", "%0", "]"]);
+    let screen = t.wait_for("%0", "[Checks]");
+    assert!(screen.contains("this worktree: api"), "{screen}");
+    assert!(
+        screen.contains("rerun bundle after cleanup"),
+        "agent todo: {screen}"
+    );
+    t.tmux(&["send-keys", "-t", "%0", "["]);
+    t.wait_for("%0", "[Ticket]");
+}
+
+#[cfg(unix)]
+#[test]
+fn context_follows_the_focused_pane_of_a_private_tmux() {
+    let dir = scratch("context-follow");
+    let Some(t) = PrivateTmux::start("follow", &context_cmd(&dir, "")) else {
+        return;
+    };
+    // Focus starts on the sidebar's own pane: the empty state, for itself.
+    t.wait_for("%0", "No work item for this pane");
+    // A pane under it, running something with a name to show.
+    t.tmux(&["split-window", "-v", "-t", "%0", "sleep 600"]);
+    let screen = t.wait_for("%0", "This pane runs sleep");
+    assert!(screen.contains("─ sleep ─"), "{screen}");
+    // Back on the sidebar: it keeps the pane it was showing.
+    t.tmux(&["select-pane", "-t", "%0"]);
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    let screen = t.tmux(&["capture-pane", "-p", "-t", "%0"]);
+    assert!(screen.contains("This pane runs sleep"), "{screen}");
 }

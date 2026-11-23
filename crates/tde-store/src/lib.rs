@@ -13,6 +13,7 @@
 //! - [`status`]: the state machine, the viewed set and the Rex precedence rule.
 //! - [`hermes`]: session-to-pane mapping and the `state.db` fallback, because Hermes
 //!   hooks run in its gateway and carry no pane.
+//! - [`todos`]: agents' todo lists folded into checks for the context sidebar.
 //! - [`rex`]: `rex events --json --all` lines (OSC 7501 program status), read before
 //!   hooks in Rex.
 //! - [`worktree`]: worktree records in the SQLite database `tde.db`.
@@ -22,9 +23,11 @@ pub mod hermes;
 pub mod rex;
 pub mod signal;
 pub mod status;
+pub mod todos;
 pub mod worktree;
 
 pub use event::{Event, EventLog, KEEP_DAYS, Panes, Source, StoreError, state_dir};
 pub use signal::{BlockKind, Signal};
 pub use status::{Phase, Status, Statuses};
+pub use todos::Todos;
 pub use worktree::{Inserted, NewWorktree, Origin, Step, StepState, Worktree, WorktreeStore};

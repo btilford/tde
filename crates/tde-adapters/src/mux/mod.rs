@@ -199,6 +199,20 @@ pub trait Mux: Adapter {
     /// Bring the client to a session, window or pane.
     fn switch(&self, target: &ItemId) -> Result<(), AdapterError>;
 
+    /// The pane the user is in now, in the session tde runs in: the active pane of
+    /// its active window. Read on demand, so a surface that follows focus (the
+    /// context sidebar) polls it rather than installing hooks. `None` outside this
+    /// multiplexer, or where it cannot say (zellij).
+    fn focused(&self) -> Result<Option<ItemId>, AdapterError> {
+        Ok(None)
+    }
+
+    /// The pane tde itself runs in, from `$TMUX_PANE` or `$REX_BLOCK`. A surface that
+    /// follows focus ignores it, so focusing the sidebar keeps what it shows.
+    fn own_pane(&self) -> Option<ItemId> {
+        None
+    }
+
     /// Create a session, detached, and return its id. Switch to it with
     /// [`Mux::switch`].
     fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError>;

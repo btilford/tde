@@ -136,3 +136,28 @@ Sleep 3s
 Type "clear"
 Enter
 Sleep 300ms
+
+## Context sidebar: the focused pane's ticket, checks, plan, links, agents (tde-context-sidebar)
+Type "tde context --fake"
+Sleep 500ms
+Enter
+Sleep 2s
+Type "]"
+Sleep 1.5s
+Type "]"
+Sleep 1s
+Type "]"
+Sleep 1s
+Type "]"
+Sleep 1.2s
+Type "q"
+Sleep 300ms
+Type "tde context --fake --follow dotfiles"
+Sleep 500ms
+Enter
+Sleep 2s
+Type "q"
+Sleep 300ms
+Type "clear"
+Enter
+Sleep 300ms

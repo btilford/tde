@@ -432,3 +432,50 @@ fn rename_back_keeps_the_row_on_the_same_session() {
     names.sort_unstable();
     assert_eq!(names, ["b", "seed"]);
 }
+
+#[test]
+fn focus_follows_the_active_pane_on_a_private_server() {
+    let cwd = scratch();
+    let Some(server) = Server::start(&cwd) else {
+        return;
+    };
+    let tmux = server.adapter(Env::default());
+    let pane_of = |items: &[Item]| -> Vec<String> {
+        by_kind(items, EntityKind::Pane)
+            .iter()
+            .map(|p| p.id.as_str().rsplit_once('/').expect("key").1.to_owned())
+            .collect()
+    };
+    let own = pane_of(&tmux.snapshot().expect("snapshot"))
+        .pop()
+        .expect("the seed pane");
+    // A second pane next to the one tde runs in; split-window focuses it.
+    let ok = Command::new("tmux")
+        .args(["-L", &server.socket, "split-window", "-d", "-t", &own])
+        .status()
+        .expect("split")
+        .success();
+    assert!(ok, "split-window");
+    let panes = pane_of(&tmux.snapshot().expect("snapshot"));
+    let other = panes
+        .iter()
+        .find(|p| **p != own)
+        .expect("the new pane")
+        .clone();
+    let inside = server.adapter(Env {
+        tmux: Some("private,0,0".to_owned()),
+        tmux_pane: Some(own.clone()),
+        ..Env::default()
+    });
+    let id = |p: &str| ItemId::new(format!("pane:host-a:tmux/{p}"));
+    // `-d` left focus where it was: on tde's own pane.
+    assert_eq!(inside.focused().expect("focused"), Some(id(&own)));
+    let ok = Command::new("tmux")
+        .args(["-L", &server.socket, "select-pane", "-t", &other])
+        .status()
+        .expect("select")
+        .success();
+    assert!(ok, "select-pane");
+    assert_eq!(inside.focused().expect("focused"), Some(id(&other)));
+    assert_eq!(inside.own_pane(), Some(id(&own)));
+}

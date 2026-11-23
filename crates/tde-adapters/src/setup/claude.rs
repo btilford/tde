@@ -7,9 +7,10 @@
 use super::json::Json;
 use super::{Report, SetupError, hook_command, is_tde_hook};
 
-/// The events tde hooks: the story's set, plus `StopFailure` for a failed turn. Not
-/// `PostToolUse`: it fires on every tool call and pipes the tool's whole output.
-pub const EVENTS: [&str; 7] = [
+/// The events tde hooks: the story's set, plus `StopFailure` for a failed turn, plus
+/// `PostToolUse` for the todo and task tools that feed the context sidebar's Checks
+/// (decision 43a).
+pub const EVENTS: [&str; 8] = [
     "SessionStart",
     "UserPromptSubmit",
     "PermissionRequest",
@@ -17,7 +18,16 @@ pub const EVENTS: [&str; 7] = [
     "Stop",
     "StopFailure",
     "SessionEnd",
+    "PostToolUse",
 ];
+
+/// The matcher tde's group carries, per event. `PostToolUse` fires on every tool
+/// call and pipes the tool's whole output, so tde's group matches only the tools
+/// that carry a todo list: `TodoWrite`, and the task tools newer Claude Code builds
+/// use instead.
+pub fn matcher(event: &str) -> Option<&'static str> {
+    (event == "PostToolUse").then_some("TodoWrite|TaskCreate|TaskUpdate")
+}
 
 const AGENT: &str = "claude";
 
@@ -118,19 +128,28 @@ pub fn install(text: Option<&str>, bin: &str) -> Result<String, SetupError> {
         let Some(Json::Array(groups)) = hooks.entry(event, || Json::Array(Vec::new())) else {
             return Err(shape(&format!("\"hooks.{event}\" is not an array")));
         };
+        let want = matcher(event);
         let current = groups
             .iter()
-            .flat_map(group_commands)
-            .filter(|c| is_tde_hook(c, AGENT))
+            .flat_map(|g| {
+                let m = g.get("matcher").and_then(Json::as_str);
+                group_commands(g).into_iter().map(move |c| (m, c))
+            })
+            .filter(|(_, c)| is_tde_hook(c, AGENT))
             .collect::<Vec<_>>();
-        if current == [cmd.as_str()] {
+        if current == [(want, cmd.as_str())] {
             continue;
         }
         strip(groups);
-        groups.push(Json::Object(vec![(
+        let mut group = Vec::new();
+        if let Some(m) = want {
+            group.push(("matcher".into(), Json::String(m.into())));
+        }
+        group.push((
             "hooks".into(),
             Json::Array(vec![Json::object([("type", "command"), ("command", &cmd)])]),
-        )]));
+        ));
+        groups.push(Json::Object(group));
         changed = true;
     }
     match (changed, text) {
@@ -279,10 +298,10 @@ mod tests {
 
     #[test]
     fn empty_groups_and_events_of_other_tools_survive() {
-        let text = "{\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"matcher\": \"\",\n        \"hooks\": []\n      }\n    ],\n    \"PreToolUse\": [],\n    \"PostToolUse\": null\n  }\n}\n";
+        let text = "{\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"matcher\": \"\",\n        \"hooks\": []\n      }\n    ],\n    \"PreToolUse\": [],\n    \"PreCompact\": null\n  }\n}\n";
         let out = install(Some(text), "tde").expect("install");
         assert!(out.contains("\"matcher\": \"\""), "empty group kept: {out}");
-        assert!(out.contains("\"PreToolUse\": []") && out.contains("\"PostToolUse\": null"));
+        assert!(out.contains("\"PreToolUse\": []") && out.contains("\"PreCompact\": null"));
         assert_eq!(uninstall(&out).expect("uninstall"), text);
         let empty = "{\n  \"hooks\": {}\n}\n";
         assert_eq!(uninstall(empty).expect("uninstall"), empty);
@@ -290,10 +309,34 @@ mod tests {
 
     #[test]
     fn install_removes_tde_hooks_from_events_it_no_longer_uses() {
-        let old = r#"{"hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "tde hook claude PostToolUse"}]}]}}"#;
+        let old = r#"{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "tde hook claude PreToolUse"}]}]}}"#;
         let out = install(Some(old), "tde").expect("install");
-        assert!(!out.contains("PostToolUse"), "{out}");
+        assert!(!out.contains("PreToolUse"), "{out}");
         assert!(status(Some(&out)).expect("status").complete());
+    }
+
+    #[test]
+    fn post_tool_use_matches_only_the_todo_and_task_tools() {
+        let out = install(Some(SHARED), "tde").expect("install");
+        let v = json(&out);
+        let Some(Json::Array(groups)) = v.get("hooks").and_then(|h| h.get("PostToolUse")) else {
+            panic!("PostToolUse")
+        };
+        assert_eq!(groups.len(), 1);
+        assert_eq!(
+            groups[0].get("matcher").and_then(Json::as_str),
+            Some("TodoWrite|TaskCreate|TaskUpdate")
+        );
+        assert_eq!(group_commands(&groups[0]), ["tde hook claude PostToolUse"]);
+        // Other events carry no matcher: they match everything.
+        let Some(Json::Array(stop)) = v.get("hooks").and_then(|h| h.get("Stop")) else {
+            panic!("Stop")
+        };
+        assert!(stop[1].get("matcher").is_none());
+        // An install from before the matcher (every tool) is narrowed in place.
+        let wide = out.replace("\"matcher\": \"TodoWrite|TaskCreate|TaskUpdate\",\n", "");
+        assert_ne!(wide, out);
+        assert_eq!(install(Some(&wide), "tde").expect("narrow"), out);
     }
 
     #[test]

@@ -152,6 +152,22 @@ impl MuxBridge {
         self.mux.kind()
     }
 
+    /// The pane the user is in now ([`Mux::focused`]).
+    pub fn focused(&self) -> Result<Option<ItemId>, AdapterError> {
+        self.mux.focused()
+    }
+
+    /// The pane tde runs in ([`Mux::own_pane`]).
+    pub fn own_pane(&self) -> Option<ItemId> {
+        self.mux.own_pane()
+    }
+
+    /// A fresh snapshot of the multiplexer, for a surface that outlives the one it
+    /// opened on (the context sidebar, when focus lands on a pane it has not seen).
+    pub fn snapshot(&self) -> Result<Vec<Item>, AdapterError> {
+        self.mux.snapshot()
+    }
+
     /// The id `target`'s row acts on now: its pin if it has one, else its own id,
     /// unless its session was renamed. Every lookup goes through this first. A
     /// row whose session was killed is refused.

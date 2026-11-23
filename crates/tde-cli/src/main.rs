@@ -3,6 +3,7 @@
 //! The subcommand tree is fixed here so later stories fill commands in rather than
 //! reshaping the CLI. Commands that have no story yet say so and exit non-zero.
 
+mod context;
 mod hook;
 mod setup;
 mod shell;
@@ -78,6 +79,9 @@ enum Command {
     /// Worktree records: list them with their git state, adopt existing ones, repair.
     #[command(subcommand)]
     Worktree(worktree::WorktreeCommand),
+    /// Open the context sidebar: the ticket, checks, plan, links and agents of
+    /// the focused pane. Runs in a 42-column pane (`--full` at 50).
+    Context(context::ContextArgs),
 }
 
 #[derive(Debug, Args)]
@@ -276,6 +280,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Worktree(ref cmd) => worktree::run(cmd, &config_path()?),
+        Command::Context(ref args) => context::run(&config_path()?, args),
         Command::Config(ConfigCommand::Check) => {
             let path = config_path()?;
             Config::load_from(&path)?;

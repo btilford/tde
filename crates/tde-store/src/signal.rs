@@ -72,6 +72,101 @@ pub enum Signal {
     SessionEnd,
     /// The user looked at the agent's result.
     Viewed,
+    /// The agent's todo list, whole: each event replaces the last (decision 43a).
+    /// Not a state change.
+    Todos {
+        /// The items, in the agent's order.
+        items: Vec<Todo>,
+    },
+    /// One task of the agent's list changed: Claude Code's task tools, which add
+    /// and update one task at a time instead of writing the list whole.
+    Task {
+        /// The agent's task id.
+        id: String,
+        /// Its text, when this event names it (`TaskCreate`, or a renaming update).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content: Option<String>,
+        /// Its status; `None` when this event does not change it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<TodoStatus>,
+        /// The task was deleted.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        deleted: bool,
+    },
+}
+
+/// How far an agent's todo is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    /// Not started.
+    Pending,
+    /// Being worked on.
+    InProgress,
+    /// Done.
+    Completed,
+}
+
+/// One item of an agent's todo list.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Todo {
+    /// What to do.
+    pub content: String,
+    /// How far it is.
+    pub status: TodoStatus,
+}
+
+/// The most todos one event keeps: a list longer than this is an agent's whole
+/// backlog, not a checklist.
+pub const TODOS_MAX: usize = 50;
+
+/// The todos under `list`, each with a `content` and a `status`. Items without
+/// text, and statuses tde does not know (`cancelled`), are dropped.
+fn todos(list: Option<&Value>) -> Vec<Todo> {
+    list.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            Some(Todo {
+                status: todo_status(t.get("status")?)?,
+                content: text(t, &["content"])?,
+            })
+        })
+        .take(TODOS_MAX)
+        .collect()
+}
+
+fn todo_status(v: &Value) -> Option<TodoStatus> {
+    Some(match v.as_str()? {
+        "pending" => TodoStatus::Pending,
+        "in_progress" => TodoStatus::InProgress,
+        "completed" => TodoStatus::Completed,
+        _ => return None,
+    })
+}
+
+/// Claude Code's `TaskCreate` and `TaskUpdate` (`PostToolUse`). The new task's id
+/// is in the tool's output, `tool_response.task.id`.
+fn claude_task(tool: &str, p: &Value) -> Option<Signal> {
+    let input = p.get("tool_input")?;
+    match tool {
+        "TaskCreate" => Some(Signal::Task {
+            id: text(p, &["tool_response", "task", "id"])?,
+            content: text(input, &["subject"]),
+            status: Some(TodoStatus::Pending),
+            deleted: false,
+        }),
+        "TaskUpdate" => {
+            let status = input.get("status");
+            Some(Signal::Task {
+                id: text(input, &["taskId"])?,
+                content: text(input, &["subject"]),
+                status: status.and_then(todo_status),
+                deleted: status.and_then(Value::as_str) == Some("deleted"),
+            })
+        }
+        _ => None,
+    }
 }
 
 /// A hook event, decoded.
@@ -157,8 +252,9 @@ pub fn from_hook(agent: &str, event: &str, payload: &Value) -> Option<Hooked> {
 fn claude(event: &str, p: &Value) -> Option<Signal> {
     Some(match event {
         "SessionStart" => Signal::SessionStart,
-        // Not PostToolUse: it fires on every tool call with the tool's full output.
-        // An answered permission prompt therefore shows blocked until the turn ends.
+        // Not PostToolUse for status: it fires on every tool call with the tool's
+        // full output, so tde hooks it only for the todo tools (below). An answered
+        // permission prompt therefore shows blocked until the turn ends.
         "UserPromptSubmit" => Signal::Working,
         "PermissionRequest" => Signal::Blocked {
             kind: BlockKind::Approval,
@@ -182,6 +278,14 @@ fn claude(event: &str, p: &Value) -> Option<Signal> {
             message: text(p, &["error"]).or_else(|| text(p, &["message"])),
         },
         "SessionEnd" => Signal::SessionEnd,
+        // Installed with a matcher for the todo and task tools only, so no other
+        // tool's output reaches tde; any other tool is ignored all the same.
+        "PostToolUse" => match p.get("tool_name").and_then(Value::as_str)? {
+            "TodoWrite" => Signal::Todos {
+                items: todos(p.pointer("/tool_input/todos")),
+            },
+            tool => return claude_task(tool, p),
+        },
         _ => return None,
     })
 }
@@ -252,6 +356,10 @@ fn opencode(event: &str, p: &Value) -> Option<Signal> {
                 == Some("reject"),
         },
         "session.deleted" => Signal::SessionEnd,
+        // The whole list after every `todowrite` (opencode v1.19 schema).
+        "todo.updated" => Signal::Todos {
+            items: todos(p.pointer("/properties/todos")),
+        },
         _ => return None,
     })
 }
@@ -327,7 +435,120 @@ mod tests {
             })
         ));
         assert_eq!(sig("claude", "PreToolUse", &p), None);
-        assert_eq!(sig("claude", "PostToolUse", &p), None, "too heavy to hook");
+        assert_eq!(sig("claude", "PostToolUse", &p), None, "only TodoWrite");
+    }
+
+    /// A Claude Code `PostToolUse` payload for `TodoWrite`, trimmed to the fields
+    /// the hook reference documents (placeholders only).
+    const TODO_WRITE: &str = r#"{
+      "session_id": "abc",
+      "cwd": "/path/to/project",
+      "hook_event_name": "PostToolUse",
+      "tool_name": "TodoWrite",
+      "tool_input": {"todos": [
+        {"content": "Move the handlers", "status": "completed", "activeForm": "Moving the handlers"},
+        {"content": "Run the suite", "status": "in_progress", "activeForm": "Running the suite"},
+        {"content": "Rerun the bundle check", "status": "pending", "activeForm": "Rerunning"},
+        {"content": "Dropped", "status": "cancelled"},
+        {"status": "pending"}
+      ]},
+      "tool_response": {"oldTodos": [], "newTodos": []}
+    }"#;
+
+    #[test]
+    fn claude_todo_write_carries_the_list() {
+        let p: Value = serde_json::from_str(TODO_WRITE).expect("fixture");
+        let h = from_hook("claude", "PostToolUse", &p).expect("mapped");
+        assert_eq!(h.session.as_deref(), Some("abc"));
+        let Signal::Todos { items } = h.signal else {
+            panic!("todos")
+        };
+        let got: Vec<_> = items
+            .iter()
+            .map(|t| (t.content.as_str(), t.status))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Move the handlers", TodoStatus::Completed),
+                ("Run the suite", TodoStatus::InProgress),
+                ("Rerun the bundle check", TodoStatus::Pending),
+            ]
+        );
+        let other = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+        assert_eq!(sig("claude", "PostToolUse", &other), None);
+    }
+
+    #[test]
+    fn claude_task_tools_add_and_update_one_task() {
+        // Shapes from the Agent SDK tool input and output types.
+        let create = json!({
+            "tool_name": "TaskCreate",
+            "tool_input": {"subject": "Rerun the bundle check", "description": "after cleanup", "activeForm": "Rerunning"},
+            "tool_response": {"task": {"id": "3", "subject": "Rerun the bundle check"}}
+        });
+        assert_eq!(
+            sig("claude", "PostToolUse", &create),
+            Some(Signal::Task {
+                id: "3".into(),
+                content: Some("Rerun the bundle check".into()),
+                status: Some(TodoStatus::Pending),
+                deleted: false
+            })
+        );
+        let update = json!({
+            "tool_name": "TaskUpdate",
+            "tool_input": {"taskId": "3", "status": "completed"},
+            "tool_response": {"success": true, "taskId": "3", "updatedFields": ["status"]}
+        });
+        assert_eq!(
+            sig("claude", "PostToolUse", &update),
+            Some(Signal::Task {
+                id: "3".into(),
+                content: None,
+                status: Some(TodoStatus::Completed),
+                deleted: false
+            })
+        );
+        let delete =
+            json!({"tool_name": "TaskUpdate", "tool_input": {"taskId": "3", "status": "deleted"}});
+        assert!(matches!(
+            sig("claude", "PostToolUse", &delete),
+            Some(Signal::Task { deleted: true, .. })
+        ));
+        let no_id = json!({"tool_name": "TaskCreate", "tool_input": {"subject": "x"}});
+        assert_eq!(sig("claude", "PostToolUse", &no_id), None);
+    }
+
+    #[test]
+    fn opencode_todo_updated_carries_the_list() {
+        let p = json!({"type": "todo.updated", "properties": {"sessionID": "ses_1", "todos": [
+            {"content": "Write the docs", "status": "in_progress", "priority": "high"},
+            {"content": "Skip", "status": "cancelled", "priority": "low"}
+        ]}});
+        let h = from_hook("opencode", "todo.updated", &p).expect("mapped");
+        assert_eq!(h.session.as_deref(), Some("ses_1"));
+        assert_eq!(
+            h.signal,
+            Signal::Todos {
+                items: vec![Todo {
+                    content: "Write the docs".into(),
+                    status: TodoStatus::InProgress
+                }]
+            }
+        );
+    }
+
+    #[test]
+    fn todo_lists_are_capped() {
+        let many: Vec<Value> = (0..80)
+            .map(|i| json!({"content": format!("t{i}"), "status": "pending"}))
+            .collect();
+        let p = json!({"tool_name": "TodoWrite", "tool_input": {"todos": many}});
+        let Some(Signal::Todos { items }) = sig("claude", "PostToolUse", &p) else {
+            panic!("todos")
+        };
+        assert_eq!(items.len(), TODOS_MAX);
     }
 
     #[test]

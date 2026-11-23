@@ -11,6 +11,7 @@
 //! - [`lens`]: lenses (group-by, filter, layout) applied to the model (decisions 5, 51).
 //! - [`keys`]: key and mouse settings (decisions 20, 37).
 //! - [`actions`]: the multiplexer actions surfaces call, behind a trait.
+//! - [`work`]: work items for the context sidebar, behind a source trait (decision 43).
 
 pub mod actions;
 pub mod config;
@@ -22,6 +23,7 @@ pub mod lens;
 pub mod model;
 pub mod mux;
 pub mod theme;
+pub mod work;
 pub mod worktree;
 
 pub use actions::{MuxActions, MuxError, MuxKey, Target};
@@ -36,4 +38,8 @@ pub use model::{
 };
 pub use mux::{DefaultMux, MuxKind};
 pub use theme::{Color, Palette, PaletteError, Similar, Theme};
+pub use work::{
+    Anchor, Check, CheckSource, CheckState, NoWork, Plan, RefGroup, Reference, Tick, WorkItem,
+    WorkItemSource,
+};
 pub use worktree::{PathTemplate, WorktreeConfig};

@@ -15,3 +15,7 @@ hook entries into `~/.claude/settings.json` and `~/.hermes/config.yaml`.
 Both files carry a `tde-integration` marker on their first line. `tde setup <agent>
 --uninstall` deletes a file only when the marker is there, so a file you replaced
 with your own is never removed.
+
+The opencode plugin also forwards `todo.updated`, the agent's whole todo list, which
+the context sidebar's Checks tab grows from ([docs/context.md](../docs/context.md)).
+pi has no todo tool or event, so its agents add no checks.

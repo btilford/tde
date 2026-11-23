@@ -1,10 +1,11 @@
 // tde-integration: opencode status events for tde (decision 25).
 //
 // Installed by `tde setup opencode` as ~/.config/opencode/plugins/tde.js. It forwards
-// the bus events tde's state machine uses to `tde hook opencode <type>`, the event as
-// JSON on stdin. The hook runs in opencode's own environment, so $TMUX_PANE,
-// $REX_BLOCK or $ZELLIJ_PANE_ID reach tde unchanged. Set TDE_BIN to use a tde that is
-// not on PATH. A missing tde is ignored: status hooks must never break the agent.
+// the bus events tde's state machine and the context sidebar's checks use to
+// `tde hook opencode <type>`, the event as JSON on stdin. The hook runs in opencode's
+// own environment, so $TMUX_PANE, $REX_BLOCK or $ZELLIJ_PANE_ID reach tde unchanged.
+// Set TDE_BIN to use a tde that is not on PATH. A missing tde is ignored: status
+// hooks must never break the agent.
 import { spawn } from "node:child_process";
 
 const EVENTS = new Set([
@@ -16,6 +17,7 @@ const EVENTS = new Set([
   "permission.updated",
   "permission.replied",
   "session.deleted",
+  "todo.updated",
 ]);
 
 const TDE = process.env.TDE_BIN || "tde";

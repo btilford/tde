@@ -59,8 +59,8 @@ pub fn tui_color(c: Color) -> TuiColor {
 /// The styles the portal draws with, resolved once from the theme.
 #[derive(Debug, Clone)]
 pub struct Look {
-    theme: Theme,
-    icons: IconSet,
+    pub(crate) theme: Theme,
+    pub(crate) icons: IconSet,
 }
 
 impl Look {
@@ -71,7 +71,7 @@ impl Look {
 
     /// Foreground `c`. `dim` is the default foreground plus the dim attribute, so it
     /// needs no palette slot.
-    fn fg(c: Color) -> Style {
+    pub(crate) fn fg(c: Color) -> Style {
         let style = Style::new().fg(tui_color(c));
         if c.is_dim() {
             style.add_modifier(Modifier::DIM)
@@ -80,7 +80,7 @@ impl Look {
         }
     }
 
-    fn muted(&self) -> Style {
+    pub(crate) fn muted(&self) -> Style {
         Self::fg(self.theme.text_muted)
     }
 
@@ -95,17 +95,17 @@ impl Look {
         style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
     }
 
-    fn accent(&self) -> Style {
+    pub(crate) fn accent(&self) -> Style {
         Self::fg(self.theme.accent)
     }
 
-    fn state(&self, s: State) -> Style {
+    pub(crate) fn state(&self, s: State) -> Style {
         Self::fg(self.theme.status(s))
     }
 
     /// The selected row's fill. Dim text on a palette-colored fill is the worst case
     /// for legibility, so the fill lifts dim to the full foreground.
-    fn selected(&self) -> Style {
+    pub(crate) fn selected(&self) -> Style {
         Style::new()
             .bg(tui_color(self.theme.bg_selected))
             .remove_modifier(Modifier::DIM)
@@ -123,11 +123,11 @@ pub fn age(now: i64, at: i64) -> String {
     }
 }
 
-fn width(spans: &[Span<'_>]) -> usize {
+pub(crate) fn width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(|s| s.content.width()).sum()
 }
 
-fn pad(s: &str, n: usize) -> String {
+pub(crate) fn pad(s: &str, n: usize) -> String {
     let w = s.width();
     if w >= n {
         s.to_owned()
@@ -136,7 +136,7 @@ fn pad(s: &str, n: usize) -> String {
     }
 }
 
-fn pad_left(s: &str, n: usize) -> String {
+pub(crate) fn pad_left(s: &str, n: usize) -> String {
     let w = s.width();
     if w >= n {
         s.to_owned()
@@ -146,7 +146,7 @@ fn pad_left(s: &str, n: usize) -> String {
 }
 
 /// Cut spans to `max` columns, ending in `…` when anything was cut.
-fn fit(spans: Vec<Span<'static>>, max: usize) -> Vec<Span<'static>> {
+pub(crate) fn fit(spans: Vec<Span<'static>>, max: usize) -> Vec<Span<'static>> {
     if width(&spans) <= max {
         return spans;
     }
@@ -176,7 +176,11 @@ fn fit(spans: Vec<Span<'static>>, max: usize) -> Vec<Span<'static>> {
 }
 
 /// `left`, a gap, then `right` flush with the end of `w` columns. `left` gives way.
-fn spread(left: Vec<Span<'static>>, right: Vec<Span<'static>>, w: usize) -> Vec<Span<'static>> {
+pub(crate) fn spread(
+    left: Vec<Span<'static>>,
+    right: Vec<Span<'static>>,
+    w: usize,
+) -> Vec<Span<'static>> {
     let rw = width(&right);
     let mut out = fit(left, w.saturating_sub(rw + 1));
     let gap = w.saturating_sub(width(&out) + rw);
@@ -196,7 +200,7 @@ fn join(parts: Vec<Vec<Span<'static>>>, sep: &Span<'static>) -> Vec<Span<'static
     out
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -499,14 +503,14 @@ fn tabs(
     }
 }
 
-fn badge(name: &str, color: Color) -> Span<'static> {
+pub(crate) fn badge(name: &str, color: Color) -> Span<'static> {
     Span::styled(
         name.to_owned(),
         Look::fg(color).add_modifier(Modifier::REVERSED | Modifier::BOLD),
     )
 }
 
-fn hints(out: &mut Vec<Span<'static>>, look: &Look, pairs: &[(String, &str)]) {
+pub(crate) fn hints(out: &mut Vec<Span<'static>>, look: &Look, pairs: &[(String, &str)]) {
     for (k, what) in pairs {
         out.push(Span::raw("  "));
         out.push(Span::styled(k.clone(), look.muted()));

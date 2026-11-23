@@ -1,0 +1,600 @@
+//! The context sidebar (surface P2, decisions 43, 43a): the ticket, checks, plan,
+//! links and agents of whatever pane has focus.
+//!
+//! [`Sidebar`] holds what is shown and answers keys; [`crate::context_view`] draws
+//! it; [`crate::run::run_context`] is the loop that follows focus. Nothing here talks
+//! to a multiplexer: the loop hands in the focused pane, the work item source and
+//! the agents' todo lists.
+//!
+//! - A pane finds its work item through itself, its session, then its worktree
+//!   ([`anchors`]), whichever the source links.
+//! - A tab shows only when it has data ([`Sidebar::tabs`]); with none, the sidebar
+//!   shows its empty state.
+//! - Checks start from the ticket's acceptance criteria and the plan's or handoff's
+//!   tasks, grow from the agents' todo lists (an agent item with a check's words
+//!   ticks that check), and shrink to this worktree's repo for work that spans
+//!   several ([`Sidebar::checks`]).
+
+use tde_core::{
+    Anchor, Check, CheckState, Detail, EntityKind, Graph, Item, ItemId, LinkKind, State, WorkItem,
+    WorkItemSource,
+};
+
+use crate::keys::Key;
+
+/// The sidebar's tabs, in bar order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tab {
+    /// The work item: title, status, description, and counts.
+    Ticket,
+    /// Acceptance criteria, plan tasks and agent todos.
+    Checks,
+    /// Plans and handoffs.
+    Plan,
+    /// Code, environments, notes and other places.
+    Links,
+    /// The agents on this work.
+    Agents,
+}
+
+impl Tab {
+    /// Every tab, in bar order.
+    pub const ALL: [Self; 5] = [
+        Self::Ticket,
+        Self::Checks,
+        Self::Plan,
+        Self::Links,
+        Self::Agents,
+    ];
+
+    /// The label on the bar.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ticket => "Ticket",
+            Self::Checks => "Checks",
+            Self::Plan => "Plan",
+            Self::Links => "Links",
+            Self::Agents => "Agents",
+        }
+    }
+
+    /// The tab named `s` (any case), for `--tab`.
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|t| t.label().eq_ignore_ascii_case(s))
+    }
+}
+
+/// One agent on this work, for the Agents tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRow {
+    /// The program: `claude`, `opencode`, `pi`.
+    pub program: String,
+    /// Its state, if known.
+    pub state: Option<State>,
+    /// Its last change, seconds since the Unix epoch.
+    pub changed_at: Option<i64>,
+    /// Where it runs: `host-b · api-refactor · pane 1`.
+    pub place: String,
+}
+
+/// Where focus is, for the header and the empty state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Place {
+    /// The pane or session item.
+    pub id: Option<ItemId>,
+    /// What it runs, for example `zsh` or `claude`.
+    pub command: Option<String>,
+    /// Its directory.
+    pub cwd: Option<String>,
+    /// Its session's name.
+    pub session: Option<String>,
+}
+
+impl Place {
+    /// The header's right side: the command, else the session.
+    pub fn label(&self) -> Option<&str> {
+        self.command.as_deref().or(self.session.as_deref())
+    }
+}
+
+/// How the sidebar picks its pane (`--follow`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Follow {
+    /// Whatever pane has focus.
+    Focus,
+    /// One pane or session, by id or name.
+    Target(String),
+}
+
+impl Follow {
+    /// `focus`, or a target.
+    pub fn parse(s: &str) -> Self {
+        if s == "focus" {
+            Self::Focus
+        } else {
+            Self::Target(s.to_owned())
+        }
+    }
+}
+
+/// The parent of `item` of `kind`, through `contains`, at most four levels up.
+fn ancestor<'a>(graph: &'a Graph, item: &'a Item, kind: EntityKind) -> Option<&'a Item> {
+    let mut at = item;
+    for _ in 0..4 {
+        if at.kind() == kind {
+            return Some(at);
+        }
+        at = at.parents.iter().find_map(|p| graph.get(p))?;
+    }
+    (at.kind() == kind).then_some(at)
+}
+
+/// What a work item may be linked through, for the pane or session `id`: the pane,
+/// its session, then the session's worktree.
+pub fn anchors(graph: &Graph, id: &ItemId) -> Vec<Anchor> {
+    let Some(item) = graph.get(id) else {
+        // Not in the snapshot yet: the source may still know the pane itself.
+        return match id.as_str().split(':').next() {
+            Some("pane") => vec![Anchor::Pane(id.clone())],
+            Some("session") => vec![Anchor::Session(id.clone())],
+            _ => Vec::new(),
+        };
+    };
+    let mut out = Vec::new();
+    if item.kind() == EntityKind::Pane {
+        out.push(Anchor::Pane(id.clone()));
+    }
+    if let Some(s) = ancestor(graph, item, EntityKind::Session) {
+        out.push(Anchor::Session(s.id.clone()));
+        if let Some(w) = s
+            .parents
+            .iter()
+            .filter_map(|p| graph.get(p))
+            .find(|p| p.kind() == EntityKind::Worktree)
+        {
+            out.push(Anchor::Worktree(w.id.clone()));
+        }
+    }
+    out
+}
+
+/// The pane or session `target` names: an item id, else a session's or pane's name.
+pub fn resolve_target(graph: &Graph, target: &str) -> Option<ItemId> {
+    let id = ItemId::new(target);
+    if graph.get(&id).is_some() {
+        return Some(id);
+    }
+    let named = |kind: EntityKind| {
+        graph
+            .items()
+            .find(|i| i.kind() == kind && i.name == target)
+            .map(|i| i.id.clone())
+    };
+    named(EntityKind::Session).or_else(|| named(EntityKind::Pane))
+}
+
+/// The status-log key of a pane (`tmux:%3`, `rex:<block>`), the key agent todo
+/// lists are kept under (the event log keys). `mux` is the session's.
+pub fn pane_key(pane: &ItemId, mux: &str) -> Option<String> {
+    let rest = pane.as_str().strip_prefix("pane:")?;
+    let (_, key) = rest.split_once(':')?;
+    let last = key.rsplit('/').next()?;
+    (!last.is_empty()).then(|| format!("{mux}:{last}"))
+}
+
+/// The panes of a session, through its windows or directly.
+fn panes_of<'a>(graph: &'a Graph, session: &ItemId) -> Vec<&'a Item> {
+    let mut out = Vec::new();
+    for c in graph.children(session) {
+        match c.kind() {
+            EntityKind::Pane => out.push(c),
+            EntityKind::Window => out.extend(
+                graph
+                    .children(&c.id)
+                    .into_iter()
+                    .filter(|p| p.kind() == EntityKind::Pane),
+            ),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The sessions a work item covers: those it tracks (directly, through a
+/// worktree, or through a pane), and every session in a clone of its project.
+fn sessions_of(graph: &Graph, work: &Item) -> Vec<ItemId> {
+    let mut out: Vec<ItemId> = Vec::new();
+    let mut add = |id: &ItemId| {
+        if !out.contains(id) {
+            out.push(id.clone());
+        }
+    };
+    let sessions_in = |wt: &ItemId| -> Vec<ItemId> {
+        graph
+            .children(wt)
+            .into_iter()
+            .filter(|c| c.kind() == EntityKind::Session)
+            .map(|c| c.id.clone())
+            .collect()
+    };
+    for l in work.links.iter().filter(|l| l.kind == LinkKind::Tracks) {
+        let Some(t) = graph.get(&l.to) else { continue };
+        match t.kind() {
+            EntityKind::Session => add(&t.id),
+            EntityKind::Worktree => sessions_in(&t.id).iter().for_each(&mut add),
+            EntityKind::Pane => {
+                if let Some(s) = ancestor(graph, t, EntityKind::Session) {
+                    add(&s.id);
+                }
+            }
+            _ => {}
+        }
+    }
+    for p in &work.parents {
+        if graph
+            .get(p)
+            .is_some_and(|p| p.kind() == EntityKind::Project)
+        {
+            for wt in graph.clones(p) {
+                sessions_in(&wt.id).iter().for_each(&mut add);
+            }
+        }
+    }
+    out
+}
+
+/// The agents in `sessions`, through their panes, in session order.
+fn agents_in(graph: &Graph, sessions: &[ItemId]) -> Vec<AgentRow> {
+    let mut out = Vec::new();
+    for s in sessions {
+        let Some(session) = graph.get(s) else {
+            continue;
+        };
+        for pane in panes_of(graph, s) {
+            for l in pane.links.iter().filter(|l| l.kind == LinkKind::Runs) {
+                let Some(agent) = graph.get(&l.to) else {
+                    continue;
+                };
+                let program = match &agent.detail {
+                    Detail::Agent { program, .. } => program.clone(),
+                    _ => agent.name.clone(),
+                };
+                out.push(AgentRow {
+                    program,
+                    state: agent.state,
+                    changed_at: agent.changed_at,
+                    place: format!("{} · {} · pane {}", session.host, session.name, pane.name),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The context sidebar's state.
+#[derive(Debug, Clone)]
+pub struct Sidebar {
+    graph: Graph,
+    now: i64,
+    full: bool,
+    following: Option<String>,
+    place: Place,
+    work: Option<WorkItem>,
+    agent_checks: Vec<Check>,
+    agents: Vec<AgentRow>,
+    repo: Option<String>,
+    all_repos: bool,
+    tab: Tab,
+    scroll: usize,
+    quit: bool,
+}
+
+impl Sidebar {
+    /// A sidebar over `graph`, showing nothing until [`Sidebar::show`].
+    pub fn new(graph: Graph, now: i64) -> Self {
+        Self {
+            graph,
+            now,
+            full: false,
+            following: None,
+            place: Place::default(),
+            work: None,
+            agent_checks: Vec::new(),
+            agents: Vec::new(),
+            repo: None,
+            all_repos: false,
+            tab: Tab::Ticket,
+            scroll: 0,
+            quit: false,
+        }
+    }
+
+    /// The 50-column layout (`--full`): the Ticket tab lists the acceptance
+    /// criteria, links and agents instead of counting them.
+    #[must_use]
+    pub const fn with_full(mut self, full: bool) -> Self {
+        self.full = full;
+        self
+    }
+
+    /// Open on `tab` once it has data.
+    #[must_use]
+    pub const fn with_tab(mut self, tab: Tab) -> Self {
+        self.tab = tab;
+        self
+    }
+
+    /// Following one named target rather than focus: the header says which.
+    #[must_use]
+    pub fn following(mut self, target: Option<String>) -> Self {
+        self.following = target;
+        self
+    }
+
+    /// Replace the graph (a fresh snapshot), keeping what is shown until the next
+    /// [`Sidebar::show`].
+    pub fn set_graph(&mut self, graph: Graph) {
+        self.graph = graph;
+    }
+
+    /// The graph it reads.
+    pub const fn graph(&self) -> &Graph {
+        &self.graph
+    }
+
+    /// Move "now", for ages.
+    pub const fn set_now(&mut self, now: i64) {
+        self.now = now;
+    }
+
+    /// Now.
+    pub const fn now(&self) -> i64 {
+        self.now
+    }
+
+    /// Show the pane or session `id`: find its work item in `source`, its agents
+    /// in the graph, and the todo lists `todos` gives for a pane key.
+    pub fn show(
+        &mut self,
+        id: Option<&ItemId>,
+        source: &dyn WorkItemSource,
+        todos: &dyn Fn(&str) -> Vec<Check>,
+    ) {
+        let item = id.and_then(|i| self.graph.get(i));
+        let session = item.and_then(|i| ancestor(&self.graph, i, EntityKind::Session));
+        let (command, cwd) = match item.map(|i| &i.detail) {
+            Some(Detail::Pane { cwd, command }) => (command.clone(), cwd.clone()),
+            _ => (None, None),
+        };
+        let worktree = session.and_then(|s| {
+            s.parents
+                .iter()
+                .filter_map(|p| self.graph.get(p))
+                .find(|p| p.kind() == EntityKind::Worktree)
+        });
+        let cwd = cwd.or_else(|| match worktree.map(|w| &w.detail) {
+            Some(Detail::Worktree { path, .. }) => Some(path.clone()),
+            _ => None,
+        });
+        self.repo = worktree.and_then(|w| {
+            w.parents
+                .iter()
+                .filter_map(|p| self.graph.get(p))
+                .find(|p| p.kind() == EntityKind::Project)
+                .map(|p| p.name.clone())
+        });
+        self.place = Place {
+            id: id.cloned(),
+            command,
+            cwd,
+            session: session.map(|s| s.name.clone()),
+        };
+        let anchors = id.map(|i| anchors(&self.graph, i)).unwrap_or_default();
+        self.work = source.find(&anchors);
+        let sessions = match self.work.as_ref().and_then(|w| w.item.as_ref()) {
+            Some(w) => self
+                .graph
+                .get(w)
+                .map(|w| sessions_of(&self.graph, w))
+                .unwrap_or_default(),
+            None => session.map(|s| vec![s.id.clone()]).unwrap_or_default(),
+        };
+        self.agents = if self.work.is_some() {
+            agents_in(&self.graph, &sessions)
+        } else {
+            Vec::new()
+        };
+        // Todo lists of every agent pane on this work, the focused one first.
+        let mut keys: Vec<String> = Vec::new();
+        if let (Some(i), Some(s)) = (item, session)
+            && i.kind() == EntityKind::Pane
+            && let Detail::Session { mux, .. } = &s.detail
+            && let Some(k) = pane_key(&i.id, mux)
+        {
+            keys.push(k);
+        }
+        for s in &sessions {
+            let Some(Detail::Session { mux, .. }) = self.graph.get(s).map(|s| &s.detail) else {
+                continue;
+            };
+            for p in panes_of(&self.graph, s) {
+                if let Some(k) = pane_key(&p.id, mux)
+                    && !keys.contains(&k)
+                {
+                    keys.push(k);
+                }
+            }
+        }
+        self.agent_checks = if self.work.is_some() {
+            keys.iter().flat_map(|k| todos(k)).collect()
+        } else {
+            Vec::new()
+        };
+        self.scroll = 0;
+    }
+
+    /// Where focus is.
+    pub const fn place(&self) -> &Place {
+        &self.place
+    }
+
+    /// The work item shown, if any.
+    pub const fn work(&self) -> Option<&WorkItem> {
+        self.work.as_ref()
+    }
+
+    /// The agents on this work.
+    pub fn agents(&self) -> &[AgentRow] {
+        &self.agents
+    }
+
+    /// The target it follows, when not focus.
+    pub fn target(&self) -> Option<&str> {
+        self.following.as_deref()
+    }
+
+    /// The 50-column layout.
+    pub const fn full(&self) -> bool {
+        self.full
+    }
+
+    /// This worktree's repo, when the focused pane is in one.
+    pub fn repo(&self) -> Option<&str> {
+        self.repo.as_deref()
+    }
+
+    /// Whether Checks shows every repo's items (`A`).
+    pub const fn all_repos(&self) -> bool {
+        self.all_repos
+    }
+
+    /// Every check of the work: the ticket's, then the plans', then what agents
+    /// added. An agent todo with a check's words updates that check (who ticked it
+    /// is the agent) instead of adding a row.
+    pub fn all_checks(&self) -> Vec<Check> {
+        let Some(w) = &self.work else {
+            return Vec::new();
+        };
+        let mut out: Vec<Check> = w.acceptance.clone();
+        out.extend(w.plans.iter().flat_map(|p| p.tasks.iter().cloned()));
+        for a in &self.agent_checks {
+            if let Some(c) = out.iter_mut().find(|c| c.same_text(&a.text)) {
+                if c.state != CheckState::Done && a.state != CheckState::Open {
+                    c.state = a.state;
+                    c.ticked.clone_from(&a.ticked);
+                }
+            } else if !out.iter().any(|c| c.same_text(&a.text)) {
+                out.push(a.clone());
+            }
+        }
+        out
+    }
+
+    /// The checks Checks shows, and the repos of those it hides: with a repo
+    /// focused and `A` off, items of other repos are counted, not listed.
+    pub fn checks(&self) -> (Vec<Check>, Vec<String>) {
+        let all = self.all_checks();
+        let Some(repo) = self.repo.as_deref().filter(|_| !self.all_repos) else {
+            return (all, Vec::new());
+        };
+        let mut hidden: Vec<String> = Vec::new();
+        let mut shown = Vec::new();
+        for c in all {
+            match c.repo.as_deref() {
+                Some(r) if r != repo => {
+                    if !hidden.iter().any(|h| h == r) {
+                        hidden.push(r.to_owned());
+                    }
+                }
+                _ => shown.push(c),
+            }
+        }
+        (shown, hidden)
+    }
+
+    /// How many hidden items `checks` leaves out.
+    pub fn hidden_count(&self) -> usize {
+        let (shown, _) = self.checks();
+        self.all_checks().len() - shown.len()
+    }
+
+    /// The tabs with data (decision 43). Empty: show the empty state.
+    pub fn tabs(&self) -> Vec<Tab> {
+        let Some(w) = &self.work else {
+            return Vec::new();
+        };
+        let has = |t: Tab| match t {
+            Tab::Ticket => true,
+            Tab::Checks => !self.all_checks().is_empty() || !w.done.is_empty(),
+            Tab::Plan => !w.plans.is_empty(),
+            Tab::Links => !w.links.is_empty(),
+            Tab::Agents => !self.agents.is_empty(),
+        };
+        Tab::ALL.into_iter().filter(|t| has(*t)).collect()
+    }
+
+    /// The tab shown: the chosen one, or the first with data when it has none.
+    pub fn tab(&self) -> Option<Tab> {
+        let tabs = self.tabs();
+        if tabs.contains(&self.tab) {
+            Some(self.tab)
+        } else {
+            tabs.first().copied()
+        }
+    }
+
+    /// How far the body is scrolled.
+    pub const fn scroll(&self) -> usize {
+        self.scroll
+    }
+
+    /// Whether the user closed it.
+    pub const fn closed(&self) -> bool {
+        self.quit
+    }
+
+    fn cycle(&mut self, forward: bool) {
+        let tabs = self.tabs();
+        let Some(cur) = self.tab() else { return };
+        let i = tabs.iter().position(|t| *t == cur).unwrap_or(0);
+        let n = tabs.len();
+        let next = if forward {
+            (i + 1) % n
+        } else {
+            (i + n - 1) % n
+        };
+        self.tab = tabs[next];
+        self.scroll = 0;
+    }
+
+    /// Answer one key: `]` `[` cycle tabs, `A` all worktrees, `j` `k` scroll,
+    /// `q` or Esc close.
+    pub fn key(&mut self, key: Key) {
+        match key {
+            Key::Char(']') | Key::Tab => self.cycle(true),
+            Key::Char('[') | Key::BackTab => self.cycle(false),
+            Key::Char('A') => self.all_repos = !self.all_repos,
+            Key::Char('j') | Key::Down => self.scroll += 1,
+            Key::Char('k') | Key::Up => self.scroll = self.scroll.saturating_sub(1),
+            Key::Char('g') | Key::Home => self.scroll = 0,
+            Key::Char('q') | Key::Esc | Key::Ctrl('c') => self.quit = true,
+            _ => {}
+        }
+    }
+}
+
+/// Counts for a list of checks: `(done, total)`.
+pub fn tally(checks: &[Check]) -> (usize, usize) {
+    (
+        checks
+            .iter()
+            .filter(|c| c.state == CheckState::Done)
+            .count(),
+        checks.len(),
+    )
+}
+
+#[cfg(test)]
+mod tests;
