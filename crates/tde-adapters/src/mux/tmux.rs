@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 
 use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
 
-use super::{Binding, Env, Ids, KeyTable, Mux, NewSession, check_name};
+use super::{Binding, Env, Float, Ids, KeyTable, Mux, NewSession, check_name, place};
 use crate::{Adapter, AdapterError, Runner};
 
 /// Between fields. Printable on purpose: tmux rewrites a tab or any other control
@@ -65,6 +65,14 @@ impl<R: Runner> Tmux<R> {
         }
         full.extend_from_slice(args);
         self.runner.stdout("tmux", &full)
+    }
+
+    /// The width of the client that shows `pane`, when tmux says.
+    fn client_width(&self, pane: Option<&str>) -> Option<u16> {
+        let mut args = vec!["display-message", "-p"];
+        args.extend(pane.into_iter().flat_map(|p| ["-t", p]));
+        args.push("#{client_width}");
+        self.tmux(&args).ok()?.trim().parse().ok()
     }
 
     /// Like [`Tmux::tmux`], but a missing server is an empty answer.
@@ -344,6 +352,17 @@ impl<R: Runner> Mux for Tmux<R> {
             prefix,
         ));
         Ok(out)
+    }
+
+    fn float(&self, float: &Float) -> Result<(), AdapterError> {
+        let pane = self.env.tmux_pane.as_deref();
+        // The popup is sized from the client's width, which tmux knows and this
+        // process's own terminal may not: it can be a narrow split of a wide window.
+        let mut float = float.clone();
+        float.cols = float.cols.or_else(|| self.client_width(pane));
+        let args = place::tmux_popup(&float, pane);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.tmux(&args).map(drop)
     }
 
     fn run_binding(&self, binding: &Binding) -> Result<(), AdapterError> {
@@ -907,5 +926,64 @@ mod tests {
                 args: Vec::new(),
             })
             .expect("run");
+    }
+
+    #[test]
+    fn float_opens_a_popup_over_the_pane_tde_runs_in() {
+        let f = Float {
+            title: "tde · portal".to_owned(),
+            command: ["tde", "portal"].map(str::to_owned).into(),
+            cwd: None,
+            cols: Some(120),
+        };
+        let r = FixtureRunner::new().with(
+            "tmux display-popup -E -t %9 -w 80% -h 70% -T tde · portal tde portal",
+            CommandOutput::ok(""),
+        );
+        let env = Env {
+            tmux_pane: Some("%9".to_owned()),
+            ..Env::default()
+        };
+        tmux(r, env).float(&f).expect("popup");
+    }
+
+    #[test]
+    fn float_reports_a_refused_popup() {
+        let f = Float {
+            title: "tde · portal".to_owned(),
+            command: ["tde", "portal"].map(str::to_owned).into(),
+            cwd: None,
+            cols: Some(120),
+        };
+        let r = FixtureRunner::new().with(
+            "tmux display-popup -E -w 80% -h 70% -T tde · portal tde portal",
+            CommandOutput::failed(1, "no current client\n"),
+        );
+        let err = tmux(r, Env::default()).float(&f).expect_err("refused");
+        assert!(err.to_string().contains("no current client"), "{err}");
+    }
+
+    #[test]
+    fn float_fills_a_narrow_client() {
+        let f = Float {
+            title: "tde · portal".to_owned(),
+            command: ["tde", "portal"].map(str::to_owned).into(),
+            cwd: None,
+            cols: None,
+        };
+        let r = FixtureRunner::new()
+            .with(
+                "tmux display-message -p -t %9 #{client_width}",
+                CommandOutput::ok("48\n"),
+            )
+            .with(
+                "tmux display-popup -E -t %9 -w 100% -h 100% -T tde · portal tde portal",
+                CommandOutput::ok(""),
+            );
+        let env = Env {
+            tmux_pane: Some("%9".to_owned()),
+            ..Env::default()
+        };
+        tmux(r, env).float(&f).expect("full-window popup");
     }
 }

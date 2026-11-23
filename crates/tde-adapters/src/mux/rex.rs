@@ -18,7 +18,8 @@ use serde_json::Value;
 use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
 
 use super::{
-    Binding, Env, Ids, KeyTable, Mux, NewSession, Warnings, check_name, json_list, json_str,
+    Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Warnings, check_name, json_list, json_str,
+    place,
 };
 use crate::{Adapter, AdapterError, Runner};
 
@@ -356,6 +357,18 @@ impl<R: Runner + Sync> Mux for Rex<R> {
     fn bindings(&self) -> Result<Vec<Binding>, AdapterError> {
         let v = self.json(&["keymap", "--json"])?;
         Ok(parse_keymap(&v))
+    }
+
+    fn float(&self, float: &Float) -> Result<(), AdapterError> {
+        let Some(session) = self.env.rex_session.as_deref() else {
+            return Err(AdapterError::Unsupported {
+                adapter: MuxKind::Rex.name().to_owned(),
+                operation: "a floating layer outside a Rex session",
+            });
+        };
+        let args = place::rex_layer(float, session);
+        self.rex(&["api", "call", "-s", session, "session.new_layer", &args])
+            .map(drop)
     }
 
     fn run_binding(&self, binding: &Binding) -> Result<(), AdapterError> {
@@ -851,5 +864,39 @@ mod tests {
             .find(|b| b.keys == "cmd+d")
             .expect("cmd+d");
         x.run_binding(&split).expect("run");
+    }
+
+    #[test]
+    fn float_opens_a_floating_layer_in_the_session_tde_runs_in() {
+        let f = Float {
+            title: "tde · portal".to_owned(),
+            command: ["tde", "portal"].map(str::to_owned).into(),
+            cwd: None,
+            cols: Some(120),
+        };
+        let json = place::rex_layer(&f, S2);
+        let r = FixtureRunner::new().with(
+            &format!("rex api call -s {S2} session.new_layer {json}"),
+            CommandOutput::ok("{\"layer_id\":\"layer:1\"}"),
+        );
+        let env = Env {
+            rex_session: Some(S2.to_owned()),
+            ..Env::default()
+        };
+        rex(r, env).float(&f).expect("layer");
+    }
+
+    #[test]
+    fn float_outside_a_rex_session_is_unsupported() {
+        let f = Float {
+            title: "tde · portal".to_owned(),
+            command: ["tde", "portal"].map(str::to_owned).into(),
+            cwd: None,
+            cols: Some(120),
+        };
+        let err = rex(FixtureRunner::new(), Env::default())
+            .float(&f)
+            .expect_err("no session");
+        assert!(matches!(err, AdapterError::Unsupported { .. }), "{err}");
     }
 }

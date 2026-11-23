@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
 
 use super::{
-    Env, Ids, Mux, NewSession, Warnings, check_name, json_bool, json_list, json_str, json_u64,
+    Env, Float, Ids, Mux, NewSession, Warnings, check_name, json_bool, json_list, json_str,
+    json_u64, place,
 };
 use crate::{Adapter, AdapterError, Runner};
 
@@ -149,6 +150,12 @@ impl<R: Runner> Adapter for Zellij<R> {
 }
 
 impl<R: Runner> Mux for Zellij<R> {
+    fn float(&self, float: &Float) -> Result<(), AdapterError> {
+        let args = place::zellij_pane(float);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.zellij(&args).map(drop)
+    }
+
     fn kind(&self) -> MuxKind {
         MuxKind::Zellij
     }
@@ -554,5 +561,21 @@ old [Created 3days ago] (EXITED - attach to resurrect)
         let z = zellij(FixtureRunner::new(), Env::default());
         assert!(z.bindings().expect("empty").is_empty());
         assert!(z.root_keys().expect("empty").is_empty());
+    }
+
+    #[test]
+    fn float_opens_a_floating_pane() {
+        let f = Float {
+            title: "tde · portal".to_owned(),
+            command: ["tde", "portal"].map(str::to_owned).into(),
+            cwd: None,
+            cols: Some(120),
+        };
+        let r = FixtureRunner::new().with(
+            "zellij action new-pane --floating --close-on-exit --name tde · portal \
+             --width 80% --height 70% --x 10% --y 15% -- tde portal",
+            CommandOutput::ok(""),
+        );
+        zellij(r, Env::default()).float(&f).expect("pane");
     }
 }

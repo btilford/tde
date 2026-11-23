@@ -102,6 +102,44 @@ vim, so tde never receives them.
 Outside a multiplexer, or if the live read fails, it says so and checks the files
 alone. It exits 1 on a collision.
 
+## Portal views and placement
+
+`tde portal` opens a **view**: a named preset of the mode to open in, the layout, where
+the cursor starts and whether the bookmarks pane shows. Three are built in:
+
+| View | Mode | Start | Bookmarks pane |
+|---|---|---|---|
+| `all` (the default) | all | search | auto: beside the results when there are bookmarks and 100+ columns |
+| `bookmarks` | bookmarks | normal | none |
+| `search` | all | search | hidden: the search line and the results only |
+
+`views:` adds your own, or replaces a built-in of the same name:
+
+```yaml
+views:
+  agents:
+    mode: agents        # all, sessions, agents, projects, bookmarks
+    layout: single      # combined (results + pane), single, bookmarks
+    start: normal       # search, normal
+    bookmarks_pane: hide  # auto, show, hide
+```
+
+Flags beat the view: `--view <name>`, `--mode`, `--start search|normal`,
+`--no-bookmarks` and `--layout combined|single|bookmarks`.
+
+`tde portal --float` opens the portal where you are: a tmux `display-popup -E`, a Rex
+floating layer or a zellij floating pane, centered at about 80% x 70% of the window
+and the whole window below 60 columns. It runs `tde portal` again in the layer with
+the same flags. The layer closes after a selection, on `Esc` in normal mode and on
+`q`. The multiplexer is the one of this context (decision 12); outside all of them
+the config's `default_mux` is used.
+
+`tde keys export tmux|rex` prints the bind lines for `keys.launch` (default `C-s` and
+`S`, after the prefix) so your dotfiles hold them; tde never writes those files. The
+tmux lines pick the popup size with `if-shell` on `client_width`, because tmux does
+not expand formats in `display-popup -w` and `-h`. The Rex lines name an action,
+`tde_portal`, which you define as a call to `tde portal --float`.
+
 ## Worktrees
 
 `worktree.path` says where a feature's worktrees go. Placeholders: `{feature}`,

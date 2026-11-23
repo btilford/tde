@@ -607,7 +607,7 @@ fn keys_export_prints_bind_lines_for_each_mux() {
     let dir = scratch("keys-export");
     let p = dir.join("config.yaml");
     let tmux = stdout(&tde_with(&p, &["keys", "export", "tmux"]));
-    assert!(tmux.contains("bind-key C-s display-popup -E"), "{tmux}");
+    assert!(tmux.contains("bind-key C-s if-shell -F"), "{tmux}");
     let rex = stdout(&tde_with(&p, &["keys", "export", "rex"]));
     assert!(
         rex.contains("rex.bind(\"ctrl+b>ctrl+s\", \"tde_portal\")"),
@@ -1697,6 +1697,11 @@ struct PrivateTmux(String);
 #[cfg(unix)]
 impl PrivateTmux {
     fn start(name: &str, cmd: &str) -> Option<Self> {
+        Self::start_sized(name, cmd, 42)
+    }
+
+    /// [`PrivateTmux::start`] with a window `cols` columns wide.
+    fn start_sized(name: &str, cmd: &str, cols: u16) -> Option<Self> {
         if Command::new("tmux").arg("-V").output().is_err() {
             assert!(
                 std::env::var_os("TDE_REQUIRE_TMUX").is_none(),
@@ -1712,7 +1717,7 @@ impl PrivateTmux {
         }
         let ok = c
             .args(["-L", &socket, "-f", "/dev/null", "new-session", "-d"])
-            .args(["-x", "42", "-y", "30", cmd])
+            .args(["-x", &cols.to_string(), "-y", "30", cmd])
             .status()
             .expect("tmux")
             .success();
@@ -1844,4 +1849,294 @@ fn worktree_record_made_under_the_old_rule_still_loads_and_lists() {
     let again = b.ok(&["worktree", "adopt", repo]);
     assert_eq!(again.matches("(already)").count(), 2, "{again}");
     assert_eq!(b.ls_json().len(), 2);
+
+/// `tde portal ARGS` in a pane of a scratch home, then `CLOSED` once it exits. TMUX
+/// comes from the private server; the config has no `default_mux`.
+#[cfg(unix)]
+fn portal_cmd(dir: &std::path::Path, args: &str) -> String {
+    let home = dir.display();
+    format!(
+        "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
+         XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         {} portal --fake {args}; echo CLOSED; sleep 30",
+        env!("CARGO_BIN_EXE_tde")
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn portal_bookmarks_view_starts_in_normal_mode_and_esc_closes_it() {
+    let dir = scratch("portal-bookmarks-view");
+    let Some(t) = PrivateTmux::start_sized("bm", &portal_cmd(&dir, "--view bookmarks"), 130) else {
+        return;
+    };
+    let screen = t.wait_for("%0", "Bookmarks");
+    assert!(
+        !screen.contains("BOOKMARKS"),
+        "no pane in a bookmarks list: {screen}"
+    );
+    // Normal mode: `j` moves instead of being typed, and `Esc` closes.
+    t.tmux(&["send-keys", "-t", "%0", "j"]);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(
+        !t.tmux(&["capture-pane", "-p", "-t", "%0"])
+            .contains("CLOSED")
+    );
+    t.tmux(&["send-keys", "-t", "%0", "Escape"]);
+    t.wait_for("%0", "CLOSED");
+}
+
+#[cfg(unix)]
+#[test]
+fn portal_q_closes_in_normal_mode_and_is_typed_in_search() {
+    let dir = scratch("portal-q");
+    let Some(t) = PrivateTmux::start_sized("q", &portal_cmd(&dir, "--view search"), 130) else {
+        return;
+    };
+    t.wait_for("%0", "Sessions");
+    // The search view starts in search: `q` goes to the query.
+    t.tmux(&["send-keys", "-t", "%0", "q"]);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(
+        !t.tmux(&["capture-pane", "-p", "-t", "%0"])
+            .contains("CLOSED")
+    );
+    // `Esc` leaves search for normal mode, `Esc` again closes.
+    t.tmux(&["send-keys", "-t", "%0", "Escape"]);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(
+        !t.tmux(&["capture-pane", "-p", "-t", "%0"])
+            .contains("CLOSED")
+    );
+    t.tmux(&["send-keys", "-t", "%0", "Escape"]);
+    t.wait_for("%0", "CLOSED");
+
+    let dir = scratch("portal-q-normal");
+    let Some(t) =
+        PrivateTmux::start_sized("qn", &portal_cmd(&dir, "--view search --start normal"), 130)
+    else {
+        return;
+    };
+    t.wait_for("%0", "Sessions");
+    t.tmux(&["send-keys", "-t", "%0", "q"]);
+    t.wait_for("%0", "CLOSED");
+}
+
+#[cfg(unix)]
+#[test]
+fn portal_shows_the_bookmarks_pane_only_where_the_view_and_flags_allow() {
+    let shown = |name: &str, args: &str, cols: u16| -> Option<bool> {
+        let dir = scratch(name);
+        let t = PrivateTmux::start_sized(name, &portal_cmd(&dir, args), cols)?;
+        let screen = t.wait_for("%0", "Sessions");
+        Some(screen.contains("BOOKMARKS"))
+    };
+    let Some(all) = shown("pane-all", "--view all", 130) else {
+        return;
+    };
+    assert!(all, "the all view has a pane");
+    assert_eq!(shown("pane-narrow", "--view all", 90), Some(false));
+    assert_eq!(shown("pane-none", "--no-bookmarks", 130), Some(false));
+    assert_eq!(shown("pane-single", "--layout single", 130), Some(false));
+    assert_eq!(shown("pane-search", "--view search", 130), Some(false));
+    assert_eq!(
+        shown(
+            "pane-search-combined",
+            "--view search --layout combined",
+            130
+        ),
+        Some(true)
+    );
+}
+
+#[test]
+fn portal_float_names_an_unknown_view_and_a_missing_multiplexer() {
+    let dir = scratch("portal-float");
+    let cfg = dir.join("config.yaml");
+    let c = cfg.to_str().expect("utf-8 path");
+    fs::write(&cfg, "default_mux: none\nviews:\n  mine: {mode: agents}\n").expect("write");
+    let o = tde(&["--config", c, "portal", "--float", "--view", "nope"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("no view named nope: known views are all, bookmarks, mine, search"),
+        "{}",
+        stderr(&o)
+    );
+    // Outside every multiplexer with `default_mux: none` there is nowhere to float.
+    let o = tde(&["--config", c, "portal", "--float", "--view", "mine"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("not inside tmux, Rex or zellij"),
+        "{}",
+        stderr(&o)
+    );
+    // It is a way to open the portal, not to answer a script.
+    let o = tde(&["--config", c, "portal", "--float", "--multi"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("cannot be used with"), "{}", stderr(&o));
+}
+
+#[cfg(unix)]
+#[test]
+fn portal_float_says_when_tmux_has_no_client_to_show_it_on() {
+    let dir = scratch("portal-float-tmux");
+    let home = dir.display();
+    // Inside a private tmux with no client attached: tmux refuses a popup, and tde
+    // reports that rather than exiting quietly.
+    let cmd = format!(
+        "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
+         XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         {} portal --float; echo EXIT=$?; sleep 30",
+        env!("CARGO_BIN_EXE_tde")
+    );
+    let Some(t) = PrivateTmux::start_sized("float", &cmd, 130) else {
+        return;
+    };
+    let screen = t.wait_for("%0", "EXIT=");
+    assert!(screen.contains("no current client"), "{screen}");
+    assert!(screen.contains("EXIT=1"), "{screen}");
+}
+
+#[test]
+fn keys_export_tmux_picks_the_popup_size_by_client_width() {
+    let dir = scratch("keys-export-size");
+    let out = stdout(&tde_with(
+        &dir.join("config.yaml"),
+        &["keys", "export", "tmux"],
+    ));
+    for key in ["C-s", "S"] {
+        let line = out
+            .lines()
+            .find(|l| l.starts_with(&format!("bind-key {key} ")))
+            .unwrap_or_else(|| panic!("no bind for {key}: {out}"));
+        assert!(line.contains("#{<:#{client_width},60}"), "{line}");
+        assert!(line.contains("-w 100% -h 100%"), "{line}");
+        assert!(line.contains("-w 80% -h 70%"), "{line}");
+    }
+    let rex = stdout(&tde_with(
+        &dir.join("config.yaml"),
+        &["keys", "export", "rex"],
+    ));
+    assert!(rex.contains("ctrl+b>shift+s"), "{rex}");
+    assert!(rex.contains("tde portal --float"), "{rex}");
+}
+
+/// A throwaway Rex server on a private socket, stopped and removed on drop. A user's
+/// own Rex is never read or touched: every call goes to this address, and the
+/// multiplexer variables are removed from everything that runs.
+#[cfg(unix)]
+struct PrivateRex {
+    child: std::process::Child,
+    dir: PathBuf,
+    address: String,
+}
+
+#[cfg(unix)]
+impl PrivateRex {
+    fn rex(address: &str) -> Command {
+        let mut c = Command::new("rex");
+        for v in MUX_VARS.iter().chain(&["REX_CLIENT", "TMUX_TMPDIR"]) {
+            c.env_remove(v);
+        }
+        c.args(["--autostart=false", "-S", address]);
+        c
+    }
+
+    fn start(name: &str) -> Option<Self> {
+        if Command::new("rex").arg("version").output().is_err() {
+            assert!(
+                std::env::var_os("TDE_REQUIRE_REX").is_none(),
+                "TDE_REQUIRE_REX is set but rex is not on PATH"
+            );
+            eprintln!("skipping: rex is not on PATH");
+            return None;
+        }
+        // Short, because a Unix socket path is limited to about 100 bytes.
+        let dir = std::env::temp_dir().join(format!("tde-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("state")).expect("temp dir");
+        fs::write(dir.join("init.lua"), "").expect("config");
+        let address = format!("unix://{}", dir.join("rex.sock").display());
+        let mut c = Command::new("rex");
+        for v in MUX_VARS.iter().chain(&["REX_CLIENT", "TMUX_TMPDIR"]) {
+            c.env_remove(v);
+        }
+        let child = c
+            .args(["server", "run", "--listen", &address, "--restore=false"])
+            .arg("--state-dir")
+            .arg(dir.join("state"))
+            .arg("--config")
+            .arg(dir.join("init.lua"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("start rex server");
+        let server = Self {
+            child,
+            dir,
+            address,
+        };
+        for _ in 0..100 {
+            if Self::rex(&server.address)
+                .args(["ls", "-q"])
+                .output()
+                .is_ok_and(|o| o.status.success())
+            {
+                return Some(server);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("private rex server did not come up at {}", server.address);
+    }
+
+    fn out(&self, args: &[&str]) -> String {
+        let o = Self::rex(&self.address).args(args).output().expect("rex");
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for PrivateRex {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn portal_float_opens_a_floating_layer_in_a_private_rex_session() {
+    let Some(rex) = PrivateRex::start("float") else {
+        return;
+    };
+    let dir = scratch("portal-float-rex");
+    let id = rex.out(&["new", "floaty", "--", "sleep", "60"]);
+    let id = id.trim();
+    assert!(id.starts_with("session:"), "{id}");
+    // The config's default mux is Rex too, so nothing here can reach a tmux.
+    fs::write(dir.join("config.yaml"), "default_mux: rex\n").expect("write");
+    let o = bin()
+        .args(["--config"])
+        .arg(dir.join("config.yaml"))
+        .args(["portal", "--float", "--view", "search"])
+        .env("HOME", &dir)
+        .env("TDE_STATE_DIR", dir.join("state"))
+        .env("REX_SESSION", id)
+        .env("REX_SERVER", &rex.address)
+        .output()
+        .expect("run tde");
+    assert!(o.status.success(), "{}", stderr(&o));
+    let view = rex.out(&["api", "call", "-s", id, "session.view"]);
+    let v: serde_json::Value = serde_json::from_str(&view).expect("session.view is JSON");
+    let layers: Vec<&serde_json::Value> = v["windows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|w| w["layers"].as_array().into_iter().flatten())
+        .filter(|l| l["kind"] == "floating")
+        .collect();
+    assert_eq!(layers.len(), 1, "one floating layer: {view}");
+    let block = &layers[0]["blocks"][0];
+    assert_eq!(block["label"], "tde · portal", "{view}");
 }

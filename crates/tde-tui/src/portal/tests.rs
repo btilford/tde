@@ -489,3 +489,33 @@ fn a_rebound_modified_actions_key_also_closes_the_menu() {
     p.handle(Key::Alt('a'));
     assert_eq!(p.overlay(), None);
 }
+
+#[test]
+fn a_normal_start_takes_motion_keys_at_once() {
+    let mut p = portal().with_normal_start();
+    assert_eq!(p.input(), InputMode::Normal);
+    let first = cursor_name(&p);
+    p.handle(Key::Char('j'));
+    assert_ne!(cursor_name(&p), first);
+    assert_eq!(p.query(), "", "j moves, it is not typed");
+}
+
+#[test]
+fn esc_in_normal_mode_and_q_close_the_portal() {
+    let mut p = portal();
+    // In search, Esc leaves for normal mode: it does not close.
+    assert_eq!(p.handle(Key::Esc), Outcome::Continue);
+    assert_eq!(p.input(), InputMode::Normal);
+    assert_eq!(p.handle(Key::Esc), Outcome::Quit);
+    let mut p = portal().with_normal_start();
+    assert_eq!(p.handle(Key::Char('q')), Outcome::Quit);
+}
+
+#[test]
+fn a_selection_closes_the_portal() {
+    let mut p = portal();
+    assert!(matches!(
+        p.handle(Key::Enter),
+        Outcome::Run(Request::Switch(_))
+    ));
+}

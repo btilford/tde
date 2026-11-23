@@ -24,8 +24,8 @@ use tde_adapters::{Adapter, AdapterError, Fake, LocalHost, SystemRunner};
 use tde_core::config::resolve_config_path;
 use tde_core::theme::Layer;
 use tde_core::{
-    Config, Detail, EntityKind, Graph, IconSet, Item, ItemId, MuxActions, Palette, Profile,
-    ProfileFilter, State, Target, Theme,
+    Config, Detail, EntityKind, Graph, IconSet, Item, ItemId, MuxActions, MuxKind, Palette,
+    Profile, ProfileFilter, State, Target, Theme, ViewLayout, ViewMode, ViewStart,
 };
 use tde_proto::Snapshot;
 use tde_tui::bindfiles::MuxBinds;
@@ -156,15 +156,119 @@ struct PortalArgs {
     /// Show only items of this profile.
     #[arg(long, value_enum)]
     profile: Option<ProfileArg>,
-    /// The mode to open in.
-    #[arg(long, value_enum, default_value = "all")]
-    mode: ModeArg,
+    /// The view to open: `all`, `bookmarks`, `search`, or one from `views:` in the
+    /// config. The flags below override it.
+    #[arg(long, default_value = "all", value_name = "NAME")]
+    view: String,
+    /// The mode to open in, over the view's.
+    #[arg(long, value_enum)]
+    mode: Option<ModeArg>,
+    /// Where the cursor starts, over the view's: the search line or normal mode.
+    #[arg(long, value_enum)]
+    start: Option<StartArg>,
+    /// Hide the bookmarks pane.
+    #[arg(long)]
+    no_bookmarks: bool,
+    /// The layout, over the view's: results with a bookmarks pane, one list, or
+    /// bookmarks only.
+    #[arg(long, value_enum)]
+    layout: Option<LayoutArg>,
+    /// Open in the multiplexer's popup or floating layer (tmux `display-popup`, a
+    /// Rex floating layer, a zellij floating pane) instead of this terminal.
+    #[arg(long, conflicts_with_all = ["fake", "multi"])]
+    float: bool,
     /// Select several rows (`v`, `space`); Enter prints the selection and closes.
     #[arg(long)]
     multi: bool,
     /// With --multi, print the selection as JSON.
     #[arg(long, requires = "multi")]
     json: bool,
+}
+
+impl PortalArgs {
+    /// The command line that runs this portal in the layer `--float` opens: the same
+    /// flags without `--float`, and the config file by path.
+    fn child_argv(&self, exe: &str, config_path: &Path) -> Vec<String> {
+        let mut a = vec![
+            exe.to_owned(),
+            "--config".to_owned(),
+            config_path.display().to_string(),
+            "portal".to_owned(),
+            "--view".to_owned(),
+            self.view.clone(),
+        ];
+        let mut flag = |name: &str, v: Option<String>| {
+            a.push(name.to_owned());
+            a.extend(v);
+        };
+        if let Some(p) = self.profile {
+            flag("--profile", Some(p.name().to_owned()));
+        }
+        if let Some(m) = self.mode {
+            flag("--mode", Some(m.name().to_owned()));
+        }
+        if let Some(s) = self.start {
+            flag("--start", Some(s.name().to_owned()));
+        }
+        if let Some(l) = self.layout {
+            flag("--layout", Some(l.name().to_owned()));
+        }
+        if self.no_bookmarks {
+            flag("--no-bookmarks", None);
+        }
+        a
+    }
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum StartArg {
+    Search,
+    Normal,
+}
+
+impl StartArg {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Search => "search",
+            Self::Normal => "normal",
+        }
+    }
+}
+
+impl From<StartArg> for ViewStart {
+    fn from(s: StartArg) -> Self {
+        match s {
+            StartArg::Search => Self::Search,
+            StartArg::Normal => Self::Normal,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum LayoutArg {
+    Combined,
+    Single,
+    Bookmarks,
+}
+
+impl LayoutArg {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Combined => "combined",
+            Self::Single => "single",
+            Self::Bookmarks => "bookmarks",
+        }
+    }
+}
+
+impl From<LayoutArg> for ViewLayout {
+    fn from(l: LayoutArg) -> Self {
+        match l {
+            LayoutArg::Combined => Self::Combined,
+            LayoutArg::Single => Self::Single,
+            LayoutArg::Bookmarks => Self::Bookmarks,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -176,7 +280,19 @@ enum ModeArg {
     Bookmarks,
 }
 
-impl From<ModeArg> for Mode {
+impl ModeArg {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Sessions => "sessions",
+            Self::Agents => "agents",
+            Self::Projects => "projects",
+            Self::Bookmarks => "bookmarks",
+        }
+    }
+}
+
+impl From<ModeArg> for ViewMode {
     fn from(m: ModeArg) -> Self {
         match m {
             ModeArg::All => Self::All,
@@ -188,10 +304,30 @@ impl From<ModeArg> for Mode {
     }
 }
 
+/// The portal's mode for a view's.
+const fn tui_mode(m: ViewMode) -> Mode {
+    match m {
+        ViewMode::All => Mode::All,
+        ViewMode::Sessions => Mode::Sessions,
+        ViewMode::Agents => Mode::Agents,
+        ViewMode::Projects => Mode::Projects,
+        ViewMode::Bookmarks => Mode::Bookmarks,
+    }
+}
+
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum ProfileArg {
     Personal,
     Work,
+}
+
+impl ProfileArg {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Personal => "personal",
+            Self::Work => "work",
+        }
+    }
 }
 
 impl From<ProfileArg> for Profile {
@@ -295,12 +431,53 @@ fn not_implemented(name: &str) -> Result<ExitCode> {
     Ok(ExitCode::FAILURE)
 }
 
+/// `tde portal --float`: open the portal in the multiplexer's popup or floating layer.
+/// The layer runs `tde portal` again with the same flags, so what it shows is what
+/// the same command shows in a terminal.
+fn portal_float(config: &Config, config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
+    // Fail on an unknown view here, in the terminal the user is looking at, rather
+    // than in a layer that closes with the error.
+    tde_core::portal_view::resolve(&args.view, &config.views)?;
+    let env = Env::from_process();
+    let Some(kind) = mux::detect(&env, config.default_mux.kind(), &SystemRunner) else {
+        eprintln!("tde portal --float: not inside tmux, Rex or zellij, and default_mux is none");
+        return Ok(ExitCode::FAILURE);
+    };
+    let host = LocalHost::new(SystemRunner, Profile::Personal);
+    let m = mux::local(kind, SystemRunner, host.host_id()?, Profile::Personal, env);
+    let exe = std::env::current_exe().context("finding the tde binary")?;
+    let command = args.child_argv(&exe.display().to_string(), config_path);
+    let cwd = std::env::current_dir()
+        .ok()
+        .map(|d| d.display().to_string());
+    // tmux sizes the popup from its own client; the others get this terminal's width.
+    let cols = (kind != MuxKind::Tmux)
+        .then(tde_tui::terminal_cols)
+        .flatten();
+    m.float(&mux::Float {
+        title: "tde · portal".to_owned(),
+        command,
+        cwd,
+        cols,
+    })?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
+    let config = Config::load_from(config_path)?;
+    if args.float {
+        return portal_float(&config, config_path, args);
+    }
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         eprintln!("tde portal: needs a terminal (stdin and stdout must be a tty)");
         return Ok(ExitCode::FAILURE);
     }
-    let config = Config::load_from(config_path)?;
+    let view = tde_core::portal_view::resolve(&args.view, &config.views)?.overridden(
+        args.mode.map(Into::into),
+        args.layout.map(Into::into),
+        args.start.map(Into::into),
+        args.no_bookmarks,
+    );
     let look = Look::new(Theme::from_config(&config.theme), config.icons);
     // No project adapters yet: this machine reports itself and its multiplexer.
     // Frecency lives in memory (no store yet).
@@ -355,10 +532,16 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         .with_frecency(frecency)
         .with_current(current)
         .with_viewed(viewed)
-        .with_mode(args.mode.into())
+        .with_mode(tui_mode(view.mode))
+        .with_bookmarks_pane(view.pane())
         .with_keymap(keymap)
         .with_multi(args.multi)
         .with_mux_keys(mux.keys());
+    let portal = if view.start == ViewStart::Normal {
+        portal.with_normal_start()
+    } else {
+        portal
+    };
     let opts = Options {
         mouse: config.mouse.on(),
         fake: args.fake,

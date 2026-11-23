@@ -461,6 +461,12 @@ pub fn to_rex(k: Key) -> String {
     }
 }
 
+/// The popups the bind lines run. tmux does not expand formats in `-w` and `-h`, so
+/// the bind line picks the size with `if-shell`: the whole window below 60 columns,
+/// else 80% x 70% (decision 27).
+const POPUP_FULL: &str = "display-popup -E -w 100% -h 100% -T 'tde · portal' 'tde portal'";
+const POPUP_NORMAL: &str = "display-popup -E -w 80% -h 70% -T 'tde · portal' 'tde portal'";
+
 /// The `.tmux.conf` lines that open the portal on `prefix <launch>`. tmux binds
 /// one key after the prefix, so a sequence (`g g`) is refused.
 pub fn export_tmux(launch: &[Vec<Key>]) -> Result<String, KeyError> {
@@ -475,8 +481,8 @@ pub fn export_tmux(launch: &[Vec<Key>]) -> Result<String, KeyError> {
         let seq: Vec<String> = keys.iter().map(|k| to_tmux(*k)).collect();
         let _ = writeln!(
             out,
-            "bind-key {} display-popup -E -w 80% -h 70% \"tde portal\"",
-            seq.join(" ")
+            "bind-key {} if-shell -F \"#{{<:#{{client_width}},60}}\" \"{POPUP_FULL}\" \"{POPUP_NORMAL}\"",
+            seq.join(" "),
         );
     }
     Ok(out)
@@ -489,7 +495,7 @@ pub fn export_rex(prefix: &[Key], launch: &[Vec<Key>]) -> String {
     let mut out = String::from(
         "-- tde key bindings for keys.lua, printed by `tde keys export rex`.\n\
          -- tde never writes this file: keep these lines in your dotfiles.\n\
-         -- tde_portal is your action that runs `tde portal` in a floating layer.\n",
+         -- tde_portal is your action that runs `tde portal --float`, which opens the\n         -- floating layer at 80% x 70% (the whole window below 60 columns).\n",
     );
     let p: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
     for keys in launch {
@@ -640,10 +646,14 @@ for _, k in ipairs({ "h", "l" }) do rex.bind("ctrl+" .. k, "focus") end
             Err(KeyError::Sequence("g g".to_owned()))
         );
         assert!(
-            t.contains("bind-key C-s display-popup -E -w 80% -h 70% \"tde portal\"\n"),
+            t.contains(
+                "bind-key C-s if-shell -F \"#{<:#{client_width},60}\" \
+                 \"display-popup -E -w 100% -h 100% -T 'tde · portal' 'tde portal'\" \
+                 \"display-popup -E -w 80% -h 70% -T 'tde · portal' 'tde portal'\"\n"
+            ),
             "{t}"
         );
-        assert!(t.contains("bind-key S display-popup"), "{t}");
+        assert!(t.contains("bind-key S if-shell"), "{t}");
         let r = export_rex(&[Key::Ctrl('b')], &launch);
         assert!(
             r.contains("rex.bind(\"ctrl+b>ctrl+s\", \"tde_portal\")"),

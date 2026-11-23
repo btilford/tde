@@ -6,6 +6,7 @@
 //! octal, and every error names the line and column. A missing file means the
 //! defaults. tde reads this file and never writes it.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -17,6 +18,7 @@ use crate::icons::IconSet;
 use crate::keys::{KeysConfig, Mouse};
 use crate::lens::{GroupDef, Lens, Lenses};
 use crate::mux::DefaultMux;
+use crate::portal_view::PortalView;
 use crate::theme::ThemeConfig;
 use crate::worktree::WorktreeConfig;
 
@@ -43,6 +45,9 @@ pub struct Config {
     pub groups: Vec<GroupDef>,
     /// Where worktrees go: the `worktree.path` template.
     pub worktree: WorktreeConfig,
+    /// Your own portal views, added to the built-in `all`, `bookmarks` and `search`
+    /// (a built-in's name replaces it). Open one with `tde portal --view <name>`.
+    pub views: BTreeMap<String, PortalView>,
 }
 
 /// A config file that could not be read or parsed.

@@ -9,6 +9,7 @@
 //! ([`AdapterError::Foreign`]).
 
 pub mod bridge;
+pub mod place;
 pub mod rex;
 pub mod tmux;
 pub mod zellij;
@@ -18,6 +19,7 @@ use tde_core::{EntityKind, HostId, ItemId, MuxKind, Profile};
 use crate::{Adapter, AdapterError, Runner};
 
 pub use bridge::MuxBridge;
+pub use place::Float;
 pub use rex::Rex;
 pub use tmux::Tmux;
 pub use zellij::Zellij;
@@ -251,6 +253,18 @@ pub trait Mux: Adapter {
         Err(AdapterError::Unsupported {
             adapter: self.kind().name().to_owned(),
             operation: "running a key binding",
+        })
+    }
+
+    /// Open `float` in this multiplexer's floating layer, centered at about 80% x
+    /// 70% and the whole window when narrow (decision 27). Returns once the layer is
+    /// open, or, for tmux, once it closes. Run from a process inside the
+    /// multiplexer.
+    fn float(&self, float: &Float) -> Result<(), AdapterError> {
+        let _ = float;
+        Err(AdapterError::Unsupported {
+            adapter: self.kind().name().to_owned(),
+            operation: "a floating layer",
         })
     }
 

@@ -14,7 +14,7 @@
 use std::collections::HashSet;
 
 use ratatui::layout::Rect;
-use tde_core::{ItemId, MuxKey, Target};
+use tde_core::{BookmarksPane, ItemId, MuxKey, Target};
 
 use crate::entry::{Entries, Entry, RowKind};
 use crate::keys::{Action, Context, Group, Key, Keymap, Lookup, format_keys};
@@ -240,6 +240,7 @@ pub struct Portal {
     flash: Option<String>,
     multi: bool,
     mux_keys: Vec<MuxKey>,
+    pane: BookmarksPane,
     pub(crate) hits: Vec<(Rect, Hit)>,
 }
 
@@ -291,7 +292,8 @@ fn plural(n: usize, one: &str) -> String {
 }
 
 impl Portal {
-    /// A portal over `entries` at time `now`, in All mode and search.
+    /// A portal over `entries` at time `now`, in All mode and search, with no
+    /// bookmarks pane ([`Portal::with_bookmarks_pane`] turns it on).
     pub fn new(entries: Entries, now: i64) -> Self {
         let mut p = Self {
             entries,
@@ -316,6 +318,7 @@ impl Portal {
             flash: None,
             multi: false,
             mux_keys: Vec::new(),
+            pane: BookmarksPane::Hide,
             hits: Vec::new(),
         };
         p.refresh();
@@ -353,6 +356,26 @@ impl Portal {
         self.mode = mode;
         self.refresh();
         self
+    }
+
+    /// Starting in normal mode instead of search (`tde portal --start normal`).
+    #[must_use]
+    pub const fn with_normal_start(mut self) -> Self {
+        self.input = InputMode::Normal;
+        self
+    }
+
+    /// Whether the bookmarks pane shows beside the results (`--no-bookmarks` is
+    /// [`BookmarksPane::Hide`]).
+    #[must_use]
+    pub const fn with_bookmarks_pane(mut self, pane: BookmarksPane) -> Self {
+        self.pane = pane;
+        self
+    }
+
+    /// The bookmarks pane setting.
+    pub const fn bookmarks_pane(&self) -> BookmarksPane {
+        self.pane
     }
 
     /// With this keymap instead of the vi preset.
