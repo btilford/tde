@@ -8,7 +8,8 @@
 //! - [`Adapter`]: the trait every source implements.
 //! - [`runner`]: the one seam for command execution, with a real and a fixture runner.
 //! - [`host::LocalHost`]: the machine tde runs on.
-//! - [`mux`]: Rex, tmux and zellij, and the [`mux::Mux`] actions the portal calls.
+//! - [`mux`]: Rex, tmux and zellij, the [`mux::Mux`] actions, and [`mux::MuxBridge`],
+//!   which carries out the portal's `MuxActions` with them.
 //! - [`fake::Fake`]: the mockup data, for tests, demos and the benchmark.
 //! - [`setup`]: `tde setup <agent>`, merging status hooks into agents' configs.
 

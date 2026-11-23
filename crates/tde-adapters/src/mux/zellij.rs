@@ -232,6 +232,34 @@ impl<R: Runner> Mux for Zellij<R> {
         let name = self.ids.session(session)?;
         self.zellij(&["kill-session", "--", name]).map(drop)
     }
+
+    fn send(&self, target: &ItemId, text: &str) -> Result<(), AdapterError> {
+        let (session, pane) = match self.ids.parse(target)? {
+            // The session's focused pane.
+            (EntityKind::Session, session) => (session, None),
+            (EntityKind::Pane, key) => {
+                let (session, pane) = key
+                    .rsplit_once('/')
+                    .ok_or_else(|| self.ids.foreign(target))?;
+                (session, Some(pane))
+            }
+            _ => return Err(self.ids.foreign(target)),
+        };
+        let flag = session_flag(session);
+        let call = |verb: &str, value: &str, sep: bool| {
+            let mut args = vec![flag.as_str(), "action", verb];
+            if let Some(p) = pane {
+                args.extend(["--pane-id", p]);
+            }
+            if sep {
+                args.push("--");
+            }
+            args.push(value);
+            self.zellij(&args).map(drop)
+        };
+        call("write-chars", text, true)?;
+        call("send-keys", "Enter", false)
+    }
 }
 
 /// `--session=<name>`: one argument, so a name starting with `-` stays a value.
@@ -484,5 +512,45 @@ old [Created 3days ago] (EXITED - attach to resurrect)
             .switch(&ItemId::new("session:host-a:tmux/api"))
             .expect_err("foreign");
         assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
+    }
+
+    #[test]
+    fn send_writes_chars_to_a_pane_or_the_focused_one_then_enter() {
+        let r = FixtureRunner::new()
+            .with(
+                "zellij --session=api action write-chars --pane-id terminal_2 -- -n fix it",
+                CommandOutput::ok(""),
+            )
+            .with(
+                "zellij --session=api action send-keys --pane-id terminal_2 Enter",
+                CommandOutput::ok(""),
+            )
+            .with(
+                "zellij --session=notes action write-chars -- hi",
+                CommandOutput::ok(""),
+            )
+            .with(
+                "zellij --session=notes action send-keys Enter",
+                CommandOutput::ok(""),
+            );
+        let z = zellij(r, Env::default());
+        z.send(
+            &ItemId::new("pane:host-a:zellij/api/terminal_2"),
+            "-n fix it",
+        )
+        .expect("pane");
+        z.send(&ItemId::new("session:host-a:zellij/notes"), "hi")
+            .expect("session");
+        let err = z
+            .send(&ItemId::new("window:host-a:zellij/api/0"), "hi")
+            .expect_err("a tab has no one pane");
+        assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
+    }
+
+    #[test]
+    fn zellij_reports_no_bindings() {
+        let z = zellij(FixtureRunner::new(), Env::default());
+        assert!(z.bindings().expect("empty").is_empty());
+        assert!(z.root_keys().expect("empty").is_empty());
     }
 }

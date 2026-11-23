@@ -1,6 +1,6 @@
 //! Stand-in multiplexers: one that records what it was asked, for `--fake` and the
-//! tests, and one for when there is none. The mux
-//! adapters (Rex, tmux, zellij) implement [`MuxActions`] for real.
+//! tests, and one for when there is none. The real ones are the mux adapters (Rex,
+//! tmux, zellij) behind `tde_adapters::mux::MuxBridge`.
 
 use tde_core::{MuxActions, MuxError, MuxKey, Target};
 
@@ -74,8 +74,8 @@ impl MuxActions for RecordingMux {
     }
 }
 
-/// No multiplexer adapter: every action says so. Used until the mux adapters land
-/// and on a machine with none running.
+/// No multiplexer: every action says so. Used outside every multiplexer with
+/// `default_mux: none`, and when the configured one is not installed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NoMux;
 

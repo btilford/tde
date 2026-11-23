@@ -17,7 +17,9 @@
 use serde_json::Value;
 use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
 
-use super::{Env, Ids, Mux, NewSession, Warnings, check_name, json_list, json_str};
+use super::{
+    Binding, Env, Ids, KeyTable, Mux, NewSession, Warnings, check_name, json_list, json_str,
+};
 use crate::{Adapter, AdapterError, Runner};
 
 /// The block type whose blocks are terminals, with a `process` method.
@@ -307,6 +309,89 @@ impl<R: Runner + Sync> Mux for Rex<R> {
         let id = self.ids.session(session)?;
         self.rex(&["kill", id]).map(drop)
     }
+
+    fn send(&self, target: &ItemId, text: &str) -> Result<(), AdapterError> {
+        let (flag, value) = match self.ids.parse(target)? {
+            // The session's focused block.
+            (EntityKind::Session, session) => ("-s", session),
+            (EntityKind::Pane, key) => (
+                "-b",
+                key.split_once('/')
+                    .map(|(_, block)| block)
+                    .ok_or_else(|| self.ids.foreign(target))?,
+            ),
+            _ => return Err(self.ids.foreign(target)),
+        };
+        // `rex send` types its text as is and adds nothing; `\r` is Enter.
+        let typed = format!("{text}\r");
+        self.rex(&["send", flag, value, "--", &typed]).map(drop)
+    }
+
+    fn bindings(&self) -> Result<Vec<Binding>, AdapterError> {
+        let v = self.json(&["keymap", "--json"])?;
+        Ok(parse_keymap(&v))
+    }
+
+    fn run_binding(&self, binding: &Binding) -> Result<(), AdapterError> {
+        let action = binding.command.split(' ').next().unwrap_or_default();
+        if action.is_empty() || action.starts_with('-') {
+            return Err(self
+                .ids
+                .parse_error(format!("no action in `{}`", binding.command)));
+        }
+        let mut args = vec!["do", action];
+        args.extend(binding.args.iter().map(String::as_str));
+        self.rex(&args).map(drop)
+    }
+}
+
+/// `rex keymap --json` as bindings: one key is the root table, a sequence the
+/// prefix table, and a binding in a mode is that mode's.
+fn parse_keymap(v: &Value) -> Vec<Binding> {
+    let list = v.get("bindings").and_then(Value::as_array);
+    list.into_iter()
+        .flatten()
+        .filter_map(|b| {
+            let keys: Vec<&str> = b
+                .get("keys")?
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            let action = json_str(b, &["action"])?;
+            if keys.is_empty() {
+                return None;
+            }
+            let table = match json_str(b, &["mode"]) {
+                Some(mode) => KeyTable::Other(mode),
+                None if keys.len() == 1 => KeyTable::Root,
+                None => KeyTable::Prefix,
+            };
+            let args: Vec<String> = b
+                .get("args")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                // `rex do` types each `key=value` against the action's schema: a
+                // string goes bare, anything else as its JSON. A list or object
+                // argument is passed as JSON text; no binding tde has seen takes one.
+                .map(|(k, v)| match v {
+                    Value::String(s) => format!("{k}={s}"),
+                    other => format!("{k}={other}"),
+                })
+                .collect();
+            let command = std::iter::once(action.as_str())
+                .chain(args.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" ");
+            Some(Binding {
+                table,
+                keys: keys.join(">"),
+                command,
+                args,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -628,5 +713,89 @@ mod tests {
         );
         let err = rex(r, Env::default()).snapshot().expect_err("bad");
         assert!(matches!(err, AdapterError::Parse { .. }), "{err}");
+    }
+
+    #[test]
+    fn send_types_into_a_block_or_the_session_then_enter() {
+        let r = FixtureRunner::new()
+            .with(
+                "rex send -b block:01a2-0111 -- -n fix it\r",
+                CommandOutput::ok(""),
+            )
+            .with(&format!("rex send -s {S1} -- hi\r"), CommandOutput::ok(""));
+        let x = rex(r, Env::default());
+        x.send(
+            &ItemId::new(format!("pane:host-a:rex/{S1}/block:01a2-0111")),
+            "-n fix it",
+        )
+        .expect("block");
+        x.send(&ItemId::new(format!("session:host-a:rex/{S1}")), "hi")
+            .expect("session");
+        let err = x
+            .send(&ItemId::new("pane:host-a:tmux/%1"), "hi")
+            .expect_err("foreign");
+        assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
+    }
+
+    // The shape `rex keymap --json` prints, captured from a private server.
+    const KEYMAP: &str = r#"{"bindings": [
+      {"keys": ["ctrl+h"], "action": "client.key.forward", "source": "init.lua:3"},
+      {"keys": ["ctrl+b", "c"], "action": "client.tab.new", "source": "init.lua:2"},
+      {"keys": ["cmd+d"], "action": "pane.split", "args": {"direction": "right", "ratio": 0.5},
+       "source": "init.lua:1"},
+      {"keys": ["left"], "action": "pane.resize", "mode": "resize", "source": "init.lua:4"}
+    ], "diagnostics": [], "actions": []}"#;
+
+    #[test]
+    fn bindings_come_from_the_keymap() {
+        let r = FixtureRunner::new().with("rex keymap --json", CommandOutput::ok(KEYMAP));
+        let x = rex(r, Env::default());
+        let got = x.bindings().expect("bindings");
+        let pairs: Vec<(KeyTable, &str, &str)> = got
+            .iter()
+            .map(|b| (b.table.clone(), b.keys.as_str(), b.command.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                (KeyTable::Root, "ctrl+h", "client.key.forward"),
+                (KeyTable::Prefix, "ctrl+b>c", "client.tab.new"),
+                (
+                    KeyTable::Root,
+                    "cmd+d",
+                    "pane.split direction=right ratio=0.5"
+                ),
+                (KeyTable::Other("resize".to_owned()), "left", "pane.resize"),
+            ]
+        );
+        assert_eq!(got[2].args, ["direction=right", "ratio=0.5"]);
+        assert_eq!(
+            x.root_keys().expect("root"),
+            [
+                ("ctrl+h".to_owned(), "client.key.forward".to_owned()),
+                (
+                    "cmd+d".to_owned(),
+                    "pane.split direction=right ratio=0.5".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_binding_runs_its_action_with_its_arguments() {
+        let r = FixtureRunner::new()
+            .with("rex keymap --json", CommandOutput::ok(KEYMAP))
+            .with(
+                "rex do pane.split direction=right ratio=0.5",
+                CommandOutput::ok(""),
+            );
+        let x = rex(r, Env::default());
+        let split = x
+            .bindings()
+            .expect("bindings")
+            .into_iter()
+            .find(|b| b.keys == "cmd+d")
+            .expect("cmd+d");
+        x.run_binding(&split).expect("run");
     }
 }
