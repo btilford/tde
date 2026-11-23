@@ -31,6 +31,11 @@ pub struct MuxBridge {
     cwd: String,
     /// What [`MuxActions::keys`] last returned, to run one.
     bindings: Vec<Binding>,
+    /// A renamed session's earlier ids to its id now. tmux keys sessions by name,
+    /// so a portal row still holds the id from before the rename; every action
+    /// resolves its target through this, so a later session that takes the old
+    /// name is never acted on in its place.
+    renamed: HashMap<ItemId, ItemId>,
 }
 
 impl std::fmt::Debug for MuxBridge {
@@ -102,12 +107,18 @@ impl MuxBridge {
             own,
             cwd: cwd.into(),
             bindings: Vec::new(),
+            renamed: HashMap::new(),
         }
     }
 
     /// The multiplexer this bridges to.
     pub fn kind(&self) -> MuxKind {
         self.mux.kind()
+    }
+
+    /// The id a row's `id` names now: itself, unless its session was renamed.
+    fn resolve<'a>(&'a self, id: &'a ItemId) -> &'a ItemId {
+        self.renamed.get(id).unwrap_or(id)
     }
 
     /// The session already named like `name`, as tmux would keep it.
@@ -142,13 +153,25 @@ impl MuxBridge {
 
 impl MuxActions for MuxBridge {
     fn switch(&mut self, target: &Target) -> Result<(), MuxError> {
-        if let Some(pane) = self.pane_of.get(&target.id) {
+        let id = self.resolve(&target.id).clone();
+        if let Some(pane) = self.pane_of.get(&id) {
             return self.mux.switch(pane).map_err(error);
         }
-        if self.own.contains(&target.id) || is_of(&target.id, self.kind()) {
-            return self.mux.switch(&target.id).map_err(error);
+        if self.own.contains(&id) || is_of(&id, self.kind()) {
+            return self.mux.switch(&id).map_err(error);
         }
-        // A project or saved conversation: its session, made if need be.
+        // Only a project or saved conversation is matched by name (decision 20).
+        // Any other id this bridge did not report, such as another multiplexer's
+        // session or an agent with no pane here, is refused, never guessed at.
+        if !matches!(
+            entity_kind(&id),
+            Some(EntityKind::Project | EntityKind::Conversation)
+        ) {
+            return Err(MuxError::Unsupported(format!(
+                "{}: {id} is not one of mine",
+                self.kind()
+            )));
+        }
         if let Some(session) = self.session_named(&target.name) {
             return self.mux.switch(session).map_err(error);
         }
@@ -167,27 +190,41 @@ impl MuxActions for MuxBridge {
     }
 
     fn rename(&mut self, target: &Target, name: &str) -> Result<(), MuxError> {
-        let id = self.mux.rename(&target.id, name).map_err(error)?;
-        self.sessions.retain(|_, s| *s != target.id);
-        self.own.insert(id.clone());
-        self.sessions.insert(name.to_owned(), id);
+        let old = self.resolve(&target.id).clone();
+        let new = self.mux.rename(&old, name).map_err(error)?;
+        if new != old {
+            // Every earlier id of this session, and its id until now, name `new`.
+            for to in self.renamed.values_mut().filter(|to| **to == old) {
+                *to = new.clone();
+            }
+            self.renamed.insert(old.clone(), new.clone());
+            self.renamed.retain(|from, to| from != to);
+            if let Some(panes) = self.agent_panes.remove(&old) {
+                self.agent_panes.insert(new.clone(), panes);
+            }
+        }
+        self.sessions.retain(|_, s| *s != old);
+        self.own.insert(new.clone());
+        self.sessions.insert(name.to_owned(), new);
         Ok(())
     }
 
     fn kill(&mut self, target: &Target) -> Result<(), MuxError> {
-        self.mux.kill(&target.id).map_err(error)?;
-        self.sessions.retain(|_, s| *s != target.id);
+        let id = self.resolve(&target.id).clone();
+        self.mux.kill(&id).map_err(error)?;
+        self.sessions.retain(|_, s| *s != id);
         Ok(())
     }
 
     fn send(&mut self, target: &Target, text: &str) -> Result<(), MuxError> {
         // An agent row is typed into its pane, a session row into its lead agent's
         // pane, or the session's active pane when it runs no agent.
+        let id = self.resolve(&target.id);
         let to = self
             .pane_of
-            .get(&target.id)
-            .or_else(|| self.agent_panes.get(&target.id).and_then(|p| p.first()))
-            .unwrap_or(&target.id)
+            .get(id)
+            .or_else(|| self.agent_panes.get(id).and_then(|p| p.first()))
+            .unwrap_or(id)
             .clone();
         self.mux.send(&to, text).map_err(error)
     }
@@ -228,6 +265,12 @@ fn is_of(id: &ItemId, kind: MuxKind) -> bool {
         .splitn(3, ':')
         .nth(2)
         .is_some_and(|rest| rest.starts_with(&format!("{}/", kind.name())))
+}
+
+/// The entity kind an id starts with (`project:...`), if it names one.
+fn entity_kind(id: &ItemId) -> Option<EntityKind> {
+    let prefix = id.as_str().split(':').next()?;
+    EntityKind::ALL.into_iter().find(|k| k.name() == prefix)
 }
 
 /// A session name as tmux keeps it: tmux rewrites `.` and `:` to `_`.
@@ -512,5 +555,106 @@ mod tests {
     fn a_mux_that_cannot_list_keys_has_none() {
         let mut b = bridge(FixtureRunner::new(), inside());
         assert!(b.keys().is_empty());
+    }
+
+    #[test]
+    fn a_row_from_before_a_rename_keeps_acting_on_the_renamed_session() {
+        let r = FixtureRunner::new()
+            .with(
+                &key(&[
+                    "display-message",
+                    "-p",
+                    "-t",
+                    "=notes_daily",
+                    "#{session_id}",
+                ]),
+                CommandOutput::ok("$2\n"),
+            )
+            .with(&key(&["rename-session", "-t", "$2", "log"]), ok())
+            .with(
+                &key(&["display-message", "-p", "-t", "$2", "#{session_name}"]),
+                CommandOutput::ok("log\n"),
+            )
+            .with(
+                &key(&["display-message", "-p", "-t", "=log", "#{session_id}"]),
+                // The same session; another id only so the fixtures stay apart.
+                CommandOutput::ok("$7\n"),
+            )
+            .with(&key(&["rename-session", "-t", "$7", "journal"]), ok())
+            .with(
+                &key(&["display-message", "-p", "-t", "$7", "#{session_name}"]),
+                CommandOutput::ok("journal\n"),
+            )
+            .with(
+                &key(&[
+                    "new-session",
+                    "-d",
+                    "-P",
+                    "-F",
+                    "#{session_name}",
+                    "-s",
+                    "notes_daily",
+                    "-c",
+                    "/path/to/here",
+                ]),
+                CommandOutput::ok("notes_daily\n"),
+            )
+            .with(&key(&["switch-client", "-t", "=notes_daily"]), ok())
+            .with(
+                &key(&["send-keys", "-t", "=journal:", "-l", "--", "ls"]),
+                ok(),
+            )
+            .with(&key(&["send-keys", "-t", "=journal:", "Enter"]), ok())
+            .with(&key(&["switch-client", "-t", "=journal"]), ok())
+            .with(&key(&["kill-session", "-t", "=journal"]), ok());
+        // Every call to `=notes_daily` after the first rename is missing from the
+        // fixtures, so acting on a new session that took the old name would fail.
+        let mut b = bridge(r, inside());
+        let row = t("session:host-a:tmux/notes_daily", "notes_daily", None);
+        b.rename(&row, "log").expect("first rename");
+        // A new session takes the old name. The stale row must never reach it.
+        b.new_session(&t("host:host-a", "host-a", None), "notes_daily")
+            .expect("a new session with the old name");
+        // The same row, renamed again, typed into, switched to and killed.
+        b.rename(&row, "journal").expect("second rename, same row");
+        b.send(&row, "ls").expect("send");
+        b.switch(&row).expect("switch");
+        b.kill(&row).expect("kill");
+    }
+
+    #[test]
+    fn renaming_a_session_with_an_agent_keeps_sending_to_the_agent() {
+        let r = FixtureRunner::new()
+            .with(
+                &key(&["display-message", "-p", "-t", "=api", "#{session_id}"]),
+                CommandOutput::ok("$1\n"),
+            )
+            .with(&key(&["rename-session", "-t", "$1", "site"]), ok())
+            .with(
+                &key(&["display-message", "-p", "-t", "$1", "#{session_name}"]),
+                CommandOutput::ok("site\n"),
+            )
+            .with(&key(&["send-keys", "-t", "%2", "-l", "--", "go"]), ok())
+            .with(&key(&["send-keys", "-t", "%2", "Enter"]), ok());
+        let mut b = bridge(r, inside());
+        let row = t("session:host-a:tmux/api", "api", None);
+        b.rename(&row, "site").expect("rename");
+        b.send(&row, "go").expect("the agent pane");
+    }
+
+    #[test]
+    fn switch_never_guesses_at_ids_it_did_not_report() {
+        // A session `api` exists, so a name match would find it: it must not.
+        let mut b = bridge(FixtureRunner::new(), inside());
+        for id in [
+            "session:host-a:rex/api",
+            "window:host-b:zellij/api/0",
+            "pane:host-a:rex/s/block:1",
+            "agent:host-b:claude/elsewhere",
+            "bookmark:api",
+        ] {
+            let err = b.switch(&t(id, "api", Some("/path/to/api"))).expect_err(id);
+            assert!(matches!(err, MuxError::Unsupported(_)), "{id}: {err}");
+        }
     }
 }

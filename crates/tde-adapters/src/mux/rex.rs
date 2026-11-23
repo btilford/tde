@@ -372,6 +372,9 @@ fn parse_keymap(v: &Value) -> Vec<Binding> {
                 .and_then(Value::as_object)
                 .into_iter()
                 .flatten()
+                // `rex do` types each `key=value` against the action's schema: a
+                // string goes bare, anything else as its JSON. A list or object
+                // argument is passed as JSON text; no binding tde has seen takes one.
                 .map(|(k, v)| match v {
                     Value::String(s) => format!("{k}={s}"),
                     other => format!("{k}={other}"),
