@@ -7,7 +7,8 @@ use tde_adapters::fake::FAKE_NOW;
 use tde_adapters::{Adapter, Fake};
 use tde_core::lens::{Filter, GroupDef, Layout, Lens, Level, Row, Section, SectionKey};
 use tde_core::{
-    Attention, EntityKind, Graph, HostId, Inputs, ItemId, Lenses, Profile, ProfileFilter,
+    Attention, Detail, EntityKind, Graph, HostId, Inputs, Item, ItemId, Lenses, LinkKind, Profile,
+    ProfileFilter,
 };
 
 fn graph_of(fake: Fake) -> Graph {
@@ -359,4 +360,66 @@ fn applying_is_deterministic() {
         let b = lens.apply(&g, set.groups(), &Inputs::default());
         assert_eq!(a, b, "{}", lens.name);
     }
+}
+
+/// The fake's data plus a work item "docs" that tracks the `api` worktree on host-a.
+fn graph_with_docs_item(tracks: ItemId) -> Result<Graph, tde_core::ModelError> {
+    let mut items = Fake::mockup().snapshot().expect("snapshot");
+    let host = HostId::new("host-a");
+    items.push(
+        Item::new(
+            ItemId::on_host(EntityKind::WorkItem, &host, "vault/docs"),
+            "docs",
+            host,
+            Profile::Personal,
+            Detail::WorkItem {
+                source: "vault".into(),
+                reference: "docs".into(),
+            },
+        )
+        .link(LinkKind::Tracks, &tracks),
+    );
+    Graph::build(items)
+}
+
+#[test]
+fn a_work_item_header_holds_the_sessions_under_what_it_tracks() {
+    let wt_a = ItemId::on_host(
+        EntityKind::Worktree,
+        &HostId::new("host-a"),
+        "/path/to/src/api",
+    );
+    let graph = graph_with_docs_item(wt_a).expect("valid");
+    let v = apply(
+        "work-item-session",
+        &graph.view(ProfileFilter::only(Profile::Personal)),
+    );
+    assert_eq!(
+        labels(&v.sections),
+        ["api v2 routes", "docs", "no work item"]
+    );
+    // The item tracks a worktree, so the sessions under that worktree sit under it.
+    assert_eq!(names(&section(&v.sections, "docs").rows), ["api-docs-sync"]);
+    // By design that is one host's checkout: the same project's sessions on other
+    // hosts live in other worktrees, which the item does not track, so they are not
+    // under it. Tracking is per worktree, session or pane, never per project.
+    let rest = names(&section(&v.sections, "no work item").rows);
+    assert!(
+        rest.contains(&"api-gateway-tests") && rest.contains(&"api-ios-build"),
+        "{rest:?}"
+    );
+    assert!(!rest.contains(&"api-docs-sync"), "{rest:?}");
+}
+
+#[test]
+fn the_model_refuses_a_work_item_that_tracks_a_whole_project() {
+    // A project spans hosts, so a work item cannot track one: `tracks` joins a work
+    // item to a session, worktree or pane only. That is what keeps the work item
+    // lens per checkout; this pins it so a change to the model shows up here.
+    let api = ItemId::project("git@example.com:team/api.git").expect("id");
+    let err = graph_with_docs_item(api).expect_err("invalid edge");
+    assert!(
+        matches!(err, tde_core::ModelError::InvalidEdge { .. }),
+        "{err}"
+    );
 }

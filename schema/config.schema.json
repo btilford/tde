@@ -360,13 +360,19 @@
           "type": "array"
         },
         "key": {
-          "description": "The key that picks it in a lens picker.",
-          "maxLength": 1,
-          "minLength": 1,
-          "type": [
-            "string",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "maxLength": 1,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "maximum": 9,
+              "minimum": 0,
+              "type": "integer"
+            }
+          ],
+          "description": "The key that picks it in a lens picker: one character, or a digit written\nwithout quotes (`key: 1`, which YAML reads as an integer)."
         },
         "layout": {
           "$ref": "#/$defs/Layout",

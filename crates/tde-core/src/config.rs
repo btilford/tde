@@ -108,10 +108,20 @@ impl Config {
     /// The checks a schema cannot express: lens and group names, paths and keys.
     /// `path` is only used in error messages.
     pub fn validate(&self, path: &Path) -> Result<(), ConfigError> {
+        self.validate_with(|_| None, path)
+    }
+
+    /// [`Config::validate`], naming the file that set the entry at fault. `origin`
+    /// maps an entry (`lenses[name]`) to its file; `path` stands in when it knows none.
+    pub(crate) fn validate_with<'a>(
+        &self,
+        origin: impl Fn(&str) -> Option<&'a Path>,
+        path: &Path,
+    ) -> Result<(), ConfigError> {
         Lenses::resolve(&self.lenses, &self.groups)
             .map(drop)
             .map_err(|e| ConfigError::Merge {
-                message: format!("{}: {e}", path.display()),
+                message: format!("{}: {e}", origin(&e.entry()).unwrap_or(path).display()),
             })
     }
 
@@ -411,5 +421,25 @@ mod tests {
         assert!(err.to_string().contains("group_by is empty"), "{err}");
         let err = parse("groups:\n  - name: g\n").expect_err("no criteria");
         assert!(err.to_string().contains("set at least one"), "{err}");
+    }
+
+    #[test]
+    fn lens_keys_take_a_character_or_an_unquoted_digit() {
+        let key = |k: &str| {
+            parse(&format!(
+                "lenses:\n  - name: x\n    group_by: [host]\n    key: {k}\n"
+            ))
+            .map(|c| c.lenses[0].key)
+        };
+        // 1-5 are the built-ins' keys, so the test uses free ones.
+        assert_eq!(key("6").ok(), Some(Some('6')), "unquoted digit");
+        assert_eq!(key("0").ok(), Some(Some('0')));
+        assert_eq!(key("\"7\"").ok(), Some(Some('7')), "quoted digit");
+        assert_eq!(key("m").ok(), Some(Some('m')));
+        assert!(key("10").is_err(), "two digits");
+        assert!(key("-1").is_err());
+        assert!(key("ab").is_err());
+        let err = key("10").expect_err("two digits").to_string();
+        assert!(err.contains("single digit"), "{err}");
     }
 }

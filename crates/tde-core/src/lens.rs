@@ -207,8 +207,14 @@ pub struct Filter {
 pub struct Lens {
     /// Its name, which `tde nav --lens` and `:lens` take.
     pub name: String,
-    /// The key that picks it in a lens picker.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The key that picks it in a lens picker: one character, or a digit written
+    /// without quotes (`key: 1`, which YAML reads as an integer).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "key_from_char_or_digit"
+    )]
+    #[schemars(schema_with = "key_schema")]
     pub key: Option<char>,
     /// The group-by path: headers first, then the kind of row.
     pub group_by: Vec<Level>,
@@ -218,6 +224,48 @@ pub struct Lens {
     /// How a surface draws it.
     #[serde(default)]
     pub layout: Layout,
+}
+
+/// A key as written: a character, or an integer YAML read from an unquoted digit.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawKey {
+    Int(i64),
+    Text(String),
+}
+
+fn key_from_char_or_digit<'de, D>(d: D) -> Result<Option<char>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error;
+    match Option::<RawKey>::deserialize(d)? {
+        None => Ok(None),
+        Some(RawKey::Int(n)) => u8::try_from(n)
+            .ok()
+            .filter(|n| *n <= 9)
+            .map(|n| char::from(b'0' + n))
+            .map(Some)
+            .ok_or_else(|| D::Error::custom(format!("key {n} is not a single digit 0-9"))),
+        Some(RawKey::Text(t)) => {
+            let mut chars = t.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Ok(Some(c)),
+                _ => Err(D::Error::custom(format!(
+                    "key {t:?} is not a single character"
+                ))),
+            }
+        }
+    }
+}
+
+fn key_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "anyOf": [
+            {"type": "string", "minLength": 1, "maxLength": 1},
+            {"type": "integer", "minimum": 0, "maximum": 9}
+        ]
+    })
 }
 
 /// A group you define (`groups:`), shown as a header by the `group` level. An item is
@@ -300,6 +348,22 @@ pub enum LensError {
         /// The group.
         group: String,
     },
+}
+
+impl LensError {
+    /// The config entry at fault, as it is keyed in the origins (`lenses[name]`),
+    /// so the error can name the file that set it.
+    pub fn entry(&self) -> String {
+        match self {
+            Self::EmptyName { section } => format!("{section}[]"),
+            Self::Duplicate { section, name } => format!("{section}[{name}]"),
+            Self::EmptyPath { lens }
+            | Self::NotRows { lens, .. }
+            | Self::RepeatedLevel { lens, .. } => format!("lenses[{lens}]"),
+            Self::DuplicateKey { second, .. } => format!("lenses[{second}]"),
+            Self::EmptyGroup { group } => format!("groups[{group}]"),
+        }
+    }
 }
 
 impl Lens {
