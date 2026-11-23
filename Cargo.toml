@@ -37,6 +37,10 @@ dirs = "=7.0.0"
 nucleo-matcher = "=0.3.1"
 rusqlite = { version = "=0.43.0", features = ["bundled"] }
 ratatui = "=0.30.2"
+# The kitty graphics probe polls stdin for its reply (tde-tui, unix only).
+rustix = { version = "=1.1.6", features = ["event"] }
+# SVG logos only: no text, no system fonts, no embedded raster images.
+resvg = { version = "=0.50.0", default-features = false }
 unicode-normalization = "=0.1.26"
 unicode-width = "=0.2.3"
 nix = { version = "=0.31.4", default-features = false, features = ["fs", "signal"] }

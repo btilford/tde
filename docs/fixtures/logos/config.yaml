@@ -1,0 +1,17 @@
+# Invented stand-in logos (simple shapes, not any agent's real logo), for checking
+# kitty graphics live with sample data:
+#
+#   tde --config docs/fixtures/logos/config.yaml portal --fake
+#
+# Real logos come from each agent's local install, or from `agents.<name>.logo`.
+icons:
+  agents: auto
+agents:
+  claude:
+    logo: claude.png
+  hermes:
+    logo: hermes.svg
+  opencode:
+    logo: opencode.svg
+  pi:
+    logo: pi.svg

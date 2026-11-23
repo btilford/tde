@@ -447,4 +447,30 @@ fn a_stale_copy_is_marked_and_r_asks_for_a_refresh() {
     s.key(Key::Char('r'));
     assert!(s.take_refresh());
     assert!(!s.take_refresh(), "taken once");
+
+#[test]
+fn the_agents_tab_draws_each_agent_in_the_two_cell_slot() {
+    use crate::graphics::{Slots, placeholder_cells};
+    let s = sidebar_on(&refactor_pane()).with_tab(Tab::Agents);
+    let text = draw(&s, 42, 20);
+    assert!(
+        text.lines()
+            .any(|l| l.contains(" cl") && l.contains("blocked")),
+        "{text}"
+    );
+    assert!(
+        !text.contains("claude"),
+        "the slot replaces the name: {text}"
+    );
+
+    let id = 0x0100_0005;
+    let area = Rect::new(0, 0, 42, 20);
+    let mut buf = Buffer::empty(area);
+    let look = Look::new(Theme::default(), IconSet::Unicode)
+        .with_slots(Slots::new(vec![("claude".to_owned(), id)]));
+    render_context(&s, &look, area, &mut buf);
+    let [a, b] = placeholder_cells(id);
+    let found = (0..20)
+        .any(|y| (0..41).any(|x| buf[(x, y)].symbol() == a && buf[(x + 1, y)].symbol() == b));
+    assert!(found, "no logo slot drawn:\n{text}");
 }

@@ -14,8 +14,9 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::agents::AgentsConfig;
 use crate::bookmarks::BookmarkDef;
-use crate::icons::IconSet;
+use crate::icons::Icons;
 use crate::keys::{KeysConfig, Mouse};
 use crate::lens::{GroupDef, Lens, Lenses};
 use crate::mux::DefaultMux;
@@ -30,8 +31,9 @@ use crate::worktree::WorktreeConfig;
 #[serde(default, deny_unknown_fields)]
 #[schemars(title = "tde config")]
 pub struct Config {
-    /// Glyph set for entity kinds and states.
-    pub icons: IconSet,
+    /// Glyph set for entity kinds and states (`icons: nerd`), or a map that also says
+    /// how agent types are drawn (`icons: {set: nerd, agents: auto}`).
+    pub icons: Icons,
     /// Semantic color tokens. Unset tokens keep the 16-ANSI-color default.
     pub theme: ThemeConfig,
     /// Keymap preset, key overrides and the multiplexer bind files to check.
@@ -62,6 +64,9 @@ pub struct Config {
     /// Where projects come from: roots to scan for repos, zoxide, the sesh config,
     /// and named directories.
     pub projects: ProjectsConfig,
+    /// Per-agent settings: `agents.<name>.logo` points at a PNG or SVG to draw as
+    /// that agent's logo.
+    pub agents: AgentsConfig,
 }
 
 /// A config file that could not be read or parsed.
@@ -249,6 +254,7 @@ pub(crate) fn config_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::icons::{AgentIconMode, IconSet};
     use crate::theme::{Color, Theme};
 
     fn parse(text: &str) -> Result<Config, ConfigError> {
@@ -474,5 +480,45 @@ mod tests {
         assert!(key("ab").is_err());
         let err = key("10").expect_err("two digits").to_string();
         assert!(err.contains("single digit"), "{err}");
+    }
+
+    #[test]
+    fn icons_take_the_set_alone_or_a_map_with_agents() {
+        let c = parse("icons: unicode\n").expect("short form");
+        assert_eq!(c.icons.set, IconSet::Unicode);
+        assert_eq!(c.icons.agents, AgentIconMode::Auto);
+        let c = parse("icons:\n  set: ascii\n  agents: text\n").expect("map form");
+        assert_eq!(c.icons.set, IconSet::Ascii);
+        assert_eq!(c.icons.agents, AgentIconMode::Text);
+        let c = parse("icons:\n  agents: image\n").expect("set defaults");
+        assert_eq!(c.icons.set, IconSet::Nerd);
+        assert_eq!(c.icons.agents, AgentIconMode::Image);
+        let (line, _, message) = parse_err("icons:\n  set: nerd\n  agent: text\n");
+        assert_eq!(line, 3, "{message}");
+        assert!(message.contains("agent"), "{message}");
+        assert!(parse("icons:\n  agents: logo\n").is_err());
+        assert!(parse("icons: emoji\n").is_err());
+        // The short form prints back while agents is at its default.
+        let v = serde_json::to_value(Config::default()).expect("json");
+        assert_eq!(v["icons"], "nerd");
+        let c = parse("icons:\n  agents: text\n").expect("map form");
+        let v = serde_json::to_value(&c).expect("json");
+        assert_eq!(
+            v["icons"],
+            serde_json::json!({"set": "nerd", "agents": "text"})
+        );
+    }
+
+    #[test]
+    fn agents_take_a_logo_path_and_reject_unknown_agents() {
+        let c = parse("agents:\n  opencode:\n    logo: ~/logos/opencode.svg\n").expect("valid");
+        assert_eq!(
+            c.agents.opencode.logo.as_deref(),
+            Some("~/logos/opencode.svg")
+        );
+        assert_eq!(c.agents.claude.logo, None);
+        let (line, _, message) = parse_err("agents:\n  codex:\n    logo: x.png\n");
+        assert_eq!(line, 2, "{message}");
+        assert!(parse("agents:\n  pi:\n    icon: x.png\n").is_err());
     }
 }

@@ -251,6 +251,8 @@ pub fn run(
     opts: Options,
 ) -> io::Result<Exit> {
     let mut terminal = start(opts.mouse)?;
+    let active = logos(look);
+    let look = active.as_ref().unwrap_or(look);
     let mut last_click: Option<(u16, u16, Instant)> = None;
     let result = (|| -> io::Result<Exit> {
         loop {
@@ -378,6 +380,8 @@ pub fn run_context(
     follow: bool,
 ) -> io::Result<()> {
     let mut terminal = start(false)?;
+    let active = logos(look);
+    let look = active.as_ref().unwrap_or(look);
     let mut shown = first;
     show(&mut sidebar, feed, shown.as_ref(), false);
     let mut reloaded = Instant::now();
@@ -421,6 +425,39 @@ pub fn run_context(
     })();
     stop(false)?;
     result
+}
+
+/// Decide whether agent logos are drawn and, if so, upload each one, once. Runs in
+/// raw mode, before the first frame. `None` keeps `look` (text labels, or logos
+/// already set with [`Look::with_slots`]).
+fn logos(look: &Look) -> Option<Look> {
+    let plan = look.logos.as_ref()?;
+    if plan.logos.is_empty() {
+        return None;
+    }
+    let decision = crate::graphics::decide(plan.mode, &plan.env, || {
+        crate::graphics::term::probe(plan.env.tmux)
+    });
+    if !decision.image {
+        return None;
+    }
+    let (seq, slots) = plan.uploads();
+    let mut out = io::stdout();
+    // A failed upload draws empty cells, never garbage: the labels are safer.
+    if out.write_all(seq.as_bytes()).is_err() || out.flush().is_err() {
+        return None;
+    }
+    Some(look.clone().with_slots(slots))
+}
+
+/// Turn the terminal's raw mode on or off, for a probe outside the portal
+/// (`tde doctor`).
+pub fn raw_mode(on: bool) -> io::Result<()> {
+    if on {
+        enable_raw_mode()
+    } else {
+        ratatui::crossterm::terminal::disable_raw_mode()
+    }
 }
 
 /// The terminal's width in columns, when stdout is a terminal. For placing a

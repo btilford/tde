@@ -115,6 +115,116 @@ impl IconSet {
     }
 }
 
+/// The `icons` key: the glyph set, and how agent types are drawn.
+///
+/// Written either as the set alone (`icons: nerd`) or as a map
+/// (`icons: {set: nerd, agents: auto}`). The short form is printed back whenever
+/// `agents` is at its default, so a config that never names it reads the same.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Icons {
+    /// The glyph set for entity kinds and states.
+    pub set: IconSet,
+    /// How the agent type is drawn in rows: its logo, or a short text label.
+    pub agents: AgentIconMode,
+}
+
+impl PartialEq<IconSet> for Icons {
+    fn eq(&self, other: &IconSet) -> bool {
+        self.set == *other
+    }
+}
+
+/// The map form of [`Icons`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+struct IconsMap {
+    /// Glyph set for entity kinds and states: `nerd` (default), `unicode` or `ascii`.
+    set: IconSet,
+    /// Agent logos: `auto` (default) draws each agent's logo with kitty graphics when
+    /// the terminal answers for them, `image` always tries, `text` never does.
+    agents: AgentIconMode,
+}
+
+impl Serialize for Icons {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.agents == AgentIconMode::default() {
+            self.set.serialize(serializer)
+        } else {
+            IconsMap {
+                set: self.set,
+                agents: self.agents,
+            }
+            .serialize(serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Icons {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Icons;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("`nerd`, `unicode`, `ascii`, or a map with `set` and `agents`")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Icons, E> {
+                let set = IconSet::deserialize(serde::de::value::StrDeserializer::<E>::new(v))?;
+                Ok(Icons {
+                    set,
+                    agents: AgentIconMode::default(),
+                })
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Icons, A::Error> {
+                let m = IconsMap::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                Ok(Icons {
+                    set: m.set,
+                    agents: m.agents,
+                })
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+impl JsonSchema for Icons {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Icons".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let set = generator.subschema_for::<IconSet>();
+        let map = generator.subschema_for::<IconsMap>();
+        schemars::json_schema!({
+            "description": "The glyph set alone (`nerd`, `unicode`, `ascii`), or a map: `set`, and `agents` (`auto`, `image` or `text`) for agent logos.",
+            "anyOf": [set, map]
+        })
+    }
+}
+
+/// How agent types are drawn: `icons.agents`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentIconMode {
+    /// Draw logos when the terminal answers a kitty graphics query, else text.
+    #[default]
+    Auto,
+    /// Draw logos without asking the terminal (where one is found).
+    Image,
+    /// Always the short text label.
+    Text,
+}
+
+impl AgentIconMode {
+    /// The config spelling.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Image => "image",
+            Self::Text => "text",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

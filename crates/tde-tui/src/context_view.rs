@@ -362,12 +362,9 @@ fn agent_row(a: &crate::context::AgentRow, now: i64, look: &Look, w: usize) -> S
     let left = vec![
         Span::styled(look.icons.state(st).to_owned(), look.state(st)),
         Span::raw(" "),
-        Span::styled(
-            format!("{} ", look.icons.kind(tde_core::EntityKind::Agent)),
-            look.muted(),
-        ),
-        Span::raw(a.program.clone()),
     ];
+    let mut left = left;
+    left.extend(look.agent(&a.program));
     let when = a
         .changed_at
         .map(|t| format!(" {}", age(now, t)))
