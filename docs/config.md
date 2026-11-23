@@ -139,10 +139,30 @@ as separate arguments, never through a shell.
 
 `tde keys export tmux|rex` prints the bind lines for `keys.launch` (default `C-s` and
 `S`, after the prefix) and one for each view with a `key`, running
-`tde portal --view <name>`, so your dotfiles hold them; tde never writes those files. The
-tmux lines pick the popup size with `if-shell` on `client_width`, because tmux does
+`tde portal --view <name>`, so your dotfiles hold them; tde never writes those files.
+A key used twice (in `keys.launch` and a view, or by two views) is refused, because a
+second bind would silently replace the first.
+
+The tmux lines pick the popup size with `if-shell` on `client_width`, because tmux does
 not expand formats in `display-popup -w` and `-h`. The Rex lines name an action,
-`tde_portal`, which you define as a call to `tde portal --float`.
+`tde_portal` for `keys.launch` and `tde_portal_<name>` for each view key. tde does not
+define them: you define each in `keys.lua` as an action that runs
+`tde portal --float` (with `--view <name>` for a view), by whatever means your setup
+runs a command. For a view `agents` with `key: A`:
+
+```lua
+-- printed by `tde keys export rex`
+rex.bind("ctrl+b>shift+a", "tde_portal_agents")
+
+-- yours, in keys.lua: the action the bind names
+rex.action({
+  name = "tde_portal_agents",
+  title = "tde portal: agents",
+  run = function(ctx)
+    -- run `tde portal --float --view agents` here
+  end,
+})
+```
 
 ## Worktrees
 

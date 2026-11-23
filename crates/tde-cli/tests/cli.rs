@@ -1849,6 +1849,7 @@ fn worktree_record_made_under_the_old_rule_still_loads_and_lists() {
     let again = b.ok(&["worktree", "adopt", repo]);
     assert_eq!(again.matches("(already)").count(), 2, "{again}");
     assert_eq!(b.ls_json().len(), 2);
+}
 
 /// `tde portal ARGS` in a pane of a scratch home, then `CLOSED` once it exits. TMUX
 /// comes from the private server; the config has no `default_mux`.
@@ -2222,4 +2223,28 @@ fn keys_export_prints_a_bind_line_for_each_view_with_a_key() {
     fs::write(&p, "views:\n  bad: {key: \"g g\"}\n").expect("write");
     let o = tde_with(&p, &["keys", "export", "tmux"]);
     assert!(!o.status.success(), "tmux binds one key after the prefix");
+}
+
+#[test]
+fn keys_export_refuses_a_key_bound_twice() {
+    let dir = scratch("keys-export-dup");
+    let p = dir.join("config.yaml");
+    for (config, want) in [
+        (
+            "views:\n  agents: {key: S}\n",
+            "views.agents.key: S is already bound by keys.launch",
+        ),
+        (
+            "views:\n  a: {key: A}\n  b: {key: A}\n",
+            "views.b.key: A is already bound by views.a.key",
+        ),
+    ] {
+        fs::write(&p, config).expect("write");
+        for mux in ["tmux", "rex"] {
+            let o = tde_with(&p, &["keys", "export", mux]);
+            assert!(!o.status.success(), "{mux}: {config}");
+            assert!(stderr(&o).contains(want), "{mux}: {}", stderr(&o));
+            assert!(stdout(&o).is_empty(), "nothing printed on a clash");
+        }
+    }
 }

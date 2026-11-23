@@ -592,6 +592,9 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
+        if let Some(dup) = bindfiles::duplicate_bind(&launch, &views) {
+            anyhow::bail!("{}: {dup}", config_path.display());
+        }
         emit(&match mux {
             MuxArg::Tmux => {
                 bindfiles::export_tmux(&launch).context("keys.launch")?

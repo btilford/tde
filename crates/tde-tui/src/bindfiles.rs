@@ -515,6 +515,28 @@ fn plain_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// The first key that two exported binds share, as a message: a second bind of a
+/// key silently replaces the first in tmux and Rex. `launch` opens the default view.
+pub fn duplicate_bind(launch: &[Vec<Key>], views: &[(String, Vec<Key>)]) -> Option<String> {
+    let mut seen: Vec<(String, String)> = launch
+        .iter()
+        .map(|k| (format_keys(k), "keys.launch".to_owned()))
+        .collect();
+    for (i, (k, _)) in seen.iter().enumerate() {
+        if seen[..i].iter().any(|(o, _)| o == k) {
+            return Some(format!("{k} is in keys.launch twice"));
+        }
+    }
+    for (name, keys) in views {
+        let k = format_keys(keys);
+        if let Some((_, by)) = seen.iter().find(|(o, _)| *o == k) {
+            return Some(format!("views.{name}.key: {k} is already bound by {by}"));
+        }
+        seen.push((k, format!("views.{name}.key")));
+    }
+    None
+}
+
 /// The `.tmux.conf` lines that open `tde portal --view <name>` on `prefix <key>`, one
 /// per view with a `key`. Like [`export_tmux`], one key after the prefix.
 pub fn export_tmux_views(views: &[(String, Vec<Key>)]) -> Result<String, KeyError> {
@@ -755,5 +777,21 @@ for _, k in ipairs({ "h", "l" }) do rex.bind("ctrl+" .. k, "focus") end
             "{r}"
         );
         assert!(parse_tmux(&t).root.is_empty());
+    }
+
+    #[test]
+    fn a_key_bound_twice_is_found() {
+        let launch = vec![vec![Key::Ctrl('s')], vec![Key::Char('S')]];
+        let view = |n: &str, k: Key| (n.to_owned(), vec![k]);
+        assert_eq!(duplicate_bind(&launch, &[view("a", Key::Char('A'))]), None);
+        assert_eq!(
+            duplicate_bind(&launch, &[view("a", Key::Char('S'))]).as_deref(),
+            Some("views.a.key: S is already bound by keys.launch")
+        );
+        assert_eq!(
+            duplicate_bind(&[], &[view("a", Key::Char('A')), view("b", Key::Char('A'))]).as_deref(),
+            Some("views.b.key: A is already bound by views.a.key")
+        );
+        assert!(duplicate_bind(&[vec![Key::Char('x')], vec![Key::Char('x')]], &[]).is_some());
     }
 }
