@@ -715,6 +715,33 @@ mod tests {
     }
 
     #[test]
+    fn modifier_prefixed_mouse_bindings_are_not_keyboard_keys() {
+        let root = concat!(
+            "bind-key -T root C-k select-pane -U\n",
+            "bind-key -T root M-MouseDown3Pane display-menu -t = -x M -y M \"x\" a b\n",
+            "bind-key -T root M-MouseDrag1Pane resize-pane -M\n",
+            "bind-key -T root C-MouseDown1Status swap-window -t 0\n",
+            "bind-key -T root C-S-WheelUpPane scroll-up\n",
+            "bind-key -T root M-Up resize-pane -U\n",
+        );
+        let key = |a: &[&str]| format!("tmux {}", a.join(" "));
+        let r = FixtureRunner::new()
+            .with(
+                &key(&["show-options", "-gv", "prefix"]),
+                CommandOutput::ok("C-b\n"),
+            )
+            .with(&key(&["list-keys", "-T", "root"]), CommandOutput::ok(root))
+            .with(&key(&["list-keys", "-T", "prefix"]), CommandOutput::ok(""));
+        let got: Vec<String> = tmux(r, Env::default())
+            .root_keys()
+            .expect("root")
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(got, ["C-k", "M-Up"]);
+    }
+
+    #[test]
     fn no_server_binds_nothing() {
         let none = CommandOutput::failed(1, "no server running on /tmp/tmux-0/default\n");
         let r = FixtureRunner::new()

@@ -511,32 +511,83 @@ fn keys_check_lists_collisions_from_bind_files_in_config_or_flags() {
     );
 }
 
-#[test]
-fn keys_check_inside_a_multiplexer_reads_it_or_says_why() {
-    // A private, empty socket: no server answers, and nothing of this machine is read.
-    let dir = scratch("keys-check-live");
-    let sock = dir.join("sock");
-    // A bind file keeps the run going when tmux is not installed (CI's test job).
-    let conf = dir.join("tmux.conf");
-    fs::write(&conf, "bind c new-window\n").expect("write");
-    let o = Command::new(env!("CARGO_BIN_EXE_tde"))
-        .arg("--config")
-        .arg(dir.join("config.yaml"))
-        .args(["keys", "--check", "--tmux", conf.to_str().expect("utf-8")])
-        .env_remove("TDE_CONFIG")
-        .env_remove("ZELLIJ")
-        .env_remove("REX_SESSION")
-        .env("TMUX", format!("{},1,0", sock.display()))
-        .env("TMUX_PANE", "%0")
+/// `tde keys --check` as if run inside tmux, with `tmux` on a private PATH: a script
+/// that answers from a fixture, or no `tmux` at all. No bind file is passed.
+fn keys_check_in_tmux(name: &str, config: &str, fixture: Option<&str>) -> Output {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = scratch(name);
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    if let Some(root) = fixture {
+        let script = bin.join("tmux");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n  \"show-options -gv prefix\") echo C-b;;\n  \"list-keys -T root\") printf '%s' '{}';;\nesac\n",
+                root.replace('\'', "'\\''")
+            ),
+        )
+        .expect("script");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let p = dir.join("config.yaml");
+    fs::write(&p, config).expect("config");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tde"));
+    cmd.arg("--config").arg(&p).args(["keys", "--check"]);
+    for var in [
+        "TDE_CONFIG",
+        "TMUX_PANE",
+        "REX_SESSION",
+        "REX_CLIENT",
+        "REX_BLOCK",
+        "REX_SERVER",
+        "ZELLIJ",
+        "ZELLIJ_SESSION_NAME",
+        "ZELLIJ_PANE_ID",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd.env("TMUX", format!("{},1,0", dir.join("sock").display()))
+        .env("PATH", &bin)
         .output()
-        .expect("run tde");
+        .expect("run tde")
+}
+
+const NAVIGATOR_ROOT: &str = concat!(
+    "bind-key    -T root C-k if-shell \"$is_vim\" \"send-keys C-k\" \"select-pane -U\"\n",
+    "bind-key    -T root M-MouseDown3Pane display-menu -t = -x M -y M \"Menu\" m new-window\n",
+    "bind-key    -T root C-MouseDown1Status select-window -t =\n",
+);
+
+#[test]
+fn keys_check_with_no_bind_files_reports_live_root_collisions() {
+    let cfg = "keys:\n  normal:\n    C-k: tde:actions\n";
+    let o = keys_check_in_tmux("keys-check-live-hit", cfg, Some(NAVIGATOR_ROOT));
     let out = stdout(&o);
-    // The defaults bind nothing a multiplexer takes, so this passes; whether tmux is
-    // installed or not, the output names the live source.
-    assert!(o.status.success(), "{out}{}", stderr(&o));
+    assert_eq!(o.status.code(), Some(1), "{out}{}", stderr(&o));
     assert!(
-        out.contains("tmux root (live)") || out.contains("live: tmux root bindings not read"),
+        out.contains("tde:actions") && out.contains("collides with tmux root (live)"),
         "{out}"
+    );
+    assert!(out.contains("1 collision"), "{out}");
+    // Mouse bindings are not keys: none is listed as unchecked.
+    assert!(!out.contains("not checked"), "{out}");
+
+    let o = keys_check_in_tmux("keys-check-live-clean", "", Some(NAVIGATOR_ROOT));
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("tmux root (live): 1 key with no prefix"));
+    assert!(stdout(&o).contains("no collisions"));
+}
+
+#[test]
+fn keys_check_says_why_when_tmux_cannot_be_read() {
+    // No `tmux` on PATH, as in CI: with no bind file there is nothing to check.
+    let o = keys_check_in_tmux("keys-check-live-missing", "", None);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("tmux root bindings not read"),
+        "{}",
+        stderr(&o)
     );
 }
 
