@@ -106,8 +106,8 @@ alone. It exits 1 on a collision.
 
 `worktree.path` says where a feature's worktrees go. Placeholders: `{feature}`,
 `{repo}`, `{branch}` and `{host}`; a leading `~` is the home directory. Each value
-becomes one directory name, so the branch `feat/x` renders as `feat-x`; a value of
-`.` or `..` is refused, so no value can lead outside the template's root.
+becomes one directory name, so the branch `feat/x` renders as `feat-x`. Values are
+cleaned, never trusted: see [Names](#names-what-is-rewritten-and-what-is-rejected).
 
 ```yaml
 worktree:
@@ -117,6 +117,29 @@ worktree:
 With the default, a feature that spans several repos is one directory with one
 worktree per repo inside it. An unknown placeholder is a config error. The commands
 that read it are in [worktrees.md](worktrees.md).
+
+### Names: what is rewritten and what is rejected
+
+Three kinds of name reach a path, a git ref or a command argument. Each has its own
+rule, and its own answer to bad input.
+
+| Name | Rule | Bad input |
+| --- | --- | --- |
+| A placeholder value in `worktree.path` | Letters and digits (any script, NFC-normalized), `.`, `_` and `-` are kept. Everything else (whitespace, control characters, `/`, `\`, `~`, `:`, `*?[]`, quotes, `$`, backtick) becomes `-`. Runs of `-` collapse; leading and trailing `-` and `.` are trimmed; at most 64 bytes. | **Rewritten**. Rejected, naming the placeholder and the raw value, only when nothing is left (empty, `.`, `..`, all punctuation). |
+| A branch built from a template | Git's `check-ref-format --branch` rules: no `..`, `@{`, `~^:?*[\`, spaces or control characters; no leading `-` or `.`; no trailing `/`, `.` or `.lock`; no empty component; not `@` or `HEAD`. `/` stays a separator. | **Rewritten** (bad characters become `-`, bad component edges are trimmed). |
+| A branch given with `--branch` | The same rules. | **Rejected** with git's reason, never rewritten. |
+| A ticket id | `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. | **Rejected**, whether it came from a source command, a regex capture, a template capture or the CLI. |
+
+`tde worktree adopt` reads a feature back out of a path with the template run
+backwards. A directory name that the rule above would not have produced (a space, a
+leading `.`, a doubled `-`, more than 64 bytes) is not a match, so adopt falls back to
+the branch name, then to the directory name, both cleaned. Worktrees already recorded
+are untouched: a record keeps the path it was made with, and `worktree ls` shows it
+as it is.
+
+A ticket id that is longer than 64 bytes, or ends in `-` or `.`, is a valid id but not
+a path component that survives unchanged, so it does not round-trip through
+`worktree.path`.
 
 ## Editor support (JSON Schema)
 

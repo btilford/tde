@@ -67,7 +67,7 @@ default) it reads `git worktree list --porcelain` and records every linked workt
 not recorded yet. The main checkout is not a managed worktree and is skipped, as are
 worktrees whose directory is gone.
 
-The feature is `--feature` (a directory name: no `/`, `.` or `..`), else the one in the path (the `worktree.path` template run
+The feature is `--feature` (a directory name: see [Names](config.md#names-what-is-rewritten-and-what-is-rejected)), else the one in the path (the `worktree.path` template run
 backwards: `~/worktrees/big-change/api` is feature `big-change`), else the branch,
 else the directory name.
 

@@ -131,9 +131,10 @@ pub enum TemplateError {
     /// The template is empty.
     #[error("worktree.path is empty")]
     Empty,
-    /// A value that is no directory name: empty, `.` or `..`. It would render a
-    /// path outside the template's root, or none at all.
-    #[error("{{{0}}} = `{1}` is not a directory name")]
+    /// A value with nothing usable in it for a directory name: empty, only
+    /// punctuation, `.` or `..`. It would render a path outside the template's
+    /// root, or none at all.
+    #[error("{{{0}}} = `{1}` is not a directory name: nothing usable is left in it")]
     BadValue(&'static str, String),
 }
 
@@ -200,11 +201,39 @@ impl fmt::Display for PathTemplate {
     }
 }
 
-/// A value as it goes into a path: one directory name, so `/` and `\` become `-`.
-/// `None` for a value that is no directory name at all: empty, `.` or `..`.
+/// The longest a rendered placeholder value may be, in bytes.
+pub const PATH_COMPONENT_MAX: usize = 64;
+
+/// A value as it goes into a path: one directory name that is safe to show, type and
+/// pass to a tool.
+///
+/// The value is NFC-normalized. Letters and digits (any script), `.`, `_` and `-`
+/// are kept; every other character (whitespace, control characters, `/`, `\`, `~`,
+/// `:`, `*?[]`, quotes, `$`, backtick, ...) becomes `-`. Runs of `-` collapse and
+/// leading and trailing `-` and `.` are trimmed, so the name is never hidden and never
+/// reads as an option. The result is cut to [`PATH_COMPONENT_MAX`] bytes on a char
+/// boundary. `None` when nothing is left. The same input always gives the same output.
 pub fn path_component(value: &str) -> Option<String> {
-    let c = value.replace(['/', '\\'], "-");
-    (!matches!(c.as_str(), "" | "." | "..")).then_some(c)
+    use unicode_normalization::UnicodeNormalization;
+
+    let mut out = String::with_capacity(value.len().min(PATH_COMPONENT_MAX + 4));
+    for c in value.nfc() {
+        let keep = c.is_alphanumeric() || matches!(c, '.' | '_');
+        if keep {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            // `-` itself and everything not kept: one `-` per run.
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches(['-', '.']);
+    let mut end = trimmed.len().min(PATH_COMPONENT_MAX);
+    while !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    // A cut can leave a trailing `-` or `.`.
+    let c = trimmed[..end].trim_end_matches(['-', '.']);
+    (!c.is_empty()).then(|| c.to_owned())
 }
 
 /// `raw` with a leading `~` or `~/` replaced by `home`.
@@ -225,8 +254,8 @@ impl PathTemplate {
 
     /// The path for `vars`, with `~` expanded against `home`. Each value becomes one
     /// directory name ([`path_component`]), so the branch `feat/x` renders `feat-x`.
-    /// A value of `.`, `..` or nothing is an error: it would leave the template's
-    /// root.
+    /// A value with nothing usable in it (empty, `.`, `..`, only punctuation) is an
+    /// error: it would leave the template's root.
     pub fn render(&self, vars: &Vars<'_>, home: &Path) -> Result<PathBuf, TemplateError> {
         let mut out = String::new();
         for s in &self.segs {
@@ -244,7 +273,8 @@ impl PathTemplate {
     }
 
     /// The values that render `path`, or `None` when the template cannot produce it.
-    /// Each placeholder matches one directory name other than `.` and `..`, and a
+    /// Each placeholder matches one directory name that [`path_component`] would produce
+    /// unchanged (so not a hidden or oddly spelled one), and a
     /// placeholder used twice must match the same value both times.
     pub fn capture(&self, path: &Path, home: &Path) -> Option<Captured> {
         // Expand `~` in the literal prefix only, by rendering the template's first
@@ -275,7 +305,8 @@ fn capture(segs: &[Seg], s: &str, caps: &mut Captured) -> bool {
                 if head.contains('/') {
                     break;
                 }
-                if head == "." || head == ".." {
+                // A component `path_component` would not produce is not a match.
+                if path_component(head).as_deref() != Some(head) {
                     continue;
                 }
                 let before = caps.slot(*v).clone();
@@ -484,13 +515,135 @@ mod tests {
                 home,
             )
             .expect("one name");
-        assert_eq!(p, PathBuf::from("/home/user/worktrees/a-../api"));
-        assert_eq!(path_component("../x").as_deref(), Some("..-x"));
+        assert_eq!(p, PathBuf::from("/home/user/worktrees/a/api"));
+        assert_eq!(path_component("../x").as_deref(), Some("x"));
         // Nor does capture name `..` a feature.
         assert_eq!(
             d.capture(Path::new("/home/user/worktrees/../api"), home),
             None
         );
+    }
+
+    #[test]
+    fn path_component_table() {
+        let long = "x".repeat(300);
+        let cut = "é".repeat(100); // 2 bytes each
+        let table: &[(&str, Option<&str>)] = &[
+            ("api", Some("api")),
+            ("feat/x", Some("feat-x")),
+            ("my feature", Some("my-feature")),
+            ("a  \t b", Some("a-b")),
+            ("../x", Some("x")),
+            ("..", None),
+            (".", None),
+            ("", None),
+            ("---", None),
+            ("-rf", Some("rf")),
+            (".git", Some("git")),
+            ("a..b", Some("a..b")),
+            ("x.lock", Some("x.lock")),
+            ("@{u}", Some("u")),
+            ("new\nline", Some("new-line")),
+            ("$(id)", Some("id")),
+            ("`id`", Some("id")),
+            ("~/x", Some("x")),
+            ("a:b*c?d[e]f", Some("a-b-c-d-e-f")),
+            ("it's \"q\"", Some("it-s-q")),
+            ("a_b.c-d", Some("a_b.c-d")),
+            ("go\u{1f680}now", Some("go-now")),
+            ("日本語", Some("日本語")),
+            ("trail.", Some("trail")),
+            // NFD `e` + combining acute becomes NFC `é`.
+            ("cafe\u{301}", Some("caf\u{e9}")),
+        ];
+        for (raw, want) in table {
+            assert_eq!(path_component(raw).as_deref(), *want, "{raw:?}");
+        }
+        assert_eq!(path_component(&long).map(|c| c.len()), Some(64));
+        let c = path_component(&cut).expect("kept");
+        assert_eq!(c.len(), 64, "cut on a char boundary");
+        assert!(c.chars().all(|ch| ch == 'é'));
+        // A cut that lands on a separator does not leave it behind.
+        let edge = format!("{}-tail", "a".repeat(63));
+        assert_eq!(path_component(&edge), Some("a".repeat(63)));
+    }
+
+    #[test]
+    fn path_component_is_deterministic_and_idempotent() {
+        for raw in ["a b/c", "cafe\u{301}", "--x--", &"é.".repeat(50)] {
+            let once = path_component(raw).expect("kept");
+            assert_eq!(path_component(raw).as_deref(), Some(once.as_str()));
+            assert_eq!(
+                path_component(&once).as_deref(),
+                Some(once.as_str()),
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn render_rewrites_hostile_values_and_rejects_empty_ones() {
+        let d = PathTemplate::default();
+        let home = Path::new(HOME);
+        let p = d
+            .render(
+                &Vars {
+                    feature: "my thing/../x",
+                    ..vars()
+                },
+                home,
+            )
+            .expect("rewritten");
+        assert_eq!(p, PathBuf::from("/home/user/worktrees/my-thing-..-x/api"));
+        for bad in ["...", "///", "~", "$()"] {
+            let err = d
+                .render(
+                    &Vars {
+                        feature: bad,
+                        ..vars()
+                    },
+                    home,
+                )
+                .expect_err("nothing usable");
+            assert_eq!(err, TemplateError::BadValue("feature", bad.to_owned()));
+            let text = err.to_string();
+            assert!(text.contains("feature") && text.contains(bad), "{text}");
+        }
+    }
+
+    #[test]
+    fn capture_only_matches_what_render_would_produce() {
+        let d = PathTemplate::default();
+        let home = Path::new(HOME);
+        for odd in [
+            "/home/user/worktrees/my feature/api",
+            "/home/user/worktrees/.hidden/api",
+            "/home/user/worktrees/-rf/api",
+            "/home/user/worktrees/a--b/api",
+            "/home/user/worktrees/trail-/api",
+        ] {
+            assert_eq!(d.capture(Path::new(odd), home), None, "{odd}");
+        }
+        let long = format!("/home/user/worktrees/{}/api", "x".repeat(65));
+        assert_eq!(d.capture(Path::new(&long), home), None);
+    }
+
+    #[test]
+    fn a_ticket_placeholder_value_round_trips_through_render_and_capture() {
+        // `{ticket}` itself arrives with ticket-sources; a ticket id is a value for
+        // any placeholder, so the property holds today through `{feature}`.
+        let d = PathTemplate::default();
+        let home = Path::new(HOME);
+        for id in ["ABC-123", "proj_9.v2", "7"] {
+            let ticket = crate::names::TicketId::new(id).expect("valid");
+            let vars = Vars {
+                feature: ticket.as_str(),
+                ..vars()
+            };
+            let path = d.render(&vars, home).expect("render");
+            let caps = d.capture(&path, home).expect("capture");
+            assert_eq!(caps.feature.as_deref(), Some(id));
+        }
     }
 
     fn err_text() -> String {

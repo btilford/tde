@@ -360,11 +360,15 @@ fn adopted_feature(template: &PathTemplate, home: &Path, wt: &git::GitWorktree) 
 }
 
 fn adopt(ctx: &Ctx<'_>, template: &PathTemplate, args: &AdoptArgs) -> Result<ExitCode> {
-    // A feature is a directory name in `worktree.path`: no `/`, `.` or `..`.
+    // A feature is a directory name in `worktree.path`: it must be what
+    // `path_component` would make of itself (letters, digits, `.`, `_`, `-`).
     if let Some(f) = &args.feature
         && path_component(f).as_deref() != Some(f.as_str())
     {
-        anyhow::bail!("--feature `{f}` is not a directory name");
+        anyhow::bail!(
+            "--feature `{f}` is not a directory name: use letters, digits, `.`, `_` and `-` \
+             (no leading `-` or `.`, at most 64 bytes)"
+        );
     }
     let repos = if args.repos.is_empty() {
         vec![std::env::current_dir().context("current directory")?]
