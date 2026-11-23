@@ -11,29 +11,21 @@ pub const AGENTS: [&str; 4] = ["claude", "hermes", "opencode", "pi"];
 /// text label. Fixed, so columns never shift between the two.
 pub const SLOT_WIDTH: usize = 2;
 
-/// The text an agent's slot shows without a logo: exactly [`SLOT_WIDTH`] cells.
-/// `cl`, `he`, `op`, `pi` for the known agents; any other program gets its first
-/// two ASCII letters or digits, padded.
+/// The text an agent's slot shows without a logo. For the four known agents it is
+/// exactly [`SLOT_WIDTH`] cells (`cl`, `he`, `op`, `pi`), the same width as a logo,
+/// so a list's columns never shift between the two. Any other program keeps its
+/// whole name: two letters cannot tell `codex` from `copilot`, and in the context
+/// sidebar's Agents tab the slot is the only thing that names the program. Rows
+/// right-align what follows, so a longer name only pushes the name column.
 pub fn label(program: &str) -> String {
-    let known = match program {
-        "claude" => Some("cl"),
-        "hermes" => Some("he"),
-        "opencode" => Some("op"),
-        "pi" => Some("pi"),
-        _ => None,
-    };
-    let mut out: String = match known {
-        Some(l) => l.to_owned(),
-        None => program
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .take(SLOT_WIDTH)
-            .collect(),
-    };
-    while out.len() < SLOT_WIDTH {
-        out.push(' ');
+    match program {
+        "claude" => "cl".to_owned(),
+        "hermes" => "he".to_owned(),
+        "opencode" => "op".to_owned(),
+        "pi" => "pi".to_owned(),
+        "" => " ".repeat(SLOT_WIDTH),
+        other => other.to_owned(),
     }
-    out
 }
 
 /// The `agents` key: per-agent settings.
@@ -89,22 +81,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_label_is_exactly_the_slot_width() {
-        for p in AGENTS
-            .iter()
-            .copied()
-            .chain(["x", "", "codex", "é-agent", "a1"])
-        {
-            let l = label(p);
-            assert_eq!(l.chars().count(), SLOT_WIDTH, "{p:?} -> {l:?}");
-            assert!(l.is_ascii(), "{p:?} -> {l:?}");
+    fn known_labels_fill_the_slot_and_others_keep_their_name() {
+        for p in AGENTS {
+            assert_eq!(label(p).chars().count(), SLOT_WIDTH, "{p}");
         }
         assert_eq!(
             AGENTS.map(label),
             ["cl", "he", "op", "pi"].map(str::to_owned)
         );
-        assert_eq!(label("codex"), "co");
-        assert_eq!(label("x"), "x ");
+        assert_eq!(label("codex"), "codex");
+        assert_eq!(label("copilot"), "copilot");
+        assert_eq!(label("x"), "x");
         assert_eq!(label(""), "  ");
     }
 

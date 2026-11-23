@@ -8,8 +8,9 @@
 //! sent again for a redraw. Inside tmux every graphics sequence is wrapped in tmux
 //! passthrough (`allow-passthrough on`).
 //!
-//! The slot is [`SLOT_WIDTH`] cells in every mode: without a logo it shows the
-//! agent's two-letter label ([`tde_core::agents::label`]), so columns never shift.
+//! The slot is [`SLOT_WIDTH`] cells for a logo and for the four known agents'
+//! two-letter labels ([`tde_core::agents::label`]), so columns never shift between
+//! them. A program tde has no label for keeps its whole name.
 //!
 //! Whether logos are drawn is decided once at startup ([`decide`]): `icons.agents`,
 //! then Rex (which does not render placeholders yet), then tmux's
@@ -144,7 +145,7 @@ impl Slots {
     }
 
     /// The agent's slot: two placeholder cells naming its logo, or its label in
-    /// `text` style. Always [`SLOT_WIDTH`] cells.
+    /// `text` style ([`SLOT_WIDTH`] cells, or an unknown program's whole name).
     pub fn spans(&self, program: &str, text: Style) -> Vec<Span<'static>> {
         match self.id(program) {
             Some(id) => placeholder_cells(id)
@@ -165,13 +166,16 @@ pub struct Env {
     pub rex: bool,
     /// tmux's `allow-passthrough` for this pane (`on`, `all`, `off`), when known.
     pub passthrough: Option<String>,
+    /// Inside tmux, the terminal of the client tmux draws to
+    /// (`#{client_termname}`, for example `xterm-ghostty`), when known.
+    pub client_term: Option<String>,
     /// Standard input and output are a terminal.
     pub tty: bool,
 }
 
 impl Env {
-    /// Read from the process environment. `passthrough` is left for the caller,
-    /// which asks tmux.
+    /// Read from the process environment. `passthrough` and `client_term` are
+    /// left for the caller, which asks tmux.
     pub fn from_process() -> Self {
         use std::io::IsTerminal as _;
         let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
@@ -179,6 +183,7 @@ impl Env {
             tmux: set("TMUX"),
             rex: set("REX_SESSION") || set("REX_CLIENT"),
             passthrough: None,
+            client_term: None,
             tty: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
         }
     }
@@ -288,11 +293,91 @@ pub fn decide_early(mode: AgentIconMode, env: &Env) -> Option<Decision> {
                 ));
             }
         }
+        // tmux answers the device attributes request that ends the probe itself, so
+        // inside tmux a terminal without kitty graphics would cost the whole timeout
+        // on every start. Ask only terminals known to draw them.
+        match env.client_term.as_deref().filter(|t| !t.is_empty()) {
+            Some(t) if kitty_terminal(t) => {}
+            Some(t) => {
+                return Some(Decision::text(format!(
+                    "tmux's client terminal {t} is not one known to draw kitty graphics ({})",
+                    KITTY_TERMINALS.join(", ")
+                )));
+            }
+            None => {
+                return Some(Decision::text(
+                    "inside tmux, and its client terminal could not be read",
+                ));
+            }
+        }
     }
     if !env.tty {
         return Some(Decision::text("not a terminal"));
     }
     None
+}
+
+/// Terminals known to implement kitty graphics with Unicode placeholders, matched
+/// as a part of tmux's `client_termname` (`xterm-ghostty`, `xterm-kitty`). Rex is
+/// left out until it renders placeholders. `icons.agents: image` skips the check.
+pub const KITTY_TERMINALS: [&str; 3] = ["ghostty", "kitty", "wezterm"];
+
+/// Whether a terminal name is one of [`KITTY_TERMINALS`].
+pub fn kitty_terminal(term: &str) -> bool {
+    let t = term.to_ascii_lowercase();
+    KITTY_TERMINALS.iter().any(|k| t.contains(k))
+}
+
+/// Swallows a graphics reply that arrived after the probe stopped waiting (a slow
+/// ssh link): the terminal input parser reads `ESC _ G ... ESC \` as Alt+`_`, the
+/// reply's characters, then Alt+`\`. Armed only after a probe timed out, so Alt+`_`
+/// is an ordinary key otherwise. A device attributes reply needs nothing: the input
+/// parser keeps it out of the key events.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LateReply {
+    armed: bool,
+    inside: bool,
+    eaten: usize,
+}
+
+impl LateReply {
+    /// The longest reply swallowed before giving the keys back.
+    const MAX: usize = 256;
+
+    /// A filter that swallows one late reply.
+    pub const fn armed() -> Self {
+        Self {
+            armed: true,
+            inside: false,
+            eaten: 0,
+        }
+    }
+
+    /// Whether the key (`c`, with or without Alt) is part of a late reply and must
+    /// not reach the portal.
+    pub fn swallow(&mut self, c: char, alt: bool) -> bool {
+        if !self.armed {
+            return false;
+        }
+        if !self.inside {
+            if alt && c == '_' {
+                self.inside = true;
+                self.eaten = 0;
+                return true;
+            }
+            return false;
+        }
+        if alt && c == '\\' {
+            // One reply per probe: disarm, so a later Alt+_ is a key again.
+            *self = Self::default();
+            return true;
+        }
+        self.eaten += 1;
+        if self.eaten > Self::MAX {
+            *self = Self::default();
+        }
+        true
+    }
 }
 
 /// The whole decision: [`decide_early`], else the query's reply (`probe` runs only

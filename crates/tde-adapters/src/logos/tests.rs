@@ -231,3 +231,39 @@ fn png_is_read_as_is_and_bad_files_are_errors() {
     touch(&p, b"<not svg");
     assert!(png_bytes(&svg, (8, 8), None).is_err());
 }
+
+#[test]
+fn logos_over_one_mib_are_refused() {
+    let dir = scratch("big");
+    let r = roots(&dir);
+    let cfg_path = dir.join("config.yaml");
+    let big = dir.join("big.png");
+    let mut bytes = PNG.to_vec();
+    bytes.resize(usize::try_from(MAX_LOGO_BYTES).expect("fits") + 1, 0);
+    touch(&big, &bytes);
+    let mut c = AgentsConfig::default();
+    c.claude.logo = Some("big.png".to_owned());
+    let e = find("claude", &c, &cfg_path, &r).expect_err("too big");
+    assert!(
+        matches!(e, LogoError::TooBig { len, .. } if len == MAX_LOGO_BYTES + 1),
+        "{e}"
+    );
+    assert!(
+        e.to_string().ends_with("over the 1 MiB limit for a logo"),
+        "{e}"
+    );
+    // Exactly the limit is fine, and png_bytes checks too (installs go through it).
+    bytes.truncate(usize::try_from(MAX_LOGO_BYTES).expect("fits"));
+    touch(&big, &bytes);
+    let l = find("claude", &c, &cfg_path, &r).expect("at the limit");
+    assert_eq!(
+        png_bytes(&l, (1, 1), None).map(|b| b.len()),
+        Ok(bytes.len())
+    );
+    bytes.push(0);
+    touch(&big, &bytes);
+    assert!(matches!(
+        png_bytes(&l, (1, 1), None),
+        Err(LogoError::TooBig { .. })
+    ));
+}

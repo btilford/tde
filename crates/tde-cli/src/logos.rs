@@ -10,26 +10,44 @@ use tde_core::Config;
 use tde_core::agents::{AGENTS, label};
 use tde_tui::graphics::{self, Decision, Env, Plan};
 
-/// The environment, with tmux's `allow-passthrough` for this pane read from tmux.
+/// The environment, with tmux's `allow-passthrough` for this pane and the
+/// terminal of its client read from tmux.
 pub fn env() -> Env {
     let mut env = Env::from_process();
-    if env.tmux {
-        env.passthrough = tmux_passthrough();
+    if env.tmux
+        && let Some((passthrough, client)) = tmux_pane()
+    {
+        env.passthrough = Some(passthrough);
+        env.client_term = (!client.is_empty()).then_some(client);
     }
     env
 }
 
-/// `allow-passthrough` as tmux reports it for this pane: `on`, `all` or `off`.
-/// Read only; tde never sets it.
-fn tmux_passthrough() -> Option<String> {
+/// `allow-passthrough` as tmux reports it for this pane (`on`, `all` or `off`),
+/// and `client_termname`, the terminal its client draws to. Read only (argv, no
+/// shell); tde never sets either.
+fn tmux_pane() -> Option<(String, String)> {
     let mut cmd = Command::new("tmux");
     cmd.args(["display-message", "-p"]);
     if let Some(pane) = std::env::var_os("TMUX_PANE").filter(|p| !p.is_empty()) {
         cmd.arg("-t").arg(pane);
     }
-    let out = cmd.arg("#{allow-passthrough}").output().ok()?;
-    let v = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    (out.status.success() && !v.is_empty()).then_some(v)
+    let out = cmd
+        .arg("#{allow-passthrough}\t#{client_termname}")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_pane(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// `on\txterm-ghostty\n` into its two fields.
+fn parse_pane(text: &str) -> Option<(String, String)> {
+    let line = text.lines().next()?;
+    let (pass, client) = line.split_once('\t').unwrap_or((line, ""));
+    let pass = pass.trim();
+    (!pass.is_empty()).then(|| (pass.to_owned(), client.trim().to_owned()))
 }
 
 /// The tde cache dir: `$XDG_CACHE_HOME/tde`, else the platform cache dir's.
@@ -88,7 +106,7 @@ fn decide(config: &Config, env: &Env) -> Decision {
         if tde_tui::run::raw_mode(true).is_err() {
             return graphics::Reply::None;
         }
-        let reply = graphics::term::probe(env.tmux);
+        let reply = graphics::term::probe(env.tmux).reply;
         let _ = tde_tui::run::raw_mode(false);
         reply
     })
@@ -108,6 +126,11 @@ pub fn report(config: &Config, config_path: &Path) -> String {
             out,
             "  tmux allow-passthrough: {}",
             env.passthrough.as_deref().unwrap_or("unknown")
+        );
+        let _ = writeln!(
+            out,
+            "  tmux client terminal: {}",
+            env.client_term.as_deref().unwrap_or("unknown")
         );
     }
     let _ = writeln!(
@@ -134,4 +157,25 @@ pub fn report(config: &Config, config_path: &Path) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_pane;
+
+    #[test]
+    fn the_pane_line_splits_into_passthrough_and_client_terminal() {
+        assert_eq!(
+            parse_pane("on\txterm-ghostty\n"),
+            Some(("on".to_owned(), "xterm-ghostty".to_owned()))
+        );
+        assert_eq!(
+            parse_pane("off\t\n"),
+            Some(("off".to_owned(), String::new())),
+            "a detached session has no client"
+        );
+        assert_eq!(parse_pane("all"), Some(("all".to_owned(), String::new())));
+        assert_eq!(parse_pane(""), None);
+        assert_eq!(parse_pane("\txterm-kitty\n"), None);
+    }
 }

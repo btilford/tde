@@ -447,6 +447,7 @@ fn a_stale_copy_is_marked_and_r_asks_for_a_refresh() {
     s.key(Key::Char('r'));
     assert!(s.take_refresh());
     assert!(!s.take_refresh(), "taken once");
+}
 
 #[test]
 fn the_agents_tab_draws_each_agent_in_the_two_cell_slot() {

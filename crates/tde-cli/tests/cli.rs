@@ -2683,6 +2683,7 @@ fn the_markdown_example_is_a_working_source() {
     );
     let o = t.tde(&["ticket", "show", "NOPE-1"]);
     assert!(stderr(&o).contains("no note for NOPE-1"), "{}", stderr(&o));
+}
 
 /// `tde doctor` with the invented fixture logos, no terminal and no multiplexer.
 fn doctor(dir: &std::path::Path, config: &str, env: &[(&str, &str)]) -> String {

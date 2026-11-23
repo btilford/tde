@@ -103,22 +103,25 @@ fn plan_ids_are_unique_even_for_one_logo_used_twice() {
 }
 
 #[test]
-fn the_slot_is_always_two_cells_wide() {
+fn the_slot_is_two_cells_for_logos_and_known_agents() {
     let slots = Slots::new(vec![("claude".to_owned(), 0x0100_0001)]);
     let muted = Style::new().fg(TuiColor::DarkGray);
-    for program in [
-        "claude",
-        "hermes",
-        "opencode",
-        "pi",
-        "x",
-        "",
-        "something-else",
-    ] {
-        let spans = slots.spans(program, muted);
-        let w: usize = spans.iter().map(|s| s.content.width()).sum();
-        assert_eq!(w, 2, "{program:?}: {spans:?}");
+    let w = |program: &str| -> usize {
+        slots
+            .spans(program, muted)
+            .iter()
+            .map(|s| s.content.width())
+            .sum()
+    };
+    for program in ["claude", "hermes", "opencode", "pi", ""] {
+        assert_eq!(w(program), 2, "{program:?}");
     }
+    // Other programs keep their whole name: two letters cannot tell them apart.
+    assert_eq!(w("codex"), 5);
+    assert_eq!(
+        slots.spans("copilot", muted),
+        vec![Span::styled("copilot", muted)]
+    );
     let img = slots.spans("claude", muted);
     assert_eq!(img.len(), 2);
     assert!(img.iter().all(|s| s.style.fg == Some(TuiColor::Indexed(1))));
@@ -167,6 +170,7 @@ fn env(tmux: bool, rex: bool, passthrough: Option<&str>) -> Env {
         tmux,
         rex,
         passthrough: passthrough.map(str::to_owned),
+        client_term: tmux.then(|| "xterm-ghostty".to_owned()),
         tty: true,
     }
 }
@@ -228,4 +232,80 @@ fn each_fallback_reason() {
             "the terminal answered the kitty graphics query through tmux"
         )
     );
+}
+
+#[test]
+fn inside_tmux_only_known_kitty_terminals_are_asked() {
+    use AgentIconMode::{Auto, Image};
+    let never = || -> Reply { panic!("the query must not run") };
+    let mut e = env(true, false, Some("on"));
+    for t in ["xterm-ghostty", "xterm-kitty", "wezterm", "XTERM-KITTY"] {
+        assert!(kitty_terminal(t), "{t}");
+    }
+    for t in ["xterm-256color", "alacritty", "tmux-256color", "rex", ""] {
+        assert!(!kitty_terminal(t), "{t}");
+    }
+    e.client_term = Some("xterm-256color".to_owned());
+    let d = decide(Auto, &e, never);
+    assert!(!d.image);
+    assert_eq!(
+        d.reason,
+        "tmux's client terminal xterm-256color is not one known to draw kitty graphics (ghostty, kitty, wezterm)"
+    );
+    e.client_term = None;
+    let d = decide(Auto, &e, never);
+    assert!(
+        !d.image && d.reason.contains("client terminal could not be read"),
+        "{}",
+        d.reason
+    );
+    e.client_term = Some(String::new());
+    assert!(decide(Auto, &e, never).reason.contains("could not be read"));
+    assert!(decide(Image, &e, never).image, "image skips the check");
+    // Outside tmux the terminal answers the device attributes itself: it is asked.
+    let mut plain = env(false, false, None);
+    plain.client_term = Some("xterm-256color".to_owned());
+    assert!(decide(Auto, &plain, || Reply::Ok).image);
+}
+
+/// Keys as the terminal input parser makes them from bytes: `ESC x` is Alt+x.
+fn keys(bytes: &str) -> Vec<(char, bool)> {
+    let mut out = Vec::new();
+    let mut it = bytes.chars();
+    while let Some(c) = it.next() {
+        if c == '\x1b' {
+            if let Some(n) = it.next() {
+                out.push((n, true));
+            }
+        } else {
+            out.push((c, false));
+        }
+    }
+    out
+}
+
+fn through(f: &mut LateReply, bytes: &str) -> String {
+    keys(bytes)
+        .into_iter()
+        .filter(|(c, alt)| !f.swallow(*c, *alt))
+        .map(|(c, alt)| if alt { format!("M-{c}") } else { c.to_string() })
+        .collect()
+}
+
+#[test]
+fn a_late_reply_is_swallowed_and_other_keys_pass() {
+    let mut f = LateReply::armed();
+    assert_eq!(through(&mut f, "jk\x1b_Gi=31;OK\x1b\\jq"), "jkjq");
+    // Disarmed after one reply: Alt+_ is a key again.
+    assert_eq!(through(&mut f, "\x1b_x"), "M-_x");
+    // An error reply too.
+    let mut f = LateReply::armed();
+    assert_eq!(through(&mut f, "\x1b_Gi=31;ENOTSUPPORTED:x\x1b\\/"), "/");
+    // Not armed (the probe answered in time, or never ran): nothing is swallowed.
+    let mut f = LateReply::default();
+    assert_eq!(through(&mut f, "\x1b_Gi=31;OK\x1b\\"), "M-_Gi=31;OKM-\\");
+    // A reply that never ends gives the keys back after a bound.
+    let mut f = LateReply::armed();
+    let long = format!("\x1b_{}", "a".repeat(300));
+    assert_eq!(through(&mut f, &long), "a".repeat(300 - 257));
 }

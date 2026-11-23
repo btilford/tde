@@ -1,7 +1,13 @@
 //! The terminal side of the graphics probe: write the query, read the answer.
 //! Needs raw mode (no echo, no line buffering); [`mod@crate::run`] and `tde doctor` set it.
+//!
+//! The probe reads standard input itself, before the event loop starts, so bytes
+//! typed while it waits (at most [`TIMEOUT`], and only when the query runs) are read
+//! with the reply and dropped: they cannot be handed back to the terminal's input
+//! queue. A reply that comes after the timeout reaches the event loop as keys;
+//! [`super::LateReply`] swallows those.
 
-use std::io::{self, Write as _};
+use std::io::{self, Write};
 use std::time::Duration;
 
 use super::{Reply, query};
@@ -10,18 +16,30 @@ use super::{Reply, query};
 /// terminals answer in a few milliseconds; ssh and tmux add a little.
 pub const TIMEOUT: Duration = Duration::from_millis(400);
 
+/// What the probe got, and whether it gave up waiting (a reply may still come).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    /// The answer.
+    pub reply: Reply,
+    /// The wait ended at [`TIMEOUT`], not at a complete reply.
+    pub timed_out: bool,
+}
+
 /// Send the query (through tmux passthrough when `tmux`) and read the reply from
 /// standard input until the device attributes reply or [`TIMEOUT`].
-pub fn probe(tmux: bool) -> Reply {
+pub fn probe(tmux: bool) -> Probe {
     let mut out = io::stdout();
     if out.write_all(query(tmux).as_bytes()).is_err() || out.flush().is_err() {
-        return Reply::None;
+        return Probe {
+            reply: Reply::None,
+            timed_out: false,
+        };
     }
     read_reply(TIMEOUT)
 }
 
 #[cfg(unix)]
-fn read_reply(timeout: Duration) -> Reply {
+fn read_reply(timeout: Duration) -> Probe {
     use std::os::fd::AsFd as _;
     use std::time::Instant;
 
@@ -34,12 +52,20 @@ fn read_reply(timeout: Duration) -> Reply {
     let start = Instant::now();
     let mut got = Vec::new();
     let mut buf = [0u8; 256];
+    let done = |reply| Probe {
+        reply,
+        timed_out: false,
+    };
+    let gave_up = |got: &[u8]| Probe {
+        reply: final_reply(got),
+        timed_out: true,
+    };
     loop {
         if let Some(r) = parse_reply(&got) {
-            return r;
+            return done(r);
         }
         let Some(left) = timeout.checked_sub(start.elapsed()) else {
-            return final_reply(&got);
+            return gave_up(&got);
         };
         let wait = Timespec::try_from(left).unwrap_or(Timespec {
             tv_sec: 0,
@@ -47,21 +73,64 @@ fn read_reply(timeout: Duration) -> Reply {
         });
         let mut fds = [PollFd::new(&fd, PollFlags::IN)];
         match poll(&mut fds, Some(&wait)) {
-            Ok(0) => return final_reply(&got),
+            Ok(0) => return gave_up(&got),
             Ok(_) => match rustix::io::read(fd, &mut buf) {
-                Ok(0) | Err(_) => return final_reply(&got),
+                Ok(0) | Err(_) => return done(final_reply(&got)),
                 Ok(n) => got.extend_from_slice(&buf[..n]),
             },
             Err(rustix::io::Errno::INTR) => {}
-            Err(_) => return final_reply(&got),
+            Err(_) => return done(final_reply(&got)),
         }
     }
 }
 
 #[cfg(not(unix))]
-fn read_reply(_: Duration) -> Reply {
+fn read_reply(_: Duration) -> Probe {
     // No non-blocking read of the console without unsafe code: assume no reply.
-    Reply::None
+    Probe {
+        reply: Reply::None,
+        timed_out: false,
+    }
+}
+
+/// The upload sequence, kept to send again: after `$EDITOR` gives the terminal
+/// back (the alternate screen is re-entered, and kitty and Ghostty drop the images
+/// that belonged to it), when focus comes back, and on a resize (a tmux client
+/// re-attaching from another terminal). Same ids, so the rows need no redraw logic.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Uploads {
+    seq: String,
+}
+
+impl Uploads {
+    /// Keep `seq` to re-send.
+    pub fn new(seq: String) -> Self {
+        Self { seq }
+    }
+
+    /// Send the uploads to `out`.
+    pub fn send(&self, out: &mut impl Write) -> io::Result<()> {
+        if self.seq.is_empty() {
+            return Ok(());
+        }
+        out.write_all(self.seq.as_bytes())?;
+        out.flush()
+    }
+
+    /// Send them again if `event` can mean the terminal lost them: focus gained or
+    /// a resize. Whether it did.
+    pub fn on_event(
+        &self,
+        event: &ratatui::crossterm::event::Event,
+        out: &mut impl Write,
+    ) -> io::Result<bool> {
+        use ratatui::crossterm::event::Event;
+        if matches!(event, Event::FocusGained | Event::Resize(..)) && !self.seq.is_empty() {
+            self.send(out)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
 }
 
 /// The slot's size in pixels: two cells by one, from the terminal's reported
@@ -80,4 +149,41 @@ pub fn slot_pixels() -> (u32, u32) {
         })
         .filter(|(w, h)| *w > 0 && *h > 0)
         .unwrap_or((32, 32))
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+    use super::*;
+
+    #[test]
+    fn uploads_are_sent_again_on_focus_and_resize_only() {
+        let u = Uploads::new("\x1b_Ga=T;X\x1b\\".to_owned());
+        let mut out = Vec::new();
+        u.send(&mut out).expect("send");
+        assert_eq!(out, b"\x1b_Ga=T;X\x1b\\");
+        for (event, again) in [
+            (Event::FocusGained, true),
+            (Event::Resize(80, 24), true),
+            (Event::FocusLost, false),
+            (
+                Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)),
+                false,
+            ),
+        ] {
+            let mut out = Vec::new();
+            assert_eq!(
+                u.on_event(&event, &mut out).expect("event"),
+                again,
+                "{event:?}"
+            );
+            let want: &[u8] = if again { b"\x1b_Ga=T;X\x1b\\" } else { b"" };
+            assert_eq!(out, want, "{event:?}");
+        }
+        let none = Uploads::default();
+        let mut out = Vec::new();
+        assert!(!none.on_event(&Event::FocusGained, &mut out).expect("event"));
+        assert!(out.is_empty());
+    }
 }

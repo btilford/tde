@@ -6,8 +6,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, MouseButton, MouseEventKind,
+    self, DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture, Event,
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
@@ -16,6 +16,8 @@ use tde_core::{Check, Graph, ItemId, MuxActions, Target, WorkItemSource};
 
 use crate::context::{PaneKey, Sidebar};
 use crate::context_view::render_context;
+use crate::graphics::LateReply;
+use crate::graphics::term::Uploads;
 use crate::keys::Key;
 use crate::portal::{Outcome, Portal, Request};
 use crate::view::{Look, render};
@@ -236,6 +238,8 @@ fn resume(mouse: bool) -> io::Result<()> {
 }
 
 fn stop(mouse: bool) -> io::Result<()> {
+    // Turned on only when logos are drawn; turning it off is harmless otherwise.
+    let _ = execute!(io::stdout(), DisableFocusChange);
     if mouse {
         execute!(io::stdout(), DisableMouseCapture)?;
     }
@@ -251,8 +255,9 @@ pub fn run(
     opts: Options,
 ) -> io::Result<Exit> {
     let mut terminal = start(opts.mouse)?;
-    let active = logos(look);
-    let look = active.as_ref().unwrap_or(look);
+    let mut active = logos(look);
+    let logo_look = active.look.take();
+    let look = logo_look.as_ref().unwrap_or(look);
     let mut last_click: Option<(u16, u16, Instant)> = None;
     let result = (|| -> io::Result<Exit> {
         loop {
@@ -266,7 +271,10 @@ pub fn run(
             if portal.preview_busy() && !event::poll(Duration::from_millis(60))? {
                 continue;
             }
-            let outcome = match event::read()? {
+            let ev = event::read()?;
+            active.uploads.on_event(&ev, &mut io::stdout())?;
+            let outcome = match ev {
+                Event::Key(k) if late_key(&mut active.late, &k) => Outcome::Continue,
                 Event::Key(k) if k.kind == KeyEventKind::Press => portal.handle(decode(k)),
                 Event::Mouse(m) if opts.mouse => match m.kind {
                     MouseEventKind::Down(MouseButton::Left) => {
@@ -297,6 +305,9 @@ pub fn run(
                     if matches!(req, Request::Edit(_)) && !opts.fake {
                         // The editor had the terminal; take it back.
                         resume(opts.mouse)?;
+                        // Back on a fresh alternate screen: kitty and Ghostty drop
+                        // the images of the old one.
+                        active.uploads.send(&mut io::stdout())?;
                         terminal.clear()?;
                     }
                     if done.close && done.result.is_ok() {
@@ -380,8 +391,9 @@ pub fn run_context(
     follow: bool,
 ) -> io::Result<()> {
     let mut terminal = start(false)?;
-    let active = logos(look);
-    let look = active.as_ref().unwrap_or(look);
+    let mut active = logos(look);
+    let logo_look = active.look.take();
+    let look = logo_look.as_ref().unwrap_or(look);
     let mut shown = first;
     show(&mut sidebar, feed, shown.as_ref(), false);
     let mut reloaded = Instant::now();
@@ -392,7 +404,10 @@ pub fn run_context(
                 render_context(&sidebar, look, area, f.buffer_mut());
             })?;
             if event::poll(TICK)? {
-                if let Event::Key(k) = event::read()?
+                let ev = event::read()?;
+                active.uploads.on_event(&ev, &mut io::stdout())?;
+                if let Event::Key(k) = ev
+                    && !late_key(&mut active.late, &k)
                     && k.kind == KeyEventKind::Press
                 {
                     sidebar.key(decode(k));
@@ -427,27 +442,56 @@ pub fn run_context(
     result
 }
 
-/// Decide whether agent logos are drawn and, if so, upload each one, once. Runs in
-/// raw mode, before the first frame. `None` keeps `look` (text labels, or logos
-/// already set with [`Look::with_slots`]).
-fn logos(look: &Look) -> Option<Look> {
-    let plan = look.logos.as_ref()?;
-    if plan.logos.is_empty() {
-        return None;
-    }
+/// What [`logos`] leaves the event loop: the look to draw with, the uploads to
+/// send again when the terminal may have dropped them, and the filter for a
+/// graphics reply that comes after the probe gave up.
+struct Active {
+    look: Option<Look>,
+    uploads: Uploads,
+    late: LateReply,
+}
+
+/// Decide whether agent logos are drawn and, if so, upload each one. Runs in raw
+/// mode, before the first frame. `look: None` keeps the caller's look (text labels,
+/// or logos already set with [`Look::with_slots`]).
+fn logos(look: &Look) -> Active {
+    let mut active = Active {
+        look: None,
+        uploads: Uploads::default(),
+        late: LateReply::default(),
+    };
+    let Some(plan) = look.logos.as_ref().filter(|p| !p.logos.is_empty()) else {
+        return active;
+    };
     let decision = crate::graphics::decide(plan.mode, &plan.env, || {
-        crate::graphics::term::probe(plan.env.tmux)
+        let p = crate::graphics::term::probe(plan.env.tmux);
+        if p.timed_out {
+            active.late = LateReply::armed();
+        }
+        p.reply
     });
     if !decision.image {
-        return None;
+        return active;
     }
     let (seq, slots) = plan.uploads();
-    let mut out = io::stdout();
+    let uploads = Uploads::new(seq);
     // A failed upload draws empty cells, never garbage: the labels are safer.
-    if out.write_all(seq.as_bytes()).is_err() || out.flush().is_err() {
-        return None;
+    if uploads.send(&mut io::stdout()).is_err() {
+        return active;
     }
-    Some(look.clone().with_slots(slots))
+    // Focus reports let a tmux client that re-attaches get the images again.
+    let _ = execute!(io::stdout(), EnableFocusChange);
+    active.look = Some(look.clone().with_slots(slots));
+    active.uploads = uploads;
+    active
+}
+
+/// Whether a key is part of a late graphics reply, which must not reach a surface.
+fn late_key(late: &mut LateReply, k: &KeyEvent) -> bool {
+    match k.code {
+        KeyCode::Char(c) => late.swallow(c, k.modifiers.contains(KeyModifiers::ALT)),
+        _ => false,
+    }
 }
 
 /// Turn the terminal's raw mode on or off, for a probe outside the portal

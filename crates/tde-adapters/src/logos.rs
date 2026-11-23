@@ -92,6 +92,11 @@ impl Format {
     }
 }
 
+/// The largest logo file tde reads: 1 MiB. A logo fills two cells; a file this big
+/// is almost certainly the wrong file, and it would be base64-encoded through tmux
+/// on every start.
+pub const MAX_LOGO_BYTES: u64 = 1 << 20;
+
 /// Where a logo came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
@@ -136,6 +141,14 @@ pub enum LogoError {
         /// The configured path, resolved.
         path: PathBuf,
     },
+    /// The file is over [`MAX_LOGO_BYTES`].
+    #[error("{}: {len} bytes, over the 1 MiB limit for a logo", path.display())]
+    TooBig {
+        /// The file.
+        path: PathBuf,
+        /// Its size.
+        len: u64,
+    },
     /// The image could not be read or rasterized.
     #[error("{}: {message}", path.display())]
     Bad {
@@ -167,6 +180,7 @@ pub fn find(
                 path,
             });
         }
+        check_size(&path)?;
         return Ok(Logo {
             agent: agent.to_owned(),
             path,
@@ -184,6 +198,17 @@ pub fn find(
             })
         })
         .ok_or_else(|| LogoError::NotFound(agent.to_owned()))
+}
+
+/// [`LogoError::TooBig`] for a file over [`MAX_LOGO_BYTES`].
+fn check_size(path: &Path) -> Result<(), LogoError> {
+    match fs::metadata(path) {
+        Ok(m) if m.len() > MAX_LOGO_BYTES => Err(LogoError::TooBig {
+            path: path.to_owned(),
+            len: m.len(),
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// The icon-theme names an agent's desktop app or package installs its icon under.
@@ -356,6 +381,7 @@ pub fn png_bytes(
         path: logo.path.clone(),
         message,
     };
+    check_size(&logo.path)?;
     match logo.format {
         Format::Png => {
             let bytes = fs::read(&logo.path).map_err(|e| bad(e.to_string()))?;
