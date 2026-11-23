@@ -3,6 +3,7 @@
 //! The subcommand tree is fixed here so later stories fill commands in rather than
 //! reshaping the CLI. Commands that have no story yet say so and exit non-zero.
 
+mod bookmark;
 mod context;
 mod conversation;
 mod hook;
@@ -26,7 +27,7 @@ use tde_adapters::{Adapter, AdapterError, Fake, LocalHost, SystemRunner};
 use tde_core::config::resolve_config_path;
 use tde_core::theme::Layer;
 use tde_core::{
-    Config, Detail, EntityKind, Graph, IconSet, Item, ItemId, MuxActions, Palette, Profile,
+    Config, Detail, EntityKind, Graph, IconSet, Item, ItemId, Marks, MuxActions, Palette, Profile,
     ProfileFilter, State, Target, Theme, ViewLayout, ViewMode, ViewStart,
 };
 use tde_proto::Snapshot;
@@ -67,8 +68,12 @@ enum Command {
     Shell(ShellCommand),
     /// Manage remote hosts.
     Host,
-    /// Manage bookmarks.
-    Bookmark,
+    /// Bookmarks as vim marks.
+    #[command(subcommand)]
+    Bookmark(bookmark::BookmarkCommand),
+    /// Switch to the bookmark on a mark letter without opening the portal, for
+    /// `prefix '` (see `tde keys export`).
+    Jump(bookmark::JumpArgs),
     /// Show key bindings and check them for collisions.
     Keys(KeysArgs),
     /// Show the theme, or lint it with --check.
@@ -405,7 +410,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Host => not_implemented("host"),
-        Command::Bookmark => not_implemented("bookmark"),
+        Command::Bookmark(ref cmd) => bookmark::run(cmd, &Config::load_from(&config_path()?)?),
+        Command::Jump(ref args) => bookmark::jump(&Config::load_from(&config_path()?)?, args),
         Command::Keys(ref args) => keys(&config_path()?, args),
         Command::Snapshot(ref args) => snapshot(&config_path()?, args),
         Command::Theme(ref args) => theme(&config_path()?, args),
@@ -540,6 +546,19 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
             .with_current(current.clone())
             .on_launch(conversation::record_launch)
     });
+    // Bookmarks: the sample data carries its own; on this machine they are the
+    // config's plus the state file's, written back by the portal.
+    let (marks, marks_path, notices, items) = if args.fake {
+        (Marks::from_items(&items), None, Vec::new(), items)
+    } else {
+        let (mut marks, notices) = bookmark::load(&config)?;
+        marks.resolve(&items);
+        let host = LocalHost::new(SystemRunner, Profile::Personal).host_id()?;
+        let mut items = items;
+        let made = marks.items(&items, &host);
+        items.extend(made);
+        (marks, Some(bookmark::state_path()?), notices, items)
+    };
     let graph = Graph::build(items)?.view(filter);
     let keymap = Keymap::from_config(&config.keys)
         .with_context(|| format!("{}: keys", config_path.display()))?;
@@ -558,6 +577,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         .with_viewed(viewed)
         .with_mode(tui_mode(view.mode))
         .with_bookmarks_pane(view.pane())
+        .with_marks(marks, marks_path, &notices)
         .with_keymap(keymap)
         .with_multi(args.multi)
         .with_mux_keys(mux.keys());
@@ -614,14 +634,33 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
         if let Some(dup) = bindfiles::duplicate_bind(&launch, &views) {
             anyhow::bail!("{}: {dup}", config_path.display());
         }
+        let jump = config
+            .keys
+            .jump
+            .iter()
+            .map(|k| parse_keys(k).with_context(|| format!("keys.jump: {k}")))
+            .collect::<Result<Vec<_>>>()?;
+        // A key that opens the portal and starts a jump cannot do both.
+        if let Some(j) = jump
+            .iter()
+            .find(|j| launch.contains(j) || views.iter().any(|(_, k)| k == *j))
+        {
+            anyhow::bail!(
+                "{}: keys.jump: {} is also bound to open the portal",
+                config_path.display(),
+                tde_tui::keys::format_keys(j)
+            );
+        }
         emit(&match mux {
             MuxArg::Tmux => {
                 bindfiles::export_tmux(&launch).context("keys.launch")?
                     + &bindfiles::export_tmux_views(&views).context("views.<name>.key")?
+                    + &bindfiles::export_tmux_jump(&jump).context("keys.jump")?
             }
             MuxArg::Rex => {
                 bindfiles::export_rex(keymap.prefix(), &launch)
                     + &bindfiles::export_rex_views(keymap.prefix(), &views)
+                    + &bindfiles::export_rex_jump(keymap.prefix(), &jump)
             }
         })?;
         return Ok(ExitCode::SUCCESS);

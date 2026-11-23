@@ -95,6 +95,11 @@ impl Look {
         style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
     }
 
+    /// A bookmark's mark letter: the `mark` token, bold, yellow by default.
+    pub(crate) fn mark(&self) -> Style {
+        Self::fg(self.theme.mark).add_modifier(Modifier::BOLD)
+    }
+
     pub(crate) fn accent(&self) -> Style {
         Self::fg(self.theme.accent)
     }
@@ -840,7 +845,7 @@ fn bookmarks_panel(portal: &Portal, look: &Look) -> Panel {
     for e in marked {
         let key = e.mark.map_or_else(|| "  ".to_owned(), |c| format!("'{c}"));
         p.lines.push(vec![
-            Span::styled(format!("{key} "), look.accent()),
+            Span::styled(format!("{key} "), look.mark()),
             Span::styled(look.icons.kind(e.kind).to_owned(), look.accent()),
             Span::raw(format!(" {}", e.name)),
         ]);
@@ -1158,7 +1163,7 @@ fn lead(e: &Entry, matches: &[usize], sel: Sel, look: &Look) -> Vec<Span<'static
     let dim = e.cached();
     let mut out = vec![bar(sel, look)];
     out.push(match e.mark {
-        Some(k) => Span::styled(k.to_string(), look.accent().add_modifier(Modifier::BOLD)),
+        Some(k) => Span::styled(k.to_string(), look.mark()),
         None => Span::raw(" "),
     });
     out.push(gap(sel, look));

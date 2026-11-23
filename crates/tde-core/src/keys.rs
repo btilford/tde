@@ -43,6 +43,10 @@ pub struct KeysConfig {
     /// Keys after the prefix that open the portal, for `tde keys export`
     /// (decision 27). Default `C-s` and `S`.
     pub launch: Vec<String>,
+    /// Keys after the prefix that start a jump to a bookmark: the prefix, one of
+    /// these, then a mark letter, for `tde keys export` (decision 33). Default `'`;
+    /// empty prints no jump lines.
+    pub jump: Vec<String>,
     /// Rex's `keys.lua`, for `tde keys --check`. Relative to the config file's
     /// directory; `~` is the home directory. Read only.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,6 +64,7 @@ impl Default for KeysConfig {
             normal: BTreeMap::new(),
             insert: BTreeMap::new(),
             launch: vec!["C-s".to_owned(), "S".to_owned()],
+            jump: vec!["'".to_owned()],
             rex: None,
             tmux: None,
         }

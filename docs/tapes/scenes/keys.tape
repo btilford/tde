@@ -42,3 +42,11 @@ Shot portal-multi-select
 Escape
 Type ":mode projects"
 Shot portal-command-line
+
+# b bookmarks the row on the next free letter; the letter shows in yellow on the row
+# and in the bookmarks pane, and the bar says which one it took.
+@scene marked sizes=120,50
+Escape
+Type "G"
+Type "b"
+Shot portal-marked

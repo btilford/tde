@@ -519,3 +519,92 @@ fn a_selection_closes_the_portal() {
         Outcome::Run(Request::Switch(_))
     ));
 }
+
+fn scratch_state(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("tde-portal-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir.join("bookmarks.yaml")
+}
+
+#[test]
+fn a_bookmark_made_in_the_portal_is_saved_and_survives_a_restart() {
+    let path = scratch_state("saved");
+    let mut p = portal().with_marks(Marks::default(), Some(path.clone()), &[]);
+    p.handle(Key::Esc);
+    p.handle(Key::Char('G'));
+    let name = cursor_name(&p);
+    // The sample data's own marks are not carried: this portal started with none.
+    p.handle(Key::Char('m'));
+    p.handle(Key::Char('q'));
+    let (back, notices) = Marks::load(&[], &path).expect("state file");
+    assert!(notices.is_empty());
+    let saved = back.holder('q').expect("a bookmark on 'q");
+    assert_eq!(saved.name, name);
+    // The same bookmark, a new portal: the row carries the letter again.
+    let mut again = portal().with_marks(back, Some(path.clone()), &[]);
+    again.handle(Key::Esc);
+    assert!(
+        again
+            .visible()
+            .any(|e| e.name == name && e.mark == Some('q'))
+    );
+    // `b` on a bookmarked row takes it off and rewrites the file.
+    // Bookmarked rows rank first, so the only one is on top.
+    again.handle(Key::Char('g'));
+    again.handle(Key::Char('g'));
+    assert_eq!(cursor_name(&again), name);
+    again.handle(Key::Char('b'));
+    let (gone, _) = Marks::load(&[], &path).expect("state file");
+    assert!(gone.holder('q').is_none());
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+#[test]
+fn a_letter_set_in_config_is_refused_and_its_row_cannot_be_unbookmarked() {
+    let cfg = [tde_core::BookmarkDef {
+        name: "x".to_owned(),
+        target: "no:such:item".to_owned(),
+        key: Some('k'),
+    }];
+    let mut p = portal().with_marks(Marks::from_config(&cfg), None, &[]);
+    p.handle(Key::Esc);
+    p.handle(Key::Char('m'));
+    p.handle(Key::Char('k'));
+    assert!(
+        p.flash().is_some_and(|f| f.contains("set in the config")),
+        "{:?}",
+        p.flash()
+    );
+    assert!(p.visible().all(|e| e.mark != Some('k')));
+}
+
+#[test]
+fn a_notice_from_loading_shows_on_the_first_screen_and_goes_on_a_key() {
+    let notices = ["'a now belongs to another bookmark: api moved to 'b".to_owned()];
+    let mut p = portal().with_marks(Marks::default(), None, &notices);
+    assert_eq!(p.flash(), Some(notices[0].as_str()));
+    p.handle(Key::Esc);
+    assert_eq!(p.flash(), None);
+}
+
+#[test]
+fn jumping_to_a_bookmark_whose_target_is_gone_says_so() {
+    let (marks, _) = Marks::new(
+        &[],
+        vec![tde_core::StateMark {
+            name: "old-session".to_owned(),
+            target: "session:host-a:tmux/$99".to_owned(),
+            key: Some('o'),
+            auto: false,
+        }],
+    );
+    let mut p = portal().with_marks(marks, None, &[]);
+    p.handle(Key::Esc);
+    p.handle(Key::Char('\''));
+    assert_eq!(p.handle(Key::Char('o')), Outcome::Continue);
+    assert!(
+        p.flash().is_some_and(|f| f.contains("old-session")),
+        "{:?}",
+        p.flash()
+    );
+}

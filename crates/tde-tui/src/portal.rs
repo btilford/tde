@@ -12,9 +12,10 @@
 //! the caller reports back with [`Portal::finish`].
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use ratatui::layout::Rect;
-use tde_core::{BookmarksPane, ItemId, MuxKey, Target};
+use tde_core::{BookmarksPane, ItemId, Marks, MuxKey, Target};
 
 use crate::entry::{Entries, Entry, RowKind};
 use crate::keys::{Action, Context, Group, Key, Keymap, Lookup, format_keys};
@@ -241,6 +242,8 @@ pub struct Portal {
     multi: bool,
     mux_keys: Vec<MuxKey>,
     pane: BookmarksPane,
+    marks: Marks,
+    marks_path: Option<PathBuf>,
     pub(crate) hits: Vec<(Rect, Hit)>,
 }
 
@@ -249,6 +252,22 @@ pub trait FrecencyDebug: Frecency + std::fmt::Debug {}
 impl<T: Frecency + std::fmt::Debug> FrecencyDebug for T {}
 
 const PAGE: usize = 10;
+
+/// The bookmarks the rows already carry, for a portal given no [`Marks`] of its own.
+fn marks_of(entries: &Entries) -> Marks {
+    let state = entries
+        .rows
+        .iter()
+        .filter(|e| e.pinned)
+        .map(|e| tde_core::StateMark {
+            name: e.name.clone(),
+            target: e.id.to_string(),
+            key: e.mark,
+            auto: false,
+        })
+        .collect();
+    Marks::new(&[], state).0
+}
 
 fn target(e: &Entry) -> Target {
     Target {
@@ -296,6 +315,7 @@ impl Portal {
     /// bookmarks pane ([`Portal::with_bookmarks_pane`] turns it on).
     pub fn new(entries: Entries, now: i64) -> Self {
         let mut p = Self {
+            marks: marks_of(&entries),
             entries,
             mode: Mode::All,
             input: InputMode::Insert,
@@ -319,6 +339,7 @@ impl Portal {
             multi: false,
             mux_keys: Vec::new(),
             pane: BookmarksPane::Hide,
+            marks_path: None,
             hits: Vec::new(),
         };
         p.refresh();
@@ -370,6 +391,20 @@ impl Portal {
     #[must_use]
     pub const fn with_bookmarks_pane(mut self, pane: BookmarksPane) -> Self {
         self.pane = pane;
+        self
+    }
+
+    /// With these bookmarks. A bookmark made or removed in the portal is written to
+    /// `path`, the per-machine state file; `None` keeps them in memory (`--fake`).
+    /// `notices` (a mark that moved because config took its letter) show once, on the
+    /// first screen.
+    #[must_use]
+    pub fn with_marks(mut self, marks: Marks, path: Option<PathBuf>, notices: &[String]) -> Self {
+        self.marks = marks;
+        self.marks_path = path;
+        self.flash = (!notices.is_empty()).then(|| notices.join("; "));
+        self.apply_marks();
+        self.refresh();
         self
     }
 
@@ -570,20 +605,42 @@ impl Portal {
         Outcome::Continue
     }
 
-    /// The next free bookmark letter for `name` (decision 33): its first letter if
-    /// free, else the next free a-z, then A-Z.
-    fn free_letter(&self, name: &str) -> Option<char> {
-        let taken: HashSet<char> = self.entries.rows.iter().filter_map(|e| e.mark).collect();
-        let first = name
-            .chars()
-            .next()
-            .map(|c| c.to_ascii_lowercase())
-            .filter(char::is_ascii_lowercase);
-        first
-            .into_iter()
-            .chain('a'..='z')
-            .chain('A'..='Z')
-            .find(|c| !taken.contains(c))
+    /// The item a row's bookmark points at: the row's own id, or for a bookmark
+    /// that has a row of its own, the item the bookmark names.
+    fn mark_target(&self, e: &Entry) -> String {
+        if e.row == RowKind::Bookmark
+            && let Some(m) = e.mark.and_then(|c| self.marks.holder(c))
+        {
+            return m.target;
+        }
+        e.id.to_string()
+    }
+
+    /// Bring the rows' marks in line with `self.marks` after a change.
+    fn apply_marks(&mut self) {
+        for e in &mut self.entries.rows {
+            if e.row == RowKind::Bookmark {
+                continue;
+            }
+            let m = self.marks.for_target(e.id.as_str());
+            e.pinned = m.is_some();
+            e.mark = m.and_then(|m| m.key);
+        }
+        // A bookmark row of its own goes when its bookmark does.
+        let marks = &self.marks;
+        self.entries.rows.retain(|e| {
+            e.row != RowKind::Bookmark || e.mark.is_some_and(|c| marks.holder(c).is_some())
+        });
+        self.entries.has_bookmarks = !self.marks.all().is_empty();
+    }
+
+    /// Write the state file, when there is one. A failure is shown, not fatal.
+    fn save_marks(&mut self) -> Option<String> {
+        let path = self.marks_path.as_ref()?;
+        self.marks
+            .save(path)
+            .err()
+            .map(|e| format!("bookmark not saved: {e}"))
     }
 
     fn bookmark(&mut self, letter: Option<char>) {
@@ -591,44 +648,48 @@ impl Portal {
             return;
         };
         let name = self.entries.rows[i].name.clone();
-        let letter = match letter {
-            Some(c) => {
-                for e in &mut self.entries.rows {
-                    if e.mark == Some(c) {
-                        e.mark = None;
-                    }
-                }
-                Some(c)
-            }
-            None if self.entries.rows[i].pinned => {
-                let e = &mut self.entries.rows[i];
-                e.pinned = false;
-                e.mark = None;
+        let target = self.mark_target(&self.entries.rows[i]);
+        if letter.is_none() && self.entries.rows[i].pinned {
+            if self.marks.remove(&target) {
                 self.flash = Some(format!("removed the bookmark on {name}"));
-                self.refresh();
+            } else {
+                self.flash = Some(format!(
+                    "{name} is bookmarked in the config: remove it there"
+                ));
                 return;
             }
-            None => self.free_letter(&name),
-        };
-        let e = &mut self.entries.rows[i];
-        e.pinned = true;
-        e.mark = letter;
-        self.entries.has_bookmarks = true;
-        self.flash = Some(match letter {
-            Some(c) => format!("bookmarked {name} on '{c}"),
-            None => format!("bookmarked {name}"),
-        });
+        } else {
+            match self.marks.assign(&target, &name, letter) {
+                Ok(done) => {
+                    self.flash = Some(match done.moved {
+                        Some((other, to)) => {
+                            format!("bookmarked {name} on '{}; {other} moved to '{to}", done.key)
+                        }
+                        None => format!("bookmarked {name} on '{}", done.key),
+                    });
+                }
+                Err(e) => {
+                    self.flash = Some(e.to_string());
+                    return;
+                }
+            }
+        }
+        if let Some(err) = self.save_marks() {
+            self.flash = Some(err);
+        }
+        self.apply_marks();
         self.refresh();
     }
 
     fn jump(&mut self, c: char) -> Outcome {
-        match self.entries.rows.iter().find(|e| e.mark == Some(c)) {
-            Some(e) => Outcome::Run(Request::Switch(target(e))),
-            None => {
-                self.flash = Some(format!("no bookmark on '{c}"));
-                Outcome::Continue
-            }
+        if let Some(e) = self.entries.rows.iter().find(|e| e.mark == Some(c)) {
+            return Outcome::Run(Request::Switch(target(e)));
         }
+        self.flash = Some(match self.marks.holder(c) {
+            Some(m) => format!("'{c} is {}, which is not here now", m.name),
+            None => format!("no bookmark on '{c}"),
+        });
+        Outcome::Continue
     }
 
     /// Do `action`, as its key would.

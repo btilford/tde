@@ -14,6 +14,7 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::bookmarks::BookmarkDef;
 use crate::icons::IconSet;
 use crate::keys::{KeysConfig, Mouse};
 use crate::lens::{GroupDef, Lens, Lenses};
@@ -52,6 +53,11 @@ pub struct Config {
     /// Ticket sources: commands that print a ticket as JSON, and the patterns that
     /// find a ticket id in a branch name.
     pub tickets: TicketsConfig,
+    /// Bookmarks with fixed mark letters (decision 33). Read only to tde: bookmarks
+    /// made in the portal live in the per-machine state file, and
+    /// `tde bookmark export` prints them as YAML for this list. A letter set here
+    /// always wins over an auto letter.
+    pub bookmarks: Vec<BookmarkDef>,
 }
 
 /// A config file that could not be read or parsed.
@@ -130,6 +136,9 @@ impl Config {
         origin: impl Fn(&str) -> Option<&'a Path>,
         path: &Path,
     ) -> Result<(), ConfigError> {
+        crate::bookmarks::validate(&self.bookmarks).map_err(|message| ConfigError::Merge {
+            message: format!("{}: {message}", path.display()),
+        })?;
         Lenses::resolve(&self.lenses, &self.groups)
             .map(drop)
             .map_err(|e| ConfigError::Merge {
