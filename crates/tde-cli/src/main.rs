@@ -26,6 +26,7 @@ use tde_core::{
     ProfileFilter, State, Target, Theme,
 };
 use tde_proto::Snapshot;
+use tde_tui::bindfiles::MuxBinds;
 use tde_tui::keys::{Context as KeyContext, parse_keys};
 use tde_tui::{
     Action, Entries, Keymap, Look, MemoryFrecency, Mode, NoMux, Options, Portal, RecordingMux,
@@ -435,9 +436,11 @@ fn check_keys(
     .into_iter()
     .filter_map(|(m, p)| p.map(|p| (m, p)))
     .collect();
-    if files.is_empty() {
+    let live = live_root_keys();
+    if files.is_empty() && !matches!(live, Live::Binds(_)) {
         anyhow::bail!(
-            "keys --check: no bind files; pass --rex or --tmux, or set keys.rex or keys.tmux"
+            "keys --check: no bind files and no live multiplexer ({}); pass --rex or --tmux, or set keys.rex or keys.tmux",
+            live.note()
         );
     }
     let mut out = String::new();
@@ -473,6 +476,28 @@ fn check_keys(
             let _ = writeln!(out, "  not checked ({shown}:{line}): {text}");
         }
     }
+    match &live {
+        Live::Binds(binds) => {
+            let hits = bindfiles::collisions(keymap, binds);
+            let lines = bindfiles::describe(&hits, "");
+            found += lines.len();
+            let _ = writeln!(
+                out,
+                "{} root (live): {} with no prefix",
+                binds.mux,
+                plural_keys(binds.root.len())
+            );
+            for line in lines {
+                let _ = writeln!(out, "  {line}");
+            }
+            for (_, text) in &binds.skipped {
+                let _ = writeln!(out, "  not checked (live): {text}");
+            }
+        }
+        other => {
+            let _ = writeln!(out, "live: {}; checked bind files only", other.note());
+        }
+    }
     if found == 0 {
         out.push_str("no collisions\n");
     } else {
@@ -488,6 +513,53 @@ fn check_keys(
     } else {
         ExitCode::FAILURE
     })
+}
+
+/// What `tde keys --check` learned from the running multiplexer (decision 57).
+enum Live {
+    /// Not inside a multiplexer, and `default_mux` names none.
+    Outside,
+    /// The multiplexer would not say, for example no server answered.
+    Failed(String),
+    /// The root table, read-only.
+    Binds(MuxBinds),
+}
+
+impl Live {
+    fn note(&self) -> String {
+        match self {
+            Self::Outside => "not inside a multiplexer".to_owned(),
+            Self::Failed(why) => why.clone(),
+            Self::Binds(b) => format!("{} root table read", b.mux),
+        }
+    }
+}
+
+/// The live root bindings of this context's multiplexer: env detection
+/// only: outside a multiplexer there is nothing live to read, and `default_mux` must
+/// not send this check to a server tde is not in. Read-only (`tmux list-keys -T root`).
+fn live_root_keys() -> Live {
+    let env = Env::from_process();
+    let Some(kind) = mux::detect(&env, None, &SystemRunner) else {
+        return Live::Outside;
+    };
+    let host = LocalHost::new(SystemRunner, Profile::Personal);
+    match host.host_id() {
+        Ok(id) => {
+            let mux = mux::local(kind, SystemRunner, id, Profile::Personal, env);
+            read_live(mux.as_ref())
+        }
+        Err(e) => Live::Failed(format!("{kind}: {e}")),
+    }
+}
+
+/// Read one multiplexer's root table. Split out so tests drive it with fixtures.
+fn read_live(mux: &dyn mux::Mux) -> Live {
+    let kind = mux.kind();
+    match mux.root_keys() {
+        Ok(root) => Live::Binds(bindfiles::live_binds(kind.name(), &root)),
+        Err(e) => Live::Failed(format!("{kind} root bindings not read: {e}")),
+    }
 }
 
 fn plural_keys(n: usize) -> String {
@@ -705,8 +777,76 @@ fn render_theme(theme: &Theme, palette: &Palette, palette_name: &str, icons: Ico
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
+    use tde_adapters::mux::Tmux;
+    use tde_adapters::{CommandOutput, FixtureRunner};
+    use tde_core::{HostId, Profile};
+    use tde_tui::Keymap;
 
-    use super::Cli;
+    use super::{Cli, Live, bindfiles, read_live};
+
+    /// vim-tmux-navigator's root bindings, as `tmux list-keys -T root` prints them.
+    const ROOT: &str = concat!(
+        "bind-key    -T root C-h if-shell \"$is_vim\" \"send-keys C-h\" \"select-pane -L\"\n",
+        "bind-key    -T root C-k if-shell \"$is_vim\" \"send-keys C-k\" \"select-pane -U\"\n",
+        "bind-key    -T root MouseDown1Pane select-pane -t =\n",
+    );
+
+    fn tmux_on(runner: FixtureRunner) -> Tmux<FixtureRunner> {
+        Tmux::new(
+            runner,
+            HostId::new("my-host"),
+            Profile::Personal,
+            tde_adapters::mux::Env::default(),
+        )
+    }
+
+    fn tmux(root: CommandOutput) -> Tmux<FixtureRunner> {
+        let key = |a: &[&str]| format!("tmux {}", a.join(" "));
+        tmux_on(
+            FixtureRunner::new()
+                .with(
+                    &key(&["show-options", "-gv", "prefix"]),
+                    CommandOutput::ok("C-b\n"),
+                )
+                .with(&key(&["list-keys", "-T", "root"]), root)
+                .with(&key(&["list-keys", "-T", "prefix"]), CommandOutput::ok("")),
+        )
+    }
+
+    fn live(root: CommandOutput, keymap: &Keymap) -> Vec<String> {
+        let Live::Binds(binds) = read_live(&tmux(root)) else {
+            panic!("expected binds");
+        };
+        bindfiles::describe(&bindfiles::collisions(keymap, &binds), "")
+    }
+
+    #[test]
+    fn live_root_table_collisions_name_their_source() {
+        // The old default: C-k opens the menu, which the navigator takes.
+        let mut cfg = tde_core::keys::KeysConfig::default();
+        cfg.normal
+            .insert("C-k".to_owned(), "tde:actions".to_owned());
+        let keymap = Keymap::from_config(&cfg).expect("keymap");
+        let found = live(CommandOutput::ok(ROOT), &keymap);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("tde:actions"), "{found:?}");
+        assert!(found[0].contains("tmux root (live)"), "{found:?}");
+        assert!(found[0].contains("C-k"), "{found:?}");
+    }
+
+    #[test]
+    fn the_default_keymap_has_no_live_collision() {
+        assert!(live(CommandOutput::ok(ROOT), &Keymap::default()).is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_multiplexer_says_why() {
+        // No fixture answers: the call fails, as with tmux not installed.
+        match read_live(&tmux_on(FixtureRunner::new())) {
+            Live::Failed(why) => assert!(why.contains("tmux root bindings not read"), "{why}"),
+            _ => panic!("expected a failure"),
+        }
+    }
 
     #[test]
     fn cli_definition_is_valid() {

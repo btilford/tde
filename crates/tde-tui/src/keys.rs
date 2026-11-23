@@ -196,7 +196,7 @@ pub fn format_keys(keys: &[Key]) -> String {
 /// A group of actions, for the `?` menu and `tde keys`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Group {
-    /// The row actions, also in the `C-k` menu.
+    /// The row actions, also in the actions menu.
     Act,
     /// Moving the cursor.
     Move,
@@ -354,7 +354,6 @@ type Spec = (&'static str, Action);
 
 const SHARED: &[Spec] = &[
     ("C-c", Action::Quit),
-    ("C-k", Action::Actions),
     ("enter", Action::Switch),
     ("down", Action::Down),
     ("up", Action::Up),
@@ -366,6 +365,7 @@ const SHARED: &[Spec] = &[
 
 const VI_INSERT: &[Spec] = &[
     ("esc", Action::Normal),
+    ("tab", Action::Actions),
     ("bs", Action::DeleteChar),
     ("C-n", Action::Down),
     ("C-p", Action::Up),
@@ -374,6 +374,7 @@ const VI_INSERT: &[Spec] = &[
 const VI_NORMAL: &[Spec] = &[
     ("esc", Action::Back),
     ("q", Action::Quit),
+    ("a", Action::Actions),
     ("j", Action::Down),
     ("k", Action::Up),
     ("g g", Action::Top),
@@ -408,7 +409,6 @@ const FZF: &[Spec] = &[
     ("C-x", Action::ModeProjects),
     ("C-o", Action::ModeBookmarks),
     ("C-]", Action::NextMode),
-    ("C-j", Action::Down),
 ];
 
 fn prefix_of(a: &[Key], b: &[Key]) -> bool {
@@ -604,15 +604,35 @@ mod tests {
             Lookup::Run(Action::Down)
         );
         assert_eq!(
-            map.lookup(Context::Insert, &[Key::Ctrl('k')]),
+            map.lookup(Context::Insert, &[Key::Tab]),
             Lookup::Run(Action::Actions)
         );
+        assert_eq!(
+            map.lookup(Context::Normal, &[Key::Char('a')]),
+            Lookup::Run(Action::Actions)
+        );
+        assert_eq!(map.lookup(Context::Insert, &[Key::Ctrl('k')]), Lookup::None);
         assert_eq!(map.lookup(Context::Insert, &[Key::Char('j')]), Lookup::None);
         assert!(
             matches!(map.lookup(Context::Normal, &[Key::Char('g')]), Lookup::Pending(v) if v.len() == 1)
         );
         assert!(map.bindings().iter().all(|b| b.keys[0] != Key::Ctrl('b')));
-        assert_eq!(map.lookup(Context::Insert, &[Key::Tab]), Lookup::None);
+    }
+
+    #[test]
+    fn no_preset_binds_the_navigator_keys() {
+        // Navigator plugins own C-h/j/k/l in the multiplexer's root table, so tde
+        // never receives them (decision 57).
+        for preset in [KeyPreset::Vi, KeyPreset::Fzf] {
+            let map = Keymap::preset(preset);
+            for b in map.bindings() {
+                assert!(
+                    !matches!(b.keys[0], Key::Ctrl('h' | 'j' | 'k' | 'l')),
+                    "{preset:?} binds {}",
+                    format_keys(&b.keys)
+                );
+            }
+        }
     }
 
     #[test]
@@ -621,6 +641,17 @@ mod tests {
         assert_eq!(
             map.lookup(Context::Insert, &[Key::Tab]),
             Lookup::Run(Action::ToggleDown)
+        );
+        // Tab selects in fzf, so insert mode has no default actions key; `a` opens
+        // the menu from normal mode.
+        assert!(
+            map.bindings()
+                .iter()
+                .all(|b| b.context != Context::Insert || b.action != Action::Actions)
+        );
+        assert_eq!(
+            map.lookup(Context::Normal, &[Key::Char('a')]),
+            Lookup::Run(Action::Actions)
         );
         assert_eq!(
             map.lookup(Context::Insert, &[Key::Ctrl('s')]),

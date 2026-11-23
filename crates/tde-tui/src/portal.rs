@@ -2,7 +2,7 @@
 //!
 //! The portal opens in search (insert): typed characters go to the query. `Esc` goes
 //! to normal mode, where the [`Keymap`] decides what each key does: moving, modes,
-//! visual range and multi-select, letter actions, the `C-k` actions menu, `?` for
+//! visual range and multi-select, letter actions, the actions menu, `?` for
 //! every key and `:` for the command line. A key that starts a longer binding waits,
 //! and the view shows which keys can follow (which-key).
 //!
@@ -98,7 +98,7 @@ impl RowStyle {
     }
 }
 
-/// The `C-k` menu, in order, with each item's key inside the menu (decision 20).
+/// The actions menu, in order, with each item's key inside the menu (decision 20).
 pub const MENU: [(char, Action, &str); 9] = [
     ('s', Action::Switch, "switch"),
     ('n', Action::NewSession, "new session"),
@@ -171,7 +171,7 @@ impl HelpItem {
 /// A panel over the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Overlay {
-    /// The `C-k` menu: in the preview's place at 80 columns and wider, a bottom
+    /// The actions menu: in the preview's place at 80 columns and wider, a bottom
     /// sheet below that (decision 32).
     Actions {
         /// The highlighted item of [`MENU`].
@@ -873,6 +873,18 @@ impl Portal {
         }
     }
 
+    /// Whether `key` is a modified key bound to the actions menu, which closes it
+    /// again. Plain keys and `Tab` stay the menu's own (item letters, cycling).
+    fn closes_menu(&self, key: Key) -> bool {
+        matches!(key, Key::Ctrl(_) | Key::Alt(_) | Key::F(_))
+            && [Context::Normal, Context::Insert].iter().any(|c| {
+                self.keymap
+                    .bindings()
+                    .iter()
+                    .any(|b| b.context == *c && b.action == Action::Actions && b.keys == [key])
+            })
+    }
+
     fn handle_overlay(&mut self, key: Key) -> Outcome {
         let Some(overlay) = self.overlay.take() else {
             return Outcome::Continue;
@@ -881,7 +893,8 @@ impl Portal {
             Overlay::Actions { cursor } => {
                 let n = MENU.len();
                 let cursor = match key {
-                    Key::Esc | Key::Ctrl('k') | Key::Char('q') => return Outcome::Continue,
+                    Key::Esc | Key::Char('q') => return Outcome::Continue,
+                    k if self.closes_menu(k) => return Outcome::Continue,
                     Key::Enter => return self.run_menu(cursor),
                     Key::Char('j') | Key::Down | Key::Ctrl('n') | Key::Tab => (cursor + 1) % n,
                     Key::Char('k') | Key::Up | Key::Ctrl('p') | Key::BackTab => {

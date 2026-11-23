@@ -1,9 +1,9 @@
 # Keys, the actions menu, which-key and multi-select (story tde-portal-keys-actions).
 # Same format as portal.tape. The portal opens in insert mode on the All tab.
 
-# C-k replaces the preview at 80 columns and wider, and is a bottom sheet at 50.
+# The actions key (a in normal mode, Tab in insert) replaces the preview at 80 columns and wider, and is a bottom sheet at 50.
 @scene actions
-Ctrl+K
+Tab
 Shot portal-actions
 
 @scene kill-confirm sizes=120,50

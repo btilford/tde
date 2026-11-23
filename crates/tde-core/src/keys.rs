@@ -15,10 +15,11 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum KeyPreset {
     /// vi keys (decision 20): opens in search, `Esc` for normal mode, `j`/`k`/`gg`/`G`,
-    /// `]`/`[` for modes, `v` and `space` to select, letter actions.
+    /// `]`/`[` for modes, `v` and `space` to select, letter actions, and the actions menu on
+    /// `a` (normal) or `Tab` (insert). Binds none of `C-h/j/k/l` (decision 57).
     #[default]
     Vi,
-    /// The vi keys plus fzf's: `Tab`/`S-Tab` toggle the selection, `C-a` All,
+    /// The vi keys plus fzf's: `Tab`/`S-Tab` toggle the selection (so insert mode has no actions key), `C-a` All,
     /// `C-s` Sessions, `C-g` Agents, `C-x` Projects, `C-o` Bookmarks, `C-]` cycle.
     Fzf,
 }

@@ -389,13 +389,24 @@ fn config_show_merges_drop_ins_and_names_origins() {
 }
 
 fn tde_with(config: &std::path::Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_tde"))
-        .arg("--config")
-        .arg(config)
-        .args(args)
-        .env_remove("TDE_CONFIG")
-        .output()
-        .expect("run tde")
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tde"));
+    cmd.arg("--config").arg(config).args(args);
+    // Never read the multiplexer this test runs under.
+    for var in [
+        "TDE_CONFIG",
+        "TMUX",
+        "TMUX_PANE",
+        "REX_SESSION",
+        "REX_CLIENT",
+        "REX_BLOCK",
+        "REX_SERVER",
+        "ZELLIJ",
+        "ZELLIJ_SESSION_NAME",
+        "ZELLIJ_PANE_ID",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd.output().expect("run tde")
 }
 
 #[test]
@@ -410,7 +421,12 @@ fn keys_lists_every_action_with_its_keys() {
             .unwrap_or_else(|| panic!("no {name} in\n{out}"))
             .to_owned()
     };
-    assert!(line("tde:actions").contains("C-k"));
+    let actions = line("tde:actions");
+    assert!(
+        actions.contains(" a ") && actions.contains("tab"),
+        "{actions}"
+    );
+    assert!(!out.contains("C-k") && !out.contains("C-j"), "{out}");
     assert!(line("tde:kill").contains(" x "));
     assert!(line("tde:top").contains("g g"));
     assert!(out.contains("prefix C-b is never bound"));
@@ -458,7 +474,11 @@ fn keys_check_lists_collisions_from_bind_files_in_config_or_flags() {
     )
     .expect("write");
     let p = dir.join("config.yaml");
-    fs::write(&p, "keys:\n  tmux: tmux.conf\n").expect("write");
+    fs::write(
+        &p,
+        "keys:\n  tmux: tmux.conf\n  normal:\n    C-k: tde:actions\n  insert:\n    C-k: tde:actions\n",
+    )
+    .expect("write");
 
     let o = tde_with(&p, &["keys", "--check"]);
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
@@ -468,6 +488,10 @@ fn keys_check_lists_collisions_from_bind_files_in_config_or_flags() {
         "{out}"
     );
     assert!(out.contains("1 collision"), "{out}");
+    assert!(
+        out.contains("live: not inside a multiplexer; checked bind files only"),
+        "{out}"
+    );
 
     let o = tde_with(
         &dir.join("none.yaml"),
@@ -479,10 +503,40 @@ fn keys_check_lists_collisions_from_bind_files_in_config_or_flags() {
     let o = tde_with(&dir.join("none.yaml"), &["keys", "--check"]);
     assert!(!o.status.success());
     assert!(stderr(&o).contains("no bind files"));
+    assert!(stderr(&o).contains("not inside a multiplexer"));
     // tde only reads bind files.
     assert_eq!(
         fs::read_to_string(&tmux).expect("read"),
         "# fixture\nbind-key -n C-k select-pane -U\nbind c new-window\n"
+    );
+}
+
+#[test]
+fn keys_check_inside_a_multiplexer_reads_it_or_says_why() {
+    // A private, empty socket: no server answers, and nothing of this machine is read.
+    let dir = scratch("keys-check-live");
+    let sock = dir.join("sock");
+    // A bind file keeps the run going when tmux is not installed (CI's test job).
+    let conf = dir.join("tmux.conf");
+    fs::write(&conf, "bind c new-window\n").expect("write");
+    let o = Command::new(env!("CARGO_BIN_EXE_tde"))
+        .arg("--config")
+        .arg(dir.join("config.yaml"))
+        .args(["keys", "--check", "--tmux", conf.to_str().expect("utf-8")])
+        .env_remove("TDE_CONFIG")
+        .env_remove("ZELLIJ")
+        .env_remove("REX_SESSION")
+        .env("TMUX", format!("{},1,0", sock.display()))
+        .env("TMUX_PANE", "%0")
+        .output()
+        .expect("run tde");
+    let out = stdout(&o);
+    // The defaults bind nothing a multiplexer takes, so this passes; whether tmux is
+    // installed or not, the output names the live source.
+    assert!(o.status.success(), "{out}{}", stderr(&o));
+    assert!(
+        out.contains("tmux root (live)") || out.contains("live: tmux root bindings not read"),
+        "{out}"
     );
 }
 

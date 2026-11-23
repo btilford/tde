@@ -226,9 +226,9 @@ fn fzf_preset_tab_toggles_and_ctrl_keys_pick_modes() {
 }
 
 #[test]
-fn ctrl_k_opens_the_menu_and_each_item_runs() {
+fn tab_opens_the_menu_and_each_item_runs() {
     let mut p = portal();
-    p.handle(Key::Ctrl('k'));
+    p.handle(Key::Tab);
     assert_eq!(p.overlay(), Some(&Overlay::Actions { cursor: 0 }));
     p.handle(Key::Char('j'));
     assert_eq!(p.overlay(), Some(&Overlay::Actions { cursor: 1 }));
@@ -237,7 +237,7 @@ fn ctrl_k_opens_the_menu_and_each_item_runs() {
     // Every item does something: a request, a prompt, a card or a message.
     for (i, (k, _, _)) in MENU.iter().enumerate() {
         let mut p = portal();
-        p.handle(Key::Ctrl('k'));
+        p.handle(Key::Tab);
         let out = p.handle(Key::Char(*k));
         let did = matches!(out, Outcome::Run(_)) || p.overlay().is_some() || p.flash().is_some();
         assert!(did, "menu item {i} ({k}) did nothing");
@@ -340,7 +340,7 @@ fn help_lists_tde_and_mux_keys_and_filters() {
     let all = p.help_shown();
     assert!(
         all.iter()
-            .any(|h| h.what.contains("actions menu") && h.keys.contains("C-k"))
+            .any(|h| h.what.contains("actions menu") && h.keys == "a  tab")
     );
     assert!(all.iter().any(|h| h.group == "tmux"));
     assert!(all.iter().any(|h| h.keys.contains("m {letter}")));
@@ -474,4 +474,18 @@ fn an_agent_row_renames_its_session() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_rebound_modified_actions_key_also_closes_the_menu() {
+    let cfg = tde_core::keys::KeysConfig {
+        insert: [("M-a".to_owned(), "tde:actions".to_owned())].into(),
+        ..Default::default()
+    };
+    let keymap = Keymap::from_config(&cfg).expect("keymap");
+    let mut p = portal().with_keymap(keymap);
+    p.handle(Key::Alt('a'));
+    assert!(p.overlay().is_some());
+    p.handle(Key::Alt('a'));
+    assert_eq!(p.overlay(), None);
 }

@@ -60,7 +60,7 @@ Escape
 Type "q"
 Sleep 500ms
 
-## Portal: keys and actions, j k to move, C-k for the actions menu (tde-portal-keys-actions)
+## Portal: keys and actions, j k to move, a for the actions menu (tde-portal-keys-actions)
 Type "tde portal --fake"
 Sleep 500ms
 Enter
@@ -69,7 +69,7 @@ Escape
 Sleep 300ms
 Type "jjjj"
 Sleep 800ms
-Ctrl+K
+Type "a"
 Sleep 1.5s
 Type "j"
 Sleep 400ms

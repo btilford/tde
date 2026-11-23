@@ -422,7 +422,7 @@ fn spot(screen: &[String], needle: &str) -> (u16, u16) {
 #[test]
 fn actions_menu_takes_the_preview_place_at_80_columns_and_wider() {
     let mut p = personal();
-    p.handle(Key::Ctrl('k'));
+    p.handle(Key::Tab);
     for w in [80, 120, 180] {
         let s = draw(&mut p, w, 30);
         let (_, head) = line_with(&s, "ACTIONS · api-refactor");
@@ -441,7 +441,7 @@ fn actions_menu_takes_the_preview_place_at_80_columns_and_wider() {
 #[test]
 fn actions_menu_is_a_bottom_sheet_on_the_phone_with_the_row_still_visible() {
     let mut p = personal();
-    p.handle(Key::Ctrl('k'));
+    p.handle(Key::Tab);
     let s = draw(&mut p, 50, 40);
     let (title, _) = line_with(&s, "actions · api-refactor");
     let (row, _) = line_with(&s, "▌r ? ◆ api-refactor");
@@ -455,7 +455,7 @@ fn actions_menu_is_a_bottom_sheet_on_the_phone_with_the_row_still_visible() {
 #[test]
 fn menu_items_and_sheet_buttons_are_clickable() {
     let mut p = personal();
-    p.handle(Key::Ctrl('k'));
+    p.handle(Key::Tab);
     let s = draw(&mut p, 120, 30);
     let (x, y) = spot(&s, "x  kill");
     p.click(x, y, false);
@@ -469,7 +469,7 @@ fn menu_items_and_sheet_buttons_are_clickable() {
     let (x, y) = spot(&s, "n  cancel");
     p.click(x, y + 1, false);
     assert_eq!(p.overlay(), None, "the line under a button is part of it");
-    p.handle(Key::Ctrl('k'));
+    p.handle(Key::Tab);
     let s = draw(&mut p, 50, 40);
     let (x, y) = spot(&s, "r  rename");
     p.click(x + 3, y, false);
