@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::sync::OnceLock;
 
 /// Variables that place a process inside a multiplexer. Every test runs tde without
 /// them, so no test reaches a user's tmux, Rex or zellij.
@@ -23,8 +24,15 @@ fn bin() -> Command {
     for v in MUX_VARS {
         cmd.env_remove(v);
     }
-    // `tde theme` looks for a wallust palette in the XDG cache; never the user's.
-    cmd.env("XDG_CACHE_HOME", scratch("xdg-cache"));
+    // `tde theme` looks for a wallust palette in the XDG cache; never the user's. One
+    // empty directory, created once and never deleted: tests run in parallel.
+    static EMPTY_CACHE: OnceLock<PathBuf> = OnceLock::new();
+    let cache = EMPTY_CACHE.get_or_init(|| {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("xdg-cache");
+        fs::create_dir_all(&dir).expect("create empty cache dir");
+        dir
+    });
+    cmd.env("XDG_CACHE_HOME", cache);
     cmd
 }
 
@@ -840,10 +848,10 @@ fn shell_init_prints_hooks_for_each_shell() {
 /// The flat palette shape templates write, inverted like some wallpaper palettes:
 /// ANSI 7 and 8 are dark and ANSI 1 to 6 are near-identical. Generic invented values.
 fn inverted_flat_palette() -> String {
-    let mut c = vec!["#202028".to_owned()];
+    let mut c = vec!["#1c1a24".to_owned()];
     c.extend((1..=6).map(|i| format!("#{:02x}{:02x}{:02x}", 0x18 + i, 0x20 + i, 0x18 + i)));
-    c.push("#2c2736".to_owned());
-    c.push("#453c55".to_owned());
+    c.push("#28232f".to_owned());
+    c.push("#3d3550".to_owned());
     c.extend((9..16).map(|_| "#a09088".to_owned()));
     let colors: Vec<_> = c
         .iter()
@@ -851,7 +859,7 @@ fn inverted_flat_palette() -> String {
         .map(|(i, v)| format!("\"color{i}\": \"{v}\""))
         .collect();
     format!(
-        r##"{{"background": "#503c70", "foreground": "#e8e0f0", {}}}"##,
+        r##"{{"background": "#3a2d5e", "foreground": "#e6e0ee", {}}}"##,
         colors.join(",")
     )
 }

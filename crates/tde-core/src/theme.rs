@@ -847,15 +847,15 @@ mod tests {
             let i = u8::try_from(i).expect("small");
             *slot = Rgb(0x18 + i, 0x20 + i, 0x18 + i);
         }
-        ansi[7] = Rgb(0x2c, 0x27, 0x36);
-        ansi[8] = Rgb(0x45, 0x3c, 0x55);
+        ansi[7] = Rgb(0x28, 0x23, 0x2f);
+        ansi[8] = Rgb(0x3d, 0x35, 0x50);
         for slot in ansi.iter_mut().skip(9) {
             *slot = Rgb(0xa0, 0x90, 0x88);
         }
         Palette {
             ansi,
-            foreground: Rgb(0xe8, 0xe0, 0xf0),
-            background: Rgb(0x50, 0x3c, 0x70),
+            foreground: Rgb(0xe6, 0xe0, 0xee),
+            background: Rgb(0x3a, 0x2d, 0x5e),
         }
     }
 
@@ -916,7 +916,7 @@ mod tests {
     #[test]
     fn quiet_is_checked_against_both_backgrounds_and_dim_is_flagged_an_estimate() {
         let theme = Theme {
-            status_quiet: Color::Rgb(Rgb(0x50, 0x3c, 0x71)),
+            status_quiet: Color::Rgb(Rgb(0x3a, 0x2d, 0x5f)),
             ..Theme::default()
         };
         let findings = theme.check(&inverted());
