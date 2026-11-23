@@ -262,6 +262,7 @@ where
 fn key_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "anyOf": [
+            {"type": "null"},
             {"type": "string", "minLength": 1, "maxLength": 1},
             {"type": "integer", "minimum": 0, "maximum": 9}
         ]
@@ -467,11 +468,15 @@ impl Lenses {
             if let Some(key) = lens.key
                 && let Some(first) = keys.insert(key, &lens.name)
             {
-                return Err(LensError::DuplicateKey {
-                    key,
-                    first: first.to_owned(),
-                    second: lens.name.clone(),
-                });
+                // Name the entry the user wrote as `second`, which is what the error
+                // points the file at: a built-in has no file.
+                let is_user = |name: &str| lenses.iter().any(|l| l.name == name);
+                let (first, second) = if is_user(first) && !is_user(&lens.name) {
+                    (lens.name.clone(), first.to_owned())
+                } else {
+                    (first.to_owned(), lens.name.clone())
+                };
+                return Err(LensError::DuplicateKey { key, first, second });
             }
         }
         Ok(Self {
@@ -1156,6 +1161,32 @@ mod tests {
         };
         let err = Lenses::resolve(&[], &[g]).expect_err("empty group");
         assert!(err.to_string().contains("set at least one"), "{err}");
+    }
+
+    #[test]
+    fn a_key_clash_names_the_user_defined_lens() {
+        let mine = |name: &str, key: char| Lens {
+            key: Some(key),
+            name: name.to_owned(),
+            ..Lens::builtins().remove(0)
+        };
+        // Added after the built-ins: it is the second.
+        let e = Lenses::resolve(&[mine("mine", '2')], &[]).expect_err("clash");
+        assert_eq!(e.entry(), "lenses[mine]");
+        // Replacing an early built-in with a late one's key: the built-in comes
+        // second in order, but the entry named is still the user's.
+        let e = Lenses::resolve(&[mine("host-project", '3')], &[]).expect_err("clash");
+        assert_eq!(e.entry(), "lenses[host-project]");
+    }
+
+    #[test]
+    fn the_key_schema_allows_null_a_string_or_a_digit() {
+        let schema = crate::Config::schema();
+        let any_of = schema["$defs"]["Lens"]["properties"]["key"]["anyOf"]
+            .as_array()
+            .expect("anyOf");
+        let types: Vec<_> = any_of.iter().map(|a| a["type"].as_str()).collect();
+        assert_eq!(types, [Some("null"), Some("string"), Some("integer")]);
     }
 
     #[test]

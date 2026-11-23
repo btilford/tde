@@ -362,6 +362,9 @@
         "key": {
           "anyOf": [
             {
+              "type": "null"
+            },
+            {
               "maxLength": 1,
               "minLength": 1,
               "type": "string"
