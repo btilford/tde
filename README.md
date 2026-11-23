@@ -8,6 +8,9 @@ adapters come next.
 
 ![tde portal demo](docs/demo.gif)
 
+The context sidebar (`tde context`) follows the focused pane and shows its ticket,
+checks, plan, links and agents: [docs/context.md](docs/context.md).
+
 More: [screenshots of every surface](docs/screenshots/README.md) ·
 [how they are made](docs/media.md) · [config](docs/config.md) ·
 [worktrees](docs/worktrees.md).

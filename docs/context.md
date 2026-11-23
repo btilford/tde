@@ -1,0 +1,72 @@
+# The context sidebar
+
+`tde context` shows the work item of the focused pane: its ticket, checks, plan,
+links and the agents on it, without searching for them (decisions 43, 43a).
+
+```sh
+tde context                      # follow the focused pane
+tde context --tab checks         # open on a tab
+tde context --follow api-refactor  # stay on one session or pane (name or item id)
+tde context --full               # the 50-column layout, for a phone
+tde context --fake               # the built-in sample data
+```
+
+It is drawn for a 42-column pane; `--full` is the 50-column layout, where the Ticket
+tab lists the acceptance criteria, links and agents instead of counting them.
+
+![the Checks tab](screenshots/context-checks-42.png)
+
+## Keys
+
+| Key | What |
+| --- | --- |
+| `]` `[` | next and previous tab (also Tab and Shift-Tab) |
+| `A` | Checks: every repo's items, or only this worktree's |
+| `j` `k` | scroll |
+| `c` | hide (close; also `q` and Esc) |
+
+## Following focus
+
+The sidebar asks the multiplexer which pane has focus twice a second, and installs
+no hooks: tmux `list-panes -s` (the active pane of the active window of its own
+session), Rex `window ls` (the focused block of the active window). Focus on the
+sidebar itself keeps what it shows. zellij cannot report focus yet, so there it
+stays on the pane it opened on.
+
+A pane finds its work item through the pane, then its session, then its worktree,
+whichever the work item source links.
+
+## Tabs
+
+A tab shows only when it has data: Ticket needs a work item, Checks acceptance
+criteria, plan tasks or agent todos, Plan a plan or handoff, Links links, and Agents
+agents. With none, the sidebar shows its empty state.
+
+Checks starts from the ticket's acceptance criteria and the plan's or handoff's
+tasks. It grows from the agents' todo lists, read from the event log: an agent item
+with a check's words ticks that check, any other is added with source `agent`. Each
+item shows where it came from and who ticked it. For work that spans several repos it
+shrinks to this worktree's repo, and counts the rest; `A` shows them all.
+
+Agent todo lists come from:
+
+| Agent | Event |
+| --- | --- |
+| Claude Code | `PostToolUse` for `TodoWrite`, `TaskCreate` and `TaskUpdate` (`tde setup claude` installs it with that matcher, so no other tool's output reaches tde) |
+| opencode | `todo.updated` (the plugin from `tde setup opencode`) |
+| pi | none: pi has no todo tool or event |
+
+## Work items
+
+tde owns no work data. Work items come from a source (`WorkItemSource` in
+`tde-core`). Only the sample data has one today; on a real machine every pane shows
+the empty state until a ticket source is configured (a later story).
+
+## In a layout
+
+There is no layout command yet. Until there is, open the sidebar as a 42-column pane
+on the right of the window:
+
+```sh
+tmux split-window -h -l 42 'tde context'
+```

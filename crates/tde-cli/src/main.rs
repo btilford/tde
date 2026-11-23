@@ -3,6 +3,7 @@
 //! The subcommand tree is fixed here so later stories fill commands in rather than
 //! reshaping the CLI. Commands that have no story yet say so and exit non-zero.
 
+mod context;
 mod hook;
 mod setup;
 mod shell;
@@ -78,6 +79,9 @@ enum Command {
     /// Worktree records: list them with their git state, adopt existing ones, repair.
     #[command(subcommand)]
     Worktree(worktree::WorktreeCommand),
+    /// Open the context sidebar: the ticket, checks, plan, links and agents of
+    /// the focused pane. Runs in a 42-column pane (`--full` at 50).
+    Context(context::ContextArgs),
 }
 
 #[derive(Debug, Args)]
@@ -276,6 +280,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Worktree(ref cmd) => worktree::run(cmd, &config_path()?),
+        Command::Context(ref args) => context::run(&config_path()?, args),
         Command::Config(ConfigCommand::Check) => {
             let path = config_path()?;
             Config::load_from(&path)?;
@@ -591,6 +596,13 @@ struct Local {
 /// reported and skipped, so the portal still opens; one that is not installed is
 /// skipped quietly.
 fn local(config: &Config) -> Result<Local> {
+    local_with(config, &mut |w| eprintln!("tde: {w}"))
+}
+
+/// [`local`], with each problem it skips past handed to `warn` instead of printed:
+/// for a surface that owns the screen (the context sidebar re-reads every few
+/// seconds on the alternate screen, where printed text would land on top of it).
+fn local_with(config: &Config, warn: &mut dyn FnMut(String)) -> Result<Local> {
     let host = LocalHost::new(SystemRunner, Profile::Personal);
     let mut items = host.snapshot()?;
     let env = Env::from_process();
@@ -602,10 +614,27 @@ fn local(config: &Config) -> Result<Local> {
         });
     };
     let mux = mux::local(kind, SystemRunner, host.host_id()?, Profile::Personal, env);
+    let (current, installed) = read_mux(mux.as_ref(), &mut items, warn);
+    Ok(Local {
+        items,
+        current,
+        mux: installed.then_some(mux),
+    })
+}
+
+/// One multiplexer's items into `items`, and the session tde runs in. Problems go
+/// to `warn`, except a multiplexer that is not installed, which is skipped quietly
+/// (the second value is then false).
+fn read_mux(
+    mux: &dyn mux::Mux,
+    items: &mut Vec<Item>,
+    warn: &mut dyn FnMut(String),
+) -> (Option<ItemId>, bool) {
+    let kind = mux.kind();
     let missing = |e: &AdapterError| matches!(e, AdapterError::Spawn { source, .. } if source.kind() == io::ErrorKind::NotFound);
-    let warn = |e: &AdapterError| {
+    let mut report = |e: &AdapterError| {
         if !missing(e) {
-            eprintln!("tde: {kind}: {e}");
+            warn(format!("{kind}: {e}"));
         }
     };
     let mut installed = true;
@@ -613,21 +642,17 @@ fn local(config: &Config) -> Result<Local> {
         Ok(found) => items.extend(found),
         Err(e) => {
             installed = !missing(&e);
-            warn(&e);
+            report(&e);
         }
     }
     for e in mux.warnings() {
-        warn(&e);
+        report(&e);
     }
     let current = mux.current().unwrap_or_else(|e| {
-        warn(&e);
+        report(&e);
         None
     });
-    Ok(Local {
-        items,
-        current,
-        mux: installed.then_some(mux),
-    })
+    (current, installed)
 }
 
 /// Now, in seconds since the Unix epoch.
@@ -851,6 +876,33 @@ mod tests {
             Live::Failed(why) => assert!(why.contains("tmux root bindings not read"), "{why}"),
             _ => panic!("expected a failure"),
         }
+    }
+
+    #[test]
+    fn a_multiplexer_that_cannot_be_read_warns_through_the_sink_not_stderr() {
+        // tmux is installed but its server fails, as one that just went away.
+        let runner = FixtureRunner::new().with(
+            "tmux list-sessions -F #{session_id}|~|#{session_attached}|~|#{session_activity}|~|#{session_name}",
+            CommandOutput::failed(1, "lost server"),
+        );
+        let mut items = Vec::new();
+        let mut got = Vec::new();
+        let (current, installed) =
+            super::read_mux(&tmux_on(runner), &mut items, &mut |w| got.push(w));
+        assert!(items.is_empty());
+        assert_eq!(current, None);
+        assert!(installed, "a failing tmux is still installed");
+        assert!(!got.is_empty(), "the failure reached the sink");
+        assert!(got.iter().all(|w| w.starts_with("tmux: ")), "{got:?}");
+        assert!(got.iter().any(|w| w.contains("lost server")), "{got:?}");
+        // Not installed at all: skipped quietly, and not used.
+        let mut quiet = Vec::new();
+        let (_, installed) =
+            super::read_mux(&tmux_on(FixtureRunner::new()), &mut Vec::new(), &mut |w| {
+                quiet.push(w)
+            });
+        assert!(!installed);
+        assert!(quiet.is_empty(), "{quiet:?}");
     }
 
     #[test]

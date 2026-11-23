@@ -268,6 +268,31 @@ impl<R: Runner + Sync> Mux for Rex<R> {
             .map(|s| self.ids.id(EntityKind::Session, s)))
     }
 
+    fn focused(&self) -> Result<Option<ItemId>, AdapterError> {
+        let Some(session) = self.env.rex_session.as_deref() else {
+            return Ok(None);
+        };
+        // The session's active window and that window's focused block.
+        let v = self.json(&["window", "ls", "-s", session, "--json", "--short=false"])?;
+        let Some(active) = json_str(&v, &["active_window_id"]) else {
+            return Ok(None);
+        };
+        let block = v
+            .get("windows")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|w| json_str(w, &["window_id"]).as_deref() == Some(active.as_str()))
+            .and_then(|w| json_str(w, &["focused_block_id"]));
+        Ok(block.map(|b| self.ids.id(EntityKind::Pane, &format!("{session}/{b}"))))
+    }
+
+    fn own_pane(&self) -> Option<ItemId> {
+        let session = self.env.rex_session.as_deref()?;
+        let block = self.env.rex_block.as_deref()?;
+        Some(self.ids.id(EntityKind::Pane, &format!("{session}/{block}")))
+    }
+
     fn switch(&self, target: &ItemId) -> Result<(), AdapterError> {
         match self.ids.parse(target)? {
             (EntityKind::Session, session) => self.select(session),
@@ -612,6 +637,34 @@ mod tests {
         assert_eq!(
             cur,
             Some(ItemId::new("session:host-a:rex/session:01a2-0002"))
+        );
+    }
+
+    #[test]
+    fn focus_is_the_focused_block_of_the_active_window() {
+        let env = Env {
+            rex_session: Some(S1.to_owned()),
+            rex_block: Some("block:01a2-0121".to_owned()),
+            ..Env::default()
+        };
+        let r = FixtureRunner::new().with(
+            &format!("rex window ls -s {S1} --json --short=false"),
+            CommandOutput::ok(S1_WINDOWS),
+        );
+        let rx = rex(r, env);
+        assert_eq!(
+            rx.focused().expect("focused"),
+            Some(ItemId::new(format!("pane:host-a:rex/{S1}/block:01a2-0111")))
+        );
+        assert_eq!(
+            rx.own_pane(),
+            Some(ItemId::new(format!("pane:host-a:rex/{S1}/block:01a2-0121")))
+        );
+        assert_eq!(
+            rex(FixtureRunner::new(), Env::default())
+                .focused()
+                .expect("ok"),
+            None
         );
     }
 

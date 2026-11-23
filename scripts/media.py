@@ -7,10 +7,10 @@
     scripts/media.py mr [--print]               media section of this branch's MR
 
 Screenshots come from the scene files in docs/tapes/scenes/. Each `@scene` block runs
-in a fresh `tde portal --fake` at every size it lists, and each `Shot <name>` line
-becomes docs/screenshots/<name>-<cols>.png. The committed PNGs are the CURRENT look of
-every surface: docs link them and design reviews read them. History lives outside the
-repo (scripts/archive-screenshots.sh).
+in a fresh `tde <cmd> --fake` (the portal unless the scene says `cmd=`) at every size
+it lists, and each `Shot <name>` line becomes docs/screenshots/<name>-<cols>.png. The
+committed PNGs are the CURRENT look of every surface: docs link them and design
+reviews read them. History lives outside the repo (scripts/archive-screenshots.sh).
 
 The demo is docs/tapes/demo.tape, a hand-written tour that grows by one section per
 feature.
@@ -41,8 +41,9 @@ SHOTS = ROOT / "docs" / "screenshots"
 DEMO_TAPE = ROOT / "docs" / "tapes" / "demo.tape"
 DEMO_OUT = ROOT / "docs" / "demo.gif"
 
-# The four board widths from the design canvas: wide, main, 80-column, phone.
-SIZES = {180: 48, 120: 40, 80: 24, 50: 40}
+# The board widths from the design canvas: wide, main, 80-column, phone, and the
+# 42-column context sidebar.
+SIZES = {180: 48, 120: 40, 80: 24, 50: 40, 42: 40}
 
 # Cell size for docs/tapes/settings.tape (JetBrainsMono Nerd Font Mono, 14px,
 # padding 20), fitted to `tput cols` / `tput lines` at six window sizes in VHS 0.12.1.
@@ -61,6 +62,7 @@ class Scene:
     name: str
     sizes: list[int]
     args: str
+    cmd: str = "portal"
     body: list[str] = field(default_factory=list)
 
 
@@ -78,14 +80,18 @@ def parse_scenes() -> list[Scene]:
             if line.startswith("@scene"):
                 head, _, args = line.partition(" args=")
                 parts = head.split()
-                sizes = list(SIZES)
+                # Default: the portal's four board widths. 42 is the sidebar's only.
+                sizes = [c for c in SIZES if c != 42]
+                cmd = "portal"
                 for opt in parts[2:]:
                     if opt.startswith("sizes="):
                         sizes = [int(s) for s in opt[6:].split(",")]
+                    elif opt.startswith("cmd="):
+                        cmd = opt[4:]
                 bad = [s for s in sizes if s not in SIZES]
-                if len(parts) < 2 or bad:
+                if len(parts) < 2 or bad or not re.fullmatch(r"[a-z]+", cmd):
                     sys.exit(f"{path.name}:{n}: bad @scene line (sizes must be in {list(SIZES)})")
-                scenes.append(Scene(parts[1], sizes, args.strip()))
+                scenes.append(Scene(parts[1], sizes, args.strip(), cmd))
             elif not scenes:
                 sys.exit(f"{path.name}:{n}: command before the first @scene")
             else:
@@ -153,7 +159,7 @@ def size_tape(cols: int, scenes: list[Scene]) -> Path:
     for scene in scenes:
         if cols not in scene.sizes:
             continue
-        lines += ["Hide", f'Type "clear; tde portal --fake {scene.args}"', "Enter", "Sleep 1.5s", "Show"]
+        lines += ["Hide", f'Type "clear; tde {scene.cmd} --fake {scene.args}"', "Enter", "Sleep 1.5s", "Show"]
         for cmd in scene.body:
             if cmd.startswith("Shot "):
                 name = cmd[5:].strip()
@@ -218,13 +224,16 @@ def write_index() -> None:
     out = [
         "# Screenshots",
         "",
-        "The current look of every surface, captured from `tde portal --fake`.",
+        "The current look of every surface, captured from `tde <surface> --fake`.",
         "**Generated: do not edit.** Run `mise run media:shots` after changing a surface.",
         "Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).",
         "",
     ]
     for name in order:
-        files = sorted(SHOTS.glob(f"{name}-*.png"),
+        # `<name>-<cols>.png` only: `portal-which-key-*` would also match
+        # `portal-which-key-marks-120.png`.
+        files = sorted((p for p in SHOTS.glob(f"{name}-*.png")
+                        if re.fullmatch(rf"{re.escape(name)}-\d+", p.stem)),
                        key=lambda p: -int(p.stem.rsplit("-", 1)[1]))
         if not files:
             continue

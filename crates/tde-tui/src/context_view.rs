@@ -1,0 +1,587 @@
+//! Drawing the context sidebar, after the SurfWorkspace, SurfContextTabs,
+//! SurfPhoneContext and SurfEmpty boards.
+//!
+//! ```text
+//! ╭─ tde · context ──────── follows focus ─╮
+//! │ [Ticket] Checks Plan Links Agents      │   only tabs with data
+//! │                                        │
+//! │ Move v1 handlers to v2 routes          │
+//! │ story · in-progress · size M           │
+//! │ ...                                    │
+//! │  NOR  ] [ tab  A all  q close          │
+//! ╰────────────────────────────────────────╯
+//! ```
+//!
+//! 42 columns is the sidebar; `--full` is the 50-column phone layout. Every color is
+//! a theme token and every mark a glyph of the icon set (decision 39).
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use tde_core::{Check, CheckState, RefGroup, State};
+use unicode_width::UnicodeWidthStr;
+
+use crate::context::{Sidebar, Tab, tally};
+use crate::view::{Look, age, fit, hints, spread, width};
+
+type Spans = Vec<Span<'static>>;
+
+/// Word-wrap `text` to `w` columns.
+fn wrap(text: &str, w: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let need = if line.is_empty() {
+            word.width()
+        } else {
+            line.width() + 1 + word.width()
+        };
+        if need > w && !line.is_empty() {
+            out.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        out.push(line);
+    }
+    out
+}
+
+fn mark(c: &Check, look: &Look) -> Span<'static> {
+    let (state, style) = match c.state {
+        CheckState::Done => (State::Done, look.state(State::Done)),
+        CheckState::Active => (State::Working, look.state(State::Working)),
+        CheckState::Open => (State::Idle, look.muted()),
+    };
+    Span::styled(look.icons.state(state).to_owned(), style)
+}
+
+fn heading(text: &str, right: Option<String>, look: &Look, w: usize) -> Spans {
+    let left = vec![Span::styled(
+        text.to_owned(),
+        look.muted().add_modifier(Modifier::BOLD),
+    )];
+    match right {
+        Some(r) => spread(left, vec![Span::raw(r)], w),
+        None => left,
+    }
+}
+
+/// `█████░░░`, `n` cells.
+fn meter(done: usize, total: usize, n: usize, look: &Look) -> Spans {
+    let filled = (done * n).checked_div(total).unwrap_or(0);
+    vec![
+        Span::styled("█".repeat(filled), look.state(State::Done)),
+        Span::styled("░".repeat(n - filled), look.muted()),
+    ]
+}
+
+fn title(s: &Sidebar) -> Spans {
+    let t = s.work().map(|w| w.title.clone()).unwrap_or_default();
+    vec![Span::styled(t, Style::new().add_modifier(Modifier::BOLD))]
+}
+
+/// One check row, the source on the right, and its tick line under it.
+fn check_rows(c: &Check, now: i64, look: &Look, w: usize, source: bool) -> Vec<Spans> {
+    let left = vec![mark(c, look), Span::raw(" "), Span::raw(c.text.clone())];
+    let first = if source {
+        spread(
+            left,
+            vec![Span::styled(c.source.name().to_owned(), look.muted())],
+            w,
+        )
+    } else {
+        left
+    };
+    let mut out = vec![first];
+    let sub = if let Some(t) = &c.ticked {
+        Some(format!("ticked {} ago by {}", age(now, t.at), t.by))
+    } else if c.state == CheckState::Active {
+        Some(c.note.as_ref().map_or_else(
+            || "in progress".to_owned(),
+            |n| format!("in progress · {n}"),
+        ))
+    } else if let Some(a) = &c.added {
+        Some(format!("added {} ago by {}", age(now, a.at), a.by))
+    } else {
+        c.note.clone()
+    };
+    if let Some(sub) = sub
+        && source
+    {
+        out.push(vec![Span::styled(format!("  {sub}"), look.muted())]);
+    }
+    out
+}
+
+fn ticket(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
+    let Some(work) = s.work() else {
+        return Vec::new();
+    };
+    let mut out = vec![title(s)];
+    let mut meta = work.meta.clone();
+    if s.full()
+        && let Some(p) = &work.parent
+    {
+        meta.push(p.clone());
+    }
+    if !meta.is_empty() {
+        out.push(vec![Span::styled(meta.join(" · "), look.muted())]);
+    }
+    if !s.full()
+        && let Some(p) = &work.parent
+    {
+        out.push(vec![Span::styled(format!("epic {p}"), look.muted())]);
+    }
+    for text in [&work.description, &work.notes].into_iter().flatten() {
+        out.push(Vec::new());
+        out.extend(wrap(text, w).into_iter().map(|l| vec![Span::raw(l)]));
+    }
+    let checks = s.all_checks();
+    let (done, total) = tally(&checks);
+    if s.full() {
+        if !work.acceptance.is_empty() {
+            let (shown, _) = s.checks();
+            let acc: Vec<Check> = shown
+                .into_iter()
+                .filter(|c| work.acceptance.iter().any(|a| a.same_text(&c.text)))
+                .collect();
+            let (d, t) = tally(&acc);
+            out.push(Vec::new());
+            out.push(heading("ACCEPTANCE", Some(format!("{d}/{t}")), look, w));
+            for c in &acc {
+                out.extend(check_rows(c, s.now(), look, w, false));
+            }
+        }
+        let code: Vec<_> = work
+            .links
+            .iter()
+            .filter(|l| l.group == RefGroup::Code)
+            .take(2)
+            .collect();
+        if !code.is_empty() {
+            out.push(Vec::new());
+            for l in code {
+                out.push(link_row(l, look, w));
+            }
+        }
+        if !s.agents().is_empty() {
+            out.push(Vec::new());
+            out.push(heading("AGENTS", None, look, w));
+            for a in s.agents() {
+                out.push(agent_row(a, s.now(), look, w));
+            }
+        }
+        return out;
+    }
+    out.push(Vec::new());
+    if total > 0 {
+        let mut right = vec![Span::raw(format!("{done}/{total} "))];
+        right.extend(meter(done, total, 8, look));
+        out.push(spread(vec![Span::raw("Checks")], right, w));
+    }
+    if let Some(first) = work.links.first() {
+        let more = work.links.len() - 1;
+        let mut r = first
+            .label
+            .split_whitespace()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" ");
+        if first.ok == Some(true) {
+            r.push_str(" ✓");
+        }
+        if more > 0 {
+            r.push_str(&format!(" · {more} more"));
+        }
+        out.push(spread(vec![Span::raw("Links")], vec![Span::raw(r)], w));
+    }
+    if !s.agents().is_empty() {
+        let mut right = Vec::new();
+        for st in [State::Blocked, State::Working, State::Done] {
+            let n = s.agents().iter().filter(|a| a.state == Some(st)).count();
+            if n > 0 {
+                right.push(Span::styled(
+                    format!("{} {n} ", look.icons.state(st)),
+                    look.state(st),
+                ));
+            }
+        }
+        right.push(Span::raw(format!("· {}", s.agents().len())));
+        out.push(spread(vec![Span::raw("Agents")], right, w));
+    }
+    out
+}
+
+fn checks(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
+    let Some(work) = s.work() else {
+        return Vec::new();
+    };
+    let mut out = vec![title(s)];
+    let (shown, hidden) = s.checks();
+    if let Some(repo) = s.repo()
+        && (!hidden.is_empty() || s.all_repos())
+    {
+        let total = s.all_checks().len();
+        let label = if s.all_repos() {
+            "all worktrees".to_owned()
+        } else {
+            format!("this worktree: {repo}")
+        };
+        out.push(spread(
+            vec![Span::styled(label, look.muted())],
+            vec![Span::styled(
+                format!("{} of {total} items", shown.len()),
+                look.muted(),
+            )],
+            w,
+        ));
+    }
+    if !shown.is_empty() {
+        let (d, t) = tally(&shown);
+        out.push(Vec::new());
+        out.push(heading("CHECKS", Some(format!("{d}/{t}")), look, w));
+        for c in &shown {
+            out.extend(check_rows(c, s.now(), look, w, true));
+        }
+    }
+    if !hidden.is_empty() {
+        out.push(Vec::new());
+        out.push(vec![Span::styled(
+            format!("+ {} more in {}", s.hidden_count(), hidden.join(", ")),
+            look.muted(),
+        )]);
+    }
+    if !work.done.is_empty() {
+        let (d, t) = tally(&work.done);
+        out.push(Vec::new());
+        out.push(heading(
+            "DEFINITION OF DONE",
+            Some(format!("{d}/{t}")),
+            look,
+            w,
+        ));
+        for c in &work.done {
+            out.extend(check_rows(c, s.now(), look, w, false));
+        }
+    }
+    out
+}
+
+fn plan(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
+    let Some(work) = s.work() else {
+        return Vec::new();
+    };
+    let mut out = vec![title(s)];
+    for p in &work.plans {
+        let (d, t) = tally(&p.tasks);
+        out.push(Vec::new());
+        out.push(heading(
+            &format!("{} {}", p.kind.to_uppercase(), p.name),
+            (t > 0).then(|| format!("{d}/{t}")),
+            look,
+            w,
+        ));
+        for c in &p.tasks {
+            let mut rows = check_rows(c, s.now(), look, w, true);
+            // The source is always "plan" here; the repo says more.
+            if let Some(r) = &c.repo {
+                rows[0] = spread(
+                    vec![mark(c, look), Span::raw(" "), Span::raw(c.text.clone())],
+                    vec![Span::styled(r.clone(), look.muted())],
+                    w,
+                );
+            }
+            out.extend(rows);
+        }
+    }
+    out
+}
+
+fn link_row(l: &tde_core::Reference, look: &Look, w: usize) -> Spans {
+    let mut left = Vec::new();
+    if l.group == RefGroup::Environments {
+        let (g, st) = if l.ok == Some(true) {
+            ("●", look.state(State::Done))
+        } else {
+            ("○", look.muted())
+        };
+        left.push(Span::styled(g, st));
+        left.push(Span::raw(" "));
+    }
+    left.push(Span::raw(l.label.clone()));
+    let mut right = Vec::new();
+    if l.group != RefGroup::Environments {
+        match l.ok {
+            Some(true) => right.push(Span::styled(
+                format!("{} ", look.icons.state(State::Done)),
+                look.state(State::Done),
+            )),
+            Some(false) => right.push(Span::styled(
+                format!("{} ", look.icons.state(State::Error)),
+                look.state(State::Error),
+            )),
+            None => {}
+        }
+    }
+    if let Some(d) = &l.detail {
+        right.push(Span::styled(d.clone(), look.muted()));
+    }
+    spread(left, right, w)
+}
+
+fn links(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
+    let Some(work) = s.work() else {
+        return Vec::new();
+    };
+    let mut out = vec![title(s)];
+    for g in RefGroup::ALL {
+        let rows: Vec<_> = work.links.iter().filter(|l| l.group == g).collect();
+        if rows.is_empty() {
+            continue;
+        }
+        out.push(Vec::new());
+        out.push(heading(g.heading(), None, look, w));
+        for l in rows {
+            out.push(link_row(l, look, w));
+        }
+    }
+    out
+}
+
+fn agent_row(a: &crate::context::AgentRow, now: i64, look: &Look, w: usize) -> Spans {
+    let st = a.state.unwrap_or(State::Quiet);
+    let left = vec![
+        Span::styled(look.icons.state(st).to_owned(), look.state(st)),
+        Span::raw(" "),
+        Span::styled(
+            format!("{} ", look.icons.kind(tde_core::EntityKind::Agent)),
+            look.muted(),
+        ),
+        Span::raw(a.program.clone()),
+    ];
+    let when = a
+        .changed_at
+        .map(|t| format!(" {}", age(now, t)))
+        .unwrap_or_default();
+    spread(
+        left,
+        vec![Span::styled(format!("{}{when}", st.name()), look.state(st))],
+        w,
+    )
+}
+
+fn agents(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
+    let mut out = vec![title(s), Vec::new()];
+    out.push(heading(
+        "AGENTS ON THIS WORK",
+        Some(s.agents().len().to_string()),
+        look,
+        w,
+    ));
+    for a in s.agents() {
+        out.push(agent_row(a, s.now(), look, w));
+        out.push(vec![Span::styled(format!("  {}", a.place), look.muted())]);
+    }
+    out
+}
+
+/// Whether a pane's command is an interactive shell.
+fn is_shell(command: &str) -> bool {
+    let name = command.rsplit('/').next().unwrap_or(command);
+    let name = name.trim_start_matches('-');
+    matches!(
+        name,
+        "sh" | "bash" | "zsh" | "fish" | "nu" | "dash" | "ksh" | "tcsh" | "elvish" | "xonsh"
+    )
+}
+
+/// SurfEmpty: no work item for this pane.
+fn empty(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
+    let p = s.place();
+    let mut out = vec![
+        Vec::new(),
+        vec![Span::styled(
+            "  No work item for this pane",
+            Style::new().add_modifier(Modifier::BOLD),
+        )],
+        vec![Span::styled(
+            "  tabs show only when they have data",
+            look.muted(),
+        )],
+        Vec::new(),
+    ];
+    let shell = p.command.as_deref().is_some_and(is_shell);
+    let what = match (&p.command, &p.cwd) {
+        (Some(_), Some(d)) if shell => format!("This pane is a plain shell in {d}."),
+        (Some(_), None) if shell => "This pane is a plain shell.".to_owned(),
+        (Some(c), Some(d)) => format!("This pane runs {c} in {d}."),
+        (None, Some(d)) => format!("This pane is in {d}."),
+        (Some(c), None) => format!("This pane runs {c}."),
+        (None, None) => match &p.session {
+            Some(s) => format!("This pane is in session {s}."),
+            None => "No pane has focus yet.".to_owned(),
+        },
+    };
+    out.extend(
+        wrap(&what, w.saturating_sub(2))
+            .into_iter()
+            .map(|l| vec![Span::raw(format!("  {l}"))]),
+    );
+    out.push(Vec::new());
+    for (k, what) in [
+        (":link", "link it to a story or handoff"),
+        (":new --story", "start a work item here"),
+    ] {
+        out.push(vec![
+            Span::raw("  "),
+            Span::styled(k, look.accent()),
+            Span::raw(format!(" {what}")),
+        ]);
+    }
+    out
+}
+
+fn tab_bar(s: &Sidebar, look: &Look) -> Spans {
+    let cur = s.tab();
+    let mut out = Vec::new();
+    for (i, t) in s.tabs().into_iter().enumerate() {
+        if i > 0 {
+            out.push(Span::raw(" "));
+        }
+        if Some(t) == cur {
+            out.push(Span::styled(
+                format!("[{}]", t.label()),
+                look.accent().add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            out.push(Span::styled(t.label().to_owned(), look.muted()));
+        }
+    }
+    out
+}
+
+fn mode_line(s: &Sidebar, look: &Look) -> Spans {
+    let mut out = vec![
+        Span::raw(" "),
+        crate::view::badge(" NOR ", look.theme.accent),
+    ];
+    let mut pairs: Vec<(String, &str)> = Vec::new();
+    if s.tabs().len() > 1 {
+        pairs.push(("] [".into(), "tab"));
+    }
+    if s.tab() == Some(Tab::Checks)
+        && s.repo().is_some()
+        && s.hidden_count() + usize::from(s.all_repos()) > 0
+    {
+        pairs.push((
+            "A".into(),
+            if s.all_repos() {
+                "this repo"
+            } else {
+                "all repos"
+            },
+        ));
+    }
+    pairs.push(("c".into(), "hide"));
+    hints(&mut out, look, &pairs);
+    out
+}
+
+/// A problem for the line above the mode line, cut to fit. The sidebar owns the
+/// screen, so a problem is never printed over it, and it never takes the key
+/// hints' place.
+fn problem_line(s: &Sidebar, look: &Look) -> Option<Spans> {
+    s.status().map(|p| {
+        vec![Span::styled(
+            format!("{} {p}", look.icons.state(State::Error)),
+            look.state(State::Error),
+        )]
+    })
+}
+
+/// Draw the sidebar into `buf`.
+pub fn render_context(s: &Sidebar, look: &Look, area: Rect, buf: &mut Buffer) {
+    let w = usize::from(area.width);
+    let h = usize::from(area.height);
+    if w < 24 || h < 8 {
+        buf.set_line(
+            area.x,
+            area.y,
+            &Line::raw("tde: pane too small"),
+            area.width,
+        );
+        return;
+    }
+    let iw = w - 4;
+    let row = |y: usize| area.y + u16::try_from(y).unwrap_or(u16::MAX);
+    let put = |y: usize, spans: Spans, buf: &mut Buffer| {
+        let body = fit(spans, iw);
+        let pad_n = iw.saturating_sub(width(&body));
+        let mut line = vec![Span::raw("│ ")];
+        line.extend(body);
+        line.push(Span::raw(" ".repeat(pad_n)));
+        line.push(Span::raw(" │"));
+        buf.set_line(area.x, row(y), &Line::from(line), area.width);
+    };
+
+    // Header: `╭─ tde · context ───── follows focus ─╮`.
+    let name = if s.full() { "tde" } else { "tde · context" };
+    let right = if s.tabs().is_empty() {
+        s.place().label().unwrap_or("").to_owned()
+    } else if s.full() {
+        "context".to_owned()
+    } else if let Some(t) = s.target() {
+        format!("follows {t}")
+    } else {
+        "follows focus".to_owned()
+    };
+    let left = format!("╭─ {name} ");
+    let right = if right.is_empty() {
+        "╮".to_owned()
+    } else {
+        format!(" {right} ─╮")
+    };
+    let fill = w.saturating_sub(left.width() + right.width());
+    let top = Line::from(vec![
+        Span::raw(left),
+        Span::raw("─".repeat(fill)),
+        Span::styled(right, look.muted()),
+    ]);
+    buf.set_line(area.x, area.y, &top, area.width);
+
+    let (head, body): (Vec<Spans>, Vec<Spans>) = match s.tab() {
+        None => (Vec::new(), empty(s, look, iw)),
+        Some(t) => (
+            vec![tab_bar(s, look), Vec::new()],
+            match t {
+                Tab::Ticket => ticket(s, look, iw),
+                Tab::Checks => checks(s, look, iw),
+                Tab::Plan => plan(s, look, iw),
+                Tab::Links => links(s, look, iw),
+                Tab::Agents => agents(s, look, iw),
+            },
+        ),
+    };
+    let problem = problem_line(s, look);
+    let rows = h - 3 - usize::from(problem.is_some());
+    let body_rows = rows.saturating_sub(head.len());
+    let skip = s.scroll().min(body.len().saturating_sub(body_rows));
+    let lines: Vec<Spans> = head
+        .into_iter()
+        .chain(body.into_iter().skip(skip))
+        .collect();
+    for y in 0..rows {
+        put(1 + y, lines.get(y).cloned().unwrap_or_default(), buf);
+    }
+    if let Some(p) = problem {
+        put(h - 3, p, buf);
+    }
+    put(h - 2, mode_line(s, look), buf);
+    let bottom = format!("╰{}╯", "─".repeat(w - 2));
+    buf.set_line(area.x, row(h - 1), &Line::raw(bottom), area.width);
+}

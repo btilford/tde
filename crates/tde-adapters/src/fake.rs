@@ -10,7 +10,12 @@
 //! different spelling of the remote on one of them; [`tde_core::Graph::build`] merges
 //! the copies.
 
-use tde_core::{Detail, EntityKind, HostId, Item, ItemId, LinkKind, Profile, State};
+use std::collections::HashMap;
+
+use tde_core::{
+    Anchor, Check, CheckSource, CheckState, Detail, EntityKind, Graph, HostId, Item, ItemId,
+    LinkKind, Plan, Profile, RefGroup, Reference, State, WorkItem, WorkItemSource,
+};
 
 use crate::{Adapter, AdapterError};
 
@@ -98,6 +103,133 @@ pub fn mockup_visits() -> Vec<(ItemId, u32, i64)> {
     }
     v
 }
+
+/// The mockup's work items as a [`WorkItemSource`], for `tde context --fake`.
+///
+/// Built from a graph: every work item there is found through the sessions,
+/// worktrees and panes it `tracks`. The `api v2 routes` story has the content of the
+/// SurfContextTabs board; any other work item has only its title, so the sidebar
+/// shows the sections a sparse ticket has and no more.
+#[derive(Debug, Clone, Default)]
+pub struct FakeWork {
+    by_anchor: HashMap<ItemId, WorkItem>,
+}
+
+impl FakeWork {
+    /// The work items of `graph`, by what they track.
+    pub fn new(graph: &Graph) -> Self {
+        let mut by_anchor = HashMap::new();
+        for item in graph.items().filter(|i| i.kind() == EntityKind::WorkItem) {
+            let Detail::WorkItem { source, reference } = &item.detail else {
+                continue;
+            };
+            let mut work = if reference == "Roadmap/Stories/api-v2" {
+                api_v2()
+            } else {
+                WorkItem {
+                    title: item.name.clone(),
+                    meta: vec![source.clone()],
+                    ..WorkItem::default()
+                }
+            };
+            work.item = Some(item.id.clone());
+            for l in item.links.iter().filter(|l| l.kind == LinkKind::Tracks) {
+                by_anchor.insert(l.to.clone(), work.clone());
+            }
+        }
+        Self { by_anchor }
+    }
+}
+
+impl WorkItemSource for FakeWork {
+    fn lookup(&self, anchor: &Anchor) -> Option<WorkItem> {
+        self.by_anchor.get(anchor.id()).cloned()
+    }
+}
+
+/// The SurfContextTabs story: three repos, ticket and plan checks, links in every
+/// group. Ticks are minutes before [`FAKE_NOW`].
+fn api_v2() -> WorkItem {
+    let at = |m: i64| FAKE_NOW - m * MINUTE;
+    let ticket = |t: &str| Check::new(t, CheckSource::Ticket);
+    let plan = |t: &str| Check::new(t, CheckSource::Plan);
+    WorkItem {
+        item: None,
+        title: "Move v1 handlers to v2 routes".to_owned(),
+        meta: vec!["story".into(), "in-progress".into(), "size M".into()],
+        parent: Some("API v2".to_owned()),
+        description: Some(
+            "Move every v1 handler under routes/v2, keep the public paths, and delete the \
+             old handlers once the tests pass."
+                .to_owned(),
+        ),
+        acceptance: vec![
+            ticket("v2 router mounts v1 paths").ticked("claude", at(46)),
+            ticket("tests moved, 14 pass"),
+            ticket("bundle check runs clean")
+                .with_state(CheckState::Active)
+                .note("blocked on you"),
+            ticket("docs pages cover v2").in_repo("docs"),
+            ticket("gateway tests hit v2").in_repo("gateway"),
+        ],
+        plans: vec![
+            Plan {
+                name: "Plans/api-v2.md".to_owned(),
+                kind: "plan".to_owned(),
+                tasks: vec![
+                    plan("move handlers into routes/v2").ticked("claude", at(52)),
+                    plan("rename imports").ticked("claude", at(50)),
+                    plan("old handlers deleted").ticked("claude", at(26)),
+                    plan("update the docs site").in_repo("docs"),
+                ],
+            },
+            Plan {
+                name: "Handoffs/api-v2.md".to_owned(),
+                kind: "handoff".to_owned(),
+                tasks: vec![plan("open the MR with the media section")],
+            },
+        ],
+        done: vec![
+            Check::new("lint + clippy clean", CheckSource::Ticket).ticked("ci", at(4)),
+            Check::new("no secrets (betterleaks)", CheckSource::Ticket).ticked("ci", at(4)),
+            Check::new("changelog entry", CheckSource::Ticket),
+            Check::new("MR approved", CheckSource::Ticket),
+        ],
+        notes: None,
+        links: vec![
+            Reference::new(RefGroup::Code, "MR !42 feat/api-v2")
+                .detail("2h")
+                .ok(true),
+            Reference::new(RefGroup::Code, "pipeline #881")
+                .detail("4m 12s")
+                .ok(true),
+            Reference::new(RefGroup::Code, "stack api-v2 › routes › docs").detail("2/3"),
+            Reference::new(RefGroup::Environments, "local")
+                .detail("localhost:3000")
+                .ok(true),
+            Reference::new(RefGroup::Environments, "stage")
+                .detail("stage ↗")
+                .ok(true),
+            Reference::new(RefGroup::Environments, "prod")
+                .detail("not deployed")
+                .ok(false),
+            Reference::new(RefGroup::Notes, "story Roadmap/Stories/api-v2"),
+            Reference::new(RefGroup::Notes, "plan Plans/api-v2.md"),
+            Reference::new(RefGroup::Notes, "handoff Handoffs/api-v2.md"),
+            Reference::new(RefGroup::Elsewhere, "artifact API v2 diagram ↗"),
+            Reference::new(RefGroup::Elsewhere, "doc API style guide ↗"),
+        ],
+    }
+}
+
+/// The hook payloads an agent in the mockup's `api-refactor` pane sent, as Claude
+/// Code sends them, one JSON object per line: what `tde context --fake` folds
+/// into the Checks tab through the same path as real hooks. Line `n` is `n` minutes
+/// apart, ending a minute before [`FAKE_NOW`].
+pub const FAKE_TODO_HOOKS: &str = include_str!("fake-todos.jsonl");
+
+/// The mockup pane [`FAKE_TODO_HOOKS`] ran in: the `rex` block of `api-refactor`.
+pub const FAKE_TODO_PANE: &str = "1";
 
 /// Collects items and hands out the ids it built them with. Everything is built in
 /// the current `profile`, so the work tree is one switch rather than an argument on
@@ -695,6 +827,42 @@ mod tests {
         for (id, n, at) in visits {
             assert!(g.get(&id).is_some(), "{id} is not in the mockup");
             assert!(n > 0 && at <= FAKE_NOW, "{id}");
+        }
+    }
+
+    #[test]
+    fn fake_work_is_found_through_what_it_tracks() {
+        let g = graph();
+        let work = FakeWork::new(&g);
+        let refactor = ItemId::on_host(
+            EntityKind::Session,
+            &HostId::new("host-b"),
+            "rex/api-refactor",
+        );
+        let w = work
+            .lookup(&Anchor::Session(refactor))
+            .expect("the api story");
+        assert_eq!(w.title, "Move v1 handlers to v2 routes");
+        assert!(w.item.is_some_and(|id| g.get(&id).is_some()));
+        let dotfiles =
+            ItemId::on_host(EntityKind::Session, &HostId::new("host-a"), "tmux/dotfiles");
+        assert!(work.lookup(&Anchor::Session(dotfiles)).is_none());
+        // The work-profile item has only its title.
+        let billing = ItemId::on_host(
+            EntityKind::Session,
+            &HostId::new("host-a"),
+            "tmux/billing-fix",
+        );
+        let b = work.lookup(&Anchor::Session(billing)).expect("billing");
+        assert_eq!(b.title, "invoice rounding");
+        assert!(b.description.is_none() && b.acceptance.is_empty() && b.links.is_empty());
+    }
+
+    #[test]
+    fn fake_todo_hooks_are_placeholder_json() {
+        for l in FAKE_TODO_HOOKS.lines().filter(|l| !l.trim().is_empty()) {
+            let v: serde_json::Value = serde_json::from_str(l).expect("json line");
+            assert!(v.get("hook_event_name").is_some(), "{l}");
         }
     }
 

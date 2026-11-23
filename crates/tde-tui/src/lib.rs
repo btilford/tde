@@ -9,9 +9,12 @@
 //! - [`portal`]: the state, the keys and the actions menu (decisions 20, 32, 35).
 //! - [`view`]: drawing through ratatui, after the canvas boards (decisions 34, 39, 40).
 //! - [`bindfiles`]: reading multiplexer bind files, for `tde keys`.
+//! - [`context`] and [`context_view`]: the context sidebar (surface P2, decision 43).
 //! - [`run()`]: the terminal loop, mouse included (decision 37).
 
 pub mod bindfiles;
+pub mod context;
+pub mod context_view;
 pub mod entry;
 pub mod fake_mux;
 pub mod keys;
@@ -21,11 +24,13 @@ pub mod rank;
 pub mod run;
 pub mod view;
 
+pub use context::{Follow, Sidebar, Tab};
+pub use context_view::render_context;
 pub use entry::{Entries, Entry, HostStatus, RowKind};
 pub use fake_mux::{NoMux, RecordingMux};
 pub use keys::{Action, Context, Key, KeyError, Keymap};
 pub use mode::Mode;
 pub use portal::{InputMode, Outcome, Portal, Request, RowStyle};
 pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
-pub use run::{Exit, Options, run};
+pub use run::{Exit, Feed, Options, run, run_context};
 pub use view::{Look, render};

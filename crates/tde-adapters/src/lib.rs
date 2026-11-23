@@ -25,7 +25,7 @@ use thiserror::Error;
 
 use tde_core::{Item, ItemId};
 
-pub use fake::Fake;
+pub use fake::{Fake, FakeWork};
 pub use host::LocalHost;
 pub use mux::{Mux, NewSession};
 pub use runner::{CommandOutput, FixtureRunner, Runner, SystemRunner};

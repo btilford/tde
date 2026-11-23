@@ -24,6 +24,7 @@ const SEP: &str = "|~|";
 const SESSIONS: &str =
     "#{session_id}|~|#{session_attached}|~|#{session_activity}|~|#{session_name}";
 const WINDOWS: &str = "#{window_id}|~|#{window_index}|~|#{session_id}|~|#{window_name}";
+const FOCUS: &str = "#{window_active}|~|#{pane_active}|~|#{pane_id}";
 const PANES: &str = "#{pane_id}|~|#{window_id}|~|#{pane_current_command}|~|#{pane_current_path}";
 
 /// The tmux server of this context: the one `$TMUX` names, or a private one
@@ -227,6 +228,26 @@ impl<R: Runner> Mux for Tmux<R> {
         let out = self.tmux(&["display-message", "-p", "-t", pane, "#{session_name}"])?;
         let name = out.trim_end_matches(['\r', '\n']);
         Ok((!name.is_empty()).then(|| self.ids.id(EntityKind::Session, name)))
+    }
+
+    fn focused(&self) -> Result<Option<ItemId>, AdapterError> {
+        let (Some(_), Some(pane)) = (&self.env.tmux, &self.env.tmux_pane) else {
+            return Ok(None);
+        };
+        // One read of the session's panes: the one active in the active window.
+        let out = self.tmux(&["list-panes", "-s", "-t", pane, "-F", FOCUS])?;
+        Ok(lines(&out)
+            .filter_map(fields::<3>)
+            .find(|[w, p, _]| *w == "1" && *p == "1")
+            .map(|[_, _, id]| self.ids.id(EntityKind::Pane, id)))
+    }
+
+    fn own_pane(&self) -> Option<ItemId> {
+        self.env
+            .tmux
+            .as_ref()
+            .and(self.env.tmux_pane.as_deref())
+            .map(|p| self.ids.id(EntityKind::Pane, p))
     }
 
     fn switch(&self, target: &ItemId) -> Result<(), AdapterError> {
@@ -560,6 +581,23 @@ mod tests {
         );
         let cur = tmux(r, inside("%3")).current().expect("current");
         assert_eq!(cur, Some(ItemId::new("session:host-a:tmux/notes daily")));
+    }
+
+    #[test]
+    fn focus_is_the_active_pane_of_the_active_window() {
+        let r = FixtureRunner::new().with(
+            &key(&["list-panes", "-s", "-t", "%3", "-F", FOCUS]),
+            CommandOutput::ok("0|~|1|~|%1\n1|~|0|~|%3\n1|~|1|~|%4\n"),
+        );
+        let t = tmux(r, inside("%3"));
+        assert_eq!(
+            t.focused().expect("focused"),
+            Some(ItemId::new("pane:host-a:tmux/%4"))
+        );
+        assert_eq!(t.own_pane(), Some(ItemId::new("pane:host-a:tmux/%3")));
+        let outside = tmux(FixtureRunner::new(), Env::default());
+        assert_eq!(outside.focused().expect("ok"), None);
+        assert_eq!(outside.own_pane(), None);
     }
 
     #[test]

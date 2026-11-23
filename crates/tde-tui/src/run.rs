@@ -12,8 +12,10 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 use ratatui::layout::Position;
-use tde_core::{MuxActions, Target};
+use tde_core::{Check, Graph, ItemId, MuxActions, Target, WorkItemSource};
 
+use crate::context::{PaneKey, Sidebar};
+use crate::context_view::render_context;
 use crate::keys::Key;
 use crate::portal::{Outcome, Portal, Request};
 use crate::view::{Look, render};
@@ -302,6 +304,102 @@ pub fn run(
         }
     })();
     stop(opts.mouse)?;
+    result
+}
+
+/// What the context sidebar's loop reads on each tick: the focused pane, fresh
+/// snapshots, the work item source and the agents' todo lists.
+pub trait Feed {
+    /// The pane to show now. `None` keeps the one shown: focus is on the sidebar
+    /// itself, or the multiplexer cannot say.
+    fn focus(&mut self) -> Option<ItemId>;
+    /// A fresh graph, for a pane the sidebar's graph does not have. `None` keeps it.
+    fn snapshot(&mut self) -> Option<Graph>;
+    /// Re-read what changes while the sidebar is open (the todo lists).
+    fn reload(&mut self);
+    /// Where work items come from.
+    fn source(&self) -> &dyn WorkItemSource;
+    /// The agent checks of one pane. Empty for a host whose event log this feed
+    /// does not read.
+    fn todos(&self, key: &PaneKey) -> Vec<Check>;
+    /// A problem to show in the status line, for example a snapshot that failed.
+    /// Never printed: the sidebar owns the screen.
+    fn status(&self) -> Option<String> {
+        None
+    }
+    /// Now, in seconds since the Unix epoch.
+    fn now(&self) -> i64;
+}
+
+/// How often the sidebar asks where focus is.
+const TICK: Duration = Duration::from_millis(500);
+/// How often it re-reads todo lists (and, following focus, the panes) with focus
+/// unchanged.
+const RELOAD: Duration = Duration::from_secs(5);
+
+/// Show `id` (a pane or session) in `sidebar`, with what `feed` has now. The graph
+/// is re-read when `refresh` is set or it does not have `id`.
+pub fn show(sidebar: &mut Sidebar, feed: &mut dyn Feed, id: Option<&ItemId>, refresh: bool) {
+    let missing = id.is_some_and(|id| sidebar.graph().get(id).is_none());
+    if (refresh || missing)
+        && let Some(g) = feed.snapshot()
+    {
+        sidebar.set_graph(g);
+    }
+    feed.reload();
+    sidebar.set_now(feed.now());
+    let feed: &dyn Feed = feed;
+    sidebar.show(id, feed.source(), &|k| feed.todos(k));
+    sidebar.set_status(feed.status());
+}
+
+/// Run the context sidebar full screen until it closes. With `follow`, it asks
+/// `feed` where focus is every tick and shows that pane (no multiplexer hooks are
+/// installed); otherwise it stays on `first`.
+pub fn run_context(
+    mut sidebar: Sidebar,
+    look: &Look,
+    feed: &mut dyn Feed,
+    first: Option<ItemId>,
+    follow: bool,
+) -> io::Result<()> {
+    let mut terminal = start(false)?;
+    let mut shown = first;
+    show(&mut sidebar, feed, shown.as_ref(), false);
+    let mut reloaded = Instant::now();
+    let result = (|| -> io::Result<()> {
+        loop {
+            terminal.draw(|f| {
+                let area = f.area();
+                render_context(&sidebar, look, area, f.buffer_mut());
+            })?;
+            if event::poll(TICK)? {
+                if let Event::Key(k) = event::read()?
+                    && k.kind == KeyEventKind::Press
+                {
+                    sidebar.key(decode(k));
+                }
+                if sidebar.closed() {
+                    return Ok(());
+                }
+            }
+            let now_focus = if follow { feed.focus() } else { None };
+            if now_focus.is_some() && now_focus != shown {
+                shown = now_focus;
+                show(&mut sidebar, feed, shown.as_ref(), false);
+                reloaded = Instant::now();
+            } else if reloaded.elapsed() >= RELOAD {
+                // Panes change what they run and new ones appear: re-read them too.
+                // A fresh snapshot also clears a problem that has gone away.
+                show(&mut sidebar, feed, shown.as_ref(), true);
+                reloaded = Instant::now();
+            } else {
+                // A focus read that failed, or recovered, shows on this tick.
+                sidebar.set_status(feed.status());
+            }
+        }
+    })();
+    stop(false)?;
     result
 }
 

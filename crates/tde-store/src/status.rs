@@ -112,6 +112,8 @@ impl Status {
             }
             Signal::SessionEnd => self.phase = Phase::Ended,
             Signal::Viewed => self.viewed = true,
+            // A todo list says the agent is alive, nothing about its phase.
+            Signal::Todos { .. } | Signal::Task { .. } => {}
         }
     }
 

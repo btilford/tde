@@ -1,8 +1,60 @@
 # Screenshots
 
-The current look of every surface, captured from `tde portal --fake`.
+The current look of every surface, captured from `tde <surface> --fake`.
 **Generated: do not edit.** Run `mise run media:shots` after changing a surface.
 Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
+
+## context-ticket
+
+**42 columns**
+
+![context-ticket at 42 columns](context-ticket-42.png)
+
+## context-checks
+
+**42 columns**
+
+![context-checks at 42 columns](context-checks-42.png)
+
+## context-checks-all
+
+**42 columns**
+
+![context-checks-all at 42 columns](context-checks-all-42.png)
+
+## context-plan
+
+**42 columns**
+
+![context-plan at 42 columns](context-plan-42.png)
+
+## context-links
+
+**42 columns**
+
+![context-links at 42 columns](context-links-42.png)
+
+## context-agents
+
+**42 columns**
+
+![context-agents at 42 columns](context-agents-42.png)
+
+## context-full
+
+**50 columns**
+
+![context-full at 50 columns](context-full-50.png)
+
+## context-empty
+
+**50 columns**
+
+![context-empty at 50 columns](context-empty-50.png)
+
+**42 columns**
+
+![context-empty at 42 columns](context-empty-42.png)
 
 ## portal-actions
 
@@ -38,17 +90,9 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![portal-which-key at 120 columns](portal-which-key-120.png)
 
-**120 columns**
-
-![portal-which-key at 120 columns](portal-which-key-marks-120.png)
-
 **50 columns**
 
 ![portal-which-key at 50 columns](portal-which-key-50.png)
-
-**50 columns**
-
-![portal-which-key at 50 columns](portal-which-key-marks-50.png)
 
 ## portal-which-key-marks
 
@@ -65,14 +109,6 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 **120 columns**
 
 ![portal-key-menu at 120 columns](portal-key-menu-120.png)
-
-**120 columns**
-
-![portal-key-menu at 120 columns](portal-key-menu-filter-120.png)
-
-**50 columns**
-
-![portal-key-menu at 50 columns](portal-key-menu-filter-50.png)
 
 **50 columns**
 
