@@ -44,9 +44,9 @@ docs        site  docs/intro       clean, branch now docs/new  no upstream      
 ```
 
 - **STATE**: `clean` or `dirty N` (changed, staged and untracked files), or a drift:
-  `missing` (the directory is gone), `not a worktree` (the directory is there but has
-  no `.git`, or git places it in a different checkout), `branch now X` (another
-  branch is checked out). A record on another host shows `on <host>`; its git state
+  `missing` (the directory is gone), `exists but is not a git worktree` (the
+  directory is there but has no `.git`, or git places it in a different checkout),
+  `branch now X` (another branch is checked out). A record on another host shows `on <host>`; its git state
   is not read from here.
 - `error`: the state could not be read: git is not on `PATH`, refused the repo
   (`safe.directory`), or a path could not be checked. That says nothing about the
@@ -77,20 +77,28 @@ worktrees as plain git worktrees, so `git worktree list` sees all of them, and n
 documents a stable on-disk format for anything more. Adopted records have no `base`
 or `work_item`.
 
-## `tde worktree repair [--feature F] [--dry-run]`
+## `tde worktree repair [--feature F] [--dry-run] [--forget PATH|FEATURE]`
 
 Makes drifted records match git again. It changes records only and never touches
-files, and runs in one database transaction: a failure part way changes nothing.
+files.
 
 - **moved**: the directory is gone, but the repo has the record's branch checked out
   in another worktree that no record names: the record follows it. Two stale
   records never move to the same path: the first takes it, the next is forgotten.
 - **branch**: another branch is checked out: the record takes it.
-- **gone**: the directory is gone (or is not that worktree) and git has the branch
-  nowhere else: the record is forgotten.
+- **gone**: the directory is gone, the repo is there, and git confirms it (the
+  worktree is not listed, or git marks it prunable) with the branch nowhere else:
+  the record is forgotten.
+- **kept**: drifted, but nothing confirms the worktree is gone, so the record is
+  left as is: a directory that exists but is not a git worktree (an empty mount
+  point of an unmounted disk, say), a worktree whose repo is missing too, or one git
+  still lists (locked). `--forget <path|feature>` forgets these, and only these:
+  a record that matches git is never forgotten.
 
-Only a confirmed state leads to a fix. A record whose state cannot be read (git
-missing or refusing, an unreadable path) is left exactly as it is, named on stderr,
-and `repair` exits 1.
+A record whose state cannot be read (git missing or refusing, an unreadable path)
+is left exactly as it is, named on stderr, and `repair` exits 1.
 
-`--dry-run` prints the same lines prefixed with `would` and changes nothing.
+`repair` reads the records and runs git with no lock held, then applies the fixes in
+one short database transaction; a record that changed in between is skipped and
+reported. `--dry-run` prints the same lines prefixed with `would`, changes nothing,
+and takes no write lock.

@@ -20,5 +20,8 @@ tde-proto.workspace = true
 tde-store.workspace = true
 tde-tui.workspace = true
 
+[dev-dependencies]
+rusqlite.workspace = true
+
 [lints]
 workspace = true

@@ -65,6 +65,11 @@ pub struct RepairArgs {
     /// Show the fixes, change nothing.
     #[arg(long)]
     dry_run: bool,
+    /// Also forget drifted records that repair would leave as is (a directory that
+    /// exists but is not a git worktree, a repo that is gone): those whose path or
+    /// feature is this. Records that match git are never forgotten.
+    #[arg(long, value_name = "PATH|FEATURE")]
+    forget: Option<String>,
 }
 
 pub fn run(cmd: &WorktreeCommand, config_path: &Path) -> Result<ExitCode> {
@@ -164,7 +169,7 @@ impl Check {
         match self {
             Self::Remote => format!("on {}", w.host),
             Self::Missing => "missing".to_owned(),
-            Self::NotAWorktree => "not a worktree".to_owned(),
+            Self::NotAWorktree => "exists but is not a git worktree".to_owned(),
             Self::Error(_) => "error".to_owned(),
             Self::Git(g) => {
                 let mut s = if g.dirty() {
@@ -429,15 +434,18 @@ fn adopt(ctx: &Ctx<'_>, template: &PathTemplate, args: &AdoptArgs) -> Result<Exi
     Ok(ExitCode::SUCCESS)
 }
 
-/// One change `repair` makes to a record.
+/// What `repair` does with one record.
 #[derive(Debug, PartialEq, Eq)]
 enum Fix {
     /// The worktree moved: git has the record's branch checked out elsewhere.
-    Move { id: i64, to: PathBuf },
+    Move { to: PathBuf },
     /// The worktree has another branch checked out now.
-    Branch { id: i64, to: Option<String> },
-    /// The worktree is gone: forget the record.
-    Forget { id: i64 },
+    Branch { to: Option<String> },
+    /// Git confirms the worktree is gone: forget the record.
+    Forget,
+    /// Drifted, but nothing confirms the worktree is gone (an empty mount point, a
+    /// repo that cannot be found): left as is unless `--forget` names it.
+    Keep { why: &'static str },
 }
 
 /// The fix for one record, or `Err` when git could not say where the worktree went.
@@ -452,103 +460,163 @@ fn plan_fix(
     match check {
         Check::Remote | Check::Error(_) => Ok(None),
         Check::Git(g) => Ok((g.branch != w.branch).then(|| Fix::Branch {
-            id: w.id,
             to: g.branch.clone(),
         })),
-        Check::Missing | Check::NotAWorktree => {
-            let (Some(branch), Some(repo)) = (w.branch.as_ref(), w.repo_path.as_ref()) else {
-                return Ok(Some(Fix::Forget { id: w.id }));
+        // A directory is there: whatever it is, it is not ours to judge gone.
+        Check::NotAWorktree => Ok(Some(Fix::Keep {
+            why: "exists but is not a git worktree",
+        })),
+        Check::Missing => {
+            let Some(repo) = w.repo_path.as_ref() else {
+                return Ok(Some(Fix::Keep {
+                    why: "missing, and no repo recorded to confirm it",
+                }));
             };
-            // The repo itself may be gone too: then there is nowhere to follow
-            // the worktree to. Any other git failure stops the repair.
+            // The repo gone too may be a disk that is not mounted: keep.
             match repo.try_exists() {
                 Ok(true) => {}
-                Ok(false) => return Ok(Some(Fix::Forget { id: w.id })),
+                Ok(false) => {
+                    return Ok(Some(Fix::Keep {
+                        why: "missing, and its repo is missing too",
+                    }));
+                }
                 Err(e) => return Err(format!("{}: {e}", repo.display())),
             }
             let list = git::worktree_list(ctx.runner, repo).map_err(|e| e.to_string())?;
-            let moved = list.into_iter().skip(1).find(|g| {
-                !g.prunable
-                    && g.branch.as_ref() == Some(branch)
-                    && g.path != w.path
-                    && !claimed.contains(&g.path)
-            });
-            Ok(Some(match moved {
-                Some(g) => Fix::Move {
-                    id: w.id,
-                    to: g.path,
-                },
-                None => Fix::Forget { id: w.id },
-            }))
+            if let Some(branch) = &w.branch
+                && let Some(g) = list.iter().skip(1).find(|g| {
+                    !g.prunable
+                        && g.branch.as_ref() == Some(branch)
+                        && g.path != w.path
+                        && !claimed.contains(&g.path)
+                })
+            {
+                return Ok(Some(Fix::Move { to: g.path.clone() }));
+            }
+            // Git still lists the path and does not call it prunable: a locked
+            // worktree on removable media, say. Not confirmed gone. (Prunable means
+            // git itself found the directory gone.)
+            if list.iter().any(|g| g.path == w.path && !g.prunable) {
+                return Ok(Some(Fix::Keep {
+                    why: "missing, but git still lists it",
+                }));
+            }
+            Ok(Some(Fix::Forget))
         }
     }
 }
 
+/// Whether `--forget <PATH|FEATURE>` names the record.
+fn forget_names(sel: &str, w: &Worktree) -> bool {
+    if w.feature == sel {
+        return true;
+    }
+    let p = Path::new(sel);
+    let abs = if p.is_absolute() {
+        p.to_owned()
+    } else {
+        std::env::current_dir().map_or_else(|_| p.to_owned(), |d| d.join(p))
+    };
+    w.path == abs || w.path == p
+}
+
 fn repair(ctx: &Ctx<'_>, args: &RepairArgs) -> Result<ExitCode> {
-    // One transaction: the records are read and fixed under one write lock, and a
-    // failure part way leaves every record as it was.
-    let (out, failed) = ctx.store.atomic(|store| -> Result<(String, bool)> {
-        let all = store.list(None)?;
-        let mut claimed: HashSet<PathBuf> = all
-            .iter()
-            .filter(|w| w.host == ctx.host)
-            .map(|w| w.path.clone())
-            .collect();
-        let mut out = String::new();
-        let mut failed = false;
-        let prefix = if args.dry_run { "would " } else { "" };
-        for w in all
-            .iter()
-            .filter(|w| args.feature.as_deref().is_none_or(|f| w.feature == f))
-        {
-            let who = format!("{}/{}", w.feature, w.repo);
-            let check = Check::of(ctx, w);
-            if let Check::Error(e) = &check {
-                eprintln!("tde worktree repair: {who}: cannot read git state, left as is: {e}");
+    // Read and plan with no lock held: the git subprocesses can be slow, and a dry
+    // run never writes.
+    let all = ctx.store.list(None)?;
+    let mut claimed: HashSet<PathBuf> = all
+        .iter()
+        .filter(|w| w.host == ctx.host)
+        .map(|w| w.path.clone())
+        .collect();
+    let mut out = String::new();
+    let mut failed = false;
+    let mut kept = 0;
+    let mut planned: Vec<(&Worktree, Fix)> = Vec::new();
+    let prefix = if args.dry_run { "would " } else { "" };
+    for w in all
+        .iter()
+        .filter(|w| args.feature.as_deref().is_none_or(|f| w.feature == f))
+    {
+        let who = format!("{}/{}", w.feature, w.repo);
+        let check = Check::of(ctx, w);
+        if let Check::Error(e) = &check {
+            eprintln!("tde worktree repair: {who}: cannot read git state, left as is: {e}");
+            failed = true;
+            continue;
+        }
+        let fix = match plan_fix(ctx, w, &check, &claimed) {
+            Ok(Some(Fix::Keep { .. }))
+                if args.forget.as_deref().is_some_and(|f| forget_names(f, w)) =>
+            {
+                Fix::Forget
+            }
+            Ok(Some(fix)) => fix,
+            Ok(None) => continue,
+            Err(e) => {
+                eprintln!(
+                    "tde worktree repair: {who}: cannot list the repo's worktrees, left as is: {e}"
+                );
                 failed = true;
                 continue;
             }
-            let fix = match plan_fix(ctx, w, &check, &claimed) {
-                Ok(Some(fix)) => fix,
-                Ok(None) => continue,
-                Err(e) => {
-                    eprintln!("tde worktree repair: {who}: cannot list the repo's worktrees, left as is: {e}");
-                    failed = true;
+        };
+        let path = tilde(&w.path, ctx.home);
+        let line = match &fix {
+            Fix::Move { to } => {
+                claimed.insert(to.clone());
+                format!("{prefix}move    {who}  {path} -> {}", tilde(to, ctx.home))
+            }
+            Fix::Branch { to } => format!(
+                "{prefix}branch  {who}  {} -> {}",
+                w.branch.as_deref().unwrap_or("(detached)"),
+                to.as_deref().unwrap_or("(detached)")
+            ),
+            Fix::Forget => format!("{prefix}forget  {who}  {path} ({})", check.state(w)),
+            Fix::Keep { why } => {
+                kept += 1;
+                format!("kept    {who}  {path} ({why}, left as is)")
+            }
+        };
+        let _ = writeln!(out, "{line}");
+        if !matches!(fix, Fix::Keep { .. }) {
+            planned.push((w, fix));
+        }
+    }
+    if !args.dry_run && !planned.is_empty() {
+        // One short write transaction, no git inside it. A record changed since it
+        // was read is skipped rather than overwritten.
+        let skipped = ctx.store.atomic(|store| -> Result<Vec<String>> {
+            let mut skipped = Vec::new();
+            for (w, fix) in &planned {
+                let now = store.get(w.id)?;
+                if now
+                    .as_ref()
+                    .is_none_or(|n| n.path != w.path || n.branch != w.branch)
+                {
+                    skipped.push(format!("{}/{}", w.feature, w.repo));
                     continue;
                 }
-            };
-            let line = match &fix {
-                Fix::Move { to, .. } => {
-                    claimed.insert(to.clone());
-                    format!(
-                        "{prefix}move    {who}  {} -> {}",
-                        tilde(&w.path, ctx.home),
-                        tilde(to, ctx.home)
-                    )
-                }
-                Fix::Branch { to, .. } => format!(
-                    "{prefix}branch  {who}  {} -> {}",
-                    w.branch.as_deref().unwrap_or("(detached)"),
-                    to.as_deref().unwrap_or("(detached)")
-                ),
-                Fix::Forget { .. } => format!(
-                    "{prefix}forget  {who}  {} ({})",
-                    tilde(&w.path, ctx.home),
-                    check.state(w)
-                ),
-            };
-            let _ = writeln!(out, "{line}");
-            if !args.dry_run {
                 match fix {
-                    Fix::Move { id, to } => store.set_path(id, &to)?,
-                    Fix::Branch { id, to } => store.set_branch(id, to.as_deref())?,
-                    Fix::Forget { id } => store.remove(id)?,
+                    Fix::Move { to } => store.set_path(w.id, to)?,
+                    Fix::Branch { to } => store.set_branch(w.id, to.as_deref())?,
+                    Fix::Forget => store.remove(w.id)?,
+                    Fix::Keep { .. } => {}
                 }
             }
+            Ok(skipped)
+        })?;
+        for who in skipped {
+            eprintln!("tde worktree repair: {who}: record changed meanwhile, left as is");
+            failed = true;
         }
-        Ok((out, failed))
-    })?;
-    let mut out = out;
+    }
+    if kept > 0 {
+        let _ = writeln!(
+            out,
+            "\n{kept} left as is: nothing confirms they are gone; `tde worktree repair --forget <path|feature>` forgets them"
+        );
+    }
     if out.is_empty() && !failed {
         out.push_str("nothing to repair: every record matches git\n");
     }

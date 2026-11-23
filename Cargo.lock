@@ -1757,6 +1757,7 @@ dependencies = [
  "anyhow",
  "clap",
  "dirs",
+ "rusqlite",
  "serde_json",
  "tde-adapters",
  "tde-core",

@@ -1394,7 +1394,106 @@ fn worktree_ls_does_not_mistake_a_surrounding_checkout_for_the_worktree() {
         .find(|r| r["feature"] == "big-change")
         .expect("row");
     assert_eq!(row["drift"]["kind"], "not-a-worktree", "{row}");
-    assert!(b.ok(&["worktree", "ls"]).contains("not a worktree"));
+    assert!(b.ok(&["worktree", "ls"]).contains("is not a git worktree"));
+}
+
+#[test]
+fn worktree_repair_keeps_an_empty_directory_unless_told_to_forget() {
+    let Some(b) = adopted_box("wt-empty") else {
+        return;
+    };
+    // An unmounted disk leaves an empty mount point where the worktree was.
+    let big = b.path("home/worktrees/big-change/api");
+    fs::remove_dir_all(&big).expect("rm");
+    fs::create_dir_all(&big).expect("mkdir");
+    b.git("api", &["worktree", "prune"]);
+
+    for args in [
+        &["worktree", "repair", "--dry-run"][..],
+        &["worktree", "repair"][..],
+    ] {
+        let out = b.ok(args);
+        assert!(out.contains("kept    big-change/api"), "{args:?}: {out}");
+        assert!(out.contains("left as is"), "{out}");
+        assert!(out.contains("--forget"), "{out}");
+        assert!(!out.contains("forget  "), "{args:?}: {out}");
+    }
+    assert_eq!(b.ls_json().len(), 2, "nothing forgotten");
+
+    // --forget names it by path: only then is it forgotten, and the files stay.
+    let before = list_tree(&b.path("home"));
+    let out = b.ok(&[
+        "worktree",
+        "repair",
+        "--forget",
+        big.to_str().expect("utf-8"),
+    ]);
+    assert!(out.contains("forget  big-change/api"), "{out}");
+    assert_eq!(list_tree(&b.path("home")), before);
+    let rows = b.ls_json();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0]["feature"], "spike-try",
+        "--forget touches only what it names"
+    );
+}
+
+#[test]
+fn worktree_repair_keeps_a_record_whose_repo_is_gone_unless_told_to_forget() {
+    let Some(b) = adopted_box("wt-norepo") else {
+        return;
+    };
+    // The repo and the worktree both vanish, as on a disk that is not mounted.
+    fs::rename(b.path("api"), b.path("api-elsewhere")).expect("mv repo");
+    fs::remove_dir_all(b.path("home/worktrees/big-change/api")).expect("rm");
+    // The other worktree's .git now points at a repo that is not there: git
+    // fails on it, so it is an error (exit 1), also left as is.
+    let o = b.tde(&["worktree", "repair"]);
+    assert!(!o.status.success());
+    assert!(
+        stdout(&o).contains("its repo is missing too"),
+        "{}",
+        stdout(&o)
+    );
+    assert!(
+        stderr(&o).contains("spike-try/api: cannot read git state"),
+        "{}",
+        stderr(&o)
+    );
+    let rows = b.tde(&["worktree", "ls", "--json"]);
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&rows.stdout).expect("json");
+    assert_eq!(rows.len(), 2);
+
+    let o = b.tde(&["worktree", "repair", "--forget", "big-change"]);
+    assert!(
+        stdout(&o).contains("forget  big-change/api"),
+        "{}",
+        stdout(&o)
+    );
+    let rows = b.tde(&["worktree", "ls", "--json"]);
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&rows.stdout).expect("json");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["feature"], "spike-try");
+}
+
+#[test]
+fn worktree_repair_dry_run_takes_no_write_lock() {
+    let Some(b) = adopted_box("wt-lock") else {
+        return;
+    };
+    fs::remove_dir_all(b.path("home/worktrees/big-change/api")).expect("rm");
+    // Another writer holds the database's write lock for the whole run.
+    let db = rusqlite::Connection::open(b.path("state/tde.db")).expect("open db");
+    db.execute_batch("BEGIN IMMEDIATE")
+        .expect("take the write lock");
+    let started = std::time::Instant::now();
+    let out = b.ok(&["worktree", "repair", "--dry-run"]);
+    assert!(out.contains("would forget"), "{out}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "dry run waited on the lock"
+    );
+    db.execute_batch("ROLLBACK").expect("release");
 }
 
 /// A git that cannot read the worktree must never cost a record: `ls` and
