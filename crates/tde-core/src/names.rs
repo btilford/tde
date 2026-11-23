@@ -70,6 +70,8 @@ fn bad_char(name: &str, c: char) -> BranchError {
     }
 }
 
+/// Stricter than git, which accepts Unicode whitespace (NBSP, U+2003) and C1 controls
+/// (U+0085) in a branch name: those are refused here too, since they are invisible.
 fn is_bad_branch_char(c: char) -> bool {
     c.is_control() || c.is_whitespace() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
 }
@@ -304,6 +306,10 @@ mod tests {
         "HEAD",
     ];
 
+    /// Names git accepts but tde refuses on purpose: invisible Unicode whitespace and
+    /// C1 controls. The one documented exception to `branch_rules_agree_with_git`.
+    const STRICTER_THAN_GIT: &[&str] = &["a\u{a0}b", "a\u{2003}b", "a\u{85}b"];
+
     #[test]
     fn branch_rules_agree_with_git() {
         for name in HOSTILE {
@@ -320,6 +326,19 @@ mod tests {
                 git,
                 "{name:?}: tde and git disagree (git accepts: {git})"
             );
+        }
+    }
+
+    #[test]
+    fn branch_rules_are_stricter_than_git_for_unicode_whitespace() {
+        for name in STRICTER_THAN_GIT {
+            assert!(branch_name(name).is_err(), "{name:?}");
+            // Rewritten, not refused, when built from a template.
+            let fixed = sanitize_branch(name).expect("rewritten");
+            assert_eq!(fixed, "a-b", "{name:?}");
+            if let Some(git) = git_accepts(name) {
+                assert!(git, "{name:?}: git now refuses it; drop the exception");
+            }
         }
     }
 

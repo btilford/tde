@@ -126,14 +126,15 @@ rule, and its own answer to bad input.
 | Name | Rule | Bad input |
 | --- | --- | --- |
 | A placeholder value in `worktree.path` | Letters and digits (any script, NFC-normalized), `.`, `_` and `-` are kept. Everything else (whitespace, control characters, `/`, `\`, `~`, `:`, `*?[]`, quotes, `$`, backtick) becomes `-`. Runs of `-` collapse; leading and trailing `-` and `.` are trimmed; at most 64 bytes. | **Rewritten**. Rejected, naming the placeholder and the raw value, only when nothing is left (empty, `.`, `..`, all punctuation). |
-| A branch built from a template | Git's `check-ref-format --branch` rules: no `..`, `@{`, `~^:?*[\`, spaces or control characters; no leading `-` or `.`; no trailing `/`, `.` or `.lock`; no empty component; not `@` or `HEAD`. `/` stays a separator. | **Rewritten** (bad characters become `-`, bad component edges are trimmed). |
+| A branch built from a template | Git's `check-ref-format --branch` rules: no `..`, `@{`, `~^:?*[\`, spaces or control characters; no leading `-` or `.`; no trailing `/`, `.` or `.lock`; no empty component; not `@` or `HEAD`. `/` stays a separator. Stricter than git: Unicode whitespace (NBSP, U+2003) and C1 controls (U+0085) are refused too, because they are invisible. | **Rewritten** (bad characters become `-`, bad component edges are trimmed). |
 | A branch given with `--branch` | The same rules. | **Rejected** with git's reason, never rewritten. |
 | A ticket id | `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. | **Rejected**, whether it came from a source command, a regex capture, a template capture or the CLI. |
 
 `tde worktree adopt` reads a feature back out of a path with the template run
 backwards. A directory name that the rule above would not have produced (a space, a
 leading `.`, a doubled `-`, more than 64 bytes) is not a match, so adopt falls back to
-the branch name, then to the directory name, both cleaned. Worktrees already recorded
+the branch name, then to the directory name, both cleaned the same way
+(`-rf` becomes `rf`, `my wt` becomes `my-wt`). Worktrees already recorded
 are untouched: a record keeps the path it was made with, and `worktree ls` shows it
 as it is.
 

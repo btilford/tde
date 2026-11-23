@@ -354,7 +354,7 @@ fn adopted_feature(template: &PathTemplate, home: &Path, wt: &git::GitWorktree) 
         .or_else(|| {
             wt.path
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
+                .and_then(|n| path_component(&n.to_string_lossy()))
         })
         .unwrap_or_else(|| "unknown".to_owned())
 }
@@ -767,6 +767,20 @@ mod tests {
         assert_eq!(
             adopted_feature(&tpl, home, &wt("/elsewhere/spike", None)),
             "spike"
+        );
+        // The directory name is cleaned too, never used raw.
+        assert_eq!(
+            adopted_feature(&tpl, home, &wt("/elsewhere/-rf", None)),
+            "rf"
+        );
+        assert_eq!(
+            adopted_feature(&tpl, home, &wt("/elsewhere/my wt", None)),
+            "my-wt"
+        );
+        // Nothing usable in the branch or the directory: the fixed fallback.
+        assert_eq!(
+            adopted_feature(&tpl, home, &wt("/elsewhere/---", Some("..."))),
+            "unknown"
         );
     }
 }
