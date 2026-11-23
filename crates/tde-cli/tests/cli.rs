@@ -2712,7 +2712,7 @@ fn bookmark_export_prints_portal_bookmarks_as_config_yaml() {
     let o = tde_state(&cfg, &state, &["bookmark", "export"]);
     assert_eq!(
         stdout(&o),
-        "bookmarks:\n  - name: api\n    target: project:example.com/team/api\n    key: a\n"
+        "bookmarks:\n- name: api\n  target: project:example.com/team/api\n  key: a\n"
     );
     assert!(!cfg.exists());
 }
@@ -2828,7 +2828,12 @@ fn keys_export_prints_the_jump_lines_after_the_portal_lines() {
         tmux.contains("bind-key \"'\" switch-client -T tde-jump"),
         "{tmux}"
     );
-    assert!(tmux.contains("bind-key -T tde-jump q run-shell -b \"tde jump q\""));
+    assert!(
+        tmux.contains(
+            "bind-key -T tde-jump q run-shell -b \"tde jump q --client '#{client_name}'\""
+        ),
+        "{tmux}"
+    );
     assert!(tmux.find("tde portal").expect("portal") < tmux.find("tde-jump").expect("jump"));
     let rex = stdout(&tde_with(&p, &["keys", "export", "rex"]));
     assert!(
@@ -2842,7 +2847,7 @@ fn keys_export_prints_the_jump_lines_after_the_portal_lines() {
     let o = tde_with(&p, &["keys", "export", "tmux"]);
     assert!(!o.status.success());
     assert!(
-        stderr(&o).contains("keys.jump: S is also bound to open the portal"),
+        stderr(&o).contains("keys.jump: S is already bound by keys.launch"),
         "{}",
         stderr(&o)
     );

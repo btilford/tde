@@ -151,7 +151,10 @@ prefix, that key and then a mark letter run `tde jump <letter>`, with no portal.
 gets a key table (`tde-jump`) with one bind per letter, a-z then A-Z. Rex gets one bind
 and one action per letter (`tde_jump_a`, and `tde_jump_upper_a` for `A`), defined like
 `tde_portal` below. `keys.jump: []` prints none, and a key that is also in
-`keys.launch` or a view is refused.
+`keys.launch`, a view, or listed twice is refused. The default `'` replaces tmux's own
+`prefix '` binding (the window-index prompt). The tmux binds pass the client that
+pressed the key (`tde jump a --client '#{client_name}'`), so the switch goes to that
+client when several are attached.
 
 The tmux lines pick the popup size with `if-shell` on `client_width`, because tmux does
 not expand formats in `display-popup -w` and `-h`. The Rex lines name an action,

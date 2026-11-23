@@ -518,6 +518,16 @@ fn plain_name(name: &str) -> bool {
 /// The first key that two exported binds share, as a message: a second bind of a
 /// key silently replaces the first in tmux and Rex. `launch` opens the default view.
 pub fn duplicate_bind(launch: &[Vec<Key>], views: &[(String, Vec<Key>)]) -> Option<String> {
+    duplicate_bind_all(launch, views, &[])
+}
+
+/// [`duplicate_bind`], with `keys.jump` too: a key that starts a jump cannot also
+/// open the portal, and a key listed twice is one bind replacing the other.
+pub fn duplicate_bind_all(
+    launch: &[Vec<Key>],
+    views: &[(String, Vec<Key>)],
+    jump: &[Vec<Key>],
+) -> Option<String> {
     let mut seen: Vec<(String, String)> = launch
         .iter()
         .map(|k| (format_keys(k), "keys.launch".to_owned()))
@@ -533,6 +543,15 @@ pub fn duplicate_bind(launch: &[Vec<Key>], views: &[(String, Vec<Key>)]) -> Opti
             return Some(format!("views.{name}.key: {k} is already bound by {by}"));
         }
         seen.push((k, format!("views.{name}.key")));
+    }
+    for (i, keys) in jump.iter().enumerate() {
+        let k = format_keys(keys);
+        if jump[..i].iter().any(|o| format_keys(o) == k) {
+            return Some(format!("{k} is in keys.jump twice"));
+        }
+        if let Some((_, by)) = seen.iter().find(|(o, _)| *o == k) {
+            return Some(format!("keys.jump: {k} is already bound by {by}"));
+        }
     }
     None
 }
@@ -625,7 +644,7 @@ pub fn export_tmux_jump(jump: &[Vec<Key>]) -> Result<String, KeyError> {
         for c in mark_letters() {
             let _ = writeln!(
                 out,
-                "bind-key -T tde-jump {c} run-shell -b \"tde jump {c}\""
+                "bind-key -T tde-jump {c} run-shell -b \"tde jump {c} --client '#{{client_name}}'\""
             );
         }
     }
@@ -889,11 +908,34 @@ mod jump_tests {
             out.contains("bind-key \"'\" switch-client -T tde-jump\n"),
             "{out}"
         );
-        assert!(out.contains("bind-key -T tde-jump a run-shell -b \"tde jump a\"\n"));
-        assert!(out.contains("bind-key -T tde-jump Z run-shell -b \"tde jump Z\"\n"));
+        assert!(out.contains(
+            "bind-key -T tde-jump a run-shell -b \"tde jump a --client '#{client_name}'\"\n"
+        ));
+        assert!(out.contains(
+            "bind-key -T tde-jump Z run-shell -b \"tde jump Z --client '#{client_name}'\"\n"
+        ));
         assert_eq!(out.matches("-T tde-jump").count(), 53);
         assert_eq!(export_tmux_jump(&[]).expect("keys"), "");
         assert!(export_tmux_jump(&[parse_keys("g g").expect("keys")]).is_err());
+    }
+
+    #[test]
+    fn jump_keys_are_checked_against_the_portal_binds_and_each_other() {
+        let q = parse_keys("'").expect("keys");
+        let s = parse_keys("S").expect("keys");
+        let launch = std::slice::from_ref(&s);
+        assert_eq!(
+            duplicate_bind_all(launch, &[], std::slice::from_ref(&q)),
+            None
+        );
+        assert_eq!(
+            duplicate_bind_all(launch, &[], std::slice::from_ref(&s)).as_deref(),
+            Some("keys.jump: S is already bound by keys.launch")
+        );
+        assert_eq!(
+            duplicate_bind_all(&[], &[], &[q.clone(), q]).as_deref(),
+            Some("' is in keys.jump twice")
+        );
     }
 
     #[test]

@@ -15,6 +15,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use ratatui::layout::Rect;
+use tde_core::bookmarks::{Applied, Change};
 use tde_core::{BookmarksPane, ItemId, Marks, MuxKey, Target};
 
 use crate::entry::{Entries, Entry, RowKind};
@@ -634,49 +635,42 @@ impl Portal {
         self.entries.has_bookmarks = !self.marks.all().is_empty();
     }
 
-    /// Write the state file, when there is one. A failure is shown, not fatal.
-    fn save_marks(&mut self) -> Option<String> {
-        let path = self.marks_path.as_ref()?;
-        self.marks
-            .save(path)
-            .err()
-            .map(|e| format!("bookmark not saved: {e}"))
-    }
-
     fn bookmark(&mut self, letter: Option<char>) {
         let Some(&i) = self.order.get(self.cursor) else {
             return;
         };
         let name = self.entries.rows[i].name.clone();
         let target = self.mark_target(&self.entries.rows[i]);
-        if letter.is_none() && self.entries.rows[i].pinned {
-            if self.marks.remove(&target) {
-                self.flash = Some(format!("removed the bookmark on {name}"));
-            } else {
-                self.flash = Some(format!(
-                    "{name} is bookmarked in the config: remove it there"
-                ));
-                return;
-            }
+        let removing = letter.is_none() && self.entries.rows[i].pinned;
+        let change = if removing {
+            Change::Remove { target: &target }
         } else {
-            match self.marks.assign(&target, &name, letter) {
-                Ok(done) => {
-                    self.flash = Some(match done.moved {
-                        Some((other, to)) => {
-                            format!("bookmarked {name} on '{}; {other} moved to '{to}", done.key)
-                        }
-                        None => format!("bookmarked {name} on '{}", done.key),
-                    });
-                }
-                Err(e) => {
-                    self.flash = Some(e.to_string());
-                    return;
-                }
+            Change::Assign {
+                target: &target,
+                name: &name,
+                letter,
             }
-        }
-        if let Some(err) = self.save_marks() {
-            self.flash = Some(err);
-        }
+        };
+        // Written under a lock on the re-read file, so another portal's bookmarks
+        // are kept.
+        let done = self.marks.apply(self.marks_path.as_deref(), &change);
+        self.flash = Some(match done {
+            Ok(Applied::Removed(true)) => format!("removed the bookmark on {name}"),
+            Ok(Applied::Removed(false)) => {
+                format!("{name} is bookmarked in the config: remove it there")
+            }
+            Ok(Applied::Assigned(a)) => match a.moved {
+                Some((other, Some(to))) => {
+                    format!("bookmarked {name} on '{}; {other} moved to '{to}", a.key)
+                }
+                Some((other, None)) => format!(
+                    "bookmarked {name} on '{}; {other} lost its letter (all are taken)",
+                    a.key
+                ),
+                None => format!("bookmarked {name} on '{}", a.key),
+            },
+            Err(e) => e.to_string(),
+        });
         self.apply_marks();
         self.refresh();
     }

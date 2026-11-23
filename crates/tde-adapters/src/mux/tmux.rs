@@ -266,8 +266,14 @@ impl<R: Runner> Mux for Tmux<R> {
             key.to_owned()
         };
         self.require_client("switch outside a tmux client")?;
-        self.on_session(target, key, &["switch-client", "-t", &t])
-            .map(drop)
+        // Named when the caller is not a client's own pane (a key bind's run-shell):
+        // with several clients attached tmux would pick one.
+        let mut args = vec!["switch-client"];
+        if let Some(c) = &self.env.tmux_client {
+            args.extend(["-c", c]);
+        }
+        args.extend(["-t", &t]);
+        self.on_session(target, key, &args).map(drop)
     }
 
     fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError> {
@@ -682,6 +688,21 @@ mod tests {
         t.switch(&ItemId::new("session:host-a:tmux/api"))
             .expect("session");
         t.switch(&ItemId::new("pane:host-a:tmux/%2")).expect("pane");
+    }
+
+    #[test]
+    fn switch_names_the_client_when_one_is_given() {
+        let r = FixtureRunner::new().with(
+            &key(&["switch-client", "-c", "/dev/pts/3", "-t", "=api"]),
+            CommandOutput::ok(""),
+        );
+        let env = Env {
+            tmux_client: Some("/dev/pts/3".to_owned()),
+            ..inside("%1")
+        };
+        tmux(r, env)
+            .switch(&ItemId::new("session:host-a:tmux/api"))
+            .expect("switch");
     }
 
     #[test]

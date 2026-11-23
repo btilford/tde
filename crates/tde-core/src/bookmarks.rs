@@ -13,7 +13,6 @@
 //! the caller decides where the state file lives.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -76,8 +75,9 @@ pub struct Mark {
 pub struct Assigned {
     /// The letter the bookmark now holds.
     pub key: char,
-    /// Another bookmark that lost the letter and moved, with its new one.
-    pub moved: Option<(String, char)>,
+    /// Another bookmark that lost the letter, with the one it moved to (`None` when
+    /// every letter is taken and it is left with none).
+    pub moved: Option<(String, Option<char>)>,
 }
 
 /// A bookmark that cannot be made or read.
@@ -89,6 +89,9 @@ pub enum MarkError {
     /// The letter is set in config, which wins.
     #[error("'{0} is set in the config, which wins")]
     InConfig(char),
+    /// The target is bookmarked in config, which tde never writes.
+    #[error("{0} is in the config: set its key there")]
+    ConfigTarget(String),
     /// All 52 letters are taken.
     #[error("every mark letter is taken")]
     Full,
@@ -211,8 +214,9 @@ impl Marks {
     }
 
     /// Write the state file: the bookmarks made in the portal, never the config's.
-    /// The write goes to a sibling file and is renamed into place.
-    pub fn save(&self, path: &Path) -> Result<(), MarkError> {
+    /// The write goes to a sibling file and is renamed into place. Callers hold the
+    /// lock.
+    fn save(&self, path: &Path) -> Result<(), MarkError> {
         let io_err = |source| MarkError::Io {
             path: path.to_owned(),
             source,
@@ -233,7 +237,7 @@ impl Marks {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(io_err)?;
         }
-        let tmp = path.with_extension("yaml.tmp");
+        let tmp = path.with_extension(format!("yaml.{}.tmp", std::process::id()));
         std::fs::write(&tmp, text).map_err(io_err)?;
         std::fs::rename(&tmp, path).map_err(io_err)
     }
@@ -372,10 +376,18 @@ impl Marks {
         {
             return Err(MarkError::NotLetter(c));
         }
+        // A target bookmarked in config is read-only: decide before anything moves.
+        if let Some(d) = self.config.iter().find(|d| self.is(&d.target, target)) {
+            return match (letter, d.key) {
+                (None, Some(key)) => Ok(Assigned { key, moved: None }),
+                (Some(c), Some(key)) if c == key => Ok(Assigned { key, moved: None }),
+                _ => Err(MarkError::ConfigTarget(d.name.clone())),
+            };
+        }
         let mut moved = None;
         if let Some(c) = letter
             && let Some(h) = self.holder(c)
-            && h.target != target
+            && !self.is(&h.target, target)
         {
             if h.from_config {
                 return Err(MarkError::InConfig(c));
@@ -384,7 +396,7 @@ impl Marks {
             if let Some(m) = self.state.iter_mut().find(|m| m.key == Some(c)) {
                 m.key = new;
                 m.auto = true;
-                moved = new.map(|n| (m.name.clone(), n));
+                moved = Some((m.name.clone(), new));
             }
         }
         if let Some(i) = self.state.iter().position(|m| self.is(&m.target, target)) {
@@ -397,11 +409,6 @@ impl Marks {
             m.target = target.to_owned();
             m.key = Some(key);
             m.auto = letter.is_none();
-            return Ok(Assigned { key, moved });
-        }
-        if let Some(d) = self.config.iter().find(|d| self.is(&d.target, target)) {
-            // Already bookmarked in config: read-only, nothing to add.
-            let key = d.key.or(letter).ok_or(MarkError::Full)?;
             return Ok(Assigned { key, moved });
         }
         let key = match letter {
@@ -429,38 +436,147 @@ impl Marks {
 
     /// YAML that promotes the bookmarks made in the portal into config: a
     /// `bookmarks:` list to paste into `config.yaml`. Empty when there are none.
-    pub fn export(&self) -> String {
-        let mut out = String::new();
+    /// Written by the YAML serializer, so any name round-trips through the config.
+    pub fn export(&self) -> Result<String, MarkError> {
         if self.state.is_empty() {
-            return out;
+            return Ok(String::new());
         }
-        out.push_str("bookmarks:\n");
-        for m in &self.state {
-            let _ = writeln!(out, "  - name: {}", scalar(&m.name));
-            let _ = writeln!(out, "    target: {}", scalar(&m.target));
-            if let Some(k) = m.key {
-                let _ = writeln!(out, "    key: {k}");
-            }
+        #[derive(Serialize)]
+        struct Export {
+            bookmarks: Vec<BookmarkDef>,
         }
-        out
+        let bookmarks = self
+            .state
+            .iter()
+            .map(|m| BookmarkDef {
+                name: m.name.clone(),
+                target: m.target.clone(),
+                key: m.key,
+            })
+            .collect();
+        serde_saphyr::to_string(&Export { bookmarks }).map_err(|e| MarkError::Parse {
+            path: PathBuf::from("bookmarks.yaml"),
+            message: e.to_string(),
+        })
+    }
+
+    /// Make `change` and write it to the state file at `path`, safely against another
+    /// tde doing the same: under a lock file the file is read again, so what another
+    /// portal saved since this one started is kept, the change is made on that, and
+    /// the result replaces this set. With no `path` the change is in memory only.
+    pub fn apply(
+        &mut self,
+        path: Option<&Path>,
+        change: &Change<'_>,
+    ) -> Result<Applied, MarkError> {
+        let Some(path) = path else {
+            return self.make(change);
+        };
+        let _lock = Lock::take(path)?;
+        let (mut fresh, _) = Self::load(&self.config, path)?;
+        fresh.resolved.clone_from(&self.resolved);
+        let done = fresh.make(change)?;
+        fresh.save(path)?;
+        *self = fresh;
+        Ok(done)
+    }
+
+    /// Write the state file again as it stands once config's letters are applied (a
+    /// moved mark is written down, so its notice shows once), under the lock.
+    pub fn settle(&mut self, path: &Path) -> Result<(), MarkError> {
+        let _lock = Lock::take(path)?;
+        let (mut fresh, _) = Self::load(&self.config, path)?;
+        fresh.resolved.clone_from(&self.resolved);
+        fresh.save(path)?;
+        *self = fresh;
+        Ok(())
+    }
+
+    fn make(&mut self, change: &Change<'_>) -> Result<Applied, MarkError> {
+        match *change {
+            Change::Assign {
+                target,
+                name,
+                letter,
+            } => self.assign(target, name, letter).map(Applied::Assigned),
+            Change::Remove { target } => Ok(Applied::Removed(self.remove(target))),
+        }
     }
 }
 
-/// A YAML scalar: plain when it is safe, else double-quoted.
-fn scalar(s: &str) -> String {
-    let plain = !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '/' | '.' | ':' | '@'))
-        && !s.starts_with(['-', ':', '.'])
-        && !matches!(
-            s.to_ascii_lowercase().as_str(),
-            "null" | "true" | "false" | "yes" | "no" | "on" | "off" | "~"
-        )
-        && s.parse::<f64>().is_err();
-    if plain {
-        s.to_owned()
-    } else {
-        format!("{s:?}")
+/// A change to the bookmarks made in the portal.
+#[derive(Debug, Clone, Copy)]
+pub enum Change<'a> {
+    /// Bookmark `target`, on `letter` or the next free one.
+    Assign {
+        /// The item id.
+        target: &'a str,
+        /// The name shown.
+        name: &'a str,
+        /// The letter, or `None` for the next free one.
+        letter: Option<char>,
+    },
+    /// Take the bookmark off `target`.
+    Remove {
+        /// The item id.
+        target: &'a str,
+    },
+}
+
+/// What [`Marks::apply`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Applied {
+    /// A bookmark was made.
+    Assigned(Assigned),
+    /// A bookmark was removed, or there was none to remove.
+    Removed(bool),
+}
+
+/// The lock file beside the state file, held while it is read and rewritten.
+struct Lock(PathBuf);
+
+impl Lock {
+    fn take(state: &Path) -> Result<Self, MarkError> {
+        let io_err = |source| MarkError::Io {
+            path: state.to_owned(),
+            source,
+        };
+        if let Some(dir) = state.parent() {
+            std::fs::create_dir_all(dir).map_err(io_err)?;
+        }
+        let path = state.with_extension("yaml.lock");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => return Ok(Self(path)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    // A lock left by a process that died: older than any write takes.
+                    let stale = std::fs::metadata(&path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age > std::time::Duration::from_secs(10));
+                    if stale {
+                        let _ = std::fs::remove_file(&path);
+                    } else if std::time::Instant::now() > deadline {
+                        return Err(io_err(e));
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
+                Err(e) => return Err(io_err(e)),
+            }
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -541,7 +657,7 @@ mod tests {
         m.assign("t:1", "api", Some('x')).expect("ok");
         let got = m.assign("t:2", "web", Some('x')).expect("ok");
         assert_eq!(got.key, 'x');
-        assert_eq!(got.moved, Some(("api".to_owned(), 'a')));
+        assert_eq!(got.moved, Some(("api".to_owned(), Some('a'))));
         assert!(matches!(
             m.assign("t:3", "z", Some('n')),
             Err(MarkError::InConfig('n'))
@@ -589,19 +705,188 @@ mod tests {
     }
 
     #[test]
-    fn export_prints_only_portal_bookmarks_as_config_yaml() {
+    fn export_prints_only_portal_bookmarks_and_the_config_reads_it_back() {
         let mut m = Marks::from_config(&[def("notes", "t:9", Some('n'))]);
-        m.assign("project:example.com/team/api", "api", None)
-            .expect("ok");
-        m.assign("t:2", "needs: quoting", Some('q')).expect("ok");
-        let out = m.export();
-        assert!(out.starts_with("bookmarks:\n"), "{out}");
-        assert!(
-            out.contains("  - name: api\n    target: project:example.com/team/api\n    key: a\n")
+        let names = [
+            "api",
+            "@home",
+            "`tick",
+            "needs: quoting",
+            "null",
+            "\u{1b}[31mred",
+            "line\nbreak",
+            "#hash",
+            "- dash",
+            "yes",
+        ];
+        let keys = ['a', 'y', 'q', 'Y', 'b', 'c', 'd', 'e', 'f', 'g'];
+        for (i, (n, k)) in names.iter().zip(keys).enumerate() {
+            m.assign(&format!("x:{i}"), n, Some(k)).expect("ok");
+        }
+        let out = m.export().expect("export");
+        assert!(!out.contains("notes"), "{out}");
+        let back = crate::Config::parse(&out, Path::new("export.yaml")).expect("config reads it");
+        let got: Vec<_> = back
+            .bookmarks
+            .iter()
+            .map(|b| (b.name.as_str(), b.key))
+            .collect();
+        let want: Vec<_> = names.iter().copied().zip(keys.map(Some)).collect();
+        assert_eq!(got, want);
+        assert_eq!(Marks::default().export().expect("export"), "");
+    }
+
+    #[test]
+    fn m_on_a_keyless_config_bookmark_is_refused_and_moves_nothing() {
+        let (mut m, _) = Marks::new(
+            &[def("notes", "t:9", None)],
+            vec![StateMark {
+                name: "api".into(),
+                target: "t:1".into(),
+                key: Some('x'),
+                auto: false,
+            }],
         );
-        assert!(out.contains("name: \"needs: quoting\""), "{out}");
-        assert!(!out.contains("notes"));
-        assert_eq!(Marks::default().export(), "");
+        let err = m.assign("t:9", "notes", Some('x')).expect_err("refused");
+        assert!(matches!(err, MarkError::ConfigTarget(_)), "{err}");
+        assert!(err.to_string().contains("set its key there"));
+        assert_eq!(m.holder('x').expect("still there").name, "api");
+        // With a key of its own it can be marked on that letter again, and `b` reads it.
+        let (mut m, _) = Marks::new(&[def("notes", "t:9", Some('n'))], Vec::new());
+        assert_eq!(m.assign("t:9", "notes", None).expect("ok").key, 'n');
+        assert_eq!(m.assign("t:9", "notes", Some('n')).expect("ok").key, 'n');
+        assert!(m.assign("t:9", "notes", Some('k')).is_err());
+    }
+
+    #[test]
+    fn a_target_that_came_back_under_a_new_id_keeps_its_own_letter() {
+        let (mut m, _) = Marks::new(
+            &[],
+            vec![StateMark {
+                name: "web".into(),
+                target: "session:host-a:tmux/$1".into(),
+                key: Some('w'),
+                auto: false,
+            }],
+        );
+        m.resolve(&[item("session:host-a:tmux/$7", "web")]);
+        let got = m
+            .assign("session:host-a:tmux/$7", "web", Some('w'))
+            .expect("ok");
+        assert_eq!((got.key, got.moved), ('w', None));
+    }
+
+    #[test]
+    fn a_displaced_mark_with_no_letter_left_is_reported() {
+        let mut m = Marks::default();
+        for i in 0..52 {
+            m.assign(&format!("t:{i}"), "1", None).expect("ok");
+        }
+        let got = m.assign("t:new", "new", Some('a')).expect("ok");
+        assert_eq!(got.key, 'a');
+        assert_eq!(got.moved, Some(("1".to_owned(), None)));
+    }
+
+    fn scratch_path(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("tde-marks-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("bookmarks.yaml")
+    }
+
+    #[test]
+    fn two_portals_keep_each_others_bookmarks() {
+        let path = scratch_path("two");
+        // Both started from the same (empty) file.
+        let (mut a, _) = Marks::load(&[], &path).expect("load");
+        let (mut b, _) = Marks::load(&[], &path).expect("load");
+        a.apply(
+            Some(&path),
+            &Change::Assign {
+                target: "t:1",
+                name: "api",
+                letter: None,
+            },
+        )
+        .expect("a");
+        let got = b
+            .apply(
+                Some(&path),
+                &Change::Assign {
+                    target: "t:2",
+                    name: "app",
+                    letter: None,
+                },
+            )
+            .expect("b");
+        // B saw A's `a` when it re-read, so its own mark took the next letter.
+        assert_eq!(
+            got,
+            Applied::Assigned(Assigned {
+                key: 'b',
+                moved: None
+            })
+        );
+        let (back, _) = Marks::load(&[], &path).expect("load");
+        assert_eq!(back.holder('a').expect("api kept").target, "t:1");
+        assert_eq!(back.holder('b').expect("app kept").target, "t:2");
+        assert!(!path.with_extension("yaml.lock").exists());
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+
+    #[test]
+    fn many_writers_at_once_lose_nothing() {
+        let path = scratch_path("many");
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let (mut m, _) = Marks::load(&[], &path).expect("load");
+                    m.apply(
+                        Some(&path),
+                        &Change::Assign {
+                            target: &format!("t:{i}"),
+                            name: "1",
+                            letter: None,
+                        },
+                    )
+                    .expect("apply");
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("thread");
+        }
+        let (back, _) = Marks::load(&[], &path).expect("load");
+        assert_eq!(back.all().len(), 8);
+        let letters: HashSet<_> = back.all().iter().filter_map(|m| m.key).collect();
+        assert_eq!(letters.len(), 8, "every mark has its own letter");
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    }
+
+    #[test]
+    fn a_stale_lock_does_not_block_forever_and_a_fresh_one_is_waited_for() {
+        let path = scratch_path("stale");
+        std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
+        let lock = path.with_extension("yaml.lock");
+        std::fs::write(&lock, "").expect("lock");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&lock)
+            .expect("open")
+            .set_modified(old)
+            .expect("mtime");
+        let mut m = Marks::default();
+        m.apply(
+            Some(&path),
+            &Change::Assign {
+                target: "t:1",
+                name: "api",
+                letter: None,
+            },
+        )
+        .expect("a stale lock is broken");
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 
     fn item(id: &str, name: &str) -> Item {

@@ -631,25 +631,14 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
-        if let Some(dup) = bindfiles::duplicate_bind(&launch, &views) {
-            anyhow::bail!("{}: {dup}", config_path.display());
-        }
         let jump = config
             .keys
             .jump
             .iter()
             .map(|k| parse_keys(k).with_context(|| format!("keys.jump: {k}")))
             .collect::<Result<Vec<_>>>()?;
-        // A key that opens the portal and starts a jump cannot do both.
-        if let Some(j) = jump
-            .iter()
-            .find(|j| launch.contains(j) || views.iter().any(|(_, k)| k == *j))
-        {
-            anyhow::bail!(
-                "{}: keys.jump: {} is also bound to open the portal",
-                config_path.display(),
-                tde_tui::keys::format_keys(j)
-            );
+        if let Some(dup) = bindfiles::duplicate_bind_all(&launch, &views, &jump) {
+            anyhow::bail!("{}: {dup}", config_path.display());
         }
         emit(&match mux {
             MuxArg::Tmux => {
@@ -869,9 +858,13 @@ fn local(config: &Config) -> Result<Local> {
 /// for a surface that owns the screen (the context sidebar re-reads every few
 /// seconds on the alternate screen, where printed text would land on top of it).
 fn local_with(config: &Config, warn: &mut dyn FnMut(String)) -> Result<Local> {
+    local_in(config, Env::from_process(), warn)
+}
+
+/// [`local_with`] in a given environment: `tde jump --client` adds the tmux client.
+fn local_in(config: &Config, env: Env, warn: &mut dyn FnMut(String)) -> Result<Local> {
     let host = LocalHost::new(SystemRunner, Profile::Personal);
     let mut items = host.snapshot()?;
-    let env = Env::from_process();
     let Some(kind) = mux::detect(&env, config.default_mux.kind(), &SystemRunner) else {
         return Ok(Local {
             items,

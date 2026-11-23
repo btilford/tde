@@ -17,13 +17,13 @@ pub fn state_path() -> Result<PathBuf> {
 }
 
 /// The bookmarks of this machine and the notices loading produced (a mark that
-/// moved because config took its letter).
+/// moved because config took its letter). Not read-only: when a mark moved, the
+/// state file is written back so the letter stays put and the notice shows once.
 pub fn load(config: &Config) -> Result<(Marks, Vec<String>)> {
     let path = state_path()?;
-    let (marks, notices) = Marks::load(&config.bookmarks, &path)?;
+    let (mut marks, notices) = Marks::load(&config.bookmarks, &path)?;
     if !notices.is_empty() {
-        // Write the move down, so the notice is shown once and the letter stays put.
-        marks.save(&path)?;
+        marks.settle(&path)?;
     }
     Ok((marks, notices))
 }
@@ -39,6 +39,10 @@ pub enum BookmarkCommand {
 pub struct JumpArgs {
     /// The mark letter, `a`-`z` or `A`-`Z`.
     letter: char,
+    /// The tmux client that pressed the key (`#{client_name}`), so the switch goes
+    /// to it and not to whichever client tmux picks when several are attached.
+    #[arg(long, value_name = "NAME")]
+    client: Option<String>,
     /// Use the built-in sample data and a recording multiplexer, and print what
     /// would have been switched to.
     #[arg(long)]
@@ -49,7 +53,7 @@ pub fn run(cmd: &BookmarkCommand, config: &Config) -> Result<ExitCode> {
     match cmd {
         BookmarkCommand::Export => {
             let (marks, _) = load(config)?;
-            let yaml = marks.export();
+            let yaml = marks.export()?;
             if yaml.is_empty() {
                 eprintln!("tde bookmark export: no bookmarks made in the portal yet");
                 return Ok(ExitCode::SUCCESS);
@@ -81,7 +85,10 @@ pub fn jump(config: &Config, args: &JumpArgs) -> Result<ExitCode> {
     for n in notices {
         eprintln!("tde: {n}");
     }
-    let crate::Local { items, mux, .. } = crate::local(config)?;
+    let mut env = tde_adapters::mux::Env::from_process();
+    env.tmux_client.clone_from(&args.client);
+    let crate::Local { items, mux, .. } =
+        crate::local_in(config, env, &mut |w| eprintln!("tde: {w}"))?;
     let mut bridge = mux.map(|m| {
         let cwd =
             std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
