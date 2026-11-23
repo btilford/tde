@@ -1,0 +1,383 @@
+//! Where projects come from (decisions 18, 19, 26): the `projects:` config, and the
+//! data a project's preview shows.
+//!
+//! Projects and directories appear in the portal with no setup: repos found under
+//! `roots`, directories zoxide knows, and entries from the sesh config. This module
+//! holds the config types and the pure parts: the ignore-list matcher, the sesh path,
+//! the YAML `tde import sesh` prints, and [`ProjectPreview`]. Reading the disk is the
+//! adapters' job.
+
+use std::path::{Path, PathBuf};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// The deepest `depth` accepted: a scan that goes further is almost certainly
+/// walking something that is not a projects directory.
+pub const MAX_DEPTH: u32 = 8;
+
+/// Directory names the scan never enters, whatever `ignore` says. Hidden directories
+/// (a leading `.`) are never entered either.
+pub const BUILT_IN_IGNORE: [&str; 2] = ["node_modules", "target"];
+
+/// `projects:` in the config: where projects come from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectsConfig {
+    /// Directories to scan for repos (git and jj). `~` is the home directory.
+    pub roots: Vec<String>,
+    /// How many directory levels below a root to look: `1` is the root's own
+    /// children, `0` only the root itself. A repo is a project and is not searched
+    /// inside.
+    pub depth: u32,
+    /// Directory names the scan skips, besides hidden directories, `node_modules`
+    /// and `target`. A name matches whole, or with a `*` at the start or end
+    /// (`*-old`, `scratch-*`).
+    pub ignore: Vec<String>,
+    /// Import directories and scores from zoxide (`zoxide query --list --score`).
+    /// The scores feed frecency (decision 26). Skipped when zoxide is not installed.
+    pub zoxide: bool,
+    /// Read the sesh config in place. tde never writes it.
+    pub sesh: bool,
+    /// The sesh config to read. Default: `sesh/sesh.toml` in the XDG config directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sesh_path: Option<String>,
+    /// Named directories, added to what the scan finds. An entry here wins over the
+    /// same directory from sesh or the scan. `tde import sesh` prints entries to
+    /// paste here.
+    pub entries: Vec<ProjectEntry>,
+}
+
+impl Default for ProjectsConfig {
+    fn default() -> Self {
+        Self {
+            roots: Vec::new(),
+            depth: 3,
+            ignore: Vec::new(),
+            zoxide: true,
+            sesh: true,
+            sesh_path: None,
+            entries: Vec::new(),
+        }
+    }
+}
+
+/// A named directory: a project that is not found by scanning, or one that needs a
+/// name or a startup command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectEntry {
+    /// The name shown, and the session's name.
+    pub name: String,
+    /// Its directory. `~` is the home directory.
+    pub path: String,
+    /// A command typed into the first pane when tde creates the session, never when
+    /// it switches to one that exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_command: Option<String>,
+}
+
+impl ProjectsConfig {
+    /// The checks a schema cannot express.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.depth > MAX_DEPTH {
+            return Err(format!(
+                "projects.depth: {} is more than {MAX_DEPTH}",
+                self.depth
+            ));
+        }
+        for (i, r) in self.roots.iter().enumerate() {
+            if r.trim().is_empty() {
+                return Err(format!("projects.roots[{i}]: empty path"));
+            }
+        }
+        for (i, p) in self.ignore.iter().enumerate() {
+            if p.trim().is_empty() || p.contains('/') {
+                return Err(format!(
+                    "projects.ignore[{i}]: {p:?} is not a directory name"
+                ));
+            }
+        }
+        for (i, e) in self.entries.iter().enumerate() {
+            if e.name.trim().is_empty() || e.name.starts_with('-') {
+                return Err(format!(
+                    "projects.entries[{i}]: {:?} is not a usable name",
+                    e.name
+                ));
+            }
+            if e.path.trim().is_empty() {
+                return Err(format!("projects.entries[{}]: empty path", e.name));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the scan skips a directory called `name`.
+    pub fn ignores(&self, name: &str) -> bool {
+        ignored(name, &self.ignore)
+    }
+}
+
+/// Whether `name` is hidden, built-in ignored, or matched by `patterns`.
+pub fn ignored(name: &str, patterns: &[String]) -> bool {
+    name.starts_with('.')
+        || BUILT_IN_IGNORE.contains(&name)
+        || patterns.iter().any(|p| matches_pattern(p, name))
+}
+
+fn matches_pattern(pattern: &str, name: &str) -> bool {
+    let core = pattern.trim_matches('*');
+    match (pattern.starts_with('*'), pattern.ends_with('*')) {
+        (true, true) => !core.is_empty() && name.contains(core),
+        (true, false) => name.ends_with(core),
+        (false, true) => name.starts_with(core),
+        (false, false) => pattern == name,
+    }
+}
+
+/// The sesh config tde reads when `projects.sesh_path` is unset: `sesh/sesh.toml`
+/// in the XDG config directory.
+pub fn default_sesh_path() -> Option<PathBuf> {
+    crate::config::config_dir().map(|d| d.join("sesh").join("sesh.toml"))
+}
+
+/// The YAML `tde import sesh` prints: a `projects:` block of entries to merge into
+/// the config. tde never writes the config itself.
+pub fn entries_yaml(entries: &[ProjectEntry]) -> Result<String, String> {
+    #[derive(Serialize)]
+    struct Out<'a> {
+        projects: Inner<'a>,
+    }
+    #[derive(Serialize)]
+    struct Inner<'a> {
+        entries: &'a [ProjectEntry],
+    }
+    serde_saphyr::to_string(&Out {
+        projects: Inner { entries },
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// Which version control system a directory uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vcs {
+    /// Git.
+    Git,
+    /// Jujutsu.
+    Jj,
+}
+
+impl Vcs {
+    /// The name shown.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Git => "git",
+            Self::Jj => "jj",
+        }
+    }
+}
+
+/// The state of a project's working copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VcsSummary {
+    /// Which system reported it.
+    pub vcs: Vcs,
+    /// The branch (git) or nearest bookmark (jj); `None` when detached or none.
+    pub branch: Option<String>,
+    /// Commits ahead of the upstream. `None` when there is no upstream, or the
+    /// system does not say (jj).
+    pub ahead: Option<u32>,
+    /// Commits behind the upstream. `None` as for `ahead`.
+    pub behind: Option<u32>,
+    /// Changed, staged or untracked files.
+    pub changes: u32,
+}
+
+impl VcsSummary {
+    /// The one line the preview opens with: `main · ↑2 ↓1 · 3 changed`.
+    pub fn line(&self) -> String {
+        let mut parts = vec![self.branch.clone().unwrap_or_else(|| "detached".to_owned())];
+        match (self.ahead, self.behind) {
+            (Some(0), Some(0)) => parts.push("in sync".to_owned()),
+            (Some(a), Some(b)) => parts.push(format!("↑{a} ↓{b}")),
+            _ if self.vcs == Vcs::Git => parts.push("no upstream".to_owned()),
+            _ => {}
+        }
+        parts.push(if self.changes == 0 {
+            "clean".to_owned()
+        } else {
+            format!("{} changed", self.changes)
+        });
+        parts.join(" · ")
+    }
+
+    /// Whether the working copy has changes.
+    pub fn dirty(&self) -> bool {
+        self.changes > 0
+    }
+}
+
+/// What the project preview shows: the VCS summary, then the head of the README.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectPreview {
+    /// The summary, `None` for a directory under no VCS.
+    pub vcs: Option<VcsSummary>,
+    /// The first lines of the README, `None` when it has none.
+    pub readme: Vec<String>,
+}
+
+impl ProjectPreview {
+    /// The preview as lines: the summary, a blank line, the README head. A directory
+    /// with neither says so.
+    pub fn lines(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(v) = &self.vcs {
+            out.push(v.line());
+        }
+        if !self.readme.is_empty() {
+            if !out.is_empty() {
+                out.push(String::new());
+            }
+            out.extend(self.readme.iter().cloned());
+        }
+        if out.is_empty() {
+            out.push("no repo, no README".to_owned());
+        }
+        out
+    }
+}
+
+/// Resolve a path from the sesh or projects config: `~` is the home directory, and a
+/// relative path is relative to `base`'s directory.
+pub fn resolve(raw: &str, base: &Path) -> PathBuf {
+    crate::config::resolve_config_path(raw, base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(f: impl FnOnce(&mut ProjectsConfig)) -> ProjectsConfig {
+        let mut c = ProjectsConfig::default();
+        f(&mut c);
+        c
+    }
+
+    #[test]
+    fn defaults_scan_three_levels_and_use_zoxide_and_sesh() {
+        let c = ProjectsConfig::default();
+        assert_eq!((c.depth, c.zoxide, c.sesh), (3, true, true));
+        assert!(c.roots.is_empty() && c.entries.is_empty());
+        assert_eq!(c.validate(), Ok(()));
+    }
+
+    #[test]
+    fn hidden_and_built_in_names_are_always_ignored() {
+        let c = ProjectsConfig::default();
+        for n in [".git", ".cache", "node_modules", "target"] {
+            assert!(c.ignores(n), "{n}");
+        }
+        assert!(!c.ignores("api"));
+    }
+
+    #[test]
+    fn ignore_patterns_match_whole_or_at_one_end() {
+        let c = cfg(|c| c.ignore = vec!["archive".into(), "*-old".into(), "tmp-*".into()]);
+        assert!(c.ignores("archive"));
+        assert!(!c.ignores("archive2"));
+        assert!(c.ignores("api-old") && !c.ignores("api-older"));
+        assert!(c.ignores("tmp-1") && !c.ignores("a-tmp-1"));
+        let both = cfg(|c| c.ignore = vec!["*mid*".into()]);
+        assert!(both.ignores("a-mid-b") && !both.ignores("api"));
+    }
+
+    #[test]
+    fn a_lone_star_matches_nothing_rather_than_everything() {
+        let c = cfg(|c| c.ignore = vec!["*".into()]);
+        assert!(!c.ignores("api"));
+    }
+
+    #[test]
+    fn validate_names_the_field() {
+        let e = |c: &ProjectsConfig| c.validate().expect_err("invalid");
+        assert!(e(&cfg(|c| c.depth = 9)).contains("projects.depth"));
+        assert!(e(&cfg(|c| c.roots = vec![" ".into()])).contains("roots[0]"));
+        assert!(e(&cfg(|c| c.ignore = vec!["a/b".into()])).contains("ignore[0]"));
+        let entry = |name: &str, path: &str| ProjectEntry {
+            name: name.into(),
+            path: path.into(),
+            startup_command: None,
+        };
+        assert!(e(&cfg(|c| c.entries = vec![entry("", "/p")])).contains("entries[0]"));
+        assert!(e(&cfg(|c| c.entries = vec![entry("-x", "/p")])).contains("usable name"));
+        assert!(e(&cfg(|c| c.entries = vec![entry("x", "")])).contains("empty path"));
+    }
+
+    #[test]
+    fn import_yaml_is_a_projects_block() {
+        let yaml = entries_yaml(&[
+            ProjectEntry {
+                name: "api".into(),
+                path: "~/src/api".into(),
+                startup_command: Some("nvim .".into()),
+            },
+            ProjectEntry {
+                name: "notes".into(),
+                path: "/path/to/notes".into(),
+                startup_command: None,
+            },
+        ])
+        .expect("yaml");
+        assert!(yaml.starts_with("projects:\n  entries:\n"), "{yaml}");
+        assert!(yaml.contains("startup_command: nvim ."), "{yaml}");
+        assert_eq!(yaml.matches("startup_command").count(), 1, "{yaml}");
+        // What it prints is what the config accepts.
+        let parsed: crate::Config =
+            crate::config::parse_strict(&yaml, Path::new("x")).expect("config");
+        assert_eq!(parsed.projects.entries.len(), 2);
+    }
+
+    #[test]
+    fn summary_line_reads_branch_sync_and_changes() {
+        let s = |ahead, behind, changes| VcsSummary {
+            vcs: Vcs::Git,
+            branch: Some("main".into()),
+            ahead,
+            behind,
+            changes,
+        };
+        assert_eq!(s(Some(2), Some(1), 3).line(), "main · ↑2 ↓1 · 3 changed");
+        assert_eq!(s(Some(0), Some(0), 0).line(), "main · in sync · clean");
+        assert_eq!(s(None, None, 0).line(), "main · no upstream · clean");
+        let jj = VcsSummary {
+            vcs: Vcs::Jj,
+            branch: None,
+            ahead: None,
+            behind: None,
+            changes: 1,
+        };
+        assert_eq!(jj.line(), "detached · 1 changed");
+    }
+
+    #[test]
+    fn preview_lines_put_the_summary_first_then_the_readme() {
+        let p = ProjectPreview {
+            vcs: Some(VcsSummary {
+                vcs: Vcs::Git,
+                branch: Some("main".into()),
+                ahead: Some(0),
+                behind: Some(0),
+                changes: 0,
+            }),
+            readme: vec!["# api".into(), "A thing.".into()],
+        };
+        assert_eq!(
+            p.lines(),
+            ["main · in sync · clean", "", "# api", "A thing."]
+        );
+        assert_eq!(
+            ProjectPreview::default().lines(),
+            ["no repo, no README".to_owned()]
+        );
+    }
+}

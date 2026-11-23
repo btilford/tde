@@ -294,6 +294,7 @@ pub fn run(
                         terminal.clear()?;
                     }
                     if done.close && done.result.is_ok() {
+                        portal.record_visits(&req, unix_now());
                         return Ok(Exit {
                             accepted: done.accepted,
                         });
@@ -305,6 +306,15 @@ pub fn run(
     })();
     stop(opts.mouse)?;
     result
+}
+
+/// Now, in seconds since the Unix epoch.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
 }
 
 /// What the context sidebar's loop reads on each tick: the focused pane, fresh

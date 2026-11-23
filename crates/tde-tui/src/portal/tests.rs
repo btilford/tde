@@ -659,3 +659,74 @@ fn taking_a_config_bookmark_off_says_it_lives_in_the_config() {
         p.flash()
     );
 }
+
+/// Frecency that tells the test what it was asked to record.
+#[derive(Debug, Clone, Default)]
+struct Recording(std::rc::Rc<std::cell::RefCell<Vec<(String, i64)>>>);
+
+impl Frecency for Recording {
+    fn score(&self, _: &ItemId, _: i64) -> f64 {
+        0.0
+    }
+    fn visit(&mut self, id: &ItemId, at: i64) {
+        self.0.borrow_mut().push((id.to_string(), at));
+    }
+}
+
+fn target_of(name: &str) -> Target {
+    Target {
+        id: ItemId::new(format!("session:host-a:tmux/{name}")),
+        name: name.to_owned(),
+        path: None,
+    }
+}
+
+#[test]
+fn opening_a_row_records_a_visit_and_nothing_else_does() {
+    let rec = Recording::default();
+    let mut p = portal().with_frecency(rec.clone());
+    p.record_visits(&Request::Switch(target_of("api")), 100);
+    p.record_visits(
+        &Request::New {
+            target: target_of("web"),
+            name: "w2".to_owned(),
+        },
+        200,
+    );
+    p.record_visits(&Request::Accept(vec![target_of("a"), target_of("b")]), 300);
+    p.record_visits(&Request::Kill(vec![target_of("gone")]), 400);
+    p.record_visits(&Request::CopyPath(vec![target_of("c")]), 500);
+    let seen = rec.0.borrow();
+    let ids: Vec<(&str, i64)> = seen.iter().map(|(i, t)| (i.as_str(), *t)).collect();
+    assert_eq!(
+        ids,
+        [
+            ("session:host-a:tmux/api", 100),
+            ("session:host-a:tmux/web", 200),
+            ("session:host-a:tmux/a", 300),
+            ("session:host-a:tmux/b", 300),
+        ]
+    );
+}
+
+#[test]
+fn a_visit_moves_the_row_up_the_empty_query_ranking() {
+    let mut p = portal().with_frecency(MemoryFrecency::new());
+    let before: Vec<String> = p.visible().map(|e| e.id.to_string()).collect();
+    let last = before.last().cloned().expect("a row");
+    p.record_visits(
+        &Request::Switch(Target {
+            id: ItemId::new(last.clone()),
+            name: "x".to_owned(),
+            path: None,
+        }),
+        tde_adapters::fake::FAKE_NOW,
+    );
+    p.handle(Key::Ctrl('u'));
+    let after: Vec<String> = p.visible().map(|e| e.id.to_string()).collect();
+    let rank_of = |v: &[String]| v.iter().position(|i| *i == last);
+    assert!(
+        rank_of(&after) <= rank_of(&before),
+        "{before:?} -> {after:?}"
+    );
+}

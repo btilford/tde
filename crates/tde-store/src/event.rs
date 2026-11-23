@@ -53,6 +53,20 @@ pub enum StoreError {
         /// The newest version this tde knows.
         supported: u32,
     },
+    /// A state file that is not what tde wrote (frecency).
+    #[error("{}: {message}", path.display())]
+    Corrupt {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong with it.
+        message: String,
+    },
+    /// Another tde holds a state file's lock and did not let go.
+    #[error("{}: locked by another tde", path.display())]
+    Locked {
+        /// The file.
+        path: PathBuf,
+    },
     /// A path that is not UTF-8, which the database cannot hold.
     #[error("{}: not a UTF-8 path", path.display())]
     NotUtf8 {

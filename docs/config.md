@@ -105,6 +105,11 @@ vim, so tde never receives them.
 Outside a multiplexer, or if the live read fails, it says so and checks the files
 alone. It exits 1 on a collision.
 
+## Projects
+
+Where projects come from: roots to scan, zoxide, the sesh config and named
+directories. See [projects](projects.md).
+
 ## Portal views and placement
 
 `tde portal` opens a **view**: a named preset of the mode to open in, the layout, where

@@ -333,7 +333,10 @@ pub fn render(
     let overlay = portal.overlay().cloned();
     let card = matches!(overlay, Some(Overlay::Actions { .. } | Overlay::Confirm(_)));
     let side = card && w >= SIDE_MIN;
-    let pane = !card && portal.overlay().is_none() && pane_shown(portal, w);
+    let project = (!card && portal.overlay().is_none() && w >= PANE_MIN)
+        .then(|| project_panel(portal, look))
+        .flatten();
+    let pane = !card && portal.overlay().is_none() && (project.is_some() || pane_shown(portal, w));
     let split = side || pane;
     let mut help_cursor = None;
     let lines: Vec<Line_> = if let Some(Overlay::Help { query, cursor }) = &overlay {
@@ -366,6 +369,8 @@ pub fn render(
         }
         let panel = if side {
             side_panel(portal, look, overlay.as_ref(), side_w)
+        } else if let Some(project) = project {
+            project
         } else if pane {
             bookmarks_panel(portal, look)
         } else {
@@ -851,6 +856,45 @@ fn bookmarks_panel(portal: &Portal, look: &Look) -> Panel {
         ]);
     }
     p
+}
+
+/// The project preview beside the results (decision 27): the name and directory,
+/// the VCS summary, then the head of the README. `None` unless the cursor is on a
+/// project the portal has a preview for.
+fn project_panel(portal: &mut Portal, look: &Look) -> Option<Panel> {
+    let (e, preview) = portal.project_preview()?;
+    let mut p = Panel::default();
+    p.lines.push(vec![
+        Span::styled("PROJECT", Style::new().add_modifier(Modifier::BOLD)),
+        Span::styled(format!(" · {}", e.name), look.muted()),
+    ]);
+    if let Some(path) = &e.path {
+        p.lines.push(vec![Span::styled(path.clone(), look.muted())]);
+    }
+    p.lines.push(Vec::new());
+    if let Some(v) = &preview.vcs {
+        let style = if v.dirty() {
+            look.state(State::Working)
+        } else {
+            look.muted()
+        };
+        p.lines.push(vec![Span::styled(v.line(), style)]);
+        p.lines.push(Vec::new());
+    }
+    if preview.readme.is_empty() {
+        p.lines.push(vec![Span::styled(
+            if preview.vcs.is_some() {
+                "No README."
+            } else {
+                "No repo, no README."
+            },
+            look.muted(),
+        )]);
+    }
+    for line in &preview.readme {
+        p.lines.push(vec![Span::raw(line.clone())]);
+    }
+    Some(p)
 }
 
 /// The key bound to the actions menu, normal mode first, for panel titles.

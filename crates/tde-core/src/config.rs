@@ -20,6 +20,7 @@ use crate::keys::{KeysConfig, Mouse};
 use crate::lens::{GroupDef, Lens, Lenses};
 use crate::mux::DefaultMux;
 use crate::portal_view::PortalView;
+use crate::projects::ProjectsConfig;
 use crate::theme::ThemeConfig;
 use crate::ticket::TicketsConfig;
 use crate::worktree::WorktreeConfig;
@@ -58,6 +59,9 @@ pub struct Config {
     /// `tde bookmark export` prints them as YAML for this list. A letter set here
     /// always wins over an auto letter.
     pub bookmarks: Vec<BookmarkDef>,
+    /// Where projects come from: roots to scan for repos, zoxide, the sesh config,
+    /// and named directories.
+    pub projects: ProjectsConfig,
 }
 
 /// A config file that could not be read or parsed.
@@ -146,7 +150,12 @@ impl Config {
             })?;
         self.tickets.validate().map_err(|e| ConfigError::Merge {
             message: format!("{}: {e}", path.display()),
-        })
+        })?;
+        self.projects
+            .validate()
+            .map_err(|message| ConfigError::Merge {
+                message: format!("{}: {message}", path.display()),
+            })
     }
 
     /// The built-in lenses with this config's lenses and groups merged in.
@@ -225,7 +234,7 @@ fn clean_message(raw: &str) -> String {
 }
 
 #[cfg(unix)]
-fn config_dir() -> Option<PathBuf> {
+pub(crate) fn config_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -233,7 +242,7 @@ fn config_dir() -> Option<PathBuf> {
 }
 
 #[cfg(not(unix))]
-fn config_dir() -> Option<PathBuf> {
+pub(crate) fn config_dir() -> Option<PathBuf> {
     dirs::config_dir()
 }
 

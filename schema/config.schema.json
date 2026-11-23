@@ -565,6 +565,87 @@
         }
       ]
     },
+    "ProjectEntry": {
+      "additionalProperties": false,
+      "description": "A named directory: a project that is not found by scanning, or one that needs a\nname or a startup command.",
+      "properties": {
+        "name": {
+          "description": "The name shown, and the session's name.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Its directory. `~` is the home directory.",
+          "type": "string"
+        },
+        "startup_command": {
+          "description": "A command typed into the first pane when tde creates the session, never when\nit switches to one that exists.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "path"
+      ],
+      "type": "object"
+    },
+    "ProjectsConfig": {
+      "additionalProperties": false,
+      "description": "`projects:` in the config: where projects come from.",
+      "properties": {
+        "depth": {
+          "default": 3,
+          "description": "How many directory levels below a root to look: `1` is the root's own\nchildren, `0` only the root itself. A repo is a project and is not searched\ninside.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "entries": {
+          "default": [],
+          "description": "Named directories, added to what the scan finds. An entry here wins over the\nsame directory from sesh or the scan. `tde import sesh` prints entries to\npaste here.",
+          "items": {
+            "$ref": "#/$defs/ProjectEntry"
+          },
+          "type": "array"
+        },
+        "ignore": {
+          "default": [],
+          "description": "Directory names the scan skips, besides hidden directories, `node_modules`\nand `target`. A name matches whole, or with a `*` at the start or end\n(`*-old`, `scratch-*`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "roots": {
+          "default": [],
+          "description": "Directories to scan for repos (git and jj). `~` is the home directory.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sesh": {
+          "default": true,
+          "description": "Read the sesh config in place. tde never writes it.",
+          "type": "boolean"
+        },
+        "sesh_path": {
+          "description": "The sesh config to read. Default: `sesh/sesh.toml` in the XDG config directory.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "zoxide": {
+          "default": true,
+          "description": "Import directories and scores from zoxide (`zoxide query --list --score`).\nThe scores feed frecency (decision 26). Skipped when zoxide is not installed.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "SourceConfig": {
       "additionalProperties": false,
       "description": "One ticket source: a command run with the id, argv only, no shell.",
@@ -947,6 +1028,18 @@
       "$ref": "#/$defs/Mouse",
       "default": true,
       "description": "Mouse and touch: `true` (the default) or `false`."
+    },
+    "projects": {
+      "$ref": "#/$defs/ProjectsConfig",
+      "default": {
+        "depth": 3,
+        "entries": [],
+        "ignore": [],
+        "roots": [],
+        "sesh": true,
+        "zoxide": true
+      },
+      "description": "Where projects come from: roots to scan for repos, zoxide, the sesh config,\nand named directories."
     },
     "theme": {
       "$ref": "#/$defs/ThemeConfig",

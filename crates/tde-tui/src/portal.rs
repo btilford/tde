@@ -21,6 +21,7 @@ use tde_core::{BookmarksPane, ItemId, Marks, MuxKey, Target};
 use crate::entry::{Entries, Entry, RowKind};
 use crate::keys::{Action, Context, Group, Key, Keymap, Lookup, format_keys};
 use crate::mode::Mode;
+use crate::preview::{PreviewState, Previews};
 use crate::rank::{Frecency, MemoryFrecency, Search, Signals, rank};
 
 /// vi-style input mode (decision 35).
@@ -245,6 +246,7 @@ pub struct Portal {
     pane: BookmarksPane,
     marks: Marks,
     marks_path: Option<PathBuf>,
+    previews: PreviewState,
     pub(crate) hits: Vec<(Rect, Hit)>,
 }
 
@@ -341,10 +343,47 @@ impl Portal {
             mux_keys: Vec::new(),
             pane: BookmarksPane::Hide,
             marks_path: None,
+            previews: PreviewState::default(),
             hits: Vec::new(),
         };
         p.refresh();
         p
+    }
+
+    /// With a source of project previews, drawn beside the results when the cursor
+    /// is on a project.
+    #[must_use]
+    pub fn with_previews(mut self, source: impl Previews + std::fmt::Debug + 'static) -> Self {
+        self.previews = PreviewState::with(source);
+        self
+    }
+
+    /// The project under the cursor and its preview, when there is a source and the
+    /// row is a project with a directory. The first call for a directory reads it.
+    pub fn project_preview(&mut self) -> Option<(&Entry, &tde_core::ProjectPreview)> {
+        let e = self
+            .order
+            .get(self.cursor)
+            .map(|&i| &self.entries.rows[i])?;
+        if e.row != RowKind::Project {
+            return None;
+        }
+        let preview = self.previews.get(e.path.as_deref()?)?;
+        Some((e, preview))
+    }
+
+    /// Record that `req` opened its rows: a visit for each, at `at` (seconds since
+    /// the Unix epoch). The caller reports it only when the request succeeded, so a
+    /// switch that failed is not history.
+    pub fn record_visits(&mut self, req: &Request, at: i64) {
+        let targets: &[Target] = match req {
+            Request::Switch(t) | Request::New { target: t, .. } => std::slice::from_ref(t),
+            Request::Accept(ts) => ts,
+            _ => return,
+        };
+        for t in targets {
+            self.frecency.visit(&t.id, at);
+        }
     }
 
     /// With an open history.

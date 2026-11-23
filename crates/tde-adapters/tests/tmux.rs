@@ -615,3 +615,51 @@ fn commands_reach_the_program_as_is_even_when_the_default_shell_is_fish() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_project_startup_command_runs_once_when_its_session_is_created() {
+    let cwd = scratch();
+    let Some(server) = Server::start(&cwd) else {
+        return;
+    };
+    let dir = cwd.join(format!("tde-startup-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let marker = dir.join("ran");
+    // A plain shell: a user's zsh with no config asks first-run questions and would
+    // read the typed command as the answer.
+    server.tmux(&["set-option", "-g", "default-shell", "/bin/sh"]);
+    let tmux = server.adapter(Env::default());
+    let items = tmux.snapshot().expect("snapshot");
+    let mut bridge = MuxBridge::new(Box::new(tmux), &items, "/").with_startups(
+        [(
+            dir.display().to_string(),
+            format!("echo ran >> {}", marker.display()),
+        )]
+        .into(),
+    );
+    let project = Target {
+        id: ItemId::new("project:example.com/team/web"),
+        name: "web".to_owned(),
+        path: Some(dir.display().to_string()),
+    };
+    // No tmux client here, so the switch fails; the session is made and typed into.
+    let err = bridge.switch(&project).expect_err("no client to switch");
+    assert!(err.to_string().starts_with("created web, but"), "{err}");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let ran = || std::fs::read_to_string(&marker).unwrap_or_default();
+    while ran().is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        !ran().is_empty(),
+        "the startup command ran in the new session"
+    );
+
+    // The session exists now: switching again types nothing.
+    let _ = bridge.switch(&project);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let runs = ran();
+    assert_eq!(runs.lines().count(), 1, "ran once, not again: {runs:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

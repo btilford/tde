@@ -1,0 +1,637 @@
+//! Project sources (decisions 18, 19, 26): repos under the configured roots, the
+//! directories zoxide knows, the sesh config, and the config's own entries, merged
+//! into one set of projects.
+//!
+//! One directory is one candidate, whichever sources name it. The first source to
+//! name it sets its name, in this order: the config's `entries`, sesh, the scan,
+//! zoxide. Later sources only add what the first lacks, and zoxide's score. A repo
+//! with a git remote is the project keyed by that remote (so a second clone of it is
+//! the same project); anything else is keyed by its path on this host.
+//!
+//! The shape of the graph: root → project → worktree. The worktree is the clone on
+//! this host, and carries the path the portal opens and starts sessions in.
+//!
+//! - [`scan`]: repos under a root.
+//! - [`zoxide`]: `zoxide query --list --score`.
+//! - [`sesh`]: the sesh config, read in place.
+//! - [`preview`]: a project's VCS summary and README head.
+
+pub mod preview;
+pub mod scan;
+pub mod sesh;
+pub mod zoxide;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+
+use tde_core::projects::{default_sesh_path, resolve};
+use tde_core::{
+    Detail, EntityKind, HostId, Item, ItemId, Profile, ProjectEntry, ProjectsConfig, Vcs,
+};
+
+pub use preview::preview;
+
+use crate::Runner;
+use scan::Detected;
+
+/// What to discover and where it lives.
+#[derive(Debug, Clone, Copy)]
+pub struct Sources<'a> {
+    /// This machine.
+    pub host: &'a HostId,
+    /// The profile the items carry.
+    pub profile: Profile,
+    /// The `projects:` config.
+    pub config: &'a ProjectsConfig,
+    /// The config file, which relative paths in `projects:` resolve against.
+    pub config_path: &'a Path,
+    /// The home directory: zoxide's entry for it is not a project.
+    pub home: Option<&'a Path>,
+}
+
+/// What was found.
+#[derive(Debug, Clone, Default)]
+pub struct Discovered {
+    /// Roots, projects and their worktrees.
+    pub items: Vec<Item>,
+    /// zoxide's score for each project it knows, to seed frecency. A directory
+    /// inside a project counts for that project.
+    pub scores: Vec<(ItemId, f64)>,
+    /// The command to type into a new session, by the project directory it starts in.
+    pub startups: HashMap<String, String>,
+    /// What could not be read. None of it stops the rest.
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+struct Candidate {
+    name: String,
+    detected: Option<Detected>,
+    root: Option<PathBuf>,
+    startup: Option<String>,
+    score: f64,
+}
+
+/// Find the projects of this machine.
+pub fn discover(runner: &dyn Runner, s: &Sources) -> Discovered {
+    let mut out = Discovered::default();
+    let mut found: BTreeMap<String, Candidate> = BTreeMap::new();
+    let mut roots: Vec<PathBuf> = Vec::new();
+
+    // The config's entries, then sesh: named by the user.
+    for e in &s.config.entries {
+        named(runner, &mut found, e, s.config_path);
+    }
+    if s.config.sesh {
+        let path = s
+            .config
+            .sesh_path
+            .as_deref()
+            .map(|p| resolve(p, s.config_path))
+            .or_else(default_sesh_path);
+        if let Some(path) = path {
+            match sesh::read(runner, &path) {
+                Ok(Some(sesh)) => {
+                    if sesh.skipped > 0 {
+                        out.warnings.push(format!(
+                            "{}: {} without a name and a path skipped",
+                            path.display(),
+                            plural(sesh.skipped)
+                        ));
+                    }
+                    for e in &sesh.entries {
+                        named(runner, &mut found, e, &path);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => out.warnings.push(e.to_string()),
+            }
+        }
+    }
+
+    // The scan.
+    for raw in &s.config.roots {
+        let root = PathBuf::from(key(&resolve(raw, s.config_path)));
+        if roots.contains(&root) {
+            continue;
+        }
+        match scan::scan(runner, &root, s.config.depth, &s.config.ignore) {
+            Ok(repos) => {
+                for r in repos {
+                    let key = key(&r.path);
+                    let c = found.entry(key).or_insert_with(|| Candidate {
+                        name: dir_name(&r.path),
+                        ..Candidate::default()
+                    });
+                    c.detected.get_or_insert(r.detected);
+                    c.root.get_or_insert_with(|| root.clone());
+                }
+                roots.push(root);
+            }
+            Err(e) => out
+                .warnings
+                .push(format!("projects.roots: {}: {e}", root.display())),
+        }
+    }
+
+    // zoxide: scores for what is known, and new directories for what is not.
+    if s.config.zoxide {
+        match zoxide::query(runner) {
+            Ok(list) => fold_zoxide(runner, &mut found, list, s.home),
+            Err(e) => out.warnings.push(format!("zoxide: {e}")),
+        }
+    }
+
+    emit(runner, s, found, &roots, &mut out);
+    out
+}
+
+fn plural(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "session" } else { "sessions" })
+}
+
+/// A candidate's key: its path without a trailing slash.
+fn key(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    if s.len() > 1 {
+        s.trim_end_matches('/').to_owned()
+    } else {
+        s.into_owned()
+    }
+}
+
+fn dir_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(|| key(path), |n| n.to_string_lossy().into_owned())
+}
+
+/// A directory the user named: from `entries` or sesh. `base` resolves a relative path.
+fn named(
+    runner: &dyn Runner,
+    found: &mut BTreeMap<String, Candidate>,
+    e: &ProjectEntry,
+    base: &Path,
+) {
+    let path = resolve(&e.path, base);
+    let k = key(&path);
+    if found.contains_key(&k) {
+        // The first source to name a directory keeps it.
+        return;
+    }
+    found.insert(
+        k.clone(),
+        Candidate {
+            name: e.name.clone(),
+            detected: detect_dir(runner, &k),
+            startup: e.startup_command.clone(),
+            ..Candidate::default()
+        },
+    );
+}
+
+fn detect_dir(runner: &dyn Runner, path: &str) -> Option<Detected> {
+    scan::detect(&runner.list_dir(path).ok()?)
+}
+
+/// Add zoxide's directories: a score for a known one, or for the known directory it
+/// is inside, and a new project for any other (a repo, or a plain directory).
+fn fold_zoxide(
+    runner: &dyn Runner,
+    found: &mut BTreeMap<String, Candidate>,
+    list: Vec<(String, f64)>,
+    home: Option<&Path>,
+) {
+    let home = home.map(key);
+    for (path, score) in list {
+        let path = path.trim_end_matches('/').to_owned();
+        if path.is_empty() || Some(&path) == home.as_ref() {
+            continue;
+        }
+        if let Some(c) = found.get_mut(&path) {
+            c.score += score;
+            continue;
+        }
+        // The deepest known directory it is inside: `/a/b` before `/a`.
+        let parent = found
+            .keys()
+            .filter(|k| path.starts_with(&format!("{k}/")))
+            .max_by_key(|k| k.len())
+            .cloned();
+        if let Some(p) = parent {
+            if let Some(c) = found.get_mut(&p) {
+                c.score += score;
+            }
+            continue;
+        }
+        found.insert(
+            path.clone(),
+            Candidate {
+                name: dir_name(Path::new(&path)),
+                detected: detect_dir(runner, &path),
+                score,
+                ..Candidate::default()
+            },
+        );
+    }
+}
+
+/// The git remote a repo is keyed by: `origin`'s url from its config, or from
+/// `git config` for a linked worktree, whose `.git` is a file.
+fn remote(runner: &dyn Runner, path: &str, d: Detected) -> Option<String> {
+    if d.git_dir {
+        return origin_url(&runner.read(&format!("{path}/.git/config")).ok()?);
+    }
+    if d.vcs == Vcs::Git {
+        let out = runner
+            .stdout("git", &["-C", path, "config", "--get", "remote.origin.url"])
+            .ok()?;
+        let url = out.trim();
+        return (!url.is_empty()).then(|| url.to_owned());
+    }
+    None
+}
+
+/// The url of `[remote "origin"]` in a git config.
+fn origin_url(config: &str) -> Option<String> {
+    let mut in_origin = false;
+    for line in config.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_origin = line.replace(' ', "") == "[remote\"origin\"]";
+        } else if in_origin
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim() == "url"
+        {
+            let v = v.trim();
+            return (!v.is_empty()).then(|| v.to_owned());
+        }
+    }
+    None
+}
+
+fn emit(
+    runner: &dyn Runner,
+    s: &Sources,
+    found: BTreeMap<String, Candidate>,
+    roots: &[PathBuf],
+    out: &mut Discovered,
+) {
+    let host = s.host;
+    let mut root_ids: HashMap<&Path, ItemId> = HashMap::new();
+    for root in roots {
+        let name = key(root);
+        let id = ItemId::on_host(EntityKind::Root, host, &name);
+        out.items.push(Item::new(
+            id.clone(),
+            name,
+            host.clone(),
+            s.profile,
+            Detail::Root {
+                path: root.to_string_lossy().into_owned(),
+            },
+        ));
+        root_ids.insert(root.as_path(), id);
+    }
+    let mut scores: BTreeMap<ItemId, f64> = BTreeMap::new();
+    for (path, c) in found {
+        let remote = c.detected.and_then(|d| remote(runner, &path, d));
+        let id = remote
+            .as_deref()
+            .and_then(ItemId::project)
+            .unwrap_or_else(|| ItemId::local_project(host, &path));
+        let mut project = Item::new(
+            id.clone(),
+            c.name.clone(),
+            host.clone(),
+            s.profile,
+            Detail::Project { remote },
+        );
+        if let Some(rid) = c.root.as_deref().and_then(|r| root_ids.get(r)) {
+            project = project.child_of(rid);
+        }
+        let worktree = Item::new(
+            ItemId::on_host(EntityKind::Worktree, host, &path),
+            c.name.clone(),
+            host.clone(),
+            s.profile,
+            Detail::Worktree {
+                path: path.clone(),
+                branch: None,
+                ahead: 0,
+                behind: 0,
+                changed: 0,
+            },
+        )
+        .child_of(&id);
+        out.items.push(project);
+        out.items.push(worktree);
+        if let Some(cmd) = c.startup {
+            out.startups.insert(path.clone(), cmd);
+        }
+        if c.score > 0.0 {
+            *scores.entry(id).or_insert(0.0) += c.score;
+        }
+    }
+    out.scores = scores.into_iter().collect();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CommandOutput, FixtureRunner};
+
+    const HOST: &str = "host-a";
+
+    fn cfg(f: impl FnOnce(&mut ProjectsConfig)) -> ProjectsConfig {
+        let mut c = ProjectsConfig {
+            sesh_path: Some("/path/to/sesh.toml".to_owned()),
+            ..ProjectsConfig::default()
+        };
+        f(&mut c);
+        c
+    }
+
+    fn run(runner: &FixtureRunner, c: &ProjectsConfig) -> Discovered {
+        discover(
+            runner,
+            &Sources {
+                host: &HostId::new(HOST),
+                profile: Profile::Personal,
+                config: c,
+                config_path: Path::new("/path/to/config.yaml"),
+                home: Some(Path::new("/path/to/home")),
+            },
+        )
+    }
+
+    fn fixture() -> FixtureRunner {
+        FixtureRunner::new()
+            .with_dir("/path/to/src", &["api/", "web/", "docs/"])
+            .with_dir("/path/to/src/api", &[".git/", "src/"])
+            .with_file(
+                "/path/to/src/api/.git/config",
+                "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = git@example.com:team/api.git\n",
+            )
+            .with_dir("/path/to/src/web", &[".jj/"])
+            .with_dir("/path/to/src/docs", &["a.md"])
+    }
+
+    fn project<'a>(d: &'a Discovered, name: &str) -> &'a Item {
+        d.items
+            .iter()
+            .find(|i| i.kind() == EntityKind::Project && i.name == name)
+            .unwrap_or_else(|| panic!("no project {name}: {:?}", d.items))
+    }
+
+    #[test]
+    fn roots_give_root_project_and_worktree_with_a_remote_keyed_id() {
+        let d = run(&fixture(), &cfg(|c| c.roots = vec!["/path/to/src".into()]));
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        let api = project(&d, "api");
+        assert_eq!(api.id.as_str(), "project:example.com/team/api");
+        assert_eq!(
+            api.parents,
+            [ItemId::on_host(
+                EntityKind::Root,
+                &HostId::new(HOST),
+                "/path/to/src"
+            )]
+        );
+        let web = project(&d, "web");
+        assert_eq!(
+            web.id.as_str(),
+            "project:host-a:/path/to/src/web",
+            "no remote: by path"
+        );
+        let wt = d
+            .items
+            .iter()
+            .find(|i| matches!(&i.detail, Detail::Worktree { path, .. } if path == "/path/to/src/api"))
+            .expect("worktree");
+        assert_eq!(wt.parents, std::slice::from_ref(&api.id));
+        assert!(d.items.iter().all(|i| i.profile == Profile::Personal));
+        assert_eq!(project_count(&d), 2, "docs is no repo");
+        // The graph accepts it.
+        tde_core::Graph::build(d.items).expect("graph");
+    }
+
+    fn project_count(d: &Discovered) -> usize {
+        d.items
+            .iter()
+            .filter(|i| i.kind() == EntityKind::Project)
+            .count()
+    }
+
+    #[test]
+    fn a_missing_root_is_a_warning_and_the_rest_still_loads() {
+        let d = run(
+            &fixture(),
+            &cfg(|c| c.roots = vec!["/path/to/gone".into(), "/path/to/src".into()]),
+        );
+        assert_eq!(d.warnings.len(), 1, "{:?}", d.warnings);
+        assert!(d.warnings[0].contains("/path/to/gone"));
+        assert_eq!(project_count(&d), 2);
+    }
+
+    #[test]
+    fn the_same_root_twice_is_scanned_once() {
+        let d = run(
+            &fixture(),
+            &cfg(|c| c.roots = vec!["/path/to/src".into(), "/path/to/src/".into()]),
+        );
+        let roots = d
+            .items
+            .iter()
+            .filter(|i| i.kind() == EntityKind::Root)
+            .count();
+        assert_eq!(roots, 1);
+        tde_core::Graph::build(d.items).expect("graph");
+    }
+
+    #[test]
+    fn zoxide_scores_land_on_the_project_and_its_subdirectories_count_for_it() {
+        let r = fixture()
+            .with_dir("/path/to/notes", &["a.md"])
+            .with_dir("/path/to/home", &[".git/"])
+            .with(
+                "zoxide query --list --score",
+                CommandOutput::ok(
+                    "  10.0 /path/to/src/api\n   4.0 /path/to/src/api/src\n  50.0 /path/to/notes\n  99.0 /path/to/home\n",
+                ),
+            );
+        let d = run(&r, &cfg(|c| c.roots = vec!["/path/to/src".into()]));
+        let api = project(&d, "api").id.clone();
+        assert!(d.scores.contains(&(api, 14.0)), "{:?}", d.scores);
+        let notes = project(&d, "notes");
+        assert_eq!(notes.id.as_str(), "project:host-a:/path/to/notes");
+        assert!(d.scores.contains(&(notes.id.clone(), 50.0)));
+        assert!(
+            d.items.iter().all(|i| i.name != "home"),
+            "home is no project"
+        );
+        assert!(
+            d.items.iter().all(|i| i.name != "src"),
+            "a subdirectory is not one"
+        );
+    }
+
+    #[test]
+    fn zoxide_off_asks_nothing() {
+        let d = run(
+            &fixture(),
+            &cfg(|c| {
+                c.roots = vec!["/path/to/src".into()];
+                c.zoxide = false;
+            }),
+        );
+        assert!(d.scores.is_empty() && d.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_failing_zoxide_warns_and_the_scan_still_shows() {
+        let r = fixture().with(
+            "zoxide query --list --score",
+            CommandOutput::failed(1, "no database"),
+        );
+        let d = run(&r, &cfg(|c| c.roots = vec!["/path/to/src".into()]));
+        assert!(
+            d.warnings.iter().any(|w| w.starts_with("zoxide:")),
+            "{:?}",
+            d.warnings
+        );
+        assert_eq!(project_count(&d), 2);
+    }
+
+    #[test]
+    fn sesh_entries_are_projects_with_their_name_and_startup_command() {
+        let r = fixture().with_file(
+            "/path/to/sesh.toml",
+            "[default_session]\nstartup_command = \"ls\"\n[[session]]\nname = \"API (work)\"\npath = \"/path/to/src/api\"\nstartup_command = \"nvim .\"\n[[session]]\nname = \"scratch\"\npath = \"/path/to/scratch\"\n",
+        );
+        let d = run(&r, &cfg(|c| c.roots = vec!["/path/to/src".into()]));
+        let api = project(&d, "API (work)");
+        assert_eq!(
+            api.id.as_str(),
+            "project:example.com/team/api",
+            "same repo as the scan"
+        );
+        assert!(d.items.iter().all(|i| i.name != "api"), "named once");
+        assert_eq!(d.startups["/path/to/src/api"], "nvim .");
+        assert_eq!(
+            d.startups["/path/to/scratch"], "ls",
+            "the default session's"
+        );
+        assert_eq!(
+            project(&d, "scratch").id.as_str(),
+            "project:host-a:/path/to/scratch"
+        );
+    }
+
+    #[test]
+    fn sesh_off_and_a_missing_file_read_nothing() {
+        let r = fixture().with_file(
+            "/path/to/sesh.toml",
+            "[[session]]\nname=\"a\"\npath=\"/p\"\n",
+        );
+        let off = run(&r, &cfg(|c| c.sesh = false));
+        assert_eq!(project_count(&off), 0);
+        let missing = run(&fixture(), &cfg(|_| {}));
+        assert!(missing.warnings.is_empty());
+    }
+
+    #[test]
+    fn broken_sesh_is_a_warning_naming_it() {
+        let r = fixture().with_file("/path/to/sesh.toml", "[[session\n");
+        let d = run(&r, &cfg(|c| c.roots = vec!["/path/to/src".into()]));
+        assert!(
+            d.warnings.iter().any(|w| w.contains("/path/to/sesh.toml")),
+            "{:?}",
+            d.warnings
+        );
+        assert_eq!(project_count(&d), 2);
+    }
+
+    #[test]
+    fn config_entries_win_over_sesh_for_the_same_directory() {
+        let r = fixture().with_file(
+            "/path/to/sesh.toml",
+            "[[session]]\nname = \"from sesh\"\npath = \"/path/to/p\"\nstartup_command = \"a\"\n",
+        );
+        let d = run(
+            &r,
+            &cfg(|c| {
+                c.entries = vec![ProjectEntry {
+                    name: "mine".into(),
+                    path: "/path/to/p".into(),
+                    startup_command: None,
+                }];
+            }),
+        );
+        assert_eq!(project_count(&d), 1);
+        project(&d, "mine");
+        assert!(
+            d.startups.is_empty(),
+            "the winner has no command, sesh's is not mixed in"
+        );
+    }
+
+    #[test]
+    fn entry_paths_resolve_against_the_config_file() {
+        let d = run(
+            &FixtureRunner::new(),
+            &cfg(|c| {
+                c.entries = vec![ProjectEntry {
+                    name: "rel".into(),
+                    path: "scratch".into(),
+                    startup_command: None,
+                }];
+            }),
+        );
+        assert!(d.items.iter().any(
+            |i| matches!(&i.detail, Detail::Worktree { path, .. } if path == "/path/to/scratch")
+        ));
+    }
+
+    #[test]
+    fn two_clones_of_one_remote_are_one_project() {
+        let r = FixtureRunner::new()
+            .with_dir("/path/to/src", &["api/", "api2/"])
+            .with_dir("/path/to/src/api", &[".git/"])
+            .with_dir("/path/to/src/api2", &[".git/"])
+            .with_file(
+                "/path/to/src/api/.git/config",
+                "[remote \"origin\"]\nurl = https://example.com/team/api\n",
+            )
+            .with_file(
+                "/path/to/src/api2/.git/config",
+                "[remote \"origin\"]\nurl = git@example.com:team/api.git\n",
+            );
+        let d = run(&r, &cfg(|c| c.roots = vec!["/path/to/src".into()]));
+        let g = tde_core::Graph::build(d.items).expect("graph");
+        let id = ItemId::project("https://example.com/team/api").expect("id");
+        assert_eq!(g.clones(&id).len(), 2);
+    }
+
+    #[test]
+    fn a_linked_worktree_asks_git_for_its_remote() {
+        let r = FixtureRunner::new()
+            .with_dir("/path/to/src", &["wt/"])
+            .with_dir("/path/to/src/wt", &[".git"])
+            .with(
+                "git -C /path/to/src/wt config --get remote.origin.url",
+                CommandOutput::ok("git@example.com:team/api.git\n"),
+            );
+        let d = run(&r, &cfg(|c| c.roots = vec!["/path/to/src".into()]));
+        assert_eq!(
+            project(&d, "wt").id.as_str(),
+            "project:example.com/team/api"
+        );
+    }
+
+    #[test]
+    fn origin_url_reads_only_origin() {
+        let text = "[remote \"upstream\"]\n\turl = https://example.com/x/y\n[remote \"origin\"]\n\tfetch = +refs/heads/*\n\turl = https://example.com/a/b\n";
+        assert_eq!(origin_url(text).as_deref(), Some("https://example.com/a/b"));
+        assert_eq!(origin_url("[remote \"upstream\"]\nurl = u\n"), None);
+    }
+}
