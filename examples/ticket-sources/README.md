@@ -48,7 +48,10 @@ tde context --ticket DEMO-7         # the sidebar, pinned to that ticket
 - Print one JSON object on stdout and exit 0. A non-zero exit means "no ticket"
   (stderr's first line is shown); bad JSON or a ticket that does not match the schema
   is reported and skipped. Every section but `id` is optional.
-- The command must answer within `timeout` or it is killed.
+- The command must answer, and close its output, within `timeout`. Past it, tde
+  kills the command with everything in its process group (Unix; on Windows the
+  command alone) and stops waiting. A process that left the group (`setsid`, a
+  daemon) is not killed, but tde still stops waiting at `timeout`.
 - Sources are read-only: tde never asks a source to change anything.
 
 A source whose output uses other key names can `map` them onto the core ones and

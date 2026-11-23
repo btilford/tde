@@ -235,7 +235,9 @@ tickets:
 
 - **Killed whole.** On Unix the command leads its own process group, and a timeout
   kills the group, so a script that runs `curl` without `exec` leaves nothing
-  behind. On Windows only the command itself is killed.
+  behind. On Windows only the command itself is killed. A process that left the
+  group (`setsid`, a daemon) is not killed, but tde stops waiting for the output at
+  `timeout` either way.
 - **Argv only.** The command runs with no shell; the ticket id is one argument. An
   argument that is exactly `{id}` receives the id in its place; `{id}` inside a longer
   argument is a config error.
@@ -273,7 +275,9 @@ With no id given, tde finds one for a pane in this order:
 3. the branch: `worktree.branch` run backwards, then each of `tickets.id_patterns`.
    With patterns set, a template capture counts only when a pattern takes it whole,
    so `feat/{ticket}` reads `feat/DEMO-7-paint` (a branch tde did not name) as
-   `DEMO-7` through the patterns, not as `DEMO-7-paint`;
+   `DEMO-7` through the patterns, not as `DEMO-7-paint`. The flip side: a branch tde
+   named from an id that no pattern matches does not map back through the branch; it
+   still maps back through the worktree path;
 4. the worktree directory: `worktree.path` run backwards.
 
 The sidebar shows where the id came from (`from branch`, `from worktree`).

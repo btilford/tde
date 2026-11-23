@@ -376,3 +376,31 @@ fn too_much_output_is_too_large_not_a_failure() {
     let e = run(&source("s", "huge.sh", &[])).expect_err("too large");
     assert!(matches!(e, FetchError::TooLarge { .. }), "{e}");
 }
+
+#[test]
+fn a_process_outside_the_group_holding_the_output_ends_in_a_timeout() {
+    let dir = scratch();
+    let pidfile = dir.join("pid");
+    let mut s = source("s", "escapes.sh", &[pidfile.to_str().expect("utf8")]);
+    s.timeout = Span(Duration::from_secs(1));
+    let start = Instant::now();
+    let got = run(&s);
+    let took = start.elapsed();
+    if let Err(FetchError::Failed { code: Some(99), .. }) = got {
+        eprintln!("skipped: no setsid");
+        return;
+    }
+    let pid = read_pid(&pidfile);
+    // Not ours to keep: it left the group on purpose, so the test cleans it up.
+    let _ = nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid),
+        nix::sys::signal::Signal::SIGKILL,
+    );
+    assert!(
+        matches!(got, Err(FetchError::Timeout { .. })),
+        "{:?}",
+        got.map(|t| t.title)
+    );
+    assert!(took < Duration::from_millis(1800), "waited {took:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}

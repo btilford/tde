@@ -5,7 +5,8 @@
 //! source's `timeout`. On Unix the child leads its own process group and the whole
 //! group is killed, so a script that runs `curl` without `exec` leaves nothing behind.
 //! On Windows only the child itself is killed: a grandchild it started keeps running
-//! until it ends on its own (tde does not wait for it). It is the one place outside [`crate::runner::SystemRunner`] that
+//! until it ends on its own. A process that left the group (`setsid`, a daemon) is not
+//! killed either; whatever it holds, tde stops waiting at the timeout and reports it. It is the one place outside [`crate::runner::SystemRunner`] that
 //! starts a process, because a [`crate::Runner`] has no timeout.
 //!
 //! [`TicketWork`] is the sidebar's [`WorkItemSource`] over those commands. It infers
@@ -39,6 +40,9 @@ const POLL: Duration = Duration::from_millis(10);
 /// How long a source's output may stay open after it exited, held by something it
 /// started, before that is killed.
 const LEFTOVER_GRACE: Duration = Duration::from_millis(500);
+
+/// How long the readers get to end after a leftover is killed, at least.
+const REAP: Duration = Duration::from_millis(100);
 
 /// Why a source gave no ticket.
 #[derive(Debug, thiserror::Error)]
@@ -186,16 +190,30 @@ pub fn run_source(
     // The child is gone. Readers still blocked after a grace period mean something
     // it started holds the pipes: kill its group (still populated, so its id is not
     // reused) so the readers end, instead of waiting on a leftover process.
-    let grace = Instant::now();
-    while !(out.is_finished() && err.is_finished()) && grace.elapsed() < LEFTOVER_GRACE {
-        thread::sleep(POLL);
-    }
+    let deadline = start + timeout;
+    let done = || out.is_finished() && err.is_finished();
+    let wait_until = |until: Instant| {
+        while !done() && Instant::now() < until {
+            thread::sleep(POLL);
+        }
+    };
+    wait_until((Instant::now() + LEFTOVER_GRACE).min(deadline));
     #[cfg(unix)]
-    if !(out.is_finished() && err.is_finished())
+    if !done()
         && let Ok(pid) = i32::try_from(child.id())
     {
         use nix::sys::signal::{Signal, killpg};
         let _ = killpg(nix::unistd::Pid::from_raw(pid), Signal::SIGKILL);
+    }
+    // Something outside the group (`setsid`, a daemon) can still hold them. Wait
+    // no longer than the timeout, then give up on the output: the readers finish
+    // detached whenever it lets go, and are never joined.
+    wait_until(deadline.max(Instant::now() + REAP));
+    if !done() {
+        return Err(FetchError::Timeout {
+            program: name,
+            after: timeout,
+        });
     }
     let (stdout, too_large) = out.join().unwrap_or_default();
     let (stderr, _) = err.join().unwrap_or_default();
