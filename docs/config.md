@@ -40,6 +40,35 @@ A relative `theme.palette` resolves against the directory holding `config.yaml` 
 directory of the `--config` path), never against `config.d/` and never against the
 working directory, whichever file set it. `~` is the home directory.
 
+## Theme
+
+Colors are tokens (`theme.text.muted`, `theme.status.quiet`, `theme.selection`,
+`theme.accent`, ...). A value is `default`, `dim`, one of the 16 ANSI names, or a
+quoted `"#rrggbb"`.
+
+- `text.muted` and `status.quiet` default to `dim`: the terminal's default foreground
+  with the dim attribute (SGR 2). They need no palette slot, so they stay readable on
+  a palette that shifts ANSI 7 and 8 (some invert them). On the selected row's fill
+  they draw at full foreground. A value you set wins.
+- `selection` (default: foreground, bold) is the `●` on rows in the selection. Selected
+  rows also draw their name bold and underlined, so the mark never depends on telling
+  two palette colors apart. A row that is both the cursor's and selected keeps `▌` and
+  shows `●` beside the mark.
+
+`tde theme --check` lints the colors the terminal will actually show. The palette is,
+in order: `--palette`, `theme.palette`, a wallust palette found in
+`$XDG_CACHE_HOME/wallust/` (`colors.json`, else the newest `*.json` there that parses),
+else xterm's. Either JSON shape works: wallust's (`special` and `colors`) or the flat
+one (`background`, `foreground`, `color0` to `color15`). The output names the file.
+It checks `text.muted` and `status.quiet` on the terminal background and on
+`bg.selected`. A color needs 4.5:1 on both. `dim` needs 3:1 on the background; it is
+modelled as the foreground blended halfway to the background, an estimate because
+terminals render dim differently, and the report says so. On the selected row's fill
+a dim token is drawn at full foreground (dim on a palette-colored fill is the worst
+case), so there it is checked as the foreground at 4.5:1. It also warns when
+`selection` and `accent`, or two status colors (`blocked` and `error` excepted),
+resolve to nearly the same color.
+
 ## Editor support (JSON Schema)
 
 `schema/config.schema.json` is generated from the config types and committed. A test

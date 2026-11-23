@@ -8,6 +8,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
@@ -23,6 +24,17 @@ pub const MIN_MUTED_CONTRAST: f64 = 4.5;
 /// A low bar on purpose: it catches a fill that equals (or nearly equals) the
 /// background, such as ANSI 0 in most palettes, not a merely subtle one.
 pub const MIN_SELECTED_FILL_CONTRAST: f64 = 1.2;
+
+/// The minimum contrast of a `dim` token on the terminal background (decision 39,
+/// amended): 3:1, the WCAG floor for large text and UI parts. Dim halves the
+/// foreground's contrast by definition, so it is below [`MIN_MUTED_CONTRAST`]. On
+/// `bg.selected` a dim token is drawn at full foreground instead (see
+/// [`Theme::check`]), so it is held to [`MIN_MUTED_CONTRAST`] there.
+pub const MIN_DIM_CONTRAST: f64 = 3.0;
+
+/// Two tokens that must differ but resolve to colors closer than this (Euclidean
+/// distance in RGB, out of about 441) draw a warning.
+pub const SIMILAR_DISTANCE: f64 = 48.0;
 
 /// The config spellings of the 16 ANSI colors, by index.
 pub const ANSI_NAMES: [&str; 16] = [
@@ -69,6 +81,23 @@ impl Rgb {
         (hi + 0.05) / (lo + 0.05)
     }
 
+    /// The midpoint of two colors: how a terminal's dim attribute is modelled, the
+    /// foreground blended halfway to the background it is drawn on.
+    pub fn blend_half(self, other: Self) -> Self {
+        let mid = |a: u8, b: u8| u8::try_from((u16::from(a) + u16::from(b)) / 2).unwrap_or(a);
+        Self(
+            mid(self.0, other.0),
+            mid(self.1, other.1),
+            mid(self.2, other.2),
+        )
+    }
+
+    /// Euclidean distance in RGB.
+    pub fn distance(self, other: Self) -> f64 {
+        let d = |a: u8, b: u8| (f64::from(a) - f64::from(b)).powi(2);
+        (d(self.0, other.0) + d(self.1, other.1) + d(self.2, other.2)).sqrt()
+    }
+
     fn parse_hex(s: &str) -> Option<Self> {
         let hex = s.strip_prefix('#')?;
         if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -87,13 +116,18 @@ impl fmt::Display for Rgb {
 
 /// A color as a theme names it.
 ///
-/// Spelled in YAML as `default` (the terminal's own foreground or background), one of
-/// the 16 ANSI names (`black` ... `bright-white`), or a quoted `"#rrggbb"`. The quotes
+/// Spelled in YAML as `default` (the terminal's own foreground or background), `dim`
+/// (the default foreground with the dim attribute), one of the 16 ANSI names
+/// (`black` ... `bright-white`), or a quoted `"#rrggbb"`. The quotes
 /// matter: unquoted, YAML reads `#` as the start of a comment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Color {
     /// The terminal's default foreground or background, depending on where it is used.
     Default,
+    /// The terminal's default foreground drawn dim (SGR 2). It needs no palette slot,
+    /// so it stays readable on a palette that shifts ANSI 7 and 8. As a background it
+    /// is the default background.
+    Dim,
     /// One of the 16 ANSI colors, by index (0 to 15).
     Ansi(u8),
     /// A literal RGB color.
@@ -110,9 +144,25 @@ pub enum Layer {
 }
 
 impl Color {
-    /// The RGB this color has under `palette`.
+    /// Whether this color is drawn with the dim attribute.
+    pub const fn is_dim(self) -> bool {
+        matches!(self, Self::Dim)
+    }
+
+    /// The RGB this color has under `palette`. `dim` is an estimate: the foreground
+    /// blended halfway to the terminal background (terminals render dim differently).
     pub fn resolve(self, palette: &Palette, layer: Layer) -> Rgb {
+        self.resolve_on(palette, layer, palette.background)
+    }
+
+    /// As [`Self::resolve`], with `dim` blended toward `behind`, the color it is
+    /// actually drawn on.
+    pub fn resolve_on(self, palette: &Palette, layer: Layer, behind: Rgb) -> Rgb {
         match self {
+            Self::Dim => match layer {
+                Layer::Foreground => palette.foreground.blend_half(behind),
+                Layer::Background => palette.background,
+            },
             Self::Default => match layer {
                 Layer::Foreground => palette.foreground,
                 Layer::Background => palette.background,
@@ -127,6 +177,7 @@ impl fmt::Display for Color {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Default => f.write_str("default"),
+            Self::Dim => f.write_str("dim"),
             Self::Ansi(i) => f.write_str(ANSI_NAMES[usize::from(i & 0x0f)]),
             Self::Rgb(rgb) => rgb.fmt(f),
         }
@@ -136,7 +187,7 @@ impl fmt::Display for Color {
 /// A color string that is not `default`, an ANSI name or `#rrggbb`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "invalid color `{0}`: expected `default`, an ANSI name such as `bright-black`, or \"#rrggbb\""
+    "invalid color `{0}`: expected `default`, `dim`, an ANSI name such as `bright-black`, or \"#rrggbb\""
 )]
 pub struct ParseColorError(String);
 
@@ -146,6 +197,9 @@ impl FromStr for Color {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         if s == "default" {
             return Ok(Self::Default);
+        }
+        if s == "dim" {
+            return Ok(Self::Dim);
         }
         if let Some(i) = ANSI_NAMES.iter().position(|n| *n == s) {
             // ANSI_NAMES has 16 entries, so the index always fits.
@@ -176,10 +230,10 @@ impl JsonSchema for Color {
     }
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        let mut names = vec!["default"];
+        let mut names = vec!["default", "dim"];
         names.extend(ANSI_NAMES);
         json_schema!({
-            "description": "`default`, one of the 16 ANSI color names, or a quoted \"#rrggbb\".",
+            "description": "`default`, `dim` (default foreground, dim), one of the 16 ANSI color names, or a quoted \"#rrggbb\".",
             "anyOf": [
                 { "type": "string", "enum": names },
                 { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
@@ -225,30 +279,100 @@ impl Palette {
         background: Rgb(0x00, 0x00, 0x00),
     };
 
-    /// Read a wallust (or pywal) `colors.json`: `special.{foreground,background}` and
-    /// `colors.color0` to `colors.color15`, each `"#rrggbb"`. Other keys are ignored,
+    /// Read a palette JSON in either shape: wallust's `colors.json`
+    /// (`special.{foreground,background}` and `colors.color0` to `colors.color15`) or
+    /// the flat shape templates write (`foreground`, `background`, `color0` to
+    /// `color15` at the top level). Each value is `"#rrggbb"`. Other keys are ignored,
     /// because wallust owns that file and adds to it.
     pub fn from_wallust_json(json: &str) -> Result<Self, WallustError> {
         let doc: serde_json::Value = serde_json::from_str(json).map_err(WallustError::Json)?;
-        let get = |path: [&str; 2]| -> Result<Rgb, WallustError> {
-            let key = path.join(".");
-            let s = doc
-                .get(path[0])
-                .and_then(|v| v.get(path[1]))
+        let nested = doc.get("special").is_some() || doc.get("colors").is_some();
+        let get = |group: &str, name: &str| -> Result<Rgb, WallustError> {
+            let (key, value) = if nested {
+                (
+                    format!("{group}.{name}"),
+                    doc.get(group).and_then(|v| v.get(name)),
+                )
+            } else {
+                (name.to_owned(), doc.get(name))
+            };
+            let s = value
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| WallustError::Missing(key.clone()))?;
             Rgb::parse_hex(s).ok_or_else(|| WallustError::BadColor(key, s.to_owned()))
         };
         let mut ansi = [Rgb(0, 0, 0); 16];
         for (i, slot) in ansi.iter_mut().enumerate() {
-            *slot = get(["colors", &format!("color{i}")])?;
+            *slot = get("colors", &format!("color{i}"))?;
         }
         Ok(Self {
             ansi,
-            foreground: get(["special", "foreground"])?,
-            background: get(["special", "background"])?,
+            foreground: get("special", "foreground")?,
+            background: get("special", "background")?,
         })
     }
+
+    /// Read and parse a palette file. Errors name the file.
+    pub fn load(path: &Path) -> Result<Self, PaletteError> {
+        let json = std::fs::read_to_string(path).map_err(|source| PaletteError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+        Self::from_wallust_json(&json).map_err(|source| PaletteError::Parse {
+            path: path.to_owned(),
+            source,
+        })
+    }
+
+    /// The wallust palette in `cache_dir` (`$XDG_CACHE_HOME/wallust/`): `colors.json`
+    /// when it parses, else the most recently modified `*.json` that does. `None`
+    /// when there is no usable palette there.
+    pub fn discover_in(cache_dir: &Path) -> Option<PathBuf> {
+        let first = cache_dir.join("colors.json");
+        if Self::load(&first).is_ok() {
+            return Some(first);
+        }
+        let mut found: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(cache_dir)
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "json") && p.is_file())
+            .filter(|p| Self::load(p).is_ok())
+            .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
+            .collect();
+        found.sort();
+        found.pop().map(|(_, p)| p)
+    }
+
+    /// [`Self::discover_in`] the user's wallust cache. Read only.
+    pub fn discover() -> Option<PathBuf> {
+        let cache = std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(dirs::cache_dir)?;
+        Self::discover_in(&cache.join("wallust"))
+    }
+}
+
+/// A palette file that tde cannot use.
+#[derive(Debug, thiserror::Error)]
+pub enum PaletteError {
+    /// The file could not be read.
+    #[error("reading palette {}: {source}", path.display())]
+    Read {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        source: std::io::Error,
+    },
+    /// The file is not a usable palette.
+    #[error("palette {}: {source}", path.display())]
+    Parse {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        source: WallustError,
+    },
 }
 
 impl Default for Palette {
@@ -290,6 +414,9 @@ pub struct Theme {
     pub border_focus: Color,
     /// `accent`
     pub accent: Color,
+    /// `selection`: the `●` that marks a row in the selection. Separate from `accent`
+    /// so the mark does not depend on telling two palette colors apart.
+    pub selection: Color,
     /// `text.muted`
     pub text_muted: Color,
     /// `bg.selected`: the selected row.
@@ -300,10 +427,11 @@ impl Default for Theme {
     /// The 16-ANSI-color default.
     ///
     /// `bg.selected` is blue, not black: ANSI 0 is the terminal background in most
-    /// palettes, which would make the selected row's fill invisible. `text.muted` is
-    /// white (ANSI 7), which most palettes set dimmer than the foreground, and reads
-    /// 7.5:1 on the blue fill under xterm. `status.idle` follows the foreground so its
-    /// glyph does not vanish into the fill. Status colors follow decision 50: blocked
+    /// palettes, which would make the selected row's fill invisible. `text.muted` and
+    /// `status.quiet` are the default foreground, dim: a palette may set ANSI 7 and 8
+    /// anywhere (some invert them), but the foreground is always readable. `selection`
+    /// is the foreground, bold. `status.idle` follows the foreground so its glyph does
+    /// not vanish into the fill. Status colors follow decision 50: blocked
     /// and error share red and differ by glyph, working is yellow, done is green.
     fn default() -> Self {
         Self {
@@ -312,10 +440,11 @@ impl Default for Theme {
             status_working: Color::Ansi(3),
             status_idle: Color::Default,
             status_error: Color::Ansi(1),
-            status_quiet: Color::Ansi(8),
+            status_quiet: Color::Dim,
             border_focus: Color::Ansi(4),
             accent: Color::Ansi(5),
-            text_muted: Color::Ansi(7),
+            selection: Color::Default,
+            text_muted: Color::Dim,
             bg_selected: Color::Ansi(4),
         }
     }
@@ -332,6 +461,8 @@ pub struct Finding {
     pub ratio: f64,
     /// The required ratio.
     pub min: f64,
+    /// The ratio models `dim`, which terminals render differently.
+    pub estimate: bool,
 }
 
 impl fmt::Display for Finding {
@@ -340,7 +471,11 @@ impl fmt::Display for Finding {
             f,
             "{} on {} is {:.2}:1, needs at least {:.1}:1",
             self.fg, self.bg, self.ratio, self.min
-        )
+        )?;
+        if self.estimate {
+            f.write_str(" (dim, estimated)")?;
+        }
+        Ok(())
     }
 }
 
@@ -358,7 +493,7 @@ impl Theme {
     }
 
     /// Every token with its color, in display order.
-    pub fn tokens(&self) -> [(&'static str, Color); 10] {
+    pub fn tokens(&self) -> [(&'static str, Color); 11] {
         [
             ("status.blocked", self.status_blocked),
             ("status.done", self.status_done),
@@ -368,6 +503,7 @@ impl Theme {
             ("status.quiet", self.status_quiet),
             ("border.focus", self.border_focus),
             ("accent", self.accent),
+            ("selection", self.selection),
             ("text.muted", self.text_muted),
             ("bg.selected", self.bg_selected),
         ]
@@ -389,6 +525,7 @@ impl Theme {
         set(&mut t.status_quiet, config.status.quiet);
         set(&mut t.border_focus, config.border.focus);
         set(&mut t.accent, config.accent);
+        set(&mut t.selection, config.selection);
         set(&mut t.text_muted, config.text.muted);
         set(&mut t.bg_selected, config.bg.selected);
         t
@@ -396,31 +533,105 @@ impl Theme {
 
     /// Lint the theme under `palette`. Empty means it passes.
     ///
-    /// - `text.muted` on `bg.selected` reaches [`MIN_MUTED_CONTRAST`] (decision 39).
+    /// - `text.muted` and `status.quiet` are legible on the terminal background and on
+    ///   `bg.selected`. A color needs [`MIN_MUTED_CONTRAST`] on both. `dim` needs
+    ///   [`MIN_DIM_CONTRAST`] on the background (an estimate: the foreground blended
+    ///   halfway to the background), and on `bg.selected` it is drawn at full
+    ///   foreground, because a palette-colored fill leaves no room for dim, so it needs
+    ///   [`MIN_MUTED_CONTRAST`] as the foreground.
     /// - `bg.selected` stands out from the terminal background by
     ///   [`MIN_SELECTED_FILL_CONTRAST`], so the selected row is visible.
     pub fn check(&self, palette: &Palette) -> Vec<Finding> {
-        let muted = self.text_muted.resolve(palette, Layer::Foreground);
         let selected = self.bg_selected.resolve(palette, Layer::Background);
-        let rules = [
-            (
-                "text.muted",
-                "bg.selected",
-                muted.contrast(selected),
-                MIN_MUTED_CONTRAST,
-            ),
-            (
-                "bg.selected",
-                "terminal background",
-                selected.contrast(palette.background),
-                MIN_SELECTED_FILL_CONTRAST,
-            ),
-        ];
-        rules
+        let mut out = Vec::new();
+        for (name, color) in [
+            ("text.muted", self.text_muted),
+            ("status.quiet", self.status_quiet),
+        ] {
+            for (bg_name, behind) in [
+                ("bg.selected", selected),
+                ("terminal background", palette.background),
+            ] {
+                // On the fill, dim is lifted to the full foreground (see `Look`).
+                let dim_here = color.is_dim() && bg_name == "terminal background";
+                let shown = if color.is_dim() && !dim_here {
+                    Color::Default
+                } else {
+                    color
+                };
+                let fg = shown.resolve_on(palette, Layer::Foreground, behind);
+                out.push(Finding {
+                    fg: name,
+                    bg: bg_name,
+                    ratio: fg.contrast(behind),
+                    min: if dim_here {
+                        MIN_DIM_CONTRAST
+                    } else {
+                        MIN_MUTED_CONTRAST
+                    },
+                    estimate: dim_here,
+                });
+            }
+        }
+        out.push(Finding {
+            fg: "bg.selected",
+            bg: "terminal background",
+            ratio: selected.contrast(palette.background),
+            min: MIN_SELECTED_FILL_CONTRAST,
+            estimate: false,
+        });
+        out.retain(|f| f.ratio < f.min);
+        out
+    }
+
+    /// Token pairs that must be told apart but resolve, under `palette`, to colors
+    /// closer than [`SIMILAR_DISTANCE`]: `selection` against `accent`, and the status
+    /// colors against each other. `blocked` and `error` share a color on purpose
+    /// (decision 50: they differ by glyph) and are not compared.
+    pub fn similar(&self, palette: &Palette) -> Vec<Similar> {
+        let fg = |c: Color| c.resolve(palette, Layer::Foreground);
+        let mut pairs: Vec<(&'static str, Color, &'static str, Color)> =
+            vec![("selection", self.selection, "accent", self.accent)];
+        let states: Vec<(&'static str, Color)> = self
+            .tokens()
             .into_iter()
-            .filter(|&(_, _, ratio, min)| ratio < min)
-            .map(|(fg, bg, ratio, min)| Finding { fg, bg, ratio, min })
+            .filter(|(n, _)| n.starts_with("status."))
+            .collect();
+        for (i, &(a, ca)) in states.iter().enumerate() {
+            for &(b, cb) in &states[i + 1..] {
+                if (a, b) != ("status.blocked", "status.error") {
+                    pairs.push((a, ca, b, cb));
+                }
+            }
+        }
+        pairs
+            .into_iter()
+            .filter_map(|(a, ca, b, cb)| {
+                let distance = fg(ca).distance(fg(cb));
+                (distance < SIMILAR_DISTANCE).then_some(Similar { a, b, distance })
+            })
             .collect()
+    }
+}
+
+/// Two tokens that resolve to nearly the same color: a warning, not a failure.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Similar {
+    /// One token.
+    pub a: &'static str,
+    /// The other.
+    pub b: &'static str,
+    /// Their distance in RGB.
+    pub distance: f64,
+}
+
+impl fmt::Display for Similar {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} and {} are nearly the same color (distance {:.0}, needs at least {:.0})",
+            self.a, self.b, self.distance, SIMILAR_DISTANCE
+        )
     }
 }
 
@@ -429,8 +640,9 @@ impl Theme {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ThemeConfig {
-    /// A wallust `colors.json` to resolve ANSI colors with (for `tde theme --check`).
-    /// `~` is the home directory; a relative path is relative to this config file's
+    /// A palette JSON (wallust's `colors.json` or the flat shape) to resolve ANSI colors
+    /// with (for `tde theme --check`). Without it the lint uses a wallust palette if
+    /// one is found, else xterm's. `~` is the home directory; a relative path is relative to this config file's
     /// directory. Read only, never written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub palette: Option<String>,
@@ -441,6 +653,9 @@ pub struct ThemeConfig {
     /// `accent`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accent: Option<Color>,
+    /// `selection`: the mark on rows in the selection (default: foreground, bold).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<Color>,
     /// `text.*` tokens.
     pub text: TextColors,
     /// `bg.*` tokens.
@@ -476,7 +691,7 @@ pub struct StatusColors {
     /// Failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<Color>,
-    /// Quiet or cached.
+    /// Quiet or cached. Default `dim`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quiet: Option<Color>,
 }
@@ -494,7 +709,8 @@ pub struct BorderColors {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TextColors {
-    /// Secondary text. Must reach 4.5:1 on `bg.selected`.
+    /// Secondary text. Default `dim`: the default foreground, dim (full foreground on
+    /// the selected row's fill).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub muted: Option<Color>,
 }
@@ -516,7 +732,7 @@ mod tests {
     fn default_theme_uses_only_terminal_colors() {
         for (token, color) in Theme::default().tokens() {
             assert!(
-                matches!(color, Color::Default | Color::Ansi(0..16)),
+                matches!(color, Color::Default | Color::Dim | Color::Ansi(0..16)),
                 "{token} is {color}"
             );
         }
@@ -539,14 +755,16 @@ mod tests {
             let theme = Theme {
                 bg_selected,
                 text_muted: Color::Ansi(15),
+                status_quiet: Color::Ansi(15),
                 ..Theme::default()
             };
-            let findings = theme.check(&Palette::XTERM);
+            let findings: Vec<_> = theme
+                .check(&Palette::XTERM)
+                .into_iter()
+                .filter(|f| f.fg == "bg.selected")
+                .collect();
             assert_eq!(findings.len(), 1, "{bg_selected}: {findings:?}");
-            assert_eq!(
-                (findings[0].fg, findings[0].bg),
-                ("bg.selected", "terminal background")
-            );
+            assert_eq!(findings[0].bg, "terminal background");
             assert!((findings[0].ratio - 1.0).abs() < 1e-9);
         }
     }
@@ -561,12 +779,15 @@ mod tests {
         let theme = Theme {
             text_muted: Color::Ansi(8),
             bg_selected: Color::Ansi(7),
+            status_quiet: Color::Ansi(15),
             ..Theme::default()
         };
         let findings = theme.check(&Palette::XTERM);
-        assert_eq!(findings.len(), 1, "{findings:?}");
-        assert_eq!(findings[0].fg, "text.muted");
-        assert!(findings[0].ratio < MIN_MUTED_CONTRAST);
+        let muted: Vec<_> = findings.iter().filter(|f| f.fg == "text.muted").collect();
+        assert_eq!(muted.len(), 1, "{findings:?}");
+        assert_eq!(muted[0].bg, "bg.selected");
+        assert!(muted[0].ratio < MIN_MUTED_CONTRAST);
+        assert!(!muted[0].estimate);
     }
 
     #[test]
@@ -626,5 +847,213 @@ mod tests {
         let theme = Theme::from_config(&config);
         assert_eq!(theme.accent, Color::Rgb(Rgb(1, 2, 3)));
         assert_eq!(theme.text_muted, Theme::default().text_muted);
+    }
+
+    /// A generic inverted palette: ANSI 7 and 8 are dark, near the background, and ANSI
+    /// 1 to 6 are close to one another. The foreground is light. Values are invented.
+    fn inverted() -> Palette {
+        let mut ansi = [Rgb(0x30, 0x30, 0x38); 16];
+        ansi[0] = Rgb(0x20, 0x20, 0x28);
+        for (i, slot) in ansi.iter_mut().enumerate().take(7).skip(1) {
+            let i = u8::try_from(i).expect("small");
+            *slot = Rgb(0x18 + i, 0x20 + i, 0x18 + i);
+        }
+        ansi[7] = Rgb(0x28, 0x23, 0x2f);
+        ansi[8] = Rgb(0x3d, 0x35, 0x50);
+        for slot in ansi.iter_mut().skip(9) {
+            *slot = Rgb(0xa0, 0x90, 0x88);
+        }
+        Palette {
+            ansi,
+            foreground: Rgb(0xe6, 0xe0, 0xee),
+            background: Rgb(0x3a, 0x2d, 0x5e),
+        }
+    }
+
+    #[test]
+    fn ansi_defaults_fail_on_an_inverted_palette_and_dim_passes() {
+        let old = Theme {
+            text_muted: Color::Ansi(7),
+            status_quiet: Color::Ansi(8),
+            ..Theme::default()
+        };
+        let failing: Vec<_> = old.check(&inverted()).into_iter().map(|f| f.fg).collect();
+        assert!(failing.contains(&"text.muted"), "{failing:?}");
+        assert!(failing.contains(&"status.quiet"), "{failing:?}");
+        assert_eq!(Theme::default().check(&inverted()), vec![]);
+        assert_eq!(Theme::default().check(&Palette::XTERM), vec![]);
+    }
+
+    #[test]
+    fn muted_and_quiet_default_to_dim() {
+        let t = Theme::default();
+        assert_eq!(t.text_muted, Color::Dim);
+        assert_eq!(t.status_quiet, Color::Dim);
+        assert_eq!(t.selection, Color::Default);
+    }
+
+    #[test]
+    fn dim_is_the_foreground_halfway_to_what_it_is_drawn_on() {
+        let p = Palette::XTERM;
+        let on_bg = Color::Dim.resolve(&p, Layer::Foreground);
+        assert_eq!(on_bg, Rgb(0x72, 0x72, 0x72));
+        let on_white = Color::Dim.resolve_on(&p, Layer::Foreground, Rgb(255, 255, 255));
+        assert_eq!(on_white, Rgb(0xf2, 0xf2, 0xf2));
+        assert_eq!(Color::Dim.resolve(&p, Layer::Background), p.background);
+        assert_eq!("dim".parse::<Color>(), Ok(Color::Dim));
+        assert_eq!(Color::Dim.to_string(), "dim");
+    }
+
+    #[test]
+    fn user_set_muted_still_wins() {
+        let config = ThemeConfig {
+            text: TextColors {
+                muted: Some(Color::Ansi(7)),
+            },
+            status: StatusColors {
+                quiet: Some(Color::Ansi(8)),
+                ..StatusColors::default()
+            },
+            selection: Some(Color::Ansi(3)),
+            ..ThemeConfig::default()
+        };
+        let t = Theme::from_config(&config);
+        assert_eq!(
+            (t.text_muted, t.status_quiet, t.selection),
+            (Color::Ansi(7), Color::Ansi(8), Color::Ansi(3))
+        );
+    }
+
+    #[test]
+    fn quiet_is_checked_against_both_backgrounds_and_dim_is_flagged_an_estimate() {
+        let theme = Theme {
+            status_quiet: Color::Rgb(Rgb(0x3a, 0x2d, 0x5f)),
+            ..Theme::default()
+        };
+        let findings = theme.check(&inverted());
+        let quiet: Vec<_> = findings.iter().filter(|f| f.fg == "status.quiet").collect();
+        assert!(
+            quiet.iter().any(|f| f.bg == "terminal background"),
+            "{findings:?}"
+        );
+        assert!(quiet.iter().all(|f| !f.estimate));
+
+        // A palette whose foreground is the background: dim cannot help.
+        let flat = Palette {
+            foreground: Rgb(0x50, 0x50, 0x50),
+            background: Rgb(0x50, 0x50, 0x50),
+            ..Palette::XTERM
+        };
+        let findings = Theme::default().check(&flat);
+        assert!(findings.iter().any(|f| f.estimate), "{findings:?}");
+        let est = findings.iter().find(|f| f.estimate).expect("an estimate");
+        assert!(est.to_string().contains("dim, estimated"));
+    }
+
+    #[test]
+    fn dim_between_two_and_three_to_one_on_the_background_is_reported() {
+        // Foreground white on mid grey: the dim blend lands near 2.2:1.
+        let p = Palette {
+            foreground: Rgb(0xff, 0xff, 0xff),
+            background: Rgb(0x80, 0x80, 0x80),
+            ..Palette::XTERM
+        };
+        let findings = Theme::default().check(&p);
+        let muted = findings
+            .iter()
+            .find(|f| f.fg == "text.muted" && f.bg == "terminal background")
+            .expect("reported");
+        assert!((2.0..3.0).contains(&muted.ratio), "{muted:?}");
+        assert_eq!(muted.min, MIN_DIM_CONTRAST);
+        assert!(muted.estimate);
+        assert!(muted.to_string().contains("dim, estimated"));
+    }
+
+    #[test]
+    fn dim_on_the_selected_fill_is_held_to_full_foreground() {
+        // xterm: dim on the blue fill alone would be 2.4:1, but the fill row draws it
+        // at full foreground, 7.5:1.
+        let on_fill: Vec<_> = Theme::default()
+            .check(&Palette::XTERM)
+            .into_iter()
+            .filter(|f| f.bg == "bg.selected")
+            .collect();
+        assert_eq!(on_fill, vec![]);
+        // A fill that swallows the foreground fails at 4.5:1, not as an estimate.
+        let theme = Theme {
+            bg_selected: Color::Ansi(15),
+            ..Theme::default()
+        };
+        let f = theme.check(&Palette::XTERM);
+        let m = f
+            .iter()
+            .find(|f| f.fg == "text.muted" && f.bg == "bg.selected")
+            .expect("reported");
+        assert_eq!(m.min, MIN_MUTED_CONTRAST);
+        assert!(!m.estimate);
+    }
+
+    #[test]
+    fn similar_colors_warn_naming_both_tokens() {
+        let warnings = Theme::default().similar(&inverted());
+        assert!(
+            warnings
+                .iter()
+                .any(|w| (w.a, w.b) == ("status.blocked", "status.done")),
+            "{warnings:?}"
+        );
+        // blocked and error share red on purpose.
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| (w.a, w.b) == ("status.blocked", "status.error"))
+        );
+        let theme = Theme {
+            selection: Color::Ansi(5),
+            ..Theme::default()
+        };
+        let w = theme.similar(&Palette::XTERM);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].to_string().contains("selection and accent"));
+        assert_eq!(Theme::default().similar(&Palette::XTERM), vec![]);
+    }
+
+    fn flat_json(extra: &str) -> String {
+        let mut colors = String::new();
+        for i in 0..16 {
+            colors.push_str(&format!("\"color{i}\": \"#{i:02x}{i:02x}{i:02x}\","));
+        }
+        format!(r##"{{{colors} "background": "#101010", "foreground": "#f0f0f0"{extra}}}"##)
+    }
+
+    #[test]
+    fn flat_palette_json_imports_like_the_nested_shape() {
+        let p = Palette::from_wallust_json(&flat_json("")).expect("parses");
+        assert_eq!(p.background, Rgb(0x10, 0x10, 0x10));
+        assert_eq!(p.foreground, Rgb(0xf0, 0xf0, 0xf0));
+        assert_eq!(p.ansi[15], Rgb(0x0f, 0x0f, 0x0f));
+        let err =
+            Palette::from_wallust_json(r##"{"background": "#000000"}"##).expect_err("incomplete");
+        assert!(err.to_string().contains("color0"), "{err}");
+    }
+
+    #[test]
+    fn discovery_prefers_colors_json_then_newest_parsable_json() {
+        let dir = std::env::temp_dir().join(format!("tde-palette-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        assert_eq!(Palette::discover_in(&dir), None);
+        assert_eq!(Palette::discover_in(&dir.join("absent")), None);
+
+        std::fs::write(dir.join("broken.json"), "{").expect("write");
+        std::fs::write(dir.join("notes.txt"), flat_json("")).expect("write");
+        assert_eq!(Palette::discover_in(&dir), None);
+
+        std::fs::write(dir.join("other.json"), flat_json("")).expect("write");
+        assert_eq!(Palette::discover_in(&dir), Some(dir.join("other.json")));
+
+        std::fs::write(dir.join("colors.json"), flat_json("")).expect("write");
+        assert_eq!(Palette::discover_in(&dir), Some(dir.join("colors.json")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

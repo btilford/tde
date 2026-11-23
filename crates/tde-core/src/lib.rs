@@ -31,4 +31,4 @@ pub use model::{
     ProfileFilter,
 };
 pub use mux::{DefaultMux, MuxKind};
-pub use theme::{Color, Palette, Theme};
+pub use theme::{Color, Palette, PaletteError, Similar, Theme};
