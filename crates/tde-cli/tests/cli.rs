@@ -1138,6 +1138,17 @@ impl GitBox {
         cmd.output().expect("run tde")
     }
 
+    /// tde with `PATH` set to `path` only.
+    fn tde_path(&self, args: &[&str], path: &std::path::Path) -> Output {
+        let mut cmd = bin();
+        cmd.args(args)
+            .env("TDE_CONFIG", self.path("config.yaml"))
+            .env("TDE_STATE_DIR", self.path("state"));
+        self.env(&mut cmd);
+        cmd.env("PATH", path);
+        cmd.output().expect("run tde")
+    }
+
     fn ok(&self, args: &[&str]) -> String {
         let o = self.tde(args);
         assert!(o.status.success(), "tde {args:?}: {}", stderr(&o));
@@ -1384,6 +1395,119 @@ fn worktree_ls_does_not_mistake_a_surrounding_checkout_for_the_worktree() {
         .expect("row");
     assert_eq!(row["drift"]["kind"], "not-a-worktree", "{row}");
     assert!(b.ok(&["worktree", "ls"]).contains("not a worktree"));
+}
+
+/// A git that cannot read the worktree must never cost a record: `ls` and
+/// `repair` report the error, exit non-zero and keep the record as it is.
+fn assert_git_failure_keeps_records(b: &GitBox, path: &std::path::Path, what: &str) {
+    for args in [
+        &["worktree", "repair", "--dry-run"][..],
+        &["worktree", "repair"][..],
+        &["worktree", "ls"][..],
+    ] {
+        let o = b.tde_path(args, path);
+        let (out, err) = (stdout(&o), stderr(&o));
+        assert!(!o.status.success(), "{what}: {args:?} must fail: {out}");
+        assert!(!out.contains("forget"), "{what}: {args:?}: {out}");
+        assert!(
+            err.contains("cannot read git state"),
+            "{what}: {args:?}: {err}"
+        );
+    }
+    let rows = b.ls_json();
+    assert_eq!(rows.len(), 2, "{what}: every record kept");
+    assert!(
+        rows.iter().all(|r| r["drift"].is_null()),
+        "{what}: {rows:?}"
+    );
+}
+
+#[test]
+fn worktree_repair_without_git_on_path_keeps_every_record() {
+    let Some(b) = adopted_box("wt-nogit") else {
+        return;
+    };
+    let empty = b.path("empty-bin");
+    fs::create_dir_all(&empty).expect("mkdir");
+    assert_git_failure_keeps_records(&b, &empty, "git off PATH");
+}
+
+#[cfg(unix)]
+#[test]
+fn worktree_repair_keeps_records_when_git_refuses() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Some(b) = adopted_box("wt-refuse") else {
+        return;
+    };
+    // A git that refuses every repo, as git does under a safe.directory check.
+    let bin_dir = b.path("refusing-bin");
+    fs::create_dir_all(&bin_dir).expect("mkdir");
+    let git = bin_dir.join("git");
+    fs::write(
+        &git,
+        "#!/bin/sh\necho \"fatal: detected dubious ownership in repository\" >&2\nexit 128\n",
+    )
+    .expect("write stub");
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert_git_failure_keeps_records(&b, &bin_dir, "git refuses");
+}
+
+#[test]
+fn worktree_repair_never_moves_two_records_to_one_path() {
+    let Some(b) = GitBox::new("wt-two-stale") else {
+        return;
+    };
+    b.repo("api");
+    let p = |rel: &str| b.path(rel).to_str().expect("utf-8").to_owned();
+    // Two records on one branch, both stale: adopt at A, move to B, adopt at B,
+    // then move to C, which no record names.
+    b.worktree("api", "home/w/a", "feat/one");
+    b.ok(&["worktree", "adopt", &p("api")]);
+    b.git("api", &["worktree", "move", &p("home/w/a"), &p("home/w/b")]);
+    b.ok(&["worktree", "adopt", &p("api")]);
+    b.git("api", &["worktree", "move", &p("home/w/b"), &p("home/w/c")]);
+    assert_eq!(b.ls_json().len(), 2);
+
+    let plan = b.ok(&["worktree", "repair", "--dry-run"]);
+    assert_eq!(plan.matches("would move").count(), 1, "{plan}");
+    assert_eq!(plan.matches("would forget").count(), 1, "{plan}");
+
+    let out = b.ok(&["worktree", "repair"]);
+    assert_eq!(out.matches("move").count(), 1, "{out}");
+    let rows = b.ls_json();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0]["path"]
+            .as_str()
+            .is_some_and(|x| x.ends_with("/w/c")),
+        "{rows:?}"
+    );
+    assert!(rows[0]["drift"].is_null());
+}
+
+#[test]
+fn worktree_adopt_refuses_a_dot_feature() {
+    let Some(b) = GitBox::new("wt-dots") else {
+        return;
+    };
+    b.repo("api");
+    b.worktree("api", "home/w/f", "f");
+    for bad in ["..", ".", "a/b"] {
+        let o = b.tde(&[
+            "worktree",
+            "adopt",
+            "--feature",
+            bad,
+            b.path("api").to_str().expect("utf-8"),
+        ]);
+        assert!(!o.status.success(), "--feature {bad}");
+        assert!(
+            stderr(&o).contains("not a directory name"),
+            "{}",
+            stderr(&o)
+        );
+    }
+    assert!(b.ls_json().is_empty());
 }
 
 /// Every path under `dir`, sorted: a cheap picture of the file tree.

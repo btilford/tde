@@ -44,15 +44,20 @@ docs        site  docs/intro       clean, branch now docs/new  no upstream      
 ```
 
 - **STATE**: `clean` or `dirty N` (changed, staged and untracked files), or a drift:
-  `missing` (the directory is gone), `not a worktree` (the directory is there but is
-  not that worktree), `branch now X` (another branch is checked out). A record on
-  another host shows `on <host>`; its git state is not read from here.
+  `missing` (the directory is gone), `not a worktree` (the directory is there but has
+  no `.git`, or git places it in a different checkout), `branch now X` (another
+  branch is checked out). A record on another host shows `on <host>`; its git state
+  is not read from here.
+- `error`: the state could not be read: git is not on `PATH`, refused the repo
+  (`safe.directory`), or a path could not be checked. That says nothing about the
+  worktree, so it is not drift. `ls` names the error on stderr and exits 1.
 - **SYNC**: `pushed` when the upstream has every commit, `N to push`, `N behind`,
   `no upstream`, or `upstream gone`.
 
 `--json` prints every record field plus `git` (`branch`, `upstream`,
 `upstream_exists`, `ahead`, `behind`, `changes`, `dirty`, `pushed`; `null` when not
-read) and `drift` (`null`, or `{"kind": "missing" | "not-a-worktree" | "branch", ...}`).
+read), `drift` (`null`, or `{"kind": "missing" | "not-a-worktree" | "branch", ...}`)
+and `error` (`null`, or why the state could not be read).
 
 ## `tde worktree adopt [REPO...] [--feature F] [--dry-run]`
 
@@ -62,7 +67,7 @@ default) it reads `git worktree list --porcelain` and records every linked workt
 not recorded yet. The main checkout is not a managed worktree and is skipped, as are
 worktrees whose directory is gone.
 
-The feature is `--feature`, else the one in the path (the `worktree.path` template run
+The feature is `--feature` (a directory name: no `/`, `.` or `..`), else the one in the path (the `worktree.path` template run
 backwards: `~/worktrees/big-change/api` is feature `big-change`), else the branch,
 else the directory name.
 
@@ -75,12 +80,17 @@ or `work_item`.
 ## `tde worktree repair [--feature F] [--dry-run]`
 
 Makes drifted records match git again. It changes records only and never touches
-files:
+files, and runs in one database transaction: a failure part way changes nothing.
 
 - **moved**: the directory is gone, but the repo has the record's branch checked out
-  in another worktree that no record names: the record follows it.
+  in another worktree that no record names: the record follows it. Two stale
+  records never move to the same path: the first takes it, the next is forgotten.
 - **branch**: another branch is checked out: the record takes it.
 - **gone**: the directory is gone (or is not that worktree) and git has the branch
   nowhere else: the record is forgotten.
+
+Only a confirmed state leads to a fix. A record whose state cannot be read (git
+missing or refusing, an unreadable path) is left exactly as it is, named on stderr,
+and `repair` exits 1.
 
 `--dry-run` prints the same lines prefixed with `would` and changes nothing.

@@ -6,6 +6,7 @@
 //!   reads git; the one thing it writes is tde's own database.
 //! - `repair` makes drifted records match git again. It never touches files.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -100,8 +101,13 @@ enum Check {
     Remote,
     /// The path does not exist.
     Missing,
-    /// The path exists but git does not see a worktree there.
+    /// The path exists but is not this worktree: it has no `.git`, or git places
+    /// it in a different checkout.
     NotAWorktree,
+    /// The state could not be read: git failed to run or refused (missing from
+    /// PATH, `safe.directory`, permissions). Says nothing about the worktree, so
+    /// it is reported and never repaired.
+    Error(String),
     /// Git's view of it.
     Git(GitState),
 }
@@ -111,26 +117,38 @@ impl Check {
         if w.host != ctx.host {
             return Self::Remote;
         }
-        if !w.path.exists() {
-            return Self::Missing;
+        // Only a confirmed absence is `Missing`: a path that cannot be checked is
+        // an error, not a deleted worktree.
+        match w.path.try_exists() {
+            Ok(true) => {}
+            Ok(false) => return Self::Missing,
+            Err(e) => return Self::Error(format!("{}: {e}", w.path.display())),
         }
-        // A directory inside some other checkout is not this worktree: git would
-        // answer for the checkout around it.
-        let top = git::toplevel(ctx.runner, &w.path).ok();
-        let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => false,
+        // Every worktree's top directory has a `.git` (a directory, or a file in a
+        // linked worktree). None there is a fact of the file system, not of git.
+        match w.path.join(".git").try_exists() {
+            Ok(true) => {}
+            Ok(false) => return Self::NotAWorktree,
+            Err(e) => return Self::Error(format!("{}: {e}", w.path.display())),
+        }
+        // A `.git` that git places in another checkout is not this worktree. Any
+        // failure here is git's, so it is an error, never "not a worktree".
+        let top = match git::toplevel(ctx.runner, &w.path) {
+            Ok(t) => t,
+            Err(e) => return Self::Error(e.to_string()),
         };
-        if !top.is_some_and(|t| same(&t, &w.path)) {
-            return Self::NotAWorktree;
+        match (top.canonicalize(), w.path.canonicalize()) {
+            (Ok(a), Ok(b)) if a == b => {}
+            (Ok(_), Ok(_)) => return Self::NotAWorktree,
+            (Err(e), _) | (_, Err(e)) => return Self::Error(e.to_string()),
         }
-        git::status(ctx.runner, &w.path).map_or(Self::NotAWorktree, Self::Git)
+        git::status(ctx.runner, &w.path).map_or_else(|e| Self::Error(e.to_string()), Self::Git)
     }
 
     /// Where the record and git disagree, if they do.
     fn drift(&self, w: &Worktree) -> Option<Value> {
         match self {
-            Self::Remote => None,
+            Self::Remote | Self::Error(_) => None,
             Self::Missing => Some(json!({ "kind": "missing" })),
             Self::NotAWorktree => Some(json!({ "kind": "not-a-worktree" })),
             Self::Git(g) if g.branch != w.branch => Some(json!({
@@ -147,6 +165,7 @@ impl Check {
             Self::Remote => format!("on {}", w.host),
             Self::Missing => "missing".to_owned(),
             Self::NotAWorktree => "not a worktree".to_owned(),
+            Self::Error(_) => "error".to_owned(),
             Self::Git(g) => {
                 let mut s = if g.dirty() {
                     format!("dirty {}", g.changes)
@@ -231,15 +250,39 @@ fn ls(ctx: &Ctx<'_>, args: &LsArgs) -> Result<ExitCode> {
                 if let Value::Object(m) = &mut row {
                     m.insert("git".to_owned(), c.json());
                     m.insert("drift".to_owned(), c.drift(w).unwrap_or(Value::Null));
+                    let error = match c {
+                        Check::Error(e) => Value::from(e.as_str()),
+                        _ => Value::Null,
+                    };
+                    m.insert("error".to_owned(), error);
                 }
                 row
             })
             .collect();
         emit(&format!("{}\n", serde_json::to_string_pretty(&rows)?))?;
-        return Ok(ExitCode::SUCCESS);
+    } else {
+        emit(&render_ls(&checked, ctx.home, args.feature.as_deref()))?;
     }
-    emit(&render_ls(&checked, ctx.home, args.feature.as_deref()))?;
-    Ok(ExitCode::SUCCESS)
+    Ok(report_errors("ls", &checked))
+}
+
+/// Print each record whose state could not be read; failure when there was one.
+fn report_errors(cmd: &str, checked: &[(Worktree, Check)]) -> ExitCode {
+    let mut failed = false;
+    for (w, c) in checked {
+        if let Check::Error(e) = c {
+            eprintln!(
+                "tde worktree {cmd}: {}/{}: cannot read git state: {e}",
+                w.feature, w.repo
+            );
+            failed = true;
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 fn render_ls(rows: &[(Worktree, Check)], home: &Path, feature: Option<&str>) -> String {
@@ -302,7 +345,7 @@ fn adopted_feature(template: &PathTemplate, home: &Path, wt: &git::GitWorktree) 
     template
         .capture(&wt.path, home)
         .and_then(|c| c.feature)
-        .or_else(|| wt.branch.as_deref().map(path_component))
+        .or_else(|| wt.branch.as_deref().and_then(path_component))
         .or_else(|| {
             wt.path
                 .file_name()
@@ -312,6 +355,12 @@ fn adopted_feature(template: &PathTemplate, home: &Path, wt: &git::GitWorktree) 
 }
 
 fn adopt(ctx: &Ctx<'_>, template: &PathTemplate, args: &AdoptArgs) -> Result<ExitCode> {
+    // A feature is a directory name in `worktree.path`: no `/`, `.` or `..`.
+    if let Some(f) = &args.feature
+        && path_component(f).as_deref() != Some(f.as_str())
+    {
+        anyhow::bail!("--feature `{f}` is not a directory name");
+    }
     let repos = if args.repos.is_empty() {
         vec![std::env::current_dir().context("current directory")?]
     } else {
@@ -391,84 +440,124 @@ enum Fix {
     Forget { id: i64 },
 }
 
-fn plan_fix(ctx: &Ctx<'_>, w: &Worktree, check: &Check, recorded: &[Worktree]) -> Option<Fix> {
+/// The fix for one record, or `Err` when git could not say where the worktree went.
+/// `claimed` holds every path a record names on this host, plus the targets of
+/// moves planned so far: no two records ever move to one path.
+fn plan_fix(
+    ctx: &Ctx<'_>,
+    w: &Worktree,
+    check: &Check,
+    claimed: &HashSet<PathBuf>,
+) -> Result<Option<Fix>, String> {
     match check {
-        Check::Remote => None,
-        Check::Git(g) => (g.branch != w.branch).then(|| Fix::Branch {
+        Check::Remote | Check::Error(_) => Ok(None),
+        Check::Git(g) => Ok((g.branch != w.branch).then(|| Fix::Branch {
             id: w.id,
             to: g.branch.clone(),
-        }),
+        })),
         Check::Missing | Check::NotAWorktree => {
-            let moved = w
-                .branch
-                .as_ref()
-                .zip(w.repo_path.as_ref())
-                .and_then(|(branch, repo)| {
-                    let list = git::worktree_list(ctx.runner, repo).ok()?;
-                    list.into_iter().skip(1).find(|g| {
-                        !g.prunable
-                            && g.branch.as_ref() == Some(branch)
-                            && g.path != w.path
-                            && !recorded
-                                .iter()
-                                .any(|r| r.host == w.host && r.path == g.path)
-                    })
-                });
-            Some(match moved {
+            let (Some(branch), Some(repo)) = (w.branch.as_ref(), w.repo_path.as_ref()) else {
+                return Ok(Some(Fix::Forget { id: w.id }));
+            };
+            // The repo itself may be gone too: then there is nowhere to follow
+            // the worktree to. Any other git failure stops the repair.
+            match repo.try_exists() {
+                Ok(true) => {}
+                Ok(false) => return Ok(Some(Fix::Forget { id: w.id })),
+                Err(e) => return Err(format!("{}: {e}", repo.display())),
+            }
+            let list = git::worktree_list(ctx.runner, repo).map_err(|e| e.to_string())?;
+            let moved = list.into_iter().skip(1).find(|g| {
+                !g.prunable
+                    && g.branch.as_ref() == Some(branch)
+                    && g.path != w.path
+                    && !claimed.contains(&g.path)
+            });
+            Ok(Some(match moved {
                 Some(g) => Fix::Move {
                     id: w.id,
                     to: g.path,
                 },
                 None => Fix::Forget { id: w.id },
-            })
+            }))
         }
     }
 }
 
 fn repair(ctx: &Ctx<'_>, args: &RepairArgs) -> Result<ExitCode> {
-    let all = ctx.store.list(None)?;
-    let mut out = String::new();
-    let prefix = if args.dry_run { "would " } else { "" };
-    for w in all
-        .iter()
-        .filter(|w| args.feature.as_deref().is_none_or(|f| w.feature == f))
-    {
-        let check = Check::of(ctx, w);
-        let Some(fix) = plan_fix(ctx, w, &check, &all) else {
-            continue;
-        };
-        let who = format!("{}/{}", w.feature, w.repo);
-        let line = match &fix {
-            Fix::Move { to, .. } => format!(
-                "{prefix}move    {who}  {} -> {}",
-                tilde(&w.path, ctx.home),
-                tilde(to, ctx.home)
-            ),
-            Fix::Branch { to, .. } => format!(
-                "{prefix}branch  {who}  {} -> {}",
-                w.branch.as_deref().unwrap_or("(detached)"),
-                to.as_deref().unwrap_or("(detached)")
-            ),
-            Fix::Forget { .. } => format!(
-                "{prefix}forget  {who}  {} ({})",
-                tilde(&w.path, ctx.home),
-                check.state(w)
-            ),
-        };
-        let _ = writeln!(out, "{line}");
-        if !args.dry_run {
-            match fix {
-                Fix::Move { id, to } => ctx.store.set_path(id, &to)?,
-                Fix::Branch { id, to } => ctx.store.set_branch(id, to.as_deref())?,
-                Fix::Forget { id } => ctx.store.remove(id)?,
+    // One transaction: the records are read and fixed under one write lock, and a
+    // failure part way leaves every record as it was.
+    let (out, failed) = ctx.store.atomic(|store| -> Result<(String, bool)> {
+        let all = store.list(None)?;
+        let mut claimed: HashSet<PathBuf> = all
+            .iter()
+            .filter(|w| w.host == ctx.host)
+            .map(|w| w.path.clone())
+            .collect();
+        let mut out = String::new();
+        let mut failed = false;
+        let prefix = if args.dry_run { "would " } else { "" };
+        for w in all
+            .iter()
+            .filter(|w| args.feature.as_deref().is_none_or(|f| w.feature == f))
+        {
+            let who = format!("{}/{}", w.feature, w.repo);
+            let check = Check::of(ctx, w);
+            if let Check::Error(e) = &check {
+                eprintln!("tde worktree repair: {who}: cannot read git state, left as is: {e}");
+                failed = true;
+                continue;
+            }
+            let fix = match plan_fix(ctx, w, &check, &claimed) {
+                Ok(Some(fix)) => fix,
+                Ok(None) => continue,
+                Err(e) => {
+                    eprintln!("tde worktree repair: {who}: cannot list the repo's worktrees, left as is: {e}");
+                    failed = true;
+                    continue;
+                }
+            };
+            let line = match &fix {
+                Fix::Move { to, .. } => {
+                    claimed.insert(to.clone());
+                    format!(
+                        "{prefix}move    {who}  {} -> {}",
+                        tilde(&w.path, ctx.home),
+                        tilde(to, ctx.home)
+                    )
+                }
+                Fix::Branch { to, .. } => format!(
+                    "{prefix}branch  {who}  {} -> {}",
+                    w.branch.as_deref().unwrap_or("(detached)"),
+                    to.as_deref().unwrap_or("(detached)")
+                ),
+                Fix::Forget { .. } => format!(
+                    "{prefix}forget  {who}  {} ({})",
+                    tilde(&w.path, ctx.home),
+                    check.state(w)
+                ),
+            };
+            let _ = writeln!(out, "{line}");
+            if !args.dry_run {
+                match fix {
+                    Fix::Move { id, to } => store.set_path(id, &to)?,
+                    Fix::Branch { id, to } => store.set_branch(id, to.as_deref())?,
+                    Fix::Forget { id } => store.remove(id)?,
+                }
             }
         }
-    }
-    if out.is_empty() {
+        Ok((out, failed))
+    })?;
+    let mut out = out;
+    if out.is_empty() && !failed {
         out.push_str("nothing to repair: every record matches git\n");
     }
     emit(&out)?;
-    Ok(ExitCode::SUCCESS)
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 #[cfg(test)]

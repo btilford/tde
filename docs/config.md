@@ -106,7 +106,8 @@ alone. It exits 1 on a collision.
 
 `worktree.path` says where a feature's worktrees go. Placeholders: `{feature}`,
 `{repo}`, `{branch}` and `{host}`; a leading `~` is the home directory. Each value
-becomes one directory name, so the branch `feat/x` renders as `feat-x`.
+becomes one directory name, so the branch `feat/x` renders as `feat-x`; a value of
+`.` or `..` is refused, so no value can lead outside the template's root.
 
 ```yaml
 worktree:

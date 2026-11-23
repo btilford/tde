@@ -379,6 +379,29 @@ impl WorktreeStore {
         Ok(())
     }
 
+    /// Run `f` in one write transaction (`BEGIN IMMEDIATE`): committed when it
+    /// returns `Ok`, rolled back when it returns `Err`.
+    pub fn atomic<T, E: From<StoreError>>(
+        &self,
+        f: impl FnOnce(&Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(self.db())?;
+        match f(self) {
+            Ok(v) => {
+                self.conn.execute_batch("COMMIT").map_err(self.db())?;
+                Ok(v)
+            }
+            Err(e) => {
+                // The error that matters is `e`; a failed rollback leaves the
+                // transaction to end with the connection.
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
     /// Delete a record and its steps. The worktree's files are not touched.
     pub fn remove(&self, id: i64) -> Result<(), StoreError> {
         self.conn
@@ -600,6 +623,30 @@ mod tests {
         let got = store.get(id)?.expect("record");
         assert_eq!(got.path, PathBuf::from("/path/to/w/f/api-moved"));
         assert_eq!(got.branch, None);
+        Ok(())
+    }
+
+    #[test]
+    fn atomic_rolls_back_on_error_and_commits_on_ok() -> Result<(), StoreError> {
+        let store = WorktreeStore::open(&scratch("atomic").join(DB_FILE))?;
+        let a = new("f", "api", "/path/to/w/f/api");
+        let b = new("f", "web", "/path/to/w/f/web");
+        let Inserted::New(ida) = store.insert(&a)? else {
+            panic!("expected a new record");
+        };
+        store.insert(&b)?;
+        // Moving both to one path fails on the second write: nothing is kept.
+        let res: Result<(), StoreError> = store.atomic(|s| {
+            s.set_path(ida, Path::new("/path/to/w/f/moved"))?;
+            s.set_path(ida + 1, Path::new("/path/to/w/f/moved"))
+        });
+        assert!(matches!(res, Err(StoreError::Db { .. })), "{res:?}");
+        assert_eq!(store.get(ida)?.expect("record").path, a.path, "rolled back");
+        store.atomic(|s| s.set_path(ida, Path::new("/path/to/w/f/moved")))?;
+        assert_eq!(
+            store.get(ida)?.expect("record").path,
+            PathBuf::from("/path/to/w/f/moved")
+        );
         Ok(())
     }
 }
