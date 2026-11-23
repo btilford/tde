@@ -799,7 +799,15 @@ fn gap(sel: Sel, look: &Look) -> Span<'static> {
     }
 }
 
-/// The `C-k` menu or the kill card, in the preview's place (decision 32).
+/// The key bound to the actions menu, normal mode first, for panel titles.
+fn actions_key(portal: &Portal) -> Option<String> {
+    let map = portal.keymap();
+    [Context::Normal, Context::Insert]
+        .into_iter()
+        .find_map(|c| map.hint(c, Action::Actions))
+}
+
+/// The actions menu or the kill card, in the preview's place (decision 32).
 fn side_panel(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> Panel {
     let mut p = Panel::default();
     let bold = Style::new().add_modifier(Modifier::BOLD);
@@ -809,6 +817,10 @@ fn side_panel(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize)
                 Span::styled("ACTIONS", bold),
                 Span::styled(
                     format!(" · {}", Portal::describe(&portal.targets())),
+                    look.muted(),
+                ),
+                Span::styled(
+                    actions_key(portal).map_or_else(String::new, |k| format!(" · {k}")),
                     look.muted(),
                 ),
             ]);
@@ -890,14 +902,17 @@ fn buttons(
     (out, spots)
 }
 
-/// The `C-k` menu or the kill card as a bottom sheet, below 80 columns (decision 32).
+/// The actions menu or the kill card as a bottom sheet, below 80 columns (decision 32).
 /// Buttons are two lines tall with a blank cell between them, so a tap on the
 /// phone lands on one (decision 37).
 fn sheet(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> Panel {
     let mut p = Panel::default();
     let title = match overlay {
         Some(Overlay::Confirm(t)) => format!(" kill {}? ", Portal::describe(t)),
-        _ => format!(" actions · {} ", Portal::describe(&portal.targets())),
+        _ => match actions_key(portal) {
+            Some(k) => format!(" actions · {} · {k} ", Portal::describe(&portal.targets())),
+            None => format!(" actions · {} ", Portal::describe(&portal.targets())),
+        },
     };
     let tw = title.width();
     p.lines.push(vec![

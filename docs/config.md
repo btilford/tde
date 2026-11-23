@@ -69,6 +69,39 @@ case), so there it is checked as the foreground at 4.5:1. It also warns when
 `selection` and `accent`, or two status colors (`blocked` and `error` excepted),
 resolve to nearly the same color.
 
+## Keys
+
+`keys.preset` picks `vi` (the default) or `fzf`. Run `tde keys` for every action with
+the keys bound to it.
+
+The actions menu is on **`a`** in normal mode and **`Tab`** in insert mode (the vi
+preset). The fzf preset keeps `Tab` for selection in insert mode, so it has no default
+actions key there; `a` still works in normal mode. Every hint in the portal (mode
+line, `?` list, the actions panel title) reads the bound key from the keymap, so a
+rebind shows up everywhere:
+
+```yaml
+keys:
+  normal:
+    A: tde:actions   # an extra key
+    a: none          # and unbind the default
+```
+
+No preset binds `C-h`, `C-j`, `C-k` or `C-l` (decision 57). Navigator plugins such as
+vim-tmux-navigator bind them in the multiplexer's root table and pass them only to
+vim, so tde never receives them.
+
+### Collisions
+
+`tde keys --check` lists tde keys that the multiplexer takes first. It reads:
+
+- the bind files named by `keys.tmux` and `keys.rex` (or `--tmux`, `--rex`), and
+- when it runs inside a multiplexer, the live root table: `tmux list-keys -T root`
+  for the current server, read-only. These are reported as `tmux root (live)`.
+
+Outside a multiplexer, or if the live read fails, it says so and checks the files
+alone. It exits 1 on a collision.
+
 ## Editor support (JSON Schema)
 
 `schema/config.schema.json` is generated from the config types and committed. A test

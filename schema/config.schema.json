@@ -118,12 +118,12 @@
       "oneOf": [
         {
           "const": "vi",
-          "description": "vi keys (decision 20): opens in search, `Esc` for normal mode, `j`/`k`/`gg`/`G`,\n`]`/`[` for modes, `v` and `space` to select, letter actions.",
+          "description": "vi keys (decision 20): opens in search, `Esc` for normal mode, `j`/`k`/`gg`/`G`,\n`]`/`[` for modes, `v` and `space` to select, letter actions, and the actions menu on\n`a` (normal) or `Tab` (insert). Binds none of `C-h/j/k/l` (decision 57).",
           "type": "string"
         },
         {
           "const": "fzf",
-          "description": "The vi keys plus fzf's: `Tab`/`S-Tab` toggle the selection, `C-a` All,\n`C-s` Sessions, `C-g` Agents, `C-x` Projects, `C-o` Bookmarks, `C-]` cycle.",
+          "description": "The vi keys plus fzf's: `Tab`/`S-Tab` toggle the selection (so insert mode has no actions key), `C-a` All,\n`C-s` Sessions, `C-g` Agents, `C-x` Projects, `C-o` Bookmarks, `C-]` cycle.",
           "type": "string"
         }
       ]

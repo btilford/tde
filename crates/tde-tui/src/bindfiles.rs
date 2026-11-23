@@ -33,6 +33,8 @@ pub struct MuxBinds {
     pub root: Vec<RootBind>,
     /// Lines that bind something tde could not read: line number and text.
     pub skipped: Vec<(usize, String)>,
+    /// Read from the running multiplexer rather than a file (decision 57).
+    pub live: bool,
 }
 
 /// Split a tmux command line into words, honouring quotes and stopping at `#`.
@@ -145,6 +147,7 @@ pub fn parse_tmux(text: &str) -> MuxBinds {
         prefix: Vec::new(),
         root: Vec::new(),
         skipped: Vec::new(),
+        live: false,
     };
     let mut prefix_set = false;
     for (i, raw) in text.lines().enumerate() {
@@ -295,6 +298,7 @@ pub fn parse_rex(text: &str) -> MuxBinds {
         prefix: Vec::new(),
         root: Vec::new(),
         skipped: Vec::new(),
+        live: false,
     };
     let add_prefix = |k: Key, out: &mut MuxBinds| {
         if !out.prefix.contains(&k) {
@@ -349,6 +353,29 @@ pub fn parse_rex(text: &str) -> MuxBinds {
     out
 }
 
+/// The live root table of a running multiplexer, as `Mux::root_keys`
+/// reports it: `(keys, command)` pairs, in the multiplexer's own key notation.
+/// A key tde cannot read is listed in `skipped` (line 0), not guessed at. There is
+/// no prefix: the live prefix table is not read here.
+pub fn live_binds(mux: &'static str, root: &[(String, String)]) -> MuxBinds {
+    let parse = if mux == "rex" { rex_key } else { tmux_key };
+    let mut out = MuxBinds {
+        mux,
+        prefix: Vec::new(),
+        root: Vec::new(),
+        skipped: Vec::new(),
+        live: true,
+    };
+    for (keys, command) in root {
+        let text = format!("{keys} {command}");
+        match parse(keys) {
+            Some(key) => out.root.push(RootBind { key, text, line: 0 }),
+            None => out.skipped.push((0, text)),
+        }
+    }
+    out
+}
+
 /// A tde key that a multiplexer takes first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Collision<'a> {
@@ -380,7 +407,11 @@ pub fn collisions<'a>(keymap: &'a Keymap, binds: &MuxBinds) -> Vec<Collision<'a>
             out.push(Collision {
                 binding: b,
                 mux: binds.mux,
-                what: r.text.clone(),
+                what: if binds.live {
+                    format!("{} root (live): {}", binds.mux, r.text)
+                } else {
+                    r.text.clone()
+                },
                 line: r.line,
             });
         }
@@ -557,7 +588,16 @@ for _, k in ipairs({ "h", "l" }) do rex.bind("ctrl+" .. k, "focus") end
 
     #[test]
     fn collisions_name_the_tde_key_and_the_mux_line() {
-        let map = Keymap::preset(tde_core::KeyPreset::Fzf);
+        // The presets bind none of C-h/j/k/l, so a user who wants them says so.
+        let mut cfg = tde_core::keys::KeysConfig {
+            preset: tde_core::KeyPreset::Fzf,
+            ..Default::default()
+        };
+        for ctx in [&mut cfg.normal, &mut cfg.insert] {
+            ctx.insert("C-k".to_owned(), "tde:actions".to_owned());
+        }
+        cfg.insert.insert("C-j".to_owned(), "tde:down".to_owned());
+        let map = Keymap::from_config(&cfg).expect("keymap");
         let tmux = parse_tmux(TMUX);
         let found = collisions(&map, &tmux);
         let has = |k: Key, a: Action| {
@@ -585,7 +625,7 @@ for _, k in ipairs({ "h", "l" }) do rex.bind("ctrl+" .. k, "focus") end
         let ck: Vec<&String> = lines.iter().filter(|l| l.starts_with("C-k ")).collect();
         assert_eq!(ck.len(), 1, "{lines:?}");
         assert!(
-            ck[0].contains("insert, normal") && ck[0].contains("(tmux.conf:5)"),
+            ck[0].contains("normal, insert") && ck[0].contains("(tmux.conf:5)"),
             "{}",
             ck[0]
         );

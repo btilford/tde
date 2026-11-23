@@ -177,7 +177,12 @@ impl Binding {
             "DragEnd",
         ];
         let last = self.keys.rsplit(' ').next().unwrap_or(&self.keys);
-        MOUSE.iter().any(|m| last.starts_with(m))
+        // tmux writes modifiers first: `M-MouseDown3Pane`, `C-S-WheelUpPane`.
+        let mut key = last;
+        while let Some(rest) = ["C-", "M-", "S-"].iter().find_map(|m| key.strip_prefix(m)) {
+            key = rest;
+        }
+        MOUSE.iter().any(|m| key.starts_with(m))
     }
 }
 
