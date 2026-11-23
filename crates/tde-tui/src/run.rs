@@ -260,6 +260,10 @@ pub fn run(
                     f.set_cursor_position(Position::new(x, y));
                 }
             })?;
+            // A preview being read arrives with no key: look again soon.
+            if portal.preview_busy() && !event::poll(Duration::from_millis(60))? {
+                continue;
+            }
             let outcome = match event::read()? {
                 Event::Key(k) if k.kind == KeyEventKind::Press => portal.handle(decode(k)),
                 Event::Mouse(m) if opts.mouse => match m.kind {

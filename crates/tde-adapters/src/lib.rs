@@ -35,7 +35,7 @@ use tde_core::{Item, ItemId};
 pub use fake::{Fake, FakeWork};
 pub use host::LocalHost;
 pub use mux::{Mux, NewSession};
-pub use runner::{CommandOutput, DirEntry, FixtureRunner, Runner, SystemRunner};
+pub use runner::{BoundedRunner, CommandOutput, DirEntry, FixtureRunner, Runner, SystemRunner};
 
 /// A source of items.
 pub trait Adapter {

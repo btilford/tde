@@ -100,6 +100,9 @@ pub fn import(cmd: &ImportCommand, config: &Config, config_path: &Path) -> Resul
             }
         );
     }
+    for m in &sesh.rejected {
+        eprintln!("tde import sesh: {m}, skipped");
+    }
     if sesh.entries.is_empty() {
         eprintln!("tde import sesh: {} has no sessions", path.display());
         return Ok(ExitCode::SUCCESS);
@@ -143,6 +146,9 @@ impl Problems {
     }
 }
 
+/// The most zoxide adds to a row: under one visit this hour (4).
+pub const ZOXIDE_MAX: f64 = 3.0;
+
 impl PersistedFrecency {
     /// Frecency that is never written: the sample data's.
     pub fn in_memory(memory: MemoryFrecency) -> Self {
@@ -179,6 +185,15 @@ impl PersistedFrecency {
         for (id, s) in scores {
             *zoxide.entry(id).or_insert(0.0) += s;
         }
+        // zoxide's raw scores run into the hundreds, and one visit is worth 4 at
+        // most. Scale them so the best directory is worth ZOXIDE_MAX: a tiebreak
+        // among rows never opened here, which any visit outranks (decision 26).
+        let top = zoxide.values().copied().fold(0.0_f64, f64::max);
+        if top > 0.0 {
+            for v in zoxide.values_mut() {
+                *v = *v / top * ZOXIDE_MAX;
+            }
+        }
         (
             Self {
                 store,
@@ -207,6 +222,10 @@ impl Frecency for PersistedFrecency {
     }
 }
 
+/// What each `git` or `jj` call of a preview may take, and how the README is read.
+const PREVIEW_RUNNER: tde_adapters::BoundedRunner =
+    tde_adapters::BoundedRunner::new(std::time::Duration::from_secs(2));
+
 /// Where the portal's project previews come from: this machine's `git` or `jj` and
 /// the README, or the invented ones for `--fake`.
 #[derive(Debug, Clone, Copy)]
@@ -227,7 +246,7 @@ impl PreviewSource {
 impl Previews for PreviewSource {
     fn project(&self, path: &str) -> ProjectPreview {
         match self {
-            Self::System => projects::preview(&SystemRunner, Path::new(path)),
+            Self::System => projects::preview(&PREVIEW_RUNNER, Path::new(path)),
             Self::Sample => tde_tui::SamplePreviews.project(path),
         }
     }
@@ -271,15 +290,40 @@ mod tests {
         let path = scratch("zoxide");
         let api = id("project:example.com/team/api");
         let (mut f, _, _) = PersistedFrecency::load(&path, vec![(api.clone(), 50.0)]);
-        assert_eq!(f.score(&api, 1_000), 50.0);
-        f.visit(&api, 1_000);
         assert_eq!(
             f.score(&api, 1_000),
-            54.0,
-            "50 from zoxide, 4 for a visit this hour"
+            ZOXIDE_MAX,
+            "the best directory is the cap"
         );
+        f.visit(&api, 1_000);
+        assert_eq!(f.score(&api, 1_000), ZOXIDE_MAX + 4.0);
         let text = std::fs::read_to_string(&path).expect("file");
         assert!(!text.contains("50"), "{text}");
+    }
+
+    #[test]
+    fn a_visit_outranks_any_zoxide_score_and_zoxide_orders_the_rest() {
+        let path = scratch("order");
+        let (hot, warm, visited) = (id("p:hot"), id("p:warm"), id("p:visited"));
+        let (mut f, _, _) = PersistedFrecency::load(
+            &path,
+            vec![
+                (hot.clone(), 900.0),
+                (warm.clone(), 90.0),
+                (visited.clone(), 1.0),
+            ],
+        );
+        f.visit(&visited, 1_000);
+        let now = 1_000;
+        assert!(
+            f.score(&visited, now) > f.score(&hot, now),
+            "a visit beats the best zoxide score"
+        );
+        assert!(
+            f.score(&hot, now) > f.score(&warm, now),
+            "zoxide still orders the unvisited"
+        );
+        assert!(f.score(&hot, now) <= ZOXIDE_MAX);
     }
 
     #[test]

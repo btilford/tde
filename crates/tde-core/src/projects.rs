@@ -71,10 +71,27 @@ pub struct ProjectEntry {
     pub name: String,
     /// Its directory. `~` is the home directory.
     pub path: String,
-    /// A command typed into the first pane when tde creates the session, never when
-    /// it switches to one that exists.
+    /// A command typed into the first pane when tde creates the session called
+    /// `name`, never when it switches to one that exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_command: Option<String>,
+}
+
+impl ProjectEntry {
+    /// The checks every entry passes, from the config or from sesh: a name a
+    /// multiplexer CLI cannot misread as a flag, and a path.
+    pub fn check(&self) -> Result<(), String> {
+        if self.name.trim().is_empty()
+            || self.name.starts_with('-')
+            || self.name.chars().any(char::is_control)
+        {
+            return Err(format!("{:?} is not a usable name", self.name));
+        }
+        if self.path.trim().is_empty() {
+            return Err(format!("{}: empty path", self.name));
+        }
+        Ok(())
+    }
 }
 
 impl ProjectsConfig {
@@ -99,15 +116,8 @@ impl ProjectsConfig {
             }
         }
         for (i, e) in self.entries.iter().enumerate() {
-            if e.name.trim().is_empty() || e.name.starts_with('-') {
-                return Err(format!(
-                    "projects.entries[{i}]: {:?} is not a usable name",
-                    e.name
-                ));
-            }
-            if e.path.trim().is_empty() {
-                return Err(format!("projects.entries[{}]: empty path", e.name));
-            }
+            e.check()
+                .map_err(|m| format!("projects.entries[{i}]: {m}"))?;
         }
         Ok(())
     }

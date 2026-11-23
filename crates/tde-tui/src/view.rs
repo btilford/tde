@@ -28,6 +28,7 @@ use crate::entry::{Entry, HostStatus, RowKind};
 use crate::keys::{Action, Context};
 use crate::mode::Mode;
 use crate::portal::{Hit, InputMode, MENU, Overlay, Portal, PromptKind, RowStyle};
+use crate::preview::Preview;
 
 /// A theme color as ratatui draws it. ANSI colors stay ANSI, so the terminal's
 /// palette (Ghostty, Rex, wallust) decides the RGB.
@@ -872,6 +873,20 @@ fn project_panel(portal: &mut Portal, look: &Look) -> Option<Panel> {
         p.lines.push(vec![Span::styled(path.clone(), look.muted())]);
     }
     p.lines.push(Vec::new());
+    let preview = match preview {
+        Preview::Ready(p) => p,
+        Preview::Loading => {
+            p.lines.push(vec![Span::styled("Loading…", look.muted())]);
+            return Some(p);
+        }
+        Preview::TimedOut => {
+            p.lines.push(vec![Span::styled(
+                "The preview took too long to read.",
+                look.muted(),
+            )]);
+            return Some(p);
+        }
+    };
     if let Some(v) = &preview.vcs {
         let style = if v.dirty() {
             look.state(State::Working)

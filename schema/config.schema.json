@@ -578,7 +578,7 @@
           "type": "string"
         },
         "startup_command": {
-          "description": "A command typed into the first pane when tde creates the session, never when\nit switches to one that exists.",
+          "description": "A command typed into the first pane when tde creates the session called\n`name`, never when it switches to one that exists.",
           "type": [
             "string",
             "null"

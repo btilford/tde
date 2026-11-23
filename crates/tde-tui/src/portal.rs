@@ -21,7 +21,7 @@ use tde_core::{BookmarksPane, ItemId, Marks, MuxKey, Target};
 use crate::entry::{Entries, Entry, RowKind};
 use crate::keys::{Action, Context, Group, Key, Keymap, Lookup, format_keys};
 use crate::mode::Mode;
-use crate::preview::{PreviewState, Previews};
+use crate::preview::{Preview, PreviewState, Previews};
 use crate::rank::{Frecency, MemoryFrecency, Search, Signals, rank};
 
 /// vi-style input mode (decision 35).
@@ -360,7 +360,7 @@ impl Portal {
 
     /// The project under the cursor and its preview, when there is a source and the
     /// row is a project with a directory. The first call for a directory reads it.
-    pub fn project_preview(&mut self) -> Option<(&Entry, &tde_core::ProjectPreview)> {
+    pub fn project_preview(&mut self) -> Option<(&Entry, Preview<'_>)> {
         let e = self
             .order
             .get(self.cursor)
@@ -370,6 +370,11 @@ impl Portal {
         }
         let preview = self.previews.get(e.path.as_deref()?)?;
         Some((e, preview))
+    }
+
+    /// Whether a preview is still being read: the caller should redraw soon.
+    pub fn preview_busy(&self) -> bool {
+        self.previews.busy()
     }
 
     /// Record that `req` opened its rows: a visit for each, at `at` (seconds since

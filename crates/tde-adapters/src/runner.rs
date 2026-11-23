@@ -125,6 +125,94 @@ impl Runner for SystemRunner {
     }
 }
 
+/// The most of a file [`BoundedRunner::read`] returns.
+pub const READ_CAP: u64 = 64 * 1024;
+
+/// Runs real processes like [`SystemRunner`], for a surface that must not hang: a
+/// command that outlives `timeout` is killed with everything it started (its own
+/// process group, as for ticket sources), and a file read is bounded.
+///
+/// [`Runner::read`] here only returns a regular file, reached through links, and at
+/// most [`READ_CAP`] bytes of it, decoded lossily. A FIFO, a device or a directory is
+/// refused, so a README that is `/dev/zero` or a named pipe cannot hang or fill memory.
+#[derive(Debug, Clone, Copy)]
+pub struct BoundedRunner {
+    timeout: std::time::Duration,
+}
+
+impl BoundedRunner {
+    /// A runner that gives every command `timeout`.
+    pub const fn new(timeout: std::time::Duration) -> Self {
+        Self { timeout }
+    }
+}
+
+impl Runner for BoundedRunner {
+    fn run(&self, program: &str, args: &[&str]) -> io::Result<CommandOutput> {
+        use std::process::Stdio;
+        use std::time::Instant;
+        let mut child = crate::tickets::spawn_grouped(
+            Command::new(program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )?;
+        let out = crate::tickets::drain(child.stdout.take());
+        let err = crate::tickets::drain(child.stderr.take());
+        let start = Instant::now();
+        let status = loop {
+            match child.try_wait()? {
+                Some(s) => break s,
+                None if start.elapsed() >= self.timeout => {
+                    crate::tickets::kill_all(&mut child);
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("{program} took longer than {:?}", self.timeout),
+                    ));
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
+        };
+        // Not joined past the timeout: something the command started may hold the pipes.
+        while !(out.is_finished() && err.is_finished()) {
+            if start.elapsed() >= self.timeout {
+                crate::tickets::kill_all(&mut child);
+                return Err(io::Error::new(io::ErrorKind::TimedOut, program.to_owned()));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (stdout, _) = out.join().unwrap_or_default();
+        let (stderr, _) = err.join().unwrap_or_default();
+        Ok(CommandOutput {
+            code: status.code(),
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        })
+    }
+
+    fn read(&self, path: &str) -> io::Result<String> {
+        use std::io::Read as _;
+        let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+        // Checked before opening: opening a FIFO blocks until something writes to it.
+        if !std::fs::metadata(path)?.is_file() {
+            return Err(not_regular());
+        }
+        let file = std::fs::File::open(path)?;
+        // And after, on the open file, in case it was swapped in between.
+        if !file.metadata()?.is_file() {
+            return Err(not_regular());
+        }
+        let mut buf = Vec::new();
+        file.take(READ_CAP).read_to_end(&mut buf)?;
+        Ok(String::from_utf8_lossy(&buf).into_owned())
+    }
+
+    fn list_dir(&self, path: &str) -> io::Result<Vec<DirEntry>> {
+        SystemRunner.list_dir(path)
+    }
+}
+
 /// Answers from tables of canned outputs, keyed by the command line joined with
 /// spaces, and canned files, keyed by path. An unknown command fails to start, as a
 /// missing program would; an unknown file is not found.
@@ -200,6 +288,100 @@ impl Runner for FixtureRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("tde-bounded-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("dir");
+        d
+    }
+
+    const T: std::time::Duration = std::time::Duration::from_millis(300);
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_command_is_killed_at_the_timeout() {
+        let start = std::time::Instant::now();
+        let err = BoundedRunner::new(T)
+            .run("sh", &["-c", "sleep 30"])
+            .expect_err("timeout");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        let ok = BoundedRunner::new(T)
+            .run("sh", &["-c", "echo hi"])
+            .expect("ok");
+        assert_eq!(ok.stdout, "hi\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_slow_command_started_is_killed_with_it() {
+        let d = tmp("group");
+        let marker = d.join("late");
+        let script = format!("(sleep 1; touch {}) & sleep 30", marker.display());
+        assert!(BoundedRunner::new(T).run("sh", &["-c", &script]).is_err());
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(!marker.exists(), "the grandchild survived");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_not_waited_on() {
+        let d = tmp("fifo");
+        let fifo = d.join("README.md");
+        let ok = Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(ok, "mkfifo");
+        let err = BoundedRunner::new(T)
+            .read(fifo.to_str().expect("utf8"))
+            .expect_err("fifo");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_device_is_refused_and_a_link_to_a_file_is_followed() {
+        let d = tmp("links");
+        std::os::unix::fs::symlink("/dev/zero", d.join("zero")).expect("link");
+        assert!(
+            BoundedRunner::new(T)
+                .read(d.join("zero").to_str().expect("utf8"))
+                .is_err()
+        );
+        std::fs::write(d.join("real"), "hello").expect("file");
+        std::os::unix::fs::symlink(d.join("real"), d.join("link")).expect("link");
+        assert_eq!(
+            BoundedRunner::new(T)
+                .read(d.join("link").to_str().expect("utf8"))
+                .expect("read"),
+            "hello"
+        );
+        assert!(
+            BoundedRunner::new(T)
+                .read(d.to_str().expect("utf8"))
+                .is_err(),
+            "a directory"
+        );
+    }
+
+    #[test]
+    fn a_big_file_is_cut_and_bad_utf8_is_lossy() {
+        let d = tmp("big");
+        let mut bytes = vec![b'a'; usize::try_from(READ_CAP).expect("cap") * 4];
+        bytes[0] = 0xff;
+        std::fs::write(d.join("big"), &bytes).expect("file");
+        let text = BoundedRunner::new(T)
+            .read(d.join("big").to_str().expect("utf8"))
+            .expect("read");
+        assert!(
+            text.len() <= usize::try_from(READ_CAP).expect("cap") + 4,
+            "{}",
+            text.len()
+        );
+        assert!(text.starts_with('\u{fffd}'));
+    }
 
     #[test]
     fn fixture_answers_by_command_line() {

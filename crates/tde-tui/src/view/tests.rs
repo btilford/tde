@@ -676,6 +676,48 @@ fn the_pane_is_off_when_hidden_and_in_the_bookmarks_mode() {
     );
 }
 
+/// Draw until `want` shows: a preview is read on a worker thread.
+fn draw_until(p: &mut Portal, want: &str) -> Vec<String> {
+    let mut screen = draw(p, 120, 30);
+    for _ in 0..200 {
+        if screen.iter().any(|l| l.contains(want)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        screen = draw(p, 120, 30);
+    }
+    screen
+}
+
+#[derive(Debug)]
+struct Stalled;
+impl crate::preview::Previews for Stalled {
+    fn project(&self, _: &str) -> tde_core::ProjectPreview {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        tde_core::ProjectPreview::default()
+    }
+}
+
+#[test]
+fn a_slow_preview_draws_loading_at_once_and_never_blocks_the_draw() {
+    let mut p = personal().with_previews(Stalled);
+    on_project(&mut p);
+    let start = std::time::Instant::now();
+    let screen = draw(&mut p, 120, 30);
+    assert!(
+        start.elapsed() < std::time::Duration::from_millis(400),
+        "the draw waited"
+    );
+    line_with(&screen, "Loading…");
+    assert!(p.preview_busy());
+    // Moving on is as quick, and the old row's answer is not shown for the new one.
+    p.handle(Key::Char('j'));
+    let start = std::time::Instant::now();
+    let screen = draw(&mut p, 120, 30);
+    assert!(start.elapsed() < std::time::Duration::from_millis(400));
+    line_with(&screen, "Loading…");
+}
+
 fn on_project(p: &mut Portal) {
     p.handle(Key::Esc);
     while !matches!(
@@ -690,7 +732,7 @@ fn on_project(p: &mut Portal) {
 fn a_project_row_shows_its_vcs_summary_then_the_readme_head() {
     let mut p = personal().with_previews(crate::preview::SamplePreviews);
     on_project(&mut p);
-    let screen = draw(&mut p, 120, 30);
+    let screen = draw_until(&mut p, "main · ↑2 ↓0 · 3 changed");
     let (summary, _) = line_with(&screen, "main · ↑2 ↓0 · 3 changed");
     let (title, _) = line_with(&screen, "PROJECT");
     let (readme, _) = line_with(&screen, "A sample project for the screenshots.");

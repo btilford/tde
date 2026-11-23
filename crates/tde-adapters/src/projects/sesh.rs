@@ -38,6 +38,9 @@ pub struct Sesh {
     pub entries: Vec<ProjectEntry>,
     /// Sessions with no name or no path, which tde cannot show as a project.
     pub skipped: usize,
+    /// Sessions the config would refuse as entries (a name starting with `-`), each
+    /// as a message. They are left out.
+    pub rejected: Vec<String>,
 }
 
 /// Read the sesh config at `path`. A file that is not there is `None`.
@@ -75,14 +78,18 @@ pub fn parse(text: &str) -> Result<Sesh, String> {
             sesh.skipped += 1;
             continue;
         };
-        sesh.entries.push(ProjectEntry {
+        let entry = ProjectEntry {
             name,
             path,
             startup_command: s
                 .startup_command
                 .or_else(|| file.default_session.startup_command.clone())
                 .filter(|c| !c.trim().is_empty()),
-        });
+        };
+        match entry.check() {
+            Ok(()) => sesh.entries.push(entry),
+            Err(m) => sesh.rejected.push(m),
+        }
     }
     Ok(sesh)
 }
@@ -122,6 +129,15 @@ startup_script = "git status"
         assert_eq!(sesh.entries[0].name, "api");
         assert_eq!(sesh.entries[0].path, "~/src/api");
         assert_eq!(sesh.entries[0].startup_command.as_deref(), Some("nvim ."));
+    }
+
+    #[test]
+    fn a_session_the_config_would_refuse_is_rejected_not_accepted() {
+        let sesh = parse("[[session]]\nname = \"-dash\"\npath = \"/p\"\n[[session]]\nname = \"ok\"\npath = \"/p\"\n")
+            .expect("parse");
+        assert_eq!(sesh.entries.len(), 1);
+        assert_eq!(sesh.rejected.len(), 1);
+        assert!(sesh.rejected[0].contains("-dash"), "{:?}", sesh.rejected);
     }
 
     #[test]

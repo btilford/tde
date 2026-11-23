@@ -57,7 +57,8 @@ pub struct Discovered {
     /// zoxide's score for each project it knows, to seed frecency. A directory
     /// inside a project counts for that project.
     pub scores: Vec<(ItemId, f64)>,
-    /// The command to type into a new session, by the project directory it starts in.
+    /// The command to type into a new session, by the session's name: only a session
+    /// created under that name runs it (sesh's behaviour).
     pub startups: HashMap<String, String>,
     /// What could not be read. None of it stops the rest.
     pub warnings: Vec<String>,
@@ -68,6 +69,8 @@ struct Candidate {
     name: String,
     detected: Option<Detected>,
     root: Option<PathBuf>,
+    /// Named by the user: a config entry or a sesh session.
+    named: bool,
     startup: Option<String>,
     score: f64,
 }
@@ -98,6 +101,10 @@ pub fn discover(runner: &dyn Runner, s: &Sources) -> Discovered {
                             path.display(),
                             plural(sesh.skipped)
                         ));
+                    }
+                    for m in &sesh.rejected {
+                        out.warnings
+                            .push(format!("{}: {m}, skipped", path.display()));
                     }
                     for e in &sesh.entries {
                         named(runner, &mut found, e, &path);
@@ -183,6 +190,7 @@ fn named(
         Candidate {
             name: e.name.clone(),
             detected: detect_dir(runner, &k),
+            named: true,
             startup: e.startup_command.clone(),
             ..Candidate::default()
         },
@@ -211,10 +219,15 @@ fn fold_zoxide(
             c.score += score;
             continue;
         }
-        // The deepest known directory it is inside: `/a/b` before `/a`.
+        // The deepest project it is inside: `/a/b` before `/a`. A directory only
+        // zoxide knew is not one: a repo under it is a project of its own.
         let parent = found
-            .keys()
-            .filter(|k| path.starts_with(&format!("{k}/")))
+            .iter()
+            .filter(|(k, c)| {
+                (c.named || c.root.is_some() || c.detected.is_some())
+                    && path.starts_with(&format!("{k}/"))
+            })
+            .map(|(k, _)| k)
             .max_by_key(|k| k.len())
             .cloned();
         if let Some(p) = parent {
@@ -326,7 +339,7 @@ fn emit(
         out.items.push(project);
         out.items.push(worktree);
         if let Some(cmd) = c.startup {
-            out.startups.insert(path.clone(), cmd);
+            out.startups.insert(c.name.clone(), cmd);
         }
         if c.score > 0.0 {
             *scores.entry(id).or_insert(0.0) += c.score;
@@ -476,6 +489,48 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_zoxide_directory_does_not_swallow_the_repos_under_it() {
+        let r = FixtureRunner::new()
+            .with_dir("/path/to/src", &["api/", "notes.txt"])
+            .with_dir("/path/to/src/api", &[".git/"])
+            .with(
+                "zoxide query --list --score",
+                CommandOutput::ok("  50.0 /path/to/src\n  10.0 /path/to/src/api\n"),
+            );
+        let d = run(&r, &cfg(|_| {}));
+        let api = project(&d, "api");
+        assert!(d.scores.contains(&(api.id.clone(), 10.0)), "{:?}", d.scores);
+        project(&d, "src");
+        assert_eq!(project_count(&d), 2);
+        // The other order of the same list gives the same projects.
+        let r = FixtureRunner::new()
+            .with_dir("/path/to/src", &["api/"])
+            .with_dir("/path/to/src/api", &[".git/"])
+            .with(
+                "zoxide query --list --score",
+                CommandOutput::ok("  10.0 /path/to/src/api\n  50.0 /path/to/src\n"),
+            );
+        assert_eq!(project_count(&run(&r, &cfg(|_| {}))), 2);
+    }
+
+    #[test]
+    fn a_sesh_session_with_a_refused_name_is_skipped_and_warned() {
+        let r = FixtureRunner::new().with_file(
+            "/path/to/sesh.toml",
+            "[[session]]\nname = \"-dash\"\npath = \"/path/to/d\"\n[[session]]\nname = \"ok\"\npath = \"/path/to/o\"\n",
+        );
+        let d = run(&r, &cfg(|_| {}));
+        assert_eq!(project_count(&d), 1);
+        assert!(
+            d.warnings
+                .iter()
+                .any(|w| w.contains("-dash") && w.contains("skipped")),
+            "{:?}",
+            d.warnings
+        );
+    }
+
+    #[test]
     fn zoxide_off_asks_nothing() {
         let d = run(
             &fixture(),
@@ -516,11 +571,8 @@ mod tests {
             "same repo as the scan"
         );
         assert!(d.items.iter().all(|i| i.name != "api"), "named once");
-        assert_eq!(d.startups["/path/to/src/api"], "nvim .");
-        assert_eq!(
-            d.startups["/path/to/scratch"], "ls",
-            "the default session's"
-        );
+        assert_eq!(d.startups["API (work)"], "nvim .");
+        assert_eq!(d.startups["scratch"], "ls", "the default session's");
         assert_eq!(
             project(&d, "scratch").id.as_str(),
             "project:host-a:/path/to/scratch"

@@ -632,7 +632,7 @@ fn a_project_startup_command_runs_once_when_its_session_is_created() {
     let items = tmux.snapshot().expect("snapshot");
     let mut bridge = MuxBridge::new(Box::new(tmux), &items, "/").with_startups(
         [(
-            dir.display().to_string(),
+            "web".to_owned(),
             format!("echo ran >> {}", marker.display()),
         )]
         .into(),

@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use tde_adapters::SystemRunner;
 use tde_adapters::projects::{Sources, discover, preview};
+use tde_adapters::{BoundedRunner, SystemRunner};
 use tde_core::{Detail, EntityKind, HostId, Profile, ProjectsConfig, Vcs};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -230,4 +230,42 @@ fn a_jj_repo_is_found_and_previewed_with_its_bookmark() {
     assert_eq!(v.changes, 1, "README is new in @");
     assert_eq!(p.readme, ["web"]);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+fn bounded() -> BoundedRunner {
+    BoundedRunner::new(std::time::Duration::from_secs(2))
+}
+
+#[test]
+fn a_readme_that_is_a_fifo_does_not_hang_the_preview() {
+    let dir = scratch().join("api");
+    repo(&dir);
+    let ok = Command::new("mkfifo")
+        .arg(dir.join("README.md"))
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(ok, "mkfifo");
+    let start = std::time::Instant::now();
+    let p = preview(&bounded(), &dir);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    assert!(p.readme.is_empty());
+    assert!(p.vcs.is_some(), "the summary still shows");
+    let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
+}
+
+#[test]
+fn a_readme_linked_to_a_device_or_a_huge_file_is_bounded() {
+    let dir = scratch().join("api");
+    repo(&dir);
+    std::os::unix::fs::symlink("/dev/zero", dir.join("README.md")).expect("link");
+    assert!(preview(&bounded(), &dir).readme.is_empty(), "a device");
+    std::fs::remove_file(dir.join("README.md")).expect("rm");
+    let big = "line\n".repeat(2_000_000);
+    std::fs::write(dir.join("README.md"), big).expect("big");
+    let p = preview(&bounded(), &dir);
+    assert_eq!(
+        p.readme.len(),
+        tde_adapters::projects::preview::README_LINES
+    );
+    let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
 }
