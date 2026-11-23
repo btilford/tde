@@ -8,7 +8,7 @@
 //! [`super::LateReply`] swallows those.
 
 use std::io::{self, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{Reply, query};
 
@@ -41,7 +41,6 @@ pub fn probe(tmux: bool) -> Probe {
 #[cfg(unix)]
 fn read_reply(timeout: Duration) -> Probe {
     use std::os::fd::AsFd as _;
-    use std::time::Instant;
 
     use super::{final_reply, parse_reply};
 
@@ -95,17 +94,26 @@ fn read_reply(_: Duration) -> Probe {
 
 /// The upload sequence, kept to send again: after `$EDITOR` gives the terminal
 /// back (the alternate screen is re-entered, and kitty and Ghostty drop the images
-/// that belonged to it), when focus comes back, and on a resize (a tmux client
-/// re-attaching from another terminal). Same ids, so the rows need no redraw logic.
+/// that belonged to it), when focus comes back, on a resize, and on the first event
+/// after [`Uploads::IDLE`] without one. The last three cover a tmux client that
+/// re-attaches from another terminal: tmux reports focus only with `focus-events on`
+/// (`tde doctor` says when it is off), and a re-attach at the same size sends no
+/// resize, so until the next key the slots may stay blank. Same ids, so the rows
+/// need no redraw logic.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Uploads {
     seq: String,
+    last: Option<Instant>,
 }
 
 impl Uploads {
+    /// A quiet spell after which the next event re-sends: long enough that typing
+    /// never pays for it.
+    pub const IDLE: Duration = Duration::from_secs(10);
+
     /// Keep `seq` to re-send.
     pub fn new(seq: String) -> Self {
-        Self { seq }
+        Self { seq, last: None }
     }
 
     /// Send the uploads to `out`.
@@ -117,15 +125,24 @@ impl Uploads {
         out.flush()
     }
 
-    /// Send them again if `event` can mean the terminal lost them: focus gained or
-    /// a resize. Whether it did.
+    /// Send them again if `event`, read at `now`, can mean the terminal lost them:
+    /// focus gained, a resize, or the first event after [`Self::IDLE`]. Whether it
+    /// did.
     pub fn on_event(
-        &self,
+        &mut self,
         event: &ratatui::crossterm::event::Event,
+        now: Instant,
         out: &mut impl Write,
     ) -> io::Result<bool> {
         use ratatui::crossterm::event::Event;
-        if matches!(event, Event::FocusGained | Event::Resize(..)) && !self.seq.is_empty() {
+        let idle = self
+            .last
+            .is_some_and(|l| now.saturating_duration_since(l) >= Self::IDLE);
+        self.last = Some(now);
+        if self.seq.is_empty() {
+            return Ok(false);
+        }
+        if idle || matches!(event, Event::FocusGained | Event::Resize(..)) {
             self.send(out)?;
             return Ok(true);
         }
@@ -158,32 +175,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn uploads_are_sent_again_on_focus_and_resize_only() {
-        let u = Uploads::new("\x1b_Ga=T;X\x1b\\".to_owned());
+    fn uploads_are_sent_again_on_focus_resize_and_after_a_quiet_spell() {
+        let seq = b"\x1b_Ga=T;X\x1b\\";
+        let mut u = Uploads::new("\x1b_Ga=T;X\x1b\\".to_owned());
         let mut out = Vec::new();
         u.send(&mut out).expect("send");
-        assert_eq!(out, b"\x1b_Ga=T;X\x1b\\");
-        for (event, again) in [
-            (Event::FocusGained, true),
-            (Event::Resize(80, 24), true),
-            (Event::FocusLost, false),
-            (
-                Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)),
-                false,
-            ),
+        assert_eq!(out, seq);
+        let t0 = Instant::now();
+        let key = Event::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        for (event, when, again) in [
+            (key.clone(), at(0), false),
+            (Event::FocusGained, at(1), true),
+            (Event::Resize(80, 24), at(2), true),
+            (Event::FocusLost, at(3), false),
+            (key.clone(), at(4), false),
+            // Ten quiet seconds (a detach and re-attach at the same size): the next
+            // event of any kind re-sends.
+            (key.clone(), at(14), true),
+            (key.clone(), at(15), false),
         ] {
             let mut out = Vec::new();
             assert_eq!(
-                u.on_event(&event, &mut out).expect("event"),
+                u.on_event(&event, when, &mut out).expect("event"),
                 again,
-                "{event:?}"
+                "{event:?} at {when:?}"
             );
-            let want: &[u8] = if again { b"\x1b_Ga=T;X\x1b\\" } else { b"" };
+            let want: &[u8] = if again { seq } else { b"" };
             assert_eq!(out, want, "{event:?}");
         }
-        let none = Uploads::default();
+        let mut none = Uploads::default();
         let mut out = Vec::new();
-        assert!(!none.on_event(&Event::FocusGained, &mut out).expect("event"));
+        assert!(
+            !none
+                .on_event(&Event::FocusGained, t0, &mut out)
+                .expect("event")
+        );
         assert!(out.is_empty());
     }
 }

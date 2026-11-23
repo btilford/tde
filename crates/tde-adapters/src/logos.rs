@@ -174,7 +174,7 @@ pub fn find(
                 path,
             });
         };
-        if !path.is_file() {
+        if !path.exists() {
             return Err(LogoError::Missing {
                 agent: agent.to_owned(),
                 path,
@@ -201,14 +201,51 @@ pub fn find(
 }
 
 /// [`LogoError::TooBig`] for a file over [`MAX_LOGO_BYTES`].
+/// Also refuses anything that is not a regular file: opening a FIFO blocks, and a
+/// device such as `/dev/zero` never ends.
 fn check_size(path: &Path) -> Result<(), LogoError> {
-    match fs::metadata(path) {
-        Ok(m) if m.len() > MAX_LOGO_BYTES => Err(LogoError::TooBig {
+    let m = fs::metadata(path).map_err(|e| LogoError::Bad {
+        path: path.to_owned(),
+        message: e.to_string(),
+    })?;
+    if !m.is_file() {
+        return Err(LogoError::Bad {
+            path: path.to_owned(),
+            message: "not a regular file".to_owned(),
+        });
+    }
+    if m.len() > MAX_LOGO_BYTES {
+        return Err(LogoError::TooBig {
             path: path.to_owned(),
             len: m.len(),
-        }),
-        _ => Ok(()),
+        });
     }
+    Ok(())
+}
+
+/// Read a logo, at most [`MAX_LOGO_BYTES`]: checked first with [`check_size`], then
+/// read through `take`, so a file that grows (or lies about its size) still stops.
+fn read_bounded(path: &Path) -> Result<Vec<u8>, LogoError> {
+    use std::io::Read as _;
+    check_size(path)?;
+    let bad = |e: std::io::Error| LogoError::Bad {
+        path: path.to_owned(),
+        message: e.to_string(),
+    };
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(bad)?
+        .take(MAX_LOGO_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(bad)?;
+    let len = bytes.len() as u64;
+    if len > MAX_LOGO_BYTES {
+        return Err(LogoError::TooBig {
+            path: path.to_owned(),
+            len,
+        });
+    }
+    Ok(bytes)
 }
 
 /// The icon-theme names an agent's desktop app or package installs its icon under.
@@ -384,7 +421,7 @@ pub fn png_bytes(
     check_size(&logo.path)?;
     match logo.format {
         Format::Png => {
-            let bytes = fs::read(&logo.path).map_err(|e| bad(e.to_string()))?;
+            let bytes = read_bounded(&logo.path)?;
             if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
                 return Err(bad("not a PNG file".to_owned()));
             }
@@ -404,11 +441,11 @@ pub fn png_bytes(
                 ))
             });
             if let Some(c) = &cached
-                && let Ok(bytes) = fs::read(c)
+                && let Ok(bytes) = read_bounded(c)
             {
                 return Ok(bytes);
             }
-            let svg = fs::read(&logo.path).map_err(|e| bad(e.to_string()))?;
+            let svg = read_bounded(&logo.path)?;
             let png = rasterize(&svg, px).map_err(bad)?;
             if let Some(c) = &cached {
                 // A cache that cannot be written only costs a re-rasterize next time.

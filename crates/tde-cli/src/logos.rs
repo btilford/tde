@@ -10,30 +10,44 @@ use tde_core::Config;
 use tde_core::agents::{AGENTS, label};
 use tde_tui::graphics::{self, Decision, Env, Plan};
 
-/// The environment, with tmux's `allow-passthrough` for this pane and the
-/// terminal of its client read from tmux.
+/// The environment, with tmux's `allow-passthrough` for this pane, the terminal
+/// of its client and `focus-events` read from tmux.
+///
+/// Inside tmux only ghostty, kitty and wezterm clients are asked (see
+/// [`graphics::KITTY_TERMINALS`]). WezTerm without its own terminfo reports
+/// `TERM=xterm-256color`, so tmux names it like any other terminal and the portal
+/// falls back to text; `icons.agents: image` forces logos there.
 pub fn env() -> Env {
     let mut env = Env::from_process();
     if env.tmux
-        && let Some((passthrough, client)) = tmux_pane()
+        && let Some(p) = tmux_pane()
     {
-        env.passthrough = Some(passthrough);
-        env.client_term = (!client.is_empty()).then_some(client);
+        env.passthrough = Some(p.passthrough);
+        env.client_term = (!p.client_term.is_empty()).then_some(p.client_term);
+        env.focus_events = (!p.focus_events.is_empty()).then_some(p.focus_events);
     }
     env
 }
 
+/// What tde reads from tmux about this pane.
+#[derive(Debug, PartialEq, Eq)]
+struct Pane {
+    passthrough: String,
+    client_term: String,
+    focus_events: String,
+}
+
 /// `allow-passthrough` as tmux reports it for this pane (`on`, `all` or `off`),
-/// and `client_termname`, the terminal its client draws to. Read only (argv, no
-/// shell); tde never sets either.
-fn tmux_pane() -> Option<(String, String)> {
+/// `client_termname`, the terminal its client draws to, and `focus-events`. Read
+/// only (argv, no shell); tde never sets any of them.
+fn tmux_pane() -> Option<Pane> {
     let mut cmd = Command::new("tmux");
     cmd.args(["display-message", "-p"]);
     if let Some(pane) = std::env::var_os("TMUX_PANE").filter(|p| !p.is_empty()) {
         cmd.arg("-t").arg(pane);
     }
     let out = cmd
-        .arg("#{allow-passthrough}\t#{client_termname}")
+        .arg("#{allow-passthrough}\t#{client_termname}\t#{focus-events}")
         .output()
         .ok()?;
     if !out.status.success() {
@@ -42,12 +56,15 @@ fn tmux_pane() -> Option<(String, String)> {
     parse_pane(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// `on\txterm-ghostty\n` into its two fields.
-fn parse_pane(text: &str) -> Option<(String, String)> {
-    let line = text.lines().next()?;
-    let (pass, client) = line.split_once('\t').unwrap_or((line, ""));
-    let pass = pass.trim();
-    (!pass.is_empty()).then(|| (pass.to_owned(), client.trim().to_owned()))
+/// `on\txterm-ghostty\t1\n` into its fields.
+fn parse_pane(text: &str) -> Option<Pane> {
+    let mut f = text.lines().next()?.split('\t').map(str::trim);
+    let passthrough = f.next().filter(|p| !p.is_empty())?.to_owned();
+    Some(Pane {
+        passthrough,
+        client_term: f.next().unwrap_or_default().to_owned(),
+        focus_events: f.next().unwrap_or_default().to_owned(),
+    })
 }
 
 /// The tde cache dir: `$XDG_CACHE_HOME/tde`, else the platform cache dir's.
@@ -132,6 +149,15 @@ pub fn report(config: &Config, config_path: &Path) -> String {
             "  tmux client terminal: {}",
             env.client_term.as_deref().unwrap_or("unknown")
         );
+        let focus = match env.focus_events.as_deref() {
+            Some("1" | "on") => "on".to_owned(),
+            Some("0" | "off") => "off (set -g focus-events on: without it logos come back \
+                 after a re-attach only on a resize or the first key after 10s idle)"
+                .to_owned(),
+            Some(v) => v.to_owned(),
+            None => "unknown".to_owned(),
+        };
+        let _ = writeln!(out, "  tmux focus-events: {focus}");
     }
     let _ = writeln!(
         out,
@@ -164,18 +190,21 @@ mod tests {
     use super::parse_pane;
 
     #[test]
-    fn the_pane_line_splits_into_passthrough_and_client_terminal() {
+    fn the_pane_line_splits_into_its_fields() {
+        let p = parse_pane("on\txterm-ghostty\t1\n").expect("pane");
         assert_eq!(
-            parse_pane("on\txterm-ghostty\n"),
-            Some(("on".to_owned(), "xterm-ghostty".to_owned()))
+            (
+                p.passthrough.as_str(),
+                p.client_term.as_str(),
+                p.focus_events.as_str()
+            ),
+            ("on", "xterm-ghostty", "1")
         );
-        assert_eq!(
-            parse_pane("off\t\n"),
-            Some(("off".to_owned(), String::new())),
-            "a detached session has no client"
-        );
-        assert_eq!(parse_pane("all"), Some(("all".to_owned(), String::new())));
+        let p = parse_pane("off\t\t0\n").expect("detached");
+        assert_eq!((p.client_term.as_str(), p.focus_events.as_str()), ("", "0"));
+        let p = parse_pane("all").expect("old tmux");
+        assert_eq!((p.client_term.as_str(), p.focus_events.as_str()), ("", ""));
         assert_eq!(parse_pane(""), None);
-        assert_eq!(parse_pane("\txterm-kitty\n"), None);
+        assert_eq!(parse_pane("\txterm-kitty\t1\n"), None);
     }
 }

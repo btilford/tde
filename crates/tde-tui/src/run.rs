@@ -272,7 +272,9 @@ pub fn run(
                 continue;
             }
             let ev = event::read()?;
-            active.uploads.on_event(&ev, &mut io::stdout())?;
+            active
+                .uploads
+                .on_event(&ev, Instant::now(), &mut io::stdout())?;
             let outcome = match ev {
                 Event::Key(k) if late_key(&mut active.late, &k) => Outcome::Continue,
                 Event::Key(k) if k.kind == KeyEventKind::Press => portal.handle(decode(k)),
@@ -405,7 +407,9 @@ pub fn run_context(
             })?;
             if event::poll(TICK)? {
                 let ev = event::read()?;
-                active.uploads.on_event(&ev, &mut io::stdout())?;
+                active
+                    .uploads
+                    .on_event(&ev, Instant::now(), &mut io::stdout())?;
                 if let Event::Key(k) = ev
                     && !late_key(&mut active.late, &k)
                     && k.kind == KeyEventKind::Press
@@ -466,7 +470,7 @@ fn logos(look: &Look) -> Active {
     let decision = crate::graphics::decide(plan.mode, &plan.env, || {
         let p = crate::graphics::term::probe(plan.env.tmux);
         if p.timed_out {
-            active.late = LateReply::armed();
+            active.late = LateReply::armed(Instant::now());
         }
         p.reply
     });
@@ -489,8 +493,14 @@ fn logos(look: &Look) -> Active {
 /// Whether a key is part of a late graphics reply, which must not reach a surface.
 fn late_key(late: &mut LateReply, k: &KeyEvent) -> bool {
     match k.code {
-        KeyCode::Char(c) => late.swallow(c, k.modifiers.contains(KeyModifiers::ALT)),
-        _ => false,
+        KeyCode::Char(c) => {
+            late.swallow(c, k.modifiers.contains(KeyModifiers::ALT), Instant::now())
+        }
+        // Enter, arrows and the like are never part of a reply: the user's own key.
+        _ => {
+            *late = LateReply::default();
+            false
+        }
     }
 }
 

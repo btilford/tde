@@ -171,6 +171,7 @@ fn env(tmux: bool, rex: bool, passthrough: Option<&str>) -> Env {
         rex,
         passthrough: passthrough.map(str::to_owned),
         client_term: tmux.then(|| "xterm-ghostty".to_owned()),
+        focus_events: tmux.then(|| "1".to_owned()),
         tty: true,
     }
 }
@@ -285,27 +286,58 @@ fn keys(bytes: &str) -> Vec<(char, bool)> {
 }
 
 fn through(f: &mut LateReply, bytes: &str) -> String {
+    through_at(f, bytes, std::time::Instant::now())
+}
+
+fn through_at(f: &mut LateReply, bytes: &str, now: std::time::Instant) -> String {
     keys(bytes)
         .into_iter()
-        .filter(|(c, alt)| !f.swallow(*c, *alt))
+        .filter(|(c, alt)| !f.swallow(*c, *alt, now))
         .map(|(c, alt)| if alt { format!("M-{c}") } else { c.to_string() })
         .collect()
 }
 
 #[test]
-fn a_late_reply_is_swallowed_and_other_keys_pass() {
-    let mut f = LateReply::armed();
-    assert_eq!(through(&mut f, "jk\x1b_Gi=31;OK\x1b\\jq"), "jkjq");
+fn a_late_reply_is_swallowed_once_and_only_right_after_the_probe() {
+    use std::time::{Duration, Instant};
+    let t0 = Instant::now();
+    let armed = || LateReply::armed(t0);
+    let reply = "\x1b_Gi=31;OK\x1b\\";
+
+    let mut f = armed();
+    assert_eq!(through_at(&mut f, &format!("{reply}jq"), t0), "jq");
     // Disarmed after one reply: Alt+_ is a key again.
-    assert_eq!(through(&mut f, "\x1b_x"), "M-_x");
-    // An error reply too.
-    let mut f = LateReply::armed();
-    assert_eq!(through(&mut f, "\x1b_Gi=31;ENOTSUPPORTED:x\x1b\\/"), "/");
+    assert_eq!(through_at(&mut f, "\x1b_x", t0), "M-_x");
+
+    let mut f = armed();
+    assert_eq!(
+        through_at(&mut f, "\x1b_Gi=31;ENOTSUPPORTED:x\x1b\\/", t0),
+        "/",
+        "an error reply too"
+    );
+
+    // The user's own key first: no reply is coming, so the filter stands down.
+    let mut f = armed();
+    assert_eq!(
+        through_at(&mut f, &format!("j{reply}"), t0),
+        "jM-_Gi=31;OKM-\\"
+    );
+
+    // After the window, Alt+_ is the user's.
+    let mut f = armed();
+    let late = t0 + LateReply::WINDOW + Duration::from_millis(1);
+    assert_eq!(through_at(&mut f, "\x1b_ab", late), "M-_ab");
+    assert_eq!(f, LateReply::default());
+    // Inside the window it still counts.
+    let mut f = armed();
+    assert_eq!(through_at(&mut f, reply, t0 + LateReply::WINDOW), "");
+
     // Not armed (the probe answered in time, or never ran): nothing is swallowed.
     let mut f = LateReply::default();
-    assert_eq!(through(&mut f, "\x1b_Gi=31;OK\x1b\\"), "M-_Gi=31;OKM-\\");
+    assert_eq!(through(&mut f, reply), "M-_Gi=31;OKM-\\");
+
     // A reply that never ends gives the keys back after a bound.
-    let mut f = LateReply::armed();
+    let mut f = armed();
     let long = format!("\x1b_{}", "a".repeat(300));
-    assert_eq!(through(&mut f, &long), "a".repeat(300 - 257));
+    assert_eq!(through_at(&mut f, &long, t0), "a".repeat(300 - 257));
 }

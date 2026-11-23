@@ -267,3 +267,42 @@ fn logos_over_one_mib_are_refused() {
         Err(LogoError::TooBig { .. })
     ));
 }
+
+/// A FIFO or a device named like a logo is refused before it is opened: opening a
+/// FIFO blocks, and `/dev/zero` never ends.
+#[cfg(unix)]
+#[test]
+fn non_regular_files_are_refused_without_blocking() {
+    let dir = scratch("special");
+    let r = roots(&dir);
+    let cfg_path = dir.join("config.yaml");
+    let mut c = AgentsConfig::default();
+
+    let zero = dir.join("zero.png");
+    std::os::unix::fs::symlink("/dev/zero", &zero).expect("symlink");
+    c.claude.logo = Some("zero.png".to_owned());
+    let e = find("claude", &c, &cfg_path, &r).expect_err("device");
+    assert!(e.to_string().ends_with("not a regular file"), "{e}");
+    let logo = Logo {
+        agent: "claude".to_owned(),
+        path: zero,
+        format: Format::Png,
+        origin: Origin::Config,
+    };
+    assert!(png_bytes(&logo, (1, 1), None).is_err());
+
+    let fifo = dir.join("pipe.svg");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    if made.is_ok_and(|s| s.success()) {
+        c.hermes.logo = Some("pipe.svg".to_owned());
+        let e = find("hermes", &c, &cfg_path, &r).expect_err("fifo");
+        assert!(e.to_string().ends_with("not a regular file"), "{e}");
+        let logo = Logo {
+            agent: "hermes".to_owned(),
+            path: fifo,
+            format: Format::Svg,
+            origin: Origin::Config,
+        };
+        assert!(png_bytes(&logo, (8, 8), None).is_err());
+    }
+}

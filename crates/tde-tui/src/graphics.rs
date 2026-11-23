@@ -18,6 +18,8 @@
 //! answer. The terminal I/O of the query lives in [`mod@crate::run`]; everything here is
 //! pure, so tests check the bytes exactly.
 
+use std::time::{Duration, Instant};
+
 use ratatui::style::{Color as TuiColor, Style};
 use ratatui::text::Span;
 use tde_core::AgentIconMode;
@@ -169,6 +171,9 @@ pub struct Env {
     /// Inside tmux, the terminal of the client tmux draws to
     /// (`#{client_termname}`, for example `xterm-ghostty`), when known.
     pub client_term: Option<String>,
+    /// Inside tmux, its `focus-events` option (`1` on, `0` off), when known. Without
+    /// it a client that re-attaches sends no focus event to re-upload on.
+    pub focus_events: Option<String>,
     /// Standard input and output are a terminal.
     pub tty: bool,
 }
@@ -184,6 +189,7 @@ impl Env {
             rex: set("REX_SESSION") || set("REX_CLIENT"),
             passthrough: None,
             client_term: None,
+            focus_events: None,
             tty: std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
         }
     }
@@ -320,6 +326,9 @@ pub fn decide_early(mode: AgentIconMode, env: &Env) -> Option<Decision> {
 /// Terminals known to implement kitty graphics with Unicode placeholders, matched
 /// as a part of tmux's `client_termname` (`xterm-ghostty`, `xterm-kitty`). Rex is
 /// left out until it renders placeholders. `icons.agents: image` skips the check.
+/// WezTerm sets `TERM=xterm-256color` unless its own terminfo is installed, so inside
+/// tmux it can look like any other terminal and fall back to text; `icons.agents:
+/// image` forces logos there.
 pub const KITTY_TERMINALS: [&str; 3] = ["ghostty", "kitty", "wezterm"];
 
 /// Whether a terminal name is one of [`KITTY_TERMINALS`].
@@ -330,12 +339,14 @@ pub fn kitty_terminal(term: &str) -> bool {
 
 /// Swallows a graphics reply that arrived after the probe stopped waiting (a slow
 /// ssh link): the terminal input parser reads `ESC _ G ... ESC \` as Alt+`_`, the
-/// reply's characters, then Alt+`\`. Armed only after a probe timed out, so Alt+`_`
-/// is an ordinary key otherwise. A device attributes reply needs nothing: the input
-/// parser keeps it out of the key events.
+/// reply's characters, then Alt+`\`. Armed only after a probe timed out, and only
+/// briefly: it disarms after [`LateReply::WINDOW`], on the first key that does not
+/// start a reply, and after one reply. So Alt+`_` is an ordinary key otherwise. A
+/// device attributes reply needs nothing: the input parser keeps it out of the key
+/// events.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LateReply {
-    armed: bool,
+    armed_at: Option<Instant>,
     inside: bool,
     eaten: usize,
 }
@@ -344,27 +355,34 @@ impl LateReply {
     /// The longest reply swallowed before giving the keys back.
     const MAX: usize = 256;
 
-    /// A filter that swallows one late reply.
-    pub const fn armed() -> Self {
+    /// How long after the probe a late reply is still expected.
+    pub const WINDOW: Duration = Duration::from_secs(3);
+
+    /// A filter that swallows one late reply arriving within [`Self::WINDOW`] of
+    /// `now`.
+    pub const fn armed(now: Instant) -> Self {
         Self {
-            armed: true,
+            armed_at: Some(now),
             inside: false,
             eaten: 0,
         }
     }
 
-    /// Whether the key (`c`, with or without Alt) is part of a late reply and must
-    /// not reach the portal.
-    pub fn swallow(&mut self, c: char, alt: bool) -> bool {
-        if !self.armed {
+    /// Whether the key (`c`, with or without Alt), read at `now`, is part of a late
+    /// reply and must not reach the surface.
+    pub fn swallow(&mut self, c: char, alt: bool, now: Instant) -> bool {
+        let Some(at) = self.armed_at else {
             return false;
-        }
+        };
         if !self.inside {
-            if alt && c == '_' {
+            let in_window = now.saturating_duration_since(at) <= Self::WINDOW;
+            if in_window && alt && c == '_' {
                 self.inside = true;
                 self.eaten = 0;
                 return true;
             }
+            // Too late, or a key of the user's: no reply is coming through here.
+            *self = Self::default();
             return false;
         }
         if alt && c == '\\' {
