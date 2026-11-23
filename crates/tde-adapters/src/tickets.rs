@@ -2,7 +2,10 @@
 //!
 //! [`run_source`] runs one source for one id: argv only, never a shell, the id one
 //! whole argument, standard input closed, and the child killed when it outlives the
-//! source's `timeout`. It is the one place outside [`crate::runner::SystemRunner`] that
+//! source's `timeout`. On Unix the child leads its own process group and the whole
+//! group is killed, so a script that runs `curl` without `exec` leaves nothing behind.
+//! On Windows only the child itself is killed: a grandchild it started keeps running
+//! until it ends on its own (tde does not wait for it). It is the one place outside [`crate::runner::SystemRunner`] that
 //! starts a process, because a [`crate::Runner`] has no timeout.
 //!
 //! [`TicketWork`] is the sidebar's [`WorkItemSource`] over those commands. It infers
@@ -32,6 +35,10 @@ pub const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 
 /// How often a running source is checked for having exited.
 const POLL: Duration = Duration::from_millis(10);
+
+/// How long a source's output may stay open after it exited, held by something it
+/// started, before that is killed.
+const LEFTOVER_GRACE: Duration = Duration::from_millis(500);
 
 /// Why a source gave no ticket.
 #[derive(Debug, thiserror::Error)]
@@ -91,15 +98,42 @@ pub fn program(source: &SourceConfig, config_path: &Path) -> PathBuf {
     }
 }
 
-/// Read up to [`MAX_OUTPUT`] + 1 bytes of `r` on a thread.
-fn drain(r: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
+/// Read `r` to its end on a thread: the first [`MAX_OUTPUT`] bytes, and whether there
+/// was more. The rest is read and dropped, so a source that prints too much is not
+/// stopped by a closed pipe (SIGPIPE) and reported as failed: it is too large.
+fn drain(r: Option<impl Read + Send + 'static>) -> thread::JoinHandle<(Vec<u8>, bool)> {
     thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(r) = r {
-            let _ = r.take(MAX_OUTPUT + 1).read_to_end(&mut buf);
+        let mut more = false;
+        if let Some(mut r) = r {
+            let _ = (&mut r).take(MAX_OUTPUT).read_to_end(&mut buf);
+            more = io::copy(&mut r, &mut io::sink()).is_ok_and(|n| n > 0);
         }
-        buf
+        (buf, more)
     })
+}
+
+/// Start `cmd` as the leader of a new process group (Unix), so a timeout can kill
+/// everything it started.
+fn spawn_grouped(cmd: &mut Command) -> io::Result<std::process::Child> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
+    cmd.spawn()
+}
+
+/// Kill `child` and, on Unix, its whole process group.
+fn kill_all(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(child.id()) {
+        use nix::sys::signal::{Signal, killpg};
+        use nix::unistd::Pid;
+        let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Run `source` for `id` and read its ticket. Argv only: the program, the source's
@@ -112,16 +146,17 @@ pub fn run_source(
 ) -> Result<Ticket, FetchError> {
     let prog = program(source, config_path);
     let name = prog.display().to_string();
-    let mut child = Command::new(&prog)
-        .args(source.argv(id))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| FetchError::Spawn {
-            program: name.clone(),
-            source: e,
-        })?;
+    let mut child = spawn_grouped(
+        Command::new(&prog)
+            .args(source.argv(id))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .map_err(|e| FetchError::Spawn {
+        program: name.clone(),
+        source: e,
+    })?;
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
     let timeout = source.timeout.0;
@@ -130,10 +165,9 @@ pub fn run_source(
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) if start.elapsed() >= timeout => {
-                // A grandchild that keeps the pipes open keeps the reader threads
-                // alive; they are not joined, so it cannot hold this up.
-                let _ = child.kill();
-                let _ = child.wait();
+                // The group's pipes close with it and the readers end. They are not
+                // joined, so a grandchild that left the group cannot hold this up.
+                kill_all(&mut child);
                 return Err(FetchError::Timeout {
                     program: name,
                     after: timeout,
@@ -141,7 +175,7 @@ pub fn run_source(
             }
             Ok(None) => thread::sleep(POLL),
             Err(e) => {
-                let _ = child.kill();
+                kill_all(&mut child);
                 return Err(FetchError::Spawn {
                     program: name,
                     source: e,
@@ -149,8 +183,25 @@ pub fn run_source(
             }
         }
     };
-    let stdout = out.join().unwrap_or_default();
-    let stderr = err.join().unwrap_or_default();
+    // The child is gone. Readers still blocked after a grace period mean something
+    // it started holds the pipes: kill its group (still populated, so its id is not
+    // reused) so the readers end, instead of waiting on a leftover process.
+    let grace = Instant::now();
+    while !(out.is_finished() && err.is_finished()) && grace.elapsed() < LEFTOVER_GRACE {
+        thread::sleep(POLL);
+    }
+    #[cfg(unix)]
+    if !(out.is_finished() && err.is_finished())
+        && let Ok(pid) = i32::try_from(child.id())
+    {
+        use nix::sys::signal::{Signal, killpg};
+        let _ = killpg(nix::unistd::Pid::from_raw(pid), Signal::SIGKILL);
+    }
+    let (stdout, too_large) = out.join().unwrap_or_default();
+    let (stderr, _) = err.join().unwrap_or_default();
+    if too_large {
+        return Err(FetchError::TooLarge { program: name });
+    }
     if !status.success() {
         let stderr = String::from_utf8_lossy(&stderr);
         let line = stderr.trim().lines().next().unwrap_or_default();
@@ -159,9 +210,6 @@ pub fn run_source(
             code: status.code(),
             stderr: line.chars().take(200).collect(),
         });
-    }
-    if stdout.len() as u64 > MAX_OUTPUT {
-        return Err(FetchError::TooLarge { program: name });
     }
     Ticket::from_source(&String::from_utf8_lossy(&stdout), id, source).map_err(|e| {
         FetchError::Invalid {

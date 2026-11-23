@@ -10,9 +10,11 @@
 //! of a worktree that already exists, and how a pane's ticket id is inferred from its
 //! worktree path (`{ticket}`).
 //!
-//! Capture takes the shortest value for each placeholder first, so a `{ticket}` that
-//! shares a directory name with another placeholder should come last in it
-//! (`{repo}-{ticket}`), or stand alone: ids often contain `-` themselves.
+//! `{ticket}` must be a whole directory name (`~/wt/{ticket}/{repo}`) or a whole
+//! branch component (`feat/{ticket}`); anything else is a config error. Capture takes
+//! the shortest value for each placeholder first and ids often contain `-`, so a
+//! shared name such as `{repo}-{ticket}` would split `my-api-ABC-1` as repo `my`,
+//! ticket `api-ABC-1`.
 //!
 //! `worktree.branch` is the same kind of template for the branch name
 //! ([`BranchTemplate`]); its result goes through [`crate::names::sanitize_branch`].
@@ -160,6 +162,11 @@ pub enum TemplateError {
     /// The template is empty.
     #[error("worktree.path is empty")]
     Empty,
+    /// `{ticket}` shares a directory name or branch component with something else.
+    #[error(
+        "`{{ticket}}` must be a whole directory name or branch component in `{0}`, like `~/worktrees/{{ticket}}/{{repo}}` or `feat/{{ticket}}`"
+    )]
+    TicketNotAlone(String),
     /// A value with nothing usable in it for a directory name: empty, only
     /// punctuation, `.` or `..`. It would render a path outside the template's
     /// root, or none at all.
@@ -206,6 +213,19 @@ impl FromStr for PathTemplate {
         }
         if !lit.is_empty() {
             segs.push(Seg::Lit(lit));
+        }
+        // `{ticket}` alone between separators: see the module docs.
+        for (i, s) in segs.iter().enumerate() {
+            if *s != Seg::Var(Var::Ticket) {
+                continue;
+            }
+            let before_ok = i == 0 || matches!(&segs[i - 1], Seg::Lit(l) if l.ends_with('/'));
+            let after_ok = segs
+                .get(i + 1)
+                .is_none_or(|n| matches!(n, Seg::Lit(l) if l.starts_with('/')));
+            if !(before_ok && after_ok) {
+                return Err(TemplateError::TicketNotAlone(raw.to_owned()));
+            }
         }
         Ok(Self {
             raw: raw.to_owned(),
@@ -786,12 +806,6 @@ mod tests {
             let caps = path.capture(&p, home).expect("capture");
             assert_eq!(caps.ticket.as_deref(), Some(id), "path {id:?}");
             assert_eq!(caps.repo.as_deref(), Some("api"));
-            // Sharing a directory name with a `-` separator is ambiguous when the
-            // id has a `-` itself: `{ticket}` alone, or last, captures it whole.
-            let shared = t("~/wt/{repo}-{ticket}");
-            let p = shared.render(&vars, home).expect("render");
-            let caps = shared.capture(&p, home).expect("capture");
-            assert_eq!(caps.ticket.as_deref(), Some(id), "shared {id:?}");
             let b = branch.render(&vars).expect("branch");
             assert_eq!(b, format!("feat/{id}"));
             let caps = branch.capture(&b).expect("capture branch");
@@ -820,6 +834,42 @@ mod tests {
             Err(BranchTemplateError::Value(_))
         ));
         assert!("feat/{nope}".parse::<BranchTemplate>().is_err());
+    }
+
+    #[test]
+    fn ticket_must_be_a_whole_component() {
+        for ok in [
+            "~/wt/{ticket}/{repo}",
+            "/w/{repo}/{ticket}",
+            "{ticket}/x",
+            "{ticket}",
+        ] {
+            assert!(ok.parse::<PathTemplate>().is_ok(), "{ok}");
+        }
+        for bad in [
+            "~/wt/{repo}-{ticket}",
+            "~/wt/{ticket}-{repo}",
+            "~/wt/t{ticket}/x",
+            "~/wt/{ticket}.d",
+            "~/wt/{feature}{ticket}",
+        ] {
+            assert!(
+                matches!(
+                    bad.parse::<PathTemplate>(),
+                    Err(TemplateError::TicketNotAlone(_))
+                ),
+                "{bad}"
+            );
+        }
+        assert!("feat/{ticket}".parse::<BranchTemplate>().is_ok());
+        let e = "feat/{ticket}-wip"
+            .parse::<BranchTemplate>()
+            .expect_err("shared");
+        assert!(
+            e.to_string()
+                .contains("whole directory name or branch component"),
+            "{e}"
+        );
     }
 
     fn err_text() -> String {

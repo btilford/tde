@@ -179,9 +179,10 @@ worktree:
 
 `worktree.branch` takes the same placeholders and is made a valid branch name (see
 below). Both templates are also read backwards: a worktree made from a ticket maps
-back to it through `{ticket}` (see [Tickets](#tickets)). Give `{ticket}` a directory
-name of its own, or put it last in one (`{repo}-{ticket}`): ids often contain `-`, and
-a value is matched shortest first.
+back to it through `{ticket}` (see [Tickets](#tickets)). `{ticket}` must be a whole
+directory name or branch component (`~/worktrees/{ticket}/{repo}`, `feat/{ticket}`);
+`{repo}-{ticket}` is a config error, because ids often contain `-` and a value is
+matched shortest first, so the split would be a guess.
 
 With the default, a feature that spans several repos is one directory with one
 worktree per repo inside it. An unknown placeholder is a config error. The commands
@@ -225,13 +226,16 @@ tickets:
       command: ~/bin/md-ticket    # a name on PATH, or a path (~ and relative work)
       args: [/path/to/notes]      # the id is appended as one more argument
       cache_ttl: 5m               # default 5m
-      timeout: 10s                # default 10s; the command is killed after it
+      timeout: 10s                # default 10s; then it is killed with all it started
       map: {summary: title}       # rename the source's keys onto core ones
       hide: [internal, fields.x]  # drop keys (or one custom field) before checking
   id_patterns:                    # find an id in a branch tde did not name
     - '(?P<id>[A-Z]+-\d+)'
 ```
 
+- **Killed whole.** On Unix the command leads its own process group, and a timeout
+  kills the group, so a script that runs `curl` without `exec` leaves nothing
+  behind. On Windows only the command itself is killed.
 - **Argv only.** The command runs with no shell; the ticket id is one argument. An
   argument that is exactly `{id}` receives the id in its place; `{id}` inside a longer
   argument is a config error.
@@ -266,7 +270,10 @@ With no id given, tde finds one for a pane in this order:
 
 1. an explicit argument (`--ticket ID`, `tde ticket show ID`), never stored;
 2. the stored link of the pane's worktree record (`tde worktree` records);
-3. the branch: `worktree.branch` run backwards, then each of `tickets.id_patterns`;
+3. the branch: `worktree.branch` run backwards, then each of `tickets.id_patterns`.
+   With patterns set, a template capture counts only when a pattern takes it whole,
+   so `feat/{ticket}` reads `feat/DEMO-7-paint` (a branch tde did not name) as
+   `DEMO-7` through the patterns, not as `DEMO-7-paint`;
 4. the worktree directory: `worktree.path` run backwards.
 
 The sidebar shows where the id came from (`from branch`, `from worktree`).

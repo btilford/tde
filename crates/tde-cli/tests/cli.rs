@@ -2562,6 +2562,15 @@ fn ticket_show_infers_the_id_from_a_branch_or_a_worktree() {
     let o = t.tde(&["ticket", "show", "--branch", "feat/ABC-12", "--json"]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert!(stdout(&o).contains("\"ABC-12\""));
+    // `feat/{ticket}` with id patterns: a branch tde did not name is read by the
+    // patterns, not taken whole by the template.
+    let o = t.tde(&["ticket", "show", "--branch", "feat/DEMO-7-paint", "--json"]);
+    assert!(
+        stdout(&o).contains("\"DEMO-7\""),
+        "{}{}",
+        stdout(&o),
+        stderr(&o)
+    );
     let o = t.tde(&["ticket", "show", "--branch", "fix/XY-3-thing"]);
     assert!(stdout(&o).contains("id from branch"), "{}", stdout(&o));
     let wt = t.home.join("wt/WT-4/api");

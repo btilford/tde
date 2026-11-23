@@ -265,6 +265,11 @@ impl<'de> Deserialize<'de> for TicketId {
     }
 }
 
+/// [`TicketId`]'s rules as an ECMA-262 regex, for the published schema. The
+/// lookaheads refuse `--`, `..` and a `.lock` ending, as [`TicketId::new`] does.
+pub const TICKET_ID_PATTERN: &str =
+    r"^(?!.*--)(?!.*\.\.)(?!.*\.lock$)[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_])?$";
+
 impl schemars::JsonSchema for TicketId {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "TicketId".into()
@@ -276,7 +281,7 @@ impl schemars::JsonSchema for TicketId {
             "type": "string",
             "minLength": 1,
             "maxLength": TICKET_ID_MAX,
-            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_])?$"
+            "pattern": TICKET_ID_PATTERN
         })
     }
 }

@@ -306,3 +306,73 @@ fn programs_resolve_like_config_paths() {
     );
     assert_eq!(program(&s("/opt/x"), cfg), PathBuf::from("/opt/x"));
 }
+
+/// Whether `pid` is gone, waiting up to five seconds for it (and its reaping).
+fn gone(pid: i32) -> bool {
+    use nix::sys::signal::kill;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+            s.rsplit(')')
+                .next()
+                .is_some_and(|r| r.trim_start().starts_with('Z'))
+        });
+        if zombie || kill(nix::unistd::Pid::from_raw(pid), None).is_err() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+fn read_pid(file: &Path) -> i32 {
+    let start = Instant::now();
+    loop {
+        if let Some(p) = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+        {
+            return p;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "no pid file");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_timeout_kills_what_the_source_started_too() {
+    let dir = scratch();
+    let pidfile = dir.join("pid");
+    let mut s = source("s", "spawns.sh", &[pidfile.to_str().expect("utf8")]);
+    s.timeout = Span(Duration::from_millis(500));
+    let start = Instant::now();
+    let e = run(&s).expect_err("timed out");
+    assert!(matches!(e, FetchError::Timeout { .. }), "{e}");
+    assert!(start.elapsed() < Duration::from_secs(5));
+    let pid = read_pid(&pidfile);
+    assert!(gone(pid), "grandchild {pid} survived the timeout");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_leftover_holding_the_output_is_killed_after_the_answer() {
+    let dir = scratch();
+    let pidfile = dir.join("pid");
+    let s = source("s", "leaves.sh", &[pidfile.to_str().expect("utf8")]);
+    let start = Instant::now();
+    let t = run(&s).expect("answered");
+    assert_eq!(t.title.as_deref(), Some("Left one behind"));
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(gone(read_pid(&pidfile)), "leftover survived");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn too_much_output_is_too_large_not_a_failure() {
+    let e = run(&source("s", "huge.sh", &[])).expect_err("too large");
+    assert!(matches!(e, FetchError::TooLarge { .. }), "{e}");
+}

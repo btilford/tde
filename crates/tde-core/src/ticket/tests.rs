@@ -377,7 +377,7 @@ fn inference_tries_argument_link_branch_then_worktree() {
 fn a_link_that_is_not_an_id_falls_through() {
     let s = setup();
     let c = Clues {
-        link: Some("Roadmap/Stories/x.md"),
+        link: Some("notes/x.md"),
         branch: Some("feat/BR-3"),
         ..Clues::default()
     };
@@ -403,7 +403,9 @@ fn branches_use_the_template_then_the_patterns_in_order() {
     );
     let i = s.inference();
     let b = |br: &str| i.from_branch(br).map(|t| t.as_str().to_owned());
-    assert_eq!(b("work/lower-case.id"), Some("lower-case.id".into()));
+    // No pattern takes `lower-case.id` whole, so the template capture is not trusted.
+    assert_eq!(b("work/lower-case.id"), None);
+    assert_eq!(b("work/123"), None, "`^fix/` does not take `123` alone");
     assert_eq!(b("fix/123-ABC-9"), Some("123".into()), "first pattern wins");
     assert_eq!(b("feature/ABC-9-thing"), Some("ABC-9".into()));
     assert_eq!(b("main"), None, "no match");
@@ -433,7 +435,8 @@ fn a_pattern_capture_that_is_not_a_valid_id_is_skipped() {
 
 #[test]
 fn a_worktree_made_from_a_ticket_maps_back_to_it() {
-    let s = setup();
+    // No id patterns: every template capture counts.
+    let s = Setup::new("~/wt/{ticket}/{repo}", Some("feat/{ticket}"), &[]);
     let home = Path::new(HOME);
     for t in ["ABC-123", "x_", "a.-b", &"Z".repeat(64)] {
         let ticket = id(t);
@@ -455,4 +458,40 @@ fn a_worktree_made_from_a_ticket_maps_back_to_it() {
         };
         assert_eq!(s.infer(&by_branch), Some((t.to_owned(), IdOrigin::Branch)));
     }
+}
+
+#[test]
+fn a_branch_tde_did_not_name_falls_through_to_the_patterns() {
+    let s = setup();
+    let i = s.inference();
+    let b = |br: &str| i.from_branch(br).map(|t| t.as_str().to_owned());
+    // `feat/{ticket}` captures `ABC-1-slug`, which no pattern takes whole.
+    assert_eq!(b("feat/ABC-1-slug"), Some("ABC-1".into()));
+    assert_eq!(b("feat/DEMO-7-paint"), Some("DEMO-7".into()));
+    assert_eq!(
+        b("feat/ABC-1"),
+        Some("ABC-1".into()),
+        "a whole id from the template"
+    );
+    // Without patterns the template capture stands.
+    let bare = Setup::new("~/wt/{ticket}/{repo}", Some("feat/{ticket}"), &[]);
+    assert_eq!(
+        bare.inference()
+            .from_branch("feat/ABC-1-slug")
+            .map(|t| t.as_str().to_owned()),
+        Some("ABC-1-slug".into())
+    );
+}
+
+#[test]
+fn a_whole_id_match_needs_the_id_group_to_be_everything() {
+    let p = IdPattern::new(r"(?P<id>[A-Z]+-\d+)").expect("pattern");
+    assert!(p.is_whole_id("ABC-1"));
+    assert!(!p.is_whole_id("ABC-1-slug"));
+    assert!(!p.is_whole_id("x/ABC-1"));
+    let prefixed = IdPattern::new(r"T(?P<id>\d+)").expect("pattern");
+    assert!(
+        !prefixed.is_whole_id("T12"),
+        "the match is whole, the id is not"
+    );
 }

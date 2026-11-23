@@ -928,7 +928,7 @@ impl JsonSchema for Span {
 
 /// A regex with a named `id` group, for `tickets.id_patterns`.
 #[derive(Debug, Clone)]
-pub struct IdPattern(Regex);
+pub struct IdPattern(Regex, Regex);
 
 impl IdPattern {
     /// Compile `raw`; it must have a named `id` group.
@@ -939,7 +939,18 @@ impl IdPattern {
                 "id pattern `{raw}` has no named `id` group, like (?P<id>[A-Z]+-\\d+)"
             ));
         }
-        Ok(Self(re))
+        let whole =
+            Regex::new(&format!("^(?:{raw})$")).map_err(|e| format!("id pattern `{raw}`: {e}"))?;
+        Ok(Self(re, whole))
+    }
+
+    /// Whether `text` as a whole is an id by this pattern: the pattern matches all
+    /// of it and its `id` group is all of it.
+    pub fn is_whole_id(&self, text: &str) -> bool {
+        self.1
+            .captures(text)
+            .and_then(|c| c.name("id"))
+            .is_some_and(|m| m.as_str() == text)
     }
 
     /// The pattern as written.
@@ -1072,12 +1083,17 @@ impl Inference<'_> {
 
     /// The id in `branch`: through the branch template, then the first pattern that
     /// matches with a valid id.
+    ///
+    /// With `id_patterns` set, a template capture counts only when one pattern takes
+    /// it whole: `feat/{ticket}` captures `DEMO-7-paint` from `feat/DEMO-7-paint`, a
+    /// branch tde did not name, and the patterns then find `DEMO-7` instead.
     pub fn from_branch(&self, branch: &str) -> Option<TicketId> {
         let templated = self
             .branch
             .filter(|t| t.has_ticket())
             .and_then(|t| t.capture(branch))
             .and_then(|c| c.ticket)
+            .filter(|t| self.patterns.is_empty() || self.patterns.iter().any(|p| p.is_whole_id(t)))
             .and_then(|t| TicketId::new(&t).ok());
         templated.or_else(|| {
             self.patterns
