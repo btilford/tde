@@ -470,16 +470,6 @@ fn mode_line(s: &Sidebar, look: &Look) -> Spans {
         Span::raw(" "),
         crate::view::badge(" NOR ", look.theme.accent),
     ];
-    // A problem replaces the hints until it clears: the sidebar owns the screen,
-    // so nothing is ever printed over it.
-    if let Some(problem) = s.status() {
-        out.push(Span::raw("  "));
-        out.push(Span::styled(
-            format!("{} {problem}", look.icons.state(State::Error)),
-            look.state(State::Error),
-        ));
-        return out;
-    }
     let mut pairs: Vec<(String, &str)> = Vec::new();
     if s.tabs().len() > 1 {
         pairs.push(("] [".into(), "tab"));
@@ -500,6 +490,18 @@ fn mode_line(s: &Sidebar, look: &Look) -> Spans {
     pairs.push(("c".into(), "hide"));
     hints(&mut out, look, &pairs);
     out
+}
+
+/// A problem for the line above the mode line, cut to fit. The sidebar owns the
+/// screen, so a problem is never printed over it, and it never takes the key
+/// hints' place.
+fn problem_line(s: &Sidebar, look: &Look) -> Option<Spans> {
+    s.status().map(|p| {
+        vec![Span::styled(
+            format!("{} {p}", look.icons.state(State::Error)),
+            look.state(State::Error),
+        )]
+    })
 }
 
 /// Draw the sidebar into `buf`.
@@ -565,7 +567,8 @@ pub fn render_context(s: &Sidebar, look: &Look, area: Rect, buf: &mut Buffer) {
             },
         ),
     };
-    let rows = h - 3;
+    let problem = problem_line(s, look);
+    let rows = h - 3 - usize::from(problem.is_some());
     let body_rows = rows.saturating_sub(head.len());
     let skip = s.scroll().min(body.len().saturating_sub(body_rows));
     let lines: Vec<Spans> = head
@@ -574,6 +577,9 @@ pub fn render_context(s: &Sidebar, look: &Look, area: Rect, buf: &mut Buffer) {
         .collect();
     for y in 0..rows {
         put(1 + y, lines.get(y).cloned().unwrap_or_default(), buf);
+    }
+    if let Some(p) = problem {
+        put(h - 3, p, buf);
     }
     put(h - 2, mode_line(s, look), buf);
     let bottom = format!("╰{}╯", "─".repeat(w - 2));

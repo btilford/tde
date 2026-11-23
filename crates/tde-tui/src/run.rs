@@ -390,8 +390,12 @@ pub fn run_context(
                 reloaded = Instant::now();
             } else if reloaded.elapsed() >= RELOAD {
                 // Panes change what they run and new ones appear: re-read them too.
-                show(&mut sidebar, feed, shown.as_ref(), follow);
+                // A fresh snapshot also clears a problem that has gone away.
+                show(&mut sidebar, feed, shown.as_ref(), true);
                 reloaded = Instant::now();
+            } else {
+                // A focus read that failed, or recovered, shows on this tick.
+                sidebar.set_status(feed.status());
             }
         }
     })();

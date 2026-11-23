@@ -255,28 +255,77 @@ fn targets_resolve_by_id_or_name_and_panes_key_by_host_and_event_log_key() {
 }
 
 #[test]
-fn a_problem_shows_in_the_status_line_and_clears() {
+fn a_problem_shows_above_the_hints_and_clears() {
     let mut s = sidebar_on(&refactor_pane());
-    s.set_status(Some("tmux: no server running".to_owned()));
+    let long = "tmux: no server running on the socket it was started with, again";
+    s.set_status(Some(long.to_owned()));
     let out = draw(&s, 42, 20);
-    let last = out.lines().rev().nth(1).expect("mode line");
-    assert!(last.contains("tmux: no server running"), "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    let mode = lines[lines.len() - 2];
+    let above = lines[lines.len() - 3];
+    assert!(above.contains("tmux: no server running"), "{out}");
+    assert!(above.width() <= 42, "cut to fit: {above}");
     assert!(
-        !last.contains("hide"),
-        "the problem replaces the hints: {last}"
+        mode.contains("] [ tab") && mode.contains("c hide"),
+        "the hints stay: {out}"
     );
     s.set_status(None);
     let out = draw(&s, 42, 20);
+    assert!(!out.contains("no server running"), "{out}");
     assert!(
         out.lines()
             .rev()
             .nth(1)
             .expect("mode line")
-            .contains("c hide"),
-        "{out}"
+            .contains("c hide")
     );
     s.key(Key::Char('c'));
     assert!(s.closed(), "c hides");
+}
+
+/// A feed whose focus read fails until it recovers.
+struct Flaky {
+    graph: Graph,
+    work: FakeWork,
+    failing: bool,
+}
+
+impl crate::run::Feed for Flaky {
+    fn focus(&mut self) -> Option<ItemId> {
+        None
+    }
+    fn snapshot(&mut self) -> Option<Graph> {
+        Some(self.graph.clone())
+    }
+    fn reload(&mut self) {}
+    fn source(&self) -> &dyn WorkItemSource {
+        &self.work
+    }
+    fn todos(&self, _: &PaneKey) -> Vec<Check> {
+        Vec::new()
+    }
+    fn now(&self) -> i64 {
+        FAKE_NOW
+    }
+    fn status(&self) -> Option<String> {
+        self.failing.then(|| "tmux: lost the client".to_owned())
+    }
+}
+
+#[test]
+fn a_fresh_show_takes_the_feeds_status_and_clears_it() {
+    let g = graph();
+    let mut feed = Flaky {
+        work: FakeWork::new(&g),
+        graph: g.clone(),
+        failing: true,
+    };
+    let mut s = Sidebar::new(g, FAKE_NOW);
+    crate::run::show(&mut s, &mut feed, Some(&refactor_pane()), true);
+    assert_eq!(s.status(), Some("tmux: lost the client"));
+    feed.failing = false;
+    crate::run::show(&mut s, &mut feed, Some(&refactor_pane()), true);
+    assert_eq!(s.status(), None);
 }
 
 #[test]
