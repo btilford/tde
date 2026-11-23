@@ -1,13 +1,21 @@
 //! Where worktrees go: the `worktree.path` template (decision 9).
 //!
-//! A template is a path with placeholders: `{feature}`, `{repo}`, `{branch}` and
-//! `{host}`. The default, `~/worktrees/{feature}/{repo}`, makes a feature one
+//! A template is a path with placeholders: `{feature}`, `{repo}`, `{branch}`,
+//! `{host}` and `{ticket}`. The default, `~/worktrees/{feature}/{repo}`, makes a feature one
 //! directory with one worktree per repo inside it. A leading `~` is the home
 //! directory. Unknown placeholders and unbalanced braces are config errors.
 //!
 //! [`PathTemplate::capture`] runs the template backwards: given a path, it recovers
 //! the values that rendered it, which is how `tde worktree adopt` names the feature
-//! of a worktree that already exists.
+//! of a worktree that already exists, and how a pane's ticket id is inferred from its
+//! worktree path (`{ticket}`).
+//!
+//! Capture takes the shortest value for each placeholder first, so a `{ticket}` that
+//! shares a directory name with another placeholder should come last in it
+//! (`{repo}-{ticket}`), or stand alone: ids often contain `-` themselves.
+//!
+//! `worktree.branch` is the same kind of template for the branch name
+//! ([`BranchTemplate`]); its result goes through [`crate::names::sanitize_branch`].
 
 use std::borrow::Cow;
 use std::fmt;
@@ -22,8 +30,14 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[serde(default, deny_unknown_fields)]
 pub struct WorktreeConfig {
     /// Where a feature's worktrees go. Placeholders: `{feature}`, `{repo}`,
-    /// `{branch}`, `{host}`. Default `~/worktrees/{feature}/{repo}`.
+    /// `{branch}`, `{host}`, `{ticket}`. Default `~/worktrees/{feature}/{repo}`.
     pub path: PathTemplate,
+    /// The branch a new worktree gets, for example `feat/{ticket}`. Same
+    /// placeholders as `path`; the result is made a valid branch name. Unset: no
+    /// template, so ticket ids are inferred from branches by `tickets.id_patterns`
+    /// only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<BranchTemplate>,
 }
 
 /// The default path template.
@@ -40,10 +54,18 @@ pub enum Var {
     Branch,
     /// `{host}`.
     Host,
+    /// `{ticket}`: a ticket id ([`crate::names::TicketId`]).
+    Ticket,
 }
 
 impl Var {
-    const ALL: [Self; 4] = [Self::Feature, Self::Repo, Self::Branch, Self::Host];
+    const ALL: [Self; 5] = [
+        Self::Feature,
+        Self::Repo,
+        Self::Branch,
+        Self::Host,
+        Self::Ticket,
+    ];
 
     fn name(self) -> &'static str {
         match self {
@@ -51,6 +73,7 @@ impl Var {
             Self::Repo => "repo",
             Self::Branch => "branch",
             Self::Host => "host",
+            Self::Ticket => "ticket",
         }
     }
 }
@@ -79,6 +102,8 @@ pub struct Vars<'a> {
     pub branch: &'a str,
     /// The host.
     pub host: &'a str,
+    /// The ticket id. Only a template with `{ticket}` needs it.
+    pub ticket: &'a str,
 }
 
 impl Vars<'_> {
@@ -88,6 +113,7 @@ impl Vars<'_> {
             Var::Repo => self.repo,
             Var::Branch => self.branch,
             Var::Host => self.host,
+            Var::Ticket => self.ticket,
         }
     }
 }
@@ -104,6 +130,8 @@ pub struct Captured {
     pub branch: Option<String>,
     /// `{host}`.
     pub host: Option<String>,
+    /// `{ticket}`, unchecked: pass it through [`crate::names::TicketId`].
+    pub ticket: Option<String>,
 }
 
 impl Captured {
@@ -113,6 +141,7 @@ impl Captured {
             Var::Repo => &mut self.repo,
             Var::Branch => &mut self.branch,
             Var::Host => &mut self.host,
+            Var::Ticket => &mut self.ticket,
         }
     }
 }
@@ -122,7 +151,7 @@ impl Captured {
 pub enum TemplateError {
     /// `{name}` where name is not a known placeholder.
     #[error(
-        "unknown placeholder `{{{0}}}` in `{1}`: expected {{feature}}, {{repo}}, {{branch}} or {{host}}"
+        "unknown placeholder `{{{0}}}` in `{1}`: expected {{feature}}, {{repo}}, {{branch}}, {{host}} or {{ticket}}"
     )]
     Unknown(String, String),
     /// A `{` with no `}`, or a `}` with no `{`.
@@ -257,19 +286,7 @@ impl PathTemplate {
     /// A value with nothing usable in it (empty, `.`, `..`, only punctuation) is an
     /// error: it would leave the template's root.
     pub fn render(&self, vars: &Vars<'_>, home: &Path) -> Result<PathBuf, TemplateError> {
-        let mut out = String::new();
-        for s in &self.segs {
-            match s {
-                Seg::Lit(l) => out.push_str(l),
-                Seg::Var(v) => {
-                    let raw = vars.get(*v);
-                    let c = path_component(raw)
-                        .ok_or_else(|| TemplateError::BadValue(v.name(), raw.to_owned()))?;
-                    out.push_str(&c);
-                }
-            }
-        }
-        Ok(expand_home(&out, home))
+        Ok(expand_home(&self.render_text(vars)?, home))
     }
 
     /// The values that render `path`, or `None` when the template cannot produce it.
@@ -286,6 +303,115 @@ impl PathTemplate {
         let path = path.to_str()?;
         let mut caps = Captured::default();
         capture(&segs, path, &mut caps).then_some(caps)
+    }
+
+    /// Whether the template uses `{ticket}`.
+    pub fn has_ticket(&self) -> bool {
+        self.segs.contains(&Seg::Var(Var::Ticket))
+    }
+
+    /// The template rendered as plain text, no `~` expansion: each value becomes one
+    /// [`path_component`], as in [`PathTemplate::render`].
+    fn render_text(&self, vars: &Vars<'_>) -> Result<String, TemplateError> {
+        let mut out = String::new();
+        for s in &self.segs {
+            match s {
+                Seg::Lit(l) => out.push_str(l),
+                Seg::Var(v) => {
+                    let raw = vars.get(*v);
+                    let c = path_component(raw)
+                        .ok_or_else(|| TemplateError::BadValue(v.name(), raw.to_owned()))?;
+                    out.push_str(&c);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// [`PathTemplate::capture`] of plain text, no `~` expansion.
+    fn capture_text(&self, text: &str) -> Option<Captured> {
+        let mut caps = Captured::default();
+        capture(&self.segs, text, &mut caps).then_some(caps)
+    }
+}
+
+/// The `worktree.branch` template: placeholders as in [`PathTemplate`], rendered into
+/// a branch name. Each value is one [`path_component`] (so `{ticket}` is the id
+/// unchanged), and the whole goes through [`crate::names::sanitize_branch`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchTemplate(PathTemplate);
+
+impl FromStr for BranchTemplate {
+    type Err = TemplateError;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        raw.parse().map(Self)
+    }
+}
+
+impl fmt::Display for BranchTemplate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// A branch template that rendered no valid branch.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BranchTemplateError {
+    /// A value with nothing usable in it.
+    #[error(transparent)]
+    Value(#[from] TemplateError),
+    /// Nothing usable was left as a branch name.
+    #[error(transparent)]
+    Branch(#[from] crate::names::BranchError),
+}
+
+impl BranchTemplate {
+    /// The template as written.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// Whether the template uses `{ticket}`.
+    pub fn has_ticket(&self) -> bool {
+        self.0.has_ticket()
+    }
+
+    /// The branch for `vars`, made valid by [`crate::names::sanitize_branch`].
+    pub fn render(&self, vars: &Vars<'_>) -> Result<String, BranchTemplateError> {
+        let text = self.0.render_text(vars)?;
+        Ok(crate::names::sanitize_branch(&text)?)
+    }
+
+    /// The values that render `branch`, or `None` when the template cannot produce it.
+    pub fn capture(&self, branch: &str) -> Option<Captured> {
+        self.0.capture_text(branch)
+    }
+}
+
+impl Serialize for BranchTemplate {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for BranchTemplate {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        PathTemplate::deserialize(deserializer).map(Self)
+    }
+}
+
+impl JsonSchema for BranchTemplate {
+    fn schema_name() -> Cow<'static, str> {
+        "BranchTemplate".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "A branch name with the placeholders {feature}, {repo}, {branch}, {host} and {ticket}, for example feat/{ticket}. The result is made a valid branch name.",
+            "type": "string",
+            "minLength": 1
+        })
     }
 }
 
@@ -344,7 +470,7 @@ impl JsonSchema for PathTemplate {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A path with the placeholders {feature}, {repo}, {branch} and {host}. A leading ~ is the home directory.",
+            "description": "A path with the placeholders {feature}, {repo}, {branch}, {host} and {ticket}. A leading ~ is the home directory.",
             "type": "string",
             "minLength": 1,
             "default": DEFAULT_PATH_TEMPLATE
@@ -368,6 +494,7 @@ mod tests {
             repo: "api",
             branch: "feat/api-refactor",
             host: "my-host",
+            ticket: "ABC-123",
         }
     }
 
@@ -628,22 +755,71 @@ mod tests {
         assert_eq!(d.capture(Path::new(&long), home), None);
     }
 
+    /// Every valid ticket id round-trips through `{ticket}` in a path template and
+    /// in a branch template, including the longest ids and ids ending in `_`.
     #[test]
-    fn a_ticket_placeholder_value_round_trips_through_render_and_capture() {
-        // `{ticket}` itself arrives with ticket-sources; a ticket id is a value for
-        // any placeholder, so the property holds today through `{feature}`.
-        let d = PathTemplate::default();
+    fn a_ticket_placeholder_round_trips_through_render_and_capture() {
         let home = Path::new(HOME);
-        for id in ["ABC-123", "proj_9.v2", "7"] {
+        let path = t("~/wt/{ticket}/{repo}");
+        let branch: BranchTemplate = "feat/{ticket}".parse().expect("valid");
+        assert!(path.has_ticket() && branch.has_ticket());
+        assert!(!PathTemplate::default().has_ticket());
+        let longest = "A".repeat(crate::names::TICKET_ID_MAX);
+        let mut ids = vec![
+            "ABC-123",
+            "proj_9.v2",
+            "7",
+            "x_",
+            "a.-b",
+            "a.lockb",
+            longest.as_str(),
+        ];
+        let edge = format!("{}.9", "b".repeat(crate::names::TICKET_ID_MAX - 2));
+        ids.push(&edge);
+        for id in ids {
             let ticket = crate::names::TicketId::new(id).expect("valid");
             let vars = Vars {
-                feature: ticket.as_str(),
+                ticket: ticket.as_str(),
                 ..vars()
             };
-            let path = d.render(&vars, home).expect("render");
-            let caps = d.capture(&path, home).expect("capture");
-            assert_eq!(caps.feature.as_deref(), Some(id));
+            let p = path.render(&vars, home).expect("render");
+            let caps = path.capture(&p, home).expect("capture");
+            assert_eq!(caps.ticket.as_deref(), Some(id), "path {id:?}");
+            assert_eq!(caps.repo.as_deref(), Some("api"));
+            // Sharing a directory name with a `-` separator is ambiguous when the
+            // id has a `-` itself: `{ticket}` alone, or last, captures it whole.
+            let shared = t("~/wt/{repo}-{ticket}");
+            let p = shared.render(&vars, home).expect("render");
+            let caps = shared.capture(&p, home).expect("capture");
+            assert_eq!(caps.ticket.as_deref(), Some(id), "shared {id:?}");
+            let b = branch.render(&vars).expect("branch");
+            assert_eq!(b, format!("feat/{id}"));
+            let caps = branch.capture(&b).expect("capture branch");
+            assert_eq!(caps.ticket.as_deref(), Some(id), "branch {id:?}");
         }
+    }
+
+    #[test]
+    fn a_branch_template_is_sanitized_and_captures_only_its_shape() {
+        let b: BranchTemplate = "feat/{feature}".parse().expect("valid");
+        let got = b
+            .render(&Vars {
+                feature: "my thing",
+                ..vars()
+            })
+            .expect("rendered");
+        assert_eq!(got, "feat/my-thing");
+        assert!(crate::names::branch_name(&got).is_ok());
+        assert!(b.capture("fix/x").is_none());
+        assert!(b.capture("feat/a/b").is_none(), "one component per value");
+        assert!(matches!(
+            b.render(&Vars {
+                feature: "..",
+                ..vars()
+            }),
+            Err(BranchTemplateError::Value(_))
+        ));
+        assert!("feat/{nope}".parse::<BranchTemplate>().is_err());
     }
 
     fn err_text() -> String {

@@ -33,7 +33,7 @@ use crate::config::{Config, ConfigError, parse_strict};
 
 /// Dotted paths of the named-entry lists, such as `"mux.layouts"`. Add a field's
 /// path here when its type is a list of entries that each carry a `name`.
-pub const NAMED_LISTS: &[&str] = &["lenses", "groups"];
+pub const NAMED_LISTS: &[&str] = &["lenses", "groups", "tickets.sources"];
 
 /// The name of the drop-in directory, beside `config.yaml`.
 pub const DROP_IN_DIR: &str = "config.d";

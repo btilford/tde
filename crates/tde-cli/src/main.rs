@@ -8,6 +8,7 @@ mod conversation;
 mod hook;
 mod setup;
 mod shell;
+mod ticket;
 mod worktree;
 
 use std::collections::HashSet;
@@ -87,6 +88,10 @@ enum Command {
     /// resume in a new pane, and the metadata cache.
     #[command(subcommand)]
     Conversation(conversation::ConversationCommand),
+    /// Tickets from the configured source commands: the format's schema, and one
+    /// ticket printed.
+    #[command(subcommand)]
+    Ticket(ticket::TicketCommand),
 }
 
 #[derive(Debug, Args)]
@@ -423,6 +428,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Worktree(ref cmd) => worktree::run(cmd, &config_path()?),
         Command::Context(ref args) => context::run(&config_path()?, args),
         Command::Conversation(ref cmd) => conversation::run(cmd, &config_path()?),
+        Command::Ticket(ticket::TicketCommand::Schema) => {
+            ticket::run(&ticket::TicketCommand::Schema, Path::new(""))
+        }
+        Command::Ticket(ref cmd) => ticket::run(cmd, &config_path()?),
         Command::Config(ConfigCommand::Check) => {
             let path = config_path()?;
             Config::load_from(&path)?;

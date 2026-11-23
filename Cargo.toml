@@ -39,6 +39,7 @@ rusqlite = { version = "=0.43.0", features = ["bundled"] }
 ratatui = "=0.30.2"
 unicode-normalization = "=0.1.26"
 unicode-width = "=0.2.3"
+regex = "=1.13.2"
 schemars = "=1.2.3"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde-saphyr = "=2.2.0"

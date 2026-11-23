@@ -363,3 +363,88 @@ fn a_plain_shell_says_so_in_the_empty_state() {
     assert!(out.contains("This pane is a plain shell in"), "{out}");
     assert!(out.contains("c hide"), "{out}");
 }
+
+/// A source that remembers the locus it was asked with and answers with a ticket.
+struct TicketAt {
+    seen: std::cell::RefCell<Option<Locus>>,
+    stale: Option<String>,
+}
+
+const TICKET: &str = r#"{
+  "id": "DEMO-7",
+  "title": "Paint the bikeshed",
+  "status": "in-progress",
+  "fields": [
+    {"name": "points", "type": "int", "position": 1, "label": "Points", "value": 3},
+    {"name": "colour", "type": "enum", "position": 0, "label": "Colour", "value": "green", "options": ["green", "blue"]}
+  ],
+  "relationships": {"blocked_by": [{"id": "DEMO-3", "title": "Buy paint", "status": "done"}]},
+  "comments": [{"author": "lee", "time": "2026-01-02T09:30:00Z", "body": "Green?"}],
+  "activity": [{"time": "2026-01-01", "actor": "sam", "text": "started"}]
+}"#;
+
+impl WorkItemSource for TicketAt {
+    fn lookup(&self, _: &Anchor) -> Option<WorkItem> {
+        None
+    }
+
+    fn locate(&self, _: &[Anchor], locus: &Locus) -> Option<WorkItem> {
+        *self.seen.borrow_mut() = Some(locus.clone());
+        let mut t: tde_core::ticket::Ticket = serde_json::from_str(TICKET).expect("ticket");
+        t.fields.sort_by_key(|f| f.position);
+        let mut w = t.to_work_item();
+        w.origin = Some("from branch".into());
+        w.stale.clone_from(&self.stale);
+        Some(w)
+    }
+}
+
+#[test]
+fn a_ticket_source_gets_the_worktrees_branch_and_path() {
+    let g = graph();
+    let src = TicketAt {
+        seen: std::cell::RefCell::new(None),
+        stale: None,
+    };
+    let mut s = Sidebar::new(g, FAKE_NOW);
+    s.show(Some(&refactor_pane()), &src, &todos);
+    let seen = src.seen.borrow().clone().expect("asked");
+    assert!(seen.worktree.is_some(), "{seen:?}");
+    assert!(seen.branch.is_some(), "{seen:?}");
+    let text = draw(&s, 42, 40);
+    for want in [
+        "DEMO-7 · from branch",
+        "Colour",
+        "green",
+        "Points",
+        "blocked by DEMO-3 Buy paint",
+        "COMMENTS",
+        "lee · 2026-01-02",
+        "ACTIVITY",
+        "r refresh",
+    ] {
+        assert!(text.contains(want), "{want:?} missing:\n{text}");
+    }
+    let colour = text.find("Colour").expect("colour");
+    assert!(
+        colour < text.find("Points").expect("points"),
+        "position order"
+    );
+    assert!(!text.contains("stale"));
+}
+
+#[test]
+fn a_stale_copy_is_marked_and_r_asks_for_a_refresh() {
+    let src = TicketAt {
+        seen: std::cell::RefCell::new(None),
+        stale: Some("notes: no answer after 10s, killed".into()),
+    };
+    let mut s = Sidebar::new(graph(), FAKE_NOW);
+    s.show(Some(&refactor_pane()), &src, &todos);
+    let text = draw(&s, 42, 40);
+    assert!(text.contains("stale notes: no answer"), "{text}");
+    assert!(!s.take_refresh());
+    s.key(Key::Char('r'));
+    assert!(s.take_refresh());
+    assert!(!s.take_refresh(), "taken once");
+}

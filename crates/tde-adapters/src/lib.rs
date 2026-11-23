@@ -15,6 +15,7 @@
 //!   metadata cache, and folding a running agent into its conversation.
 //! - [`fake::Fake`]: the mockup data, for tests, demos and the benchmark.
 //! - [`setup`]: `tde setup <agent>`, merging status hooks into agents' configs.
+//! - [`tickets`]: ticket source commands and the sidebar's ticket source.
 
 pub mod conversations;
 pub mod fake;
@@ -23,6 +24,7 @@ pub mod host;
 pub mod mux;
 pub mod runner;
 pub mod setup;
+pub mod tickets;
 
 use thiserror::Error;
 

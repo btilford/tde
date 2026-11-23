@@ -96,6 +96,11 @@
       },
       "type": "object"
     },
+    "BranchTemplate": {
+      "description": "A branch name with the placeholders {feature}, {repo}, {branch}, {host} and {ticket}, for example feat/{ticket}. The result is made a valid branch name.",
+      "minLength": 1,
+      "type": "string"
+    },
     "Color": {
       "anyOf": [
         {
@@ -265,6 +270,11 @@
           "type": "string"
         }
       ]
+    },
+    "IdPattern": {
+      "description": "A regex with a named id group, for example (?P<id>[A-Z]+-\\d+).",
+      "format": "regex",
+      "type": "string"
     },
     "KeyPreset": {
       "description": "The keymap a surface starts from.",
@@ -464,7 +474,7 @@
     },
     "PathTemplate": {
       "default": "~/worktrees/{feature}/{repo}",
-      "description": "A path with the placeholders {feature}, {repo}, {branch} and {host}. A leading ~ is the home directory.",
+      "description": "A path with the placeholders {feature}, {repo}, {branch}, {host} and {ticket}. A leading ~ is the home directory.",
       "minLength": 1,
       "type": "string"
     },
@@ -516,6 +526,61 @@
           "type": "string"
         }
       ]
+    },
+    "SourceConfig": {
+      "additionalProperties": false,
+      "description": "One ticket source: a command run with the id, argv only, no shell.",
+      "properties": {
+        "args": {
+          "description": "Arguments before the id. An argument that is exactly `{id}` is replaced by\nthe id; with none, the id is appended as the last argument. `{id}` inside a\nlonger argument is a config error.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cache_ttl": {
+          "$ref": "#/$defs/Span",
+          "default": "5m",
+          "description": "How long a fetched ticket is reused, for example `5m` (the default), `30s`."
+        },
+        "command": {
+          "description": "The program, a path or a name on `PATH`. A leading `~` is the home directory,\na relative path is relative to the config file's directory.",
+          "type": "string"
+        },
+        "hide": {
+          "description": "Keys to drop before validation, after `map`: a top-level key, or\n`fields.NAME` for one custom field.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "map": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Rename the source's top-level keys onto core ones: `{summary: title}`.",
+          "type": "object"
+        },
+        "name": {
+          "description": "The source's name, unique: `tde ticket show --source NAME`.",
+          "type": "string"
+        },
+        "timeout": {
+          "$ref": "#/$defs/Span",
+          "default": "10s",
+          "description": "How long the command may run before it is killed, for example `10s` (the\ndefault)."
+        }
+      },
+      "required": [
+        "name",
+        "command"
+      ],
+      "type": "object"
+    },
+    "Span": {
+      "description": "A duration: a number and ms, s, m or h, like 10s or 5m.",
+      "pattern": "^[0-9]+(ms|s|m|h)$",
+      "type": "string"
     },
     "StatusColors": {
       "additionalProperties": false,
@@ -664,6 +729,27 @@
       },
       "type": "object"
     },
+    "TicketsConfig": {
+      "additionalProperties": false,
+      "description": "The `tickets:` section of the config.",
+      "properties": {
+        "id_patterns": {
+          "description": "Regexes with a named `id` group, tried in order on a branch the\n`worktree.branch` template did not produce, for example `(?P<id>[A-Z]+-\\d+)`.",
+          "items": {
+            "$ref": "#/$defs/IdPattern"
+          },
+          "type": "array"
+        },
+        "sources": {
+          "description": "Commands that print a ticket as JSON, tried in order for an id.",
+          "items": {
+            "$ref": "#/$defs/SourceConfig"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "ViewLayout": {
       "description": "How a view lays out its results.",
       "oneOf": [
@@ -733,10 +819,21 @@
       "additionalProperties": false,
       "description": "The `worktree:` section of the config.",
       "properties": {
+        "branch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BranchTemplate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The branch a new worktree gets, for example `feat/{ticket}`. Same\nplaceholders as `path`; the result is made a valid branch name. Unset: no\ntemplate, so ticket ids are inferred from branches by `tickets.id_patterns`\nonly."
+        },
         "path": {
           "$ref": "#/$defs/PathTemplate",
           "default": "~/worktrees/{feature}/{repo}",
-          "description": "Where a feature's worktrees go. Placeholders: `{feature}`, `{repo}`,\n`{branch}`, `{host}`. Default `~/worktrees/{feature}/{repo}`."
+          "description": "Where a feature's worktrees go. Placeholders: `{feature}`, `{repo}`,\n`{branch}`, `{host}`, `{ticket}`. Default `~/worktrees/{feature}/{repo}`."
         }
       },
       "type": "object"
@@ -800,6 +897,11 @@
         "text": {}
       },
       "description": "Semantic color tokens. Unset tokens keep the 16-ANSI-color default."
+    },
+    "tickets": {
+      "$ref": "#/$defs/TicketsConfig",
+      "default": {},
+      "description": "Ticket sources: commands that print a ticket as JSON, and the patterns that\nfind a ticket id in a branch name."
     },
     "views": {
       "additionalProperties": {

@@ -167,14 +167,21 @@ rex.action({
 ## Worktrees
 
 `worktree.path` says where a feature's worktrees go. Placeholders: `{feature}`,
-`{repo}`, `{branch}` and `{host}`; a leading `~` is the home directory. Each value
+`{repo}`, `{branch}`, `{host}` and `{ticket}`; a leading `~` is the home directory. Each value
 becomes one directory name, so the branch `feat/x` renders as `feat-x`. Values are
 cleaned, never trusted: see [Names](#names-what-is-rewritten-and-what-is-rejected).
 
 ```yaml
 worktree:
   path: ~/worktrees/{feature}/{repo}   # the default
+  branch: feat/{ticket}                # optional: the branch a new worktree gets
 ```
+
+`worktree.branch` takes the same placeholders and is made a valid branch name (see
+below). Both templates are also read backwards: a worktree made from a ticket maps
+back to it through `{ticket}` (see [Tickets](#tickets)). Give `{ticket}` a directory
+name of its own, or put it last in one (`{repo}-{ticket}`): ids often contain `-`, and
+a value is matched shortest first.
 
 With the default, a feature that spans several repos is one directory with one
 worktree per repo inside it. An unknown placeholder is a config error. The commands
@@ -190,7 +197,7 @@ rule, and its own answer to bad input.
 | A placeholder value in `worktree.path` | Letters and digits (any script, NFC-normalized), `.`, `_` and `-` are kept. Everything else (whitespace, control characters, `/`, `\`, `~`, `:`, `*?[]`, quotes, `$`, backtick) becomes `-`. Runs of `-` collapse; leading and trailing `-` and `.` are trimmed; at most 64 bytes. | **Rewritten**. Rejected, naming the placeholder and the raw value, only when nothing is left (empty, `.`, `..`, all punctuation). |
 | A branch built from a template | Git's `check-ref-format --branch` rules: no `..`, `@{`, `~^:?*[\`, spaces or control characters; no leading `-` or `.`; no trailing `/`, `.` or `.lock`; no empty component; not `@` or `HEAD`. `/` stays a separator. Stricter than git: Unicode whitespace (NBSP, U+2003) and C1 controls (U+0085) are refused too, because they are invisible. | **Rewritten** (bad characters become `-`, bad component edges are trimmed). |
 | A branch given with `--branch` | The same rules. | **Rejected** with git's reason, never rewritten. |
-| A ticket id | `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. | **Rejected**, whether it came from a source command, a regex capture, a template capture or the CLI. |
+| A ticket id | ASCII letters, digits, `.`, `_` and `-`; starts with a letter or digit; does not end with `-`, `.` or `.lock`; no `--` or `..`; at most 64 bytes. | **Rejected**, whether it came from a source command, a regex capture, a template capture or the CLI. |
 
 `tde worktree adopt` reads a feature back out of a path with the template run
 backwards. A directory name that the rule above would not have produced (a space, a
@@ -200,9 +207,69 @@ the branch name, then to the directory name, both cleaned the same way
 are untouched: a record keeps the path it was made with, and `worktree ls` shows it
 as it is.
 
-A ticket id that is longer than 64 bytes, or ends in `-` or `.`, is a valid id but not
-a path component that survives unchanged, so it does not round-trip through
-`worktree.path`.
+The ticket id rule is the intersection of the other two: every valid id is a path
+component and a branch component that survives unchanged, so `{ticket}` round-trips
+through `worktree.path` and `worktree.branch` for every id.
+
+## Tickets
+
+tde has no built-in tracker. A ticket source is a command that prints one ticket as
+JSON; any tracker plugs in through one. The format is published as JSON Schema by
+`tde ticket schema`, and a reference source that reads markdown notes is in
+[`examples/ticket-sources/`](../examples/ticket-sources/README.md).
+
+```yaml
+tickets:
+  sources:
+    - name: notes                 # unique; `tde ticket show --source notes`
+      command: ~/bin/md-ticket    # a name on PATH, or a path (~ and relative work)
+      args: [/path/to/notes]      # the id is appended as one more argument
+      cache_ttl: 5m               # default 5m
+      timeout: 10s                # default 10s; the command is killed after it
+      map: {summary: title}       # rename the source's keys onto core ones
+      hide: [internal, fields.x]  # drop keys (or one custom field) before checking
+  id_patterns:                    # find an id in a branch tde did not name
+    - '(?P<id>[A-Z]+-\d+)'
+```
+
+- **Argv only.** The command runs with no shell; the ticket id is one argument. An
+  argument that is exactly `{id}` receives the id in its place; `{id}` inside a longer
+  argument is a config error.
+- **Read-only.** The contract has no write operation; tde never changes a ticket.
+- **Checked on read.** A non-zero exit, bad JSON or a ticket that does not match the
+  schema (an unknown key, an unknown field type, an enum value outside its
+  `options`) is reported and the next source is tried.
+- **Run on focus, cached.** A source runs when a ticket first comes into focus, in the
+  background, never per tick. The answer is reused for `cache_ttl`; `r` in the
+  sidebar fetches it again. When a later run fails or times out, the last good copy
+  stays on screen marked stale.
+
+The format: `id` (required), `title`, `status`, `type`, `priority`, `assignee`,
+`description` (markdown), `acceptance` (strings or `{text, done}`), `relationships`
+(`parent`, `children`, `blocks`, `blocked_by`, `depends_on`, `related`; each
+`{id, title?, status?}`), `links` (`{url, label?, kind?}` with kind `mr`, `pr`, `doc`
+or `url`), `comments` (`{author, time, body}`), `activity` (`{time, actor, text}`)
+and `fields`, custom fields shown in `position` order:
+
+```json
+{"name": "colour", "type": "enum", "position": 1, "label": "Colour",
+ "value": "green", "options": ["green", "blue"], "group": "paint"}
+```
+
+`type` is one of `int`, `string`, `markdown`, `date` (ISO 8601), `url`, `list` (of
+strings) or `enum` (its `value` must be one of `options`). `group` is carried for the
+Ticket tab's layout and not used yet.
+
+### Which ticket a pane shows
+
+With no id given, tde finds one for a pane in this order:
+
+1. an explicit argument (`--ticket ID`, `tde ticket show ID`), never stored;
+2. the stored link of the pane's worktree record (`tde worktree` records);
+3. the branch: `worktree.branch` run backwards, then each of `tickets.id_patterns`;
+4. the worktree directory: `worktree.path` run backwards.
+
+The sidebar shows where the id came from (`from branch`, `from worktree`).
 
 ## Editor support (JSON Schema)
 

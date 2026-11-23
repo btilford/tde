@@ -1,0 +1,12 @@
+# A config that uses the example source, for trying it from the repo root:
+#
+#   tde --config examples/ticket-sources/config.yaml ticket show DEMO-7
+#
+# `command` is relative to this file; `args` are passed as they are, so the notes
+# path is relative to the directory tde runs in (the repo root here).
+tickets:
+  sources:
+    - name: notes
+      command: ./md-ticket
+      args: [examples/ticket-sources/notes]
+  id_patterns: ['(?P<id>[A-Z]+-\d+)']

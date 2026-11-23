@@ -6,10 +6,14 @@
 //! through the pane, its session or its worktree ([`Anchor`]), in that order, and
 //! shows whatever the source has: a tab or a section with no data is not drawn.
 //!
-//! Only the fake adapter implements a source today. The vault and markdown sources
-//! come with their own story (tde-ticket-sources).
+//! Two sources exist: the fake adapter's, and the ticket sources of
+//! [`crate::ticket`], which run a configured command and also look a ticket id up
+//! from the pane's branch and worktree ([`Locus`]).
+
+use std::path::PathBuf;
 
 use crate::ItemId;
+use crate::ticket::Ticket;
 
 /// Where a check came from (decision 43a).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -234,6 +238,15 @@ pub struct WorkItem {
     pub notes: Option<String>,
     /// Its links.
     pub links: Vec<Reference>,
+    /// Its ticket id, for a work item from a ticket source.
+    pub id: Option<String>,
+    /// Where the id came from, for example `from branch`.
+    pub origin: Option<String>,
+    /// Why this is an old copy: the last fetch failed or timed out. `None` is fresh.
+    pub stale: Option<String>,
+    /// The ticket it was read from, for the sections only tickets have: custom
+    /// fields, relationships, comments and activity.
+    pub ticket: Option<Box<Ticket>>,
 }
 
 /// What a source looks a work item up by: the focused pane, its session or its
@@ -257,6 +270,15 @@ impl Anchor {
     }
 }
 
+/// Where a pane is, beyond its anchors: what a ticket id can be inferred from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Locus {
+    /// The worktree's directory.
+    pub worktree: Option<PathBuf>,
+    /// The branch checked out there.
+    pub branch: Option<String>,
+}
+
 /// Reads work items for the sidebar. tde never writes through it.
 pub trait WorkItemSource {
     /// The work item linked to `anchor`, if any.
@@ -265,6 +287,21 @@ pub trait WorkItemSource {
     /// The first work item of `anchors`, tried in order (pane, session, worktree).
     fn find(&self, anchors: &[Anchor]) -> Option<WorkItem> {
         anchors.iter().find_map(|a| self.lookup(a))
+    }
+
+    /// The work item for a pane with `anchors` at `locus`. The default ignores
+    /// `locus`; a ticket source infers an id from it.
+    fn locate(&self, anchors: &[Anchor], _locus: &Locus) -> Option<WorkItem> {
+        self.find(anchors)
+    }
+
+    /// Forget the cached copy of what was located last, and fetch it again (`r`).
+    fn refresh(&self) {}
+
+    /// Whether something arrived since the last call (a fetch that finished in the
+    /// background), so the sidebar should look again. Never blocks.
+    fn changed(&self) -> bool {
+        false
     }
 }
 

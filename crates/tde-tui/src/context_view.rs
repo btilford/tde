@@ -123,6 +123,7 @@ fn ticket(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
         return Vec::new();
     };
     let mut out = vec![title(s)];
+    out.extend(ticket_origin(work, look, w));
     let mut meta = work.meta.clone();
     if s.full()
         && let Some(p) = &work.parent
@@ -140,6 +141,9 @@ fn ticket(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
     for text in [&work.description, &work.notes].into_iter().flatten() {
         out.push(Vec::new());
         out.extend(wrap(text, w).into_iter().map(|l| vec![Span::raw(l)]));
+    }
+    if let Some(t) = &work.ticket {
+        out.extend(ticket_sections(t, look, w));
     }
     let checks = s.all_checks();
     let (done, total) = tally(&checks);
@@ -487,8 +491,110 @@ fn mode_line(s: &Sidebar, look: &Look) -> Spans {
             },
         ));
     }
+    if s.work().is_some_and(|w| w.id.is_some()) {
+        pairs.push(("r".into(), "refresh"));
+    }
     pairs.push(("c".into(), "hide"));
     hints(&mut out, look, &pairs);
+    out
+}
+
+/// The ticket id, where it came from, and a stale marker when the copy is old.
+fn ticket_origin(work: &tde_core::WorkItem, look: &Look, w: usize) -> Vec<Spans> {
+    let mut out = Vec::new();
+    if let Some(id) = &work.id {
+        let mut line = vec![Span::styled(id.clone(), look.state(State::Working))];
+        if let Some(o) = &work.origin {
+            line.push(Span::styled(format!(" · {o}"), look.muted()));
+        }
+        out.push(line);
+    }
+    if let Some(why) = &work.stale {
+        out.push(fit(
+            vec![
+                Span::styled(
+                    format!("{} stale ", look.icons.state(State::Blocked)),
+                    look.state(State::Blocked),
+                ),
+                Span::styled(why.clone(), look.muted()),
+            ],
+            w,
+        ));
+    }
+    out
+}
+
+/// What only a ticket has: custom fields in `position` order, relationships, and
+/// the latest comment and activity.
+fn ticket_sections(t: &tde_core::ticket::Ticket, look: &Look, w: usize) -> Vec<Spans> {
+    let mut out = Vec::new();
+    if !t.fields.is_empty() {
+        out.push(Vec::new());
+        for f in &t.fields {
+            let value = f.value.display();
+            if f.kind == tde_core::ticket::FieldType::Markdown {
+                out.push(vec![Span::styled(f.label.clone(), look.muted())]);
+                out.extend(wrap(&value, w).into_iter().map(|l| vec![Span::raw(l)]));
+            } else {
+                out.push(spread(
+                    vec![Span::styled(f.label.clone(), look.muted())],
+                    vec![Span::raw(value)],
+                    w,
+                ));
+            }
+        }
+    }
+    let r = &t.relationships;
+    if r.lists().iter().any(|(_, l)| !l.is_empty()) {
+        out.push(Vec::new());
+        for (label, list) in r.lists() {
+            for rel in list {
+                let mut left = vec![
+                    Span::styled(format!("{label} "), look.muted()),
+                    Span::raw(rel.id.as_str().to_owned()),
+                ];
+                if let Some(title) = &rel.title {
+                    left.push(Span::raw(format!(" {title}")));
+                }
+                let right = rel
+                    .status
+                    .clone()
+                    .map(|st| vec![Span::styled(st, look.muted())])
+                    .unwrap_or_default();
+                out.push(spread(left, right, w));
+            }
+        }
+    }
+    if let Some(c) = t.comments.last() {
+        out.push(Vec::new());
+        out.push(heading(
+            "COMMENTS",
+            Some(t.comments.len().to_string()),
+            look,
+            w,
+        ));
+        out.push(vec![Span::styled(
+            format!("{} · {}", c.author, c.time.date()),
+            look.muted(),
+        )]);
+        out.extend(wrap(&c.body, w).into_iter().map(|l| vec![Span::raw(l)]));
+    }
+    if let Some(a) = t.activity.last() {
+        out.push(Vec::new());
+        out.push(heading(
+            "ACTIVITY",
+            Some(t.activity.len().to_string()),
+            look,
+            w,
+        ));
+        out.push(fit(
+            vec![
+                Span::styled(format!("{} {} ", a.time.date(), a.actor), look.muted()),
+                Span::raw(a.text.clone()),
+            ],
+            w,
+        ));
+    }
     out
 }
 

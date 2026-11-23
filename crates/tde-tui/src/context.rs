@@ -15,9 +15,11 @@
 //!   ticks that check), and shrink to this worktree's repo for work that spans
 //!   several ([`Sidebar::checks`]).
 
+use std::path::PathBuf;
+
 use tde_core::{
-    Anchor, Check, CheckState, Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, State,
-    WorkItem, WorkItemSource,
+    Anchor, Check, CheckState, Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, Locus,
+    State, WorkItem, WorkItemSource,
 };
 
 use crate::keys::Key;
@@ -303,6 +305,7 @@ pub struct Sidebar {
     scroll: usize,
     quit: bool,
     status: Option<String>,
+    refresh: bool,
 }
 
 impl Sidebar {
@@ -323,6 +326,7 @@ impl Sidebar {
             scroll: 0,
             quit: false,
             status: None,
+            refresh: false,
         }
     }
 
@@ -407,7 +411,19 @@ impl Sidebar {
             session: session.map(|s| s.name.clone()),
         };
         let anchors = id.map(|i| anchors(&self.graph, i)).unwrap_or_default();
-        self.work = source.find(&anchors);
+        // A ticket id can come from the worktree's branch or directory: the
+        // worktree item's, else the pane's own directory.
+        let locus = match worktree.map(|w| &w.detail) {
+            Some(Detail::Worktree { path, branch, .. }) => Locus {
+                worktree: Some(PathBuf::from(path)),
+                branch: branch.clone(),
+            },
+            _ => Locus {
+                worktree: self.place.cwd.as_ref().map(PathBuf::from),
+                branch: None,
+            },
+        };
+        self.work = source.locate(&anchors, &locus);
         let sessions = match self.work.as_ref().and_then(|w| w.item.as_ref()) {
             Some(w) => self
                 .graph
@@ -594,10 +610,17 @@ impl Sidebar {
         self.scroll = 0;
     }
 
+    /// Whether `r` asked for the ticket to be fetched again; clears the request.
+    pub const fn take_refresh(&mut self) -> bool {
+        std::mem::replace(&mut self.refresh, false)
+    }
+
     /// Answer one key: `]` `[` cycle tabs, `A` all worktrees, `j` `k` scroll,
-    /// `c` hide (close: the layout reopens it), also `q` or Esc.
+    /// `r` fetch the ticket again, `c` hide (close: the layout reopens it), also `q`
+    /// or Esc.
     pub fn key(&mut self, key: Key) {
         match key {
+            Key::Char('r') => self.refresh = true,
             Key::Char(']') | Key::Tab => self.cycle(true),
             Key::Char('[') | Key::BackTab => self.cycle(false),
             Key::Char('A') => self.all_repos = !self.all_repos,

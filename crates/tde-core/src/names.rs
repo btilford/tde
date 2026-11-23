@@ -150,8 +150,9 @@ pub fn sanitize_branch(raw: &str) -> Result<String, BranchError> {
     branch_name(&parts.join("/"))
 }
 
-/// The longest ticket id, in bytes.
-pub const TICKET_ID_MAX: usize = 128;
+/// The longest ticket id, in bytes: the longest directory name a path placeholder
+/// renders ([`crate::worktree::PATH_COMPONENT_MAX`]), so an id fits `{ticket}` whole.
+pub const TICKET_ID_MAX: usize = crate::worktree::PATH_COMPONENT_MAX;
 
 /// Why a string is not a ticket id.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -168,11 +169,27 @@ pub enum TicketIdError {
     /// A character outside `[A-Za-z0-9._-]`.
     #[error("ticket id {0:?} may only contain letters, digits, `.`, `_` and `-`")]
     BadChar(String),
+    /// The last character is `-` or `.`.
+    #[error("ticket id {0:?} cannot end with `-` or `.`")]
+    BadEnd(String),
+    /// `--`, which a path placeholder would shorten to `-`.
+    #[error("ticket id {0:?} cannot contain `--`")]
+    DoubleDash(String),
+    /// `..` or a `.lock` ending, which a branch name cannot hold.
+    #[error("ticket id {0:?} cannot contain `..` or end with `.lock`")]
+    NotABranchPart(String),
 }
 
-/// A ticket id, validated: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. No leading `-` or `.`,
-/// no whitespace, no shell or path characters, so it is safe as one argv element and
-/// as part of a path. An invalid id is an error; it is never rewritten.
+/// A ticket id, validated: ASCII letters, digits, `.`, `_` and `-`, at most
+/// [`TICKET_ID_MAX`] (64) bytes, starting with a letter or digit, not ending with `-`
+/// or `.` or `.lock`, and with no `--` or `..`. No whitespace, no shell or path characters, so it is safe
+/// as one argv element and as part of a path. An invalid id is an error; it is never
+/// rewritten.
+///
+/// The length, end and `--` rules make every id a fixed point of
+/// [`crate::worktree::path_component`], and the `..` and `.lock` rules one of
+/// [`sanitize_branch`]: a `{ticket}` placeholder renders the id unchanged in a path or
+/// a branch, and `capture` gives it back.
 ///
 /// Ids from a source command, a regex capture, a template capture or the CLI all go
 /// through this type.
@@ -196,6 +213,15 @@ impl TicketId {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
         {
             return Err(TicketIdError::BadChar(raw.to_owned()));
+        }
+        if raw.ends_with(['-', '.']) {
+            return Err(TicketIdError::BadEnd(raw.to_owned()));
+        }
+        if raw.contains("--") {
+            return Err(TicketIdError::DoubleDash(raw.to_owned()));
+        }
+        if raw.contains("..") || raw.ends_with(".lock") {
+            return Err(TicketIdError::NotABranchPart(raw.to_owned()));
         }
         Ok(Self(raw.to_owned()))
     }
@@ -236,6 +262,22 @@ impl<'de> Deserialize<'de> for TicketId {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let s = String::deserialize(deserializer)?;
         Self::new(&s).map_err(serde::de::Error::custom)
+    }
+}
+
+impl schemars::JsonSchema for TicketId {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "TicketId".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "A ticket id: ASCII letters, digits, `.`, `_` and `-`, starting with a letter or digit, not ending with `-`, `.` or `.lock`, with no `--` or `..`.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": TICKET_ID_MAX,
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_])?$"
+        })
     }
 }
 
@@ -424,7 +466,7 @@ mod tests {
 
     #[test]
     fn ticket_ids_accept_only_the_safe_alphabet() {
-        for ok in ["ABC-123", "a", "1", "PROJ_9.v2", "x-", "A.b-c_d"] {
+        for ok in ["ABC-123", "a", "1", "PROJ_9.v2", "x_", "A.b-c_d", "a.-b"] {
             assert_eq!(TicketId::new(ok).expect(ok).as_str(), ok);
         }
         let longest = "a".repeat(TICKET_ID_MAX);
@@ -447,6 +489,11 @@ mod tests {
             "cafe\u{301}",
             "a\0b",
             "~",
+            "x-",
+            "x.",
+            "a--b",
+            "a..b",
+            "x.lock",
         ];
         for b in bad {
             assert!(TicketId::new(b).is_err(), "{b:?}");
@@ -455,6 +502,15 @@ mod tests {
             TicketId::new(&"a".repeat(300)),
             Err(TicketIdError::TooLong(300))
         );
+        assert_eq!(
+            TicketId::new(&"a".repeat(TICKET_ID_MAX + 1)),
+            Err(TicketIdError::TooLong(TICKET_ID_MAX + 1))
+        );
+        assert!(matches!(TicketId::new("x-"), Err(TicketIdError::BadEnd(_))));
+        assert!(matches!(
+            TicketId::new("a--b"),
+            Err(TicketIdError::DoubleDash(_))
+        ));
         assert_eq!(TicketId::new(""), Err(TicketIdError::Empty));
         assert!(matches!(
             TicketId::new("-rf"),
@@ -472,8 +528,39 @@ mod tests {
 
     #[test]
     fn a_ticket_id_is_a_path_component_up_to_its_cap() {
-        for id in ["ABC-123", "proj_9.v2", "a", "9"] {
+        for id in ["ABC-123", "proj_9.v2", "a", "9", "a.-b", "x_"] {
             assert_eq!(path_component(id).as_deref(), Some(id));
         }
+        let longest = format!("{}9", "A-".repeat(TICKET_ID_MAX / 2 - 1)) + "z";
+        assert_eq!(longest.len(), TICKET_ID_MAX);
+        assert_eq!(path_component(&longest).as_deref(), Some(longest.as_str()));
+    }
+
+    /// Every valid id is unchanged by `path_component` and `sanitize_branch`, over an exhaustive sweep of
+    /// short ids from a small alphabet plus the edge cases.
+    #[test]
+    fn every_valid_ticket_id_is_a_fixed_point_of_path_and_branch_rules() {
+        let alphabet = ['a', 'Z', '0', '.', '_', '-'];
+        let mut ids: Vec<String> = vec![String::new()];
+        for _ in 0..4 {
+            let next: Vec<String> = ids
+                .iter()
+                .flat_map(|p| alphabet.iter().map(move |c| format!("{p}{c}")))
+                .collect();
+            ids.extend(next);
+            ids.dedup();
+        }
+        ids.push("a".repeat(TICKET_ID_MAX));
+        ids.push(format!("{}.b", "a".repeat(TICKET_ID_MAX - 2)));
+        let mut valid = 0;
+        for id in &ids {
+            if TicketId::new(id).is_ok() {
+                valid += 1;
+                assert_eq!(path_component(id).as_deref(), Some(id.as_str()), "{id:?}");
+                let b = format!("feat/{id}");
+                assert_eq!(sanitize_branch(&b).as_deref(), Ok(b.as_str()), "{id:?}");
+            }
+        }
+        assert!(valid > 100, "{valid}");
     }
 }
