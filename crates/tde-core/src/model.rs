@@ -315,6 +315,34 @@ pub enum Detail {
     Conversation {
         /// The agent program that saved it.
         program: String,
+        /// The agent's own id for it, the one its resume flag takes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        /// The directory it ran in. `None` for a Hermes session started on the
+        /// phone, which resumes in `$HOME`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        /// The project it groups under: the repo or directory name, or
+        /// "Hermes, no project".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        /// The model that last answered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// Where it was held, for Hermes: `cli`, `tui`, or `telegram · <chat>`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
+        /// How many user and assistant messages it has.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        messages: Option<u32>,
+        /// The command that resumes it, run in `cwd` (decision 13). Empty when
+        /// unknown.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        resume: Vec<String>,
+        /// The pane its live agent runs in, when it is running now: selecting it
+        /// switches there instead of resuming a second copy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<ItemId>,
     },
     /// A bookmark. Its target is its `bookmarked` link.
     Bookmark {

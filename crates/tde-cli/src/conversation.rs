@@ -1,0 +1,560 @@
+//! `tde conversation`: saved agent conversations (decisions 13, 18, 29).
+//!
+//! - `ls` lists the conversations of claude, pi, opencode and Hermes, newest first,
+//!   grouped by project.
+//! - `show` prints one: title, age, model, directory, channel and the last messages.
+//! - `resume` opens it again in a new pane in its directory, through the
+//!   multiplexer tde runs in.
+//! - `cache` prints where the metadata cache is; `--clear` deletes it.
+//!
+//! The portal and `tde snapshot` list the same conversations through [`add`].
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::{Context as _, Result, bail};
+use clap::{Args, Subcommand};
+use serde_json::{Value, json};
+use tde_adapters::conversations::{
+    self, AgentKind, Cache, Conversation, Conversations, Live, Stores, cache,
+};
+use tde_adapters::mux::{Launched, MuxBridge, shell_line};
+use tde_adapters::{LocalHost, SystemRunner};
+use tde_core::{Config, Detail, EntityKind, HostId, Item, ItemId, MuxActions, Profile, Target};
+use tde_store::hermes::{Launch, Launches};
+use tde_store::{Panes, Statuses};
+
+use crate::{Local, emit, local, unix_now};
+
+#[derive(Debug, Subcommand)]
+pub enum ConversationCommand {
+    /// List saved conversations, newest first, grouped by project.
+    Ls(LsArgs),
+    /// Show one conversation: its details and its last messages.
+    Show(ShowArgs),
+    /// Resume a conversation in a new pane in its directory.
+    Resume(ResumeArgs),
+    /// Print where the metadata cache is, or delete it with --clear.
+    Cache(CacheArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct LsArgs {
+    /// Only this agent's conversations.
+    #[arg(long, value_enum)]
+    agent: Option<AgentArg>,
+    /// Also list Hermes cron and subagent sessions, hidden by default.
+    #[arg(long)]
+    all: bool,
+    /// Print JSON, with each conversation's preview.
+    #[arg(long)]
+    json: bool,
+    /// List the built-in sample conversations instead of this machine's.
+    #[arg(long)]
+    fake: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ShowArgs {
+    /// The conversation: its id, a unique prefix of it, or its item id.
+    id: String,
+    /// Print JSON.
+    #[arg(long)]
+    json: bool,
+    /// Show one of the built-in sample conversations instead.
+    #[arg(long)]
+    fake: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ResumeArgs {
+    /// The conversation: its id, a unique prefix of it, or its item id.
+    id: String,
+    /// Print the command and directory instead of opening a pane.
+    #[arg(long)]
+    print: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct CacheArgs {
+    /// Delete the cache. It is rebuilt on the next read.
+    #[arg(long)]
+    clear: bool,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum AgentArg {
+    Claude,
+    Pi,
+    Opencode,
+    Hermes,
+}
+
+impl From<AgentArg> for AgentKind {
+    fn from(a: AgentArg) -> Self {
+        match a {
+            AgentArg::Claude => Self::Claude,
+            AgentArg::Pi => Self::Pi,
+            AgentArg::Opencode => Self::Opencode,
+            AgentArg::Hermes => Self::Hermes,
+        }
+    }
+}
+
+pub fn run(cmd: &ConversationCommand, config_path: &std::path::Path) -> Result<ExitCode> {
+    match cmd {
+        ConversationCommand::Ls(args) => ls(args),
+        ConversationCommand::Show(args) => show(args),
+        ConversationCommand::Resume(args) => resume(args, config_path),
+        ConversationCommand::Cache(args) => cache_cmd(args),
+    }
+}
+
+/// `$XDG_CACHE_HOME/tde/meta.db`, else the platform cache dir's (`~/.cache` on
+/// Linux).
+pub(crate) fn cache_path() -> Option<PathBuf> {
+    std::env::var_os("XDG_CACHE_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::cache_dir)
+        .map(|d| d.join("tde").join("meta.db"))
+}
+
+/// The home directory, where conversations with no directory resume.
+pub(crate) fn home() -> Option<String> {
+    dirs::home_dir().map(|h| h.display().to_string())
+}
+
+/// The agents' stores under this user's home.
+fn stores() -> Option<Stores> {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from);
+    dirs::home_dir().map(|h| Stores::under(&h, data.as_deref()))
+}
+
+/// Every source on this machine. A cache that cannot be opened is reported and
+/// skipped: the lists still come, only slower.
+fn source(host: HostId, all: bool, warn: &mut dyn FnMut(String)) -> Option<Conversations> {
+    let stores = stores()?;
+    let cache = match cache_path().map(|p| Cache::open(&p)) {
+        Some(Ok(c)) => c,
+        Some(Err(e)) => {
+            warn(format!("conversation cache: {e}"));
+            Cache::none()
+        }
+        None => Cache::none(),
+    };
+    Some(Conversations::local(
+        host,
+        Profile::Personal,
+        cache,
+        &stores,
+        SystemRunner,
+        all,
+    ))
+}
+
+fn local_host() -> Result<HostId> {
+    Ok(LocalHost::new(SystemRunner, Profile::Personal).host_id()?)
+}
+
+/// Every conversation, with each failing source reported to stderr.
+fn list(all: bool) -> Result<(HostId, Vec<Conversation>)> {
+    let host = local_host()?;
+    let mut warn = |w: String| eprintln!("tde: {w}");
+    let Some(src) = source(host.clone(), all, &mut warn) else {
+        return Ok((host, Vec::new()));
+    };
+    let (found, errors) = src.list();
+    for e in errors {
+        warn(e.to_string());
+    }
+    Ok((host, found))
+}
+
+/// The saved conversations as items, into `items` (the portal and the snapshot).
+/// A conversation whose agent runs now in one of `items`' panes is folded into it
+/// ([`conversations::merge_live`]). Problems go to `warn`.
+pub(crate) fn add(items: &mut Vec<Item>, warn: &mut dyn FnMut(String)) {
+    let Some(host) = items
+        .iter()
+        .find(|i| matches!(i.detail, Detail::Host { local: true, .. }))
+        .map(|i| i.host.clone())
+    else {
+        return;
+    };
+    let Some(src) = source(host.clone(), false, warn) else {
+        return;
+    };
+    match tde_adapters::Adapter::snapshot(&src) {
+        Ok(found) => items.extend(found),
+        Err(e) => warn(e.to_string()),
+    }
+    for e in src.warnings() {
+        warn(e.to_string());
+    }
+    match live(&host) {
+        Ok(live) => conversations::merge_live(items, &live),
+        Err(e) => warn(format!("{e:#}")),
+    }
+}
+
+/// The agents running now, from the last day of the event log: those with a
+/// session id and a state other than ended.
+fn live(host: &HostId) -> Result<Vec<Live>> {
+    let dir = tde_store::state_dir()?;
+    let events = tde_store::EventLog::new(&dir)
+        .read_recent(1)
+        .context("reading the event log")?;
+    let mut statuses = Statuses::fold(&events);
+    let launches = Launches::new(&dir)
+        .read()
+        .context("reading the launch record")?;
+    tde_store::hermes::attach_panes(&mut statuses, &launches, &[]);
+    let now = unix_now();
+    Ok(statuses
+        .iter()
+        .filter(|(_, s)| !matches!(s.phase, tde_store::Phase::Ended))
+        .filter_map(|(key, s)| {
+            Some(Live {
+                program: s.agent.clone(),
+                session: s.session.clone()?,
+                agent: Statuses::agent_id(host, key, s),
+                pane: s
+                    .pane
+                    .key()
+                    .map(|k| ItemId::on_host(EntityKind::Pane, host, &k.replacen(':', "/", 1))),
+                state: Some(s.state(now, tde_store::status::QUIET_AFTER)),
+            })
+        })
+        .collect())
+}
+
+/// Record a Hermes session tde started in a pane: its hooks carry no pane, so
+/// this is how its events find the pane (decision 25).
+pub(crate) fn record_launch(l: &Launched) {
+    if l.program != AgentKind::Hermes.name() {
+        return;
+    }
+    let Some((mux, key)) = l
+        .pane
+        .as_str()
+        .rsplit_once(':')
+        .and_then(|(_, k)| k.split_once('/'))
+    else {
+        return;
+    };
+    let mut pane = Panes::default();
+    match mux {
+        "tmux" => pane.tmux = Some(key.to_owned()),
+        "rex" => pane.rex = Some(key.to_owned()),
+        "zellij" => pane.zellij = Some(key.to_owned()),
+        _ => return,
+    }
+    let launch = Launch {
+        at: unix_now(),
+        session: l.session.clone(),
+        pane,
+    };
+    let recorded = tde_store::state_dir()
+        .map_err(anyhow::Error::from)
+        .and_then(|dir| Ok(Launches::new(&dir).append(&launch)?));
+    if let Err(e) = recorded {
+        eprintln!("tde: recording the Hermes launch: {e:#}");
+    }
+}
+
+/// The sample conversations on the sample host, at the sample clock.
+fn fake() -> (HostId, Vec<Conversation>, i64) {
+    (
+        HostId::new("host-a"),
+        conversations::sample(),
+        tde_adapters::fake::FAKE_NOW,
+    )
+}
+
+fn ls(args: &LsArgs) -> Result<ExitCode> {
+    let (host, mut found, now) = if args.fake {
+        fake()
+    } else {
+        let (host, found) = list(args.all)?;
+        (host, found, unix_now())
+    };
+    if let Some(agent) = args.agent {
+        let agent = AgentKind::from(agent);
+        found.retain(|c| c.agent == agent);
+    }
+    if args.json {
+        let rows: Vec<Value> = found.iter().map(|c| to_json(c, &host)).collect();
+        emit(&format!("{}\n", serde_json::to_string_pretty(&rows)?))?;
+    } else {
+        emit(&render_list(&found, now))?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn to_json(c: &Conversation, host: &HostId) -> Value {
+    let mut v = serde_json::to_value(c).unwrap_or(Value::Null);
+    if let Value::Object(map) = &mut v {
+        map.insert("item".into(), json!(c.item_id(host).as_str()));
+        map.insert("name".into(), json!(c.name()));
+        map.insert("project".into(), json!(c.project()));
+        map.insert("resume".into(), json!(c.resume()));
+    }
+    v
+}
+
+/// Grouped by project, the project with the newest conversation first.
+fn render_list(found: &[Conversation], now: i64) -> String {
+    let mut groups: BTreeMap<String, (usize, Vec<&Conversation>)> = BTreeMap::new();
+    for (i, c) in found.iter().enumerate() {
+        groups
+            .entry(c.project())
+            .or_insert((i, Vec::new()))
+            .1
+            .push(c);
+    }
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    groups.sort_by_key(|(_, (first, _))| *first);
+    let mut out = String::new();
+    for (project, (_, convs)) in groups {
+        let _ = writeln!(out, "{project}");
+        for c in convs {
+            let age = c
+                .last_active
+                .map_or_else(|| "-".to_owned(), |at| age(now, at));
+            let mut extra = Vec::new();
+            if let Some(ch) = &c.channel {
+                extra.push(ch.clone());
+            }
+            if let Some(m) = &c.model {
+                extra.push(m.clone());
+            }
+            let extra = if extra.is_empty() {
+                String::new()
+            } else {
+                format!("  ({})", extra.join(", "))
+            };
+            let _ = writeln!(
+                out,
+                "  {:<8} {:>4}  {}{extra}  {}",
+                c.agent.name(),
+                age,
+                c.name(),
+                c.id
+            );
+        }
+    }
+    out
+}
+
+/// A short age: `now`, `5m`, `3h`, `2d`, `6w`.
+fn age(now: i64, at: i64) -> String {
+    let s = (now - at).max(0);
+    match s {
+        0..60 => "now".to_owned(),
+        60..3600 => format!("{}m", s / 60),
+        3600..86_400 => format!("{}h", s / 3600),
+        86_400..1_209_600 => format!("{}d", s / 86_400),
+        _ => format!("{}w", s / 604_800),
+    }
+}
+
+/// The one conversation `query` names: an item id, `<agent>/<id>`, an id, or a
+/// unique prefix of an id.
+fn find<'a>(found: &'a [Conversation], host: &HostId, query: &str) -> Result<&'a Conversation> {
+    let exact: Vec<&Conversation> = found
+        .iter()
+        .filter(|c| {
+            c.id == query
+                || c.item_id(host).as_str() == query
+                || format!("{}/{}", c.agent.name(), c.id) == query
+        })
+        .collect();
+    let matches = if exact.is_empty() {
+        found.iter().filter(|c| c.id.starts_with(query)).collect()
+    } else {
+        exact
+    };
+    match matches.as_slice() {
+        [one] => Ok(one),
+        [] => bail!("no saved conversation matches {query:?}"),
+        many => bail!(
+            "{query:?} matches {} conversations: {}",
+            many.len(),
+            many.iter()
+                .take(5)
+                .map(|c| format!("{}/{}", c.agent.name(), c.id))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+fn show(args: &ShowArgs) -> Result<ExitCode> {
+    let (host, found, now) = if args.fake {
+        fake()
+    } else {
+        let (host, found) = list(true)?;
+        (host, found, unix_now())
+    };
+    let c = find(&found, &host, &args.id)?;
+    if args.json {
+        emit(&format!(
+            "{}\n",
+            serde_json::to_string_pretty(&to_json(c, &host))?
+        ))?;
+    } else {
+        emit(&render_one(c, now))?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn render_one(c: &Conversation, now: i64) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "{}", c.name());
+    let mut field = |k: &str, v: Option<String>| {
+        if let Some(v) = v {
+            let _ = writeln!(out, "  {k:<9} {v}");
+        }
+    };
+    field("agent", Some(c.agent.name().to_owned()));
+    field("id", Some(c.id.clone()));
+    field("age", c.last_active.map(|at| age(now, at)));
+    field("project", Some(c.project()));
+    field("cwd", c.cwd.clone());
+    field("branch", c.git_branch.clone());
+    field("model", c.model.clone());
+    field("channel", c.channel.clone());
+    field("messages", Some(c.messages.to_string()));
+    field("resume", Some(shell_line(&c.resume())));
+    if !c.preview.is_empty() {
+        let _ = writeln!(out);
+        for m in &c.preview {
+            let _ = writeln!(out, "  {:<9} {}", m.role, m.text);
+        }
+    }
+    out
+}
+
+fn resume(args: &ResumeArgs, config_path: &std::path::Path) -> Result<ExitCode> {
+    let (host, found) = list(true)?;
+    let c = find(&found, &host, &args.id)?;
+    let dir = c
+        .cwd
+        .clone()
+        .or_else(home)
+        .unwrap_or_else(|| ".".to_owned());
+    if args.print {
+        emit(&format!(
+            "cd {} && {}\n",
+            shell_line(&[dir]),
+            shell_line(&c.resume())
+        ))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let config = Config::load_from(config_path)?;
+    let Local {
+        mut items,
+        current,
+        mux,
+    } = local(&config)?;
+    let Some(mux) = mux else {
+        bail!(
+            "no multiplexer to open a pane in; run it yourself:\n  cd {} && {}",
+            shell_line(&[dir]),
+            shell_line(&c.resume())
+        );
+    };
+    let item = c.to_item(&host, Profile::Personal);
+    let target = Target {
+        id: item.id.clone(),
+        name: item.name.clone(),
+        path: c.cwd.clone(),
+    };
+    items.push(item);
+    let cwd = std::env::current_dir().map_or_else(|_| ".".to_owned(), |d| d.display().to_string());
+    let mut bridge = MuxBridge::new(mux, &items, cwd)
+        .with_home(home())
+        .with_current(current)
+        .on_launch(record_launch);
+    bridge
+        .switch(&target)
+        .with_context(|| format!("resuming {}", c.name()))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cache_cmd(args: &CacheArgs) -> Result<ExitCode> {
+    let Some(path) = cache_path() else {
+        bail!("no cache directory: set XDG_CACHE_HOME or HOME");
+    };
+    if args.clear {
+        let found = cache::delete(&path).with_context(|| format!("deleting {}", path.display()))?;
+        emit(&format!(
+            "{} {}\n",
+            if found { "deleted" } else { "no cache at" },
+            path.display()
+        ))?;
+    } else {
+        emit(&format!("{}\n", path.display()))?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conv(agent: AgentKind, id: &str, cwd: Option<&str>, at: i64) -> Conversation {
+        let mut c = Conversation::new(agent, id);
+        c.cwd = cwd.map(str::to_owned);
+        c.last_active = Some(at);
+        c.title = Some(format!("title {id}"));
+        c
+    }
+
+    #[test]
+    fn lists_group_by_project_newest_first() {
+        let found = [
+            conv(AgentKind::Claude, "a", Some("/path/to/api"), 990),
+            conv(AgentKind::Hermes, "tg", None, 900),
+            conv(AgentKind::Pi, "b", Some("/path/to/api"), 100),
+        ];
+        let out = render_list(&found, 1000);
+        assert_eq!(
+            out,
+            "api\n  claude    now  title a  a\n  pi        15m  title b  b\nHermes, no project\n  hermes     1m  title tg  tg\n"
+        );
+    }
+
+    #[test]
+    fn find_takes_ids_prefixes_and_item_ids() {
+        let host = HostId::new("h");
+        let found = [
+            conv(AgentKind::Claude, "abc-1", None, 1),
+            conv(AgentKind::Claude, "abc-2", None, 1),
+            conv(AgentKind::Hermes, "xyz", None, 1),
+        ];
+        assert_eq!(find(&found, &host, "xy").expect("prefix").id, "xyz");
+        assert_eq!(find(&found, &host, "abc-1").expect("id").id, "abc-1");
+        assert_eq!(
+            find(&found, &host, "conversation:h:claude/abc-2")
+                .expect("item")
+                .id,
+            "abc-2"
+        );
+        assert!(find(&found, &host, "abc").is_err(), "ambiguous");
+        assert!(find(&found, &host, "nope").is_err());
+    }
+
+    #[test]
+    fn ages() {
+        assert_eq!(age(100, 100), "now");
+        assert_eq!(age(4000, 100), "1h");
+        assert_eq!(age(100 + 3 * 86_400, 100), "3d");
+        assert_eq!(age(100 + 30 * 86_400, 100), "4w");
+    }
+}

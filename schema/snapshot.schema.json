@@ -249,13 +249,75 @@
         {
           "description": "A saved agent conversation that can be resumed.",
           "properties": {
+            "channel": {
+              "description": "Where it was held, for Hermes: `cli`, `tui`, or `telegram · <chat>`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cwd": {
+              "description": "The directory it ran in. `None` for a Hermes session started on the\nphone, which resumes in `$HOME`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "kind": {
               "const": "conversation",
               "type": "string"
             },
+            "messages": {
+              "description": "How many user and assistant messages it has.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "model": {
+              "description": "The model that last answered.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pane": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ItemId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The pane its live agent runs in, when it is running now: selecting it\nswitches there instead of resuming a second copy."
+            },
             "program": {
               "description": "The agent program that saved it.",
               "type": "string"
+            },
+            "project": {
+              "description": "The project it groups under: the repo or directory name, or\n\"Hermes, no project\".",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "resume": {
+              "description": "The command that resumes it, run in `cwd` (decision 13). Empty when\nunknown.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "session": {
+              "description": "The agent's own id for it, the one its resume flag takes.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [

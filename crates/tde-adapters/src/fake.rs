@@ -439,6 +439,14 @@ impl Builder {
                 self.profile,
                 Detail::Conversation {
                     program: "claude".to_owned(),
+                    session: None,
+                    cwd: None,
+                    project: None,
+                    model: None,
+                    channel: None,
+                    messages: None,
+                    resume: Vec::new(),
+                    pane: None,
                 },
             )
             .changed_at(FAKE_NOW - ago)

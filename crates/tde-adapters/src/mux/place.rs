@@ -56,9 +56,22 @@ impl Size {
     }
 }
 
-/// `text` safe to give tmux where it expands formats (`-d`): `#` becomes `##`.
+/// `text` safe to give tmux where it expands formats (`-c`, `-d`): `#` becomes
+/// `##`.
 pub fn tmux_literal(text: &str) -> String {
     text.replace('#', "##")
+}
+
+/// `argv` as tmux's trailing arguments (`new-session`, `new-window`,
+/// `display-popup`), so tmux execs the program with no shell: the user's default
+/// shell may not be POSIX (fish). tmux hands a *single* trailing argument to
+/// `default-shell -c`, so a one-word command goes through `env`, which execs it.
+/// An empty argv is no arguments: tmux starts the default shell.
+pub fn tmux_argv(argv: &[String]) -> Vec<String> {
+    match argv {
+        [one] => vec!["env".to_owned(), one.clone()],
+        _ => argv.to_vec(),
+    }
 }
 
 /// The arguments of `tmux display-popup` for `f`, sized by `f.cols`, the width of
@@ -80,7 +93,7 @@ pub fn tmux_popup(f: &Float, pane: Option<&str>) -> Vec<String> {
     }
     // Trailing arguments are the program and its arguments: tmux runs them
     // directly, with no shell (the user's default shell may not be POSIX).
-    a.extend(f.command.iter().cloned());
+    a.extend(tmux_argv(&f.command));
     a
 }
 

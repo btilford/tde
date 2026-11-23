@@ -186,3 +186,16 @@ Sleep 2.5s
 Type "clear"
 Enter
 Sleep 300ms
+
+## Saved conversations: claude, pi, opencode and Hermes, by project (tde-agent-conversations)
+Type "tde conversation ls --fake"
+Sleep 500ms
+Enter
+Sleep 2.5s
+Type "tde conversation show --fake 2026"
+Sleep 500ms
+Enter
+Sleep 3s
+Type "clear"
+Enter
+Sleep 300ms

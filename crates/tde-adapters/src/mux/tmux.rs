@@ -273,6 +273,7 @@ impl<R: Runner> Mux for Tmux<R> {
     fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError> {
         check_name(MuxKind::Tmux, &new.name)?;
         check_not_id(&new.name)?;
+        let cwd = place::tmux_literal(&new.cwd);
         let mut args = vec![
             "new-session",
             "-d",
@@ -282,15 +283,53 @@ impl<R: Runner> Mux for Tmux<R> {
             "-s",
             &new.name,
             "-c",
-            &new.cwd,
+            &cwd,
         ];
-        if let Some(cmd) = &new.command {
-            args.push(cmd);
-        }
+        let argv = new
+            .command
+            .as_deref()
+            .map(place::tmux_argv)
+            .unwrap_or_default();
+        args.extend(argv.iter().map(String::as_str));
         let out = self.tmux(&args)?;
         let name = out.trim_end_matches(['\r', '\n']);
         let name = if name.is_empty() { &new.name } else { name };
         Ok(self.ids.id(EntityKind::Session, name))
+    }
+
+    fn open_pane(
+        &self,
+        session: Option<&ItemId>,
+        cwd: &str,
+        argv: &[String],
+    ) -> Result<ItemId, AdapterError> {
+        // A new window: its one pane runs the program, and it becomes the
+        // session's current window.
+        let cwd = place::tmux_literal(cwd);
+        let argv = place::tmux_argv(argv);
+        let mut args = vec!["new-window", "-P", "-F", "#{pane_id}", "-c", &cwd];
+        let target;
+        let key = match session {
+            Some(s) => {
+                let key = self.ids.session(s)?;
+                target = format!("{}:", session_target(key));
+                args.extend(["-t", &target]);
+                Some((s, key))
+            }
+            None => None,
+        };
+        args.extend(argv.iter().map(String::as_str));
+        let out = match key {
+            Some((s, key)) => self.on_session(s, key, &args)?,
+            None => self.tmux(&args)?,
+        };
+        let pane = out.trim();
+        if pane.is_empty() {
+            return Err(self
+                .ids
+                .parse_error("new-window printed no pane id".to_owned()));
+        }
+        Ok(self.ids.id(EntityKind::Pane, pane))
     }
 
     fn rename(&self, session: &ItemId, name: &str) -> Result<ItemId, AdapterError> {
@@ -678,6 +717,7 @@ mod tests {
                     "web",
                     "-c",
                     "/path/to/web",
+                    "env",
                     "claude",
                 ]),
                 CommandOutput::ok("web\n"),
@@ -703,7 +743,7 @@ mod tests {
             .create(&NewSession {
                 name: "web".to_owned(),
                 cwd: "/path/to/web".to_owned(),
-                command: Some("claude".to_owned()),
+                command: Some(vec!["claude".to_owned()]),
             })
             .expect("create");
         assert_eq!(id.as_str(), "session:host-a:tmux/web");
@@ -1006,5 +1046,59 @@ mod tests {
             tmux(FixtureRunner::new(), Env::default()).window_cols(),
             None
         );
+    }
+
+    #[test]
+    fn commands_go_as_separate_arguments_and_directories_as_literals() {
+        let r = FixtureRunner::new()
+            .with(
+                &key(&[
+                    "new-window",
+                    "-P",
+                    "-F",
+                    "#{pane_id}",
+                    "-c",
+                    "/path/to/a##(x)##{y}",
+                    "-t",
+                    "=api:",
+                    "claude",
+                    "--resume",
+                    "it's; $(x)",
+                ]),
+                CommandOutput::ok("%4\n"),
+            )
+            .with(
+                &key(&[
+                    "new-session",
+                    "-d",
+                    "-P",
+                    "-F",
+                    "#{session_name}",
+                    "-s",
+                    "solo",
+                    "-c",
+                    "/path/to/a##b",
+                    "env",
+                    "top",
+                ]),
+                CommandOutput::ok("solo\n"),
+            );
+        let t = tmux(r, Env::default());
+        let argv = ["claude", "--resume", "it's; $(x)"].map(str::to_owned);
+        let pane = t
+            .open_pane(
+                Some(&ItemId::new("session:host-a:tmux/api")),
+                "/path/to/a#(x)#{y}",
+                &argv,
+            )
+            .expect("open pane");
+        assert_eq!(pane.as_str(), "pane:host-a:tmux/%4");
+        // One word alone would go to the shell: tmux gets it through `env`.
+        t.create(&NewSession {
+            name: "solo".to_owned(),
+            cwd: "/path/to/a#b".to_owned(),
+            command: Some(vec!["top".to_owned()]),
+        })
+        .expect("create");
     }
 }

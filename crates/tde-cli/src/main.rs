@@ -4,6 +4,7 @@
 //! reshaping the CLI. Commands that have no story yet say so and exit non-zero.
 
 mod context;
+mod conversation;
 mod hook;
 mod setup;
 mod shell;
@@ -82,6 +83,10 @@ enum Command {
     /// Open the context sidebar: the ticket, checks, plan, links and agents of
     /// the focused pane. Runs in a 42-column pane (`--full` at 50).
     Context(context::ContextArgs),
+    /// Saved agent conversations (claude, pi, opencode, Hermes): list, show,
+    /// resume in a new pane, and the metadata cache.
+    #[command(subcommand)]
+    Conversation(conversation::ConversationCommand),
 }
 
 #[derive(Debug, Args)]
@@ -417,6 +422,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Worktree(ref cmd) => worktree::run(cmd, &config_path()?),
         Command::Context(ref args) => context::run(&config_path()?, args),
+        Command::Conversation(ref cmd) => conversation::run(cmd, &config_path()?),
         Command::Config(ConfigCommand::Check) => {
             let path = config_path()?;
             Config::load_from(&path)?;
@@ -497,10 +503,11 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         )
     } else {
         let Local {
-            items,
+            mut items,
             current,
             mux,
         } = local(&config)?;
+        conversation::add(&mut items, &mut |w| eprintln!("tde: {w}"));
         let host = LocalHost::new(SystemRunner, Profile::Personal);
         (
             items,
@@ -520,6 +527,9 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         let cwd =
             std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
         MuxBridge::new(m, &items, cwd)
+            .with_home(conversation::home())
+            .with_current(current.clone())
+            .on_launch(conversation::record_launch)
     });
     let graph = Graph::build(items)?.view(filter);
     let keymap = Keymap::from_config(&config.keys)
@@ -900,7 +910,9 @@ fn snapshot(config_path: &Path, args: &SnapshotArgs) -> Result<ExitCode> {
     let items = if args.fake {
         Fake::mockup().snapshot()?
     } else {
-        local(&Config::load_from(config_path)?)?.items
+        let mut items = local(&Config::load_from(config_path)?)?.items;
+        conversation::add(&mut items, &mut |w| eprintln!("tde: {w}"));
+        items
     };
     let graph = Graph::build(items)?;
     let filter = args

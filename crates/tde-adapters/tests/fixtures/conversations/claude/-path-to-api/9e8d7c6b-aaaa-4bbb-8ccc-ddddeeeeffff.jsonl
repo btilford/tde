@@ -1,0 +1,3 @@
+{"type":"custom-title","customTitle":"Rate limits","sessionId":"9e8d7c6b-aaaa-4bbb-8ccc-ddddeeeeffff"}
+{"type":"summary","summary":"A generated summary","leafUuid":"b1"}
+{"type":"user","cwd":"/path/to/api","sessionId":"9e8d7c6b-aaaa-4bbb-8ccc-ddddeeeeffff","timestamp":"2026-11-18T08:00:00.000Z","message":{"role":"user","content":"Why do we hit the rate limit?"}}

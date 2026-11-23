@@ -170,7 +170,7 @@ fn lists_creates_renames_and_kills_sessions_on_a_private_server() {
         .create(&NewSession {
             name: "tde-api".to_owned(),
             cwd: cwd.display().to_string(),
-            command: Some("sleep 600".to_owned()),
+            command: Some(vec!["sleep".to_owned(), "600".to_owned()]),
         })
         .expect("create");
 
@@ -248,7 +248,7 @@ fn send_types_text_into_a_block_and_presses_enter() {
         .create(&NewSession {
             name: "typed".to_owned(),
             cwd: cwd.display().to_string(),
-            command: Some("exec cat".to_owned()),
+            command: Some(vec!["cat".to_owned()]),
         })
         .expect("create");
     let deadline = Instant::now() + Duration::from_secs(10);

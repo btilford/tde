@@ -219,9 +219,11 @@ impl<R: Runner> Mux for Zellij<R> {
             "--default-cwd",
             &new.cwd,
         ])?;
-        if let Some(cmd) = &new.command {
-            self.zellij(&[
-                &session_flag(&new.name),
+        if let Some(argv) = new.command.as_ref().filter(|a| !a.is_empty()) {
+            // The program and its arguments as they are: no shell reads them.
+            let flag = session_flag(&new.name);
+            let mut args = vec![
+                flag.as_str(),
                 "action",
                 "new-pane",
                 "--in-place",
@@ -229,10 +231,9 @@ impl<R: Runner> Mux for Zellij<R> {
                 "--cwd",
                 &new.cwd,
                 "--",
-                "sh",
-                "-c",
-                cmd,
-            ])?;
+            ];
+            args.extend(argv.iter().map(String::as_str));
+            self.zellij(&args)?;
         }
         Ok(self.ids.id(EntityKind::Session, &new.name))
     }
@@ -501,7 +502,7 @@ old [Created 3days ago] (EXITED - attach to resurrect)
                 CommandOutput::ok(""),
             )
             .with(
-                "zellij --session=web action new-pane --in-place --close-replaced-pane --cwd /path/to/web -- sh -c claude",
+                "zellij --session=web action new-pane --in-place --close-replaced-pane --cwd /path/to/web -- claude",
                 CommandOutput::ok("terminal_1\n"),
             )
             .with(
@@ -514,7 +515,7 @@ old [Created 3days ago] (EXITED - attach to resurrect)
             .create(&NewSession {
                 name: "web".to_owned(),
                 cwd: "/path/to/web".to_owned(),
-                command: Some("claude".to_owned()),
+                command: Some(vec!["claude".to_owned()]),
             })
             .expect("create");
         assert_eq!(id.as_str(), "session:host-a:zellij/web");

@@ -6,8 +6,11 @@
 //! items of the snapshot the portal opened on:
 //!
 //! - an agent acts through the pane that runs it;
-//! - a project or saved conversation switches to the session of the same name, or a
-//!   new one in its directory (decision 20).
+//! - a saved conversation resumes in a new pane in its directory, running its
+//!   agent's resume command (decision 13), or switches to the pane its agent runs
+//!   in when it is running now;
+//! - a project (or a conversation with no resume command) switches to the session
+//!   of the same name, or a new one in its directory (decision 20).
 
 use std::collections::{HashMap, HashSet};
 
@@ -53,6 +56,39 @@ pub struct MuxBridge {
     /// pin that is gone fails; there is no fallback to the name. Pinned rows never
     /// enter `moved`.
     pinned: HashMap<ItemId, ItemId>,
+    /// Saved conversations: how to resume each.
+    resumes: HashMap<ItemId, Resume>,
+    /// Where a conversation with no directory resumes: `$HOME` (decision 13).
+    home: Option<String>,
+    /// The session tde runs in, where a resumed conversation's pane opens.
+    current: Option<ItemId>,
+    /// Told about every agent tde starts in a pane.
+    on_launch: Option<LaunchHook>,
+}
+
+/// What [`MuxBridge::on_launch`] calls.
+type LaunchHook = Box<dyn FnMut(&Launched)>;
+
+/// How to resume one saved conversation.
+#[derive(Debug, Clone)]
+struct Resume {
+    program: String,
+    session: String,
+    cwd: Option<String>,
+    argv: Vec<String>,
+    pane: Option<ItemId>,
+}
+
+/// An agent tde started in a pane, to resume a saved conversation. Hermes hooks
+/// carry no pane, so the caller records this to map the session to the pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launched {
+    /// The agent program.
+    pub program: String,
+    /// The conversation's session id.
+    pub session: String,
+    /// The pane it runs in.
+    pub pane: ItemId,
 }
 
 impl std::fmt::Debug for MuxBridge {
@@ -102,6 +138,29 @@ impl MuxBridge {
             }
             None
         };
+        let resumes = items
+            .iter()
+            .filter_map(|item| match &item.detail {
+                Detail::Conversation {
+                    program,
+                    session: Some(session),
+                    cwd,
+                    resume,
+                    pane,
+                    ..
+                } if !resume.is_empty() || pane.is_some() => Some((
+                    item.id.clone(),
+                    Resume {
+                        program: program.clone(),
+                        session: session.clone(),
+                        cwd: cwd.clone(),
+                        argv: resume.clone(),
+                        pane: pane.clone(),
+                    },
+                )),
+                _ => None,
+            })
+            .collect();
         let mut pane_of = HashMap::new();
         let mut agent_panes: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
         let mut sessions = HashMap::new();
@@ -144,6 +203,94 @@ impl MuxBridge {
             moved: HashMap::new(),
             killed: HashSet::new(),
             pinned,
+            resumes,
+            home: None,
+            current: None,
+            on_launch: None,
+        }
+    }
+
+    /// Resume conversations that have no directory in `home`.
+    #[must_use]
+    pub fn with_home(mut self, home: Option<String>) -> Self {
+        self.home = home;
+        self
+    }
+
+    /// Open resumed conversations in `session`, the one tde runs in.
+    #[must_use]
+    pub fn with_current(mut self, session: Option<ItemId>) -> Self {
+        self.current = session;
+        self
+    }
+
+    /// Call `f` for every agent started in a pane.
+    #[must_use]
+    pub fn on_launch(mut self, f: impl FnMut(&Launched) + 'static) -> Self {
+        self.on_launch = Some(Box::new(f));
+        self
+    }
+
+    /// Resume a saved conversation: switch to its live pane, or open a pane in its
+    /// directory running its resume command. A multiplexer that cannot open a pane
+    /// (Rex and zellij, for now) gets a session named for the conversation
+    /// ([`resume_session_name`])
+    /// running the command, or is switched to that session when it already
+    /// exists, so resuming twice never starts a second copy.
+    fn resume(&mut self, name: &str, r: Resume) -> Result<(), MuxError> {
+        if let Some(pane) = r.pane.as_ref().filter(|p| self.own.contains(*p)) {
+            return self.mux.switch(pane).map_err(error);
+        }
+        if r.argv.is_empty() {
+            return Err(MuxError::Unsupported(format!("{name} cannot be resumed")));
+        }
+        let dir = r
+            .cwd
+            .clone()
+            .or_else(|| self.home.clone())
+            .unwrap_or_else(|| self.cwd.clone());
+        let current = self
+            .current
+            .as_ref()
+            .map(|c| self.pinned.get(c).unwrap_or(c).clone());
+        match self.mux.open_pane(current.as_ref(), &dir, &r.argv) {
+            Ok(pane) => {
+                self.own.insert(pane.clone());
+                self.launched(&r, &pane);
+                self.mux
+                    .switch(&pane)
+                    .map_err(|e| MuxError::Failed(format!("opened {name}, but {e}")))
+            }
+            Err(AdapterError::Unsupported { .. }) => {
+                let session = resume_session_name(&r.program, &r.session);
+                if let Some(id) = self.session_named(&session) {
+                    return self.mux.switch(id).map_err(error);
+                }
+                let id = self
+                    .mux
+                    .create(&NewSession {
+                        name: session.clone(),
+                        cwd: dir,
+                        command: Some(r.argv.clone()),
+                    })
+                    .map_err(error)?;
+                self.own.insert(id.clone());
+                self.sessions.insert(session.clone(), id.clone());
+                self.mux
+                    .switch(&id)
+                    .map_err(|e| MuxError::Failed(format!("created {session}, but {e}")))
+            }
+            Err(e) => Err(error(e)),
+        }
+    }
+
+    fn launched(&mut self, r: &Resume, pane: &ItemId) {
+        if let Some(f) = self.on_launch.as_mut() {
+            f(&Launched {
+                program: r.program.clone(),
+                session: r.session.clone(),
+                pane: pane.clone(),
+            });
         }
     }
 
@@ -220,6 +367,9 @@ impl MuxBridge {
 impl MuxActions for MuxBridge {
     fn switch(&mut self, target: &Target) -> Result<(), MuxError> {
         let id = self.resolve(target)?;
+        if let Some(r) = self.resumes.get(&id).cloned() {
+            return self.resume(&target.name, r);
+        }
         if let Some(pane) = self.pane_of.get(&id) {
             return self.mux.switch(pane).map_err(error);
         }
@@ -355,6 +505,54 @@ impl MuxActions for MuxBridge {
             .ok_or_else(|| MuxError::Unsupported(format!("{} is not bound", key.keys)))?;
         self.mux.run_binding(binding).map_err(error)
     }
+}
+
+/// The session a multiplexer with no `open_pane` resumes `program`'s
+/// conversation `id` in: `<program>-<id>`, built from the whole id so two
+/// conversations never share one (Hermes ids of one day share their first
+/// characters). Characters a multiplexer would rewrite or misread become `_`, and
+/// then a stable hash of the full id is added, so ids that differ only there stay
+/// apart.
+pub fn resume_session_name(program: &str, id: &str) -> String {
+    let safe: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe == id {
+        format!("{program}-{safe}")
+    } else {
+        // FNV-1a: stable across runs and builds, unlike the std hasher.
+        let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        format!("{program}-{safe}-{:08x}", hash & 0xffff_ffff)
+    }
+}
+
+/// `argv` as one POSIX `sh` command line, for showing to a person (`tde
+/// conversation show`, `resume --print`). Never run: tde passes argv to the
+/// multiplexer as separate arguments, because a user's shell (fish) does not read
+/// POSIX quoting the same way.
+pub fn shell_line(argv: &[String]) -> String {
+    argv.iter()
+        .map(|a| {
+            let plain = !a.is_empty()
+                && a.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-./:=@%+,".contains(&b));
+            if plain {
+                a.clone()
+            } else {
+                format!("'{}'", a.replace('\'', r"'\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Whether `id` names an item of `kind`'s multiplexer (`<entity>:<host>:<mux>/...`).
@@ -1203,5 +1401,333 @@ mod tests {
             .expect("kill");
         let err = b.send(&row, "hi").expect_err("the old row is dead too");
         assert!(matches!(err, MuxError::Unsupported(_)), "{err}");
+    }
+
+    fn conversation(id: &str, cwd: Option<&str>, argv: &[&str], pane: Option<&str>) -> Item {
+        let session = id.rsplit('/').next().unwrap_or(id);
+        item(
+            id,
+            "saved",
+            Detail::Conversation {
+                program: id
+                    .split(':')
+                    .nth(2)
+                    .and_then(|k| k.split('/').next())
+                    .unwrap_or("x")
+                    .to_owned(),
+                session: Some(session.to_owned()),
+                cwd: cwd.map(str::to_owned),
+                project: None,
+                model: None,
+                channel: None,
+                messages: None,
+                resume: argv.iter().map(|a| (*a).to_owned()).collect(),
+                pane: pane.map(ItemId::new),
+            },
+        )
+    }
+
+    #[test]
+    fn a_saved_conversation_resumes_in_a_new_pane_in_its_directory() {
+        let mut all = items();
+        all.push(conversation(
+            "conversation:host-a:claude/u-1",
+            Some("/path/to/my api"),
+            &["claude", "--resume", "u-1"],
+            None,
+        ));
+        all.push(conversation(
+            "conversation:host-a:hermes/tg-1",
+            None,
+            &["hermes", "--resume", "tg-1"],
+            None,
+        ));
+        all.push(conversation(
+            "conversation:host-a:claude/live",
+            Some("/path/to/api"),
+            &["claude", "--resume", "live"],
+            Some("pane:host-a:tmux/%2"),
+        ));
+        let open = |cwd: &str, argv: &[&str]| {
+            let mut args = vec![
+                "new-window",
+                "-P",
+                "-F",
+                "#{pane_id}",
+                "-c",
+                cwd,
+                "-t",
+                "=api:",
+            ];
+            args.extend(argv);
+            key(&args)
+        };
+        let r = FixtureRunner::new()
+            .with(
+                &open("/path/to/my api", &["claude", "--resume", "u-1"]),
+                CommandOutput::ok("%7\n"),
+            )
+            .with(
+                &open("/path/to/home", &["hermes", "--resume", "tg-1"]),
+                CommandOutput::ok("%8\n"),
+            )
+            .with(&key(&["switch-client", "-t", "%7"]), ok())
+            .with(&key(&["switch-client", "-t", "%8"]), ok())
+            .with(&key(&["switch-client", "-t", "%2"]), ok());
+        let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, inside());
+        let launched = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = launched.clone();
+        let mut b = MuxBridge::new(Box::new(tmux), &all, "/path/to/here")
+            .with_home(Some("/path/to/home".to_owned()))
+            .with_current(Some(ItemId::new("session:host-a:tmux/api")))
+            .on_launch(move |l| seen.borrow_mut().push(l.clone()));
+
+        b.switch(&t(
+            "conversation:host-a:claude/u-1",
+            "saved",
+            Some("/path/to/my api"),
+        ))
+        .expect("resume claude");
+        // No directory (a Telegram session): $HOME.
+        b.switch(&t("conversation:host-a:hermes/tg-1", "saved", None))
+            .expect("resume hermes");
+        // Running now: switch to its pane, start nothing.
+        b.switch(&t(
+            "conversation:host-a:claude/live",
+            "saved",
+            Some("/path/to/api"),
+        ))
+        .expect("live");
+        let l = launched.borrow();
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[1].program, "hermes");
+        assert_eq!(l[1].session, "tg-1");
+        assert_eq!(l[1].pane.as_str(), "pane:host-a:tmux/%8");
+    }
+
+    #[test]
+    fn a_mux_that_cannot_open_a_pane_starts_a_session_running_the_resume() {
+        let new = [
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{session_name}",
+            "-s",
+            "opencode-ses_1",
+            "-c",
+            "/path/to/web",
+            "opencode",
+            "--session",
+            "ses_1",
+        ];
+        let r = FixtureRunner::new()
+            .with(&key(&new), CommandOutput::ok("opencode-ses_1\n"))
+            .with(&key(&["switch-client", "-t", "=opencode-ses_1"]), ok());
+        let mux = NoPanes(Tmux::new(
+            r,
+            HostId::new("host-a"),
+            Profile::Personal,
+            inside(),
+        ));
+        let mut all = items();
+        all.push(conversation(
+            "conversation:host-a:opencode/ses_1",
+            Some("/path/to/web"),
+            &["opencode", "--session", "ses_1"],
+            None,
+        ));
+        let mut b = MuxBridge::new(Box::new(mux), &all, "/path/to/here");
+        b.switch(&t("conversation:host-a:opencode/ses_1", "saved", None))
+            .expect("session fallback");
+        // Resuming it again switches to that session: no second `new-session`,
+        // which would fail on tmux and replace the agent's pane on zellij.
+        b.switch(&t("conversation:host-a:opencode/ses_1", "saved", None))
+            .expect("the same session");
+        // Also across portal runs: a later bridge finds the session by name.
+        all.push(item(
+            "session:host-a:tmux/opencode-ses_1",
+            "opencode-ses_1",
+            Detail::Session {
+                mux: "tmux".to_owned(),
+                attached: false,
+                key: None,
+            },
+        ));
+        let r = FixtureRunner::new().with(&key(&["switch-client", "-t", "=opencode-ses_1"]), ok());
+        let mux = NoPanes(Tmux::new(
+            r,
+            HostId::new("host-a"),
+            Profile::Personal,
+            inside(),
+        ));
+        let mut b = MuxBridge::new(Box::new(mux), &all, "/path/to/here");
+        b.switch(&t("conversation:host-a:opencode/ses_1", "saved", None))
+            .expect("existing session, nothing created");
+    }
+
+    #[test]
+    fn shell_lines_quote_what_the_shell_would_split() {
+        let argv = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            shell_line(&argv(&["pi", "--session", "/path/to/s.jsonl"])),
+            "pi --session /path/to/s.jsonl"
+        );
+        assert_eq!(
+            shell_line(&argv(&["a b", "it's", ""])),
+            r"'a b' 'it'\''s' ''"
+        );
+    }
+
+    /// tmux without `open_pane`, as Rex and zellij are for now.
+    struct NoPanes<R: crate::Runner>(Tmux<R>);
+    impl<R: crate::Runner> crate::Adapter for NoPanes<R> {
+        fn name(&self) -> &str {
+            "tmux"
+        }
+        fn snapshot(&self) -> Result<Vec<Item>, AdapterError> {
+            self.0.snapshot()
+        }
+    }
+    impl<R: crate::Runner> Mux for NoPanes<R> {
+        fn kind(&self) -> MuxKind {
+            MuxKind::Tmux
+        }
+        fn current(&self) -> Result<Option<ItemId>, AdapterError> {
+            Ok(None)
+        }
+        fn switch(&self, t: &ItemId) -> Result<(), AdapterError> {
+            self.0.switch(t)
+        }
+        fn create(&self, n: &NewSession) -> Result<ItemId, AdapterError> {
+            self.0.create(n)
+        }
+        fn rename(&self, s: &ItemId, n: &str) -> Result<ItemId, AdapterError> {
+            self.0.rename(s, n)
+        }
+        fn kill(&self, s: &ItemId) -> Result<(), AdapterError> {
+            self.0.kill(s)
+        }
+        fn send(&self, t: &ItemId, x: &str) -> Result<(), AdapterError> {
+            self.0.send(t, x)
+        }
+    }
+
+    /// A fixture runner that also logs every command line it runs.
+    struct Logged(FixtureRunner, std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    impl crate::Runner for Logged {
+        fn run(&self, program: &str, args: &[&str]) -> std::io::Result<CommandOutput> {
+            if let Ok(mut log) = self.1.lock() {
+                log.push(
+                    std::iter::once(program)
+                        .chain(args.iter().copied())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+            }
+            self.0.run(program, args)
+        }
+        fn read(&self, path: &str) -> std::io::Result<String> {
+            self.0.read(path)
+        }
+    }
+
+    #[test]
+    fn resume_session_names_come_from_the_whole_id() {
+        let a = resume_session_name("opencode", "ses_2b8f0c1a9ffeQx1");
+        let b = resume_session_name("opencode", "ses_2b8f0c1a9ffeQx2");
+        assert_eq!(a, "opencode-ses_2b8f0c1a9ffeQx1");
+        assert_ne!(a, b);
+        assert_ne!(
+            resume_session_name("hermes", "20260101_000000_0a0b0c0d"),
+            resume_session_name("hermes", "20260101_000001_0e0f0a0b"),
+            "one day's Hermes sessions"
+        );
+        assert_eq!(
+            resume_session_name("pi", "a.b"),
+            resume_session_name("pi", "a.b"),
+            "stable"
+        );
+        assert_ne!(
+            resume_session_name("pi", "a.b"),
+            resume_session_name("pi", "a_b"),
+            "a rewritten character does not merge two ids"
+        );
+        assert!(resume_session_name("pi", "a.b").starts_with("pi-a_b-"));
+    }
+
+    #[test]
+    fn resuming_two_conversations_with_a_shared_prefix_opens_two_sessions() {
+        let new = |name: &str, id: &str| {
+            key(&[
+                "new-session",
+                "-d",
+                "-P",
+                "-F",
+                "#{session_name}",
+                "-s",
+                name,
+                "-c",
+                "/path/to/web",
+                "opencode",
+                "--session",
+                id,
+            ])
+        };
+        let (n1, n2) = (
+            "opencode-ses_2b8f0c1a9ffeQx1",
+            "opencode-ses_2b8f0c1a9ffeQx2",
+        );
+        let r = FixtureRunner::new()
+            .with(
+                &new(n1, "ses_2b8f0c1a9ffeQx1"),
+                CommandOutput::ok(format!("{n1}\n")),
+            )
+            .with(
+                &new(n2, "ses_2b8f0c1a9ffeQx2"),
+                CommandOutput::ok(format!("{n2}\n")),
+            )
+            .with(&key(&["switch-client", "-t", &format!("={n1}")]), ok())
+            .with(&key(&["switch-client", "-t", &format!("={n2}")]), ok());
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mux = NoPanes(Tmux::new(
+            Logged(r, log.clone()),
+            HostId::new("host-a"),
+            Profile::Personal,
+            inside(),
+        ));
+        let mut all = items();
+        for id in ["ses_2b8f0c1a9ffeQx1", "ses_2b8f0c1a9ffeQx2"] {
+            all.push(conversation(
+                &format!("conversation:host-a:opencode/{id}"),
+                Some("/path/to/web"),
+                &["opencode", "--session", id],
+                None,
+            ));
+        }
+        let mut b = MuxBridge::new(Box::new(mux), &all, "/path/to/here");
+        for id in [
+            "ses_2b8f0c1a9ffeQx1",
+            "ses_2b8f0c1a9ffeQx2",
+            "ses_2b8f0c1a9ffeQx1",
+        ] {
+            b.switch(&t(
+                &format!("conversation:host-a:opencode/{id}"),
+                "saved",
+                None,
+            ))
+            .expect("resume");
+        }
+        // Two conversations, two sessions; the first again, no third.
+        let log = log.lock().map(|l| l.clone()).unwrap_or_default();
+        let created: Vec<&String> = log.iter().filter(|l| l.contains("new-session")).collect();
+        assert_eq!(created.len(), 2, "{log:#?}");
+        assert!(
+            created[0].contains(n1) && created[1].contains(n2),
+            "{log:#?}"
+        );
+        let switched: Vec<&String> = log.iter().filter(|l| l.contains("switch-client")).collect();
+        assert_eq!(switched.len(), 3, "{log:#?}");
+        assert!(switched[2].ends_with(&format!("={n1}")), "{log:#?}");
     }
 }

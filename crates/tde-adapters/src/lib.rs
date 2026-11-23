@@ -11,9 +11,12 @@
 //! - [`mux`]: Rex, tmux and zellij, the [`mux::Mux`] actions, and [`mux::MuxBridge`],
 //!   which carries out the portal's `MuxActions` with them.
 //! - [`git`]: worktree lists and worktree state, read through `git` subprocesses.
+//! - [`conversations`]: saved claude, pi, opencode and Hermes conversations, their
+//!   metadata cache, and folding a running agent into its conversation.
 //! - [`fake::Fake`]: the mockup data, for tests, demos and the benchmark.
 //! - [`setup`]: `tde setup <agent>`, merging status hooks into agents' configs.
 
+pub mod conversations;
 pub mod fake;
 pub mod git;
 pub mod host;
