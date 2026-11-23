@@ -103,8 +103,12 @@ impl Look {
         Self::fg(self.theme.status(s))
     }
 
+    /// The selected row's fill. Dim text on a palette-colored fill is the worst case
+    /// for legibility, so the fill lifts dim to the full foreground.
     fn selected(&self) -> Style {
-        Style::new().bg(tui_color(self.theme.bg_selected))
+        Style::new()
+            .bg(tui_color(self.theme.bg_selected))
+            .remove_modifier(Modifier::DIM)
     }
 }
 

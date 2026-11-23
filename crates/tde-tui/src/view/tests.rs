@@ -620,3 +620,21 @@ fn selected_rows_mark_with_the_selection_token_and_a_bold_underlined_name_not_a_
             .contains(Modifier::UNDERLINED)
     );
 }
+
+#[test]
+fn the_cursor_row_lifts_dim_text_to_the_full_foreground() {
+    let mut p = personal();
+    p.preview = true;
+    let buf = draw_buf(&mut p, 120, 24);
+    let s = lines(&buf);
+    let (y, _) = line_with(&s, "▌");
+    let cell = cell_at(&buf, &s, y, "claude");
+    assert!(!cell.modifier.contains(Modifier::DIM), "{cell:?}");
+    // Off the cursor row the same kind of text is dim.
+    let (y, _) = line_with(&s, "api-ios-build");
+    assert!(
+        cell_at(&buf, &s, y, "api-ios-build")
+            .modifier
+            .contains(Modifier::DIM)
+    );
+}

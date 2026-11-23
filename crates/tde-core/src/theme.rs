@@ -25,11 +25,12 @@ pub const MIN_MUTED_CONTRAST: f64 = 4.5;
 /// background, such as ANSI 0 in most palettes, not a merely subtle one.
 pub const MIN_SELECTED_FILL_CONTRAST: f64 = 1.2;
 
-/// The minimum contrast of a `dim` token on `bg.selected` and the terminal background.
-/// Dim halves the foreground's contrast by definition, so the bar is lower than
-/// [`MIN_MUTED_CONTRAST`]: it is the floor under which dim text stops being legible,
-/// not the AA bar for body text.
-pub const MIN_DIM_CONTRAST: f64 = 2.0;
+/// The minimum contrast of a `dim` token on the terminal background (decision 39,
+/// amended): 3:1, the WCAG floor for large text and UI parts. Dim halves the
+/// foreground's contrast by definition, so it is below [`MIN_MUTED_CONTRAST`]. On
+/// `bg.selected` a dim token is drawn at full foreground instead (see
+/// [`Theme::check`]), so it is held to [`MIN_MUTED_CONTRAST`] there.
+pub const MIN_DIM_CONTRAST: f64 = 3.0;
 
 /// Two tokens that must differ but resolve to colors closer than this (Euclidean
 /// distance in RGB, out of about 441) draw a warning.
@@ -532,9 +533,12 @@ impl Theme {
 
     /// Lint the theme under `palette`. Empty means it passes.
     ///
-    /// - `text.muted` and `status.quiet` are legible on `bg.selected` and on the
-    ///   terminal background: [`MIN_MUTED_CONTRAST`] for a color, [`MIN_DIM_CONTRAST`]
-    ///   for `dim` (an estimate: foreground blended halfway to what it is drawn on).
+    /// - `text.muted` and `status.quiet` are legible on the terminal background and on
+    ///   `bg.selected`. A color needs [`MIN_MUTED_CONTRAST`] on both. `dim` needs
+    ///   [`MIN_DIM_CONTRAST`] on the background (an estimate: the foreground blended
+    ///   halfway to the background), and on `bg.selected` it is drawn at full
+    ///   foreground, because a palette-colored fill leaves no room for dim, so it needs
+    ///   [`MIN_MUTED_CONTRAST`] as the foreground.
     /// - `bg.selected` stands out from the terminal background by
     ///   [`MIN_SELECTED_FILL_CONTRAST`], so the selected row is visible.
     pub fn check(&self, palette: &Palette) -> Vec<Finding> {
@@ -544,22 +548,28 @@ impl Theme {
             ("text.muted", self.text_muted),
             ("status.quiet", self.status_quiet),
         ] {
-            let min = if color.is_dim() {
-                MIN_DIM_CONTRAST
-            } else {
-                MIN_MUTED_CONTRAST
-            };
             for (bg_name, behind) in [
                 ("bg.selected", selected),
                 ("terminal background", palette.background),
             ] {
-                let fg = color.resolve_on(palette, Layer::Foreground, behind);
+                // On the fill, dim is lifted to the full foreground (see `Look`).
+                let dim_here = color.is_dim() && bg_name == "terminal background";
+                let shown = if color.is_dim() && !dim_here {
+                    Color::Default
+                } else {
+                    color
+                };
+                let fg = shown.resolve_on(palette, Layer::Foreground, behind);
                 out.push(Finding {
                     fg: name,
                     bg: bg_name,
                     ratio: fg.contrast(behind),
-                    min,
-                    estimate: color.is_dim(),
+                    min: if dim_here {
+                        MIN_DIM_CONTRAST
+                    } else {
+                        MIN_MUTED_CONTRAST
+                    },
+                    estimate: dim_here,
                 });
             }
         }
@@ -699,7 +709,8 @@ pub struct BorderColors {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TextColors {
-    /// Secondary text. Default `dim`: the default foreground, dim.
+    /// Secondary text. Default `dim`: the default foreground, dim (full foreground on
+    /// the selected row's fill).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub muted: Option<Color>,
 }
@@ -935,7 +946,51 @@ mod tests {
         };
         let findings = Theme::default().check(&flat);
         assert!(findings.iter().any(|f| f.estimate), "{findings:?}");
-        assert!(findings[0].to_string().contains("dim, estimated"));
+        let est = findings.iter().find(|f| f.estimate).expect("an estimate");
+        assert!(est.to_string().contains("dim, estimated"));
+    }
+
+    #[test]
+    fn dim_between_two_and_three_to_one_on_the_background_is_reported() {
+        // Foreground white on mid grey: the dim blend lands near 2.2:1.
+        let p = Palette {
+            foreground: Rgb(0xff, 0xff, 0xff),
+            background: Rgb(0x80, 0x80, 0x80),
+            ..Palette::XTERM
+        };
+        let findings = Theme::default().check(&p);
+        let muted = findings
+            .iter()
+            .find(|f| f.fg == "text.muted" && f.bg == "terminal background")
+            .expect("reported");
+        assert!((2.0..3.0).contains(&muted.ratio), "{muted:?}");
+        assert_eq!(muted.min, MIN_DIM_CONTRAST);
+        assert!(muted.estimate);
+        assert!(muted.to_string().contains("dim, estimated"));
+    }
+
+    #[test]
+    fn dim_on_the_selected_fill_is_held_to_full_foreground() {
+        // xterm: dim on the blue fill alone would be 2.4:1, but the fill row draws it
+        // at full foreground, 7.5:1.
+        let on_fill: Vec<_> = Theme::default()
+            .check(&Palette::XTERM)
+            .into_iter()
+            .filter(|f| f.bg == "bg.selected")
+            .collect();
+        assert_eq!(on_fill, vec![]);
+        // A fill that swallows the foreground fails at 4.5:1, not as an estimate.
+        let theme = Theme {
+            bg_selected: Color::Ansi(15),
+            ..Theme::default()
+        };
+        let f = theme.check(&Palette::XTERM);
+        let m = f
+            .iter()
+            .find(|f| f.fg == "text.muted" && f.bg == "bg.selected")
+            .expect("reported");
+        assert_eq!(m.min, MIN_MUTED_CONTRAST);
+        assert!(!m.estimate);
     }
 
     #[test]

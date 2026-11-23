@@ -276,7 +276,7 @@
               "type": "null"
             }
           ],
-          "description": "Secondary text. Default `dim`: the default foreground, dim."
+          "description": "Secondary text. Default `dim`: the default foreground, dim (full foreground on\nthe selected row's fill)."
         }
       },
       "type": "object"
