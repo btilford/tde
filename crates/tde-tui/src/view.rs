@@ -33,7 +33,7 @@ use crate::portal::{Hit, InputMode, MENU, Overlay, Portal, PromptKind, RowStyle}
 /// palette (Ghostty, Rex, wallust) decides the RGB.
 pub fn tui_color(c: Color) -> TuiColor {
     match c {
-        Color::Default => TuiColor::Reset,
+        Color::Default | Color::Dim => TuiColor::Reset,
         Color::Ansi(i) => match i & 0x0f {
             0 => TuiColor::Black,
             1 => TuiColor::Red,
@@ -69,12 +69,30 @@ impl Look {
         Self { theme, icons }
     }
 
+    /// Foreground `c`. `dim` is the default foreground plus the dim attribute, so it
+    /// needs no palette slot.
     fn fg(c: Color) -> Style {
-        Style::new().fg(tui_color(c))
+        let style = Style::new().fg(tui_color(c));
+        if c.is_dim() {
+            style.add_modifier(Modifier::DIM)
+        } else {
+            style
+        }
     }
 
     fn muted(&self) -> Style {
         Self::fg(self.theme.text_muted)
+    }
+
+    /// The `●` on rows in the selection: its own token, bold, so it never depends on
+    /// telling two palette colors apart.
+    fn selection(&self) -> Style {
+        Self::fg(self.theme.selection).add_modifier(Modifier::BOLD)
+    }
+
+    /// A selected row's name: bold and underlined, whatever the palette.
+    fn chosen_name(style: Style) -> Style {
+        style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
     }
 
     fn accent(&self) -> Style {
@@ -748,18 +766,32 @@ struct Sel {
     chosen: bool,
 }
 
-/// The first column: `▌` on the cursor's row, `●` on selected rows (no state glyph
-/// uses either).
-fn bar(sel: Sel, look: &Look) -> Span<'static> {
-    let check = if look.icons == IconSet::Ascii {
+/// The `●` that marks a row in the selection (`*` in ASCII).
+fn check_mark(look: &Look) -> &'static str {
+    if look.icons == IconSet::Ascii {
         "*"
     } else {
         "●"
-    };
+    }
+}
+
+/// The first column: `▌` on the cursor's row, `●` on selected rows (no state glyph
+/// uses either). A row that is both keeps `▌` here and shows `●` in [`gap`].
+fn bar(sel: Sel, look: &Look) -> Span<'static> {
     match (sel.cursor, sel.chosen) {
-        (_, true) => Span::styled(check, look.accent().add_modifier(Modifier::BOLD)),
-        (true, false) => Span::styled("▌", look.accent()),
+        (true, _) => Span::styled("▌", look.accent()),
+        (false, true) => Span::styled(check_mark(look), look.selection()),
         (false, false) => Span::raw(" "),
+    }
+}
+
+/// The cell between the mark and the state glyph: `●` only when the row is both the
+/// cursor's and in the selection, because `bar` is showing `▌` then.
+fn gap(sel: Sel, look: &Look) -> Span<'static> {
+    if sel.cursor && sel.chosen {
+        Span::styled(check_mark(look), look.selection())
+    } else {
+        Span::raw(" ")
     }
 }
 
@@ -1061,7 +1093,7 @@ fn lead(e: &Entry, matches: &[usize], sel: Sel, look: &Look) -> Vec<Span<'static
         Some(k) => Span::styled(k.to_string(), look.accent().add_modifier(Modifier::BOLD)),
         None => Span::raw(" "),
     });
-    out.push(Span::raw(" "));
+    out.push(gap(sel, look));
     out.push(match e.shown_state() {
         Some(s) => Span::styled(look.icons.state(s), look.state(s)),
         None => Span::raw(" "),
@@ -1071,6 +1103,11 @@ fn lead(e: &Entry, matches: &[usize], sel: Sel, look: &Look) -> Vec<Span<'static
     out.push(Span::styled(look.icons.kind(e.kind), kind_style));
     out.push(Span::raw(" "));
     let name_style = if dim { look.muted() } else { Style::new() };
+    let name_style = if sel.chosen {
+        Look::chosen_name(name_style)
+    } else {
+        name_style
+    };
     let hit = look.accent().add_modifier(Modifier::BOLD);
     for (i, c) in e.name.chars().enumerate() {
         let s = if matches.contains(&i) {
@@ -1085,7 +1122,7 @@ fn lead(e: &Entry, matches: &[usize], sel: Sel, look: &Look) -> Vec<Span<'static
 
 fn word_style(e: &Entry, look: &Look) -> Style {
     match (e.row, e.shown_state()) {
-        (_, Some(State::Quiet)) | (RowKind::Conversation, _) => look.muted(),
+        (RowKind::Conversation, _) => look.muted(),
         (_, Some(s)) => look.state(s),
         _ => look.muted(),
     }

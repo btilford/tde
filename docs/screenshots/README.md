@@ -36,11 +36,11 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 **120 columns**
 
-![portal-which-key at 120 columns](portal-which-key-marks-120.png)
+![portal-which-key at 120 columns](portal-which-key-120.png)
 
 **120 columns**
 
-![portal-which-key at 120 columns](portal-which-key-120.png)
+![portal-which-key at 120 columns](portal-which-key-marks-120.png)
 
 **50 columns**
 
@@ -64,19 +64,19 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 **120 columns**
 
-![portal-key-menu at 120 columns](portal-key-menu-filter-120.png)
+![portal-key-menu at 120 columns](portal-key-menu-120.png)
 
 **120 columns**
 
-![portal-key-menu at 120 columns](portal-key-menu-120.png)
-
-**50 columns**
-
-![portal-key-menu at 50 columns](portal-key-menu-50.png)
+![portal-key-menu at 120 columns](portal-key-menu-filter-120.png)
 
 **50 columns**
 
 ![portal-key-menu at 50 columns](portal-key-menu-filter-50.png)
+
+**50 columns**
+
+![portal-key-menu at 50 columns](portal-key-menu-50.png)
 
 ## portal-key-menu-filter
 

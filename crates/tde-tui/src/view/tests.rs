@@ -293,11 +293,13 @@ fn hosts_down_board_shows_a_banner_and_dim_cached_rows() {
     line_with(&s, "✗ 1 host unreachable · showing cache");
     let (y, row) = line_with(&s, "· ❯ api-ios-build");
     assert!(row.contains("cached") && row.contains("host-d"), "{row}");
+    let cell = cell_at(&buf, &s, y, "api-ios-build");
     assert_eq!(
-        cell_at(&buf, &s, y, "api-ios-build").fg,
-        TuiColor::Gray,
-        "dim"
+        cell.fg,
+        TuiColor::Reset,
+        "the default foreground, not ANSI 7"
     );
+    assert!(cell.modifier.contains(Modifier::DIM), "dim");
     let (y, _) = line_with(&s, "dotfiles");
     assert_ne!(
         cell_at(&buf, &s, y, "dotfiles").fg,
@@ -549,7 +551,8 @@ fn visual_and_selected_rows_are_marked_and_counted() {
     assert!(mode.contains("space keep"), "{mode}");
     // Both rows carry the mark on every line of the row.
     line_with(&s, "│ ●r ? ◆ api-refactor");
-    line_with(&s, "│ ●a   ▣ api");
+    // The cursor's row keeps `▌` and shows `●` beside the mark.
+    line_with(&s, "│ ▌a●  ▣ api");
     assert!(!s.iter().any(|l| l.starts_with("│ ●d")), "{}", s.join("\n"));
 }
 
@@ -584,4 +587,36 @@ fn prompts_edit_in_the_mode_line_with_the_cursor_there() {
     let s = lines(t.backend().buffer());
     let (y, line) = line_with(&s, " :  mode");
     assert_eq!(at.map(|(_, y)| usize::from(y)), Some(y), "{line}");
+}
+
+#[test]
+fn selected_rows_mark_with_the_selection_token_and_a_bold_underlined_name_not_a_color() {
+    let mut p = personal();
+    p.handle(Key::Esc);
+    p.handle(Key::Char('v'));
+    p.handle(Key::Char('j'));
+    let buf = draw_buf(&mut p, 80, 24);
+    let s = lines(&buf);
+    let (y, _) = line_with(&s, "│ ●r ? ◆ api-refactor");
+    let dot = cell_at(&buf, &s, y, "●");
+    assert_eq!(dot.fg, TuiColor::Reset, "foreground, not accent");
+    assert!(dot.modifier.contains(Modifier::BOLD));
+    let name = cell_at(&buf, &s, y, "api-refactor");
+    assert!(
+        name.modifier
+            .contains(Modifier::BOLD | Modifier::UNDERLINED)
+    );
+    // The cursor's row shows both marks and keeps the fill.
+    let (y, _) = line_with(&s, "│ ▌a●");
+    assert_eq!(cell_at(&buf, &s, y, "▌").fg, TuiColor::Magenta);
+    assert_eq!(cell_at(&buf, &s, y, "●").fg, TuiColor::Reset);
+    assert_eq!(cell_at(&buf, &s, y, "api").bg, TuiColor::Blue);
+    // An unselected row has neither.
+    let (y, _) = line_with(&s, "api-docs-sync");
+    assert!(!s[y].contains('●'));
+    assert!(
+        !cell_at(&buf, &s, y, "api-docs-sync")
+            .modifier
+            .contains(Modifier::UNDERLINED)
+    );
 }

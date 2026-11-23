@@ -23,6 +23,8 @@ fn bin() -> Command {
     for v in MUX_VARS {
         cmd.env_remove(v);
     }
+    // `tde theme` looks for a wallust palette in the XDG cache; never the user's.
+    cmd.env("XDG_CACHE_HOME", scratch("xdg-cache"));
     cmd
 }
 
@@ -206,14 +208,14 @@ fn theme_lists_icons_for_the_configured_set() {
     assert!(out.contains("  ? blocked"), "{out}");
 }
 
-/// A wallust colors.json where every ANSI color is the same mid grey, so
-/// text.muted on bg.selected is 1:1 and `tde theme --check` must fail with it.
+/// A wallust colors.json where every color, foreground and background included, is
+/// the same mid grey, so everything is 1:1 and `tde theme --check` must fail with it.
 fn flat_palette() -> String {
     let colors: Vec<_> = (0..16)
         .map(|i| format!("\"color{i}\": \"#808080\""))
         .collect();
     format!(
-        r##"{{"special": {{"background": "#000000", "foreground": "#ffffff"}}, "colors": {{{}}}}}"##,
+        r##"{{"special": {{"background": "#808080", "foreground": "#808080"}}, "colors": {{{}}}}}"##,
         colors.join(",")
     )
 }
@@ -833,4 +835,88 @@ fn shell_init_prints_hooks_for_each_shell() {
             "{shell}: {s}"
         );
     }
+}
+
+/// The flat palette shape templates write, inverted like some wallpaper palettes:
+/// ANSI 7 and 8 are dark and ANSI 1 to 6 are near-identical. Generic invented values.
+fn inverted_flat_palette() -> String {
+    let mut c = vec!["#202028".to_owned()];
+    c.extend((1..=6).map(|i| format!("#{:02x}{:02x}{:02x}", 0x18 + i, 0x20 + i, 0x18 + i)));
+    c.push("#2c2736".to_owned());
+    c.push("#453c55".to_owned());
+    c.extend((9..16).map(|_| "#a09088".to_owned()));
+    let colors: Vec<_> = c
+        .iter()
+        .enumerate()
+        .map(|(i, v)| format!("\"color{i}\": \"{v}\""))
+        .collect();
+    format!(
+        r##"{{"background": "#503c70", "foreground": "#e8e0f0", {}}}"##,
+        colors.join(",")
+    )
+}
+
+#[test]
+fn theme_check_passes_the_dim_defaults_on_an_inverted_palette_and_names_the_file() {
+    let dir = scratch("inverted");
+    let palette = dir.join("inverted.json");
+    fs::write(&palette, inverted_flat_palette()).expect("write");
+    let none = dir.join("none.yaml");
+    let args = |extra: &[&str]| {
+        let mut a = vec![
+            "--config",
+            none.to_str().expect("utf-8"),
+            "theme",
+            "--check",
+        ];
+        a.extend_from_slice(extra);
+        tde(&a)
+    };
+    let p = palette.to_str().expect("utf-8");
+    let o = args(&["--palette", p]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains(p), "{}", stdout(&o));
+    assert!(
+        stderr(&o).contains("warning: status.blocked and status.done"),
+        "{}",
+        stderr(&o)
+    );
+
+    // The old ANSI defaults fail on the same palette.
+    let old = dir.join("old.yaml");
+    fs::write(
+        &old,
+        "theme:\n  text:\n    muted: white\n  status:\n    quiet: bright-black\n",
+    )
+    .expect("write");
+    let o = tde(&[
+        "--config",
+        old.to_str().expect("utf-8"),
+        "theme",
+        "--check",
+        "--palette",
+        p,
+    ]);
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(err.contains("text.muted on bg.selected"), "{err}");
+    assert!(err.contains("status.quiet on terminal background"), "{err}");
+    assert!(err.contains(p), "{err}");
+}
+
+#[test]
+fn theme_check_finds_a_wallust_palette_in_the_xdg_cache() {
+    let dir = scratch("discover");
+    let cache = dir.join("cache/wallust");
+    fs::create_dir_all(&cache).expect("mkdir");
+    fs::write(cache.join("colors.json"), flat_palette()).expect("write");
+    let o = bin()
+        .args(["--config", dir.join("none.yaml").to_str().expect("utf-8")])
+        .args(["theme", "--check"])
+        .env_remove("TDE_CONFIG")
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .output()
+        .expect("run tde");
+    assert!(!o.status.success(), "{}", stderr(&o));
+    assert!(stderr(&o).contains("colors.json"), "{}", stderr(&o));
 }

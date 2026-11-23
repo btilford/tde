@@ -111,11 +111,14 @@ enum MuxArg {
 
 #[derive(Debug, Args)]
 struct ThemeArgs {
-    /// Fail if text.muted is under 4.5:1 on bg.selected.
+    /// Fail if text.muted or status.quiet is hard to read on bg.selected or the
+    /// terminal background (dim is an estimate), and warn about tokens that resolve
+    /// to nearly the same color.
     #[arg(long)]
     check: bool,
-    /// A wallust colors.json to resolve ANSI colors with. Defaults to theme.palette
-    /// from the config, then the xterm palette.
+    /// A palette JSON (wallust colors.json or the flat shape) to resolve ANSI colors
+    /// with. Defaults to theme.palette from the config, then a wallust palette in
+    /// the XDG cache if one is found, then the xterm palette.
     #[arg(long, value_name = "PATH")]
     palette: Option<PathBuf>,
 }
@@ -597,23 +600,22 @@ fn profile_label(item: &Item) -> &'static str {
 fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
     let config = Config::load_from(config_path)?;
     let theme = Theme::from_config(&config.theme);
+    // --palette, then theme.palette, then a wallust palette if one is found, else xterm.
     let palette_path = args
         .palette
         .clone()
-        .or_else(|| config.theme.palette_path(config_path));
+        .or_else(|| config.theme.palette_path(config_path))
+        .or_else(Palette::discover);
     let (palette, palette_name) = match &palette_path {
-        Some(p) => {
-            let json = std::fs::read_to_string(p)
-                .with_context(|| format!("reading palette {}", p.display()))?;
-            let palette = Palette::from_wallust_json(&json)
-                .with_context(|| format!("palette {}", p.display()))?;
-            (palette, p.display().to_string())
-        }
+        Some(p) => (Palette::load(p)?, p.display().to_string()),
         None => (Palette::XTERM, "xterm (reference)".to_owned()),
     };
 
     if args.check {
         let findings = theme.check(&palette);
+        for w in theme.similar(&palette) {
+            eprintln!("tde theme: warning: {w} (palette {palette_name})");
+        }
         if findings.is_empty() {
             emit(&format!("theme ok under {palette_name}\n"))?;
             return Ok(ExitCode::SUCCESS);

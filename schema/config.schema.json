@@ -41,6 +41,7 @@
         {
           "enum": [
             "default",
+            "dim",
             "black",
             "red",
             "green",
@@ -65,7 +66,7 @@
           "type": "string"
         }
       ],
-      "description": "`default`, one of the 16 ANSI color names, or a quoted \"#rrggbb\"."
+      "description": "`default`, `dim` (default foreground, dim), one of the 16 ANSI color names, or a quoted \"#rrggbb\"."
     },
     "DefaultMux": {
       "description": "The config's `default_mux`: the multiplexer to use when tde runs inside none\n(decision 12), or `none` to use no multiplexer there.",
@@ -246,7 +247,7 @@
               "type": "null"
             }
           ],
-          "description": "Quiet or cached."
+          "description": "Quiet or cached. Default `dim`."
         },
         "working": {
           "anyOf": [
@@ -275,7 +276,7 @@
               "type": "null"
             }
           ],
-          "description": "Secondary text. Must reach 4.5:1 on `bg.selected`."
+          "description": "Secondary text. Default `dim`: the default foreground, dim."
         }
       },
       "type": "object"
@@ -306,11 +307,22 @@
           "description": "`border.*` tokens."
         },
         "palette": {
-          "description": "A wallust `colors.json` to resolve ANSI colors with (for `tde theme --check`).\n`~` is the home directory; a relative path is relative to this config file's\ndirectory. Read only, never written.",
+          "description": "A palette JSON (wallust's `colors.json` or the flat shape) to resolve ANSI colors\nwith (for `tde theme --check`). Without it the lint uses a wallust palette if\none is found, else xterm's. `~` is the home directory; a relative path is relative to this config file's\ndirectory. Read only, never written.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "selection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`selection`: the mark on rows in the selection (default: foreground, bold)."
         },
         "status": {
           "$ref": "#/$defs/StatusColors",
