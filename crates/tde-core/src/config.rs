@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::icons::IconSet;
 use crate::keys::{KeysConfig, Mouse};
+use crate::lens::{GroupDef, Lens, Lenses};
 use crate::mux::DefaultMux;
 use crate::theme::ThemeConfig;
 
@@ -33,6 +34,12 @@ pub struct Config {
     pub mouse: Mouse,
     /// The multiplexer to use outside tmux, Rex and zellij (decision 12), or `none`.
     pub default_mux: DefaultMux,
+    /// Your own lenses, added to the five built-in ones (a built-in's name replaces
+    /// it). A lens is a `group_by` path, a `filter` and a `layout`.
+    pub lenses: Vec<Lens>,
+    /// Your own groups, shown by the `group` level of a lens: matched by `path`,
+    /// `repo` or `tag`, with an optional `pin` and `order`.
+    pub groups: Vec<GroupDef>,
 }
 
 /// A config file that could not be read or parsed.
@@ -93,7 +100,24 @@ impl Config {
 
     /// Parse config text. `path` is only used in error messages.
     pub fn parse(text: &str, path: &Path) -> Result<Self, ConfigError> {
-        parse_strict(text, path)
+        let config: Self = parse_strict(text, path)?;
+        config.validate(path)?;
+        Ok(config)
+    }
+
+    /// The checks a schema cannot express: lens and group names, paths and keys.
+    /// `path` is only used in error messages.
+    pub fn validate(&self, path: &Path) -> Result<(), ConfigError> {
+        Lenses::resolve(&self.lenses, &self.groups)
+            .map(drop)
+            .map_err(|e| ConfigError::Merge {
+                message: format!("{}: {e}", path.display()),
+            })
+    }
+
+    /// The built-in lenses with this config's lenses and groups merged in.
+    pub fn resolved_lenses(&self) -> Result<Lenses, crate::lens::LensError> {
+        Lenses::resolve(&self.lenses, &self.groups)
     }
 
     /// The JSON Schema for the config file.
@@ -353,5 +377,39 @@ mod tests {
             schema["additionalProperties"],
             serde_json::Value::Bool(false)
         );
+    }
+
+    #[test]
+    fn lenses_and_groups_parse_resolve_and_reject_unknown_keys() {
+        let config = parse(
+            "lenses:\n  \
+               - name: mine\n    \
+                 key: m\n    \
+                 group_by: [group, session]\n    \
+                 filter:\n      attention: [needs_you]\n    \
+                 layout: cards\n\
+             groups:\n  \
+               - name: Work\n    \
+                 path: [/path/to/work]\n    \
+                 pin: true\n",
+        )
+        .expect("valid");
+        let set = config.resolved_lenses().expect("resolves");
+        assert_eq!(set.all().len(), 6, "five built-ins and one more");
+        assert_eq!(set.by_key('m').map(|l| l.name.as_str()), Some("mine"));
+        assert_eq!(set.groups().len(), 1);
+
+        assert_eq!(
+            Config::default().resolved_lenses().expect("ok").all().len(),
+            5
+        );
+        let (line, _, message) =
+            parse_err("lenses:\n  - name: x\n    group_by: [host]\n    sort: age\n");
+        assert_eq!(line, 4, "{message}");
+        assert!(parse("lenses:\n  - name: x\n    group_by: [planet]\n").is_err());
+        let err = parse("lenses:\n  - name: x\n    group_by: []\n").expect_err("empty path");
+        assert!(err.to_string().contains("group_by is empty"), "{err}");
+        let err = parse("groups:\n  - name: g\n").expect_err("no criteria");
+        assert!(err.to_string().contains("set at least one"), "{err}");
     }
 }

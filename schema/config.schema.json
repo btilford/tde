@@ -1,5 +1,45 @@
 {
   "$defs": {
+    "Attention": {
+      "description": "How urgent a row is, most urgent first. The derived order is the sort order.",
+      "oneOf": [
+        {
+          "const": "needs_you",
+          "description": "Waiting on the user.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The last turn failed.",
+          "type": "string"
+        },
+        {
+          "const": "stalled",
+          "description": "Silent for too long while it should be working.",
+          "type": "string"
+        },
+        {
+          "const": "done_unseen",
+          "description": "Finished, and the user has not looked yet.",
+          "type": "string"
+        },
+        {
+          "const": "working",
+          "description": "A turn is running.",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "Alive, waiting for a prompt.",
+          "type": "string"
+        },
+        {
+          "const": "cached",
+          "description": "Nothing live: quiet, or only a saved copy.",
+          "type": "string"
+        }
+      ]
+    },
     "BgColors": {
       "additionalProperties": false,
       "description": "`theme.bg`",
@@ -92,6 +132,99 @@
           "type": "string"
         }
       ]
+    },
+    "Filter": {
+      "additionalProperties": false,
+      "description": "Which rows a lens keeps. Every field that is set must match; a list matches when\nany of its entries does. The default keeps everything.",
+      "properties": {
+        "attention": {
+          "default": [],
+          "description": "Keep rows at these attention levels.",
+          "items": {
+            "$ref": "#/$defs/Attention"
+          },
+          "type": "array"
+        },
+        "hosts": {
+          "default": [],
+          "description": "Keep rows on these hosts.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Profile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Keep rows of this profile."
+        },
+        "projects": {
+          "default": [],
+          "description": "Keep rows of these projects: a name, an id or a git remote, on the row or on\nanything that contains it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "GroupDef": {
+      "additionalProperties": false,
+      "description": "A group you define (`groups:`), shown as a header by the `group` level. An item is\nin the group when **any** of the criteria match it or anything that contains it.",
+      "properties": {
+        "name": {
+          "description": "The header's name.",
+          "type": "string"
+        },
+        "order": {
+          "description": "Sort position among pinned, or among unpinned, groups; lower is first. Groups\nwith no order follow those with one, in config order.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "default": [],
+          "description": "Directories. Matches a checkout or pane working directory at or below one.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "pin": {
+          "default": false,
+          "description": "Sort this group before all unpinned ones.",
+          "type": "boolean"
+        },
+        "repo": {
+          "default": [],
+          "description": "Repos, as a git remote in any spelling, a project name or a project id.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tag": {
+          "default": [],
+          "description": "Tags, which come from [`Inputs::tags`] (`g` in a surface adds one).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
     },
     "IconSet": {
       "description": "Which glyph set to draw with: `icons: nerd | unicode | ascii`.",
@@ -186,9 +319,134 @@
       },
       "type": "object"
     },
+    "Layout": {
+      "description": "How a surface lays a lens out (epic: cards, list or dashboard). The engine only\ncarries it; the surface decides what it looks like.",
+      "oneOf": [
+        {
+          "const": "cards",
+          "description": "A card for each row.",
+          "type": "string"
+        },
+        {
+          "const": "list",
+          "description": "One line for each row.",
+          "type": "string"
+        },
+        {
+          "const": "dashboard",
+          "description": "Tiles and counts.",
+          "type": "string"
+        }
+      ]
+    },
+    "Lens": {
+      "additionalProperties": false,
+      "description": "A lens: a group-by path, a filter and a layout.",
+      "properties": {
+        "filter": {
+          "$ref": "#/$defs/Filter",
+          "default": {
+            "attention": [],
+            "hosts": [],
+            "projects": []
+          },
+          "description": "Which rows to keep."
+        },
+        "group_by": {
+          "description": "The group-by path: headers first, then the kind of row.",
+          "items": {
+            "$ref": "#/$defs/Level"
+          },
+          "type": "array"
+        },
+        "key": {
+          "description": "The key that picks it in a lens picker.",
+          "maxLength": 1,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "layout": {
+          "$ref": "#/$defs/Layout",
+          "default": "list",
+          "description": "How a surface draws it."
+        },
+        "name": {
+          "description": "Its name, which `tde nav --lens` and `:lens` take.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "group_by"
+      ],
+      "type": "object"
+    },
+    "Level": {
+      "description": "One step of a group-by path.",
+      "oneOf": [
+        {
+          "const": "host",
+          "description": "The machine the item runs on.",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "The project, which is the repo: one project across every host that has a clone.",
+          "type": "string"
+        },
+        {
+          "const": "worktree",
+          "description": "The checkout.",
+          "type": "string"
+        },
+        {
+          "const": "work_item",
+          "description": "The work items that track it (or track something that contains it).",
+          "type": "string"
+        },
+        {
+          "const": "session",
+          "description": "The multiplexer session.",
+          "type": "string"
+        },
+        {
+          "const": "agent",
+          "description": "The coding agent.",
+          "type": "string"
+        },
+        {
+          "const": "status",
+          "description": "Its [`Attention`]. Only as a header.",
+          "type": "string"
+        },
+        {
+          "const": "group",
+          "description": "Your own groups from `groups:`. Only as a header.",
+          "type": "string"
+        }
+      ]
+    },
     "Mouse": {
       "description": "`mouse:` in the config file: mouse and touch support, on by default (decision 37).\nThe keyboard always works; this only stops tde capturing the mouse, so the\nterminal keeps plain text selection.",
       "type": "boolean"
+    },
+    "Profile": {
+      "description": "Where an item's data may go (principle 4). There is no \"both\": an item is one or\nthe other, and the daemon never links or replicates across the two.",
+      "oneOf": [
+        {
+          "const": "personal",
+          "description": "Personal projects and data.",
+          "type": "string"
+        },
+        {
+          "const": "work",
+          "description": "An employer's or client's projects and data.",
+          "type": "string"
+        }
+      ]
     },
     "StatusColors": {
       "additionalProperties": false,
@@ -347,6 +605,14 @@
       "default": "tmux",
       "description": "The multiplexer to use outside tmux, Rex and zellij (decision 12), or `none`."
     },
+    "groups": {
+      "default": [],
+      "description": "Your own groups, shown by the `group` level of a lens: matched by `path`,\n`repo` or `tag`, with an optional `pin` and `order`.",
+      "items": {
+        "$ref": "#/$defs/GroupDef"
+      },
+      "type": "array"
+    },
     "icons": {
       "$ref": "#/$defs/IconSet",
       "default": "nerd",
@@ -365,6 +631,14 @@
         "preset": "vi"
       },
       "description": "Keymap preset, key overrides and the multiplexer bind files to check."
+    },
+    "lenses": {
+      "default": [],
+      "description": "Your own lenses, added to the five built-in ones (a built-in's name replaces\nit). A lens is a `group_by` path, a `filter` and a `layout`.",
+      "items": {
+        "$ref": "#/$defs/Lens"
+      },
+      "type": "array"
     },
     "mouse": {
       "$ref": "#/$defs/Mouse",

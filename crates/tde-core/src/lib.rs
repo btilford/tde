@@ -8,6 +8,7 @@
 //! - [`mux`]: the multiplexer kinds (decision 12).
 //! - [`model`]: items, edges, project identity and the profile gate (decision 5,
 //!   principle 4).
+//! - [`lens`]: lenses (group-by, filter, layout) applied to the model (decisions 5, 51).
 //! - [`keys`]: key and mouse settings (decisions 20, 37).
 //! - [`actions`]: the multiplexer actions surfaces call, behind a trait.
 
@@ -17,6 +18,7 @@ pub mod icons;
 pub mod keys;
 pub mod kind;
 pub mod layers;
+pub mod lens;
 pub mod model;
 pub mod mux;
 pub mod theme;
@@ -26,6 +28,7 @@ pub use config::{Config, ConfigError};
 pub use icons::IconSet;
 pub use keys::{KeyPreset, KeysConfig, Mouse};
 pub use kind::{EntityKind, State};
+pub use lens::{Attention, GroupDef, Inputs, Lens, LensError, Lenses, View};
 pub use model::{
     Detail, Edge, EdgeKind, Graph, HostId, Item, ItemId, Link, LinkKind, ModelError, Profile,
     ProfileFilter,
