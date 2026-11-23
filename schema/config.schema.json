@@ -58,6 +58,26 @@
       },
       "type": "object"
     },
+    "BookmarksPane": {
+      "description": "Whether the bookmarks pane shows beside the results.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Show it when there are bookmarks and room for it.",
+          "type": "string"
+        },
+        {
+          "const": "show",
+          "description": "Always show it, with a hint when there are no bookmarks.",
+          "type": "string"
+        },
+        {
+          "const": "hide",
+          "description": "Never show it.",
+          "type": "string"
+        }
+      ]
+    },
     "BorderColors": {
       "additionalProperties": false,
       "description": "`theme.border`",
@@ -448,6 +468,40 @@
       "minLength": 1,
       "type": "string"
     },
+    "PortalView": {
+      "additionalProperties": false,
+      "description": "One view: a named preset for `tde portal`.",
+      "properties": {
+        "bookmarks_pane": {
+          "$ref": "#/$defs/BookmarksPane",
+          "default": "auto",
+          "description": "`auto` (the default), `show` or `hide`."
+        },
+        "key": {
+          "description": "The key after the multiplexer prefix that opens this view, for\n`tde keys export`, in the notation of `keys.launch`. The built-in `all` view\nopens on `keys.launch`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "layout": {
+          "$ref": "#/$defs/ViewLayout",
+          "default": "combined",
+          "description": "`combined` (results with a bookmarks pane), `single` (one list) or\n`bookmarks` (bookmarks only)."
+        },
+        "mode": {
+          "$ref": "#/$defs/ViewMode",
+          "default": "all",
+          "description": "The mode to open in: `all`, `sessions`, `agents`, `projects` or `bookmarks`."
+        },
+        "start": {
+          "$ref": "#/$defs/ViewStart",
+          "default": "search",
+          "description": "`search` (the default) or `normal`."
+        }
+      },
+      "type": "object"
+    },
     "Profile": {
       "description": "Where an item's data may go (principle 4). There is no \"both\": an item is one or\nthe other, and the daemon never links or replicates across the two.",
       "oneOf": [
@@ -610,6 +664,71 @@
       },
       "type": "object"
     },
+    "ViewLayout": {
+      "description": "How a view lays out its results.",
+      "oneOf": [
+        {
+          "const": "combined",
+          "description": "Results, with a bookmarks pane beside them when there is room.",
+          "type": "string"
+        },
+        {
+          "const": "single",
+          "description": "One list, no bookmarks pane.",
+          "type": "string"
+        },
+        {
+          "const": "bookmarks",
+          "description": "Bookmarks only: the bookmarks mode, with no pane beside it.",
+          "type": "string"
+        }
+      ]
+    },
+    "ViewMode": {
+      "description": "The mode a view opens in.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Sessions, saved conversations, projects and bookmarks.",
+          "type": "string"
+        },
+        {
+          "const": "sessions",
+          "description": "One row per session.",
+          "type": "string"
+        },
+        {
+          "const": "agents",
+          "description": "One row per agent.",
+          "type": "string"
+        },
+        {
+          "const": "projects",
+          "description": "Projects.",
+          "type": "string"
+        },
+        {
+          "const": "bookmarks",
+          "description": "Bookmarked items.",
+          "type": "string"
+        }
+      ]
+    },
+    "ViewStart": {
+      "description": "Where the cursor starts.",
+      "oneOf": [
+        {
+          "const": "search",
+          "description": "In the search line: typed characters go to the query.",
+          "type": "string"
+        },
+        {
+          "const": "normal",
+          "description": "In normal mode: `j`/`k` and the letter keys work at once.",
+          "type": "string"
+        }
+      ]
+    },
     "WorktreeConfig": {
       "additionalProperties": false,
       "description": "The `worktree:` section of the config.",
@@ -681,6 +800,14 @@
         "text": {}
       },
       "description": "Semantic color tokens. Unset tokens keep the 16-ANSI-color default."
+    },
+    "views": {
+      "additionalProperties": {
+        "$ref": "#/$defs/PortalView"
+      },
+      "default": {},
+      "description": "Your own portal views, added to the built-in `all`, `bookmarks` and `search`\n(a built-in's name replaces it). Open one with `tde portal --view <name>`.",
+      "type": "object"
     },
     "worktree": {
       "$ref": "#/$defs/WorktreeConfig",

@@ -24,6 +24,7 @@ pub mod lens;
 pub mod model;
 pub mod mux;
 pub mod names;
+pub mod portal_view;
 pub mod theme;
 pub mod work;
 pub mod worktree;
@@ -40,6 +41,8 @@ pub use model::{
 };
 pub use mux::{DefaultMux, MuxKind};
 pub use names::{BranchError, TicketId, TicketIdError, branch_name, sanitize_branch};
+
+pub use portal_view::{BookmarksPane, PortalView, ViewLayout, ViewMode, ViewStart};
 pub use theme::{Color, Palette, PaletteError, Similar, Theme};
 pub use work::{
     Anchor, Check, CheckSource, CheckState, NoWork, Plan, RefGroup, Reference, Tick, WorkItem,

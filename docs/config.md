@@ -102,6 +102,68 @@ vim, so tde never receives them.
 Outside a multiplexer, or if the live read fails, it says so and checks the files
 alone. It exits 1 on a collision.
 
+## Portal views and placement
+
+`tde portal` opens a **view**: a named preset of the mode to open in, the layout, where
+the cursor starts and whether the bookmarks pane shows. Three are built in:
+
+| View | Mode | Start | Bookmarks pane |
+|---|---|---|---|
+| `all` (the default) | all | search | auto: beside the results when there are bookmarks and 100+ columns |
+| `bookmarks` | bookmarks | normal | none |
+| `search` | all | search | hidden: the search line and the results only |
+
+`views:` adds your own, or replaces a built-in of the same name:
+
+```yaml
+views:
+  agents:
+    mode: agents        # all, sessions, agents, projects, bookmarks
+    layout: single      # combined (results + pane), single, bookmarks
+    start: normal       # search, normal
+    bookmarks_pane: hide  # auto, show, hide
+```
+
+Flags beat the view: `--view <name>`, `--mode`, `--start search|normal`,
+`--no-bookmarks` and `--layout combined|single|bookmarks`.
+
+`tde portal --float` opens the portal where you are: a tmux `display-popup -E`, a Rex
+floating layer or a zellij floating pane, centered at about 80% x 70% of the window
+and the whole window below 60 columns. It runs `tde portal` again in the layer with
+the same flags. The layer closes after a selection, on `Esc` in normal mode and on
+`q`. The multiplexer is the one this process runs in, from `$TMUX`, `$REX_SESSION` or
+`$ZELLIJ`; `default_mux` is never used for it, so outside all of them `--float`
+exits with an error instead of opening a popup on some other client. The size comes
+from the window width the multiplexer reports. The popup command is passed to tmux
+as separate arguments, never through a shell.
+
+`tde keys export tmux|rex` prints the bind lines for `keys.launch` (default `C-s` and
+`S`, after the prefix) and one for each view with a `key`, running
+`tde portal --view <name>`, so your dotfiles hold them; tde never writes those files.
+A key used twice (in `keys.launch` and a view, or by two views) is refused, because a
+second bind would silently replace the first.
+
+The tmux lines pick the popup size with `if-shell` on `client_width`, because tmux does
+not expand formats in `display-popup -w` and `-h`. The Rex lines name an action,
+`tde_portal` for `keys.launch` and `tde_portal_<name>` for each view key. tde does not
+define them: you define each in `keys.lua` as an action that runs
+`tde portal --float` (with `--view <name>` for a view), by whatever means your setup
+runs a command. For a view `agents` with `key: A`:
+
+```lua
+-- printed by `tde keys export rex`
+rex.bind("ctrl+b>shift+a", "tde_portal_agents")
+
+-- yours, in keys.lua: the action the bind names
+rex.action({
+  name = "tde_portal_agents",
+  title = "tde portal: agents",
+  run = function(ctx)
+    -- run `tde portal --float --view agents` here
+  end,
+})
+```
+
 ## Worktrees
 
 `worktree.path` says where a feature's worktrees go. Placeholders: `{feature}`,

@@ -403,6 +403,12 @@ pub fn run_context(
     result
 }
 
+/// The terminal's width in columns, when stdout is a terminal. For placing a
+/// floating layer: below 60 columns it fills the window.
+pub fn terminal_cols() -> Option<u16> {
+    ratatui::crossterm::terminal::size().ok().map(|(c, _)| c)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

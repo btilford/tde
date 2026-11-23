@@ -18,7 +18,8 @@ use serde_json::Value;
 use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
 
 use super::{
-    Binding, Env, Ids, KeyTable, Mux, NewSession, Warnings, check_name, json_list, json_str,
+    Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Warnings, check_name, json_list, json_str,
+    place,
 };
 use crate::{Adapter, AdapterError, Runner};
 
@@ -356,6 +357,28 @@ impl<R: Runner + Sync> Mux for Rex<R> {
     fn bindings(&self) -> Result<Vec<Binding>, AdapterError> {
         let v = self.json(&["keymap", "--json"])?;
         Ok(parse_keymap(&v))
+    }
+
+    fn window_cols(&self) -> Option<u16> {
+        let session = self.env.rex_session.as_deref()?;
+        let view = self
+            .json(&["api", "call", "-s", session, "session.view"])
+            .ok()?;
+        let block = place::rex_focused_block(&view)?;
+        let size = self.json(&["block", "call", "-b", &block, "size"]).ok()?;
+        place::rex_window_cols(&view, &block, size.get("columns")?.as_u64()?)
+    }
+
+    fn float(&self, float: &Float) -> Result<(), AdapterError> {
+        let Some(session) = self.env.rex_session.as_deref() else {
+            return Err(AdapterError::Unsupported {
+                adapter: MuxKind::Rex.name().to_owned(),
+                operation: "a floating layer outside a Rex session",
+            });
+        };
+        let args = place::rex_layer(float, session);
+        self.rex(&["api", "call", "-s", session, "session.new_layer", &args])
+            .map(drop)
     }
 
     fn run_binding(&self, binding: &Binding) -> Result<(), AdapterError> {
@@ -851,5 +874,64 @@ mod tests {
             .find(|b| b.keys == "cmd+d")
             .expect("cmd+d");
         x.run_binding(&split).expect("run");
+    }
+
+    #[test]
+    fn float_opens_a_floating_layer_in_the_session_tde_runs_in() {
+        let f = Float {
+            title: "tde · portal".to_owned(),
+            command: ["tde", "portal"].map(str::to_owned).into(),
+            cwd: None,
+            cols: Some(120),
+        };
+        let json = place::rex_layer(&f, S2);
+        let r = FixtureRunner::new().with(
+            &format!("rex api call -s {S2} session.new_layer {json}"),
+            CommandOutput::ok("{\"layer_id\":\"layer:1\"}"),
+        );
+        let env = Env {
+            rex_session: Some(S2.to_owned()),
+            ..Env::default()
+        };
+        rex(r, env).float(&f).expect("layer");
+    }
+
+    #[test]
+    fn float_outside_a_rex_session_is_unsupported() {
+        let f = Float {
+            title: "tde · portal".to_owned(),
+            command: ["tde", "portal"].map(str::to_owned).into(),
+            cwd: None,
+            cols: Some(120),
+        };
+        let err = rex(FixtureRunner::new(), Env::default())
+            .float(&f)
+            .expect_err("no session");
+        assert!(matches!(err, AdapterError::Unsupported { .. }), "{err}");
+    }
+
+    #[test]
+    fn window_cols_is_the_focused_blocks_columns_over_its_share() {
+        let view = r#"{"active_window_id":"w1","windows":[{"window_id":"w1",
+            "focused_block_id":"block:b","layers":[{"kind":"tiled",
+            "layout":{"rect":[0,0,0.5,1],"block_id":"block:b"}}]}]}"#;
+        let r = FixtureRunner::new()
+            .with(
+                &format!("rex api call -s {S2} session.view"),
+                CommandOutput::ok(view),
+            )
+            .with(
+                "rex block call -b block:b size",
+                CommandOutput::ok(r#"{"columns":25,"rows":24}"#),
+            );
+        let env = Env {
+            rex_session: Some(S2.to_owned()),
+            ..Env::default()
+        };
+        assert_eq!(rex(r, env).window_cols(), Some(50));
+        assert_eq!(
+            rex(FixtureRunner::new(), Env::default()).window_cols(),
+            None
+        );
     }
 }

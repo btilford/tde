@@ -32,5 +32,5 @@ pub use keys::{Action, Context, Key, KeyError, Keymap};
 pub use mode::Mode;
 pub use portal::{InputMode, Outcome, Portal, Request, RowStyle};
 pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
-pub use run::{Exit, Feed, Options, run, run_context};
+pub use run::{Exit, Feed, Options, run, run_context, terminal_cols};
 pub use view::{Look, render};

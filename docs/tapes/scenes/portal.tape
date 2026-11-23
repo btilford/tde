@@ -34,3 +34,12 @@ Shot portal-bookmarks
 
 @scene profile-work sizes=120 args=--profile work
 Shot portal-profile-work
+
+@scene view-search sizes=120 args=--view search
+Shot portal-view-search
+
+@scene view-bookmarks sizes=120 args=--view bookmarks
+Shot portal-view-bookmarks
+
+@scene no-bookmarks sizes=120 args=--no-bookmarks
+Shot portal-no-bookmarks

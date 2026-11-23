@@ -161,3 +161,28 @@ Sleep 300ms
 Type "clear"
 Enter
 Sleep 300ms
+
+## Portal views and the bind lines (tde-portal-placement)
+Type "tde portal --fake --view bookmarks"
+Sleep 500ms
+Enter
+Sleep 2s
+Type "j"
+Sleep 800ms
+Type "q"
+Sleep 500ms
+Type "tde portal --fake --view search"
+Sleep 500ms
+Enter
+Sleep 2s
+Escape
+Sleep 300ms
+Escape
+Sleep 500ms
+Type "tde keys export tmux"
+Sleep 500ms
+Enter
+Sleep 2.5s
+Type "clear"
+Enter
+Sleep 300ms

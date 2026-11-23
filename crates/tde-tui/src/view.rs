@@ -21,7 +21,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color as TuiColor, Modifier, Style};
 use ratatui::text::{Line, Span};
-use tde_core::{Color, EntityKind, IconSet, State, Theme};
+use tde_core::{BookmarksPane, Color, EntityKind, IconSet, State, Theme};
 use unicode_width::UnicodeWidthStr;
 
 use crate::entry::{Entry, HostStatus, RowKind};
@@ -207,6 +207,21 @@ pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
 /// The width of the actions pane that takes the preview's place (decision 32).
 const SIDE_MIN: usize = 80;
 
+/// The narrowest window that shows the bookmarks pane beside the results.
+const PANE_MIN: usize = 100;
+
+/// Whether the bookmarks pane shows: not in the bookmarks mode (which is the list),
+/// not hidden, with bookmarks to show (or forced), and room beside the results.
+fn pane_shown(portal: &Portal, w: usize) -> bool {
+    portal.mode() != Mode::Bookmarks
+        && w >= PANE_MIN
+        && match portal.bookmarks_pane() {
+            BookmarksPane::Hide => false,
+            BookmarksPane::Show => true,
+            BookmarksPane::Auto => portal.entries().has_bookmarks,
+        }
+}
+
 fn rect(x: usize, y: usize, w: usize, h: usize) -> Rect {
     let c = |v: usize| u16::try_from(v).unwrap_or(u16::MAX);
     Rect::new(c(x), c(y), c(w), c(h))
@@ -313,6 +328,8 @@ pub fn render(
     let overlay = portal.overlay().cloned();
     let card = matches!(overlay, Some(Overlay::Actions { .. } | Overlay::Confirm(_)));
     let side = card && w >= SIDE_MIN;
+    let pane = !card && portal.overlay().is_none() && pane_shown(portal, w);
+    let split = side || pane;
     let mut help_cursor = None;
     let lines: Vec<Line_> = if let Some(Overlay::Help { query, cursor }) = &overlay {
         let (l, at) = help_body(portal, look, query, *cursor, body_h, iw);
@@ -323,7 +340,7 @@ pub fn render(
         l
     } else {
         let side_w = (iw / 3).clamp(30, 44);
-        let list_w = if side { iw - side_w - 3 } else { iw };
+        let list_w = if split { iw - side_w - 3 } else { iw };
         let bottom = if card && !side {
             sheet(portal, look, overlay.as_ref(), list_w)
         } else if portal.overlay().is_none() {
@@ -332,7 +349,7 @@ pub fn render(
             Panel::default()
         };
         let avail = body_h.saturating_sub(bottom.lines.len()).max(1);
-        let style = if side {
+        let style = if split {
             RowStyle::Slim
         } else {
             portal.row_style()
@@ -344,6 +361,8 @@ pub fn render(
         }
         let panel = if side {
             side_panel(portal, look, overlay.as_ref(), side_w)
+        } else if pane {
+            bookmarks_panel(portal, look)
         } else {
             Panel::default()
         };
@@ -355,7 +374,7 @@ pub fn render(
         }
         let mut out = Vec::new();
         for (i, (spans, hit)) in list.into_iter().enumerate() {
-            if !side {
+            if !split {
                 out.push((spans, hit));
                 continue;
             }
@@ -801,6 +820,32 @@ fn gap(sel: Sel, look: &Look) -> Span<'static> {
     } else {
         Span::raw(" ")
     }
+}
+
+/// The bookmarks pane beside the results (decision 27): every bookmarked row with
+/// its jump key, in the order the rows are kept.
+fn bookmarks_panel(portal: &Portal, look: &Look) -> Panel {
+    let mut p = Panel::default();
+    p.lines.push(vec![Span::styled(
+        "BOOKMARKS",
+        Style::new().add_modifier(Modifier::BOLD),
+    )]);
+    let marked: Vec<_> = portal.entries().rows.iter().filter(|e| e.pinned).collect();
+    if marked.is_empty() {
+        p.lines.push(vec![Span::styled(
+            "None yet. b bookmarks the row.",
+            look.muted(),
+        )]);
+    }
+    for e in marked {
+        let key = e.mark.map_or_else(|| "  ".to_owned(), |c| format!("'{c}"));
+        p.lines.push(vec![
+            Span::styled(format!("{key} "), look.accent()),
+            Span::styled(look.icons.kind(e.kind).to_owned(), look.accent()),
+            Span::raw(format!(" {}", e.name)),
+        ]);
+    }
+    p
 }
 
 /// The key bound to the actions menu, normal mode first, for panel titles.

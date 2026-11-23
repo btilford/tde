@@ -638,3 +638,40 @@ fn the_cursor_row_lifts_dim_text_to_the_full_foreground() {
             .contains(Modifier::DIM)
     );
 }
+
+#[test]
+fn the_bookmarks_pane_shows_beside_the_results_when_it_is_on_and_wide() {
+    let mut p = personal().with_bookmarks_pane(BookmarksPane::Auto);
+    let wide = draw(&mut p, 120, 30);
+    let (_, title) = line_with(&wide, "BOOKMARKS");
+    assert!(title.contains(" │ "), "beside the results: {title}");
+    // The same bookmarks, each with its jump key.
+    assert!(wide.iter().any(|l| l.contains("'a ")), "{wide:?}");
+    // Too narrow: the results keep the room.
+    let narrow = draw(&mut p, 90, 30);
+    assert!(!narrow.iter().any(|l| l.contains("BOOKMARKS")));
+}
+
+#[test]
+fn the_pane_is_off_when_hidden_and_in_the_bookmarks_mode() {
+    let mut hidden = personal().with_bookmarks_pane(BookmarksPane::Hide);
+    assert!(
+        !draw(&mut hidden, 120, 30)
+            .iter()
+            .any(|l| l.contains("BOOKMARKS"))
+    );
+    let mut list = personal()
+        .with_bookmarks_pane(BookmarksPane::Auto)
+        .with_mode(Mode::Bookmarks);
+    assert!(
+        !draw(&mut list, 120, 30)
+            .iter()
+            .any(|l| l.contains("BOOKMARKS"))
+    );
+    // The default portal has no pane either.
+    assert!(
+        !draw(&mut personal(), 120, 30)
+            .iter()
+            .any(|l| l.contains("BOOKMARKS"))
+    );
+}

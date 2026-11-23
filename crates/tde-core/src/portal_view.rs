@@ -1,0 +1,271 @@
+//! Portal views: named presets for `tde portal --view <name>` (decisions 27, 36, 41).
+//!
+//! A view sets the mode the portal opens in, its layout, where the cursor starts and
+//! whether the bookmarks pane shows. Three are built in; `views:` in the config adds
+//! more and replaces a built-in of the same name. The flags `--mode`, `--layout`,
+//! `--start` and `--no-bookmarks` override the view they come with.
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// The mode a view opens in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewMode {
+    /// Sessions, saved conversations, projects and bookmarks.
+    #[default]
+    All,
+    /// One row per session.
+    Sessions,
+    /// One row per agent.
+    Agents,
+    /// Projects.
+    Projects,
+    /// Bookmarked items.
+    Bookmarks,
+}
+
+/// How a view lays out its results.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewLayout {
+    /// Results, with a bookmarks pane beside them when there is room.
+    #[default]
+    Combined,
+    /// One list, no bookmarks pane.
+    Single,
+    /// Bookmarks only: the bookmarks mode, with no pane beside it.
+    Bookmarks,
+}
+
+/// Where the cursor starts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewStart {
+    /// In the search line: typed characters go to the query.
+    #[default]
+    Search,
+    /// In normal mode: `j`/`k` and the letter keys work at once.
+    Normal,
+}
+
+/// Whether the bookmarks pane shows beside the results.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum BookmarksPane {
+    /// Show it when there are bookmarks and room for it.
+    #[default]
+    Auto,
+    /// Always show it, with a hint when there are no bookmarks.
+    Show,
+    /// Never show it.
+    Hide,
+}
+
+/// One view: a named preset for `tde portal`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct PortalView {
+    /// The mode to open in: `all`, `sessions`, `agents`, `projects` or `bookmarks`.
+    pub mode: ViewMode,
+    /// `combined` (results with a bookmarks pane), `single` (one list) or
+    /// `bookmarks` (bookmarks only).
+    pub layout: ViewLayout,
+    /// `search` (the default) or `normal`.
+    pub start: ViewStart,
+    /// `auto` (the default), `show` or `hide`.
+    pub bookmarks_pane: BookmarksPane,
+    /// The key after the multiplexer prefix that opens this view, for
+    /// `tde keys export`, in the notation of `keys.launch`. The built-in `all` view
+    /// opens on `keys.launch`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+/// The views tde ships: `all`, `bookmarks` and `search`.
+pub fn built_in() -> BTreeMap<String, PortalView> {
+    BTreeMap::from([
+        ("all".to_owned(), PortalView::default()),
+        (
+            "bookmarks".to_owned(),
+            PortalView {
+                mode: ViewMode::Bookmarks,
+                layout: ViewLayout::Bookmarks,
+                start: ViewStart::Normal,
+                bookmarks_pane: BookmarksPane::Hide,
+                key: None,
+            },
+        ),
+        (
+            "search".to_owned(),
+            PortalView {
+                layout: ViewLayout::Single,
+                bookmarks_pane: BookmarksPane::Hide,
+                ..PortalView::default()
+            },
+        ),
+    ])
+}
+
+/// No view of this name.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("no view named {name}: known views are {}", known.join(", "))]
+pub struct UnknownView {
+    /// The name asked for.
+    pub name: String,
+    /// The names that exist.
+    pub known: Vec<String>,
+}
+
+/// The view `name`: the config's own, else a built-in.
+pub fn resolve(
+    name: &str,
+    configured: &BTreeMap<String, PortalView>,
+) -> Result<PortalView, UnknownView> {
+    if let Some(v) = configured.get(name) {
+        return Ok(v.clone());
+    }
+    let builtin = built_in();
+    builtin.get(name).cloned().ok_or_else(|| {
+        let mut known: Vec<String> = builtin.keys().chain(configured.keys()).cloned().collect();
+        known.sort();
+        known.dedup();
+        UnknownView {
+            name: name.to_owned(),
+            known,
+        }
+    })
+}
+
+impl PortalView {
+    /// The view with the flags of `tde portal` laid over it. A flag beats the view:
+    /// `--layout bookmarks` opens the bookmarks mode unless `--mode` says otherwise,
+    /// `--layout combined` brings back a pane the view hid, and `--no-bookmarks`
+    /// hides it.
+    #[must_use]
+    pub fn overridden(
+        mut self,
+        mode: Option<ViewMode>,
+        layout: Option<ViewLayout>,
+        start: Option<ViewStart>,
+        no_bookmarks: bool,
+    ) -> Self {
+        if let Some(l) = layout {
+            self.layout = l;
+            match l {
+                ViewLayout::Bookmarks => self.mode = ViewMode::Bookmarks,
+                ViewLayout::Combined if self.bookmarks_pane == BookmarksPane::Hide => {
+                    self.bookmarks_pane = BookmarksPane::Auto;
+                }
+                _ => {}
+            }
+        }
+        if let Some(m) = mode {
+            self.mode = m;
+        }
+        if let Some(st) = start {
+            self.start = st;
+        }
+        if no_bookmarks {
+            self.bookmarks_pane = BookmarksPane::Hide;
+        }
+        self
+    }
+
+    /// The pane setting that applies: only the `combined` layout has a pane.
+    pub fn pane(&self) -> BookmarksPane {
+        if self.layout == ViewLayout::Combined {
+            self.bookmarks_pane
+        } else {
+            BookmarksPane::Hide
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_three_built_ins_follow_decision_36() {
+        let none = BTreeMap::new();
+        let all = resolve("all", &none).expect("all");
+        assert_eq!(
+            (all.mode, all.start, all.bookmarks_pane),
+            (ViewMode::All, ViewStart::Search, BookmarksPane::Auto)
+        );
+        let bm = resolve("bookmarks", &none).expect("bookmarks");
+        assert_eq!(
+            (bm.mode, bm.start),
+            (ViewMode::Bookmarks, ViewStart::Normal)
+        );
+        assert_eq!(bm.pane(), BookmarksPane::Hide);
+        let search = resolve("search", &none).expect("search");
+        assert_eq!(search.mode, ViewMode::All);
+        assert_eq!(search.start, ViewStart::Search);
+        assert_eq!(search.pane(), BookmarksPane::Hide);
+        assert_eq!(all.pane(), BookmarksPane::Auto);
+    }
+
+    #[test]
+    fn a_configured_view_replaces_a_built_in_and_adds_new_ones() {
+        let cfg = BTreeMap::from([
+            (
+                "search".to_owned(),
+                PortalView {
+                    mode: ViewMode::Agents,
+                    ..PortalView::default()
+                },
+            ),
+            ("mine".to_owned(), PortalView::default()),
+        ]);
+        assert_eq!(
+            resolve("search", &cfg).expect("search").mode,
+            ViewMode::Agents
+        );
+        assert!(resolve("mine", &cfg).is_ok());
+    }
+
+    #[test]
+    fn an_unknown_view_lists_the_known_ones() {
+        let cfg = BTreeMap::from([("mine".to_owned(), PortalView::default())]);
+        let err = resolve("nope", &cfg).expect_err("unknown");
+        assert_eq!(
+            err.to_string(),
+            "no view named nope: known views are all, bookmarks, mine, search"
+        );
+    }
+
+    #[test]
+    fn flags_beat_the_view() {
+        let none = BTreeMap::new();
+        let all = resolve("all", &none).expect("all");
+        let v = all
+            .clone()
+            .overridden(None, Some(ViewLayout::Bookmarks), None, false);
+        assert_eq!(
+            (v.mode, v.pane()),
+            (ViewMode::Bookmarks, BookmarksPane::Hide)
+        );
+        let v = all.clone().overridden(
+            Some(ViewMode::Agents),
+            Some(ViewLayout::Bookmarks),
+            None,
+            false,
+        );
+        assert_eq!(v.mode, ViewMode::Agents);
+        let v = all
+            .clone()
+            .overridden(None, None, Some(ViewStart::Normal), true);
+        assert_eq!(
+            (v.start, v.pane()),
+            (ViewStart::Normal, BookmarksPane::Hide)
+        );
+        let search = resolve("search", &none).expect("search");
+        let v = search.overridden(None, Some(ViewLayout::Combined), None, false);
+        assert_eq!(v.pane(), BookmarksPane::Auto);
+        assert_eq!(all.pane(), BookmarksPane::Auto);
+    }
+}
