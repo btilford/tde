@@ -33,7 +33,7 @@ use crate::config::{Config, ConfigError, parse_strict};
 
 /// Dotted paths of the named-entry lists, such as `"mux.layouts"`. Add a field's
 /// path here when its type is a list of entries that each carry a `name`.
-pub const NAMED_LISTS: &[&str] = &[];
+pub const NAMED_LISTS: &[&str] = &["lenses", "groups"];
 
 /// The name of the drop-in directory, beside `config.yaml`.
 pub const DROP_IN_DIR: &str = "config.d";
@@ -123,6 +123,7 @@ impl Layered {
 /// gives the defaults.
 pub fn load(path: &Path) -> Result<Layered, ConfigError> {
     let (config, files, origins) = load_typed::<Config>(path, NAMED_LISTS)?;
+    config.validate_with(|k| origins.get(k).map(PathBuf::as_path), path)?;
     Ok(Layered {
         config,
         files,
@@ -737,6 +738,43 @@ mod tests {
 
     fn write(dir: &Path, rel: &str, text: &str) {
         fs::write(dir.join(rel), text).expect("write");
+    }
+
+    #[test]
+    fn a_bad_lens_or_group_names_the_drop_in_that_set_it() {
+        let bad = |name: &str, base: &str, drop: &str| {
+            let dir = scratch(name);
+            write(&dir, "config.yaml", base);
+            write(&dir, "config.d/10-lenses.yaml", drop);
+            write(&dir, "config.d/20-other.yaml", "icons: ascii\n");
+            load(&dir.join("config.yaml"))
+                .expect_err("invalid")
+                .to_string()
+        };
+        let good = "lenses:\n  - name: ok\n    group_by: [session]\n";
+        let msg = bad(
+            "bad-lens",
+            good,
+            "lenses:\n  - name: broken\n    group_by: []\n",
+        );
+        assert!(msg.contains("10-lenses.yaml"), "{msg}");
+        assert!(!msg.contains("config.yaml:"), "{msg}");
+        assert!(msg.contains("group_by is empty"), "{msg}");
+        let msg = bad("bad-group", good, "groups:\n  - name: g\n");
+        assert!(
+            msg.contains("10-lenses.yaml") && msg.contains("set at least one"),
+            "{msg}"
+        );
+        // A bad entry in the base file names the base file, not a drop-in.
+        let msg = bad(
+            "bad-base",
+            "lenses:\n  - name: broken\n    group_by: []\n",
+            "icons: nerd\n",
+        );
+        assert!(
+            msg.contains("config.yaml") && !msg.contains("10-lenses"),
+            "{msg}"
+        );
     }
 
     #[test]
