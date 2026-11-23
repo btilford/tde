@@ -306,9 +306,10 @@ impl Entries {
                     }
                     rows.push(e);
                 }
-                Detail::Conversation { program } => {
+                Detail::Conversation { program, cwd, .. } => {
                     let mut e = base(RowKind::Conversation, EntityKind::Conversation);
                     e.program = Some(program.clone());
+                    e.path.clone_from(cwd);
                     rows.push(e);
                 }
                 Detail::Project { .. } => {

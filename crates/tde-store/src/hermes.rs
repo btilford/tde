@@ -188,11 +188,11 @@ mod tests {
         assert_eq!(
             resume_id(&[
                 "/path/to/hermes",
-                "--resume=20261111_220111_449c1347",
+                "--resume=20260101_000000_0a0b0c0d",
                 "chat"
             ])
             .as_deref(),
-            Some("20261111_220111_449c1347")
+            Some("20260101_000000_0a0b0c0d")
         );
         assert_eq!(resume_id(&["hermes", "-r", "x"]).as_deref(), Some("x"));
         assert_eq!(resume_id(&["hermes", "--resume", "latest"]), None);

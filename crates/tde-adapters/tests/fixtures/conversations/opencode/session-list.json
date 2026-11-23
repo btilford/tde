@@ -1,0 +1,18 @@
+[
+  {
+    "id": "ses_2b8f0c1a9ffeQx1",
+    "title": "Fix flaky deploy test",
+    "updated": 1795165200000,
+    "created": 1795161600000,
+    "projectId": "4f2a9c1e0b7d",
+    "directory": "/path/to/deploy"
+  },
+  {
+    "id": "ses_2b8f0c1a9ffeQx2",
+    "title": "New session - 2026-11-17T09:00:00.000Z",
+    "updated": 1794906000000,
+    "created": 1794906000000,
+    "projectId": "4f2a9c1e0b7d",
+    "directory": "/path/to/deploy"
+  }
+]

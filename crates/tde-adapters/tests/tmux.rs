@@ -105,7 +105,7 @@ fn lists_creates_renames_and_kills_sessions_on_a_private_server() {
         .create(&NewSession {
             name: "tde api".to_owned(),
             cwd: cwd.display().to_string(),
-            command: Some("sleep 600".to_owned()),
+            command: Some(vec!["sleep".to_owned(), "600".to_owned()]),
         })
         .expect("create");
     assert_eq!(id.as_str(), "session:host-a:tmux/tde api");
@@ -208,7 +208,7 @@ fn send_types_text_literally_and_presses_enter() {
         .create(&NewSession {
             name: "typed".to_owned(),
             cwd: cwd.display().to_string(),
-            command: Some("cat".to_owned()),
+            command: Some(vec!["cat".to_owned()]),
         })
         .expect("create");
     let text = "-n C-c Enter; \"quoted\"";
@@ -478,4 +478,140 @@ fn focus_follows_the_active_pane_on_a_private_server() {
     assert!(ok, "select-pane");
     assert_eq!(inside.focused().expect("focused"), Some(id(&other)));
     assert_eq!(inside.own_pane(), Some(id(&own)));
+}
+
+#[test]
+fn a_saved_conversation_resumes_in_a_new_pane_in_its_directory() {
+    let cwd = scratch();
+    let Some(server) = Server::start(&cwd) else {
+        return;
+    };
+    // A conversation whose resume command is a stub, never a real agent: it prints
+    // where it runs and stays up.
+    let dir = cwd.join(format!("tde-resume-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let conversation = Item::new(
+        ItemId::new("conversation:host-a:claude/u-1"),
+        "auth middleware",
+        HostId::new("host-a"),
+        Profile::Personal,
+        Detail::Conversation {
+            program: "claude".to_owned(),
+            session: Some("u-1".to_owned()),
+            cwd: Some(dir.display().to_string()),
+            project: None,
+            model: None,
+            channel: None,
+            messages: None,
+            resume: vec![
+                "sh".to_owned(),
+                "-c".to_owned(),
+                "echo resumed in $(pwd); exec sleep 600".to_owned(),
+            ],
+            pane: None,
+        },
+    );
+    let mut items = server.adapter(Env::default()).snapshot().expect("snapshot");
+    items.push(conversation);
+    let launched = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = launched.clone();
+    let mut bridge = MuxBridge::new(Box::new(server.adapter(Env::default())), &items, "/")
+        .with_current(Some(ItemId::new("session:host-a:tmux/seed")))
+        .on_launch(move |l| seen.borrow_mut().push(l.pane.clone()));
+    let err = bridge
+        .switch(&Target {
+            id: ItemId::new("conversation:host-a:claude/u-1"),
+            name: "auth middleware".to_owned(),
+            path: Some(dir.display().to_string()),
+        })
+        .expect_err("no client to switch here");
+    assert!(
+        err.to_string().contains("opened auth middleware, but"),
+        "{err}"
+    );
+
+    let panes = launched.borrow();
+    let pane = panes.first().expect("a pane was opened").as_str();
+    let key = pane.rsplit_once('/').expect("key").1;
+    let screen = server.wait_for_screen(key, "resumed in");
+    assert!(
+        screen.contains(&format!("resumed in {}", dir.display())),
+        "{screen}"
+    );
+    // In the session tde runs in, as a second window.
+    let windows = server.tmux(&["list-windows", "-t", "=seed", "-F", "#{window_index}"]);
+    assert_eq!(windows.lines().count(), 2, "{windows}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `program` on `PATH`, as an absolute path.
+fn on_path(program: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(program))
+        .find(|p| p.is_file())
+}
+
+#[test]
+fn commands_reach_the_program_as_is_even_when_the_default_shell_is_fish() {
+    let cwd = scratch();
+    let Some(server) = Server::start(&cwd) else {
+        return;
+    };
+    let Some(fish) = on_path("fish") else {
+        eprintln!("skipping: fish is not on PATH");
+        return;
+    };
+    // fish reads `\'` inside single quotes as an escape, so POSIX quoting run
+    // through it ends early. tde must never hand tmux a command line to quote.
+    server.tmux(&[
+        "set-option",
+        "-g",
+        "default-shell",
+        &fish.display().to_string(),
+    ]);
+    // A directory whose name tmux would expand as a format (`#(...)` runs a
+    // command, `#{...}` substitutes) unless tde escapes it.
+    let dir = cwd.join(format!("tde-fish-{}-#(true)#{{host}}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let pwned = |n: u8| dir.join(format!("pwned{n}"));
+    let nasty = format!(
+        "x\\'; touch {}; # \"q\" $(touch {}) `touch {}`",
+        pwned(1).display(),
+        pwned(2).display(),
+        pwned(3).display()
+    );
+    let argv = |tag: &str| {
+        vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            format!("printf '{tag}:%s|%s\\n' \"$1\" \"$(pwd)\"; exec sleep 600"),
+            "sh".to_owned(),
+            nasty.clone(),
+        ]
+    };
+    let tmux = server.adapter(Env::default());
+    let session = tmux
+        .create(&NewSession {
+            name: "fishy".to_owned(),
+            cwd: dir.display().to_string(),
+            command: Some(argv("created")),
+        })
+        .expect("create");
+    let pane = tmux
+        .open_pane(Some(&session), &dir.display().to_string(), &argv("opened"))
+        .expect("open pane");
+    let pane_key = pane.as_str().rsplit_once('/').expect("key").1.to_owned();
+
+    for (target, tag) in [("=fishy:0", "created"), (pane_key.as_str(), "opened")] {
+        let expected = format!("{tag}:{nasty}|{}", dir.display());
+        let screen = server.wait_for_screen(target, &format!("{tag}:"));
+        // The line may wrap: compare with the screen's line breaks removed.
+        let flat: String = screen.lines().collect();
+        assert!(flat.contains(&expected), "{tag}: {expected}\n{screen}");
+    }
+    for n in 1..=3 {
+        assert!(!pwned(n).exists(), "an argument ran as a command ({n})");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

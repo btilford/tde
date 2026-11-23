@@ -315,8 +315,10 @@ impl<R: Runner + Sync> Mux for Rex<R> {
     fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError> {
         check_name(MuxKind::Rex, &new.name)?;
         let mut args = vec!["new", &new.name, "--cwd", &new.cwd, "--json"];
-        if let Some(cmd) = &new.command {
-            args.extend(["--", "sh", "-c", cmd]);
+        if let Some(argv) = new.command.as_ref().filter(|a| !a.is_empty()) {
+            // The program and its arguments as they are: no shell reads them.
+            args.push("--");
+            args.extend(argv.iter().map(String::as_str));
         }
         let v = self.json(&args)?;
         let id = json_str(&v, &["session_id"])
@@ -734,7 +736,7 @@ mod tests {
     fn create_rename_and_kill() {
         let r = FixtureRunner::new()
             .with(
-                "rex new web --cwd /path/to/web --json -- sh -c claude --resume",
+                "rex new web --cwd /path/to/web --json -- claude --resume",
                 CommandOutput::ok(
                     r#"{"session_id": "session:01a2-0003", "initial_windows": [
                       {"window_id": "window:01a2-0031", "block_ids": ["block:01a2-0311"], "revision": 1}
@@ -751,7 +753,7 @@ mod tests {
             .create(&NewSession {
                 name: "web".to_owned(),
                 cwd: "/path/to/web".to_owned(),
-                command: Some("claude --resume".to_owned()),
+                command: Some(vec!["claude".to_owned(), "--resume".to_owned()]),
             })
             .expect("create");
         assert_eq!(id.as_str(), "session:host-a:rex/session:01a2-0003");

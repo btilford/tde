@@ -18,7 +18,7 @@ use tde_core::{EntityKind, HostId, ItemId, MuxKind, Profile};
 
 use crate::{Adapter, AdapterError, Runner};
 
-pub use bridge::MuxBridge;
+pub use bridge::{Launched, MuxBridge, shell_line};
 pub use place::Float;
 pub use rex::Rex;
 pub use tmux::Tmux;
@@ -133,8 +133,11 @@ pub struct NewSession {
     pub name: String,
     /// The working directory of its first pane.
     pub cwd: String,
-    /// A shell command to start in it instead of a shell, for example an agent.
-    pub command: Option<String>,
+    /// A program and its arguments to start in it instead of a shell, for example
+    /// an agent. Passed to the multiplexer as separate arguments and never through
+    /// a shell, so no argument is ever read as shell syntax (the user's shell may
+    /// be fish, whose quoting differs from POSIX sh).
+    pub command: Option<Vec<String>>,
 }
 
 /// The key table a [`Binding`] lives in.
@@ -218,6 +221,25 @@ pub trait Mux: Adapter {
     /// Create a session, detached, and return its id. Switch to it with
     /// [`Mux::switch`].
     fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError>;
+
+    /// Open a new pane in `cwd` running `argv` (a program and its arguments, never
+    /// read by a shell), in
+    /// `session` when given and else wherever the multiplexer puts a new window,
+    /// and return the pane's id. Used to resume a saved conversation (decision 13).
+    /// Rex and zellij do not do this yet; [`MuxBridge`] then starts a session that
+    /// runs the command instead.
+    fn open_pane(
+        &self,
+        session: Option<&ItemId>,
+        cwd: &str,
+        argv: &[String],
+    ) -> Result<ItemId, AdapterError> {
+        let _ = (session, cwd, argv);
+        Err(AdapterError::Unsupported {
+            adapter: self.kind().name().to_owned(),
+            operation: "opening a pane",
+        })
+    }
 
     /// Rename a session and return its new id.
     fn rename(&self, session: &ItemId, name: &str) -> Result<ItemId, AdapterError>;

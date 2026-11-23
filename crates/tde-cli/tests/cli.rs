@@ -33,6 +33,17 @@ fn bin() -> Command {
         dir
     });
     cmd.env("XDG_CACHE_HOME", cache);
+    // Agents keep their conversations under HOME and XDG_DATA_HOME, which the
+    // snapshot and portal read: give every test an empty one, never the user's. A
+    // test that needs its own HOME sets it after this.
+    static EMPTY_HOME: OnceLock<PathBuf> = OnceLock::new();
+    let home = EMPTY_HOME.get_or_init(|| {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("empty-home");
+        fs::create_dir_all(&dir).expect("create empty home");
+        dir
+    });
+    cmd.env("HOME", home);
+    cmd.env("XDG_DATA_HOME", home.join(".local").join("share"));
     cmd
 }
 
@@ -2247,4 +2258,198 @@ fn keys_export_refuses_a_key_bound_twice() {
             assert!(stdout(&o).is_empty(), "nothing printed on a clash");
         }
     }
+}
+
+/// A HOME holding invented claude and Hermes stores, and its cache dir.
+fn conversation_home(name: &str) -> PathBuf {
+    let dir = scratch(name);
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../tde-adapters/tests/fixtures/conversations/claude/-path-to-api");
+    let project = dir.join("home/.claude/projects/-path-to-api");
+    fs::create_dir_all(&project).expect("mkdir");
+    for e in fs::read_dir(&fixtures).expect("fixtures") {
+        let e = e.expect("entry");
+        fs::copy(e.path(), project.join(e.file_name())).expect("copy");
+    }
+    fs::create_dir_all(dir.join("home/.hermes")).expect("mkdir");
+    let db = rusqlite::Connection::open(dir.join("home/.hermes/state.db")).expect("db");
+    db.execute_batch(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, title TEXT, cwd TEXT,
+            model TEXT, message_count INTEGER, started_at REAL, last_activity_at REAL,
+            archived INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0, end_reason TEXT);
+         CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, timestamp REAL,
+            active INTEGER DEFAULT 1);
+         INSERT INTO sessions (id, source, title, started_at, last_activity_at) VALUES
+            ('20260101_000000_0a0b0c0d', 'telegram', NULL, 1795050000, 1795150000),
+            ('cron-1', 'cron', 'nightly', 1795160000, 1795160000);
+         INSERT INTO messages VALUES
+            ('20260101_000000_0a0b0c0d', 'user', 'save this link', 1795050000, 1),
+            ('20260101_000000_0a0b0c0d', 'assistant', 'Saved.', 1795050001, 1);",
+    )
+    .expect("hermes schema");
+    dir
+}
+
+fn conversation_cmd(dir: &std::path::Path, args: &[&str]) -> Output {
+    bin()
+        .args(args)
+        .env_remove("TDE_CONFIG")
+        .env("HOME", dir.join("home"))
+        .env("XDG_DATA_HOME", dir.join("home/.local/share"))
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .output()
+        .expect("run tde")
+}
+
+#[test]
+fn conversation_ls_groups_saved_conversations_by_project() {
+    let dir = conversation_home("conversation-ls");
+    let o = conversation_cmd(&dir, &["conversation", "ls"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "api", "{out}");
+    assert!(
+        lines[1].contains("claude") && lines[1].contains("API auth middleware"),
+        "{out}"
+    );
+    assert!(lines[2].contains("Rate limits"), "{out}");
+    assert_eq!(lines[3], "Hermes, no project", "{out}");
+    assert!(
+        lines[4].contains("save this link") && lines[4].contains("telegram"),
+        "{out}"
+    );
+    assert!(!out.contains("nightly"), "cron is hidden by default: {out}");
+    // The cache is built under XDG_CACHE_HOME, and a second run reads it.
+    assert!(dir.join("cache/tde/meta.db").is_file());
+    let again = conversation_cmd(&dir, &["conversation", "ls"]);
+    assert_eq!(stdout(&again), out);
+
+    let all = conversation_cmd(&dir, &["conversation", "ls", "--all", "--agent", "hermes"]);
+    assert!(stdout(&all).contains("nightly"), "{}", stdout(&all));
+    assert!(!stdout(&all).contains("claude"), "{}", stdout(&all));
+
+    let json = conversation_cmd(&dir, &["conversation", "ls", "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json");
+    let first = &v[0];
+    assert_eq!(first["agent"], "claude");
+    assert_eq!(first["project"], "api");
+    assert_eq!(first["resume"][0], "claude");
+    assert_eq!(first["preview"].as_array().map(Vec::len), Some(3));
+}
+
+#[test]
+fn conversation_show_and_resume_print_the_preview_and_the_command() {
+    let dir = conversation_home("conversation-show");
+    let o = conversation_cmd(&dir, &["conversation", "show", "0b5c3d1e"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(out.starts_with("API auth middleware\n"), "{out}");
+    assert!(out.contains("model     model-opus"), "{out}");
+    assert!(
+        out.contains("assistant Token checks are in. Tests pass."),
+        "{out}"
+    );
+
+    let o = conversation_cmd(&dir, &["conversation", "resume", "--print", "20260101"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    // No directory: $HOME, and Hermes restores the session's own.
+    let home = dir.join("home");
+    assert_eq!(
+        stdout(&o),
+        format!(
+            "cd {} && hermes --resume 20260101_000000_0a0b0c0d\n",
+            home.display()
+        )
+    );
+
+    let o = conversation_cmd(&dir, &["conversation", "show", "nope"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("no saved conversation"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
+fn conversation_resume_without_a_multiplexer_says_how_to_run_it() {
+    let dir = conversation_home("conversation-resume-no-mux");
+    let config = dir.join("config.yaml");
+    fs::write(&config, "default_mux: none\n").expect("config");
+    let o = conversation_cmd(
+        &dir,
+        &[
+            "--config",
+            config.to_str().expect("utf-8"),
+            "conversation",
+            "resume",
+            "9e8d7c6b",
+        ],
+    );
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(err.contains("no multiplexer"), "{err}");
+    assert!(
+        err.contains("cd /path/to/api && claude --resume 9e8d7c6b-aaaa-4bbb-8ccc-ddddeeeeffff"),
+        "{err}"
+    );
+}
+
+#[test]
+fn snapshot_lists_saved_conversations_and_the_cache_can_be_deleted() {
+    let dir = conversation_home("conversation-snapshot");
+    let config = dir.join("config.yaml");
+    fs::write(&config, "default_mux: none\n").expect("config");
+    let o = conversation_cmd(
+        &dir,
+        &[
+            "--config",
+            config.to_str().expect("utf-8"),
+            "snapshot",
+            "--json",
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).expect("json");
+    let convs: Vec<&serde_json::Value> = v["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter(|i| i["kind"] == "conversation")
+        .collect();
+    assert_eq!(convs.len(), 3, "{v}");
+    let tg = convs
+        .iter()
+        .find(|c| c["program"] == "hermes")
+        .expect("hermes");
+    assert_eq!(tg["project"], "Hermes, no project");
+    assert_eq!(tg["channel"], "telegram");
+    assert!(tg.get("cwd").is_none());
+
+    let o = conversation_cmd(&dir, &["conversation", "cache"]);
+    let path = dir.join("cache/tde/meta.db");
+    assert_eq!(stdout(&o), format!("{}\n", path.display()));
+    let o = conversation_cmd(&dir, &["conversation", "cache", "--clear"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!path.exists());
+    assert!(stdout(&o).starts_with("deleted "), "{}", stdout(&o));
+}
+
+#[test]
+fn conversation_fake_lists_one_of_each_agent_and_never_this_machine() {
+    let o = tde(&["conversation", "ls", "--fake"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    for agent in ["claude", "pi", "opencode", "hermes"] {
+        assert!(out.contains(&format!("  {agent} ")), "{agent}: {out}");
+    }
+    assert!(out.contains("Hermes, no project"), "{out}");
+    let o = tde(&["conversation", "show", "--fake", "ses_2b8f"]);
+    assert!(
+        stdout(&o).contains("resume    opencode --session ses_2b8f0c1a9ffeQx1"),
+        "{}",
+        stdout(&o)
+    );
 }
