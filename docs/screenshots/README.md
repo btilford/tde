@@ -40,11 +40,23 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![context-agents at 42 columns](context-agents-42.png)
 
+## context-review
+
+**42 columns**
+
+![context-review at 42 columns](context-review-42.png)
+
 ## context-full
 
 **50 columns**
 
 ![context-full at 50 columns](context-full-50.png)
+
+## context-full-review
+
+**50 columns**
+
+![context-full-review at 50 columns](context-full-review-50.png)
 
 ## context-empty
 

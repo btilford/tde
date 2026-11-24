@@ -177,6 +177,16 @@ fn bad_key_reports_line_and_column() {
 }
 
 #[test]
+fn the_documented_example_config_is_valid() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/config.example.yaml"
+    );
+    let o = tde(&["--config", path, "config", "check"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+}
+
+#[test]
 fn theme_check_fails_on_low_contrast_and_passes_by_default() {
     let dir = scratch("theme-check");
     let path = dir.join("config.yaml");
@@ -2683,6 +2693,45 @@ fn the_markdown_example_is_a_working_source() {
     );
     let o = t.tde(&["ticket", "show", "NOPE-1"]);
     assert!(stderr(&o).contains("no note for NOPE-1"), "{}", stderr(&o));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_source_layout_groups_the_examples_fields_and_unknown_groups_warn() {
+    let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+    let source = format!(
+        "    - name: notes\n      command: {root}/examples/ticket-sources/md-ticket\n      args: [{root}/examples/ticket-sources/notes]\n      layout:\n        groups:\n          - {{name: planning, label: Planning, position: 1}}\n          - {{name: meta, kind: tab, label: Meta}}\n        fields: {{points: planning, due: planning, labels: meta, nothing: nope}}\n"
+    );
+    let t = Tickets::new("tickets-layout", &source);
+    let o = t.tde(&["ticket", "show", "DEMO-7", "--json"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("JSON");
+    assert_eq!(v["groups"][0]["name"], "planning");
+    assert_eq!(v["groups"][1]["kind"], "tab");
+    let group = |name: &str| {
+        v["fields"]
+            .as_array()
+            .expect("fields")
+            .iter()
+            .find(|f| f["name"] == name)
+            .map(|f| f["group"].clone())
+    };
+    assert_eq!(group("points"), Some(serde_json::json!("planning")));
+    assert_eq!(group("labels"), Some(serde_json::json!("meta")));
+    assert!(stderr(&o).is_empty(), "no warning yet: {}", stderr(&o));
+    // A field moved to a group nobody defined is a warning, not an error.
+    let source = format!(
+        "    - name: notes\n      command: {root}/examples/ticket-sources/md-ticket\n      args: [{root}/examples/ticket-sources/notes]\n      layout:\n        fields: {{points: nope}}\n"
+    );
+    let t = Tickets::new("tickets-layout-warn", &source);
+    let o = t.tde(&["ticket", "show", "DEMO-7"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("Points: 3"), "{}", stdout(&o));
+    assert!(
+        stderr(&o).contains("warning: field `points`: there is no group `nope`"),
+        "{}",
+        stderr(&o)
+    );
 }
 
 /// `tde doctor` with the invented fixture logos, no terminal and no multiplexer.

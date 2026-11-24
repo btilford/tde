@@ -14,9 +14,15 @@ Type "]"
 Shot context-links
 Type "]"
 Shot context-agents
+# The ticket's own tab, from its layout groups: after Agents.
+Type "]"
+Shot context-review
 
 @scene context-full sizes=50 cmd=context args=--full
 Shot context-full
+# [ from the first tab wraps round to the last: the ticket's own tab.
+Type "["
+Shot context-full-review
 
 # A pane with no work item: the empty state.
 @scene context-empty sizes=42,50 cmd=context args=--follow dotfiles

@@ -159,6 +159,9 @@ fn show(config_path: &Path, args: &ShowArgs) -> Result<ExitCode> {
             } else {
                 emit(&render(&ticket, origin.label(), &from))?;
             }
+            for w in ticket.layout().warnings {
+                eprintln!("tde ticket show: warning: {w}");
+            }
             Ok(ExitCode::SUCCESS)
         }
         Err(errors) => {

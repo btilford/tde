@@ -226,15 +226,24 @@ fn api_v2() -> WorkItem {
     }
 }
 
-/// The ticket-only sections of the fake story: custom fields and a blocker, as a
-/// ticket source would print them. Invented.
+/// The ticket-only sections of the fake story: custom fields in a card and a tab, a
+/// comment and a blocker, as a ticket source would print them. Invented.
 const FAKE_TICKET: &str = r#"{
   "id": "API-142",
   "relationships": {"blocked_by": [{"id": "API-139", "title": "gateway auth", "status": "review"}]},
+  "comments": [{"author": "sam", "time": "2026-11-20", "body": "Routes look right, check the auth paths."}],
+  "groups": [
+    {"name": "schedule", "label": "Schedule", "position": 1},
+    {"name": "review", "kind": "tab", "label": "Review", "position": 1, "sections": ["comments"]}
+  ],
   "fields": [
     {"name": "component", "type": "enum", "position": 0, "label": "Component",
      "value": "routes", "options": ["routes", "auth", "docs"]},
-    {"name": "due", "type": "date", "position": 1, "label": "Due", "value": "2026-12-04"}
+    {"name": "estimate", "type": "int", "position": 1, "label": "Points", "value": 5, "group": "schedule"},
+    {"name": "due", "type": "date", "position": 2, "label": "Due", "value": "2026-12-04", "group": "schedule"},
+    {"name": "reviewer", "type": "string", "position": 3, "label": "Reviewer", "value": "sam", "group": "review"},
+    {"name": "approved", "type": "enum", "position": 4, "label": "Approval", "value": "pending",
+     "options": ["pending", "approved"], "group": "review"}
   ]
 }"#;
 

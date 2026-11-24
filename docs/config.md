@@ -298,8 +298,55 @@ and `fields`, custom fields shown in `position` order:
 ```
 
 `type` is one of `int`, `string`, `markdown`, `date` (ISO 8601), `url`, `list` (of
-strings) or `enum` (its `value` must be one of `options`). `group` is carried for the
-Ticket tab's layout and not used yet.
+strings) or `enum` (its `value` must be one of `options`). `group` names a layout
+group (next section); a ticket may also send `groups`.
+
+### Layout: cards and tabs
+
+A ticket with many fields reads better grouped. A **group** is `{name, kind, label,
+position}`:
+
+- `kind: tab` adds a tab to the context sidebar after Agents (its label is the tab's
+  name; it may not be named like a built-in tab).
+- `kind: card` (the default) is a titled, bordered block. `tab: NAME` puts it in that
+  tab group; without, it is in the Ticket tab.
+- A group `name` is unique ignoring case, and a tab may not be named or labelled like
+  a built-in tab (`ticket`, `checks`, `plan`, `links`, `agents`). A source group that
+  breaks this is dropped with a warning, the first of a name winning; the ticket is
+  kept. In the config the same mistakes are errors, except on a `hide: true` group.
+- Groups show in ascending `position`. A field's `group` puts it in a group, in its
+  own `position` order. A field with no group is in the Ticket tab's default list.
+  A `group` that does not exist is a **warning**, not an error: the field stays in
+  the default list, and `tde ticket show` and the sidebar say so.
+- `sections` puts core sections in a group by name: `relationships`, `links`,
+  `comments`, `activity` or `acceptance`. A section in a group leaves its default
+  place (acceptance criteria and links also stay in their own tabs); a section in
+  two groups shows in the first.
+- A group with nothing in it is not drawn, and a tab with nothing in it is not shown.
+  `--full`, the 50-column phone layout, stacks cards the same way and keeps the tabs.
+
+A source sends `groups` in the ticket (`{"groups": [{"name": "when", "label": "When",
+"position": 1}], ...}`). The config then adds, renames, reorders or hides groups and
+moves fields; **config wins**:
+
+```yaml
+tickets:
+  sources:
+    - name: notes
+      command: ~/bin/md-ticket
+      layout:
+        groups:
+          - {name: planning, label: Planning, position: 1}    # a card, new
+          - {name: review, kind: tab, label: Review, sections: [comments, acceptance]}
+          - {name: when, label: Dates, position: 0}           # the source's, renamed and moved
+          - {name: internal, hide: true}                      # hide it and what is in it
+        fields: {points: planning, reviewer: review, old: null}   # null: back to the default list
+```
+
+A change to a group the source sent replaces only the keys it sets; `hide: false`
+shows a group the source hid. Both
+`docs/config.example.yaml` and [the example source](../examples/ticket-sources/README.md)
+show one card and one tab.
 
 ### Which ticket a pane shows
 

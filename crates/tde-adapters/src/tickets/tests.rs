@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use tde_core::ticket::{FieldValue, Span};
+use tde_core::ticket::{FieldValue, LayoutConfig, Span};
 
 use super::*;
 
@@ -25,6 +25,7 @@ fn source(name: &str, script: &str, args: &[&str]) -> SourceConfig {
         timeout: Span(Duration::from_secs(10)),
         map: BTreeMap::new(),
         hide: Vec::new(),
+        layout: LayoutConfig::default(),
     }
 }
 

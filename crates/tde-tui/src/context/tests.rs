@@ -86,7 +86,9 @@ fn a_pane_finds_its_work_item_through_its_session() {
 #[test]
 fn tabs_show_only_when_they_have_data() {
     let s = sidebar_on(&refactor_pane());
-    assert_eq!(s.tabs(), Tab::ALL);
+    let mut all = Tab::ALL.to_vec();
+    all.push(Tab::Group("review".into()));
+    assert_eq!(s.tabs(), all, "the fake ticket's own tab comes last");
     // A ticket with only a title: Ticket alone, plus the agents on it.
     let g = Graph::build(Fake::mockup().snapshot().expect("snapshot")).expect("graph");
     let billing = ItemId::on_host(
@@ -157,9 +159,11 @@ fn brackets_cycle_the_tabs_with_data() {
     s.key(Key::Char(']'));
     assert_eq!(s.tab(), Some(Tab::Agents));
     s.key(Key::Char(']'));
+    assert_eq!(s.tab(), Some(Tab::Group("review".into())));
+    s.key(Key::Char(']'));
     assert_eq!(s.tab(), Some(Tab::Ticket), "wraps");
     s.key(Key::Char('['));
-    assert_eq!(s.tab(), Some(Tab::Agents));
+    assert_eq!(s.tab(), Some(Tab::Group("review".into())));
     s.key(Key::Char('q'));
     assert!(s.closed());
 }
@@ -181,13 +185,13 @@ fn an_asked_for_tab_without_data_falls_back_to_the_first() {
 #[test]
 fn every_tab_draws_in_42_columns_and_full_in_50() {
     let mut s = sidebar_on(&refactor_pane());
-    for t in Tab::ALL {
+    for t in s.tabs() {
         let out = draw(&s, 42, 30);
         for line in out.lines() {
             assert!(line.width() <= 42, "{t:?} overflows: {line}");
         }
         assert!(out.contains("follows focus"), "{out}");
-        assert!(out.contains(&format!("[{}]", t.label())), "{t:?}: {out}");
+        assert!(out.contains(&format!("[{}]", s.label(&t))), "{t:?}: {out}");
         s.key(Key::Char(']'));
     }
     let checks = draw(&s.clone().with_tab(Tab::Checks), 42, 40);
@@ -195,7 +199,7 @@ fn every_tab_draws_in_42_columns_and_full_in_50() {
     assert!(checks.contains("by claude"), "{checks}");
     assert!(checks.contains("+ 3 more in docs, gateway"), "{checks}");
     assert!(checks.contains("DEFINITION OF DONE"), "{checks}");
-    let full = draw(&sidebar_on(&refactor_pane()).with_full(true), 50, 30);
+    let full = draw(&sidebar_on(&refactor_pane()).with_full(true), 50, 44);
     for line in full.lines() {
         assert!(line.width() <= 50, "--full overflows: {line}");
     }
@@ -474,4 +478,336 @@ fn the_agents_tab_draws_each_agent_in_the_two_cell_slot() {
     let found = (0..20)
         .any(|y| (0..41).any(|x| buf[(x, y)].symbol() == a && buf[(x + 1, y)].symbol() == b));
     assert!(found, "no logo slot drawn:\n{text}");
+}
+
+// ── Layout groups (story tde-ticket-layout) ───────────────────────────────────
+
+/// A source that answers every pane with one fixed ticket.
+struct Fixed(tde_core::ticket::Ticket);
+
+impl WorkItemSource for Fixed {
+    fn lookup(&self, _: &Anchor) -> Option<WorkItem> {
+        None
+    }
+
+    fn locate(&self, _: &[Anchor], _: &Locus) -> Option<WorkItem> {
+        Some(self.0.to_work_item())
+    }
+}
+
+/// Two cards, a tab with a card of its own, a field in a group nobody defined, and
+/// an empty tab. Invented.
+const GROUPED: &str = r#"{
+  "id": "DEMO-7",
+  "title": "Paint the bikeshed",
+  "acceptance": ["primer on", {"text": "two coats", "done": true}],
+  "comments": [{"author": "lee", "time": "2026-01-02", "body": "Green?"}],
+  "groups": [
+    {"name": "schedule", "label": "Schedule", "position": 2},
+    {"name": "sizing", "label": "Sizing", "position": 1},
+    {"name": "review", "kind": "tab", "label": "Review", "position": 1, "sections": ["comments"]},
+    {"name": "gates", "tab": "review", "label": "Gates", "sections": ["acceptance"]},
+    {"name": "deploy", "kind": "tab", "label": "Deploy", "position": 2}
+  ],
+  "fields": [
+    {"name": "due", "type": "date", "position": 1, "label": "Due", "value": "2026-02-01", "group": "schedule"},
+    {"name": "points", "type": "int", "position": 2, "label": "Points", "value": 3, "group": "sizing"},
+    {"name": "owner", "type": "string", "position": 3, "label": "Owner", "value": "sam"},
+    {"name": "risk", "type": "string", "position": 4, "label": "Risk", "value": "low", "group": "nope"},
+    {"name": "reviewer", "type": "string", "position": 5, "label": "Reviewer", "value": "lee", "group": "review"}
+  ]
+}"#;
+
+fn grouped_with(layout: tde_core::ticket::LayoutConfig) -> Sidebar {
+    let src = tde_core::ticket::SourceConfig {
+        name: "notes".into(),
+        command: "x".into(),
+        args: Vec::new(),
+        cache_ttl: "5m".parse().expect("span"),
+        timeout: "10s".parse().expect("span"),
+        map: Default::default(),
+        hide: Vec::new(),
+        layout,
+    };
+    let id = tde_core::TicketId::new("DEMO-7").expect("id");
+    let t = tde_core::ticket::Ticket::from_source(GROUPED, &id, &src).expect("ticket");
+    let mut s = Sidebar::new(graph(), FAKE_NOW);
+    s.show(Some(&refactor_pane()), &Fixed(t), &|_| Vec::new());
+    s
+}
+
+fn grouped() -> Sidebar {
+    grouped_with(tde_core::ticket::LayoutConfig::default())
+}
+
+fn at(text: &str, needle: &str) -> usize {
+    text.find(needle)
+        .unwrap_or_else(|| panic!("{needle:?} missing:\n{text}"))
+}
+
+#[test]
+fn cards_are_bordered_blocks_in_position_order() {
+    let s = grouped();
+    let text = draw(&s, 42, 40);
+    let (sizing, schedule) = (at(&text, "╭─ Sizing"), at(&text, "╭─ Schedule"));
+    assert!(sizing < schedule, "position order:\n{text}");
+    assert!(at(&text, "Points") > sizing && at(&text, "Points") < schedule);
+    assert!(at(&text, "Due") > schedule);
+    assert_eq!(
+        text.matches('╰').count(),
+        3,
+        "two cards and the sidebar:\n{text}"
+    );
+    for line in text
+        .lines()
+        .filter(|l| l.contains("Points") || l.contains("Due"))
+    {
+        assert!(
+            line.starts_with("│ │ ") && line.ends_with(" │ │"),
+            "{line:?}"
+        );
+    }
+    // The ungrouped field is in the default list, above the cards.
+    assert!(at(&text, "Owner") < sizing, "{text}");
+}
+
+#[test]
+fn a_custom_tab_joins_the_bar_and_a_tab_without_data_does_not() {
+    let mut s = grouped();
+    let text = draw(&s, 42, 30);
+    assert!(text.contains("[Ticket] Checks Agents Review"), "{text}");
+    assert!(
+        !text.contains("Deploy"),
+        "an empty tab is not shown:\n{text}"
+    );
+    for _ in 0..3 {
+        s.key(Key::Char(']'));
+    }
+    assert_eq!(s.tab(), Some(Tab::Group("review".into())));
+    let text = draw(&s, 42, 30);
+    assert!(text.contains("Ticket Checks Agents [Review]"), "{text}");
+    assert!(text.contains("Reviewer") && text.contains("lee"), "{text}");
+    assert!(
+        text.contains("COMMENTS") && text.contains("Green?"),
+        "{text}"
+    );
+    let gates = at(&text, "╭─ Gates");
+    assert!(
+        text.contains("primer on") && at(&text, "two coats") > gates,
+        "{text}"
+    );
+    // Placed sections leave the Ticket tab.
+    for _ in 0..3 {
+        s.key(Key::Char('['));
+    }
+    let ticket = draw(&s, 42, 40);
+    assert!(
+        !ticket.contains("COMMENTS") && !ticket.contains("Green?"),
+        "{ticket}"
+    );
+}
+
+#[test]
+fn an_unknown_group_is_a_warning_line_and_the_field_stays_in_the_list() {
+    let text = draw(&grouped(), 50, 40);
+    assert!(text.contains("Risk"), "{text}");
+    assert!(text.contains("no group `nope`"), "{text}");
+}
+
+#[test]
+fn a_hidden_group_is_gone_with_its_fields() {
+    use tde_core::ticket::{GroupChange, LayoutConfig};
+    let s = grouped_with(LayoutConfig {
+        groups: vec![
+            GroupChange::named("sizing").hidden(),
+            GroupChange::named("review").hidden(),
+        ],
+        ..LayoutConfig::default()
+    });
+    let text = draw(&s, 42, 40);
+    assert!(
+        !text.contains("Sizing") && !text.contains("Points"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Review") && !text.contains("Reviewer"),
+        "{text}"
+    );
+    assert!(text.contains("Schedule"), "{text}");
+    assert!(
+        s.tabs().iter().all(|t| !matches!(t, Tab::Group(_))),
+        "{:?}",
+        s.tabs()
+    );
+}
+
+#[test]
+fn config_renames_reorders_and_moves() {
+    use tde_core::ticket::{GroupChange, LayoutConfig};
+    let s = grouped_with(LayoutConfig {
+        groups: vec![GroupChange {
+            label: Some("When".into()),
+            position: Some(0),
+            ..GroupChange::named("schedule")
+        }],
+        fields: [("owner".to_owned(), Some("schedule".to_owned()))].into(),
+    });
+    let text = draw(&s, 42, 40);
+    assert!(at(&text, "╭─ When") < at(&text, "╭─ Sizing"), "{text}");
+    assert!(!text.contains("Schedule"), "{text}");
+    assert!(
+        at(&text, "Owner") > at(&text, "╭─ When"),
+        "moved into the card:\n{text}"
+    );
+}
+
+#[test]
+fn the_phone_layout_stacks_cards_and_keeps_tabs() {
+    let mut s = grouped().with_full(true);
+    let text = draw(&s, 50, 44);
+    assert!(text.contains("[Ticket] Checks Agents Review"), "{text}");
+    let (a, b) = (at(&text, "╭─ Sizing"), at(&text, "╭─ Schedule"));
+    assert!(
+        a < at(&text, "╰") && at(&text, "Points") < b,
+        "stacked, one above the other:\n{text}"
+    );
+    for line in text.lines().filter(|l| l.contains("╭─ S")) {
+        assert_eq!(line.width(), 50, "{line:?}");
+    }
+    for _ in 0..3 {
+        s.key(Key::Char(']'));
+    }
+    let text = draw(&s, 50, 44);
+    assert!(
+        text.contains("Agents [Review]") && text.contains("╭─ Gates"),
+        "{text}"
+    );
+}
+
+#[test]
+fn with_tab_takes_an_exact_group_name() {
+    let s = grouped().with_tab(Tab::Group("review".into()));
+    assert_eq!(s.tab(), Some(Tab::Group("review".into())));
+    let s = grouped().with_tab(Tab::Group("REVIEW".into()));
+    assert_eq!(
+        s.tab(),
+        Some(Tab::Ticket),
+        "only typed input is loose: tab_named"
+    );
+    let s = grouped().with_tab(Tab::Group("nope".into()));
+    assert_eq!(s.tab(), Some(Tab::Ticket));
+}
+
+#[test]
+fn a_bar_wider_than_the_pane_starts_further_along_so_the_open_tab_shows() {
+    let mut s = sidebar_on(&refactor_pane());
+    let text = draw(&s, 42, 30);
+    assert!(text.contains("[Ticket] Checks Plan Links Agents"), "{text}");
+    s = s.with_tab(Tab::Group("review".into()));
+    let text = draw(&s, 42, 30);
+    let bar = text.lines().nth(1).expect("bar");
+    assert!(bar.contains("‹ ") && bar.contains("[Review]"), "{bar}");
+    assert!(bar.contains("Agents"), "{bar}");
+}
+
+/// A sidebar over a ticket given as JSON.
+fn over(json: &str) -> Sidebar {
+    let id = tde_core::TicketId::new("DEMO-7").expect("id");
+    let src = tde_core::ticket::SourceConfig {
+        name: "notes".into(),
+        command: "x".into(),
+        args: Vec::new(),
+        cache_ttl: "5m".parse().expect("span"),
+        timeout: "10s".parse().expect("span"),
+        map: Default::default(),
+        hide: Vec::new(),
+        layout: Default::default(),
+    };
+    let t = tde_core::ticket::Ticket::from_source(json, &id, &src).expect("ticket");
+    let mut s = Sidebar::new(graph(), FAKE_NOW);
+    s.show(Some(&refactor_pane()), &Fixed(t), &|_| Vec::new());
+    s
+}
+
+const SHADOWED: &str = r#"{"id":"DEMO-7",
+  "groups":[{"name":"a","kind":"tab","label":"b","position":0},{"name":"b","kind":"tab","position":1}],
+  "fields":[{"name":"x","type":"string","position":1,"label":"First","value":"from-a","group":"a"},
+            {"name":"y","type":"string","position":2,"label":"Second","value":"from-b","group":"b"}]}"#;
+
+#[test]
+fn navigation_resolves_tabs_by_exact_name_so_a_label_never_shadows_another_tab() {
+    let mut s = over(SHADOWED);
+    assert_eq!(
+        s.tabs(),
+        [
+            Tab::Ticket,
+            Tab::Agents,
+            Tab::Group("a".into()),
+            Tab::Group("b".into())
+        ]
+    );
+    s.key(Key::Char(']'));
+    s.key(Key::Char(']'));
+    assert_eq!(s.tab(), Some(Tab::Group("a".into())));
+    assert!(draw(&s, 42, 20).contains("from-a"));
+    s.key(Key::Char(']'));
+    assert_eq!(s.tab(), Some(Tab::Group("b".into())), "not back on a");
+    assert!(draw(&s, 42, 20).contains("from-b"));
+    // `with_tab` is exact too: `b` is the group named b, not the one labelled b.
+    let s = over(SHADOWED).with_tab(Tab::Group("b".into()));
+    assert_eq!(s.tab(), Some(Tab::Group("b".into())));
+    let s = over(SHADOWED).with_tab(Tab::Group("B".into()));
+    assert_eq!(s.tab(), Some(Tab::Ticket), "no such name: the first tab");
+}
+
+#[test]
+fn a_card_label_wider_than_the_pane_is_cut_never_the_corner() {
+    let look = Look::new(Theme::default(), IconSet::Unicode);
+    for label in [
+        "Deployment and release coordination for every region",
+        "デプロイとリリースの調整をすべてのリージョンで行う",
+        "Short",
+    ] {
+        for w in [38, 46, 12, 8, 7, 6] {
+            let rows = crate::context_view::card_for_tests(label, &look, w);
+            for r in &rows {
+                let line: String = r.iter().map(|s| s.content.as_ref()).collect();
+                assert_eq!(line.width(), w, "w={w} {label}: {line}");
+            }
+            let top: String = rows[0].iter().map(|s| s.content.as_ref()).collect();
+            assert!(top.starts_with('╭') && top.ends_with('╮'), "corner: {top}");
+            assert_eq!(
+                top.contains('…'),
+                label.width() > w.saturating_sub(6) && w > 6,
+                "w={w} {label}: {top}"
+            );
+        }
+    }
+    // Through the sidebar, in both layouts.
+    let s = over(
+        r#"{"id":"DEMO-7","groups":[{"name":"c","label":"Deployment and release coordination for every region"}],
+            "fields":[{"name":"x","type":"int","position":1,"label":"X","value":1,"group":"c"}]}"#,
+    );
+    for w in [42, 50] {
+        let text = draw(&s, w, 24);
+        let top = text.lines().find(|l| l.starts_with("│ ╭─ ")).expect("card");
+        assert!(top.ends_with("╮ │") && top.contains('…'), "{top}");
+        assert_eq!(top.width(), usize::from(w), "{top}");
+    }
+}
+
+#[test]
+fn a_card_has_no_label_where_there_is_no_room_for_one() {
+    let look = Look::new(Theme::default(), IconSet::Unicode);
+    for w in 0..8 {
+        let rows = crate::context_view::card_for_tests("Label", &look, w);
+        let top: String = rows[0].iter().map(|s| s.content.as_ref()).collect();
+        assert!(top.width() <= w.max(2), "w={w}: {top}");
+        if (2..6).contains(&w) {
+            assert!(
+                top.starts_with('╭') && top.ends_with('╮') && !top.contains('…'),
+                "{top}"
+            );
+        }
+    }
 }

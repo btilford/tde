@@ -48,7 +48,10 @@ whichever the work item source links.
 
 A tab shows only when it has data: Ticket needs a work item, Checks acceptance
 criteria, plan tasks or agent todos, Plan a plan or handoff, Links links, and Agents
-agents. With none, the sidebar shows its empty state.
+agents. With none, the sidebar shows its empty state. A ticket's own tab groups
+([config.md](config.md#layout-cards-and-tabs)) come after Agents, and show only when
+something is in them. When the bar is wider than the pane it starts further along,
+`‹`, so the open tab is always on it. `--tab` names the built-in tabs.
 
 Checks starts from the ticket's acceptance criteria and the plan's or handoff's
 tasks. It grows from the agents' todo lists, read from the event log: an agent item
@@ -72,8 +75,8 @@ commands of `tickets.sources` ([config.md](config.md#tickets)). With none config
 every pane shows the empty state.
 
 The Ticket tab shows the ticket's id and where it came from (`from branch`), its
-custom fields in `position` order, its relationships, and its latest comment and
-activity. A copy kept after a failed or timed-out fetch is marked `stale` with the
+custom fields in `position` order, its cards (titled, bordered blocks of grouped
+fields and sections), its relationships, and its latest comment and activity. A copy kept after a failed or timed-out fetch is marked `stale` with the
 reason; a ticket still being fetched shows `loading`.
 
 `tde ticket show [ID] [--branch NAME] [--worktree PATH] [--source NAME] [--json]`
