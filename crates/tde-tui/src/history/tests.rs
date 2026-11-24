@@ -1454,7 +1454,7 @@ impl Exporter for Homes {
             .iter()
             .any(|d| {
                 path.starts_with(d)
-                    || tde_core::paths::resolve(d).is_some_and(|r| path.starts_with(r))
+                    || tde_core::paths::resolve(d).is_ok_and(|r| path.starts_with(r))
             })
             .then(|| "claude".to_owned())
     }
@@ -1529,5 +1529,35 @@ fn the_export_prompt_at_50_columns_names_the_folder() {
     assert!(line.contains("…/exports/"), "{line}");
     assert!(line.contains(".md"), "{line}");
     assert!(line.contains("esc cancel"), "{line}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn dots_leave_a_home_as_written_but_a_link_then_dots_lands_where_the_kernel_does() {
+    let dir = scratch("dotdot").canonicalize().expect("real");
+    let home = dir.join(".claude");
+    std::fs::create_dir_all(home.join("agents")).expect("dir");
+    std::fs::create_dir_all(dir.join("x")).expect("dir");
+    // `x/in` leads into the home: `x/in/../evil.md` is `.claude/evil.md`.
+    std::os::unix::fs::symlink(home.join("agents"), dir.join("x").join("in")).expect("link");
+    let path = dir.join("state").join(FILE);
+    let marks = HistoryMarks::load(&path).expect("marks");
+    let mut p = Portal::new(entries(48), FAKE_NOW)
+        .with_history(FixedZone(0), WeekStart::Monday, &HistoryConfig::default())
+        .with_history_marks(marks, Some(path))
+        .with_exporter(Homes(vec![home.clone()]), dir.join("exports"))
+        .with_mode(Mode::History)
+        .with_normal_start();
+    keys(&mut p, "E");
+    type_path(&mut p, &format!("{}/x/in/../evil.md", dir.display()));
+    let flash = p.flash().unwrap_or_default().to_owned();
+    assert!(flash.ends_with("own files: pick another place"), "{flash}");
+    assert!(!home.join("evil.md").exists());
+    keys(&mut p, "E");
+    type_path(&mut p, &format!("{}/.claude/../notes.md", dir.display()));
+    let flash = p.flash().unwrap_or_default().to_owned();
+    assert!(flash.starts_with("exported to"), "{flash}");
+    assert!(dir.join("notes.md").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

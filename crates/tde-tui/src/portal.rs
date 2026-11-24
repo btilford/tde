@@ -2242,16 +2242,18 @@ impl Portal {
                 .map_err(|e| e.to_string())?
                 .join(file)
         };
+        // Every place on the way, as written (with `..` applied as typed, so
+        // `~/.claude/../notes.md` is not in the home but `~/.claude/nope/../x` is)
+        // and resolved; then where the kernel really lands, for a link followed
+        // by `..`.
         let mut places = Vec::new();
         let mut prefix = PathBuf::new();
-        for c in abs.components() {
+        for c in tde_core::paths::lexical(&abs).components() {
             prefix.push(c);
             places.push(prefix.clone());
-            match tde_core::paths::resolve(&prefix) {
-                Some(real) => places.push(real),
-                None => return Err("too many symlinks".to_owned()),
-            }
+            places.push(tde_core::paths::resolve(&prefix)?);
         }
+        places.push(tde_core::paths::resolve(&abs)?);
         let guard = self.exporter.as_ref();
         match places
             .iter()

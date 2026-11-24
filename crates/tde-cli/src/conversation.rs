@@ -223,18 +223,7 @@ impl Exporter {
         }
         // Each agent's home, and each store folder on its own: one linked onto
         // another disk resolves somewhere its home does not.
-        let guarded = stores
-            .as_ref()
-            .map(|s| {
-                let mut g = s.agent_homes(&opencode_config(s));
-                g.push((AgentKind::Claude, s.claude.clone()));
-                g.push((AgentKind::Pi, s.pi.clone()));
-                if let Some(dir) = s.opencode_db.parent() {
-                    g.push((AgentKind::Opencode, dir.to_path_buf()));
-                }
-                g
-            })
-            .unwrap_or_default();
+        let guarded = stores.as_ref().map(guarded).unwrap_or_default();
         Self {
             stores: stores.filter(|_| read),
             guarded,
@@ -249,7 +238,7 @@ impl tde_tui::Exporter for Exporter {
         // a store folder linked onto another disk) matches either way.
         self.guarded.iter().find_map(|(agent, dir)| {
             let real = tde_core::paths::resolve(dir);
-            let inside = path.starts_with(dir) || real.is_some_and(|r| path.starts_with(r));
+            let inside = path.starts_with(dir) || real.is_ok_and(|r| path.starts_with(r));
             inside.then(|| agent.name().to_owned())
         })
     }
@@ -286,6 +275,33 @@ impl tde_tui::Exporter for Exporter {
         }
         Ok(transcript::markdown(&header, &turns))
     }
+}
+
+/// What an export may not write into: each agent's home; its conversation store on
+/// its own (it may be linked onto another disk); and where every link one level
+/// down in a home, or in its `skills/`, really points (a stowed `~/.claude/agents`
+/// or skill lives in a dotfiles repo, and the agent reads it from there). Listed
+/// once, when the exporter is made; links deeper than that are not followed.
+fn guarded(stores: &Stores) -> Vec<(AgentKind, PathBuf)> {
+    let homes = stores.agent_homes(&opencode_config(stores));
+    let mut g = homes.clone();
+    // opencode's store folder is already its data home.
+    g.push((AgentKind::Claude, stores.claude.clone()));
+    g.push((AgentKind::Pi, stores.pi.clone()));
+    for (agent, home) in &homes {
+        for dir in [home.clone(), home.join("skills")] {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                let linked = e.file_type().is_ok_and(|t| t.is_symlink());
+                if let (true, Ok(real)) = (linked, tde_core::paths::resolve(&e.path())) {
+                    g.push((*agent, real));
+                }
+            }
+        }
+    }
+    g
 }
 
 /// opencode's config folder: `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`
@@ -671,6 +687,93 @@ fn cache_cmd(args: &CacheArgs) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A History portal over the sample conversations, exporting with the real
+    /// exporter guarding the agents' homes under `root`, files to `root/exports`.
+    #[cfg(unix)]
+    fn guarded_portal(root: &Path) -> tde_tui::Portal {
+        use tde_adapters::Adapter as _;
+        let host = HostId::new("host-a");
+        let mut items = tde_adapters::Fake::mockup().snapshot().expect("snapshot");
+        items.extend(
+            conversations::history_sample(4)
+                .iter()
+                .map(|c| c.to_item(&host, Profile::Personal)),
+        );
+        let exporter = Exporter::of(&items, Some(Stores::under(root, None)), false);
+        let g = tde_core::Graph::build(items).expect("graph");
+        let entries =
+            tde_tui::Entries::build(&g.view(tde_core::ProfileFilter::only(Profile::Personal)));
+        tde_tui::Portal::new(entries, tde_adapters::fake::FAKE_NOW)
+            .with_exporter(exporter, root.join("exports"))
+            .with_mode(tde_tui::Mode::History)
+            .with_normal_start()
+    }
+
+    #[cfg(unix)]
+    fn export_to(p: &mut tde_tui::Portal, path: &Path) -> String {
+        use tde_tui::Key;
+        p.handle(Key::Char('E'));
+        p.handle(Key::Ctrl('u'));
+        for c in path.display().to_string().chars() {
+            p.handle(Key::Char(c));
+        }
+        p.handle(Key::Enter);
+        assert!(p.overlay().is_none(), "{}: no card", path.display());
+        p.flash().unwrap_or_default().to_owned()
+    }
+
+    /// The portal and the real exporter together, so the guard cannot drift from
+    /// what the TUI tests imitate.
+    #[cfg(unix)]
+    #[test]
+    fn the_portal_with_the_real_exporter_refuses_what_stowed_links_point_to() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("tde-stowed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join(".claude");
+        let dots = root.join("dotfiles");
+        // A stowed `agents` folder and a stowed skill, as GNU stow leaves them.
+        std::fs::create_dir_all(dots.join("agents")).expect("dir");
+        std::fs::create_dir_all(dots.join("skills").join("review")).expect("dir");
+        std::fs::write(dots.join("skills").join("review").join("SKILL.md"), "mine").expect("skill");
+        std::fs::create_dir_all(home.join("skills")).expect("dir");
+        symlink(dots.join("agents"), home.join("agents")).expect("link");
+        symlink(
+            dots.join("skills").join("review"),
+            home.join("skills").join("review"),
+        )
+        .expect("link");
+        let root = root.canonicalize().expect("real");
+        let (home, dots) = (root.join(".claude"), root.join("dotfiles"));
+        let mut p = guarded_portal(&root);
+        const OWN: &str = "that is in claude's own files: pick another place";
+        for target in [
+            // Through the home, and the real folders typed directly.
+            home.join("agents").join("evil.md"),
+            dots.join("agents").join("direct.md"),
+            home.join("skills").join("review").join("SKILL.md"),
+            dots.join("skills").join("review").join("SKILL.md"),
+            dots.join("skills").join("review").join("new.md"),
+        ] {
+            let flash = export_to(&mut p, &target);
+            assert!(flash.ends_with(OWN), "{}: {flash}", target.display());
+        }
+        assert_eq!(
+            std::fs::read_to_string(dots.join("skills").join("review").join("SKILL.md"))
+                .expect("skill"),
+            "mine"
+        );
+        assert!(!dots.join("agents").join("direct.md").exists());
+        // `~/.claude/..` is the home's parent, not the home: allowed.
+        let flash = export_to(&mut p, &home.join("..").join("notes.md"));
+        assert!(flash.starts_with("exported to"), "{flash}");
+        assert!(root.join("notes.md").exists());
+        // An ordinary export still works.
+        let flash = export_to(&mut p, &root.join("exports").join("plain.md"));
+        assert!(flash.starts_with("exported to"), "{flash}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn conv(agent: AgentKind, id: &str, cwd: Option<&str>, at: i64) -> Conversation {
         let mut c = Conversation::new(agent, id);

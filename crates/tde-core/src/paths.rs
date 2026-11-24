@@ -9,12 +9,18 @@ const MAX_LINKS: usize = 40;
 /// `path` as the file system would reach it: made absolute against the current
 /// directory, every symlink followed (a dangling one too, to where it points), and
 /// `.` and `..` applied after the links before them, as the kernel applies them.
-/// Parts that do not exist yet are kept as written. `None` after too many links.
-pub fn resolve(path: &Path) -> Option<PathBuf> {
+/// Parts that do not exist yet are kept as written.
+///
+/// # Errors
+/// What failed, said plainly: too many links (a loop), a link that cannot be read,
+/// or no current directory to make a relative path absolute against.
+pub fn resolve(path: &Path) -> Result<PathBuf, String> {
     let start = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        std::env::current_dir().ok()?.join(path)
+        std::env::current_dir()
+            .map_err(|e| format!("no current directory: {e}"))?
+            .join(path)
     };
     // Components are owned as we go, since a link's target replaces the rest.
     let mut pending: Vec<std::ffi::OsString> = Vec::new();
@@ -40,9 +46,10 @@ pub fn resolve(path: &Path) -> Option<PathBuf> {
             Ok(meta) if meta.file_type().is_symlink() => {
                 links += 1;
                 if links > MAX_LINKS {
-                    return None;
+                    return Err(format!("too many symlinks (a loop?) at {}", next.display()));
                 }
-                let target = std::fs::read_link(&next).ok()?;
+                let target = std::fs::read_link(&next)
+                    .map_err(|e| format!("cannot read the link {}: {e}", next.display()))?;
                 let mut parts: Vec<std::ffi::OsString> = Vec::new();
                 for c in target.components() {
                     match c {
@@ -58,7 +65,26 @@ pub fn resolve(path: &Path) -> Option<PathBuf> {
             _ => cur = next,
         }
     }
-    Some(cur)
+    Ok(cur)
+}
+
+/// `path` with `.` dropped and each `..` taking off the part before it, as written,
+/// with no look at the file system (what the user typed means).
+pub fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // Above the root is the root; a relative path keeps its `..`.
+                if !out.pop() && !out.has_root() {
+                    out.push(c.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -70,6 +96,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).expect("dir");
         d.canonicalize().expect("real")
+    }
+
+    #[test]
+    fn lexical_applies_dots_as_written() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(lexical(&p("/a/.claude/../notes.md")), p("/a/notes.md"));
+        assert_eq!(lexical(&p("/a/./b/nope/../c")), p("/a/b/c"));
+        assert_eq!(lexical(&p("/..")), p("/"));
     }
 
     #[test]
@@ -108,7 +142,8 @@ mod tests {
         );
         // A loop gives up.
         std::os::unix::fs::symlink(d.join("loop"), d.join("loop")).expect("link");
-        assert_eq!(resolve(&d.join("loop")), None);
+        let err = resolve(&d.join("loop")).expect_err("a loop");
+        assert!(err.starts_with("too many symlinks"), "{err}");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
