@@ -271,6 +271,12 @@ pub fn run(
             if portal.preview_busy() && !event::poll(Duration::from_millis(60))? {
                 continue;
             }
+            // A portal with a clock looks again now and then, so a row ages out of
+            // the live window and `(ended 12m)` moves while it sits open.
+            if portal.ticking() && !event::poll(CLOCK_TICK)? {
+                portal.tick();
+                continue;
+            }
             let ev = event::read()?;
             active
                 .uploads
@@ -362,6 +368,9 @@ pub trait Feed {
 
 /// How often the sidebar asks where focus is.
 const TICK: Duration = Duration::from_millis(500);
+
+/// How often a portal with a clock re-reads it.
+const CLOCK_TICK: Duration = Duration::from_secs(15);
 /// How often it re-reads todo lists (and, following focus, the panes) with focus
 /// unchanged.
 const RELOAD: Duration = Duration::from_secs(5);

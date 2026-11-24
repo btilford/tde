@@ -134,9 +134,11 @@ impl Entry {
     /// Whether the default list shows the row (decision 58). Everything but a saved
     /// conversation is listed. A conversation is when its agent runs in a pane now,
     /// or when its last activity is within `window` seconds of `now`; a `window` of
-    /// 0 keeps running agents only. A typed search ignores this ([`crate::rank`]).
+    /// 0 keeps running agents only. A bookmarked conversation is always listed, as
+    /// the bookmarks pane shows it. A typed search ignores this ([`crate::rank`]).
     pub fn listed(&self, now: i64, window: i64) -> bool {
         self.row != RowKind::Conversation
+            || self.pinned
             || self.running()
             || (window > 0 && self.changed_at.is_some_and(|t| now - t <= window))
     }

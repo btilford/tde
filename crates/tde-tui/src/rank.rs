@@ -533,4 +533,24 @@ mod tests {
         let order = rank(&rows, Mode::All, "", &signals, &mut Search::new());
         assert_eq!(names(&rows, &order), ["running"]);
     }
+
+    #[test]
+    fn an_old_bookmarked_conversation_stays_listed_in_all_and_bookmarks() {
+        let old = Entry {
+            pinned: true,
+            ..conversation("old-pinned", None, 3 * 86_400)
+        };
+        let rows = vec![old, conversation("old", None, 3 * 86_400)];
+        let f = Fixture::new();
+        assert_eq!(f.rank(&rows, ""), ["old-pinned"]);
+        let signals = Signals {
+            current: None,
+            viewed: &f.viewed,
+            frecency: &f.frecency,
+            now: 10_000,
+            live_window: 3600,
+        };
+        let order = rank(&rows, Mode::Bookmarks, "", &signals, &mut Search::new());
+        assert_eq!(names(&rows, &order), ["old-pinned"]);
+    }
 }

@@ -537,7 +537,9 @@ fn ago(now: i64, t: i64) -> String {
     }
 }
 
-/// The Agents header: `2 running, 1 ended 12m ago` (decision 58).
+/// The Agents header: `2 running, 1 ended 12m ago` (decision 58). Running is an
+/// agent that is working, idle or blocked on a host that answers; one that is done,
+/// failed or on a host that is down is not. Done ones are counted apart.
 fn live_counts(portal: &Portal) -> String {
     let (now, window) = (portal.now(), portal.live_window());
     let rows = portal
@@ -545,18 +547,25 @@ fn live_counts(portal: &Portal) -> String {
         .rows
         .iter()
         .filter(|r| r.in_mode(Mode::Agents) && r.listed(now, window));
-    let (mut running, mut ended, mut last) = (0, 0, None::<i64>);
+    let (mut running, mut done, mut ended, mut last) = (0, 0, 0, None::<i64>);
     for r in rows {
-        if r.running() {
-            running += 1;
-        } else {
+        if r.ended() {
             ended += 1;
             last = last.max(r.changed_at);
+        } else if r.cached() {
+            // Its state is old: neither running nor done.
+        } else if matches!(r.state, Some(State::Working | State::Idle | State::Blocked)) {
+            running += 1;
+        } else if r.state == Some(State::Done) {
+            done += 1;
         }
     }
     let mut parts = Vec::new();
-    if running > 0 || ended == 0 {
+    if running > 0 || (ended == 0 && done == 0) {
         parts.push(format!("{running} running"));
+    }
+    if done > 0 {
+        parts.push(format!("{done} done"));
     }
     if ended > 0 {
         parts.push(match (ended, last) {

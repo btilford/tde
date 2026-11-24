@@ -838,7 +838,11 @@ fn agents_lists_the_live_and_just_ended_and_hides_old_conversations() {
     assert!(!screen.contains("billing refactor plan"), "{screen}");
     assert!(!screen.contains("fix api rate limits"), "{screen}");
     // The header counts what is running and what ended.
-    assert!(s[0].contains("3 running, 1 ended 12m ago"), "{}", s[0]);
+    assert!(
+        s[0].contains("2 running, 1 done, 1 ended 12m ago"),
+        "{}",
+        s[0]
+    );
 }
 
 #[test]
@@ -872,4 +876,68 @@ fn all_hides_old_conversations_too_until_a_query_matches() {
     type_str(&mut p, "rate limits");
     let s = draw(&mut p, 100, 24).join("\n");
     assert!(s.contains("fix api rate limits"), "{s}");
+}
+
+#[test]
+fn an_old_bookmarked_conversation_counts_in_the_bookmarks_tab() {
+    let mut g = Fake::mockup().snapshot().expect("snapshot");
+    let old = g
+        .iter()
+        .find(|i| i.name == "fix api rate limits")
+        .expect("old conversation")
+        .id
+        .clone();
+    let h = HostId::new("host-b");
+    g.push(
+        Item::new(
+            ItemId::on_host(tde_core::EntityKind::Bookmark, &h, "z"),
+            "z",
+            h,
+            Profile::Personal,
+            Detail::Bookmark { key: Some('z') },
+        )
+        .link(LinkKind::Bookmarked, &old),
+    );
+    let graph = Graph::build(g).expect("graph");
+    let mut p = Portal::new(
+        Entries::build(&graph.view(ProfileFilter::only(Profile::Personal))),
+        FAKE_NOW,
+    )
+    .with_mode(Mode::Bookmarks);
+    let s = draw(&mut p, 100, 24).join("\n");
+    assert!(s.contains("fix api rate limits"), "{s}");
+    p.handle(Key::Esc);
+    p.handle(Key::Char('['));
+    p.handle(Key::Char('['));
+    p.handle(Key::Char('['));
+    p.handle(Key::Char('['));
+    assert_eq!(p.mode(), Mode::All);
+    assert!(
+        draw(&mut p, 100, 24)
+            .join("\n")
+            .contains("fix api rate limits")
+    );
+}
+
+#[test]
+fn a_ticking_portal_ages_ended_conversations_out_of_the_window() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let clock = Arc::new(AtomicI64::new(FAKE_NOW));
+    let c = Arc::clone(&clock);
+    let mut p = personal()
+        .with_mode(Mode::Agents)
+        .with_clock(move || c.load(Ordering::Relaxed));
+    assert!(p.ticking());
+    assert!(!p.tick(), "no time passed");
+    let s = draw(&mut p, 100, 24).join("\n");
+    assert!(s.contains("api auth middleware (ended 12m)"), "{s}");
+    clock.store(FAKE_NOW + 10 * 60, Ordering::Relaxed);
+    assert!(p.tick());
+    let s = draw(&mut p, 100, 24).join("\n");
+    assert!(s.contains("api auth middleware (ended 22m)"), "{s}");
+    clock.store(FAKE_NOW + 2 * 3600, Ordering::Relaxed);
+    assert!(p.tick());
+    let s = draw(&mut p, 100, 24).join("\n");
+    assert!(!s.contains("api auth middleware"), "aged out: {s}");
 }
