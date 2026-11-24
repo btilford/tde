@@ -46,6 +46,10 @@
           "$ref": "#/$defs/AgentConfig",
           "description": "Hermes."
         },
+        "live_window": {
+          "$ref": "#/$defs/LiveWindow",
+          "description": "How long a conversation stays in the default agent list after its last\nactivity: a number and ms, s, m or h (`1h`), or `0` for running agents only.\nA typed search still finds every saved conversation."
+        },
         "opencode": {
           "$ref": "#/$defs/AgentConfig",
           "description": "opencode."
@@ -589,6 +593,15 @@
           "description": "Your own groups from `groups:`. Only as a header.",
           "type": "string"
         }
+      ]
+    },
+    "LiveWindow": {
+      "default": "1h",
+      "description": "A duration (a number and ms, s, m or h, like 1h) or 0 for running agents only.",
+      "pattern": "^[0-9]+(ms|s|m|h)$",
+      "type": [
+        "string",
+        "integer"
       ]
     },
     "Mouse": {

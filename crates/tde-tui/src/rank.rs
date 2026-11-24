@@ -120,6 +120,9 @@ pub struct Signals<'a> {
     pub frecency: &'a dyn Frecency,
     /// Now, in seconds since the Unix epoch.
     pub now: i64,
+    /// How long after its last activity an ended conversation is still listed, in
+    /// seconds (`agents.live_window`). Only the empty query applies it.
+    pub live_window: i64,
 }
 
 impl Signals<'_> {
@@ -198,6 +201,11 @@ pub fn rank(
 
     let mut keyed: Vec<(usize, bool, u32)> = Vec::new();
     for (i, e) in rows.iter().enumerate().filter(|(_, e)| e.in_mode(mode)) {
+        // The default list is what is live; a typed query spans every saved
+        // conversation, so nothing is unreachable (decision 58).
+        if query.is_empty() && !e.listed_in(mode, signals.now, signals.live_window) {
+            continue;
+        }
         let score = if query.is_empty() {
             0
         } else {
@@ -292,6 +300,7 @@ mod tests {
                 viewed: &self.viewed,
                 frecency: &self.frecency,
                 now: 10_000,
+                live_window: 3600,
             };
             names(
                 rows,
@@ -469,5 +478,85 @@ mod tests {
         let mut s = Search::new();
         assert_eq!(s.indices("api", "fix api rate"), [4, 5, 6]);
         assert!(s.indices("zz", "api").is_empty());
+    }
+
+    fn conversation(name: &str, state: Option<State>, ago: i64) -> Entry {
+        Entry {
+            row: RowKind::Conversation,
+            kind: EntityKind::Conversation,
+            state,
+            changed_at: Some(10_000 - ago),
+            session: None,
+            ..entry(name)
+        }
+    }
+
+    /// Running, just ended and old: the three cases of the live window.
+    fn conversations() -> Vec<Entry> {
+        vec![
+            conversation("running", Some(State::Working), 9_000),
+            conversation("just-ended", None, 12 * 60),
+            conversation("old", None, 3 * 86_400),
+        ]
+    }
+
+    #[test]
+    fn the_default_list_holds_running_and_recently_ended_conversations() {
+        let rows = conversations();
+        let f = Fixture::new();
+        assert_eq!(
+            f.rank(&rows, "").len(),
+            2,
+            "old is out, running is in whatever its age"
+        );
+        let got = f.rank(&rows, "");
+        assert!(got.contains(&"running".to_owned()) && got.contains(&"just-ended".to_owned()));
+    }
+
+    #[test]
+    fn a_typed_query_reaches_every_saved_conversation() {
+        let rows = conversations();
+        assert_eq!(Fixture::new().rank(&rows, "old"), ["old"]);
+    }
+
+    #[test]
+    fn a_zero_window_keeps_running_conversations_only() {
+        let rows = conversations();
+        let f = Fixture::new();
+        let signals = Signals {
+            current: None,
+            viewed: &f.viewed,
+            frecency: &f.frecency,
+            now: 10_000,
+            live_window: 0,
+        };
+        let order = rank(&rows, Mode::All, "", &signals, &mut Search::new());
+        assert_eq!(names(&rows, &order), ["running"]);
+    }
+
+    #[test]
+    fn an_old_bookmarked_conversation_stays_listed_in_all_and_bookmarks() {
+        let old = Entry {
+            pinned: true,
+            ..conversation("old-pinned", None, 3 * 86_400)
+        };
+        let rows = vec![old, conversation("old", None, 3 * 86_400)];
+        let f = Fixture::new();
+        assert_eq!(f.rank(&rows, ""), ["old-pinned"]);
+        let signals = Signals {
+            current: None,
+            viewed: &f.viewed,
+            frecency: &f.frecency,
+            now: 10_000,
+            live_window: 3600,
+        };
+        let order = rank(&rows, Mode::Bookmarks, "", &signals, &mut Search::new());
+        assert_eq!(names(&rows, &order), ["old-pinned"]);
+        // Agents holds what is live only: a bookmark does not bring it back there.
+        let order = rank(&rows, Mode::Agents, "", &signals, &mut Search::new());
+        assert!(order.is_empty(), "{:?}", names(&rows, &order));
+        // A typed query still reaches it in Agents.
+        let order = rank(&rows, Mode::Agents, "pinned", &signals, &mut Search::new());
+        assert_eq!(names(&rows, &order), ["old-pinned"]);
     }
 }

@@ -609,6 +609,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         &mut no_mux
     };
     let portal = Portal::new(Entries::build(&graph), now)
+        .with_live_window(config.agents.live_window.secs())
         .with_frecency(frecency)
         .with_previews(PreviewSource::of(args.fake))
         .with_current(current)
@@ -619,6 +620,12 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         .with_keymap(keymap)
         .with_multi(args.multi)
         .with_mux_keys(mux.keys());
+    // The demo data sits at a fixed time; a real portal follows the clock.
+    let portal = if args.fake {
+        portal
+    } else {
+        portal.with_clock(unix_now)
+    };
     let portal = if view.start == ViewStart::Normal {
         portal.with_normal_start()
     } else {

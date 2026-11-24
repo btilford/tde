@@ -182,6 +182,23 @@ rex.action({
 })
 ```
 
+## Agents
+
+The Agents tab, and the agent rows in All, list what is live: agents running in a
+pane now, plus saved conversations whose last activity is within `agents.live_window`
+(default `1h`). An ended one reads `(ended 12m)` and resumes on Enter. The header
+counts them: `2 running, 1 done, 1 ended 12m ago` (running means working, idle or
+blocked on a host that answers). A bookmarked conversation stays
+listed in All and Bookmarks whatever its age; Agents holds only what is live. A portal left open
+re-reads the clock every 15 seconds, so rows age out and `(ended 12m)` moves. A typed search still matches every saved
+conversation, so older ones stay reachable; the tab counts show the whole set while
+you type.
+
+```yaml
+agents:
+  live_window: 1h   # a number and ms, s, m or h; 0 lists running agents only
+```
+
 ## Worktrees
 
 `worktree.path` says where a feature's worktrees go. Placeholders: `{feature}`,

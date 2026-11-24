@@ -441,7 +441,8 @@ pub struct Live {
 /// Make a running agent and its saved conversation one item (decision 13). A
 /// conversation whose agent has an item of its own is dropped; one whose agent runs
 /// in a pane that is in `items` takes the agent's state and that pane, so selecting
-/// it switches there instead of resuming a second copy.
+/// it switches there instead of resuming a second copy. One whose pane is unknown
+/// takes the state alone; one whose known pane is gone stays saved.
 pub fn merge_live(items: &mut Vec<Item>, live: &[Live]) {
     let ids: HashSet<ItemId> = items.iter().map(|i| i.id.clone()).collect();
     items.retain_mut(|item| {
@@ -463,9 +464,16 @@ pub fn merge_live(items: &mut Vec<Item>, live: &[Live]) {
         if ids.contains(&l.agent) {
             return false;
         }
-        if let Some(p) = l.pane.as_ref().filter(|p| ids.contains(*p)) {
-            *pane = Some(p.clone());
-            item.state = l.state;
+        // A pane that is in `items` is where it runs. With no pane known (a Hermes
+        // session with no launch record) the agent still runs. A known pane that is
+        // gone was killed without ending the session: not live.
+        match &l.pane {
+            Some(p) if ids.contains(p) => {
+                *pane = Some(p.clone());
+                item.state = l.state;
+            }
+            Some(_) => {}
+            None => item.state = l.state,
         }
         true
     });
@@ -708,6 +716,20 @@ mod tests {
         let mut items = vec![conv("a")];
         merge_live(&mut items, &[live("a")]);
         assert_eq!(items[0].state, None);
+        assert!(matches!(
+            &items[0].detail,
+            Detail::Conversation { pane: None, .. }
+        ));
+
+        // No pane known (a Hermes session with no launch record): the agent still
+        // runs, so the conversation takes its state, with no pane.
+        let mut items = vec![conv("a")];
+        let no_pane = Live {
+            pane: None,
+            ..live("a")
+        };
+        merge_live(&mut items, &[no_pane]);
+        assert_eq!(items[0].state, Some(State::Working));
     }
 
     #[test]

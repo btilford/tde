@@ -234,6 +234,21 @@ Type "clear"
 Enter
 Sleep 300ms
 
+## Agents show what is live; a typed search reaches the rest (tde-live-agents-default)
+Type "tde portal --fake --mode agents"
+Sleep 500ms
+Enter
+Sleep 2.5s
+Type "rate"
+Sleep 2.5s
+Escape
+Sleep 300ms
+Type "q"
+Sleep 500ms
+Type "clear"
+Enter
+Sleep 300ms
+
 ## Projects: roots, zoxide and sesh, with a preview and a frecency that is kept (tde-project-sources)
 Type "tde portal --fake"
 Sleep 500ms

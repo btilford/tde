@@ -111,13 +111,11 @@ impl Entry {
         }
     }
 
-    /// The state word: `cached`, `saved`, or the state's name.
+    /// The state word: `cached`, or the state's name. An ended conversation has
+    /// none: its name says `(ended 12m)` ([`Entry::ended_note`]).
     pub fn word(&self) -> Option<&'static str> {
         if self.cached() {
             return Some("cached");
-        }
-        if self.row == RowKind::Conversation {
-            return Some("saved");
         }
         self.state.map(State::name)
     }
@@ -131,6 +129,52 @@ impl Entry {
             Mode::Projects => self.row == RowKind::Project,
             Mode::Bookmarks => self.pinned,
         }
+    }
+
+    /// Whether the default list shows the row (decision 58). Everything but a saved
+    /// conversation is listed. A conversation is when its agent runs in a pane now,
+    /// or when its last activity is within `window` seconds of `now`; a `window` of
+    /// 0 keeps running agents only. A typed search ignores this ([`crate::rank`]);
+    /// [`Entry::listed_in`] adds the bookmark exception outside Agents.
+    pub fn listed(&self, now: i64, window: i64) -> bool {
+        self.row != RowKind::Conversation
+            || self.running()
+            || (window > 0 && self.changed_at.is_some_and(|t| now - t <= window))
+    }
+
+    /// Whether the default list of `mode` shows the row. Agents holds what is live
+    /// only ([`Entry::listed`]); elsewhere a bookmarked conversation is listed
+    /// whatever its age, as the bookmarks pane shows it.
+    pub fn listed_in(&self, mode: Mode, now: i64, window: i64) -> bool {
+        self.listed(now, window) || (self.pinned && mode != Mode::Agents)
+    }
+
+    /// Whether the row is an agent running in a pane: an agent row, or a saved
+    /// conversation merged with one ([`tde_adapters::conversations::merge_live`]
+    /// gives it a state).
+    pub fn running(&self) -> bool {
+        match self.row {
+            RowKind::Agent => true,
+            RowKind::Conversation => self.state.is_some(),
+            _ => false,
+        }
+    }
+
+    /// `(ended 12m)` for a saved conversation that is not running, `now` being the
+    /// time the age is taken against.
+    pub fn ended_note(&self, now: i64) -> Option<String> {
+        if !self.ended() {
+            return None;
+        }
+        Some(match self.changed_at {
+            Some(t) => format!("(ended {})", crate::view::age(now, t)),
+            None => "(ended)".to_owned(),
+        })
+    }
+
+    /// Whether the row is a saved conversation that is not running.
+    pub fn ended(&self) -> bool {
+        self.row == RowKind::Conversation && self.state.is_none()
     }
 
     /// Whether the row needs the user (decision 26): a blocked agent, or one that is
@@ -400,6 +444,14 @@ impl Entries {
     /// The number of rows in `mode`.
     pub fn count(&self, mode: Mode) -> usize {
         self.rows.iter().filter(|r| r.in_mode(mode)).count()
+    }
+
+    /// The rows of `mode` the default list shows ([`Entry::listed`]).
+    pub fn count_listed(&self, mode: Mode, now: i64, window: i64) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| r.in_mode(mode) && r.listed_in(mode, now, window))
+            .count()
     }
 
     /// The hosts with this status.

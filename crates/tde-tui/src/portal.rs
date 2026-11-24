@@ -215,6 +215,15 @@ pub enum Hit {
     Help(usize),
 }
 
+/// A source of the current time, in seconds since the Unix epoch.
+struct Clock(Box<dyn Fn() -> i64>);
+
+impl std::fmt::Debug for Clock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Clock")
+    }
+}
+
 /// The portal.
 #[derive(Debug)]
 pub struct Portal {
@@ -230,6 +239,8 @@ pub struct Portal {
     viewed: HashSet<ItemId>,
     frecency: Box<dyn FrecencyDebug>,
     now: i64,
+    live_window: i64,
+    clock: Option<Clock>,
     search: Search,
     keymap: Keymap,
     cursor: usize,
@@ -329,6 +340,8 @@ impl Portal {
             viewed: HashSet::new(),
             frecency: Box::new(MemoryFrecency::new()),
             now,
+            live_window: tde_core::agents::LiveWindow::DEFAULT_SECS.cast_signed(),
+            clock: None,
             search: Search::new(),
             keymap: Keymap::default(),
             cursor: 0,
@@ -348,6 +361,80 @@ impl Portal {
         };
         p.refresh();
         p
+    }
+
+    /// With `agents.live_window`, in seconds: how long after its last activity an
+    /// ended conversation stays in the default list. 0 lists running agents only.
+    #[must_use]
+    pub fn with_live_window(mut self, secs: i64) -> Self {
+        self.live_window = secs.max(0);
+        self.refresh();
+        self
+    }
+
+    /// With a clock the run loop reads on each tick, so a portal left open ages rows
+    /// out of the live window and updates `(ended 12m)`. Without one, `now` stays
+    /// where [`Portal::new`] put it (the demo data's fixed time).
+    #[must_use]
+    pub fn with_clock(mut self, clock: impl Fn() -> i64 + 'static) -> Self {
+        self.clock = Some(Clock(Box::new(clock)));
+        self
+    }
+
+    /// Whether the portal reads a clock, and so wants a tick.
+    pub fn ticking(&self) -> bool {
+        self.clock.is_some()
+    }
+
+    /// Read the clock; when the time moved, re-rank (rows age out, notes change)
+    /// keeping the cursor on its row. Returns whether it moved.
+    pub fn tick(&mut self) -> bool {
+        let Some(now) = self.clock.as_ref().map(|c| (c.0)()) else {
+            return false;
+        };
+        if now == self.now {
+            return false;
+        }
+        self.now = now;
+        // The visual anchor is a list position: hold it to its row across the
+        // re-rank. If that row aged out, leave visual mode and say so.
+        let anchor = self
+            .anchor
+            .and_then(|a| self.order.get(a))
+            .map(|&i| self.entries.rows[i].id.clone());
+        self.refresh();
+        if let Some(id) = anchor {
+            match self
+                .order
+                .iter()
+                .position(|&i| self.entries.rows[i].id == id)
+            {
+                Some(a) => self.anchor = Some(a),
+                None => {
+                    self.anchor = None;
+                    if self.input == InputMode::Visual {
+                        self.input = InputMode::Normal;
+                    }
+                    self.flash = Some("the range start aged out: visual mode ended".to_owned());
+                }
+            }
+        }
+        true
+    }
+
+    /// The seconds an ended conversation stays listed.
+    pub const fn live_window(&self) -> i64 {
+        self.live_window
+    }
+
+    /// The rows of `mode` in the list now: the live ones, or every one while a
+    /// query is typed (it searches all saved conversations).
+    pub fn count(&self, mode: Mode) -> usize {
+        if self.query.trim().is_empty() {
+            self.entries.count_listed(mode, self.now, self.live_window)
+        } else {
+            self.entries.count(mode)
+        }
     }
 
     /// With a source of project previews, drawn beside the results when the cursor
@@ -491,6 +578,7 @@ impl Portal {
             viewed: &self.viewed,
             frecency: self.frecency.as_ref(),
             now: self.now,
+            live_window: self.live_window,
         };
         self.order = rank(
             &self.entries.rows,

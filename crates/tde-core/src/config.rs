@@ -521,4 +521,15 @@ mod tests {
         assert_eq!(line, 2, "{message}");
         assert!(parse("agents:\n  pi:\n    icon: x.png\n").is_err());
     }
+
+    #[test]
+    fn live_window_is_a_duration_or_zero() {
+        assert_eq!(parse("").expect("empty").agents.live_window.secs(), 3600);
+        let c = parse("agents:\n  live_window: 15m\n").expect("valid");
+        assert_eq!(c.agents.live_window.secs(), 900);
+        let c = parse("agents:\n  live_window: 0\n").expect("zero");
+        assert_eq!(c.agents.live_window.secs(), 0);
+        assert!(parse("agents:\n  live_window: soon\n").is_err());
+        assert!(parse("agents:\n  live_window: 30\n").is_err());
+    }
 }
