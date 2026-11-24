@@ -49,3 +49,10 @@ Escape
 Type "]]]"
 Type "j"
 Shot portal-project-preview
+
+@scene agents-live sizes=120 args=--mode agents
+Shot portal-agents-live
+
+@scene agents-search sizes=120 args=--mode agents
+Type "rate"
+Shot portal-agents-search

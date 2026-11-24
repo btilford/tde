@@ -609,6 +609,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         &mut no_mux
     };
     let portal = Portal::new(Entries::build(&graph), now)
+        .with_live_window(config.agents.live_window.secs())
         .with_frecency(frecency)
         .with_previews(PreviewSource::of(args.fake))
         .with_current(current)

@@ -87,8 +87,8 @@ fn cell_at<'a>(
 fn tabs_show_every_mode_with_its_count() {
     let mut p = personal();
     let s = draw(&mut p, 80, 24);
-    let (_, tabs) = line_with(&s, "All 10");
-    for want in ["Sessions 5", "Agents 5", "Projects 3", "Bookmarks 4"] {
+    let (_, tabs) = line_with(&s, "All 9");
+    for want in ["Sessions 5", "Agents 4", "Projects 3", "Bookmarks 4"] {
         assert!(tabs.contains(want), "{want} not in {tabs}");
     }
 }
@@ -98,8 +98,8 @@ fn narrow_tabs_use_glyphs_not_abbreviations() {
     // FinderPhone: "All 152  λ 118  □ 9 ...", review finding 10.
     let mut p = personal();
     let s = draw(&mut p, 50, 30);
-    let (_, tabs) = line_with(&s, "All 10");
-    for want in ["❯ 5", "◆ 5", "▣ 3", "★ 4"] {
+    let (_, tabs) = line_with(&s, "All 9");
+    for want in ["❯ 5", "◆ 4", "▣ 3", "★ 4"] {
         assert!(tabs.contains(want), "{want} not in {tabs}");
     }
     assert!(!tabs.contains("Sessions"));
@@ -142,7 +142,7 @@ fn opens_in_search_with_a_slash_prompt_and_a_mode_aware_line() {
     let mut p = personal();
     let s = draw(&mut p, 80, 24);
     let (_, search) = line_with(&s, "/ type to search…");
-    assert!(search.contains("10 of 10"));
+    assert!(search.contains("9 of 9"));
     let (_, mode) = line_with(&s, "INSERT");
     assert!(mode.contains("esc normal"));
     assert!(!mode.contains("] [ mode"), "] is typed in insert");
@@ -170,8 +170,11 @@ fn slim_rows_are_one_line_with_word_host_and_age() {
     assert!(!s[y + 1].contains("cl ·"), "{}", s[y + 1]);
     let (_, done) = line_with(&s, "✓ ◆ api-docs-sync op ");
     assert!(done.contains("done") && done.contains("host-a") && done.contains("9m"));
-    let (_, saved) = line_with(&s, "≡ api auth middleware");
-    assert!(saved.contains("saved") && saved.contains("3d"));
+    // A conversation older than the live window shows once the query reaches it,
+    // marked as ended.
+    let (_, ended) = line_with(&s, "≡ api auth middleware");
+    assert!(ended.contains("(ended 12m)"), "{ended}");
+    assert!(!ended.contains("saved"), "{ended}");
 }
 
 #[test]
@@ -819,4 +822,54 @@ fn logos_take_the_labels_two_cells_and_columns_never_shift() {
             assert!(other.contains("api-docs-sync op "), "{other}");
         }
     }
+}
+
+/// The Agents list is what is live: running agents, and conversations that ended
+/// within the window. Older ones are found by typing (decision 58).
+#[test]
+fn agents_lists_the_live_and_just_ended_and_hides_old_conversations() {
+    let mut p = personal().with_mode(Mode::Agents);
+    let s = draw(&mut p, 100, 24);
+    let screen = s.join("\n");
+    assert!(
+        screen.contains("api auth middleware (ended 12m)"),
+        "{screen}"
+    );
+    assert!(!screen.contains("billing refactor plan"), "{screen}");
+    assert!(!screen.contains("fix api rate limits"), "{screen}");
+    // The header counts what is running and what ended.
+    assert!(s[0].contains("3 running, 1 ended 12m ago"), "{}", s[0]);
+}
+
+#[test]
+fn typed_search_in_agents_reaches_old_conversations() {
+    let mut p = personal().with_mode(Mode::Agents);
+    type_str(&mut p, "rate limits");
+    let s = draw(&mut p, 100, 24).join("\n");
+    assert!(s.contains("fix api rate limits (ended 5d)"), "{s}");
+    // The count is the whole mode while a query is typed, not what the list shows.
+    assert!(p.count(Mode::Agents) >= p.shown());
+}
+
+#[test]
+fn a_zero_live_window_lists_running_agents_only() {
+    let mut p = personal().with_mode(Mode::Agents).with_live_window(0);
+    let s = draw(&mut p, 100, 24);
+    let screen = s.join("\n");
+    assert!(!screen.contains("api auth middleware"), "{screen}");
+    assert!(
+        s[0].contains("running") && !s[0].contains("ended"),
+        "{}",
+        s[0]
+    );
+}
+
+#[test]
+fn all_hides_old_conversations_too_until_a_query_matches() {
+    let mut p = personal();
+    let s = draw(&mut p, 100, 24).join("\n");
+    assert!(!s.contains("fix api rate limits"), "{s}");
+    type_str(&mut p, "rate limits");
+    let s = draw(&mut p, 100, 24).join("\n");
+    assert!(s.contains("fix api rate limits"), "{s}");
 }

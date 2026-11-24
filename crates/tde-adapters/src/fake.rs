@@ -596,7 +596,7 @@ fn mockup(b: &mut Builder) {
     );
     b.session("host-d", "tmux", "api-ios-build", &wt_d, State::Quiet);
 
-    b.conversation("host-a", "api auth middleware", &wt_a, 3 * DAY);
+    b.conversation("host-a", "api auth middleware", &wt_a, 12 * MINUTE);
     b.conversation("host-b", "fix api rate limits", &wt_b, 5 * DAY);
 
     let dotfiles = b.project(

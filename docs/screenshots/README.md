@@ -277,3 +277,15 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 **120 columns**
 
 ![portal-project-preview at 120 columns](portal-project-preview-120.png)
+
+## portal-agents-live
+
+**120 columns**
+
+![portal-agents-live at 120 columns](portal-agents-live-120.png)
+
+## portal-agents-search
+
+**120 columns**
+
+![portal-agents-search at 120 columns](portal-agents-search-120.png)

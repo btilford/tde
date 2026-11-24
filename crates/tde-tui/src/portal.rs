@@ -230,6 +230,7 @@ pub struct Portal {
     viewed: HashSet<ItemId>,
     frecency: Box<dyn FrecencyDebug>,
     now: i64,
+    live_window: i64,
     search: Search,
     keymap: Keymap,
     cursor: usize,
@@ -329,6 +330,7 @@ impl Portal {
             viewed: HashSet::new(),
             frecency: Box::new(MemoryFrecency::new()),
             now,
+            live_window: tde_core::agents::LiveWindow::DEFAULT_SECS.cast_signed(),
             search: Search::new(),
             keymap: Keymap::default(),
             cursor: 0,
@@ -348,6 +350,30 @@ impl Portal {
         };
         p.refresh();
         p
+    }
+
+    /// With `agents.live_window`, in seconds: how long after its last activity an
+    /// ended conversation stays in the default list. 0 lists running agents only.
+    #[must_use]
+    pub fn with_live_window(mut self, secs: i64) -> Self {
+        self.live_window = secs.max(0);
+        self.refresh();
+        self
+    }
+
+    /// The seconds an ended conversation stays listed.
+    pub const fn live_window(&self) -> i64 {
+        self.live_window
+    }
+
+    /// The rows of `mode` in the list now: the live ones, or every one while a
+    /// query is typed (it searches all saved conversations).
+    pub fn count(&self, mode: Mode) -> usize {
+        if self.query.trim().is_empty() {
+            self.entries.count_listed(mode, self.now, self.live_window)
+        } else {
+            self.entries.count(mode)
+        }
     }
 
     /// With a source of project previews, drawn beside the results when the cursor
@@ -491,6 +517,7 @@ impl Portal {
             viewed: &self.viewed,
             frecency: self.frecency.as_ref(),
             now: self.now,
+            live_window: self.live_window,
         };
         self.order = rank(
             &self.entries.rows,

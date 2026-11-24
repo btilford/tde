@@ -334,7 +334,7 @@ pub fn render(
     rule(2, "├", "━", "┤", Look::fg(look.theme.border_focus), buf);
 
     // Search line.
-    let total = portal.entries().count(portal.mode());
+    let total = portal.count(portal.mode());
     let mut left = vec![
         Span::raw(" "),
         Span::styled("/ ", look.accent().add_modifier(Modifier::BOLD)),
@@ -498,6 +498,8 @@ fn header(portal: &Portal, look: &Look, w: usize) -> Vec<Span<'static>> {
         )]);
     }
     let hosts = vec![Span::raw(plural(e.hosts.len(), "host", "hosts"))];
+    let live = (portal.mode() == Mode::Agents && portal.query().trim().is_empty())
+        .then(|| vec![Span::styled(live_counts(portal), look.muted())]);
     let build = |long: bool| {
         let mut left = vec![
             Span::raw("╭─ "),
@@ -511,6 +513,7 @@ fn header(portal: &Portal, look: &Look, w: usize) -> Vec<Span<'static>> {
         if long || alerts.is_empty() {
             parts.push(hosts.clone());
         }
+        parts.extend(live.iter().cloned());
         parts.extend(alerts.iter().cloned());
         let mut right = vec![Span::raw(" ")];
         right.extend(join(parts, &sep));
@@ -527,13 +530,50 @@ fn header(portal: &Portal, look: &Look, w: usize) -> Vec<Span<'static>> {
     fit(left, w)
 }
 
+fn ago(now: i64, t: i64) -> String {
+    match age(now, t).as_str() {
+        "now" => "just now".to_owned(),
+        a => format!("{a} ago"),
+    }
+}
+
+/// The Agents header: `2 running, 1 ended 12m ago` (decision 58).
+fn live_counts(portal: &Portal) -> String {
+    let (now, window) = (portal.now(), portal.live_window());
+    let rows = portal
+        .entries()
+        .rows
+        .iter()
+        .filter(|r| r.in_mode(Mode::Agents) && r.listed(now, window));
+    let (mut running, mut ended, mut last) = (0, 0, None::<i64>);
+    for r in rows {
+        if r.running() {
+            running += 1;
+        } else {
+            ended += 1;
+            last = last.max(r.changed_at);
+        }
+    }
+    let mut parts = Vec::new();
+    if running > 0 || ended == 0 {
+        parts.push(format!("{running} running"));
+    }
+    if ended > 0 {
+        parts.push(match (ended, last) {
+            (1, Some(t)) => format!("1 ended {}", ago(now, t)),
+            (n, Some(t)) => format!("{n} ended, last {}", ago(now, t)),
+            (n, None) => format!("{n} ended"),
+        });
+    }
+    parts.join(", ")
+}
+
 /// The tabs, and where each one sits: `(mode, x, width)` within the line.
 fn tabs(
     portal: &Portal,
     look: &Look,
     iw: usize,
 ) -> (Vec<Span<'static>>, Vec<(Mode, usize, usize)>) {
-    let e = portal.entries();
     let build = |words: bool| {
         let mut out = Vec::new();
         let mut spots = Vec::new();
@@ -546,7 +586,7 @@ fn tabs(
                 (false, Some(k)) => look.icons.kind(k).to_owned(),
                 _ => m.label().to_owned(),
             };
-            let n = e.count(m).to_string();
+            let n = portal.count(m).to_string();
             if m == portal.mode() {
                 let s = look.selected().add_modifier(Modifier::BOLD);
                 out.push(Span::styled(format!(" {label} {n} "), s));
@@ -1251,7 +1291,7 @@ fn help_body(
 }
 
 /// The left part both row styles share: selection bar, mark, state, kind, name.
-fn lead(e: &Entry, matches: &[usize], sel: Sel, look: &Look) -> Vec<Span<'static>> {
+fn lead(e: &Entry, matches: &[usize], sel: Sel, now: i64, look: &Look) -> Vec<Span<'static>> {
     let dim = e.cached();
     let mut out = vec![bar(sel, look)];
     out.push(match e.mark {
@@ -1282,6 +1322,9 @@ fn lead(e: &Entry, matches: &[usize], sel: Sel, look: &Look) -> Vec<Span<'static
         };
         out.push(Span::styled(c.to_string(), s));
     }
+    if let Some(note) = e.ended_note(now) {
+        out.push(Span::styled(format!(" {note}"), look.muted()));
+    }
     out
 }
 
@@ -1306,7 +1349,7 @@ fn slim(
     look: &Look,
     iw: usize,
 ) -> Vec<Span<'static>> {
-    let mut left = lead(e, matches, sel, look);
+    let mut left = lead(e, matches, sel, now, look);
     if let (RowKind::Session | RowKind::Agent, Some(p)) = (e.row, &e.program) {
         left.push(Span::raw(" "));
         left.extend(look.agent(p));
@@ -1342,7 +1385,7 @@ fn rich(
     look: &Look,
     iw: usize,
 ) -> Vec<Vec<Span<'static>>> {
-    let left = lead(e, matches, sel, look);
+    let left = lead(e, matches, sel, now, look);
     let bar = || bar(sel, look);
     let age_s = e.changed_at.map(|t| age(now, t)).unwrap_or_default();
     let first = spread(

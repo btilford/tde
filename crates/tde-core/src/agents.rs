@@ -1,8 +1,13 @@
 //! The agents tde knows by name, as surfaces draw them: the two-cell text label and
 //! the `agents.<name>` config key (a logo path that overrides or fills in discovery).
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::fmt;
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::ticket::Span;
 
 /// The agent programs tde draws a logo for, in display order.
 pub const AGENTS: [&str; 4] = ["claude", "hermes", "opencode", "pi"];
@@ -32,6 +37,11 @@ pub fn label(program: &str) -> String {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentsConfig {
+    /// How long a conversation stays in the default agent list after its last
+    /// activity: a number and ms, s, m or h (`1h`), or `0` for running agents only.
+    /// A typed search still finds every saved conversation.
+    #[serde(skip_serializing_if = "LiveWindow::is_default")]
+    pub live_window: LiveWindow,
     /// Claude Code.
     #[serde(skip_serializing_if = "AgentConfig::is_default")]
     pub claude: AgentConfig,
@@ -56,6 +66,81 @@ impl AgentsConfig {
             "pi" => Some(&self.pi),
             _ => None,
         }
+    }
+}
+
+/// `agents.live_window`: how long after its last activity a saved conversation
+/// still counts as live. `0` keeps only agents running in a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveWindow(pub Span);
+
+impl LiveWindow {
+    /// The default: one hour.
+    pub const DEFAULT_SECS: u64 = 3600;
+
+    /// The window in seconds.
+    pub fn secs(self) -> i64 {
+        i64::try_from(self.0.0.as_secs()).unwrap_or(i64::MAX)
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Default for LiveWindow {
+    fn default() -> Self {
+        Self(Span(std::time::Duration::from_secs(Self::DEFAULT_SECS)))
+    }
+}
+
+impl fmt::Display for LiveWindow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.0.is_zero() {
+            f.write_str("0")
+        } else {
+            self.0.fmt(f)
+        }
+    }
+}
+
+impl Serialize for LiveWindow {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for LiveWindow {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Number(u64),
+            Text(String),
+        }
+        match Raw::deserialize(d)? {
+            Raw::Number(0) => Ok(Self(Span(std::time::Duration::ZERO))),
+            Raw::Number(n) => Err(serde::de::Error::custom(format!(
+                "`{n}` needs a unit: a number and ms, s, m or h, like `1h` (or `0`)"
+            ))),
+            Raw::Text(t) if t == "0" => Ok(Self(Span(std::time::Duration::ZERO))),
+            Raw::Text(t) => t.parse().map(Self).map_err(serde::de::Error::custom),
+        }
+    }
+}
+
+impl JsonSchema for LiveWindow {
+    fn schema_name() -> Cow<'static, str> {
+        "LiveWindow".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "A duration (a number and ms, s, m or h, like 1h) or 0 for running agents only.",
+            "type": ["string", "integer"],
+            "pattern": "^[0-9]+(ms|s|m|h)$",
+            "default": "1h"
+        })
     }
 }
 
@@ -93,6 +178,42 @@ mod tests {
         assert_eq!(label("copilot"), "copilot");
         assert_eq!(label("x"), "x");
         assert_eq!(label(""), "  ");
+    }
+
+    #[test]
+    fn live_window_defaults_to_an_hour_and_zero_means_running_only() {
+        let parse = |y: &str| serde_json::from_str::<AgentsConfig>(y);
+        assert_eq!(parse("{}").expect("parses").live_window.secs(), 3600);
+        assert_eq!(
+            parse(r#"{"live_window":"30m"}"#)
+                .expect("parses")
+                .live_window
+                .secs(),
+            1800
+        );
+        assert_eq!(
+            parse(r#"{"live_window":0}"#)
+                .expect("parses")
+                .live_window
+                .secs(),
+            0
+        );
+        assert_eq!(
+            parse(r#"{"live_window":"0"}"#)
+                .expect("parses")
+                .live_window
+                .secs(),
+            0
+        );
+        assert!(parse(r#"{"live_window":"soon"}"#).is_err());
+        assert!(parse(r#"{"live_window":5}"#).is_err());
+        let zero = parse(r#"{"live_window":0}"#).expect("parses");
+        assert_eq!(
+            serde_json::to_value(&zero).expect("parses")["live_window"],
+            "0"
+        );
+        let d = serde_json::to_value(AgentsConfig::default()).expect("parses");
+        assert!(d.get("live_window").is_none());
     }
 
     #[test]
