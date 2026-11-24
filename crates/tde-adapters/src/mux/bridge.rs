@@ -64,10 +64,13 @@ pub struct MuxBridge {
     current: Option<ItemId>,
     /// Told about every agent tde starts in a pane.
     on_launch: Option<LaunchHook>,
-    /// The command to type into a session tde creates, by the session's name
-    /// (sesh's `startup_command`).
-    startups: HashMap<String, String>,
+    /// The command to type into a session tde creates, by the session's name and the
+    /// directory it starts in (sesh's `startup_command`).
+    startups: Startups,
 }
+
+/// Startup commands by `(session name, directory)`: see [`MuxBridge::with_startups`].
+pub type Startups = HashMap<(String, String), String>;
 
 /// What [`MuxBridge::on_launch`] calls.
 type LaunchHook = Box<dyn FnMut(&Launched)>;
@@ -214,12 +217,13 @@ impl MuxBridge {
         }
     }
 
-    /// Type a command into the first pane of a session this bridge creates, by the
-    /// session's name (`startup_command`, decision 19). Only a session created under
-    /// that name gets it: switching to one that exists runs nothing, and neither does
-    /// another session started in the same directory.
+    /// Type a command into the first pane of a session this bridge creates
+    /// (`startup_command`, decision 19). Only a session created under that name *and*
+    /// in that directory gets it, as sesh starts its own session: switching to one
+    /// that exists runs nothing, and neither does another name in the directory or
+    /// the same name somewhere else.
     #[must_use]
-    pub fn with_startups(mut self, startups: HashMap<String, String>) -> Self {
+    pub fn with_startups(mut self, startups: Startups) -> Self {
         self.startups = startups;
         self
     }
@@ -372,7 +376,7 @@ impl MuxBridge {
             .map_err(error)?;
         self.own.insert(id.clone());
         self.sessions.insert(name.to_owned(), id.clone());
-        if let Some(command) = self.startups.get(name) {
+        if let Some(command) = self.startups.get(&(name.to_owned(), cwd.to_owned())) {
             // Typed into the shell the session starts with, as sesh does, so the
             // shell is still there when the command ends. The text is one argument
             // and no multiplexer reads it as a command (`Mux::send`).
@@ -768,9 +772,18 @@ mod tests {
         assert!(err.to_string().starts_with("created w2, but"), "{err}");
     }
 
-    /// A bridge that logs every tmux command, for "was it typed" checks.
+    fn startups(list: &[(&str, &str, &str)]) -> Startups {
+        list.iter()
+            .map(|(n, d, c)| (((*n).to_owned(), (*d).to_owned()), (*c).to_owned()))
+            .collect()
+    }
+
+    /// A bridge that can create `name` in `dir` and type into it, logging every tmux
+    /// command, for "was it typed" checks.
     fn startup_bridge(
-        startups: &[(&str, &str)],
+        name: &str,
+        dir: &str,
+        list: &[(&str, &str, &str)],
     ) -> (MuxBridge, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         let new = key(&[
             "new-session",
@@ -779,18 +792,16 @@ mod tests {
             "-F",
             "#{session_name}",
             "-s",
-            "web",
+            name,
             "-c",
-            "/path/to/web",
+            dir,
         ]);
+        let t = format!("={name}:");
         let r = FixtureRunner::new()
-            .with(&new, CommandOutput::ok("web\n"))
-            .with(
-                &key(&["send-keys", "-t", "=web:", "-l", "--", "nvim ."]),
-                ok(),
-            )
-            .with(&key(&["send-keys", "-t", "=web:", "Enter"]), ok())
-            .with(&key(&["switch-client", "-t", "=web"]), ok());
+            .with(&new, CommandOutput::ok(format!("{name}\n")))
+            .with(&key(&["send-keys", "-t", &t, "-l", "--", "nvim ."]), ok())
+            .with(&key(&["send-keys", "-t", &t, "Enter"]), ok())
+            .with(&key(&["switch-client", "-t", &format!("={name}")]), ok());
         let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let tmux = Tmux::new(
             Logged(r, log.clone()),
@@ -798,12 +809,8 @@ mod tests {
             Profile::Personal,
             inside(),
         );
-        let b = MuxBridge::new(Box::new(tmux), &items(), "/path/to/here").with_startups(
-            startups
-                .iter()
-                .map(|(p, c)| ((*p).to_owned(), (*c).to_owned()))
-                .collect(),
-        );
+        let b =
+            MuxBridge::new(Box::new(tmux), &items(), "/path/to/here").with_startups(startups(list));
         (b, log)
     }
 
@@ -817,9 +824,11 @@ mod tests {
             .unwrap_or(0)
     }
 
+    const WEB: (&str, &str, &str) = ("web", "/path/to/web", "nvim .");
+
     #[test]
     fn a_created_session_gets_its_startup_command_and_an_existing_one_does_not() {
-        let (mut b, log) = startup_bridge(&[("web", "nvim .")]);
+        let (mut b, log) = startup_bridge("web", "/path/to/web", &[WEB]);
         let web = t("project:example.com/team/web", "web", Some("/path/to/web"));
         b.switch(&web).expect("created");
         assert_eq!(typed(&log), 1, "typed once, on create");
@@ -830,7 +839,11 @@ mod tests {
 
     #[test]
     fn a_session_with_no_startup_command_types_nothing() {
-        let (mut b, log) = startup_bridge(&[("other", "make")]);
+        let (mut b, log) = startup_bridge(
+            "web",
+            "/path/to/web",
+            &[("other", "/path/to/other", "make")],
+        );
         b.switch(&t(
             "project:example.com/team/web",
             "web",
@@ -841,45 +854,43 @@ mod tests {
     }
 
     #[test]
-    fn another_session_in_the_same_directory_does_not_run_it() {
-        let (mut b, log) = startup_bridge(&[("web", "nvim .")]);
-        // A session of another name in /path/to/web: the command is web's, not the directory's.
-        let new = key(&[
-            "new-session",
-            "-d",
-            "-P",
-            "-F",
-            "#{session_name}",
-            "-s",
-            "scratch",
-            "-c",
-            "/path/to/web",
-        ]);
-        let _ = (&mut b, &new);
-        let r = FixtureRunner::new()
-            .with(&new, CommandOutput::ok("scratch\n"))
-            .with(&key(&["switch-client", "-t", "=scratch"]), ok());
-        let log2 = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let tmux = Tmux::new(
-            Logged(r, log2.clone()),
-            HostId::new("host-a"),
-            Profile::Personal,
-            inside(),
-        );
-        let mut b2 = MuxBridge::new(Box::new(tmux), &items(), "/path/to/here")
-            .with_startups([("web".to_owned(), "nvim .".to_owned())].into());
-        b2.new_session(
+    fn another_name_in_the_same_directory_does_not_run_it() {
+        let (mut b, log) = startup_bridge("scratch", "/path/to/web", &[WEB]);
+        b.new_session(
             &t("project:example.com/team/web", "web", Some("/path/to/web")),
             "scratch",
         )
         .expect("new");
-        assert_eq!(typed(&log2), 0);
         assert_eq!(typed(&log), 0);
     }
 
     #[test]
-    fn new_session_also_types_the_startup_command_of_its_directory() {
-        let (mut b, log) = startup_bridge(&[("web", "nvim .")]);
+    fn the_same_name_in_another_directory_does_not_run_it() {
+        // `n` on another project, typing `web`; or a scanned repo also called web.
+        let (mut b, log) = startup_bridge("web", "/path/to/other", &[WEB]);
+        b.new_session(
+            &t(
+                "project:host-a:/path/to/other",
+                "other",
+                Some("/path/to/other"),
+            ),
+            "web",
+        )
+        .expect("new");
+        assert_eq!(typed(&log), 0, "nvim . would run in the wrong place");
+        let (mut b, log) = startup_bridge("web", "/path/to/other", &[WEB]);
+        b.switch(&t(
+            "project:host-a:/path/to/other",
+            "web",
+            Some("/path/to/other"),
+        ))
+        .expect("created");
+        assert_eq!(typed(&log), 0);
+    }
+
+    #[test]
+    fn new_session_under_the_same_name_and_directory_types_it() {
+        let (mut b, log) = startup_bridge("web", "/path/to/web", &[WEB]);
         b.new_session(
             &t("project:example.com/team/web", "web", Some("/path/to/web")),
             "web",
@@ -904,7 +915,7 @@ mod tests {
         let r = FixtureRunner::new().with(&new, CommandOutput::ok("web\n"));
         let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, inside());
         let mut b = MuxBridge::new(Box::new(tmux), &items(), "/path/to/here")
-            .with_startups([("web".to_owned(), "nvim .".to_owned())].into());
+            .with_startups(startups(&[WEB]));
         let err = b
             .switch(&t(
                 "project:example.com/team/web",

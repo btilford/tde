@@ -40,10 +40,13 @@ this host.
 
 ## zoxide
 
-`zoxide query --list --score` supplies directories and scores. The top 100 are used. A
-directory inside a project counts for that project; `$HOME` itself is skipped; any other
-directory is a project of its own. zoxide's scores seed frecency (below) and are never
-written anywhere. Without zoxide installed the source is skipped quietly.
+`zoxide query --list --score` supplies directories and scores. The top 100 are used,
+shallowest first. A directory inside a project counts for that project, where a project
+is a repo, a config entry, a sesh session or a repo the roots scan found. A directory
+only zoxide knows is a project of its own, but it never takes in what is under it: a repo
+below it is still a project. `$HOME` itself is skipped. zoxide's scores seed frecency
+(below) and are never written anywhere. Without zoxide installed the source is skipped
+quietly.
 
 ## sesh
 
@@ -82,8 +85,14 @@ Does a thing.
 Previews are read-only. git runs with `--no-optional-locks`. jj runs with
 `--ignore-working-copy`, so it never snapshots the repo: its changed count is as of the
 last jj command run there, and it has no ahead or behind. A colocated repo (`.jj` and
-`.git`) is shown through jj, and through git if jj does not answer. A preview is read once
-per directory while the portal is open.
+`.git`) is shown through jj, and through git if jj does not answer.
+
+A preview never holds up the portal. It is read on a worker thread, at most three at a
+time, while the pane says "Loading…". Each `git` or `jj` call gets 2 seconds before it is
+killed with everything it started. The README is read only if it is a regular file (links
+followed), and only its first 64 KiB. A preview not read within 5 seconds, a stalled
+network mount say, shows as too slow and frees its slot, so the next row still loads. A
+preview is read once per directory while the portal is open.
 
 ## Frecency
 
@@ -95,6 +104,8 @@ not a visit. Several portals can be open at once: each visit takes a lock, re-re
 file and merges, so none overwrites another. The file keeps the 2000 most recently opened
 rows.
 
-zoxide's score for a project is added to its own history. A file that cannot be parsed is
+zoxide's score for a project is added to its own history, scaled so the best directory is
+worth 0.2: less than a visit a week old (0.25). zoxide orders the rows you have never opened
+here, and any visit outranks it. A file that cannot be parsed is
 left alone: the portal says so, ranks from zoxide and memory, and does not save visits
 until you fix or remove it.

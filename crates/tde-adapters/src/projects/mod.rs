@@ -57,9 +57,9 @@ pub struct Discovered {
     /// zoxide's score for each project it knows, to seed frecency. A directory
     /// inside a project counts for that project.
     pub scores: Vec<(ItemId, f64)>,
-    /// The command to type into a new session, by the session's name: only a session
-    /// created under that name runs it (sesh's behaviour).
-    pub startups: HashMap<String, String>,
+    /// The command to type into a new session, by the session's name and the
+    /// directory it starts in: only that session, created there, runs it.
+    pub startups: crate::mux::Startups,
     /// What could not be read. None of it stops the rest.
     pub warnings: Vec<String>,
 }
@@ -210,6 +210,10 @@ fn fold_zoxide(
     home: Option<&Path>,
 ) {
     let home = home.map(key);
+    // Shallowest first, so a repo is known before the subdirectories zoxide
+    // ranks above it are folded into it.
+    let mut list = list;
+    list.sort_by_key(|(p, _)| p.trim_end_matches('/').matches('/').count());
     for (path, score) in list {
         let path = path.trim_end_matches('/').to_owned();
         if path.is_empty() || Some(&path) == home.as_ref() {
@@ -339,7 +343,7 @@ fn emit(
         out.items.push(project);
         out.items.push(worktree);
         if let Some(cmd) = c.startup {
-            out.startups.insert(c.name.clone(), cmd);
+            out.startups.insert((c.name.clone(), path.clone()), cmd);
         }
         if c.score > 0.0 {
             *scores.entry(id).or_insert(0.0) += c.score;
@@ -514,6 +518,21 @@ mod tests {
     }
 
     #[test]
+    fn a_subdirectory_ranked_above_its_repo_folds_into_it() {
+        let r = FixtureRunner::new()
+            .with_dir("/path/to/api", &[".git/", "crates/"])
+            .with_dir("/path/to/api/crates", &["core/"])
+            .with(
+                "zoxide query --list --score",
+                CommandOutput::ok("  80.0 /path/to/api/crates\n  10.0 /path/to/api\n"),
+            );
+        let d = run(&r, &cfg(|_| {}));
+        assert_eq!(project_count(&d), 1, "{:?}", d.items);
+        let api = project(&d, "api");
+        assert!(d.scores.contains(&(api.id.clone(), 90.0)), "{:?}", d.scores);
+    }
+
+    #[test]
     fn a_sesh_session_with_a_refused_name_is_skipped_and_warned() {
         let r = FixtureRunner::new().with_file(
             "/path/to/sesh.toml",
@@ -571,8 +590,15 @@ mod tests {
             "same repo as the scan"
         );
         assert!(d.items.iter().all(|i| i.name != "api"), "named once");
-        assert_eq!(d.startups["API (work)"], "nvim .");
-        assert_eq!(d.startups["scratch"], "ls", "the default session's");
+        assert_eq!(
+            d.startups[&("API (work)".to_owned(), "/path/to/src/api".to_owned())],
+            "nvim ."
+        );
+        assert_eq!(
+            d.startups[&("scratch".to_owned(), "/path/to/scratch".to_owned())],
+            "ls",
+            "the default session's"
+        );
         assert_eq!(
             project(&d, "scratch").id.as_str(),
             "project:host-a:/path/to/scratch"

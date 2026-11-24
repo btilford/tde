@@ -114,49 +114,69 @@ impl PreviewState {
         self
     }
 
-    /// Whether something is still being read, so the caller should look again soon.
+    /// Whether the caller should draw again soon: a read in flight, or the row under
+    /// the cursor waiting for a free slot. Reads past their deadline do not count, so
+    /// a stalled file system does not keep the portal redrawing.
     pub fn busy(&self) -> bool {
-        !self.pending.is_empty() || self.starved
+        self.pending
+            .values()
+            .any(|since| since.elapsed() < self.deadline)
+            || self.starved
     }
 
-    /// The preview of `path`: what is known now. The first call starts reading it on
-    /// a worker thread and answers [`Preview::Loading`]. `None` with no source.
-    pub fn get(&mut self, path: &str) -> Option<Preview<'_>> {
-        let source = self.source.clone()?;
+    /// Take in finished reads and give up on the ones past their deadline, freeing
+    /// their slots even while their threads stay blocked (a `stat` on a stalled
+    /// network mount cannot be killed). Called once per frame, before any [`get`],
+    /// whether or not the cursor is on a project.
+    ///
+    /// [`get`]: PreviewState::get
+    pub fn tick(&mut self) {
         for (p, preview) in self.rx.try_iter() {
             self.pending.remove(&p);
             self.timed_out.remove(&p);
             self.done.insert(p, preview);
         }
+        let deadline = self.deadline;
+        let expired: Vec<String> = self
+            .pending
+            .iter()
+            .filter(|(_, since)| since.elapsed() >= deadline)
+            .map(|(p, _)| p.clone())
+            .collect();
+        for p in expired {
+            self.pending.remove(&p);
+            self.timed_out.insert(p);
+        }
         self.starved = false;
-        if !self.done.contains_key(path) {
-            if self.timed_out.contains(path) {
-                return Some(Preview::TimedOut);
-            }
-            match self.pending.get(path) {
-                Some(since) if since.elapsed() >= self.deadline => {
-                    self.pending.remove(path);
-                    self.timed_out.insert(path.to_owned());
-                    return Some(Preview::TimedOut);
-                }
-                Some(_) => {}
-                None if self.pending.len() >= IN_FLIGHT => self.starved = true,
-                None => {
-                    self.pending.insert(path.to_owned(), Instant::now());
-                    let tx = self.tx.clone();
-                    let owned = path.to_owned();
-                    std::thread::spawn(move || {
-                        let preview = source.project(&owned);
-                        // The portal may be gone; nobody to tell.
-                        let _ = tx.send((owned, preview));
-                    });
-                }
+    }
+
+    /// The preview of `path`, the row under the cursor: what is known now. The first
+    /// call starts reading it on a worker thread and answers [`Preview::Loading`]. Only
+    /// the cursor's row asks, so it takes the first free slot. `None` with no source.
+    pub fn get(&mut self, path: &str) -> Option<Preview<'_>> {
+        let source = self.source.clone()?;
+        if let Some(p) = self.done.get(path) {
+            return Some(Preview::Ready(p));
+        }
+        if self.timed_out.contains(path) {
+            return Some(Preview::TimedOut);
+        }
+        if !self.pending.contains_key(path) {
+            if self.pending.len() >= IN_FLIGHT {
+                self.starved = true;
+            } else {
+                self.pending.insert(path.to_owned(), Instant::now());
+                let tx = self.tx.clone();
+                let owned = path.to_owned();
+                std::thread::spawn(move || {
+                    let preview = source.project(&owned);
+                    // The portal may be gone, or have given up on it; a late answer
+                    // is still kept for next time.
+                    let _ = tx.send((owned, preview));
+                });
             }
         }
-        Some(match self.done.get(path) {
-            Some(p) => Preview::Ready(p),
-            None => Preview::Loading,
-        })
+        Some(Preview::Loading)
     }
 }
 
@@ -190,9 +210,15 @@ mod tests {
         (s, asked)
     }
 
+    /// One frame: tick, then ask for the cursor's row.
+    fn frame<'a>(s: &'a mut PreviewState, path: &str) -> Option<Preview<'a>> {
+        s.tick();
+        s.get(path)
+    }
+
     fn wait_ready(s: &mut PreviewState, path: &str) {
         for _ in 0..200 {
-            if matches!(s.get(path), Some(Preview::Ready(_))) {
+            if matches!(frame(s, path), Some(Preview::Ready(_))) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -236,12 +262,67 @@ mod tests {
     fn a_read_that_outlasts_the_deadline_is_timed_out_and_a_late_answer_still_lands() {
         let (s, _) = slow(400);
         let mut s = s.with_deadline(Duration::from_millis(50));
-        s.get("/path/to/a");
+        frame(&mut s, "/path/to/a");
         std::thread::sleep(Duration::from_millis(100));
-        assert!(matches!(s.get("/path/to/a"), Some(Preview::TimedOut)));
+        assert!(matches!(
+            frame(&mut s, "/path/to/a"),
+            Some(Preview::TimedOut)
+        ));
         assert!(!s.busy());
         std::thread::sleep(Duration::from_millis(500));
-        assert!(matches!(s.get("/path/to/a"), Some(Preview::Ready(_))));
+        assert!(matches!(
+            frame(&mut s, "/path/to/a"),
+            Some(Preview::Ready(_))
+        ));
+    }
+
+    /// Blocks on the paths it is told to, forever (a stalled mount); answers the rest.
+    #[derive(Debug)]
+    struct Hangs(Vec<&'static str>);
+    impl Previews for Hangs {
+        fn project(&self, path: &str) -> ProjectPreview {
+            if self.0.contains(&path) {
+                std::thread::sleep(Duration::from_secs(3600));
+            }
+            ProjectPreview::default()
+        }
+    }
+
+    #[test]
+    fn hung_reads_free_their_slots_at_the_deadline_and_the_next_row_loads() {
+        let mut s = PreviewState::with(Hangs(vec!["/nfs/a", "/nfs/b", "/nfs/c"]))
+            .with_deadline(Duration::from_millis(80));
+        for p in ["/nfs/a", "/nfs/b", "/nfs/c"] {
+            frame(&mut s, p);
+        }
+        // Every slot is held: the fourth waits, and the portal keeps drawing.
+        assert!(matches!(
+            frame(&mut s, "/path/to/d"),
+            Some(Preview::Loading)
+        ));
+        assert!(s.busy());
+        // Past the deadline the hung reads give their slots up without being asked for
+        // again (the cursor is on d now), and d is read.
+        std::thread::sleep(Duration::from_millis(120));
+        wait_ready(&mut s, "/path/to/d");
+        s.tick();
+        assert!(!s.busy(), "nothing left in flight: no redraw loop");
+        assert!(matches!(frame(&mut s, "/nfs/a"), Some(Preview::TimedOut)));
+        assert!(!s.busy());
+    }
+
+    #[test]
+    fn a_stale_starved_flag_does_not_keep_the_portal_drawing() {
+        let mut s = PreviewState::with(Hangs(vec!["/nfs/a", "/nfs/b", "/nfs/c"]))
+            .with_deadline(Duration::from_millis(50));
+        for p in ["/nfs/a", "/nfs/b", "/nfs/c", "/path/to/d"] {
+            frame(&mut s, p);
+        }
+        assert!(s.busy());
+        // The cursor leaves the projects: frames tick but ask for nothing.
+        std::thread::sleep(Duration::from_millis(80));
+        s.tick();
+        assert!(!s.busy());
     }
 
     #[test]

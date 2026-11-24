@@ -372,6 +372,11 @@ impl Portal {
         Some((e, preview))
     }
 
+    /// Take in finished previews and give up on late ones; once per frame.
+    pub fn preview_tick(&mut self) {
+        self.previews.tick();
+    }
+
     /// Whether a preview is still being read: the caller should redraw soon.
     pub fn preview_busy(&self) -> bool {
         self.previews.busy()

@@ -24,8 +24,8 @@ use tde_tui::{Frecency, MemoryFrecency, Previews};
 pub struct Found {
     /// zoxide's score by project, to seed frecency.
     pub scores: Vec<(ItemId, f64)>,
-    /// The command to type into a new session, by the directory it starts in.
-    pub startups: HashMap<String, String>,
+    /// The command to type into a new session, by its name and directory.
+    pub startups: tde_adapters::mux::Startups,
 }
 
 /// Add the projects of this machine to `items`. Anything unreadable goes to `warn`
@@ -146,8 +146,9 @@ impl Problems {
     }
 }
 
-/// The most zoxide adds to a row: under one visit this hour (4).
-pub const ZOXIDE_MAX: f64 = 3.0;
+/// The most zoxide adds to a row: under the weight of the oldest visit (0.25,
+/// a week or more ago), so it is only ever a tiebreak.
+pub const ZOXIDE_MAX: f64 = 0.2;
 
 impl PersistedFrecency {
     /// Frecency that is never written: the sample data's.
@@ -185,9 +186,10 @@ impl PersistedFrecency {
         for (id, s) in scores {
             *zoxide.entry(id).or_insert(0.0) += s;
         }
-        // zoxide's raw scores run into the hundreds, and one visit is worth 4 at
-        // most. Scale them so the best directory is worth ZOXIDE_MAX: a tiebreak
-        // among rows never opened here, which any visit outranks (decision 26).
+        // zoxide's raw scores run into the hundreds, and a visit is worth 4 within
+        // the hour down to 0.25 after a week. Scale them so the best directory is
+        // worth ZOXIDE_MAX, below the oldest visit: zoxide only orders rows never
+        // opened here, and any visit outranks it (decision 26).
         let top = zoxide.values().copied().fold(0.0_f64, f64::max);
         if top > 0.0 {
             for v in zoxide.values_mut() {
@@ -313,8 +315,9 @@ mod tests {
                 (visited.clone(), 1.0),
             ],
         );
-        f.visit(&visited, 1_000);
-        let now = 1_000;
+        // Opened eight days ago: the smallest weight a visit has.
+        let now = 1_000_000;
+        f.visit(&visited, now - 8 * 24 * 3600);
         assert!(
             f.score(&visited, now) > f.score(&hot, now),
             "a visit beats the best zoxide score"

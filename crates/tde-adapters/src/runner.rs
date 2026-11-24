@@ -198,7 +198,16 @@ impl Runner for BoundedRunner {
         if !std::fs::metadata(path)?.is_file() {
             return Err(not_regular());
         }
-        let file = std::fs::File::open(path)?;
+        // Non-blocking, so a file swapped for a FIFO since the check still cannot
+        // block the open; a regular file reads as usual.
+        let mut open = std::fs::OpenOptions::new();
+        open.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            open.custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits());
+        }
+        let file = open.open(path)?;
         // And after, on the open file, in case it was swapped in between.
         if !file.metadata()?.is_file() {
             return Err(not_regular());

@@ -97,7 +97,7 @@ pub fn jump(config: &Config, config_path: &std::path::Path, args: &JumpArgs) -> 
         })?
         .startups
     } else {
-        std::collections::HashMap::new()
+        tde_adapters::mux::Startups::new()
     };
     let mut bridge = mux.map(|m| {
         let cwd =

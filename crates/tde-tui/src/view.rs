@@ -253,6 +253,7 @@ pub fn render(
     buf: &mut Buffer,
 ) -> Option<(u16, u16)> {
     portal.hits.clear();
+    portal.preview_tick();
     let w = usize::from(area.width);
     let h = usize::from(area.height);
     if w < 24 || h < 8 {
