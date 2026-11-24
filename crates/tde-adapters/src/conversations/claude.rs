@@ -21,7 +21,7 @@ use super::{AgentKind, Conversation, ConversationSource, jsonl};
 use crate::AdapterError;
 
 /// User text that is tde-invisible plumbing rather than something typed.
-const NOISE: [&str; 6] = [
+pub(crate) const NOISE: [&str; 6] = [
     "<command-",
     "<local-command",
     "<system-reminder",

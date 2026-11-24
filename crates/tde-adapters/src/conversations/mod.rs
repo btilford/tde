@@ -31,6 +31,7 @@ pub mod opencode;
 pub mod pi;
 mod sqlite;
 mod text;
+pub mod transcript;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -316,6 +317,30 @@ pub struct Stores {
 }
 
 impl Stores {
+    /// Every folder an agent keeps its own files in, by agent: its whole home
+    /// (`~/.claude`, `~/.pi`, `~/.hermes`) and, for opencode, its data folder and
+    /// `config` (its config folder, normally `~/.config/opencode`). tde never writes
+    /// into any of them.
+    pub fn agent_homes(&self, config: &Path) -> Vec<(AgentKind, PathBuf)> {
+        let up = |p: &Path, n: usize| {
+            let mut p = p.to_path_buf();
+            for _ in 0..n {
+                p.pop();
+            }
+            p
+        };
+        vec![
+            // `~/.claude/projects`.
+            (AgentKind::Claude, up(&self.claude, 1)),
+            // `~/.pi/agent/sessions`.
+            (AgentKind::Pi, up(&self.pi, 2)),
+            (AgentKind::Opencode, up(&self.opencode_db, 1)),
+            (AgentKind::Opencode, config.to_path_buf()),
+            // `~/.hermes/state.db`.
+            (AgentKind::Hermes, up(&self.hermes_db, 1)),
+        ]
+    }
+
     /// The default places under `home`. `data_home` is `$XDG_DATA_HOME` when set;
     /// opencode uses `~/.local/share` otherwise, on every platform.
     pub fn under(home: &Path, data_home: Option<&Path>) -> Self {

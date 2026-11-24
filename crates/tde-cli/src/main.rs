@@ -31,6 +31,7 @@ use tde_adapters::fake::{FAKE_NOW, mockup_visits};
 use tde_adapters::mux::{self, Env, MuxBridge};
 use tde_adapters::{Adapter, AdapterError, Fake, LocalHost, SystemRunner};
 use tde_core::config::resolve_config_path;
+use tde_core::history_state::HistoryMarks;
 use tde_core::theme::Layer;
 use tde_core::{
     Config, Detail, EntityKind, Graph, IconSet, Item, ItemId, Marks, MuxActions, Palette, Profile,
@@ -637,6 +638,28 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         items.extend(made);
         (marks, Some(bookmark::state_path()?), notices, items)
     };
+    // History's export reads each conversation whole from its agent's store; with
+    // the sample data it reads none, and the files go to a temp dir of this process.
+    // The agents' homes are guarded either way.
+    let exporter = conversation::Exporter::of(&items, conversation::stores(), !args.fake);
+    let mut history_notice: Option<String> = None;
+    let (history_marks, history_path, export_dir) = if args.fake {
+        (
+            HistoryMarks::default(),
+            None,
+            std::env::temp_dir().join(format!("tde-fake-exports-{}", std::process::id())),
+        )
+    } else {
+        let path = tde_store::state_dir()?.join(tde_core::history_state::FILE);
+        // A state file that does not read is shown as a notice on the first screen and
+        // not used: the portal still opens, and a change made in it reports the same
+        // error instead of replacing the file.
+        let marks = HistoryMarks::load(&path).unwrap_or_else(|e| {
+            history_notice = Some(format!("{e}: History state not loaded"));
+            HistoryMarks::default()
+        });
+        (marks, Some(path), tde_store::data_dir()?.join("exports"))
+    };
     let graph = Graph::build(items)?.view(filter);
     let keymap = Keymap::from_config(&config.keys)
         .with_context(|| format!("{}: keys", config_path.display()))?;
@@ -658,17 +681,24 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         .with_mode(tui_mode(view.mode))
         .with_bookmarks_pane(view.pane())
         .with_marks(marks, marks_path, &notices)
+        .with_history_marks(history_marks, history_path)
+        .with_notice(history_notice)
+        .with_exporter(exporter, export_dir)
         .with_keymap(keymap)
         .with_multi(args.multi)
         .with_mux_keys(mux.keys());
     // History reads days in the local zone; the demo data in UTC, so the pictures
     // are the same on every machine.
     let portal = if args.fake {
-        portal.with_history(
-            tde_core::daterange::FixedZone(0),
-            config.ui.week_start,
-            &config.history,
-        )
+        // The sample exports' folder is named for this process: shown by a fixed
+        // label, so every capture reads the same.
+        portal
+            .with_history(
+                tde_core::daterange::FixedZone(0),
+                config.ui.week_start,
+                &config.history,
+            )
+            .with_export_label("$TMPDIR/tde-fake-exports")
     } else {
         portal.with_history(local_zone(), config.ui.week_start, &config.history)
     };

@@ -231,8 +231,9 @@ Bookmarks, `H` from normal mode in the portal, or `tde portal --view history`.
   `:filter key=value ...` sets the keys it names and keeps the others
   (`:filter agent=cl,op messages=20+`). The keys are `agent` (`claude`, `hermes`,
   `opencode`, `pi`, or `cl`, `he`, `op`, `pi`), `project`, `model` (any model
-  containing the text), `channel`, `messages` (`10+`, `>=10`, `<5`, `10..50`) and
-  `date` (picker text: `7d`, `last week`, `since mon`). Pairs are separated by
+  containing the text), `channel`, `messages` (`10+`, `>=10`, `<5`, `10..50`),
+  `date` (picker text: `7d`, `last week`, `since mon`), `tag`, `pinned` and `hidden`
+  (see below). Pairs are separated by
   spaces and values of one key by commas; an empty value clears the key, and an
   unknown agent or a value holding `=`, `<` or `>` is an error. Active filters show
   as chips; `X` clears them all and the day.
@@ -243,6 +244,70 @@ Bookmarks, `H` from normal mode in the portal, or `tde portal --view history`.
 - `history.window` follows the clock: `7d` in a portal left open past midnight is
   the seven days ending on the new day, until you pick another range.
 - The fzf preset also opens History on `C-r`.
+
+### Row actions
+
+`a` on a History row opens its own actions menu; each action also has a key in
+History (rebind them in `keys.history`) and a `:` command:
+
+| Action | Key | Command | What it does |
+|---|---|---|---|
+| Resume | `Enter` | | The existing action: a new pane in its directory, the agent resumed. |
+| Open project | `o` | `:project` | Switch to the project's session, or create it in the conversation's directory. The agent is **not** resumed. |
+| Hide / unhide | `D` | `:hide` | Keeps it out of History. tde-side only: the agent's own files are never touched. |
+| Pin / unpin | `p` | `:pin` | Leads its group, and always outlasts the date range (`history.window`, `date=`). |
+| Tag | `t` | `:tag work later` | Tags are separated by spaces or commas (`:tag work, later` is the same); `Tab` completes from tags in use, `-tag` removes one. |
+| Copy id / resume command | menu (`i`, `c`) | `:copy-id`, `:copy-resume` | OSC 52, the same clipboard path as copy path. |
+| Export | `E` | `:export [path]` | The whole transcript as markdown. |
+
+The menu's letters are fixed, and match the default History keys (`o`, `D`, `p`, `t`, `E`); rebinding a key in `keys.history` does not change the menu. Hide, pin and tag apply to the selection (`space`, `v`) when there is one. Hiding a pinned conversation keeps its pin.
+
+- **Filters:** `hidden=yes` lists only the hidden ones (to unhide them), `pinned=yes`
+  only the pinned, `tag=work,later` the ones with any of those tags. They show as
+  chips like the others; search (`/`) also matches tags.
+- **Date range:** a pinned conversation is always listed, whatever `history.window` or
+  `date=` says. A tag does not do that on its own: a tagged conversation outside the
+  range is listed only while a `tag=` filter names one of its tags.
+- **Export** asks for a path, prefilled with a name under `$TDE_DATA_DIR/exports`
+  (else `$XDG_DATA_HOME/tde/exports`, else `~/.local/share/tde/exports`). A relative
+  path is relative to that folder; `~` and `~/...` are your home. A path with no `.md`
+  or `.markdown` ending gets `.md`; a directory, or a path ending in `/` (made if it
+  is not there), gets the default file name. An existing file is replaced only after
+  a confirmation card that names it.
+- **Guarded folders.** An export is refused when its target is a symlink, or when
+  any place the path passes through lies inside one of these:
+  - each agent's home: `~/.claude`, `~/.pi`, `~/.hermes`, and opencode's data folder
+    (`$XDG_DATA_HOME/opencode`, else `~/.local/share/opencode`) and config folder
+    (`$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`);
+  - the conversation stores on their own (`~/.claude/projects`,
+    `~/.pi/agent/sessions`), wherever they really are;
+  - where every symlink directly inside a home, or inside its `skills/`, really
+    points: a stowed `~/.claude/agents` or `~/.claude/skills/<name>` is guarded in the
+    dotfiles repo it lives in, typed directly or not.
+
+  Each place is checked as written (with `..` applied as typed: `~/.claude/../notes.md`
+  is in your home, not Claude's) and resolved (`..` applied, every symlink followed, a
+  dangling one too), and each guarded folder is matched as written and resolved. So a
+  `..` through a folder that does not exist, or a link followed by `..`, is refused
+  before any folder is made. The links are listed once, when the portal opens. The
+  check runs again just before the file is opened, and the open does not follow a
+  symlink (`O_NOFOLLOW`). With `--fake` the sample exports go to a temp folder of that
+  process, and the same folders are guarded.
+- **Known limits.** Links deeper than a home's top level or its `skills/` (say
+  `~/.claude/plugins/x/y` linked elsewhere) are guarded through the home, but their
+  real folder typed directly is not. A folder on the way swapped for a symlink between
+  the last check and the open is not caught; it takes another process of the same user
+  racing the export. An existing file that is a hard link to an agent's file elsewhere
+  looks like any other file: after the confirmation card it is overwritten, and with it
+  the agent's file.
+- **Transcript.** Claude and pi read their JSONL files, Hermes and
+  opencode their databases, read-only; tool calls and results have no text and are
+  left out, and a `#` line in prose is escaped so it cannot become a heading. Code
+  fences are left as they are; one a message leaves open is closed after it.
+- **State** lives in `history.yaml` under `$TDE_STATE_DIR` (else `$XDG_STATE_HOME/tde`,
+  else `~/.local/state/tde`), written under the same advisory lock as `bookmarks.yaml`
+  and re-read before each write, so two portals open at once keep each other's
+  changes. It is keyed by conversation and independent of any search index.
 
 Days are local: tde reads the zone from the system tz database (`$TZ`, else
 `/etc/localtime`), so a day is midnight to midnight on DST days too. Without one

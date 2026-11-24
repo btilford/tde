@@ -82,6 +82,24 @@ impl IconSet {
         }
     }
 
+    /// The glyph of a pinned History row.
+    pub const fn pin(self) -> &'static str {
+        match self {
+            Self::Nerd => "\u{f08d}", // nf-fa-thumb_tack
+            Self::Unicode => "▲",
+            Self::Ascii => "^",
+        }
+    }
+
+    /// The glyph of a hidden History row, shown in the hidden view.
+    pub const fn hidden(self) -> &'static str {
+        match self {
+            Self::Nerd => "\u{f070}", // nf-fa-eye_slash
+            Self::Unicode => "⊘",
+            Self::Ascii => "-",
+        }
+    }
+
     /// The glyph for a state.
     pub const fn state(self, state: State) -> &'static str {
         use State as S;

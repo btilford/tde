@@ -169,6 +169,19 @@ fn carry_out(req: &Request, mux: &mut dyn MuxActions, opts: Options) -> Done {
             },
             Err(e) => Done::msg(Err(format!("switch {}: {e}", t.name))),
         },
+        Request::OpenProject(t) => match mux.switch(t) {
+            Ok(()) => Done {
+                result: Ok(String::new()),
+                close: true,
+                accepted: None,
+            },
+            Err(e) => Done::msg(Err(format!("open {}: {e}", t.name))),
+        },
+        Request::Copy { text, what } => Done::msg(
+            copy(text)
+                .map(|()| format!("copied the {what}"))
+                .map_err(|e| e.to_string()),
+        ),
         Request::New { target, name } => match mux.new_session(target, name) {
             Ok(()) => Done {
                 result: Ok(String::new()),
@@ -653,5 +666,22 @@ mod tests {
                 "send a go on"
             ]
         );
+    }
+
+    #[test]
+    fn open_project_switches_and_closes_like_a_project_row() {
+        let mut mux = RecordingMux::sample();
+        let opts = Options {
+            mouse: false,
+            fake: true,
+        };
+        let project = Target {
+            id: tde_core::ItemId::new("project:local/path/to/api"),
+            name: "api".to_owned(),
+            path: Some("/path/to/api".to_owned()),
+        };
+        let d = carry_out(&Request::OpenProject(project), &mut mux, opts);
+        assert!(d.close && d.result.is_ok());
+        assert_eq!(mux.calls, vec!["switch api"]);
     }
 }

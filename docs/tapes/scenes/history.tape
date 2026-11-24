@@ -32,3 +32,64 @@ Type "jjj"
 Shot history-date-picker
 Enter
 Shot history-date-range
+
+# Row actions (tde-history-actions): the `a` menu on a History row, a pinned and
+# tagged row, the hidden filter and the export prompt and overwrite card. The
+# export goes to the throwaway home's temp dir.
+
+@scene history-actions sizes=120,80,50 args=--view history
+Type "a"
+Shot history-actions
+
+@scene history-pinned sizes=120,50 args=--view history
+Type "jp"
+Type "t"
+Type "review later"
+Shot history-tag-prompt
+Enter
+Shot history-pinned
+Type "jj"
+Shot history-pinned-idle
+
+@scene history-tag-complete sizes=120,50 args=--view history
+Type "t"
+Type "review"
+Enter
+Type "jt"
+Type "re"
+Shot history-tag-complete
+
+@scene history-actions-pinned sizes=120 args=--view history
+Type "jp"
+Type "a"
+Shot history-actions-pinned
+
+@scene history-actions-hidden sizes=120 args=--view history
+Type "jD"
+Type ":filter hidden=yes"
+Enter
+Type "a"
+Shot history-actions-hidden
+
+@scene history-after-hide sizes=120,50 args=--view history
+Type "jD"
+Shot history-after-hide
+
+@scene history-keys sizes=120 args=--view history
+Type "?"
+Type "conversation"
+Shot history-keys
+
+@scene history-hidden sizes=120,50 args=--view history
+Type "jD"
+Type ":filter hidden=yes"
+Enter
+Shot history-hidden
+
+@scene history-export sizes=120,80,50 args=--view history
+Type "E"
+Shot history-export-prompt
+Enter
+Type "E"
+Enter
+Shot history-export-confirm

@@ -11,14 +11,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use tde_adapters::conversations::{
-    self, AgentKind, Cache, Conversation, Conversations, Live, Stores, cache,
+    self, AgentKind, Cache, Conversation, Conversations, Live, Stores, cache, transcript,
 };
 use tde_adapters::mux::{Launched, MuxBridge, shell_line};
 use tde_adapters::{LocalHost, SystemRunner};
@@ -128,11 +128,191 @@ pub(crate) fn home() -> Option<String> {
 }
 
 /// The agents' stores under this user's home.
-fn stores() -> Option<Stores> {
+pub(crate) fn stores() -> Option<Stores> {
     let data = std::env::var_os("XDG_DATA_HOME")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from);
     dirs::home_dir().map(|h| Stores::under(&h, data.as_deref()))
+}
+
+/// What History's export needs to know about one saved conversation.
+#[derive(Debug, Clone)]
+struct Exportable {
+    agent: AgentKind,
+    session: String,
+    header: transcript::Header,
+    resume: Vec<String>,
+    said: Vec<tde_core::Said>,
+}
+
+/// History's export: the conversation as markdown, read whole from the agent's own
+/// store (never written to). With no store (`--fake`) it is the conversation's
+/// preview, which says so.
+#[derive(Debug)]
+pub struct Exporter {
+    stores: Option<Stores>,
+    guarded: Vec<(AgentKind, PathBuf)>,
+    rows: std::collections::HashMap<ItemId, Exportable>,
+}
+
+impl Exporter {
+    /// The exporter for the conversations among `items`, reading `stores` when
+    /// `read` (not `--fake`). The agents' homes under `stores` are guarded either
+    /// way: a sample export typed into `~/.claude` is refused too.
+    pub fn of(items: &[Item], stores: Option<Stores>, read: bool) -> Self {
+        let mut rows = std::collections::HashMap::new();
+        for item in items {
+            let Detail::Conversation {
+                program,
+                session,
+                cwd,
+                project,
+                model,
+                started_at,
+                last,
+                resume,
+                ..
+            } = &item.detail
+            else {
+                continue;
+            };
+            let Some(agent) = AgentKind::from_name(program) else {
+                continue;
+            };
+            // Every saved conversation has its agent's id; the sample data's own
+            // live ones do not, and the id of the item stands in.
+            let session = session.clone().unwrap_or_else(|| {
+                item.id
+                    .as_str()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            });
+            let started = started_at.map(|t| {
+                let at = tde_core::daterange::from_epoch(&tde_core::daterange::FixedZone(0), t);
+                format!(
+                    "{:04}-{:02}-{:02} {} UTC",
+                    at.date.year(),
+                    at.date.month(),
+                    at.date.day(),
+                    at.clock()
+                )
+            });
+            rows.insert(
+                item.id.clone(),
+                Exportable {
+                    agent,
+                    session: session.clone(),
+                    header: transcript::Header {
+                        name: item.name.clone(),
+                        agent: program.clone(),
+                        id: session.clone(),
+                        project: project
+                            .clone()
+                            .filter(|p| !tde_core::history::is_no_project(Some(p))),
+                        model: model.clone(),
+                        directory: cwd.clone(),
+                        tags: Vec::new(),
+                        started,
+                    },
+                    resume: resume.clone(),
+                    said: last.clone(),
+                },
+            );
+        }
+        // Each agent's home, and each store folder on its own: one linked onto
+        // another disk resolves somewhere its home does not.
+        let guarded = stores.as_ref().map(guarded).unwrap_or_default();
+        Self {
+            stores: stores.filter(|_| read),
+            guarded,
+            rows,
+        }
+    }
+}
+
+impl tde_tui::Exporter for Exporter {
+    fn store_of(&self, path: &Path) -> Option<String> {
+        // Each guarded folder as written and as resolved: a home that is a link (or
+        // a store folder linked onto another disk) matches either way.
+        self.guarded.iter().find_map(|(agent, dir)| {
+            let real = tde_core::paths::resolve(dir);
+            let inside = path.starts_with(dir) || real.is_ok_and(|r| path.starts_with(r));
+            inside.then(|| agent.name().to_owned())
+        })
+    }
+
+    fn markdown(&self, id: &ItemId, tags: &[String]) -> Result<String, String> {
+        let Some(row) = self.rows.get(id) else {
+            return Err("that conversation is not here".to_owned());
+        };
+        let mut header = row.header.clone();
+        header.tags = tags.to_vec();
+        let Some(stores) = &self.stores else {
+            // Sample data: there is no store, so the preview is all there is.
+            let turns: Vec<transcript::Turn> = row
+                .said
+                .iter()
+                .map(|m| transcript::Turn {
+                    role: m.role.clone(),
+                    text: m.text.clone(),
+                    at: None,
+                })
+                .collect();
+            return Ok(transcript::markdown(&header, &turns));
+        };
+        // A pi conversation resumes by its file: use it when it is one.
+        let file = row
+            .resume
+            .last()
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_file());
+        let turns = transcript::read(stores, row.agent, &row.session, file.as_deref())
+            .map_err(|e| e.to_string())?;
+        if turns.is_empty() {
+            return Err("it has no messages to export".to_owned());
+        }
+        Ok(transcript::markdown(&header, &turns))
+    }
+}
+
+/// What an export may not write into: each agent's home; its conversation store on
+/// its own (it may be linked onto another disk); and where every link one level
+/// down in a home, or in its `skills/`, really points (a stowed `~/.claude/agents`
+/// or skill lives in a dotfiles repo, and the agent reads it from there). Listed
+/// once, when the exporter is made; links deeper than that are not followed.
+fn guarded(stores: &Stores) -> Vec<(AgentKind, PathBuf)> {
+    let homes = stores.agent_homes(&opencode_config(stores));
+    let mut g = homes.clone();
+    // opencode's store folder is already its data home.
+    g.push((AgentKind::Claude, stores.claude.clone()));
+    g.push((AgentKind::Pi, stores.pi.clone()));
+    for (agent, home) in &homes {
+        for dir in [home.clone(), home.join("skills")] {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                let linked = e.file_type().is_ok_and(|t| t.is_symlink());
+                if let (true, Ok(real)) = (linked, tde_core::paths::resolve(&e.path())) {
+                    g.push((*agent, real));
+                }
+            }
+        }
+    }
+    g
+}
+
+/// opencode's config folder: `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`
+/// under the home the stores are in.
+fn opencode_config(stores: &Stores) -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| stores.claude.parent()?.parent().map(|h| h.join(".config")))
+        .unwrap_or_default()
+        .join("opencode")
 }
 
 /// Every source on this machine. A cache that cannot be opened is reported and
@@ -508,12 +688,207 @@ fn cache_cmd(args: &CacheArgs) -> Result<ExitCode> {
 mod tests {
     use super::*;
 
+    /// A History portal over the sample conversations, exporting with the real
+    /// exporter guarding the agents' homes under `root`, files to `root/exports`.
+    #[cfg(unix)]
+    fn guarded_portal(root: &Path) -> tde_tui::Portal {
+        use tde_adapters::Adapter as _;
+        let host = HostId::new("host-a");
+        let mut items = tde_adapters::Fake::mockup().snapshot().expect("snapshot");
+        items.extend(
+            conversations::history_sample(4)
+                .iter()
+                .map(|c| c.to_item(&host, Profile::Personal)),
+        );
+        let exporter = Exporter::of(&items, Some(Stores::under(root, None)), false);
+        let g = tde_core::Graph::build(items).expect("graph");
+        let entries =
+            tde_tui::Entries::build(&g.view(tde_core::ProfileFilter::only(Profile::Personal)));
+        tde_tui::Portal::new(entries, tde_adapters::fake::FAKE_NOW)
+            .with_exporter(exporter, root.join("exports"))
+            .with_mode(tde_tui::Mode::History)
+            .with_normal_start()
+    }
+
+    #[cfg(unix)]
+    fn export_to(p: &mut tde_tui::Portal, path: &Path) -> String {
+        use tde_tui::Key;
+        p.handle(Key::Char('E'));
+        p.handle(Key::Ctrl('u'));
+        for c in path.display().to_string().chars() {
+            p.handle(Key::Char(c));
+        }
+        p.handle(Key::Enter);
+        assert!(p.overlay().is_none(), "{}: no card", path.display());
+        p.flash().unwrap_or_default().to_owned()
+    }
+
+    /// The portal and the real exporter together, so the guard cannot drift from
+    /// what the TUI tests imitate.
+    #[cfg(unix)]
+    #[test]
+    fn the_portal_with_the_real_exporter_refuses_what_stowed_links_point_to() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("tde-stowed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join(".claude");
+        let dots = root.join("dotfiles");
+        // A stowed `agents` folder and a stowed skill, as GNU stow leaves them.
+        std::fs::create_dir_all(dots.join("agents")).expect("dir");
+        std::fs::create_dir_all(dots.join("skills").join("review")).expect("dir");
+        std::fs::write(dots.join("skills").join("review").join("SKILL.md"), "mine").expect("skill");
+        std::fs::create_dir_all(home.join("skills")).expect("dir");
+        symlink(dots.join("agents"), home.join("agents")).expect("link");
+        symlink(
+            dots.join("skills").join("review"),
+            home.join("skills").join("review"),
+        )
+        .expect("link");
+        let root = root.canonicalize().expect("real");
+        let (home, dots) = (root.join(".claude"), root.join("dotfiles"));
+        let mut p = guarded_portal(&root);
+        const OWN: &str = "that is in claude's own files: pick another place";
+        for target in [
+            // Through the home, and the real folders typed directly.
+            home.join("agents").join("evil.md"),
+            dots.join("agents").join("direct.md"),
+            home.join("skills").join("review").join("SKILL.md"),
+            dots.join("skills").join("review").join("SKILL.md"),
+            dots.join("skills").join("review").join("new.md"),
+        ] {
+            let flash = export_to(&mut p, &target);
+            assert!(flash.ends_with(OWN), "{}: {flash}", target.display());
+        }
+        assert_eq!(
+            std::fs::read_to_string(dots.join("skills").join("review").join("SKILL.md"))
+                .expect("skill"),
+            "mine"
+        );
+        assert!(!dots.join("agents").join("direct.md").exists());
+        // `~/.claude/..` is the home's parent, not the home: allowed.
+        let flash = export_to(&mut p, &home.join("..").join("notes.md"));
+        assert!(flash.starts_with("exported to"), "{flash}");
+        assert!(root.join("notes.md").exists());
+        // An ordinary export still works.
+        let flash = export_to(&mut p, &root.join("exports").join("plain.md"));
+        assert!(flash.starts_with("exported to"), "{flash}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn conv(agent: AgentKind, id: &str, cwd: Option<&str>, at: i64) -> Conversation {
         let mut c = Conversation::new(agent, id);
         c.cwd = cwd.map(str::to_owned);
         c.last_active = Some(at);
         c.title = Some(format!("title {id}"));
         c
+    }
+
+    #[test]
+    fn history_export_refuses_the_agents_whole_homes() {
+        use tde_core::paths::resolve;
+        use tde_tui::Exporter as _;
+        // A scratch home; nothing in it exists until a test makes it.
+        let root = std::env::temp_dir().join(format!("tde-store-of-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("home");
+        let stores = Stores::under(&root, None);
+        let ex = Exporter::of(&[], Some(stores.clone()), true);
+        let of = |p: std::path::PathBuf| ex.store_of(&resolve(&p).expect("resolves"));
+        // The whole home, not only the conversation folders: `~/.claude/CLAUDE.md`.
+        assert_eq!(
+            of(root.join(".claude").join("CLAUDE.md")).as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            of(stores.claude.join("x").join("a.md")).as_deref(),
+            Some("claude")
+        );
+        assert_eq!(of(root.join(".pi").join("notes.md")).as_deref(), Some("pi"));
+        assert_eq!(
+            of(root.join(".hermes").join("notes.md")).as_deref(),
+            Some("hermes")
+        );
+        assert_eq!(
+            of(root
+                .join(".local")
+                .join("share")
+                .join("opencode")
+                .join("a.md"))
+            .as_deref(),
+            Some("opencode")
+        );
+        assert_eq!(
+            of(opencode_config(&stores).join("a.md")).as_deref(),
+            Some("opencode")
+        );
+        assert_eq!(of(root.join("exports").join("a.md")), None);
+        assert_eq!(
+            of(root.join(".claude-notes.md")),
+            None,
+            "a prefix is not a home"
+        );
+        // `..` and an existing home resolve the same.
+        std::fs::create_dir_all(root.join(".claude")).expect("dir");
+        assert_eq!(
+            of(root.join("nope").join("..").join(".claude").join("x.md")).as_deref(),
+            Some("claude")
+        );
+        // A store folder linked onto another disk is guarded where it really is.
+        #[cfg(unix)]
+        {
+            let disk = root.join("other-disk");
+            std::fs::create_dir_all(disk.join("p")).expect("dir");
+            std::fs::create_dir_all(root.join(".claude")).expect("dir");
+            std::os::unix::fs::symlink(&disk, &stores.claude).expect("link");
+            let ex = Exporter::of(&[], Some(stores.clone()), true);
+            let real = resolve(&disk.join("p").join("x.md")).expect("ok");
+            assert_eq!(ex.store_of(&real).as_deref(), Some("claude"));
+        }
+        // `--fake` reads no store but still guards the homes.
+        let fake = Exporter::of(&[], Some(stores.clone()), false);
+        assert_eq!(
+            fake.store_of(&resolve(&root.join(".claude").join("CLAUDE.md")).expect("ok"))
+                .as_deref(),
+            Some("claude")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn history_export_reads_the_whole_store_and_falls_back_to_the_preview() {
+        use tde_tui::Exporter as _;
+        let host = HostId::new("host-a");
+        let root = std::env::temp_dir().join(format!("tde-export-{}", std::process::id()));
+        let dir = root.join(".claude").join("projects").join("-path-to-api");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let text = concat!(
+            r#"{"type":"user","message":{"role":"user","content":"line one\nline two"}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"role":"assistant","content":"done"}}"#,
+            "\n",
+        );
+        std::fs::write(dir.join("abc.jsonl"), text).expect("write");
+        let mut c = Conversation::new(AgentKind::Claude, "abc");
+        c.title = Some("api auth".to_owned());
+        c.cwd = Some("/path/to/api".to_owned());
+        c.push("user", "only the preview", None);
+        let item = c.to_item(&host, Profile::Personal);
+        let stores = Stores::under(&root, None);
+        let md = Exporter::of(std::slice::from_ref(&item), Some(stores), true)
+            .markdown(&item.id, &["keep".to_owned()])
+            .expect("exported");
+        assert!(md.starts_with("# api auth\n"), "{md}");
+        assert!(md.contains("- tags: keep"), "{md}");
+        assert!(md.contains("line one\nline two"), "the whole message\n{md}");
+        assert!(!md.contains("only the preview"), "{md}");
+        // No store (`--fake`): the preview is what there is.
+        let md = Exporter::of(std::slice::from_ref(&item), None, false)
+            .markdown(&item.id, &[])
+            .expect("exported");
+        assert!(md.contains("only the preview"), "{md}");
+        let missing = Exporter::of(&[], None, false).markdown(&item.id, &[]);
+        assert!(missing.is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

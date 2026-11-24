@@ -28,7 +28,7 @@ pub mod status;
 pub mod todos;
 pub mod worktree;
 
-pub use event::{Event, EventLog, KEEP_DAYS, Panes, Source, StoreError, state_dir};
+pub use event::{Event, EventLog, KEEP_DAYS, Panes, Source, StoreError, data_dir, state_dir};
 pub use frecency::{FrecencyStore, Visit};
 pub use signal::{BlockKind, Signal};
 pub use status::{Phase, Status, Statuses};

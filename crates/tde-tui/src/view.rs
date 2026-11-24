@@ -28,7 +28,7 @@ use crate::entry::{Entry, HostStatus, RowKind};
 use crate::graphics::{Plan, Slots};
 use crate::keys::{Action, Context};
 use crate::mode::Mode;
-use crate::portal::{Hit, InputMode, MENU, Overlay, Portal, PromptKind, RowStyle};
+use crate::portal::{Hit, InputMode, Overlay, Portal, PromptKind, RowStyle};
 use crate::preview::Preview;
 
 /// A theme color as ratatui draws it. ANSI colors stay ANSI, so the terminal's
@@ -374,7 +374,10 @@ pub fn render(
     let body_top = 5;
     let body_h = h - 3 - body_top;
     let overlay = portal.overlay().cloned();
-    let card = matches!(overlay, Some(Overlay::Actions { .. } | Overlay::Confirm(_)));
+    let card = matches!(
+        overlay,
+        Some(Overlay::Actions { .. } | Overlay::Confirm(_) | Overlay::Overwrite { .. })
+    );
     let side = card && w >= SIDE_MIN;
     let project = (!history && !card && portal.overlay().is_none() && w >= PANE_MIN)
         .then(|| project_panel(portal, look))
@@ -717,22 +720,103 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
         }) => {
             out.push(badge(&format!(" {} ", kind.label()), look.theme.accent));
             out.push(Span::raw(" "));
+            let tag = *kind == PromptKind::Tag;
+            let export = *kind == PromptKind::Export;
+            // What is typed, as shown: an export path with the home as `~`.
+            let full = if export {
+                portal.shown_path(text)
+            } else {
+                text.clone()
+            };
+            // Under the tag field: the tags in use that the word typed starts, or
+            // with nothing typed, the one separator rule.
+            let say = if tag {
+                let found = portal.tag_matches(text);
+                if !found.is_empty() {
+                    let shown: Vec<String> = found.iter().take(3).cloned().collect();
+                    Some(format!("tab: {}", shown.join(" ")))
+                } else if text.is_empty() {
+                    Some("space or comma between tags".to_owned())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let say_w = say.as_ref().map_or(0, |s| s.chars().count() + 2);
+            // What may stand on the right, fullest first. The way out (`esc`) is
+            // always the last to go; hints give way from the middle.
+            let esc = (k("esc"), "cancel");
+            let ok = (k("enter"), "ok");
+            let sets: Vec<Vec<(String, &str)>> = if tag {
+                vec![
+                    vec![
+                        (k("tab"), "complete"),
+                        ok.clone(),
+                        (k("-tag"), "remove"),
+                        esc.clone(),
+                    ],
+                    vec![ok, esc.clone()],
+                    vec![esc],
+                ]
+            } else {
+                vec![vec![ok, esc.clone()], vec![esc]]
+            };
+            let hint_spans = |set: &[(String, &str)]| {
+                let mut r = Vec::new();
+                hints(&mut r, look, set);
+                r
+            };
+            let least = hint_spans(&sets[sets.len() - 1]);
             if *kind == PromptKind::Filter {
                 out.push(Span::styled("filter › ", look.muted()));
             } else if *kind != PromptKind::Command {
-                out.push(Span::styled(
-                    format!("{} › ", Portal::describe(targets)),
-                    look.muted(),
-                ));
+                let what = match (kind, targets.as_slice()) {
+                    (PromptKind::Tag | PromptKind::Export, [_, _, ..]) => {
+                        plural(targets.len(), "conversation", "conversations")
+                    }
+                    _ => Portal::describe(targets),
+                };
+                let what = if iw < 70 && what.chars().count() > 14 {
+                    format!("{}…", what.chars().take(13).collect::<String>())
+                } else {
+                    what
+                };
+                let label = format!("{what} › ");
+                // An export path, and a tag suggestion, have priority over the row's
+                // name: the name shows only when they fit beside it, so the folder or
+                // the suggestion is seen.
+                let need = full.chars().count() + if tag { say_w } else { 0 };
+                let fits = width(&out) + label.chars().count() + need + width(&least) + 2 <= iw;
+                // Dropping the name only helps a tag suggestion that then fits.
+                let helps = width(&out) + need + width(&least) + 2 <= iw;
+                if fits || (!export && (say.is_none() || !helps)) {
+                    out.push(Span::styled(label, look.muted()));
+                }
             }
-            out.push(Span::raw(text.clone()));
+            // A field longer than its room scrolls: its end, where the cursor is,
+            // stays in sight.
+            let floor = full.chars().count().min(if export { 24 } else { 10 });
+            let right = sets
+                .iter()
+                .map(|s| hint_spans(s))
+                .find(|r| width(&out) + floor + say_w + width(r) + 2 <= iw)
+                .unwrap_or(least);
+            let room = iw.saturating_sub(width(&out) + width(&right) + 2);
+            let shown = if export {
+                squeeze_path(&full, room)
+            } else if tag {
+                tail(&full, room)
+            } else {
+                full
+            };
+            out.push(Span::raw(shown));
             let x = width(&out);
-            let mut right = Vec::new();
-            hints(
-                &mut right,
-                look,
-                &[(k("enter"), "ok"), (k("esc"), "cancel")],
-            );
+            if let Some(say) = say
+                && x + say_w + width(&right) + 1 < iw
+            {
+                out.push(Span::styled(format!("  {say}"), look.muted()));
+            }
             return (spread(out, right, iw), Some(x));
         }
         Some(Overlay::Actions { .. }) => {
@@ -756,6 +840,10 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
         Some(Overlay::Confirm(_)) => {
             out.push(badge(" KILL? ", look.theme.status_error));
             pairs.extend([(k("y"), "kill"), (k("n"), "cancel")]);
+        }
+        Some(Overlay::Overwrite { .. }) => {
+            out.push(badge(" OVERWRITE? ", look.theme.status_error));
+            pairs.extend([(k("y"), "overwrite"), (k("n"), "cancel")]);
         }
         None => {
             let (pending, arg) = portal.pending();
@@ -806,6 +894,12 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
                         }
                     } else if portal.mode() == Mode::History {
                         let ctx = Context::History;
+                        // The hidden view is for showing things again: say how.
+                        if portal.history().showing_hidden()
+                            && let Some(h) = key(ctx, Action::Hide)
+                        {
+                            pairs.push((h, "unhide"));
+                        }
                         for (a, b, what) in [
                             (Action::PrevDay, Action::NextDay, "day"),
                             (Action::PrevWeek, Action::NextWeek, "week"),
@@ -1129,7 +1223,7 @@ fn side_panel(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize)
                 ),
             ]);
             p.lines.push(Vec::new());
-            for (i, (key, _, label)) in MENU.iter().enumerate() {
+            for (i, (key, _, label)) in portal.menu().iter().enumerate() {
                 let mut l = vec![
                     bar(
                         Sel {
@@ -1142,7 +1236,7 @@ fn side_panel(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize)
                         format!(" {key}  "),
                         look.accent().add_modifier(Modifier::BOLD),
                     ),
-                    Span::raw((*label).to_owned()),
+                    Span::raw(label.clone()),
                 ];
                 if i == *cursor {
                     l = select(l, look, w);
@@ -1150,6 +1244,36 @@ fn side_panel(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize)
                 p.hits.push((0, p.lines.len(), w, 1, Hit::Menu(i)));
                 p.lines.push(l);
             }
+        }
+        Some(Overlay::Overwrite { path, .. }) => {
+            p.lines.push(vec![Span::styled(
+                format!(
+                    "Overwrite {}?",
+                    tail(&file_name(path), w.saturating_sub(12).max(8))
+                ),
+                look.state(State::Error).add_modifier(Modifier::BOLD),
+            )]);
+            p.lines.push(Vec::new());
+            for l in wrap_path(&portal.shown_path(path), w.saturating_sub(2).max(8)) {
+                p.lines.push(vec![Span::raw(format!("  {l}"))]);
+            }
+            p.lines.push(Vec::new());
+            p.lines
+                .push(vec![Span::styled("It already exists.", look.muted())]);
+            p.lines.push(Vec::new());
+            let y = p.lines.len();
+            let (line, spots) = buttons(
+                look,
+                &[
+                    ("y", "overwrite", Hit::Confirm(true)),
+                    ("n", "cancel", Hit::Confirm(false)),
+                ],
+                14,
+            );
+            for (x, bw, hit) in spots {
+                p.hits.push((x, y, bw, 1, hit));
+            }
+            p.lines.push(line);
         }
         Some(Overlay::Confirm(targets)) => {
             p.lines.push(vec![Span::styled(
@@ -1187,6 +1311,72 @@ fn side_panel(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize)
 
 /// Padded buttons with a blank cell between them: the line, and each button's
 /// `(x, width, hit)`.
+/// The last `max` columns of `s`, led by `…` when it was cut.
+fn tail(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        return s.to_owned();
+    }
+    let keep = max.saturating_sub(1);
+    let rest: String = s.chars().skip(n - keep).collect();
+    format!("…{rest}")
+}
+
+/// `path` in `room` columns with its folder still named: `…/exports/…ware.md`.
+/// The folder gets at most half the room, the file name's end the rest.
+fn squeeze_path(path: &str, room: usize) -> String {
+    let n = path.chars().count();
+    if n <= room {
+        return path.to_owned();
+    }
+    let p = std::path::Path::new(path);
+    let (Some(dir), Some(file)) = (
+        p.parent()
+            .and_then(|d| d.file_name())
+            .map(|d| d.to_string_lossy()),
+        p.file_name().map(|f| f.to_string_lossy()),
+    ) else {
+        return tail(path, room);
+    };
+    // `…/` + folder + `/` + at least 8 of the file name, or give up on the folder.
+    let dir_room = (room / 2).saturating_sub(3).min(dir.chars().count());
+    if dir_room < 4 || room < dir_room + 3 + 8 {
+        return tail(path, room);
+    }
+    let dir = if dir.chars().count() > dir_room {
+        format!("{}…", dir.chars().take(dir_room - 1).collect::<String>())
+    } else {
+        dir.into_owned()
+    };
+    let file_room = room - dir.chars().count() - 3;
+    format!("…/{dir}/{}", tail(&file, file_room))
+}
+
+/// The file name of `path`, as the card names it.
+fn file_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
+/// `path` in lines of at most `w` columns, broken after a `/`. A piece that is
+/// longer than a line alone is cut from the front with `…`, so the end of the name
+/// (`.md`) is never lost.
+fn wrap_path(path: &str, w: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut line = String::new();
+    for part in path.split_inclusive('/') {
+        if !line.is_empty() && line.chars().count() + part.chars().count() > w {
+            out.push(std::mem::take(&mut line));
+        }
+        line.push_str(part);
+    }
+    if !line.is_empty() {
+        out.push(line);
+    }
+    out.into_iter().map(|l| tail(&l, w)).collect()
+}
+
 fn buttons(
     look: &Look,
     items: &[(&str, &str, Hit)],
@@ -1213,6 +1403,10 @@ fn sheet(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> P
     let mut p = Panel::default();
     let title = match overlay {
         Some(Overlay::Confirm(t)) => format!(" kill {}? ", Portal::describe(t)),
+        Some(Overlay::Overwrite { path, .. }) => format!(
+            " overwrite {}? ",
+            tail(&file_name(path), w.saturating_sub(16).max(8))
+        ),
         _ => match actions_key(portal) {
             Some(k) => format!(" actions · {} · {k} ", Portal::describe(&portal.targets())),
             None => format!(" actions · {} ", Portal::describe(&portal.targets())),
@@ -1224,14 +1418,19 @@ fn sheet(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> P
         Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
         Span::styled("─".repeat(w.saturating_sub(tw + 3)), look.muted()),
     ]);
+    let menu = portal.menu();
     let items: Vec<(String, &str, Hit, bool)> = match overlay {
-        Some(Overlay::Actions { cursor }) => MENU
+        Some(Overlay::Actions { cursor }) => menu
             .iter()
             .enumerate()
-            .map(|(i, (k, _, label))| (k.to_string(), *label, Hit::Menu(i), i == *cursor))
+            .map(|(i, (k, _, label))| (k.to_string(), label.as_str(), Hit::Menu(i), i == *cursor))
             .collect(),
         Some(Overlay::Confirm(_)) => vec![
             ("y".to_owned(), "kill", Hit::Confirm(true), false),
+            ("n".to_owned(), "cancel", Hit::Confirm(false), false),
+        ],
+        Some(Overlay::Overwrite { .. }) => vec![
+            ("y".to_owned(), "overwrite", Hit::Confirm(true), false),
             ("n".to_owned(), "cancel", Hit::Confirm(false), false),
         ],
         _ => Vec::new(),
@@ -1251,13 +1450,34 @@ fn sheet(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> P
             } else {
                 look.selected()
             };
-            line.push(Span::styled(pad(&format!(" {key}  {label}"), bw), style));
+            // A label too long for its button takes its short form, then is cut:
+            // a button never runs into the next one or past the border.
+            let text = format!(" {key}  {label}");
+            let text = if text.chars().count() > bw {
+                format!(" {key}  {}", short_label(label))
+            } else {
+                text
+            };
+            let text: String = text.chars().take(bw).collect();
+            line.push(Span::styled(pad(&text, bw), style));
             p.hits.push((x, y, bw, 2, *hit));
         }
         p.lines.push(line);
         p.lines.push(Vec::new());
     }
     p
+}
+
+/// The short form of a menu label, for narrow buttons.
+fn short_label(label: &str) -> &str {
+    match label {
+        "copy resume command" => "copy resume",
+        "export markdown" => "export",
+        "resume in pane" => "resume",
+        "command line" => "command",
+        "open project" => "project",
+        other => other,
+    }
 }
 
 /// which-key: what can follow the keys pressed so far (decision 23).

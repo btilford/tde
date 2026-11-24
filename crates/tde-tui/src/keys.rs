@@ -296,6 +296,13 @@ actions! {
     FilterAgent => "tde:filter-agent", History, "keep only this agent, or stop";
     FilterProject => "tde:filter-project", History, "keep only this project, or stop";
     ClearFilters => "tde:clear-filters", History, "clear every filter and the day";
+    OpenProject => "tde:open-project", History, "open the project's session, without resuming the agent";
+    Hide => "tde:hide", History, "hide the conversation, or show it again";
+    Pin => "tde:pin", History, "pin the conversation to the top of its group, or unpin";
+    Tag => "tde:tag", History, "tag the conversation (tags space- or comma-separated; -tag removes)";
+    CopyId => "tde:copy-id", History, "copy the conversation id";
+    CopyResume => "tde:copy-resume", History, "copy the command that resumes it";
+    Export => "tde:export", History, "export the transcript as markdown";
     Search => "tde:search", Portal, "search (insert mode)";
     Normal => "tde:normal", Portal, "normal mode";
     ClearQuery => "tde:clear", Portal, "clear the search";
@@ -437,6 +444,11 @@ const HISTORY: &[Spec] = &[
     ("A", Action::FilterAgent),
     ("P", Action::FilterProject),
     ("X", Action::ClearFilters),
+    ("o", Action::OpenProject),
+    ("D", Action::Hide),
+    ("p", Action::Pin),
+    ("t", Action::Tag),
+    ("E", Action::Export),
 ];
 
 /// fzf's keys, in both contexts (decision 20).

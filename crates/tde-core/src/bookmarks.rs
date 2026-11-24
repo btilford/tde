@@ -536,14 +536,13 @@ pub enum Applied {
 }
 
 /// An advisory lock on a file beside the state file, held while the state file is
-/// read and rewritten. The kernel drops it when the process ends, crash included, so
-/// there is nothing stale to clean up, and the file itself is never deleted.
+/// read and rewritten ([`crate::lock`]).
 struct Lock {
     _file: std::fs::File,
 }
 
 /// How long a writer waits for another tde before it gives up.
-const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const LOCK_WAIT: std::time::Duration = crate::lock::WAIT;
 
 impl Lock {
     fn take(state: &Path) -> Result<Self, MarkError> {
@@ -551,32 +550,15 @@ impl Lock {
     }
 
     fn take_for(state: &Path, wait: std::time::Duration) -> Result<Self, MarkError> {
-        let io_err = |source| MarkError::Io {
-            path: state.to_owned(),
-            source,
-        };
-        if let Some(dir) = state.parent() {
-            std::fs::create_dir_all(dir).map_err(io_err)?;
-        }
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(state.with_extension("yaml.lock"))
-            .map_err(io_err)?;
-        let deadline = std::time::Instant::now() + wait;
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(Self { _file: file }),
-                Err(std::fs::TryLockError::WouldBlock) => {
-                    if std::time::Instant::now() > deadline {
-                        return Err(MarkError::Locked(state.to_owned()));
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                Err(std::fs::TryLockError::Error(e)) => return Err(io_err(e)),
-            }
-        }
+        crate::lock::take(state, wait)
+            .map(|_file| Self { _file })
+            .map_err(|e| match e {
+                crate::lock::LockError::Busy => MarkError::Locked(state.to_owned()),
+                crate::lock::LockError::Io(source) => MarkError::Io {
+                    path: state.to_owned(),
+                    source,
+                },
+            })
     }
 }
 

@@ -17,7 +17,8 @@ use std::path::PathBuf;
 use ratatui::layout::Rect;
 use tde_core::bookmarks::{Applied, Change};
 use tde_core::daterange::{Date, WeekStart, Zone};
-use tde_core::history::{Grouping, HistoryConfig, Sort};
+use tde_core::history::{self, Grouping, HistoryConfig, Sort};
+use tde_core::history_state::{self, Change as HistoryChange, HistoryMarks};
 use tde_core::{BookmarksPane, ItemId, Marks, MuxKey, Target};
 
 use crate::datepicker::{DatePicker, Outcome as PickOutcome};
@@ -75,6 +76,35 @@ pub enum Request {
     MuxKey(MuxKey),
     /// `--multi`: the selection is the answer. The portal closes after.
     Accept(Vec<Target>),
+    /// Switch to the session of a conversation's project, or create it in the
+    /// conversation's directory, without resuming the agent. The portal closes
+    /// after.
+    OpenProject(Target),
+    /// Copy `text` to the clipboard; `what` names it for the mode line.
+    Copy {
+        /// What to copy.
+        text: String,
+        /// What it is: `id`, `resume command`.
+        what: String,
+    },
+}
+
+/// Writes a saved conversation out as markdown: the caller reads the agent's own
+/// store, the portal only decides where the file goes (story tde-history-actions).
+pub trait Exporter: std::fmt::Debug {
+    /// The conversation `id` as markdown, with the user's `tags` in its header.
+    ///
+    /// # Errors
+    /// Why the conversation could not be read.
+    fn markdown(&self, id: &ItemId, tags: &[String]) -> Result<String, String>;
+
+    /// The agent whose own files `path` is in, if any. The caller asks for every
+    /// place an export path passes through, as written and resolved; the answer
+    /// should compare against each guarded folder both as written and resolved. An
+    /// export never goes there: it could replace the agent's own file.
+    fn store_of(&self, _path: &std::path::Path) -> Option<String> {
+        None
+    }
 }
 
 /// What the caller should do after a key.
@@ -118,6 +148,22 @@ pub const MENU: [(char, Action, &str); 9] = [
     (':', Action::Command, "command line"),
 ];
 
+/// The actions menu of a History row: its own list, not the session actions that
+/// mean nothing for a saved conversation. A letter is the key History binds to the
+/// action where it has one (`D`, `p`, `t`, `o`, `E`), so the menu teaches the keys.
+pub const HISTORY_MENU: [(char, Action, &str); 10] = [
+    ('r', Action::Switch, "resume in pane"),
+    ('o', Action::OpenProject, "open project"),
+    ('D', Action::Hide, "hide"),
+    ('p', Action::Pin, "pin"),
+    ('t', Action::Tag, "tag"),
+    ('i', Action::CopyId, "copy id"),
+    ('c', Action::CopyResume, "copy resume command"),
+    ('E', Action::Export, "export markdown"),
+    ('b', Action::Mark, "bookmark"),
+    (':', Action::Command, "command line"),
+];
+
 /// What a text prompt is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PromptKind {
@@ -131,6 +177,10 @@ pub enum PromptKind {
     Command,
     /// History's filter bar: `key=value` pairs.
     Filter,
+    /// Tags for the History rows.
+    Tag,
+    /// The path to export a conversation to.
+    Export,
 }
 
 impl PromptKind {
@@ -142,6 +192,8 @@ impl PromptKind {
             Self::Send => "SEND",
             Self::Command => ":",
             Self::Filter => "FILTER",
+            Self::Tag => "TAG",
+            Self::Export => "EXPORT",
         }
     }
 }
@@ -196,6 +248,13 @@ pub enum Overlay {
     },
     /// Kill asks first.
     Confirm(Vec<Target>),
+    /// An export would replace a file: ask first, never overwrite without it.
+    Overwrite {
+        /// The conversation.
+        id: ItemId,
+        /// The file that exists.
+        path: String,
+    },
     /// A one-line text prompt in the mode line.
     Prompt {
         /// What for.
@@ -268,6 +327,9 @@ pub struct Portal {
     marks_path: Option<PathBuf>,
     previews: PreviewState,
     history: HistoryState,
+    exporter: Option<Box<dyn Exporter>>,
+    export_dir: Option<PathBuf>,
+    export_label: Option<String>,
     picker: Option<DatePicker>,
     /// The first History line drawn (headers count); the view keeps the cursor in
     /// sight.
@@ -330,6 +392,44 @@ fn dedupe(targets: impl IntoIterator<Item = Target>) -> Vec<Target> {
     out
 }
 
+/// `path` with the home directory written `~`, as the shell would show it.
+fn tilde(path: &str) -> String {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    let Some(home) = home.and_then(|h| h.into_string().ok()) else {
+        return path.to_owned();
+    };
+    match path.strip_prefix(home.trim_end_matches(['/', '\\'])) {
+        Some(rest) if !home.is_empty() && rest.starts_with(['/', '\\']) => format!("~{rest}"),
+        _ => path.to_owned(),
+    }
+}
+
+/// The word being typed in a tag prompt: after the last space or comma, without a
+/// leading `-` (the removal mark).
+fn last_word(text: &str) -> &str {
+    let w = text.rsplit([' ', ',']).next().unwrap_or("");
+    w.strip_prefix('-').unwrap_or(w)
+}
+
+/// `words` as one shell line: a word with anything but letters, digits and
+/// `-_./:=@%+` is single-quoted.
+fn shell_line(words: &[String]) -> String {
+    words
+        .iter()
+        .map(|w| {
+            let plain = !w.is_empty()
+                && w.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+".contains(c));
+            if plain {
+                w.clone()
+            } else {
+                format!("'{}'", w.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn plural(n: usize, one: &str) -> String {
     if n == 1 {
         format!("1 {one}")
@@ -372,6 +472,9 @@ impl Portal {
             marks_path: None,
             previews: PreviewState::default(),
             history: HistoryState::new(now),
+            exporter: None,
+            export_dir: None,
+            export_label: None,
             picker: None,
             history_top: 0,
             hits: Vec::new(),
@@ -393,6 +496,58 @@ impl Portal {
         self.history
             .configure(Box::new(zone), week, config, self.now);
         self.refresh();
+        self
+    }
+
+    /// With the hidden, pinned and tagged conversations of the History state file;
+    /// a change made in the portal is written to `path`. `None` keeps them in
+    /// memory (`--fake`).
+    #[must_use]
+    pub fn with_history_marks(mut self, marks: HistoryMarks, path: Option<PathBuf>) -> Self {
+        self.history.set_marks(marks, path);
+        self.refresh();
+        self
+    }
+
+    /// Show the export directory as `label` (`--fake`: its temp dir is named for the
+    /// process, which would make every capture differ).
+    #[must_use]
+    pub fn with_export_label(mut self, label: impl Into<String>) -> Self {
+        self.export_label = Some(label.into());
+        self
+    }
+
+    /// `path` as the prompt and the overwrite card show it: the export directory as
+    /// its label when it has one, else the home directory as `~`.
+    pub fn shown_path(&self, path: &str) -> String {
+        if let (Some(label), Some(dir)) = (&self.export_label, &self.export_dir)
+            && let Some(rest) = path.strip_prefix(dir.to_string_lossy().as_ref())
+            && (rest.is_empty() || rest.starts_with(['/', '\\']))
+        {
+            return format!("{label}{rest}");
+        }
+        tilde(path)
+    }
+
+    /// With a notice for the first screen (the History state file did not read),
+    /// after any others.
+    #[must_use]
+    pub fn with_notice(mut self, notice: Option<String>) -> Self {
+        if let Some(n) = notice {
+            self.flash = Some(match self.flash.take() {
+                Some(f) => format!("{f}; {n}"),
+                None => n,
+            });
+        }
+        self
+    }
+
+    /// With a way to read a conversation as markdown, and the directory exports
+    /// go to unless the prompt says otherwise (under the XDG data dir).
+    #[must_use]
+    pub fn with_exporter(mut self, exporter: impl Exporter + 'static, dir: PathBuf) -> Self {
+        self.exporter = Some(Box::new(exporter));
+        self.export_dir = Some(dir);
         self
     }
 
@@ -511,11 +666,20 @@ impl Portal {
     /// switch that failed is not history.
     pub fn record_visits(&mut self, req: &Request, at: i64) {
         let targets: &[Target] = match req {
-            Request::Switch(t) | Request::New { target: t, .. } => std::slice::from_ref(t),
+            Request::Switch(t) | Request::New { target: t, .. } | Request::OpenProject(t) => {
+                std::slice::from_ref(t)
+            }
             Request::Accept(ts) => ts,
             _ => return,
         };
         for t in targets {
+            // A project opened from a conversation may be one tde has no row for
+            // (its id is made up): that is not a visit to anything.
+            if matches!(req, Request::OpenProject(_))
+                && !self.entries.rows.iter().any(|e| e.id == t.id)
+            {
+                continue;
+            }
             self.frecency.visit(&t.id, at);
         }
     }
@@ -983,6 +1147,13 @@ impl Portal {
             Action::ModeProjects => self.set_mode(Mode::Projects),
             Action::ModeBookmarks => self.set_mode(Mode::Bookmarks),
             Action::ModeHistory => self.set_mode(Mode::History),
+            Action::OpenProject
+            | Action::Hide
+            | Action::Pin
+            | Action::Tag
+            | Action::CopyId
+            | Action::CopyResume
+            | Action::Export => return self.history_row(action),
             Action::PrevDay
             | Action::NextDay
             | Action::PrevWeek
@@ -1034,6 +1205,12 @@ impl Portal {
             Action::Actions => {
                 if self.order.is_empty() {
                     return none(self);
+                }
+                // The menu says pin or unpin, hide or unhide: from the file as
+                // another portal may have left it.
+                if self.mode == Mode::History {
+                    self.history.reload();
+                    self.refresh();
                 }
                 self.overlay = Some(Overlay::Actions { cursor: 0 });
             }
@@ -1160,10 +1337,36 @@ impl Portal {
         out
     }
 
+    /// The actions menu for the cursor row: History's own list in History, else
+    /// the session actions ([`MENU`]). A hidden or pinned row offers to undo.
+    pub fn menu(&self) -> Vec<(char, Action, String)> {
+        if self.mode != Mode::History {
+            return MENU
+                .iter()
+                .map(|(k, a, l)| (*k, *a, (*l).to_owned()))
+                .collect();
+        }
+        let hidden = self.all_marked(|m| m.hidden);
+        let pinned = self.all_marked(|m| m.pinned);
+        HISTORY_MENU
+            .iter()
+            .map(|(k, a, l)| {
+                let label = match a {
+                    Action::Hide if hidden => "unhide",
+                    Action::Pin if pinned => "unpin",
+                    _ => l,
+                };
+                (*k, *a, label.to_owned())
+            })
+            .collect()
+    }
+
     fn run_menu(&mut self, i: usize) -> Outcome {
         self.overlay = None;
-        MENU.get(i)
-            .map_or(Outcome::Continue, |(_, a, _)| self.act(*a))
+        match self.menu().get(i) {
+            Some((_, a, _)) => self.act(*a),
+            None => Outcome::Continue,
+        }
     }
 
     fn run_help(&mut self, item: Option<HelpItem>) -> Outcome {
@@ -1193,7 +1396,8 @@ impl Portal {
         };
         match overlay {
             Overlay::Actions { cursor } => {
-                let n = MENU.len();
+                let menu = self.menu();
+                let n = menu.len();
                 let cursor = match key {
                     Key::Esc | Key::Char('q') => return Outcome::Continue,
                     k if self.closes_menu(k) => return Outcome::Continue,
@@ -1202,7 +1406,7 @@ impl Portal {
                     Key::Char('k') | Key::Up | Key::Ctrl('p') | Key::BackTab => {
                         (cursor + n - 1) % n
                     }
-                    Key::Char(c) => match MENU.iter().position(|(k, _, _)| *k == c) {
+                    Key::Char(c) => match menu.iter().position(|(k, _, _)| *k == c) {
                         Some(i) => return self.run_menu(i),
                         None => cursor,
                     },
@@ -1244,6 +1448,13 @@ impl Portal {
                 Key::Char('n' | 'N' | 'q') | Key::Esc => {}
                 _ => self.overlay = Some(Overlay::Confirm(targets)),
             },
+            Overlay::Overwrite { id, path } => match key {
+                Key::Char('y' | 'Y') => self.export(&id, &path, true),
+                Key::Char('n' | 'N' | 'q') | Key::Esc => {
+                    self.flash = Some("export cancelled: the file is untouched".to_owned());
+                }
+                _ => self.overlay = Some(Overlay::Overwrite { id, path }),
+            },
             Overlay::Prompt {
                 kind,
                 mut text,
@@ -1256,6 +1467,7 @@ impl Portal {
                         text.pop();
                     }
                     Key::Ctrl('u') => text.clear(),
+                    Key::Tab if kind == PromptKind::Tag => text = self.complete_tag(&text),
                     Key::Char(c) => text.push(c),
                     _ => {}
                 }
@@ -1278,6 +1490,14 @@ impl Portal {
                     self.flash = Some(e.to_string());
                 }
                 self.requery();
+                Outcome::Continue
+            }
+            (PromptKind::Tag, _) => {
+                self.tag(&text, &targets);
+                Outcome::Continue
+            }
+            (PromptKind::Export, Some(t)) => {
+                self.export_to(&t, &text);
                 Outcome::Continue
             }
             (_, _) if text.is_empty() => Outcome::Continue,
@@ -1316,6 +1536,33 @@ impl Portal {
             "yank" => self.act(Action::CopyPath),
             "bookmark" => self.act(Action::Mark),
             "keys" => self.act(Action::Help),
+            "hide" | "unhide" => self.act_in_history(Action::Hide),
+            "pin" | "unpin" => self.act_in_history(Action::Pin),
+            "project" => self.act_in_history(Action::OpenProject),
+            "copy-id" => self.act_in_history(Action::CopyId),
+            "copy-resume" => self.act_in_history(Action::CopyResume),
+            "tag" | "export" if rest.is_empty() => {
+                let a = if verb == "tag" {
+                    Action::Tag
+                } else {
+                    Action::Export
+                };
+                self.act_in_history(a)
+            }
+            "tag" => {
+                self.enter_history();
+                let t = self.history_targets();
+                self.tag(rest, &t);
+                Outcome::Continue
+            }
+            "export" => {
+                self.enter_history();
+                match self.history_targets().first() {
+                    Some(t) => self.export_to(&t.clone(), rest),
+                    None => self.flash = Some("no conversation here".to_owned()),
+                }
+                Outcome::Continue
+            }
             "rename" => with_text(self, PromptKind::Rename, Action::Rename),
             "new" => with_text(self, PromptKind::New, Action::NewSession),
             "send" => with_text(self, PromptKind::Send, Action::Send),
@@ -1430,9 +1677,15 @@ impl Portal {
         // rows while they are open. Their own items and buttons still work.
         let card = matches!(
             self.overlay,
-            Some(Overlay::Actions { .. } | Overlay::Confirm(_))
+            Some(Overlay::Actions { .. } | Overlay::Confirm(_) | Overlay::Overwrite { .. })
         );
         if card && matches!(hit, Hit::Row(_) | Hit::Tab(_) | Hit::Day(_)) {
+            return Outcome::Continue;
+        }
+        // The History prompts (tags, export path) and the overwrite card hold their
+        // rows: a click behind them changes nothing. Only the card's own buttons
+        // answer.
+        if self.holds_clicks() && !matches!(hit, Hit::Confirm(_)) {
             return Outcome::Continue;
         }
         match hit {
@@ -1463,13 +1716,17 @@ impl Portal {
             }
             // A menu item is an action: one click runs it (decision 37).
             Hit::Menu(i) => return self.run_menu(i),
-            Hit::Confirm(yes) => {
-                if let Some(Overlay::Confirm(t)) = self.overlay.take()
-                    && yes
-                {
-                    return Outcome::Run(Request::Kill(t));
+            Hit::Confirm(yes) => match self.overlay.take() {
+                Some(Overlay::Confirm(t)) if yes => return Outcome::Run(Request::Kill(t)),
+                Some(Overlay::Overwrite { id, path }) => {
+                    if yes {
+                        self.export(&id, &path, true);
+                    } else {
+                        self.flash = Some("export cancelled: the file is untouched".to_owned());
+                    }
                 }
-            }
+                _ => {}
+            },
             Hit::Help(i) => {
                 if let Some(Overlay::Help { query, cursor }) = &self.overlay {
                     if *cursor == i || double {
@@ -1487,6 +1744,7 @@ impl Portal {
     /// The mouse wheel: three rows down (`true`) or up.
     pub fn wheel(&mut self, down: bool) {
         if self.picker.is_some()
+            || self.holds_clicks()
             || matches!(
                 self.overlay,
                 Some(Overlay::Actions { .. } | Overlay::Confirm(_))
@@ -1527,6 +1785,485 @@ impl Portal {
     /// The saved-conversation metadata of `e`, for History's preview.
     pub fn conversation(&self, e: &Entry) -> Option<&crate::entry::ConvMeta> {
         self.entries.conversations.get(&e.id)
+    }
+
+    /// Whether a History prompt or the overwrite card is open: nothing behind it
+    /// may be clicked or scrolled.
+    fn holds_clicks(&self) -> bool {
+        matches!(
+            self.overlay,
+            Some(
+                Overlay::Overwrite { .. }
+                    | Overlay::Prompt {
+                        kind: PromptKind::Tag | PromptKind::Export,
+                        ..
+                    }
+            )
+        )
+    }
+
+    /// The conversation rows an action applies to: the selection, else the cursor.
+    fn history_rows(&self) -> Vec<Entry> {
+        self.chosen()
+            .into_iter()
+            .filter(|e| e.row == RowKind::Conversation)
+            .cloned()
+            .collect()
+    }
+
+    fn history_targets(&self) -> Vec<Target> {
+        self.history_rows().iter().map(target).collect()
+    }
+
+    /// Whether every chosen conversation has what `is` tests for in its marks.
+    fn all_marked(&self, is: impl Fn(&history_state::Mark) -> bool) -> bool {
+        let rows = self.history_rows();
+        !rows.is_empty()
+            && rows
+                .iter()
+                .all(|e| self.history.marks().get(e.id.as_str()).is_some_and(&is))
+    }
+
+    /// A History row action from a `:` command: it works from any mode.
+    fn act_in_history(&mut self, action: Action) -> Outcome {
+        self.enter_history();
+        self.history_row(action)
+    }
+
+    /// The row actions of the History menu: open project, hide, pin, tag, copy,
+    /// export. They act on the selection, else the cursor's row, and change only
+    /// tde's own state file: an agent's files are never touched.
+    fn history_row(&mut self, action: Action) -> Outcome {
+        // Another portal may have changed the marks since this one read them: toggle
+        // and complete from the file as it is now.
+        self.history.reload();
+        let rows = self.history_rows();
+        let Some(first) = rows.first().cloned() else {
+            self.flash = Some("no conversation here".to_owned());
+            return Outcome::Continue;
+        };
+        match action {
+            Action::OpenProject => {
+                return match self.project_target(&first) {
+                    Some(t) => Outcome::Run(Request::OpenProject(t)),
+                    None => {
+                        self.flash = Some(format!("{} has no directory", first.name));
+                        Outcome::Continue
+                    }
+                };
+            }
+            Action::Hide | Action::Pin => self.toggle_mark(action, &rows),
+            Action::Tag => {
+                let t = rows.iter().map(target).collect();
+                return self.prompt(PromptKind::Tag, String::new(), t);
+            }
+            Action::CopyId => {
+                let id = self
+                    .conversation(&first)
+                    .and_then(|m| m.session.clone())
+                    .unwrap_or_else(|| {
+                        first
+                            .id
+                            .as_str()
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or_default()
+                            .to_owned()
+                    });
+                return Outcome::Run(Request::Copy {
+                    text: id,
+                    what: "id".to_owned(),
+                });
+            }
+            Action::CopyResume => {
+                let argv = self.conversation(&first).map(|m| m.resume.clone());
+                return match argv.filter(|a| !a.is_empty()) {
+                    Some(argv) => Outcome::Run(Request::Copy {
+                        text: shell_line(&argv),
+                        what: "resume command".to_owned(),
+                    }),
+                    None => {
+                        self.flash = Some("no resume command for this conversation".to_owned());
+                        Outcome::Continue
+                    }
+                };
+            }
+            Action::Export => {
+                if self.exporter.is_none() {
+                    self.flash = Some("export is not available here".to_owned());
+                    return Outcome::Continue;
+                }
+                let path = self.export_path(&first);
+                return self.prompt(PromptKind::Export, path, vec![target(&first)]);
+            }
+            _ => {}
+        }
+        Outcome::Continue
+    }
+
+    /// The project session a conversation opens: its project row when the
+    /// directory is a project tde knows, else a project named for the directory.
+    fn project_target(&self, e: &Entry) -> Option<Target> {
+        let path = e.path.clone().filter(|p| !p.trim().is_empty())?;
+        if let Some(p) = self
+            .entries
+            .rows
+            .iter()
+            .find(|r| r.row == RowKind::Project && r.path.as_deref() == Some(path.as_str()))
+        {
+            return Some(target(p));
+        }
+        let name = self
+            .conversation(e)
+            .and_then(|m| m.project.clone())
+            .filter(|p| !history::is_no_project(Some(p)))
+            .or_else(|| {
+                path.trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| path.clone());
+        Some(Target {
+            id: ItemId::new(format!("project:local/{path}")),
+            name,
+            path: Some(path),
+        })
+    }
+
+    /// Hide or pin the rows (unhide or unpin when they all are already).
+    fn toggle_mark(&mut self, action: Action, rows: &[Entry]) {
+        let ids: Vec<String> = rows.iter().map(|e| e.id.to_string()).collect();
+        let hide = action == Action::Hide;
+        let all = ids.iter().all(|id| {
+            if hide {
+                self.history.marks().hidden(id)
+            } else {
+                self.history.marks().pinned(id)
+            }
+        });
+        let on = !all;
+        let changes: Vec<HistoryChange<'_>> = ids
+            .iter()
+            .map(|id| {
+                if hide {
+                    HistoryChange::Hide { id, hidden: on }
+                } else {
+                    HistoryChange::Pin { id, pinned: on }
+                }
+            })
+            .collect();
+        let what = match rows {
+            [one] => one.name.clone(),
+            many => plural(many.len(), "conversation"),
+        };
+        let at = self.cursor;
+        let keep = self.cursor_entry().map(|e| e.id.clone());
+        self.flash = Some(match self.history.apply(&changes) {
+            Ok(()) => match (hide, on) {
+                (true, true) => format!("hid {what}: :filter hidden=yes shows it again"),
+                (true, false) => format!("unhid {what}"),
+                (false, true) => format!("pinned {what}"),
+                (false, false) => format!("unpinned {what}"),
+            },
+            Err(e) => e.to_string(),
+        });
+        self.refresh();
+        // A row that left the list (hidden) leaves the cursor where it was.
+        if self.cursor_entry().map(|e| &e.id) != keep.as_ref() {
+            self.cursor = at;
+            self.clamp();
+        }
+    }
+
+    /// Add and remove the tags `text` says on `targets`.
+    fn tag(&mut self, text: &str, targets: &[Target]) {
+        let (mut add, mut remove) = history_state::parse_tags(text);
+        // Said in the order the row keeps them.
+        add.sort();
+        remove.sort();
+        if targets.is_empty() || (add.is_empty() && remove.is_empty()) {
+            return;
+        }
+        let ids: Vec<String> = targets.iter().map(|t| t.id.to_string()).collect();
+        let mut changes = Vec::new();
+        for id in &ids {
+            changes.extend(add.iter().map(|tag| HistoryChange::AddTag { id, tag }));
+            changes.extend(
+                remove
+                    .iter()
+                    .map(|tag| HistoryChange::RemoveTag { id, tag }),
+            );
+        }
+        let what = match targets {
+            [one] => one.name.clone(),
+            many => plural(many.len(), "conversation"),
+        };
+        self.flash = Some(match self.history.apply(&changes) {
+            Ok(()) => {
+                let mut said = Vec::new();
+                let hashed = |v: &[String]| {
+                    v.iter()
+                        .map(|t| format!("#{t}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                if !add.is_empty() {
+                    said.push(format!("tagged {what} {}", hashed(&add)));
+                }
+                if !remove.is_empty() {
+                    said.push(format!("untagged {}", hashed(&remove)));
+                }
+                said.join("; ")
+            }
+            Err(e) => e.to_string(),
+        });
+        self.refresh();
+    }
+
+    /// The tags in use that `text`'s last word starts: what Tab completes.
+    pub fn tag_matches(&self, text: &str) -> Vec<String> {
+        let word = last_word(text);
+        let used: Vec<String> = history_state::parse_tags(text).0;
+        self.history
+            .marks()
+            .all_tags()
+            .into_iter()
+            .filter(|t| t.starts_with(&word.to_lowercase()) && !used.contains(t))
+            .collect()
+    }
+
+    /// `text` with its last word completed from the tags in use: to the tag when
+    /// one matches, to what they share when several do.
+    fn complete_tag(&self, text: &str) -> String {
+        let word = last_word(text);
+        let found = self.tag_matches(text);
+        let Some(first) = found.first() else {
+            return text.to_owned();
+        };
+        let head = &text[..text.len() - word.len()];
+        if found.len() == 1 {
+            return format!("{head}{first} ");
+        }
+        let mut common = first.clone();
+        for t in &found[1..] {
+            let n = common
+                .chars()
+                .zip(t.chars())
+                .take_while(|(a, b)| a == b)
+                .count();
+            common = common.chars().take(n).collect();
+        }
+        format!("{head}{common}")
+    }
+
+    /// Where an export of `e` goes unless the prompt says otherwise: under the
+    /// export directory, named for the agent, the conversation and its id.
+    fn export_path(&self, e: &Entry) -> String {
+        let slug: String = e
+            .name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .split('-')
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+            .chars()
+            .take(40)
+            .collect();
+        let id = self
+            .conversation(e)
+            .and_then(|m| m.session.clone())
+            .unwrap_or_default();
+        let short: String = id
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(8)
+            .collect();
+        let file = [
+            e.program.as_deref().unwrap_or(""),
+            slug.as_str(),
+            short.as_str(),
+        ]
+        .iter()
+        .filter(|p| !p.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("-");
+        let dir = self.export_dir.clone().unwrap_or_default();
+        dir.join(format!("{file}.md"))
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// Export to the path the prompt holds: `~` read as home, a directory given the
+    /// default name, `.md` added when it has no markdown extension. The caller
+    /// refuses a target inside an agent's store ([`Exporter::store_of`]).
+    fn export_to(&mut self, t: &Target, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let home = || {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+        };
+        let mut path = match text {
+            "~" => home().unwrap_or_else(|| PathBuf::from(text)),
+            _ => match text.strip_prefix("~/") {
+                Some(rest) => home().map_or_else(|| PathBuf::from(text), |h| h.join(rest)),
+                None => PathBuf::from(text),
+            },
+        };
+        // A relative path is relative to the export directory, not to wherever the
+        // portal was started.
+        if path.is_relative()
+            && let Some(dir) = &self.export_dir
+        {
+            path = dir.join(path);
+        }
+        // A directory, existing or typed with a trailing separator, gets the
+        // default file name.
+        if path.is_dir() || text.ends_with(['/', '\\']) || text == "~" {
+            let name = self
+                .entries
+                .rows
+                .iter()
+                .find(|e| e.id == t.id)
+                .map(|e| self.export_path(e))
+                .and_then(|p| PathBuf::from(p).file_name().map(PathBuf::from))
+                .unwrap_or_else(|| PathBuf::from("conversation.md"));
+            path.push(name);
+        }
+        let md = path
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("md") || x.eq_ignore_ascii_case("markdown"));
+        if !md {
+            let mut s = path.into_os_string();
+            s.push(".md");
+            path = PathBuf::from(s);
+        }
+        self.export(&t.id, &path.to_string_lossy(), false);
+    }
+
+    /// Write the transcript of `id` to `path`. Without `overwrite` an existing file
+    /// is never replaced: the overwrite card asks first.
+    fn export(&mut self, id: &ItemId, path: &str, overwrite: bool) {
+        let file = PathBuf::from(path);
+        if let Err(why) = self.export_allowed(&file) {
+            self.flash = Some(format!("export: {path}: {why}"));
+            return;
+        }
+        // A dangling symlink is a file that exists, for this check.
+        if !overwrite && std::fs::symlink_metadata(&file).is_ok() {
+            self.overlay = Some(Overlay::Overwrite {
+                id: id.clone(),
+                path: path.to_owned(),
+            });
+            return;
+        }
+        let Some(exporter) = self.exporter.as_ref() else {
+            self.flash = Some("export is not available here".to_owned());
+            return;
+        };
+        let tags: Vec<String> = self
+            .history
+            .marks()
+            .get(id.as_str())
+            .map(|m| m.tags.iter().cloned().collect())
+            .unwrap_or_default();
+        let text = match exporter.markdown(id, &tags) {
+            Ok(t) => t,
+            Err(e) => {
+                self.flash = Some(format!("export: {e}"));
+                return;
+            }
+        };
+        if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty())
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            self.flash = Some(format!("export: {path}: {e}"));
+            return;
+        }
+        // Checked again now the folders exist, just before the open: a folder made
+        // meanwhile could be a link into a store.
+        if let Err(why) = self.export_allowed(&file) {
+            self.flash = Some(format!("export: {path}: {why}"));
+            return;
+        }
+        let write = || -> std::io::Result<()> {
+            use std::io::Write as _;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true);
+            // The file itself swapped for a link since the check: the open fails.
+            // (A parent folder swapped in that window is not caught; it needs a
+            // process of the same user racing the export.)
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                opts.custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits());
+            }
+            if overwrite {
+                opts.create(true).truncate(true);
+            } else {
+                opts.create_new(true);
+            }
+            opts.open(&file)?.write_all(text.as_bytes())
+        };
+        match write() {
+            Ok(()) => self.flash = Some(format!("exported to {path}")),
+            // Made by someone between the check and the write: ask, do not replace.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.overlay = Some(Overlay::Overwrite {
+                    id: id.clone(),
+                    path: path.to_owned(),
+                });
+            }
+            Err(e) => self.flash = Some(format!("export: {path}: {e}")),
+        }
+    }
+
+    /// Whether an export may write `file`. Never through a symlink, and never
+    /// anywhere inside an agent's own files: every place the path passes through is
+    /// checked, both as written and resolved (`..` applied, every link followed, a
+    /// dangling one too), so a linked folder inside a guarded home (a stowed
+    /// `~/.claude/agents`) and a `..` through a missing folder are refused as well.
+    fn export_allowed(&self, file: &std::path::Path) -> Result<(), String> {
+        if std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err("it is a symlink: give the file it points at".to_owned());
+        }
+        let abs = if file.is_absolute() {
+            file.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|e| e.to_string())?
+                .join(file)
+        };
+        // Every place on the way, as written (with `..` applied as typed, so
+        // `~/.claude/../notes.md` is not in the home but `~/.claude/nope/../x` is)
+        // and resolved; then where the kernel really lands, for a link followed
+        // by `..`.
+        let mut places = Vec::new();
+        let mut prefix = PathBuf::new();
+        for c in tde_core::paths::lexical(&abs).components() {
+            prefix.push(c);
+            places.push(prefix.clone());
+            places.push(tde_core::paths::resolve(&prefix)?);
+        }
+        places.push(tde_core::paths::resolve(&abs)?);
+        let guard = self.exporter.as_ref();
+        match places
+            .iter()
+            .find_map(|p| guard.and_then(|x| x.store_of(p)))
+        {
+            Some(agent) => Err(format!(
+                "that is in {agent}'s own files: pick another place"
+            )),
+            None => Ok(()),
+        }
     }
 
     fn enter_history(&mut self) {
