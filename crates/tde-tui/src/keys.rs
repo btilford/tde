@@ -299,7 +299,7 @@ actions! {
     OpenProject => "tde:open-project", History, "open the project's session, without resuming the agent";
     Hide => "tde:hide", History, "hide the conversation, or show it again";
     Pin => "tde:pin", History, "pin the conversation to the top of its group, or unpin";
-    Tag => "tde:tag", History, "tag the conversation (free text; -tag removes)";
+    Tag => "tde:tag", History, "tag the conversation (tags space- or comma-separated; -tag removes)";
     CopyId => "tde:copy-id", History, "copy the conversation id";
     CopyResume => "tde:copy-resume", History, "copy the command that resumes it";
     Export => "tde:export", History, "export the transcript as markdown";

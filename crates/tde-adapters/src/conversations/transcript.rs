@@ -275,6 +275,11 @@ pub fn markdown(h: &Header, turns: &[Turn]) -> String {
                 let _ = writeln!(out, "{l}");
             }
         }
+        // A fence the message left open is closed here, so the rest of the export
+        // is not code.
+        if let Some((c, n)) = fence {
+            let _ = writeln!(out, "{}", c.to_string().repeat(n));
+        }
     }
     out
 }
@@ -288,7 +293,10 @@ fn fence_of(line: &str) -> Option<(char, usize)> {
     }
     let c = t.chars().next().filter(|c| matches!(c, '`' | '~'))?;
     let n = t.chars().take_while(|x| *x == c).count();
-    (n >= 3).then_some((c, n))
+    // A backtick fence's info string may not hold a backtick (CommonMark):
+    // ```` ```foo` ```` is inline code, not a fence.
+    let info = &t[n..];
+    (n >= 3 && !(c == '`' && info.contains('`'))).then_some((c, n))
 }
 
 /// Whether a fence line can close a fence: only the fence, then spaces.

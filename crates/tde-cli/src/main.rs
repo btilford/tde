@@ -639,21 +639,15 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         (marks, Some(bookmark::state_path()?), notices, items)
     };
     // History's export reads each conversation whole from its agent's store; with
-    // the sample data there is no store, and the files go to the system temp dir.
-    let exporter = conversation::Exporter::of(
-        &items,
-        if args.fake {
-            None
-        } else {
-            conversation::stores()
-        },
-    );
+    // the sample data it reads none, and the files go to a temp dir of this process.
+    // The agents' homes are guarded either way.
+    let exporter = conversation::Exporter::of(&items, conversation::stores(), !args.fake);
     let mut history_notice: Option<String> = None;
     let (history_marks, history_path, export_dir) = if args.fake {
         (
             HistoryMarks::default(),
             None,
-            std::env::temp_dir().join("tde-fake-exports"),
+            std::env::temp_dir().join(format!("tde-fake-exports-{}", std::process::id())),
         )
     } else {
         let path = tde_store::state_dir()?.join(tde_core::history_state::FILE);
@@ -696,11 +690,15 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     // History reads days in the local zone; the demo data in UTC, so the pictures
     // are the same on every machine.
     let portal = if args.fake {
-        portal.with_history(
-            tde_core::daterange::FixedZone(0),
-            config.ui.week_start,
-            &config.history,
-        )
+        // The sample exports' folder is named for this process: shown by a fixed
+        // label, so every capture reads the same.
+        portal
+            .with_history(
+                tde_core::daterange::FixedZone(0),
+                config.ui.week_start,
+                &config.history,
+            )
+            .with_export_label("$TMPDIR/tde-fake-exports")
     } else {
         portal.with_history(local_zone(), config.ui.week_start, &config.history)
     };

@@ -1130,38 +1130,55 @@ fn a_trailing_slash_is_a_directory_to_make_and_a_relative_path_is_under_the_expo
 
 #[cfg(unix)]
 #[test]
-fn an_export_never_goes_into_an_agents_store_even_through_a_symlink() {
-    let dir = scratch("store");
+fn an_export_never_goes_into_an_agents_store_by_dots_or_links() {
+    let dir = scratch("store").canonicalize().expect("real");
     let store = dir.join("claude-store");
-    std::fs::create_dir_all(&store).expect("store");
+    std::fs::create_dir_all(store.join("proj")).expect("store");
     let theirs = store.join("session.md");
     std::fs::write(&theirs, "theirs").expect("file");
-    let link = dir.join("link.md");
-    std::os::unix::fs::symlink(&theirs, &link).expect("link");
+    let link = |name: &str, to: &std::path::Path| {
+        std::os::unix::fs::symlink(to, dir.join(name)).expect("link");
+        dir.join(name).display().to_string()
+    };
+    let to_theirs = link("link.md", &theirs);
+    let dangling = link("dangle.md", &store.join("planted.md"));
+    let via = link("via", &store);
     let path = dir.join("state").join(FILE);
     let marks = HistoryMarks::load(&path).expect("marks");
-    let store = store.canonicalize().expect("real");
     let mut p = Portal::new(entries(48), FAKE_NOW)
         .with_history(FixedZone(0), WeekStart::Monday, &HistoryConfig::default())
         .with_history_marks(marks, Some(path))
         .with_exporter(Guarded(store.clone()), dir.join("exports"))
         .with_mode(Mode::History)
         .with_normal_start();
+    let d = dir.display();
     for target in [
-        link.display().to_string(),
+        // An existing store file, and a new one.
+        theirs.display().to_string(),
         store.join("new.md").display().to_string(),
+        // `..` after a part that does not exist, absolute and relative (the
+        // relative one is under the export dir).
+        format!("{d}/nope/../claude-store/proj/new.md"),
+        "nope2/../../claude-store/proj/rel.md".to_owned(),
+        // Links: to a store file, dangling into the store, a linked parent.
+        to_theirs,
+        dangling.clone(),
+        format!("{via}/proj/x.md"),
     ] {
         keys(&mut p, "E");
         type_path(&mut p, &target);
-        assert!(p.overlay().is_none(), "no card either: it is refused");
+        assert!(p.overlay().is_none(), "{target}: refused, no card");
         assert!(
-            p.flash().is_some_and(|f| f.contains("own files")),
-            "{:?}",
+            p.flash().is_some_and(|f| f.starts_with("export:")),
+            "{target}: {:?}",
             p.flash()
         );
     }
     assert_eq!(std::fs::read_to_string(&theirs).expect("file"), "theirs");
+    let made: Vec<String> = exported(&store.join("proj"));
+    assert!(made.is_empty(), "{made:?}");
     assert!(!store.join("new.md").exists());
+    assert!(!store.join("planted.md").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1270,9 +1287,27 @@ fn prompts_keep_esc_cancel_and_name_the_row_at_narrow_widths() {
             .expect("mode line")
             .to_owned();
         assert!(line.contains("esc cancel"), "{open}@{w}: {line}");
-        assert!(line.contains(&head), "{open}@{w} names the row: {line}");
+        if open == "t" {
+            assert!(line.contains(&head), "{open}@{w} names the row: {line}");
+        } else {
+            // The path has priority over the name: its end is always there.
+            assert!(line.contains(".md"), "{open}@{w}: {line}");
+        }
         p.handle(Key::Esc);
     }
+    // A long tag field at 50 scrolls: its end stays, with a gap before the hints.
+    keys(&mut p, "t");
+    for c in "one two three four five six seven-end".chars() {
+        p.handle(Key::Char(c));
+    }
+    let line = draw(&mut p, 50, 24)
+        .lines()
+        .find(|l| l.contains("TAG"))
+        .expect("mode line")
+        .to_owned();
+    assert!(line.contains("-end  ") && line.contains("…"), "{line}");
+    assert!(line.contains("esc cancel"), "{line}");
+    p.handle(Key::Esc);
     // Tags: one separator rule, said when nothing is typed; Tab completes.
     keys(&mut p, "t");
     let line = draw(&mut p, 120, 24)
@@ -1321,7 +1356,82 @@ fn the_tag_flash_names_the_title_and_the_tags() {
     p.handle(Key::Enter);
     assert_eq!(
         p.flash(),
-        Some(format!("tagged {name} #review #later").as_str())
+        Some(format!("tagged {name} #later #review").as_str())
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- review round 2 ----
+
+#[test]
+fn hiding_a_pinned_row_keeps_its_pin() {
+    let dir = scratch("hidepin");
+    let mut p = acting(&dir);
+    let id = cursor_id(&p);
+    keys(&mut p, "p");
+    keys(&mut p, "D");
+    assert!(
+        p.flash().is_some_and(|f| f.contains("hidden=yes")),
+        "{:?}",
+        p.flash()
+    );
+    let m = HistoryMarks::load(&dir.join("state").join(FILE)).expect("file");
+    assert!(m.hidden(id.as_str()) && m.pinned(id.as_str()));
+    command(&mut p, "filter hidden=yes");
+    keys(&mut p, "a");
+    assert!(menu_labels(&p).contains(&"unpin".to_owned()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_menu_reads_the_marks_when_it_opens() {
+    let dir = scratch("menureload");
+    let mut a = acting(&dir);
+    let mut b = acting(&dir);
+    keys(&mut a, "p");
+    // `b` never saw the pin; its menu offers to undo it all the same.
+    keys(&mut b, "a");
+    assert!(menu_labels(&b).contains(&"unpin".to_owned()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_actions_sheet_fits_its_buttons_at_50_columns() {
+    let dir = scratch("sheet");
+    let mut p = acting(&dir);
+    keys(&mut p, "a");
+    let screen = draw(&mut p, 50, 32);
+    assert!(screen.contains("copy resume") && !screen.contains("copy resume command"));
+    for l in screen.lines() {
+        // Every line ends at the border: no button runs past it.
+        let n = l.chars().count();
+        assert!(n <= 50, "{n}: {l}");
+        if l.contains(" c  ") || l.contains(" E  ") {
+            assert!(l.ends_with('│'), "{l}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_tag_suggestion_shows_at_50_columns() {
+    let dir = scratch("suggest");
+    let mut p = acting(&dir);
+    keys(&mut p, "t");
+    for c in "review".chars() {
+        p.handle(Key::Char(c));
+    }
+    p.handle(Key::Enter);
+    keys(&mut p, "jt");
+    for c in "re".chars() {
+        p.handle(Key::Char(c));
+    }
+    let line = draw(&mut p, 50, 24)
+        .lines()
+        .find(|l| l.contains("TAG"))
+        .expect("mode line")
+        .to_owned();
+    assert!(line.contains("re  tab: review"), "{line}");
+    assert!(line.contains("esc cancel"), "{line}");
     let _ = std::fs::remove_dir_all(&dir);
 }

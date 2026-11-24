@@ -720,29 +720,35 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
         }) => {
             out.push(badge(&format!(" {} ", kind.label()), look.theme.accent));
             out.push(Span::raw(" "));
-            if *kind == PromptKind::Filter {
-                out.push(Span::styled("filter › ", look.muted()));
-            } else if *kind != PromptKind::Command {
-                let what = match (kind, targets.as_slice()) {
-                    (PromptKind::Tag | PromptKind::Export, [_, _, ..]) => {
-                        plural(targets.len(), "conversation", "conversations")
-                    }
-                    _ => Portal::describe(targets),
-                };
-                // The row stays named at any width: a long name is cut to leave the
-                // path or the tags their room.
-                let what = if iw < 70 && what.chars().count() > 14 {
-                    format!("{}…", what.chars().take(13).collect::<String>())
+            let tag = *kind == PromptKind::Tag;
+            let export = *kind == PromptKind::Export;
+            // What is typed, as shown: an export path with the home as `~`.
+            let full = if export {
+                portal.shown_path(text)
+            } else {
+                text.clone()
+            };
+            // Under the tag field: the tags in use that the word typed starts, or
+            // with nothing typed, the one separator rule.
+            let say = if tag {
+                let found = portal.tag_matches(text);
+                if !found.is_empty() {
+                    let shown: Vec<String> = found.iter().take(3).cloned().collect();
+                    Some(format!("tab: {}", shown.join(" ")))
+                } else if text.is_empty() {
+                    Some("space or comma between tags".to_owned())
                 } else {
-                    what
-                };
-                out.push(Span::styled(format!("{what} › "), look.muted()));
-            }
+                    None
+                }
+            } else {
+                None
+            };
+            let say_w = say.as_ref().map_or(0, |s| s.chars().count() + 2);
             // What may stand on the right, fullest first. The way out (`esc`) is
             // always the last to go; hints give way from the middle.
             let esc = (k("esc"), "cancel");
             let ok = (k("enter"), "ok");
-            let sets: Vec<Vec<(String, &str)>> = if *kind == PromptKind::Tag {
+            let sets: Vec<Vec<(String, &str)>> = if tag {
                 vec![
                     vec![
                         (k("tab"), "complete"),
@@ -756,52 +762,58 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
             } else {
                 vec![vec![ok, esc.clone()], vec![esc]]
             };
-            // A path or tags being typed matter more than the hints, down to a floor.
-            let floor = if *kind == PromptKind::Export { 16 } else { 8 };
             let hint_spans = |set: &[(String, &str)]| {
                 let mut r = Vec::new();
                 hints(&mut r, look, set);
                 r
             };
+            let least = hint_spans(&sets[sets.len() - 1]);
+            if *kind == PromptKind::Filter {
+                out.push(Span::styled("filter › ", look.muted()));
+            } else if *kind != PromptKind::Command {
+                let what = match (kind, targets.as_slice()) {
+                    (PromptKind::Tag | PromptKind::Export, [_, _, ..]) => {
+                        plural(targets.len(), "conversation", "conversations")
+                    }
+                    _ => Portal::describe(targets),
+                };
+                let what = if iw < 70 && what.chars().count() > 14 {
+                    format!("{}…", what.chars().take(13).collect::<String>())
+                } else {
+                    what
+                };
+                let label = format!("{what} › ");
+                // An export path, and a tag suggestion, have priority over the row's
+                // name: the name shows only when they fit beside it, so the folder or
+                // the suggestion is seen.
+                let need = full.chars().count() + if tag { say_w } else { 0 };
+                let fits = width(&out) + label.chars().count() + need + width(&least) + 2 <= iw;
+                // Dropping the name only helps a tag suggestion that then fits.
+                let helps = width(&out) + need + width(&least) + 2 <= iw;
+                if fits || (!export && (say.is_none() || !helps)) {
+                    out.push(Span::styled(label, look.muted()));
+                }
+            }
+            // A field longer than its room scrolls: its end, where the cursor is,
+            // stays in sight.
+            let floor = full.chars().count().min(if export { 24 } else { 10 });
             let right = sets
                 .iter()
                 .map(|s| hint_spans(s))
-                .find(|r| width(&out) + floor + width(r) < iw)
-                .unwrap_or_else(|| hint_spans(&sets[sets.len() - 1]));
-            // A path longer than the line shows its end, where the file name is.
-            let shown = if *kind == PromptKind::Export {
-                tail(
-                    &tilde(text),
-                    iw.saturating_sub(width(&out) + width(&right) + 2),
-                )
+                .find(|r| width(&out) + floor + say_w + width(r) + 2 <= iw)
+                .unwrap_or(least);
+            let room = iw.saturating_sub(width(&out) + width(&right) + 2);
+            let shown = if matches!(kind, PromptKind::Tag | PromptKind::Export) {
+                tail(&full, room)
             } else {
-                text.clone()
+                full
             };
             out.push(Span::raw(shown));
             let x = width(&out);
-            if *kind == PromptKind::Tag && text.is_empty() {
-                // One separator rule, said where it is typed.
-                let found = portal.tag_matches(text);
-                let say = if found.is_empty() {
-                    "space or comma between tags".to_owned()
-                } else {
-                    format!(
-                        "tab: {}",
-                        found.iter().take(3).cloned().collect::<Vec<_>>().join(" ")
-                    )
-                };
-                if x + width(&right) + say.chars().count() + 2 <= iw {
-                    out.push(Span::styled(format!(" {say}"), look.muted()));
-                }
-            } else if *kind == PromptKind::Tag {
-                let found = portal.tag_matches(text);
-                let say = format!(
-                    " tab: {}",
-                    found.iter().take(3).cloned().collect::<Vec<_>>().join(" ")
-                );
-                if !found.is_empty() && x + width(&right) + say.chars().count() < iw {
-                    out.push(Span::styled(say, look.muted()));
-                }
+            if let Some(say) = say
+                && x + say_w + width(&right) + 1 < iw
+            {
+                out.push(Span::styled(format!("  {say}"), look.muted()));
             }
             return (spread(out, right, iw), Some(x));
         }
@@ -1240,7 +1252,7 @@ fn side_panel(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize)
                 look.state(State::Error).add_modifier(Modifier::BOLD),
             )]);
             p.lines.push(Vec::new());
-            for l in wrap_path(&tilde(path), w.saturating_sub(2).max(8)) {
+            for l in wrap_path(&portal.shown_path(path), w.saturating_sub(2).max(8)) {
                 p.lines.push(vec![Span::raw(format!("  {l}"))]);
             }
             p.lines.push(Vec::new());
@@ -1306,18 +1318,6 @@ fn tail(s: &str, max: usize) -> String {
     let keep = max.saturating_sub(1);
     let rest: String = s.chars().skip(n - keep).collect();
     format!("…{rest}")
-}
-
-/// `path` with the home directory written `~`, as the shell would show it.
-fn tilde(path: &str) -> String {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    let Some(home) = home.and_then(|h| h.into_string().ok()) else {
-        return path.to_owned();
-    };
-    match path.strip_prefix(home.trim_end_matches(['/', '\\'])) {
-        Some(rest) if !home.is_empty() && rest.starts_with(['/', '\\']) => format!("~{rest}"),
-        _ => path.to_owned(),
-    }
 }
 
 /// The file name of `path`, as the card names it.
@@ -1418,13 +1418,34 @@ fn sheet(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> P
             } else {
                 look.selected()
             };
-            line.push(Span::styled(pad(&format!(" {key}  {label}"), bw), style));
+            // A label too long for its button takes its short form, then is cut:
+            // a button never runs into the next one or past the border.
+            let text = format!(" {key}  {label}");
+            let text = if text.chars().count() > bw {
+                format!(" {key}  {}", short_label(label))
+            } else {
+                text
+            };
+            let text: String = text.chars().take(bw).collect();
+            line.push(Span::styled(pad(&text, bw), style));
             p.hits.push((x, y, bw, 2, *hit));
         }
         p.lines.push(line);
         p.lines.push(Vec::new());
     }
     p
+}
+
+/// The short form of a menu label, for narrow buttons.
+fn short_label(label: &str) -> &str {
+    match label {
+        "copy resume command" => "copy resume",
+        "export markdown" => "export",
+        "resume in pane" => "resume",
+        "command line" => "command",
+        "open project" => "project",
+        other => other,
+    }
 }
 
 /// which-key: what can follow the keys pressed so far (decision 23).

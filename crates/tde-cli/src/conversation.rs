@@ -151,12 +151,15 @@ struct Exportable {
 #[derive(Debug)]
 pub struct Exporter {
     stores: Option<Stores>,
+    guarded: Vec<(AgentKind, PathBuf)>,
     rows: std::collections::HashMap<ItemId, Exportable>,
 }
 
 impl Exporter {
-    /// The exporter for the conversations among `items`, reading `stores`.
-    pub fn of(items: &[Item], stores: Option<Stores>) -> Self {
+    /// The exporter for the conversations among `items`, reading `stores` when
+    /// `read` (not `--fake`). The agents' homes under `stores` are guarded either
+    /// way: a sample export typed into `~/.claude` is refused too.
+    pub fn of(items: &[Item], stores: Option<Stores>, read: bool) -> Self {
         let mut rows = std::collections::HashMap::new();
         for item in items {
             let Detail::Conversation {
@@ -218,23 +221,25 @@ impl Exporter {
                 },
             );
         }
-        Self { stores, rows }
+        let guarded = stores
+            .as_ref()
+            .map(|s| s.agent_homes(&opencode_config(s)))
+            .unwrap_or_default();
+        Self {
+            stores: stores.filter(|_| read),
+            guarded,
+            rows,
+        }
     }
 }
 
 impl tde_tui::Exporter for Exporter {
     fn store_of(&self, path: &Path) -> Option<String> {
-        let stores = self.stores.as_ref()?;
-        // Each agent's store: the directory of its files, or of its database.
-        let roots = [
-            ("claude", Some(stores.claude.as_path())),
-            ("pi", Some(stores.pi.as_path())),
-            ("opencode", stores.opencode_db.parent()),
-            ("hermes", stores.hermes_db.parent()),
-        ];
-        roots.into_iter().find_map(|(agent, root)| {
-            let root = root?.canonicalize().ok()?;
-            path.starts_with(root).then(|| agent.to_owned())
+        // `path` is resolved by the caller; each home is resolved the same way, so a
+        // home that does not exist yet (or is a link) still matches.
+        self.guarded.iter().find_map(|(agent, home)| {
+            let home = tde_core::paths::resolve(home)?;
+            path.starts_with(home).then(|| agent.name().to_owned())
         })
     }
 
@@ -270,6 +275,17 @@ impl tde_tui::Exporter for Exporter {
         }
         Ok(transcript::markdown(&header, &turns))
     }
+}
+
+/// opencode's config folder: `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`
+/// under the home the stores are in.
+fn opencode_config(stores: &Stores) -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| stores.claude.parent()?.parent().map(|h| h.join(".config")))
+        .unwrap_or_default()
+        .join("opencode")
 }
 
 /// Every source on this machine. A cache that cannot be opened is reported and
@@ -654,28 +670,62 @@ mod tests {
     }
 
     #[test]
-    fn history_export_refuses_the_agents_own_stores() {
+    fn history_export_refuses_the_agents_whole_homes() {
+        use tde_core::paths::resolve;
         use tde_tui::Exporter as _;
+        // A scratch home; nothing in it exists until a test makes it.
         let root = std::env::temp_dir().join(format!("tde-store-of-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("home");
         let stores = Stores::under(&root, None);
-        for dir in [&stores.claude, &stores.pi] {
-            std::fs::create_dir_all(dir).expect("dir");
-        }
-        std::fs::create_dir_all(root.join(".hermes")).expect("dir");
-        let ex = Exporter::of(&[], Some(stores.clone()));
+        let ex = Exporter::of(&[], Some(stores.clone()), true);
+        let of = |p: std::path::PathBuf| ex.store_of(&resolve(&p).expect("resolves"));
+        // The whole home, not only the conversation folders: `~/.claude/CLAUDE.md`.
         assert_eq!(
-            ex.store_of(&stores.claude.join("x").join("a.md"))
-                .as_deref(),
+            of(root.join(".claude").join("CLAUDE.md")).as_deref(),
             Some("claude")
         );
         assert_eq!(
-            ex.store_of(&root.join(".hermes").join("notes.md"))
-                .as_deref(),
+            of(stores.claude.join("x").join("a.md")).as_deref(),
+            Some("claude")
+        );
+        assert_eq!(of(root.join(".pi").join("notes.md")).as_deref(), Some("pi"));
+        assert_eq!(
+            of(root.join(".hermes").join("notes.md")).as_deref(),
             Some("hermes")
         );
-        assert_eq!(ex.store_of(&root.join("exports").join("a.md")), None);
-        // Without stores (`--fake`) nothing is guarded.
-        assert_eq!(Exporter::of(&[], None).store_of(&stores.claude), None);
+        assert_eq!(
+            of(root
+                .join(".local")
+                .join("share")
+                .join("opencode")
+                .join("a.md"))
+            .as_deref(),
+            Some("opencode")
+        );
+        assert_eq!(
+            of(opencode_config(&stores).join("a.md")).as_deref(),
+            Some("opencode")
+        );
+        assert_eq!(of(root.join("exports").join("a.md")), None);
+        assert_eq!(
+            of(root.join(".claude-notes.md")),
+            None,
+            "a prefix is not a home"
+        );
+        // `..` and an existing home resolve the same.
+        std::fs::create_dir_all(root.join(".claude")).expect("dir");
+        assert_eq!(
+            of(root.join("nope").join("..").join(".claude").join("x.md")).as_deref(),
+            Some("claude")
+        );
+        // `--fake` reads no store but still guards the homes.
+        let fake = Exporter::of(&[], Some(stores.clone()), false);
+        assert_eq!(
+            fake.store_of(&resolve(&root.join(".claude").join("CLAUDE.md")).expect("ok"))
+                .as_deref(),
+            Some("claude")
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -699,7 +749,7 @@ mod tests {
         c.push("user", "only the preview", None);
         let item = c.to_item(&host, Profile::Personal);
         let stores = Stores::under(&root, None);
-        let md = Exporter::of(std::slice::from_ref(&item), Some(stores))
+        let md = Exporter::of(std::slice::from_ref(&item), Some(stores), true)
             .markdown(&item.id, &["keep".to_owned()])
             .expect("exported");
         assert!(md.starts_with("# api auth\n"), "{md}");
@@ -707,11 +757,11 @@ mod tests {
         assert!(md.contains("line one\nline two"), "the whole message\n{md}");
         assert!(!md.contains("only the preview"), "{md}");
         // No store (`--fake`): the preview is what there is.
-        let md = Exporter::of(std::slice::from_ref(&item), None)
+        let md = Exporter::of(std::slice::from_ref(&item), None, false)
             .markdown(&item.id, &[])
             .expect("exported");
         assert!(md.contains("only the preview"), "{md}");
-        let missing = Exporter::of(&[], None).markdown(&item.id, &[]);
+        let missing = Exporter::of(&[], None, false).markdown(&item.id, &[]);
         assert!(missing.is_err());
         let _ = std::fs::remove_dir_all(&root);
     }

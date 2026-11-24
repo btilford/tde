@@ -181,6 +181,19 @@ fn a_fence_left_open_ends_with_its_message() {
         },
     ];
     let md = markdown(&Header::default(), &turns);
-    assert!(md.contains("\n# never closed\n"), "{md}");
-    assert!(md.contains("\n\\# next message\n"), "{md}");
+    // Closed in the output with the same fence, before the next message.
+    assert!(
+        md.contains("\n```\n# never closed\n```\n\n## user\n\n\\# next message\n"),
+        "{md}"
+    );
+    // A longer tilde fence is closed with the same length and character.
+    let md = said("~~~~\ncode");
+    assert!(md.ends_with("\n~~~~\ncode\n~~~~\n"), "{md}");
+}
+
+#[test]
+fn a_backtick_in_the_info_string_is_not_a_fence() {
+    let md = said("```foo`\n# a heading");
+    assert!(md.contains("\n\\# a heading\n"), "{md}");
+    assert!(!md.ends_with("```\n"), "nothing to close: {md}");
 }

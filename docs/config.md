@@ -260,7 +260,7 @@ History (rebind them in `keys.history`) and a `:` command:
 | Copy id / resume command | menu (`i`, `c`) | `:copy-id`, `:copy-resume` | OSC 52, the same clipboard path as copy path. |
 | Export | `E` | `:export [path]` | The whole transcript as markdown. |
 
-The menu's letters are the History keys where there is one (`o`, `D`, `p`, `t`, `E`). Hide, pin and tag apply to the selection (`space`, `v`) when there is one.
+The menu's letters are fixed, and match the default History keys (`o`, `D`, `p`, `t`, `E`); rebinding a key in `keys.history` does not change the menu. Hide, pin and tag apply to the selection (`space`, `v`) when there is one. Hiding a pinned conversation keeps its pin.
 
 - **Filters:** `hidden=yes` lists only the hidden ones (to unhide them), `pinned=yes`
   only the pinned, `tag=work,later` the ones with any of those tags. They show as
@@ -272,13 +272,19 @@ The menu's letters are the History keys where there is one (`o`, `D`, `p`, `t`, 
   (else `$XDG_DATA_HOME/tde/exports`, else `~/.local/share/tde/exports`). A relative
   path is relative to that folder; `~` and `~/...` are your home. A path with no `.md`
   or `.markdown` ending gets `.md`; a directory, or a path ending in `/` (made if it
-  is not there), gets the default file name. A target inside an agent's own files
-  (`~/.claude`, `~/.pi`, opencode's and Hermes's data folders), after symlinks are
-  followed, is refused, and an existing file elsewhere is replaced only after a
-  confirmation card that names it. Claude and pi read their JSONL files, Hermes and
+  is not there), gets the default file name. An existing file is replaced only after
+  a confirmation card that names it.
+- **Guarded folders.** An export is refused when its target is a symlink, or when it
+  lands, after `..` and every symlink (a dangling one too) are followed, inside one of
+  the agents' own folders: `~/.claude`, `~/.pi`, `~/.hermes`, and opencode's data
+  folder (`$XDG_DATA_HOME/opencode`, else `~/.local/share/opencode`) and config folder
+  (`$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`). The check runs again just
+  before the file is opened. With `--fake` the sample exports go to a temp folder of
+  that process, and the same folders are guarded.
+- **Transcript.** Claude and pi read their JSONL files, Hermes and
   opencode their databases, read-only; tool calls and results have no text and are
-  left out, and a `#` line in prose is escaped so it cannot become a heading (code
-  fences are left as they are).
+  left out, and a `#` line in prose is escaped so it cannot become a heading. Code
+  fences are left as they are; one a message leaves open is closed after it.
 - **State** lives in `history.yaml` under `$TDE_STATE_DIR` (else `$XDG_STATE_HOME/tde`,
   else `~/.local/state/tde`), written under the same advisory lock as `bookmarks.yaml`
   and re-read before each write, so two portals open at once keep each other's

@@ -35,6 +35,7 @@ pub mod lock;
 pub mod model;
 pub mod mux;
 pub mod names;
+pub mod paths;
 pub mod portal_view;
 pub mod projects;
 pub mod theme;

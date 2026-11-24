@@ -327,6 +327,7 @@ pub struct Portal {
     history: HistoryState,
     exporter: Option<Box<dyn Exporter>>,
     export_dir: Option<PathBuf>,
+    export_label: Option<String>,
     picker: Option<DatePicker>,
     /// The first History line drawn (headers count); the view keeps the cursor in
     /// sight.
@@ -389,22 +390,15 @@ fn dedupe(targets: impl IntoIterator<Item = Target>) -> Vec<Target> {
     out
 }
 
-/// `path` with symlinks followed: the path itself when it exists, else its nearest
-/// existing parent with the rest put back, so a file not yet made is placed where it
-/// would land.
-fn resolve(path: &std::path::Path) -> PathBuf {
-    let mut rest = Vec::new();
-    let mut cur = path.to_path_buf();
-    loop {
-        if let Ok(real) = cur.canonicalize() {
-            return rest.iter().rev().fold(real, |p, part| p.join(part));
-        }
-        let (Some(name), Some(parent)) = (cur.file_name().map(ToOwned::to_owned), cur.parent())
-        else {
-            return path.to_path_buf();
-        };
-        rest.push(name);
-        cur = parent.to_path_buf();
+/// `path` with the home directory written `~`, as the shell would show it.
+fn tilde(path: &str) -> String {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    let Some(home) = home.and_then(|h| h.into_string().ok()) else {
+        return path.to_owned();
+    };
+    match path.strip_prefix(home.trim_end_matches(['/', '\\'])) {
+        Some(rest) if !home.is_empty() && rest.starts_with(['/', '\\']) => format!("~{rest}"),
+        _ => path.to_owned(),
     }
 }
 
@@ -478,6 +472,7 @@ impl Portal {
             history: HistoryState::new(now),
             exporter: None,
             export_dir: None,
+            export_label: None,
             picker: None,
             history_top: 0,
             hits: Vec::new(),
@@ -510,6 +505,26 @@ impl Portal {
         self.history.set_marks(marks, path);
         self.refresh();
         self
+    }
+
+    /// Show the export directory as `label` (`--fake`: its temp dir is named for the
+    /// process, which would make every capture differ).
+    #[must_use]
+    pub fn with_export_label(mut self, label: impl Into<String>) -> Self {
+        self.export_label = Some(label.into());
+        self
+    }
+
+    /// `path` as the prompt and the overwrite card show it: the export directory as
+    /// its label when it has one, else the home directory as `~`.
+    pub fn shown_path(&self, path: &str) -> String {
+        if let (Some(label), Some(dir)) = (&self.export_label, &self.export_dir)
+            && let Some(rest) = path.strip_prefix(dir.to_string_lossy().as_ref())
+            && (rest.is_empty() || rest.starts_with(['/', '\\']))
+        {
+            return format!("{label}{rest}");
+        }
+        tilde(path)
     }
 
     /// With a notice for the first screen (the History state file did not read),
@@ -1188,6 +1203,12 @@ impl Portal {
             Action::Actions => {
                 if self.order.is_empty() {
                     return none(self);
+                }
+                // The menu says pin or unpin, hide or unhide: from the file as
+                // another portal may have left it.
+                if self.mode == Mode::History {
+                    self.history.reload();
+                    self.refresh();
                 }
                 self.overlay = Some(Overlay::Actions { cursor: 0 });
             }
@@ -1938,7 +1959,7 @@ impl Portal {
         let keep = self.cursor_entry().map(|e| e.id.clone());
         self.flash = Some(match self.history.apply(&changes) {
             Ok(()) => match (hide, on) {
-                (true, true) => format!("hid {what}: the hidden filter shows it again"),
+                (true, true) => format!("hid {what}: :filter hidden=yes shows it again"),
                 (true, false) => format!("unhid {what}"),
                 (false, true) => format!("pinned {what}"),
                 (false, false) => format!("unpinned {what}"),
@@ -1955,7 +1976,10 @@ impl Portal {
 
     /// Add and remove the tags `text` says on `targets`.
     fn tag(&mut self, text: &str, targets: &[Target]) {
-        let (add, remove) = history_state::parse_tags(text);
+        let (mut add, mut remove) = history_state::parse_tags(text);
+        // Said in the order the row keeps them.
+        add.sort();
+        remove.sort();
         if targets.is_empty() || (add.is_empty() && remove.is_empty()) {
             return;
         }
@@ -2127,18 +2151,12 @@ impl Portal {
     /// is never replaced: the overwrite card asks first.
     fn export(&mut self, id: &ItemId, path: &str, overwrite: bool) {
         let file = PathBuf::from(path);
-        // Never into an agent's store, whatever the name or a symlink says.
-        if let Some(agent) = self
-            .exporter
-            .as_ref()
-            .and_then(|x| x.store_of(&resolve(&file)))
-        {
-            self.flash = Some(format!(
-                "export: {path} is in {agent}'s own files: pick another place"
-            ));
+        if let Err(why) = self.export_allowed(&file) {
+            self.flash = Some(format!("export: {path}: {why}"));
             return;
         }
-        if !overwrite && file.exists() {
+        // A dangling symlink is a file that exists, for this check.
+        if !overwrite && std::fs::symlink_metadata(&file).is_ok() {
             self.overlay = Some(Overlay::Overwrite {
                 id: id.clone(),
                 path: path.to_owned(),
@@ -2162,11 +2180,20 @@ impl Portal {
                 return;
             }
         };
+        if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty())
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            self.flash = Some(format!("export: {path}: {e}"));
+            return;
+        }
+        // Checked again now the folders exist, just before the open: a folder made
+        // meanwhile could be a link into a store.
+        if let Err(why) = self.export_allowed(&file) {
+            self.flash = Some(format!("export: {path}: {why}"));
+            return;
+        }
         let write = || -> std::io::Result<()> {
             use std::io::Write as _;
-            if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
-                std::fs::create_dir_all(dir)?;
-            }
             let mut opts = std::fs::OpenOptions::new();
             opts.write(true);
             if overwrite {
@@ -2186,6 +2213,24 @@ impl Portal {
                 });
             }
             Err(e) => self.flash = Some(format!("export: {path}: {e}")),
+        }
+    }
+
+    /// Whether an export may write `file`. Never through a symlink, and never
+    /// anywhere that resolves (`..` and links followed, dangling ones too) into an
+    /// agent's own files.
+    fn export_allowed(&self, file: &std::path::Path) -> Result<(), String> {
+        if std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err("it is a symlink: give the file it points at".to_owned());
+        }
+        let Some(real) = tde_core::paths::resolve(file) else {
+            return Err("too many symlinks".to_owned());
+        };
+        match self.exporter.as_ref().and_then(|x| x.store_of(&real)) {
+            Some(agent) => Err(format!(
+                "that is in {agent}'s own files: pick another place"
+            )),
+            None => Ok(()),
         }
     }
 
