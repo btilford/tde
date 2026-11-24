@@ -35,9 +35,9 @@ pub struct WorktreeConfig {
     /// `{branch}`, `{host}`, `{ticket}`. Default `~/worktrees/{feature}/{repo}`.
     pub path: PathTemplate,
     /// The branch a new worktree gets, for example `feat/{ticket}`. Same
-    /// placeholders as `path`; the result is made a valid branch name. Unset: no
-    /// template, so ticket ids are inferred from branches by `tickets.id_patterns`
-    /// only.
+    /// placeholders as `path` except `{branch}`; the result is made a valid branch
+    /// name. Unset: `tde worktree new` names the branch `{feature}`, and ticket ids
+    /// are inferred from branches by `tickets.id_patterns` only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<BranchTemplate>,
 }

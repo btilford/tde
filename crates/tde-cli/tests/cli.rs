@@ -88,7 +88,7 @@ fn version_prints_the_lowercase_name() {
 fn every_planned_subcommand_exists() {
     for cmd in [
         "portal", "p", "hook", "setup", "shell", "host", "bookmark", "keys", "theme", "snapshot",
-        "config", "context",
+        "config", "context", "new", "cd",
     ] {
         let o = tde(&[cmd, "--help"]);
         assert!(o.status.success(), "{cmd}: {}", stderr(&o));
@@ -3367,4 +3367,483 @@ fn week_start_in_the_config_is_checked() {
     std::fs::write(&p, "ui:\n  week_start: sunday\n").expect("write");
     let o = tde(&["--config", p.to_str().expect("utf-8"), "config", "check"]);
     assert!(o.status.success(), "{}", stderr(&o));
+}
+
+// ── tde worktree new, tde cd, tde new ─────────────────────────────────────────
+
+/// `git -C <box>/<dir> args`, its trimmed standard output.
+fn git_read(b: &GitBox, dir: &str, args: &[&str]) -> String {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(b.path(dir)).args(args);
+    b.env(&mut cmd);
+    let o = cmd.output().expect("run git");
+    assert!(o.status.success(), "git {args:?}: {}", stderr(&o));
+    stdout(&o).trim().to_owned()
+}
+
+/// Repos `api` and `web` pushed to bare remotes, then origin moves on (a commit
+/// pushed from another clone) while the local `master` gains a commit of its own and
+/// a dirty file: both stale and dirty, as a real default branch may be.
+fn feature_box(name: &str) -> Option<GitBox> {
+    let b = GitBox::new(name)?;
+    for repo in ["api", "web"] {
+        b.repo(repo);
+        let other = format!("other-{repo}");
+        let bare = b.path(&format!("remotes/{repo}.git"));
+        b.git("", &["clone", "-q", bare.to_str().expect("utf-8"), &other]);
+        fs::write(b.path(&other).join("NEW"), "from origin\n").expect("write");
+        b.git(&other, &["add", "NEW"]);
+        b.git(&other, &["commit", "-q", "-m", "on origin"]);
+        b.git(&other, &["push", "-q", "origin", "master"]);
+        fs::write(b.path(repo).join("LOCAL"), "local\n").expect("write");
+        b.git(repo, &["add", "LOCAL"]);
+        b.git(repo, &["commit", "-q", "-m", "local only"]);
+        fs::write(b.path(repo).join("README"), "dirty\n").expect("write");
+    }
+    Some(b)
+}
+
+fn arg(b: &GitBox, rel: &str) -> String {
+    b.path(rel).to_str().expect("utf-8").to_owned()
+}
+
+#[test]
+fn worktree_new_branches_every_repo_from_the_fetched_origin_default() {
+    let Some(b) = feature_box("wtn-fetched") else {
+        return;
+    };
+    let out = b.ok(&[
+        "worktree",
+        "new",
+        "big-change",
+        &arg(&b, "api"),
+        &arg(&b, "web"),
+    ]);
+    assert_eq!(out.matches("created  big-change/").count(), 2, "{out}");
+    assert!(out.contains("from origin/master"), "{out}");
+    for repo in ["api", "web"] {
+        let wt = format!("home/worktrees/big-change/{repo}");
+        let origin = git_read(&b, &format!("remotes/{repo}.git"), &["rev-parse", "master"]);
+        assert_eq!(git_read(&b, &wt, &["rev-parse", "HEAD"]), origin, "{repo}");
+        assert_eq!(
+            git_read(&b, &wt, &["rev-parse", "--abbrev-ref", "HEAD"]),
+            "big-change"
+        );
+        assert!(b.path(&wt).join("NEW").exists(), "origin's commit is there");
+        assert!(
+            !b.path(&wt).join("LOCAL").exists(),
+            "never the local master"
+        );
+        // No upstream: a push must not go to master.
+        let mut cmd = Command::new("git");
+        cmd.arg("-C")
+            .arg(b.path(&wt))
+            .args(["rev-parse", "--abbrev-ref", "@{upstream}"]);
+        b.env(&mut cmd);
+        assert!(
+            !cmd.output().expect("git").status.success(),
+            "{repo} has an upstream"
+        );
+    }
+    let rows = b.ls_json();
+    assert_eq!(rows.len(), 2);
+    for r in &rows {
+        assert_eq!(r["feature"], "big-change");
+        assert_eq!(r["origin"], "tde");
+        assert_eq!(r["base"], "origin/master");
+        assert_eq!(r["branch"], "big-change");
+        assert!(r["drift"].is_null(), "{r}");
+    }
+
+    // `tde cd`: the feature's directory, or one repo's worktree.
+    assert_eq!(
+        b.ok(&["cd", "big-change"]).trim(),
+        arg(&b, "home/worktrees/big-change")
+    );
+    assert_eq!(
+        b.ok(&["cd", "big-change", "web"]).trim(),
+        arg(&b, "home/worktrees/big-change/web")
+    );
+    let o = b.tde(&["cd", "big-change", "docs"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("it has api, web"), "{}", stderr(&o));
+    let o = b.tde(&["cd", "nope"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("no worktrees recorded"),
+        "{}",
+        stderr(&o)
+    );
+
+    // The same feature again: the directory is taken, nothing changes.
+    let o = b.tde(&["worktree", "new", "big-change", &arg(&b, "api")]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("already exists"), "{}", stderr(&o));
+    assert_eq!(b.ls_json().len(), 2);
+}
+
+#[test]
+fn worktree_new_dry_run_prints_every_step_and_changes_nothing() {
+    let Some(b) = feature_box("wtn-dry") else {
+        return;
+    };
+    let before = list_tree(&b.dir);
+    let local = git_read(&b, "api", &["rev-parse", "origin/master"]);
+    let out = b.ok(&[
+        "worktree",
+        "new",
+        "big-change",
+        &arg(&b, "api"),
+        "--dry-run",
+    ]);
+    for want in [
+        "would create  big-change/api",
+        "fetch --quiet origin",
+        "worktree add --quiet --no-track -b big-change",
+        "origin/master",
+        "record big-change/api in the worktree database",
+    ] {
+        assert!(out.contains(want), "{want}: {out}");
+    }
+    assert_eq!(list_tree(&b.dir), before, "nothing written");
+    assert_eq!(
+        git_read(&b, "api", &["rev-parse", "origin/master"]),
+        local,
+        "not even fetched"
+    );
+}
+
+#[test]
+fn worktree_new_takes_branch_base_and_ticket_and_refuses_bad_names() {
+    let Some(b) = feature_box("wtn-names") else {
+        return;
+    };
+    let api = arg(&b, "api");
+    // A template with {ticket} needs --ticket.
+    fs::write(
+        b.path("config.yaml"),
+        "worktree:\n  path: ~/wt/{ticket}/{repo}\n  branch: feat/{ticket}\n",
+    )
+    .expect("write");
+    let o = b.tde(&["worktree", "new", "big-change", &api]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("pass --ticket"), "{}", stderr(&o));
+    let o = b.tde(&["worktree", "new", "big-change", &api, "--ticket", "AB C"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("--ticket"), "{}", stderr(&o));
+    let out = b.ok(&["worktree", "new", "big-change", &api, "--ticket", "ABC-12"]);
+    assert!(out.contains("branch feat/ABC-12"), "{out}");
+    assert!(b.path("home/wt/ABC-12/api").is_dir());
+    let rows = b.ls_json();
+    assert_eq!(rows[0]["work_item"], "ABC-12");
+    assert_eq!(rows[0]["branch"], "feat/ABC-12");
+
+    // --branch is checked, never rewritten; a feature must be a directory name.
+    fs::write(b.path("config.yaml"), "").expect("write");
+    let o = b.tde(&["worktree", "new", "x", &api, "--branch", "bad..name"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("cannot contain `..`"), "{}", stderr(&o));
+    for bad in ["..", "-rf", "my feature"] {
+        let o = b.tde(&["worktree", "new", "--", bad, &api]);
+        assert!(!o.status.success(), "{bad}");
+        assert!(
+            stderr(&o).contains("is not a directory name"),
+            "{bad}: {}",
+            stderr(&o)
+        );
+    }
+    // An existing branch is refused.
+    let o = b.tde(&["worktree", "new", "y", &api, "--branch", "master"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("already exists"), "{}", stderr(&o));
+    // Another host is not supported yet.
+    let o = b.tde(&["worktree", "new", "y", &api, "-S", "my-host-elsewhere"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("not supported yet"), "{}", stderr(&o));
+
+    // --base: the local master, on purpose.
+    let out = b.ok(&[
+        "worktree",
+        "new",
+        "local",
+        &api,
+        "--base",
+        "master",
+        "--branch",
+        "feat/local",
+    ]);
+    assert!(out.contains("branch feat/local from master"), "{out}");
+    assert!(b.path("home/worktrees/local/api/LOCAL").exists());
+    assert_eq!(b.ls_json().len(), 2);
+}
+
+#[test]
+fn worktree_new_asks_origin_for_its_default_branch() {
+    let Some(b) = GitBox::new("wtn-default") else {
+        return;
+    };
+    // A remote whose default branch is `trunk`, cloned (origin/HEAD set) and pushed
+    // to (not set).
+    fs::create_dir_all(b.path("remotes/api.git")).expect("mkdir");
+    b.git("remotes/api.git", &["init", "-q", "--bare", "-b", "trunk"]);
+    fs::create_dir_all(b.path("api")).expect("mkdir");
+    b.git("api", &["init", "-q", "-b", "trunk"]);
+    fs::write(b.path("api/README"), "x\n").expect("write");
+    b.git("api", &["add", "README"]);
+    b.git("api", &["commit", "-q", "-m", "init"]);
+    let bare = arg(&b, "remotes/api.git");
+    b.git("api", &["remote", "add", "origin", &bare]);
+    b.git("api", &["push", "-q", "origin", "trunk"]);
+    b.git("", &["clone", "-q", &bare, "cloned/api"]);
+    let out = b.ok(&["worktree", "new", "one", &arg(&b, "api")]);
+    assert!(out.contains("from origin/trunk"), "{out}");
+    let out = b.ok(&["worktree", "new", "two", &arg(&b, "cloned/api")]);
+    assert!(out.contains("from origin/trunk"), "{out}");
+
+    // No origin and no --base: a clear error.
+    fs::create_dir_all(b.path("lonely")).expect("mkdir");
+    b.git("lonely", &["init", "-q", "-b", "master"]);
+    b.git("lonely", &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let o = b.tde(&["worktree", "new", "three", &arg(&b, "lonely")]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("pass --base"), "{}", stderr(&o));
+    let out = b.ok(&[
+        "worktree",
+        "new",
+        "three",
+        &arg(&b, "lonely"),
+        "--base",
+        "master",
+    ]);
+    assert!(out.contains("created  three/lonely"), "{out}");
+}
+
+#[test]
+fn worktree_new_tracks_the_branch_in_a_git_spice_repo() {
+    let have = Command::new("git-spice")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !have {
+        eprintln!("skipping: git-spice not installed");
+        return;
+    }
+    let Some(b) = feature_box("wtn-spice") else {
+        return;
+    };
+    b.git("api", &["stash", "-q"]);
+    let mut init = Command::new("git-spice");
+    init.arg("-C").arg(b.path("api")).args([
+        "repo",
+        "init",
+        "--trunk",
+        "master",
+        "--remote",
+        "origin",
+        "--no-prompt",
+    ]);
+    b.env(&mut init);
+    let o = init.output().expect("git-spice repo init");
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = b.ok(&[
+        "worktree",
+        "new",
+        "big-change",
+        &arg(&b, "api"),
+        "--dry-run",
+    ]);
+    assert!(
+        out.contains("branch track big-change --base master --no-prompt"),
+        "{out}"
+    );
+    let o = b.tde(&["worktree", "new", "big-change", &arg(&b, "api")]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stderr(&o).is_empty(), "{}", stderr(&o));
+    let rows = b.ls_json();
+    assert_eq!(rows[0]["steps"][0]["name"], "git-spice", "{}", rows[0]);
+    assert_eq!(rows[0]["steps"][0]["state"], "done", "{}", rows[0]);
+    let mut log = Command::new("git-spice");
+    log.arg("-C")
+        .arg(b.path("home/worktrees/big-change/api"))
+        .args(["log", "short", "--no-prompt"]);
+    b.env(&mut log);
+    let o = log.output().expect("git-spice log");
+    assert!(
+        stdout(&o).contains("big-change") || stderr(&o).contains("big-change"),
+        "{}{}",
+        stdout(&o),
+        stderr(&o)
+    );
+}
+
+/// The `tde` function from `tde shell init <shell>` turns `tde cd` into a real `cd`.
+#[test]
+fn shell_init_makes_tde_cd_change_directory() {
+    let Some(b) = feature_box("wtn-shell") else {
+        return;
+    };
+    b.ok(&[
+        "worktree",
+        "new",
+        "big-change",
+        &arg(&b, "api"),
+        &arg(&b, "web"),
+    ]);
+    let bin_dir = PathBuf::from(env!("CARGO_BIN_EXE_tde"))
+        .parent()
+        .expect("bin dir")
+        .to_owned();
+    let path = std::env::join_paths(std::iter::once(bin_dir).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .expect("PATH");
+    let posix = r#"eval "$(command tde shell init SHELL)"; tde cd big-change web && pwd; tde cd nope || echo failed; pwd"#;
+    let fish = r#"command tde shell init fish | source; tde cd big-change web; and pwd; tde cd nope; or echo failed; pwd"#;
+    for (shell, script) in [("bash", posix), ("zsh", posix), ("fish", fish)] {
+        if Command::new(shell).arg("-c").arg("true").output().is_err() {
+            eprintln!("skipping {shell}: not installed");
+            continue;
+        }
+        let mut cmd = Command::new(shell);
+        // No rc files: the function comes from the script alone.
+        match shell {
+            "bash" => cmd.args(["--norc", "--noprofile"]),
+            "zsh" => cmd.arg("-f"),
+            _ => cmd.arg("--no-config"),
+        };
+        cmd.arg("-c")
+            .arg(script.replace("SHELL", shell))
+            .current_dir(b.path(""))
+            .env("PATH", &path)
+            .env("TDE_CONFIG", b.path("config.yaml"))
+            .env("TDE_STATE_DIR", b.path("state"));
+        for v in MUX_VARS {
+            cmd.env_remove(v);
+        }
+        b.env(&mut cmd);
+        let o = cmd.output().expect("run shell");
+        let lines: Vec<String> = stdout(&o).lines().map(str::to_owned).collect();
+        let web = fs::canonicalize(b.path("home/worktrees/big-change/web")).expect("web");
+        let canon = |s: &str| fs::canonicalize(s).unwrap_or_else(|_| PathBuf::from(s));
+        assert_eq!(lines.len(), 3, "{shell}: {lines:?} {}", stderr(&o));
+        assert_eq!(canon(&lines[0]), web, "{shell}");
+        assert_eq!(lines[1], "failed", "{shell}");
+        assert_eq!(canon(&lines[2]), web, "{shell}: a failed cd stays put");
+    }
+}
+
+#[test]
+fn new_story_makes_the_worktrees_then_the_session() {
+    let Some(b) = feature_box("new-story") else {
+        return;
+    };
+    let api = arg(&b, "api");
+    // Nowhere to start a session: fails before any worktree is made. The default
+    // `default_mux` is tmux on its default socket, so it is set to none: no test
+    // may reach a real server.
+    fs::write(b.path("config.yaml"), "default_mux: none\n").expect("write");
+    let o = b.tde(&["new", "--story", "big-change", "--repo", &api]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("default_mux"), "{}", stderr(&o));
+    assert!(!b.path("home/worktrees").exists());
+
+    fs::write(b.path("config.yaml"), "default_mux: tmux\n").expect("write");
+    let out = b.ok(&[
+        "new",
+        "--story",
+        "big-change",
+        "--repo",
+        &api,
+        "--dry-run",
+        "--",
+        "claude",
+        "--resume",
+    ]);
+    assert!(out.contains("would create  big-change/api"), "{out}");
+    assert!(
+        out.contains("would start session big-change in ")
+            && out.contains("home/worktrees/big-change/api on tmux: claude --resume"),
+        "{out}"
+    );
+    assert!(!b.path("home/worktrees").exists());
+    let o = b.tde(&["new", "--ticket", "ABC-1", "--dry-run"]);
+    assert!(!o.status.success(), "--ticket needs --story");
+    assert!(stderr(&o).contains("need --story"), "{}", stderr(&o));
+}
+
+/// `tde new --story` against a private tmux server: tde is "inside" it through
+/// `$TMUX`, which names the private socket.
+#[test]
+fn new_story_starts_a_session_on_a_private_tmux() {
+    let have_tmux = Command::new("tmux")
+        .arg("-V")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !have_tmux {
+        eprintln!("skipping: tmux not installed");
+        return;
+    }
+    let Some(b) = feature_box("new-tmux") else {
+        return;
+    };
+    let sock = std::env::temp_dir().join(format!("tde-new-{}", std::process::id()));
+    let sock_s = sock.to_str().expect("utf-8").to_owned();
+    let tmux = |args: &[&str]| {
+        let mut cmd = Command::new("tmux");
+        cmd.arg("-S")
+            .arg(&sock_s)
+            .arg("-f")
+            .arg("/dev/null")
+            .args(args)
+            // A plain shell, not the user's: no rc file runs in the private server.
+            .env("SHELL", "/bin/sh");
+        for v in MUX_VARS {
+            cmd.env_remove(v);
+        }
+        cmd.output().expect("run tmux")
+    };
+    fs::write(b.path("config.yaml"), "default_mux: none\n").expect("write");
+    let o = tmux(&["new-session", "-d", "-s", "base"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let mut cmd = bin();
+    cmd.args(["new", "--story", "big-change", "--repo", &arg(&b, "api")])
+        .env("TDE_CONFIG", b.path("config.yaml"))
+        .env("TDE_STATE_DIR", b.path("state"))
+        .env("TMUX", format!("{sock_s},1,0"));
+    b.env(&mut cmd);
+    let o = cmd.output().expect("run tde");
+    let listed = tmux(&["list-sessions", "-F", "#{session_name} #{session_path}"]);
+    let _ = tmux(&["kill-server"]);
+    let _ = fs::remove_file(&sock);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stdout(&o).contains("started session big-change"),
+        "{}",
+        stdout(&o)
+    );
+    let listed = stdout(&listed);
+    let line = listed
+        .lines()
+        .find(|l| l.starts_with("big-change "))
+        .unwrap_or_else(|| panic!("no session: {listed}"));
+    assert!(line.ends_with("home/worktrees/big-change/api"), "{line}");
+}
+
+#[test]
+fn worktree_repair_forget_must_name_a_record_and_ls_points_at_it() {
+    let Some(b) = adopted_box("wt-forget-none") else {
+        return;
+    };
+    let o = b.tde(&["worktree", "repair", "--forget", "no-such-feature"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("no record has that path or feature"),
+        "{}",
+        stderr(&o)
+    );
+    let big = b.path("home/worktrees/big-change/api");
+    fs::remove_dir_all(&big).expect("rm");
+    fs::create_dir_all(&big).expect("mkdir");
+    let out = b.ok(&["worktree", "ls"]);
+    assert!(out.contains("repair --forget"), "{out}");
 }

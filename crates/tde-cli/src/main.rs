@@ -9,11 +9,13 @@ mod conversation;
 mod date;
 mod hook;
 mod logos;
+mod new;
 mod project;
 mod setup;
 mod shell;
 mod ticket;
 mod worktree;
+mod worktree_new;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -111,6 +113,11 @@ enum Command {
     /// Check the setup: how agent types are drawn (logos or text) and why, and the
     /// logo found for each agent. Reports only; changes nothing.
     Doctor,
+    /// Start a session in the multiplexer; with --story, make the story's worktrees
+    /// first.
+    New(new::NewArgs),
+    /// Print a feature's worktree directory. `tde shell init` makes it a real `cd`.
+    Cd(worktree_new::CdArgs),
 }
 
 #[derive(Debug, Args)]
@@ -370,8 +377,9 @@ impl From<ProfileArg> for Profile {
 
 #[derive(Debug, Subcommand)]
 enum ShellCommand {
-    /// Print hooks that report command start, end and exit code. Never edits an rc
-    /// file: add `eval "$(tde shell init zsh)"` to yours.
+    /// Print hooks that report command start, end and exit code, and a `tde`
+    /// function that makes `tde cd` a real `cd`. Never edits an rc file: add
+    /// `eval "$(tde shell init zsh)"` to yours.
     Init {
         /// The shell.
         #[arg(value_enum)]
@@ -420,7 +428,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Hook(ref args) => Ok(hook::run(args)),
         Command::Setup(ref args) => setup::run(args),
         Command::Shell(ShellCommand::Init { shell }) => {
-            emit(shell::init(shell))?;
+            emit(&shell::init(shell))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Host => not_implemented("host"),
@@ -466,6 +474,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             emit(&logos::report(&config, &path))?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::New(ref args) => new::run(args, &config_path()?),
+        Command::Cd(ref args) => worktree_new::cd(args),
         Command::Config(ConfigCommand::Check) => {
             let path = config_path()?;
             Config::load_from(&path)?;

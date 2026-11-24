@@ -30,6 +30,9 @@ pub enum WorktreeCommand {
     Adopt(AdoptArgs),
     /// Make records that disagree with git match it again. Never touches files.
     Repair(RepairArgs),
+    /// Make one worktree per repo for a feature, from the fetched
+    /// `origin/<default branch>`, and record them.
+    New(crate::worktree_new::NewArgs),
 }
 
 #[derive(Debug, Args)]
@@ -73,6 +76,10 @@ pub struct RepairArgs {
 }
 
 pub fn run(cmd: &WorktreeCommand, config_path: &Path) -> Result<ExitCode> {
+    // `new` opens the database itself, and not at all for a dry run.
+    if let WorktreeCommand::New(args) = cmd {
+        return crate::worktree_new::run(args, config_path);
+    }
     let config = Config::load_from(config_path)?;
     let store = WorktreeStore::open_default().context("worktree database")?;
     let host = LocalHost::new(SystemRunner, Profile::Personal)
@@ -89,6 +96,7 @@ pub fn run(cmd: &WorktreeCommand, config_path: &Path) -> Result<ExitCode> {
         WorktreeCommand::Ls(args) => ls(&ctx, args),
         WorktreeCommand::Adopt(args) => adopt(&ctx, &config.worktree.path, args),
         WorktreeCommand::Repair(args) => repair(&ctx, args),
+        WorktreeCommand::New(args) => crate::worktree_new::run(args, config_path),
     }
 }
 
@@ -225,7 +233,7 @@ impl Check {
 }
 
 /// `path` with the home directory shown as `~`.
-fn tilde(path: &Path, home: &Path) -> String {
+pub(crate) fn tilde(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
         Ok(rest) if !home.as_os_str().is_empty() => {
             if rest.as_os_str().is_empty() {
@@ -340,6 +348,17 @@ fn render_ls(rows: &[(Worktree, Check)], home: &Path, feature: Option<&str>) -> 
             out,
             "\n{drifted} {noun} with git: `tde worktree repair` fixes the records (it never touches files)"
         );
+        let kept = rows
+            .iter()
+            .filter(|(_, c)| matches!(c, Check::NotAWorktree))
+            .count();
+        if kept > 0 {
+            let _ = writeln!(
+                out,
+                "{kept} of them it keeps (a directory that is not a git worktree): \
+                 `tde worktree repair --forget <path|feature>` forgets those"
+            );
+        }
     }
     out
 }
@@ -510,6 +529,31 @@ fn plan_fix(
     }
 }
 
+/// Apply planned fixes in one short write transaction, no git inside it. A record
+/// changed since it was read is skipped rather than overwritten; the ids skipped.
+fn apply_fixes(store: &WorktreeStore, planned: &[(&Worktree, Fix)]) -> Result<Vec<i64>> {
+    store.atomic(|store| -> Result<Vec<i64>> {
+        let mut skipped = Vec::new();
+        for (w, fix) in planned {
+            let now = store.get(w.id)?;
+            if now
+                .as_ref()
+                .is_none_or(|n| n.path != w.path || n.branch != w.branch)
+            {
+                skipped.push(w.id);
+                continue;
+            }
+            match fix {
+                Fix::Move { to } => store.set_path(w.id, to)?,
+                Fix::Branch { to } => store.set_branch(w.id, to.as_deref())?,
+                Fix::Forget => store.remove(w.id)?,
+                Fix::Keep { .. } => {}
+            }
+        }
+        Ok(skipped)
+    })
+}
+
 /// Whether `--forget <PATH|FEATURE>` names the record.
 fn forget_names(sel: &str, w: &Worktree) -> bool {
     if w.feature == sel {
@@ -538,6 +582,15 @@ fn repair(ctx: &Ctx<'_>, args: &RepairArgs) -> Result<ExitCode> {
     let mut kept = 0;
     let mut planned: Vec<(&Worktree, Fix)> = Vec::new();
     let prefix = if args.dry_run { "would " } else { "" };
+    if let Some(sel) = &args.forget
+        && !all
+            .iter()
+            .filter(|w| args.feature.as_deref().is_none_or(|f| w.feature == f))
+            .any(|w| forget_names(sel, w))
+    {
+        anyhow::bail!("--forget {sel}: no record has that path or feature");
+    }
+    let mut lines: Vec<(String, Option<i64>)> = Vec::new();
     for w in all
         .iter()
         .filter(|w| args.feature.as_deref().is_none_or(|f| w.feature == f))
@@ -582,37 +635,37 @@ fn repair(ctx: &Ctx<'_>, args: &RepairArgs) -> Result<ExitCode> {
                 format!("kept    {who}  {path} ({why}, left as is)")
             }
         };
-        let _ = writeln!(out, "{line}");
-        if !matches!(fix, Fix::Keep { .. }) {
+        if matches!(fix, Fix::Keep { .. }) {
+            lines.push((line, None));
+        } else {
+            lines.push((line, Some(w.id)));
             planned.push((w, fix));
         }
     }
-    if !args.dry_run && !planned.is_empty() {
-        // One short write transaction, no git inside it. A record changed since it
-        // was read is skipped rather than overwritten.
-        let skipped = ctx.store.atomic(|store| -> Result<Vec<String>> {
-            let mut skipped = Vec::new();
-            for (w, fix) in &planned {
-                let now = store.get(w.id)?;
-                if now
-                    .as_ref()
-                    .is_none_or(|n| n.path != w.path || n.branch != w.branch)
-                {
-                    skipped.push(format!("{}/{}", w.feature, w.repo));
-                    continue;
-                }
-                match fix {
-                    Fix::Move { to } => store.set_path(w.id, to)?,
-                    Fix::Branch { to } => store.set_branch(w.id, to.as_deref())?,
-                    Fix::Forget => store.remove(w.id)?,
-                    Fix::Keep { .. } => {}
-                }
+    let skipped = if !args.dry_run && !planned.is_empty() {
+        apply_fixes(ctx.store, &planned)?
+    } else {
+        Vec::new()
+    };
+    for (line, id) in lines {
+        match id.and_then(|id| {
+            planned
+                .iter()
+                .find(|(w, _)| w.id == id && skipped.contains(&id))
+        }) {
+            Some((w, _)) => {
+                let who = format!("{}/{}", w.feature, w.repo);
+                let _ = writeln!(
+                    out,
+                    "skipped {who}  {} (record changed meanwhile, left as is)",
+                    tilde(&w.path, ctx.home)
+                );
+                eprintln!("tde worktree repair: {who}: record changed meanwhile, left as is");
+                failed = true;
             }
-            Ok(skipped)
-        })?;
-        for who in skipped {
-            eprintln!("tde worktree repair: {who}: record changed meanwhile, left as is");
-            failed = true;
+            None => {
+                let _ = writeln!(out, "{line}");
+            }
         }
     }
     if kept > 0 {
@@ -782,5 +835,80 @@ mod tests {
             adopted_feature(&tpl, home, &wt("/elsewhere/---", Some("..."))),
             "unknown"
         );
+    }
+
+    fn scratch_store(name: &str) -> (PathBuf, WorktreeStore) {
+        let dir = std::env::temp_dir()
+            .join(format!("tde-cli-worktree-{}", std::process::id()))
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let path = dir.join("tde.db");
+        let store = WorktreeStore::open(&path).expect("open store");
+        (path, store)
+    }
+
+    fn insert(store: &WorktreeStore, feature: &str, path: &str) -> Worktree {
+        let rec = NewWorktree {
+            feature: feature.to_owned(),
+            repo: "api".to_owned(),
+            host: "my-host".to_owned(),
+            path: PathBuf::from(path),
+            repo_path: None,
+            branch: Some(format!("feat/{feature}")),
+            base: None,
+            work_item: None,
+            created: 0,
+            origin: Origin::Adopted,
+        };
+        let Inserted::New(id) = store.insert(&rec).expect("insert") else {
+            panic!("record exists");
+        };
+        store.get(id).expect("get").expect("record")
+    }
+
+    #[test]
+    fn a_real_repair_skips_a_record_changed_after_it_was_planned() {
+        let (path, store) = scratch_store("changed");
+        let a = insert(&store, "gone", "/path/to/w/gone/api");
+        let b = insert(&store, "moved", "/path/to/w/moved/api");
+        let planned = vec![
+            (&a, Fix::Forget),
+            (
+                &b,
+                Fix::Move {
+                    to: PathBuf::from("/path/to/w/elsewhere/api"),
+                },
+            ),
+        ];
+        // Another tde changes `b` between the plan and the apply.
+        let other = WorktreeStore::open(&path).expect("second connection");
+        other
+            .set_branch(b.id, Some("feat/other"))
+            .expect("concurrent write");
+        let skipped = apply_fixes(&store, &planned).expect("apply");
+        assert_eq!(skipped, vec![b.id]);
+        assert!(store.get(a.id).expect("get").is_none(), "a is forgotten");
+        let now = store.get(b.id).expect("get").expect("b kept");
+        assert_eq!(now.path, b.path, "b is not moved");
+        assert_eq!(now.branch.as_deref(), Some("feat/other"));
+    }
+
+    #[test]
+    fn a_real_repair_writes_inside_one_write_transaction() {
+        let (path, store) = scratch_store("locked");
+        let a = insert(&store, "gone", "/path/to/w/gone/api");
+        // Another writer holds the write lock: apply waits for it (busy timeout),
+        // then fails as a whole rather than writing outside a transaction.
+        let other = rusqlite::Connection::open(&path).expect("second connection");
+        other.execute_batch("BEGIN IMMEDIATE").expect("lock");
+        let planned = vec![(&a, Fix::Forget)];
+        let started = std::time::Instant::now();
+        assert!(apply_fixes(&store, &planned).is_err());
+        assert!(started.elapsed() >= std::time::Duration::from_secs(4));
+        other.execute_batch("ROLLBACK").expect("unlock");
+        assert!(store.get(a.id).expect("get").is_some(), "nothing written");
+        assert!(apply_fixes(&store, &planned).expect("apply").is_empty());
+        assert!(store.get(a.id).expect("get").is_none());
     }
 }
