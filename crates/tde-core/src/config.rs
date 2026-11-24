@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::AgentsConfig;
 use crate::bookmarks::BookmarkDef;
+use crate::daterange::WeekStart;
 use crate::icons::Icons;
 use crate::keys::{KeysConfig, Mouse};
 use crate::lens::{GroupDef, Lens, Lenses};
@@ -67,6 +68,17 @@ pub struct Config {
     /// Per-agent settings: `agents.<name>.logo` points at a PNG or SVG to draw as
     /// that agent's logo.
     pub agents: AgentsConfig,
+    /// Display settings shared by every surface: `ui.week_start`.
+    pub ui: UiConfig,
+}
+
+/// Display settings that more than one surface reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiConfig {
+    /// The first day of the week in the date picker and in "this week": `monday`
+    /// (the default), `sunday` or `saturday`.
+    pub week_start: WeekStart,
 }
 
 /// A config file that could not be read or parsed.
@@ -531,5 +543,15 @@ mod tests {
         assert_eq!(c.agents.live_window.secs(), 0);
         assert!(parse("agents:\n  live_window: soon\n").is_err());
         assert!(parse("agents:\n  live_window: 30\n").is_err());
+    }
+
+    #[test]
+    fn week_start_defaults_to_monday_and_rejects_other_words() {
+        use crate::daterange::WeekStart;
+        assert_eq!(parse("").expect("empty").ui.week_start, WeekStart::Monday);
+        let c = parse("ui:\n  week_start: sunday\n").expect("valid");
+        assert_eq!(c.ui.week_start, WeekStart::Sunday);
+        assert!(parse("ui:\n  week_start: friday\n").is_err());
+        assert!(parse("ui:\n  weekstart: monday\n").is_err());
     }
 }
