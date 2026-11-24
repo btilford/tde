@@ -27,6 +27,75 @@ A record holds:
 | `origin` | `tde` (made by tde) or `adopted` |
 | `steps` | The state of each setup step: `pending`, `running`, `done`, `failed`, `skipped` |
 
+## `tde worktree new <FEATURE> [REPO...] [--branch B] [--base REF] [--ticket ID] [-S HOST] [--dry-run]`
+
+Starts a feature: one worktree per repo (a checkout or any of its worktrees; the
+current directory by default), at the `worktree.path` template, each on a new branch.
+
+- **Base.** The fetched `origin/<default branch>`, unless `--base` names another ref.
+  The default branch is what the remote says (`git ls-remote --symref origin HEAD`),
+  so a default renamed since the clone is followed; only when origin cannot be
+  reached is the local `origin/HEAD` used, with a warning that it may be stale. That
+  branch is fetched by exact refspec (`refs/heads/<default>:refs/remotes/origin/<default>`),
+  so a branch the remote no longer has fails the fetch. It never branches from the
+  local default branch, which may be stale or dirty. A repo with no `origin` needs
+  `--base`.
+- **Branch.** `--branch` as given: an invalid name is refused with git's reason,
+  never rewritten. Without it, the `worktree.branch` template (default `{feature}`),
+  made a valid name. The branch has no upstream, so a push never lands on the base.
+- **Ticket.** `--ticket ID` fills `{ticket}` in both templates and is recorded as the
+  work item. A template with `{ticket}` and no `--ticket` is an error.
+- **Feature.** One directory name (see
+  [Names](config.md#names-what-is-rewritten-and-what-is-rejected)); refused, not
+  rewritten, since `tde cd` looks it up by that name.
+- **git-spice.** In a repo git-spice tracks (`refs/spice/data`), the branch is
+  tracked with `git-spice branch track <branch> --base <default>`, so stack commands
+  see it. A git-spice that is missing or fails leaves the worktree made and the
+  `git-spice` step `skipped` or `failed`.
+- **Host.** `-S` takes only this host for now.
+
+It works in three phases, so a bad repo stops it before anything changes: plan
+(read-only: names, paths, the default branch, a path or branch that already exists,
+a path an old record still names, which `tde worktree repair --forget <path>` clears),
+then fetch every repo and check every base, then `git worktree add` each, track it,
+and record it. A worktree made but not recorded (the database failed) is reported as
+such. `--dry-run` runs only the read-only probes of the plan, changes nothing, and
+prints each command and step:
+
+```console
+$ tde worktree new big-change /path/to/api --dry-run
+would create  big-change/api  ~/worktrees/big-change/api  (branch big-change from origin/master)
+  git -C /path/to/api fetch --quiet origin +refs/heads/master:refs/remotes/origin/master
+  git -C /path/to/api rev-parse --verify --quiet origin/master^{commit}
+  git -C /path/to/api worktree add --quiet --no-track -b big-change /path/to/worktrees/big-change/api origin/master
+  record big-change/api in the worktree database
+```
+
+## `tde cd <FEATURE> [REPO]`
+
+Prints the directory of a feature's worktree on this host: the repo's, or without
+`REPO`, the directory that holds all of the feature's worktrees
+(`~/worktrees/big-change` with the default template). A program cannot change its
+shell's directory, so `tde shell init <shell>` prints a `tde` function that makes
+`tde cd` a real `cd` and passes every other command to the binary. tde never edits
+an rc file; add the line yourself:
+
+```sh
+eval "$(tde shell init zsh)"     # zsh, ~/.zshrc
+eval "$(tde shell init bash)"    # bash, ~/.bashrc
+tde shell init fish | source     # fish, ~/.config/fish/config.fish
+```
+
+## `tde new [LABEL] [--story SLUG] [--repo PATH...] [-c DIR] [--dry-run] [-- COMMAND...]`
+
+Starts a session in the multiplexer tde runs in, else `default_mux`, and switches to
+it when inside one. With `--story`, it first runs `tde worktree new <SLUG>` for each
+`--repo` (default `-c`, else the current directory; `--branch`, `--base` and
+`--ticket` pass through) and starts the session in the worktree, or in the directory
+that holds them. The session is named `LABEL`, else the story. `COMMAND` runs in it
+instead of a shell, passed as arguments, never through a shell. With nowhere to start
+a session, it fails before making any worktree.
+
 ## `tde worktree ls [--feature F] [--json]`
 
 Lists the records with their git state, read through `git` (never writing: every
@@ -99,6 +168,6 @@ A record whose state cannot be read (git missing or refusing, an unreadable path
 is left exactly as it is, named on stderr, and `repair` exits 1.
 
 `repair` reads the records and runs git with no lock held, then applies the fixes in
-one short database transaction; a record that changed in between is skipped and
-reported. `--dry-run` prints the same lines prefixed with `would`, changes nothing,
+one short database transaction; a record that changed in between is skipped, printed
+as `skipped`, and `repair` exits 1. A `--forget` that names no record is an error. `--dry-run` prints the same lines prefixed with `would`, changes nothing,
 and takes no write lock.

@@ -73,23 +73,48 @@ pub trait Runner {
         ))
     }
 
+    /// [`Runner::run`] with these environment variables added, and standard input
+    /// closed. A runner that has no environment of its own (fixtures) ignores them.
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> io::Result<CommandOutput> {
+        let _ = env;
+        self.run(program, args)
+    }
+
+    /// [`Runner::stdout`] with these environment variables added.
+    fn stdout_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Result<String, AdapterError> {
+        must_succeed(program, self.run_env(program, args, env))
+    }
+
     /// Run and return standard output, failing on a spawn error or non-zero exit.
     fn stdout(&self, program: &str, args: &[&str]) -> Result<String, AdapterError> {
-        let out = self
-            .run(program, args)
-            .map_err(|source| AdapterError::Spawn {
-                program: program.to_owned(),
-                source,
-            })?;
-        if out.success() {
-            Ok(out.stdout)
-        } else {
-            Err(AdapterError::Failed {
-                program: program.to_owned(),
-                code: out.code,
-                stderr: out.stderr.trim().to_owned(),
-            })
-        }
+        must_succeed(program, self.run(program, args))
+    }
+}
+
+/// The standard output of a run that started and exited 0; else the error.
+fn must_succeed(program: &str, out: io::Result<CommandOutput>) -> Result<String, AdapterError> {
+    let out = out.map_err(|source| AdapterError::Spawn {
+        program: program.to_owned(),
+        source,
+    })?;
+    if out.success() {
+        Ok(out.stdout)
+    } else {
+        Err(AdapterError::Failed {
+            program: program.to_owned(),
+            code: out.code,
+            stderr: out.stderr.trim().to_owned(),
+        })
     }
 }
 
@@ -99,7 +124,20 @@ pub struct SystemRunner;
 
 impl Runner for SystemRunner {
     fn run(&self, program: &str, args: &[&str]) -> io::Result<CommandOutput> {
-        let out = Command::new(program).args(args).output()?;
+        self.run_env(program, args, &[])
+    }
+
+    fn run_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> io::Result<CommandOutput> {
+        let out = Command::new(program)
+            .args(args)
+            .envs(env.iter().copied())
+            .stdin(std::process::Stdio::null())
+            .output()?;
         Ok(CommandOutput {
             code: out.status.code(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),

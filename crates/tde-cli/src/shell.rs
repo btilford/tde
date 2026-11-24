@@ -4,6 +4,9 @@
 //! lands in the pane already focused stays not-viewed until the pane is focused
 //! again. Recording viewed when the portal switches to an agent is the follow-up
 //! that closes that gap.
+//! For zsh, bash and fish it also prints a `tde` function that turns `tde cd <feature>
+//! [repo]` into a real `cd` (the binary can only print the path) and passes every
+//! other command to the binary.
 //! tde prints them; it never edits an rc file. Add `eval "$(tde shell init zsh)"`
 //! (or the bash or fish form) to your own rc.
 //!
@@ -74,12 +77,37 @@ set -g focus-events on
 set-hook -ga pane-focus-in 'run-shell -b "TMUX_PANE=#{pane_id} tde hook tmux viewed </dev/null >/dev/null 2>&1"'
 "#;
 
-/// The hook script for `shell`.
-pub const fn init(shell: Shell) -> &'static str {
+/// `tde cd` as a real `cd`, for zsh and bash.
+const POSIX_CD: &str = r#"# tde cd <feature> [repo]: change to a feature's worktree.
+tde() {
+  if [ "${1-}" = cd ]; then
+    shift
+    local _tde_dir
+    _tde_dir="$(command tde cd "$@")" && builtin cd -- "$_tde_dir"
+  else
+    command tde "$@"
+  fi
+}
+"#;
+
+/// `tde cd` as a real `cd`, for fish.
+const FISH_CD: &str = r#"# tde cd <feature> [repo]: change to a feature's worktree.
+function tde
+    if test "$argv[1]" = cd
+        set -l _tde_dir (command tde cd $argv[2..-1]); or return
+        builtin cd -- $_tde_dir
+    else
+        command tde $argv
+    end
+end
+"#;
+
+/// The script for `shell`: its hooks, and for a shell, the `tde cd` function.
+pub fn init(shell: Shell) -> String {
     match shell {
-        Shell::Zsh => ZSH,
-        Shell::Bash => BASH,
-        Shell::Fish => FISH,
-        Shell::Tmux => TMUX,
+        Shell::Zsh => format!("{ZSH}{POSIX_CD}"),
+        Shell::Bash => format!("{BASH}{POSIX_CD}"),
+        Shell::Fish => format!("{FISH}{FISH_CD}"),
+        Shell::Tmux => TMUX.to_owned(),
     }
 }
