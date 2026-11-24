@@ -474,9 +474,6 @@ struct Active {
     late: LateReply,
 }
 
-/// Decide whether agent logos are drawn and, if so, upload each one. Runs in raw
-/// mode, before the first frame. `look: None` keeps the caller's look (text labels,
-/// or logos already set with [`Look::with_slots`]).
 /// Run the date picker full screen until it closes: the range chosen, or `Cancelled`.
 /// A surface that embeds the picker draws [`crate::render_date_picker`] itself and
 /// feeds it keys; this is the loop for the picker on its own (`tde date`).
@@ -504,6 +501,9 @@ pub fn run_date_picker(
     result
 }
 
+/// Decide whether agent logos are drawn and, if so, upload each one. Runs in raw
+/// mode, before the first frame. `look: None` keeps the caller's look (text labels,
+/// or logos already set with [`Look::with_slots`]).
 fn logos(look: &Look) -> Active {
     let mut active = Active {
         look: None,

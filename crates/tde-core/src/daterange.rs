@@ -575,6 +575,8 @@ fn last_days(today: Date, n: i64) -> Range {
 pub struct ParseError(String);
 
 const EXAMPLES: &str = "2w, yesterday, since mon, last week, nov 3..nov 9";
+/// What `since` and `..` take: one day, not a period.
+const ONE_DAY: &str = "since and .. take one day (mon, nov 3, 2026-11-03), not a period";
 
 fn err<T>(message: impl Into<String>) -> Result<T, ParseError> {
     Err(ParseError(message.into()))
@@ -607,7 +609,7 @@ pub fn parse(text: &str, today: Date, week: WeekStart) -> Result<Range, ParseErr
         if a.is_empty() || b.is_empty() {
             return err("a range needs both ends: nov 3..nov 9");
         }
-        let (a, b) = (day(a, today)?, day(b, today)?);
+        let (a, b) = (day(a, today, ONE_DAY)?, day(b, today, ONE_DAY)?);
         if a > b {
             return err(format!("{} is after {}", a.label(), b.label()));
         }
@@ -626,7 +628,7 @@ pub fn parse(text: &str, today: Date, week: WeekStart) -> Result<Range, ParseErr
         _ => {}
     }
     if let Some(rest) = text.strip_prefix("since ") {
-        let from = day(rest, today)?;
+        let from = day(rest, today, ONE_DAY)?;
         if from > today {
             return err(format!("{} is in the future", from.label()));
         }
@@ -635,7 +637,7 @@ pub fn parse(text: &str, today: Date, week: WeekStart) -> Result<Range, ParseErr
     if let Some(range) = relative(&text, today)? {
         return Ok(range);
     }
-    day(&text, today).map(Range::day)
+    day(&text, today, EXAMPLES).map(Range::day)
 }
 
 fn year_of(year: i32) -> Range {
@@ -676,12 +678,15 @@ fn relative(text: &str, today: Date) -> Result<Option<Range>, ParseError> {
     } else {
         today.add_months(-n * months).add_days(1)
     };
+    if from.year() < 1 {
+        return err(format!("{n}{unit} reaches back before year 1"));
+    }
     Ok(Some(Range::days(from, today)))
 }
 
-/// One day: `today`, `yesterday`, a weekday, `2026-11-03`, `nov 3`, `3 nov`,
+/// One day (`hint` says what to try when the text is not one): `today`, `yesterday`, a weekday, `2026-11-03`, `nov 3`, `3 nov`,
 /// `nov 3 2025`.
-fn day(text: &str, today: Date) -> Result<Date, ParseError> {
+fn day(text: &str, today: Date, hint: &str) -> Result<Date, ParseError> {
     match text {
         "today" => return Ok(today),
         "yesterday" => return Ok(today.add_days(-1)),
@@ -696,7 +701,7 @@ fn day(text: &str, today: Date) -> Result<Date, ParseError> {
     }
     let words: Vec<&str> = text.split(' ').collect();
     let Some(at) = words.iter().position(|w| month_from(w).is_some()) else {
-        return err(format!("don't know \"{text}\": try {EXAMPLES}"));
+        return err(format!("don't know \"{text}\": try {hint}"));
     };
     let month = month_from(words[at]).unwrap_or(1);
     let nums: Vec<i32> = words
@@ -726,10 +731,17 @@ fn day(text: &str, today: Date) -> Result<Date, ParseError> {
         [a] => (*a, None),
         _ => return err("too many numbers"),
     };
-    let year_given = year.is_some();
-    let year = year.unwrap_or(today.year());
     let Ok(d) = u8::try_from(d) else {
         return err(format!("{d} is not a day"));
+    };
+    let Some(year) = year else {
+        return yearless(month, d, today);
+    };
+    // `nov 3 25` is 2025; a year of three digits is a typo.
+    let year = match year {
+        0..=99 => 2000 + year,
+        100..=999 => return err(format!("{year} is not a year: write 2026 or 26")),
+        _ => year,
     };
     let Some(date) = Date::new(year, month, d) else {
         return err(format!(
@@ -738,11 +750,26 @@ fn day(text: &str, today: Date) -> Result<Date, ParseError> {
             days_in_month(year, month)
         ));
     };
-    Ok(if !year_given && date > today {
-        Date::new(year - 1, month, d).unwrap_or(date)
-    } else {
-        date
-    })
+    Ok(date)
+}
+
+/// `nov 3` with no year: the most recent such date not after `today`. Steps back
+/// over years that lack it (29 February).
+fn yearless(month: u8, day: u8, today: Date) -> Result<Date, ParseError> {
+    (0..=8)
+        .filter_map(|back| Date::new(today.year() - back, month, day))
+        .find(|d| *d <= today)
+        .map_or_else(
+            || {
+                err(format!(
+                    "{} {day} is not a date: {} has {} days",
+                    month_name(month),
+                    month_name(month),
+                    days_in_month(today.year(), month)
+                ))
+            },
+            Ok,
+        )
 }
 
 fn iso(text: &str) -> Result<Date, ParseError> {
@@ -1109,6 +1136,54 @@ mod tests {
         // Today itself is fine.
         assert_eq!(parsed("nov 19"), Range::day(today()));
         assert_eq!(parsed("dec 25 2026"), Range::day(d(2026, 12, 25)));
+    }
+
+    #[test]
+    fn a_yearless_date_is_the_most_recent_one_not_after_today() {
+        let on = |today: Date, text: &str| {
+            parse(text, today, WeekStart::Monday).unwrap_or_else(|e| panic!("{text}: {e}"))
+        };
+        // 29 February on a leap day is today; the day before it is last year's date
+        // that exists: 2024.
+        assert_eq!(on(d(2028, 1, 15), "feb 29"), Range::day(d(2024, 2, 29)));
+        assert_eq!(on(d(2028, 3, 1), "feb 29"), Range::day(d(2028, 2, 29)));
+        assert_eq!(on(d(2027, 3, 1), "feb 29"), Range::day(d(2024, 2, 29)));
+        assert_eq!(on(d(2028, 2, 29), "feb 29"), Range::day(d(2028, 2, 29)));
+        // 1900 was not a leap year, 2000 was.
+        assert_eq!(on(d(2003, 6, 1), "feb 29"), Range::day(d(2000, 2, 29)));
+        assert_eq!(on(d(2027, 3, 1), "29 feb"), Range::day(d(2024, 2, 29)));
+    }
+
+    #[test]
+    fn two_digit_years_are_20xx_and_three_digit_years_are_refused() {
+        assert_eq!(parsed("nov 3 25"), Range::day(d(2025, 11, 3)));
+        assert_eq!(parsed("3 nov 05"), Range::day(d(2005, 11, 3)));
+        assert_eq!(parsed("nov 3 2025"), Range::day(d(2025, 11, 3)));
+        assert!(why("nov 3 202").contains("not a year"));
+        assert!(why("nov 3 999").contains("not a year"));
+    }
+
+    #[test]
+    fn counts_that_reach_before_year_one_say_so() {
+        assert!(why("9999y").contains("before year 1"));
+        assert!(why("9999 years").contains("before year 1"));
+        assert!(why("99999d").contains("too many"));
+        assert!(
+            parse("9999m", today(), WeekStart::Monday).is_ok(),
+            "833 years is fine"
+        );
+        assert!(parse("100y", today(), WeekStart::Monday).is_ok());
+        assert!(parse("2025y", today(), WeekStart::Monday).is_ok());
+    }
+
+    #[test]
+    fn since_and_ranges_say_they_take_one_day() {
+        for text in ["since last week", "3d..today", "since 2w", "mon..last week"] {
+            let m = why(text);
+            assert!(m.contains("one day"), "{text}: {m}");
+        }
+        // A plain unknown word still lists the full examples.
+        assert!(why("banana").contains("since mon"));
     }
 
     #[test]

@@ -99,7 +99,7 @@ impl DatePicker {
         p
     }
 
-    /// Start on a preset (an index into [`Preset::ALL`]; out of range is the last).
+    /// Start on `preset`, the grid on the month it begins in.
     #[must_use]
     pub fn with_preset(mut self, preset: Preset) -> Self {
         self.preset = Preset::ALL.iter().position(|p| *p == preset).unwrap_or(0);
