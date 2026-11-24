@@ -86,7 +86,8 @@ pub struct Group {
     /// Core sections that show in this group instead of at the end of the Ticket tab.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<Section>,
-    /// Not drawn, nor anything in it. Only the config's `layout` sets this.
+    /// Not drawn, nor anything in it. A source may send it; the config's `layout`
+    /// `hide` overrides it either way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide: bool,
 }
@@ -140,9 +141,9 @@ pub struct GroupChange {
     /// Core sections it holds, replacing the source's list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sections: Option<Vec<Section>>,
-    /// Hide it and everything in it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub hide: bool,
+    /// `true` hides it and everything in it; `false` shows a group the source hid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide: Option<bool>,
 }
 
 impl GroupChange {
@@ -155,14 +156,14 @@ impl GroupChange {
             position: None,
             tab: None,
             sections: None,
-            hide: false,
+            hide: None,
         }
     }
 
     /// Hide the group.
     #[must_use]
     pub const fn hidden(mut self) -> Self {
-        self.hide = true;
+        self.hide = Some(true);
         self
     }
 }
@@ -181,17 +182,41 @@ pub enum LayoutError {
     Reserved(String),
 }
 
-fn check_names<'a>(names: impl Iterator<Item = (&'a str, GroupKind)>) -> Result<(), LayoutError> {
+/// `s` without control characters, for text a source controls that is printed.
+pub fn printable(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// Why group `g` cannot be in a layout, if it cannot.
+fn bad_group(g: &Group) -> Option<LayoutError> {
+    if g.name.trim().is_empty() {
+        return Some(LayoutError::EmptyName);
+    }
+    reserved(g.name.as_str(), g.kind, g.label.as_deref())
+}
+
+/// A tab named, or labelled, like a built-in tab.
+fn reserved(name: &str, kind: GroupKind, label: Option<&str>) -> Option<LayoutError> {
+    if kind != GroupKind::Tab {
+        return None;
+    }
+    [Some(name), label]
+        .into_iter()
+        .flatten()
+        .find(|n| RESERVED_TABS.contains(&n.trim().to_ascii_lowercase().as_str()))
+        .map(|n| LayoutError::Reserved(printable(n)))
+}
+
+/// The strict check of the merged groups: names unique (ignoring case), no tab like
+/// a built-in one. A hidden group is not drawn, so it is not checked.
+fn check_merged(groups: &[Group]) -> Result<(), LayoutError> {
     let mut seen = BTreeSet::new();
-    for (name, kind) in names {
-        if name.trim().is_empty() {
-            return Err(LayoutError::EmptyName);
+    for g in groups.iter().filter(|g| !g.hide) {
+        if let Some(e) = bad_group(g) {
+            return Err(e);
         }
-        if !seen.insert(name) {
-            return Err(LayoutError::Duplicate(name.to_owned()));
-        }
-        if kind == GroupKind::Tab && RESERVED_TABS.contains(&name.to_ascii_lowercase().as_str()) {
-            return Err(LayoutError::Reserved(name.to_owned()));
+        if !seen.insert(g.name.to_ascii_lowercase()) {
+            return Err(LayoutError::Duplicate(printable(&g.name)));
         }
     }
     Ok(())
@@ -205,13 +230,11 @@ impl LayoutConfig {
             if g.name.trim().is_empty() {
                 return Err(LayoutError::EmptyName);
             }
-            if !seen.insert(g.name.as_str()) {
+            if !seen.insert(g.name.to_ascii_lowercase()) {
                 return Err(LayoutError::Duplicate(g.name.clone()));
             }
-            if g.kind == Some(GroupKind::Tab)
-                && RESERVED_TABS.contains(&g.name.to_ascii_lowercase().as_str())
-            {
-                return Err(LayoutError::Reserved(g.name.clone()));
+            if let Some(e) = reserved(&g.name, g.kind.unwrap_or_default(), g.label.as_deref()) {
+                return Err(e);
             }
         }
         Ok(())
@@ -219,8 +242,27 @@ impl LayoutConfig {
 
     /// Apply to a ticket's groups and fields: the source's groups first, then this
     /// layout over them.
+    ///
+    /// A source group that cannot be used (no name, a name already taken ignoring
+    /// case, a tab like a built-in one) is dropped with a warning, the first of a
+    /// name winning, so one bad group never loses the ticket. The strict check runs
+    /// on the merged result, ignoring hidden groups.
     pub(super) fn apply(&self, t: &mut Ticket) -> Result<(), LayoutError> {
-        check_names(t.groups.iter().map(|g| (g.name.as_str(), g.kind)))?;
+        let mut seen = BTreeSet::new();
+        let mut kept = Vec::new();
+        for g in std::mem::take(&mut t.groups) {
+            let why = bad_group(&g).map(|e| e.to_string()).or_else(|| {
+                (!seen.insert(g.name.to_ascii_lowercase()))
+                    .then(|| format!("two groups are named `{}`", printable(&g.name)))
+            });
+            match why {
+                Some(why) => t
+                    .layout_warnings
+                    .push(format!("group `{}` is ignored: {why}", printable(&g.name))),
+                None => kept.push(g),
+            }
+        }
+        t.groups = kept;
         for c in &self.groups {
             if let Some(g) = t.groups.iter_mut().find(|g| g.name == c.name) {
                 if let Some(k) = c.kind {
@@ -238,7 +280,9 @@ impl LayoutConfig {
                 if let Some(s) = &c.sections {
                     g.sections.clone_from(s);
                 }
-                g.hide |= c.hide;
+                if let Some(h) = c.hide {
+                    g.hide = h;
+                }
             } else {
                 t.groups.push(Group {
                     name: c.name.clone(),
@@ -247,12 +291,11 @@ impl LayoutConfig {
                     position: c.position.unwrap_or(0),
                     tab: c.tab.clone(),
                     sections: c.sections.clone().unwrap_or_default(),
-                    hide: c.hide,
+                    hide: c.hide.unwrap_or(false),
                 });
             }
         }
-        // A changed kind can make a tab of a reserved name.
-        check_names(t.groups.iter().map(|g| (g.name.as_str(), g.kind)))?;
+        check_merged(&t.groups)?;
         for f in &mut t.fields {
             if let Some(to) = self.fields.get(&f.name) {
                 f.group.clone_from(to);
@@ -308,13 +351,11 @@ pub struct Layout<'a> {
 }
 
 impl Layout<'_> {
-    /// The page of tab group `name`, matched on its name or label in any case.
+    /// The page of tab group `name`, by its exact name.
     pub fn tab(&self, name: &str) -> Option<&Page<'_>> {
         self.tabs
             .iter()
-            .find(|(g, _)| {
-                g.name.eq_ignore_ascii_case(name) || g.title().eq_ignore_ascii_case(name)
-            })
+            .find(|(g, _)| g.name == name)
             .map(|(_, p)| p)
     }
 }
@@ -334,7 +375,10 @@ fn tab_of<'a>(g: &'a Group, by_name: &BTreeMap<&str, &'a Group>) -> Option<&'a G
 impl Ticket {
     /// Resolve the ticket's groups into what the sidebar draws.
     pub fn layout<'a>(&'a self) -> Layout<'a> {
-        let mut out = Layout::default();
+        let mut out = Layout {
+            warnings: self.layout_warnings.clone(),
+            ..Layout::default()
+        };
         let by_name: BTreeMap<&str, &Group> =
             self.groups.iter().map(|g| (g.name.as_str(), g)).collect();
         let mut ordered: Vec<&Group> = self.groups.iter().collect();
@@ -351,8 +395,9 @@ impl Ticket {
                 && tab_of(g).is_none()
             {
                 out.warnings.push(format!(
-                    "card `{}`: `{n}` is not a tab group, so it is in the Ticket tab",
-                    g.name
+                    "card `{}`: `{}` is not a tab group, so it is in the Ticket tab",
+                    printable(&g.name),
+                    printable(n)
                 ));
             }
         }
@@ -385,8 +430,11 @@ impl Ticket {
                 None => out.main.fields.push(f),
                 Some(n) => match by_name.get(n) {
                     None => {
-                        out.warnings
-                            .push(format!("field `{}`: there is no group `{n}`", f.name));
+                        out.warnings.push(format!(
+                            "field `{}`: there is no group `{}`",
+                            printable(&f.name),
+                            printable(n)
+                        ));
                         out.main.fields.push(f);
                     }
                     Some(g) if !visible(g) => {}
@@ -412,7 +460,7 @@ impl Ticket {
                     out.warnings.push(format!(
                         "section `{}` is in two groups; `{}` is ignored",
                         s.name(),
-                        g.name
+                        printable(&g.name)
                     ));
                     continue;
                 }

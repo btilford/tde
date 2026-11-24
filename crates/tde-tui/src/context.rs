@@ -593,21 +593,36 @@ impl Sidebar {
     /// The tab shown: the chosen one, or the first with data when it has none.
     pub fn tab(&self) -> Option<Tab> {
         let tabs = self.tabs();
-        if let Tab::Group(want) = &self.tab {
-            // `--tab` may name a group by its label, in any case.
-            let label = |t: &Tab| self.label(t);
-            if let Some(t) = tabs.iter().find(|t| {
-                matches!(t, Tab::Group(n) if n.eq_ignore_ascii_case(want))
-                    || label(t).eq_ignore_ascii_case(want)
-            }) {
-                return Some(t.clone());
-            }
-        }
         if tabs.contains(&self.tab) {
             Some(self.tab.clone())
         } else {
             tabs.first().cloned()
         }
+    }
+
+    /// The tab a user typed: a built-in tab's name, or a tab group by its name or its
+    /// label, in any case (an exact name wins). Only for user input; navigation and
+    /// [`Sidebar::with_tab`] use exact names, so two groups can never shadow each other.
+    pub fn tab_named(&self, input: &str) -> Option<Tab> {
+        let tabs = self.tabs();
+        if let Some(t) = Tab::parse(input) {
+            return tabs.contains(&t).then_some(t);
+        }
+        let group = |t: &&Tab| matches!(t, Tab::Group(_));
+        tabs.iter()
+            .filter(group)
+            .find(|t| t.label() == input)
+            .or_else(|| {
+                tabs.iter()
+                    .filter(group)
+                    .find(|t| t.label().eq_ignore_ascii_case(input))
+            })
+            .or_else(|| {
+                tabs.iter()
+                    .filter(group)
+                    .find(|t| self.label(t).eq_ignore_ascii_case(input))
+            })
+            .cloned()
     }
 
     /// What the bar calls `tab`: a group's label, else its name.

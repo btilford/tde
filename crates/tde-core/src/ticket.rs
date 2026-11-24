@@ -30,7 +30,7 @@ use serde_json::Value;
 mod layout;
 pub use layout::{
     Card, Group, GroupChange, GroupKind, Layout, LayoutConfig, LayoutError, Page, RESERVED_TABS,
-    Section,
+    Section, printable,
 };
 
 use crate::names::{TicketId, TicketIdError};
@@ -88,6 +88,10 @@ pub struct Ticket {
     /// Layout groups, cards and tabs: what a field's `group` names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<Group>,
+    /// Source groups that were dropped, for [`Ticket::layout`] to report. Not part of
+    /// the format.
+    #[serde(skip)]
+    pub layout_warnings: Vec<String>,
 }
 
 /// One acceptance criterion.

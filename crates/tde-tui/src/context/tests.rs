@@ -685,9 +685,15 @@ fn the_phone_layout_stacks_cards_and_keeps_tabs() {
 }
 
 #[test]
-fn a_tab_asked_for_by_label_opens_on_it() {
-    let s = grouped().with_tab(Tab::Group("REVIEW".into()));
+fn with_tab_takes_an_exact_group_name() {
+    let s = grouped().with_tab(Tab::Group("review".into()));
     assert_eq!(s.tab(), Some(Tab::Group("review".into())));
+    let s = grouped().with_tab(Tab::Group("REVIEW".into()));
+    assert_eq!(
+        s.tab(),
+        Some(Tab::Ticket),
+        "only typed input is loose: tab_named"
+    );
     let s = grouped().with_tab(Tab::Group("nope".into()));
     assert_eq!(s.tab(), Some(Tab::Ticket));
 }
@@ -702,4 +708,89 @@ fn a_bar_wider_than_the_pane_starts_further_along_so_the_open_tab_shows() {
     let bar = text.lines().nth(1).expect("bar");
     assert!(bar.contains("‹ ") && bar.contains("[Review]"), "{bar}");
     assert!(bar.contains("Agents"), "{bar}");
+}
+
+/// A sidebar over a ticket given as JSON.
+fn over(json: &str) -> Sidebar {
+    let id = tde_core::TicketId::new("DEMO-7").expect("id");
+    let src = tde_core::ticket::SourceConfig {
+        name: "notes".into(),
+        command: "x".into(),
+        args: Vec::new(),
+        cache_ttl: "5m".parse().expect("span"),
+        timeout: "10s".parse().expect("span"),
+        map: Default::default(),
+        hide: Vec::new(),
+        layout: Default::default(),
+    };
+    let t = tde_core::ticket::Ticket::from_source(json, &id, &src).expect("ticket");
+    let mut s = Sidebar::new(graph(), FAKE_NOW);
+    s.show(Some(&refactor_pane()), &Fixed(t), &|_| Vec::new());
+    s
+}
+
+const SHADOWED: &str = r#"{"id":"DEMO-7",
+  "groups":[{"name":"a","kind":"tab","label":"b","position":0},{"name":"b","kind":"tab","position":1}],
+  "fields":[{"name":"x","type":"string","position":1,"label":"First","value":"from-a","group":"a"},
+            {"name":"y","type":"string","position":2,"label":"Second","value":"from-b","group":"b"}]}"#;
+
+#[test]
+fn navigation_resolves_tabs_by_exact_name_so_a_label_never_shadows_another_tab() {
+    let mut s = over(SHADOWED);
+    assert_eq!(
+        s.tabs(),
+        [
+            Tab::Ticket,
+            Tab::Agents,
+            Tab::Group("a".into()),
+            Tab::Group("b".into())
+        ]
+    );
+    s.key(Key::Char(']'));
+    s.key(Key::Char(']'));
+    assert_eq!(s.tab(), Some(Tab::Group("a".into())));
+    assert!(draw(&s, 42, 20).contains("from-a"));
+    s.key(Key::Char(']'));
+    assert_eq!(s.tab(), Some(Tab::Group("b".into())), "not back on a");
+    assert!(draw(&s, 42, 20).contains("from-b"));
+    // `with_tab` is exact too: `b` is the group named b, not the one labelled b.
+    let s = over(SHADOWED).with_tab(Tab::Group("b".into()));
+    assert_eq!(s.tab(), Some(Tab::Group("b".into())));
+    let s = over(SHADOWED).with_tab(Tab::Group("B".into()));
+    assert_eq!(s.tab(), Some(Tab::Ticket), "no such name: the first tab");
+}
+
+#[test]
+fn typed_tab_names_match_by_label_and_case_with_an_exact_name_first() {
+    let s = over(SHADOWED);
+    assert_eq!(
+        s.tab_named("b"),
+        Some(Tab::Group("b".into())),
+        "exact name wins"
+    );
+    assert_eq!(s.tab_named("A"), Some(Tab::Group("a".into())));
+    assert_eq!(s.tab_named("ticket"), Some(Tab::Ticket));
+    assert_eq!(s.tab_named("nope"), None);
+    let s = grouped();
+    assert_eq!(s.tab_named("review"), Some(Tab::Group("review".into())));
+    assert_eq!(s.tab_named("REVIEW"), Some(Tab::Group("review".into())));
+    assert_eq!(s.tab_named("plan"), None, "a built-in tab without data");
+}
+
+#[test]
+fn a_card_label_wider_than_the_pane_is_cut_never_the_corner() {
+    let s = over(
+        r#"{"id":"DEMO-7","groups":[{"name":"c","label":"Deployment and release coordination for every region"}],
+            "fields":[{"name":"x","type":"int","position":1,"label":"X","value":1,"group":"c"}]}"#,
+    );
+    for w in [42, 50] {
+        let text = draw(&s, w, 24);
+        let top = text
+            .lines()
+            .find(|l| l.contains("╭─ Deploy"))
+            .expect("card");
+        assert!(top.contains("… ─╮ │") || top.contains("…"), "{top}");
+        assert_eq!(top.width(), usize::from(w), "{top}");
+        assert!(top.ends_with("╮ │"), "corner kept: {top}");
+    }
 }

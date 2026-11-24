@@ -559,8 +559,8 @@ fn a_tab_group_is_a_tab_with_its_fields_cards_and_sections() {
     assert_eq!(page.cards[0].sections, [Section::Acceptance]);
     assert!(l.placed.contains(&Section::Comments) && l.placed.contains(&Section::Acceptance));
     assert!(
-        l.tab("REVIEW").is_some(),
-        "matched in any case, by name or label"
+        l.tab("review").is_some() && l.tab("REVIEW").is_none(),
+        "exact name only"
     );
 }
 
@@ -670,19 +670,122 @@ fn config_wins_over_the_source_but_only_for_the_keys_it_sets() {
 }
 
 #[test]
-fn bad_groups_are_refused() {
-    let dup = r#"{"id":"DEMO-7","groups":[{"name":"a"},{"name":"a","kind":"tab"}]}"#;
-    assert!(
-        err(dup).contains("two groups are named `a`"),
-        "{}",
-        err(dup)
-    );
-    let reserved = r#"{"id":"DEMO-7","groups":[{"name":"Checks","kind":"tab"}]}"#;
-    assert!(err(reserved).contains("built-in tab"), "{}", err(reserved));
+fn malformed_groups_are_refused() {
     let unknown = r#"{"id":"DEMO-7","groups":[{"name":"a","colour":"red"}]}"#;
     assert!(err(unknown).contains("colour"), "{}", err(unknown));
     let section = r#"{"id":"DEMO-7","groups":[{"name":"a","sections":["fields"]}]}"#;
     assert!(err(section).contains("fields"), "{}", err(section));
+}
+
+#[test]
+fn a_bad_source_group_is_dropped_with_a_warning_not_the_ticket() {
+    let t = read(
+        r#"{"id":"DEMO-7","groups":[
+            {"name":"a","position":1},{"name":"a","kind":"tab"},{"name":"A"},
+            {"name":"Checks","kind":"tab"},{"name":"links","kind":"tab"},
+            {"name":"t","kind":"tab","label":"Ticket"},{"name":" "},{"name":"ok","kind":"tab"}],
+            "fields":[{"name":"x","type":"int","position":1,"label":"X","value":1,"group":"ok"}]}"#,
+    )
+    .expect("the ticket is kept");
+    let names: Vec<&str> = t.groups.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["a", "ok"], "first duplicate wins");
+    assert_eq!(t.groups[0].kind, GroupKind::Card);
+    let l = t.layout();
+    assert_eq!(l.warnings.len(), 6, "{:?}", l.warnings);
+    assert!(
+        l.warnings
+            .iter()
+            .any(|w| w.contains("two groups are named `A`"))
+    );
+    assert!(
+        l.warnings
+            .iter()
+            .any(|w| w.contains("`links`") && w.contains("built-in"))
+    );
+    assert_eq!(l.tabs.len(), 1, "the good tab still works");
+}
+
+#[test]
+fn config_hide_cannot_be_blocked_by_a_bad_source_group_and_the_merged_check_is_strict() {
+    let mut s = source();
+    s.layout.groups.push(GroupChange::named("links").hidden());
+    let json = r#"{"id":"DEMO-7","groups":[{"name":"links","kind":"tab"}]}"#;
+    let t = Ticket::from_source(json, &id("DEMO-7"), &s).expect("valid");
+    assert!(
+        t.groups.iter().all(|g| g.hide),
+        "only the hidden one is left"
+    );
+    // A config that makes a duplicate or a reserved tab of a visible group is refused.
+    let mut s = source();
+    s.layout.groups.push(GroupChange {
+        kind: Some(GroupKind::Tab),
+        ..GroupChange::named("a")
+    });
+    s.layout.groups.push(GroupChange {
+        label: Some("Plan".into()),
+        ..GroupChange::named("b")
+    });
+    let json = r#"{"id":"DEMO-7","groups":[{"name":"b","kind":"tab"}]}"#;
+    let e = Ticket::from_source(json, &id("DEMO-7"), &s).expect_err("refused");
+    assert!(e.to_string().contains("built-in tab"), "{e}");
+    // ... unless it is hidden.
+    s.layout.groups[1].hide = Some(true);
+    Ticket::from_source(json, &id("DEMO-7"), &s).expect("hidden is not checked");
+    // A config can show what the source hid.
+    let mut s = source();
+    s.layout.groups.push(GroupChange {
+        hide: Some(false),
+        ..GroupChange::named("a")
+    });
+    let t = Ticket::from_source(
+        r#"{"id":"DEMO-7","groups":[{"name":"a","hide":true}]}"#,
+        &id("DEMO-7"),
+        &s,
+    )
+    .expect("valid");
+    assert!(!t.groups[0].hide);
+}
+
+#[test]
+fn names_that_differ_only_in_case_and_reserved_labels_are_refused_in_config() {
+    let bad = |yaml: &str| config(yaml).expect_err("rejected").to_string();
+    let m = bad(
+        "tickets:\n  sources:\n    - name: a\n      command: x\n      layout:\n        groups: [{name: Dup}, {name: dup}]\n",
+    );
+    assert!(m.contains("two groups are named"), "{m}");
+    let m = bad(
+        "tickets:\n  sources:\n    - name: a\n      command: x\n      layout:\n        groups: [{name: t, kind: tab, label: Ticket}]\n",
+    );
+    assert!(m.contains("built-in tab"), "{m}");
+}
+
+#[test]
+fn tabs_resolve_by_exact_name_whatever_the_labels() {
+    let t = read(
+        r#"{"id":"DEMO-7","groups":[{"name":"a","kind":"tab","label":"b","position":0},
+                                     {"name":"b","kind":"tab","position":1}],
+            "fields":[{"name":"x","type":"int","position":1,"label":"X","value":1,"group":"a"},
+                      {"name":"y","type":"int","position":2,"label":"Y","value":2,"group":"b"}]}"#,
+    )
+    .expect("valid");
+    let l = t.layout();
+    assert_eq!(names(&l.tab("a").expect("a").fields), ["x"]);
+    assert_eq!(names(&l.tab("b").expect("b").fields), ["y"]);
+    assert!(l.tab("A").is_none(), "exact");
+}
+
+#[test]
+fn control_characters_in_a_source_name_do_not_reach_a_warning() {
+    let t = read(
+        r#"{"id":"DEMO-7","fields":[{"name":"x","type":"int","position":1,"label":"X","value":1,
+            "group":"\u001b[31mred\u0007"}]}"#,
+    )
+    .expect("valid");
+    let w = t.layout().warnings.join("\n");
+    assert!(
+        w.contains("[31mred") && !w.contains('\u{1b}') && !w.contains('\u{7}'),
+        "{w:?}"
+    );
 }
 
 #[test]

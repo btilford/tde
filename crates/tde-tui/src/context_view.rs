@@ -675,6 +675,14 @@ const fn link_kind(k: LinkKind) -> &'static str {
 /// A titled, bordered block, `w` columns wide: cards stack one above the other.
 fn card(label: &str, body: Vec<Spans>, look: &Look, w: usize) -> Vec<Spans> {
     let inner = w.saturating_sub(4);
+    // `╭─ ` and ` ─╮` around the label: a longer one is cut, never the corner.
+    let label: String = fit(
+        vec![Span::raw(tde_core::ticket::printable(label))],
+        w.saturating_sub(6),
+    )
+    .into_iter()
+    .map(|s| s.content.into_owned())
+    .collect();
     let left = format!("╭─ {label} ");
     let fill = w.saturating_sub(left.width() + 1);
     let mut out = vec![vec![Span::styled(

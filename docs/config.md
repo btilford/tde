@@ -310,6 +310,10 @@ position}`:
   name; it may not be named like a built-in tab).
 - `kind: card` (the default) is a titled, bordered block. `tab: NAME` puts it in that
   tab group; without, it is in the Ticket tab.
+- A group `name` is unique ignoring case, and a tab may not be named or labelled like
+  a built-in tab (`ticket`, `checks`, `plan`, `links`, `agents`). A source group that
+  breaks this is dropped with a warning, the first of a name winning; the ticket is
+  kept. In the config the same mistakes are errors, except on a `hide: true` group.
 - Groups show in ascending `position`. A field's `group` puts it in a group, in its
   own `position` order. A field with no group is in the Ticket tab's default list.
   A `group` that does not exist is a **warning**, not an error: the field stays in
@@ -339,7 +343,8 @@ tickets:
         fields: {points: planning, reviewer: review, old: null}   # null: back to the default list
 ```
 
-A change to a group the source sent replaces only the keys it sets. Both
+A change to a group the source sent replaces only the keys it sets; `hide: false`
+shows a group the source hid. Both
 `docs/config.example.yaml` and [the example source](../examples/ticket-sources/README.md)
 show one card and one tab.
 

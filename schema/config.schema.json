@@ -294,8 +294,11 @@
       "description": "One group in `layout.groups`.",
       "properties": {
         "hide": {
-          "description": "Hide it and everything in it.",
-          "type": "boolean"
+          "description": "`true` hides it and everything in it; `false` shows a group the source hid.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "kind": {
           "anyOf": [
