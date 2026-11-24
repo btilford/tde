@@ -458,3 +458,56 @@ fn the_window_reads_picker_text() {
     );
     assert!("someday".parse::<HistoryWindow>().is_err());
 }
+
+#[test]
+fn filter_takes_several_pairs_and_merges_them() {
+    let mut f = Filter::default();
+    set(&mut f, "model=opus").expect("model");
+    f.set_pairs("agent=cl,op messages=20+", today(), WeekStart::Monday)
+        .expect("two pairs");
+    assert_eq!(
+        f.agents.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["claude", "opencode"]
+    );
+    assert_eq!(
+        f.messages,
+        Some(Count {
+            min: Some(20),
+            max: None
+        })
+    );
+    assert_eq!(f.models.len(), 1, "keys not named stay");
+    let before = f.clone();
+    assert!(
+        f.set_pairs("agent=cl messages=lots", today(), WeekStart::Monday)
+            .is_err()
+    );
+    assert_eq!(f, before, "nothing changes on an error");
+}
+
+#[test]
+fn unknown_agents_and_glued_pairs_are_errors() {
+    let mut f = Filter::default();
+    let e = set(&mut f, "agent=codex").expect_err("unknown agent");
+    assert!(e.to_string().contains("claude (cl)"), "{e}");
+    // One pair read as text would put `op messages=20+` into the agents.
+    let e = set(&mut f, "agent=cl,op messages=20+").expect_err("glued");
+    assert!(e.to_string().contains("one key per pair"), "{e}");
+    assert!(set(&mut f, "messages<0").is_err());
+    assert!(f.is_empty());
+}
+
+#[test]
+fn the_date_filter_follows_the_sort() {
+    let mut r = sample();
+    // Started on Monday, last active today.
+    r[0].started_at = Some(at(d(2026, 11, 16), 0));
+    let h = History::new(r, &FixedZone(0), WeekStart::Monday);
+    let mut f = Filter::default();
+    set(&mut f, "date=mon").expect("date");
+    let mut q = query(&f);
+    let names_of = |q: &Query<'_>| names(&h, &h.view(q, &FixedZone(0), today()));
+    assert!(!names_of(&q).contains(&"worktree store review".to_owned()));
+    q.sort = Sort::Started;
+    assert!(names_of(&q).contains(&"worktree store review".to_owned()));
+}

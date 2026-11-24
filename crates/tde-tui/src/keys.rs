@@ -448,6 +448,7 @@ const FZF: &[Spec] = &[
     ("C-g", Action::ModeAgents),
     ("C-x", Action::ModeProjects),
     ("C-o", Action::ModeBookmarks),
+    ("C-r", Action::ModeHistory),
     ("C-]", Action::NextMode),
 ];
 
@@ -718,6 +719,10 @@ mod tests {
         assert_eq!(
             map.lookup(Context::Insert, &[Key::Ctrl('s')]),
             Lookup::Run(Action::ModeSessions)
+        );
+        assert_eq!(
+            map.lookup(Context::Insert, &[Key::Ctrl('r')]),
+            Lookup::Run(Action::ModeHistory)
         );
         assert_eq!(
             map.lookup(Context::Normal, &[Key::Char('j')]),

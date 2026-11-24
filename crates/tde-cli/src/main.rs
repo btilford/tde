@@ -770,12 +770,17 @@ fn render_keys(keymap: &Keymap) -> String {
     for a in Action::ALL {
         let n = keymap.keys_for(KeyContext::Normal, *a);
         let i = keymap.keys_for(KeyContext::Insert, *a).join("  ");
-        // History inherits normal keys; show only those it binds differently.
-        let h: Vec<String> = keymap
-            .keys_for(KeyContext::History, *a)
-            .into_iter()
-            .filter(|k| !n.contains(k))
-            .collect();
+        // History inherits the normal keys it does not shadow: the column is blank
+        // when History has the same keys, lists them when they differ (`tde:top`
+        // keeps only `home`, since `g` groups there), and says `—` when none is left.
+        let hk = keymap.keys_for(KeyContext::History, *a);
+        let h: Vec<String> = if hk == n {
+            Vec::new()
+        } else if hk.is_empty() {
+            vec!["—".to_owned()]
+        } else {
+            hk
+        };
         let _ = writeln!(
             out,
             "{:<20} {:<18} {:<18} {:<10} {}",

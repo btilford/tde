@@ -20,7 +20,7 @@ pub enum KeyPreset {
     #[default]
     Vi,
     /// The vi keys plus fzf's: `Tab`/`S-Tab` toggle the selection (so insert mode has no actions key), `C-a` All,
-    /// `C-s` Sessions, `C-g` Agents, `C-x` Projects, `C-o` Bookmarks, `C-]` cycle.
+    /// `C-s` Sessions, `C-g` Agents, `C-x` Projects, `C-o` Bookmarks, `C-r` History, `C-]` cycle.
     Fzf,
 }
 

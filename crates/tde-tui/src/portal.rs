@@ -1410,6 +1410,11 @@ impl Portal {
     /// A mouse click at a cell (decision 37). `double` is a double click. A click on
     /// the selected row, or a double click on any row, opens it.
     pub fn click(&mut self, x: u16, y: u16, double: bool) -> Outcome {
+        // The date picker floats over everything and has no mouse targets: nothing
+        // behind it may be clicked while it is open.
+        if self.picker.is_some() {
+            return Outcome::Continue;
+        }
         self.flash = None;
         let Some(hit) = self
             .hits
@@ -1470,6 +1475,9 @@ impl Portal {
 
     /// The mouse wheel: three rows down (`true`) or up.
     pub fn wheel(&mut self, down: bool) {
+        if self.picker.is_some() {
+            return;
+        }
         let d: isize = if down { 3 } else { -3 };
         if let Some(Overlay::Help { query, cursor }) = &self.overlay {
             let n = self.help_matches(query).len();

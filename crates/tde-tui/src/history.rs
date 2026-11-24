@@ -6,8 +6,8 @@
 
 use tde_core::daterange::{self, Date, FixedZone, WeekStart, Zone};
 use tde_core::history::{
-    self, Arranged, Chip, Filter, FilterError, Grouping, History, HistoryConfig, Query, Record,
-    Sort, StripDay,
+    self, Arranged, Chip, Filter, FilterError, Grouping, History, HistoryConfig, HistoryWindow,
+    Query, Record, Sort, StripDay,
 };
 
 use crate::entry::{Entries, Entry, RowKind};
@@ -51,6 +51,9 @@ pub struct HistoryState {
     week: Date,
     group: Grouping,
     sort: Sort,
+    /// `history.window`, which the date filter follows from day to day until the
+    /// user picks another range.
+    window: HistoryWindow,
     today: Date,
     arranged: Arranged,
     stale: bool,
@@ -68,6 +71,7 @@ impl HistoryState {
             week: Date::from_days(0),
             group: Grouping::default(),
             sort: Sort::default(),
+            window: HistoryWindow::default(),
             today: Date::from_days(0),
             arranged: Arranged::default(),
             stale: true,
@@ -91,7 +95,8 @@ impl HistoryState {
         self.sort = config.sort;
         self.set_now(now);
         self.week = self.this_week();
-        self.filter.range = config.window.range(self.today, week);
+        self.window = config.window.clone();
+        self.filter.range = self.window.range(self.today, week);
         self.stale = true;
     }
 
@@ -108,9 +113,15 @@ impl HistoryState {
         let today = daterange::from_epoch(&self.zone, now).date;
         if today != self.today {
             let following = self.week == self.this_week();
+            // A date filter still on the window's range moves with the day: `7d`
+            // after midnight is the seven days ending on the new today.
+            let windowed = self.filter.range == self.window.range(self.today, self.week_start());
             self.today = today;
             if following {
                 self.week = self.this_week();
+            }
+            if windowed {
+                self.filter.range = self.window.range(self.today, self.week_start());
             }
         }
     }
@@ -323,14 +334,12 @@ impl HistoryState {
         self.week = last.week_start(self.week_start());
     }
 
-    /// `:filter key=value`.
+    /// `:filter key=value ...`: sets the keys named, keeps the others.
     ///
     /// # Errors
     /// What is wrong with the text.
     pub fn set_filter(&mut self, text: &str) -> Result<(), FilterError> {
-        self.filter
-            .set(text, self.today, self.week_start())
-            .map(|_| ())
+        self.filter.set_pairs(text, self.today, self.week_start())
     }
 
     /// The filter bar's text, applied.

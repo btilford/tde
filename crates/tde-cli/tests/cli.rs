@@ -681,6 +681,13 @@ fn keys_lists_history_keys_in_their_own_column() {
         .find(|l| l.starts_with("tde:group "))
         .unwrap_or_else(|| panic!("no tde:group: {out}"));
     assert!(group.split_whitespace().any(|w| w == "g"), "{group}");
+    // `g` shadows `g g` in History: the top row shows History keeps only `home`.
+    let top = out
+        .lines()
+        .find(|l| l.starts_with("tde:top "))
+        .unwrap_or_else(|| panic!("no tde:top: {out}"));
+    let cols: Vec<&str> = top.split_whitespace().collect();
+    assert_eq!(cols[..5], ["tde:top", "g", "g", "home", "home"], "{top}");
 }
 
 #[test]

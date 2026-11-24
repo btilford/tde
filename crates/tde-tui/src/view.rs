@@ -379,9 +379,18 @@ pub fn render(
     let project = (!history && !card && portal.overlay().is_none() && w >= PANE_MIN)
         .then(|| project_panel(portal, look))
         .flatten();
-    let conv_preview = history && !card && portal.overlay().is_none() && w >= PANE_MIN;
+    // The filter bar edits in the mode line: the preview stays, so nothing jumps.
+    let bar_open = matches!(
+        portal.overlay(),
+        Some(Overlay::Prompt {
+            kind: PromptKind::Filter,
+            ..
+        })
+    );
+    let conv_preview =
+        history && !card && (portal.overlay().is_none() || bar_open) && w >= PANE_MIN;
     let pane = !card
-        && portal.overlay().is_none()
+        && (portal.overlay().is_none() || conv_preview)
         && (project.is_some() || conv_preview || (!history && pane_shown(portal, w)));
     let split = side || pane;
     let mut help_cursor = None;
@@ -500,6 +509,7 @@ pub fn render(
             }
         }
         crate::datepicker_view::render_date_picker(picker, look, area, buf);
+        portal.hits.clear();
         return None;
     }
     if let Some(x) = prompt_x {
@@ -688,7 +698,7 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
         hints(
             &mut out,
             look,
-            &[(k("enter"), "apply"), (k("esc"), "cancel")],
+            &[(k("enter"), "apply"), (k("esc"), "close")],
         );
         return (out, None);
     }
@@ -700,7 +710,9 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
         }) => {
             out.push(badge(&format!(" {} ", kind.label()), look.theme.accent));
             out.push(Span::raw(" "));
-            if *kind != PromptKind::Command {
+            if *kind == PromptKind::Filter {
+                out.push(Span::styled("filter › ", look.muted()));
+            } else if *kind != PromptKind::Command {
                 out.push(Span::styled(
                     format!("{} › ", Portal::describe(targets)),
                     look.muted(),
@@ -787,16 +799,20 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
                         }
                     } else if portal.mode() == Mode::History {
                         let ctx = Context::History;
-                        if let (Some(a), Some(b)) =
-                            (key(ctx, Action::PrevDay), key(ctx, Action::NextDay))
-                        {
-                            pairs.push((format!("{a} {b}"), "day"));
+                        for (a, b, what) in [
+                            (Action::PrevDay, Action::NextDay, "day"),
+                            (Action::PrevWeek, Action::NextWeek, "week"),
+                        ] {
+                            if let (Some(a), Some(b)) = (key(ctx, a), key(ctx, b)) {
+                                pairs.push((format!("{a} {b}"), what));
+                            }
                         }
                         for (a, what) in [
                             (Action::CycleGroup, "group"),
                             (Action::CycleSort, "sort"),
                             (Action::PickDate, "date"),
                             (Action::FilterBar, "filter"),
+                            (Action::Switch, "resume"),
                             (Action::Actions, "actions"),
                             (Action::Help, "keys"),
                         ] {
@@ -830,11 +846,25 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
         }
     }
     out.push(Span::raw(" "));
-    hints(&mut out, look, &pairs);
     let right = portal
         .flash()
         .map(|f| vec![Span::styled(format!("{f} "), look.accent())])
         .unwrap_or_default();
+    // Hints that do not fit go from the middle: the first ones say how to move,
+    // the last ones how to get help and out, and a hint is never cut mid-word.
+    let room = iw.saturating_sub(width(&out) + width(&right) + usize::from(!right.is_empty()));
+    let hint_width = |p: &[(String, &str)]| {
+        p.iter()
+            .map(|(k, w)| 2 + k.width() + 1 + w.width())
+            .sum::<usize>()
+    };
+    while pairs.len() > 1 && hint_width(&pairs) > room {
+        pairs.remove(pairs.len() / 2);
+    }
+    if hint_width(&pairs) > room {
+        pairs.clear();
+    }
+    hints(&mut out, look, &pairs);
     if right.is_empty() {
         (out, None)
     } else {

@@ -178,11 +178,21 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![history-filtered at 120 columns](history-filtered-120.png)
 
+**50 columns**
+
+![history-filtered at 50 columns](history-filtered-50.png)
+
 ## history-filter-bar
 
 **120 columns**
 
 ![history-filter-bar at 120 columns](history-filter-bar-120.png)
+
+## history-telegram
+
+**120 columns**
+
+![history-telegram at 120 columns](history-telegram-120.png)
 
 ## history-date-picker
 

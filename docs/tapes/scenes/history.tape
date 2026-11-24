@@ -13,7 +13,7 @@ Shot history-day
 Type "g"
 Shot history-by-project
 
-@scene history-filtered sizes=180,120 args=--view history
+@scene history-filtered sizes=180,120,50 args=--view history
 Type ":filter agent=cl,op messages=20+"
 Enter
 Type "j"
@@ -23,6 +23,8 @@ Shot history-filtered
 Type "F"
 Type "channel=telegram"
 Shot history-filter-bar
+Enter
+Shot history-telegram
 
 @scene history-date sizes=120,80 args=--view history
 Type "d"

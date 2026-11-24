@@ -262,9 +262,12 @@ impl Count {
                 min: None,
                 max: Some(num(v)?),
             },
-            "<" => Self {
-                min: None,
-                max: Some(num(v)?.saturating_sub(1)),
+            "<" => match num(v)? {
+                0 => return Err(FilterError("messages<0 matches nothing".to_owned())),
+                n => Self {
+                    min: None,
+                    max: Some(n - 1),
+                },
             },
             _ => {
                 if let Some(n) = v.strip_suffix('+') {
@@ -397,7 +400,8 @@ pub struct Filter {
     pub channels: BTreeSet<String>,
     /// The message count.
     pub messages: Option<Count>,
-    /// Last activity within this range (local time).
+    /// Within this range (local time): the last activity, or the start when the
+    /// list is sorted by start.
     pub range: Option<Range>,
 }
 
@@ -408,6 +412,32 @@ fn agent_name(v: &str) -> String {
         .iter()
         .find(|a| **a == v || agents::label(a) == v)
         .map_or(v, |a| (*a).to_owned())
+}
+
+/// The `key=value` pairs of a line: a word holding `=`, `<` or `>` starts a pair,
+/// other words continue the one before (a date's words: `date=last week`).
+fn pairs(line: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in line.split_whitespace() {
+        let starts_pair = word.find(['=', '>', '<']).is_some_and(|i| i > 0);
+        match out.last_mut() {
+            Some(last) if !starts_pair => {
+                last.push(' ');
+                last.push_str(word);
+            }
+            _ => out.push(word.to_owned()),
+        }
+    }
+    out
+}
+
+/// The agent programs a filter value may name, for its error.
+fn known_agents() -> String {
+    agents::AGENTS
+        .iter()
+        .map(|a| format!("{a} ({})", agents::label(a)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn values(v: &str) -> impl Iterator<Item = String> + '_ {
@@ -484,8 +514,23 @@ impl Filter {
             self.unset(key);
             return Ok(key);
         }
+        if key != Key::Date && value.contains(['=', '<', '>']) {
+            return Err(FilterError(format!(
+                "{}: one key per pair; separate pairs with spaces, like agent=cl messages=20+",
+                key.name()
+            )));
+        }
         match key {
-            Key::Agent => self.agents = values(value).map(|v| agent_name(&v)).collect(),
+            Key::Agent => {
+                let named: Vec<String> = values(value).map(|v| agent_name(&v)).collect();
+                if let Some(bad) = named.iter().find(|a| !agents::AGENTS.contains(&a.as_str())) {
+                    return Err(FilterError(format!(
+                        "agent: no agent {bad:?}; one of {}",
+                        known_agents()
+                    )));
+                }
+                self.agents = named.into_iter().collect();
+            }
             Key::Project => self.projects = values(value).collect(),
             Key::Model => self.models = values(value).collect(),
             Key::Channel => {
@@ -501,8 +546,29 @@ impl Filter {
         Ok(key)
     }
 
-    /// Replace every filter but the date with the filter bar's text: `key=value`
-    /// pairs split by spaces (a date's words may follow `date=`, so it goes last).
+    /// Set the keys `line` names, leaving the rest as they are (`:filter
+    /// agent=cl,op messages=20+`): `key=value` pairs split by spaces, a date's words
+    /// following `date=`.
+    ///
+    /// # Errors
+    /// The first pair that does not parse; nothing changes then.
+    pub fn set_pairs(
+        &mut self,
+        line: &str,
+        today: Date,
+        week: WeekStart,
+    ) -> Result<(), FilterError> {
+        let mut next = self.clone();
+        for p in pairs(line) {
+            next.set(&p, today, week)?;
+        }
+        *self = next;
+        Ok(())
+    }
+
+    /// Replace every filter but the date with the filter bar's text: the pairs of
+    /// [`Filter::set_pairs`], a key left out being cleared. The date stays unless
+    /// the line names one.
     ///
     /// # Errors
     /// The first pair that does not parse; nothing changes then.
@@ -516,22 +582,7 @@ impl Filter {
             range: self.range,
             ..Self::default()
         };
-        let mut pairs: Vec<String> = Vec::new();
-        for word in line.split_whitespace() {
-            // A date's words never hold `=`, `<` or `>`; anything else that does
-            // is a pair, so an unknown key is an error rather than date text.
-            let starts_pair = word.find(['=', '>', '<']).is_some_and(|i| i > 0);
-            match pairs.last_mut() {
-                Some(last) if !starts_pair => {
-                    last.push(' ');
-                    last.push_str(word);
-                }
-                _ => pairs.push(word.to_owned()),
-            }
-        }
-        for p in &pairs {
-            next.set(p, today, week)?;
-        }
+        next.set_pairs(line, today, week)?;
         *self = next;
         Ok(())
     }
@@ -586,8 +637,10 @@ impl Filter {
         out
     }
 
-    /// Whether `r` passes, `bounds` being [`Filter::range`] as instants.
-    fn keeps(&self, r: &Record, bounds: (Option<i64>, Option<i64>)) -> bool {
+    /// Whether `r` passes, `bounds` being [`Filter::range`] as instants. The date
+    /// tests the same time the list groups and the strip counts by: the start under
+    /// [`Sort::Started`], else the last activity.
+    fn keeps(&self, r: &Record, bounds: (Option<i64>, Option<i64>), sort: Sort) -> bool {
         if !self.agents.is_empty() && !self.agents.contains(&r.agent) {
             return false;
         }
@@ -609,7 +662,12 @@ impl Filter {
             return false;
         }
         if self.range.is_some() {
-            let Some(t) = r.last_active else {
+            let t = if sort == Sort::Started {
+                r.started_at.or(r.last_active)
+            } else {
+                r.last_active
+            };
+            let Some(t) = t else {
                 return false;
             };
             if bounds.0.is_some_and(|s| t < s) || bounds.1.is_some_and(|e| t >= e) {
@@ -749,7 +807,8 @@ impl History {
         let mut strip = [0usize; 7];
         let mut kept: Vec<usize> = Vec::new();
         for (i, r) in self.records.iter().enumerate() {
-            if !q.filter.keeps(r, bounds) || !words.iter().all(|w| self.hay[i].contains(w)) {
+            if !q.filter.keeps(r, bounds, q.sort) || !words.iter().all(|w| self.hay[i].contains(w))
+            {
                 continue;
             }
             let day = self.day(i, q.sort);

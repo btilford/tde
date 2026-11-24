@@ -15,7 +15,8 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 use tde_core::State;
-use tde_core::history::Grouping;
+use tde_core::daterange::Date;
+use tde_core::history::{Grouping, Sort};
 
 use crate::entry::Entry;
 use crate::portal::{Hit, Portal};
@@ -32,15 +33,39 @@ type Hits = Vec<(usize, usize, usize, Hit)>;
 pub(crate) fn status(portal: &Portal, look: &Look, iw: usize) -> Spans {
     let h = portal.history();
     let sep = || Span::styled(" · ", look.muted());
-    let left = vec![
-        Span::raw(" "),
-        Span::styled(format!("week {}", h.week_number()), look.accent()),
-        sep(),
-        Span::styled("group: ", look.muted()),
-        Span::raw(h.group().label()),
-        sep(),
-        Span::styled("sort: ", look.muted()),
-        Span::raw(h.sort().label()),
+    // The widest form that leaves room for the chips' clear key: then without the
+    // dates, then the bare values.
+    let forms = [
+        vec![
+            Span::raw(" "),
+            Span::styled(format!("week {}", h.week_number()), look.accent()),
+            sep(),
+            Span::raw(week_span(h.week())),
+            sep(),
+            Span::styled("group: ", look.muted()),
+            Span::raw(h.group().label()),
+            sep(),
+            Span::styled("sort: ", look.muted()),
+            Span::raw(h.sort().label()),
+        ],
+        vec![
+            Span::raw(" "),
+            Span::styled(format!("week {}", h.week_number()), look.accent()),
+            sep(),
+            Span::styled("group: ", look.muted()),
+            Span::raw(h.group().label()),
+            sep(),
+            Span::styled("sort: ", look.muted()),
+            Span::raw(h.sort().label()),
+        ],
+        vec![
+            Span::raw(" "),
+            Span::styled(format!("wk {}", h.week_number()), look.accent()),
+            sep(),
+            Span::raw(h.group().label()),
+            sep(),
+            Span::raw(h.sort().label()),
+        ],
     ];
     let chips = h.chips();
     let mut right = Vec::new();
@@ -55,6 +80,13 @@ pub(crate) fn status(portal: &Portal, look: &Look, iw: usize) -> Spans {
         right.push(Span::styled("X", look.accent()));
         right.push(Span::styled(" clear ", look.muted()));
     }
+    // The clear key, and an ellipsis for chips that do not fit, need this much.
+    let least = if right.is_empty() { 0 } else { 10 };
+    let left = forms
+        .iter()
+        .find(|l| width(l) + least < iw)
+        .unwrap_or(&forms[2])
+        .clone();
     // Chips that do not fit drop from the left: the clear key stays visible.
     while width(&left) + width(&right) + 1 > iw && right.len() > 2 {
         right.drain(..2);
@@ -63,6 +95,23 @@ pub(crate) fn status(portal: &Portal, look: &Look, iw: usize) -> Spans {
         }
     }
     spread(left, right, iw)
+}
+
+/// `11–17 Jan`, or `29 Dec – 4 Jan` across months.
+fn week_span(start: Date) -> String {
+    let end = start.add_days(6);
+    let month = |d: Date| tde_core::daterange::month_short(d.month());
+    if start.month() == end.month() {
+        format!("{}–{} {}", start.day(), end.day(), month(end))
+    } else {
+        format!(
+            "{} {} – {} {}",
+            start.day(),
+            month(start),
+            end.day(),
+            month(end)
+        )
+    }
 }
 
 /// The week strip: day names, then a bar per day with the selection bracketed.
@@ -97,7 +146,9 @@ fn strip(portal: &Portal, look: &Look, iw: usize) -> (Vec<Spans>, Vec<(usize, us
         bars.push(Span::raw(" "));
         hits.push((x, 4, Hit::Day(d.date)));
     }
-    let what = match h.day() {
+    let map = portal.keymap();
+    let clear = map.hint(crate::keys::Context::History, crate::keys::Action::ClearDay);
+    let mut what = match h.day() {
         Some(day) => {
             let n = days.iter().find(|d| d.date == day).map_or(0, |d| d.count);
             vec![
@@ -110,44 +161,19 @@ fn strip(portal: &Portal, look: &Look, iw: usize) -> (Vec<Spans>, Vec<(usize, us
         }
         None => {
             let n: usize = days.iter().map(|d| d.count).sum();
-            vec![Span::styled(
-                format!("{n} this week · 0 all days"),
-                look.muted(),
-            )]
+            vec![Span::styled(format!("{n} this week"), look.muted())]
         }
     };
+    // The key back to every day, as a hint in the keymap's own spelling.
+    if let (Some(_), Some(k)) = (h.day(), clear) {
+        what.push(Span::raw("   "));
+        what.push(Span::styled(k, look.muted()));
+        what.push(Span::raw(" all days"));
+    }
     let mut bars_line = bars;
     bars_line.push(Span::raw("  "));
     bars_line.extend(what);
-    let map = portal.keymap();
-    let key = |a| map.hint(crate::keys::Context::History, a);
-    let mut keys = Vec::new();
-    for (a, b, what) in [
-        (
-            crate::keys::Action::PrevDay,
-            crate::keys::Action::NextDay,
-            "day",
-        ),
-        (
-            crate::keys::Action::PrevWeek,
-            crate::keys::Action::NextWeek,
-            "week",
-        ),
-    ] {
-        if let (Some(a), Some(b)) = (key(a), key(b)) {
-            keys.push(Span::styled(format!("{a} {b}"), look.muted()));
-            keys.push(Span::raw(format!(" {what}  ")));
-        }
-    }
-    if let Some(k) = key(crate::keys::Action::PickDate) {
-        keys.push(Span::styled(k, look.muted()));
-        keys.push(Span::raw(" date "));
-    }
-    let bars_line = if width(&bars_line) + width(&keys) < iw {
-        spread(bars_line, keys, iw)
-    } else {
-        bars_line
-    };
+    let bars_line = fit(bars_line, iw);
     (vec![names, bars_line], hits)
 }
 
@@ -228,7 +254,7 @@ fn header(label: &str, count: usize, look: &Look, iw: usize) -> Spans {
     let mut l = vec![
         Span::styled("─ ", look.muted()),
         Span::styled(label.to_owned(), Style::new().add_modifier(Modifier::BOLD)),
-        Span::styled(format!(" {count} "), look.muted()),
+        Span::styled(format!(" · {count} "), look.muted()),
     ];
     let fill = iw.saturating_sub(width(&l));
     l.push(Span::styled("─".repeat(fill), look.muted()));
@@ -271,11 +297,16 @@ fn row(portal: &Portal, e: &Entry, sel: Sel, look: &Look, iw: usize) -> Spans {
         Style::new()
     };
     left.push(Span::styled(e.name.clone(), name_style));
-    let when = e.changed_at.map(|t| h.when(t)).unwrap_or_default();
+    // The time the row is grouped and sorted by: its start under sort by start.
+    let at = if h.sort() == Sort::Started {
+        meta.and_then(|m| m.started_at).or(e.changed_at)
+    } else {
+        e.changed_at
+    };
+    let when = at.map_or_else(|| "—".to_owned(), |t| h.when(t));
     let msgs = meta
         .and_then(|m| m.messages)
-        .map(|n| n.to_string())
-        .unwrap_or_default();
+        .map_or_else(|| "—".to_owned(), |n| n.to_string());
     let when_w = if h.group() == Grouping::Day { 5 } else { 10 };
     let right = vec![
         Span::styled(pad_left(&when, when_w), look.muted()),
@@ -419,7 +450,16 @@ pub(crate) fn preview(portal: &Portal, look: &Look, w: usize, rows: usize) -> Pa
 
 #[cfg(test)]
 mod tests {
-    use super::wrap;
+    use super::{week_span, wrap};
+    use tde_core::daterange::Date;
+
+    #[test]
+    fn week_spans_name_one_month_or_two() {
+        let d = |m, day| Date::new(2027, m, day).expect("date");
+        assert_eq!(week_span(d(1, 11)), "11–17 Jan");
+        let dec = Date::new(2026, 12, 29).expect("date");
+        assert_eq!(week_span(dec), "29 Dec – 4 Jan");
+    }
 
     #[test]
     fn wrap_breaks_on_spaces() {

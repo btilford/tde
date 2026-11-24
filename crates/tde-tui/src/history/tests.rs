@@ -322,3 +322,105 @@ fn a_large_history_is_served_from_memory_and_stays_quick() {
     let total: usize = p.history().groups().iter().map(|g| g.count).sum();
     assert_eq!(total, 1202);
 }
+
+#[test]
+fn clicks_and_the_wheel_never_reach_past_the_open_date_picker() {
+    let mut p = portal();
+    let _ = draw(&mut p, 120, 32);
+    let cursor = p.cursor();
+    keys(&mut p, "d");
+    let _ = draw(&mut p, 120, 32);
+    // Inside the picker, on the tab bar and on a row: nothing acts behind it.
+    for (x, y) in [(60, 20), (10, 1), (5, 12), (100, 25)] {
+        assert_eq!(p.click(x, y, true), Outcome::Continue, "({x},{y})");
+        assert_eq!(p.click(x, y, false), Outcome::Continue, "({x},{y})");
+    }
+    p.wheel(true);
+    assert!(p.picker().is_some(), "the picker is still open");
+    assert_eq!((p.mode(), p.cursor()), (Mode::History, cursor));
+    p.handle(Key::Esc);
+    let screen = draw(&mut p, 120, 32);
+    // Closed, rows take clicks again: a double click on the first row resumes it.
+    let name = p.row_at(0).expect("row").name.clone();
+    let y = screen
+        .lines()
+        .position(|l| l.contains(&name))
+        .expect("first row drawn");
+    assert!(matches!(
+        p.click(10, u16::try_from(y).expect("small"), true),
+        Outcome::Run(Request::Switch(_))
+    ));
+}
+
+#[test]
+fn filter_command_takes_several_pairs_and_refuses_bad_ones() {
+    let mut p = portal();
+    command(&mut p, "filter agent=cl,op messages=20+");
+    let chips: Vec<String> = p.history().chips().into_iter().map(|c| c.text).collect();
+    assert_eq!(chips, ["agent:cl,op", "msgs:20+"]);
+    assert!(
+        p.visible()
+            .any(|e| e.program.as_deref() == Some("opencode"))
+    );
+    assert!((0..p.shown()).all(|i| {
+        let e = p.row_at(i).expect("row");
+        matches!(e.program.as_deref(), Some("claude" | "opencode"))
+            && p.conversation(e).and_then(|m| m.messages).unwrap_or(0) >= 20
+    }));
+    command(&mut p, "filter agent=codex");
+    assert!(
+        p.flash().is_some_and(|f| f.contains("no agent")),
+        "{:?}",
+        p.flash()
+    );
+    assert_eq!(p.history().chips().len(), 2, "unchanged after an error");
+}
+
+#[test]
+fn hermes_telegram_conversations_filter_by_channel() {
+    let mut p = portal();
+    command(&mut p, "filter channel=telegram");
+    assert!(p.shown() > 0, "the demo data has Telegram sessions");
+    assert!(p.visible().all(|e| e.program.as_deref() == Some("hermes")));
+}
+
+#[test]
+fn sorted_by_start_rows_show_their_start_time() {
+    let mut p = portal();
+    keys(&mut p, "s");
+    let screen = draw(&mut p, 120, 32);
+    let e = p.row_at(p.cursor()).expect("row").clone();
+    let started = p
+        .conversation(&e)
+        .and_then(|m| m.started_at)
+        .expect("start");
+    let clock = p.history().local(started).clock();
+    let line = screen
+        .lines()
+        .find(|l| l.contains(&e.name))
+        .unwrap_or_else(|| panic!("no row {}\n{screen}", e.name));
+    assert!(line.contains(&clock), "{line} should show {clock}");
+}
+
+#[test]
+fn the_window_follows_the_day_until_another_range_is_picked() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let config = history_config("window: 1d\n");
+    let clock = Rc::new(Cell::new(FAKE_NOW));
+    let read = Rc::clone(&clock);
+    let mut p = portal_with(48, &config).with_clock(move || read.get());
+    assert_eq!(p.history().chips()[0].text, "date:Fri 15 Jan");
+    clock.set(FAKE_NOW + 86_400);
+    assert!(p.tick());
+    assert_eq!(p.history().chips()[0].text, "date:Sat 16 Jan");
+    keys(&mut p, "dj");
+    p.handle(Key::Enter);
+    clock.set(FAKE_NOW + 2 * 86_400);
+    assert!(p.tick());
+    assert_eq!(
+        p.history().chips()[0].text,
+        "date:Fri 15 Jan",
+        "a picked range stays"
+    );
+}

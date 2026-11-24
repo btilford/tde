@@ -107,13 +107,8 @@ impl Zone for TzZone {
         }
         let i = self.transitions.partition_point(|(t, _)| *t <= utc);
         let ty = match i {
-            // Before the first transition: the first standard type (RFC 8536 3.2).
-            0 => self
-                .types
-                .iter()
-                .find(|t| !t.dst)
-                .or(self.types.first())
-                .copied(),
+            // Before the first transition: local time type 0 (RFC 8536 section 3.2).
+            0 => self.types.first().copied(),
             i => self.types.get(self.transitions[i - 1].1).copied(),
         };
         ty.map_or(0, |t| t.offset)
@@ -661,7 +656,7 @@ mod tests {
     }
 
     #[test]
-    fn before_the_first_transition_is_standard_time() {
+    fn before_the_first_transition_is_type_0() {
         let z = north();
         assert_eq!(z.offset_at(utc(1990, 7, 1, 0, 0)), -5 * 3600);
     }

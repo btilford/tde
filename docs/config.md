@@ -151,6 +151,18 @@ as separate arguments, never through a shell.
 built-in `history` view is on `H`), running `tde portal --view <name>`, so your
 dotfiles hold them; tde never writes those files. A view of your own named `history`
 replaces the built-in, key and all.
+
+> **`H` after the prefix.** Since the History view, `tde keys export` prints a bind for
+> `prefix H` (`ctrl+b>shift+h` for Rex) for everyone. tmux does not bind `H` itself,
+> but many configs use `prefix H` (with `J`, `K`, `L`) to resize panes, and a bind
+> loaded later wins. To keep yours, give the view another key or none:
+>
+> ```yaml
+> views:
+>   history: {mode: history, layout: single, start: normal, bookmarks_pane: hide}  # no key
+>   # or: history: {mode: history, start: normal, key: M-h}
+> ```
+
 A key used twice (in `keys.launch` and a view, or by two views) is refused, because a
 second bind would silently replace the first.
 
@@ -216,13 +228,21 @@ Bookmarks, `H` from normal mode in the portal, or `tde portal --view history`.
 - **Sort**, `s` cycles: last activity, start, name.
 - **Filters**: `A` and `P` keep the agent or project of the row under the cursor
   (again to stop); `d` opens the date picker; `F` opens the filter bar, and
-  `:filter key=value` sets one key. The keys are `agent` (`claude` or `cl`),
-  `project`, `model` (any model containing the text), `channel`, `messages`
-  (`10+`, `>=10`, `<5`, `10..50`) and `date` (picker text: `7d`, `last week`,
-  `since mon`). An empty value clears the key. Active filters show as chips;
-  `X` clears them all and the day.
+  `:filter key=value ...` sets the keys it names and keeps the others
+  (`:filter agent=cl,op messages=20+`). The keys are `agent` (`claude`, `hermes`,
+  `opencode`, `pi`, or `cl`, `he`, `op`, `pi`), `project`, `model` (any model
+  containing the text), `channel`, `messages` (`10+`, `>=10`, `<5`, `10..50`) and
+  `date` (picker text: `7d`, `last week`, `since mon`). Pairs are separated by
+  spaces and values of one key by commas; an empty value clears the key, and an
+  unknown agent or a value holding `=`, `<` or `>` is an error. Active filters show
+  as chips; `X` clears them all and the day.
+- **Which time:** the list groups, the strip counts, the rows show and the date
+  filter tests the last activity, or the start when sorted by start (`s`).
 - **Preview** beside the list at 100 columns and wider: agent, model, project, start,
   message count, channel, then the last messages. Enter resumes the conversation.
+- `history.window` follows the clock: `7d` in a portal left open past midnight is
+  the seven days ending on the new day, until you pick another range.
+- The fzf preset also opens History on `C-r`.
 
 Days are local: tde reads the zone from the system tz database (`$TZ`, else
 `/etc/localtime`), so a day is midnight to midnight on DST days too. Without one
