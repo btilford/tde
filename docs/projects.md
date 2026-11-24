@@ -1,0 +1,111 @@
+# Projects
+
+Projects and directories appear in the portal without new setup. Four sources feed one
+set, and one directory is one project however many sources name it.
+
+| Source | What it gives | Config |
+| --- | --- | --- |
+| `projects.entries` | Named directories, with an optional startup command | `entries` |
+| sesh | The sessions of your sesh config, read in place | `sesh`, `sesh_path` |
+| Roots | Every git or jj repo under a directory, to a depth | `roots`, `depth`, `ignore` |
+| zoxide | The directories you visit, and their scores | `zoxide` |
+
+A directory takes its name from the first source in that order. Later sources only add
+what it lacks, and zoxide adds its score.
+
+```yaml
+projects:
+  roots: [~/src, ~/work]
+  depth: 3                 # levels below a root; 1 is its children (default 3, at most 8)
+  ignore: [archive, "*-old"]   # names; a leading or trailing * matches the other end
+  zoxide: true             # default
+  sesh: true               # default
+  entries:
+    - name: notes
+      path: ~/notes
+      startup_command: nvim .
+```
+
+## Roots
+
+A root is scanned for directories that hold `.git` (a directory, or the file a linked
+worktree has) or `.jj`. A repo is a project and is not searched inside, so a repo's
+vendored checkouts do not appear. The scan never enters hidden directories,
+`node_modules`, `target`, or a name in `ignore`, and never follows a symbolic link. A root
+that cannot be read is a warning; the rest still loads.
+
+A repo with a git remote is the project for that remote (decision 5), so two clones of it
+are one project with two checkouts. Any other directory is a project keyed by its path on
+this host.
+
+## zoxide
+
+`zoxide query --list --score` supplies directories and scores. The top 100 are used,
+shallowest first. A directory inside a project counts for that project, where a project
+is a repo, a config entry, a sesh session or a repo the roots scan found. A directory
+only zoxide knows is a project of its own, but it never takes in what is under it: a repo
+below it is still a project. `$HOME` itself is skipped. zoxide's scores seed frecency
+(below) and are never written anywhere. Without zoxide installed the source is skipped
+quietly.
+
+## sesh
+
+tde reads `sesh.toml` in place (`$XDG_CONFIG_HOME/sesh/sesh.toml` unless `sesh_path` says
+otherwise) and **never writes it**: it usually lives in dotfiles behind a symbolic link.
+From each `[[session]]` it takes `name`, `path` and `startup_command`; a session without a
+`startup_command` gets `[default_session]`'s. A session's name is the project's name, so
+the session sesh would start and the one tde starts are the same. Everything else in the
+file, `import` included, is ignored.
+
+`tde import sesh [--path PATH]` prints the sessions as `projects.entries` YAML for you to
+paste into the config. tde never writes the config either.
+
+## `startup_command`
+
+A project's `startup_command` is typed into the first pane of a session **when tde
+creates it**, the way sesh does, so the shell is still there when it ends. Switching to a
+session that exists runs nothing. It goes through the multiplexer's own "send text"
+action, and the text is one argument that no multiplexer reads as a command. Checked
+against a real tmux server; Rex and zellij are covered by fixtures only.
+
+## Preview
+
+With 100 or more columns and the cursor on a project, the pane beside the results shows
+the project: its branch, how far ahead of and behind its upstream it is, how many files
+have changes, then the first lines of its README.
+
+```text
+main · ↑2 ↓0 · 3 changed
+
+# api
+
+Does a thing.
+```
+
+Previews are read-only. git runs with `--no-optional-locks`. jj runs with
+`--ignore-working-copy`, so it never snapshots the repo: its changed count is as of the
+last jj command run there, and it has no ahead or behind. A colocated repo (`.jj` and
+`.git`) is shown through jj, and through git if jj does not answer.
+
+A preview never holds up the portal. It is read on a worker thread, at most three at a
+time, while the pane says "Loading…". Each `git` or `jj` call gets 2 seconds before it is
+killed with everything it started. The README is read only if it is a regular file (links
+followed), and only its first 64 KiB. A preview not read within 5 seconds, a stalled
+network mount say, shows as too slow and frees its slot, so the next row still loads. A
+preview is read once per directory while the portal is open.
+
+## Frecency
+
+The portal ranks what you open often and lately (decision 26). The history is one file,
+`frecency.json` in the state directory (`$TDE_STATE_DIR`, else `$XDG_STATE_HOME/tde`, else
+`~/.local/state/tde`). The portal loads it at start and records a visit for each row it
+opens (`Enter`, a bookmark jump, a new session, `--multi` output); a switch that fails is
+not a visit. Several portals can be open at once: each visit takes a lock, re-reads the
+file and merges, so none overwrites another. The file keeps the 2000 most recently opened
+rows.
+
+zoxide's score for a project is added to its own history, scaled so the best directory is
+worth 0.2: less than a visit a week old (0.25). zoxide orders the rows you have never opened
+here, and any visit outranks it. A file that cannot be parsed is
+left alone: the portal says so, ranks from zoxide and memory, and does not save visits
+until you fix or remove it.

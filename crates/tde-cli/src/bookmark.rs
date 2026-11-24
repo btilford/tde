@@ -66,7 +66,7 @@ pub fn run(cmd: &BookmarkCommand, config: &Config) -> Result<ExitCode> {
 
 /// `tde jump <letter>`: switch to the bookmark on `letter` without opening the portal,
 /// for `prefix '`.
-pub fn jump(config: &Config, args: &JumpArgs) -> Result<ExitCode> {
+pub fn jump(config: &Config, config_path: &std::path::Path, args: &JumpArgs) -> Result<ExitCode> {
     let c = args.letter;
     if !is_mark(c) {
         anyhow::bail!("'{c} is not a letter: marks are a-z and A-Z");
@@ -87,12 +87,22 @@ pub fn jump(config: &Config, args: &JumpArgs) -> Result<ExitCode> {
     }
     let mut env = tde_adapters::mux::Env::from_process();
     env.tmux_client.clone_from(&args.client);
-    let crate::Local { items, mux, .. } =
+    let crate::Local { mut items, mux, .. } =
         crate::local_in(config, env, &mut |w| eprintln!("tde: {w}"))?;
+    // Projects are scanned only when a bookmark points at one: a jump should not
+    // walk the roots for a bookmark on a session.
+    let startups = if marks.all().iter().any(|m| m.target.starts_with("project:")) {
+        crate::project::add(config, config_path, &mut items, &mut |w| {
+            eprintln!("tde: {w}");
+        })?
+        .startups
+    } else {
+        tde_adapters::mux::Startups::new()
+    };
     let mut bridge = mux.map(|m| {
         let cwd =
             std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
-        tde_adapters::mux::MuxBridge::new(m, &items, cwd)
+        tde_adapters::mux::MuxBridge::new(m, &items, cwd).with_startups(startups)
     });
     let mut none = NoMux;
     let mux: &mut dyn MuxActions = match bridge.as_mut() {

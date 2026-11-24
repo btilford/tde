@@ -15,6 +15,7 @@
 //!   metadata cache, and folding a running agent into its conversation.
 //! - [`fake::Fake`]: the mockup data, for tests, demos and the benchmark.
 //! - [`setup`]: `tde setup <agent>`, merging status hooks into agents' configs.
+//! - [`projects`]: repos under roots, zoxide, the sesh config, and the project preview.
 //! - [`tickets`]: ticket source commands and the sidebar's ticket source.
 
 pub mod conversations;
@@ -22,6 +23,7 @@ pub mod fake;
 pub mod git;
 pub mod host;
 pub mod mux;
+pub mod projects;
 pub mod runner;
 pub mod setup;
 pub mod tickets;
@@ -33,7 +35,7 @@ use tde_core::{Item, ItemId};
 pub use fake::{Fake, FakeWork};
 pub use host::LocalHost;
 pub use mux::{Mux, NewSession};
-pub use runner::{CommandOutput, FixtureRunner, Runner, SystemRunner};
+pub use runner::{BoundedRunner, CommandOutput, DirEntry, FixtureRunner, Runner, SystemRunner};
 
 /// A source of items.
 pub trait Adapter {

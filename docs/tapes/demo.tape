@@ -233,3 +233,26 @@ Sleep 2s
 Type "clear"
 Enter
 Sleep 300ms
+
+## Projects: roots, zoxide and sesh, with a preview and a frecency that is kept (tde-project-sources)
+Type "tde portal --fake"
+Sleep 500ms
+Enter
+Sleep 2s
+Escape
+Sleep 300ms
+Type "]]]"
+Sleep 800ms
+Type "j"
+Sleep 2.5s
+Type "j"
+Sleep 2.5s
+Type "q"
+Sleep 500ms
+Type "tde import sesh --path examples/sesh/sesh.toml"
+Sleep 500ms
+Enter
+Sleep 3s
+Type "clear"
+Enter
+Sleep 300ms

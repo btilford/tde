@@ -43,3 +43,9 @@ Shot portal-view-bookmarks
 
 @scene no-bookmarks sizes=120 args=--no-bookmarks
 Shot portal-no-bookmarks
+
+@scene project-preview sizes=180,120
+Escape
+Type "]]]"
+Type "j"
+Shot portal-project-preview

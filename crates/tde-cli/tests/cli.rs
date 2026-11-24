@@ -44,6 +44,12 @@ fn bin() -> Command {
     });
     cmd.env("HOME", home);
     cmd.env("XDG_DATA_HOME", home.join(".local").join("share"));
+    // Project sources read the sesh config and zoxide's database: never the user's.
+    cmd.env("XDG_CONFIG_HOME", home.join(".config"));
+    cmd.env(
+        "_ZO_DATA_DIR",
+        home.join(".local").join("share").join("zoxide"),
+    );
     cmd
 }
 
@@ -2880,4 +2886,270 @@ fn a_bookmark_made_in_the_portal_lands_in_the_state_file_and_is_never_the_config
     let text = fs::read_to_string(&file).expect("the portal wrote the state file");
     assert!(text.contains("key: q"), "{text}");
     assert!(!dir.join("config").join("tde").join("config.yaml").exists());
+}
+
+// Project sources: roots, zoxide, sesh and frecency (story tde-project-sources).
+
+/// A git repo with one commit, in `dir`.
+fn git_repo(dir: &std::path::Path) {
+    fs::create_dir_all(dir).expect("repo dir");
+    let ok = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["init", "-q", "-b", "main"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .status()
+        .expect("git init")
+        .success();
+    assert!(ok, "git init");
+}
+
+/// A `zoxide` that prints these `score path` lines, first on `PATH`.
+#[cfg(unix)]
+fn fake_zoxide(dir: &std::path::Path, lines: &[(f64, &std::path::Path)]) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).expect("bin dir");
+    let body: String = lines
+        .iter()
+        .map(|(s, p)| format!("{s:>6.1} {}\n", p.display()))
+        .collect();
+    let script = format!(
+        "#!/bin/sh\n[ \"$1 $2 $3\" = \"query --list --score\" ] || exit 2\ncat <<'EOF'\n{body}EOF\n"
+    );
+    let path = bin.join("zoxide");
+    fs::write(&path, script).expect("write zoxide");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn snapshot_finds_repos_under_roots_and_directories_from_zoxide_and_sesh() {
+    let dir = scratch("projects-snapshot");
+    let src = dir.join("src");
+    git_repo(&src.join("alpha"));
+    git_repo(&src.join("group").join("beta"));
+    git_repo(&src.join("node_modules").join("skipped"));
+    fs::create_dir_all(dir.join("notes")).expect("notes");
+    fs::create_dir_all(dir.join("scratch")).expect("scratch");
+    let path = fake_zoxide(
+        &dir,
+        &[(40.0, &dir.join("notes")), (3.0, &src.join("alpha"))],
+    );
+    fs::write(
+        dir.join("sesh.toml"),
+        format!(
+            "[[session]]\nname = \"scratchpad\"\npath = \"{}\"\nstartup_command = \"ls\"\n",
+            dir.join("scratch").display()
+        ),
+    )
+    .expect("sesh");
+    let cfg = dir.join("config.yaml");
+    fs::write(
+        &cfg,
+        format!(
+            "projects:\n  roots: [\"{}\"]\n  sesh_path: \"{}\"\n",
+            src.display(),
+            dir.join("sesh.toml").display()
+        ),
+    )
+    .expect("config");
+    let o = bin()
+        .env("TDE_CONFIG", &cfg)
+        .env("PATH", path)
+        .env("TDE_STATE_DIR", dir.join("state"))
+        .args(["snapshot"])
+        .output()
+        .expect("run tde");
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    let projects: Vec<&str> = out.lines().filter(|l| l.starts_with("project ")).collect();
+    let has = |name: &str| projects.iter().any(|l| l.contains(&format!(" {name} ")));
+    for name in ["alpha", "beta", "notes", "scratchpad"] {
+        assert!(has(name), "{name} missing:\n{out}");
+    }
+    assert!(
+        !out.contains("skipped"),
+        "node_modules is not entered:\n{out}"
+    );
+    assert_eq!(projects.len(), 4, "{out}");
+    // Nothing was written to the sesh config.
+    assert!(
+        fs::read_to_string(dir.join("sesh.toml"))
+            .expect("sesh")
+            .contains("scratchpad")
+    );
+}
+
+#[test]
+fn a_bad_roots_entry_or_depth_is_refused_with_the_field_named() {
+    let dir = scratch("projects-bad-config");
+    let cfg = dir.join("config.yaml");
+    fs::write(&cfg, "projects:\n  depth: 99\n").expect("config");
+    let o = bin()
+        .env("TDE_CONFIG", &cfg)
+        .args(["config", "check"])
+        .output()
+        .expect("run tde");
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("projects.depth"), "{}", stderr(&o));
+}
+
+#[test]
+fn import_sesh_prints_config_yaml_and_never_writes_the_sesh_file() {
+    let dir = scratch("projects-import-sesh");
+    let sesh = dir.join("sesh.toml");
+    let text = "[default_session]\nstartup_command = \"ls\"\n\n[[session]]\nname = \"api\"\npath = \"~/src/api\"\nstartup_command = \"nvim .\"\n\n[[session]]\nname = \"notes\"\npath = \"/path/to/notes\"\n";
+    fs::write(&sesh, text).expect("sesh");
+    let before = fs::metadata(&sesh)
+        .and_then(|m| m.modified())
+        .expect("mtime");
+    let o = bin()
+        .env_remove("TDE_CONFIG")
+        .args(["import", "sesh", "--path"])
+        .arg(&sesh)
+        .output()
+        .expect("run tde");
+    assert!(o.status.success(), "{}", stderr(&o));
+    let yaml = stdout(&o);
+    assert!(yaml.starts_with("projects:\n  entries:\n"), "{yaml}");
+    assert!(
+        yaml.contains("name: api") && yaml.contains("startup_command: nvim ."),
+        "{yaml}"
+    );
+    assert!(yaml.contains("name: notes"), "{yaml}");
+    assert_eq!(
+        yaml.matches("startup_command: ls").count(),
+        1,
+        "the default fills in: {yaml}"
+    );
+    assert_eq!(fs::read_to_string(&sesh).expect("sesh"), text);
+    assert_eq!(
+        fs::metadata(&sesh)
+            .and_then(|m| m.modified())
+            .expect("mtime"),
+        before
+    );
+    // What it printed is what the config accepts.
+    let cfg = dir.join("config.yaml");
+    fs::write(&cfg, &yaml).expect("config");
+    let o = bin()
+        .env("TDE_CONFIG", &cfg)
+        .args(["config", "check"])
+        .output()
+        .expect("run tde");
+    assert!(o.status.success(), "{}", stderr(&o));
+}
+
+#[test]
+fn import_sesh_without_a_file_says_so() {
+    let dir = scratch("projects-import-missing");
+    let o = bin()
+        .env_remove("TDE_CONFIG")
+        .args(["import", "sesh", "--path"])
+        .arg(dir.join("none.toml"))
+        .output()
+        .expect("run tde");
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("no such file"), "{}", stderr(&o));
+}
+
+/// `tde portal --multi` in a private tmux window, state under `dir`, with the
+/// projects config at `cfg`.
+#[cfg(unix)]
+fn projects_portal_cmd(dir: &std::path::Path, cfg: &std::path::Path, path: &str) -> String {
+    let home = dir.display();
+    format!(
+        "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
+         XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={} PATH={path} \
+         {} portal --multi; echo CLOSED; sleep 30",
+        cfg.display(),
+        env!("CARGO_BIN_EXE_tde")
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn opening_a_project_is_remembered_and_ranks_it_first_next_time() {
+    let dir = scratch("projects-frecency");
+    let src = dir.join("src");
+    git_repo(&src.join("alpha"));
+    git_repo(&src.join("beta"));
+    let cfg = dir.join("config.yaml");
+    fs::write(
+        &cfg,
+        format!(
+            "projects:\n  roots: [\"{}\"]\n  zoxide: false\n  sesh: false\n",
+            src.display()
+        ),
+    )
+    .expect("config");
+    let path = std::env::var("PATH").unwrap_or_default();
+
+    // First run: nothing is known, so alpha leads. Open beta.
+    let Some(t) = PrivateTmux::start_sized("fre1", &projects_portal_cmd(&dir, &cfg, &path), 130)
+    else {
+        return;
+    };
+    let screen = t.wait_for("%0", "beta");
+    let line = |s: &str, n: &str| s.lines().position(|l| l.contains(n)).expect(n);
+    assert!(line(&screen, "alpha") < line(&screen, "beta"), "{screen}");
+    t.tmux(&["send-keys", "-t", "%0", "-l", "beta"]);
+    t.tmux(&["send-keys", "-t", "%0", "Enter"]);
+    t.wait_for("%0", "CLOSED");
+    drop(t);
+    let file = dir.join("state").join("frecency.json");
+    let text = fs::read_to_string(&file).expect("the portal wrote frecency.json");
+    assert!(text.contains("beta") && !text.contains("alpha"), "{text}");
+    assert!(text.contains("\"count\": 1"), "{text}");
+
+    // Second run loads the file: beta now leads.
+    let Some(t) = PrivateTmux::start_sized("fre2", &projects_portal_cmd(&dir, &cfg, &path), 130)
+    else {
+        return;
+    };
+    let screen = t.wait_for("%0", "alpha");
+    assert!(line(&screen, "beta") < line(&screen, "alpha"), "{screen}");
+}
+
+#[cfg(unix)]
+#[test]
+fn zoxide_scores_rank_directories_with_no_history_of_their_own() {
+    let dir = scratch("projects-zoxide-rank");
+    let src = dir.join("src");
+    git_repo(&src.join("alpha"));
+    git_repo(&src.join("beta"));
+    let path = fake_zoxide(
+        &dir,
+        &[(80.0, &src.join("beta")), (1.0, &src.join("alpha"))],
+    );
+    let cfg = dir.join("config.yaml");
+    fs::write(
+        &cfg,
+        format!(
+            "projects:\n  roots: [\"{}\"]\n  sesh: false\n",
+            src.display()
+        ),
+    )
+    .expect("config");
+    let Some(t) = PrivateTmux::start_sized("zrank", &projects_portal_cmd(&dir, &cfg, &path), 130)
+    else {
+        return;
+    };
+    let screen = t.wait_for("%0", "alpha");
+    let line = |n: &str| screen.lines().position(|l| l.contains(n)).expect(n);
+    assert!(
+        line("beta") < line("alpha"),
+        "zoxide's score feeds frecency:\n{screen}"
+    );
+    assert!(
+        !dir.join("state").join("frecency.json").exists(),
+        "zoxide's scores are read, never saved"
+    );
 }

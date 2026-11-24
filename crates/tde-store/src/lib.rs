@@ -16,9 +16,11 @@
 //! - [`todos`]: agents' todo lists folded into checks for the context sidebar.
 //! - [`rex`]: `rex events --json --all` lines (OSC 7501 program status), read before
 //!   hooks in Rex.
+//! - [`frecency`]: how often and how recently items were opened, `frecency.json`.
 //! - [`worktree`]: worktree records in the SQLite database `tde.db`.
 
 pub mod event;
+pub mod frecency;
 pub mod hermes;
 pub mod rex;
 pub mod signal;
@@ -27,6 +29,7 @@ pub mod todos;
 pub mod worktree;
 
 pub use event::{Event, EventLog, KEEP_DAYS, Panes, Source, StoreError, state_dir};
+pub use frecency::{FrecencyStore, Visit};
 pub use signal::{BlockKind, Signal};
 pub use status::{Phase, Status, Statuses};
 pub use todos::Todos;

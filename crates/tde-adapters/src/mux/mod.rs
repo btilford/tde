@@ -18,7 +18,7 @@ use tde_core::{EntityKind, HostId, ItemId, MuxKind, Profile};
 
 use crate::{Adapter, AdapterError, Runner};
 
-pub use bridge::{Launched, MuxBridge, shell_line};
+pub use bridge::{Launched, MuxBridge, Startups, shell_line};
 pub use place::Float;
 pub use rex::Rex;
 pub use tmux::Tmux;

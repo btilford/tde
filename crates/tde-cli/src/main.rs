@@ -7,12 +7,13 @@ mod bookmark;
 mod context;
 mod conversation;
 mod hook;
+mod project;
 mod setup;
 mod shell;
 mod ticket;
 mod worktree;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -21,6 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
+use project::{PersistedFrecency, PreviewSource};
 use tde_adapters::fake::{FAKE_NOW, mockup_visits};
 use tde_adapters::mux::{self, Env, MuxBridge};
 use tde_adapters::{Adapter, AdapterError, Fake, LocalHost, SystemRunner};
@@ -97,6 +99,10 @@ enum Command {
     /// ticket printed.
     #[command(subcommand)]
     Ticket(ticket::TicketCommand),
+    /// Print another tool's config as YAML for the tde config. tde never writes the
+    /// config.
+    #[command(subcommand)]
+    Import(project::ImportCommand),
 }
 
 #[derive(Debug, Args)]
@@ -411,7 +417,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Host => not_implemented("host"),
         Command::Bookmark(ref cmd) => bookmark::run(cmd, &Config::load_from(&config_path()?)?),
-        Command::Jump(ref args) => bookmark::jump(&Config::load_from(&config_path()?)?, args),
+        Command::Jump(ref args) => {
+            let path = config_path()?;
+            bookmark::jump(&Config::load_from(&path)?, &path, args)
+        }
         Command::Keys(ref args) => keys(&config_path()?, args),
         Command::Snapshot(ref args) => snapshot(&config_path()?, args),
         Command::Theme(ref args) => theme(&config_path()?, args),
@@ -438,6 +447,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             ticket::run(&ticket::TicketCommand::Schema, Path::new(""))
         }
         Command::Ticket(ref cmd) => ticket::run(cmd, &config_path()?),
+        Command::Import(ref cmd) => {
+            let path = config_path()?;
+            project::import(cmd, &Config::load_from(&path)?, &path)
+        }
         Command::Config(ConfigCommand::Check) => {
             let path = config_path()?;
             Config::load_from(&path)?;
@@ -505,16 +518,18 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         args.no_bookmarks,
     );
     let look = Look::new(Theme::from_config(&config.theme), config.icons);
-    // No project adapters yet: this machine reports itself and its multiplexer.
-    // Frecency lives in memory (no store yet).
-    let (items, current, live_mux, now, frecency, viewed) = if args.fake {
+    // This machine: its multiplexer's items, its saved conversations and its
+    // projects. Frecency is the file under the state directory plus zoxide's scores.
+    let (items, current, live_mux, now, frecency, viewed, startups, problems) = if args.fake {
         (
             Fake::mockup().snapshot()?,
             None,
             None,
             FAKE_NOW,
-            MemoryFrecency::from_visits(mockup_visits()),
+            PersistedFrecency::in_memory(MemoryFrecency::from_visits(mockup_visits())),
             HashSet::new(),
+            HashMap::new(),
+            None,
         )
     } else {
         let Local {
@@ -523,14 +538,24 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
             mux,
         } = local(&config)?;
         conversation::add(&mut items, &mut |w| eprintln!("tde: {w}"));
+        let found = project::add(&config, config_path, &mut items, &mut |w| {
+            eprintln!("tde: {w}");
+        })?;
+        let (frecency, problems, warning) =
+            PersistedFrecency::load(&project::frecency_path()?, found.scores);
+        if let Some(w) = warning {
+            eprintln!("tde: {w}");
+        }
         let host = LocalHost::new(SystemRunner, Profile::Personal);
         (
             items,
             current,
             mux,
             unix_now(),
-            MemoryFrecency::new(),
+            frecency,
             viewed_agents(&host.host_id()?)?,
+            found.startups,
+            Some(problems),
         )
     };
     let filter = args
@@ -544,6 +569,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         MuxBridge::new(m, &items, cwd)
             .with_home(conversation::home())
             .with_current(current.clone())
+            .with_startups(startups)
             .on_launch(conversation::record_launch)
     });
     // Bookmarks: the sample data carries its own; on this machine they are the
@@ -573,6 +599,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     };
     let portal = Portal::new(Entries::build(&graph), now)
         .with_frecency(frecency)
+        .with_previews(PreviewSource::of(args.fake))
         .with_current(current)
         .with_viewed(viewed)
         .with_mode(tui_mode(view.mode))
@@ -591,6 +618,9 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         fake: args.fake,
     };
     let exit = tde_tui::run(portal, &look, mux, opts).context("portal")?;
+    for p in problems.iter().flat_map(project::Problems::take) {
+        eprintln!("tde: {p}");
+    }
     if let Some(targets) = exit.accepted {
         emit(&render_selection(&targets, args.json)?)?;
     }
@@ -946,13 +976,15 @@ fn snapshot(config_path: &Path, args: &SnapshotArgs) -> Result<ExitCode> {
         ))?;
         return Ok(ExitCode::SUCCESS);
     }
-    // No project adapters yet (story tde-project-sources): this machine reports
-    // itself and its multiplexer. Their profile becomes per-source config then.
     let items = if args.fake {
         Fake::mockup().snapshot()?
     } else {
-        let mut items = local(&Config::load_from(config_path)?)?.items;
+        let config = Config::load_from(config_path)?;
+        let mut items = local(&config)?.items;
         conversation::add(&mut items, &mut |w| eprintln!("tde: {w}"));
+        project::add(&config, config_path, &mut items, &mut |w| {
+            eprintln!("tde: {w}");
+        })?;
         items
     };
     let graph = Graph::build(items)?;

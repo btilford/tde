@@ -260,6 +260,10 @@ pub fn run(
                     f.set_cursor_position(Position::new(x, y));
                 }
             })?;
+            // A preview being read arrives with no key: look again soon.
+            if portal.preview_busy() && !event::poll(Duration::from_millis(60))? {
+                continue;
+            }
             let outcome = match event::read()? {
                 Event::Key(k) if k.kind == KeyEventKind::Press => portal.handle(decode(k)),
                 Event::Mouse(m) if opts.mouse => match m.kind {
@@ -294,6 +298,7 @@ pub fn run(
                         terminal.clear()?;
                     }
                     if done.close && done.result.is_ok() {
+                        portal.record_visits(&req, unix_now());
                         return Ok(Exit {
                             accepted: done.accepted,
                         });
@@ -305,6 +310,15 @@ pub fn run(
     })();
     stop(opts.mouse)?;
     result
+}
+
+/// Now, in seconds since the Unix epoch.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
 }
 
 /// What the context sidebar's loop reads on each tick: the focused pane, fresh

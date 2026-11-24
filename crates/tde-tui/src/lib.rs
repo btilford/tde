@@ -4,6 +4,7 @@
 //!
 //! - [`entry`]: rows built from the entity graph, one per session (decision 38).
 //! - [`mode`]: the tabs and their order (decision 20).
+//! - [`preview`]: the project preview, a VCS summary and the README head (decision 27).
 //! - [`rank`]: nucleo search, frecency and the ranking tiers (decision 26).
 //! - [`keys`]: keys, actions and the keymap with its presets (decisions 20, 23).
 //! - [`portal`]: the state, the keys and the actions menu (decisions 20, 32, 35).
@@ -20,6 +21,7 @@ pub mod fake_mux;
 pub mod keys;
 pub mod mode;
 pub mod portal;
+pub mod preview;
 pub mod rank;
 pub mod run;
 pub mod view;
@@ -31,6 +33,7 @@ pub use fake_mux::{NoMux, RecordingMux};
 pub use keys::{Action, Context, Key, KeyError, Keymap};
 pub use mode::Mode;
 pub use portal::{InputMode, Outcome, Portal, Request, RowStyle};
+pub use preview::{Previews, SamplePreviews};
 pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
 pub use run::{Exit, Feed, Options, run, run_context, terminal_cols};
 pub use view::{Look, render};

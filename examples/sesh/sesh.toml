@@ -1,0 +1,19 @@
+# A sample sesh config, for `tde import sesh --path examples/sesh/sesh.toml`. tde reads
+# a sesh.toml in place and never writes it; the sessions here are invented.
+
+[default_session]
+startup_command = "ls"
+
+[[session]]
+name = "api"
+path = "~/src/api"
+startup_command = "nvim ."
+
+[[session]]
+name = "notes"
+path = "/path/to/notes"
+
+[[session]]
+name = "dotfiles"
+path = "~/dotfiles"
+startup_command = "git status"

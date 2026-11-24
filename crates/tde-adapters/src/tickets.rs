@@ -105,7 +105,7 @@ pub fn program(source: &SourceConfig, config_path: &Path) -> PathBuf {
 /// Read `r` to its end on a thread: the first [`MAX_OUTPUT`] bytes, and whether there
 /// was more. The rest is read and dropped, so a source that prints too much is not
 /// stopped by a closed pipe (SIGPIPE) and reported as failed: it is too large.
-fn drain(r: Option<impl Read + Send + 'static>) -> thread::JoinHandle<(Vec<u8>, bool)> {
+pub(crate) fn drain(r: Option<impl Read + Send + 'static>) -> thread::JoinHandle<(Vec<u8>, bool)> {
     thread::spawn(move || {
         let mut buf = Vec::new();
         let mut more = false;
@@ -119,7 +119,7 @@ fn drain(r: Option<impl Read + Send + 'static>) -> thread::JoinHandle<(Vec<u8>, 
 
 /// Start `cmd` as the leader of a new process group (Unix), so a timeout can kill
 /// everything it started.
-fn spawn_grouped(cmd: &mut Command) -> io::Result<std::process::Child> {
+pub(crate) fn spawn_grouped(cmd: &mut Command) -> io::Result<std::process::Child> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -129,7 +129,7 @@ fn spawn_grouped(cmd: &mut Command) -> io::Result<std::process::Child> {
 }
 
 /// Kill `child` and, on Unix, its whole process group.
-fn kill_all(child: &mut std::process::Child) {
+pub(crate) fn kill_all(child: &mut std::process::Child) {
     #[cfg(unix)]
     if let Ok(pid) = i32::try_from(child.id()) {
         use nix::sys::signal::{Signal, killpg};
