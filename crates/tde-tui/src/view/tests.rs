@@ -156,19 +156,19 @@ fn opens_in_search_with_a_slash_prompt_and_a_mode_aware_line() {
 
 #[test]
 fn slim_rows_are_one_line_with_word_host_and_age() {
-    // Main board: `▌? λ api-refactor claude    blocked  homelab   2m`.
+    // Main board: `▌? λ api-refactor cl    blocked  homelab   2m`.
     let mut p = personal();
     p.preview = true;
     type_str(&mut p, "api");
     let s = draw(&mut p, 120, 24);
-    let (y, row) = line_with(&s, "? ◆ api-refactor claude");
+    let (y, row) = line_with(&s, "? ◆ api-refactor cl ");
     for want in ["blocked", "host-b", "2m"] {
         assert!(row.contains(want), "{want} not in {row}");
     }
     assert!(row.contains("r ?"), "bookmark key on the row: {row}");
     // The next line is another row, not a detail line.
-    assert!(!s[y + 1].contains("claude ·"), "{}", s[y + 1]);
-    let (_, done) = line_with(&s, "✓ ◆ api-docs-sync opencode");
+    assert!(!s[y + 1].contains("cl ·"), "{}", s[y + 1]);
+    let (_, done) = line_with(&s, "✓ ◆ api-docs-sync op ");
     assert!(done.contains("done") && done.contains("host-a") && done.contains("9m"));
     let (_, saved) = line_with(&s, "≡ api auth middleware");
     assert!(saved.contains("saved") && saved.contains("3d"));
@@ -176,18 +176,14 @@ fn slim_rows_are_one_line_with_word_host_and_age() {
 
 #[test]
 fn rich_rows_put_agent_host_and_state_on_a_second_line() {
-    // FinderPhone: `✓ λ api-docs-sync   9m` / `opencode · laptop · done`.
+    // FinderPhone: `✓ λ api-docs-sync   9m` / `op · laptop · done` (the agent's two-cell slot).
     let mut p = personal();
     type_str(&mut p, "api");
     let s = draw(&mut p, 50, 30);
     let (y, first) = line_with(&s, "✓ ◆ api-docs-sync");
     assert!(first.contains("9m"));
-    assert!(!first.contains("opencode"), "agent moves to line two");
-    assert!(
-        s[y + 1].contains("opencode · host-a · done"),
-        "{}",
-        s[y + 1]
-    );
+    assert!(!first.contains(" op "), "agent moves to line two");
+    assert!(s[y + 1].contains("op · host-a · done"), "{}", s[y + 1]);
     let (y, _) = line_with(&s, "· ❯ api-ios-build");
     assert!(
         s[y + 1].contains("session · host-d · cached"),
@@ -195,7 +191,7 @@ fn rich_rows_put_agent_host_and_state_on_a_second_line() {
         s[y + 1]
     );
     let (y, _) = line_with(&s, "? ◆ api-refactor");
-    assert!(s[y + 1].contains("claude · host-b · blocked"));
+    assert!(s[y + 1].contains("cl · host-b · blocked"));
     assert!(
         s[y + 2].contains("? Bash command: rm -rf dist/"),
         "{}",
@@ -239,10 +235,10 @@ fn more_agents_show_as_plus_n() {
     let mut p = Portal::new(entries, FAKE_NOW);
     p.preview = true;
     let s = draw(&mut p, 120, 24);
-    line_with(&s, "api-refactor claude +2");
+    line_with(&s, "api-refactor cl +2");
     p.preview = false;
     let s = draw(&mut p, 80, 24);
-    line_with(&s, "claude +2 · host-b · blocked");
+    line_with(&s, "cl +2 · host-b · blocked");
 }
 
 #[test]
@@ -628,7 +624,7 @@ fn the_cursor_row_lifts_dim_text_to_the_full_foreground() {
     let buf = draw_buf(&mut p, 120, 24);
     let s = lines(&buf);
     let (y, _) = line_with(&s, "▌");
-    let cell = cell_at(&buf, &s, y, "claude");
+    let cell = cell_at(&buf, &s, y, "cl ");
     assert!(!cell.modifier.contains(Modifier::DIM), "{cell:?}");
     // Off the cursor row the same kind of text is dim.
     let (y, _) = line_with(&s, "api-ios-build");
@@ -759,4 +755,68 @@ fn the_preview_needs_a_project_row_a_source_and_room() {
     on_project(&mut p);
     let screen = draw(&mut p, 80, 30);
     assert!(screen.iter().all(|l| !l.contains("PROJECT ·")));
+}
+
+fn draw_with(portal: &mut Portal, look: &Look, w: u16, h: u16) -> Buffer {
+    let mut t = Terminal::new(TestBackend::new(w, h)).expect("terminal");
+    t.draw(|f| {
+        let area = f.area();
+        render(portal, look, area, f.buffer_mut());
+    })
+    .expect("draw");
+    t.backend().buffer().clone()
+}
+
+/// The row of `needle` drawn with labels and with logos: the logo's two
+/// placeholder cells sit where the label was, and nothing after them moves.
+#[test]
+fn logos_take_the_labels_two_cells_and_columns_never_shift() {
+    use crate::graphics::{Slots, id_color, placeholder_cells};
+    let id = 0x0200_0011;
+    let text = Look::new(Theme::default(), IconSet::Unicode);
+    let logo = text
+        .clone()
+        .with_slots(Slots::new(vec![("claude".to_owned(), id)]));
+    for (preview, w) in [(true, 120), (false, 50)] {
+        let mut p = personal();
+        p.preview = preview;
+        type_str(&mut p, "api");
+        let a = draw_with(&mut p, &text, w, 30);
+        let b = draw_with(&mut p, &logo, w, 30);
+        let (sa, sb) = (lines(&a), lines(&b));
+        // Slim rows put the slot after the name; rich rows start line two with it.
+        let (y, at) = if preview {
+            let (y, l) = line_with(&sa, "api-refactor cl ");
+            (
+                y,
+                l.find("cl ").map(|b| l[..b].chars().count()).expect("cl"),
+            )
+        } else {
+            let (y, _) = line_with(&sa, "? ◆ api-refactor");
+            let l = &sa[y + 1];
+            (
+                y + 1,
+                l.find("cl ·").map(|b| l[..b].chars().count()).expect("cl"),
+            )
+        };
+        let (x, yy) = (u16::try_from(at).expect("x"), u16::try_from(y).expect("y"));
+        let cells = placeholder_cells(id);
+        for (i, want) in cells.iter().enumerate() {
+            let c = &b[(x + u16::try_from(i).expect("i"), yy)];
+            assert_eq!(c.symbol(), want, "cell {i} of the slot, preview={preview}");
+            assert_eq!(c.fg, id_color(id));
+        }
+        // Everything right of the slot is where it was.
+        let rest = |buf: &Buffer| -> String {
+            (x + 2..buf.area.width)
+                .map(|c| buf[(c, yy)].symbol())
+                .collect()
+        };
+        assert_eq!(rest(&a), rest(&b), "preview={preview}");
+        // Agents without a logo keep their label.
+        let (_, other) = line_with(&sb, "api-docs-sync");
+        if preview {
+            assert!(other.contains("api-docs-sync op "), "{other}");
+        }
+    }
 }

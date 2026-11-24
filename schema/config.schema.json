@@ -1,5 +1,62 @@
 {
   "$defs": {
+    "AgentConfig": {
+      "additionalProperties": false,
+      "description": "One agent's settings.",
+      "properties": {
+        "logo": {
+          "description": "A PNG or SVG to draw as this agent's logo, instead of the one found in its\ninstall (or where none is found). `~` is your home directory; a relative\npath is relative to the config file. tde never ships a logo.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "AgentIconMode": {
+      "description": "How agent types are drawn: `icons.agents`.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Draw logos when the terminal answers a kitty graphics query, else text.",
+          "type": "string"
+        },
+        {
+          "const": "image",
+          "description": "Draw logos without asking the terminal (where one is found).",
+          "type": "string"
+        },
+        {
+          "const": "text",
+          "description": "Always the short text label.",
+          "type": "string"
+        }
+      ]
+    },
+    "AgentsConfig": {
+      "additionalProperties": false,
+      "description": "The `agents` key: per-agent settings.",
+      "properties": {
+        "claude": {
+          "$ref": "#/$defs/AgentConfig",
+          "description": "Claude Code."
+        },
+        "hermes": {
+          "$ref": "#/$defs/AgentConfig",
+          "description": "Hermes."
+        },
+        "opencode": {
+          "$ref": "#/$defs/AgentConfig",
+          "description": "opencode."
+        },
+        "pi": {
+          "$ref": "#/$defs/AgentConfig",
+          "description": "pi."
+        }
+      },
+      "type": "object"
+    },
     "Attention": {
       "description": "How urgent a row is, most urgent first. The derived order is the sort order.",
       "oneOf": [
@@ -298,6 +355,34 @@
           "type": "string"
         }
       ]
+    },
+    "Icons": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/IconSet"
+        },
+        {
+          "$ref": "#/$defs/IconsMap"
+        }
+      ],
+      "description": "The glyph set alone (`nerd`, `unicode`, `ascii`), or a map: `set`, and `agents` (`auto`, `image` or `text`) for agent logos."
+    },
+    "IconsMap": {
+      "additionalProperties": false,
+      "description": "The map form of [`Icons`].",
+      "properties": {
+        "agents": {
+          "$ref": "#/$defs/AgentIconMode",
+          "default": "auto",
+          "description": "Agent logos: `auto` (default) draws each agent's logo with kitty graphics when\nthe terminal answers for them, `image` always tries, `text` never does."
+        },
+        "set": {
+          "$ref": "#/$defs/IconSet",
+          "default": "nerd",
+          "description": "Glyph set for entity kinds and states: `nerd` (default), `unicode` or `ascii`."
+        }
+      },
+      "type": "object"
     },
     "IdPattern": {
       "description": "A regex with a named id group, for example (?P<id>[A-Z]+-\\d+).",
@@ -973,6 +1058,11 @@
   "additionalProperties": false,
   "description": "The whole config file. Every key is optional.",
   "properties": {
+    "agents": {
+      "$ref": "#/$defs/AgentsConfig",
+      "default": {},
+      "description": "Per-agent settings: `agents.<name>.logo` points at a PNG or SVG to draw as\nthat agent's logo."
+    },
     "bookmarks": {
       "default": [],
       "description": "Bookmarks with fixed mark letters (decision 33). Read only to tde: bookmarks\nmade in the portal live in the per-machine state file, and\n`tde bookmark export` prints them as YAML for this list. A letter set here\nalways wins over an auto letter.",
@@ -995,9 +1085,9 @@
       "type": "array"
     },
     "icons": {
-      "$ref": "#/$defs/IconSet",
+      "$ref": "#/$defs/Icons",
       "default": "nerd",
-      "description": "Glyph set for entity kinds and states."
+      "description": "Glyph set for entity kinds and states (`icons: nerd`), or a map that also says\nhow agent types are drawn (`icons: {set: nerd, agents: auto}`)."
     },
     "keys": {
       "$ref": "#/$defs/KeysConfig",

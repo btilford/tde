@@ -4,6 +4,7 @@
 //! - [`layers`]: `config.d/` drop-ins, the merge rules and value origins (decision 56).
 //! - [`theme`]: semantic color tokens, palettes and the contrast lint (decisions 14, 39).
 //! - [`icons`]: glyphs for each entity kind and state in three sets (decision 39).
+//! - [`agents`]: the agents tde draws a logo or a two-cell label for.
 //! - [`kind`]: the entity kinds and states those glyphs and colors are keyed on.
 //! - [`mux`]: the multiplexer kinds (decision 12).
 //! - [`model`]: items, edges, project identity and the profile gate (decision 5,
@@ -17,6 +18,7 @@
 //! - [`work`]: work items for the context sidebar, behind a source trait (decision 43).
 
 pub mod actions;
+pub mod agents;
 pub mod bookmarks;
 pub mod config;
 pub mod icons;
@@ -35,9 +37,10 @@ pub mod work;
 pub mod worktree;
 
 pub use actions::{MuxActions, MuxError, MuxKey, Target};
+pub use agents::{AgentConfig, AgentsConfig};
 pub use bookmarks::{Assigned, BookmarkDef, Mark, MarkError, Marks, StateMark};
 pub use config::{Config, ConfigError};
-pub use icons::IconSet;
+pub use icons::{AgentIconMode, IconSet, Icons};
 pub use keys::{KeyPreset, KeysConfig, Mouse};
 pub use kind::{EntityKind, State};
 pub use lens::{Attention, GroupDef, Inputs, Lens, LensError, Lenses, View};

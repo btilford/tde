@@ -196,7 +196,8 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     let config = Config::load_from(config_path)?;
-    let look = Look::new(Theme::from_config(&config.theme), config.icons);
+    let look = Look::new(Theme::from_config(&config.theme), config.icons.set)
+        .with_logos(crate::logos::plan(&config, config_path, args.fake));
     let filter = args
         .profile
         .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));

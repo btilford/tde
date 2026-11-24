@@ -25,6 +25,7 @@ use tde_core::{BookmarksPane, Color, EntityKind, IconSet, State, Theme};
 use unicode_width::UnicodeWidthStr;
 
 use crate::entry::{Entry, HostStatus, RowKind};
+use crate::graphics::{Plan, Slots};
 use crate::keys::{Action, Context};
 use crate::mode::Mode;
 use crate::portal::{Hit, InputMode, MENU, Overlay, Portal, PromptKind, RowStyle};
@@ -62,12 +63,41 @@ pub fn tui_color(c: Color) -> TuiColor {
 pub struct Look {
     pub(crate) theme: Theme,
     pub(crate) icons: IconSet,
+    /// The agent logos uploaded this run; empty draws two-letter labels.
+    pub(crate) slots: Slots,
+    /// The logos to upload when the terminal starts, if any.
+    pub(crate) logos: Option<Plan>,
 }
 
 impl Look {
     /// Draw with this theme and glyph set.
     pub const fn new(theme: Theme, icons: IconSet) -> Self {
-        Self { theme, icons }
+        Self {
+            theme,
+            icons,
+            slots: Slots::EMPTY,
+            logos: None,
+        }
+    }
+
+    /// Draw agent logos where the terminal can: [`mod@crate::run`] decides and uploads
+    /// them once the terminal is in raw mode.
+    #[must_use]
+    pub fn with_logos(mut self, plan: Plan) -> Self {
+        self.logos = Some(plan);
+        self
+    }
+
+    /// Draw these uploaded logos (tests, and [`mod@crate::run`] after uploading).
+    #[must_use]
+    pub fn with_slots(mut self, slots: Slots) -> Self {
+        self.slots = slots;
+        self
+    }
+
+    /// An agent's two-cell slot: its logo, or its label in the muted style.
+    pub(crate) fn agent(&self, program: &str) -> Vec<Span<'static>> {
+        self.slots.spans(program, self.muted())
     }
 
     /// Foreground `c`. `dim` is the default foreground plus the dim attribute, so it
@@ -168,7 +198,9 @@ pub(crate) fn fit(spans: Vec<Span<'static>>, max: usize) -> Vec<Span<'static>> {
         let mut cut = String::new();
         for c in s.content.chars() {
             let cw = c.to_string().width();
-            if used + cw + 1 > max {
+            // A zero-width char (a combining mark, a placeholder's diacritic) stays
+            // with the char before it.
+            if cw > 0 && used + cw + 1 > max {
                 break;
             }
             used += cw;
@@ -1276,7 +1308,8 @@ fn slim(
 ) -> Vec<Span<'static>> {
     let mut left = lead(e, matches, sel, look);
     if let (RowKind::Session | RowKind::Agent, Some(p)) = (e.row, &e.program) {
-        left.push(Span::styled(format!(" {p}"), look.muted()));
+        left.push(Span::raw(" "));
+        left.extend(look.agent(p));
     }
     if let Some(b) = agents_badge(e) {
         left.push(Span::styled(format!(" {b}"), look.muted()));
@@ -1318,22 +1351,25 @@ fn rich(
         iw,
     );
 
-    let what = match e.row {
-        RowKind::Session | RowKind::Agent | RowKind::Conversation => e
-            .program
-            .clone()
-            .unwrap_or_else(|| EntityKind::Session.name().to_owned()),
-        RowKind::Project => EntityKind::Project.name().to_owned(),
-        RowKind::Bookmark => EntityKind::Bookmark.name().to_owned(),
+    let mut what = match (e.row, &e.program) {
+        (RowKind::Session | RowKind::Agent | RowKind::Conversation, Some(p)) => look.agent(p),
+        (RowKind::Session | RowKind::Agent | RowKind::Conversation, None) => vec![Span::styled(
+            EntityKind::Session.name().to_owned(),
+            look.muted(),
+        )],
+        (RowKind::Project, _) => vec![Span::styled(
+            EntityKind::Project.name().to_owned(),
+            look.muted(),
+        )],
+        (RowKind::Bookmark, _) => vec![Span::styled(
+            EntityKind::Bookmark.name().to_owned(),
+            look.muted(),
+        )],
     };
-    let what = match agents_badge(e) {
-        Some(b) => format!("{what} {b}"),
-        None => what,
-    };
-    let mut parts = vec![
-        vec![Span::styled(what, look.muted())],
-        vec![Span::styled(e.host.to_string(), look.muted())],
-    ];
+    if let Some(b) = agents_badge(e) {
+        what.push(Span::styled(format!(" {b}"), look.muted()));
+    }
+    let mut parts = vec![what, vec![Span::styled(e.host.to_string(), look.muted())]];
     if let Some(word) = e.word() {
         parts.push(vec![Span::styled(word.to_owned(), word_style(e, look))]);
     }

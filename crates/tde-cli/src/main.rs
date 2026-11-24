@@ -7,6 +7,7 @@ mod bookmark;
 mod context;
 mod conversation;
 mod hook;
+mod logos;
 mod project;
 mod setup;
 mod shell;
@@ -103,6 +104,9 @@ enum Command {
     /// config.
     #[command(subcommand)]
     Import(project::ImportCommand),
+    /// Check the setup: how agent types are drawn (logos or text) and why, and the
+    /// logo found for each agent. Reports only; changes nothing.
+    Doctor,
 }
 
 #[derive(Debug, Args)]
@@ -451,6 +455,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let path = config_path()?;
             project::import(cmd, &Config::load_from(&path)?, &path)
         }
+        Command::Doctor => {
+            let path = config_path()?;
+            let config = Config::load_from(&path)?;
+            emit(&logos::report(&config, &path))?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Config(ConfigCommand::Check) => {
             let path = config_path()?;
             Config::load_from(&path)?;
@@ -517,7 +527,8 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         args.start.map(Into::into),
         args.no_bookmarks,
     );
-    let look = Look::new(Theme::from_config(&config.theme), config.icons);
+    let look = Look::new(Theme::from_config(&config.theme), config.icons.set)
+        .with_logos(logos::plan(&config, config_path, args.fake));
     // This machine: its multiplexer's items, its saved conversations and its
     // projects. Frecency is the file under the state directory plus zoxide's scores.
     let (items, current, live_mux, now, frecency, viewed, startups, problems) = if args.fake {
@@ -1057,7 +1068,12 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
 
-    emit(&render_theme(&theme, &palette, &palette_name, config.icons))?;
+    emit(&render_theme(
+        &theme,
+        &palette,
+        &palette_name,
+        config.icons.set,
+    ))?;
     Ok(ExitCode::SUCCESS)
 }
 

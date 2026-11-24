@@ -9,6 +9,8 @@
 //! - [`keys`]: keys, actions and the keymap with its presets (decisions 20, 23).
 //! - [`portal`]: the state, the keys and the actions menu (decisions 20, 32, 35).
 //! - [`view`]: drawing through ratatui, after the canvas boards (decisions 34, 39, 40).
+//! - [`graphics`]: agent logos with kitty graphics in a two-cell slot, the probe that
+//!   decides, and the text labels they fall back to.
 //! - [`bindfiles`]: reading multiplexer bind files, for `tde keys`.
 //! - [`context`] and [`context_view`]: the context sidebar (surface P2, decision 43).
 //! - [`run()`]: the terminal loop, mouse included (decision 37).
@@ -18,6 +20,7 @@ pub mod context;
 pub mod context_view;
 pub mod entry;
 pub mod fake_mux;
+pub mod graphics;
 pub mod keys;
 pub mod mode;
 pub mod portal;

@@ -12,6 +12,10 @@ tde-core.workspace = true
 thiserror.workspace = true
 unicode-width.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# The kitty graphics probe: poll standard input for the reply, without unsafe code.
+rustix.workspace = true
+
 [dev-dependencies]
 serde_json.workspace = true
 tde-adapters.workspace = true

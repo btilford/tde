@@ -6,6 +6,8 @@ license.workspace = true
 description = "Source and multiplexer adapters for tde."
 
 [dependencies]
+dirs.workspace = true
+resvg.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true

@@ -2685,6 +2685,137 @@ fn the_markdown_example_is_a_working_source() {
     assert!(stderr(&o).contains("no note for NOPE-1"), "{}", stderr(&o));
 }
 
+/// `tde doctor` with the invented fixture logos, no terminal and no multiplexer.
+fn doctor(dir: &std::path::Path, config: &str, env: &[(&str, &str)]) -> String {
+    let p = dir.join("config.yaml");
+    fs::write(&p, config).expect("config");
+    let mut cmd = bin();
+    cmd.args(["--config", p.to_str().expect("utf-8"), "doctor"])
+        .env_remove("TDE_CONFIG")
+        .env_remove("REX_CLIENT")
+        .env("XDG_DATA_DIRS", dir.join("share"));
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let o = cmd.output().expect("run tde");
+    assert!(o.status.success(), "{}", stderr(&o));
+    stdout(&o)
+}
+
+#[test]
+fn doctor_reports_the_mode_its_reason_and_each_agents_logo() {
+    let dir = scratch("doctor");
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/fixtures/logos");
+    let config = format!(
+        "agents:\n  claude:\n    logo: {fixtures}/claude.png\n  hermes:\n    logo: {fixtures}/hermes.svg\n  pi:\n    logo: missing.svg\n"
+    );
+    let out = doctor(&dir, &config, &[]);
+    assert!(
+        out.starts_with("agent icons: text (not a terminal)\n"),
+        "{out}"
+    );
+    assert!(out.contains("  icons.agents: auto\n"), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("  claude ") && l.ends_with("claude.png (config)")),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("  hermes ") && l.ends_with("hermes.svg (config)")),
+        "{out}"
+    );
+    let missing = dir.join("missing.svg");
+    assert!(
+        out.contains(&format!(
+            "  pi        label \"pi\": agents.pi.logo: {}: not found\n",
+            missing.display()
+        )),
+        "{out}"
+    );
+    assert!(out.contains("  opencode  label \"op\": "), "{out}");
+
+    let out = doctor(&dir, "icons:\n  agents: text\n", &[]);
+    assert!(
+        out.starts_with("agent icons: text (icons.agents is text)\n"),
+        "{out}"
+    );
+    let out = doctor(&dir, "icons:\n  set: ascii\n  agents: image\n", &[]);
+    assert!(
+        out.starts_with("agent icons: logos (icons.agents is image"),
+        "{out}"
+    );
+
+    // Inside Rex, and inside a tmux whose passthrough cannot be read (the socket is
+    // a scratch path no server listens on, so no real tmux is asked).
+    let out = doctor(&dir, "", &[("REX_SESSION", "s1")]);
+    assert!(out.contains("inside Rex"), "{out}");
+    let sock = dir.join("no-server");
+    let tmux = format!("{},1,0", sock.display());
+    let out = doctor(&dir, "", &[("TMUX", tmux.as_str()), ("TMUX_PANE", "%0")]);
+    assert!(out.contains("allow-passthrough could not be read"), "{out}");
+    assert!(out.contains("  tmux allow-passthrough: unknown\n"), "{out}");
+}
+
+#[test]
+fn doctor_finds_logos_in_an_invented_install_tree() {
+    let dir = scratch("doctor-install");
+    let apps = dir.join("share/icons/hicolor/128x128/apps");
+    fs::create_dir_all(&apps).expect("mkdir");
+    fs::write(apps.join("claude-desktop.png"), b"\x89PNG\r\n\x1a\n").expect("png");
+    let home = dir.join("home");
+    let assets = home.join(".hermes/hermes-agent/assets");
+    fs::create_dir_all(&assets).expect("mkdir");
+    fs::write(assets.join("icon-master.svg"), "<svg/>").expect("svg");
+    let out = doctor(
+        &dir,
+        "",
+        &[
+            ("HOME", home.to_str().expect("utf-8")),
+            (
+                "XDG_DATA_HOME",
+                dir.join("nothing").to_str().expect("utf-8"),
+            ),
+        ],
+    );
+    assert!(
+        out.contains(&format!(
+            "  claude    {} (install)\n",
+            apps.join("claude-desktop.png").display()
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "  hermes    {} (install)\n",
+            assets.join("icon-master.svg").display()
+        )),
+        "{out}"
+    );
+}
+
+#[test]
+fn the_live_check_fixture_config_loads_and_names_every_logo() {
+    let config = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/fixtures/logos/config.yaml"
+    );
+    let o = bin()
+        .args(["--config", config, "doctor"])
+        .env_remove("REX_CLIENT")
+        .output()
+        .expect("run tde");
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    for a in ["claude", "hermes", "opencode", "pi"] {
+        assert!(
+            out.lines()
+                .any(|l| l.starts_with(&format!("  {a} ")) && l.ends_with("(config)")),
+            "{a}: {out}"
+        );
+    }
+}
+
 /// `tde` with its state directory (bookmarks.yaml) in `state`.
 fn tde_state(config: &std::path::Path, state: &std::path::Path, args: &[&str]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_tde"));

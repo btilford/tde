@@ -13,6 +13,7 @@
 //! - [`git`]: worktree lists and worktree state, read through `git` subprocesses.
 //! - [`conversations`]: saved claude, pi, opencode and Hermes conversations, their
 //!   metadata cache, and folding a running agent into its conversation.
+//! - [`logos`]: agent logos found in their local installs, and SVGs rasterized and cached.
 //! - [`fake::Fake`]: the mockup data, for tests, demos and the benchmark.
 //! - [`setup`]: `tde setup <agent>`, merging status hooks into agents' configs.
 //! - [`projects`]: repos under roots, zoxide, the sesh config, and the project preview.
@@ -22,6 +23,7 @@ pub mod conversations;
 pub mod fake;
 pub mod git;
 pub mod host;
+pub mod logos;
 pub mod mux;
 pub mod projects;
 pub mod runner;
