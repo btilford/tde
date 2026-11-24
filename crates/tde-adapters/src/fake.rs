@@ -474,6 +474,8 @@ impl Builder {
                     model: None,
                     channel: None,
                     messages: None,
+                    started_at: None,
+                    last: Vec::new(),
                     resume: Vec::new(),
                     pane: None,
                 },

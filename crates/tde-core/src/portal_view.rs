@@ -1,7 +1,7 @@
 //! Portal views: named presets for `tde portal --view <name>` (decisions 27, 36, 41).
 //!
 //! A view sets the mode the portal opens in, its layout, where the cursor starts and
-//! whether the bookmarks pane shows. Three are built in; `views:` in the config adds
+//! whether the bookmarks pane shows. Four are built in; `views:` in the config adds
 //! more and replaces a built-in of the same name. The flags `--mode`, `--layout`,
 //! `--start` and `--no-bookmarks` override the view they come with.
 
@@ -25,6 +25,8 @@ pub enum ViewMode {
     Projects,
     /// Bookmarked items.
     Bookmarks,
+    /// Saved conversations, by day, with the week strip and filters.
+    History,
 }
 
 /// How a view lays out its results.
@@ -68,7 +70,8 @@ pub enum BookmarksPane {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct PortalView {
-    /// The mode to open in: `all`, `sessions`, `agents`, `projects` or `bookmarks`.
+    /// The mode to open in: `all`, `sessions`, `agents`, `projects`, `bookmarks` or
+    /// `history`.
     pub mode: ViewMode,
     /// `combined` (results with a bookmarks pane), `single` (one list) or
     /// `bookmarks` (bookmarks only).
@@ -84,7 +87,10 @@ pub struct PortalView {
     pub key: Option<String>,
 }
 
-/// The views tde ships: `all`, `bookmarks` and `search`.
+/// The key after the multiplexer prefix that opens the built-in `history` view.
+pub const HISTORY_KEY: &str = "H";
+
+/// The views tde ships: `all`, `bookmarks`, `history` and `search`.
 pub fn built_in() -> BTreeMap<String, PortalView> {
     BTreeMap::from([
         ("all".to_owned(), PortalView::default()),
@@ -96,6 +102,16 @@ pub fn built_in() -> BTreeMap<String, PortalView> {
                 start: ViewStart::Normal,
                 bookmarks_pane: BookmarksPane::Hide,
                 key: None,
+            },
+        ),
+        (
+            "history".to_owned(),
+            PortalView {
+                mode: ViewMode::History,
+                layout: ViewLayout::Single,
+                start: ViewStart::Normal,
+                bookmarks_pane: BookmarksPane::Hide,
+                key: Some(HISTORY_KEY.to_owned()),
             },
         ),
         (
@@ -117,6 +133,14 @@ pub struct UnknownView {
     pub name: String,
     /// The names that exist.
     pub known: Vec<String>,
+}
+
+/// Every view: the built-ins, with the config's laid over them (one of the same
+/// name replaces a built-in). `tde keys export` binds the keys of these.
+pub fn all(configured: &BTreeMap<String, PortalView>) -> BTreeMap<String, PortalView> {
+    let mut out = built_in();
+    out.extend(configured.iter().map(|(k, v)| (k.clone(), v.clone())));
+    out
 }
 
 /// The view `name`: the config's own, else a built-in.
@@ -210,6 +234,31 @@ mod tests {
     }
 
     #[test]
+    fn history_is_a_built_in_with_its_own_key() {
+        let none = BTreeMap::new();
+        let h = resolve("history", &none).expect("history");
+        assert_eq!(
+            (h.mode, h.start, h.pane(), h.key.as_deref()),
+            (
+                ViewMode::History,
+                ViewStart::Normal,
+                BookmarksPane::Hide,
+                Some(HISTORY_KEY)
+            )
+        );
+        let mine = BTreeMap::from([(
+            "history".to_owned(),
+            PortalView {
+                mode: ViewMode::History,
+                ..PortalView::default()
+            },
+        )]);
+        let views = all(&mine);
+        assert_eq!(views["history"].key, None, "the config's view replaces it");
+        assert!(views.contains_key("bookmarks"));
+    }
+
+    #[test]
     fn a_configured_view_replaces_a_built_in_and_adds_new_ones() {
         let cfg = BTreeMap::from([
             (
@@ -234,7 +283,7 @@ mod tests {
         let err = resolve("nope", &cfg).expect_err("unknown");
         assert_eq!(
             err.to_string(),
-            "no view named nope: known views are all, bookmarks, mine, search"
+            "no view named nope: known views are all, bookmarks, history, mine, search"
         );
     }
 

@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use tde_core::{Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, State};
+use tde_core::{Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, Said, State};
 
 use crate::mode::Mode;
 
@@ -128,6 +128,7 @@ impl Entry {
             Mode::Agents => matches!(self.row, RowKind::Agent | RowKind::Conversation),
             Mode::Projects => self.row == RowKind::Project,
             Mode::Bookmarks => self.pinned,
+            Mode::History => self.row == RowKind::Conversation,
         }
     }
 
@@ -146,7 +147,7 @@ impl Entry {
     /// only ([`Entry::listed`]); elsewhere a bookmarked conversation is listed
     /// whatever its age, as the bookmarks pane shows it.
     pub fn listed_in(&self, mode: Mode, now: i64, window: i64) -> bool {
-        self.listed(now, window) || (self.pinned && mode != Mode::Agents)
+        mode == Mode::History || self.listed(now, window) || (self.pinned && mode != Mode::Agents)
     }
 
     /// Whether the row is an agent running in a pane: an agent row, or a saved
@@ -215,11 +216,31 @@ pub struct HostInfo {
     pub status: HostStatus,
 }
 
+/// What History shows of a saved conversation beyond its row: the metadata the
+/// `meta.db` cache holds and the last messages.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConvMeta {
+    /// The project it groups under.
+    pub project: Option<String>,
+    /// The model that last answered.
+    pub model: Option<String>,
+    /// Where it was held (Hermes).
+    pub channel: Option<String>,
+    /// User and assistant messages.
+    pub messages: Option<u32>,
+    /// When it started, seconds since the Unix epoch.
+    pub started_at: Option<i64>,
+    /// The newest messages, oldest first.
+    pub last: Vec<Said>,
+}
+
 /// The rows of one graph, plus what the header and the first-run block need.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Entries {
     /// Every row, in a stable order (by kind, then id).
     pub rows: Vec<Entry>,
+    /// The History metadata of each saved conversation, by its row's id.
+    pub conversations: HashMap<ItemId, ConvMeta>,
     /// Every host, ordered by name.
     pub hosts: Vec<HostInfo>,
     /// Whether any bookmark exists.
@@ -297,6 +318,7 @@ impl Entries {
         }
 
         let mut rows = Vec::new();
+        let mut conversations = HashMap::new();
         for item in graph.items() {
             let base = |row: RowKind, kind: EntityKind| Entry {
                 id: item.id.clone(),
@@ -350,10 +372,31 @@ impl Entries {
                     }
                     rows.push(e);
                 }
-                Detail::Conversation { program, cwd, .. } => {
+                Detail::Conversation {
+                    program,
+                    cwd,
+                    project,
+                    model,
+                    channel,
+                    messages,
+                    started_at,
+                    last,
+                    ..
+                } => {
                     let mut e = base(RowKind::Conversation, EntityKind::Conversation);
                     e.program = Some(program.clone());
                     e.path.clone_from(cwd);
+                    conversations.insert(
+                        item.id.clone(),
+                        ConvMeta {
+                            project: project.clone(),
+                            model: model.clone(),
+                            channel: channel.clone(),
+                            messages: *messages,
+                            started_at: *started_at,
+                            last: last.clone(),
+                        },
+                    );
                     rows.push(e);
                 }
                 Detail::Project { .. } => {
@@ -431,6 +474,7 @@ impl Entries {
             .any(|i| i.kind() == EntityKind::Agent && i.state.is_some());
         Self {
             rows,
+            conversations,
             hosts: hosts
                 .into_iter()
                 .map(|(id, status)| HostInfo { id, status })

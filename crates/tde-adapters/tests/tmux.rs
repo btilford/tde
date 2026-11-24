@@ -503,6 +503,8 @@ fn a_saved_conversation_resumes_in_a_new_pane_in_its_directory() {
             model: None,
             channel: None,
             messages: None,
+            started_at: None,
+            last: Vec::new(),
             resume: vec![
                 "sh".to_owned(),
                 "-c".to_owned(),

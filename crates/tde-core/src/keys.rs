@@ -40,6 +40,11 @@ pub struct KeysConfig {
     /// Insert-mode (search) keys added over the preset, in the same form. Plain
     /// characters are always typed into the query in insert mode.
     pub insert: BTreeMap<String, String>,
+    /// History's keys added over the preset, in the same form: `h`, `l`, `g`, `s`,
+    /// `d`, `F`, `X` and the rest. Normal-mode keys History does not bind still work
+    /// there.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub history: BTreeMap<String, String>,
     /// Keys after the prefix that open the portal, for `tde keys export`
     /// (decision 27). Default `C-s` and `S`.
     pub launch: Vec<String>,
@@ -63,6 +68,7 @@ impl Default for KeysConfig {
             prefix: "C-b".to_owned(),
             normal: BTreeMap::new(),
             insert: BTreeMap::new(),
+            history: BTreeMap::new(),
             launch: vec!["C-s".to_owned(), "S".to_owned()],
             jump: vec!["'".to_owned()],
             rex: None,

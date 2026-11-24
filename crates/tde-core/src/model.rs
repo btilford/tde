@@ -335,6 +335,12 @@ pub enum Detail {
         /// How many user and assistant messages it has.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         messages: Option<u32>,
+        /// When it started, seconds since the Unix epoch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_at: Option<i64>,
+        /// Its newest messages, oldest first, for History's preview.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        last: Vec<Said>,
         /// The command that resumes it, run in `cwd` (decision 13). Empty when
         /// unknown.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -350,6 +356,15 @@ pub enum Detail {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<char>,
     },
+}
+
+/// One message of a saved conversation, as a preview shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Said {
+    /// `user` or `assistant`.
+    pub role: String,
+    /// The text, on one line and shortened.
+    pub text: String,
 }
 
 impl Detail {

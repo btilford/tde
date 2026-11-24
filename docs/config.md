@@ -113,20 +113,21 @@ directories. See [projects](projects.md).
 ## Portal views and placement
 
 `tde portal` opens a **view**: a named preset of the mode to open in, the layout, where
-the cursor starts and whether the bookmarks pane shows. Three are built in:
+the cursor starts and whether the bookmarks pane shows. Four are built in:
 
-| View | Mode | Start | Bookmarks pane |
-|---|---|---|---|
-| `all` (the default) | all | search | auto: beside the results when there are bookmarks and 100+ columns |
-| `bookmarks` | bookmarks | normal | none |
-| `search` | all | search | hidden: the search line and the results only |
+| View | Mode | Start | Bookmarks pane | Key |
+|---|---|---|---|---|
+| `all` (the default) | all | search | auto: beside the results when there are bookmarks and 100+ columns | `keys.launch` |
+| `bookmarks` | bookmarks | normal | none | |
+| `history` | history | normal | none | `H` |
+| `search` | all | search | hidden: the search line and the results only | |
 
 `views:` adds your own, or replaces a built-in of the same name:
 
 ```yaml
 views:
   agents:
-    mode: agents        # all, sessions, agents, projects, bookmarks
+    mode: agents        # all, sessions, agents, projects, bookmarks, history
     layout: single      # combined (results + pane), single, bookmarks
     start: normal       # search, normal
     bookmarks_pane: hide  # auto, show, hide
@@ -146,8 +147,10 @@ from the window width the multiplexer reports. The popup command is passed to tm
 as separate arguments, never through a shell.
 
 `tde keys export tmux|rex` prints the bind lines for `keys.launch` (default `C-s` and
-`S`, after the prefix) and one for each view with a `key`, running
-`tde portal --view <name>`, so your dotfiles hold them; tde never writes those files.
+`S`, after the prefix) and one for each view with a `key`, built-in or yours (the
+built-in `history` view is on `H`), running `tde portal --view <name>`, so your
+dotfiles hold them; tde never writes those files. A view of your own named `history`
+replaces the built-in, key and all.
 A key used twice (in `keys.launch` and a view, or by two views) is refused, because a
 second bind would silently replace the first.
 
@@ -198,6 +201,43 @@ you type.
 agents:
   live_window: 1h   # a number and ms, s, m or h; 0 lists running agents only
 ```
+
+## History
+
+Every saved conversation, from the `meta.db` cache: the **History** tab after
+Bookmarks, `H` from normal mode in the portal, or `tde portal --view history`.
+
+- **Week strip** on top: a bar per day of the selected week. `h`/`l` select the day
+  before or after (starting on today), `H`/`L` the week, `0` every day again. A
+  selected day filters the list; a click on a day selects it.
+- **Groups**, `g` cycles: day (Today, Yesterday, the weekdays of this week, then
+  dates), project ("no project" last), agent, channel (terminal, tui, telegram,
+  oneshot; only Hermes says, every other agent is terminal). Headers show counts.
+- **Sort**, `s` cycles: last activity, start, name.
+- **Filters**: `A` and `P` keep the agent or project of the row under the cursor
+  (again to stop); `d` opens the date picker; `F` opens the filter bar, and
+  `:filter key=value` sets one key. The keys are `agent` (`claude` or `cl`),
+  `project`, `model` (any model containing the text), `channel`, `messages`
+  (`10+`, `>=10`, `<5`, `10..50`) and `date` (picker text: `7d`, `last week`,
+  `since mon`). An empty value clears the key. Active filters show as chips;
+  `X` clears them all and the day.
+- **Preview** beside the list at 100 columns and wider: agent, model, project, start,
+  message count, channel, then the last messages. Enter resumes the conversation.
+
+Days are local: tde reads the zone from the system tz database (`$TZ`, else
+`/etc/localtime`), so a day is midnight to midnight on DST days too. Without one
+(Windows, or a zone file it cannot read) it says so and uses UTC.
+
+```yaml
+history:
+  group: day        # day, project, agent, channel
+  sort: recent      # recent, started, name
+  window: all       # the range it opens with, as the date picker reads it: 30d, this month
+```
+
+History's keys are a keymap of their own: `keys.history` rebinds them as
+`keys.normal` does, and normal-mode keys History does not bind (`j`, `k`, `a`, `?`)
+still work there. `g g` gives way to `g`; `Home` goes to the top.
 
 ## Worktrees
 

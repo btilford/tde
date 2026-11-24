@@ -7,7 +7,8 @@
 //!   `[start, end)` over local date-times, so a day is `00:00` to the next `00:00`
 //!   whether that day has 23, 24 or 25 hours.
 //! - [`Zone`] turns a local date-time into an instant for callers that need one. It
-//!   is a trait so DST rules are testable without a time zone database.
+//!   is a trait so DST rules are testable without a time zone database;
+//!   [`crate::tz::TzZone`] is the system's.
 //! - Text: [`parse`] accepts `2w`, `3d`, `yesterday`, `since mon`, `last week`,
 //!   `nov 3..nov 9`, `2026-11-03` and says why when it cannot.
 
@@ -787,7 +788,8 @@ fn iso(text: &str) -> Result<Date, ParseError> {
 }
 
 /// A time zone, as far as the picker needs one: the offset in force at an instant.
-/// tde-core has no time zone database; the caller supplies one (or [`FixedZone`]).
+/// [`crate::tz::local`] reads this machine's from the tz database; tests use
+/// [`FixedZone`] or an invented zone.
 pub trait Zone {
     /// Seconds east of UTC at the instant `utc` (seconds since the Unix epoch).
     fn offset_at(&self, utc: i64) -> i32;

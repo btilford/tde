@@ -52,10 +52,10 @@ pub const PREVIEW: usize = 5;
 
 /// The project of a Hermes session that has no directory (decision 13). Almost
 /// every session started from Telegram is one.
-pub const HERMES_NO_PROJECT: &str = "Hermes, no project";
+pub const HERMES_NO_PROJECT: &str = tde_core::history::HERMES_NO_PROJECT;
 
 /// The project of any other conversation with no directory.
-pub const NO_PROJECT: &str = "no project";
+pub const NO_PROJECT: &str = tde_core::history::NO_PROJECT;
 
 /// An agent whose conversations tde can list and resume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -264,6 +264,15 @@ impl Conversation {
                 model: self.model.clone(),
                 channel: self.channel.clone(),
                 messages: Some(self.messages),
+                started_at: self.started_at,
+                last: self
+                    .preview
+                    .iter()
+                    .map(|m| tde_core::Said {
+                        role: m.role.clone(),
+                        text: m.text.clone(),
+                    })
+                    .collect(),
                 resume: self.resume(),
                 pane: None,
             },
@@ -577,9 +586,163 @@ pub fn sample() -> Vec<Conversation> {
     out
 }
 
+/// `n` invented conversations for History's demo, screenshots and the large-fixture
+/// tests (`--fake`): every agent, a handful of projects, Hermes on Telegram and in
+/// its TUI, spread over the weeks before [`crate::fake::FAKE_NOW`]. Deterministic;
+/// the newest is 90 minutes old, outside the default live window, so the other
+/// modes' default lists are unchanged.
+pub fn history_sample(n: usize) -> Vec<Conversation> {
+    use crate::fake::FAKE_NOW;
+    const MIN: i64 = 60;
+    const TITLES: [&str; 24] = [
+        "worktree store review",
+        "token checks in the middleware",
+        "flaky deploy test",
+        "retry with backoff",
+        "release notes draft",
+        "schema migration plan",
+        "warm the cache on start",
+        "login redirect loop",
+        "weekly tasks",
+        "reading list",
+        "packing list for the trip",
+        "split the config loader",
+        "uploader retries",
+        "cli help text",
+        "parser benchmark",
+        "triage open issues",
+        "dependency upgrades",
+        "dark theme colors",
+        "router pairing",
+        "sketch the v2 routes",
+        "log rotation",
+        "backup script",
+        "standup notes",
+        "grocery list",
+    ];
+    const PROJECTS: [Option<&str>; 7] = [
+        Some("/path/to/api"),
+        Some("/path/to/deploy"),
+        Some("/path/to/notes"),
+        Some("/path/to/dotfiles"),
+        Some("/path/to/web"),
+        Some("/path/to/infra"),
+        None,
+    ];
+    const TALK: [(&str, &str); 6] = [
+        (
+            "Look at the failing step",
+            "The step times out; the wait was too short.",
+        ),
+        (
+            "Can you draft it?",
+            "Drafted. Three sections, one open question.",
+        ),
+        (
+            "Why is it slow?",
+            "Each call opens a new connection. I pooled them.",
+        ),
+        (
+            "Add a test for it",
+            "Added. It fails before the fix and passes after.",
+        ),
+        (
+            "Summarize what changed",
+            "Two files: the loader and its tests.",
+        ),
+        ("What is left?", "One review comment, about naming."),
+    ];
+    // A small linear congruential generator: the same data on every run.
+    let mut seed: u64 = 0x2545_f491;
+    let mut next = move |m: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % m.max(1)
+    };
+    let mut at = FAKE_NOW - 90 * MIN;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let (agent, model) = match next(10) {
+            0..=3 => (AgentKind::Claude, ["claude-opus", "claude-sonnet"][i % 2]),
+            4..=5 => (AgentKind::Opencode, ["gpt-codex", "qwen-coder"][i % 2]),
+            6..=7 => (AgentKind::Hermes, "hermes-default"),
+            _ => (AgentKind::Pi, "qwen-coder"),
+        };
+        let mut c = Conversation::new(agent, format!("h{i:05}-{:08x}", next(u64::from(u32::MAX))));
+        let title = TITLES[usize::try_from(next(24)).unwrap_or(0)];
+        c.title = Some(if i < TITLES.len() {
+            title.to_owned()
+        } else {
+            format!("{title} ({})", i / TITLES.len() + 1)
+        });
+        c.model = Some(model.to_owned());
+        let project = PROJECTS[usize::try_from(next(7)).unwrap_or(0)];
+        if agent == AgentKind::Hermes {
+            match next(3) {
+                0 => c.channel = Some("telegram · Phone".to_owned()),
+                1 => {
+                    c.channel = Some("tui".to_owned());
+                    c.cwd = project.map(str::to_owned);
+                }
+                _ => {
+                    c.channel = Some("cli".to_owned());
+                    c.cwd = project.map(str::to_owned);
+                }
+            }
+        } else {
+            c.cwd = Some(project.unwrap_or("/path/to/scratch").to_owned());
+        }
+        for k in 0..2 + next(2) {
+            let (q, a) =
+                TALK[usize::try_from((u64::try_from(i).unwrap_or(0) + k) % 6).unwrap_or(0)];
+            c.push("user", q, None);
+            c.push("assistant", a, None);
+        }
+        c.messages = u32::try_from(4 + next(110)).unwrap_or(4);
+        c.started_at = Some(at - i64::try_from(10 + next(170)).unwrap_or(10) * MIN);
+        c.last_active = Some(at);
+        out.push(c);
+        // Busy days and quiet ones: steps of 20 minutes to most of a day.
+        let span = if next(5) == 0 { 1500 } else { 500 };
+        at -= i64::try_from(20 + next(span)).unwrap_or(20) * MIN;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_history_sample_is_invented_varied_and_stable() {
+        let a = history_sample(60);
+        assert_eq!(a, history_sample(60), "deterministic");
+        assert_eq!(a.len(), 60);
+        let newest = a.iter().filter_map(|c| c.last_active).max().expect("times");
+        assert!(
+            crate::fake::FAKE_NOW - newest >= 90 * 60,
+            "outside the live window"
+        );
+        for agent in AgentKind::ALL {
+            assert!(a.iter().any(|c| c.agent == agent), "{agent:?}");
+        }
+        assert!(
+            a.iter()
+                .any(|c| c.channel.as_deref() == Some("telegram · Phone"))
+        );
+        for c in &a {
+            for dir in c.cwd.iter() {
+                assert!(dir.starts_with("/path/to/"), "{dir}");
+            }
+            assert!(c.started_at <= c.last_active);
+        }
+        let big = history_sample(1200);
+        let mut ids: Vec<_> = big.iter().map(|c| c.id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 1200, "ids are unique");
+    }
 
     #[test]
     fn push_keeps_the_newest_five_and_the_first_prompt() {

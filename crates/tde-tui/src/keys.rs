@@ -204,6 +204,8 @@ pub enum Group {
     Modes,
     /// Selecting rows.
     Select,
+    /// The History view: days, grouping, sort and filters.
+    History,
     /// The portal itself: search, menus, closing.
     Portal,
 }
@@ -216,6 +218,7 @@ impl Group {
             Self::Move => "move",
             Self::Modes => "modes",
             Self::Select => "select",
+            Self::History => "history",
             Self::Portal => "portal",
         }
     }
@@ -276,10 +279,23 @@ actions! {
     ModeAgents => "tde:mode-agents", Modes, "Agents";
     ModeProjects => "tde:mode-projects", Modes, "Projects";
     ModeBookmarks => "tde:mode-bookmarks", Modes, "Bookmarks";
+    ModeHistory => "tde:mode-history", Modes, "History";
     Visual => "tde:visual", Select, "visual range";
     Toggle => "tde:toggle", Select, "select or unselect the row";
     ToggleDown => "tde:toggle-down", Select, "select the row, then down";
     ToggleUp => "tde:toggle-up", Select, "select the row, then up";
+    PrevDay => "tde:prev-day", History, "select the day before";
+    NextDay => "tde:next-day", History, "select the day after";
+    PrevWeek => "tde:prev-week", History, "the week before";
+    NextWeek => "tde:next-week", History, "the week after";
+    ClearDay => "tde:clear-day", History, "every day: clear the day filter";
+    CycleGroup => "tde:group", History, "group by day, project, agent, channel";
+    CycleSort => "tde:sort", History, "sort by last activity, start, name";
+    PickDate => "tde:date", History, "date range (the date picker)";
+    FilterBar => "tde:filter", History, "filter bar: key=value";
+    FilterAgent => "tde:filter-agent", History, "keep only this agent, or stop";
+    FilterProject => "tde:filter-project", History, "keep only this project, or stop";
+    ClearFilters => "tde:clear-filters", History, "clear every filter and the day";
     Search => "tde:search", Portal, "search (insert mode)";
     Normal => "tde:normal", Portal, "normal mode";
     ClearQuery => "tde:clear", Portal, "clear the search";
@@ -309,6 +325,10 @@ pub enum Context {
     Insert,
     /// Normal and visual mode.
     Normal,
+    /// Normal mode in History. Its own bindings come first; a normal binding they
+    /// do not shadow still works (`j`, `k`, `a`, `?`), one they shadow does not
+    /// (`g g` gives way to `g`).
+    History,
 }
 
 impl Context {
@@ -317,6 +337,7 @@ impl Context {
         match self {
             Self::Insert => "insert",
             Self::Normal => "normal",
+            Self::History => "history",
         }
     }
 }
@@ -397,6 +418,25 @@ const VI_NORMAL: &[Spec] = &[
     ("y", Action::CopyPath),
     ("m", Action::MarkAs),
     ("'", Action::Jump),
+    ("H", Action::ModeHistory),
+];
+
+/// History's own keys (decision 3 of the history design).
+const HISTORY: &[Spec] = &[
+    ("h", Action::PrevDay),
+    ("left", Action::PrevDay),
+    ("l", Action::NextDay),
+    ("right", Action::NextDay),
+    ("H", Action::PrevWeek),
+    ("L", Action::NextWeek),
+    ("0", Action::ClearDay),
+    ("g", Action::CycleGroup),
+    ("s", Action::CycleSort),
+    ("d", Action::PickDate),
+    ("F", Action::FilterBar),
+    ("A", Action::FilterAgent),
+    ("P", Action::FilterProject),
+    ("X", Action::ClearFilters),
 ];
 
 /// fzf's keys, in both contexts (decision 20).
@@ -435,6 +475,7 @@ impl Keymap {
         }
         add(Context::Insert, VI_INSERT);
         add(Context::Normal, VI_NORMAL);
+        add(Context::History, HISTORY);
         if preset == KeyPreset::Fzf {
             add(Context::Insert, FZF);
             add(Context::Normal, FZF);
@@ -453,6 +494,7 @@ impl Keymap {
         for (ctx, table) in [
             (Context::Normal, &config.normal),
             (Context::Insert, &config.insert),
+            (Context::History, &config.history),
         ] {
             for (spec, name) in table {
                 let keys = parse_keys(spec)?;
@@ -510,10 +552,25 @@ impl Keymap {
         &self.prefix
     }
 
+    /// The bindings that apply in `context`: its own, and in History the normal ones
+    /// History does not shadow.
+    fn effective(&self, context: Context) -> impl Iterator<Item = &Binding> {
+        let own = self.bindings.iter().filter(move |b| b.context == context);
+        let inherited = self.bindings.iter().filter(move |b| {
+            context == Context::History
+                && b.context == Context::Normal
+                && !self.bindings.iter().any(|h| {
+                    h.context == Context::History
+                        && (prefix_of(&h.keys, &b.keys) || prefix_of(&b.keys, &h.keys))
+                })
+        });
+        own.chain(inherited)
+    }
+
     /// Look up the keys pressed so far in `context`.
     pub fn lookup(&self, context: Context, pressed: &[Key]) -> Lookup<'_> {
         let mut pending = Vec::new();
-        for b in self.bindings.iter().filter(|b| b.context == context) {
+        for b in self.effective(context) {
             if b.keys == pressed {
                 return Lookup::Run(b.action);
             }
@@ -531,9 +588,8 @@ impl Keymap {
     /// The keys bound to `action` in `context`, shortest first, for hints.
     pub fn keys_for(&self, context: Context, action: Action) -> Vec<String> {
         let mut out: Vec<&Binding> = self
-            .bindings
-            .iter()
-            .filter(|b| b.context == context && b.action == action)
+            .effective(context)
+            .filter(|b| b.action == action)
             .collect();
         // Letters before named keys (`j` over `down`, `?` over `f1`), then shorter.
         out.sort_by_key(|b| (!matches!(b.keys[0], Key::Char(_)), b.keys.len()));
@@ -581,10 +637,16 @@ mod tests {
 
     #[test]
     fn every_preset_spec_parses() {
-        for (spec, _) in SHARED.iter().chain(VI_INSERT).chain(VI_NORMAL).chain(FZF) {
+        for (spec, _) in SHARED
+            .iter()
+            .chain(VI_INSERT)
+            .chain(VI_NORMAL)
+            .chain(HISTORY)
+            .chain(FZF)
+        {
             assert!(parse_keys(spec).is_ok(), "{spec}");
         }
-        let n = SHARED.len() * 2 + VI_INSERT.len() + VI_NORMAL.len();
+        let n = SHARED.len() * 2 + VI_INSERT.len() + VI_NORMAL.len() + HISTORY.len();
         assert_eq!(Keymap::preset(KeyPreset::Vi).bindings().len(), n);
     }
 

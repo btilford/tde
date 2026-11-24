@@ -63,6 +63,8 @@ fn brackets_are_typed_in_insert_and_cycle_in_normal() {
     p.handle(Key::Char('['));
     p.handle(Key::Char('['));
     p.handle(Key::Char('['));
+    assert_eq!(p.mode(), Mode::History);
+    p.handle(Key::Char('['));
     assert_eq!(p.mode(), Mode::Bookmarks);
     assert!(p.visible().all(|e| e.pinned));
     assert_eq!(p.query(), "", "normal-mode keys never reach the query");

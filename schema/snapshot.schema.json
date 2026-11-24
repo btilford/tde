@@ -267,6 +267,13 @@
               "const": "conversation",
               "type": "string"
             },
+            "last": {
+              "description": "Its newest messages, oldest first, for History's preview.",
+              "items": {
+                "$ref": "#/$defs/Said"
+              },
+              "type": "array"
+            },
             "messages": {
               "description": "How many user and assistant messages it has.",
               "format": "uint32",
@@ -316,6 +323,14 @@
               "description": "The agent's own id for it, the one its resume flag takes.",
               "type": [
                 "string",
+                "null"
+              ]
+            },
+            "started_at": {
+              "description": "When it started, seconds since the Unix epoch.",
+              "format": "int64",
+              "type": [
+                "integer",
                 "null"
               ]
             }
@@ -464,6 +479,24 @@
           "type": "string"
         }
       ]
+    },
+    "Said": {
+      "description": "One message of a saved conversation, as a preview shows it.",
+      "properties": {
+        "role": {
+          "description": "`user` or `assistant`.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The text, on one line and shortened.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "text"
+      ],
+      "type": "object"
     },
     "State": {
       "description": "The state of an entity (decision 39). Each has its own glyph; color is a second\ncue, never the only one.",
