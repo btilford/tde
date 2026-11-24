@@ -184,12 +184,51 @@ enum DefaultFrom {
     Local,
 }
 
+/// No credential prompt from git: a remote that wants one fails with git's error
+/// rather than waiting on the terminal.
+const NO_PROMPT: [(&str, &str); 1] = [("GIT_TERMINAL_PROMPT", "0")];
+
+/// [`git_out`] for a call that talks to the remote: never prompts, stdin closed.
+fn git_net(runner: &dyn Runner, dir: &Path, args: &[&str]) -> Result<String> {
+    let mut full = vec!["-C", utf8(dir)?];
+    full.extend(args);
+    Ok(runner.stdout_env("git", &full, &NO_PROMPT)?)
+}
+
+/// Fetch what `p` branches from: origin's default branch by exact refspec, or all
+/// of origin for an explicit `--base`.
+fn fetch(runner: &dyn Runner, p: &Plan) -> Result<()> {
+    let refspec = fetch_refspec(p);
+    git_net(runner, &p.main, &fetch_args(refspec.as_deref())).with_context(|| {
+        match &p.default {
+            Some(d) => format!("{}: git fetch origin {d}", p.repo),
+            None => format!("{}: git fetch origin", p.repo),
+        }
+    })?;
+    Ok(())
+}
+
+/// Insert `rec` as a new record. A record already there for its host and path
+/// (another tde recorded it since the plan) is an error: it is never reported as
+/// this one, and never touched.
+fn record(store: &WorktreeStore, rec: &NewWorktree) -> Result<i64> {
+    match store.insert(rec).context("worktree database")? {
+        Inserted::New(id) => Ok(id),
+        Inserted::Exists(_) => bail!(
+            "{}: {} was recorded meanwhile: `tde worktree repair --forget {}` forgets that record",
+            rec.repo,
+            rec.path.display(),
+            rec.path.display()
+        ),
+    }
+}
+
 /// The default branch of `origin`. The remote is asked first (read-only), since a
 /// local `origin/HEAD` goes stale when the remote renames its default branch; the
 /// local ref is used only when the remote cannot be reached. `None` when neither
 /// answers.
 fn default_branch(runner: &dyn Runner, main: &Path) -> Result<Option<(String, DefaultFrom)>> {
-    if let Ok(out) = git_out(runner, main, &["ls-remote", "--symref", "origin", "HEAD"]) {
+    if let Ok(out) = git_net(runner, main, &["ls-remote", "--symref", "origin", "HEAD"]) {
         return Ok(parse_ls_remote_head(&out).map(|b| (b, DefaultFrom::Remote)));
     }
     // Offline. A missing or non-symbolic `origin/HEAD` (a clone of an empty repo)
@@ -469,13 +508,7 @@ pub fn create(
     // 2. Fetch every repo and check every base, before any worktree is made.
     for p in &plans {
         if p.origin {
-            let refspec = fetch_refspec(p);
-            git_out(runner, &p.main, &fetch_args(refspec.as_deref())).with_context(|| match &p
-                .default
-            {
-                Some(d) => format!("{}: git fetch origin {d}", p.repo),
-                None => format!("{}: git fetch origin", p.repo),
-            })?;
+            fetch(runner, p)?;
         }
         let commit = format!("{}^{{commit}}", p.base);
         if !git_ok(
@@ -506,31 +539,16 @@ pub fn create(
             created: unix_now(),
             origin: Origin::Tde,
         };
-        let mut not_recorded = || {
-            let _ = writeln!(
-                out,
-                "made but not recorded  {feature}/{}  {}  (`tde worktree adopt` records it)",
-                p.repo,
-                show_path(&p.path)
-            );
-        };
-        let id = match store.insert(&rec) {
-            Ok(Inserted::New(id)) => id,
-            Ok(Inserted::Exists(_)) => {
-                // Recorded since the plan was made (another tde): never report it as
-                // ours, and never touch that record.
-                not_recorded();
-                bail!(
-                    "{}: {} was recorded meanwhile: `tde worktree repair --forget {}` \
-                     forgets that record",
-                    p.repo,
-                    p.path.display(),
-                    p.path.display()
-                );
-            }
+        let id = match record(&store, &rec) {
+            Ok(id) => id,
             Err(e) => {
-                not_recorded();
-                return Err(e).context("worktree database");
+                let _ = writeln!(
+                    out,
+                    "made but not recorded  {feature}/{}  {}",
+                    p.repo,
+                    show_path(&p.path)
+                );
+                return Err(e);
             }
         };
         let _ = writeln!(
@@ -718,5 +736,120 @@ mod tests {
         for bad in ["..", ".", "", "-rf", "my feature", "a/b", ".hidden"] {
             assert!(check_feature(bad).is_err(), "{bad}");
         }
+    }
+
+    /// A command line and the environment variables it was given.
+    type Call = (String, Vec<(String, String)>);
+
+    /// Records every call with its environment; answers every command with `out`.
+    struct Recorder {
+        calls: std::cell::RefCell<Vec<Call>>,
+        out: tde_adapters::CommandOutput,
+    }
+
+    impl Recorder {
+        fn new(out: tde_adapters::CommandOutput) -> Self {
+            Self {
+                calls: std::cell::RefCell::default(),
+                out,
+            }
+        }
+    }
+
+    impl Runner for Recorder {
+        fn run(
+            &self,
+            program: &str,
+            args: &[&str],
+        ) -> std::io::Result<tde_adapters::CommandOutput> {
+            self.run_env(program, args, &[])
+        }
+
+        fn run_env(
+            &self,
+            program: &str,
+            args: &[&str],
+            env: &[(&str, &str)],
+        ) -> std::io::Result<tde_adapters::CommandOutput> {
+            self.calls.borrow_mut().push((
+                format!("{program} {}", args.join(" ")),
+                env.iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect(),
+            ));
+            Ok(self.out.clone())
+        }
+
+        fn read(&self, _: &str) -> std::io::Result<String> {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+    }
+
+    fn no_prompt(env: &[(String, String)]) -> bool {
+        env.iter()
+            .any(|(k, v)| k == "GIT_TERMINAL_PROMPT" && v == "0")
+    }
+
+    #[test]
+    fn remote_calls_never_prompt_for_credentials() {
+        let r = Recorder::new(tde_adapters::CommandOutput::ok(
+            "ref: refs/heads/trunk\tHEAD\n",
+        ));
+        let d = default_branch(&r, Path::new("/path/to/api")).expect("default");
+        assert_eq!(d, Some(("trunk".to_owned(), DefaultFrom::Remote)));
+        let plan = Plan {
+            repo: "api".to_owned(),
+            main: PathBuf::from("/path/to/api"),
+            origin: true,
+            default: Some("trunk".to_owned()),
+            base: "origin/trunk".to_owned(),
+            spice_base: None,
+            branch: "big-change".to_owned(),
+            path: PathBuf::from("/path/to/worktrees/big-change/api"),
+        };
+        fetch(&r, &plan).expect("fetch");
+        let calls = r.calls.borrow();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(
+            calls[0].0.contains("ls-remote --symref origin HEAD"),
+            "{calls:?}"
+        );
+        assert!(
+            calls[1]
+                .0
+                .ends_with("fetch --quiet origin +refs/heads/trunk:refs/remotes/origin/trunk"),
+            "{calls:?}"
+        );
+        assert!(calls.iter().all(|(_, env)| no_prompt(env)), "{calls:?}");
+    }
+
+    #[test]
+    fn a_record_made_meanwhile_is_an_error_and_is_left_alone() {
+        let dir = std::env::temp_dir()
+            .join(format!("tde-cli-worktree-new-{}", std::process::id()))
+            .join("race");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let store = WorktreeStore::open(&dir.join("tde.db")).expect("store");
+        let rec = |branch: &str| NewWorktree {
+            feature: "fa".to_owned(),
+            repo: "api".to_owned(),
+            host: "my-host".to_owned(),
+            path: PathBuf::from("/path/to/worktrees/fa/api"),
+            repo_path: None,
+            branch: Some(branch.to_owned()),
+            base: Some("origin/master".to_owned()),
+            work_item: None,
+            created: 0,
+            origin: Origin::Tde,
+        };
+        // Another tde records the path between the plan and the insert.
+        let theirs = record(&store, &rec("theirs")).expect("first insert");
+        let err = record(&store, &rec("ours")).expect_err("second insert");
+        assert!(err.to_string().contains("recorded meanwhile"), "{err}");
+        assert!(err.to_string().contains("repair --forget"), "{err}");
+        let kept = store.get(theirs).expect("get").expect("record");
+        assert_eq!(kept.branch.as_deref(), Some("theirs"));
+        assert_eq!(store.list(None).expect("list").len(), 1);
     }
 }

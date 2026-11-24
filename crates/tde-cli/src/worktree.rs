@@ -76,10 +76,22 @@ pub struct RepairArgs {
 }
 
 pub fn run(cmd: &WorktreeCommand, config_path: &Path) -> Result<ExitCode> {
-    // `new` opens the database itself, and not at all for a dry run.
-    if let WorktreeCommand::New(args) = cmd {
-        return crate::worktree_new::run(args, config_path);
+    match cmd {
+        // `new` opens the database itself, and not at all for a dry run.
+        WorktreeCommand::New(args) => crate::worktree_new::run(args, config_path),
+        WorktreeCommand::Ls(args) => with_ctx(config_path, |ctx, _| ls(ctx, args)),
+        WorktreeCommand::Adopt(args) => with_ctx(config_path, |ctx, config| {
+            adopt(ctx, &config.worktree.path, args)
+        }),
+        WorktreeCommand::Repair(args) => with_ctx(config_path, |ctx, _| repair(ctx, args)),
     }
+}
+
+/// Load the config, open the database and run `f` with them.
+fn with_ctx(
+    config_path: &Path,
+    f: impl FnOnce(&Ctx<'_>, &Config) -> Result<ExitCode>,
+) -> Result<ExitCode> {
     let config = Config::load_from(config_path)?;
     let store = WorktreeStore::open_default().context("worktree database")?;
     let host = LocalHost::new(SystemRunner, Profile::Personal)
@@ -92,13 +104,7 @@ pub fn run(cmd: &WorktreeCommand, config_path: &Path) -> Result<ExitCode> {
         host: &host,
         home: &home,
     };
-    match cmd {
-        WorktreeCommand::Ls(args) => ls(&ctx, args),
-        WorktreeCommand::Adopt(args) => adopt(&ctx, &config.worktree.path, args),
-        WorktreeCommand::Repair(args) => repair(&ctx, args),
-        // Dispatched above, before the database is opened.
-        WorktreeCommand::New(_) => unreachable!("tde worktree new returns early"),
-    }
+    f(&ctx, &config)
 }
 
 struct Ctx<'a> {
