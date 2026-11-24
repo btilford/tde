@@ -846,3 +846,47 @@ fn groups_survive_a_round_trip() {
         serde_json::from_str(&serde_json::to_string(&t).expect("json")).expect("back");
     assert_eq!(back, t);
 }
+
+#[test]
+fn config_matches_a_source_group_ignoring_case() {
+    let mut s = source();
+    s.layout.groups.push(GroupChange {
+        label: Some("X".into()),
+        ..GroupChange::named("Review")
+    });
+    let t = Ticket::from_source(GROUPED, &id("DEMO-7"), &s).expect("not a second group");
+    let review: Vec<_> = t
+        .groups
+        .iter()
+        .filter(|g| g.name.eq_ignore_ascii_case("review"))
+        .collect();
+    assert_eq!(review.len(), 1);
+    assert_eq!(
+        (review[0].name.as_str(), review[0].title()),
+        ("review", "X")
+    );
+}
+
+#[test]
+fn hiding_a_bad_source_group_by_name_silences_its_warning() {
+    let json =
+        r#"{"id":"DEMO-7","groups":[{"name":"links","kind":"tab"},{"name":"Plan","kind":"tab"}]}"#;
+    let mut s = source();
+    s.layout.groups.push(GroupChange::named("LINKS").hidden());
+    let t = Ticket::from_source(json, &id("DEMO-7"), &s).expect("valid");
+    let w = t.layout().warnings;
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("`Plan`"), "{w:?}");
+}
+
+#[test]
+fn config_validation_skips_hidden_entries() {
+    let ok = config(
+        "tickets:\n  sources:\n    - name: a\n      command: x\n      layout:\n        groups: [{name: Plan, kind: tab, hide: true}, {name: plan, hide: true}, {name: ok}]\n",
+    );
+    assert!(ok.is_ok(), "{:?}", ok.err());
+    let bad = config(
+        "tickets:\n  sources:\n    - name: a\n      command: x\n      layout:\n        groups: [{name: Plan, kind: tab}]\n",
+    );
+    assert!(bad.is_err());
+}

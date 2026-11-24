@@ -226,7 +226,8 @@ impl LayoutConfig {
     /// The checks a schema cannot express.
     pub fn validate(&self) -> Result<(), LayoutError> {
         let mut seen = BTreeSet::new();
-        for g in &self.groups {
+        // A hidden entry is not drawn, so it is not checked (as in `check_merged`).
+        for g in self.groups.iter().filter(|g| g.hide != Some(true)) {
             if g.name.trim().is_empty() {
                 return Err(LayoutError::EmptyName);
             }
@@ -255,7 +256,13 @@ impl LayoutConfig {
                 (!seen.insert(g.name.to_ascii_lowercase()))
                     .then(|| format!("two groups are named `{}`", printable(&g.name)))
             });
+            // A group the config hides by name is dealt with: no warning for it.
+            let hidden = self
+                .groups
+                .iter()
+                .any(|c| c.hide == Some(true) && c.name.eq_ignore_ascii_case(&g.name));
             match why {
+                Some(_) if hidden => {}
                 Some(why) => t
                     .layout_warnings
                     .push(format!("group `{}` is ignored: {why}", printable(&g.name))),
@@ -264,7 +271,11 @@ impl LayoutConfig {
         }
         t.groups = kept;
         for c in &self.groups {
-            if let Some(g) = t.groups.iter_mut().find(|g| g.name == c.name) {
+            if let Some(g) = t
+                .groups
+                .iter_mut()
+                .find(|g| g.name.eq_ignore_ascii_case(&c.name))
+            {
                 if let Some(k) = c.kind {
                     g.kind = k;
                 }

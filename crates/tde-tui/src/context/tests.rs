@@ -761,36 +761,53 @@ fn navigation_resolves_tabs_by_exact_name_so_a_label_never_shadows_another_tab()
 }
 
 #[test]
-fn typed_tab_names_match_by_label_and_case_with_an_exact_name_first() {
-    let s = over(SHADOWED);
-    assert_eq!(
-        s.tab_named("b"),
-        Some(Tab::Group("b".into())),
-        "exact name wins"
-    );
-    assert_eq!(s.tab_named("A"), Some(Tab::Group("a".into())));
-    assert_eq!(s.tab_named("ticket"), Some(Tab::Ticket));
-    assert_eq!(s.tab_named("nope"), None);
-    let s = grouped();
-    assert_eq!(s.tab_named("review"), Some(Tab::Group("review".into())));
-    assert_eq!(s.tab_named("REVIEW"), Some(Tab::Group("review".into())));
-    assert_eq!(s.tab_named("plan"), None, "a built-in tab without data");
-}
-
-#[test]
 fn a_card_label_wider_than_the_pane_is_cut_never_the_corner() {
+    let look = Look::new(Theme::default(), IconSet::Unicode);
+    for label in [
+        "Deployment and release coordination for every region",
+        "デプロイとリリースの調整をすべてのリージョンで行う",
+        "Short",
+    ] {
+        for w in [38, 46, 12, 8, 7, 6] {
+            let rows = crate::context_view::card_for_tests(label, &look, w);
+            for r in &rows {
+                let line: String = r.iter().map(|s| s.content.as_ref()).collect();
+                assert_eq!(line.width(), w, "w={w} {label}: {line}");
+            }
+            let top: String = rows[0].iter().map(|s| s.content.as_ref()).collect();
+            assert!(top.starts_with('╭') && top.ends_with('╮'), "corner: {top}");
+            assert_eq!(
+                top.contains('…'),
+                label.width() > w.saturating_sub(6) && w > 6,
+                "w={w} {label}: {top}"
+            );
+        }
+    }
+    // Through the sidebar, in both layouts.
     let s = over(
         r#"{"id":"DEMO-7","groups":[{"name":"c","label":"Deployment and release coordination for every region"}],
             "fields":[{"name":"x","type":"int","position":1,"label":"X","value":1,"group":"c"}]}"#,
     );
     for w in [42, 50] {
         let text = draw(&s, w, 24);
-        let top = text
-            .lines()
-            .find(|l| l.contains("╭─ Deploy"))
-            .expect("card");
-        assert!(top.contains("… ─╮ │") || top.contains("…"), "{top}");
+        let top = text.lines().find(|l| l.starts_with("│ ╭─ ")).expect("card");
+        assert!(top.ends_with("╮ │") && top.contains('…'), "{top}");
         assert_eq!(top.width(), usize::from(w), "{top}");
-        assert!(top.ends_with("╮ │"), "corner kept: {top}");
+    }
+}
+
+#[test]
+fn a_card_has_no_label_where_there_is_no_room_for_one() {
+    let look = Look::new(Theme::default(), IconSet::Unicode);
+    for w in 0..8 {
+        let rows = crate::context_view::card_for_tests("Label", &look, w);
+        let top: String = rows[0].iter().map(|s| s.content.as_ref()).collect();
+        assert!(top.width() <= w.max(2), "w={w}: {top}");
+        if (2..6).contains(&w) {
+            assert!(
+                top.starts_with('╭') && top.ends_with('╮') && !top.contains('…'),
+                "{top}"
+            );
+        }
     }
 }

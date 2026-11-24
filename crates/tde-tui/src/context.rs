@@ -600,31 +600,6 @@ impl Sidebar {
         }
     }
 
-    /// The tab a user typed: a built-in tab's name, or a tab group by its name or its
-    /// label, in any case (an exact name wins). Only for user input; navigation and
-    /// [`Sidebar::with_tab`] use exact names, so two groups can never shadow each other.
-    pub fn tab_named(&self, input: &str) -> Option<Tab> {
-        let tabs = self.tabs();
-        if let Some(t) = Tab::parse(input) {
-            return tabs.contains(&t).then_some(t);
-        }
-        let group = |t: &&Tab| matches!(t, Tab::Group(_));
-        tabs.iter()
-            .filter(group)
-            .find(|t| t.label() == input)
-            .or_else(|| {
-                tabs.iter()
-                    .filter(group)
-                    .find(|t| t.label().eq_ignore_ascii_case(input))
-            })
-            .or_else(|| {
-                tabs.iter()
-                    .filter(group)
-                    .find(|t| self.label(t).eq_ignore_ascii_case(input))
-            })
-            .cloned()
-    }
-
     /// What the bar calls `tab`: a group's label, else its name.
     pub fn label(&self, tab: &Tab) -> String {
         if let Tab::Group(name) = tab

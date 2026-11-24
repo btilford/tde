@@ -675,15 +675,22 @@ const fn link_kind(k: LinkKind) -> &'static str {
 /// A titled, bordered block, `w` columns wide: cards stack one above the other.
 fn card(label: &str, body: Vec<Spans>, look: &Look, w: usize) -> Vec<Spans> {
     let inner = w.saturating_sub(4);
-    // `╭─ ` and ` ─╮` around the label: a longer one is cut, never the corner.
-    let label: String = fit(
-        vec![Span::raw(tde_core::ticket::printable(label))],
-        w.saturating_sub(6),
-    )
-    .into_iter()
-    .map(|s| s.content.into_owned())
-    .collect();
-    let left = format!("╭─ {label} ");
+    // `╭─ ` and ` ─╮` around the label: a longer one is cut, never the corner, and
+    // below 6 columns there is no room for one.
+    let room = w.saturating_sub(6);
+    let label: String = if room == 0 {
+        String::new()
+    } else {
+        fit(vec![Span::raw(tde_core::ticket::printable(label))], room)
+            .into_iter()
+            .map(|s| s.content.into_owned())
+            .collect()
+    };
+    let left = if label.is_empty() {
+        "╭".to_owned()
+    } else {
+        format!("╭─ {label} ")
+    };
     let fill = w.saturating_sub(left.width() + 1);
     let mut out = vec![vec![Span::styled(
         format!("{left}{}╮", "─".repeat(fill)),
@@ -866,4 +873,10 @@ pub fn render_context(s: &Sidebar, look: &Look, area: Rect, buf: &mut Buffer) {
     put(h - 2, mode_line(s, look), buf);
     let bottom = format!("╰{}╯", "─".repeat(w - 2));
     buf.set_line(area.x, row(h - 1), &Line::raw(bottom), area.width);
+}
+
+/// `card` with one row, for tests of its edges.
+#[cfg(test)]
+pub(crate) fn card_for_tests(label: &str, look: &Look, w: usize) -> Vec<Spans> {
+    card(label, vec![vec![Span::raw("row")]], look, w)
 }
