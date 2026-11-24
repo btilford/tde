@@ -134,13 +134,19 @@ impl Entry {
     /// Whether the default list shows the row (decision 58). Everything but a saved
     /// conversation is listed. A conversation is when its agent runs in a pane now,
     /// or when its last activity is within `window` seconds of `now`; a `window` of
-    /// 0 keeps running agents only. A bookmarked conversation is always listed, as
-    /// the bookmarks pane shows it. A typed search ignores this ([`crate::rank`]).
+    /// 0 keeps running agents only. A typed search ignores this ([`crate::rank`]);
+    /// [`Entry::listed_in`] adds the bookmark exception outside Agents.
     pub fn listed(&self, now: i64, window: i64) -> bool {
         self.row != RowKind::Conversation
-            || self.pinned
             || self.running()
             || (window > 0 && self.changed_at.is_some_and(|t| now - t <= window))
+    }
+
+    /// Whether the default list of `mode` shows the row. Agents holds what is live
+    /// only ([`Entry::listed`]); elsewhere a bookmarked conversation is listed
+    /// whatever its age, as the bookmarks pane shows it.
+    pub fn listed_in(&self, mode: Mode, now: i64, window: i64) -> bool {
+        self.listed(now, window) || (self.pinned && mode != Mode::Agents)
     }
 
     /// Whether the row is an agent running in a pane: an agent row, or a saved
@@ -444,7 +450,7 @@ impl Entries {
     pub fn count_listed(&self, mode: Mode, now: i64, window: i64) -> usize {
         self.rows
             .iter()
-            .filter(|r| r.in_mode(mode) && r.listed(now, window))
+            .filter(|r| r.in_mode(mode) && r.listed_in(mode, now, window))
             .count()
     }
 

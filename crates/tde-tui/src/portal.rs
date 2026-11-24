@@ -396,7 +396,29 @@ impl Portal {
             return false;
         }
         self.now = now;
+        // The visual anchor is a list position: hold it to its row across the
+        // re-rank. If that row aged out, leave visual mode and say so.
+        let anchor = self
+            .anchor
+            .and_then(|a| self.order.get(a))
+            .map(|&i| self.entries.rows[i].id.clone());
         self.refresh();
+        if let Some(id) = anchor {
+            match self
+                .order
+                .iter()
+                .position(|&i| self.entries.rows[i].id == id)
+            {
+                Some(a) => self.anchor = Some(a),
+                None => {
+                    self.anchor = None;
+                    if self.input == InputMode::Visual {
+                        self.input = InputMode::Normal;
+                    }
+                    self.flash = Some("the range start aged out: visual mode ended".to_owned());
+                }
+            }
+        }
         true
     }
 

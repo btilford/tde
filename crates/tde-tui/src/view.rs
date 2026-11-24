@@ -546,7 +546,7 @@ fn live_counts(portal: &Portal) -> String {
         .entries()
         .rows
         .iter()
-        .filter(|r| r.in_mode(Mode::Agents) && r.listed(now, window));
+        .filter(|r| r.in_mode(Mode::Agents) && r.listed_in(Mode::Agents, now, window));
     let (mut running, mut done, mut ended, mut last) = (0, 0, 0, None::<i64>);
     for r in rows {
         if r.ended() {

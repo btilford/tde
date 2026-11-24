@@ -203,7 +203,7 @@ pub fn rank(
     for (i, e) in rows.iter().enumerate().filter(|(_, e)| e.in_mode(mode)) {
         // The default list is what is live; a typed query spans every saved
         // conversation, so nothing is unreachable (decision 58).
-        if query.is_empty() && !e.listed(signals.now, signals.live_window) {
+        if query.is_empty() && !e.listed_in(mode, signals.now, signals.live_window) {
             continue;
         }
         let score = if query.is_empty() {
@@ -551,6 +551,12 @@ mod tests {
             live_window: 3600,
         };
         let order = rank(&rows, Mode::Bookmarks, "", &signals, &mut Search::new());
+        assert_eq!(names(&rows, &order), ["old-pinned"]);
+        // Agents holds what is live only: a bookmark does not bring it back there.
+        let order = rank(&rows, Mode::Agents, "", &signals, &mut Search::new());
+        assert!(order.is_empty(), "{:?}", names(&rows, &order));
+        // A typed query still reaches it in Agents.
+        let order = rank(&rows, Mode::Agents, "pinned", &signals, &mut Search::new());
         assert_eq!(names(&rows, &order), ["old-pinned"]);
     }
 }

@@ -941,3 +941,99 @@ fn a_ticking_portal_ages_ended_conversations_out_of_the_window() {
     let s = draw(&mut p, 100, 24).join("\n");
     assert!(!s.contains("api auth middleware"), "aged out: {s}");
 }
+
+/// A portal in Agents with a clock the test moves, the cursor on `name`.
+fn agents_on(name: &str) -> (Portal, std::sync::Arc<std::sync::atomic::AtomicI64>) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let clock = Arc::new(AtomicI64::new(FAKE_NOW));
+    let c = Arc::clone(&clock);
+    let mut p = personal()
+        .with_mode(Mode::Agents)
+        .with_clock(move || c.load(Ordering::Relaxed));
+    p.handle(Key::Esc);
+    let at = p
+        .visible()
+        .position(|e| e.name == name)
+        .unwrap_or_else(|| panic!("{name} not listed"));
+    for _ in 0..at {
+        p.handle(Key::Char('j'));
+    }
+    (p, clock)
+}
+
+fn selected_names(p: &Portal) -> Vec<String> {
+    p.visible()
+        .enumerate()
+        .filter(|(i, _)| p.is_selected(*i))
+        .map(|(_, e)| e.name.clone())
+        .collect()
+}
+
+#[test]
+fn a_tick_keeps_the_visual_range_on_its_rows_when_a_row_above_ages_out() {
+    let (mut p, clock) = agents_on("api auth middleware");
+    // Anchor below the row that will age out.
+    p.handle(Key::Char('j'));
+    let anchor = p.visible().nth(p.cursor()).expect("row").name.clone();
+    p.handle(Key::Char('v'));
+    assert_eq!(selected_names(&p), std::slice::from_ref(&anchor));
+    clock.store(FAKE_NOW + 2 * 3600, std::sync::atomic::Ordering::Relaxed);
+    assert!(p.tick());
+    assert!(p.visible().all(|e| e.name != "api auth middleware"));
+    assert_eq!(p.input(), InputMode::Visual);
+    assert_eq!(selected_names(&p), [anchor]);
+}
+
+#[test]
+fn a_tick_that_ages_out_the_visual_anchor_ends_visual_mode_and_says_so() {
+    let (mut p, clock) = agents_on("api auth middleware");
+    p.handle(Key::Char('v'));
+    assert_eq!(p.input(), InputMode::Visual);
+    clock.store(FAKE_NOW + 2 * 3600, std::sync::atomic::Ordering::Relaxed);
+    assert!(p.tick());
+    assert_eq!(p.input(), InputMode::Normal);
+    assert!(
+        p.flash().is_some_and(|f| f.contains("visual")),
+        "{:?}",
+        p.flash()
+    );
+    assert!(selected_names(&p).len() <= 1);
+}
+
+#[test]
+fn an_old_bookmarked_conversation_stays_out_of_agents_and_its_header() {
+    let mut g = Fake::mockup().snapshot().expect("snapshot");
+    let old = g
+        .iter()
+        .find(|i| i.name == "fix api rate limits")
+        .expect("old conversation")
+        .id
+        .clone();
+    let h = HostId::new("host-b");
+    g.push(
+        Item::new(
+            ItemId::on_host(tde_core::EntityKind::Bookmark, &h, "z"),
+            "z",
+            h,
+            Profile::Personal,
+            Detail::Bookmark { key: Some('z') },
+        )
+        .link(LinkKind::Bookmarked, &old),
+    );
+    let graph = Graph::build(g).expect("graph");
+    let mut p = Portal::new(
+        Entries::build(&graph.view(ProfileFilter::only(Profile::Personal))),
+        FAKE_NOW,
+    )
+    .with_mode(Mode::Agents);
+    let s = draw(&mut p, 100, 24);
+    let screen = s.join("\n");
+    // The results column; the bookmarks pane on the right may still name it.
+    assert!(
+        p.visible().all(|e| e.name != "fix api rate limits"),
+        "{screen}"
+    );
+    assert!(s[0].contains(", 1 ended 12m ago"), "{}", s[0]);
+    assert!(screen.contains("Agents 4"), "{screen}");
+}

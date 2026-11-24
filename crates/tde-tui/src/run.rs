@@ -259,6 +259,7 @@ pub fn run(
     let logo_look = active.look.take();
     let look = logo_look.as_ref().unwrap_or(look);
     let mut last_click: Option<(u16, u16, Instant)> = None;
+    let mut last_tick = Instant::now();
     let result = (|| -> io::Result<Exit> {
         loop {
             terminal.draw(|f| {
@@ -273,9 +274,18 @@ pub fn run(
             }
             // A portal with a clock looks again now and then, so a row ages out of
             // the live window and `(ended 12m)` moves while it sits open.
-            if portal.ticking() && !event::poll(CLOCK_TICK)? {
-                portal.tick();
-                continue;
+            // Steady input does not hold it back: the tick is due by time, not by
+            // idleness, and the poll waits only for what is left of the interval.
+            if portal.ticking() {
+                let since = last_tick.elapsed();
+                if since >= CLOCK_TICK {
+                    portal.tick();
+                    last_tick = Instant::now();
+                    continue;
+                }
+                if !event::poll(CLOCK_TICK - since)? {
+                    continue;
+                }
             }
             let ev = event::read()?;
             active
