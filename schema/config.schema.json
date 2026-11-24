@@ -978,6 +978,18 @@
       },
       "type": "object"
     },
+    "UiConfig": {
+      "additionalProperties": false,
+      "description": "Display settings that more than one surface reads.",
+      "properties": {
+        "week_start": {
+          "$ref": "#/$defs/WeekStart",
+          "default": "monday",
+          "description": "The first day of the week in the date picker and in \"this week\": `monday`\n(the default), `sunday` or `saturday`."
+        }
+      },
+      "type": "object"
+    },
     "ViewLayout": {
       "description": "How a view lays out its results.",
       "oneOf": [
@@ -1039,6 +1051,26 @@
         {
           "const": "normal",
           "description": "In normal mode: `j`/`k` and the letter keys work at once.",
+          "type": "string"
+        }
+      ]
+    },
+    "WeekStart": {
+      "description": "The first day of the week (`ui.week_start`).",
+      "oneOf": [
+        {
+          "const": "monday",
+          "description": "Monday (the default).",
+          "type": "string"
+        },
+        {
+          "const": "sunday",
+          "description": "Sunday.",
+          "type": "string"
+        },
+        {
+          "const": "saturday",
+          "description": "Saturday.",
           "type": "string"
         }
       ]
@@ -1158,6 +1190,13 @@
       "$ref": "#/$defs/TicketsConfig",
       "default": {},
       "description": "Ticket sources: commands that print a ticket as JSON, and the patterns that\nfind a ticket id in a branch name."
+    },
+    "ui": {
+      "$ref": "#/$defs/UiConfig",
+      "default": {
+        "week_start": "monday"
+      },
+      "description": "Display settings shared by every surface: `ui.week_start`."
     },
     "views": {
       "additionalProperties": {

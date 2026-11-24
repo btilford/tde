@@ -3284,3 +3284,38 @@ fn zoxide_scores_rank_directories_with_no_history_of_their_own() {
         "zoxide's scores are read, never saved"
     );
 }
+
+#[test]
+fn date_without_a_terminal_fails_fast_and_checks_its_flags() {
+    let dir = scratch("date-no-tty");
+    let p = dir.join("config.yaml");
+    let p = p.to_str().expect("utf-8 path");
+    let o = tde(&["--config", p, "date", "--fake"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("needs a terminal"), "{}", stderr(&o));
+    let o = tde(&["date", "--today", "2026-02-30"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("no such date"), "{}", stderr(&o));
+    let o = tde(&["date", "--anchor", "2026-11-03"]);
+    assert!(!o.status.success(), "--anchor needs --cursor");
+    let o = tde(&["date", "--help"]);
+    assert!(o.status.success());
+    assert!(stdout(&o).contains("--week-start"), "{}", stdout(&o));
+}
+
+#[test]
+fn week_start_in_the_config_is_checked() {
+    let dir = scratch("week-start-config");
+    let p = dir.join("config.yaml");
+    std::fs::write(&p, "ui:\n  week_start: friday\n").expect("write");
+    let o = tde(&["--config", p.to_str().expect("utf-8"), "config", "check"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("unknown variant `friday`"),
+        "{}",
+        stderr(&o)
+    );
+    std::fs::write(&p, "ui:\n  week_start: sunday\n").expect("write");
+    let o = tde(&["--config", p.to_str().expect("utf-8"), "config", "check"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+}

@@ -56,6 +56,72 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![context-empty at 42 columns](context-empty-42.png)
 
+## date-presets
+
+**80 columns**
+
+![date-presets at 80 columns](date-presets-80.png)
+
+**50 columns**
+
+![date-presets at 50 columns](date-presets-50.png)
+
+## date-this-week
+
+**80 columns**
+
+![date-this-week at 80 columns](date-this-week-80.png)
+
+**50 columns**
+
+![date-this-week at 50 columns](date-this-week-50.png)
+
+## date-input
+
+**80 columns**
+
+![date-input at 80 columns](date-input-80.png)
+
+**50 columns**
+
+![date-input at 50 columns](date-input-50.png)
+
+## date-error
+
+**80 columns**
+
+![date-error at 80 columns](date-error-80.png)
+
+**50 columns**
+
+![date-error at 50 columns](date-error-50.png)
+
+## date-range
+
+**80 columns**
+
+![date-range at 80 columns](date-range-80.png)
+
+**50 columns**
+
+![date-range at 50 columns](date-range-50.png)
+
+## date-times
+
+**80 columns**
+
+![date-times at 80 columns](date-times-80.png)
+
+**50 columns**
+
+![date-times at 50 columns](date-times-50.png)
+
+## date-text-range
+
+**80 columns**
+
+![date-text-range at 80 columns](date-text-range-80.png)
+
 ## portal-actions
 
 **180 columns**

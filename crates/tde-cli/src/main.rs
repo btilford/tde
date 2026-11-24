@@ -6,6 +6,7 @@
 mod bookmark;
 mod context;
 mod conversation;
+mod date;
 mod hook;
 mod logos;
 mod project;
@@ -104,6 +105,9 @@ enum Command {
     /// config.
     #[command(subcommand)]
     Import(project::ImportCommand),
+    /// Open the date picker on its own and print the range you choose as JSON. A
+    /// component for other surfaces; this is how to try it.
+    Date(date::DateArgs),
     /// Check the setup: how agent types are drawn (logos or text) and why, and the
     /// logo found for each agent. Reports only; changes nothing.
     Doctor,
@@ -446,6 +450,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Worktree(ref cmd) => worktree::run(cmd, &config_path()?),
         Command::Context(ref args) => context::run(&config_path()?, args),
+        Command::Date(ref args) => date::run(&config_path()?, args),
         Command::Conversation(ref cmd) => conversation::run(cmd, &config_path()?),
         Command::Ticket(ticket::TicketCommand::Schema) => {
             ticket::run(&ticket::TicketCommand::Schema, Path::new(""))

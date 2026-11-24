@@ -474,6 +474,33 @@ struct Active {
     late: LateReply,
 }
 
+/// Run the date picker full screen until it closes: the range chosen, or `Cancelled`.
+/// A surface that embeds the picker draws [`crate::render_date_picker`] itself and
+/// feeds it keys; this is the loop for the picker on its own (`tde date`).
+pub fn run_date_picker(
+    mut picker: crate::DatePicker,
+    look: &Look,
+) -> io::Result<crate::PickOutcome> {
+    let mut terminal = start(false)?;
+    let result = (|| -> io::Result<crate::PickOutcome> {
+        while !picker.closed() {
+            terminal.draw(|f| {
+                let area = f.area();
+                crate::render_date_picker(&picker, look, area, f.buffer_mut());
+            })?;
+            if event::poll(TICK)?
+                && let Event::Key(k) = event::read()?
+                && k.kind == KeyEventKind::Press
+            {
+                picker.key(decode(k));
+            }
+        }
+        Ok(picker.outcome())
+    })();
+    stop(false)?;
+    result
+}
+
 /// Decide whether agent logos are drawn and, if so, upload each one. Runs in raw
 /// mode, before the first frame. `look: None` keeps the caller's look (text labels,
 /// or logos already set with [`Look::with_slots`]).

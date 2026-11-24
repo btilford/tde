@@ -13,11 +13,15 @@
 //!   decides, and the text labels they fall back to.
 //! - [`bindfiles`]: reading multiplexer bind files, for `tde keys`.
 //! - [`context`] and [`context_view`]: the context sidebar (surface P2, decision 43).
+//! - [`datepicker`] and [`datepicker_view`]: the date picker, a reusable popup over
+//!   [`tde_core::daterange`] (decision 58).
 //! - [`run()`]: the terminal loop, mouse included (decision 37).
 
 pub mod bindfiles;
 pub mod context;
 pub mod context_view;
+pub mod datepicker;
+pub mod datepicker_view;
 pub mod entry;
 pub mod fake_mux;
 pub mod graphics;
@@ -31,6 +35,8 @@ pub mod view;
 
 pub use context::{Follow, Sidebar, Tab};
 pub use context_view::render_context;
+pub use datepicker::{DatePicker, Outcome as PickOutcome};
+pub use datepicker_view::render_date_picker;
 pub use entry::{Entries, Entry, HostStatus, RowKind};
 pub use fake_mux::{NoMux, RecordingMux};
 pub use keys::{Action, Context, Key, KeyError, Keymap};
@@ -38,5 +44,5 @@ pub use mode::Mode;
 pub use portal::{InputMode, Outcome, Portal, Request, RowStyle};
 pub use preview::{Previews, SamplePreviews};
 pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
-pub use run::{Exit, Feed, Options, run, run_context, terminal_cols};
+pub use run::{Exit, Feed, Options, run, run_context, run_date_picker, terminal_cols};
 pub use view::{Look, render};

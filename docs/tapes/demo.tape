@@ -271,3 +271,26 @@ Sleep 3s
 Type "clear"
 Enter
 Sleep 300ms
+
+## Date picker: presets, a month grid, and relative text (tde-date-picker)
+Type "tde date --fake"
+Sleep 500ms
+Enter
+Sleep 1.5s
+Type "jj"
+Sleep 1.5s
+Tab
+Sleep 500ms
+Type "vlll"
+Sleep 1.5s
+Type "/"
+Sleep 300ms
+Type "since mon"
+Sleep 2s
+Escape
+Sleep 300ms
+Ctrl+C
+Sleep 500ms
+Type "clear"
+Enter
+Sleep 300ms
