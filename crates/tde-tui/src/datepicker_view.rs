@@ -433,7 +433,7 @@ mod tests {
         let p = picker().with_input("nov 31");
         let screen = lines(&draw(&p, 47, 15));
         assert!(
-            screen[2].contains("November 2026 has 30 days, not 31"),
+            screen[2].contains("November has 30 days, not 31"),
             "{}",
             screen[2]
         );

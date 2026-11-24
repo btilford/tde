@@ -762,10 +762,10 @@ fn yearless(month: u8, day: u8, today: Date) -> Result<Date, ParseError> {
         .map_or_else(
             || {
                 err(format!(
-                    "{} {day} is not a date: {} has {} days",
+                    "{} has {} days, not {day}",
                     month_name(month),
-                    month_name(month),
-                    days_in_month(today.year(), month)
+                    // A leap year, so February is 29.
+                    days_in_month(2024, month)
                 ))
             },
             Ok,
@@ -1191,7 +1191,8 @@ mod tests {
         assert!(why("").contains("type a range"));
         assert!(why("   ").contains("type a range"));
         assert!(why("banana").contains("don't know \"banana\""));
-        assert!(why("nov 31").contains("30 days"));
+        assert_eq!(why("nov 31"), "November has 30 days, not 31");
+        assert_eq!(why("feb 30"), "February has 29 days, not 30");
         assert!(why("feb 29 2026").contains("28 days"));
         assert!(why("2026-13-01").contains("no such date"));
         assert!(why("2026-11").contains("not a date"));
