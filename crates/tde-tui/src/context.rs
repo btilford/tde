@@ -25,7 +25,7 @@ use tde_core::{
 use crate::keys::Key;
 
 /// The sidebar's tabs, in bar order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Tab {
     /// The work item: title, status, description, and counts.
     Ticket,
@@ -37,10 +37,12 @@ pub enum Tab {
     Links,
     /// The agents on this work.
     Agents,
+    /// A tab group of the ticket's layout, by its name (story tde-ticket-layout).
+    Group(String),
 }
 
 impl Tab {
-    /// Every tab, in bar order.
+    /// Every built-in tab, in bar order. A ticket's tab groups come after these.
     pub const ALL: [Self; 5] = [
         Self::Ticket,
         Self::Checks,
@@ -49,18 +51,20 @@ impl Tab {
         Self::Agents,
     ];
 
-    /// The label on the bar.
-    pub const fn label(self) -> &'static str {
+    /// The label on the bar for a built-in tab; a group's is its name (the sidebar
+    /// knows its label: [`Sidebar::label`]).
+    pub fn label(&self) -> &str {
         match self {
             Self::Ticket => "Ticket",
             Self::Checks => "Checks",
             Self::Plan => "Plan",
             Self::Links => "Links",
             Self::Agents => "Agents",
+            Self::Group(name) => name,
         }
     }
 
-    /// The tab named `s` (any case), for `--tab`.
+    /// The built-in tab named `s` (any case), for `--tab`.
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -340,7 +344,7 @@ impl Sidebar {
 
     /// Open on `tab` once it has data.
     #[must_use]
-    pub const fn with_tab(mut self, tab: Tab) -> Self {
+    pub fn with_tab(mut self, tab: Tab) -> Self {
         self.tab = tab;
         self
     }
@@ -566,24 +570,55 @@ impl Sidebar {
         let Some(w) = &self.work else {
             return Vec::new();
         };
-        let has = |t: Tab| match t {
+        let has = |t: &Tab| match t {
             Tab::Ticket => true,
             Tab::Checks => !self.all_checks().is_empty() || !w.done.is_empty(),
             Tab::Plan => !w.plans.is_empty(),
             Tab::Links => !w.links.is_empty(),
             Tab::Agents => !self.agents.is_empty(),
+            Tab::Group(_) => true,
         };
-        Tab::ALL.into_iter().filter(|t| has(*t)).collect()
+        let mut tabs: Vec<Tab> = Tab::ALL.into_iter().filter(|t| has(t)).collect();
+        if let Some(t) = &w.ticket {
+            let groups = t
+                .layout()
+                .tabs
+                .into_iter()
+                .map(|(g, _)| Tab::Group(g.name.clone()));
+            tabs.extend(groups);
+        }
+        tabs
     }
 
     /// The tab shown: the chosen one, or the first with data when it has none.
     pub fn tab(&self) -> Option<Tab> {
         let tabs = self.tabs();
-        if tabs.contains(&self.tab) {
-            Some(self.tab)
-        } else {
-            tabs.first().copied()
+        if let Tab::Group(want) = &self.tab {
+            // `--tab` may name a group by its label, in any case.
+            let label = |t: &Tab| self.label(t);
+            if let Some(t) = tabs.iter().find(|t| {
+                matches!(t, Tab::Group(n) if n.eq_ignore_ascii_case(want))
+                    || label(t).eq_ignore_ascii_case(want)
+            }) {
+                return Some(t.clone());
+            }
         }
+        if tabs.contains(&self.tab) {
+            Some(self.tab.clone())
+        } else {
+            tabs.first().cloned()
+        }
+    }
+
+    /// What the bar calls `tab`: a group's label, else its name.
+    pub fn label(&self, tab: &Tab) -> String {
+        if let Tab::Group(name) = tab
+            && let Some(t) = self.work.as_ref().and_then(|w| w.ticket.as_deref())
+            && let Some(g) = t.groups.iter().find(|g| &g.name == name)
+        {
+            return g.title().to_owned();
+        }
+        tab.label().to_owned()
     }
 
     /// How far the body is scrolled.
@@ -606,7 +641,7 @@ impl Sidebar {
         } else {
             (i + n - 1) % n
         };
-        self.tab = tabs[next];
+        self.tab = tabs[next].clone();
         self.scroll = 0;
     }
 

@@ -27,6 +27,12 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
+mod layout;
+pub use layout::{
+    Card, Group, GroupChange, GroupKind, Layout, LayoutConfig, LayoutError, Page, RESERVED_TABS,
+    Section,
+};
+
 use crate::names::{TicketId, TicketIdError};
 use crate::work::{Check, CheckSource, CheckState, RefGroup, Reference, WorkItem};
 use crate::worktree::{BranchTemplate, PathTemplate};
@@ -79,6 +85,9 @@ pub struct Ticket {
     /// Custom fields, shown in `position` order with their `label`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<Field>,
+    /// Layout groups, cards and tabs: what a field's `group` names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Group>,
 }
 
 /// One acceptance criterion.
@@ -424,7 +433,8 @@ pub struct Field {
     pub label: String,
     /// The value, checked against `kind`.
     pub value: FieldValue,
-    /// A layout group, carried through for the Ticket layout (tde-ticket-layout).
+    /// The layout group it is in, a name from the ticket's `groups`. None, or a name
+    /// no group has, puts it in the Ticket tab's default list.
     pub group: Option<String>,
     /// The allowed values of an `enum`.
     pub options: Vec<String>,
@@ -562,7 +572,7 @@ impl JsonSchema for Field {
                 "position": { "type": "integer", "description": "Fields show in ascending position." },
                 "label": { "type": "string", "description": "What the sidebar calls it." },
                 "value": { "description": "The value, of the field's type." },
-                "group": { "type": "string", "description": "A layout group (cards and tabs come with tde-ticket-layout)." },
+                "group": { "type": "string", "description": "The name of a layout group (a card or a tab) from `groups`." },
                 "options": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "An enum's allowed values." }
             },
             "allOf": [
@@ -652,6 +662,10 @@ impl Ticket {
             }
         }
         t.fields.sort_by_key(|f| f.position);
+        source
+            .layout
+            .apply(&mut t)
+            .map_err(|e| TicketError::Invalid(e.to_string()))?;
         Ok(t)
     }
 
@@ -728,6 +742,7 @@ pub const CORE_KEYS: &[&str] = &[
     "comments",
     "activity",
     "fields",
+    "groups",
 ];
 
 /// The `tickets:` section of the config.
@@ -774,6 +789,10 @@ pub struct SourceConfig {
     /// `fields.NAME` for one custom field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hide: Vec<String>,
+    /// Add, rename, reorder or hide the ticket's layout groups and move fields
+    /// between them. Wins over the groups the source sends.
+    #[serde(default, skip_serializing_if = "LayoutConfig::is_empty")]
+    pub layout: LayoutConfig,
 }
 
 const fn default_ttl() -> Span {
@@ -801,6 +820,9 @@ pub enum TicketsConfigError {
     /// A `map` target that is not a core key.
     #[error("tickets.sources[{0}].map: `{1}` is not a core ticket key ({keys})", keys = CORE_KEYS.join(", "))]
     MapTarget(String, String),
+    /// A `layout` that is not valid.
+    #[error("tickets.sources[{0}].layout: {1}")]
+    Layout(String, LayoutError),
 }
 
 impl TicketsConfig {
@@ -828,6 +850,9 @@ impl TicketsConfig {
             if let Some(to) = s.map.values().find(|t| !CORE_KEYS.contains(&t.as_str())) {
                 return Err(TicketsConfigError::MapTarget(s.name.clone(), to.clone()));
             }
+            s.layout
+                .validate()
+                .map_err(|e| TicketsConfigError::Layout(s.name.clone(), e))?;
         }
         Ok(())
     }

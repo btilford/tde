@@ -1,0 +1,19 @@
+# An example of the ticket layout (docs/config.md#layout-cards-and-tabs): one card in
+# the Ticket tab and one tab of its own. Invented names; copy what you need into
+# ~/.config/tde/config.d/tickets.yaml, which tde never writes.
+tickets:
+  sources:
+    - name: notes
+      command: ~/bin/md-ticket      # a name on PATH, or a path
+      args: [/path/to/notes]        # the id is appended as one more argument
+      layout:
+        groups:
+          # A card: a titled, bordered block in the Ticket tab.
+          - {name: planning, kind: card, label: Planning, position: 1}
+          # A tab: one more tab after Agents, holding the comments and the criteria.
+          - {name: review, kind: tab, label: Review, position: 1, sections: [comments, acceptance]}
+        fields:
+          points: planning          # fields in a group show in their own position order
+          due: planning
+          reviewer: review
+  id_patterns: ['(?P<id>[A-Z]+-\d+)']

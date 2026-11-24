@@ -64,6 +64,24 @@ A source whose output uses other key names can `map` them onto the core ones and
       hide: [internal_id, fields.secret]
 ```
 
+## Layout: cards and tabs
+
+The source sends flat fields; the config groups them. A **card** is a bordered block
+in the Ticket tab, a **tab** is one more tab in the sidebar:
+
+```yaml
+    - name: notes
+      command: ~/bin/md-ticket
+      args: [/path/to/notes]
+      layout:
+        groups:
+          - {name: planning, label: Planning, position: 1}   # a card
+          - {name: meta, kind: tab, label: Meta}             # a tab
+        fields: {points: planning, due: planning, labels: meta}
+```
+
+See [the config reference](../../docs/config.md#layout-cards-and-tabs).
+
 ## Why sh and awk
 
 So the example runs anywhere tde does on Unix without installing anything. A real

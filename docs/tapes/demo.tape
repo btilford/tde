@@ -150,6 +150,9 @@ Type "]"
 Sleep 1s
 Type "]"
 Sleep 1.2s
+## The ticket's own tab, from its layout groups (tde-ticket-layout)
+Type "]"
+Sleep 1.5s
 Type "q"
 Sleep 300ms
 Type "tde context --fake --follow dotfiles"

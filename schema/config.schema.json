@@ -289,6 +289,67 @@
       },
       "type": "object"
     },
+    "GroupChange": {
+      "additionalProperties": false,
+      "description": "One group in `layout.groups`.",
+      "properties": {
+        "hide": {
+          "description": "Hide it and everything in it.",
+          "type": "boolean"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GroupKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`card` or `tab`. A new group is a card unless this says tab."
+        },
+        "label": {
+          "description": "Rename it: what the sidebar calls it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The group to add or change.",
+          "type": "string"
+        },
+        "position": {
+          "description": "Reorder it.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sections": {
+          "description": "Core sections it holds, replacing the source's list.",
+          "items": {
+            "$ref": "#/$defs/Section"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "tab": {
+          "description": "For a card: the tab group it is in.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
     "GroupDef": {
       "additionalProperties": false,
       "description": "A group you define (`groups:`), shown as a header by the `group` level. An item is\nin the group when **any** of the criteria match it or anything that contains it.",
@@ -339,6 +400,21 @@
         "name"
       ],
       "type": "object"
+    },
+    "GroupKind": {
+      "description": "What a group is.",
+      "oneOf": [
+        {
+          "const": "card",
+          "description": "A titled, bordered block inside a tab.",
+          "type": "string"
+        },
+        {
+          "const": "tab",
+          "description": "A tab of the context sidebar.",
+          "type": "string"
+        }
+      ]
     },
     "IconSet": {
       "description": "Which glyph set to draw with: `icons: nerd | unicode | ascii`.",
@@ -495,6 +571,30 @@
           "type": "string"
         }
       ]
+    },
+    "LayoutConfig": {
+      "additionalProperties": false,
+      "description": "`tickets.sources[].layout`: changes to a source's groups. Config wins.",
+      "properties": {
+        "fields": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Move fields: `{field name: group}`. `null` takes a field out of its group,\ninto the Ticket tab's default list.",
+          "type": "object"
+        },
+        "groups": {
+          "description": "Groups to add, or to change by `name` when the source sends one: only the keys\nset here replace the source's.",
+          "items": {
+            "$ref": "#/$defs/GroupChange"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
     },
     "Lens": {
       "additionalProperties": false,
@@ -744,6 +844,36 @@
       },
       "type": "object"
     },
+    "Section": {
+      "description": "A core section that a group can hold, by name.",
+      "oneOf": [
+        {
+          "const": "relationships",
+          "description": "The parent, children, blockers, dependencies and related tickets.",
+          "type": "string"
+        },
+        {
+          "const": "links",
+          "description": "The external links.",
+          "type": "string"
+        },
+        {
+          "const": "comments",
+          "description": "The comments.",
+          "type": "string"
+        },
+        {
+          "const": "activity",
+          "description": "The activity.",
+          "type": "string"
+        },
+        {
+          "const": "acceptance",
+          "description": "The acceptance criteria.",
+          "type": "string"
+        }
+      ]
+    },
     "SourceConfig": {
       "additionalProperties": false,
       "description": "One ticket source: a command run with the id, argv only, no shell.",
@@ -770,6 +900,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "layout": {
+          "$ref": "#/$defs/LayoutConfig",
+          "description": "Add, rename, reorder or hide the ticket's layout groups and move fields\nbetween them. Wins over the groups the source sends."
         },
         "map": {
           "additionalProperties": {

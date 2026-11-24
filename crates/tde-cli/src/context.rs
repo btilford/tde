@@ -269,7 +269,7 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
     let mut sidebar = Sidebar::new(graph, feed.now())
         .with_full(args.full)
         .following(target);
-    if let Some(t) = args.tab {
+    if let Some(t) = args.tab.clone() {
         sidebar = sidebar.with_tab(t);
     }
     let live = matches!(follow, Follow::Focus) && !args.fake && pin.is_none();

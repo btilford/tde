@@ -19,6 +19,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use tde_core::ticket::{Field, FieldType, Layout, LinkKind, Page, Section, Ticket};
 use tde_core::{Check, CheckState, RefGroup, State};
 use unicode_width::UnicodeWidthStr;
 
@@ -142,13 +143,19 @@ fn ticket(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
         out.push(Vec::new());
         out.extend(wrap(text, w).into_iter().map(|l| vec![Span::raw(l)]));
     }
-    if let Some(t) = &work.ticket {
-        out.extend(ticket_sections(t, look, w));
+    let layout = work.ticket.as_deref().map(Ticket::layout);
+    if let (Some(t), Some(l)) = (work.ticket.as_deref(), &layout) {
+        let rows = ticket_sections(t, l, look, w);
+        if !rows.is_empty() {
+            out.push(Vec::new());
+            out.extend(rows);
+        }
     }
+    let placed = |sec: Section| layout.as_ref().is_some_and(|l| l.placed.contains(&sec));
     let checks = s.all_checks();
     let (done, total) = tally(&checks);
     if s.full() {
-        if !work.acceptance.is_empty() {
+        if !work.acceptance.is_empty() && !placed(Section::Acceptance) {
             let (shown, _) = s.checks();
             let acc: Vec<Check> = shown
                 .into_iter()
@@ -164,7 +171,7 @@ fn ticket(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
         let code: Vec<_> = work
             .links
             .iter()
-            .filter(|l| l.group == RefGroup::Code)
+            .filter(|l| l.group == RefGroup::Code && !placed(Section::Links))
             .take(2)
             .collect();
         if !code.is_empty() {
@@ -447,21 +454,49 @@ fn empty(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
     out
 }
 
-fn tab_bar(s: &Sidebar, look: &Look) -> Spans {
+/// The tab bar, `w` columns. When the tabs do not fit it starts at the first one
+/// that lets the shown tab fit, with `‹` for what it dropped.
+fn tab_bar(s: &Sidebar, look: &Look, w: usize) -> Spans {
     let cur = s.tab();
+    let tabs = s.tabs();
+    let item = |t: &Tab| -> Span<'static> {
+        if Some(t) == cur.as_ref() {
+            Span::styled(
+                format!("[{}]", s.label(t)),
+                look.accent().add_modifier(Modifier::BOLD),
+            )
+        } else {
+            Span::styled(s.label(t), look.muted())
+        }
+    };
+    let items: Vec<Span<'static>> = tabs.iter().map(item).collect();
+    let cur_at = cur
+        .as_ref()
+        .and_then(|c| tabs.iter().position(|t| t == c))
+        .unwrap_or(0);
+    let span_w = |from: usize| -> usize {
+        let n = cur_at + 1 - from;
+        let more = if from > 0 { 2 } else { 0 };
+        items[from..=cur_at]
+            .iter()
+            .map(|i| i.width())
+            .sum::<usize>()
+            + n.saturating_sub(1)
+            + more
+    };
+    let mut from = 0;
+    while from < cur_at && span_w(from) > w {
+        from += 1;
+    }
     let mut out = Vec::new();
-    for (i, t) in s.tabs().into_iter().enumerate() {
-        if i > 0 {
+    if from > 0 {
+        out.push(Span::styled("‹ ", look.muted()));
+    }
+    for (i, it) in items.into_iter().enumerate().skip(from) {
+        if i > from {
             out.push(Span::raw(" "));
         }
-        if Some(t) == cur {
-            out.push(Span::styled(
-                format!("[{}]", t.label()),
-                look.accent().add_modifier(Modifier::BOLD),
-            ));
-        } else {
-            out.push(Span::styled(t.label().to_owned(), look.muted()));
-        }
+        out.push(it);
     }
     out
 }
@@ -521,78 +556,213 @@ fn ticket_origin(work: &tde_core::WorkItem, look: &Look, w: usize) -> Vec<Spans>
     out
 }
 
-/// What only a ticket has: custom fields in `position` order, relationships, and
-/// the latest comment and activity.
-fn ticket_sections(t: &tde_core::ticket::Ticket, look: &Look, w: usize) -> Vec<Spans> {
+/// Custom fields as label and value rows, a markdown one as its label then the text.
+fn field_rows(fields: &[&Field], look: &Look, w: usize) -> Vec<Spans> {
     let mut out = Vec::new();
-    if !t.fields.is_empty() {
-        out.push(Vec::new());
-        for f in &t.fields {
-            let value = f.value.display();
-            if f.kind == tde_core::ticket::FieldType::Markdown {
-                out.push(vec![Span::styled(f.label.clone(), look.muted())]);
-                out.extend(wrap(&value, w).into_iter().map(|l| vec![Span::raw(l)]));
-            } else {
-                out.push(spread(
-                    vec![Span::styled(f.label.clone(), look.muted())],
-                    vec![Span::raw(value)],
+    for f in fields {
+        let value = f.value.display();
+        if f.kind == FieldType::Markdown {
+            out.push(vec![Span::styled(f.label.clone(), look.muted())]);
+            out.extend(wrap(&value, w).into_iter().map(|l| vec![Span::raw(l)]));
+        } else {
+            out.push(spread(
+                vec![Span::styled(f.label.clone(), look.muted())],
+                vec![Span::raw(value)],
+                w,
+            ));
+        }
+    }
+    out
+}
+
+/// One core section of a ticket, without a blank line before it.
+fn section_rows(t: &Ticket, sec: Section, look: &Look, w: usize) -> Vec<Spans> {
+    let mut out = Vec::new();
+    match sec {
+        Section::Relationships => {
+            for (label, list) in t.relationships.lists() {
+                for rel in list {
+                    let mut left = vec![
+                        Span::styled(format!("{label} "), look.muted()),
+                        Span::raw(rel.id.as_str().to_owned()),
+                    ];
+                    if let Some(title) = &rel.title {
+                        left.push(Span::raw(format!(" {title}")));
+                    }
+                    let right = rel
+                        .status
+                        .clone()
+                        .map(|st| vec![Span::styled(st, look.muted())])
+                        .unwrap_or_default();
+                    out.push(spread(left, right, w));
+                }
+            }
+        }
+        Section::Comments => {
+            if let Some(c) = t.comments.last() {
+                out.push(heading(
+                    "COMMENTS",
+                    Some(t.comments.len().to_string()),
+                    look,
+                    w,
+                ));
+                out.push(vec![Span::styled(
+                    format!("{} · {}", c.author, c.time.date()),
+                    look.muted(),
+                )]);
+                out.extend(wrap(&c.body, w).into_iter().map(|l| vec![Span::raw(l)]));
+            }
+        }
+        Section::Activity => {
+            if let Some(a) = t.activity.last() {
+                out.push(heading(
+                    "ACTIVITY",
+                    Some(t.activity.len().to_string()),
+                    look,
+                    w,
+                ));
+                out.push(fit(
+                    vec![
+                        Span::styled(format!("{} {} ", a.time.date(), a.actor), look.muted()),
+                        Span::raw(a.text.clone()),
+                    ],
+                    w,
+                ));
+            }
+        }
+        Section::Links => {
+            for l in &t.links {
+                let text = l.label.as_deref().unwrap_or_else(|| l.url.as_str());
+                out.push(fit(
+                    vec![
+                        Span::styled(format!("{} ", link_kind(l.kind)), look.muted()),
+                        Span::raw(text.to_owned()),
+                    ],
+                    w,
+                ));
+            }
+        }
+        Section::Acceptance => {
+            for c in &t.acceptance {
+                let st = if c.done() { State::Done } else { State::Idle };
+                let style = if c.done() {
+                    look.state(State::Done)
+                } else {
+                    look.muted()
+                };
+                out.push(fit(
+                    vec![
+                        Span::styled(look.icons.state(st).to_owned(), style),
+                        Span::raw(format!(" {}", c.text())),
+                    ],
                     w,
                 ));
             }
         }
     }
-    let r = &t.relationships;
-    if r.lists().iter().any(|(_, l)| !l.is_empty()) {
-        out.push(Vec::new());
-        for (label, list) in r.lists() {
-            for rel in list {
-                let mut left = vec![
-                    Span::styled(format!("{label} "), look.muted()),
-                    Span::raw(rel.id.as_str().to_owned()),
-                ];
-                if let Some(title) = &rel.title {
-                    left.push(Span::raw(format!(" {title}")));
-                }
-                let right = rel
-                    .status
-                    .clone()
-                    .map(|st| vec![Span::styled(st, look.muted())])
-                    .unwrap_or_default();
-                out.push(spread(left, right, w));
-            }
+    out
+}
+
+const fn link_kind(k: LinkKind) -> &'static str {
+    match k {
+        LinkKind::Mr => "mr",
+        LinkKind::Pr => "pr",
+        LinkKind::Doc => "doc",
+        LinkKind::Url => "url",
+    }
+}
+
+/// A titled, bordered block, `w` columns wide: cards stack one above the other.
+fn card(label: &str, body: Vec<Spans>, look: &Look, w: usize) -> Vec<Spans> {
+    let inner = w.saturating_sub(4);
+    let left = format!("╭─ {label} ");
+    let fill = w.saturating_sub(left.width() + 1);
+    let mut out = vec![vec![Span::styled(
+        format!("{left}{}╮", "─".repeat(fill)),
+        look.muted(),
+    )]];
+    for row in body {
+        let row = fit(row, inner);
+        let pad = inner.saturating_sub(width(&row));
+        let mut line = vec![Span::styled("│ ", look.muted())];
+        line.extend(row);
+        line.push(Span::raw(" ".repeat(pad)));
+        line.push(Span::styled(" │", look.muted()));
+        out.push(line);
+    }
+    out.push(vec![Span::styled(
+        format!("╰{}╯", "─".repeat(w.saturating_sub(2))),
+        look.muted(),
+    )]);
+    out
+}
+
+/// Blocks one above another, a blank line between.
+fn stack(blocks: Vec<Vec<Spans>>) -> Vec<Spans> {
+    let mut out: Vec<Spans> = Vec::new();
+    for b in blocks.into_iter().filter(|b| !b.is_empty()) {
+        if !out.is_empty() {
+            out.push(Vec::new());
         }
-    }
-    if let Some(c) = t.comments.last() {
-        out.push(Vec::new());
-        out.push(heading(
-            "COMMENTS",
-            Some(t.comments.len().to_string()),
-            look,
-            w,
-        ));
-        out.push(vec![Span::styled(
-            format!("{} · {}", c.author, c.time.date()),
-            look.muted(),
-        )]);
-        out.extend(wrap(&c.body, w).into_iter().map(|l| vec![Span::raw(l)]));
-    }
-    if let Some(a) = t.activity.last() {
-        out.push(Vec::new());
-        out.push(heading(
-            "ACTIVITY",
-            Some(t.activity.len().to_string()),
-            look,
-            w,
-        ));
-        out.push(fit(
-            vec![
-                Span::styled(format!("{} {} ", a.time.date(), a.actor), look.muted()),
-                Span::raw(a.text.clone()),
-            ],
-            w,
-        ));
+        out.extend(b);
     }
     out
+}
+
+/// A page's fields, its sections, then its cards.
+fn page_blocks(t: &Ticket, page: &Page<'_>, look: &Look, w: usize) -> Vec<Vec<Spans>> {
+    let mut blocks = vec![field_rows(&page.fields, look, w)];
+    blocks.extend(page.sections.iter().map(|s| section_rows(t, *s, look, w)));
+    for c in &page.cards {
+        let inner = w.saturating_sub(4);
+        let mut parts = vec![field_rows(&c.fields, look, inner)];
+        parts.extend(c.sections.iter().map(|s| section_rows(t, *s, look, inner)));
+        let body = stack(parts);
+        blocks.push(card(c.group.title(), body, look, w));
+    }
+    blocks
+}
+
+/// What only a ticket has, in the Ticket tab: custom fields in `position` order, the
+/// ticket's cards, then the relationships, comments and activity no group took.
+fn ticket_sections(t: &Ticket, layout: &Layout<'_>, look: &Look, w: usize) -> Vec<Spans> {
+    let mut blocks = page_blocks(t, &layout.main, look, w);
+    for sec in [Section::Relationships, Section::Comments, Section::Activity] {
+        if !layout.placed.contains(&sec) {
+            blocks.push(section_rows(t, sec, look, w));
+        }
+    }
+    if !layout.warnings.is_empty() {
+        let mark = look.icons.state(State::Blocked).to_owned();
+        let mut rows = Vec::new();
+        for m in &layout.warnings {
+            for (i, l) in wrap(m, w.saturating_sub(2)).into_iter().enumerate() {
+                let lead = if i == 0 {
+                    format!("{mark} ")
+                } else {
+                    "  ".to_owned()
+                };
+                rows.push(vec![
+                    Span::styled(lead, look.state(State::Blocked)),
+                    Span::styled(l, look.muted()),
+                ]);
+            }
+        }
+        blocks.push(rows);
+    }
+    stack(blocks)
+}
+
+/// A tab group: what the ticket's layout put in it.
+fn group_tab(s: &Sidebar, name: &str, look: &Look, w: usize) -> Vec<Spans> {
+    let Some(t) = s.work().and_then(|w| w.ticket.as_deref()) else {
+        return Vec::new();
+    };
+    let layout = t.layout();
+    let Some(page) = layout.tab(name) else {
+        return Vec::new();
+    };
+    stack(page_blocks(t, page, look, w))
 }
 
 /// A problem for the line above the mode line, cut to fit. The sidebar owns the
@@ -660,13 +830,14 @@ pub fn render_context(s: &Sidebar, look: &Look, area: Rect, buf: &mut Buffer) {
     let (head, body): (Vec<Spans>, Vec<Spans>) = match s.tab() {
         None => (Vec::new(), empty(s, look, iw)),
         Some(t) => (
-            vec![tab_bar(s, look), Vec::new()],
+            vec![tab_bar(s, look, iw), Vec::new()],
             match t {
                 Tab::Ticket => ticket(s, look, iw),
                 Tab::Checks => checks(s, look, iw),
                 Tab::Plan => plan(s, look, iw),
                 Tab::Links => links(s, look, iw),
                 Tab::Agents => agents(s, look, iw),
+                Tab::Group(name) => group_tab(s, &name, look, iw),
             },
         ),
     };
