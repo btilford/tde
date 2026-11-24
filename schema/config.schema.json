@@ -419,6 +419,56 @@
         }
       ]
     },
+    "Grouping": {
+      "description": "How the list is grouped (`g` cycles, `history.group`).",
+      "oneOf": [
+        {
+          "const": "day",
+          "description": "By day: Today, Yesterday, the weekdays of this week, then dates.",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "By project, \"no project\" last.",
+          "type": "string"
+        },
+        {
+          "const": "agent",
+          "description": "By agent.",
+          "type": "string"
+        },
+        {
+          "const": "channel",
+          "description": "By channel or origin: terminal, tui, telegram, oneshot.",
+          "type": "string"
+        }
+      ]
+    },
+    "HistoryConfig": {
+      "additionalProperties": false,
+      "description": "The `history` key: the History view's defaults.",
+      "properties": {
+        "group": {
+          "$ref": "#/$defs/Grouping",
+          "default": "day",
+          "description": "How the list is grouped when History opens: `day` (the default), `project`,\n`agent` or `channel`."
+        },
+        "sort": {
+          "$ref": "#/$defs/Sort",
+          "default": "recent",
+          "description": "How rows are sorted: `recent` (last activity, the default), `started` or\n`name`."
+        },
+        "window": {
+          "$ref": "#/$defs/HistoryWindow",
+          "description": "The date range History opens with, as the date picker reads it: `all` (the\ndefault), `30d`, `this month`, `since mon`."
+        }
+      },
+      "type": "object"
+    },
+    "HistoryWindow": {
+      "description": "A date range as the date picker reads it: all, 7d, 2w, this month, since mon.",
+      "type": "string"
+    },
     "IconSet": {
       "description": "Which glyph set to draw with: `icons: nerd | unicode | ascii`.",
       "oneOf": [
@@ -482,7 +532,7 @@
         },
         {
           "const": "fzf",
-          "description": "The vi keys plus fzf's: `Tab`/`S-Tab` toggle the selection (so insert mode has no actions key), `C-a` All,\n`C-s` Sessions, `C-g` Agents, `C-x` Projects, `C-o` Bookmarks, `C-]` cycle.",
+          "description": "The vi keys plus fzf's: `Tab`/`S-Tab` toggle the selection (so insert mode has no actions key), `C-a` All,\n`C-s` Sessions, `C-g` Agents, `C-x` Projects, `C-o` Bookmarks, `C-r` History, `C-]` cycle.",
           "type": "string"
         }
       ]
@@ -491,6 +541,13 @@
       "additionalProperties": false,
       "description": "`keys:` in the config file.",
       "properties": {
+        "history": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "History's keys added over the preset, in the same form: `h`, `l`, `g`, `s`,\n`d`, `F`, `X` and the rest. Normal-mode keys History does not bind still work\nthere.",
+          "type": "object"
+        },
         "insert": {
           "additionalProperties": {
             "type": "string"
@@ -741,7 +798,7 @@
         "mode": {
           "$ref": "#/$defs/ViewMode",
           "default": "all",
-          "description": "The mode to open in: `all`, `sessions`, `agents`, `projects` or `bookmarks`."
+          "description": "The mode to open in: `all`, `sessions`, `agents`, `projects`, `bookmarks` or\n`history`."
         },
         "start": {
           "$ref": "#/$defs/ViewStart",
@@ -873,6 +930,26 @@
         {
           "const": "acceptance",
           "description": "The acceptance criteria.",
+          "type": "string"
+        }
+      ]
+    },
+    "Sort": {
+      "description": "How rows are ordered (`s` cycles, `history.sort`).",
+      "oneOf": [
+        {
+          "const": "recent",
+          "description": "Last activity, newest first.",
+          "type": "string"
+        },
+        {
+          "const": "started",
+          "description": "Start time, newest first.",
+          "type": "string"
+        },
+        {
+          "const": "name",
+          "description": "Name, then project, A to Z.",
           "type": "string"
         }
       ]
@@ -1174,6 +1251,11 @@
           "const": "bookmarks",
           "description": "Bookmarked items.",
           "type": "string"
+        },
+        {
+          "const": "history",
+          "description": "Saved conversations, by day, with the week strip and filters.",
+          "type": "string"
         }
       ]
     },
@@ -1266,6 +1348,14 @@
       },
       "type": "array"
     },
+    "history": {
+      "$ref": "#/$defs/HistoryConfig",
+      "default": {
+        "group": "day",
+        "sort": "recent"
+      },
+      "description": "The History view's defaults: `history.group`, `history.sort` and\n`history.window`."
+    },
     "icons": {
       "$ref": "#/$defs/Icons",
       "default": "nerd",
@@ -1340,7 +1430,7 @@
         "$ref": "#/$defs/PortalView"
       },
       "default": {},
-      "description": "Your own portal views, added to the built-in `all`, `bookmarks` and `search`\n(a built-in's name replaces it). Open one with `tde portal --view <name>`.",
+      "description": "Your own portal views, added to the built-in `all`, `bookmarks`, `history` and `search`\n(a built-in's name replaces it). Open one with `tde portal --view <name>`.",
       "type": "object"
     },
     "worktree": {

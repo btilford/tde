@@ -458,8 +458,21 @@ impl Builder {
         agent
     }
 
-    fn conversation(&mut self, host: &str, title: &str, parent: &ItemId, ago: i64) -> ItemId {
+    /// A saved claude conversation in `project`, last active `ago` seconds before
+    /// [`FAKE_NOW`], with the metadata and last messages History shows.
+    fn conversation(
+        &mut self,
+        host: &str,
+        title: &str,
+        project: &str,
+        parent: &ItemId,
+        ago: i64,
+    ) -> ItemId {
         let h = HostId::new(host);
+        let said = |role: &str, text: &str| tde_core::Said {
+            role: role.to_owned(),
+            text: text.to_owned(),
+        };
         self.push(
             Item::new(
                 ItemId::on_host(EntityKind::Conversation, &h, title),
@@ -470,10 +483,20 @@ impl Builder {
                     program: "claude".to_owned(),
                     session: None,
                     cwd: None,
-                    project: None,
-                    model: None,
+                    project: Some(project.to_owned()),
+                    model: Some("claude-sonnet".to_owned()),
                     channel: None,
-                    messages: None,
+                    messages: Some(u32::try_from(8 + title.len()).unwrap_or(8)),
+                    started_at: Some(FAKE_NOW - ago - 40 * MINUTE),
+                    last: vec![
+                        said("user", &format!("Pick up where we left off: {title}")),
+                        said(
+                            "assistant",
+                            "Read the notes. Two steps left; starting the first.",
+                        ),
+                        said("user", "Go ahead, and add a test"),
+                        said("assistant", "Done. The test covers both paths and passes."),
+                    ],
                     resume: Vec::new(),
                     pane: None,
                 },
@@ -605,8 +628,8 @@ fn mockup(b: &mut Builder) {
     );
     b.session("host-d", "tmux", "api-ios-build", &wt_d, State::Quiet);
 
-    b.conversation("host-a", "api auth middleware", &wt_a, 12 * MINUTE);
-    b.conversation("host-b", "fix api rate limits", &wt_b, 5 * DAY);
+    b.conversation("host-a", "api auth middleware", "api", &wt_a, 12 * MINUTE);
+    b.conversation("host-b", "fix api rate limits", "api", &wt_b, 5 * DAY);
 
     let dotfiles = b.project(
         "host-a",
@@ -677,7 +700,7 @@ fn mockup(b: &mut Builder) {
         &bill_s,
         State::Working,
     );
-    b.conversation("host-a", "billing refactor plan", &wt_bill, DAY);
+    b.conversation("host-a", "billing refactor plan", "billing", &wt_bill, DAY);
     b.bookmark('b', "billing", &billing);
     b.profile = Profile::Personal;
 }

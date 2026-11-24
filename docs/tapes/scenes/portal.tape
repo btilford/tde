@@ -31,6 +31,8 @@ Type "]"
 Shot portal-projects
 Type "]"
 Shot portal-bookmarks
+Type "]"
+Shot portal-history
 
 @scene profile-work sizes=120 args=--profile work
 Shot portal-profile-work

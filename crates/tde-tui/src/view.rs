@@ -266,14 +266,14 @@ fn rect(x: usize, y: usize, w: usize, h: usize) -> Rect {
 }
 
 /// A body line and what a click on it hits.
-type Line_ = (Vec<Span<'static>>, Option<Hit>);
+pub(crate) type Line_ = (Vec<Span<'static>>, Option<Hit>);
 
 /// Lines drawn as a block, with click targets relative to its top left:
 /// `(x, y, width, height, hit)`.
 #[derive(Debug, Default)]
-struct Panel {
-    lines: Vec<Vec<Span<'static>>>,
-    hits: Vec<(usize, usize, usize, usize, Hit)>,
+pub(crate) struct Panel {
+    pub(crate) lines: Vec<Vec<Span<'static>>>,
+    pub(crate) hits: Vec<(usize, usize, usize, usize, Hit)>,
 }
 
 /// Draw the portal into `buf`. Returns where the terminal cursor goes: the search
@@ -359,7 +359,16 @@ pub fn render(
         look.muted(),
     ));
     put(3, spread(left, right, iw), buf);
-    put(4, Vec::new(), buf);
+    let history = portal.mode() == Mode::History;
+    put(
+        4,
+        if history {
+            crate::history_view::status(portal, look, iw)
+        } else {
+            Vec::new()
+        },
+        buf,
+    );
 
     // Body.
     let body_top = 5;
@@ -367,10 +376,22 @@ pub fn render(
     let overlay = portal.overlay().cloned();
     let card = matches!(overlay, Some(Overlay::Actions { .. } | Overlay::Confirm(_)));
     let side = card && w >= SIDE_MIN;
-    let project = (!card && portal.overlay().is_none() && w >= PANE_MIN)
+    let project = (!history && !card && portal.overlay().is_none() && w >= PANE_MIN)
         .then(|| project_panel(portal, look))
         .flatten();
-    let pane = !card && portal.overlay().is_none() && (project.is_some() || pane_shown(portal, w));
+    // The filter bar edits in the mode line: the preview stays, so nothing jumps.
+    let bar_open = matches!(
+        portal.overlay(),
+        Some(Overlay::Prompt {
+            kind: PromptKind::Filter,
+            ..
+        })
+    );
+    let conv_preview =
+        history && !card && (portal.overlay().is_none() || bar_open) && w >= PANE_MIN;
+    let pane = !card
+        && (portal.overlay().is_none() || conv_preview)
+        && (project.is_some() || conv_preview || (!history && pane_shown(portal, w)));
     let split = side || pane;
     let mut help_cursor = None;
     let lines: Vec<Line_> = if let Some(Overlay::Help { query, cursor }) = &overlay {
@@ -381,7 +402,11 @@ pub fn render(
         ));
         l
     } else {
-        let side_w = (iw / 3).clamp(30, 44);
+        let side_w = if history {
+            (iw * 2 / 5).clamp(30, 60)
+        } else {
+            (iw / 3).clamp(30, 44)
+        };
         let list_w = if split { iw - side_w - 3 } else { iw };
         let bottom = if card && !side {
             sheet(portal, look, overlay.as_ref(), list_w)
@@ -396,7 +421,23 @@ pub fn render(
         } else {
             portal.row_style()
         };
-        let mut list = body(portal, look, list_w, avail, style);
+        let mut list = if history {
+            let (l, strip_hits) = crate::history_view::body(portal, look, list_w, avail);
+            // Under a card or a prompt the strip is not a click target.
+            let strip_hits = if portal.overlay().is_none() {
+                strip_hits
+            } else {
+                Vec::new()
+            };
+            for (x, y, hw, hit) in strip_hits {
+                portal
+                    .hits
+                    .push((rect(ax + 2 + x, ay + body_top + y, hw, 1), hit));
+            }
+            l
+        } else {
+            body(portal, look, list_w, avail, style)
+        };
         list.truncate(avail);
         while list.len() < avail {
             list.push((Vec::new(), None));
@@ -405,6 +446,8 @@ pub fn render(
             side_panel(portal, look, overlay.as_ref(), side_w)
         } else if let Some(project) = project {
             project
+        } else if conv_preview {
+            crate::history_view::preview(portal, look, side_w, avail)
         } else if pane {
             bookmarks_panel(portal, look)
         } else {
@@ -459,6 +502,22 @@ pub fn render(
     let (mode, prompt_x) = mode_line(portal, look, iw);
     put(h - 2, mode, buf);
     rule(h - 1, "╰", "─", "╯", border, buf);
+    if let Some(picker) = portal.picker() {
+        // The date picker floats over the portal; it has the keys until it closes.
+        // Clear its box first, so the rows below do not show through its gaps.
+        use crate::datepicker_view::{HEIGHT, WIDTH};
+        let (pw, ph) = (WIDTH.min(area.width), HEIGHT.min(area.height));
+        let px = area.x + (area.width - pw) / 2;
+        let py = area.y + (area.height - ph) / 2;
+        for y in py..py + ph {
+            for x in px..px + pw {
+                buf[(x, y)].reset();
+            }
+        }
+        crate::datepicker_view::render_date_picker(picker, look, area, buf);
+        portal.hits.clear();
+        return None;
+    }
     if let Some(x) = prompt_x {
         return Some((
             area.x + 2 + u16::try_from(x).unwrap_or(0),
@@ -639,6 +698,17 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
     let k = |s: &str| s.to_owned();
     let mut out = Vec::new();
     let mut pairs: Vec<(String, &str)> = Vec::new();
+    if portal.picker().is_some() {
+        out.push(badge(" DATE ", look.theme.accent));
+        out.push(Span::raw(" "));
+        hints(
+            &mut out,
+            look,
+            // Spelled as the picker spells its own hints.
+            &[(k("Enter"), "apply"), (k("Esc"), "close")],
+        );
+        return (out, None);
+    }
     match portal.overlay() {
         Some(Overlay::Prompt {
             kind,
@@ -647,7 +717,9 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
         }) => {
             out.push(badge(&format!(" {} ", kind.label()), look.theme.accent));
             out.push(Span::raw(" "));
-            if *kind != PromptKind::Command {
+            if *kind == PromptKind::Filter {
+                out.push(Span::styled("filter › ", look.muted()));
+            } else if *kind != PromptKind::Command {
                 out.push(Span::styled(
                     format!("{} › ", Portal::describe(targets)),
                     look.muted(),
@@ -732,6 +804,29 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
                                 pairs.push((h, what));
                             }
                         }
+                    } else if portal.mode() == Mode::History {
+                        let ctx = Context::History;
+                        for (a, b, what) in [
+                            (Action::PrevDay, Action::NextDay, "day"),
+                            (Action::PrevWeek, Action::NextWeek, "week"),
+                        ] {
+                            if let (Some(a), Some(b)) = (key(ctx, a), key(ctx, b)) {
+                                pairs.push((format!("{a} {b}"), what));
+                            }
+                        }
+                        for (a, what) in [
+                            (Action::CycleGroup, "group"),
+                            (Action::CycleSort, "sort"),
+                            (Action::PickDate, "date"),
+                            (Action::FilterBar, "filter"),
+                            (Action::Switch, "resume"),
+                            (Action::Actions, "actions"),
+                            (Action::Help, "keys"),
+                        ] {
+                            if let Some(h) = key(ctx, a) {
+                                pairs.push((h, what));
+                            }
+                        }
                     } else {
                         let ctx = Context::Normal;
                         if let Some(h) = key(ctx, Action::Search) {
@@ -758,11 +853,25 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
         }
     }
     out.push(Span::raw(" "));
-    hints(&mut out, look, &pairs);
     let right = portal
         .flash()
         .map(|f| vec![Span::styled(format!("{f} "), look.accent())])
         .unwrap_or_default();
+    // Hints that do not fit go from the middle: the first ones say how to move,
+    // the last ones how to get help and out, and a hint is never cut mid-word.
+    let room = iw.saturating_sub(width(&out) + width(&right) + usize::from(!right.is_empty()));
+    let hint_width = |p: &[(String, &str)]| {
+        p.iter()
+            .map(|(k, w)| 2 + k.width() + 1 + w.width())
+            .sum::<usize>()
+    };
+    while pairs.len() > 1 && hint_width(&pairs) > room {
+        pairs.remove(pairs.len() / 2);
+    }
+    if hint_width(&pairs) > room {
+        pairs.clear();
+    }
+    hints(&mut out, look, &pairs);
     if right.is_empty() {
         (out, None)
     } else {
@@ -868,7 +977,7 @@ fn body(portal: &mut Portal, look: &Look, iw: usize, avail: usize, style: RowSty
 }
 
 /// Fill a row with the selected background, to the full width.
-fn select(mut l: Vec<Span<'static>>, look: &Look, iw: usize) -> Vec<Span<'static>> {
+pub(crate) fn select(mut l: Vec<Span<'static>>, look: &Look, iw: usize) -> Vec<Span<'static>> {
     let pad_n = iw.saturating_sub(width(&l));
     l.push(Span::raw(" ".repeat(pad_n)));
     l.into_iter()
@@ -881,9 +990,9 @@ fn select(mut l: Vec<Span<'static>>, look: &Look, iw: usize) -> Vec<Span<'static
 
 /// How a row is marked: the cursor's row, and rows in the selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Sel {
-    cursor: bool,
-    chosen: bool,
+pub(crate) struct Sel {
+    pub(crate) cursor: bool,
+    pub(crate) chosen: bool,
 }
 
 /// The `●` that marks a row in the selection (`*` in ASCII).
@@ -897,7 +1006,7 @@ fn check_mark(look: &Look) -> &'static str {
 
 /// The first column: `▌` on the cursor's row, `●` on selected rows (no state glyph
 /// uses either). A row that is both keeps `▌` here and shows `●` in [`gap`].
-fn bar(sel: Sel, look: &Look) -> Span<'static> {
+pub(crate) fn bar(sel: Sel, look: &Look) -> Span<'static> {
     match (sel.cursor, sel.chosen) {
         (true, _) => Span::styled("▌", look.accent()),
         (false, true) => Span::styled(check_mark(look), look.selection()),
@@ -907,7 +1016,7 @@ fn bar(sel: Sel, look: &Look) -> Span<'static> {
 
 /// The cell between the mark and the state glyph: `●` only when the row is both the
 /// cursor's and in the selection, because `bar` is showing `▌` then.
-fn gap(sel: Sel, look: &Look) -> Span<'static> {
+pub(crate) fn gap(sel: Sel, look: &Look) -> Span<'static> {
     if sel.cursor && sel.chosen {
         Span::styled(check_mark(look), look.selection())
     } else {

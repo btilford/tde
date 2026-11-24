@@ -16,9 +16,13 @@ use std::path::PathBuf;
 
 use ratatui::layout::Rect;
 use tde_core::bookmarks::{Applied, Change};
+use tde_core::daterange::{Date, WeekStart, Zone};
+use tde_core::history::{Grouping, HistoryConfig, Sort};
 use tde_core::{BookmarksPane, ItemId, Marks, MuxKey, Target};
 
+use crate::datepicker::{DatePicker, Outcome as PickOutcome};
 use crate::entry::{Entries, Entry, RowKind};
+use crate::history::HistoryState;
 use crate::keys::{Action, Context, Group, Key, Keymap, Lookup, format_keys};
 use crate::mode::Mode;
 use crate::preview::{Preview, PreviewState, Previews};
@@ -125,6 +129,8 @@ pub enum PromptKind {
     Send,
     /// The `:` command line (decision 22).
     Command,
+    /// History's filter bar: `key=value` pairs.
+    Filter,
 }
 
 impl PromptKind {
@@ -135,6 +141,7 @@ impl PromptKind {
             Self::New => "NEW",
             Self::Send => "SEND",
             Self::Command => ":",
+            Self::Filter => "FILTER",
         }
     }
 }
@@ -213,6 +220,8 @@ pub enum Hit {
     Confirm(bool),
     /// A `?` menu entry, by its place among the matches.
     Help(usize),
+    /// A day of History's week strip.
+    Day(Date),
 }
 
 /// A source of the current time, in seconds since the Unix epoch.
@@ -258,6 +267,11 @@ pub struct Portal {
     marks: Marks,
     marks_path: Option<PathBuf>,
     previews: PreviewState,
+    history: HistoryState,
+    picker: Option<DatePicker>,
+    /// The first History line drawn (headers count); the view keeps the cursor in
+    /// sight.
+    pub(crate) history_top: usize,
     pub(crate) hits: Vec<(Rect, Hit)>,
 }
 
@@ -357,10 +371,29 @@ impl Portal {
             pane: BookmarksPane::Hide,
             marks_path: None,
             previews: PreviewState::default(),
+            history: HistoryState::new(now),
+            picker: None,
+            history_top: 0,
             hits: Vec::new(),
         };
         p.refresh();
         p
+    }
+
+    /// With History's zone (for days and the date filter), first day of the week
+    /// (`ui.week_start`) and defaults (`history.group`, `history.sort`,
+    /// `history.window`). Without it History reads days in UTC from Monday.
+    #[must_use]
+    pub fn with_history(
+        mut self,
+        zone: impl Zone + 'static,
+        week: WeekStart,
+        config: &HistoryConfig,
+    ) -> Self {
+        self.history
+            .configure(Box::new(zone), week, config, self.now);
+        self.refresh();
+        self
     }
 
     /// With `agents.live_window`, in seconds: how long after its last activity an
@@ -396,6 +429,7 @@ impl Portal {
             return false;
         }
         self.now = now;
+        self.history.set_now(now);
         // The visual anchor is a list position: hold it to its row across the
         // re-rank. If that row aged out, leave visual mode and say so.
         let anchor = self
@@ -430,6 +464,9 @@ impl Portal {
     /// The rows of `mode` in the list now: the live ones, or every one while a
     /// query is typed (it searches all saved conversations).
     pub fn count(&self, mode: Mode) -> usize {
+        if mode == Mode::History {
+            return self.entries.count(mode);
+        }
         if self.query.trim().is_empty() {
             self.entries.count_listed(mode, self.now, self.live_window)
         } else {
@@ -573,6 +610,18 @@ impl Portal {
 
     fn refresh(&mut self) {
         let keep = self.cursor_entry().map(|e| e.id.clone());
+        if self.mode == Mode::History {
+            self.order = self.history.arrange(&self.entries, &self.query);
+            self.cursor = keep
+                .and_then(|id| {
+                    self.order
+                        .iter()
+                        .position(|&i| self.entries.rows[i].id == id)
+                })
+                .unwrap_or(0);
+            self.clamp();
+            return;
+        }
         let signals = Signals {
             current: self.current.as_ref(),
             viewed: &self.viewed,
@@ -604,6 +653,7 @@ impl Portal {
         self.refresh();
         self.cursor = 0;
         self.top = 0;
+        self.history_top = 0;
     }
 
     fn clamp(&mut self) {
@@ -765,6 +815,7 @@ impl Portal {
             e.mark = m.and_then(|m| m.key);
         }
         // A bookmark row of its own goes when its bookmark does.
+        self.history.invalidate();
         let marks = &self.marks;
         self.entries.rows.retain(|e| {
             e.row != RowKind::Bookmark || e.mark.is_some_and(|c| marks.holder(c).is_some())
@@ -931,6 +982,19 @@ impl Portal {
             Action::ModeAgents => self.set_mode(Mode::Agents),
             Action::ModeProjects => self.set_mode(Mode::Projects),
             Action::ModeBookmarks => self.set_mode(Mode::Bookmarks),
+            Action::ModeHistory => self.set_mode(Mode::History),
+            Action::PrevDay
+            | Action::NextDay
+            | Action::PrevWeek
+            | Action::NextWeek
+            | Action::ClearDay
+            | Action::CycleGroup
+            | Action::CycleSort
+            | Action::PickDate
+            | Action::FilterBar
+            | Action::FilterAgent
+            | Action::FilterProject
+            | Action::ClearFilters => return self.history_act(action),
             Action::Visual => {
                 if self.anchor.is_some() {
                     self.commit_visual();
@@ -1000,6 +1064,20 @@ impl Portal {
             return Outcome::Quit;
         }
         self.flash = None;
+        if let Some(picker) = self.picker.as_mut() {
+            picker.key(key);
+            match picker.outcome() {
+                PickOutcome::Open => {}
+                PickOutcome::Picked(range) => {
+                    self.picker = None;
+                    self.history.set_range(range);
+                    self.flash = Some(format!("date: {}", range.describe(self.history.today())));
+                    self.requery();
+                }
+                PickOutcome::Cancelled => self.picker = None,
+            }
+            return Outcome::Continue;
+        }
         if self.overlay.is_some() {
             return self.handle_overlay(key);
         }
@@ -1048,9 +1126,11 @@ impl Portal {
         for g in groups {
             for a in Action::ALL.iter().filter(|a| a.group() == g) {
                 let mut keys = self.keymap.keys_for(Context::Normal, *a);
-                for k in self.keymap.keys_for(Context::Insert, *a) {
-                    if !keys.contains(&k) {
-                        keys.push(k);
+                for ctx in [Context::Insert, Context::History] {
+                    for k in self.keymap.keys_for(ctx, *a) {
+                        if !keys.contains(&k) {
+                            keys.push(k);
+                        }
                     }
                 }
                 if keys.is_empty() {
@@ -1193,6 +1273,13 @@ impl Portal {
         let first = targets.first().cloned();
         match (kind, first) {
             (PromptKind::Command, _) => self.command(&text),
+            (PromptKind::Filter, _) => {
+                if let Err(e) = self.history.apply_line(&text) {
+                    self.flash = Some(e.to_string());
+                }
+                self.requery();
+                Outcome::Continue
+            }
             (_, _) if text.is_empty() => Outcome::Continue,
             (PromptKind::Rename, Some(target)) => {
                 Outcome::Run(Request::Rename { target, name: text })
@@ -1241,11 +1328,42 @@ impl Portal {
                     Outcome::Continue
                 }
                 None => {
-                    self.flash =
-                        Some("mode: one of all, sessions, agents, projects, bookmarks".to_owned());
+                    self.flash = Some(
+                        "mode: one of all, sessions, agents, projects, bookmarks, history"
+                            .to_owned(),
+                    );
                     Outcome::Continue
                 }
             },
+            "filter" if rest.is_empty() => self.history_act(Action::FilterBar),
+            "filter" => {
+                self.enter_history();
+                if let Err(e) = self.history.set_filter(rest) {
+                    self.flash = Some(e.to_string());
+                }
+                self.requery();
+                Outcome::Continue
+            }
+            "group" => {
+                self.enter_history();
+                match Grouping::ALL.iter().find(|g| g.label() == rest) {
+                    Some(g) => self.history.set_group(*g),
+                    None => {
+                        self.flash = Some("group: one of day, project, agent, channel".to_owned());
+                    }
+                }
+                self.requery();
+                Outcome::Continue
+            }
+            "sort" => {
+                self.enter_history();
+                match Sort::ALL.iter().find(|s| s.label() == rest) {
+                    Some(s) => self.history.set_sort(*s),
+                    None => self.flash = Some("sort: one of recent, started, name".to_owned()),
+                }
+                self.requery();
+                Outcome::Continue
+            }
             other => {
                 self.flash = Some(format!("unknown command :{other}"));
                 Outcome::Continue
@@ -1260,6 +1378,7 @@ impl Portal {
             Ok(msg) => {
                 match request {
                     Request::Kill(targets) => {
+                        self.history.invalidate();
                         self.entries.rows.retain(|e| {
                             !targets
                                 .iter()
@@ -1272,6 +1391,7 @@ impl Portal {
                         }
                     }
                     Request::Rename { target, name } => {
+                        self.history.invalidate();
                         for e in &mut self.entries.rows {
                             if e.id == target.id || e.session.as_ref() == Some(&target.id) {
                                 e.name.clone_from(name);
@@ -1290,6 +1410,11 @@ impl Portal {
     /// A mouse click at a cell (decision 37). `double` is a double click. A click on
     /// the selected row, or a double click on any row, opens it.
     pub fn click(&mut self, x: u16, y: u16, double: bool) -> Outcome {
+        // The date picker floats over everything and has no mouse targets: nothing
+        // behind it may be clicked while it is open.
+        if self.picker.is_some() {
+            return Outcome::Continue;
+        }
         self.flash = None;
         let Some(hit) = self
             .hits
@@ -1300,6 +1425,16 @@ impl Portal {
         else {
             return Outcome::Continue;
         };
+        // The actions menu and the kill card act on the rows they were opened on:
+        // nothing behind them (a row, a tab, a day of the strip) may change those
+        // rows while they are open. Their own items and buttons still work.
+        let card = matches!(
+            self.overlay,
+            Some(Overlay::Actions { .. } | Overlay::Confirm(_))
+        );
+        if card && matches!(hit, Hit::Row(_) | Hit::Tab(_) | Hit::Day(_)) {
+            return Outcome::Continue;
+        }
         match hit {
             Hit::Row(i) => {
                 if matches!(
@@ -1316,6 +1451,15 @@ impl Portal {
             Hit::Tab(m) => {
                 self.overlay = None;
                 self.set_mode(m);
+            }
+            Hit::Day(_) if self.overlay.is_some() => {}
+            Hit::Day(d) => {
+                if self.history.day() == Some(d) {
+                    self.history.clear_day();
+                } else {
+                    self.history.select(d);
+                }
+                self.requery();
             }
             // A menu item is an action: one click runs it (decision 37).
             Hit::Menu(i) => return self.run_menu(i),
@@ -1342,6 +1486,14 @@ impl Portal {
 
     /// The mouse wheel: three rows down (`true`) or up.
     pub fn wheel(&mut self, down: bool) {
+        if self.picker.is_some()
+            || matches!(
+                self.overlay,
+                Some(Overlay::Actions { .. } | Overlay::Confirm(_))
+            )
+        {
+            return;
+        }
         let d: isize = if down { 3 } else { -3 };
         if let Some(Overlay::Help { query, cursor }) = &self.overlay {
             let n = self.help_matches(query).len();
@@ -1354,11 +1506,82 @@ impl Portal {
     }
 
     /// The keymap context keys are looked up in.
-    pub const fn context(&self) -> Context {
+    pub fn context(&self) -> Context {
         match self.input {
             InputMode::Insert => Context::Insert,
+            InputMode::Normal | InputMode::Visual if self.mode == Mode::History => Context::History,
             InputMode::Normal | InputMode::Visual => Context::Normal,
         }
+    }
+
+    /// History's state: the strip, groups, chips and the zone it reads days in.
+    pub const fn history(&self) -> &HistoryState {
+        &self.history
+    }
+
+    /// The date picker, while it is open.
+    pub const fn picker(&self) -> Option<&DatePicker> {
+        self.picker.as_ref()
+    }
+
+    /// The saved-conversation metadata of `e`, for History's preview.
+    pub fn conversation(&self, e: &Entry) -> Option<&crate::entry::ConvMeta> {
+        self.entries.conversations.get(&e.id)
+    }
+
+    fn enter_history(&mut self) {
+        if self.mode != Mode::History {
+            self.set_mode(Mode::History);
+        }
+    }
+
+    /// A History action. From another mode it switches to History first.
+    fn history_act(&mut self, action: Action) -> Outcome {
+        self.enter_history();
+        match action {
+            Action::PrevDay => self.history.step_day(-1),
+            Action::NextDay => self.history.step_day(1),
+            Action::PrevWeek => self.history.step_week(-1),
+            Action::NextWeek => self.history.step_week(1),
+            Action::ClearDay => self.history.clear_day(),
+            Action::CycleGroup => {
+                self.history.cycle_group();
+                self.flash = Some(format!("group: {}", self.history.group().label()));
+            }
+            Action::CycleSort => {
+                self.history.cycle_sort();
+                self.flash = Some(format!("sort: {}", self.history.sort().label()));
+            }
+            Action::PickDate => {
+                self.picker = Some(DatePicker::new(
+                    self.history.today(),
+                    self.history.week_starts(),
+                ));
+                return Outcome::Continue;
+            }
+            Action::FilterBar => {
+                let text = self.history.filter_line();
+                return self.prompt(PromptKind::Filter, text, Vec::new());
+            }
+            Action::FilterAgent | Action::FilterProject => {
+                let Some(e) = self.cursor_entry().cloned() else {
+                    self.flash = Some("no conversation here".to_owned());
+                    return Outcome::Continue;
+                };
+                self.flash = if action == Action::FilterAgent {
+                    self.history.toggle_agent(&e)
+                } else {
+                    self.history.toggle_project(&self.entries, &e)
+                };
+            }
+            Action::ClearFilters => {
+                self.history.clear();
+                self.flash = Some("filters cleared".to_owned());
+            }
+            _ => return Outcome::Continue,
+        }
+        self.requery();
+        Outcome::Continue
     }
 
     /// The current mode.
@@ -1437,6 +1660,11 @@ impl Portal {
     /// The rows to show, best first.
     pub fn visible(&self) -> impl Iterator<Item = &Entry> {
         self.order.iter().map(|&i| &self.entries.rows[i])
+    }
+
+    /// The row at list index `i`.
+    pub fn row_at(&self, i: usize) -> Option<&Entry> {
+        self.order.get(i).map(|&r| &self.entries.rows[r])
     }
 
     /// How many rows match the query in the current mode.

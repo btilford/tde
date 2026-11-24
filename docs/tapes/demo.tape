@@ -297,3 +297,32 @@ Sleep 500ms
 Type "clear"
 Enter
 Sleep 300ms
+
+## History: the week strip, groups, filters and the date picker (tde-history-view)
+Type "tde portal --fake --view history"
+Sleep 500ms
+Enter
+Sleep 2s
+Type "hh"
+Sleep 1s
+Type "0"
+Sleep 500ms
+Type "g"
+Sleep 1.2s
+Type "ggg"
+Sleep 500ms
+Type "A"
+Sleep 1.2s
+Type "d"
+Sleep 800ms
+Type "jjj"
+Sleep 800ms
+Enter
+Sleep 1.2s
+Type "X"
+Sleep 800ms
+Type "q"
+Sleep 500ms
+Type "clear"
+Enter
+Sleep 300ms

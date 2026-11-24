@@ -1606,6 +1606,8 @@ mod tests {
                 model: None,
                 channel: None,
                 messages: None,
+                started_at: None,
+                last: Vec::new(),
                 resume: argv.iter().map(|a| (*a).to_owned()).collect(),
                 pane: pane.map(ItemId::new),
             },

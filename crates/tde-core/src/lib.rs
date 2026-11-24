@@ -10,11 +10,13 @@
 //! - [`model`]: items, edges, project identity and the profile gate (decision 5,
 //!   principle 4).
 //! - [`lens`]: lenses (group-by, filter, layout) applied to the model (decisions 5, 51).
+//! - [`history`]: the History view's grouping, sort, filters and week strip (decision 58).
 //! - [`keys`]: key and mouse settings (decisions 20, 37).
 //! - [`actions`]: the multiplexer actions surfaces call, behind a trait.
 //! - [`names`]: branch names and ticket ids, checked before they reach a path or an argument.
 //! - [`bookmarks`]: bookmarks as vim marks, from config and the per-machine state file (decision 33).
 //! - [`projects`]: where projects come from (roots, zoxide, sesh) and the project preview data.
+//! - [`tz`]: the local time zone from the system tz database, DST-correct.
 //! - [`work`]: work items for the context sidebar, behind a source trait (decision 43).
 
 pub mod actions;
@@ -22,6 +24,7 @@ pub mod agents;
 pub mod bookmarks;
 pub mod config;
 pub mod daterange;
+pub mod history;
 pub mod icons;
 pub mod keys;
 pub mod kind;
@@ -34,6 +37,7 @@ pub mod portal_view;
 pub mod projects;
 pub mod theme;
 pub mod ticket;
+pub mod tz;
 pub mod work;
 pub mod worktree;
 
@@ -42,13 +46,14 @@ pub use agents::{AgentConfig, AgentsConfig};
 pub use bookmarks::{Assigned, BookmarkDef, Mark, MarkError, Marks, StateMark};
 pub use config::{Config, ConfigError, UiConfig};
 pub use daterange::{Date, Preset, Range, WeekStart};
+pub use history::{Grouping, HistoryConfig, Sort};
 pub use icons::{AgentIconMode, IconSet, Icons};
 pub use keys::{KeyPreset, KeysConfig, Mouse};
 pub use kind::{EntityKind, State};
 pub use lens::{Attention, GroupDef, Inputs, Lens, LensError, Lenses, View};
 pub use model::{
     Detail, Edge, EdgeKind, Graph, HostId, Item, ItemId, Link, LinkKind, ModelError, Profile,
-    ProfileFilter,
+    ProfileFilter, Said,
 };
 pub use mux::{DefaultMux, MuxKind};
 pub use names::{BranchError, TicketId, TicketIdError, branch_name, sanitize_branch};

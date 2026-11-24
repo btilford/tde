@@ -1,13 +1,13 @@
 //! `tde date`: the date picker on its own (story tde-date-picker, decision 58).
 //!
-//! The picker is a component for other surfaces (History's date filter is the first);
-//! nothing is wired to it yet, so this command is how to see and try it. It opens the
+//! The picker is a component for other surfaces: History's date filter (`d`) is the
+//! first. This command shows it on its own, to see and try it. It opens the
 //! popup, and when a range is chosen prints it as JSON after the terminal is restored:
 //! `{"start":"2026-11-16T00:00","end":"2026-11-23T00:00"}`, half-open, local time,
 //! `null` for an end that is open (all time). Cancelling prints nothing and exits 1.
 
 use std::io::{self, IsTerminal as _};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::Args;
@@ -87,18 +87,9 @@ impl From<PresetArg> for Preset {
     }
 }
 
-/// Today's date on this machine: the system `date` knows the local zone, which tde
-/// has no database for. Falls back to the UTC date.
+/// Today's date on this machine, in its zone from the tz database.
 fn local_today() -> Date {
-    let utc = Date::from_days(unix_now().div_euclid(86_400));
-    Command::new("date")
-        .arg("+%F")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(utc)
+    tde_core::daterange::from_epoch(&crate::local_zone(), unix_now()).date
 }
 
 /// The range as JSON: ISO local times, `null` where open.

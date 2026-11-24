@@ -192,8 +192,8 @@ struct PortalArgs {
     /// Show only items of this profile.
     #[arg(long, value_enum)]
     profile: Option<ProfileArg>,
-    /// The view to open: `all`, `bookmarks`, `search`, or one from `views:` in the
-    /// config. The flags below override it.
+    /// The view to open: `all`, `bookmarks`, `history`, `search`, or one from
+    /// `views:` in the config. The flags below override it.
     #[arg(long, default_value = "all", value_name = "NAME")]
     view: String,
     /// The mode to open in, over the view's.
@@ -314,6 +314,7 @@ enum ModeArg {
     Agents,
     Projects,
     Bookmarks,
+    History,
 }
 
 impl ModeArg {
@@ -324,6 +325,7 @@ impl ModeArg {
             Self::Agents => "agents",
             Self::Projects => "projects",
             Self::Bookmarks => "bookmarks",
+            Self::History => "history",
         }
     }
 }
@@ -336,8 +338,22 @@ impl From<ModeArg> for ViewMode {
             ModeArg::Agents => Self::Agents,
             ModeArg::Projects => Self::Projects,
             ModeArg::Bookmarks => Self::Bookmarks,
+            ModeArg::History => Self::History,
         }
     }
+}
+
+/// Saved conversations in `tde portal --fake`'s History.
+const FAKE_HISTORY: usize = 48;
+
+/// This machine's time zone from the tz database; UTC, with a warning, when it is
+/// set but cannot be read.
+pub(crate) fn local_zone() -> tde_core::tz::TzZone {
+    let (zone, source) = tde_core::tz::local();
+    if let tde_core::tz::Source::Utc(Some(why)) = source {
+        eprintln!("tde: {why}; using UTC");
+    }
+    zone
 }
 
 /// The portal's mode for a view's.
@@ -348,6 +364,7 @@ const fn tui_mode(m: ViewMode) -> Mode {
         ViewMode::Agents => Mode::Agents,
         ViewMode::Projects => Mode::Projects,
         ViewMode::Bookmarks => Mode::Bookmarks,
+        ViewMode::History => Mode::History,
     }
 }
 
@@ -547,8 +564,17 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     // This machine: its multiplexer's items, its saved conversations and its
     // projects. Frecency is the file under the state directory plus zoxide's scores.
     let (items, current, live_mux, now, frecency, viewed, startups, problems) = if args.fake {
+        let mut items = Fake::mockup().snapshot()?;
+        // A history to browse: invented, older than the live window, so the other
+        // modes' default lists are the mockup's.
+        let host = tde_core::HostId::new("host-a");
+        items.extend(
+            tde_adapters::conversations::history_sample(FAKE_HISTORY)
+                .iter()
+                .map(|c| c.to_item(&host, Profile::Personal)),
+        );
         (
-            Fake::mockup().snapshot()?,
+            items,
             None,
             None,
             FAKE_NOW,
@@ -635,6 +661,17 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         .with_keymap(keymap)
         .with_multi(args.multi)
         .with_mux_keys(mux.keys());
+    // History reads days in the local zone; the demo data in UTC, so the pictures
+    // are the same on every machine.
+    let portal = if args.fake {
+        portal.with_history(
+            tde_core::daterange::FixedZone(0),
+            config.ui.week_start,
+            &config.history,
+        )
+    } else {
+        portal.with_history(local_zone(), config.ui.week_start, &config.history)
+    };
     // The demo data sits at a fixed time; a real portal follows the clock.
     let portal = if args.fake {
         portal
@@ -683,8 +720,8 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
             .iter()
             .map(|k| parse_keys(k).with_context(|| format!("keys.launch: {k}")))
             .collect::<Result<Vec<_>>>()?;
-        let views = config
-            .views
+        let views = tde_core::portal_view::all(&config.views);
+        let views = views
             .iter()
             .filter_map(|(name, v)| Some((name, v.key.as_ref()?)))
             .map(|(name, k)| {
@@ -724,16 +761,35 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Every action with its normal and insert keys.
+/// Every action with its normal and insert keys, and History's own.
 fn render_keys(keymap: &Keymap) -> String {
     let mut out = format!(
-        "{:<20} {:<18} {:<18} {}\n",
-        "ACTION", "NORMAL", "INSERT", "WHAT"
+        "{:<20} {:<18} {:<18} {:<10} {}\n",
+        "ACTION", "NORMAL", "INSERT", "HISTORY", "WHAT"
     );
     for a in Action::ALL {
-        let n = keymap.keys_for(KeyContext::Normal, *a).join("  ");
+        let n = keymap.keys_for(KeyContext::Normal, *a);
         let i = keymap.keys_for(KeyContext::Insert, *a).join("  ");
-        let _ = writeln!(out, "{:<20} {:<18} {:<18} {}", a.name(), n, i, a.what());
+        // History inherits the normal keys it does not shadow: the column is blank
+        // when History has the same keys, lists them when they differ (`tde:top`
+        // keeps only `home`, since `g` groups there), and says `—` when none is left.
+        let hk = keymap.keys_for(KeyContext::History, *a);
+        let h: Vec<String> = if hk == n {
+            Vec::new()
+        } else if hk.is_empty() {
+            vec!["—".to_owned()]
+        } else {
+            hk
+        };
+        let _ = writeln!(
+            out,
+            "{:<20} {:<18} {:<18} {:<10} {}",
+            a.name(),
+            n.join("  "),
+            i,
+            h.join("  "),
+            a.what()
+        );
     }
     let _ = writeln!(
         out,

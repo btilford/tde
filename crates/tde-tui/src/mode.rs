@@ -16,16 +16,19 @@ pub enum Mode {
     Projects,
     /// Bookmarked items.
     Bookmarks,
+    /// Every saved conversation: the week strip, groups and filters (decision 58).
+    History,
 }
 
 impl Mode {
     /// Every mode, in tab order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::All,
         Self::Sessions,
         Self::Agents,
         Self::Projects,
         Self::Bookmarks,
+        Self::History,
     ];
 
     const fn index(self) -> usize {
@@ -35,6 +38,7 @@ impl Mode {
             Self::Agents => 2,
             Self::Projects => 3,
             Self::Bookmarks => 4,
+            Self::History => 5,
         }
     }
 
@@ -69,6 +73,7 @@ impl Mode {
             Self::Agents => "Agents",
             Self::Projects => "Projects",
             Self::Bookmarks => "Bookmarks",
+            Self::History => "History",
         }
     }
 
@@ -82,6 +87,7 @@ impl Mode {
             Self::Agents => Some(EntityKind::Agent),
             Self::Projects => Some(EntityKind::Project),
             Self::Bookmarks => Some(EntityKind::Bookmark),
+            Self::History => Some(EntityKind::Conversation),
         }
     }
 
@@ -93,6 +99,7 @@ impl Mode {
             Self::Agents => "agent",
             Self::Projects => "project",
             Self::Bookmarks => "bookmark",
+            Self::History => "conversation",
         }
     }
 }
@@ -111,7 +118,8 @@ mod tests {
         }
         assert_eq!(seen, Mode::ALL);
         assert_eq!(m, Mode::All);
-        assert_eq!(Mode::All.prev(), Mode::Bookmarks);
+        assert_eq!(Mode::All.prev(), Mode::History);
+        assert_eq!(Mode::Bookmarks.next(), Mode::History);
         for m in Mode::ALL {
             assert_eq!(m.next().prev(), m);
         }
@@ -121,7 +129,8 @@ mod tests {
     fn keys_to_takes_the_short_way_round() {
         assert_eq!(Mode::Sessions.keys_to(Mode::All), "[");
         assert_eq!(Mode::Sessions.keys_to(Mode::Projects), "]]");
-        assert_eq!(Mode::Bookmarks.keys_to(Mode::All), "]");
+        assert_eq!(Mode::Bookmarks.keys_to(Mode::All), "]]");
+        assert_eq!(Mode::History.keys_to(Mode::All), "]");
         assert_eq!(Mode::All.keys_to(Mode::All), "");
     }
 }

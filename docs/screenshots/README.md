@@ -134,6 +134,86 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![date-text-range at 80 columns](date-text-range-80.png)
 
+## history
+
+**180 columns**
+
+![history at 180 columns](history-180.png)
+
+**120 columns**
+
+![history at 120 columns](history-120.png)
+
+**80 columns**
+
+![history at 80 columns](history-80.png)
+
+**50 columns**
+
+![history at 50 columns](history-50.png)
+
+## history-day
+
+**120 columns**
+
+![history-day at 120 columns](history-day-120.png)
+
+**50 columns**
+
+![history-day at 50 columns](history-day-50.png)
+
+## history-by-project
+
+**120 columns**
+
+![history-by-project at 120 columns](history-by-project-120.png)
+
+## history-filtered
+
+**180 columns**
+
+![history-filtered at 180 columns](history-filtered-180.png)
+
+**120 columns**
+
+![history-filtered at 120 columns](history-filtered-120.png)
+
+**50 columns**
+
+![history-filtered at 50 columns](history-filtered-50.png)
+
+## history-filter-bar
+
+**120 columns**
+
+![history-filter-bar at 120 columns](history-filter-bar-120.png)
+
+## history-telegram
+
+**120 columns**
+
+![history-telegram at 120 columns](history-telegram-120.png)
+
+## history-date-picker
+
+**120 columns**
+
+![history-date-picker at 120 columns](history-date-picker-120.png)
+
+**80 columns**
+
+![history-date-picker at 80 columns](history-date-picker-80.png)
+
+## history-date-range
+
+**120 columns**
+
+![history-date-range at 120 columns](history-date-range-120.png)
+
+**80 columns**
+
+![history-date-range at 80 columns](history-date-range-80.png)
+
 ## portal-actions
 
 **180 columns**
@@ -321,6 +401,12 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 **120 columns**
 
 ![portal-bookmarks at 120 columns](portal-bookmarks-120.png)
+
+## portal-history
+
+**120 columns**
+
+![portal-history at 120 columns](portal-history-120.png)
 
 ## portal-profile-work
 

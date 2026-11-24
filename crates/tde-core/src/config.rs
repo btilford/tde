@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::agents::AgentsConfig;
 use crate::bookmarks::BookmarkDef;
 use crate::daterange::WeekStart;
+use crate::history::HistoryConfig;
 use crate::icons::Icons;
 use crate::keys::{KeysConfig, Mouse};
 use crate::lens::{GroupDef, Lens, Lenses};
@@ -51,7 +52,7 @@ pub struct Config {
     pub groups: Vec<GroupDef>,
     /// Where worktrees go: the `worktree.path` template.
     pub worktree: WorktreeConfig,
-    /// Your own portal views, added to the built-in `all`, `bookmarks` and `search`
+    /// Your own portal views, added to the built-in `all`, `bookmarks`, `history` and `search`
     /// (a built-in's name replaces it). Open one with `tde portal --view <name>`.
     pub views: BTreeMap<String, PortalView>,
     /// Ticket sources: commands that print a ticket as JSON, and the patterns that
@@ -70,6 +71,9 @@ pub struct Config {
     pub agents: AgentsConfig,
     /// Display settings shared by every surface: `ui.week_start`.
     pub ui: UiConfig,
+    /// The History view's defaults: `history.group`, `history.sort` and
+    /// `history.window`.
+    pub history: HistoryConfig,
 }
 
 /// Display settings that more than one surface reads.

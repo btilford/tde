@@ -650,6 +650,47 @@ fn keys_export_prints_bind_lines_for_each_mux() {
 }
 
 #[test]
+fn keys_export_binds_the_built_in_history_view() {
+    let dir = scratch("keys-export-history");
+    let p = dir.join("config.yaml");
+    let tmux = stdout(&tde_with(&p, &["keys", "export", "tmux"]));
+    let line = tmux
+        .lines()
+        .find(|l| l.starts_with("bind-key H "))
+        .unwrap_or_else(|| panic!("no bind for H: {tmux}"));
+    assert!(line.contains("tde portal --view history"), "{line}");
+    let rex = stdout(&tde_with(&p, &["keys", "export", "rex"]));
+    assert!(rex.contains("tde_portal_history"), "{rex}");
+    // A view of the same name in the config replaces the built-in, key and all.
+    fs::write(&p, "views:\n  history: {mode: history, key: M-h}\n").expect("write");
+    let tmux = stdout(&tde_with(&p, &["keys", "export", "tmux"]));
+    assert!(
+        tmux.contains("bind-key M-h ") && !tmux.contains("bind-key H "),
+        "{tmux}"
+    );
+}
+
+#[test]
+fn keys_lists_history_keys_in_their_own_column() {
+    let dir = scratch("keys-history");
+    let out = stdout(&tde_with(&dir.join("config.yaml"), &["keys"]));
+    let head = out.lines().next().expect("header");
+    assert!(head.contains("HISTORY"), "{head}");
+    let group = out
+        .lines()
+        .find(|l| l.starts_with("tde:group "))
+        .unwrap_or_else(|| panic!("no tde:group: {out}"));
+    assert!(group.split_whitespace().any(|w| w == "g"), "{group}");
+    // `g` shadows `g g` in History: the top row shows History keeps only `home`.
+    let top = out
+        .lines()
+        .find(|l| l.starts_with("tde:top "))
+        .unwrap_or_else(|| panic!("no tde:top: {out}"));
+    let cols: Vec<&str> = top.split_whitespace().collect();
+    assert_eq!(cols[..5], ["tde:top", "g", "g", "home", "home"], "{top}");
+}
+
+#[test]
 fn portal_json_needs_multi() {
     let o = tde(&["portal", "--json"]);
     assert!(!o.status.success());
@@ -1986,7 +2027,8 @@ fn portal_float_names_an_unknown_view_and_a_missing_multiplexer() {
     let o = tde(&["--config", c, "portal", "--float", "--view", "nope"]);
     assert!(!o.status.success());
     assert!(
-        stderr(&o).contains("no view named nope: known views are all, bookmarks, mine, search"),
+        stderr(&o)
+            .contains("no view named nope: known views are all, bookmarks, history, mine, search"),
         "{}",
         stderr(&o)
     );
