@@ -4,11 +4,14 @@
 //! records to portal rows. Nothing here reads a store: History is built once from
 //! [`Entries`] (served from the `meta.db` cache) and each key only re-arranges it.
 
+use std::path::{Path, PathBuf};
+
 use tde_core::daterange::{self, Date, FixedZone, WeekStart, Zone};
 use tde_core::history::{
     self, Arranged, Chip, Filter, FilterError, Grouping, History, HistoryConfig, HistoryWindow,
     Query, Record, Sort, StripDay,
 };
+use tde_core::history_state::{Change, HistoryMarks, StateError};
 
 use crate::entry::{Entries, Entry, RowKind};
 
@@ -57,6 +60,10 @@ pub struct HistoryState {
     today: Date,
     arranged: Arranged,
     stale: bool,
+    /// Hidden, pinned and tags ([`tde_core::history_state`]).
+    marks: HistoryMarks,
+    /// Where they are saved; `None` keeps them in memory (`--fake`).
+    marks_path: Option<PathBuf>,
 }
 
 impl HistoryState {
@@ -75,6 +82,8 @@ impl HistoryState {
             today: Date::from_days(0),
             arranged: Arranged::default(),
             stale: true,
+            marks: HistoryMarks::default(),
+            marks_path: None,
         };
         h.set_now(now);
         h.week = h.this_week();
@@ -98,6 +107,35 @@ impl HistoryState {
         self.window = config.window.clone();
         self.filter.range = self.window.range(self.today, week);
         self.stale = true;
+    }
+
+    /// With the hidden, pinned and tagged conversations, saved to `path` when
+    /// they change.
+    pub fn set_marks(&mut self, marks: HistoryMarks, path: Option<PathBuf>) {
+        self.marks = marks;
+        self.marks_path = path;
+        self.stale = true;
+    }
+
+    /// The marks.
+    pub const fn marks(&self) -> &HistoryMarks {
+        &self.marks
+    }
+
+    /// Where the marks are saved.
+    pub fn marks_path(&self) -> Option<&Path> {
+        self.marks_path.as_deref()
+    }
+
+    /// Make `changes` and save them, safely against another portal doing the same
+    /// ([`HistoryMarks::apply`]).
+    ///
+    /// # Errors
+    /// The state file is locked by another tde, or cannot be written.
+    pub fn apply(&mut self, changes: &[Change<'_>]) -> Result<(), StateError> {
+        self.marks.apply(self.marks_path.as_deref(), changes)?;
+        self.stale = true;
+        Ok(())
     }
 
     fn week_start(&self) -> WeekStart {
@@ -140,6 +178,7 @@ impl HistoryState {
                 continue;
             }
             let meta = entries.conversations.get(&e.id);
+            let mark = self.marks.get(e.id.as_str());
             records.push(Record {
                 name: e.name.clone(),
                 agent: e.program.clone().unwrap_or_default(),
@@ -149,6 +188,9 @@ impl HistoryState {
                 messages: meta.and_then(|m| m.messages),
                 started_at: meta.and_then(|m| m.started_at),
                 last_active: e.changed_at,
+                hidden: mark.is_some_and(|m| m.hidden),
+                pinned: mark.is_some_and(|m| m.pinned),
+                tags: mark.map(|m| m.tags.clone()).unwrap_or_default(),
             });
             self.rows.push(i);
         }

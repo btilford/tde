@@ -293,8 +293,13 @@ fn row(portal: &Portal, e: &Entry, sel: Sel, look: &Look, iw: usize) -> Spans {
     let h = portal.history();
     let meta = portal.conversation(e);
     let mut left = vec![bar(sel, look)];
+    // The bookmark's letter, else the pin: both say the row is kept.
+    let marks = h.marks().get(e.id.as_str());
     left.push(match e.mark {
         Some(k) => Span::styled(k.to_string(), look.mark()),
+        None if marks.is_some_and(|m| m.pinned) => {
+            Span::styled(look.icons.pin().to_owned(), look.accent())
+        }
         None => Span::raw(" "),
     });
     left.push(gap(sel, look));
@@ -324,6 +329,13 @@ fn row(portal: &Portal, e: &Entry, sel: Sel, look: &Look, iw: usize) -> Spans {
         Style::new()
     };
     left.push(Span::styled(e.name.clone(), name_style));
+    // Tags follow the name, quiet: the name is what the eye looks for, and a long
+    // row gives them up first.
+    if let Some(m) = marks {
+        for t in &m.tags {
+            left.push(Span::styled(format!(" #{t}"), look.muted()));
+        }
+    }
     // The time the row is grouped and sorted by: its start under sort by start.
     let at = if h.sort() == Sort::Started {
         meta.and_then(|m| m.started_at).or(e.changed_at)
@@ -459,6 +471,32 @@ pub(crate) fn preview(portal: &Portal, look: &Look, w: usize, rows: usize) -> Pa
         via.push(Span::styled("running", look.state(State::Working)));
     }
     p.lines.push(via);
+    // What the user did to it in tde: pinned, hidden, tags.
+    if let Some(m) = h.marks().get(e.id.as_str()) {
+        let mut kept = Vec::new();
+        if m.pinned {
+            kept.push(Span::styled("pinned", look.accent()));
+        }
+        if m.hidden {
+            if !kept.is_empty() {
+                kept.push(sep());
+            }
+            kept.push(Span::styled("hidden", look.muted()));
+        }
+        if !kept.is_empty() {
+            p.lines.push(kept);
+        }
+        if !m.tags.is_empty() {
+            let mut tags = vec![Span::styled("tags ", look.muted())];
+            for (i, t) in m.tags.iter().enumerate() {
+                if i > 0 {
+                    tags.push(Span::raw(" "));
+                }
+                tags.push(Span::styled(format!("#{t}"), look.accent()));
+            }
+            p.lines.push(tags);
+        }
+    }
     p.lines.push(Vec::new());
     let mut said: Vec<Spans> = Vec::new();
     for m in &meta.last {

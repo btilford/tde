@@ -8,9 +8,10 @@
 //!   keystroke only filters and sorts what is in memory.
 //! - A conversation's day is the day of its last activity, or of its start when the
 //!   list is sorted by start ([`Sort::Started`]).
-//! - Search, pins, hidden rows and tags come in later stories
-//!   (tde-history-search, tde-history-actions); [`Query::text`] is the seam for the
-//!   first, a group placed before the days for the second.
+//! - Pins, hidden rows and tags (tde-history-actions) are kept by the portal in
+//!   [`crate::history_state`] and arrive on each [`Record`]. A pinned row leads its
+//!   group and ignores the date range; a hidden one shows only under the `hidden`
+//!   filter. Search comes in tde-history-search; [`Query::text`] is the seam.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -53,6 +54,13 @@ pub struct Record {
     pub started_at: Option<i64>,
     /// Its last activity, seconds since the Unix epoch.
     pub last_active: Option<i64>,
+    /// Hidden in tde ([`crate::history_state`]): kept out of the list unless the
+    /// `hidden` filter is on.
+    pub hidden: bool,
+    /// Pinned in tde: first in its group, and kept whatever the date range.
+    pub pinned: bool,
+    /// The tags the user gave it, lowercase.
+    pub tags: BTreeSet<String>,
 }
 
 impl Record {
@@ -326,17 +334,26 @@ pub enum Key {
     Messages,
     /// `date=7d`, as the date picker reads text.
     Date,
+    /// `tag=review,later`: any of these tags.
+    Tag,
+    /// `pinned=yes`: only pinned conversations.
+    Pinned,
+    /// `hidden=yes`: only hidden conversations, to show or unhide them.
+    Hidden,
 }
 
 impl Key {
     /// Every key, in chip order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::Agent,
         Self::Project,
         Self::Model,
         Self::Channel,
         Self::Messages,
         Self::Date,
+        Self::Tag,
+        Self::Pinned,
+        Self::Hidden,
     ];
 
     /// The key's name in `:filter`.
@@ -348,6 +365,9 @@ impl Key {
             Self::Channel => "channel",
             Self::Messages => "messages",
             Self::Date => "date",
+            Self::Tag => "tag",
+            Self::Pinned => "pinned",
+            Self::Hidden => "hidden",
         }
     }
 
@@ -360,6 +380,9 @@ impl Key {
             Self::Channel => "via",
             Self::Messages => "msgs",
             Self::Date => "date",
+            Self::Tag => "tag",
+            Self::Pinned => "pin",
+            Self::Hidden => "hidden",
         }
     }
 
@@ -372,6 +395,9 @@ impl Key {
             "channel" | "via" | "origin" | "c" => Self::Channel,
             "messages" | "msgs" | "size" | "n" => Self::Messages,
             "date" | "d" | "when" => Self::Date,
+            "tag" | "tags" | "t" => Self::Tag,
+            "pinned" | "pin" => Self::Pinned,
+            "hidden" | "hide" | "archived" => Self::Hidden,
             _ => return None,
         })
     }
@@ -403,6 +429,25 @@ pub struct Filter {
     /// Within this range (local time): the last activity, or the start when the
     /// list is sorted by start.
     pub range: Option<Range>,
+    /// Tags to keep: a conversation with any of them. They also keep it past the
+    /// date range, so a tag finds its conversations whatever their age.
+    pub tags: BTreeSet<String>,
+    /// Only the pinned.
+    pub pinned: bool,
+    /// Only the hidden. Hidden conversations are left out of every other list.
+    pub hidden: bool,
+}
+
+/// A yes or no for `pinned=` and `hidden=`.
+fn yes_no(key: Key, v: &str) -> Result<bool, FilterError> {
+    match v.trim().to_lowercase().as_str() {
+        "yes" | "y" | "true" | "on" | "1" => Ok(true),
+        "no" | "n" | "false" | "off" | "0" => Ok(false),
+        other => Err(FilterError(format!(
+            "{}: {other:?} is not yes or no",
+            key.name()
+        ))),
+    }
 }
 
 /// The program a filter value names: `claude` or its label `cl`.
@@ -472,6 +517,9 @@ impl Filter {
             Key::Channel => self.channels.clear(),
             Key::Messages => self.messages = None,
             Key::Date => self.range = None,
+            Key::Tag => self.tags.clear(),
+            Key::Pinned => self.pinned = false,
+            Key::Hidden => self.hidden = false,
         }
     }
 
@@ -498,7 +546,7 @@ impl Filter {
         let (name, rest) = text.split_at(at);
         let key = Key::parse(name).ok_or_else(|| {
             FilterError(format!(
-                "unknown filter {:?}: one of agent, project, model, channel, messages, date",
+                "unknown filter {:?}: one of agent, project, model, channel, messages, date, tag, pinned, hidden",
                 name.trim()
             ))
         })?;
@@ -542,6 +590,13 @@ impl Filter {
                     .map_err(|e| FilterError(format!("date: {e}")))?;
                 self.range = (r != Range::ALL).then_some(r);
             }
+            Key::Tag => {
+                self.tags = values(value)
+                    .filter_map(|v| crate::history_state::tag(&v))
+                    .collect();
+            }
+            Key::Pinned => self.pinned = yes_no(key, value)?,
+            Key::Hidden => self.hidden = yes_no(key, value)?,
         }
         Ok(key)
     }
@@ -616,6 +671,15 @@ impl Filter {
         if let Some(c) = self.messages {
             out.push(format!("messages={c}"));
         }
+        if !self.tags.is_empty() {
+            out.push(format!("tag={}", join(&self.tags)));
+        }
+        if self.pinned {
+            out.push("pinned=yes".to_owned());
+        }
+        if self.hidden {
+            out.push("hidden=yes".to_owned());
+        }
         out.join(" ")
     }
 
@@ -643,6 +707,15 @@ impl Filter {
         if let Some(r) = self.range {
             push(Key::Date, format!("date:{}", r.describe(today)));
         }
+        if !self.tags.is_empty() {
+            push(Key::Tag, format!("tag:{}", join(&self.tags)));
+        }
+        if self.pinned {
+            push(Key::Pinned, "pinned".to_owned());
+        }
+        if self.hidden {
+            push(Key::Hidden, "hidden".to_owned());
+        }
         out
     }
 
@@ -650,6 +723,17 @@ impl Filter {
     /// tests the same time the list groups and the strip counts by: the start under
     /// [`Sort::Started`], else the last activity.
     fn keeps(&self, r: &Record, bounds: (Option<i64>, Option<i64>), sort: Sort) -> bool {
+        // Hidden conversations show only when asked for, and then only they do.
+        if r.hidden != self.hidden {
+            return false;
+        }
+        if self.pinned && !r.pinned {
+            return false;
+        }
+        let tagged = r.tags.iter().any(|t| self.tags.contains(t));
+        if !self.tags.is_empty() && !tagged {
+            return false;
+        }
         if !self.agents.is_empty() && !self.agents.contains(&r.agent) {
             return false;
         }
@@ -670,7 +754,8 @@ impl Filter {
         {
             return false;
         }
-        if self.range.is_some() {
+        // A pin, or a tag being looked for, outlasts the date range.
+        if self.range.is_some() && !r.pinned && !tagged {
             let t = if sort == Sort::Started {
                 r.started_at.or(r.last_active)
             } else {
@@ -770,11 +855,12 @@ impl History {
             .iter()
             .map(|r| {
                 format!(
-                    "{} {} {} {}",
+                    "{} {} {} {} {}",
                     r.name,
                     r.project_name(),
                     r.agent,
-                    r.model.as_deref().unwrap_or("")
+                    r.model.as_deref().unwrap_or(""),
+                    r.tags.iter().cloned().collect::<Vec<_>>().join(" ")
                 )
                 .to_lowercase()
             })
@@ -834,6 +920,9 @@ impl History {
             }
         }
         self.sort(&mut kept, q.sort);
+        // Pinned rows lead their group: a stable partition keeps the sort inside
+        // each half.
+        kept.sort_by_key(|&i| !self.records[i].pinned);
         let sections = match q.group {
             Grouping::Day => self.by_day(&kept, q.sort, today),
             g => self.by_key(&kept, g, q.sort),

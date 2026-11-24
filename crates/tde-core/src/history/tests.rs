@@ -27,6 +27,7 @@ fn rec(name: &str, agent: &str, project: Option<&str>, last: i64) -> Record {
         messages: Some(10),
         started_at: Some(last - H),
         last_active: Some(last),
+        ..Record::default()
     }
 }
 
@@ -515,4 +516,117 @@ fn the_date_filter_follows_the_sort() {
     assert!(!names_of(&q).contains(&"worktree store review".to_owned()));
     q.sort = Sort::Started;
     assert!(names_of(&q).contains(&"worktree store review".to_owned()));
+}
+
+// ---- row actions: hidden, pinned, tags (tde-history-actions) ----
+
+fn marked() -> History {
+    let mut v = sample();
+    // "old idea" is far outside a 7 day window; pin one, tag two, hide one.
+    v[4].pinned = true;
+    v[4].tags.insert("keep".to_owned());
+    v[2].tags.insert("keep".to_owned());
+    v[2].tags.insert("homelab".to_owned());
+    v[5].hidden = true;
+    History::new(v, &FixedZone(0), WeekStart::Monday)
+}
+
+fn pairs(f: &mut Filter, text: &str) {
+    f.set_pairs(text, today(), WeekStart::Monday)
+        .expect("filter parses");
+}
+
+#[test]
+fn a_hidden_conversation_is_out_of_the_list_until_the_hidden_filter() {
+    let h = marked();
+    let mut f = Filter::default();
+    let a = h.view(&query(&f), &FixedZone(0), today());
+    assert!(!names(&h, &a).contains(&"yesterday fix".to_owned()));
+    assert_eq!(a.len(), 6);
+    pairs(&mut f, "hidden=yes");
+    let a = h.view(&query(&f), &FixedZone(0), today());
+    assert_eq!(names(&h, &a), ["yesterday fix"], "only the hidden show");
+    pairs(&mut f, "hidden=no");
+    assert!(!f.hidden, "no turns it off");
+}
+
+#[test]
+fn a_pinned_row_leads_its_group() {
+    let mut v = sample();
+    // The oldest of Today's three is pinned: it goes first.
+    v[2].pinned = true;
+    let h = History::new(v, &FixedZone(0), WeekStart::Monday);
+    let f = Filter::default();
+    let a = h.view(&query(&f), &FixedZone(0), today());
+    let today_rows: Vec<&str> = a.sections[0]
+        .rows
+        .iter()
+        .map(|&i| h.records()[i].name.as_str())
+        .collect();
+    assert_eq!(today_rows[0], "newt pairing");
+    assert_eq!(today_rows.len(), 3);
+}
+
+#[test]
+fn a_pin_and_a_tag_outlast_the_date_range() {
+    let h = marked();
+    let mut f = Filter::default();
+    pairs(&mut f, "date=7d");
+    let a = h.view(&query(&f), &FixedZone(0), today());
+    let n = names(&h, &a);
+    assert!(
+        n.contains(&"old idea".to_owned()),
+        "pinned, 17 days old: {n:?}"
+    );
+    // Unpinned, the same row falls out of the window.
+    let mut v = sample();
+    v[4].tags.insert("keep".to_owned());
+    let h = History::new(v, &FixedZone(0), WeekStart::Monday);
+    let a = h.view(&query(&f), &FixedZone(0), today());
+    assert!(!names(&h, &a).contains(&"old idea".to_owned()));
+    // A tag filter finds it whatever its age.
+    pairs(&mut f, "tag=keep");
+    let a = h.view(&query(&f), &FixedZone(0), today());
+    assert_eq!(names(&h, &a), ["old idea"]);
+}
+
+#[test]
+fn tag_and_pinned_filters_chips_and_the_bar_line() {
+    let h = marked();
+    let mut f = Filter::default();
+    pairs(&mut f, "tag=keep,homelab pinned=yes");
+    let a = h.view(&query(&f), &FixedZone(0), today());
+    assert_eq!(names(&h, &a), ["old idea"]);
+    let chips: Vec<String> = f.chips(today()).into_iter().map(|c| c.text).collect();
+    assert_eq!(chips, ["tag:homelab,keep", "pinned"]);
+    // The bar's text reads back to the same filter.
+    let mut back = Filter::default();
+    back.apply_line(&f.line(), today(), WeekStart::Monday)
+        .expect("reads back");
+    assert_eq!(back, f);
+    // Tags are matched as stored: case and spaces do not matter.
+    pairs(&mut f, "tag=Keep");
+    assert!(f.tags.contains("keep"));
+    f.clear();
+    assert!(f.is_empty());
+}
+
+#[test]
+fn yes_or_no_is_checked() {
+    let mut f = Filter::default();
+    let err = f
+        .set_pairs("pinned=maybe", today(), WeekStart::Monday)
+        .expect_err("not a yes or no");
+    assert!(err.to_string().contains("yes or no"), "{err}");
+    assert!(f.is_empty());
+}
+
+#[test]
+fn search_finds_a_conversation_by_its_tag() {
+    let h = marked();
+    let f = Filter::default();
+    let mut q = query(&f);
+    q.text = "homelab";
+    let a = h.view(&q, &FixedZone(0), today());
+    assert_eq!(names(&h, &a), ["newt pairing"]);
 }

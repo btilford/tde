@@ -97,6 +97,20 @@ pub fn state_dir() -> Result<PathBuf, StoreError> {
         .ok_or(StoreError::NoStateDir)
 }
 
+/// tde's data directory, for what the user keeps (History exports): `$TDE_DATA_DIR`,
+/// else `$XDG_DATA_HOME/tde`, else `~/.local/share/tde`. The same layout on macOS.
+pub fn data_dir() -> Result<PathBuf, StoreError> {
+    if let Some(d) = std::env::var_os("TDE_DATA_DIR").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(d));
+    }
+    if let Some(d) = std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(d).join("tde"));
+    }
+    dirs::home_dir()
+        .map(|h| h.join(".local").join("share").join("tde"))
+        .ok_or(StoreError::NoStateDir)
+}
+
 /// The panes a hook ran in, from the multiplexers' environment variables. More than
 /// one is set when multiplexers nest (tmux inside a Rex block).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

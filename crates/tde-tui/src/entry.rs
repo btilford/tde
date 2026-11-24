@@ -232,6 +232,10 @@ pub struct ConvMeta {
     pub started_at: Option<i64>,
     /// The newest messages, oldest first.
     pub last: Vec<Said>,
+    /// The agent's own id for it, for History's copy id.
+    pub session: Option<String>,
+    /// The command that resumes it, for History's copy resume command.
+    pub resume: Vec<String>,
 }
 
 /// The rows of one graph, plus what the header and the first-run block need.
@@ -381,6 +385,8 @@ impl Entries {
                     messages,
                     started_at,
                     last,
+                    session,
+                    resume,
                     ..
                 } => {
                     let mut e = base(RowKind::Conversation, EntityKind::Conversation);
@@ -395,6 +401,8 @@ impl Entries {
                             messages: *messages,
                             started_at: *started_at,
                             last: last.clone(),
+                            session: session.clone(),
+                            resume: resume.clone(),
                         },
                     );
                     rows.push(e);

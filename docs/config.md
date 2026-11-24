@@ -231,8 +231,9 @@ Bookmarks, `H` from normal mode in the portal, or `tde portal --view history`.
   `:filter key=value ...` sets the keys it names and keeps the others
   (`:filter agent=cl,op messages=20+`). The keys are `agent` (`claude`, `hermes`,
   `opencode`, `pi`, or `cl`, `he`, `op`, `pi`), `project`, `model` (any model
-  containing the text), `channel`, `messages` (`10+`, `>=10`, `<5`, `10..50`) and
-  `date` (picker text: `7d`, `last week`, `since mon`). Pairs are separated by
+  containing the text), `channel`, `messages` (`10+`, `>=10`, `<5`, `10..50`),
+  `date` (picker text: `7d`, `last week`, `since mon`), `tag`, `pinned` and `hidden`
+  (see below). Pairs are separated by
   spaces and values of one key by commas; an empty value clears the key, and an
   unknown agent or a value holding `=`, `<` or `>` is an error. Active filters show
   as chips; `X` clears them all and the day.
@@ -243,6 +244,39 @@ Bookmarks, `H` from normal mode in the portal, or `tde portal --view history`.
 - `history.window` follows the clock: `7d` in a portal left open past midnight is
   the seven days ending on the new day, until you pick another range.
 - The fzf preset also opens History on `C-r`.
+
+### Row actions
+
+`a` on a History row opens its own actions menu; each action also has a key in
+History (rebind them in `keys.history`) and a `:` command:
+
+| Action | Key | Command | What it does |
+|---|---|---|---|
+| Resume | `Enter` | | The existing action: a new pane in its directory, the agent resumed. |
+| Open project | `o` | `:project` | Switch to the project's session, or create it in the conversation's directory. The agent is **not** resumed. |
+| Hide / unhide | `D` | `:hide` | Keeps it out of History. tde-side only: the agent's own files are never touched. |
+| Pin / unpin | `p` | `:pin` | Leads its group, and outlasts the date range (`history.window`, `date=`). |
+| Tag | `t` | `:tag work, later` | Free text; `Tab` completes from tags in use, `-tag` removes one. |
+| Copy id / resume command | menu | `:copy-id`, `:copy-resume` | OSC 52, the same clipboard path as copy path. |
+| Export | `E` | `:export [path]` | The whole transcript as markdown. |
+
+Hide, pin and tag apply to the selection (`space`, `v`) when there is one.
+
+- **Filters:** `hidden=yes` lists only the hidden ones (to unhide them), `pinned=yes`
+  only the pinned, `tag=work,later` the ones with any of those tags. A pinned
+  conversation, or one with a tag being filtered on, is kept past the date range.
+  They show as chips like the others; search (`/`) also matches tags.
+- **Export** asks for a path, prefilled with a name under `$TDE_DATA_DIR/exports`
+  (else `$XDG_DATA_HOME/tde/exports`, else `~/.local/share/tde/exports`). A path with
+  no `.md` or `.markdown` ending gets `.md`, so an agent's own file can never be the
+  target; a directory gets the default name. An existing file is never replaced
+  without a confirmation card. Claude and pi read their JSONL files, Hermes and
+  opencode their databases, read-only; tool calls and results have no text and are
+  left out.
+- **State** lives in `history.yaml` under `$TDE_STATE_DIR` (else `$XDG_STATE_HOME/tde`,
+  else `~/.local/state/tde`), written under the same advisory lock as `bookmarks.yaml`
+  and re-read before each write, so two portals open at once keep each other's
+  changes. It is keyed by conversation and independent of any search index.
 
 Days are local: tde reads the zone from the system tz database (`$TZ`, else
 `/etc/localtime`), so a day is midnight to midnight on DST days too. Without one

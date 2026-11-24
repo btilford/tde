@@ -214,6 +214,78 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![history-date-range at 80 columns](history-date-range-80.png)
 
+## history-actions
+
+**120 columns**
+
+![history-actions at 120 columns](history-actions-120.png)
+
+**80 columns**
+
+![history-actions at 80 columns](history-actions-80.png)
+
+**50 columns**
+
+![history-actions at 50 columns](history-actions-50.png)
+
+## history-tag-prompt
+
+**120 columns**
+
+![history-tag-prompt at 120 columns](history-tag-prompt-120.png)
+
+**50 columns**
+
+![history-tag-prompt at 50 columns](history-tag-prompt-50.png)
+
+## history-pinned
+
+**120 columns**
+
+![history-pinned at 120 columns](history-pinned-120.png)
+
+**50 columns**
+
+![history-pinned at 50 columns](history-pinned-50.png)
+
+## history-hidden
+
+**120 columns**
+
+![history-hidden at 120 columns](history-hidden-120.png)
+
+**50 columns**
+
+![history-hidden at 50 columns](history-hidden-50.png)
+
+## history-export-prompt
+
+**120 columns**
+
+![history-export-prompt at 120 columns](history-export-prompt-120.png)
+
+**80 columns**
+
+![history-export-prompt at 80 columns](history-export-prompt-80.png)
+
+**50 columns**
+
+![history-export-prompt at 50 columns](history-export-prompt-50.png)
+
+## history-export-confirm
+
+**120 columns**
+
+![history-export-confirm at 120 columns](history-export-confirm-120.png)
+
+**80 columns**
+
+![history-export-confirm at 80 columns](history-export-confirm-80.png)
+
+**50 columns**
+
+![history-export-confirm at 50 columns](history-export-confirm-50.png)
+
 ## portal-actions
 
 **180 columns**

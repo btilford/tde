@@ -18,7 +18,7 @@ use anyhow::{Context as _, Result, bail};
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use tde_adapters::conversations::{
-    self, AgentKind, Cache, Conversation, Conversations, Live, Stores, cache,
+    self, AgentKind, Cache, Conversation, Conversations, Live, Stores, cache, transcript,
 };
 use tde_adapters::mux::{Launched, MuxBridge, shell_line};
 use tde_adapters::{LocalHost, SystemRunner};
@@ -128,11 +128,133 @@ pub(crate) fn home() -> Option<String> {
 }
 
 /// The agents' stores under this user's home.
-fn stores() -> Option<Stores> {
+pub(crate) fn stores() -> Option<Stores> {
     let data = std::env::var_os("XDG_DATA_HOME")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from);
     dirs::home_dir().map(|h| Stores::under(&h, data.as_deref()))
+}
+
+/// What History's export needs to know about one saved conversation.
+#[derive(Debug, Clone)]
+struct Exportable {
+    agent: AgentKind,
+    session: String,
+    header: transcript::Header,
+    resume: Vec<String>,
+    said: Vec<tde_core::Said>,
+}
+
+/// History's export: the conversation as markdown, read whole from the agent's own
+/// store (never written to). With no store (`--fake`) it is the conversation's
+/// preview, which says so.
+#[derive(Debug)]
+pub struct Exporter {
+    stores: Option<Stores>,
+    rows: std::collections::HashMap<ItemId, Exportable>,
+}
+
+impl Exporter {
+    /// The exporter for the conversations among `items`, reading `stores`.
+    pub fn of(items: &[Item], stores: Option<Stores>) -> Self {
+        let mut rows = std::collections::HashMap::new();
+        for item in items {
+            let Detail::Conversation {
+                program,
+                session,
+                cwd,
+                project,
+                model,
+                started_at,
+                last,
+                resume,
+                ..
+            } = &item.detail
+            else {
+                continue;
+            };
+            let Some(agent) = AgentKind::from_name(program) else {
+                continue;
+            };
+            // Every saved conversation has its agent's id; the sample data's own
+            // live ones do not, and the id of the item stands in.
+            let session = session.clone().unwrap_or_else(|| {
+                item.id
+                    .as_str()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            });
+            let started = started_at.map(|t| {
+                let at = tde_core::daterange::from_epoch(&tde_core::daterange::FixedZone(0), t);
+                format!(
+                    "{:04}-{:02}-{:02} {} UTC",
+                    at.date.year(),
+                    at.date.month(),
+                    at.date.day(),
+                    at.clock()
+                )
+            });
+            rows.insert(
+                item.id.clone(),
+                Exportable {
+                    agent,
+                    session: session.clone(),
+                    header: transcript::Header {
+                        name: item.name.clone(),
+                        agent: program.clone(),
+                        id: session.clone(),
+                        project: project
+                            .clone()
+                            .filter(|p| !tde_core::history::is_no_project(Some(p))),
+                        model: model.clone(),
+                        directory: cwd.clone(),
+                        tags: Vec::new(),
+                        started,
+                    },
+                    resume: resume.clone(),
+                    said: last.clone(),
+                },
+            );
+        }
+        Self { stores, rows }
+    }
+}
+
+impl tde_tui::Exporter for Exporter {
+    fn markdown(&self, id: &ItemId, tags: &[String]) -> Result<String, String> {
+        let Some(row) = self.rows.get(id) else {
+            return Err("that conversation is not here".to_owned());
+        };
+        let mut header = row.header.clone();
+        header.tags = tags.to_vec();
+        let Some(stores) = &self.stores else {
+            // Sample data: there is no store, so the preview is all there is.
+            let turns: Vec<transcript::Turn> = row
+                .said
+                .iter()
+                .map(|m| transcript::Turn {
+                    role: m.role.clone(),
+                    text: m.text.clone(),
+                    at: None,
+                })
+                .collect();
+            return Ok(transcript::markdown(&header, &turns));
+        };
+        // A pi conversation resumes by its file: use it when it is one.
+        let file = row
+            .resume
+            .last()
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_file());
+        let turns = transcript::read(stores, row.agent, &row.session, file.as_deref())
+            .map_err(|e| e.to_string())?;
+        if turns.is_empty() {
+            return Err("it has no messages to export".to_owned());
+        }
+        Ok(transcript::markdown(&header, &turns))
+    }
 }
 
 /// Every source on this machine. A cache that cannot be opened is reported and
@@ -514,6 +636,43 @@ mod tests {
         c.last_active = Some(at);
         c.title = Some(format!("title {id}"));
         c
+    }
+
+    #[test]
+    fn history_export_reads_the_whole_store_and_falls_back_to_the_preview() {
+        use tde_tui::Exporter as _;
+        let host = HostId::new("host-a");
+        let root = std::env::temp_dir().join(format!("tde-export-{}", std::process::id()));
+        let dir = root.join(".claude").join("projects").join("-path-to-api");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let text = concat!(
+            r#"{"type":"user","message":{"role":"user","content":"line one\nline two"}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"role":"assistant","content":"done"}}"#,
+            "\n",
+        );
+        std::fs::write(dir.join("abc.jsonl"), text).expect("write");
+        let mut c = Conversation::new(AgentKind::Claude, "abc");
+        c.title = Some("api auth".to_owned());
+        c.cwd = Some("/path/to/api".to_owned());
+        c.push("user", "only the preview", None);
+        let item = c.to_item(&host, Profile::Personal);
+        let stores = Stores::under(&root, None);
+        let md = Exporter::of(std::slice::from_ref(&item), Some(stores))
+            .markdown(&item.id, &["keep".to_owned()])
+            .expect("exported");
+        assert!(md.starts_with("# api auth\n"), "{md}");
+        assert!(md.contains("- tags: keep"), "{md}");
+        assert!(md.contains("line one\nline two"), "the whole message\n{md}");
+        assert!(!md.contains("only the preview"), "{md}");
+        // No store (`--fake`): the preview is what there is.
+        let md = Exporter::of(std::slice::from_ref(&item), None)
+            .markdown(&item.id, &[])
+            .expect("exported");
+        assert!(md.contains("only the preview"), "{md}");
+        let missing = Exporter::of(&[], None).markdown(&item.id, &[]);
+        assert!(missing.is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

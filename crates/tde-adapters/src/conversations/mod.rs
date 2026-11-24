@@ -31,6 +31,7 @@ pub mod opencode;
 pub mod pi;
 mod sqlite;
 mod text;
+pub mod transcript;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

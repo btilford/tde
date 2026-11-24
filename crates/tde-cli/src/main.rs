@@ -31,6 +31,7 @@ use tde_adapters::fake::{FAKE_NOW, mockup_visits};
 use tde_adapters::mux::{self, Env, MuxBridge};
 use tde_adapters::{Adapter, AdapterError, Fake, LocalHost, SystemRunner};
 use tde_core::config::resolve_config_path;
+use tde_core::history_state::HistoryMarks;
 use tde_core::theme::Layer;
 use tde_core::{
     Config, Detail, EntityKind, Graph, IconSet, Item, ItemId, Marks, MuxActions, Palette, Profile,
@@ -637,6 +638,33 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         items.extend(made);
         (marks, Some(bookmark::state_path()?), notices, items)
     };
+    // History's export reads each conversation whole from its agent's store; with
+    // the sample data there is no store, and the files go to the system temp dir.
+    let exporter = conversation::Exporter::of(
+        &items,
+        if args.fake {
+            None
+        } else {
+            conversation::stores()
+        },
+    );
+    let (history_marks, history_path, export_dir) = if args.fake {
+        (
+            HistoryMarks::default(),
+            None,
+            tde_store::data_dir()?.join("fake-exports"),
+        )
+    } else {
+        let path = tde_store::state_dir()?.join(tde_core::history_state::FILE);
+        // A state file that does not read is reported and not used: the portal
+        // still opens, and a change made in it reports the same error instead of
+        // replacing the file.
+        let marks = HistoryMarks::load(&path).unwrap_or_else(|e| {
+            eprintln!("tde: {e}");
+            HistoryMarks::default()
+        });
+        (marks, Some(path), tde_store::data_dir()?.join("exports"))
+    };
     let graph = Graph::build(items)?.view(filter);
     let keymap = Keymap::from_config(&config.keys)
         .with_context(|| format!("{}: keys", config_path.display()))?;
@@ -658,6 +686,8 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         .with_mode(tui_mode(view.mode))
         .with_bookmarks_pane(view.pane())
         .with_marks(marks, marks_path, &notices)
+        .with_history_marks(history_marks, history_path)
+        .with_exporter(exporter, export_dir)
         .with_keymap(keymap)
         .with_multi(args.multi)
         .with_mux_keys(mux.keys());

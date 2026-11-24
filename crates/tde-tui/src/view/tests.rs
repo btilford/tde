@@ -2,6 +2,7 @@
 //! Main and FinderWide (slim rows), FinderPhone (rich rows), StateHostsDown,
 //! StateNoResults and StateFirstRun.
 
+use crate::portal::MENU;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;

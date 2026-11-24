@@ -82,6 +82,15 @@ impl IconSet {
         }
     }
 
+    /// The glyph of a pinned History row.
+    pub const fn pin(self) -> &'static str {
+        match self {
+            Self::Nerd => "\u{f08d}", // nf-fa-thumb_tack
+            Self::Unicode => "▲",
+            Self::Ascii => "^",
+        }
+    }
+
     /// The glyph for a state.
     pub const fn state(self, state: State) -> &'static str {
         use State as S;

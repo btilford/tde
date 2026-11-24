@@ -326,3 +326,45 @@ Sleep 500ms
 Type "clear"
 Enter
 Sleep 300ms
+
+## History row actions: pin, tag, hide, export (tde-history-actions)
+Type "tde portal --fake --view history"
+Sleep 500ms
+Enter
+Sleep 2s
+Type "j"
+Sleep 400ms
+Type "a"
+Sleep 1.5s
+Escape
+Sleep 400ms
+Type "p"
+Sleep 1s
+Type "t"
+Sleep 300ms
+Type "review later"
+Sleep 800ms
+Enter
+Sleep 1.2s
+Type "j"
+Sleep 400ms
+Type "D"
+Sleep 1s
+Type ":filter hidden=yes"
+Sleep 400ms
+Enter
+Sleep 1.2s
+Type "D"
+Sleep 800ms
+Type ":filter hidden=no"
+Enter
+Sleep 800ms
+Type "E"
+Sleep 1.2s
+Enter
+Sleep 1s
+Type "q"
+Sleep 500ms
+Type "clear"
+Enter
+Sleep 300ms
