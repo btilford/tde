@@ -117,6 +117,25 @@ impl HistoryState {
         self.stale = true;
     }
 
+    /// Read the state file again: what another portal saved since is now known.
+    /// A file that does not read leaves the marks as they are.
+    pub fn reload(&mut self) {
+        let Some(path) = &self.marks_path else {
+            return;
+        };
+        if let Ok(fresh) = HistoryMarks::load(path)
+            && fresh != self.marks
+        {
+            self.marks = fresh;
+            self.stale = true;
+        }
+    }
+
+    /// Whether the `hidden` filter is on: the list is the hidden ones.
+    pub const fn showing_hidden(&self) -> bool {
+        self.filter.hidden
+    }
+
     /// The marks.
     pub const fn marks(&self) -> &HistoryMarks {
         &self.marks

@@ -248,6 +248,54 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![history-pinned at 50 columns](history-pinned-50.png)
 
+## history-pinned-idle
+
+**120 columns**
+
+![history-pinned-idle at 120 columns](history-pinned-idle-120.png)
+
+**50 columns**
+
+![history-pinned-idle at 50 columns](history-pinned-idle-50.png)
+
+## history-tag-complete
+
+**120 columns**
+
+![history-tag-complete at 120 columns](history-tag-complete-120.png)
+
+**50 columns**
+
+![history-tag-complete at 50 columns](history-tag-complete-50.png)
+
+## history-actions-pinned
+
+**120 columns**
+
+![history-actions-pinned at 120 columns](history-actions-pinned-120.png)
+
+## history-actions-hidden
+
+**120 columns**
+
+![history-actions-hidden at 120 columns](history-actions-hidden-120.png)
+
+## history-after-hide
+
+**120 columns**
+
+![history-after-hide at 120 columns](history-after-hide-120.png)
+
+**50 columns**
+
+![history-after-hide at 50 columns](history-after-hide-50.png)
+
+## history-keys
+
+**120 columns**
+
+![history-keys at 120 columns](history-keys-120.png)
+
 ## history-hidden
 
 **120 columns**

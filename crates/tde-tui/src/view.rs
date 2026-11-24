@@ -722,53 +722,86 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
             out.push(Span::raw(" "));
             if *kind == PromptKind::Filter {
                 out.push(Span::styled("filter › ", look.muted()));
-            } else if *kind != PromptKind::Command && (*kind != PromptKind::Export || iw >= 70) {
+            } else if *kind != PromptKind::Command {
                 let what = match (kind, targets.as_slice()) {
                     (PromptKind::Tag | PromptKind::Export, [_, _, ..]) => {
                         plural(targets.len(), "conversation", "conversations")
                     }
                     _ => Portal::describe(targets),
                 };
+                // The row stays named at any width: a long name is cut to leave the
+                // path or the tags their room.
+                let what = if iw < 70 && what.chars().count() > 14 {
+                    format!("{}…", what.chars().take(13).collect::<String>())
+                } else {
+                    what
+                };
                 out.push(Span::styled(format!("{what} › "), look.muted()));
             }
+            // What may stand on the right, fullest first. The way out (`esc`) is
+            // always the last to go; hints give way from the middle.
+            let esc = (k("esc"), "cancel");
+            let ok = (k("enter"), "ok");
+            let sets: Vec<Vec<(String, &str)>> = if *kind == PromptKind::Tag {
+                vec![
+                    vec![
+                        (k("tab"), "complete"),
+                        ok.clone(),
+                        (k("-tag"), "remove"),
+                        esc.clone(),
+                    ],
+                    vec![ok, esc.clone()],
+                    vec![esc],
+                ]
+            } else {
+                vec![vec![ok, esc.clone()], vec![esc]]
+            };
+            // A path or tags being typed matter more than the hints, down to a floor.
+            let floor = if *kind == PromptKind::Export { 16 } else { 8 };
+            let hint_spans = |set: &[(String, &str)]| {
+                let mut r = Vec::new();
+                hints(&mut r, look, set);
+                r
+            };
+            let right = sets
+                .iter()
+                .map(|s| hint_spans(s))
+                .find(|r| width(&out) + floor + width(r) < iw)
+                .unwrap_or_else(|| hint_spans(&sets[sets.len() - 1]));
             // A path longer than the line shows its end, where the file name is.
             let shown = if *kind == PromptKind::Export {
-                tail(&tilde(text), iw.saturating_sub(width(&out) + 2))
+                tail(
+                    &tilde(text),
+                    iw.saturating_sub(width(&out) + width(&right) + 2),
+                )
             } else {
                 text.clone()
             };
             out.push(Span::raw(shown));
             let x = width(&out);
-            let mut right = Vec::new();
-            if *kind == PromptKind::Tag {
-                // The tags in use that the word being typed starts: Tab completes.
+            if *kind == PromptKind::Tag && text.is_empty() {
+                // One separator rule, said where it is typed.
                 let found = portal.tag_matches(text);
-                if !found.is_empty() {
-                    let shown: Vec<&str> = found.iter().take(4).map(String::as_str).collect();
-                    right.push(Span::styled(
-                        format!("tab: {} ", shown.join(" ")),
-                        look.muted(),
-                    ));
+                let say = if found.is_empty() {
+                    "space or comma between tags".to_owned()
+                } else {
+                    format!(
+                        "tab: {}",
+                        found.iter().take(3).cloned().collect::<Vec<_>>().join(" ")
+                    )
+                };
+                if x + width(&right) + say.chars().count() + 2 <= iw {
+                    out.push(Span::styled(format!(" {say}"), look.muted()));
                 }
-                hints(
-                    &mut right,
-                    look,
-                    &[
-                        (k("enter"), "ok"),
-                        (k("-tag"), "remove"),
-                        (k("esc"), "cancel"),
-                    ],
+            } else if *kind == PromptKind::Tag {
+                let found = portal.tag_matches(text);
+                let say = format!(
+                    " tab: {}",
+                    found.iter().take(3).cloned().collect::<Vec<_>>().join(" ")
                 );
-            } else {
-                hints(
-                    &mut right,
-                    look,
-                    &[(k("enter"), "ok"), (k("esc"), "cancel")],
-                );
-            }
-            // What is typed matters more than the hints: they give way first.
-            if width(&out) + width(&right) + 1 > iw {
-                right.clear();
+                if !found.is_empty() && x + width(&right) + say.chars().count() < iw {
+                    out.push(Span::styled(say, look.muted()));
+                }
             }
             return (spread(out, right, iw), Some(x));
         }
@@ -847,6 +880,12 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
                         }
                     } else if portal.mode() == Mode::History {
                         let ctx = Context::History;
+                        // The hidden view is for showing things again: say how.
+                        if portal.history().showing_hidden()
+                            && let Some(h) = key(ctx, Action::Hide)
+                        {
+                            pairs.push((h, "unhide"));
+                        }
                         for (a, b, what) in [
                             (Action::PrevDay, Action::NextDay, "day"),
                             (Action::PrevWeek, Action::NextWeek, "week"),
@@ -1194,7 +1233,10 @@ fn side_panel(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize)
         }
         Some(Overlay::Overwrite { path, .. }) => {
             p.lines.push(vec![Span::styled(
-                "Overwrite the file?",
+                format!(
+                    "Overwrite {}?",
+                    tail(&file_name(path), w.saturating_sub(12).max(8))
+                ),
                 look.state(State::Error).add_modifier(Modifier::BOLD),
             )]);
             p.lines.push(Vec::new());
@@ -1278,7 +1320,16 @@ fn tilde(path: &str) -> String {
     }
 }
 
-/// `path` in pieces of at most `w` columns, cut after a `/` where it can.
+/// The file name of `path`, as the card names it.
+fn file_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
+/// `path` in lines of at most `w` columns, broken after a `/`. A piece that is
+/// longer than a line alone is cut from the front with `…`, so the end of the name
+/// (`.md`) is never lost.
 fn wrap_path(path: &str, w: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut line = String::new();
@@ -1287,16 +1338,11 @@ fn wrap_path(path: &str, w: usize) -> Vec<String> {
             out.push(std::mem::take(&mut line));
         }
         line.push_str(part);
-        while line.chars().count() > w {
-            let rest: String = line.chars().skip(w).collect();
-            out.push(line.chars().take(w).collect());
-            line = rest;
-        }
     }
     if !line.is_empty() {
         out.push(line);
     }
-    out
+    out.into_iter().map(|l| tail(&l, w)).collect()
 }
 
 fn buttons(
@@ -1325,7 +1371,10 @@ fn sheet(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> P
     let mut p = Panel::default();
     let title = match overlay {
         Some(Overlay::Confirm(t)) => format!(" kill {}? ", Portal::describe(t)),
-        Some(Overlay::Overwrite { .. }) => " overwrite the file? ".to_owned(),
+        Some(Overlay::Overwrite { path, .. }) => format!(
+            " overwrite {}? ",
+            tail(&file_name(path), w.saturating_sub(16).max(8))
+        ),
         _ => match actions_key(portal) {
             Some(k) => format!(" actions · {} · {k} ", Portal::describe(&portal.targets())),
             None => format!(" actions · {} ", Portal::describe(&portal.targets())),

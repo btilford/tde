@@ -537,8 +537,8 @@ fn the_preview_labels_both_times_and_names_the_telegram_chat_once() {
 
 use std::path::PathBuf;
 
-use tde_core::ItemId;
 use tde_core::history_state::{FILE, HistoryMarks};
+use tde_core::{ItemId, Target};
 
 use crate::portal::{Exporter, Overlay, PromptKind};
 
@@ -594,7 +594,7 @@ fn a_history_row_has_its_own_actions_menu() {
             "pin",
             "tag",
             "copy id",
-            "copy command",
+            "copy resume command",
             "export markdown",
             "bookmark",
             "command line"
@@ -819,7 +819,7 @@ fn copy_gives_the_conversation_id_or_the_resume_command() {
     let (text, what) = copied(p.handle(Key::Char('i')));
     assert_eq!((text.as_str(), what.as_str()), (id.as_str(), "id"));
     keys(&mut p, "a");
-    let (text, what) = copied(p.handle(Key::Char('y')));
+    let (text, what) = copied(p.handle(Key::Char('c')));
     assert_eq!(what, "resume command");
     assert!(text.contains(&id) && text.contains("--"), "{text}");
     assert!(text.starts_with(meta.resume.first().expect("program").as_str()));
@@ -903,7 +903,10 @@ fn export_writes_markdown_and_never_overwrites_without_asking() {
     p.handle(Key::Enter);
     assert!(matches!(p.overlay(), Some(Overlay::Overwrite { .. })));
     let screen = draw(&mut p, 120, 32);
-    assert!(screen.contains("Overwrite the file?"), "{screen}");
+    assert!(
+        screen.contains("Overwrite ") && screen.contains(".md?"),
+        "{screen}"
+    );
     p.handle(Key::Char('n'));
     assert!(p.overlay().is_none());
     assert_eq!(std::fs::read_to_string(&text).expect("file"), "mine");
@@ -1074,5 +1077,251 @@ fn a_long_export_path_shows_its_end_at_narrow_widths() {
         .expect("mode line");
     assert!(line.contains(".md"), "the file name stays in sight: {line}");
     assert!(line.contains('…'), "{line}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- review round 1 ----
+
+/// An exporter that has an agent store at `root`.
+#[derive(Debug)]
+struct Guarded(PathBuf);
+
+impl Exporter for Guarded {
+    fn markdown(&self, _: &ItemId, _: &[String]) -> Result<String, String> {
+        Ok("# x\n".to_owned())
+    }
+
+    fn store_of(&self, path: &std::path::Path) -> Option<String> {
+        path.starts_with(&self.0).then(|| "claude".to_owned())
+    }
+}
+
+fn exported(dir: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|d| {
+            d.map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_trailing_slash_is_a_directory_to_make_and_a_relative_path_is_under_the_export_dir() {
+    let dir = scratch("slash");
+    let mut p = acting(&dir);
+    keys(&mut p, "E");
+    let out = dir.join("out");
+    type_path(&mut p, &format!("{}/newdir/", out.display()));
+    let names = exported(&out.join("newdir"));
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert!(names[0].ends_with(".md") && names[0] != ".md", "{names:?}");
+    // Relative to the export directory, not to where the portal was started.
+    keys(&mut p, "E");
+    type_path(&mut p, "notes/mine");
+    assert!(dir.join("exports").join("notes").join("mine.md").exists());
+    assert!(
+        p.flash().is_some_and(|f| f.contains("exports")),
+        "absolute in the flash"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_export_never_goes_into_an_agents_store_even_through_a_symlink() {
+    let dir = scratch("store");
+    let store = dir.join("claude-store");
+    std::fs::create_dir_all(&store).expect("store");
+    let theirs = store.join("session.md");
+    std::fs::write(&theirs, "theirs").expect("file");
+    let link = dir.join("link.md");
+    std::os::unix::fs::symlink(&theirs, &link).expect("link");
+    let path = dir.join("state").join(FILE);
+    let marks = HistoryMarks::load(&path).expect("marks");
+    let store = store.canonicalize().expect("real");
+    let mut p = Portal::new(entries(48), FAKE_NOW)
+        .with_history(FixedZone(0), WeekStart::Monday, &HistoryConfig::default())
+        .with_history_marks(marks, Some(path))
+        .with_exporter(Guarded(store.clone()), dir.join("exports"))
+        .with_mode(Mode::History)
+        .with_normal_start();
+    for target in [
+        link.display().to_string(),
+        store.join("new.md").display().to_string(),
+    ] {
+        keys(&mut p, "E");
+        type_path(&mut p, &target);
+        assert!(p.overlay().is_none(), "no card either: it is refused");
+        assert!(
+            p.flash().is_some_and(|f| f.contains("own files")),
+            "{:?}",
+            p.flash()
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&theirs).expect("file"), "theirs");
+    assert!(!store.join("new.md").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn opening_a_project_with_no_row_is_not_a_frecency_visit() {
+    #[derive(Debug, Default)]
+    struct Seen(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+    impl crate::rank::Frecency for Seen {
+        fn score(&self, _: &ItemId, _: i64) -> f64 {
+            0.0
+        }
+        fn visit(&mut self, id: &ItemId, _: i64) {
+            self.0.borrow_mut().push(id.to_string());
+        }
+    }
+    let seen = Seen::default();
+    let log = seen.0.clone();
+    let mut p = Portal::new(entries(48), FAKE_NOW)
+        .with_frecency(seen)
+        .with_mode(Mode::History)
+        .with_normal_start();
+    let made_up = Target {
+        id: ItemId::new("project:local/path/to/api"),
+        name: "api".to_owned(),
+        path: Some("/path/to/api".to_owned()),
+    };
+    p.record_visits(&Request::OpenProject(made_up), 1);
+    assert!(log.borrow().is_empty());
+    let row = p.row_at(0).expect("row");
+    let real = Target {
+        id: row.id.clone(),
+        name: row.name.clone(),
+        path: None,
+    };
+    p.record_visits(&Request::Switch(real), 1);
+    assert_eq!(log.borrow().len(), 1);
+}
+
+#[test]
+fn a_toggle_reads_the_file_as_another_portal_left_it() {
+    let dir = scratch("stale");
+    let mut a = acting(&dir);
+    let mut b = acting(&dir);
+    let id = cursor_id(&a);
+    keys(&mut a, "p");
+    // `b` has not seen that pin: its `p` must unpin, not pin again.
+    keys(&mut b, "p");
+    assert!(
+        b.flash().is_some_and(|f| f.starts_with("unpinned")),
+        "{:?}",
+        b.flash()
+    );
+    assert!(
+        !HistoryMarks::load(&dir.join("state").join(FILE))
+            .expect("file")
+            .pinned(id.as_str())
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_notice_shows_on_the_first_screen_after_the_others() {
+    let p = Portal::new(entries(8), FAKE_NOW).with_notice(Some("history.yaml: broken".to_owned()));
+    assert_eq!(p.flash(), Some("history.yaml: broken"));
+    let p = p.with_notice(None);
+    assert_eq!(p.flash(), Some("history.yaml: broken"));
+}
+
+#[test]
+fn a_pinned_bookmark_shows_both_marks_and_a_hidden_row_its_marker_and_the_way_back() {
+    let dir = scratch("glyphs");
+    let mut p = acting(&dir);
+    keys(&mut p, "b");
+    let letter = p.row_at(0).expect("row").mark.expect("letter");
+    keys(&mut p, "p");
+    let screen = draw(&mut p, 120, 32);
+    let line = screen
+        .lines()
+        .find(|l| l.contains('▲'))
+        .expect("pinned row");
+    assert!(line.contains(&format!("'{letter}")), "both marks: {line}");
+    keys(&mut p, "D");
+    command(&mut p, "filter hidden=yes");
+    let screen = draw(&mut p, 120, 32);
+    assert!(screen.contains('⊘'), "hidden marker\n{screen}");
+    let foot = screen
+        .lines()
+        .find(|l| l.contains("NORMAL"))
+        .expect("mode line");
+    assert!(foot.contains("D unhide"), "{foot}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn prompts_keep_esc_cancel_and_name_the_row_at_narrow_widths() {
+    let dir = scratch("hints");
+    let mut p = acting(&dir);
+    let name = p.row_at(0).expect("row").name.clone();
+    let head: String = name.chars().take(6).collect();
+    for (open, w) in [("t", 50), ("t", 80), ("E", 50), ("E", 80)] {
+        keys(&mut p, open);
+        let screen = draw(&mut p, w, 24);
+        let line = screen
+            .lines()
+            .find(|l| l.contains("TAG") || l.contains("EXPORT"))
+            .expect("mode line")
+            .to_owned();
+        assert!(line.contains("esc cancel"), "{open}@{w}: {line}");
+        assert!(line.contains(&head), "{open}@{w} names the row: {line}");
+        p.handle(Key::Esc);
+    }
+    // Tags: one separator rule, said when nothing is typed; Tab completes.
+    keys(&mut p, "t");
+    let line = draw(&mut p, 120, 24)
+        .lines()
+        .find(|l| l.contains("TAG"))
+        .expect("mode line")
+        .to_owned();
+    assert!(
+        line.contains("space or comma") && line.contains("tab complete"),
+        "{line}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_overwrite_card_names_the_file_at_every_width_and_keeps_its_ending() {
+    let dir = scratch("card");
+    let mut p = acting(&dir);
+    for w in [120, 80, 50] {
+        keys(&mut p, "E");
+        p.handle(Key::Enter);
+        if !matches!(p.overlay(), Some(Overlay::Overwrite { .. })) {
+            keys(&mut p, "E");
+            p.handle(Key::Enter);
+        }
+        let screen = draw(&mut p, w, 32);
+        assert!(
+            screen.contains("overwrite ") || screen.contains("Overwrite "),
+            "{w}\n{screen}"
+        );
+        assert!(screen.contains(".md"), "{w}: the ending is kept\n{screen}");
+        p.handle(Key::Char('n'));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_tag_flash_names_the_title_and_the_tags() {
+    let dir = scratch("flash");
+    let mut p = acting(&dir);
+    let name = p.row_at(0).expect("row").name.clone();
+    keys(&mut p, "t");
+    for c in "review later".chars() {
+        p.handle(Key::Char(c));
+    }
+    p.handle(Key::Enter);
+    assert_eq!(
+        p.flash(),
+        Some(format!("tagged {name} #review #later").as_str())
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

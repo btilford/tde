@@ -648,19 +648,20 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
             conversation::stores()
         },
     );
+    let mut history_notice: Option<String> = None;
     let (history_marks, history_path, export_dir) = if args.fake {
         (
             HistoryMarks::default(),
             None,
-            tde_store::data_dir()?.join("fake-exports"),
+            std::env::temp_dir().join("tde-fake-exports"),
         )
     } else {
         let path = tde_store::state_dir()?.join(tde_core::history_state::FILE);
-        // A state file that does not read is reported and not used: the portal
-        // still opens, and a change made in it reports the same error instead of
-        // replacing the file.
+        // A state file that does not read is shown as a notice on the first screen and
+        // not used: the portal still opens, and a change made in it reports the same
+        // error instead of replacing the file.
         let marks = HistoryMarks::load(&path).unwrap_or_else(|e| {
-            eprintln!("tde: {e}");
+            history_notice = Some(format!("{e}: History state not loaded"));
             HistoryMarks::default()
         });
         (marks, Some(path), tde_store::data_dir()?.join("exports"))
@@ -687,6 +688,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         .with_bookmarks_pane(view.pane())
         .with_marks(marks, marks_path, &notices)
         .with_history_marks(history_marks, history_path)
+        .with_notice(history_notice)
         .with_exporter(exporter, export_dir)
         .with_keymap(keymap)
         .with_multi(args.multi)

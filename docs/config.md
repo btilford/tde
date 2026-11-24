@@ -255,24 +255,30 @@ History (rebind them in `keys.history`) and a `:` command:
 | Resume | `Enter` | | The existing action: a new pane in its directory, the agent resumed. |
 | Open project | `o` | `:project` | Switch to the project's session, or create it in the conversation's directory. The agent is **not** resumed. |
 | Hide / unhide | `D` | `:hide` | Keeps it out of History. tde-side only: the agent's own files are never touched. |
-| Pin / unpin | `p` | `:pin` | Leads its group, and outlasts the date range (`history.window`, `date=`). |
-| Tag | `t` | `:tag work, later` | Free text; `Tab` completes from tags in use, `-tag` removes one. |
-| Copy id / resume command | menu | `:copy-id`, `:copy-resume` | OSC 52, the same clipboard path as copy path. |
+| Pin / unpin | `p` | `:pin` | Leads its group, and always outlasts the date range (`history.window`, `date=`). |
+| Tag | `t` | `:tag work later` | Tags are separated by spaces or commas (`:tag work, later` is the same); `Tab` completes from tags in use, `-tag` removes one. |
+| Copy id / resume command | menu (`i`, `c`) | `:copy-id`, `:copy-resume` | OSC 52, the same clipboard path as copy path. |
 | Export | `E` | `:export [path]` | The whole transcript as markdown. |
 
-Hide, pin and tag apply to the selection (`space`, `v`) when there is one.
+The menu's letters are the History keys where there is one (`o`, `D`, `p`, `t`, `E`). Hide, pin and tag apply to the selection (`space`, `v`) when there is one.
 
 - **Filters:** `hidden=yes` lists only the hidden ones (to unhide them), `pinned=yes`
-  only the pinned, `tag=work,later` the ones with any of those tags. A pinned
-  conversation, or one with a tag being filtered on, is kept past the date range.
-  They show as chips like the others; search (`/`) also matches tags.
+  only the pinned, `tag=work,later` the ones with any of those tags. They show as
+  chips like the others; search (`/`) also matches tags.
+- **Date range:** a pinned conversation is always listed, whatever `history.window` or
+  `date=` says. A tag does not do that on its own: a tagged conversation outside the
+  range is listed only while a `tag=` filter names one of its tags.
 - **Export** asks for a path, prefilled with a name under `$TDE_DATA_DIR/exports`
-  (else `$XDG_DATA_HOME/tde/exports`, else `~/.local/share/tde/exports`). A path with
-  no `.md` or `.markdown` ending gets `.md`, so an agent's own file can never be the
-  target; a directory gets the default name. An existing file is never replaced
-  without a confirmation card. Claude and pi read their JSONL files, Hermes and
+  (else `$XDG_DATA_HOME/tde/exports`, else `~/.local/share/tde/exports`). A relative
+  path is relative to that folder; `~` and `~/...` are your home. A path with no `.md`
+  or `.markdown` ending gets `.md`; a directory, or a path ending in `/` (made if it
+  is not there), gets the default file name. A target inside an agent's own files
+  (`~/.claude`, `~/.pi`, opencode's and Hermes's data folders), after symlinks are
+  followed, is refused, and an existing file elsewhere is replaced only after a
+  confirmation card that names it. Claude and pi read their JSONL files, Hermes and
   opencode their databases, read-only; tool calls and results have no text and are
-  left out.
+  left out, and a `#` line in prose is escaped so it cannot become a heading (code
+  fences are left as they are).
 - **State** lives in `history.yaml` under `$TDE_STATE_DIR` (else `$XDG_STATE_HOME/tde`,
   else `~/.local/state/tde`), written under the same advisory lock as `bookmarks.yaml`
   and re-read before each write, so two portals open at once keep each other's

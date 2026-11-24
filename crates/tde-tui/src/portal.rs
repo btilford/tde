@@ -97,6 +97,12 @@ pub trait Exporter: std::fmt::Debug {
     /// # Errors
     /// Why the conversation could not be read.
     fn markdown(&self, id: &ItemId, tags: &[String]) -> Result<String, String>;
+
+    /// The agent whose store `path` is in, once symlinks are followed, if any. An
+    /// export never goes there: it could replace the agent's own file.
+    fn store_of(&self, _path: &std::path::Path) -> Option<String> {
+        None
+    }
 }
 
 /// What the caller should do after a key.
@@ -141,16 +147,17 @@ pub const MENU: [(char, Action, &str); 9] = [
 ];
 
 /// The actions menu of a History row: its own list, not the session actions that
-/// mean nothing for a saved conversation. The keys are the item letters in the menu.
+/// mean nothing for a saved conversation. A letter is the key History binds to the
+/// action where it has one (`D`, `p`, `t`, `o`, `E`), so the menu teaches the keys.
 pub const HISTORY_MENU: [(char, Action, &str); 10] = [
-    ('s', Action::Switch, "resume in pane"),
+    ('r', Action::Switch, "resume in pane"),
     ('o', Action::OpenProject, "open project"),
-    ('h', Action::Hide, "hide"),
+    ('D', Action::Hide, "hide"),
     ('p', Action::Pin, "pin"),
     ('t', Action::Tag, "tag"),
     ('i', Action::CopyId, "copy id"),
-    ('y', Action::CopyResume, "copy command"),
-    ('e', Action::Export, "export markdown"),
+    ('c', Action::CopyResume, "copy resume command"),
+    ('E', Action::Export, "export markdown"),
     ('b', Action::Mark, "bookmark"),
     (':', Action::Command, "command line"),
 ];
@@ -382,6 +389,25 @@ fn dedupe(targets: impl IntoIterator<Item = Target>) -> Vec<Target> {
     out
 }
 
+/// `path` with symlinks followed: the path itself when it exists, else its nearest
+/// existing parent with the rest put back, so a file not yet made is placed where it
+/// would land.
+fn resolve(path: &std::path::Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut cur = path.to_path_buf();
+    loop {
+        if let Ok(real) = cur.canonicalize() {
+            return rest.iter().rev().fold(real, |p, part| p.join(part));
+        }
+        let (Some(name), Some(parent)) = (cur.file_name().map(ToOwned::to_owned), cur.parent())
+        else {
+            return path.to_path_buf();
+        };
+        rest.push(name);
+        cur = parent.to_path_buf();
+    }
+}
+
 /// The word being typed in a tag prompt: after the last space or comma, without a
 /// leading `-` (the removal mark).
 fn last_word(text: &str) -> &str {
@@ -483,6 +509,19 @@ impl Portal {
     pub fn with_history_marks(mut self, marks: HistoryMarks, path: Option<PathBuf>) -> Self {
         self.history.set_marks(marks, path);
         self.refresh();
+        self
+    }
+
+    /// With a notice for the first screen (the History state file did not read),
+    /// after any others.
+    #[must_use]
+    pub fn with_notice(mut self, notice: Option<String>) -> Self {
+        if let Some(n) = notice {
+            self.flash = Some(match self.flash.take() {
+                Some(f) => format!("{f}; {n}"),
+                None => n,
+            });
+        }
         self
     }
 
@@ -617,6 +656,13 @@ impl Portal {
             _ => return,
         };
         for t in targets {
+            // A project opened from a conversation may be one tde has no row for
+            // (its id is made up): that is not a visit to anything.
+            if matches!(req, Request::OpenProject(_))
+                && !self.entries.rows.iter().any(|e| e.id == t.id)
+            {
+                continue;
+            }
             self.frecency.visit(&t.id, at);
         }
     }
@@ -1765,6 +1811,9 @@ impl Portal {
     /// export. They act on the selection, else the cursor's row, and change only
     /// tde's own state file: an agent's files are never touched.
     fn history_row(&mut self, action: Action) -> Outcome {
+        // Another portal may have changed the marks since this one read them: toggle
+        // and complete from the file as it is now.
+        self.history.reload();
         let rows = self.history_rows();
         let Some(first) = rows.first().cloned() else {
             self.flash = Some("no conversation here".to_owned());
@@ -1927,11 +1976,17 @@ impl Portal {
         self.flash = Some(match self.history.apply(&changes) {
             Ok(()) => {
                 let mut said = Vec::new();
+                let hashed = |v: &[String]| {
+                    v.iter()
+                        .map(|t| format!("#{t}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
                 if !add.is_empty() {
-                    said.push(format!("tagged {what} {}", add.join(", ")));
+                    said.push(format!("tagged {what} {}", hashed(&add)));
                 }
                 if !remove.is_empty() {
-                    said.push(format!("untagged {}", remove.join(", ")));
+                    said.push(format!("untagged {}", hashed(&remove)));
                 }
                 said.join("; ")
             }
@@ -2018,20 +2073,35 @@ impl Portal {
     }
 
     /// Export to the path the prompt holds: `~` read as home, a directory given the
-    /// default name, `.md` added when it has no markdown extension, so an agent's
-    /// own file can never be the target.
+    /// default name, `.md` added when it has no markdown extension. The caller
+    /// refuses a target inside an agent's store ([`Exporter::store_of`]).
     fn export_to(&mut self, t: &Target, text: &str) {
         let text = text.trim();
         if text.is_empty() {
             return;
         }
-        let mut path = match text.strip_prefix("~/") {
-            Some(rest) => std::env::var_os("HOME")
+        let home = || {
+            std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
-                .map_or_else(|| PathBuf::from(text), |h| PathBuf::from(h).join(rest)),
-            None => PathBuf::from(text),
+                .map(PathBuf::from)
         };
-        if path.is_dir() {
+        let mut path = match text {
+            "~" => home().unwrap_or_else(|| PathBuf::from(text)),
+            _ => match text.strip_prefix("~/") {
+                Some(rest) => home().map_or_else(|| PathBuf::from(text), |h| h.join(rest)),
+                None => PathBuf::from(text),
+            },
+        };
+        // A relative path is relative to the export directory, not to wherever the
+        // portal was started.
+        if path.is_relative()
+            && let Some(dir) = &self.export_dir
+        {
+            path = dir.join(path);
+        }
+        // A directory, existing or typed with a trailing separator, gets the
+        // default file name.
+        if path.is_dir() || text.ends_with(['/', '\\']) || text == "~" {
             let name = self
                 .entries
                 .rows
@@ -2057,6 +2127,17 @@ impl Portal {
     /// is never replaced: the overwrite card asks first.
     fn export(&mut self, id: &ItemId, path: &str, overwrite: bool) {
         let file = PathBuf::from(path);
+        // Never into an agent's store, whatever the name or a symlink says.
+        if let Some(agent) = self
+            .exporter
+            .as_ref()
+            .and_then(|x| x.store_of(&resolve(&file)))
+        {
+            self.flash = Some(format!(
+                "export: {path} is in {agent}'s own files: pick another place"
+            ));
+            return;
+        }
         if !overwrite && file.exists() {
             self.overlay = Some(Overlay::Overwrite {
                 id: id.clone(),

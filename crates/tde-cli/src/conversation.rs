@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
@@ -223,6 +223,21 @@ impl Exporter {
 }
 
 impl tde_tui::Exporter for Exporter {
+    fn store_of(&self, path: &Path) -> Option<String> {
+        let stores = self.stores.as_ref()?;
+        // Each agent's store: the directory of its files, or of its database.
+        let roots = [
+            ("claude", Some(stores.claude.as_path())),
+            ("pi", Some(stores.pi.as_path())),
+            ("opencode", stores.opencode_db.parent()),
+            ("hermes", stores.hermes_db.parent()),
+        ];
+        roots.into_iter().find_map(|(agent, root)| {
+            let root = root?.canonicalize().ok()?;
+            path.starts_with(root).then(|| agent.to_owned())
+        })
+    }
+
     fn markdown(&self, id: &ItemId, tags: &[String]) -> Result<String, String> {
         let Some(row) = self.rows.get(id) else {
             return Err("that conversation is not here".to_owned());
@@ -636,6 +651,32 @@ mod tests {
         c.last_active = Some(at);
         c.title = Some(format!("title {id}"));
         c
+    }
+
+    #[test]
+    fn history_export_refuses_the_agents_own_stores() {
+        use tde_tui::Exporter as _;
+        let root = std::env::temp_dir().join(format!("tde-store-of-{}", std::process::id()));
+        let stores = Stores::under(&root, None);
+        for dir in [&stores.claude, &stores.pi] {
+            std::fs::create_dir_all(dir).expect("dir");
+        }
+        std::fs::create_dir_all(root.join(".hermes")).expect("dir");
+        let ex = Exporter::of(&[], Some(stores.clone()));
+        assert_eq!(
+            ex.store_of(&stores.claude.join("x").join("a.md"))
+                .as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            ex.store_of(&root.join(".hermes").join("notes.md"))
+                .as_deref(),
+            Some("hermes")
+        );
+        assert_eq!(ex.store_of(&root.join("exports").join("a.md")), None);
+        // Without stores (`--fake`) nothing is guarded.
+        assert_eq!(Exporter::of(&[], None).store_of(&stores.claude), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -137,3 +137,50 @@ fn markdown_has_a_header_then_each_turn_under_its_role() {
     );
     assert!(md.contains("\n## assistant\n\nok\n"), "{md}");
 }
+
+fn said(text: &str) -> String {
+    let turns = [Turn {
+        role: "assistant".into(),
+        text: text.into(),
+        at: None,
+    }];
+    markdown(&Header::default(), &turns)
+}
+
+#[test]
+fn a_hash_line_inside_a_fence_is_code_and_stays_as_written() {
+    let md = said("see:\n```rust\n#[derive(Debug)]\n# comment\n```\n# a heading");
+    assert!(md.contains("\n#[derive(Debug)]\n# comment\n```\n"), "{md}");
+    // Outside the fence a heading is still escaped.
+    assert!(md.contains("\n\\# a heading\n"), "{md}");
+}
+
+#[test]
+fn tilde_fences_and_longer_fences_work_the_same() {
+    let md = said("~~~sh\n#!/bin/sh\n~~~\n````\n```\n# still code\n````\n# out");
+    assert!(md.contains("\n#!/bin/sh\n"), "{md}");
+    assert!(
+        md.contains("\n# still code\n"),
+        "a shorter fence does not close: {md}"
+    );
+    assert!(md.contains("\n\\# out\n"), "{md}");
+}
+
+#[test]
+fn a_fence_left_open_ends_with_its_message() {
+    let turns = [
+        Turn {
+            role: "assistant".into(),
+            text: "```\n# never closed".into(),
+            at: None,
+        },
+        Turn {
+            role: "user".into(),
+            text: "# next message".into(),
+            at: None,
+        },
+    ];
+    let md = markdown(&Header::default(), &turns);
+    assert!(md.contains("\n# never closed\n"), "{md}");
+    assert!(md.contains("\n\\# next message\n"), "{md}");
+}

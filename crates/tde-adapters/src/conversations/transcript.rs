@@ -256,9 +256,20 @@ pub fn markdown(h: &Header, turns: &[Turn]) -> String {
     let _ = writeln!(out, "- messages: {}", turns.len());
     for t in turns {
         let _ = writeln!(out, "\n## {}\n", t.role);
+        // The open code fence, as (character, length): a `#` line inside one is
+        // code, not a heading, and stays as it is. A fence left open ends with
+        // its message.
+        let mut fence: Option<(char, usize)> = None;
         for l in t.text.lines() {
-            // `#` at the start of a line would open a heading of its own.
-            if l.starts_with('#') {
+            let marker = fence_of(l);
+            match (fence, marker) {
+                (None, Some(f)) => fence = Some(f),
+                (Some((c, n)), Some((c2, n2))) if c == c2 && n2 >= n && closes(l) => fence = None,
+                _ => {}
+            }
+            // `#` at the start of a line outside a fence would open a heading of
+            // its own.
+            if fence.is_none() && marker.is_none() && l.starts_with('#') {
                 let _ = writeln!(out, "\\{l}");
             } else {
                 let _ = writeln!(out, "{l}");
@@ -266,6 +277,24 @@ pub fn markdown(h: &Header, turns: &[Turn]) -> String {
         }
     }
     out
+}
+
+/// The fence a line starts: up to three spaces, then three or more backticks or
+/// tildes, as `(character, length)`.
+fn fence_of(line: &str) -> Option<(char, usize)> {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 {
+        return None;
+    }
+    let c = t.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let n = t.chars().take_while(|x| *x == c).count();
+    (n >= 3).then_some((c, n))
+}
+
+/// Whether a fence line can close a fence: only the fence, then spaces.
+fn closes(line: &str) -> bool {
+    let t = line.trim();
+    t.chars().all(|c| c == '`') || t.chars().all(|c| c == '~')
 }
 
 fn one_line(s: &str) -> String {

@@ -293,14 +293,21 @@ fn row(portal: &Portal, e: &Entry, sel: Sel, look: &Look, iw: usize) -> Spans {
     let h = portal.history();
     let meta = portal.conversation(e);
     let mut left = vec![bar(sel, look)];
-    // The bookmark's letter, else the pin: both say the row is kept.
+    // One column: a hidden row's marker (only the hidden view lists them), else the
+    // pin, else the bookmark's letter. A letter the column has no room for follows
+    // the name instead, so a pinned bookmark shows both.
     let marks = h.marks().get(e.id.as_str());
-    left.push(match e.mark {
-        Some(k) => Span::styled(k.to_string(), look.mark()),
-        None if marks.is_some_and(|m| m.pinned) => {
-            Span::styled(look.icons.pin().to_owned(), look.accent())
-        }
-        None => Span::raw(" "),
+    let hidden = marks.is_some_and(|m| m.hidden);
+    let pinned = marks.is_some_and(|m| m.pinned);
+    let late_letter = e.mark.filter(|_| hidden || pinned);
+    left.push(if hidden {
+        Span::styled(look.icons.hidden().to_owned(), look.muted())
+    } else if pinned {
+        Span::styled(look.icons.pin().to_owned(), look.accent())
+    } else if let Some(k) = e.mark {
+        Span::styled(k.to_string(), look.mark())
+    } else {
+        Span::raw(" ")
     });
     left.push(gap(sel, look));
     left.push(match e.shown_state() {
@@ -329,12 +336,15 @@ fn row(portal: &Portal, e: &Entry, sel: Sel, look: &Look, iw: usize) -> Spans {
         Style::new()
     };
     left.push(Span::styled(e.name.clone(), name_style));
-    // Tags follow the name, quiet: the name is what the eye looks for, and a long
-    // row gives them up first.
+    // Tags follow the name in the accent colour, so they read apart from the title;
+    // a long row gives them up first.
     if let Some(m) = marks {
         for t in &m.tags {
-            left.push(Span::styled(format!(" #{t}"), look.muted()));
+            left.push(Span::styled(format!(" #{t}"), look.accent()));
         }
+    }
+    if let Some(k) = late_letter {
+        left.push(Span::styled(format!(" '{k}"), look.mark()));
     }
     // The time the row is grouped and sorted by: its start under sort by start.
     let at = if h.sort() == Sort::Started {
@@ -475,7 +485,7 @@ pub(crate) fn preview(portal: &Portal, look: &Look, w: usize, rows: usize) -> Pa
     if let Some(m) = h.marks().get(e.id.as_str()) {
         let mut kept = Vec::new();
         if m.pinned {
-            kept.push(Span::styled("pinned", look.accent()));
+            kept.push(Span::raw("pinned"));
         }
         if m.hidden {
             if !kept.is_empty() {

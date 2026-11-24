@@ -48,6 +48,37 @@ Type "review later"
 Shot history-tag-prompt
 Enter
 Shot history-pinned
+Type "jj"
+Shot history-pinned-idle
+
+@scene history-tag-complete sizes=120,50 args=--view history
+Type "t"
+Type "review"
+Enter
+Type "jt"
+Type "re"
+Shot history-tag-complete
+
+@scene history-actions-pinned sizes=120 args=--view history
+Type "jp"
+Type "a"
+Shot history-actions-pinned
+
+@scene history-actions-hidden sizes=120 args=--view history
+Type "jD"
+Type ":filter hidden=yes"
+Enter
+Type "a"
+Shot history-actions-hidden
+
+@scene history-after-hide sizes=120,50 args=--view history
+Type "jD"
+Shot history-after-hide
+
+@scene history-keys sizes=120 args=--view history
+Type "?"
+Type "conversation"
+Shot history-keys
 
 @scene history-hidden sizes=120,50 args=--view history
 Type "jD"

@@ -226,3 +226,20 @@ fn with_no_path_changes_stay_in_memory() {
     .expect("ok");
     assert!(m.pinned(A));
 }
+
+#[test]
+fn a_failed_rename_leaves_no_temp_file_behind() {
+    let path = scratch("rename");
+    // The state path is a directory, so the rename onto it fails.
+    std::fs::create_dir_all(&path).expect("dir");
+    let err = HistoryMarks::default()
+        .save(&path)
+        .expect_err("cannot replace a dir");
+    assert!(matches!(err, StateError::Io { .. }));
+    let left: Vec<String> = std::fs::read_dir(path.parent().expect("dir"))
+        .expect("dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, [FILE], "{left:?}");
+    clean(&path);
+}

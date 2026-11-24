@@ -274,7 +274,11 @@ impl HistoryMarks {
         }
         let tmp = path.with_extension(format!("yaml.{}.tmp", std::process::id()));
         std::fs::write(&tmp, text).map_err(io_err)?;
-        std::fs::rename(&tmp, path).map_err(io_err)
+        std::fs::rename(&tmp, path).map_err(|e| {
+            // Do not leave the sibling behind.
+            let _ = std::fs::remove_file(&tmp);
+            io_err(e)
+        })
     }
 }
 
