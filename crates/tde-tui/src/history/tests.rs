@@ -369,7 +369,7 @@ fn filter_command_takes_several_pairs_and_refuses_bad_ones() {
     }));
     command(&mut p, "filter agent=codex");
     assert!(
-        p.flash().is_some_and(|f| f.contains("no agent")),
+        p.flash().is_some_and(|f| f.contains("unknown")),
         "{:?}",
         p.flash()
     );
@@ -422,5 +422,113 @@ fn the_window_follows_the_day_until_another_range_is_picked() {
         p.history().chips()[0].text,
         "date:Fri 15 Jan",
         "a picked range stays"
+    );
+}
+
+#[test]
+fn clicks_and_the_wheel_never_retarget_the_open_actions_menu_or_kill_card() {
+    let mut p = portal();
+    let screen = draw(&mut p, 120, 32);
+    let day_y = screen
+        .lines()
+        .position(|l| l.contains(" Mo ") && l.contains(" Tu "))
+        .expect("strip")
+        + 1;
+    let day_y = u16::try_from(day_y).expect("small");
+    let row_name = p.row_at(3).expect("row").name.clone();
+    let row_y = screen
+        .lines()
+        .position(|l| l.contains(&row_name))
+        .expect("row drawn");
+    let row_y = u16::try_from(row_y).expect("small");
+    let target = p.row_at(p.cursor()).expect("row").id.clone();
+    let shown = p.shown();
+    for opener in ["a"] {
+        keys(&mut p, opener);
+        let open = p.overlay().cloned();
+        assert!(open.is_some(), "{opener} opens a card");
+        let _ = draw(&mut p, 120, 32);
+        // A day of the strip, a row, a tab.
+        for (x, y) in [(3, day_y), (7, day_y), (10, row_y), (10, 1)] {
+            assert_eq!(p.click(x, y, false), Outcome::Continue, "({x},{y})");
+            assert_eq!(p.click(x, y, true), Outcome::Continue, "({x},{y})");
+        }
+        p.wheel(true);
+        assert_eq!(p.overlay().cloned(), open, "still open, unchanged");
+        assert_eq!(p.history().day(), None);
+        assert_eq!((p.mode(), p.shown()), (Mode::History, shown));
+        assert_eq!(p.row_at(p.cursor()).expect("row").id, target);
+        p.handle(Key::Esc);
+    }
+    // The kill card, on a session row of All: a tab click does not switch away.
+    let mut p = Portal::new(entries(48), FAKE_NOW).with_normal_start();
+    let _ = draw(&mut p, 120, 32);
+    keys(&mut p, "x");
+    assert!(matches!(
+        p.overlay(),
+        Some(crate::portal::Overlay::Confirm(_))
+    ));
+    let _ = draw(&mut p, 120, 32);
+    assert_eq!(p.click(60, 1, false), Outcome::Continue);
+    p.wheel(true);
+    assert_eq!(p.mode(), Mode::All);
+    assert!(matches!(
+        p.overlay(),
+        Some(crate::portal::Overlay::Confirm(_))
+    ));
+}
+
+#[test]
+fn chips_stay_visible_at_narrow_widths_and_clear_is_never_alone() {
+    let status = |p: &mut Portal, w: u16| {
+        let screen = draw(p, w, 24);
+        screen
+            .lines()
+            .find(|l| l.contains("wk ") || l.contains("week "))
+            .expect("status line")
+            .to_owned()
+    };
+    let mut p = portal();
+    command(&mut p, "filter agent=cl,op messages=20+");
+    let wide = status(&mut p, 120);
+    assert!(
+        wide.contains("agent:cl,op") && wide.contains("msgs:20+"),
+        "{wide}"
+    );
+    let narrow = status(&mut p, 50);
+    assert!(
+        narrow.contains("msgs:20+") || narrow.contains("2 filters"),
+        "{narrow}"
+    );
+    assert!(narrow.contains("X clear"), "{narrow}");
+    assert!(!narrow.contains("…X"), "a space before X: {narrow}");
+    keys(&mut p, "d");
+    keys(&mut p, "jjj");
+    p.handle(Key::Enter);
+    let eighty = status(&mut p, 80);
+    assert!(
+        eighty.contains("date:"),
+        "the date chip wins over labels: {eighty}"
+    );
+    // A selected day alone is a chip, not an orphan `X clear`.
+    let mut p = portal();
+    keys(&mut p, "h");
+    let phone = status(&mut p, 50);
+    assert!(
+        phone.contains("day:Fri 15 Jan") && phone.contains("X clear"),
+        "{phone}"
+    );
+}
+
+#[test]
+fn the_preview_labels_both_times_and_names_the_telegram_chat_once() {
+    let mut p = portal();
+    command(&mut p, "filter channel=telegram");
+    let screen = draw(&mut p, 120, 32);
+    assert!(screen.contains("via telegram · Phone"), "{screen}");
+    assert!(!screen.contains("(telegram"), "{screen}");
+    assert!(
+        screen.contains("started ") && screen.contains("· last "),
+        "{screen}"
     );
 }

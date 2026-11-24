@@ -1425,6 +1425,16 @@ impl Portal {
         else {
             return Outcome::Continue;
         };
+        // The actions menu and the kill card act on the rows they were opened on:
+        // nothing behind them (a row, a tab, a day of the strip) may change those
+        // rows while they are open. Their own items and buttons still work.
+        let card = matches!(
+            self.overlay,
+            Some(Overlay::Actions { .. } | Overlay::Confirm(_))
+        );
+        if card && matches!(hit, Hit::Row(_) | Hit::Tab(_) | Hit::Day(_)) {
+            return Outcome::Continue;
+        }
         match hit {
             Hit::Row(i) => {
                 if matches!(
@@ -1442,6 +1452,7 @@ impl Portal {
                 self.overlay = None;
                 self.set_mode(m);
             }
+            Hit::Day(_) if self.overlay.is_some() => {}
             Hit::Day(d) => {
                 if self.history.day() == Some(d) {
                     self.history.clear_day();
@@ -1475,7 +1486,12 @@ impl Portal {
 
     /// The mouse wheel: three rows down (`true`) or up.
     pub fn wheel(&mut self, down: bool) {
-        if self.picker.is_some() {
+        if self.picker.is_some()
+            || matches!(
+                self.overlay,
+                Some(Overlay::Actions { .. } | Overlay::Confirm(_))
+            )
+        {
             return;
         }
         let d: isize = if down { 3 } else { -3 };

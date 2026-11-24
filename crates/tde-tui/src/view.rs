@@ -423,6 +423,12 @@ pub fn render(
         };
         let mut list = if history {
             let (l, strip_hits) = crate::history_view::body(portal, look, list_w, avail);
+            // Under a card or a prompt the strip is not a click target.
+            let strip_hits = if portal.overlay().is_none() {
+                strip_hits
+            } else {
+                Vec::new()
+            };
             for (x, y, hw, hit) in strip_hits {
                 portal
                     .hits
@@ -698,7 +704,8 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
         hints(
             &mut out,
             look,
-            &[(k("enter"), "apply"), (k("esc"), "close")],
+            // Spelled as the picker spells its own hints.
+            &[(k("Enter"), "apply"), (k("Esc"), "close")],
         );
         return (out, None);
     }

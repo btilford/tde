@@ -662,6 +662,20 @@ mod tests {
     }
 
     #[test]
+    fn before_the_first_transition_is_type_0_even_when_it_is_daylight() {
+        // Invented: type 0 is a daylight type, so "the first standard type" and
+        // "type 0" disagree before the first transition.
+        let bytes = tzif(
+            &[(utc(1950, 1, 1, 0, 0), 1)],
+            &[(-4 * 3600, true), (-5 * 3600, false)],
+            "",
+        );
+        let z = TzZone::from_tzif(&bytes).expect("parses");
+        assert_eq!(z.offset_at(utc(1940, 6, 1, 0, 0)), -4 * 3600, "type 0");
+        assert_eq!(z.offset_at(utc(1960, 6, 1, 0, 0)), -5 * 3600);
+    }
+
+    #[test]
     fn a_southern_rule_spans_new_year() {
         // Invented: UTC+10, daylight UTC+11 from the first Sunday of September to
         // the first Sunday of April at 03:00 local daylight time.

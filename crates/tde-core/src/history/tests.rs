@@ -489,7 +489,12 @@ fn filter_takes_several_pairs_and_merges_them() {
 fn unknown_agents_and_glued_pairs_are_errors() {
     let mut f = Filter::default();
     let e = set(&mut f, "agent=codex").expect_err("unknown agent");
-    assert!(e.to_string().contains("claude (cl)"), "{e}");
+    assert_eq!(e.to_string(), "agent: unknown \"codex\" (cl he op pi)");
+    assert!(e.to_string().len() < 60, "fits an 80-column mode line");
+    let e = f
+        .set_pairs("  ", today(), WeekStart::Monday)
+        .expect_err("an empty line says what to write");
+    assert!(e.to_string().contains("key=value"), "{e}");
     // One pair read as text would put `op messages=20+` into the agents.
     let e = set(&mut f, "agent=cl,op messages=20+").expect_err("glued");
     assert!(e.to_string().contains("one key per pair"), "{e}");

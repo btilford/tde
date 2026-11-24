@@ -431,13 +431,13 @@ fn pairs(line: &str) -> Vec<String> {
     out
 }
 
-/// The agent programs a filter value may name, for its error.
+/// The agent labels a filter value may name, for its error: `cl he op pi`.
 fn known_agents() -> String {
     agents::AGENTS
         .iter()
-        .map(|a| format!("{a} ({})", agents::label(a)))
+        .map(|a| agents::label(a))
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(" ")
 }
 
 fn values(v: &str) -> impl Iterator<Item = String> + '_ {
@@ -525,7 +525,7 @@ impl Filter {
                 let named: Vec<String> = values(value).map(|v| agent_name(&v)).collect();
                 if let Some(bad) = named.iter().find(|a| !agents::AGENTS.contains(&a.as_str())) {
                     return Err(FilterError(format!(
-                        "agent: no agent {bad:?}; one of {}",
+                        "agent: unknown {bad:?} ({})",
                         known_agents()
                     )));
                 }
@@ -558,8 +558,14 @@ impl Filter {
         today: Date,
         week: WeekStart,
     ) -> Result<(), FilterError> {
+        let pairs = pairs(line);
+        if pairs.is_empty() {
+            return Err(FilterError(
+                "filter: write key=value, like agent=claude".to_owned(),
+            ));
+        }
         let mut next = self.clone();
-        for p in pairs(line) {
+        for p in pairs {
             next.set(&p, today, week)?;
         }
         *self = next;
@@ -582,7 +588,10 @@ impl Filter {
             range: self.range,
             ..Self::default()
         };
-        next.set_pairs(line, today, week)?;
+        // An empty bar clears every filter but the date.
+        if !line.trim().is_empty() {
+            next.set_pairs(line, today, week)?;
+        }
         *self = next;
         Ok(())
     }

@@ -1,12 +1,12 @@
 //! Drawing History (story tde-history-view), after the history design's mockup:
 //!
 //! ```text
-//!  week 47 · group: day · sort: recent    agent:cl,op  proj:tde   X clear
+//!  week 47 · 16–22 Nov · group: day · sort: recent    agent:cl,op  proj:tde  X clear
 //!   Mo  Tu  We  Th  Fr  Sa  Su
-//!   ▂   ▅   ▇  [█]  ▃   ·   ▁     Thu 19 · 31        h l day · H L week · 0 all
-//! ─ Today 3 ──────────────────────────────┬ preview ────────────────
-//! ▌ cl  tde      worktree store review  14:02  38 │ claude · opus · tde
-//!   he  —        grocery list           12:40   6 │ started 13:10 · 38 msgs
+//!   ▂   ▅   ▇  [█]  ▃   ·   ▁     Thu 19 Nov · 31   0 all days
+//! ─ Today · 3 ─────────────────────────────── │ claude · opus · tde
+//! ▌    cl  tde      worktree store review  14:02   38 │ started 13:10 · last 14:02
+//!      he  —        grocery list           12:40    6 │ via telegram · Phone
 //! ```
 //!
 //! Only the rows in the window are drawn, so a long history costs what fits on the
@@ -33,8 +33,8 @@ type Hits = Vec<(usize, usize, usize, Hit)>;
 pub(crate) fn status(portal: &Portal, look: &Look, iw: usize) -> Spans {
     let h = portal.history();
     let sep = || Span::styled(" · ", look.muted());
-    // The widest form that leaves room for the chips' clear key: then without the
-    // dates, then the bare values.
+    // The left part, widest first: with the week's dates, without them, the bare
+    // values, the week alone.
     let forms = [
         vec![
             Span::raw(" "),
@@ -66,35 +66,62 @@ pub(crate) fn status(portal: &Portal, look: &Look, iw: usize) -> Spans {
             sep(),
             Span::raw(h.sort().label()),
         ],
+        vec![
+            Span::raw(" "),
+            Span::styled(format!("wk {}", h.week_number()), look.accent()),
+        ],
     ];
-    let chips = h.chips();
-    let mut right = Vec::new();
-    for c in &chips {
-        right.push(Span::styled(
-            format!(" {} ", c.text),
+    // The filters as chips; a selected day is one too, so `X clear` always has
+    // something beside it.
+    let mut chips: Vec<String> = h.chips().into_iter().map(|c| c.text).collect();
+    if let Some(d) = h.day() {
+        chips.push(format!("day:{}", d.label()));
+    }
+    let chip = |t: &str| {
+        Span::styled(
+            format!(" {t} "),
             look.selected().add_modifier(Modifier::BOLD),
-        ));
-        right.push(Span::raw(" "));
+        )
+    };
+    let clear = || {
+        vec![
+            Span::styled("X", look.accent()),
+            Span::styled(" clear ", look.muted()),
+        ]
+    };
+    // What may stand on the right, most first: every chip; the last ones after
+    // `… `; one `N filters` chip. Chips win over the labels on the left: each is
+    // tried with every left form, widest first, before giving up a chip.
+    let mut rights: Vec<Spans> = Vec::new();
+    if chips.is_empty() {
+        rights.push(Vec::new());
+    } else {
+        for k in (1..=chips.len()).rev() {
+            let mut r = Vec::new();
+            if k < chips.len() {
+                r.push(Span::styled("… ", look.muted()));
+            }
+            for c in &chips[chips.len() - k..] {
+                r.push(chip(c));
+                r.push(Span::raw(" "));
+            }
+            r.extend(clear());
+            rights.push(r);
+        }
+        let mut r = vec![
+            chip(&plural(chips.len(), "filter", "filters")),
+            Span::raw(" "),
+        ];
+        r.extend(clear());
+        rights.push(r);
     }
-    if !chips.is_empty() || h.day().is_some() {
-        right.push(Span::styled("X", look.accent()));
-        right.push(Span::styled(" clear ", look.muted()));
-    }
-    // The clear key, and an ellipsis for chips that do not fit, need this much.
-    let least = if right.is_empty() { 0 } else { 10 };
-    let left = forms
-        .iter()
-        .find(|l| width(l) + least < iw)
-        .unwrap_or(&forms[2])
-        .clone();
-    // Chips that do not fit drop from the left: the clear key stays visible.
-    while width(&left) + width(&right) + 1 > iw && right.len() > 2 {
-        right.drain(..2);
-        if right.first().is_some_and(|s| s.content != "…") {
-            right.insert(0, Span::styled("…", look.muted()));
+    for right in &rights {
+        if let Some(left) = forms.iter().find(|l| width(l) + width(right) < iw) {
+            return spread(left.clone(), right.clone(), iw);
         }
     }
-    spread(left, right, iw)
+    let narrowest = forms.last().cloned().unwrap_or_default();
+    spread(narrowest, rights.last().cloned().unwrap_or_default(), iw)
 }
 
 /// `11–17 Jan`, or `29 Dec – 4 Jan` across months.
@@ -387,15 +414,24 @@ pub(crate) fn preview(portal: &Portal, look: &Look, w: usize, rows: usize) -> Pa
     who.push(sep());
     who.push(Span::styled(project, look.accent()));
     p.lines.push(who);
-    let mut when = Vec::new();
-    if let Some(t) = meta.started_at {
+    // Both times, labelled: a row shows one of them without a label.
+    let stamp = |t: i64| {
         let at = h.local(t);
-        when.push(Span::styled("started ", look.muted()));
-        when.push(Span::raw(if at.date == h.today() {
+        if at.date == h.today() {
             at.clock()
         } else {
             format!("{} {}", at.date.label(), at.clock())
-        }));
+        }
+    };
+    let mut when = Vec::new();
+    for (label, t) in [("started ", meta.started_at), ("last ", e.changed_at)] {
+        if let Some(t) = t {
+            if !when.is_empty() {
+                when.push(sep());
+            }
+            when.push(Span::styled(label, look.muted()));
+            when.push(Span::raw(stamp(t)));
+        }
     }
     if let Some(n) = meta.messages {
         if !when.is_empty() {
@@ -413,8 +449,10 @@ pub(crate) fn preview(portal: &Portal, look: &Look, w: usize, rows: usize) -> Pa
     let origin =
         tde_core::history::origin(e.program.as_deref().unwrap_or(""), meta.channel.as_deref());
     let mut via = vec![Span::styled("via ", look.muted()), Span::raw(origin)];
-    if let Some(c) = meta.channel.as_deref().filter(|c| c.contains('·')) {
-        via.push(Span::styled(format!(" ({c})"), look.muted()));
+    // `telegram · Phone`: the chat after the origin, not the channel again.
+    if let Some((_, chat)) = meta.channel.as_deref().and_then(|c| c.split_once('·')) {
+        via.push(sep());
+        via.push(Span::raw(chat.trim().to_owned()));
     }
     if e.state.is_some() {
         via.push(sep());
