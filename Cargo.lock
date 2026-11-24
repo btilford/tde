@@ -2026,6 +2026,7 @@ dependencies = [
 name = "tde-tui"
 version = "0.1.0"
 dependencies = [
+ "nix 0.31.4",
  "nucleo-matcher",
  "ratatui",
  "rustix",

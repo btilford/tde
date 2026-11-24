@@ -803,7 +803,9 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
                 .find(|r| width(&out) + floor + say_w + width(r) + 2 <= iw)
                 .unwrap_or(least);
             let room = iw.saturating_sub(width(&out) + width(&right) + 2);
-            let shown = if matches!(kind, PromptKind::Tag | PromptKind::Export) {
+            let shown = if export {
+                squeeze_path(&full, room)
+            } else if tag {
                 tail(&full, room)
             } else {
                 full
@@ -1318,6 +1320,36 @@ fn tail(s: &str, max: usize) -> String {
     let keep = max.saturating_sub(1);
     let rest: String = s.chars().skip(n - keep).collect();
     format!("…{rest}")
+}
+
+/// `path` in `room` columns with its folder still named: `…/exports/…ware.md`.
+/// The folder gets at most half the room, the file name's end the rest.
+fn squeeze_path(path: &str, room: usize) -> String {
+    let n = path.chars().count();
+    if n <= room {
+        return path.to_owned();
+    }
+    let p = std::path::Path::new(path);
+    let (Some(dir), Some(file)) = (
+        p.parent()
+            .and_then(|d| d.file_name())
+            .map(|d| d.to_string_lossy()),
+        p.file_name().map(|f| f.to_string_lossy()),
+    ) else {
+        return tail(path, room);
+    };
+    // `…/` + folder + `/` + at least 8 of the file name, or give up on the folder.
+    let dir_room = (room / 2).saturating_sub(3).min(dir.chars().count());
+    if dir_room < 4 || room < dir_room + 3 + 8 {
+        return tail(path, room);
+    }
+    let dir = if dir.chars().count() > dir_room {
+        format!("{}…", dir.chars().take(dir_room - 1).collect::<String>())
+    } else {
+        dir.into_owned()
+    };
+    let file_room = room - dir.chars().count() - 3;
+    format!("…/{dir}/{}", tail(&file, file_room))
 }
 
 /// The file name of `path`, as the card names it.

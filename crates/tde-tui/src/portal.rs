@@ -98,7 +98,9 @@ pub trait Exporter: std::fmt::Debug {
     /// Why the conversation could not be read.
     fn markdown(&self, id: &ItemId, tags: &[String]) -> Result<String, String>;
 
-    /// The agent whose store `path` is in, once symlinks are followed, if any. An
+    /// The agent whose own files `path` is in, if any. The caller asks for every
+    /// place an export path passes through, as written and resolved; the answer
+    /// should compare against each guarded folder both as written and resolved. An
     /// export never goes there: it could replace the agent's own file.
     fn store_of(&self, _path: &std::path::Path) -> Option<String> {
         None
@@ -2196,6 +2198,14 @@ impl Portal {
             use std::io::Write as _;
             let mut opts = std::fs::OpenOptions::new();
             opts.write(true);
+            // The file itself swapped for a link since the check: the open fails.
+            // (A parent folder swapped in that window is not caught; it needs a
+            // process of the same user racing the export.)
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                opts.custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits());
+            }
             if overwrite {
                 opts.create(true).truncate(true);
             } else {
@@ -2217,16 +2227,36 @@ impl Portal {
     }
 
     /// Whether an export may write `file`. Never through a symlink, and never
-    /// anywhere that resolves (`..` and links followed, dangling ones too) into an
-    /// agent's own files.
+    /// anywhere inside an agent's own files: every place the path passes through is
+    /// checked, both as written and resolved (`..` applied, every link followed, a
+    /// dangling one too), so a linked folder inside a guarded home (a stowed
+    /// `~/.claude/agents`) and a `..` through a missing folder are refused as well.
     fn export_allowed(&self, file: &std::path::Path) -> Result<(), String> {
         if std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err("it is a symlink: give the file it points at".to_owned());
         }
-        let Some(real) = tde_core::paths::resolve(file) else {
-            return Err("too many symlinks".to_owned());
+        let abs = if file.is_absolute() {
+            file.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|e| e.to_string())?
+                .join(file)
         };
-        match self.exporter.as_ref().and_then(|x| x.store_of(&real)) {
+        let mut places = Vec::new();
+        let mut prefix = PathBuf::new();
+        for c in abs.components() {
+            prefix.push(c);
+            places.push(prefix.clone());
+            match tde_core::paths::resolve(&prefix) {
+                Some(real) => places.push(real),
+                None => return Err("too many symlinks".to_owned()),
+            }
+        }
+        let guard = self.exporter.as_ref();
+        match places
+            .iter()
+            .find_map(|p| guard.and_then(|x| x.store_of(p)))
+        {
             Some(agent) => Err(format!(
                 "that is in {agent}'s own files: pick another place"
             )),

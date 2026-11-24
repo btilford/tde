@@ -1152,26 +1152,28 @@ fn an_export_never_goes_into_an_agents_store_by_dots_or_links() {
         .with_mode(Mode::History)
         .with_normal_start();
     let d = dir.display();
-    for target in [
+    const OWN: &str = "that is in claude's own files: pick another place";
+    const LINK: &str = "it is a symlink: give the file it points at";
+    for (target, why) in [
         // An existing store file, and a new one.
-        theirs.display().to_string(),
-        store.join("new.md").display().to_string(),
+        (theirs.display().to_string(), OWN),
+        (store.join("new.md").display().to_string(), OWN),
         // `..` after a part that does not exist, absolute and relative (the
         // relative one is under the export dir).
-        format!("{d}/nope/../claude-store/proj/new.md"),
-        "nope2/../../claude-store/proj/rel.md".to_owned(),
+        (format!("{d}/nope/../claude-store/proj/new.md"), OWN),
+        ("nope2/../../claude-store/proj/rel.md".to_owned(), OWN),
         // Links: to a store file, dangling into the store, a linked parent.
-        to_theirs,
-        dangling.clone(),
-        format!("{via}/proj/x.md"),
+        (to_theirs, LINK),
+        (dangling.clone(), LINK),
+        (format!("{via}/proj/x.md"), OWN),
     ] {
         keys(&mut p, "E");
         type_path(&mut p, &target);
         assert!(p.overlay().is_none(), "{target}: refused, no card");
+        let flash = p.flash().unwrap_or_default();
         assert!(
-            p.flash().is_some_and(|f| f.starts_with("export:")),
-            "{target}: {:?}",
-            p.flash()
+            flash.starts_with("export: ") && flash.ends_with(why),
+            "{target}: {flash}"
         );
     }
     assert_eq!(std::fs::read_to_string(&theirs).expect("file"), "theirs");
@@ -1432,6 +1434,100 @@ fn a_tag_suggestion_shows_at_50_columns() {
         .expect("mode line")
         .to_owned();
     assert!(line.contains("re  tab: review"), "{line}");
+    assert!(line.contains("esc cancel"), "{line}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- review round 3 ----
+
+/// Guards folders as the CLI does: each as written and as resolved.
+#[derive(Debug)]
+struct Homes(Vec<PathBuf>);
+
+impl Exporter for Homes {
+    fn markdown(&self, _: &ItemId, _: &[String]) -> Result<String, String> {
+        Ok("# x\n".to_owned())
+    }
+
+    fn store_of(&self, path: &std::path::Path) -> Option<String> {
+        self.0
+            .iter()
+            .any(|d| {
+                path.starts_with(d)
+                    || tde_core::paths::resolve(d).is_some_and(|r| path.starts_with(r))
+            })
+            .then(|| "claude".to_owned())
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_folder_inside_a_guarded_home_and_dots_through_one_are_refused() {
+    let dir = scratch("homes").canonicalize().expect("real");
+    let home = dir.join(".claude");
+    // A stowed `agents` folder: the link lives in the home, its files elsewhere.
+    let dotfiles = dir.join("dotfiles").join("agents");
+    std::fs::create_dir_all(&dotfiles).expect("dir");
+    std::fs::create_dir_all(&home).expect("home");
+    std::os::unix::fs::symlink(&dotfiles, home.join("agents")).expect("link");
+    // The conversation store on another disk, guarded on its own as well.
+    let other = dir.join("other-disk").join("projects");
+    std::fs::create_dir_all(other.join("p")).expect("dir");
+    std::os::unix::fs::symlink(&other, home.join("projects")).expect("link");
+    let path = dir.join("state").join(FILE);
+    let marks = HistoryMarks::load(&path).expect("marks");
+    let mut p = Portal::new(entries(48), FAKE_NOW)
+        .with_history(FixedZone(0), WeekStart::Monday, &HistoryConfig::default())
+        .with_history_marks(marks, Some(path))
+        .with_exporter(
+            Homes(vec![home.clone(), home.join("projects")]),
+            dir.join("exports"),
+        )
+        .with_mode(Mode::History)
+        .with_normal_start();
+    let h = home.display();
+    for target in [
+        format!("{h}/agents/evil.md"),
+        format!("{h}/projects/p/evil.md"),
+        format!("{h}/nope/../agents/evil2.md"),
+        // The store's real folder, written directly: caught by the store's own
+        // guard, resolved on its own.
+        other.join("p").join("direct.md").display().to_string(),
+    ] {
+        keys(&mut p, "E");
+        type_path(&mut p, &target);
+        assert!(p.overlay().is_none(), "{target}: refused, no card");
+        let flash = p.flash().unwrap_or_default();
+        assert!(
+            flash.ends_with("that is in claude's own files: pick another place"),
+            "{target}: {flash}"
+        );
+    }
+    assert!(
+        exported(&dotfiles).is_empty(),
+        "nothing in the stowed folder"
+    );
+    assert!(
+        exported(&other.join("p")).is_empty(),
+        "nothing in the store"
+    );
+    // Refused before any folder is made: no `nope` left in the home.
+    assert!(!home.join("nope").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_export_prompt_at_50_columns_names_the_folder() {
+    let dir = scratch("folder50");
+    let mut p = acting(&dir);
+    keys(&mut p, "E");
+    let line = draw(&mut p, 50, 24)
+        .lines()
+        .find(|l| l.contains("EXPORT"))
+        .expect("mode line")
+        .to_owned();
+    assert!(line.contains("…/exports/"), "{line}");
+    assert!(line.contains(".md"), "{line}");
     assert!(line.contains("esc cancel"), "{line}");
     let _ = std::fs::remove_dir_all(&dir);
 }

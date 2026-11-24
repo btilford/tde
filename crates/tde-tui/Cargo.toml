@@ -13,6 +13,8 @@ thiserror.workspace = true
 unicode-width.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+# O_NOFOLLOW for History's export.
+nix.workspace = true
 # The kitty graphics probe: poll standard input for the reply, without unsafe code.
 rustix.workspace = true
 

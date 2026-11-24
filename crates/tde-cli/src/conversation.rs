@@ -221,9 +221,19 @@ impl Exporter {
                 },
             );
         }
+        // Each agent's home, and each store folder on its own: one linked onto
+        // another disk resolves somewhere its home does not.
         let guarded = stores
             .as_ref()
-            .map(|s| s.agent_homes(&opencode_config(s)))
+            .map(|s| {
+                let mut g = s.agent_homes(&opencode_config(s));
+                g.push((AgentKind::Claude, s.claude.clone()));
+                g.push((AgentKind::Pi, s.pi.clone()));
+                if let Some(dir) = s.opencode_db.parent() {
+                    g.push((AgentKind::Opencode, dir.to_path_buf()));
+                }
+                g
+            })
             .unwrap_or_default();
         Self {
             stores: stores.filter(|_| read),
@@ -235,11 +245,12 @@ impl Exporter {
 
 impl tde_tui::Exporter for Exporter {
     fn store_of(&self, path: &Path) -> Option<String> {
-        // `path` is resolved by the caller; each home is resolved the same way, so a
-        // home that does not exist yet (or is a link) still matches.
-        self.guarded.iter().find_map(|(agent, home)| {
-            let home = tde_core::paths::resolve(home)?;
-            path.starts_with(home).then(|| agent.name().to_owned())
+        // Each guarded folder as written and as resolved: a home that is a link (or
+        // a store folder linked onto another disk) matches either way.
+        self.guarded.iter().find_map(|(agent, dir)| {
+            let real = tde_core::paths::resolve(dir);
+            let inside = path.starts_with(dir) || real.is_some_and(|r| path.starts_with(r));
+            inside.then(|| agent.name().to_owned())
         })
     }
 
@@ -719,6 +730,17 @@ mod tests {
             of(root.join("nope").join("..").join(".claude").join("x.md")).as_deref(),
             Some("claude")
         );
+        // A store folder linked onto another disk is guarded where it really is.
+        #[cfg(unix)]
+        {
+            let disk = root.join("other-disk");
+            std::fs::create_dir_all(disk.join("p")).expect("dir");
+            std::fs::create_dir_all(root.join(".claude")).expect("dir");
+            std::os::unix::fs::symlink(&disk, &stores.claude).expect("link");
+            let ex = Exporter::of(&[], Some(stores.clone()), true);
+            let real = resolve(&disk.join("p").join("x.md")).expect("ok");
+            assert_eq!(ex.store_of(&real).as_deref(), Some("claude"));
+        }
         // `--fake` reads no store but still guards the homes.
         let fake = Exporter::of(&[], Some(stores.clone()), false);
         assert_eq!(

@@ -274,13 +274,24 @@ The menu's letters are fixed, and match the default History keys (`o`, `D`, `p`,
   or `.markdown` ending gets `.md`; a directory, or a path ending in `/` (made if it
   is not there), gets the default file name. An existing file is replaced only after
   a confirmation card that names it.
-- **Guarded folders.** An export is refused when its target is a symlink, or when it
-  lands, after `..` and every symlink (a dangling one too) are followed, inside one of
-  the agents' own folders: `~/.claude`, `~/.pi`, `~/.hermes`, and opencode's data
-  folder (`$XDG_DATA_HOME/opencode`, else `~/.local/share/opencode`) and config folder
-  (`$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`). The check runs again just
-  before the file is opened. With `--fake` the sample exports go to a temp folder of
+- **Guarded folders.** An export is refused when its target is a symlink, or when
+  any place the path passes through lies inside one of the agents' own folders:
+  `~/.claude`, `~/.pi`, `~/.hermes`, and opencode's data folder
+  (`$XDG_DATA_HOME/opencode`, else `~/.local/share/opencode`) and config folder
+  (`$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`), plus the conversation
+  stores themselves (`~/.claude/projects`, `~/.pi/agent/sessions`) wherever they
+  really are. Each place is checked as written and resolved (`..` applied, every
+  symlink followed, a dangling one too), and each folder is matched as written and
+  resolved, so a stowed `~/.claude/agents` linked into a dotfiles repo, or a `..`
+  through a folder that does not exist, is refused before any folder is made. The
+  check runs again just before the file is opened, and the open does not follow a
+  symlink (`O_NOFOLLOW`). With `--fake` the sample exports go to a temp folder of
   that process, and the same folders are guarded.
+- **Known limits.** A folder on the way swapped for a symlink between that last check
+  and the open is not caught; it takes another process of the same user racing the
+  export. An existing file that is a hard link to an agent's file elsewhere looks like
+  any other file: after the confirmation card it is overwritten, and with it the
+  agent's file.
 - **Transcript.** Claude and pi read their JSONL files, Hermes and
   opencode their databases, read-only; tool calls and results have no text and are
   left out, and a `#` line in prose is escaped so it cannot become a heading. Code
