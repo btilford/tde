@@ -3847,3 +3847,96 @@ fn worktree_repair_forget_must_name_a_record_and_ls_points_at_it() {
     let out = b.ok(&["worktree", "ls"]);
     assert!(out.contains("repair --forget"), "{out}");
 }
+
+/// The remote renames its default branch after the clone: the clone's
+/// `origin/HEAD` still says `master`, which no longer exists there. The remote's
+/// answer wins, and offline the stale local answer is named as such and the exact
+/// fetch fails loudly.
+#[test]
+fn worktree_new_follows_a_renamed_default_branch_and_fails_loudly_offline() {
+    let Some(b) = GitBox::new("wtn-renamed") else {
+        return;
+    };
+    b.repo("api");
+    let bare = arg(&b, "remotes/api.git");
+    b.git("", &["clone", "-q", &bare, "cloned/api"]);
+    assert_eq!(
+        git_read(
+            &b,
+            "cloned/api",
+            &["symbolic-ref", "refs/remotes/origin/HEAD"]
+        ),
+        "refs/remotes/origin/master"
+    );
+    b.git("remotes/api.git", &["branch", "-m", "master", "main"]);
+    b.git(
+        "remotes/api.git",
+        &["symbolic-ref", "HEAD", "refs/heads/main"],
+    );
+
+    let o = b.tde(&["worktree", "new", "fa", &arg(&b, "cloned/api")]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("from origin/main"), "{}", stdout(&o));
+    assert!(!stderr(&o).contains("stale"), "{}", stderr(&o));
+    let main = git_read(&b, "remotes/api.git", &["rev-parse", "main"]);
+    assert_eq!(
+        git_read(&b, "home/worktrees/fa/api", &["rev-parse", "HEAD"]),
+        main
+    );
+
+    // Offline: the stale origin/HEAD is used and named, and fetching `master`,
+    // which the remote no longer has, fails before any worktree is made.
+    b.git("", &["clone", "-q", &bare, "offline/api"]);
+    b.git(
+        "offline/api",
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/master",
+        ],
+    );
+    b.git(
+        "offline/api",
+        &["update-ref", "refs/remotes/origin/master", "HEAD"],
+    );
+    b.git(
+        "offline/api",
+        &["remote", "set-url", "origin", &arg(&b, "remotes/gone.git")],
+    );
+    let o = b.tde(&["worktree", "new", "fb", &arg(&b, "offline/api")]);
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(err.contains("may be stale"), "{err}");
+    assert!(err.contains("git fetch origin master"), "{err}");
+    assert!(!b.path("home/worktrees/fb").exists());
+}
+
+/// A worktree deleted by hand and pruned leaves its record: a new worktree at that
+/// path is refused, never reported as created over the old record.
+#[test]
+fn worktree_new_refuses_a_path_an_old_record_still_names() {
+    let Some(b) = feature_box("wtn-stale-record") else {
+        return;
+    };
+    let api = arg(&b, "api");
+    b.ok(&["worktree", "new", "fa", &api]);
+    let path = arg(&b, "home/worktrees/fa/api");
+    fs::remove_dir_all(&path).expect("rm");
+    b.git("api", &["worktree", "prune"]);
+    let o = b.tde(&["worktree", "new", "fa", &api, "--branch", "fa-2"]);
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(
+        err.contains("still recorded as fa/api") && err.contains("repair --forget"),
+        "{err}"
+    );
+    assert!(!stdout(&o).contains("created"), "{}", stdout(&o));
+    assert!(!b.path("home/worktrees/fa/api").exists(), "nothing made");
+    // Forget the old record, and the path is free again.
+    b.ok(&["worktree", "repair", "--forget", &path]);
+    let out = b.ok(&["worktree", "new", "fa", &api, "--branch", "fa-2"]);
+    assert!(out.contains("created  fa/api"), "{out}");
+    let rows = b.ls_json();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["branch"], "fa-2");
+}

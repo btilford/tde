@@ -123,6 +123,9 @@ struct Plan {
     main: PathBuf,
     /// Whether the repo has an `origin` remote to fetch.
     origin: bool,
+    /// Origin's default branch, when the base is `origin/<default>`: fetched by
+    /// exact refspec, so a branch the remote no longer has fails the fetch.
+    default: Option<String>,
     /// The ref to branch from.
     base: String,
     /// The branch git-spice records as the base, when the repo uses git-spice.
@@ -171,10 +174,27 @@ fn git_out(runner: &dyn Runner, dir: &Path, args: &[&str]) -> Result<String> {
     Ok(runner.stdout("git", &full)?)
 }
 
-/// The default branch of `origin`: `refs/remotes/origin/HEAD` when the clone set it,
-/// else what the remote says its HEAD is. `None` when neither answers.
-fn default_branch(runner: &dyn Runner, main: &Path) -> Result<Option<String>> {
-    if let Ok(out) = git_out(
+/// Where [`default_branch`] got its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DefaultFrom {
+    /// The remote said so (`git ls-remote --symref origin HEAD`).
+    Remote,
+    /// The remote did not answer: the local `refs/remotes/origin/HEAD`, which may be
+    /// stale.
+    Local,
+}
+
+/// The default branch of `origin`. The remote is asked first (read-only), since a
+/// local `origin/HEAD` goes stale when the remote renames its default branch; the
+/// local ref is used only when the remote cannot be reached. `None` when neither
+/// answers.
+fn default_branch(runner: &dyn Runner, main: &Path) -> Result<Option<(String, DefaultFrom)>> {
+    if let Ok(out) = git_out(runner, main, &["ls-remote", "--symref", "origin", "HEAD"]) {
+        return Ok(parse_ls_remote_head(&out).map(|b| (b, DefaultFrom::Remote)));
+    }
+    // Offline. A missing or non-symbolic `origin/HEAD` (a clone of an empty repo)
+    // is just "no answer"; git's complaint is captured, never shown.
+    let local = git_out(
         runner,
         main,
         &[
@@ -183,16 +203,15 @@ fn default_branch(runner: &dyn Runner, main: &Path) -> Result<Option<String>> {
             "--short",
             "refs/remotes/origin/HEAD",
         ],
-    ) && let Some(b) = out.trim().strip_prefix("origin/")
-        && !b.is_empty()
-    {
-        return Ok(Some(b.to_owned()));
-    }
-    // A repo that was pushed to rather than cloned has no `origin/HEAD`: ask the
-    // remote. Read-only.
-    let out = git_out(runner, main, &["ls-remote", "--symref", "origin", "HEAD"])
-        .context("asking origin for its default branch")?;
-    Ok(parse_ls_remote_head(&out))
+    )
+    .ok()
+    .and_then(|out| {
+        out.trim()
+            .strip_prefix("origin/")
+            .filter(|b| !b.is_empty())
+            .map(str::to_owned)
+    });
+    Ok(local.map(|b| (b, DefaultFrom::Local)))
 }
 
 /// The branch in `ref: refs/heads/<branch>\tHEAD`, from `git ls-remote --symref`.
@@ -271,7 +290,18 @@ pub fn create(
     let ticket_str = ticket.as_ref().map_or("", TicketId::as_str);
     let home = dirs::home_dir().unwrap_or_default();
 
-    // 1. Plan, reading only.
+    // 1. Plan, reading only. The records are read only if the database exists, so
+    // a dry run never creates it.
+    let recorded: Vec<tde_store::Worktree> = {
+        let db = tde_store::state_dir()?.join(tde_store::worktree::DB_FILE);
+        if db.try_exists().unwrap_or(false) {
+            WorktreeStore::open(&db)
+                .context("worktree database")?
+                .list(None)?
+        } else {
+            Vec::new()
+        }
+    };
     let mut plans: Vec<Plan> = Vec::new();
     for repo in repos {
         let list = git::worktree_list(runner, repo)
@@ -290,9 +320,16 @@ pub fn create(
             if !origin {
                 bail!("{name}: no `origin` remote to branch from: pass --base REF");
             }
-            Some(default_branch(runner, &main)?.with_context(|| {
+            let (d, from) = default_branch(runner, &main)?.with_context(|| {
                 format!("{name}: cannot tell origin's default branch: pass --base REF")
-            })?)
+            })?;
+            if from == DefaultFrom::Local {
+                eprintln!(
+                    "tde worktree new: {name}: origin did not answer; using the local \
+                     origin/HEAD ({d}), which may be stale"
+                );
+            }
+            Some(d)
         } else {
             None
         };
@@ -328,6 +365,16 @@ pub fn create(
         {
             bail!("{name}: {} already exists", path.display());
         }
+        if let Some(w) = recorded.iter().find(|w| w.host == host && w.path == path) {
+            bail!(
+                "{name}: {} is still recorded as {}/{}: `tde worktree repair --forget {}` \
+                 forgets the old record",
+                path.display(),
+                w.feature,
+                w.repo,
+                path.display()
+            );
+        }
         if plans.iter().any(|p| p.path == path) {
             bail!(
                 "{name}: {} is also where another repo's worktree goes: add {{repo}} to worktree.path",
@@ -355,6 +402,7 @@ pub fn create(
             repo: name,
             main,
             origin,
+            default: default.clone(),
             base,
             spice_base,
             branch,
@@ -376,11 +424,10 @@ pub fn create(
                 p.base
             );
             if p.origin {
-                let _ = writeln!(
-                    out,
-                    "  {}",
-                    shown("git", &["-C", main, "fetch", "--quiet", "origin"])
-                );
+                let refspec = fetch_refspec(p);
+                let mut args = vec!["-C", main];
+                args.extend(fetch_args(refspec.as_deref()));
+                let _ = writeln!(out, "  {}", shown("git", &args));
             }
             let _ = writeln!(
                 out,
@@ -422,8 +469,13 @@ pub fn create(
     // 2. Fetch every repo and check every base, before any worktree is made.
     for p in &plans {
         if p.origin {
-            git_out(runner, &p.main, &["fetch", "--quiet", "origin"])
-                .with_context(|| format!("{}: git fetch origin", p.repo))?;
+            let refspec = fetch_refspec(p);
+            git_out(runner, &p.main, &fetch_args(refspec.as_deref())).with_context(|| match &p
+                .default
+            {
+                Some(d) => format!("{}: git fetch origin {d}", p.repo),
+                None => format!("{}: git fetch origin", p.repo),
+            })?;
         }
         let commit = format!("{}^{{commit}}", p.base);
         if !git_ok(
@@ -454,8 +506,32 @@ pub fn create(
             created: unix_now(),
             origin: Origin::Tde,
         };
-        let id = match store.insert(&rec)? {
-            Inserted::New(id) | Inserted::Exists(id) => id,
+        let mut not_recorded = || {
+            let _ = writeln!(
+                out,
+                "made but not recorded  {feature}/{}  {}  (`tde worktree adopt` records it)",
+                p.repo,
+                show_path(&p.path)
+            );
+        };
+        let id = match store.insert(&rec) {
+            Ok(Inserted::New(id)) => id,
+            Ok(Inserted::Exists(_)) => {
+                // Recorded since the plan was made (another tde): never report it as
+                // ours, and never touch that record.
+                not_recorded();
+                bail!(
+                    "{}: {} was recorded meanwhile: `tde worktree repair --forget {}` \
+                     forgets that record",
+                    p.repo,
+                    p.path.display(),
+                    p.path.display()
+                );
+            }
+            Err(e) => {
+                not_recorded();
+                return Err(e).context("worktree database");
+            }
         };
         let _ = writeln!(
             out,
@@ -493,6 +569,21 @@ pub fn create(
         });
     }
     Ok(made)
+}
+
+/// `+refs/heads/<default>:refs/remotes/origin/<default>` when the base is origin's
+/// default branch.
+fn fetch_refspec(p: &Plan) -> Option<String> {
+    p.default
+        .as_ref()
+        .map(|d| format!("+refs/heads/{d}:refs/remotes/origin/{d}"))
+}
+
+/// `fetch --quiet origin [refspec]`.
+fn fetch_args(refspec: Option<&str>) -> Vec<&str> {
+    let mut a = vec!["fetch", "--quiet", "origin"];
+    a.extend(refspec);
+    a
 }
 
 /// `-C <main> worktree add --no-track -b <branch> <path> <base>`. No upstream: the

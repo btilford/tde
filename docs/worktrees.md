@@ -33,9 +33,13 @@ Starts a feature: one worktree per repo (a checkout or any of its worktrees; the
 current directory by default), at the `worktree.path` template, each on a new branch.
 
 - **Base.** The fetched `origin/<default branch>`, unless `--base` names another ref.
-  The default branch is `origin/HEAD` when the clone set it, else what `git ls-remote
-  --symref origin HEAD` says. It never branches from the local default branch, which
-  may be stale or dirty. A repo with no `origin` needs `--base`.
+  The default branch is what the remote says (`git ls-remote --symref origin HEAD`),
+  so a default renamed since the clone is followed; only when origin cannot be
+  reached is the local `origin/HEAD` used, with a warning that it may be stale. That
+  branch is fetched by exact refspec (`refs/heads/<default>:refs/remotes/origin/<default>`),
+  so a branch the remote no longer has fails the fetch. It never branches from the
+  local default branch, which may be stale or dirty. A repo with no `origin` needs
+  `--base`.
 - **Branch.** `--branch` as given: an invalid name is refused with git's reason,
   never rewritten. Without it, the `worktree.branch` template (default `{feature}`),
   made a valid name. The branch has no upstream, so a push never lands on the base.
@@ -51,14 +55,17 @@ current directory by default), at the `worktree.path` template, each on a new br
 - **Host.** `-S` takes only this host for now.
 
 It works in three phases, so a bad repo stops it before anything changes: plan
-(read-only: names, paths, the default branch, a path or branch that already exists),
+(read-only: names, paths, the default branch, a path or branch that already exists,
+a path an old record still names, which `tde worktree repair --forget <path>` clears),
 then fetch every repo and check every base, then `git worktree add` each, track it,
-and record it. `--dry-run` stops after the plan and prints each command and step:
+and record it. A worktree made but not recorded (the database failed) is reported as
+such. `--dry-run` runs only the read-only probes of the plan, changes nothing, and
+prints each command and step:
 
 ```console
 $ tde worktree new big-change /path/to/api --dry-run
 would create  big-change/api  ~/worktrees/big-change/api  (branch big-change from origin/master)
-  git -C /path/to/api fetch --quiet origin
+  git -C /path/to/api fetch --quiet origin +refs/heads/master:refs/remotes/origin/master
   git -C /path/to/api rev-parse --verify --quiet origin/master^{commit}
   git -C /path/to/api worktree add --quiet --no-track -b big-change /path/to/worktrees/big-change/api origin/master
   record big-change/api in the worktree database

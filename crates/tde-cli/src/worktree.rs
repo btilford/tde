@@ -96,7 +96,8 @@ pub fn run(cmd: &WorktreeCommand, config_path: &Path) -> Result<ExitCode> {
         WorktreeCommand::Ls(args) => ls(&ctx, args),
         WorktreeCommand::Adopt(args) => adopt(&ctx, &config.worktree.path, args),
         WorktreeCommand::Repair(args) => repair(&ctx, args),
-        WorktreeCommand::New(args) => crate::worktree_new::run(args, config_path),
+        // Dispatched above, before the database is opened.
+        WorktreeCommand::New(_) => unreachable!("tde worktree new returns early"),
     }
 }
 
