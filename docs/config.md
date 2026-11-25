@@ -179,6 +179,28 @@ No preset binds `C-h`, `C-j`, `C-k` or `C-l` (decision 57). Navigator plugins su
 vim-tmux-navigator bind them in the multiplexer's root table and pass them only to
 vim, so tde never receives them.
 
+### Answering a blocked agent
+
+On a blocked agent's row (or a session row carrying one), the preview shows its
+card: the question, and the numbered choices read off the agent's screen. On the
+phone the card is inline under the row. In normal mode (`esc` first, since in search
+a digit is typed):
+
+| Key | Does |
+|---|---|
+| `1`-`9` | answer that choice: the digit alone, with no Enter |
+| `r` | a one-line reply, sent with Enter on `⏎` and never before. On these rows `r` replies instead of renaming; rename stays in the actions menu (`a`) |
+| `esc`, `C-c` | cancel the reply, a choice waiting for its second press, or an answer being checked. With nothing to cancel they do what they always do |
+| `⏎` | jump to the agent's pane |
+
+A choice that is anything but a plain yes or no (`Always`, for the session, for the
+project, all edits) takes a second press of the same digit, shown in place as
+`press 2 again`. Right before sending, tde reads the agent's state again from the
+status log, past every cache, and sends nothing if it is no longer blocked on the
+same message; the card then shows what it asks now. A paste is never read as keys.
+Digits answer in tmux and Rex; in zellij the card says to answer in the pane, and
+`r` still replies. The nav (`tde nav`) shares this card and its rules.
+
 ### Collisions
 
 `tde keys --check` lists tde keys that the multiplexer takes first. It reads:
