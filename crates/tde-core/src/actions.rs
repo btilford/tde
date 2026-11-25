@@ -67,6 +67,15 @@ pub trait MuxActions {
             "typing without Enter is not supported here".to_owned(),
         ))
     }
+    /// Whether [`MuxActions::type_keys`] types here: a card's digits answer only
+    /// then, and say "answer in the pane" otherwise.
+    fn types_keys(&self) -> bool {
+        false
+    }
+    /// Whether [`MuxActions::send`] can reach an agent at all: `r` replies only then.
+    fn sends(&self) -> bool {
+        true
+    }
     /// The keys the multiplexer binds, for the `?` menu. Empty when unknown.
     fn keys(&mut self) -> Vec<MuxKey>;
     /// Run a multiplexer key's action, chosen from the `?` menu.

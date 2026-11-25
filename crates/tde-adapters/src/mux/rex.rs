@@ -356,6 +356,10 @@ impl<R: Runner + Sync> Mux for Rex<R> {
         self.rex(&["send", flag, value, "--", &typed]).map(drop)
     }
 
+    fn types_keys(&self) -> bool {
+        true
+    }
+
     fn type_text(&self, target: &ItemId, text: &str) -> Result<(), AdapterError> {
         let (flag, value) = match self.ids.parse(target)? {
             (EntityKind::Session, session) => ("-s", session),
@@ -878,6 +882,26 @@ mod tests {
             .expect("session");
         let err = x
             .send(&ItemId::new("pane:host-a:tmux/%1"), "hi")
+            .expect_err("foreign");
+        assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
+    }
+
+    #[test]
+    fn a_card_choice_is_typed_into_its_block_with_no_enter() {
+        // `rex send` adds nothing: a choice's digit goes alone, a reply ends in `\r`.
+        let r = FixtureRunner::new()
+            .with("rex send -b block:01a2-0111 -- 2", CommandOutput::ok(""))
+            .with(
+                "rex send -b block:01a2-0111 -- keep dist\r",
+                CommandOutput::ok(""),
+            );
+        let x = rex(r, Env::default());
+        assert!(x.types_keys());
+        let block = ItemId::new(format!("pane:host-a:rex/{S1}/block:01a2-0111"));
+        x.type_text(&block, "2").expect("digit");
+        x.send(&block, "keep dist").expect("reply");
+        let err = x
+            .type_text(&ItemId::new("pane:host-a:tmux/%1"), "1")
             .expect_err("foreign");
         assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
     }

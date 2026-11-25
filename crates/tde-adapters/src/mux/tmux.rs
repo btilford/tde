@@ -388,6 +388,10 @@ impl<R: Runner> Mux for Tmux<R> {
             .map(drop)
     }
 
+    fn types_keys(&self) -> bool {
+        true
+    }
+
     fn type_text(&self, target: &ItemId, text: &str) -> Result<(), AdapterError> {
         let (kind, key) = self.ids.parse(target)?;
         let t = match kind {
@@ -888,6 +892,7 @@ mod tests {
             CommandOutput::ok(""),
         );
         let t = tmux(r, Env::default());
+        assert!(t.types_keys());
         t.type_text(&ItemId::new("pane:host-a:tmux/%3"), "1")
             .expect("pane");
         assert!(

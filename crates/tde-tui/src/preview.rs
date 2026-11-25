@@ -108,6 +108,29 @@ fn sample_screen(id: &str) -> String {
             String::new(),
             format!("  {B}1{R} yes   {B}2{R} yes, and do not ask again   {B}3{R} no"),
         ]
+    } else if matches!(key, "%10" | "vol") {
+        vec![
+            format!("{B}Draft{R} the routing ADR"),
+            format!("{G}✓{R} read {C}docs/adr/{R}, 11 records"),
+            format!("{G}✓{R} outlined the decision and its options"),
+            String::new(),
+            format!("{B}Which ADR number for this?{R}"),
+            String::new(),
+            format!("{C}>{R} "),
+        ]
+    } else if matches!(key, "%14" | "site-deploy") {
+        vec![
+            format!("{G}✓{R} built the site, 214 pages"),
+            format!("{Y}→{R} deploying to staging"),
+            String::new(),
+            format!("{RED}{B}Bash command{R}"),
+            format!("  {B}./scripts/deploy.sh --env staging --tag v2.4.1 --migrate --no-cache{R}"),
+            String::new(),
+            format!("{B}Do you want to proceed?{R}"),
+            format!("{C}❯{R} 1. Yes"),
+            "  2. Yes, and allow Bash commands during this session".to_owned(),
+            "  3. No, and tell Claude what to do differently".to_owned(),
+        ]
     } else if matches!(key, "%3" | "api-docs-sync") {
         vec![
             format!("{B}Synced the API docs{R}"),
@@ -296,6 +319,20 @@ impl PreviewState {
         self
     }
 
+    /// A second state over the same source, renderer, deadline and time to live,
+    /// with nothing read yet: the portal's card reads its agent's screen through one,
+    /// so it never takes the preview's slot.
+    #[must_use]
+    pub fn sibling(&self) -> Self {
+        Self {
+            source: self.source.clone(),
+            renderer: Arc::clone(&self.renderer),
+            deadline: self.deadline,
+            ttl: self.ttl,
+            ..Self::default()
+        }
+    }
+
     /// Whether there is a source at all.
     pub fn has_source(&self) -> bool {
         self.source.is_some()
@@ -398,6 +435,17 @@ impl PreviewState {
         // Only a preview drawn this frame is wanted: one the view stopped drawing
         // (hidden, too narrow, a card over it) asks for no refresh.
         self.wanted = None;
+    }
+
+    /// [`PreviewState::get`], except that an answer from before the last
+    /// [`PreviewState::invalidate`] counts as not read: `Loading` until the read made
+    /// since is in, and `Stale` while that read fails. For what must come from a
+    /// screen read after something happened, such as a card's choices after an
+    /// answer or after its message changed.
+    pub fn get_fresh(&mut self, want: &Want) -> Option<Preview<'_>> {
+        let stale = self.done.get(want).is_some_and(|d| d.stale);
+        let shown = self.get(want)?;
+        Some(if stale { Preview::Loading } else { shown })
     }
 
     /// The preview of `want`, the row under the cursor: what is known now. The first

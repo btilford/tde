@@ -188,7 +188,8 @@ fn rich_rows_put_agent_host_and_state_on_a_second_line() {
     // FinderPhone: `✓ λ api-docs-sync   9m` / `op · laptop · done` (the agent's two-cell slot).
     let mut p = personal();
     type_str(&mut p, "api");
-    let s = draw(&mut p, 50, 30);
+    // The cursor's blocked agent shows its card inline: room for the rows below.
+    let s = draw(&mut p, 50, 40);
     let (y, first) = line_with(&s, "✓ ◆ api-docs-sync");
     assert!(first.contains("9m"));
     assert!(!first.contains(" op "), "agent moves to line two");
@@ -202,7 +203,7 @@ fn rich_rows_put_agent_host_and_state_on_a_second_line() {
     let (y, _) = line_with(&s, "? ◆ api-refactor");
     assert!(s[y + 1].contains("cl · host-b · blocked"));
     assert!(
-        s[y + 2].contains("? Bash command: rm -rf dist/"),
+        s[y + 2].contains("? Allow Bash: rm -rf dist/"),
         "{}",
         s[y + 2]
     );
@@ -1184,7 +1185,9 @@ fn an_agent_preview_shows_its_state_message_time_in_state_and_screen() {
     // message. State, host and age are on the row beside it, once.
     let (_, head) = line_with(&screen, "AGENT · api-refactor · claude");
     assert!(!head.contains("host-b"), "{head}");
-    line_with(&screen, "msg Bash command: rm -rf dist/");
+    // Blocked: its card, the question and the choices read off its screen.
+    line_with(&screen, "? Allow Bash: rm -rf dist/");
+    line_with(&screen, "1 Yes   2 Always (2×)   3 No");
     let (_, row) = line_with(&screen, "? ◆ api-refactor ");
     assert!(row.contains("blocked") && row.contains("host-b") && row.contains("2m"));
     assert!(
@@ -1393,14 +1396,21 @@ fn the_preview_hidden_note_is_muted_not_an_alert() {
     assert!(!p.flash_quiet());
 }
 
-#[derive(Debug)]
-struct GoneLater(std::sync::atomic::AtomicU32);
+/// Each screen reads once, then is gone. Per screen: a blocked agent's card reads
+/// its pane beside the session preview.
+#[derive(Default)]
+struct GoneLater(std::sync::Mutex<std::collections::HashSet<ItemId>>);
+impl std::fmt::Debug for GoneLater {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GoneLater")
+    }
+}
 impl crate::preview::Previews for GoneLater {
     fn project(&self, _: &str) -> tde_core::ProjectPreview {
         tde_core::ProjectPreview::default()
     }
-    fn screen(&self, _: &ItemId) -> Result<String, String> {
-        if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+    fn screen(&self, id: &ItemId) -> Result<String, String> {
+        if self.0.lock().expect("lock").insert(id.clone()) {
             Ok("last good line".to_owned())
         } else {
             Err("pane gone".to_owned())
@@ -1411,7 +1421,7 @@ impl crate::preview::Previews for GoneLater {
 #[test]
 fn a_failed_refresh_keeps_the_screen_and_marks_it_stale() {
     let mut p = personal()
-        .with_previews(GoneLater(std::sync::atomic::AtomicU32::new(0)))
+        .with_previews(GoneLater::default())
         .with_clock(|| FAKE_NOW + 60);
     draw_until_wh(&mut p, "last good line", 120, 32);
     assert!(p.tick(), "the clock tick marks it stale");

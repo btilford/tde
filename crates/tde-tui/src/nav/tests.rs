@@ -43,7 +43,14 @@ fn nav() -> Nav {
     let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
     n.set_data(data());
     n.set_choices(&id(REFACTOR_AGENT), parse_choices(&prompt_screen()));
+    // vol's screen is read too, and shows no menu: its question takes a reply.
+    n.set_choices(&id(VOL_AGENT), Vec::new());
     n
+}
+
+/// Past the least gap between the two presses of a choice that lasts.
+fn gap() {
+    std::thread::sleep(crate::card::REPEAT + std::time::Duration::from_millis(30));
 }
 
 fn look() -> Look {
@@ -463,9 +470,25 @@ fn r_sends_nothing_until_enter_and_esc_cancels() {
     assert!(screen(&mut n, 50, 30).contains("reply vol/claude › ADR 12"));
     assert!(text.contains("esc cancel"), "{text}");
     match n.key(Key::Enter) {
-        NavOutcome::Run(NavRequest::Send { target, text, .. }) => {
+        NavOutcome::Run(NavRequest::Send {
+            target,
+            text,
+            enter,
+            guard,
+            ..
+        }) => {
             assert_eq!(target.id, id("pane:host-a:%10"));
             assert_eq!(text, "ADR 12");
+            assert!(enter, "a reply is a line");
+            // vol is blocked: the reply waits for a fresh read of the same question.
+            assert_eq!(
+                guard,
+                Some(Guard {
+                    agent: id(VOL_AGENT),
+                    message: Some("clarify: Which ADR number for this?".to_owned()),
+                    since: Some(FAKE_NOW - 6 * 60),
+                })
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -513,7 +536,10 @@ fn a_choice_digit_answers_and_always_needs_a_second_press() {
         NavOutcome::Continue,
         "always: armed only"
     );
-    assert!(screen(&mut n, 34, 40).contains("2 press again"));
+    assert!(screen(&mut n, 34, 40).contains("2 Always · press again"));
+    // A held key's repeat does not confirm.
+    assert_eq!(n.key(Key::Char('2')), NavOutcome::Continue);
+    gap();
     assert!(matches!(
         n.key(Key::Char('2')),
         NavOutcome::Run(NavRequest::Send { .. })
@@ -628,6 +654,7 @@ fn phone_rows_are_two_line_tap_targets_and_clicks_match_them() {
         "armed by the first tap"
     );
     screen(&mut n, 50, 60);
+    gap();
     assert!(matches!(
         n.click(cx, cy, false),
         NavOutcome::Run(NavRequest::Send { .. })
@@ -796,9 +823,10 @@ fn choices_are_read_off_the_pane_and_only_those_show() {
 
 #[test]
 fn a_paste_goes_into_the_open_line_only_and_never_becomes_keys() {
-    // The review's repro: `r`, then a paste of "looks fine\r1".
+    // The review's repro: `r`, then a paste of "looks fine\r1". On a question: a
+    // permission card takes no reply at all.
     let mut n = nav();
-    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    on_agent(&mut n, VOL, VOL_AGENT);
     n.key(Key::Char('r'));
     n.paste("looks fine\r1");
     match n.input() {
@@ -1003,7 +1031,8 @@ fn any_choice_but_a_plain_yes_or_no_takes_two_presses_and_labels_stay_distinct()
     n.set_choices(&id(REFACTOR_AGENT), parse_choices(&edit));
     on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
     assert_eq!(n.key(Key::Char('2')), NavOutcome::Continue);
-    assert!(screen(&mut n, 50, 40).contains("2 press again"));
+    assert!(screen(&mut n, 50, 40).contains("2 Yes, session · press again"));
+    gap();
     assert!(matches!(
         n.key(Key::Char('2')),
         NavOutcome::Run(NavRequest::Send { .. })
@@ -1044,7 +1073,7 @@ fn the_phone_reserves_no_hint_rows_and_its_headers_take_the_worst_agents_age() {
     let lines = layout(&n, IconSet::Unicode, 46);
     let hints = lines
         .iter()
-        .filter(|l| l.left.iter().any(|s| s.text.contains("jump · ")))
+        .filter(|l| l.left.iter().any(|s| s.text.contains("⏎ jump")))
         .count();
     // The two blocked cards carry their own; no other row has a hint line (the
     // cursor is on a block head).
@@ -1071,5 +1100,123 @@ fn a_question_card_says_jump_and_reply() {
     let mut n = nav();
     let text = screen(&mut n, 50, 40);
     assert!(text.contains("Which ADR number for this?"), "{text}");
-    assert!(text.contains("⏎ jump · r reply"), "{text}");
+    assert!(text.contains("r reply · ⏎ jump"), "{text}");
+}
+
+#[test]
+fn r_on_a_permission_card_opens_nothing() {
+    // A line and Enter into a numbered menu picks an answer (review M1).
+    let mut n = nav();
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    assert_eq!(n.key(Key::Char('r')), NavOutcome::Continue);
+    assert!(n.input().is_none());
+    assert_eq!(n.status(), Some("answer with a digit, or in the pane"));
+    assert!(!screen(&mut n, 50, 40).contains("Allow Bash: rm -rf dist/  r reply"));
+    // A bare message, no `approval:`, whose screen is a numbered menu: the same.
+    let mut d = data();
+    let mut items: Vec<_> = d.graph.items().cloned().collect();
+    for i in &mut items {
+        if i.id == id(VOL_AGENT)
+            && let tde_core::Detail::Agent { message, .. } = &mut i.detail
+        {
+            *message = Some("Claude needs your permission".into());
+        }
+    }
+    d.graph = Graph::build(items).expect("graph");
+    n.set_data(d);
+    n.set_choices(&id(VOL_AGENT), parse_choices(&prompt_screen()));
+    on_agent(&mut n, VOL, VOL_AGENT);
+    assert_eq!(n.key(Key::Char('r')), NavOutcome::Continue);
+    assert!(n.input().is_none());
+    // And a question not read yet: when in doubt, no free text.
+    let mut fresh = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    fresh.set_data(data());
+    on_agent(&mut fresh, VOL, VOL_AGENT);
+    fresh.key(Key::Char('r'));
+    assert!(fresh.input().is_none());
+    assert!(
+        fresh
+            .status()
+            .is_some_and(|s| s.starts_with("still reading"))
+    );
+}
+
+#[test]
+fn a_screen_that_did_not_read_takes_neither_a_reply_nor_a_digit() {
+    // vol's screen read failed or timed out: whether it is a menu is unknown.
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    n.set_data(data());
+    n.set_unread(&id(VOL_AGENT));
+    on_agent(&mut n, VOL, VOL_AGENT);
+    assert!(screen(&mut n, 50, 40).contains("answer in the pane"));
+    assert_eq!(n.key(Key::Char('r')), NavOutcome::Continue);
+    assert!(n.input().is_none(), "no reply");
+    assert_eq!(
+        n.status(),
+        Some("its screen did not read: answer in the pane")
+    );
+    assert_eq!(n.key(Key::Char('1')), NavOutcome::Continue, "no digit");
+    // A good read later clears it.
+    n.set_choices(&id(VOL_AGENT), Vec::new());
+    n.key(Key::Char('r'));
+    assert!(n.input().is_some());
+}
+
+#[test]
+fn a_menu_that_shows_up_while_the_reply_is_typed_takes_no_reply() {
+    let mut n = nav();
+    on_agent(&mut n, VOL, VOL_AGENT);
+    n.key(Key::Char('r'));
+    for c in "looks fine".chars() {
+        n.key(Key::Char(c));
+    }
+    // vol's screen is read again meanwhile, and now shows a numbered menu.
+    n.set_choices(&id(VOL_AGENT), parse_choices(&prompt_screen()));
+    assert_eq!(n.key(Key::Enter), NavOutcome::Continue, "nothing sent");
+    assert_eq!(
+        n.status(),
+        Some("nothing sent · answer with a digit, or in the pane")
+    );
+    match n.input() {
+        Some(Input::Reply { text, .. }) => assert_eq!(text, "looks fine"),
+        other => panic!("the line stays: {other:?}"),
+    }
+}
+
+#[test]
+fn a_permission_command_is_never_cut_silently() {
+    let cmd = "Allow Bash: ./scripts/deploy.sh --env staging --tag v2.4.1 --migrate --no-cache";
+    let rows = question_rows(cmd, 30, true);
+    assert!(rows.len() > 2, "{rows:?}");
+    assert!(
+        rows.iter().all(|r| r.width() <= 30 && !r.contains('…')),
+        "{rows:?}"
+    );
+    assert_eq!(rows.join(" "), cmd, "every word, in order");
+    // A word longer than a row is broken, not cut.
+    let rows = question_rows(
+        "Allow Bash: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        16,
+        true,
+    );
+    assert_eq!(
+        rows.concat().replace(' ', ""),
+        "AllowBash:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    // Past six rows it says where to read the rest.
+    let long = "word ".repeat(80);
+    let rows = question_rows(&long, 20, true);
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[5], "… ⏎ jump to read");
+}
+
+#[test]
+fn the_phone_footer_offers_r_reply_only_where_r_replies() {
+    let mut n = nav().with_phone(true);
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    let foot = crate::nav_view::mode_line(&n, 80).text(80);
+    assert!(!foot.contains("r reply"), "a permission card: {foot}");
+    on_agent(&mut n, VOL, VOL_AGENT);
+    let foot = crate::nav_view::mode_line(&n, 80).text(80);
+    assert!(foot.contains("r reply"), "a question: {foot}");
 }

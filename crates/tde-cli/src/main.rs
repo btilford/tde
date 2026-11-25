@@ -197,6 +197,16 @@ struct PortalArgs {
     /// Show the built-in sample data instead of this machine.
     #[arg(long)]
     fake: bool,
+    /// With --fake, which sample: the mockup, or the nav's (more blocked agents),
+    /// for the card screenshots.
+    #[arg(
+        long,
+        hide = true,
+        requires = "fake",
+        value_enum,
+        default_value = "mockup"
+    )]
+    fake_set: FakeSet,
     /// Show only items of this profile.
     #[arg(long, value_enum)]
     profile: Option<ProfileArg>,
@@ -261,6 +271,27 @@ impl PortalArgs {
             flag("--no-bookmarks", None);
         }
         a
+    }
+}
+
+/// The sample data `tde portal --fake` shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum FakeSet {
+    /// The portal mockup.
+    Mockup,
+    /// The nav boards' data: the mockup plus a question and more sessions.
+    Nav,
+    /// The nav's data plus an agent asking to run a long command: the card shots.
+    Card,
+}
+
+impl FakeSet {
+    const fn data(self) -> Fake {
+        match self {
+            Self::Mockup => Fake::mockup(),
+            Self::Nav => Fake::nav(),
+            Self::Card => Fake::card(),
+        }
     }
 }
 
@@ -566,6 +597,7 @@ fn portal_float(config: &Config, config_path: &Path, args: &PortalArgs) -> Resul
 
 fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     let config = Config::load_from(config_path)?;
+    let args_fake = args.fake;
     if args.float {
         return portal_float(&config, config_path, args);
     }
@@ -584,7 +616,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     // This machine: its multiplexer's items, its saved conversations and its
     // projects. Frecency is the file under the state directory plus zoxide's scores.
     let (items, current, live_mux, now, frecency, viewed, startups, problems) = if args.fake {
-        let mut items = Fake::mockup().snapshot()?;
+        let mut items = args.fake_set.data().snapshot()?;
         // A history to browse: invented, older than the live window, so the other
         // modes' default lists are the mockup's.
         let host = tde_core::HostId::new("host-a");
@@ -609,6 +641,13 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
             current,
             mux,
         } = local(&config)?;
+        // The agents in the panes, from their hooks' status log: what each is
+        // blocked on is its card (story tde-blocked-card), as in the nav.
+        let host_id = LocalHost::new(SystemRunner, Profile::Personal).host_id()?;
+        match nav::statuses() {
+            Ok(s) => nav::add_agents(&mut items, &host_id, &s, unix_now()),
+            Err(e) => eprintln!("tde: {e:#}"),
+        }
         conversation::add(&mut items, &mut |w| eprintln!("tde: {w}"));
         let found = project::add(&config, config_path, &mut items, &mut |w| {
             eprintln!("tde: {w}");
@@ -716,7 +755,18 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     } else {
         &mut no_mux
     };
+    // An answer from a card goes out only after a fresh read of its agent: the
+    // event log itself here, the sample world (a moment later) with --fake.
+    let fake_set = args.fake_set;
+    let blocked_on = move |agent: &ItemId| -> tde_tui::card::Read {
+        if args_fake {
+            nav::fake_blocked_on(fake_set.data(), agent, true)
+        } else {
+            nav::blocked_now(agent)
+        }
+    };
     let portal = Portal::new(Entries::build(&graph), now)
+        .with_blocked_on(blocked_on)
         .with_live_window(config.agents.live_window.secs())
         .with_frecency(frecency)
         .with_previews(preview_source)

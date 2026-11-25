@@ -18,7 +18,9 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use clap::Args;
-use tde_adapters::fake::{FAKE_NOW, FAKE_STALLED_AGENT};
+use tde_adapters::fake::{
+    FAKE_MOVED_ON_AGENT, FAKE_MOVED_ON_MESSAGE, FAKE_NOW, FAKE_SLOW_AGENT, FAKE_STALLED_AGENT,
+};
 use tde_adapters::mux::{self, Env, MuxBridge, place};
 use tde_adapters::{Adapter, Fake, LocalHost, Runner, SystemRunner};
 use tde_core::{
@@ -26,6 +28,7 @@ use tde_core::{
     MuxKind, Profile, ProfileFilter, Theme,
 };
 use tde_store::{EventLog, Statuses};
+use tde_tui::card::Blocked;
 use tde_tui::nav::{Nav, NavData, NavKeys, NavSource, find_lens};
 use tde_tui::preview::PreviewState;
 use tde_tui::{Look, NavDriver, NoMux, Options, RecordingMux};
@@ -115,15 +118,8 @@ impl NavSource for FakeSource {
         })
     }
 
-    fn blocked_on(&self, agent: &ItemId) -> Result<Option<Option<String>>, String> {
-        let items = Fake::nav().snapshot().map_err(|e| e.to_string())?;
-        Ok(items
-            .into_iter()
-            .find(|i| &i.id == agent && i.state == Some(tde_core::State::Blocked))
-            .map(|i| match i.detail {
-                Detail::Agent { message, .. } => message,
-                _ => None,
-            }))
+    fn blocked_on(&self, agent: &ItemId) -> tde_tui::card::Read {
+        fake_blocked_on(Fake::nav(), agent, false)
     }
 
     fn now(&self) -> i64 {
@@ -180,17 +176,8 @@ impl NavSource for LiveSource {
         m.focused().map_err(|e| format!("{}: {e}", m.kind()))
     }
 
-    fn blocked_on(&self, agent: &ItemId) -> Result<Option<Option<String>>, String> {
-        let host = self.host.as_ref().ok_or("this host has no name")?;
-        // The event log itself, not the last snapshot.
-        let s = statuses().map_err(|e| format!("{e:#}"))?;
-        let now = unix_now();
-        Ok(s.iter()
-            .find(|(key, st)| &Statuses::agent_id(host, key, st) == agent)
-            .filter(|(_, st)| {
-                st.state(now, tde_store::status::QUIET_AFTER) == tde_core::State::Blocked
-            })
-            .map(|(_, st)| st.message()))
+    fn blocked_on(&self, agent: &ItemId) -> tde_tui::card::Read {
+        blocked_now(agent)
     }
 
     fn now(&self) -> i64 {
@@ -198,8 +185,52 @@ impl NavSource for LiveSource {
     }
 }
 
+/// What `agent` is blocked on now, from the event log itself, never a snapshot: the
+/// send guard of the nav's and the portal's cards. `Ok(None)` when it is not blocked.
+pub(crate) fn blocked_now(agent: &ItemId) -> tde_tui::card::Read {
+    let host = LocalHost::new(SystemRunner, Profile::Personal)
+        .host_id()
+        .map_err(|e| format!("{e:#}"))?;
+    let s = statuses().map_err(|e| format!("{e:#}"))?;
+    let now = unix_now();
+    Ok(s.iter()
+        .find(|(key, st)| &Statuses::agent_id(&host, key, st) == agent)
+        .filter(|(_, st)| st.state(now, tde_store::status::QUIET_AFTER) == tde_core::State::Blocked)
+        .map(|(_, st)| Blocked {
+            message: st.message(),
+            since: Some(st.last),
+        }))
+}
+
+/// What `agent` of the sample data is blocked on, read again. With `later`, the
+/// sample world has moved on a little: [`FAKE_MOVED_ON_AGENT`] asks something else,
+/// so the portal's screenshots can show the send guard refusing.
+pub(crate) fn fake_blocked_on(data: Fake, agent: &ItemId, later: bool) -> tde_tui::card::Read {
+    if later && agent.as_str() == FAKE_MOVED_ON_AGENT {
+        return Ok(Some(Blocked {
+            message: Some(FAKE_MOVED_ON_MESSAGE.to_owned()),
+            since: Some(FAKE_NOW),
+        }));
+    }
+    // A host that answers slowly: the card shows `checking…` meanwhile.
+    if later && agent.as_str() == FAKE_SLOW_AGENT {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
+    let items = data.snapshot().map_err(|e| e.to_string())?;
+    Ok(items
+        .into_iter()
+        .find(|i| &i.id == agent && i.state == Some(tde_core::State::Blocked))
+        .map(|i| Blocked {
+            message: match i.detail {
+                Detail::Agent { message, .. } => message,
+                _ => None,
+            },
+            since: i.changed_at,
+        }))
+}
+
 /// The status log of the last two days, folded.
-fn statuses() -> Result<Statuses> {
+pub(crate) fn statuses() -> Result<Statuses> {
     let dir = tde_store::state_dir()?;
     let events = EventLog::new(&dir)
         .read_recent(2)

@@ -282,7 +282,8 @@ fn rename_prompts_with_the_name_and_returns_the_new_one() {
     while p
         .visible()
         .nth(p.cursor())
-        .is_some_and(|e| e.row != RowKind::Session)
+        // On a blocked agent's row `r` replies (story tde-blocked-card).
+        .is_some_and(|e| e.row != RowKind::Session || e.state == Some(State::Blocked))
     {
         p.handle(Key::Char('j'));
     }
@@ -454,11 +455,9 @@ fn an_agent_row_renames_its_session() {
     p.handle(Key::Esc);
     p.handle(Key::Char(']'));
     p.handle(Key::Char(']'));
-    while p
-        .visible()
-        .nth(p.cursor())
-        .is_some_and(|e| e.row != RowKind::Agent || e.session.is_none())
-    {
+    while p.visible().nth(p.cursor()).is_some_and(|e| {
+        e.row != RowKind::Agent || e.session.is_none() || e.state == Some(State::Blocked)
+    }) {
         p.handle(Key::Char('j'));
     }
     let sid = p
