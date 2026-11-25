@@ -92,13 +92,9 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// Whether it waits on the user now: blocked, stalled, or done and not seen.
-    pub fn needs_you(&self) -> bool {
-        match self.state {
-            Some(State::Blocked | State::Stalled) => true,
-            Some(State::Done) => !self.viewed,
-            _ => false,
-        }
+    /// Whether it waits on the user now ([`Attention::needs_you`]).
+    pub const fn needs_you(&self) -> bool {
+        self.attention.needs_you()
     }
 
     /// Whether it finished and the user has not looked: its last lines show.
@@ -640,8 +636,9 @@ pub fn build(data: &NavData, lenses: &Lenses, lens: &Lens) -> Model {
     if lens.filter == tde_core::lens::Filter::default() {
         place_orphans(&parts, lens, &mut groups);
     }
-    // One predicate for the footer and the status lens's NEEDS YOU header: an agent
-    // that is blocked or stalled, on a host that answers.
+    // One predicate for the footer, the cycle and the portal's header
+    // ([`Attention::needs_you`]): blocked, error, stalled, or done and not seen, on a
+    // host that answers.
     let need_you = parts
         .entries
         .rows
@@ -653,7 +650,7 @@ pub fn build(data: &NavData, lenses: &Lenses, lens: &Lens) -> Model {
                 .get(&e.id)
                 .copied()
                 .unwrap_or_else(|| e.state.map_or(Attention::Cached, Attention::from_state))
-                .is_needs_you()
+                .needs_you()
         })
         .count();
     Model { groups, need_you }
@@ -1158,6 +1155,7 @@ impl Nav {
         self.data = data;
         self.loading = false;
         self.rebuild();
+        self.forget_answered();
         self.settle();
     }
 
@@ -1561,18 +1559,20 @@ impl Nav {
     /// is not waiting until it asks something else.
     fn attention_list(&self) -> Vec<(ItemId, ItemId)> {
         let mut found: Vec<(Attention, &HostId, &str, &ItemId, &ItemId)> = Vec::new();
-        for b in self.blocks() {
+        // Everything in the lens, whatever the filter hides: what needs you is not a
+        // matter of what is typed in the filter (landing clears it).
+        visit(&self.model.groups, &mut |b| {
             if b.cached() {
-                continue;
+                return;
             }
             for a in &b.agents {
                 let again =
                     a.state == Some(State::Blocked) && self.answered.get(&a.id) == Some(&a.message);
-                if a.attention.in_cycle() && !again && !found.iter().any(|f| f.3 == &a.id) {
+                if a.attention.needs_you() && !again && !found.iter().any(|f| f.3 == &a.id) {
                     found.push((a.attention, &b.host, &b.name, &a.id, &b.id));
                 }
             }
-        }
+        });
         found.sort();
         found
             .into_iter()
@@ -1580,9 +1580,32 @@ impl Nav {
             .collect()
     }
 
+    /// An answered agent is skipped by the cycle only while it is still blocked on what
+    /// it was asked. Once a snapshot sees it anything else (working again, another
+    /// message, gone), it is forgotten: an approval that repeats (`approval: Bash`) is
+    /// a new ask, and is a stop again.
+    fn forget_answered(&mut self) {
+        let mut now: HashMap<ItemId, (Option<State>, Option<String>)> = HashMap::new();
+        visit(&self.model.groups, &mut |b| {
+            for a in &b.agents {
+                now.entry(a.id.clone())
+                    .or_insert_with(|| (a.state, a.message.clone()));
+            }
+        });
+        self.answered.retain(
+            |id, message| matches!(now.get(id), Some((Some(State::Blocked), m)) if m == message),
+        );
+    }
+
     /// Whether `]a` has anywhere to go: something needs you.
     pub fn can_cycle(&self) -> bool {
         !self.attention_list().is_empty()
+    }
+
+    /// How many agents need you now: `? N need you`, and the length of the `]a` walk.
+    /// An agent answered from here stops counting at once.
+    pub fn need_you(&self) -> usize {
+        self.attention_list().len()
     }
 
     /// The agent the cursor is on, for the cycle: an agent row, or a block's lead.
@@ -1609,6 +1632,10 @@ impl Nav {
             .iter()
             .find(|(a, _)| *a == landed.id)
             .map(|(_, b)| b.clone())?;
+        // A filter that hides the block is cleared, as the portal clears its query.
+        if self.block(&block).is_none() {
+            self.filter.clear();
+        }
         let name = self
             .block(&block)
             .map(|b| b.name.clone())
@@ -2751,6 +2778,27 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
             out.push(sub(hint, Tone::Muted));
         }
         return;
+    } else if st == Some(State::Stalled) && !b.cached() {
+        // Nothing to answer: what to act on, in one line (the portal's stalled card).
+        let age = age_of(now, a.changed_at);
+        let jump = nav.keys().hint(NavAction::Jump).unwrap_or_default();
+        let full = format!(" {} · no output {age} · {jump} jump", a.program);
+        let room = w.saturating_sub(4 + 2);
+        let text = if full.width() <= room {
+            full
+        } else {
+            format!(" {} · no output {age} · {jump}", a.program)
+        };
+        out.push(NavLine {
+            left: vec![
+                seg("    ", Tone::Plain),
+                seg(g.state(State::Stalled), Tone::State(State::Stalled)),
+                seg(text, Tone::Muted),
+            ],
+            key: Some(key.clone()),
+            hit: Some(Hit::Line(key.clone())),
+            ..NavLine::default()
+        });
     } else if a.unseen() {
         let lines = nav.last(&a.id).map(<[String]>::to_vec);
         match lines {
@@ -2763,7 +2811,10 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
             None => out.push(sub("│ ⋯".to_owned(), Tone::Muted)),
         }
     }
-    if nav.phone() && nav.cursor() == Some(&key) && st != Some(State::Blocked) {
+    if nav.phone()
+        && nav.cursor() == Some(&key)
+        && !matches!(st, Some(State::Blocked | State::Stalled))
+    {
         // The cursor's row only: its hints. Other rows reserve no line for them.
         out.push(sub(
             format!(

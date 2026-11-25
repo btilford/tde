@@ -357,8 +357,13 @@ fn list(all: bool) -> Result<(HostId, Vec<Conversation>)> {
 
 /// The saved conversations as items, into `items` (the portal and the snapshot).
 /// A conversation whose agent runs now in one of `items`' panes is folded into it
-/// ([`conversations::merge_live`]). Problems go to `warn`.
-pub(crate) fn add(items: &mut Vec<Item>, warn: &mut dyn FnMut(String)) {
+/// ([`conversations::merge_live`]), with the state `timeouts` give it (the configured
+/// `status.stalled_after`). Problems go to `warn`.
+pub(crate) fn add(
+    items: &mut Vec<Item>,
+    timeouts: tde_store::Timeouts,
+    warn: &mut dyn FnMut(String),
+) {
     let Some(host) = items
         .iter()
         .find(|i| matches!(i.detail, Detail::Host { local: true, .. }))
@@ -376,7 +381,7 @@ pub(crate) fn add(items: &mut Vec<Item>, warn: &mut dyn FnMut(String)) {
     for e in src.warnings() {
         warn(e.to_string());
     }
-    match live(&host) {
+    match live(&host, timeouts) {
         Ok(live) => conversations::merge_live(items, &live),
         Err(e) => warn(format!("{e:#}")),
     }
@@ -384,7 +389,7 @@ pub(crate) fn add(items: &mut Vec<Item>, warn: &mut dyn FnMut(String)) {
 
 /// The agents running now, from the last day of the event log: those with a
 /// session id and a state other than ended.
-fn live(host: &HostId) -> Result<Vec<Live>> {
+fn live(host: &HostId, timeouts: tde_store::Timeouts) -> Result<Vec<Live>> {
     let dir = tde_store::state_dir()?;
     let events = tde_store::EventLog::new(&dir)
         .read_recent(1)
@@ -407,7 +412,7 @@ fn live(host: &HostId) -> Result<Vec<Live>> {
                     .pane
                     .key()
                     .map(|k| ItemId::on_host(EntityKind::Pane, host, &k.replacen(':', "/", 1))),
-                state: Some(s.state(now, tde_store::Timeouts::default())),
+                state: Some(s.state(now, timeouts)),
             })
         })
         .collect())

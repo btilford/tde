@@ -11,13 +11,22 @@ use crate::cycle::Dir;
 use crate::entry::{Entry, RowKind};
 use crate::mode::Mode;
 
+/// A stalled agent's one-line card: `◑ pi · no output 25m · ⏎ jump`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StalledShown {
+    /// The agent's program.
+    pub program: String,
+    /// When it last said anything, seconds since the Unix epoch.
+    pub since: Option<i64>,
+}
+
 impl Portal {
     /// How urgently a row needs you, if it does. Only a session row that carries an
     /// agent, on a host that answers (a cached row's state is old). A blocked agent
     /// stops counting once it is answered from here or a fresh read says it is not
     /// blocked.
-    fn attention_of(&self, e: &Entry) -> Option<Attention> {
-        if e.cached() || e.row != RowKind::Session {
+    pub(super) fn attention_of(&self, e: &Entry) -> Option<Attention> {
+        if e.cached() || e.row != RowKind::Session || e.note.is_some() {
             return None;
         }
         let agent = e.agent.as_ref()?;
@@ -94,10 +103,49 @@ impl Portal {
         if !self.show_row(&landed.id) {
             return None;
         }
-        let said = format!("{} of {} need you · {name}", landed.place, landed.of);
+        let said = if landed.wrapped {
+            format!(
+                "wrapped to {} of {} need you · {name}",
+                landed.place, landed.of
+            )
+        } else {
+            format!("{} of {} need you · {name}", landed.place, landed.of)
+        };
         self.flash = Some(said.clone());
         self.flash_quiet = false;
         Some(said)
+    }
+
+    /// The name of the row `]a` would go to: the next stop, for the mode line, so the
+    /// priority-ordered jumps are predictable.
+    pub fn next_stop(&self) -> Option<String> {
+        let rows = self.attention_rows();
+        let now: Vec<ItemId> = rows.iter().map(|e| e.id.clone()).collect();
+        let here = self.cursor_entry().map(|e| e.id.clone());
+        let landed = self.cycle.peek(&now, here.as_ref(), Dir::Next)?;
+        rows.iter()
+            .find(|e| e.id == landed.id)
+            .map(|e| e.name.clone())
+    }
+
+    /// The stalled agent on the cursor's row, for its one-line card: what to act on.
+    pub fn stalled_shown(&self) -> Option<StalledShown> {
+        let e = self.cursor_entry()?;
+        (!e.cached() && e.row == RowKind::Session && e.shown_state() == Some(State::Stalled)).then(
+            || StalledShown {
+                program: e.program.clone().unwrap_or_else(|| "agent".to_owned()),
+                since: e.shown_age_at(),
+            },
+        )
+    }
+
+    /// Say something about the rows of `agent` over their state: `checking`, `sent`.
+    pub(crate) fn note_agent(&mut self, agent: &ItemId, note: Option<&'static str>) {
+        for e in &mut self.entries.rows {
+            if e.agent.as_ref() == Some(agent) {
+                e.note = note;
+            }
+        }
     }
 
     /// Open on the first row that needs you, with the walk started, so `]a` goes on

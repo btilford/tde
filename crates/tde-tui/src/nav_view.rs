@@ -63,7 +63,7 @@ pub fn lens_line(nav: &Nav) -> NavLine {
 }
 
 fn need_you(nav: &Nav, long: bool) -> Vec<Seg> {
-    let n = nav.model().need_you;
+    let n = nav.need_you();
     let tone = if n > 0 {
         Tone::State(tde_core::State::Blocked)
     } else {

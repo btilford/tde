@@ -276,8 +276,8 @@ actions! {
     Bottom => "tde:bottom", Move, "last row";
     PageDown => "tde:page-down", Move, "down a page";
     PageUp => "tde:page-up", Move, "up a page";
-    AttentionNext => "tde:attention-next", Move, "next item that needs you (blocked, error, stalled, done)";
-    AttentionPrev => "tde:attention-prev", Move, "previous item that needs you";
+    AttentionNext => "tde:attention-next", Move, "next needing you";
+    AttentionPrev => "tde:attention-prev", Move, "previous needing you";
     NextMode => "tde:next-mode", Modes, "next mode";
     PrevMode => "tde:prev-mode", Modes, "previous mode";
     ModeAll => "tde:mode-all", Modes, "All";

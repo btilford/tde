@@ -1150,8 +1150,8 @@
       "type": "string"
     },
     "StalledAfter": {
-      "description": "A duration of whole hours, minutes and seconds: 90s, 20m, 1h30m.",
-      "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+      "description": "A duration of whole hours, minutes and seconds, largest unit first: 90s, 20m, 1h30m.",
+      "pattern": "^([0-9]+h([0-9]+m)?([0-9]+s)?|[0-9]+m([0-9]+s)?|[0-9]+s)$",
       "type": "string"
     },
     "StatusColors": {

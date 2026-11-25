@@ -148,7 +148,11 @@ else xterm's. Either JSON shape works: wallust's (`special` and `colors`) or the
 one (`background`, `foreground`, `color0` to `color15`). The output names the file.
 It checks `text.muted` and `status.quiet` on the terminal background: a color needs
 4.5:1, `dim` 3:1. A `status.*` token set to a 256-color slot (the default stalled
-orange) needs 3:1 there: its RGB is fixed, so it is measured on any palette. Dim is modelled as the foreground blended halfway to the background,
+orange) needs 3:1 there: its RGB is fixed, so it is measured on any palette. Orange is
+about 2.3:1 on a white background, so on a light palette tde's own default `status.stalled`
+is a **warning** that does not fail the check; a color you set yourself still fails. On a
+light palette set `theme.status.stalled` to something darker, for example `color166` or
+`color130`. Dim is modelled as the foreground blended halfway to the background,
 an estimate because terminals render dim differently, and the report says so. It
 checks the selection pair, `text.selected` on `bg.selected`, at 4.5:1: that covers
 every muted and status text on the selected row, since they are all drawn in
@@ -225,14 +229,16 @@ reply is not supported yet. The nav (`tde nav`) shares this card and its rules.
 ### The attention cycle
 
 `]a` and `[a` step through everything that needs you, like vim's quickfix list: blocked
-first, then error, stalled, and done-but-not-seen, across every host, in the portal and
+first, then error, stalled, and done-but-not-seen (the one definition of "needs you"), across every host, in the portal and
 the nav. Inside a list the order is by host and name, never by age, so a row does not
 move because a clock ticked, and the walk keeps the order it started with while you go
 round. Each stop shows the inline answer: a blocked agent's card is the shared one
 above, so digits and `r` answer it, and after an answer goes out the cursor moves to the
 next item. The answered agent is not waiting again until it asks something else. `]` and
 `[` alone still change the portal's mode at once; the chord puts the mode back. In
-search (insert mode) they are typed. Rebind with `tde:attention-next` and
+search (insert mode) they are typed. The mode line pins `]a → name`, the next stop, and
+shortens it to `]a next` at 80 columns and under. A step past the end says `wrapped to 1
+of N`. In the nav a filter does not hide what needs you: landing on a stop clears it. Rebind with `tde:attention-next` and
 `tde:attention-prev` under `keys.normal`, or `nav:attention-next` and
 `nav:attention-prev` under `keys.nav`.
 
@@ -244,8 +250,24 @@ and Rex. It is a suggestion: tde never writes your bind files.
 ### Stalled agents
 
 A working agent with no output and no tool event for `status.stalled_after` (default
-`20m`; `90s`, `1h30m` work too) is stalled: `◑ stalled` in `status.stalled`, counted in
-`? N need you`, and a stop of the attention cycle. The status machine decides it from the
+`20m`; `1h30m` works too, `1m30s` for ninety seconds; largest unit first) is stalled:
+`◑ stalled` in `status.stalled`, counted in `? N need you`, and a stop of the attention
+cycle. Its row shows how long it has been silent, and its card is one line of what to
+act on: `◑ pi · no output 25m · ⏎ jump`.
+
+"Needs you" has one meaning everywhere: blocked, error, stalled, and done and not seen.
+`? N need you` in the nav, the portal's header and the length of the `]a` cycle are the
+same number. An agent you answered stops counting at once and its row says `checking`,
+then `sent`.
+
+Every tool call is a heartbeat. **Existing installs must run `tde setup claude` again**
+(and `tde setup opencode`, `tde setup pi`, `tde setup hermes` for those agents): without
+the new hook a long turn of tool calls looks silent and shows as stalled after 20
+minutes. Claude Code gets a `PreToolUse` hook on every tool that tde reads nothing from
+(it records only that a tool ran, never its input or output); opencode forwards a
+throttled, payload-free message-part event, pi its tool calls and Hermes `pre_tool_call`.
+`tde setup <agent> --status` lists a hook that is missing. Looking at a result
+(`Viewed`) is not output and does not reset the clock. The status machine decides it from the
 hook event log (one place, with done-unseen), so the nav, the portal and the context
 sidebar agree. A stalled agent that moves again is working again. Idle agents still go
 quiet after 15 minutes; a working one never does, it stalls instead.

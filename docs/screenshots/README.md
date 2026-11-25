@@ -82,6 +82,12 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![portal-cycle-back at 120 columns](portal-cycle-back-120.png)
 
+## portal-cycle-wrapped
+
+**120 columns**
+
+![portal-cycle-wrapped at 120 columns](portal-cycle-wrapped-120.png)
+
 ## portal-cycle-checking
 
 **120 columns**

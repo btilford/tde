@@ -8,6 +8,11 @@ import { spawn } from "node:child_process";
 
 const EVENTS = ["session_start", "agent_start", "agent_end", "session_shutdown"];
 
+// Heartbeats, so a long working turn is not taken for a stalled one: a tool call or
+// its result. The payload is only the session id and cwd, and at most one every 10 s.
+const BEATS = ["tool_call", "tool_result"];
+let lastBeat = 0;
+
 const TDE = process.env.TDE_BIN || "tde";
 
 function send(name: string, payload: unknown): void {
@@ -29,6 +34,18 @@ export default function tde(pi: any): void {
   for (const name of EVENTS) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     pi.on(name, async (_event: unknown, ctx: any) => {
+      send(name, {
+        session_id: ctx?.sessionManager?.getSessionId?.(),
+        cwd: ctx?.cwd,
+      });
+    });
+  }
+  for (const name of BEATS) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    pi.on(name, async (_event: unknown, ctx: any) => {
+      const now = Date.now();
+      if (now - lastBeat < 10_000) return;
+      lastBeat = now;
       send(name, {
         session_id: ctx?.sessionManager?.getSessionId?.(),
         cwd: ctx?.cwd,

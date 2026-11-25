@@ -583,6 +583,10 @@ pub struct Finding {
     pub min: f64,
     /// The ratio models `dim`, which terminals render differently.
     pub estimate: bool,
+    /// The color is tde's own 256-color default, not one you set: a warning that does
+    /// not fail `tde theme --check` (the orange `status.stalled` is about 2.3:1 on
+    /// white). Set the token to a color that reads on your palette to clear it.
+    pub advisory: bool,
 }
 
 impl fmt::Display for Finding {
@@ -594,6 +598,9 @@ impl fmt::Display for Finding {
         )?;
         if self.estimate {
             f.write_str(" (dim, estimated)")?;
+        }
+        if self.advisory {
+            f.write_str(" (tde's default; set it to a color that reads on your palette)")?;
         }
         Ok(())
     }
@@ -706,6 +713,13 @@ impl Theme {
     ///   says the state too). Its RGB is fixed, so it can be measured on any palette;
     ///   the ANSI status colors are the palette's own and are not.
     pub fn check(&self, palette: &Palette) -> Vec<Finding> {
+        self.check_with(palette, &[])
+    }
+
+    /// [`Self::check`], knowing which tokens the config set (`set`, as
+    /// [`ThemeConfig::set_names`] names them): a default 256-color token the user did
+    /// not set is an advisory finding, and one they set is a failure.
+    pub fn check_with(&self, palette: &Palette, set: &[&str]) -> Vec<Finding> {
         let selected = self.bg_selected.resolve(palette, Layer::Background);
         let mut out = Vec::new();
         for (name, color) in [
@@ -724,6 +738,7 @@ impl Theme {
                     MIN_MUTED_CONTRAST
                 },
                 estimate: color.is_dim(),
+                advisory: false,
             });
         }
         for (name, color) in self.tokens() {
@@ -736,6 +751,7 @@ impl Theme {
                         .contrast(palette.background),
                     min: MIN_DIM_CONTRAST,
                     estimate: false,
+                    advisory: !set.contains(&name) && self_default_is(name, color),
                 });
             }
         }
@@ -754,6 +770,7 @@ impl Theme {
                 .contrast(selected),
             min: MIN_MUTED_CONTRAST,
             estimate: false,
+            advisory: false,
         });
         out.push(Finding {
             fg: "bg.selected",
@@ -761,6 +778,7 @@ impl Theme {
             ratio: selected.contrast(palette.background),
             min: MIN_SELECTED_FILL_CONTRAST,
             estimate: false,
+            advisory: false,
         });
         out.retain(|f| f.ratio < f.min);
         out
@@ -794,6 +812,15 @@ impl Theme {
             })
             .collect()
     }
+}
+
+/// Whether `color` is what tde's own default theme sets for `token`: the user did not
+/// choose it.
+fn self_default_is(token: &str, color: Color) -> bool {
+    Theme::default()
+        .tokens()
+        .iter()
+        .any(|(n, c)| *n == token && *c == color)
 }
 
 /// The ANSI color nearest to slot `i` of the 256-color palette, measured against xterm's
@@ -880,6 +907,14 @@ impl ThemeConfig {
             ("bg.selected", self.bg.selected),
             ("text.selected", self.text.selected),
         ]
+    }
+
+    /// The tokens the config sets, by name (`status.stalled`).
+    pub fn set_names(&self) -> Vec<&'static str> {
+        self.set_tokens()
+            .into_iter()
+            .filter_map(|(n, c)| c.map(|_| n))
+            .collect()
     }
 
     /// The checks the types cannot express: an ANSI color above 15 is an error naming
@@ -1516,7 +1551,24 @@ mod tests {
             ..Palette::XTERM
         };
         let f = Theme::default().check(&light);
-        assert!(f.iter().any(|f| f.fg == "status.stalled"), "{f:?}");
+        let orange = f
+            .iter()
+            .find(|f| f.fg == "status.stalled")
+            .expect("flagged");
+        assert!(
+            orange.advisory,
+            "tde's own default is a warning, not a failure"
+        );
+        // The same color set by the user is a failure.
+        let mine = Theme {
+            status_stalled: Color::Indexed(209),
+            ..Theme::default()
+        };
+        let f = mine.check_with(&light, &["status.stalled"]);
+        assert!(
+            f.iter().any(|f| f.fg == "status.stalled" && !f.advisory),
+            "{f:?}"
+        );
     }
 
     #[test]

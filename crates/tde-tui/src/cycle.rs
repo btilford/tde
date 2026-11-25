@@ -28,6 +28,8 @@ pub struct Landed {
     pub place: usize,
     /// How many items need you now.
     pub of: usize,
+    /// The step went past the last item (or before the first) and came round.
+    pub wrapped: bool,
 }
 
 /// A walk through the items that need you.
@@ -42,6 +44,12 @@ impl Cycle {
     /// Whether a walk is going: a step has been taken and not reset.
     pub const fn active(&self) -> bool {
         !self.ids.is_empty()
+    }
+
+    /// Where a step from `here` would land, with the walk left as it is: the next stop,
+    /// for the footer.
+    pub fn peek(&self, now: &[ItemId], here: Option<&ItemId>, dir: Dir) -> Option<Landed> {
+        self.clone().step(now, here, dir)
     }
 
     /// End the walk: the next step starts from the top of the current list.
@@ -89,11 +97,14 @@ impl Cycle {
             return None;
         }
         let len = list.len();
-        let at = match (at, dir) {
-            (Some(a), _) if a < len => a,
+        // A new walk starts at an end: that is not a wrap. Going past one in a walk
+        // that was under way is.
+        let started = known.is_some();
+        let (at, wrapped) = match (at, dir) {
+            (Some(a), _) if a < len => (a, false),
             // Past either end, or a step back from the first: wrap.
-            (_, Dir::Next) => 0,
-            (_, Dir::Prev) => len - 1,
+            (_, Dir::Next) => (0, started),
+            (_, Dir::Prev) => (len - 1, started),
         };
         let id = list[at].clone();
         self.ids = list;
@@ -101,6 +112,7 @@ impl Cycle {
             id,
             place: at + 1,
             of: len,
+            wrapped,
         })
     }
 }
@@ -127,6 +139,25 @@ mod tests {
         assert_eq!(c.step(&now, None, Dir::Next).map(|l| l.id), Some(id("a")));
         let mut c = Cycle::default();
         assert_eq!(c.step(&now, None, Dir::Prev).map(|l| l.id), Some(id("c")));
+    }
+
+    #[test]
+    fn a_step_says_when_it_wrapped_and_peek_leaves_the_walk_alone() {
+        let now = ids(&["a", "b"]);
+        let mut c = Cycle::default();
+        let a = c.step(&now, None, Dir::Next).expect("a");
+        assert!(!a.wrapped, "starting a walk is not a wrap");
+        let peeked = c.peek(&now, Some(&a.id), Dir::Next).expect("b");
+        assert_eq!(peeked.id, id("b"));
+        let b = c.step(&now, Some(&a.id), Dir::Next).expect("b");
+        assert_eq!(b.id, peeked.id);
+        let round = c.step(&now, Some(&b.id), Dir::Next).expect("a again");
+        assert!(round.wrapped && round.place == 1);
+        let back = c.step(&now, Some(&round.id), Dir::Prev).expect("b again");
+        assert!(
+            back.wrapped && back.place == 2,
+            "back over the first wraps too"
+        );
     }
 
     #[test]

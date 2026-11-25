@@ -918,7 +918,7 @@ fn setup_hermes_writes_hooks_and_the_allowlist_in_a_scratch_home() {
     );
     assert!(o.status.success(), "{}", stdout(&o));
     assert!(
-        stdout(&o).contains("8 of 8 tde hooks approved"),
+        stdout(&o).contains("9 of 9 tde hooks approved"),
         "{}",
         stdout(&o)
     );
@@ -4644,7 +4644,7 @@ fn nav_fake_starts_full_and_z_switches_to_condensed_and_back() {
     let Some(t) = PrivateTmux::start_sized("navz", &nav_cmd(&dir, "--fake"), 34) else {
         return;
     };
-    let screen = t.wait_for("%0", "? 3 need you");
+    let screen = t.wait_for("%0", "? 4 need you");
     assert!(screen.contains("lens host › project"), "{screen}");
     assert!(
         screen.contains("Allow Bash: rm -rf dist/"),
@@ -4669,9 +4669,9 @@ fn nav_fake_lens_picker_and_filter_answer_their_keys() {
     let Some(t) = PrivateTmux::start_sized("navl", &nav_cmd(&dir, "--fake"), 34) else {
         return;
     };
-    t.wait_for("%0", "? 3 need you");
+    t.wait_for("%0", "? 4 need you");
     t.tmux(&["send-keys", "-t", "%0", "L"]);
-    let screen = t.wait_for("%0", "NOR  ? 3 need you   esc close");
+    let screen = t.wait_for("%0", "NOR  ? 4 need you   esc close");
     assert!(screen.contains("LENSES"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "2"]);
     t.wait_for("%0", "? keys");
@@ -4695,7 +4695,7 @@ fn nav_fake_reply_sends_nothing_until_enter() {
         return;
     };
     // `NOR` is on the first frame too, before the snapshot: wait for the count.
-    t.wait_for("%0", "? 3 need you");
+    t.wait_for("%0", "? 4 need you");
     // The first row is vol's block, with one agent: r replies to it, once its
     // screen is read and shows no numbered menu.
     t.wait_for("%0", "r reply");
@@ -4888,7 +4888,7 @@ fn nav_fake_paste_stays_in_the_reply_line() {
     let Some(t) = PrivateTmux::start_sized("navp", &nav_cmd(&dir, "--fake"), 34) else {
         return;
     };
-    t.wait_for("%0", "? 3 need you");
+    t.wait_for("%0", "? 4 need you");
     t.tmux(&["set-buffer", "-b", "navp", "looks fine\r1"]);
     // A paste with no line open is dropped whole.
     t.tmux(&["paste-buffer", "-p", "-b", "navp", "-t", "%0"]);
@@ -5159,18 +5159,21 @@ fn tde_keys_lists_the_attention_cycle_in_the_portal_and_the_nav() {
 
 #[test]
 fn the_snapshot_schema_names_the_stalled_state() {
+    // The wire format lists `stalled` among the states, in the file and in what
+    // `tde snapshot --schema` prints.
+    let o = tde(&["snapshot", "--schema"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let printed: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("json");
+    let states = printed
+        .pointer("/$defs/State/oneOf")
+        .or_else(|| printed.pointer("/$defs/State/enum"))
+        .expect("State in the schema")
+        .to_string();
+    assert!(states.contains("\"stalled\""), "{states}");
+    // And the fake snapshot still reads as JSON with the state names it knows.
     let o = tde(&["snapshot", "--json", "--fake"]);
     assert!(o.status.success(), "{}", stderr(&o));
-    // The mockup has no stalled agent; the state is part of the wire format.
-    let schema = fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../schema/snapshot.schema.json"
-    ))
-    .expect("schema");
-    assert!(
-        schema.contains("\"stalled\""),
-        "stalled is a state in the wire format"
-    );
+    let _: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("json");
 }
 
 #[test]
@@ -5206,7 +5209,7 @@ fn nav_fake_bracket_a_steps_through_what_needs_you() {
     let Some(t) = PrivateTmux::start_sized("navc", &nav_cmd(&dir, "--fake"), 60) else {
         return;
     };
-    t.wait_for("%0", "? 3 need you");
+    t.wait_for("%0", "? 4 need you");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
     t.wait_for("%0", "1 of 4 need you · vol");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
@@ -5240,4 +5243,79 @@ fn portal_fake_attention_opens_on_the_first_item_and_bracket_a_goes_on() {
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
     t.wait_for("%0", "3 of 5 need you · api-refactor");
     t.wait_for("%0", "Allow Bash: rm -rf dist/");
+}
+
+/// A light palette, invented: a white background and a dark foreground, the ANSI
+/// colors dark enough to read on it.
+fn light_palette() -> String {
+    let mut s = String::from("{\n  \"background\": \"#ffffff\",\n  \"foreground\": \"#202020\"");
+    for i in 0..16 {
+        s.push_str(&format!(",\n  \"color{i}\": \"#303030\""));
+    }
+    s.push_str("\n}\n");
+    s
+}
+
+#[test]
+fn the_default_stalled_orange_on_a_light_palette_is_a_warning_and_yours_is_a_failure() {
+    let dir = scratch("theme-light");
+    let palette = dir.join("colors.json");
+    fs::write(&palette, light_palette()).expect("write");
+    let check = |config: &str| {
+        let path = dir.join("config.yaml");
+        fs::write(&path, config).expect("write");
+        tde(&[
+            "--config",
+            path.to_str().expect("utf-8"),
+            "theme",
+            "--check",
+            "--palette",
+            palette.to_str().expect("utf-8"),
+        ])
+    };
+    let o = check("");
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("warning: status.stalled"),
+        "{}",
+        stderr(&o)
+    );
+    // The same orange written into the config is yours: it fails.
+    let o = check("theme:\n  status:\n    stalled: color208\n");
+    assert!(!o.status.success());
+    // A darker one reads on white: no warning, no failure.
+    let o = check("theme:\n  status:\n    stalled: color130\n");
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!stderr(&o).contains("status.stalled"), "{}", stderr(&o));
+}
+
+#[test]
+fn setup_claude_adds_a_payload_free_tool_heartbeat_and_status_names_a_missing_one() {
+    let home = scratch("setup-claude-beat");
+    let h = home.to_str().expect("utf-8");
+    let o = tde(&["setup", "claude", "--home", h]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let settings = home.join(".claude/settings.json");
+    let v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&settings).expect("read")).expect("json");
+    let groups = v["hooks"]["PreToolUse"].as_array().expect("PreToolUse");
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["matcher"], "*");
+    assert_eq!(
+        groups[0]["hooks"][0]["command"],
+        "tde hook claude PreToolUse"
+    );
+    // An install from before the heartbeat is incomplete, and `--status` says which.
+    let old = fs::read_to_string(&settings)
+        .expect("read")
+        .replace("tde hook claude PreToolUse", "true");
+    fs::write(&settings, old).expect("write");
+    let o = tde(&["setup", "claude", "--home", h, "--status"]);
+    assert!(!o.status.success(), "{}", stdout(&o));
+    assert!(stdout(&o).contains("PreToolUse"), "{}", stdout(&o));
+    // Running setup again repairs it.
+    let o = tde(&["setup", "claude", "--home", h]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let o = tde(&["setup", "claude", "--home", h, "--status"]);
+    assert!(o.status.success(), "{}", stdout(&o));
 }

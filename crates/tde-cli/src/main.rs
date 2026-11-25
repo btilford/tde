@@ -692,7 +692,9 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
             Ok(s) => nav::add_agents(&mut items, &host_id, &s, unix_now(), nav::timeouts(&config)),
             Err(e) => eprintln!("tde: {e:#}"),
         }
-        conversation::add(&mut items, &mut |w| eprintln!("tde: {w}"));
+        conversation::add(&mut items, nav::timeouts(&config), &mut |w| {
+            eprintln!("tde: {w}")
+        });
         let found = project::add(&config, config_path, &mut items, &mut |w| {
             eprintln!("tde: {w}");
         })?;
@@ -1318,7 +1320,9 @@ fn snapshot(config_path: &Path, args: &SnapshotArgs) -> Result<ExitCode> {
     } else {
         let config = Config::load_from(config_path)?;
         let mut items = local(&config)?.items;
-        conversation::add(&mut items, &mut |w| eprintln!("tde: {w}"));
+        conversation::add(&mut items, nav::timeouts(&config), &mut |w| {
+            eprintln!("tde: {w}")
+        });
         project::add(&config, config_path, &mut items, &mut |w| {
             eprintln!("tde: {w}");
         })?;
@@ -1380,15 +1384,21 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
     };
 
     if args.check {
-        let findings = theme.check(&palette);
+        let findings = theme.check_with(&palette, &config.theme.set_names());
         for w in theme.similar(&palette) {
             eprintln!("tde theme: warning: {w} (palette {palette_name})");
         }
-        if findings.is_empty() {
+        // tde's own defaults that read poorly on this palette are warnings: only a
+        // color you set fails the check.
+        let (advisory, failed): (Vec<_>, Vec<_>) = findings.iter().partition(|f| f.advisory);
+        for f in &advisory {
+            eprintln!("tde theme: warning: {f} (palette {palette_name})");
+        }
+        if failed.is_empty() {
             emit(&format!("theme ok under {palette_name}\n"))?;
             return Ok(ExitCode::SUCCESS);
         }
-        for f in &findings {
+        for f in &failed {
             eprintln!("tde theme: {f} (palette {palette_name})");
         }
         return Ok(ExitCode::FAILURE);

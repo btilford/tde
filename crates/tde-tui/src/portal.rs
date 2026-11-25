@@ -2690,13 +2690,14 @@ impl Portal {
             .collect()
     }
 
-    /// Rows that need the user, for the header (decision 26's second tier).
+    /// Rows that need the user, for the header: the rows the `]a` cycle visits, so the
+    /// count and the cycle agree ([`tde_core::Attention::needs_you`]). A row answered
+    /// from here stops counting at once.
     pub fn need_you(&self) -> usize {
-        // Count sessions, not agents, so a session and its agent count once.
         self.entries
             .rows
             .iter()
-            .filter(|r| r.in_mode(Mode::Sessions) && r.needs_you(self.viewed(r)))
+            .filter(|r| self.attention_of(r).is_some())
             .count()
     }
 
@@ -2712,6 +2713,7 @@ impl Portal {
 mod answer;
 mod cycle;
 pub use answer::{CardShown, CardStatus};
+pub use cycle::StalledShown;
 
 #[cfg(test)]
 mod tests;

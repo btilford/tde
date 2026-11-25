@@ -195,22 +195,24 @@ fn nothing_needing_you_says_so_and_opens_as_usual() {
 }
 
 #[test]
-fn stalled_counts_in_the_header() {
-    let p = sample();
-    let want = p
-        .entries
-        .rows
-        .iter()
-        .filter(|r| r.in_mode(Mode::Sessions) && r.needs_you(p.viewed(r)))
-        .count();
-    assert_eq!(p.need_you(), want);
-    let stalled = p
-        .entries
-        .rows
-        .iter()
-        .filter(|r| r.state == Some(State::Stalled))
-        .count();
-    assert!(stalled >= 1 && p.need_you() >= stalled);
+fn the_header_count_is_the_length_of_the_cycle() {
+    let mut p = sample();
+    let all = p.need_you();
+    assert_eq!(all, p.attention_rows().len());
+    // Blocked, stalled and done-unseen, each at least once, and nothing else.
+    let states: std::collections::HashSet<_> =
+        p.attention_rows().iter().filter_map(|e| e.state).collect();
+    assert!(states.contains(&State::Stalled) && states.contains(&State::Blocked));
+    assert!(states.iter().all(|s| matches!(
+        s,
+        State::Blocked | State::Error | State::Stalled | State::Done
+    )));
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..all {
+        press(&mut p, "]a");
+        seen.insert(here(&p).0);
+    }
+    assert_eq!(seen.len(), all);
 }
 
 /// A fresh read that says the agent still asks what its row says.
@@ -271,6 +273,12 @@ fn an_answer_moves_to_the_next_row_and_the_answered_one_drops_out() {
     assert!(matches!(req, Request::Answer { .. }));
     p.finish(&req, Ok("sent".to_owned()));
     assert_ne!(here(&p).0, answered, "on to the next row");
+    assert_eq!(p.need_you(), total - 1, "the header drops it at once");
+    assert!(
+        p.visible()
+            .any(|e| e.name == answered && e.word() == Some("sent")),
+        "the row says sent"
+    );
     let said = p.flash().expect("flash").to_owned();
     assert!(said.starts_with("sent · "), "{said}");
     assert!(

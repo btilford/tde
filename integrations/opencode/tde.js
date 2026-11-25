@@ -22,6 +22,12 @@ const EVENTS = new Set([
 
 const TDE = process.env.TDE_BIN || "tde";
 
+// A heartbeat, so a long working turn is not taken for a stalled one: a message part
+// changed (a tool ran, the model streamed). Only the session id is sent, never the
+// part, and at most one every 10 s.
+const BEAT = "message.part.updated";
+let lastBeat = 0;
+
 function send(type, payload) {
   try {
     const child = spawn(TDE, ["hook", "opencode", type], {
@@ -37,6 +43,17 @@ function send(type, payload) {
 
 export const TdeStatus = async () => ({
   event: async ({ event }) => {
-    if (event && EVENTS.has(event.type)) send(event.type, event);
+    if (!event) return;
+    if (event.type === BEAT) {
+      const now = Date.now();
+      if (now - lastBeat < 10_000) return;
+      lastBeat = now;
+      const props = event.properties || {};
+      send(BEAT, {
+        properties: { sessionID: props.sessionID || (props.part && props.part.sessionID) },
+      });
+      return;
+    }
+    if (EVENTS.has(event.type)) send(event.type, event);
   },
 });

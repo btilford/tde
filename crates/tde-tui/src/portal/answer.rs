@@ -529,6 +529,8 @@ impl Portal {
             _ => String::new(),
         };
         let deadline = self.card.deadline.unwrap_or(card::RECHECK);
+        // The row says so, and stops counting as waiting, while the answer is checked.
+        self.note_agent(&guard.agent, Some("checking"));
         self.card.check = Some(Recheck::with_deadline(&read, guard, req, deadline));
         self.flash = Some(format!("checking {what}…"));
         self.flash_quiet = false;
@@ -550,11 +552,16 @@ impl Portal {
             Request::Answer { target, .. } => target.name.clone(),
             _ => String::new(),
         };
+        // Anything but a send leaves the row what it was.
+        if !matches!(verdict, Verdict::Same) {
+            self.note_agent(&guard.agent, None);
+        }
         match &verdict {
             Verdict::Same => {
                 self.card.answers.sent(&guard.agent);
                 return Some(req);
             }
+
             Verdict::Moved(b) => {
                 // The card shows what it asks now, marked new; its screen is read
                 // again.
@@ -576,6 +583,7 @@ impl Portal {
 
     /// An answer went out: the card says so and takes no more keys.
     pub(super) fn answered(&mut self, agent: &ItemId, what: &str) {
+        self.note_agent(agent, Some("sent"));
         let said = what.rsplit_once(": ").map_or("reply", |(_, w)| w);
         self.card.answered.insert(agent.clone(), said.to_owned());
         self.card.renewed.remove(agent);
@@ -597,7 +605,9 @@ impl Portal {
             self.card.reply_guard = None;
             return Some("reply cancelled: nothing sent".to_owned());
         }
-        if self.card.check.take().is_some() {
+        if let Some(check) = self.card.check.take() {
+            let agent = check.guard().agent.clone();
+            self.note_agent(&agent, None);
             return Some("answer cancelled: nothing sent".to_owned());
         }
         self.card

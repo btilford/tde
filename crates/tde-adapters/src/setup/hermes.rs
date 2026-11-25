@@ -16,11 +16,12 @@ use super::json::Json;
 use super::{Report, SetupError, hook_command, is_tde_hook};
 
 /// The events tde hooks. Not `pre_llm_call`: its payload carries the whole
-/// conversation history every turn.
-pub const EVENTS: [&str; 8] = [
+/// conversation history every turn. `pre_tool_call` is a payload-free heartbeat.
+pub const EVENTS: [&str; 9] = [
     "on_session_open",
     "on_session_start",
     "on_stream_start",
+    "pre_tool_call",
     "on_human_input_request",
     "on_human_input_resolved",
     "on_session_end",

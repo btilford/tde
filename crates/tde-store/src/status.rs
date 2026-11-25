@@ -108,7 +108,11 @@ impl Status {
 
     /// One transition.
     pub fn apply(&mut self, signal: &Signal, at: i64) {
-        self.last = self.last.max(at);
+        // Looking at a result is the user's act, not the agent's: it is not output,
+        // so it never resets the stalled clock.
+        if *signal != Signal::Viewed {
+            self.last = self.last.max(at);
+        }
         match signal {
             Signal::SessionStart => {
                 if self.phase == Phase::Ended {
@@ -145,7 +149,8 @@ impl Status {
             Signal::SessionEnd => self.phase = Phase::Ended,
             Signal::Viewed => self.viewed = true,
             // A todo list says the agent is alive, nothing about its phase.
-            Signal::Todos { .. } | Signal::Task { .. } => {}
+            // A heartbeat: the agent is alive (`last` moved), its phase is not changed.
+            Signal::Todos { .. } | Signal::Task { .. } | Signal::Tool => {}
         }
     }
 
@@ -283,9 +288,10 @@ impl Statuses {
             .strip_prefix(':')
     }
 
-    /// The attention of every agent on `host` that the lens engine cannot work out
-    /// from its state alone: a stalled one, and a done one the user has seen. This is
-    /// `Inputs::attention`, keyed on the agent ids the mux adapters use.
+    /// The attention of every agent still running on `host` ([`Status::attention`]):
+    /// its state's, except a finished turn the user has seen, which is idle. The lens
+    /// engine takes it as `Inputs::attention`, keyed on the agent ids the mux adapters
+    /// use, so every surface reads one verdict.
     pub fn attention(&self, host: &HostId, now: i64, t: Timeouts) -> BTreeMap<ItemId, Attention> {
         self.iter()
             .filter(|(_, s)| s.phase != Phase::Ended)
@@ -408,6 +414,40 @@ mod tests {
         assert_eq!(s.state(at(300), t), State::Stalled, "and it stays so");
         assert_eq!(s.attention(at(20), t), Attention::Stalled);
         assert_eq!(s.attention(at(19), t), Attention::Working);
+    }
+
+    #[test]
+    fn a_tool_heartbeat_resets_the_stalled_clock_without_changing_the_phase() {
+        let t = Timeouts::default();
+        // A 35-minute turn of tool calls and nothing else: never stalled.
+        let beats: Vec<Event> = std::iter::once(ev(0, Signal::Working))
+            .chain((1..=7).map(|i| ev(at(i * 5), Signal::Tool)))
+            .collect();
+        let st = Statuses::fold(&beats);
+        let s = st.get("tmux:%1").expect("status");
+        assert_eq!(s.state(at(35), t), State::Working);
+        assert_eq!(s.state(at(54), t), State::Working);
+        assert_eq!(
+            s.state(at(55), t),
+            State::Stalled,
+            "20 minutes after the last tool"
+        );
+        // The heartbeat is not a turn: a finished agent stays finished.
+        let st = Statuses::fold(&[ev(0, Signal::Done), ev(1, Signal::Tool)]);
+        assert_eq!(st.get("tmux:%1").expect("status").phase, Phase::Done);
+    }
+
+    #[test]
+    fn looking_at_a_result_is_not_output_and_leaves_the_clock_alone() {
+        let t = Timeouts::default();
+        let st = Statuses::fold(&[ev(0, Signal::Working), ev(at(19), Signal::Viewed)]);
+        let s = st.get("tmux:%1").expect("status");
+        assert_eq!(
+            s.state(at(20), t),
+            State::Stalled,
+            "Viewed did not reset it"
+        );
+        assert_eq!(s.last, 0);
     }
 
     #[test]

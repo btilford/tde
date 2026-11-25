@@ -92,15 +92,10 @@ impl Attention {
         }
     }
 
-    /// Whether the row counts in `? N need you`: blocked, or stalled (decision 50).
-    /// Error and done-unseen are in the attention cycle but not in that count.
-    pub const fn is_needs_you(self) -> bool {
-        matches!(self, Self::NeedsYou | Self::Stalled)
-    }
-
-    /// Whether the attention cycle (`]a`) stops here: blocked, error, stalled, or done
-    /// and not seen.
-    pub const fn in_cycle(self) -> bool {
+    /// Whether it needs you: the one definition (decision P10) behind `? N need you`,
+    /// the portal's header and the length of the `]a` cycle. Blocked, error, stalled,
+    /// and done and not seen.
+    pub const fn needs_you(self) -> bool {
         matches!(
             self,
             Self::NeedsYou | Self::Error | Self::Stalled | Self::DoneUnseen

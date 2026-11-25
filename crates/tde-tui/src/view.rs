@@ -879,6 +879,13 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
     let key = |ctx: Context, a: Action| map.hint(ctx, a);
     let k = |s: &str| s.to_owned();
     let mut out = Vec::new();
+    // The next stop of the cycle, written out where the line is wide enough (`→ vol`),
+    // else `next`: the key is pinned in the line, so the jumps are predictable.
+    let next_text = match portal.next_stop() {
+        Some(name) if iw > 80 => format!("→ {name}"),
+        _ => "next".to_owned(),
+    };
+    let mut pin: Option<usize> = None;
     let mut pairs: Vec<(String, &str)> = Vec::new();
     if portal.picker().is_some() {
         out.push(badge(" DATE ", look.theme.accent));
@@ -1118,11 +1125,13 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
                         {
                             pairs.push((format!("{n} {p}"), "mode"));
                         }
-                        // `]a`, written close, while something needs you.
+                        // `]a`, written close, while something needs you: pinned, so it
+                        // stays whatever else gives way.
                         if portal.can_cycle()
                             && let Some(h) = key(ctx, Action::AttentionNext)
                         {
-                            pairs.push((h.replace(' ', ""), "next needs you"));
+                            pin = Some(pairs.len());
+                            pairs.push((h.replace(' ', ""), next_text.as_str()));
                         }
                         for (a, what) in [
                             (Action::Actions, "actions"),
@@ -1151,11 +1160,13 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
             vec![Span::styled(format!("{f} "), style)]
         })
         .unwrap_or_default();
-    // The message gives way before the badge does: the mode is never cut.
+    // The message gives way before the badge does: the mode is never cut, and nor is
+    // the pinned `]a` hint beside it.
+    let pinned_w = pin.map_or(0, |i| 2 + pairs[i].0.width() + 1 + pairs[i].1.width());
     let right = if right.is_empty() {
         right
     } else {
-        fit(right, iw.saturating_sub(width(&out) + 1))
+        fit(right, iw.saturating_sub(width(&out) + 1 + pinned_w))
     };
     // Hints that do not fit go from the middle: the first ones say how to move,
     // the last ones how to get help and out, and a hint is never cut mid-word. A
@@ -1168,7 +1179,18 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
             .sum::<usize>()
     };
     while pairs.len() > 1 && hint_width(&pairs) > room {
-        pairs.remove(pairs.len() / 2);
+        // From the middle, but never the pinned one.
+        let others: Vec<usize> = (0..pairs.len()).filter(|i| Some(*i) != pin).collect();
+        if others.is_empty() || (pin.is_none() && others.len() == 1) {
+            break;
+        }
+        let at = others[others.len() / 2];
+        pairs.remove(at);
+        if let Some(p) = pin
+            && at < p
+        {
+            pin = Some(p - 1);
+        }
     }
     if hint_width(&pairs) > room {
         pairs.clear();
@@ -1241,6 +1263,7 @@ fn body(
     let card = (style == RowStyle::Rich)
         .then(|| portal.card_shown())
         .flatten();
+    let stalled = portal.stalled_shown();
     let mut drawn: Vec<Vec<Vec<Span<'static>>>> = Vec::with_capacity(rows.len());
     for (i, e) in rows.iter().enumerate() {
         let matches = portal.name_matches(&e.name, &e.haystack());
@@ -1262,6 +1285,14 @@ fn body(
                 row.extend(l);
                 lines.push(fit(row, iw));
             }
+        } else if sel.cursor
+            && style == RowStyle::Rich
+            && let Some(s) = &stalled
+        {
+            // The detail line of a stalled row, where there is no preview (50 columns).
+            let mut row = vec![bar(sel, look), Span::raw("      ")];
+            row.extend(stalled_line(s, portal.now(), look, iw.saturating_sub(7)));
+            lines.push(fit(row, iw));
         }
         if style == RowStyle::Rich {
             lines.push(Vec::new());
@@ -1497,14 +1528,25 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
         }
         PreviewKind::Conversation => {}
     }
+    // A stalled agent has nothing to answer: its card is one line of what to do.
+    let stalled = card
+        .is_none()
+        .then(|| portal.stalled_shown())
+        .flatten()
+        .filter(|_| matches!(kind, PreviewKind::Agent | PreviewKind::Session));
     if let Some(c) = &card {
         if kind == PreviewKind::Session && !compact {
             p.lines.push(Vec::new());
         }
         p.lines.extend(card_lines(c, look, w, false));
+    } else if let Some(s) = &stalled {
+        if kind == PreviewKind::Session && !compact {
+            p.lines.push(Vec::new());
+        }
+        p.lines.push(stalled_line(s, portal.now(), look, w));
     }
     // A blank row between the card and the screen, at every size.
-    if !compact || card.is_some() {
+    if !compact || card.is_some() || stalled.is_some() {
         p.lines.push(Vec::new());
     }
     // The screen's own choice lines would read as a second card: while a card
@@ -1617,6 +1659,33 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
     }
     p.lines.truncate(h.max(1));
     p
+}
+
+/// A stalled agent's card, one line (story tde-attention-cycle): what to act on, since
+/// there is nothing to answer. `◑ pi · no output 25m · ⏎ jump`, shortened to fit `w`.
+pub(crate) fn stalled_line(
+    s: &crate::portal::StalledShown,
+    now: i64,
+    look: &Look,
+    w: usize,
+) -> Vec<Span<'static>> {
+    let age = s
+        .since
+        .map_or_else(String::new, |t| format!(" {}", age(now, t)));
+    let full = format!("{} · no output{age} · ⏎ jump", s.program);
+    let text = if full.width() + 2 <= w {
+        full
+    } else {
+        format!("{} · {}{age} · ⏎", s.program, "silent")
+    };
+    vec![
+        Span::styled(
+            look.icons.state(State::Stalled).to_owned(),
+            look.state(State::Stalled),
+        ),
+        Span::raw(" "),
+        Span::styled(text, look.muted()),
+    ]
 }
 
 /// A blocked agent's card (story tde-blocked-card), `w` columns wide: the question
@@ -2246,6 +2315,9 @@ fn lead(e: &Entry, matches: &[usize], sel: Sel, now: i64, look: &Look) -> Vec<Sp
 }
 
 fn word_style(e: &Entry, look: &Look) -> Style {
+    if e.note.is_some() && !e.cached() {
+        return look.accent();
+    }
     match (e.row, e.shown_state()) {
         (RowKind::Conversation, _) => look.muted(),
         (_, Some(s)) => look.state(s),
@@ -2277,7 +2349,7 @@ fn slim(
     if let Some(b) = agents_badge(e) {
         left.push(Span::styled(format!(" {b}"), look.muted()));
     }
-    let age_s = e.changed_at.map(|t| age(now, t)).unwrap_or_default();
+    let age_s = e.shown_age_at().map(|t| age(now, t)).unwrap_or_default();
     // The host label is always drawn, local or not: results keep it (review finding 8).
     let word = if sel.cursor {
         word_style(e, look).add_modifier(Modifier::BOLD)
@@ -2313,7 +2385,7 @@ fn rich(
 ) -> Vec<Vec<Span<'static>>> {
     let left = lead(e, matches, sel, now, look);
     let bar = || bar(sel, look);
-    let age_s = e.changed_at.map(|t| age(now, t)).unwrap_or_default();
+    let age_s = e.shown_age_at().map(|t| age(now, t)).unwrap_or_default();
     let first = spread(
         left,
         vec![Span::raw(pad_left(&age_s, 4)), Span::raw(" ")],

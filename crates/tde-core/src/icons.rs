@@ -127,7 +127,7 @@ impl IconSet {
                 S::Blocked => "?",
                 S::Done => "+",
                 S::Working => "~",
-                S::Stalled => "!",
+                S::Stalled => "z",
                 S::Idle => "o",
                 S::Error => "x",
                 S::Quiet => ".",

@@ -131,6 +131,15 @@ fn sample_screen(id: &str) -> String {
             "  2. Yes, and allow Bash commands during this session".to_owned(),
             "  3. No, and tell Claude what to do differently".to_owned(),
         ]
+    } else if matches!(key, "%12" | "clipborg") {
+        vec![
+            format!("{B}Review{R} the UI parity pass"),
+            format!("{G}✓{R} read the clipboard spec"),
+            format!("{G}✓{R} compared the paste handlers"),
+            format!("{Y}→{R} running the layout tests"),
+            String::new(),
+            format!("{C}>{R} "),
+        ]
     } else if matches!(key, "%3" | "api-docs-sync") {
         vec![
             format!("{B}Synced the API docs{R}"),

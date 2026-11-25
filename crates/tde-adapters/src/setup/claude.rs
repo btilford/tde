@@ -9,8 +9,9 @@ use super::{Report, SetupError, hook_command, is_tde_hook};
 
 /// The events tde hooks: the story's set, plus `StopFailure` for a failed turn, plus
 /// `PostToolUse` for the todo and task tools that feed the context sidebar's Checks
-/// (decision 43a).
-pub const EVENTS: [&str; 8] = [
+/// (decision 43a), plus `PreToolUse` on every tool as a payload-free heartbeat, so a
+/// long working turn is not taken for a stalled one.
+pub const EVENTS: [&str; 9] = [
     "SessionStart",
     "UserPromptSubmit",
     "PermissionRequest",
@@ -19,14 +20,20 @@ pub const EVENTS: [&str; 8] = [
     "StopFailure",
     "SessionEnd",
     "PostToolUse",
+    "PreToolUse",
 ];
 
 /// The matcher tde's group carries, per event. `PostToolUse` fires on every tool
 /// call and pipes the tool's whole output, so tde's group matches only the tools
 /// that carry a todo list: `TodoWrite`, and the task tools newer Claude Code builds
-/// use instead.
+/// use instead. `PreToolUse` matches every tool (`*`): tde reads none of its payload
+/// ([`tde_store::Signal::Tool`]), it only notes that a tool ran.
 pub fn matcher(event: &str) -> Option<&'static str> {
-    (event == "PostToolUse").then_some("TodoWrite|TaskCreate|TaskUpdate")
+    match event {
+        "PostToolUse" => Some("TodoWrite|TaskCreate|TaskUpdate"),
+        "PreToolUse" => Some("*"),
+        _ => None,
+    }
 }
 
 const AGENT: &str = "claude";
@@ -298,10 +305,10 @@ mod tests {
 
     #[test]
     fn empty_groups_and_events_of_other_tools_survive() {
-        let text = "{\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"matcher\": \"\",\n        \"hooks\": []\n      }\n    ],\n    \"PreToolUse\": [],\n    \"PreCompact\": null\n  }\n}\n";
+        let text = "{\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"matcher\": \"\",\n        \"hooks\": []\n      }\n    ],\n    \"SubagentStop\": [],\n    \"PreCompact\": null\n  }\n}\n";
         let out = install(Some(text), "tde").expect("install");
         assert!(out.contains("\"matcher\": \"\""), "empty group kept: {out}");
-        assert!(out.contains("\"PreToolUse\": []") && out.contains("\"PreCompact\": null"));
+        assert!(out.contains("\"SubagentStop\": []") && out.contains("\"PreCompact\": null"));
         assert_eq!(uninstall(&out).expect("uninstall"), text);
         let empty = "{\n  \"hooks\": {}\n}\n";
         assert_eq!(uninstall(empty).expect("uninstall"), empty);
@@ -309,10 +316,28 @@ mod tests {
 
     #[test]
     fn install_removes_tde_hooks_from_events_it_no_longer_uses() {
-        let old = r#"{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "tde hook claude PreToolUse"}]}]}}"#;
+        let old = r#"{"hooks": {"PreCompact": [{"hooks": [{"type": "command", "command": "tde hook claude PreCompact"}]}]}}"#;
         let out = install(Some(old), "tde").expect("install");
-        assert!(!out.contains("PreToolUse"), "{out}");
+        assert!(!out.contains("PreCompact"), "{out}");
         assert!(status(Some(&out)).expect("status").complete());
+    }
+
+    #[test]
+    fn pre_tool_use_is_a_heartbeat_on_every_tool_beside_other_tools_hooks() {
+        let out = install(Some(SHARED), "tde").expect("install");
+        let v = json(&out);
+        let Some(Json::Array(groups)) = v.get("hooks").and_then(|h| h.get("PreToolUse")) else {
+            panic!("PreToolUse")
+        };
+        // atuin's group stays first and untouched; tde adds its own with `*`.
+        assert_eq!(groups.len(), 2);
+        assert_eq!(group_commands(&groups[0]), ["atuin hook claude-code"]);
+        assert_eq!(groups[1].get("matcher").and_then(Json::as_str), Some("*"));
+        assert_eq!(group_commands(&groups[1]), ["tde hook claude PreToolUse"]);
+        // An install made before the heartbeat is incomplete until setup runs again.
+        let old = out.replace("tde hook claude PreToolUse", "true");
+        let r = status(Some(&old)).expect("status");
+        assert_eq!(r.missing, ["PreToolUse"]);
     }
 
     #[test]

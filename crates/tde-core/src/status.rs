@@ -70,6 +70,8 @@ impl FromStr for StalledAfter {
         let mut total: i64 = 0;
         let mut number = String::new();
         let mut any = false;
+        // Hours, then minutes, then seconds, each at most once: what the schema says.
+        let mut last_unit = i64::MAX;
         for c in text.trim().chars() {
             if c.is_ascii_digit() {
                 number.push(c);
@@ -81,6 +83,10 @@ impl FromStr for StalledAfter {
                 's' => 1,
                 _ => return Err(bad()),
             };
+            if unit >= last_unit {
+                return Err(bad());
+            }
+            last_unit = unit;
             let n: i64 = number.parse().map_err(|_| bad())?;
             total = n
                 .checked_mul(unit)
@@ -120,9 +126,9 @@ impl JsonSchema for StalledAfter {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A duration of whole hours, minutes and seconds: 90s, 20m, 1h30m.",
+            "description": "A duration of whole hours, minutes and seconds, largest unit first: 90s, 20m, 1h30m.",
             "type": "string",
-            "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+            "pattern": "^([0-9]+h([0-9]+m)?([0-9]+s)?|[0-9]+m([0-9]+s)?|[0-9]+s)$",
         })
     }
 }
@@ -146,8 +152,39 @@ mod tests {
     }
 
     #[test]
+    fn the_schema_pattern_and_the_parser_agree() {
+        let schema = serde_json::Value::from(StalledAfter::json_schema(
+            &mut schemars::SchemaGenerator::default(),
+        ));
+        let re = regex::Regex::new(schema["pattern"].as_str().expect("pattern")).expect("regex");
+        for text in [
+            "20m", "1h", "45s", "1h30m", "1h30m15s", "2m5s", "1h5s", "", "30s1h", "5m5m", "m",
+            "20", "1d", "1h 5m", "-5m",
+        ] {
+            assert_eq!(
+                re.is_match(text),
+                text.parse::<StalledAfter>().is_ok(),
+                "{text:?}"
+            );
+        }
+        // The one thing the pattern cannot say: zero is refused by the parser.
+        assert!(re.is_match("0m") && "0m".parse::<StalledAfter>().is_err());
+    }
+
+    #[test]
     fn a_bad_duration_names_the_key() {
-        for text in ["", "20", "m", "0m", "-5m", "20 minutes", "1d"] {
+        for text in [
+            "",
+            "20",
+            "m",
+            "0m",
+            "-5m",
+            "20 minutes",
+            "1d",
+            "30s1h",
+            "5m5m",
+            "1h1h",
+        ] {
             let e = text.parse::<StalledAfter>().expect_err(text);
             assert!(e.starts_with("status.stalled_after:"), "{e}");
         }

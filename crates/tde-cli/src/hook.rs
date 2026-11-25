@@ -142,7 +142,7 @@ mod tests {
             tmux: Some("%1".into()),
             ..Panes::default()
         };
-        record_one(&log, "claude", "PreToolUse", "{}", pane.clone(), 1).expect("ignored");
+        record_one(&log, "claude", "PreCompact", "{}", pane.clone(), 1).expect("ignored");
         assert!(log.read_recent(1).expect("read").is_empty());
         record_one(
             &log,

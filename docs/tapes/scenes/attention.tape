@@ -46,6 +46,14 @@ Type "[a"
 Sleep 600ms
 Shot portal-cycle-back
 
+# Past the last item the walk comes round, and says so: `wrapped to 1 of 5`.
+@scene attention-wrap sizes=120 args=--fake-set card
+Escape
+Sleep 300ms
+Type "]a]a]a]a]a]a"
+Sleep 600ms
+Shot portal-cycle-wrapped
+
 # An answer moves the cycle on: the first stop is a permission, a plain yes is checked
 # against a fresh read (the host answers slowly), sent, and the next item shows, with the
 # send and the place in the walk in the mode line.
