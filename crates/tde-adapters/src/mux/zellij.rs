@@ -566,6 +566,18 @@ old [Created 3days ago] (EXITED - attach to resurrect)
     }
 
     #[test]
+    fn a_card_choice_is_not_typed_in_zellij() {
+        // No tested way to type a key into a pane that is not focused: the card says
+        // "answer in the pane", and nothing runs.
+        let z = zellij(FixtureRunner::new(), Env::default());
+        assert!(!z.types_keys());
+        let err = z
+            .type_text(&ItemId::new("pane:host-a:zellij/api/terminal_2"), "1")
+            .expect_err("unsupported");
+        assert!(matches!(err, AdapterError::Unsupported { .. }), "{err}");
+    }
+
+    #[test]
     fn zellij_reports_no_bindings() {
         let z = zellij(FixtureRunner::new(), Env::default());
         assert!(z.bindings().expect("empty").is_empty());

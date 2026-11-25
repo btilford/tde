@@ -206,6 +206,23 @@ Type "clear"
 Enter
 Sleep 300ms
 
+## Answer a blocked agent from the portal: choices, two presses for "always" (tde-blocked-card)
+Type "tde portal --fake"
+Sleep 500ms
+Enter
+Sleep 2s
+Escape
+Sleep 1.2s
+Type "2"
+Sleep 1.5s
+Type "2"
+Sleep 2s
+Type "q"
+Sleep 300ms
+Type "clear"
+Enter
+Sleep 300ms
+
 ## Portal views and the bind lines (tde-portal-placement)
 Type "tde portal --fake --view bookmarks"
 Sleep 500ms

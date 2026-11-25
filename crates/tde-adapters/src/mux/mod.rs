@@ -267,6 +267,12 @@ pub trait Mux: Adapter {
         })
     }
 
+    /// Whether [`Mux::type_text`] is implemented here: tmux and Rex, not zellij,
+    /// whose `write-chars` is not tested to reach a pane that is not focused.
+    fn types_keys(&self) -> bool {
+        false
+    }
+
     /// The keys the running multiplexer binds in its root and prefix tables (and,
     /// for Rex, its modes). Empty when it cannot say, as for zellij.
     fn bindings(&self) -> Result<Vec<Binding>, AdapterError> {

@@ -65,6 +65,10 @@ impl MuxActions for RecordingMux {
         self.record(format!("send {} {text}", t.name))
     }
 
+    fn types_keys(&self) -> bool {
+        true
+    }
+
     fn type_keys(&mut self, t: &Target, text: &str) -> Result<(), MuxError> {
         self.record(format!("type {} {text}", t.name))
     }
@@ -102,6 +106,10 @@ impl MuxActions for NoMux {
 
     fn send(&mut self, _: &Target, _: &str) -> Result<(), MuxError> {
         Err(MuxError::NoMux)
+    }
+
+    fn sends(&self) -> bool {
+        false
     }
 
     fn keys(&mut self) -> Vec<MuxKey> {

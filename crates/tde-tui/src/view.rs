@@ -26,11 +26,15 @@ use tde_core::{
 };
 use unicode_width::UnicodeWidthStr;
 
+use crate::card::{CardKind, press_again};
 use crate::entry::{Entry, HostStatus, RowKind};
 use crate::graphics::{Plan, Slots};
 use crate::keys::{Action, Context};
 use crate::mode::Mode;
-use crate::portal::{Hit, InputMode, Overlay, Portal, PreviewKind, PromptKind, RowStyle, Subject};
+use crate::portal::{
+    CardShown, CardStatus, Hit, InputMode, Overlay, Portal, PreviewKind, PromptKind, RowStyle,
+    Subject,
+};
 use crate::preview::{Preview, Shown};
 
 /// A theme color as ratatui draws it. ANSI colors stay ANSI, so the terminal's
@@ -1207,6 +1211,11 @@ fn body(
 
     let rows: Vec<Entry> = portal.visible().cloned().collect();
     let cursor = portal.cursor();
+    // The phone has no preview: the cursor's blocked agent shows its card inline
+    // (board FinderPhone).
+    let card = (style == RowStyle::Rich)
+        .then(|| portal.card_shown())
+        .flatten();
     let mut drawn: Vec<Vec<Vec<Span<'static>>>> = Vec::with_capacity(rows.len());
     for (i, e) in rows.iter().enumerate() {
         let matches = portal.name_matches(&e.name, &e.haystack());
@@ -1214,12 +1223,20 @@ fn body(
             cursor: i == cursor,
             chosen: portal.is_selected(i),
         };
+        let inline = if sel.cursor { card.as_ref() } else { None };
         let mut lines = match style {
             RowStyle::Slim => vec![slim(e, &matches, sel, portal.now(), look, iw, tag)],
-            RowStyle::Rich => rich(e, &matches, sel, portal.now(), look, iw),
+            RowStyle::Rich => rich(e, &matches, sel, portal.now(), look, iw, inline.is_none()),
         };
         if sel.cursor {
             lines = lines.into_iter().map(|l| select(l, look, iw)).collect();
+        }
+        if let Some(c) = inline {
+            for l in card_lines(c, look, iw.saturating_sub(7), true) {
+                let mut row = vec![bar(sel, look), Span::raw("      ")];
+                row.extend(l);
+                lines.push(fit(row, iw));
+            }
         }
         if style == RowStyle::Rich {
             lines.push(Vec::new());
@@ -1410,7 +1427,15 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
         head.push(Span::styled(format!(" · {prog}"), look.muted()));
     }
     p.lines.push(head);
+    // A blocked agent, or a session carrying one, shows its card first.
+    let card = matches!(kind, PreviewKind::Agent | PreviewKind::Session)
+        .then(|| portal.card_shown())
+        .flatten();
+    if let Some(c) = &card {
+        p.lines.extend(card_lines(c, look, w, false));
+    }
     match kind {
+        PreviewKind::Agent if card.is_some() => {}
         PreviewKind::Agent => {
             if let Some(msg) = &e.message {
                 p.lines.push(vec![
@@ -1523,6 +1548,122 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
     }
     p.lines.truncate(h.max(1));
     p
+}
+
+/// A blocked agent's card (story tde-blocked-card), `w` columns wide: the question,
+/// its choices, then what the keys do or what is going on. A choice waiting for its
+/// second press says `press 2 again` in its place. On the phone the choices are
+/// padded buttons with a blank row above and below (decision 37).
+pub(crate) fn card_lines(
+    c: &CardShown,
+    look: &Look,
+    w: usize,
+    phone: bool,
+) -> Vec<Vec<Span<'static>>> {
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let mut out = vec![fit(
+        vec![
+            Span::styled(
+                look.icons.state(State::Blocked).to_owned(),
+                look.state(State::Blocked),
+            ),
+            Span::raw(" "),
+            Span::styled(c.card.question.clone(), bold),
+        ],
+        w,
+    )];
+    let live = matches!(c.status, CardStatus::Open | CardStatus::Checking);
+    if c.has_choices() && live {
+        let shown: Vec<Span<'static>> = c
+            .card
+            .choices
+            .iter()
+            .map(|ch| {
+                let armed = c.armed == Some(ch.key);
+                let text = if armed {
+                    press_again(ch.key)
+                } else {
+                    format!("{} {}", ch.key, ch.short())
+                };
+                let style = if armed {
+                    look.accent()
+                        .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                } else if phone {
+                    look.muted().add_modifier(Modifier::REVERSED)
+                } else {
+                    Style::new()
+                };
+                Span::styled(if phone { format!(" {text} ") } else { text }, style)
+            })
+            .collect();
+        let gap = if phone { "  " } else { "   " };
+        let mut row = vec![Span::raw("  ")];
+        for (i, s) in shown.iter().enumerate() {
+            if i > 0 {
+                row.push(Span::raw(gap));
+            }
+            row.push(s.clone());
+        }
+        if phone {
+            out.push(Vec::new());
+        }
+        if width(&row) <= w {
+            out.push(row);
+        } else {
+            // Too wide for one row: one per row, as the agent's own menu has them.
+            for s in shown {
+                out.push(fit(vec![Span::raw("  "), s], w));
+            }
+        }
+        if phone {
+            out.push(Vec::new());
+        }
+    }
+    let n = c.card.choices.len();
+    let keys = if n > 1 {
+        format!("1-{n} answer")
+    } else {
+        "1 answers".to_owned()
+    };
+    let reply = c.reach.reply.then(|| "r reply".to_owned());
+    let jump = Some("⏎ jump".to_owned());
+    let s = |t: &str| Some(t.to_owned());
+    // What the keys do, most needed first: the last ones go when it is too wide.
+    let (parts, style): (Vec<Option<String>>, Style) = match &c.status {
+        CardStatus::Checking => (vec![s("checking…"), s("esc cancel")], look.accent()),
+        CardStatus::Answered(a) => (vec![Some(format!("✓ sent {a}")), jump], look.muted()),
+        CardStatus::Gone => (vec![s("no longer blocked"), jump], look.muted()),
+        CardStatus::Reading => (vec![s("⋯ reading choices"), reply, jump], look.muted()),
+        CardStatus::Open => match (c.card.kind, c.armed) {
+            (_, Some(d)) => (
+                vec![Some(format!("{} to send", press_again(d))), s("esc cancel")],
+                look.accent(),
+            ),
+            (CardKind::Question, _) if c.insert && reply.is_some() => {
+                (vec![s("esc, then r reply")], look.muted())
+            }
+            (CardKind::Question, _) if reply.is_some() => (vec![reply, jump], look.muted()),
+            (CardKind::Question, _) => {
+                (vec![s("reply not supported yet here"), jump], look.muted())
+            }
+            (CardKind::Secret, _) => (vec![s("answer in the pane"), jump], look.muted()),
+            (CardKind::Approval, _) if !c.has_choices() => {
+                (vec![s("answer in the pane"), reply, jump], look.muted())
+            }
+            // In search a digit is typed: the keys work once `esc` leaves it.
+            (CardKind::Approval, _) if c.insert => {
+                (vec![Some(format!("esc, then {keys}")), reply], look.muted())
+            }
+            (CardKind::Approval, _) => (vec![Some(keys), reply, jump], look.muted()),
+        },
+    };
+    let mut parts: Vec<String> = parts.into_iter().flatten().collect();
+    while parts.len() > 1 && 2 + parts.join(" · ").width() > w {
+        parts.pop();
+    }
+    let say = parts.join(" · ");
+    out.push(fit(vec![Span::raw("  "), Span::styled(say, style)], w));
+    out
 }
 
 /// One pane of a session preview: its state glyph, its window (`1:api`), then what
@@ -2094,7 +2235,7 @@ fn slim(
 }
 
 /// Two lines: the name and age, then "agent · host · state" (decision 34). A blocked
-/// agent adds what it is blocked on.
+/// agent adds what it is blocked on, unless its card shows below (`message` off).
 fn rich(
     e: &Entry,
     matches: &[usize],
@@ -2102,6 +2243,7 @@ fn rich(
     now: i64,
     look: &Look,
     iw: usize,
+    message: bool,
 ) -> Vec<Vec<Span<'static>>> {
     let left = lead(e, matches, sel, now, look);
     let bar = || bar(sel, look);
@@ -2142,13 +2284,14 @@ fn rich(
     let mut second = vec![bar(), Span::raw("      ")];
     second.extend(join(parts, &Span::styled(" · ", look.muted())));
     let mut out = vec![first, fit(second, iw)];
-    if let (Some(State::Blocked), Some(msg)) = (e.shown_state(), &e.message) {
+    if let (true, Some(State::Blocked), Some(msg)) = (message, e.shown_state(), &e.message) {
         out.push(fit(
             vec![
                 bar(),
                 Span::raw("      "),
                 Span::styled(look.icons.state(State::Blocked), look.state(State::Blocked)),
-                Span::raw(format!(" {msg}")),
+                // `approval: Bash: …` reads as its card does: `Allow Bash: …`.
+                Span::raw(format!(" {}", crate::card::card(Some(msg)).question)),
             ],
             iw,
         ));

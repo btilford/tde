@@ -296,6 +296,20 @@ impl PreviewState {
         self
     }
 
+    /// A second state over the same source, renderer, deadline and time to live,
+    /// with nothing read yet: the portal's card reads its agent's screen through one,
+    /// so it never takes the preview's slot.
+    #[must_use]
+    pub fn sibling(&self) -> Self {
+        Self {
+            source: self.source.clone(),
+            renderer: Arc::clone(&self.renderer),
+            deadline: self.deadline,
+            ttl: self.ttl,
+            ..Self::default()
+        }
+    }
+
     /// Whether there is a source at all.
     pub fn has_source(&self) -> bool {
         self.source.is_some()
@@ -398,6 +412,17 @@ impl PreviewState {
         // Only a preview drawn this frame is wanted: one the view stopped drawing
         // (hidden, too narrow, a card over it) asks for no refresh.
         self.wanted = None;
+    }
+
+    /// [`PreviewState::get`], except that an answer from before the last
+    /// [`PreviewState::invalidate`] counts as not read: `Loading` until the read made
+    /// since is in, and `Stale` while that read fails. For what must come from a
+    /// screen read after something happened, such as a card's choices after an
+    /// answer or after its message changed.
+    pub fn get_fresh(&mut self, want: &Want) -> Option<Preview<'_>> {
+        let stale = self.done.get(want).is_some_and(|d| d.stale);
+        let shown = self.get(want)?;
+        Some(if stale { Preview::Loading } else { shown })
     }
 
     /// The preview of `want`, the row under the cursor: what is known now. The first

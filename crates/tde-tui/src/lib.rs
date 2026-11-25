@@ -16,11 +16,14 @@
 //! - [`context`] and [`context_view`]: the context sidebar (surface P2, decision 43).
 //! - [`datepicker`] and [`datepicker_view`]: the date picker, a reusable popup over
 //!   [`tde_core::daterange`] (decision 58).
+//! - [`card`]: the inline card of a blocked agent and its send guard, shared by the
+//!   nav and the portal.
 //! - [`nav`] and [`nav_view`]: the nav sidebar (surface P1, decisions 38, 42).
 //! - [`worker`]: a read on a worker thread with a deadline, for the nav's snapshots.
 //! - [`run()`]: the terminal loop, mouse included (decision 37).
 
 pub mod bindfiles;
+pub mod card;
 pub mod context;
 pub mod context_view;
 pub mod datepicker;

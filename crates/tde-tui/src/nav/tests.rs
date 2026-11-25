@@ -463,9 +463,24 @@ fn r_sends_nothing_until_enter_and_esc_cancels() {
     assert!(screen(&mut n, 50, 30).contains("reply vol/claude › ADR 12"));
     assert!(text.contains("esc cancel"), "{text}");
     match n.key(Key::Enter) {
-        NavOutcome::Run(NavRequest::Send { target, text, .. }) => {
+        NavOutcome::Run(NavRequest::Send {
+            target,
+            text,
+            enter,
+            guard,
+            ..
+        }) => {
             assert_eq!(target.id, id("pane:host-a:%10"));
             assert_eq!(text, "ADR 12");
+            assert!(enter, "a reply is a line");
+            // vol is blocked: the reply waits for a fresh read of the same question.
+            assert_eq!(
+                guard,
+                Some(Guard {
+                    agent: id(VOL_AGENT),
+                    message: Some("clarify: Which ADR number for this?".to_owned()),
+                })
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -513,7 +528,7 @@ fn a_choice_digit_answers_and_always_needs_a_second_press() {
         NavOutcome::Continue,
         "always: armed only"
     );
-    assert!(screen(&mut n, 34, 40).contains("2 press again"));
+    assert!(screen(&mut n, 34, 40).contains("press 2 again"));
     assert!(matches!(
         n.key(Key::Char('2')),
         NavOutcome::Run(NavRequest::Send { .. })
@@ -1003,7 +1018,7 @@ fn any_choice_but_a_plain_yes_or_no_takes_two_presses_and_labels_stay_distinct()
     n.set_choices(&id(REFACTOR_AGENT), parse_choices(&edit));
     on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
     assert_eq!(n.key(Key::Char('2')), NavOutcome::Continue);
-    assert!(screen(&mut n, 50, 40).contains("2 press again"));
+    assert!(screen(&mut n, 50, 40).contains("press 2 again"));
     assert!(matches!(
         n.key(Key::Char('2')),
         NavOutcome::Run(NavRequest::Send { .. })

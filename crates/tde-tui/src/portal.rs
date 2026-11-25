@@ -80,6 +80,21 @@ pub enum Request {
     /// conversation's directory, without resuming the agent. The portal closes
     /// after.
     OpenProject(Target),
+    /// Answer a blocked agent: a choice's digit with no Enter, or a reply line then
+    /// Enter. Made only after a fresh read said the agent is still blocked on what
+    /// its card asked ([`Portal::checked`]).
+    Answer {
+        /// The agent it answers.
+        agent: ItemId,
+        /// The agent's pane.
+        target: Target,
+        /// What to type.
+        text: String,
+        /// Press Enter after it: a reply is a line, a choice is a key.
+        enter: bool,
+        /// What it answers, for the mode line: `claude in api-refactor: yes`.
+        what: String,
+    },
     /// Copy `text` to the clipboard; `what` names it for the mode line.
     Copy {
         /// What to copy.
@@ -181,6 +196,8 @@ pub enum PromptKind {
     Tag,
     /// The path to export a conversation to.
     Export,
+    /// A reply to a blocked agent, typed into its pane on `⏎` ([`answer`]).
+    Reply,
 }
 
 impl PromptKind {
@@ -194,6 +211,7 @@ impl PromptKind {
             Self::Filter => "FILTER",
             Self::Tag => "TAG",
             Self::Export => "EXPORT",
+            Self::Reply => "REPLY",
         }
     }
 }
@@ -381,6 +399,8 @@ pub struct Portal {
     /// sight.
     pub(crate) history_top: usize,
     pub(crate) hits: Vec<(Rect, Hit)>,
+    /// The inline card of a blocked agent ([`answer`]).
+    card: answer::CardState,
 }
 
 /// [`Frecency`] plus `Debug`, so [`Portal`] can derive it.
@@ -526,6 +546,7 @@ impl Portal {
             picker: None,
             history_top: 0,
             hits: Vec::new(),
+            card: answer::CardState::default(),
         };
         p.refresh();
         p
@@ -685,6 +706,7 @@ impl Portal {
     #[must_use]
     pub fn with_previews(mut self, source: impl Previews + std::fmt::Debug + 'static) -> Self {
         self.previews = PreviewState::with(source);
+        self.card.screens = self.previews.sibling();
         self.preview = true;
         self
     }
@@ -692,6 +714,7 @@ impl Portal {
     /// With the preview state given whole: a test's deadline or renderer.
     #[must_use]
     pub fn with_preview_state(mut self, state: PreviewState) -> Self {
+        self.card.screens = state.sibling();
         self.previews = state;
         self.preview = true;
         self
@@ -784,17 +807,20 @@ impl Portal {
     /// How long until the live preview on screen should be read again: the loop
     /// wakes for it. `None` when nothing live shows.
     pub fn preview_due(&self) -> Option<std::time::Duration> {
-        self.preview.then(|| self.previews.due()).flatten()
+        let shown = self.preview.then(|| self.previews.due()).flatten();
+        [shown, self.card.screens.due()].into_iter().flatten().min()
     }
 
     /// Take in finished previews and give up on late ones; once per frame.
     pub fn preview_tick(&mut self) {
         self.previews.tick();
+        self.card.screens.tick();
     }
 
-    /// Whether a preview is still being read: the caller should redraw soon.
+    /// Whether a preview, a card's screen or an answer's fresh read is still out:
+    /// the caller should redraw soon.
     pub fn preview_busy(&self) -> bool {
-        self.previews.busy()
+        self.previews.busy() || self.card.screens.busy() || self.checking()
     }
 
     /// Record that `req` opened its rows: a visit for each, at `at` (seconds since
@@ -1386,6 +1412,13 @@ impl Portal {
     /// Handle one key.
     pub fn handle(&mut self, key: Key) -> Outcome {
         if key == Key::Ctrl('c') {
+            // C-c cancels a reply, an answer being checked or one waiting for its
+            // second press; with none of them it closes.
+            if let Some(said) = self.cancel_answer() {
+                self.flash = Some(said);
+                self.flash_quiet = false;
+                return Outcome::Continue;
+            }
             return Outcome::Quit;
         }
         self.flash = None;
@@ -1418,6 +1451,14 @@ impl Portal {
             };
         }
         let ctx = self.context();
+        // A blocked agent's card takes its keys first, in normal mode only: in
+        // search a digit is typed.
+        if self.pending.is_empty()
+            && self.input == InputMode::Normal
+            && let Some(out) = self.card_key(key)
+        {
+            return out;
+        }
         self.pending.push(key);
         match self.keymap.lookup(ctx, &self.pending) {
             Lookup::Run(a) => {
@@ -1610,6 +1651,11 @@ impl Portal {
                 targets,
             } => {
                 match key {
+                    Key::Esc if kind == PromptKind::Reply => {
+                        self.card.reply_guard = None;
+                        self.flash = Some("reply cancelled: nothing sent".to_owned());
+                        return Outcome::Continue;
+                    }
                     Key::Esc => return Outcome::Continue,
                     Key::Enter => return self.submit(kind, text.trim().to_owned(), targets),
                     Key::Backspace => {
@@ -1649,6 +1695,7 @@ impl Portal {
                 self.export_to(&t, &text);
                 Outcome::Continue
             }
+            (PromptKind::Reply, t) => self.submit_reply(t, text),
             (_, _) if text.is_empty() => Outcome::Continue,
             (PromptKind::Rename, Some(target)) => {
                 Outcome::Run(Request::Rename { target, name: text })
@@ -1786,6 +1833,7 @@ impl Portal {
                             self.input = InputMode::Normal;
                         }
                     }
+                    Request::Answer { agent, what, .. } => self.answered(agent, what),
                     Request::Rename { target, name } => {
                         self.history.invalidate();
                         for e in &mut self.entries.rows {
@@ -2611,6 +2659,9 @@ impl Portal {
         }
     }
 }
+
+mod answer;
+pub use answer::{CardShown, CardStatus};
 
 #[cfg(test)]
 mod tests;

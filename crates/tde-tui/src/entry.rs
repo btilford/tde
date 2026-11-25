@@ -630,7 +630,7 @@ mod tests {
         assert_eq!(r.kind, EntityKind::Agent);
         assert_eq!(r.program.as_deref(), Some("claude"));
         assert_eq!(r.state, Some(State::Blocked));
-        assert_eq!(r.message.as_deref(), Some("Bash command: rm -rf dist/"));
+        assert_eq!(r.message.as_deref(), Some("approval: Bash: rm -rf dist/"));
         assert_eq!(r.host.as_str(), "host-b");
         let plain = row(&e, RowKind::Session, "dotfiles");
         assert_eq!(plain.kind, EntityKind::Session);

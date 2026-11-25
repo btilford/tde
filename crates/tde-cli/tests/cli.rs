@@ -4895,3 +4895,139 @@ fn nav_fake_paste_stays_in_the_reply_line() {
     assert!(!screen.contains("sent to"), "{screen}");
     assert!(screen.contains("esc cancel"), "still typing: {screen}");
 }
+
+/// `tde portal ARGS` on this "machine": the private tmux it runs in, a scratch home.
+#[cfg(unix)]
+fn portal_live_cmd(dir: &std::path::Path, args: &str) -> String {
+    let home = dir.display();
+    format!(
+        "env -u REX_SESSION -u REX_BLOCK -u REX_SERVER -u REX_CLIENT -u ZELLIJ \
+         -u ZELLIJ_SESSION_NAME HOME={home} XDG_CONFIG_HOME={home}/config \
+         TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml {} portal {args}; \
+         echo CLOSED; sleep 30",
+        env!("CARGO_BIN_EXE_tde")
+    )
+}
+
+/// The lines of a pane that read exactly `text`.
+#[cfg(unix)]
+fn lines_reading(screen: &str, text: &str) -> usize {
+    screen.lines().filter(|l| l.trim() == text).count()
+}
+
+#[cfg(unix)]
+#[test]
+fn portal_fake_card_takes_two_presses_to_persist_and_refuses_a_stale_reply() {
+    let dir = scratch("portal-card");
+    let Some(t) = PrivateTmux::start_sized("pcard", &portal_cmd(&dir, "--fake-set nav"), 130)
+    else {
+        return;
+    };
+    t.wait_for("%0", "Allow Bash: rm -rf dist/");
+    // In search a digit is typed: the card says to leave it first.
+    t.wait_for("%0", "esc, then 1-3 answer");
+    t.tmux(&["send-keys", "-t", "%0", "Escape"]);
+    t.wait_for("%0", "1 Yes   2 Always (2×)   3 No");
+    // A paste is never keys: `\r1` approves nothing.
+    t.tmux(&["set-buffer", "-b", "pcard", "fine\r1"]);
+    t.tmux(&["paste-buffer", "-p", "-b", "pcard", "-t", "%0"]);
+    let screen = t.wait_for("%0", "paste ignored");
+    assert!(!screen.contains("sent to"), "{screen}");
+    // "Always" lasts: the first press only arms it, in place.
+    t.tmux(&["send-keys", "-t", "%0", "2"]);
+    let screen = t.wait_for("%0", "press 2 again to send");
+    assert!(!screen.contains("sent to"), "{screen}");
+    t.tmux(&["send-keys", "-t", "%0", "Escape"]);
+    t.wait_for("%0", "cancelled: nothing sent");
+    t.tmux(&["send-keys", "-t", "%0", "2"]);
+    t.wait_for("%0", "press 2 again");
+    t.tmux(&["send-keys", "-t", "%0", "2"]);
+    t.wait_for("%0", "sent to claude in api-refactor: always");
+    t.wait_for("%0", "✓ sent always");
+    // vol's question has moved on by the time it is read again: nothing is sent.
+    t.tmux(&["send-keys", "-t", "%0", "i"]);
+    t.tmux(&["send-keys", "-t", "%0", "-l", "vol"]);
+    t.wait_for("%0", "2 of");
+    t.tmux(&["send-keys", "-t", "%0", "Escape"]);
+    t.wait_for("%0", "NORMAL");
+    // The project ranks first; its session is next.
+    t.tmux(&["send-keys", "-t", "%0", "j"]);
+    t.wait_for("%0", "Which ADR number for this?");
+    t.tmux(&["send-keys", "-t", "%0", "r"]);
+    t.wait_for("%0", "REPLY");
+    t.tmux(&["send-keys", "-t", "%0", "-l", "ADR 12"]);
+    let screen = t.wait_for("%0", "ADR 12");
+    assert!(!screen.contains("claude in vol: "), "{screen}");
+    t.tmux(&["send-keys", "-t", "%0", "Enter"]);
+    let screen = t.wait_for("%0", "blocked on something else now: nothing sent");
+    assert!(screen.contains("Which branch should it go on?"), "{screen}");
+}
+
+/// A blocked agent on a private tmux: a `cat` pane under an invented numbered prompt,
+/// with a status hook recorded for it, a bystander `cat` pane, and the live portal in
+/// a window of its own. Each answer reaches the agent's pane and no other.
+#[cfg(unix)]
+#[test]
+fn portal_answers_reach_only_the_agents_pane_on_a_private_tmux() {
+    let dir = scratch("portal-live-answer");
+    let state = dir.join("state");
+    let o = tde_piped(
+        &["hook", "claude", "PermissionRequest"],
+        r#"{"session_id":"s1","tool_name":"Bash"}"#,
+        &[
+            ("TDE_STATE_DIR", state.to_str().expect("utf-8")),
+            ("TMUX_PANE", "%0"),
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let prompt = "sh -c 'printf \"Run the build?\\n  1. Yes\\n  2. No\\n\"; exec cat'";
+    let Some(t) = PrivateTmux::start_sized("pans", prompt, 130) else {
+        return;
+    };
+    t.wait_for("%0", "2. No");
+    t.tmux(&["split-window", "-v", "-t", "%0", "cat"]);
+    // The reply: typed only on Enter, with Enter, into %0.
+    t.tmux(&["new-window", &portal_live_cmd(&dir, "")]);
+    t.wait_for("%2", "1 need you");
+    t.tmux(&["send-keys", "-t", "%2", "Escape"]);
+    t.wait_for("%2", "1 Yes   2 No");
+    t.tmux(&["send-keys", "-t", "%2", "r"]);
+    t.wait_for("%2", "REPLY");
+    t.tmux(&["send-keys", "-t", "%2", "-l", "hi portal"]);
+    t.wait_for("%2", "hi portal");
+    let before = t.tmux(&["capture-pane", "-p", "-t", "%0"]);
+    assert!(
+        !before.contains("hi portal"),
+        "nothing before Enter: {before}"
+    );
+    t.tmux(&["send-keys", "-t", "%2", "Enter"]);
+    t.wait_for("%2", "sent to");
+    // cat echoes the line it was given: typed, then Enter, then printed back.
+    let agent = t.wait_for("%0", "hi portal");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let agent = t.tmux(&["capture-pane", "-p", "-t", "%0"]).max(agent);
+    assert_eq!(lines_reading(&agent, "hi portal"), 2, "{agent}");
+    t.tmux(&["send-keys", "-t", "%2", "q"]);
+    t.wait_for("%2", "CLOSED");
+
+    // A choice: its digit alone, with no Enter, into %0.
+    t.tmux(&["new-window", &portal_live_cmd(&dir, "")]);
+    t.wait_for("%3", "1 need you");
+    t.tmux(&["send-keys", "-t", "%3", "Escape"]);
+    t.wait_for("%3", "1 Yes   2 No");
+    t.tmux(&["send-keys", "-t", "%3", "1"]);
+    t.wait_for("%3", "sent to");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let agent = t.tmux(&["capture-pane", "-p", "-t", "%0"]);
+    // Echoed once by the terminal; with an Enter cat would print it back too.
+    assert_eq!(
+        lines_reading(&agent, "1"),
+        1,
+        "no Enter after a digit: {agent}"
+    );
+    let bystander = t.tmux(&["capture-pane", "-p", "-t", "%1"]);
+    assert!(
+        bystander.trim().is_empty(),
+        "nothing reaches another pane: {bystander}"
+    );
+}

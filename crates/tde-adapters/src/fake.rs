@@ -39,6 +39,14 @@ pub struct Fake {
 /// in beside the graph.
 pub const FAKE_STALLED_AGENT: &str = "agent:host-a:%12";
 
+/// The agent the sample world has moved on by the time it is read again: `vol`'s
+/// claude, asking a new question ([`FAKE_MOVED_ON_MESSAGE`]). `tde portal --fake`'s
+/// fresh read says so, so a reply to its old card shows the send guard's refusal.
+pub const FAKE_MOVED_ON_AGENT: &str = "agent:host-a:%10";
+
+/// What [`FAKE_MOVED_ON_AGENT`] asks when read again.
+pub const FAKE_MOVED_ON_MESSAGE: &str = "clarify: Which branch should it go on?";
+
 impl Fake {
     /// Exactly the mockup data.
     pub const fn mockup() -> Self {
@@ -649,7 +657,8 @@ fn mockup(b: &mut Builder) {
         "/path/to/worktrees/api-v2/api",
         AgentRow {
             program: "claude",
-            message: Some("Bash command: rm -rf dist/"),
+            // As the status machine writes it: the block kind first.
+            message: Some("approval: Bash: rm -rf dist/"),
             state: State::Blocked,
             changed_at: FAKE_NOW - 2 * MINUTE,
         },
@@ -769,12 +778,6 @@ fn mockup(b: &mut Builder) {
 fn nav(b: &mut Builder) {
     let at = |id: &str| ItemId::new(id);
     for item in &mut b.items {
-        // The status machine writes the block kind first: `approval: ...`.
-        if item.id == at("agent:host-b:1")
-            && let Detail::Agent { message, .. } = &mut item.detail
-        {
-            *message = Some("approval: Bash: rm -rf dist/".to_owned());
-        }
         // The cached sessions keep the age of their last report.
         if item.id == at("session:host-d:tmux/api-ios-build") {
             item.changed_at = Some(FAKE_NOW - 2 * HOUR);
