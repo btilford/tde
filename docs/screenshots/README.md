@@ -438,6 +438,72 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![portal-marked at 50 columns](portal-marked-50.png)
 
+## nav-full
+
+**42 columns**
+
+![nav-full at 42 columns](nav-full-42.png)
+
+## nav-blocked-card
+
+**42 columns**
+
+![nav-blocked-card at 42 columns](nav-blocked-card-42.png)
+
+## nav-card-answering
+
+**42 columns**
+
+![nav-card-answering at 42 columns](nav-card-answering-42.png)
+
+## nav-done-unseen
+
+**42 columns**
+
+![nav-done-unseen at 42 columns](nav-done-unseen-42.png)
+
+## nav-hosts
+
+**42 columns**
+
+![nav-hosts at 42 columns](nav-hosts-42.png)
+
+## nav-condensed
+
+**42 columns**
+
+![nav-condensed at 42 columns](nav-condensed-42.png)
+
+## nav-lens-picker
+
+**42 columns**
+
+![nav-lens-picker at 42 columns](nav-lens-picker-42.png)
+
+## nav-lens-status
+
+**42 columns**
+
+![nav-lens-status at 42 columns](nav-lens-status-42.png)
+
+## nav-filter
+
+**42 columns**
+
+![nav-filter at 42 columns](nav-filter-42.png)
+
+## nav-reply
+
+**42 columns**
+
+![nav-reply at 42 columns](nav-reply-42.png)
+
+## nav-phone
+
+**50 columns**
+
+![nav-phone at 50 columns](nav-phone-50.png)
+
 ## portal-all
 
 **180 columns**

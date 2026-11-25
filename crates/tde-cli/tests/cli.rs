@@ -88,7 +88,7 @@ fn version_prints_the_lowercase_name() {
 fn every_planned_subcommand_exists() {
     for cmd in [
         "portal", "p", "hook", "setup", "shell", "host", "bookmark", "keys", "theme", "snapshot",
-        "config", "context", "new", "cd",
+        "config", "context", "nav", "new", "cd",
     ] {
         let o = tde(&[cmd, "--help"]);
         assert!(o.status.success(), "{cmd}: {}", stderr(&o));
@@ -4509,4 +4509,285 @@ mod config_init {
         assert!(o.status.success(), "{}", stderr(&o));
         assert!(!dir.join("config.yaml").exists());
     }
+}
+
+// ---- tde nav (story tde-nav-sidebar) ----
+
+#[test]
+fn nav_refuses_an_unknown_lens_and_names_the_known_ones() {
+    let dir = scratch("nav-lens");
+    let p = dir.join("config.yaml");
+    fs::write(&p, "").expect("write");
+    let o = tde(&[
+        "--config",
+        p.to_str().expect("utf-8"),
+        "nav",
+        "--lens",
+        "nope",
+    ]);
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    for name in ["host-project", "status-agent", "work-item-session"] {
+        assert!(err.contains(name), "{err}");
+    }
+    // A known lens gets as far as the terminal check.
+    let o = tde(&[
+        "--config",
+        p.to_str().expect("utf-8"),
+        "nav",
+        "--lens",
+        "status",
+    ]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("needs a terminal"), "{}", stderr(&o));
+}
+
+#[test]
+fn nav_refuses_a_nav_key_on_the_prefix() {
+    let dir = scratch("nav-keys");
+    let p = dir.join("config.yaml");
+    fs::write(&p, "keys:\n  nav:\n    C-b: nav:toggle\n").expect("write");
+    let o = tde(&["--config", p.to_str().expect("utf-8"), "nav"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("prefix"), "{}", stderr(&o));
+}
+
+#[test]
+fn keys_export_puts_the_nav_toggle_next_to_the_portal() {
+    let dir = scratch("nav-export");
+    let p = dir.join("config.yaml");
+    fs::write(&p, "").expect("write");
+    let o = tde(&[
+        "--config",
+        p.to_str().expect("utf-8"),
+        "keys",
+        "export",
+        "tmux",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    let portal = out.find("bind-key S ").expect("portal bind");
+    let nav = out
+        .find("bind-key a switch-client -T tde-nav")
+        .expect("nav bind");
+    let jump = out.find("tde-jump").expect("jump");
+    assert!(portal < nav && nav < jump, "{out}");
+    assert!(out.contains("tde nav --toggle --client"), "{out}");
+    let o = tde(&[
+        "--config",
+        p.to_str().expect("utf-8"),
+        "keys",
+        "export",
+        "rex",
+    ]);
+    assert!(
+        stdout(&o).contains(r#"rex.bind("ctrl+b>a>n", "tde_nav")"#),
+        "{}",
+        stdout(&o)
+    );
+    // Rebound, and refused on a key another bind starts with.
+    fs::write(&p, "keys:\n  nav_toggle: [N]\n").expect("write");
+    let o = tde(&[
+        "--config",
+        p.to_str().expect("utf-8"),
+        "keys",
+        "export",
+        "tmux",
+    ]);
+    assert!(
+        stdout(&o).contains("bind-key N run-shell -b \"tde nav --toggle"),
+        "{}",
+        stdout(&o)
+    );
+    fs::write(&p, "keys:\n  nav_toggle: [\"S n\"]\n").expect("write");
+    let o = tde(&[
+        "--config",
+        p.to_str().expect("utf-8"),
+        "keys",
+        "export",
+        "tmux",
+    ]);
+    assert!(!o.status.success(), "{}", stdout(&o));
+}
+
+/// `tde nav ARGS` in a pane of a scratch home: TMUX comes from the private server.
+#[cfg(unix)]
+fn nav_cmd(dir: &std::path::Path, args: &str) -> String {
+    let home = dir.display();
+    format!(
+        "env -u REX_SESSION -u REX_BLOCK -u REX_SERVER -u REX_CLIENT -u ZELLIJ \
+         -u ZELLIJ_SESSION_NAME HOME={home} XDG_CONFIG_HOME={home}/config \
+         TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml {} nav {args}; \
+         echo CLOSED; sleep 30",
+        env!("CARGO_BIN_EXE_tde")
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn nav_fake_starts_full_and_z_switches_to_condensed_and_back() {
+    let dir = scratch("nav-fake-z");
+    let Some(t) = PrivateTmux::start_sized("navz", &nav_cmd(&dir, "--fake"), 34) else {
+        return;
+    };
+    let screen = t.wait_for("%0", "? 3 need you");
+    assert!(screen.contains("lens host › project"), "{screen}");
+    assert!(
+        screen.contains("Allow Bash: rm -rf dist/?"),
+        "full: {screen}"
+    );
+    assert!(screen.contains("? keys"), "{screen}");
+    t.tmux(&["send-keys", "-t", "%0", "z"]);
+    // The mode line is drawn last: once it says `z full`, the frame is whole.
+    let screen = t.wait_for("%0", "z full");
+    assert!(screen.contains("condensed"), "{screen}");
+    assert!(!screen.contains("Allow Bash"), "{screen}");
+    t.tmux(&["send-keys", "-t", "%0", "z"]);
+    t.wait_for("%0", "? keys");
+    t.tmux(&["send-keys", "-t", "%0", "q"]);
+    t.wait_for("%0", "CLOSED");
+}
+
+#[cfg(unix)]
+#[test]
+fn nav_fake_lens_picker_and_filter_answer_their_keys() {
+    let dir = scratch("nav-fake-lens");
+    let Some(t) = PrivateTmux::start_sized("navl", &nav_cmd(&dir, "--fake"), 34) else {
+        return;
+    };
+    t.wait_for("%0", "? 3 need you");
+    t.tmux(&["send-keys", "-t", "%0", "L"]);
+    let screen = t.wait_for("%0", "NOR  ? 3 need you   esc close");
+    assert!(screen.contains("LENSES"), "{screen}");
+    t.tmux(&["send-keys", "-t", "%0", "2"]);
+    t.wait_for("%0", "? keys");
+    t.wait_for("%0", "lens status › agent");
+    t.tmux(&["send-keys", "-t", "%0", "/"]);
+    t.wait_for("%0", "esc cancel");
+    t.tmux(&["send-keys", "-t", "%0", "-l", "clip"]);
+    let screen = t.wait_for("%0", "/ clip");
+    assert!(!screen.contains("api-refactor"), "{screen}");
+    // Esc waited on alone, so it never reads as Alt with the next key.
+    t.tmux(&["send-keys", "-t", "%0", "Escape"]);
+    t.wait_for("%0", "? keys");
+    t.wait_for("%0", "api-refactor");
+}
+
+#[cfg(unix)]
+#[test]
+fn nav_fake_reply_sends_nothing_until_enter() {
+    let dir = scratch("nav-fake-reply");
+    let Some(t) = PrivateTmux::start_sized("navr", &nav_cmd(&dir, "--fake"), 34) else {
+        return;
+    };
+    // `NOR` is on the first frame too, before the snapshot: wait for the count.
+    t.wait_for("%0", "? 3 need you");
+    // The first row is vol's block, with one agent: r replies to it.
+    t.tmux(&["send-keys", "-t", "%0", "r"]);
+    let screen = t.wait_for("%0", "esc cancel");
+    assert!(screen.contains("reply claude ›"), "{screen}");
+    t.tmux(&["send-keys", "-t", "%0", "-l", "ADR 12"]);
+    let screen = t.wait_for("%0", "› ADR 12");
+    assert!(!screen.contains("sent to"), "{screen}");
+    t.tmux(&["send-keys", "-t", "%0", "Enter"]);
+    t.wait_for("%0", "sent to claude in vol");
+    // Esc cancels.
+    t.tmux(&["send-keys", "-t", "%0", "r"]);
+    t.wait_for("%0", "esc cancel");
+    t.tmux(&["send-keys", "-t", "%0", "-l", "x"]);
+    t.wait_for("%0", "› x");
+    t.tmux(&["send-keys", "-t", "%0", "Escape"]);
+    t.wait_for("%0", "nothing sent");
+}
+
+/// A blocked agent in a private tmux: a `cat` pane with a status hook recorded
+/// for it, and the real nav beside it. `r` types into that pane and nowhere else.
+#[cfg(unix)]
+#[test]
+fn nav_reply_types_into_the_agents_pane_on_a_private_tmux() {
+    let dir = scratch("nav-live-reply");
+    let state = dir.join("state");
+    let o = tde_piped(
+        &["hook", "claude", "PermissionRequest"],
+        r#"{"session_id":"s1","tool_name":"Bash"}"#,
+        &[
+            ("TDE_STATE_DIR", state.to_str().expect("utf-8")),
+            ("TMUX_PANE", "%0"),
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let Some(t) = PrivateTmux::start_sized("navlive", "cat", 120) else {
+        return;
+    };
+    t.tmux(&[
+        "split-window",
+        "-h",
+        "-b",
+        "-l",
+        "34",
+        "-t",
+        "%0",
+        &nav_cmd(&dir, ""),
+    ]);
+    // The first frame is drawn before the first snapshot lands: wait for it.
+    let screen = t.wait_for("%1", "? 1 need you");
+    assert!(screen.contains("blocked"), "{screen}");
+    t.tmux(&["send-keys", "-t", "%1", "r"]);
+    t.wait_for("%1", "esc cancel");
+    t.tmux(&["send-keys", "-t", "%1", "-l", "hi nav"]);
+    let screen = t.wait_for("%1", "› hi nav");
+    assert!(
+        !screen.contains("zsh") && !screen.contains(" sh"),
+        "the nav's own pane is not listed: {screen}"
+    );
+    let before = t.tmux(&["capture-pane", "-p", "-t", "%0"]);
+    assert!(
+        !before.contains("hi nav"),
+        "nothing typed before Enter: {before}"
+    );
+    t.tmux(&["send-keys", "-t", "%1", "Enter"]);
+    t.wait_for("%1", "sent to");
+    // cat echoes what it was given, Enter included.
+    t.wait_for("%0", "hi nav");
+}
+
+#[cfg(unix)]
+#[test]
+fn nav_toggle_opens_and_closes_the_nav_in_a_private_tmux() {
+    let dir = scratch("nav-toggle");
+    let Some(t) = PrivateTmux::start_sized("navt", "sleep 60", 120) else {
+        return;
+    };
+    let home = dir.display();
+    let toggle = format!(
+        "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
+         XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         {} nav --toggle",
+        env!("CARGO_BIN_EXE_tde")
+    );
+    let count = || t.tmux(&["list-panes", "-F", "#{pane_id}"]).lines().count();
+    t.tmux(&["run-shell", &toggle]);
+    for _ in 0..50 {
+        if count() == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(count(), 2, "{}", t.tmux(&["list-panes"]));
+    // The new pane is on the left, 34 wide, and runs the nav.
+    let panes = t.tmux(&["list-panes", "-F", "#{pane_id} #{pane_left} #{pane_width}"]);
+    let nav = panes
+        .lines()
+        .find(|l| l.split(' ').nth(1) == Some("0") && l.ends_with(" 34"))
+        .unwrap_or_else(|| panic!("{panes}"));
+    let id = nav.split(' ').next().expect("id").to_owned();
+    t.wait_for(&id, "NOR");
+    t.tmux(&["run-shell", &toggle]);
+    for _ in 0..50 {
+        if count() == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(count(), 1, "{}", t.tmux(&["list-panes"]));
 }

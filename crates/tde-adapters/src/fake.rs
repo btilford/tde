@@ -31,18 +31,42 @@ const DAY: i64 = 24 * HOUR;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Fake {
     extra_agents: usize,
+    nav: bool,
 }
+
+/// The agent `tde nav --fake` shows as stalled: the nav board's `pi review` in
+/// `clipborg`. The model has no stalled state; the status machine's verdict comes
+/// in beside the graph.
+pub const FAKE_STALLED_AGENT: &str = "agent:host-a:%12";
 
 impl Fake {
     /// Exactly the mockup data.
     pub const fn mockup() -> Self {
-        Self { extra_agents: 0 }
+        Self {
+            extra_agents: 0,
+            nav: false,
+        }
     }
 
     /// The mockup plus `n` idle agents, each in its own session and pane on `host-c`.
     /// For the benchmark, which needs portal-sized lists (the mockup shows 118 agents).
     pub const fn with_extra_agents(n: usize) -> Self {
-        Self { extra_agents: n }
+        Self {
+            extra_agents: n,
+            nav: false,
+        }
+    }
+
+    /// The mockup plus what the nav boards show beside it (SurfWorkspace,
+    /// SurfNavRail): a second blocked agent with a question, a session with two
+    /// agents, sessions with plain panes, and ages on the cached sessions. The
+    /// refactor agent's message carries its block kind, as the status machine
+    /// writes it, so its card has choices.
+    pub const fn nav() -> Self {
+        Self {
+            extra_agents: 0,
+            nav: true,
+        }
     }
 }
 
@@ -54,6 +78,9 @@ impl Adapter for Fake {
     fn snapshot(&self) -> Result<Vec<Item>, AdapterError> {
         let mut b = Builder::default();
         mockup(&mut b);
+        if self.nav {
+            nav(&mut b);
+        }
         for i in 0..self.extra_agents {
             let wt = b.worktree_id("host-c", "/path/to/src/api");
             let name = format!("api-task-{i:03}");
@@ -458,6 +485,33 @@ impl Builder {
         agent
     }
 
+    /// A pane in `session` that runs no agent.
+    fn pane(
+        &mut self,
+        host: &str,
+        session: &ItemId,
+        pane: &str,
+        cwd: &str,
+        command: &str,
+        at: i64,
+    ) {
+        let h = HostId::new(host);
+        self.push(
+            Item::new(
+                ItemId::on_host(EntityKind::Pane, &h, pane),
+                pane,
+                h,
+                self.profile,
+                Detail::Pane {
+                    cwd: Some(cwd.to_owned()),
+                    command: Some(command.to_owned()),
+                },
+            )
+            .changed_at(at)
+            .child_of(session),
+        );
+    }
+
     /// A saved claude conversation in `project`, last active `ago` seconds before
     /// [`FAKE_NOW`], with the metadata and last messages History shows.
     fn conversation(
@@ -709,6 +763,111 @@ fn mockup(b: &mut Builder) {
         &ItemId::on_host(EntityKind::Pane, &HostId::new("host-a"), "%7"),
     );
     b.profile = Profile::Personal;
+}
+
+/// What the nav boards add to the mockup. Invented, like the rest.
+fn nav(b: &mut Builder) {
+    let at = |id: &str| ItemId::new(id);
+    for item in &mut b.items {
+        // The status machine writes the block kind first: `approval: ...`.
+        if item.id == at("agent:host-b:1")
+            && let Detail::Agent { message, .. } = &mut item.detail
+        {
+            *message = Some("approval: Bash: rm -rf dist/".to_owned());
+        }
+        // The cached sessions keep the age of their last report.
+        if item.id == at("session:host-d:tmux/api-ios-build") {
+            item.changed_at = Some(FAKE_NOW - 2 * HOUR);
+        }
+        if item.id == at("agent:host-c:%1") {
+            item.changed_at = Some(FAKE_NOW - 4 * MINUTE);
+        }
+        if item.id == at("session:host-a:tmux/dotfiles") {
+            item.changed_at = Some(FAKE_NOW - 12 * MINUTE);
+        }
+    }
+    let src_a = at("root:host-a:/path/to/src");
+    let wts_b = at("root:host-b:/path/to/worktrees");
+
+    // homelab: a session with an editor and no agent.
+    let vault = b.project(
+        "host-b",
+        "vault-db",
+        "git@example.com:me/vault-db.git",
+        &wts_b,
+    );
+    let wt_vault = b.worktree(
+        "host-b",
+        "vault-db",
+        "/path/to/worktrees/vault-db",
+        "main",
+        (0, 0),
+        &vault,
+    );
+    let vault_s = b.session("host-b", "rex", "vault-db", &wt_vault, State::Idle);
+    b.pane(
+        "host-b",
+        &vault_s,
+        "7",
+        "/path/to/worktrees/vault-db",
+        "nvim",
+        FAKE_NOW - DAY,
+    );
+
+    // laptop: an agent asking a question, and a session with two agents.
+    let vol = b.project("host-a", "vol", "git@example.com:me/vol.git", &src_a);
+    let wt_vol = b.worktree("host-a", "vol", "/path/to/src/vol", "main", (0, 0), &vol);
+    let vol_s = b.session("host-a", "tmux", "vol", &wt_vol, State::Blocked);
+    b.agent_in(
+        "host-a",
+        &vol_s,
+        "%10",
+        "/path/to/src/vol",
+        AgentRow {
+            program: "claude",
+            message: Some("clarify: Which ADR number for this?"),
+            state: State::Blocked,
+            changed_at: FAKE_NOW - 6 * MINUTE,
+        },
+    );
+    let clip = b.project(
+        "host-a",
+        "clipborg",
+        "git@example.com:me/clipborg.git",
+        &src_a,
+    );
+    let wt_clip = b.worktree(
+        "host-a",
+        "clipborg",
+        "/path/to/src/clipborg",
+        "feat/ui-parity",
+        (4, 0),
+        &clip,
+    );
+    let clip_s = b.session("host-a", "tmux", "clipborg", &wt_clip, State::Working);
+    for (pane, program, ago) in [("%11", "claude", MINUTE), ("%12", "pi", 25 * MINUTE)] {
+        b.agent_in(
+            "host-a",
+            &clip_s,
+            pane,
+            "/path/to/src/clipborg",
+            AgentRow {
+                program,
+                message: None,
+                state: State::Working,
+                changed_at: FAKE_NOW - ago,
+            },
+        );
+    }
+    let dot_s = at("session:host-a:tmux/dotfiles");
+    b.pane(
+        "host-a",
+        &dot_s,
+        "%4",
+        "/path/to/src/dotfiles",
+        "zsh",
+        FAKE_NOW - 12 * MINUTE,
+    );
 }
 
 #[cfg(test)]

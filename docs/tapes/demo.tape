@@ -181,6 +181,31 @@ Type "clear"
 Enter
 Sleep 300ms
 
+## Nav sidebar: every host, session and agent, by lens; z condenses (tde-nav-sidebar)
+Type "tde nav --fake"
+Sleep 500ms
+Enter
+Sleep 2.5s
+Type "z"
+Sleep 1.5s
+Type "z"
+Sleep 1s
+Type "L"
+Sleep 1.2s
+Type "2"
+Sleep 1.5s
+Type "r"
+Sleep 500ms
+Type "yes, the routing ADR"
+Sleep 1s
+Enter
+Sleep 1.5s
+Type "q"
+Sleep 300ms
+Type "clear"
+Enter
+Sleep 300ms
+
 ## Portal views and the bind lines (tde-portal-placement)
 Type "tde portal --fake --view bookmarks"
 Sleep 500ms

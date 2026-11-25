@@ -10,6 +10,7 @@ mod conversation;
 mod date;
 mod hook;
 mod logos;
+mod nav;
 mod new;
 mod project;
 mod setup;
@@ -95,6 +96,9 @@ enum Command {
     /// Worktree records: list them with their git state, adopt existing ones, repair.
     #[command(subcommand)]
     Worktree(worktree::WorktreeCommand),
+    /// Open the nav sidebar: every host, session and agent, grouped by a lens. Runs
+    /// in a 34-column pane (`--full` at 50, for a phone).
+    Nav(nav::NavArgs),
     /// Open the context sidebar: the ticket, checks, plan, links and agents of
     /// the focused pane. Runs in a 42-column pane (`--full` at 50).
     Context(context::ContextArgs),
@@ -490,6 +494,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Worktree(ref cmd) => worktree::run(cmd, &config_path()?),
         Command::Context(ref args) => context::run(&config_path()?, args),
+        Command::Nav(ref args) => nav::run(&config_path()?, args),
         Command::Date(ref args) => date::run(&config_path()?, args),
         Command::Conversation(ref cmd) => conversation::run(cmd, &config_path()?),
         Command::Ticket(ticket::TicketCommand::Schema) => {
@@ -783,6 +788,8 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
     let config = Config::load_from(config_path)?;
     let keymap = Keymap::from_config(&config.keys)
         .with_context(|| format!("{}: keys", config_path.display()))?;
+    let nav_keys = tde_tui::nav::NavKeys::from_config(&config.keys)
+        .with_context(|| format!("{}: keys.nav", config_path.display()))?;
     if let Some(KeysCommand::Export { mux }) = &args.command {
         let launch = config
             .keys
@@ -810,14 +817,38 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
         if let Some(dup) = bindfiles::duplicate_bind_all(&launch, &views, &jump) {
             anyhow::bail!("{}: {dup}", config_path.display());
         }
+        // The nav toggle (decision 42): one entry, one or two keys after the prefix.
+        let nav_toggle = match config.keys.nav_toggle.as_slice() {
+            [] => Vec::new(),
+            [one] => parse_keys(one).with_context(|| format!("keys.nav_toggle: {one}"))?,
+            _ => anyhow::bail!(
+                "{}: keys.nav_toggle: one entry, the keys after the prefix",
+                config_path.display()
+            ),
+        };
+        if let Some(first) = nav_toggle.first() {
+            let taken = launch
+                .iter()
+                .chain(jump.iter())
+                .chain(views.iter().map(|(_, k)| k))
+                .any(|k| k.first() == Some(first));
+            if taken {
+                anyhow::bail!(
+                    "{}: keys.nav_toggle starts with {first}, which another tde bind uses",
+                    config_path.display()
+                );
+            }
+        }
         emit(&match mux {
             MuxArg::Tmux => {
                 bindfiles::export_tmux(&launch).context("keys.launch")?
+                    + &bindfiles::export_tmux_nav(&nav_toggle).context("keys.nav_toggle")?
                     + &bindfiles::export_tmux_views(&views).context("views.<name>.key")?
                     + &bindfiles::export_tmux_jump(&jump).context("keys.jump")?
             }
             MuxArg::Rex => {
                 bindfiles::export_rex(keymap.prefix(), &launch)
+                    + &bindfiles::export_rex_nav(keymap.prefix(), &nav_toggle)
                     + &bindfiles::export_rex_views(keymap.prefix(), &views)
                     + &bindfiles::export_rex_jump(keymap.prefix(), &jump)
             }
@@ -827,8 +858,24 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
     if args.check {
         return check_keys(config_path, &config, &keymap, args);
     }
-    emit(&render_keys(&keymap))?;
+    emit(&(render_keys(&keymap) + &render_nav_keys(&nav_keys)))?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// The nav's actions and their keys (`keys.nav`).
+fn render_nav_keys(keys: &tde_tui::nav::NavKeys) -> String {
+    let mut out = format!("\n{:<20} {:<18} {}\n", "NAV", "KEYS", "WHAT");
+    for a in tde_tui::nav::NavAction::ALL {
+        let _ = writeln!(
+            out,
+            "{:<20} {:<18} {}",
+            a.name(),
+            keys.keys_for(a).join("  "),
+            a.what()
+        );
+    }
+    out.push_str("In the nav, 1-3 answer a blocked agent's card.\n");
+    out
 }
 
 /// Every action with its normal and insert keys, and History's own.

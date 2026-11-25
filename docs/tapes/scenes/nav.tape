@@ -1,0 +1,60 @@
+# The nav sidebar (story tde-nav-sidebar): `tde nav --fake`, the nav boards' hosts,
+# sessions and agents. 42 columns is the sidebar width the captures support (the
+# nav's own target is 34; its layout is unit-tested at 28, 34, 50 and 80), 50 the
+# phone (`--full`). Every Escape is followed by a Sleep, so it never reads as Alt
+# with the next key.
+
+# Full (decision 42): session blocks, inline cards, last lines, host states.
+@scene nav-full sizes=42 cmd=nav
+Shot nav-full
+# A blocked agent's inline card, then the card folded once its pane has focus
+# (the sample's jump moves its made-up focus).
+Type "/"
+Type "refactor"
+Enter
+Sleep 300ms
+Shot nav-blocked-card
+Type "j"
+Enter
+Sleep 300ms
+Shot nav-card-answering
+Escape
+Sleep 300ms
+# A done agent the user has not seen: its last lines.
+Type "/"
+Type "docs"
+Enter
+Sleep 600ms
+Shot nav-done-unseen
+Escape
+Sleep 300ms
+# Cached rows, a host still loading and one that is down.
+Type "G"
+Shot nav-hosts
+
+# Condensed (`--dense`, or z): one row per session, grouped by host.
+@scene nav-condensed sizes=42 cmd=nav args=--dense
+Shot nav-condensed
+
+# L or :lens opens the picker, with the config's lenses too; 2 picks status.
+@scene nav-lenses sizes=42 cmd=nav
+Type "L"
+Shot nav-lens-picker
+Type "2"
+Shot nav-lens-status
+
+# / filters as it is typed.
+@scene nav-filter sizes=42 cmd=nav
+Type "/"
+Type "api"
+Shot nav-filter
+
+# r on an agent row: one line, typed into its pane only on Enter.
+@scene nav-reply sizes=42 cmd=nav
+Type "r"
+Type "ADR 12, the routing one"
+Shot nav-reply
+
+# The phone (`--full`, decision 37): two-line tap targets, buttons for choices.
+@scene nav-phone sizes=50 cmd=nav args=--full
+Shot nav-phone

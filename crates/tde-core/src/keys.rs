@@ -52,6 +52,14 @@ pub struct KeysConfig {
     /// these, then a mark letter, for `tde keys export` (decision 33). Default `'`;
     /// empty prints no jump lines.
     pub jump: Vec<String>,
+    /// The nav's keys added over its defaults: one key to a `nav:` action, for
+    /// example `n: nav:toggle`, or `none` to unbind it. Run `tde keys` for the names.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub nav: BTreeMap<String, String>,
+    /// Keys after the prefix that show or hide the nav, for `tde keys export`
+    /// (decision 42). Default `a n`: the prefix, then `a`, then `n`. One or two keys;
+    /// empty prints no nav lines.
+    pub nav_toggle: Vec<String>,
     /// Rex's `keys.lua`, for `tde keys --check`. Relative to the config file's
     /// directory; `~` is the home directory. Read only.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -71,6 +79,8 @@ impl Default for KeysConfig {
             history: BTreeMap::new(),
             launch: vec!["C-s".to_owned(), "S".to_owned()],
             jump: vec!["'".to_owned()],
+            nav: BTreeMap::new(),
+            nav_toggle: vec!["a n".to_owned()],
             rex: None,
             tmux: None,
         }

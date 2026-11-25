@@ -1,0 +1,717 @@
+use std::collections::{BTreeMap, HashSet};
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use tde_adapters::fake::{FAKE_NOW, FAKE_STALLED_AGENT};
+use tde_adapters::{Adapter, Fake};
+use tde_core::{Graph, IconSet, ItemId, ProfileFilter, Theme};
+use unicode_width::UnicodeWidthStr;
+
+use super::*;
+use crate::nav_view::{mode_line, render_nav};
+use crate::view::Look;
+
+fn data() -> NavData {
+    let graph = Graph::build(Fake::nav().snapshot().expect("snapshot"))
+        .expect("valid model")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    let mut attention = BTreeMap::new();
+    attention.insert(ItemId::new(FAKE_STALLED_AGENT), Attention::Stalled);
+    NavData {
+        graph,
+        viewed: HashSet::new(),
+        attention,
+        problem: None,
+    }
+}
+
+fn nav() -> Nav {
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    n.set_data(data());
+    n
+}
+
+fn look() -> Look {
+    Look::new(Theme::default(), IconSet::Unicode)
+}
+
+/// The nav drawn at `w` x `h`, as text.
+fn screen(nav: &mut Nav, w: u16, h: u16) -> String {
+    let area = Rect::new(0, 0, w, h);
+    let mut buf = Buffer::empty(area);
+    render_nav(nav, &look(), area, &mut buf);
+    let mut out = String::new();
+    for y in 0..h {
+        let mut line = String::new();
+        for x in 0..w {
+            line.push_str(buf[(x, y)].symbol());
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+const REFACTOR: &str = "session:host-b:rex/api-refactor";
+const REFACTOR_AGENT: &str = "agent:host-b:1";
+const REFACTOR_PANE: &str = "pane:host-b:1";
+const VOL: &str = "session:host-a:tmux/vol";
+const VOL_AGENT: &str = "agent:host-a:%10";
+const DOCS: &str = "session:host-a:tmux/api-docs-sync";
+const DOCS_AGENT: &str = "agent:host-a:%3";
+
+fn id(s: &str) -> ItemId {
+    ItemId::new(s)
+}
+
+fn on_agent(n: &mut Nav, block: &str, agent: &str) {
+    n.cursor = Some(LineKey::Agent(id(block), id(agent)));
+}
+
+fn rows(text: &str) -> Vec<&str> {
+    text.lines().collect()
+}
+
+#[test]
+fn the_sample_groups_by_host_with_sessions_most_urgent_first() {
+    let n = nav();
+    let labels: Vec<&str> = n.model().groups.iter().map(|g| g.label.as_str()).collect();
+    assert_eq!(labels, ["HOST-A", "HOST-B", "HOST-C", "HOST-D"]);
+    let names = |g: usize| -> Vec<&str> {
+        n.model().groups[g]
+            .blocks
+            .iter()
+            .map(|b| b.name.as_str())
+            .collect()
+    };
+    assert_eq!(names(0), ["vol", "clipborg", "api-docs-sync", "dotfiles"]);
+    assert_eq!(names(1), ["api-refactor", "vault-db"]);
+    // Two blocked, one done and unseen.
+    assert_eq!(n.model().need_you, 3);
+    let clip = &n.model().groups[0].blocks[1];
+    assert_eq!(clip.agents.len(), 2, "a session block carries every agent");
+    assert_eq!(
+        clip.agents[0].attention,
+        Attention::Stalled,
+        "the stalled one leads"
+    );
+}
+
+#[test]
+fn every_lens_builds_and_a_lens_row_of_agents_keeps_only_that_agent() {
+    let mut n = nav();
+    for l in Lens::builtins() {
+        n.set_lens(&l.name).expect("builtin");
+        assert!(!layout(&n, IconSet::Unicode, 30).is_empty(), "{}", l.name);
+    }
+    n.set_lens("status").expect("first word");
+    let first = &n.model().groups[0];
+    assert_eq!(first.label, "NEEDS YOU");
+    let names: Vec<&str> = first.blocks.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["api-refactor", "vol"]);
+    // clipborg's two agents are under one status header, so one block with both.
+    let stalled = n
+        .model()
+        .groups
+        .iter()
+        .find(|g| g.label == "STALLED")
+        .expect("stalled header");
+    assert_eq!(stalled.blocks[0].agents.len(), 1);
+}
+
+#[test]
+fn an_unknown_lens_names_the_known_ones() {
+    let e = find_lens(&Lenses::default(), "nope").expect_err("unknown");
+    assert!(
+        e.contains("host-project") && e.contains("status-agent"),
+        "{e}"
+    );
+    assert_eq!(
+        find_lens(&Lenses::default(), "work-item").map(|l| l.name.as_str()),
+        Ok("work-item-session")
+    );
+    assert_eq!(
+        find_lens(&Lenses::default(), "work_item").map(|l| l.name.as_str()),
+        Ok("work-item-session")
+    );
+}
+
+#[test]
+fn every_line_fits_at_28_34_50_and_80_columns_in_every_form() {
+    for w in [28_u16, 34, 50, 80] {
+        for (dense, phone) in [(false, false), (true, false), (false, true)] {
+            let mut n = nav().with_dense(dense).with_phone(phone);
+            let text = screen(&mut n, w, 60);
+            for (y, row) in rows(&text).iter().enumerate() {
+                assert!(
+                    row.width() <= usize::from(w),
+                    "{w} cols dense={dense} phone={phone}, row {y} is {} wide:\n{text}",
+                    row.width()
+                );
+            }
+            // Framed: every inner row ends at the border, so nothing wrapped or
+            // spilled past it.
+            for row in rows(&text).iter().skip(1).take(58) {
+                assert!(row.ends_with('│'), "{w}: {row:?}\n{text}");
+            }
+            let bw = usize::from(w) - 4;
+            for l in layout(&n, IconSet::Unicode, bw) {
+                assert!(l.body(bw).width() <= bw, "{w}: {:?}", l.body(bw));
+            }
+        }
+    }
+}
+
+#[test]
+fn below_28_columns_names_cut_with_an_ellipsis_and_nothing_overlaps() {
+    let mut n = nav().with_dense(true);
+    let text = screen(&mut n, 24, 30);
+    assert!(
+        text.contains("api-gateway…") || text.contains("api-gatewa…"),
+        "{text}"
+    );
+    // The age stays on the row, after the cut name: nothing overlaps it.
+    let row = rows(&text)
+        .into_iter()
+        .find(|r| r.contains("api-gate"))
+        .expect("row");
+    assert!(row.contains("4m"), "{row}");
+    let at34 = screen(&mut nav().with_dense(true), 34, 30);
+    assert!(at34.contains("api-gateway-tests"), "whole at 34:\n{at34}");
+}
+
+#[test]
+fn condensed_is_one_row_per_session_with_no_cards_last_lines_or_blank_rows() {
+    let mut n = nav().with_dense(true);
+    let lines = layout(&n, IconSet::Unicode, 30);
+    let blocks: usize = n.model().groups.iter().map(|g| g.blocks.len()).sum();
+    let headers = n.model().groups.len();
+    assert_eq!(lines.len(), blocks + headers, "{lines:#?}");
+    assert!(lines.iter().all(|l| !l.left.is_empty()), "no blank rows");
+    let text = screen(&mut n, 34, 24);
+    assert!(!text.contains("Allow"), "no card:\n{text}");
+    assert!(text.contains("lens host › project  condensed"), "{text}");
+    assert!(
+        text.contains("pi +1"),
+        "the lead agent and the rest:\n{text}"
+    );
+    assert!(text.contains("z full"), "{text}");
+}
+
+#[test]
+fn z_toggles_full_and_condensed_and_can_be_rebound() {
+    let mut n = nav();
+    assert!(!n.dense(), "starts full (decision 42)");
+    n.key(Key::Char('z'));
+    assert!(n.dense());
+    n.key(Key::Char('z'));
+    assert!(!n.dense());
+    let mut cfg = KeysConfig::default();
+    cfg.nav.insert("n".into(), "nav:toggle".into());
+    cfg.nav.insert("z".into(), "none".into());
+    let mut n = nav().with_keys(NavKeys::from_config(&cfg).expect("keys"));
+    n.key(Key::Char('z'));
+    assert!(!n.dense(), "z unbound");
+    n.key(Key::Char('n'));
+    assert!(n.dense());
+    // The prefix, a sequence or an unknown action is refused.
+    for (k, a) in [("C-b", "nav:toggle"), ("g g", "nav:top"), ("x", "nav:nope")] {
+        let mut cfg = KeysConfig::default();
+        cfg.nav.insert(k.into(), a.into());
+        assert!(NavKeys::from_config(&cfg).is_err(), "{k}: {a}");
+    }
+}
+
+#[test]
+fn a_blocked_card_shows_its_choices_and_folds_when_its_pane_has_focus() {
+    let mut n = nav();
+    let text = screen(&mut n, 34, 40);
+    assert!(text.contains("Allow Bash: rm -rf dist/?"), "{text}");
+    assert!(text.contains("1 Yes  2 Always  3 No"), "{text}");
+    assert!(text.contains("Which ADR number for"), "{text}");
+    assert!(text.contains("r reply"), "{text}");
+    n.set_focus(Some(id(REFACTOR_PANE)));
+    let text = screen(&mut n, 34, 40);
+    assert!(text.contains("answering in the pane →"), "{text}");
+    assert!(!text.contains("Allow Bash"), "{text}");
+    assert!(text.contains("◀ here"), "{text}");
+}
+
+#[test]
+fn a_done_unseen_agent_shows_its_last_lines_and_a_seen_one_does_not() {
+    let mut n = nav();
+    assert_eq!(n.wants_last(), vec![(id(DOCS_AGENT), id("pane:host-a:%3"))]);
+    let screen_text = [
+        "Synced the API docs",
+        "✓ 14 endpoints, 3 changed",
+        "✓ examples regenerated",
+        "",
+        "Wrote docs/api.md (212 lines)",
+        "",
+        "> ",
+    ]
+    .map(str::to_owned);
+    n.set_last(&id(DOCS_AGENT), last_lines(&screen_text, 3));
+    let text = screen(&mut n, 34, 40);
+    assert!(text.contains("│ ✓ 14 endpoints, 3 chan…"), "{text}");
+    assert!(text.contains("│ Wrote docs/api.md (212…"), "{text}");
+    let mut d = data();
+    d.viewed.insert(id(DOCS_AGENT));
+    n.set_data(d);
+    assert!(n.wants_last().is_empty());
+    assert_eq!(n.model().need_you, 2);
+    assert!(!screen(&mut n, 34, 40).contains("Wrote docs"));
+}
+
+#[test]
+fn cached_rows_show_their_age_loading_and_down_hosts_say_so() {
+    let mut n = nav();
+    let text = screen(&mut n, 34, 40);
+    assert!(text.contains("HOST-C               ⋯ loading"), "{text}");
+    assert!(text.contains("HOST-D                  ✗ down"), "{text}");
+    assert!(text.contains("· api-ios-build     cached 2h"), "{text}");
+    let down = n
+        .model()
+        .groups
+        .iter()
+        .flat_map(|g| &g.blocks)
+        .find(|b| b.name == "api-ios-build")
+        .expect("cached");
+    assert!(down.cached());
+    assert_eq!(down.shown_state(), Some(State::Quiet));
+    // A cached agent is never typed into.
+    let mut n = nav();
+    n.cursor = Some(LineKey::Block(id("session:host-c:tmux/api-gateway-tests")));
+    n.key(Key::Char('r'));
+    assert!(n.input().is_none());
+    assert!(n.status().is_some_and(|s| s.contains("not reachable")));
+}
+
+#[test]
+fn the_mode_line_and_count_show_at_every_height_and_width() {
+    for h in 1..=8_u16 {
+        for w in [20_u16, 24, 28, 34, 50, 80] {
+            let mut n = nav();
+            let text = screen(&mut n, w, h);
+            assert!(text.contains("NOR"), "{w}x{h}:\n{text}");
+            assert!(text.contains("? 3"), "{w}x{h}:\n{text}");
+        }
+    }
+    // Typing: INS and esc cancel at every width down to 28.
+    for w in [28_usize, 34, 50, 80] {
+        let mut n = nav();
+        n.key(Key::Char('/'));
+        let l = mode_line(&n, w - 4).text(w - 4);
+        assert!(
+            l.contains("INS") && l.contains("esc cancel") && l.contains("? 3"),
+            "{w}: {l}"
+        );
+    }
+    let mut n = nav();
+    n.key(Key::Char('/'));
+    let l = mode_line(&n, 16).text(16);
+    assert!(l.contains("INS") && l.contains("esc"), "{l}");
+}
+
+#[test]
+fn the_lens_picker_lists_config_lenses_and_picks_by_key_or_enter() {
+    let mut review = Lens::builtins().remove(1);
+    review.name = "review".into();
+    review.key = Some('6');
+    let lenses = Lenses::resolve(&[review], &[]).expect("lenses");
+    let mut n = Nav::new(lenses, "host-project", FAKE_NOW);
+    n.set_data(data());
+    n.key(Key::Char('L'));
+    assert_eq!(n.overlay(), Some(Overlay::Lenses(0)));
+    let text = screen(&mut n, 34, 30);
+    assert!(text.contains("LENSES · L or :lens"), "{text}");
+    assert!(text.contains("from config: review"), "{text}");
+    assert!(text.contains("1-6 pick  ⏎ apply  esc close"), "{text}");
+    n.key(Key::Char('2'));
+    assert_eq!(n.lens().name, "status-agent");
+    assert!(n.overlay().is_none());
+    // `:lens` opens it; `:lens name` applies.
+    for k in ":lens".chars() {
+        n.key(Key::Char(k));
+    }
+    n.key(Key::Enter);
+    assert!(matches!(n.overlay(), Some(Overlay::Lenses(_))));
+    n.key(Key::Esc);
+    for k in ":lens review".chars() {
+        n.key(Key::Char(k));
+    }
+    n.key(Key::Enter);
+    assert_eq!(n.lens().name, "review");
+    for k in ":lens nope".chars() {
+        n.key(Key::Char(k));
+    }
+    n.key(Key::Enter);
+    assert!(n.status().is_some_and(|s| s.contains("unknown lens")));
+}
+
+#[test]
+fn clicks_and_the_wheel_never_reach_the_rows_behind_an_open_overlay() {
+    let mut n = nav();
+    screen(&mut n, 34, 40);
+    let before = n.cursor().cloned();
+    n.key(Key::Char('L'));
+    screen(&mut n, 34, 40);
+    // Row 6 is a block's row when the picker is shut; with it open, a lens or nothing.
+    for y in 2..30 {
+        let out = n.click(10, y, true);
+        assert!(!matches!(out, NavOutcome::Run(_)), "row {y} reached behind");
+        if n.overlay().is_none() {
+            break;
+        }
+    }
+    let mut n = nav();
+    screen(&mut n, 34, 40);
+    n.key(Key::Char('?'));
+    n.wheel(true);
+    n.wheel(true);
+    assert_eq!(
+        n.cursor().cloned(),
+        before,
+        "the wheel stays in the overlay"
+    );
+    assert_eq!(n.click(4, 5, true), NavOutcome::Continue);
+}
+
+#[test]
+fn slash_filters_the_blocks_and_esc_clears_the_filter() {
+    let mut n = nav();
+    n.key(Key::Char('/'));
+    for c in "clip".chars() {
+        n.key(Key::Char(c));
+    }
+    let text = screen(&mut n, 34, 30);
+    assert!(
+        text.contains("clipborg") && !text.contains("vault-db"),
+        "{text}"
+    );
+    assert!(text.contains("/ clip"), "{text}");
+    assert!(text.contains("INS"), "{text}");
+    n.key(Key::Enter);
+    assert_eq!(n.filter(), "clip");
+    assert!(screen(&mut n, 34, 30).contains("NOR"));
+    n.key(Key::Esc);
+    assert_eq!(n.filter(), "");
+    assert!(screen(&mut n, 34, 30).contains("vault-db"));
+}
+
+#[test]
+fn enter_jumps_to_the_agents_pane() {
+    let mut n = nav();
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    match n.key(Key::Enter) {
+        NavOutcome::Run(NavRequest::Jump(t)) => assert_eq!(t.id, id(REFACTOR_PANE)),
+        other => panic!("{other:?}"),
+    }
+    // A pane with no agent jumps to that pane.
+    n.cursor = Some(LineKey::Pane(
+        id("session:host-a:tmux/dotfiles"),
+        id("pane:host-a:%4"),
+    ));
+    n.folds.insert(id("session:host-a:tmux/dotfiles"), true);
+    match n.key(Key::Enter) {
+        NavOutcome::Run(NavRequest::Jump(t)) => assert_eq!(t.id, id("pane:host-a:%4")),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn r_sends_nothing_until_enter_and_esc_cancels() {
+    let mut n = nav();
+    on_agent(&mut n, VOL, VOL_AGENT);
+    assert_eq!(n.key(Key::Char('r')), NavOutcome::Continue);
+    for c in "ADR 12".chars() {
+        assert_eq!(
+            n.key(Key::Char(c)),
+            NavOutcome::Continue,
+            "nothing sent while typing"
+        );
+    }
+    let text = screen(&mut n, 34, 30);
+    assert!(text.contains("reply claude › ADR 12"), "{text}");
+    assert!(text.contains("esc cancel"), "{text}");
+    match n.key(Key::Enter) {
+        NavOutcome::Run(NavRequest::Send { target, text, .. }) => {
+            assert_eq!(target.id, id("pane:host-a:%10"));
+            assert_eq!(text, "ADR 12");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(n.input().is_none());
+    // Esc cancels, and an empty reply sends nothing.
+    n.key(Key::Char('r'));
+    n.key(Key::Char('x'));
+    assert_eq!(n.key(Key::Esc), NavOutcome::Continue);
+    assert!(n.input().is_none());
+    n.key(Key::Char('r'));
+    assert_eq!(n.key(Key::Enter), NavOutcome::Continue);
+    // A long reply keeps its end in view.
+    n.key(Key::Char('r'));
+    for _ in 0..60 {
+        n.key(Key::Char('a'));
+    }
+    n.key(Key::Char('Z'));
+    let text = screen(&mut n, 34, 30);
+    assert!(text.contains("aaZ"), "{text}");
+}
+
+#[test]
+fn a_choice_digit_answers_and_always_needs_a_second_press() {
+    let mut n = nav();
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    match n.key(Key::Char('1')) {
+        NavOutcome::Run(NavRequest::Send { target, text, .. }) => {
+            assert_eq!(target.id, id(REFACTOR_PANE));
+            assert_eq!(text, "1");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        n.key(Key::Char('2')),
+        NavOutcome::Continue,
+        "always: armed only"
+    );
+    assert!(screen(&mut n, 34, 40).contains("2 again"));
+    assert!(matches!(
+        n.key(Key::Char('2')),
+        NavOutcome::Run(NavRequest::Send { .. })
+    ));
+    // Another key disarms.
+    n.key(Key::Char('2'));
+    n.key(Key::Char('j'));
+    assert!(n.armed().is_none());
+    // A question has no digits; condensed has no cards.
+    on_agent(&mut n, VOL, VOL_AGENT);
+    assert_eq!(n.key(Key::Char('1')), NavOutcome::Continue);
+}
+
+#[test]
+fn a_password_prompt_is_answered_in_the_pane_only() {
+    assert_eq!(card(Some("sudo: password for user")).kind, CardKind::Secret);
+    let mut d = data();
+    let item = d
+        .graph
+        .items()
+        .find(|i| i.id == id(VOL_AGENT))
+        .cloned()
+        .expect("agent");
+    let mut item = item;
+    if let tde_core::Detail::Agent { message, .. } = &mut item.detail {
+        *message = Some("sudo: password for user".into());
+    }
+    let mut items: Vec<_> = d
+        .graph
+        .items()
+        .filter(|i| i.id != item.id)
+        .cloned()
+        .collect();
+    items.push(item);
+    d.graph = Graph::build(items).expect("graph");
+    let mut n = nav();
+    n.set_data(d);
+    on_agent(&mut n, VOL, VOL_AGENT);
+    n.key(Key::Char('r'));
+    assert!(n.input().is_none(), "never typed by tde");
+}
+
+#[test]
+fn cards_take_their_kind_from_the_status_message() {
+    let c = card(Some("approval: Bash: rm -rf dist/"));
+    assert_eq!(c.kind, CardKind::Approval);
+    assert_eq!(c.question, "Allow Bash: rm -rf dist/?");
+    assert_eq!(c.choices.iter().map(|c| c.key).collect::<String>(), "123");
+    assert!(c.choices[1].persists);
+    let c = card(Some("clarify: Which ADR?"));
+    assert_eq!(
+        (c.kind, c.question.as_str()),
+        (CardKind::Question, "Which ADR?")
+    );
+    assert!(c.choices.is_empty());
+    assert_eq!(card(Some("Bash command: ls")).question, "Bash command: ls");
+    assert_eq!(card(None).question, "Waiting on you");
+    assert_eq!(card(Some("auth")).kind, CardKind::Secret);
+}
+
+#[test]
+fn last_lines_drop_prompts_rules_and_blank_lines() {
+    let s = ["one", "", "two", "───────", "│ > │", "three", "❯", "  "].map(str::to_owned);
+    assert_eq!(last_lines(&s, 3), ["one", "two", "three"]);
+    assert_eq!(last_lines(&s, 2), ["two", "three"]);
+    assert!(last_lines(&[], 3).is_empty());
+}
+
+#[test]
+fn phone_rows_are_two_line_tap_targets_and_clicks_match_them() {
+    let mut n = nav().with_phone(true);
+    let text = screen(&mut n, 50, 60);
+    assert!(text.starts_with("╭─ tde ─"), "{text}");
+    assert!(text.contains("? 3 need you"), "{text}");
+    // Each block head has a second line with the same key: both rows hit it.
+    let lines = layout(&n, IconSet::Unicode, 46);
+    let key = LineKey::Block(id(VOL));
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.key.as_ref() == Some(&key))
+            .count(),
+        2
+    );
+    let ys: Vec<usize> = n
+        .hits
+        .iter()
+        .filter(|(.., h)| *h == Hit::Line(key.clone()))
+        .map(|(y, ..)| *y)
+        .collect();
+    assert_eq!(ys.len(), 2, "{:?}", n.hits);
+    assert_eq!(ys[1], ys[0] + 1);
+    // A click on the second line selects, a second click jumps.
+    let y = u16::try_from(ys[1]).expect("row");
+    n.cursor = Some(LineKey::Block(id(REFACTOR)));
+    assert_eq!(n.click(20, y, false), NavOutcome::Continue);
+    assert_eq!(n.cursor(), Some(&key));
+    assert!(matches!(
+        n.click(20, y, false),
+        NavOutcome::Run(NavRequest::Jump(_))
+    ));
+    // Choice buttons are click targets, and a click needs a second one to send.
+    let (cy, x0, _, _) = n
+        .hits
+        .iter()
+        .find(|(.., h)| *h == Hit::Choice(id(REFACTOR_AGENT), '1'))
+        .cloned()
+        .expect("choice button");
+    let (cx, cy) = (u16::try_from(x0).expect("x"), u16::try_from(cy).expect("y"));
+    assert_eq!(
+        n.click(cx, cy, false),
+        NavOutcome::Continue,
+        "armed by the first tap"
+    );
+    screen(&mut n, 50, 60);
+    assert!(matches!(
+        n.click(cx, cy, false),
+        NavOutcome::Run(NavRequest::Send { .. })
+    ));
+}
+
+#[test]
+fn a_fold_glyph_click_folds_the_block() {
+    let mut n = nav();
+    screen(&mut n, 34, 40);
+    let (y, x0, ..) = n
+        .hits
+        .iter()
+        .find(|(.., h)| *h == Hit::Fold(id(VOL)))
+        .cloned()
+        .expect("fold");
+    n.click(
+        u16::try_from(x0).expect("x"),
+        u16::try_from(y).expect("y"),
+        false,
+    );
+    assert!(screen(&mut n, 34, 40).contains("▸ vol"));
+}
+
+#[test]
+fn space_folds_and_unfolds_and_the_cursor_moves_over_rows() {
+    let mut n = nav();
+    screen(&mut n, 34, 40);
+    assert_eq!(n.cursor(), Some(&LineKey::Block(id(VOL))));
+    n.key(Key::Char('j'));
+    assert_eq!(n.cursor(), Some(&LineKey::Agent(id(VOL), id(VOL_AGENT))));
+    n.key(Key::Char(' '));
+    assert_eq!(
+        n.cursor(),
+        Some(&LineKey::Block(id(VOL))),
+        "folding moves to the head"
+    );
+    assert!(screen(&mut n, 34, 40).contains("▸ vol"));
+    n.key(Key::Char(' '));
+    assert!(screen(&mut n, 34, 40).contains("▾ vol"));
+    n.key(Key::Char('G'));
+    assert_eq!(
+        n.cursor(),
+        Some(&LineKey::Block(id("session:host-d:tmux/api-ios-build")))
+    );
+    // A short pane scrolls to keep the cursor in view.
+    let text = screen(&mut n, 34, 12);
+    assert!(text.contains("api-ios-build"), "{text}");
+}
+
+#[test]
+fn a_refresh_keeps_the_cursor_on_its_row() {
+    let mut n = nav();
+    on_agent(&mut n, DOCS, DOCS_AGENT);
+    n.set_data(data());
+    assert_eq!(n.cursor(), Some(&LineKey::Agent(id(DOCS), id(DOCS_AGENT))));
+}
+
+#[test]
+fn sessions_with_no_project_still_show_under_their_host() {
+    // What a multiplexer reports before anything links its sessions to projects:
+    // a host, a session and its pane.
+    use tde_core::{Detail, EntityKind, HostId, Item, Profile};
+    let h = HostId::new("host-a");
+    let host = Item::new(
+        ItemId::new("host:host-a"),
+        "host-a",
+        h.clone(),
+        Profile::Personal,
+        Detail::Host {
+            local: true,
+            profiles: [Profile::Personal].into(),
+        },
+    );
+    let session = Item::new(
+        ItemId::on_host(EntityKind::Session, &h, "tmux/probe"),
+        "probe",
+        h.clone(),
+        Profile::Personal,
+        Detail::Session {
+            mux: "tmux".into(),
+            attached: true,
+            key: None,
+        },
+    );
+    let pane = Item::new(
+        ItemId::on_host(EntityKind::Pane, &h, "tmux/%0"),
+        "%0",
+        h,
+        Profile::Personal,
+        Detail::Pane {
+            cwd: None,
+            command: Some("zsh".into()),
+        },
+    )
+    .child_of(&session.id);
+    let graph = Graph::build(vec![host, session, pane]).expect("graph");
+    let mut n = Nav::new(Lenses::default(), "host-project", 0);
+    n.set_data(NavData {
+        graph,
+        ..NavData::default()
+    });
+    assert_eq!(n.model().groups.len(), 1, "{:?}", n.model());
+    assert_eq!(n.model().groups[0].label, "HOST-A");
+    assert_eq!(n.model().groups[0].blocks[0].name, "probe");
+    n.set_lens("repo").expect("lens");
+    assert_eq!(n.model().groups[0].label, "NO PROJECT");
+}
+
+#[test]
+fn c_c_closes_from_a_line_being_typed_and_from_an_overlay() {
+    let mut n = nav();
+    n.key(Key::Char('/'));
+    n.key(Key::Char('a'));
+    assert_eq!(n.key(Key::Ctrl('c')), NavOutcome::Quit);
+    let mut n = nav();
+    on_agent(&mut n, VOL, VOL_AGENT);
+    n.key(Key::Char('r'));
+    n.key(Key::Char('x'));
+    assert_eq!(n.key(Key::Ctrl('c')), NavOutcome::Quit, "and sends nothing");
+    let mut n = nav();
+    n.key(Key::Char('L'));
+    assert_eq!(n.key(Key::Ctrl('c')), NavOutcome::Quit);
+}

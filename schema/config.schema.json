@@ -578,6 +578,23 @@
           },
           "type": "array"
         },
+        "nav": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The nav's keys added over its defaults: one key to a `nav:` action, for\nexample `n: nav:toggle`, or `none` to unbind it. Run `tde keys` for the names.",
+          "type": "object"
+        },
+        "nav_toggle": {
+          "default": [
+            "a n"
+          ],
+          "description": "Keys after the prefix that show or hide the nav, for `tde keys export`\n(decision 42). Default `a n`: the prefix, then `a`, then `n`. One or two keys;\nempty prints no nav lines.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "normal": {
           "additionalProperties": {
             "type": "string"
@@ -1487,6 +1504,9 @@
         "launch": [
           "C-s",
           "S"
+        ],
+        "nav_toggle": [
+          "a n"
         ],
         "normal": {},
         "prefix": "C-b",

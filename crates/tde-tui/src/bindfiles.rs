@@ -685,6 +685,55 @@ pub fn export_rex_jump(prefix: &[Key], jump: &[Vec<Key>]) -> String {
     out
 }
 
+/// The `.tmux.conf` lines that show or hide the nav on `prefix <keys>` (decision
+/// 42): one key binds it in the prefix table; two keys bind the first to a
+/// `tde-nav` table and the second in it. They run `tde nav --toggle` for the client
+/// that pressed the key. Empty `keys` prints nothing.
+pub fn export_tmux_nav(keys: &[Key]) -> Result<String, KeyError> {
+    let run = "run-shell -b \"tde nav --toggle --client '#{client_name}'\"";
+    let mut out = String::new();
+    match keys {
+        [] => {}
+        [one] => {
+            let _ = writeln!(
+                out,
+                "# tde nav: prefix {} shows or hides the nav (`tde nav --toggle`).",
+                format_keys(keys)
+            );
+            let _ = writeln!(out, "bind-key {} {run}", tmux_key_arg(*one));
+        }
+        [first, second] => {
+            let _ = writeln!(
+                out,
+                "# tde nav: prefix {} shows or hides the nav (`tde nav --toggle`).",
+                format_keys(keys)
+            );
+            let _ = writeln!(
+                out,
+                "bind-key {} switch-client -T tde-nav",
+                tmux_key_arg(*first)
+            );
+            let _ = writeln!(out, "bind-key -T tde-nav {} {run}", tmux_key_arg(*second));
+        }
+        _ => return Err(KeyError::Sequence(format_keys(keys))),
+    }
+    Ok(out)
+}
+
+/// The `keys.lua` line that shows or hides the nav on `prefix <keys>`: the action
+/// `tde_nav` runs `tde nav --toggle`; dotfiles defines it beside `tde_portal`.
+pub fn export_rex_nav(prefix: &[Key], keys: &[Key]) -> String {
+    if keys.is_empty() {
+        return String::new();
+    }
+    let mut seq: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
+    seq.extend(keys.iter().map(|k| to_rex(*k)));
+    format!(
+        "rex.bind(\"{}\", \"tde_nav\") -- tde nav --toggle\n",
+        seq.join(">")
+    )
+}
+
 /// The collisions as `tde keys --check` prints them: one line per tde key and
 /// multiplexer binding, naming every context the key is bound in.
 pub fn describe(found: &[Collision<'_>], file: &str) -> Vec<String> {
@@ -958,5 +1007,27 @@ mod jump_tests {
         assert_eq!(tmux_key_arg(Key::Char('"')), "'\"'");
         assert_eq!(tmux_key_arg(Key::Char('#')), "\"#\"");
         assert_eq!(tmux_key_arg(Key::Char('j')), "j");
+    }
+
+    #[test]
+    fn the_nav_toggle_exports_as_a_key_table_for_two_keys() {
+        let keys = parse_keys("a n").expect("keys");
+        let t = export_tmux_nav(&keys).expect("tmux");
+        assert!(t.contains("bind-key a switch-client -T tde-nav\n"), "{t}");
+        assert!(
+            t.contains(
+                "bind-key -T tde-nav n run-shell -b \"tde nav --toggle --client '#{client_name}'\""
+            ),
+            "{t}"
+        );
+        let one = export_tmux_nav(&parse_keys("N").expect("key")).expect("tmux");
+        assert!(one.contains("bind-key N run-shell"), "{one}");
+        assert!(export_tmux_nav(&parse_keys("a b c").expect("keys")).is_err());
+        assert_eq!(export_tmux_nav(&[]).expect("none"), "");
+        let r = export_rex_nav(&parse_keys("C-b").expect("prefix"), &keys);
+        assert_eq!(
+            r,
+            "rex.bind(\"ctrl+b>a>n\", \"tde_nav\") -- tde nav --toggle\n"
+        );
     }
 }

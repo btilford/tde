@@ -589,6 +589,234 @@ pub fn terminal_cols() -> Option<u16> {
     ratatui::crossterm::terminal::size().ok().map(|(c, _)| c)
 }
 
+/// How often the nav reads a fresh snapshot.
+const NAV_RELOAD: Duration = Duration::from_secs(5);
+/// How often it asks where focus is.
+const NAV_FOCUS: Duration = Duration::from_millis(500);
+/// How long a snapshot or focus read may take before the nav says it is slow.
+const NAV_DEADLINE: Duration = Duration::from_secs(5);
+
+/// The nav and its workers: snapshots, focus and pane screens are all read on
+/// worker threads with a deadline ([`crate::worker::Fetch`], [`PreviewState`]), so a
+/// key is answered at once whatever a host or multiplexer is doing.
+pub struct NavDriver {
+    nav: crate::nav::Nav,
+    snap: crate::worker::Fetch<Result<crate::nav::NavData, String>>,
+    focus: crate::worker::Fetch<Result<Option<ItemId>, String>>,
+    screens: crate::preview::PreviewState,
+    source: std::sync::Arc<dyn crate::nav::NavSource>,
+    snapped: Option<Instant>,
+    focused: Option<Instant>,
+    /// `--fake`: a jump moves the (made-up) focus, so the card folds as it would.
+    fake: bool,
+    problem: Option<String>,
+}
+
+impl std::fmt::Debug for NavDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NavDriver")
+            .field("snap", &self.snap)
+            .field("focus", &self.focus)
+            .finish_non_exhaustive()
+    }
+}
+
+impl NavDriver {
+    /// A driver for `nav`, reading from `source` and pane screens from `screens`.
+    pub fn new(
+        nav: crate::nav::Nav,
+        source: std::sync::Arc<dyn crate::nav::NavSource>,
+        screens: crate::preview::PreviewState,
+        fake: bool,
+    ) -> Self {
+        Self::with_deadline(nav, source, screens, fake, NAV_DEADLINE)
+    }
+
+    /// [`NavDriver::new`] with its own deadline, for tests.
+    pub fn with_deadline(
+        nav: crate::nav::Nav,
+        source: std::sync::Arc<dyn crate::nav::NavSource>,
+        screens: crate::preview::PreviewState,
+        fake: bool,
+        deadline: Duration,
+    ) -> Self {
+        let s = std::sync::Arc::clone(&source);
+        let snap = crate::worker::Fetch::new(move || s.snapshot(), deadline);
+        let s = std::sync::Arc::clone(&source);
+        let focus = crate::worker::Fetch::new(move || s.focus(), deadline);
+        Self {
+            nav,
+            snap,
+            focus,
+            screens,
+            source,
+            snapped: None,
+            focused: None,
+            fake,
+            problem: None,
+        }
+    }
+
+    /// The nav.
+    pub const fn nav(&self) -> &crate::nav::Nav {
+        &self.nav
+    }
+
+    /// The nav, to draw it.
+    pub const fn nav_mut(&mut self) -> &mut crate::nav::Nav {
+        &mut self.nav
+    }
+
+    /// Take in what the workers answered and start the reads that are due. Never
+    /// waits on a read.
+    pub fn pump(&mut self) {
+        self.nav.set_now(self.source.now());
+        if let Some(r) = self.snap.poll() {
+            match r {
+                Ok(d) => {
+                    self.problem = d.problem.clone();
+                    self.nav.set_data(d);
+                    self.screens.invalidate();
+                }
+                Err(e) => self.problem = Some(e),
+            }
+        }
+        if let Some(Ok(Some(f))) = self.focus.poll() {
+            self.nav.set_focus(Some(f));
+        }
+        if self.snapped.is_none_or(|t| t.elapsed() >= NAV_RELOAD) && self.snap.start() {
+            self.snapped = Some(Instant::now());
+        }
+        if self.focused.is_none_or(|t| t.elapsed() >= NAV_FOCUS) && self.focus.start() {
+            self.focused = Some(Instant::now());
+        }
+        let slow = self.snap.stalled().then(|| {
+            if self.nav.loading() {
+                "⋯ still reading the hosts".to_owned()
+            } else {
+                "⋯ snapshot is slow: showing the last one".to_owned()
+            }
+        });
+        // A status of the user's own (a send) stays until the next key.
+        if self.nav.status().is_none() || slow.is_some() {
+            self.nav.set_status(slow.or_else(|| self.problem.clone()));
+        }
+        self.screens.tick();
+        for (agent, pane) in self.nav.wants_last() {
+            use crate::preview::{Preview, Shown, Want};
+            let lines = match self.screens.get(&Want::Screen(pane)) {
+                Some(Preview::Ready(Shown::Lines(l)) | Preview::Stale(Shown::Lines(l))) => {
+                    let text: Vec<String> = l
+                        .iter()
+                        .map(|spans| spans.iter().map(|s| s.content.as_ref()).collect())
+                        .collect();
+                    Some(crate::nav::last_lines(&text, 3))
+                }
+                Some(Preview::Ready(_) | Preview::Stale(_) | Preview::TimedOut) => Some(Vec::new()),
+                Some(Preview::Loading) | None => None,
+            };
+            if let Some(l) = lines {
+                self.nav.set_last(&agent, l);
+            }
+        }
+    }
+
+    /// How long the loop may wait for an event: soon while a read is out.
+    pub fn wait(&self) -> Duration {
+        if self.snap.busy() || self.focus.busy() || self.screens.busy() {
+            Duration::from_millis(60)
+        } else {
+            Duration::from_millis(250)
+        }
+    }
+
+    /// Carry out `req` through `mux` and tell the nav how it went.
+    pub fn run(&mut self, req: &crate::nav::NavRequest, mux: &mut dyn MuxActions) {
+        use crate::nav::NavRequest;
+        let result = match req {
+            NavRequest::Jump(t) => mux.switch(t).map_err(|e| format!("jump {}: {e}", t.name)),
+            NavRequest::Send { target, text, .. } => mux
+                .send(target, text)
+                .map_err(|e| format!("send to {}: {e}", target.name)),
+        };
+        if self.fake
+            && result.is_ok()
+            && let NavRequest::Jump(t) = req
+        {
+            self.nav.set_focus(Some(t.id.clone()));
+        }
+        // Look again soon: a jump moves focus, an answer unblocks an agent.
+        self.focused = None;
+        self.nav.finish(req, result);
+    }
+}
+
+/// Run the nav full screen until it closes.
+pub fn run_nav(
+    mut driver: NavDriver,
+    look: &Look,
+    mux: &mut dyn MuxActions,
+    opts: Options,
+) -> io::Result<()> {
+    use crate::nav::NavOutcome;
+    let mut terminal = start(opts.mouse)?;
+    let mut active = logos(look);
+    let logo_look = active.look.take();
+    let look = logo_look.as_ref().unwrap_or(look);
+    let mut last_click: Option<(u16, u16, Instant)> = None;
+    let result = (|| -> io::Result<()> {
+        loop {
+            driver.pump();
+            terminal.draw(|f| {
+                let area = f.area();
+                if let Some((x, y)) =
+                    crate::nav_view::render_nav(driver.nav_mut(), look, area, f.buffer_mut())
+                {
+                    f.set_cursor_position(Position::new(x, y));
+                }
+            })?;
+            if !event::poll(driver.wait())? {
+                continue;
+            }
+            let ev = event::read()?;
+            active
+                .uploads
+                .on_event(&ev, Instant::now(), &mut io::stdout())?;
+            let outcome = match ev {
+                Event::Key(k) if late_key(&mut active.late, &k) => NavOutcome::Continue,
+                Event::Key(k) if k.kind == KeyEventKind::Press => driver.nav_mut().key(decode(k)),
+                Event::Mouse(m) if opts.mouse => match m.kind {
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        let now = Instant::now();
+                        let double = last_click.is_some_and(|(x, y, at)| {
+                            x == m.column && y == m.row && now.duration_since(at) < DOUBLE_CLICK
+                        });
+                        last_click = (!double).then_some((m.column, m.row, now));
+                        driver.nav_mut().click(m.column, m.row, double)
+                    }
+                    MouseEventKind::ScrollDown => {
+                        driver.nav_mut().wheel(true);
+                        NavOutcome::Continue
+                    }
+                    MouseEventKind::ScrollUp => {
+                        driver.nav_mut().wheel(false);
+                        NavOutcome::Continue
+                    }
+                    _ => NavOutcome::Continue,
+                },
+                _ => NavOutcome::Continue,
+            };
+            match outcome {
+                NavOutcome::Continue => {}
+                NavOutcome::Quit => return Ok(()),
+                NavOutcome::Run(req) => driver.run(&req, mux),
+            }
+        }
+    })();
+    stop(opts.mouse)?;
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -713,5 +941,135 @@ mod tests {
         let d = carry_out(&Request::OpenProject(project), &mut mux, opts);
         assert!(d.close && d.result.is_ok());
         assert_eq!(mux.calls, vec!["switch api"]);
+    }
+
+    /// A source whose reads hang until the test lets them go: a wedged host.
+    struct Hung {
+        gate: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        reads: std::sync::atomic::AtomicU32,
+    }
+
+    impl crate::nav::NavSource for Hung {
+        fn snapshot(&self) -> Result<crate::nav::NavData, String> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = self.gate.lock().map(|g| g.recv());
+            Err("gone".into())
+        }
+        fn focus(&self) -> Result<Option<ItemId>, String> {
+            let _ = self.gate.lock().map(|g| g.recv());
+            Ok(None)
+        }
+        fn now(&self) -> i64 {
+            0
+        }
+    }
+
+    #[test]
+    fn a_stalled_source_never_holds_up_a_key() {
+        use crate::nav::{Nav, NavOutcome};
+        let (tx, rx) = std::sync::mpsc::channel();
+        let source = std::sync::Arc::new(Hung {
+            gate: std::sync::Mutex::new(rx),
+            reads: std::sync::atomic::AtomicU32::new(0),
+        });
+        let nav = Nav::new(tde_core::Lenses::default(), "host-project", 0);
+        let mut d = NavDriver::with_deadline(
+            nav,
+            source.clone(),
+            crate::preview::PreviewState::default(),
+            false,
+            Duration::from_millis(30),
+        );
+        let t = Instant::now();
+        d.pump();
+        // Keys are answered while the snapshot hangs.
+        assert_eq!(d.nav_mut().key(Key::Char('z')), NavOutcome::Continue);
+        assert!(d.nav().dense());
+        assert_eq!(d.nav_mut().key(Key::Char('/')), NavOutcome::Continue);
+        d.nav_mut().key(Key::Char('a'));
+        assert_eq!(d.nav().filter(), "a");
+        assert!(
+            t.elapsed() < Duration::from_millis(200),
+            "{:?}",
+            t.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        d.pump();
+        d.pump();
+        assert!(
+            d.nav()
+                .status()
+                .is_some_and(|s| s.contains("still reading")),
+            "{:?}",
+            d.nav().status()
+        );
+        assert!(d.nav().loading());
+        assert_eq!(
+            source.reads.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "one hung read, never a second"
+        );
+        // The frame still draws, mode line and all.
+        let area = ratatui::layout::Rect::new(0, 0, 34, 10);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        crate::nav_view::render_nav(
+            d.nav_mut(),
+            &Look::new(tde_core::Theme::default(), tde_core::IconSet::Unicode),
+            area,
+            &mut buf,
+        );
+        let text: String = (0..10)
+            .flat_map(|y| (0..34).map(move |x| (x, y)))
+            .map(|(x, y)| buf[(x, y)].symbol().to_owned())
+            .collect();
+        assert!(text.contains("INS"), "{text}");
+        drop(tx);
+    }
+
+    #[test]
+    fn a_jump_and_a_reply_go_through_the_mux() {
+        use crate::nav::{Nav, NavRequest};
+        struct Empty;
+        impl crate::nav::NavSource for Empty {
+            fn snapshot(&self) -> Result<crate::nav::NavData, String> {
+                Ok(crate::nav::NavData::default())
+            }
+            fn now(&self) -> i64 {
+                0
+            }
+        }
+        let nav = Nav::new(tde_core::Lenses::default(), "host-project", 0);
+        let mut d = NavDriver::new(
+            nav,
+            std::sync::Arc::new(Empty),
+            crate::preview::PreviewState::default(),
+            true,
+        );
+        let mut mux = RecordingMux::sample();
+        let pane = Target {
+            id: ItemId::new("pane:host-a:%1"),
+            name: "claude in api".into(),
+            path: None,
+        };
+        d.run(&NavRequest::Jump(pane.clone()), &mut mux);
+        assert_eq!(
+            d.nav().focus(),
+            Some(&pane.id),
+            "--fake moves its made-up focus"
+        );
+        assert_eq!(d.nav().status(), Some("jumped to claude in api"));
+        d.run(
+            &NavRequest::Send {
+                target: pane,
+                text: "go on".into(),
+                what: "claude in api".into(),
+            },
+            &mut mux,
+        );
+        assert_eq!(d.nav().status(), Some("sent to claude in api"));
+        assert_eq!(
+            mux.calls,
+            ["switch claude in api", "send claude in api go on"]
+        );
     }
 }
