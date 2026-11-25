@@ -31,35 +31,49 @@ pub enum Agent {
 
 #[derive(Debug, Args)]
 pub struct SetupArgs {
-    /// The agent to set up.
+    /// The agent to set up. Without one, this is the first-install step: it writes the
+    /// documented default config when there is none (`tde config init`) and leaves an
+    /// existing one alone.
     #[arg(value_enum)]
-    agent: Agent,
+    agent: Option<Agent>,
     /// Report what is installed; change nothing.
-    #[arg(long, conflicts_with = "uninstall")]
+    #[arg(long, conflicts_with = "uninstall", requires = "agent")]
     status: bool,
     /// Remove tde's hooks, and only tde's.
-    #[arg(long)]
+    #[arg(long, requires = "agent")]
     uninstall: bool,
-    /// The home directory whose configs to edit, instead of yours.
+    /// The home directory whose configs to edit, instead of yours. With no agent it
+    /// also places the config at `<DIR>/.config/tde/config.yaml`, ignoring `--config`.
     #[arg(long, value_name = "DIR")]
     home: Option<PathBuf>,
     /// The tde command the hooks run. Claude runs hooks in your shell, so `tde` on
     /// PATH is the default there; Hermes runs them from its gateway service, whose
     /// PATH may differ, so this binary's full path is the default for Hermes.
-    #[arg(long, value_name = "CMD")]
+    #[arg(long, value_name = "CMD", requires = "agent")]
     bin: Option<String>,
 }
 
-pub fn run(args: &SetupArgs) -> Result<ExitCode> {
+/// `config` is the global `--config` / `TDE_CONFIG`, used only by the no-agent form.
+pub fn run(args: &SetupArgs, config: Option<&Path>) -> Result<ExitCode> {
     let home = match &args.home {
         Some(h) => h.clone(),
         None => dirs::home_dir().context("cannot determine the home directory")?,
     };
     match args.agent {
-        Agent::Claude => run_claude(args, &home),
-        Agent::Hermes => run_hermes(args, &home),
-        Agent::Opencode => run_plugin(args, &home, plugin::OPENCODE),
-        Agent::Pi => run_plugin(args, &home, plugin::PI),
+        None => {
+            // `--home` names a scratch home and wins over `--config` and `TDE_CONFIG`:
+            // its config lives under it, so nothing outside it is touched.
+            let path = match (&args.home, config) {
+                (Some(h), _) => h.join(".config").join("tde").join("config.yaml"),
+                (None, Some(p)) => p.to_owned(),
+                (None, None) => tde_core::Config::default_path()?,
+            };
+            crate::config_init::first_install(&path)
+        }
+        Some(Agent::Claude) => run_claude(args, &home),
+        Some(Agent::Hermes) => run_hermes(args, &home),
+        Some(Agent::Opencode) => run_plugin(args, &home, plugin::OPENCODE),
+        Some(Agent::Pi) => run_plugin(args, &home, plugin::PI),
     }
 }
 
@@ -119,7 +133,7 @@ fn write_if_changed(path: &Path, old: Option<&str>, text: &str) -> Result<bool> 
 
 /// Where a symlink chain ends, followed with `read_link` (a relative target is
 /// relative to its link's directory), so a dangling link still names its target.
-fn link_target(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn link_target(path: &Path) -> io::Result<PathBuf> {
     let mut p = path.to_owned();
     // The same bound as the kernel's ELOOP.
     for _ in 0..40 {
@@ -135,7 +149,7 @@ fn link_target(path: &Path) -> io::Result<PathBuf> {
     Err(io::Error::other("too many levels of symbolic links"))
 }
 
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut s: OsString = path.as_os_str().to_owned();
     s.push(suffix);
     PathBuf::from(s)
@@ -155,7 +169,11 @@ fn backup_path(path: &Path) -> PathBuf {
 
 /// Create `path` (it must not exist) holding `text`, with `perms` (else owner-only)
 /// from the moment it exists.
-fn write_new(path: &Path, text: &str, perms: Option<&fs::Permissions>) -> io::Result<()> {
+pub(crate) fn write_new(
+    path: &Path,
+    text: &str,
+    perms: Option<&fs::Permissions>,
+) -> io::Result<()> {
     use std::io::Write as _;
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
@@ -379,7 +397,7 @@ const fn exit(ok: bool) -> ExitCode {
 }
 
 /// `path` for messages, with the home directory shown as `~`.
-fn shown(path: &Path) -> String {
+pub(crate) fn shown(path: &Path) -> String {
     match dirs::home_dir().and_then(|h| path.strip_prefix(h).ok().map(Path::to_owned)) {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),

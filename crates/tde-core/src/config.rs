@@ -4,7 +4,8 @@
 //! `tde config schema`). The loader is strict and typed: unknown keys and duplicate
 //! keys are errors, booleans are YAML 1.2 only (`no` is not `false`), numbers are not
 //! octal, and every error names the line and column. A missing file means the
-//! defaults. tde reads this file and never writes it.
+//! defaults. tde reads this file; only `tde config init` writes it (see
+//! [`crate::config_example`]).
 
 use std::collections::BTreeMap;
 use std::io;
@@ -225,6 +226,10 @@ pub(crate) fn strict_options() -> serde_saphyr::Options {
     options.strict_booleans = true;
     options.legacy_octal_numbers = false;
     options.with_snippet = false;
+    // tde never reads comments. With emission on, the parser buffers them and fails a
+    // file with more than 96 comment lines in a row, which the documented example
+    // (`tde config example`) has under a section that sets nothing.
+    options.emit_comments = false;
     options
 }
 

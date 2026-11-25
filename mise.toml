@@ -7,6 +7,7 @@
 # wearing a security hat.
 #
 #   mise install            install the tools below
+#   mise run install        cargo install tde, then `tde setup` (first-install config)
 #   mise run hooks          install hk git hooks into this clone (fallback only)
 #   mise run lint:secrets   betterleaks over TRACKED content, same as CI
 #   mise run lint:private   private-content gate over the whole tree, same as CI
@@ -18,6 +19,16 @@ betterleaks = "1.8.1" # same version as the CI image digest in .gitlab-ci.yml
 hk = "2.8.0"          # same version hk.pkl amends
 rust = "1.97.1"       # toolchain for the workspace (story tde-workspace-scaffold)
 "aqua:charmbracelet/vhs" = "0.12.1" # screenshots and demo; needs ttyd + ffmpeg on PATH
+
+[tasks.install]
+description = "Install tde, then run `tde setup` (writes the default config if there is none)"
+# `tde setup` with no agent runs `tde config init`, which leaves an existing
+# config.yaml alone, so an update never touches your settings.
+run = """
+set -eu
+cargo install --locked --path crates/tde-cli
+tde setup
+"""
 
 [tasks.hooks]
 description = "Install git hooks (hk) into this clone"

@@ -24,6 +24,7 @@ pub mod actions;
 pub mod agents;
 pub mod bookmarks;
 pub mod config;
+pub mod config_example;
 pub mod daterange;
 pub mod history;
 pub mod history_state;
