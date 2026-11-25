@@ -27,10 +27,11 @@ Sleep 300ms
 # A long command: the question wraps to two rows rather than cut it. "Yes, and allow
 # Bash commands during this session" takes two presses: `Yes, session (2×)`.
 @scene card-long sizes=120,50 args=--fake-set card
-Type "deploy"
-Sleep 300ms
 Escape
 Sleep 300ms
+# Moved to, not searched for: a typed search counts every row in the tabs.
+Type "jjjjjj"
+Sleep 600ms
 Shot portal-card-long
 # A plain yes: checked against a fresh read (a slow host here), then sent.
 Type "1"
@@ -41,11 +42,9 @@ Shot portal-card-sent
 
 # A question: answered with `r`. Its screen ends at the question, with no menu.
 @scene card-question sizes=120 args=--fake-set card
-Type "vol"
-Sleep 300ms
 Escape
 Sleep 300ms
-Type "j"
+Type "jjjjjjj"
 Sleep 600ms
 Shot portal-card-question
 # The reply, in the mode line: nothing is sent until Enter.

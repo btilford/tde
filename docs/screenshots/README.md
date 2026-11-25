@@ -14,11 +14,45 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![portal-card-permission at 120 columns](portal-card-permission-120.png)
 
+**80 columns**
+
+![portal-card-permission at 80 columns](portal-card-permission-80.png)
+
 ## portal-card-press-again
 
 **120 columns**
 
 ![portal-card-press-again at 120 columns](portal-card-press-again-120.png)
+
+## portal-card-long
+
+**120 columns**
+
+![portal-card-long at 120 columns](portal-card-long-120.png)
+
+**50 columns**
+
+![portal-card-long at 50 columns](portal-card-long-50.png)
+
+## portal-card-checking
+
+**120 columns**
+
+![portal-card-checking at 120 columns](portal-card-checking-120.png)
+
+**50 columns**
+
+![portal-card-checking at 50 columns](portal-card-checking-50.png)
+
+## portal-card-sent
+
+**120 columns**
+
+![portal-card-sent at 120 columns](portal-card-sent-120.png)
+
+**50 columns**
+
+![portal-card-sent at 50 columns](portal-card-sent-50.png)
 
 ## portal-card-question
 
