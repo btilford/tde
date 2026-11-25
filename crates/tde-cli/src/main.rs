@@ -281,6 +281,8 @@ enum FakeSet {
     Mockup,
     /// The nav boards' data: the mockup plus a question and more sessions.
     Nav,
+    /// The nav's data plus an agent asking to run a long command: the card shots.
+    Card,
 }
 
 impl FakeSet {
@@ -288,6 +290,7 @@ impl FakeSet {
         match self {
             Self::Mockup => Fake::mockup(),
             Self::Nav => Fake::nav(),
+            Self::Card => Fake::card(),
         }
     }
 }
@@ -755,7 +758,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     // An answer from a card goes out only after a fresh read of its agent: the
     // event log itself here, the sample world (a moment later) with --fake.
     let fake_set = args.fake_set;
-    let blocked_on = move |agent: &ItemId| -> Result<Option<Option<String>>, String> {
+    let blocked_on = move |agent: &ItemId| -> tde_tui::card::Read {
         if args_fake {
             nav::fake_blocked_on(fake_set.data(), agent, true)
         } else {

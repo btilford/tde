@@ -250,6 +250,10 @@ impl<R: Runner> Mux for Zellij<R> {
         self.zellij(&["kill-session", "--", name]).map(drop)
     }
 
+    fn replies(&self) -> bool {
+        false
+    }
+
     fn send(&self, target: &ItemId, text: &str) -> Result<(), AdapterError> {
         let (session, pane) = match self.ids.parse(target)? {
             // The session's focused pane.
@@ -566,11 +570,13 @@ old [Created 3days ago] (EXITED - attach to resurrect)
     }
 
     #[test]
-    fn a_card_choice_is_not_typed_in_zellij() {
+    fn a_card_neither_types_nor_replies_in_zellij() {
         // No tested way to type a key into a pane that is not focused: the card says
         // "answer in the pane", and nothing runs.
         let z = zellij(FixtureRunner::new(), Env::default());
         assert!(!z.types_keys());
+        // Nor a reply, until `--pane-id` is verified on a throwaway zellij.
+        assert!(!z.replies());
         let err = z
             .type_text(&ItemId::new("pane:host-a:zellij/api/terminal_2"), "1")
             .expect_err("unsupported");

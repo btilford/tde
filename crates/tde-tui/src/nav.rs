@@ -57,10 +57,11 @@ pub trait NavSource: Send + Sync {
     fn focus(&self) -> Result<Option<ItemId>, String> {
         Ok(None)
     }
-    /// What `agent` is blocked on now, read fresh, past any cache: `Ok(Some(message))`
+    /// What `agent` is blocked on now, read fresh, past any cache: `Ok(Some(block))`
     /// while it is blocked, `Ok(None)` when it is not. A choice is sent only when
-    /// this still matches the card. `Err` when it cannot say: nothing is sent.
-    fn blocked_on(&self, agent: &ItemId) -> Result<Option<Option<String>>, String> {
+    /// this still matches the card, message and start time. `Err` when it cannot
+    /// say: nothing is sent.
+    fn blocked_on(&self, agent: &ItemId) -> crate::card::Read {
         let _ = agent;
         Err("cannot read the agent's state again".to_owned())
     }
@@ -939,7 +940,7 @@ pub enum Input {
     Reply {
         /// What it answers, when the agent was blocked as `r` was pressed: the reply
         /// goes out only while a fresh read still says the same.
-        guard: Option<Guard>,
+        guard: Option<Box<Guard>>,
         /// The agent.
         agent: ItemId,
         /// Its program, for the prompt.
@@ -1225,7 +1226,7 @@ impl Nav {
     }
 
     /// A choice waiting for its second press.
-    pub const fn armed(&self) -> Option<&(ItemId, char)> {
+    pub fn armed(&self) -> Option<(&ItemId, char)> {
         self.answers.armed()
     }
 
@@ -1501,11 +1502,22 @@ impl Nav {
             self.status = Some("reply not supported yet here: answer in the pane".to_owned());
             return;
         }
+        // A line and Enter into a numbered menu would pick an answer: a blocked
+        // agent takes a reply only on a question whose screen shows no menu.
+        if agent.state == Some(State::Blocked)
+            && let Some(why) = crate::card::no_reply(&self.card_of(agent), self.choices_read(agent))
+        {
+            self.status = Some(why.to_owned());
+            return;
+        }
         // A reply to a blocked agent answers what it asks now: it goes out only
         // while a fresh read still says so.
-        let guard = (agent.state == Some(State::Blocked)).then(|| Guard {
-            agent: agent.id.clone(),
-            message: agent.message.clone(),
+        let guard = (agent.state == Some(State::Blocked)).then(|| {
+            Box::new(Guard {
+                agent: agent.id.clone(),
+                message: agent.message.clone(),
+                since: agent.changed_at,
+            })
         });
         self.input = Some(Input::Reply {
             guard,
@@ -1537,6 +1549,7 @@ impl Nav {
         }
         let pane = agent.pane.clone()?;
         let message = agent.message.clone();
+        let since = agent.changed_at;
         let aid = agent.id.clone();
         let what = format!("{} in {}", agent.program, block.name);
         let path = block.path.clone();
@@ -1553,6 +1566,10 @@ impl Nav {
                 return Some(NavOutcome::Continue);
             }
             Press::Armed(_) => return Some(NavOutcome::Continue),
+            Press::TooSoon(_) => {
+                self.status = Some("too soon after the first press: still waiting".to_owned());
+                return Some(NavOutcome::Continue);
+            }
             Press::Send(c) => c,
         };
         Some(NavOutcome::Run(NavRequest::Send {
@@ -1567,6 +1584,7 @@ impl Nav {
             guard: Some(Guard {
                 agent: aid,
                 message,
+                since,
             }),
         }))
     }
@@ -1648,8 +1666,10 @@ impl Nav {
                 return;
             }
             for a in &b.agents {
+                // A question's screen too: it may be a numbered menu, which takes a
+                // digit and never a reply.
                 if a.state == Some(State::Blocked)
-                    && card(a.message.as_deref()).kind == CardKind::Approval
+                    && card(a.message.as_deref()).kind != CardKind::Secret
                     && let Some(p) = &a.pane
                 {
                     out.push((a.id.clone(), p.clone()));
@@ -1710,7 +1730,7 @@ impl Nav {
                         text,
                         what,
                         enter: true,
-                        guard,
+                        guard: guard.map(|g| *g),
                     });
                 }
                 _ => {
@@ -2032,7 +2052,7 @@ fn agent_word(a: &Agent) -> String {
 
 /// Wrap `text` into lines of at most `w` columns, at most `max` of them, the last
 /// cut with `…`.
-fn wrap(text: &str, w: usize, max: usize) -> Vec<String> {
+pub(crate) fn wrap(text: &str, w: usize, max: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut cur = String::new();
     for word in text.split_whitespace() {
@@ -2407,20 +2427,34 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
             return;
         }
         let c = nav.card_of(a);
-        let reading = c.kind == CardKind::Approval && !nav.choices_read(a);
-        let hint = match c.kind {
-            CardKind::Question => "  ⏎ jump · r reply",
-            CardKind::Secret => "  in the pane",
-            CardKind::Approval if reading => "  ⋯ in the pane",
-            CardKind::Approval if c.choices.is_empty() => "  in the pane",
-            CardKind::Approval => "",
+        let phase = if c.kind != CardKind::Secret && !nav.choices_read(a) {
+            crate::card::Phase::Reading
+        } else {
+            crate::card::Phase::Open
         };
+        let jump = nav.keys().hint(NavAction::Jump).unwrap_or_default();
+        let reply = nav.keys().hint(NavAction::Reply).unwrap_or_default();
+        let replying = matches!(nav.input(), Some(Input::Reply { agent, .. }) if agent == &a.id);
+        let mut parts = crate::card::hint(&crate::card::HintFor {
+            card: &c,
+            phase: &phase,
+            reach: nav.reach(),
+            armed: nav.armed().is_some_and(|(id, _)| id == &a.id),
+            insert: false,
+            replying,
+            keys: (&jump, &reply),
+        });
+        // The parts that fit, the last ones going first.
+        while parts.len() > 1 && parts.join(" · ").width() > inner {
+            parts.pop();
+        }
+        let hint = parts.join(" · ");
         let q = c.question.clone();
-        // The question, with the reply hint on its line when it fits (SurfWorkspace).
-        if c.choices.is_empty() && q.width() + hint.width() <= inner {
+        // The question, with the hint on its line when it fits (SurfWorkspace).
+        if c.choices.is_empty() && q.width() + 2 + hint.width() <= inner {
             out.push(NavLine {
                 left: vec![seg("    ", Tone::Plain), seg(q, Tone::Plain)],
-                right: vec![seg(hint.trim_start().to_owned(), Tone::Muted)],
+                right: vec![seg(hint.clone(), Tone::Muted)],
                 key: Some(key.clone()),
                 hit: Some(Hit::Line(key.clone())),
                 ..NavLine::default()
@@ -2430,7 +2464,7 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
                 out.push(sub(l, Tone::Plain));
             }
             if c.choices.is_empty() {
-                out.push(sub(hint.trim_start().to_owned(), Tone::Muted));
+                out.push(sub(hint.clone(), Tone::Muted));
             }
         }
         if !c.choices.is_empty() {
@@ -2442,14 +2476,7 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
             if nav.phone() {
                 out.push(sub(String::new(), Tone::Plain));
             }
-            out.push(sub(
-                format!(
-                    "{} jump · {} reply",
-                    nav.keys().hint(NavAction::Jump).unwrap_or_default(),
-                    nav.keys().hint(NavAction::Reply).unwrap_or_default()
-                ),
-                Tone::Muted,
-            ));
+            out.push(sub(hint, Tone::Muted));
         }
         return;
     } else if a.unseen() {
@@ -2484,9 +2511,9 @@ fn choice_lines(nav: &Nav, b: &Block, a: &Agent, c: &Card, w: usize) -> Vec<NavL
     let key = LineKey::Agent(b.id.clone(), a.id.clone());
     let phone = nav.phone();
     let text = |ch: &Choice| {
-        let armed = nav.armed() == Some(&(a.id.clone(), ch.key));
+        let armed = nav.armed() == Some((&a.id, ch.key));
         let t = if armed {
-            crate::card::press_again(ch.key)
+            crate::card::press_again(ch)
         } else {
             format!("{} {}", ch.key, ch.short())
         };

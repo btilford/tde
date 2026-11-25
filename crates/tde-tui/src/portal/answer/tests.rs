@@ -1,40 +1,45 @@
-//! The portal's card: keys, the two-press rule, the send guard and pastes. Sample
-//! data and sample screens only; nothing reaches a multiplexer here.
+//! The portal's card: keys, the two-press rule, the reply rule, the send guard and
+//! pastes. Sample data and sample screens only; nothing reaches a multiplexer here.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use tde_adapters::fake::FAKE_NOW;
 use tde_adapters::{Adapter, Fake};
 use tde_core::{Graph, Profile, ProfileFilter};
 
 use super::*;
-use crate::card::{Choice, Reach};
+use crate::card::{Choice, Reach, SECOND_PRESS};
 use crate::entry::Entries;
 use crate::preview::SamplePreviews;
 
 const REFACTOR: &str = "agent:host-b:1";
 const ASKED: &str = "approval: Bash: rm -rf dist/";
+/// When the refactor agent's block began, in the sample.
+const SINCE: i64 = FAKE_NOW - 2 * 60;
 
-/// What a fresh read says: what the agent is blocked on, if it is.
-type Said = Result<Option<Option<String>>, String>;
+fn blocked(message: &str, since: i64) -> Blocked {
+    Blocked {
+        message: Some(message.to_owned()),
+        since: Some(since),
+    }
+}
 
 /// What the fresh read answers, and how often it was asked.
 #[derive(Clone)]
-struct Fresh(Arc<Mutex<(Said, usize)>>);
+struct Fresh(Arc<Mutex<(card::Read, usize)>>);
 
 impl Fresh {
     fn blocked_on(message: &str) -> Self {
-        Self::of(Ok(Some(Some(message.to_owned()))))
+        Self::of(Ok(Some(blocked(message, SINCE))))
     }
-    fn of(r: Said) -> Self {
+    fn of(r: card::Read) -> Self {
         Self(Arc::new(Mutex::new((r, 0))))
     }
     fn asked(&self) -> usize {
         self.0.lock().expect("lock").1
     }
-    fn read(
-        &self,
-    ) -> impl Fn(&ItemId) -> Result<Option<Option<String>>, String> + Send + Sync + 'static {
+    fn read(&self) -> impl Fn(&ItemId) -> card::Read + Send + Sync + 'static {
         let me = self.clone();
         move |_| {
             let mut g = me.0.lock().expect("lock");
@@ -44,15 +49,19 @@ impl Fresh {
     }
 }
 
-/// The mockup in normal mode, the cursor on api-refactor (blocked on `rm -rf`).
-fn portal(fresh: &Fresh) -> Portal {
-    let g = Graph::build(Fake::mockup().snapshot().expect("snapshot")).expect("graph");
-    let mut p = Portal::new(
+fn sample(data: Fake, fresh: &Fresh) -> Portal {
+    let g = Graph::build(data.snapshot().expect("snapshot")).expect("graph");
+    Portal::new(
         Entries::build(&g.view(ProfileFilter::only(Profile::Personal))),
-        tde_adapters::fake::FAKE_NOW,
+        FAKE_NOW,
     )
     .with_previews(SamplePreviews)
-    .with_blocked_on(fresh.read());
+    .with_blocked_on(fresh.read())
+}
+
+/// The mockup in normal mode, the cursor on api-refactor (blocked on `rm -rf`).
+fn portal(fresh: &Fresh) -> Portal {
+    let mut p = sample(Fake::mockup(), fresh);
     p.handle(Key::Esc);
     assert_eq!(
         p.cursor_entry().map(|e| e.name.as_str()),
@@ -61,7 +70,23 @@ fn portal(fresh: &Fresh) -> Portal {
     p
 }
 
-/// The card once its choices are read off the sample screen.
+/// The nav's sample in normal mode, the cursor on vol (a question).
+fn on_vol(fresh: &Fresh) -> Portal {
+    let mut p = sample(Fake::nav(), fresh);
+    for c in "vol".chars() {
+        p.handle(Key::Char(c));
+    }
+    p.handle(Key::Esc);
+    while p
+        .cursor_entry()
+        .is_some_and(|e| e.name != "vol" || e.row != RowKind::Session)
+    {
+        p.handle(Key::Char('j'));
+    }
+    p
+}
+
+/// The card once its screen is read.
 fn read(p: &mut Portal) -> CardShown {
     for _ in 0..300 {
         p.preview_tick();
@@ -72,7 +97,7 @@ fn read(p: &mut Portal) -> CardShown {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    panic!("the choices were never read: {:?}", p.card_shown());
+    panic!("the screen was never read: {:?}", p.card_shown());
 }
 
 /// The answer the fresh read lets through, or `None` when it refused.
@@ -93,6 +118,10 @@ fn flash(p: &Portal) -> String {
     p.flash().unwrap_or_default().to_owned()
 }
 
+fn gap() {
+    std::thread::sleep(SECOND_PRESS + Duration::from_millis(30));
+}
+
 #[test]
 fn the_card_shows_the_question_and_the_choices_read_for_it() {
     let fresh = Fresh::blocked_on(ASKED);
@@ -103,6 +132,8 @@ fn the_card_shows_the_question_and_the_choices_read_for_it() {
     let shorts: Vec<String> = c.card.choices.iter().map(Choice::short).collect();
     assert_eq!(shorts, ["Yes", "Always (2×)", "No"]);
     assert!(c.card.choices[1].persists && !c.card.choices[0].persists);
+    // A numbered menu never offers a reply.
+    assert_eq!(c.hint, ["1-3 answer", "⏎ jump"]);
 }
 
 #[test]
@@ -138,18 +169,24 @@ fn a_persisting_choice_needs_a_second_press_shown_in_place() {
     read(&mut p);
     p.handle(Key::Char('2'));
     assert!(!p.checking(), "one press sends nothing");
-    assert!(flash(&p).starts_with("press 2 again"), "{}", flash(&p));
-    assert_eq!(p.card_shown().and_then(|c| c.armed), Some('2'));
+    let c = p.card_shown().expect("card");
+    assert_eq!(c.armed, Some('2'));
+    assert_eq!(c.hint, ["esc cancel"], "said once, on the chip");
     // Another key drops it: the next `2` arms again, it does not send.
     p.handle(Key::Char('j'));
     p.handle(Key::Char('k'));
     p.handle(Key::Char('2'));
     assert!(!p.checking());
+    // A held key's repeat does not confirm.
+    p.handle(Key::Char('2'));
+    assert!(!p.checking());
+    assert!(flash(&p).starts_with("too soon"), "{}", flash(&p));
+    gap();
     p.handle(Key::Char('2'));
     assert!(p.checking());
     match settle(&mut p) {
         Some(Request::Answer { text, enter, .. }) => {
-            assert_eq!((text.as_str(), enter), ("2", false))
+            assert_eq!((text.as_str(), enter), ("2", false));
         }
         other => panic!("{other:?}"),
     }
@@ -171,6 +208,7 @@ fn esc_and_ctrl_c_cancel_a_choice_waiting_for_its_second_press() {
     p.handle(Key::Char('2'));
     assert_eq!(p.handle(Key::Ctrl('c')), Outcome::Continue);
     assert_eq!(p.card_shown().and_then(|c| c.armed), None);
+    gap();
     p.handle(Key::Char('2'));
     assert!(!p.checking(), "armed again, from the start");
     // With nothing to cancel, C-c closes as before.
@@ -179,22 +217,66 @@ fn esc_and_ctrl_c_cancel_a_choice_waiting_for_its_second_press() {
 }
 
 #[test]
-fn a_stale_card_sends_nothing_and_shows_what_it_asks_now() {
+fn r_on_a_permission_card_opens_nothing_and_sends_nothing() {
+    let fresh = Fresh::blocked_on(ASKED);
+    let mut p = portal(&fresh);
+    read(&mut p);
+    p.handle(Key::Char('r'));
+    assert!(p.overlay().is_none(), "no input on a menu");
+    assert_eq!(flash(&p), "answer with a digit, or in the pane");
+    // Typed on: a key, never a line into the menu.
+    for c in "looks fine".chars() {
+        p.handle(Key::Char(c));
+    }
+    p.handle(Key::Enter);
+    assert!(!p.checking());
+    assert_eq!(fresh.asked(), 0);
+}
+
+#[test]
+fn r_before_the_screen_is_read_opens_nothing() {
+    let fresh = Fresh::blocked_on("clarify: Which ADR number for this?");
+    let mut p = on_vol(&fresh);
+    // When in doubt, no free text: it may be a menu.
+    if p.card_shown().map(|c| c.status) == Some(CardStatus::Reading) {
+        p.handle(Key::Char('r'));
+        assert!(p.overlay().is_none());
+        assert!(flash(&p).starts_with("still reading"), "{}", flash(&p));
+    }
+}
+
+#[test]
+fn a_stale_card_sends_nothing_and_shows_what_it_asks_now_marked_new() {
     let fresh = Fresh::blocked_on("approval: Bash: rm -rf build/");
     let mut p = portal(&fresh);
     read(&mut p);
     p.handle(Key::Char('1'));
     assert_eq!(settle(&mut p), None, "nothing sent");
-    assert!(
-        flash(&p).contains("blocked on something else now: nothing sent"),
-        "{}",
-        flash(&p)
+    assert_eq!(
+        flash(&p),
+        "nothing sent · claude in api-refactor is asking something else now"
     );
     // The card follows the fresh read, and its choices are not the old ones.
     let c = p.card_shown().expect("card");
     assert_eq!(c.card.question, "Allow Bash: rm -rf build/");
+    assert!(c.new, "marked new");
     assert_eq!(c.status, CardStatus::Reading);
     assert!(c.card.choices.is_empty());
+}
+
+#[test]
+fn the_same_prompt_asked_again_is_a_new_card() {
+    // Answered in the pane, then the same text again: a later block.
+    let fresh = Fresh::of(Ok(Some(blocked(ASKED, SINCE + 30))));
+    let mut p = portal(&fresh);
+    read(&mut p);
+    p.handle(Key::Char('1'));
+    assert_eq!(settle(&mut p), None, "nothing sent");
+    assert!(
+        flash(&p).ends_with("is asking something else now"),
+        "{}",
+        flash(&p)
+    );
 }
 
 #[test]
@@ -221,10 +303,9 @@ fn an_agent_no_longer_blocked_is_never_answered() {
     read(&mut p);
     p.handle(Key::Char('1'));
     assert_eq!(settle(&mut p), None);
-    assert!(
-        flash(&p).contains("no longer blocked: nothing sent"),
-        "{}",
-        flash(&p)
+    assert_eq!(
+        flash(&p),
+        "nothing sent · claude in api-refactor is no longer blocked"
     );
     assert_eq!(p.card_shown().map(|c| c.status), Some(CardStatus::Gone));
     p.handle(Key::Char('1'));
@@ -239,11 +320,7 @@ fn a_read_that_fails_or_hangs_sends_nothing_and_never_holds_a_key() {
     read(&mut p);
     p.handle(Key::Char('1'));
     assert_eq!(settle(&mut p), None);
-    assert!(
-        flash(&p).contains("the event log is gone: nothing sent"),
-        "{}",
-        flash(&p)
-    );
+    assert_eq!(flash(&p), "nothing sent · the event log is gone");
 
     // A read that never comes back: the keys answer at once, and past the deadline
     // nothing is sent.
@@ -252,7 +329,7 @@ fn a_read_that_fails_or_hangs_sends_nothing_and_never_holds_a_key() {
     let g = Graph::build(Fake::mockup().snapshot().expect("snapshot")).expect("graph");
     let mut p = Portal::new(
         Entries::build(&g.view(ProfileFilter::only(Profile::Personal))),
-        tde_adapters::fake::FAKE_NOW,
+        FAKE_NOW,
     )
     .with_previews(SamplePreviews)
     .with_blocked_on(move |_| {
@@ -269,11 +346,7 @@ fn a_read_that_fails_or_hangs_sends_nothing_and_never_holds_a_key() {
     assert!(at.elapsed() < Duration::from_millis(50), "keys never wait");
     assert!(p.checking());
     assert_eq!(settle(&mut p), None);
-    assert!(
-        flash(&p).contains("did not read in time: nothing sent"),
-        "{}",
-        flash(&p)
-    );
+    assert!(flash(&p).ends_with("did not read in time"), "{}", flash(&p));
     drop(tx);
 }
 
@@ -308,13 +381,22 @@ fn a_second_digit_while_checking_sends_nothing_more() {
     std::thread::sleep(Duration::from_millis(600));
     p.handle(Key::Char('1'));
     assert!(!p.checking());
-    assert!(flash(&p).starts_with("already answered"), "{}", flash(&p));
+    assert!(
+        flash(&p).starts_with("nothing sent · already answered"),
+        "{}",
+        flash(&p)
+    );
 }
 
 #[test]
-fn r_opens_the_reply_which_sends_nothing_until_enter_and_then_with_enter() {
-    let fresh = Fresh::blocked_on(ASKED);
-    let mut p = portal(&fresh);
+fn r_on_a_question_opens_the_reply_which_sends_nothing_until_enter() {
+    let fresh = Fresh::of(Ok(Some(blocked(
+        "clarify: Which ADR number for this?",
+        FAKE_NOW - 6 * 60,
+    ))));
+    let mut p = on_vol(&fresh);
+    let c = read(&mut p);
+    assert_eq!(c.hint, ["r reply", "⏎ jump"]);
     p.handle(Key::Char('r'));
     assert!(matches!(
         p.overlay(),
@@ -323,7 +405,12 @@ fn r_opens_the_reply_which_sends_nothing_until_enter_and_then_with_enter() {
             ..
         })
     ));
-    for c in "keep dist".chars() {
+    // While it is open, Enter sends: the card does not say `⏎ jump`.
+    assert_eq!(
+        p.card_shown().map(|c| c.hint),
+        Some(vec!["replying below".to_owned()])
+    );
+    for c in "ADR 12".chars() {
         assert_eq!(p.handle(Key::Char(c)), Outcome::Continue);
     }
     assert!(!p.checking(), "nothing before Enter");
@@ -331,7 +418,7 @@ fn r_opens_the_reply_which_sends_nothing_until_enter_and_then_with_enter() {
     p.handle(Key::Enter);
     match settle(&mut p) {
         Some(Request::Answer { text, enter, .. }) => {
-            assert_eq!(text, "keep dist");
+            assert_eq!(text, "ADR 12");
             assert!(enter, "a reply is a line: Enter");
         }
         other => panic!("{other:?}"),
@@ -340,8 +427,9 @@ fn r_opens_the_reply_which_sends_nothing_until_enter_and_then_with_enter() {
 
 #[test]
 fn esc_and_ctrl_c_cancel_the_reply_and_an_empty_one_sends_nothing() {
-    let fresh = Fresh::blocked_on(ASKED);
-    let mut p = portal(&fresh);
+    let fresh = Fresh::blocked_on("clarify: Which ADR number for this?");
+    let mut p = on_vol(&fresh);
+    read(&mut p);
     p.handle(Key::Char('r'));
     p.handle(Key::Char('x'));
     assert_eq!(p.handle(Key::Esc), Outcome::Continue);
@@ -370,15 +458,19 @@ fn a_paste_with_a_cr_and_a_digit_sends_nothing() {
     // Normal mode, the card open: a paste is not keys.
     p.paste("looks fine\r1");
     assert!(!p.checking());
-    assert!(flash(&p).starts_with("paste ignored"), "{}", flash(&p));
+    assert_eq!(
+        flash(&p),
+        "paste ignored: r opens a reply on a question, / the search"
+    );
     assert_eq!(p.card_shown().and_then(|c| c.armed), None);
     assert_eq!(fresh.asked(), 0);
 }
 
 #[test]
 fn a_pasted_reply_stays_in_the_input_on_one_line() {
-    let fresh = Fresh::blocked_on(ASKED);
-    let mut p = portal(&fresh);
+    let fresh = Fresh::blocked_on("clarify: Which ADR number for this?");
+    let mut p = on_vol(&fresh);
+    read(&mut p);
     p.handle(Key::Char('r'));
     p.paste("looks fine\r1\n\u{1b}[A");
     match p.overlay() {
@@ -399,6 +491,10 @@ fn in_search_a_digit_is_typed_not_an_answer() {
     let mut p = portal(&fresh);
     read(&mut p);
     p.handle(Key::Char('i'));
+    assert_eq!(
+        p.card_shown().map(|c| c.hint),
+        Some(vec!["esc, then 1-3 answer".to_owned()])
+    );
     p.handle(Key::Char('1'));
     assert_eq!(p.query(), "1");
     assert!(!p.checking());
@@ -409,27 +505,40 @@ fn in_search_a_digit_is_typed_not_an_answer() {
 }
 
 #[test]
+fn in_visual_mode_the_card_offers_no_keys() {
+    let fresh = Fresh::blocked_on(ASKED);
+    let mut p = portal(&fresh);
+    read(&mut p);
+    p.handle(Key::Char('v'));
+    assert!(p.card_shown().is_some_and(|c| c.hint.is_empty()));
+}
+
+#[test]
 fn where_the_multiplexer_cannot_type_a_key_digits_say_answer_in_the_pane() {
     let fresh = Fresh::blocked_on(ASKED);
     let mut p = portal(&fresh);
-    p.set_reach(Reach {
-        keys: false,
-        reply: true,
-    });
-    let c = p.card_shown().expect("card");
-    assert!(c.card.choices.is_empty(), "no digits offered");
-    p.handle(Key::Char('1'));
-    assert!(!p.checking());
-    assert!(flash(&p).starts_with("answer in the pane"), "{}", flash(&p));
-    // The reply still goes.
-    p.handle(Key::Char('r'));
-    assert!(p.overlay().is_some());
-    p.handle(Key::Esc);
-    // With no reply either, `r` says so.
+    // zellij: neither a digit nor a reply.
     p.set_reach(Reach {
         keys: false,
         reply: false,
     });
+    let c = read(&mut p);
+    assert!(c.card.choices.is_empty(), "no digits offered");
+    assert_eq!(c.hint, ["answer in the pane", "⏎ jump"]);
+    p.handle(Key::Char('1'));
+    assert!(!p.checking());
+    assert!(flash(&p).starts_with("answer in the pane"), "{}", flash(&p));
+    p.handle(Key::Char('r'));
+    assert!(p.overlay().is_none());
+    // A question: the reply is not supported yet.
+    let fresh = Fresh::blocked_on("clarify: Which ADR number for this?");
+    let mut p = on_vol(&fresh);
+    p.set_reach(Reach {
+        keys: false,
+        reply: false,
+    });
+    let c = read(&mut p);
+    assert_eq!(c.hint, ["reply not supported yet", "⏎ jump"]);
     p.handle(Key::Char('r'));
     assert!(p.overlay().is_none());
     assert!(
@@ -444,7 +553,7 @@ fn without_a_fresh_read_nothing_is_ever_sent() {
     let g = Graph::build(Fake::mockup().snapshot().expect("snapshot")).expect("graph");
     let mut p = Portal::new(
         Entries::build(&g.view(ProfileFilter::only(Profile::Personal))),
-        tde_adapters::fake::FAKE_NOW,
+        FAKE_NOW,
     )
     .with_previews(SamplePreviews);
     p.handle(Key::Esc);

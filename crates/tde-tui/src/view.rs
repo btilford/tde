@@ -26,7 +26,7 @@ use tde_core::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::card::{CardKind, press_again};
+use crate::card::press_again;
 use crate::entry::{Entry, HostStatus, RowKind};
 use crate::graphics::{Plan, Slots};
 use crate::keys::{Action, Context};
@@ -923,7 +923,15 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
             // What may stand on the right, fullest first. The way out (`esc`) is
             // always the last to go; hints give way from the middle.
             let esc = (k("esc"), "cancel");
-            let ok = (k("enter"), "ok");
+            // A reply goes out on Enter: say so, not `ok`.
+            let ok = (
+                k("enter"),
+                if *kind == PromptKind::Reply {
+                    "send"
+                } else {
+                    "ok"
+                },
+            );
             let sets: Vec<Vec<(String, &str)>> = if tag {
                 vec![
                     vec![
@@ -1427,13 +1435,11 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
         head.push(Span::styled(format!(" · {prog}"), look.muted()));
     }
     p.lines.push(head);
-    // A blocked agent, or a session carrying one, shows its card first.
+    // A blocked agent, or a session carrying one, shows its card: an agent's under
+    // its title, a session's after its directory and panes.
     let card = matches!(kind, PreviewKind::Agent | PreviewKind::Session)
         .then(|| portal.card_shown())
         .flatten();
-    if let Some(c) = &card {
-        p.lines.extend(card_lines(c, look, w, false));
-    }
     match kind {
         PreviewKind::Agent if card.is_some() => {}
         PreviewKind::Agent => {
@@ -1474,9 +1480,24 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
         }
         PreviewKind::Conversation => {}
     }
+    if let Some(c) = &card {
+        if kind == PreviewKind::Session && !compact {
+            p.lines.push(Vec::new());
+        }
+        p.lines.extend(card_lines(c, look, w, false));
+    }
     if !compact {
         p.lines.push(Vec::new());
     }
+    // The card shows the choices: the screen's own choice lines would read as a
+    // second card, so they are left out while it does.
+    let drop_choices = card.as_ref().is_some_and(CardShown::has_choices);
+    let keep = |l: &&Vec<Span<'static>>| {
+        !drop_choices || {
+            let text: String = l.iter().map(|s| s.content.as_ref()).collect();
+            !crate::card::is_choice_line(&text)
+        }
+    };
     let Some(want) = want else {
         let why = if e.cached() {
             format!("{} is down: nothing live to show.", e.host)
@@ -1509,17 +1530,20 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
             // The last good screen: the latest read failed or took too long.
             p.lines[0].push(Span::styled(" · stale", look.muted()));
             if let Shown::Lines(lines) = shown {
+                let lines: Vec<_> = lines.iter().filter(keep).collect();
                 let skip = lines.len().saturating_sub(room);
-                p.lines.extend(lines.iter().skip(skip).cloned());
+                p.lines.extend(lines.into_iter().skip(skip).cloned());
             }
         }
         Some(Preview::Ready(Shown::Lines(lines))) => {
             if lines.is_empty() {
                 p.lines.push(vec![Span::styled("(empty)", look.muted())]);
             }
-            // The bottom of a screen is where the prompt and the latest output are.
+            // The bottom of a screen is where the prompt and the latest output are:
+            // when room is short, the top goes.
+            let lines: Vec<_> = lines.iter().filter(keep).collect();
             let skip = lines.len().saturating_sub(room);
-            p.lines.extend(lines.iter().skip(skip).cloned());
+            p.lines.extend(lines.into_iter().skip(skip).cloned());
         }
         Some(Preview::Ready(Shown::Project(preview))) => {
             if let Some(v) = &preview.vcs {
@@ -1550,10 +1574,12 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
     p
 }
 
-/// A blocked agent's card (story tde-blocked-card), `w` columns wide: the question,
-/// its choices, then what the keys do or what is going on. A choice waiting for its
-/// second press says `press 2 again` in its place. On the phone the choices are
-/// padded buttons with a blank row above and below (decision 37).
+/// A blocked agent's card (story tde-blocked-card), `w` columns wide: the question
+/// (on two rows when it is long, so a command is not cut), its choices, then the
+/// hint ([`crate::card::hint`]). A choice waiting for its second press keeps its
+/// label and says so in its place, `2 Always · press again`. A question a fresh read
+/// found new is marked `new`. On the phone the choices are padded buttons with a
+/// blank row above and below (decision 37).
 pub(crate) fn card_lines(
     c: &CardShown,
     look: &Look,
@@ -1561,17 +1587,34 @@ pub(crate) fn card_lines(
     phone: bool,
 ) -> Vec<Vec<Span<'static>>> {
     let bold = Style::new().add_modifier(Modifier::BOLD);
-    let mut out = vec![fit(
-        vec![
-            Span::styled(
-                look.icons.state(State::Blocked).to_owned(),
-                look.state(State::Blocked),
-            ),
-            Span::raw(" "),
-            Span::styled(c.card.question.clone(), bold),
-        ],
-        w,
-    )];
+    let mut lead = vec![
+        Span::styled(
+            look.icons.state(State::Blocked).to_owned(),
+            look.state(State::Blocked),
+        ),
+        Span::raw(" "),
+    ];
+    if c.new {
+        lead.push(Span::styled(
+            "new",
+            look.accent().add_modifier(Modifier::REVERSED),
+        ));
+        lead.push(Span::raw(" "));
+    }
+    let room = w.saturating_sub(width(&lead)).max(8);
+    let mut out = Vec::new();
+    for (i, l) in crate::nav::wrap(&c.card.question, room, 2)
+        .into_iter()
+        .enumerate()
+    {
+        let mut row = if i == 0 {
+            lead.clone()
+        } else {
+            vec![Span::raw(" ".repeat(width(&lead)))]
+        };
+        row.push(Span::styled(l, bold));
+        out.push(fit(row, w));
+    }
     let live = matches!(c.status, CardStatus::Open | CardStatus::Checking);
     if c.has_choices() && live {
         let shown: Vec<Span<'static>> = c
@@ -1581,7 +1624,7 @@ pub(crate) fn card_lines(
             .map(|ch| {
                 let armed = c.armed == Some(ch.key);
                 let text = if armed {
-                    press_again(ch.key)
+                    press_again(ch)
                 } else {
                     format!("{} {}", ch.key, ch.short())
                 };
@@ -1619,50 +1662,22 @@ pub(crate) fn card_lines(
             out.push(Vec::new());
         }
     }
-    let n = c.card.choices.len();
-    let keys = if n > 1 {
-        format!("1-{n} answer")
+    let style = if c.status == CardStatus::Checking || c.armed.is_some() {
+        look.accent()
     } else {
-        "1 answers".to_owned()
+        look.muted()
     };
-    let reply = c.reach.reply.then(|| "r reply".to_owned());
-    let jump = Some("⏎ jump".to_owned());
-    let s = |t: &str| Some(t.to_owned());
-    // What the keys do, most needed first: the last ones go when it is too wide.
-    let (parts, style): (Vec<Option<String>>, Style) = match &c.status {
-        CardStatus::Checking => (vec![s("checking…"), s("esc cancel")], look.accent()),
-        CardStatus::Answered(a) => (vec![Some(format!("✓ sent {a}")), jump], look.muted()),
-        CardStatus::Gone => (vec![s("no longer blocked"), jump], look.muted()),
-        CardStatus::Reading => (vec![s("⋯ reading choices"), reply, jump], look.muted()),
-        CardStatus::Open => match (c.card.kind, c.armed) {
-            (_, Some(d)) => (
-                vec![Some(format!("{} to send", press_again(d))), s("esc cancel")],
-                look.accent(),
-            ),
-            (CardKind::Question, _) if c.insert && reply.is_some() => {
-                (vec![s("esc, then r reply")], look.muted())
-            }
-            (CardKind::Question, _) if reply.is_some() => (vec![reply, jump], look.muted()),
-            (CardKind::Question, _) => {
-                (vec![s("reply not supported yet here"), jump], look.muted())
-            }
-            (CardKind::Secret, _) => (vec![s("answer in the pane"), jump], look.muted()),
-            (CardKind::Approval, _) if !c.has_choices() => {
-                (vec![s("answer in the pane"), reply, jump], look.muted())
-            }
-            // In search a digit is typed: the keys work once `esc` leaves it.
-            (CardKind::Approval, _) if c.insert => {
-                (vec![Some(format!("esc, then {keys}")), reply], look.muted())
-            }
-            (CardKind::Approval, _) => (vec![Some(keys), reply, jump], look.muted()),
-        },
-    };
-    let mut parts: Vec<String> = parts.into_iter().flatten().collect();
+    // The parts that fit, the last ones going first.
+    let mut parts = c.hint.clone();
     while parts.len() > 1 && 2 + parts.join(" · ").width() > w {
         parts.pop();
     }
-    let say = parts.join(" · ");
-    out.push(fit(vec![Span::raw("  "), Span::styled(say, style)], w));
+    if !parts.is_empty() {
+        out.push(fit(
+            vec![Span::raw("  "), Span::styled(parts.join(" · "), style)],
+            w,
+        ));
+    }
     out
 }
 

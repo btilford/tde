@@ -32,6 +32,7 @@ const DAY: i64 = 24 * HOUR;
 pub struct Fake {
     extra_agents: usize,
     nav: bool,
+    card: bool,
 }
 
 /// The agent `tde nav --fake` shows as stalled: the nav board's `pi review` in
@@ -47,12 +48,17 @@ pub const FAKE_MOVED_ON_AGENT: &str = "agent:host-a:%10";
 /// What [`FAKE_MOVED_ON_AGENT`] asks when read again.
 pub const FAKE_MOVED_ON_MESSAGE: &str = "clarify: Which branch should it go on?";
 
+/// The agent of [`Fake::card`] whose host answers slowly: a fresh read of it takes a
+/// moment, so the card shows `checking…`.
+pub const FAKE_SLOW_AGENT: &str = "agent:host-a:%14";
+
 impl Fake {
     /// Exactly the mockup data.
     pub const fn mockup() -> Self {
         Self {
             extra_agents: 0,
             nav: false,
+            card: false,
         }
     }
 
@@ -62,6 +68,7 @@ impl Fake {
         Self {
             extra_agents: n,
             nav: false,
+            card: false,
         }
     }
 
@@ -74,6 +81,18 @@ impl Fake {
         Self {
             extra_agents: 0,
             nav: true,
+            card: false,
+        }
+    }
+
+    /// The nav's data plus a deploy agent asking to run a long command, with an
+    /// "allow for this session" choice: the card screenshots' sample
+    /// (`tde portal --fake --fake-set card`).
+    pub const fn card() -> Self {
+        Self {
+            extra_agents: 0,
+            nav: true,
+            card: true,
         }
     }
 }
@@ -88,6 +107,9 @@ impl Adapter for Fake {
         mockup(&mut b);
         if self.nav {
             nav(&mut b);
+        }
+        if self.card {
+            card(&mut b);
         }
         for i in 0..self.extra_agents {
             let wt = b.worktree_id("host-c", "/path/to/src/api");
@@ -772,6 +794,29 @@ fn mockup(b: &mut Builder) {
         &ItemId::on_host(EntityKind::Pane, &HostId::new("host-a"), "%7"),
     );
     b.profile = Profile::Personal;
+}
+
+/// What the card screenshots add to the nav's data: an agent blocked on a long
+/// command with a choice that lasts for the session. Invented, like the rest.
+fn card(b: &mut Builder) {
+    let src_a = ItemId::new("root:host-a:/path/to/src");
+    let site = b.project("host-a", "site", "git@example.com:me/site.git", &src_a);
+    let wt = b.worktree("host-a", "site", "/path/to/src/site", "main", (1, 0), &site);
+    let s = b.session("host-a", "tmux", "site-deploy", &wt, State::Blocked);
+    b.agent_in(
+        "host-a",
+        &s,
+        "%14",
+        "/path/to/src/site",
+        AgentRow {
+            program: "claude",
+            message: Some(
+                "approval: Bash: ./scripts/deploy.sh --env staging --tag v2.4.1 --migrate --no-cache",
+            ),
+            state: State::Blocked,
+            changed_at: FAKE_NOW - 3 * MINUTE,
+        },
+    );
 }
 
 /// What the nav boards add to the mockup. Invented, like the rest.

@@ -280,6 +280,18 @@ fn choices_in(line: &str) -> Vec<(char, String)> {
     out
 }
 
+/// What an agent is blocked on, as the status log says: the message and when the
+/// block began (its last event). Two blocks with the same text are told apart by
+/// the time: an agent answered in its pane that asks the same thing again is a new
+/// question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blocked {
+    /// The status message, `approval: Bash: ...`.
+    pub message: Option<String>,
+    /// When, in seconds since the Unix epoch.
+    pub since: Option<i64>,
+}
+
 /// What a choice or a reply answers: the agent and what it was blocked on when the
 /// card was drawn. A send goes out only while a fresh read still says the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,6 +300,8 @@ pub struct Guard {
     pub agent: ItemId,
     /// Its status message then.
     pub message: Option<String>,
+    /// When that block began: a fresh read must say the same time too.
+    pub since: Option<i64>,
 }
 
 /// What the multiplexer can do for a card.
@@ -296,7 +310,8 @@ pub struct Reach {
     /// It types a key with no Enter (`tmux send-keys -l`, `rex send`): digits
     /// answer. Without it a card says "answer in the pane".
     pub keys: bool,
-    /// It types a line then Enter: `r` replies.
+    /// It types a line then Enter into a pane that may not have focus: `r` replies.
+    /// Not in zellij yet.
     pub reply: bool,
 }
 
@@ -322,17 +337,52 @@ pub enum Press {
     NoSuch,
     /// It lasts (or was clicked): press it again to send.
     Armed(Choice),
+    /// The second press came too soon after the first: a held or repeated key, not
+    /// a second thought. Still armed.
+    TooSoon(Choice),
     /// Send this.
     Send(Choice),
 }
 
-/// The text a choice waiting for its second press shows in its place.
-pub fn press_again(key: char) -> String {
-    format!("press {key} again")
+/// What a choice waiting for its second press shows in its place: its own label,
+/// then what to do, `2 Always · press again`.
+pub fn press_again(choice: &Choice) -> String {
+    format!(
+        "{} {} · press again",
+        choice.key,
+        choice.short.trim_end_matches(" (2×)")
+    )
 }
 
 /// How long after a send digits are not taken as answers.
 const QUIET: Duration = Duration::from_millis(500);
+
+/// The least time between the two presses of a choice that lasts: a held key's
+/// repeat, or a bounce, never confirms.
+pub const SECOND_PRESS: Duration = Duration::from_millis(250);
+
+/// Why `r` may not reply on a card, if it may not.
+pub fn no_reply(c: &Card, read: bool) -> Option<&'static str> {
+    match c.kind {
+        CardKind::Secret => Some("answer a password or login in the pane"),
+        // A line and Enter into a numbered menu picks an answer: never from a reply.
+        CardKind::Approval => Some("answer with a digit, or in the pane"),
+        // Not read yet: it may be a menu. When in doubt, no free text.
+        CardKind::Question if !read => Some("still reading its screen: nothing typed"),
+        CardKind::Question => None,
+    }
+}
+
+/// The armed choice: which agent, the message it was armed on, the digit, the
+/// choices then, and when.
+#[derive(Debug, Clone)]
+struct Armed {
+    agent: ItemId,
+    message: Option<String>,
+    key: char,
+    choices: Vec<Choice>,
+    at: Instant,
+}
 
 /// The answers state both surfaces share: the choices read for each agent, keyed by
 /// the message they were read for, the choice waiting for its second press, and the
@@ -340,17 +390,26 @@ const QUIET: Duration = Duration::from_millis(500);
 #[derive(Debug, Clone, Default)]
 pub struct Answers {
     choices: HashMap<ItemId, (Option<String>, Vec<Choice>)>,
-    armed: Option<(ItemId, char)>,
+    armed: Option<Armed>,
     quiet_until: Option<Instant>,
 }
 
 impl Answers {
-    /// The choices read off `agent`'s screen while it was blocked on `message`.
+    /// The choices read off `agent`'s screen while it was blocked on `message`. A
+    /// choice armed on another message, or on other choices, is dropped.
     pub fn set_choices(&mut self, agent: &ItemId, message: Option<String>, choices: Vec<Choice>) {
+        if self
+            .armed
+            .as_ref()
+            .is_some_and(|a| &a.agent == agent && (a.message != message || a.choices != choices))
+        {
+            self.armed = None;
+        }
         self.choices.insert(agent.clone(), (message, choices));
     }
 
-    /// Whether choices were read for `agent` blocked on `message` (none found counts).
+    /// Whether `agent`'s screen was read while it was blocked on `message` (none
+    /// found counts).
     pub fn read(&self, agent: &ItemId, message: Option<&str>) -> bool {
         self.choices
             .get(agent)
@@ -358,21 +417,32 @@ impl Answers {
     }
 
     /// The card of `agent` blocked on `message`, with the choices read for that
-    /// message only. Choices read for another message are not its: it has none.
+    /// message only. Choices read for another message are not its: it has none. A
+    /// question whose screen shows a numbered menu is answered like an approval.
     pub fn card_of(&self, agent: &ItemId, message: Option<&str>) -> Card {
         let mut c = card(message);
-        if c.kind == CardKind::Approval
+        if c.kind != CardKind::Secret
             && let Some((m, ch)) = self.choices.get(agent)
             && m.as_deref() == message
+            && !ch.is_empty()
         {
+            c.kind = CardKind::Approval;
             c.choices.clone_from(ch);
         }
         c
     }
 
-    /// The choice waiting for its second press.
-    pub const fn armed(&self) -> Option<&(ItemId, char)> {
-        self.armed.as_ref()
+    /// The digit armed on `agent`'s card while blocked on `message`.
+    pub fn armed_on(&self, agent: &ItemId, message: Option<&str>) -> Option<char> {
+        self.armed
+            .as_ref()
+            .filter(|a| &a.agent == agent && a.message.as_deref() == message)
+            .map(|a| a.key)
+    }
+
+    /// The choice waiting for its second press: its agent and digit.
+    pub fn armed(&self) -> Option<(&ItemId, char)> {
+        self.armed.as_ref().map(|a| (&a.agent, a.key))
     }
 
     /// Drop the choice waiting for its second press. Whether there was one.
@@ -394,7 +464,8 @@ impl Answers {
     }
 
     /// The digit `d` on `agent`'s card while it is blocked on `message`. A choice that
-    /// lasts, and any choice by click, takes the same digit twice.
+    /// lasts, and any choice by click, takes the same digit twice, on the same
+    /// message and the same choices, at least [`SECOND_PRESS`] apart.
     pub fn press(
         &mut self,
         agent: &ItemId,
@@ -405,26 +476,119 @@ impl Answers {
         if self.quiet_until.is_some_and(|t| Instant::now() < t) {
             return Press::Quiet;
         }
-        if card(message).kind != CardKind::Approval {
-            return Press::NotACard;
-        }
         if !self.read(agent, message) {
-            return Press::Unknown;
+            return if card(message).kind == CardKind::Approval {
+                Press::Unknown
+            } else {
+                Press::NotACard
+            };
         }
         let c = self.card_of(agent, message);
+        if c.kind != CardKind::Approval {
+            return Press::NotACard;
+        }
         if c.choices.is_empty() {
             return Press::Unknown;
         }
         let Some(choice) = c.choices.iter().find(|x| x.key == d).cloned() else {
             return Press::NoSuch;
         };
-        let armed = self.armed.as_ref() == Some(&(agent.clone(), d));
-        if (choice.persists || clicked) && !armed {
-            self.armed = Some((agent.clone(), d));
-            return Press::Armed(choice);
+        let armed = self.armed.as_ref().filter(|a| {
+            &a.agent == agent
+                && a.message.as_deref() == message
+                && a.key == d
+                && a.choices == c.choices
+        });
+        if choice.persists || clicked {
+            match armed {
+                None => {
+                    self.armed = Some(Armed {
+                        agent: agent.clone(),
+                        message: message.map(str::to_owned),
+                        key: d,
+                        choices: c.choices.clone(),
+                        at: Instant::now(),
+                    });
+                    return Press::Armed(choice);
+                }
+                Some(a) if a.at.elapsed() < SECOND_PRESS => return Press::TooSoon(choice),
+                Some(_) => {}
+            }
         }
         self.armed = None;
         Press::Send(choice)
+    }
+}
+
+/// What a card can do now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phase {
+    /// Waiting on you.
+    Open,
+    /// Its screen is being read: the choices, or whether it shows a menu.
+    Reading,
+    /// An answer is out for its fresh read.
+    Checking,
+    /// Answered from here: what was sent.
+    Answered(String),
+    /// A fresh read said it is no longer blocked.
+    Gone,
+}
+
+/// What a card's hint line depends on.
+#[derive(Debug, Clone, Copy)]
+pub struct HintFor<'a> {
+    /// The card.
+    pub card: &'a Card,
+    /// What it can do now.
+    pub phase: &'a Phase,
+    /// What the multiplexer can type.
+    pub reach: Reach,
+    /// A choice waits for its second press.
+    pub armed: bool,
+    /// Typed keys go to a search, not the card: `esc` first.
+    pub insert: bool,
+    /// The reply line is open.
+    pub replying: bool,
+    /// The key that jumps to the pane, and the one that replies.
+    pub keys: (&'a str, &'a str),
+}
+
+/// The hint under a card, most needed first, shared by the nav and the portal so
+/// both say the same thing in the same order: `1-3 answer · ⏎ jump`,
+/// `r reply · ⏎ jump`. A numbered menu never offers a reply.
+pub fn hint(h: &HintFor<'_>) -> Vec<String> {
+    let (jump, reply) = h.keys;
+    let jump = format!("{jump} jump");
+    let n = h.card.choices.len();
+    let keys = if n > 1 {
+        format!("1-{n} answer")
+    } else {
+        "1 answer".to_owned()
+    };
+    if h.replying {
+        return vec!["replying below".to_owned()];
+    }
+    match h.phase {
+        Phase::Checking => return vec!["checking…".to_owned(), "esc cancel".to_owned()],
+        Phase::Answered(a) => return vec![format!("✓ sent {a}"), jump],
+        Phase::Gone => return vec!["no longer blocked".to_owned(), jump],
+        Phase::Reading => return vec!["⋯ reading its screen".to_owned(), jump],
+        Phase::Open => {}
+    }
+    if h.armed {
+        return vec!["esc cancel".to_owned()];
+    }
+    match h.card.kind {
+        CardKind::Secret => vec!["answer in the pane".to_owned(), jump],
+        CardKind::Approval if h.card.choices.is_empty() || !h.reach.keys => {
+            vec!["answer in the pane".to_owned(), jump]
+        }
+        CardKind::Approval if h.insert => vec![format!("esc, then {keys}")],
+        CardKind::Approval => vec![keys, jump],
+        CardKind::Question if !h.reach.reply => vec!["reply not supported yet".to_owned(), jump],
+        CardKind::Question if h.insert => vec![format!("esc, then {reply} reply")],
+        CardKind::Question => vec![format!("{reply} reply"), jump],
     }
 }
 
@@ -469,9 +633,18 @@ pub fn clean_paste(text: &str) -> (String, bool) {
     )
 }
 
-/// Reads what an agent is blocked on now, past every cache: `Ok(Some(message))`
-/// while it is blocked, `Ok(None)` when it is not, `Err` when it cannot say.
-pub type BlockedOn = Arc<dyn Fn(&ItemId) -> Result<Option<Option<String>>, String> + Send + Sync>;
+/// Whether a screen line is a numbered choice line (`1. Yes`, `1 yes   2 no`): the
+/// card shows those itself, so a preview of the same screen leaves them out.
+pub fn is_choice_line(line: &str) -> bool {
+    !choices_in(line).is_empty()
+}
+
+/// What a fresh read of an agent says: `Ok(Some(block))` while it is blocked,
+/// `Ok(None)` when it is not, `Err` when it cannot say.
+pub type Read = Result<Option<Blocked>, String>;
+
+/// Reads what an agent is blocked on now, past every cache.
+pub type BlockedOn = Arc<dyn Fn(&ItemId) -> Read + Send + Sync>;
 
 /// How long a fresh read may take before nothing is sent.
 pub const RECHECK: Duration = Duration::from_secs(2);
@@ -479,10 +652,10 @@ pub const RECHECK: Duration = Duration::from_secs(2);
 /// What the fresh read said about the agent a send answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// Still blocked on the same message: send.
+    /// Still blocked on the same message, since the same time: send.
     Same,
-    /// Blocked on something else now.
-    Moved(Option<String>),
+    /// Blocked on something else now, or on the same text asked again.
+    Moved(Blocked),
     /// Not blocked any more.
     Gone,
     /// The read failed.
@@ -492,14 +665,15 @@ pub enum Verdict {
 }
 
 impl Verdict {
-    /// Why nothing was sent, for the status line; `None` for [`Verdict::Same`].
-    pub fn refusal(&self) -> Option<String> {
+    /// Why nothing was sent to `who`, for the status line, the outcome first;
+    /// `None` for [`Verdict::Same`].
+    pub fn refusal(&self, who: &str) -> Option<String> {
         match self {
             Self::Same => None,
-            Self::Moved(_) => Some("it is blocked on something else now: nothing sent".to_owned()),
-            Self::Gone => Some("it is no longer blocked: nothing sent".to_owned()),
-            Self::Failed(e) => Some(format!("{e}: nothing sent")),
-            Self::Late => Some("its state did not read in time: nothing sent".to_owned()),
+            Self::Moved(_) => Some(format!("nothing sent · {who} is asking something else now")),
+            Self::Gone => Some(format!("nothing sent · {who} is no longer blocked")),
+            Self::Failed(e) => Some(format!("nothing sent · {e}")),
+            Self::Late => Some(format!("nothing sent · {who} did not read in time")),
         }
     }
 }
@@ -507,7 +681,7 @@ impl Verdict {
 /// A send waiting for its agent's fresh read. Started by [`Recheck::start`] on a
 /// worker; [`Recheck::poll`] never waits.
 pub struct Recheck<R> {
-    rx: Receiver<Result<Option<Option<String>>, String>>,
+    rx: Receiver<Read>,
     guard: Guard,
     req: R,
     at: Instant,
@@ -557,8 +731,10 @@ impl<R> Recheck<R> {
     /// `self` again while the read is out and not yet late.
     pub fn poll(self) -> Result<(R, Guard, Verdict), Self> {
         let verdict = match self.rx.try_recv() {
-            Ok(Ok(Some(m))) if m == self.guard.message => Verdict::Same,
-            Ok(Ok(Some(m))) => Verdict::Moved(m),
+            Ok(Ok(Some(b))) if b.message == self.guard.message && b.since == self.guard.since => {
+                Verdict::Same
+            }
+            Ok(Ok(Some(b))) => Verdict::Moved(b),
             Ok(Ok(None)) => Verdict::Gone,
             Ok(Err(e)) => Verdict::Failed(e),
             Err(TryRecvError::Empty) if self.at.elapsed() < self.deadline => return Err(self),

@@ -99,6 +99,9 @@ pub struct Entry {
     pub pane: Option<ItemId>,
     /// A bookmark row's target and its kind, for the target's preview.
     pub target: Option<(ItemId, EntityKind)>,
+    /// When the row's agent last changed (its own, not the session's): when what it
+    /// is blocked on began, for the card's send guard.
+    pub agent_since: Option<i64>,
 }
 
 impl Entry {
@@ -399,6 +402,7 @@ impl Entries {
                 agent: None,
                 pane: None,
                 target: None,
+                agent_since: None,
             };
             match &item.detail {
                 Detail::Session { .. } => {
@@ -414,6 +418,7 @@ impl Entries {
                         e.program = Some(lead.name.clone());
                         e.state = lead.state.or(item.state);
                         e.message = agent_message(lead);
+                        e.agent_since = lead.changed_at;
                         e.more_agents = agents.len() - 1;
                         e.changed_at = agents
                             .iter()
@@ -429,6 +434,7 @@ impl Entries {
                     e.pane = pane_of.get(&item.id).cloned();
                     e.program = Some(item.name.clone());
                     e.message = agent_message(item);
+                    e.agent_since = item.changed_at;
                     if let Some(s) = session_of.get(&item.id) {
                         e.name = s.name.clone();
                         e.session = Some(s.id.clone());
@@ -536,6 +542,7 @@ impl Entries {
                         mark: key,
                         session: None,
                         path,
+                        agent_since: None,
                         agent: None,
                         pane: None,
                         target: to.map(|t| (t.id.clone(), t.kind())),

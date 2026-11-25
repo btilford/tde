@@ -267,6 +267,7 @@ mod tests {
             agent: None,
             pane: None,
             target: None,
+            agent_since: None,
         }
     }
 

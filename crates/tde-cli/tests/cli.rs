@@ -4696,7 +4696,9 @@ fn nav_fake_reply_sends_nothing_until_enter() {
     };
     // `NOR` is on the first frame too, before the snapshot: wait for the count.
     t.wait_for("%0", "? 2 need you");
-    // The first row is vol's block, with one agent: r replies to it.
+    // The first row is vol's block, with one agent: r replies to it, once its
+    // screen is read and shows no numbered menu.
+    t.wait_for("%0", "r reply");
     t.tmux(&["send-keys", "-t", "%0", "r"]);
     let screen = t.wait_for("%0", "esc cancel");
     // At 34 columns the prompt is the agent's name alone.
@@ -4706,7 +4708,8 @@ fn nav_fake_reply_sends_nothing_until_enter() {
     assert!(!screen.contains("sent to"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "Enter"]);
     t.wait_for("%0", "sent to claude in vol");
-    // Esc cancels.
+    // Esc cancels. After a send the screen is read again before the next reply.
+    t.wait_for("%0", "r reply");
     t.tmux(&["send-keys", "-t", "%0", "r"]);
     t.wait_for("%0", "esc cancel");
     t.tmux(&["send-keys", "-t", "%0", "-l", "x"]);
@@ -4722,9 +4725,10 @@ fn nav_fake_reply_sends_nothing_until_enter() {
 fn nav_reply_types_into_the_agents_pane_on_a_private_tmux() {
     let dir = scratch("nav-live-reply");
     let state = dir.join("state");
+    // A question, not a permission: a reply never goes into a numbered menu.
     let o = tde_piped(
-        &["hook", "claude", "PermissionRequest"],
-        r#"{"session_id":"s1","tool_name":"Bash"}"#,
+        &["hook", "claude", "Notification"],
+        r#"{"session_id":"s1","notification_type":"elicitation_dialog","message":"Which ADR number?"}"#,
         &[
             ("TDE_STATE_DIR", state.to_str().expect("utf-8")),
             ("TMUX_PANE", "%0"),
@@ -4749,11 +4753,13 @@ fn nav_reply_types_into_the_agents_pane_on_a_private_tmux() {
     assert!(screen.contains("blocked"), "{screen}");
     // Focus on the agent's pane folds its card; back on the nav, it opens again
     // (the live source reports the nav's own pane as the focus, review R4).
-    t.wait_for("%1", "Allow Bash");
+    t.wait_for("%1", "Which ADR number?");
     t.tmux(&["select-pane", "-t", "%0"]);
     t.wait_for("%1", "answering in the pane");
     t.tmux(&["select-pane", "-t", "%1"]);
-    t.wait_for("%1", "Allow Bash");
+    t.wait_for("%1", "Which ADR number?");
+    // Its screen read, with no menu on it: `r` replies.
+    t.wait_for("%1", "r reply");
     t.tmux(&["send-keys", "-t", "%1", "r"]);
     t.wait_for("%1", "esc cancel");
     t.tmux(&["send-keys", "-t", "%1", "-l", "hi nav"]);
@@ -4887,6 +4893,7 @@ fn nav_fake_paste_stays_in_the_reply_line() {
     // A paste with no line open is dropped whole.
     t.tmux(&["paste-buffer", "-p", "-b", "navp", "-t", "%0"]);
     t.wait_for("%0", "paste ignored");
+    t.wait_for("%0", "r reply");
     t.tmux(&["send-keys", "-t", "%0", "r"]);
     t.wait_for("%0", "esc cancel");
     // `-p`: bracketed, as a terminal pastes into an app that asked for it.
@@ -4933,14 +4940,20 @@ fn portal_fake_card_takes_two_presses_to_persist_and_refuses_a_stale_reply() {
     t.tmux(&["paste-buffer", "-p", "-b", "pcard", "-t", "%0"]);
     let screen = t.wait_for("%0", "paste ignored");
     assert!(!screen.contains("sent to"), "{screen}");
+    // A permission takes no reply: `r` opens nothing.
+    t.tmux(&["send-keys", "-t", "%0", "r"]);
+    let screen = t.wait_for("%0", "answer with a digit, or in the pane");
+    assert!(!screen.contains("REPLY"), "{screen}");
     // "Always" lasts: the first press only arms it, in place.
     t.tmux(&["send-keys", "-t", "%0", "2"]);
-    let screen = t.wait_for("%0", "press 2 again to send");
+    let screen = t.wait_for("%0", "2 Always · press again");
     assert!(!screen.contains("sent to"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "Escape"]);
     t.wait_for("%0", "cancelled: nothing sent");
     t.tmux(&["send-keys", "-t", "%0", "2"]);
-    t.wait_for("%0", "press 2 again");
+    t.wait_for("%0", "press again");
+    // Past the least gap: a held key's repeat never confirms.
+    std::thread::sleep(std::time::Duration::from_millis(400));
     t.tmux(&["send-keys", "-t", "%0", "2"]);
     t.wait_for("%0", "sent to claude in api-refactor: always");
     t.wait_for("%0", "✓ sent always");
@@ -4953,46 +4966,110 @@ fn portal_fake_card_takes_two_presses_to_persist_and_refuses_a_stale_reply() {
     // The project ranks first; its session is next.
     t.tmux(&["send-keys", "-t", "%0", "j"]);
     t.wait_for("%0", "Which ADR number for this?");
+    t.wait_for("%0", "r reply");
     t.tmux(&["send-keys", "-t", "%0", "r"]);
     t.wait_for("%0", "REPLY");
     t.tmux(&["send-keys", "-t", "%0", "-l", "ADR 12"]);
     let screen = t.wait_for("%0", "ADR 12");
     assert!(!screen.contains("claude in vol: "), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "Enter"]);
-    let screen = t.wait_for("%0", "blocked on something else now: nothing sent");
-    assert!(screen.contains("Which branch should it go on?"), "{screen}");
+    let screen = t.wait_for(
+        "%0",
+        "nothing sent · claude in vol is asking something else now",
+    );
+    assert!(
+        screen.contains("new Which branch should it go on?"),
+        "{screen}"
+    );
 }
 
-/// A blocked agent on a private tmux: a `cat` pane under an invented numbered prompt,
-/// with a status hook recorded for it, a bystander `cat` pane, and the live portal in
-/// a window of its own. Each answer reaches the agent's pane and no other.
+/// Record a claude hook for pane `%0` in `dir`'s state.
 #[cfg(unix)]
-#[test]
-fn portal_answers_reach_only_the_agents_pane_on_a_private_tmux() {
-    let dir = scratch("portal-live-answer");
+fn hook_for_pane0(dir: &std::path::Path, event: &str, payload: &str) {
     let state = dir.join("state");
     let o = tde_piped(
-        &["hook", "claude", "PermissionRequest"],
-        r#"{"session_id":"s1","tool_name":"Bash"}"#,
+        &["hook", "claude", event],
+        payload,
         &[
             ("TDE_STATE_DIR", state.to_str().expect("utf-8")),
             ("TMUX_PANE", "%0"),
         ],
     );
     assert!(o.status.success(), "{}", stderr(&o));
+}
+
+/// A permission on a private tmux: a `cat` pane under an invented numbered prompt,
+/// with a status hook recorded for it, a bystander `cat` pane, and the live portal in
+/// a window of its own. The digit reaches the agent's pane, with no Enter, and no
+/// other pane; `r` opens nothing on the menu.
+#[cfg(unix)]
+#[test]
+fn portal_a_choice_reaches_only_the_agents_pane_on_a_private_tmux() {
+    let dir = scratch("portal-live-choice");
+    hook_for_pane0(
+        &dir,
+        "PermissionRequest",
+        r#"{"session_id":"s1","tool_name":"Bash"}"#,
+    );
     let prompt = "sh -c 'printf \"Run the build?\\n  1. Yes\\n  2. No\\n\"; exec cat'";
-    let Some(t) = PrivateTmux::start_sized("pans", prompt, 130) else {
+    let Some(t) = PrivateTmux::start_sized("pchoice", prompt, 130) else {
         return;
     };
     t.wait_for("%0", "2. No");
     t.tmux(&["split-window", "-v", "-t", "%0", "cat"]);
-    // The reply: typed only on Enter, with Enter, into %0.
     t.tmux(&["new-window", &portal_live_cmd(&dir, "")]);
     t.wait_for("%2", "1 need you");
     t.tmux(&["send-keys", "-t", "%2", "Escape"]);
     t.wait_for("%2", "1 Yes   2 No");
+    // A reply would be a line and Enter into the menu: refused, nothing typed.
+    t.tmux(&["send-keys", "-t", "%2", "r"]);
+    t.wait_for("%2", "answer with a digit, or in the pane");
+    t.tmux(&["send-keys", "-t", "%2", "1"]);
+    t.wait_for("%2", "sent to");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let agent = t.tmux(&["capture-pane", "-p", "-t", "%0"]);
+    // Echoed once by the terminal; with an Enter cat would print it back too.
+    assert_eq!(
+        lines_reading(&agent, "1"),
+        1,
+        "no Enter after a digit: {agent}"
+    );
+    assert_eq!(
+        lines_reading(&agent, "r"),
+        0,
+        "the refused `r` typed nothing: {agent}"
+    );
+    let bystander = t.tmux(&["capture-pane", "-p", "-t", "%1"]);
+    assert!(
+        bystander.trim().is_empty(),
+        "nothing reaches another pane: {bystander}"
+    );
+}
+
+/// A question on a private tmux: a `cat` pane with no menu, its hook, a bystander
+/// `cat` pane, and the live portal. The reply reaches the agent's pane on Enter,
+/// with Enter, and no other pane.
+#[cfg(unix)]
+#[test]
+fn portal_a_reply_reaches_only_the_agents_pane_on_a_private_tmux() {
+    let dir = scratch("portal-live-reply");
+    hook_for_pane0(
+        &dir,
+        "Notification",
+        r#"{"session_id":"s1","notification_type":"elicitation_dialog","message":"Which ADR number?"}"#,
+    );
+    let Some(t) = PrivateTmux::start_sized("preply", "cat", 130) else {
+        return;
+    };
+    t.tmux(&["split-window", "-v", "-t", "%0", "cat"]);
+    t.tmux(&["new-window", &portal_live_cmd(&dir, "")]);
+    t.wait_for("%2", "1 need you");
+    t.tmux(&["send-keys", "-t", "%2", "Escape"]);
+    // Its screen read, with no menu on it: `r` replies.
+    t.wait_for("%2", "r reply");
     t.tmux(&["send-keys", "-t", "%2", "r"]);
     t.wait_for("%2", "REPLY");
+    t.wait_for("%2", "enter send");
     t.tmux(&["send-keys", "-t", "%2", "-l", "hi portal"]);
     t.wait_for("%2", "hi portal");
     let before = t.tmux(&["capture-pane", "-p", "-t", "%0"]);
@@ -5003,28 +5080,10 @@ fn portal_answers_reach_only_the_agents_pane_on_a_private_tmux() {
     t.tmux(&["send-keys", "-t", "%2", "Enter"]);
     t.wait_for("%2", "sent to");
     // cat echoes the line it was given: typed, then Enter, then printed back.
-    let agent = t.wait_for("%0", "hi portal");
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    let agent = t.tmux(&["capture-pane", "-p", "-t", "%0"]).max(agent);
-    assert_eq!(lines_reading(&agent, "hi portal"), 2, "{agent}");
-    t.tmux(&["send-keys", "-t", "%2", "q"]);
-    t.wait_for("%2", "CLOSED");
-
-    // A choice: its digit alone, with no Enter, into %0.
-    t.tmux(&["new-window", &portal_live_cmd(&dir, "")]);
-    t.wait_for("%3", "1 need you");
-    t.tmux(&["send-keys", "-t", "%3", "Escape"]);
-    t.wait_for("%3", "1 Yes   2 No");
-    t.tmux(&["send-keys", "-t", "%3", "1"]);
-    t.wait_for("%3", "sent to");
+    t.wait_for("%0", "hi portal");
     std::thread::sleep(std::time::Duration::from_millis(300));
     let agent = t.tmux(&["capture-pane", "-p", "-t", "%0"]);
-    // Echoed once by the terminal; with an Enter cat would print it back too.
-    assert_eq!(
-        lines_reading(&agent, "1"),
-        1,
-        "no Enter after a digit: {agent}"
-    );
+    assert_eq!(lines_reading(&agent, "hi portal"), 2, "{agent}");
     let bystander = t.tmux(&["capture-pane", "-p", "-t", "%1"]);
     assert!(
         bystander.trim().is_empty(),

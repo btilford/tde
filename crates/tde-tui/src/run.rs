@@ -859,7 +859,11 @@ impl NavDriver {
                 return;
             }
         };
-        let result = match verdict.refusal() {
+        let who = match &req {
+            crate::nav::NavRequest::Send { target, .. } => target.name.clone(),
+            crate::nav::NavRequest::Jump(t) => t.name.clone(),
+        };
+        let result = match verdict.refusal(&who) {
             Some(why) => Err(why),
             None => Self::deliver(&req, mux),
         };
@@ -1399,27 +1403,42 @@ mod tests {
     }
 
     #[test]
-    fn the_portal_restore_guard_is_the_navs() {
-        // `run` builds the same `Restore` as `run_nav`: dropped on a panic, it turns
-        // bracketed paste off (the_restore_guard_turns_bracketed_paste_off_when_dropped).
-        let mut out = Vec::new();
-        drop(Restore {
-            out: &mut out,
-            mouse: false,
-            stop: false,
-            done: false,
-        });
-        assert_eq!(out, b"\x1b[?2004l");
+    fn a_panic_with_the_restore_guard_alive_turns_bracketed_paste_off() {
+        // `run` and `run_nav` hold a `Restore` for the whole loop: a panic anywhere in
+        // it unwinds through the guard's drop.
+        let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        struct Shared(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl io::Write for Shared {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.0.lock().expect("lock").extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let sink = Shared(std::sync::Arc::clone(&out));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _restore = Restore {
+                out: sink,
+                mouse: false,
+                stop: false,
+                done: false,
+            };
+            panic!("a key handler panicked");
+        }));
+        assert!(r.is_err());
+        assert_eq!(*out.lock().expect("lock"), b"\x1b[?2004l");
     }
 
     /// A source whose agent is blocked on `now`, or not blocked at all.
-    struct Fresh(Option<Option<String>>);
+    struct Fresh(Option<crate::card::Blocked>);
 
     impl crate::nav::NavSource for Fresh {
         fn snapshot(&self) -> Result<crate::nav::NavData, String> {
             Ok(crate::nav::NavData::default())
         }
-        fn blocked_on(&self, _: &ItemId) -> Result<Option<Option<String>>, String> {
+        fn blocked_on(&self, _: &ItemId) -> crate::card::Read {
             Ok(self.0.clone())
         }
         fn now(&self) -> i64 {
@@ -1442,9 +1461,14 @@ mod tests {
             guard: Some(Guard {
                 agent: ItemId::new("agent:host-a:%1"),
                 message: Some("approval: Bash: ls".into()),
+                since: Some(100),
             }),
         };
-        let driver = |now: Option<Option<String>>| {
+        let blocked = |m: &str, since: i64| crate::card::Blocked {
+            message: Some(m.into()),
+            since: Some(since),
+        };
+        let driver = |now: Option<crate::card::Blocked>| {
             NavDriver::new(
                 Nav::new(tde_core::Lenses::default(), "host-project", 0),
                 std::sync::Arc::new(Fresh(now)),
@@ -1453,7 +1477,7 @@ mod tests {
             )
         };
         // Still blocked on the same thing: typed, with no Enter.
-        let mut d = driver(Some(Some("approval: Bash: ls".into())));
+        let mut d = driver(Some(blocked("approval: Bash: ls", 100)));
         let mut mux = RecordingMux::sample();
         d.run(&req, &mut mux);
         // The read runs on a worker: nothing is typed until it answers.
@@ -1461,8 +1485,13 @@ mod tests {
         assert!(d.nav().status().is_some_and(|s| s.starts_with("checking")));
         settled(&mut d, &mut mux);
         assert_eq!(mux.calls, ["type claude in api 1"]);
-        // Answered meanwhile, or blocked on something else: nothing goes out.
-        for now in [None, Some(Some("approval: Bash: rm -rf /tmp/x".into()))] {
+        // Answered meanwhile, blocked on something else, or answered in the pane
+        // and asking the same again: nothing goes out.
+        for now in [
+            None,
+            Some(blocked("approval: Bash: rm -rf /tmp/x", 100)),
+            Some(blocked("approval: Bash: ls", 160)),
+        ] {
             let mut d = driver(now);
             let mut mux = RecordingMux::sample();
             d.run(&req, &mut mux);
@@ -1499,7 +1528,7 @@ mod tests {
         fn snapshot(&self) -> Result<crate::nav::NavData, String> {
             Ok(crate::nav::NavData::default())
         }
-        fn blocked_on(&self, _: &ItemId) -> Result<Option<Option<String>>, String> {
+        fn blocked_on(&self, _: &ItemId) -> crate::card::Read {
             let _ = self.0.lock().map(|r| r.recv());
             Ok(None)
         }
@@ -1530,6 +1559,7 @@ mod tests {
             guard: Some(Guard {
                 agent: ItemId::new("agent:host-a:%1"),
                 message: None,
+                since: None,
             }),
         };
         let mut mux = RecordingMux::sample();

@@ -189,17 +189,22 @@ a digit is typed):
 | Key | Does |
 |---|---|
 | `1`-`9` | answer that choice: the digit alone, with no Enter |
-| `r` | a one-line reply, sent with Enter on `⏎` and never before. On these rows `r` replies instead of renaming; rename stays in the actions menu (`a`) |
+| `r` | a one-line reply, sent with Enter on `⏎` and never before. Only on a question whose screen shows no numbered menu: a line and Enter into a menu would pick an answer, so a permission card takes digits only. On these rows `r` replies instead of renaming; rename stays in the actions menu (`a`) |
 | `esc`, `C-c` | cancel the reply, a choice waiting for its second press, or an answer being checked. With nothing to cancel they do what they always do |
 | `⏎` | jump to the agent's pane |
 
+These keys come before the keymap on a blocked row: a binding of your own on `r` or
+a digit applies on every other row.
+
 A choice that is anything but a plain yes or no (`Always`, for the session, for the
-project, all edits) takes a second press of the same digit, shown in place as
-`press 2 again`. Right before sending, tde reads the agent's state again from the
-status log, past every cache, and sends nothing if it is no longer blocked on the
-same message; the card then shows what it asks now. A paste is never read as keys.
-Digits answer in tmux and Rex; in zellij the card says to answer in the pane, and
-`r` still replies. The nav (`tde nav`) shares this card and its rules.
+project, all edits) takes a second press of the same digit, at least a quarter of a
+second later, so a held key never confirms. It shows in place as
+`2 Always · press again`. A new question disarms it. Right before sending, tde reads
+the agent's state again from the status log, past every cache, and sends nothing
+unless it is still blocked on the same message, asked at the same time. The card then
+shows what it asks now, marked `new`. A paste is never read as keys. Digits and
+replies work in tmux and Rex. In zellij the card says to answer in the pane, and a
+reply is not supported yet. The nav (`tde nav`) shares this card and its rules.
 
 ### Collisions
 

@@ -3,46 +3,38 @@
 //!
 //! The card logic is the nav's ([`crate::card`]): the question from the status
 //! message, the numbered choices read off the agent's screen for that message, two
-//! presses for an answer that lasts, and the send guard. Keys, in normal mode only:
+//! presses for an answer that lasts, the send guard, and the hint under the card.
+//! Keys, in normal mode only, ahead of the keymap on a blocked row:
 //!
 //! - a digit answers a choice (with no Enter: a select prompt acts on the key);
-//! - `r` opens the one-line reply, sent with Enter on `⏎` and never before; on a
-//!   blocked row it replaces rename, which stays in the actions menu;
+//! - `r` opens the one-line reply, sent with Enter on `⏎` and never before. Only on a
+//!   question whose screen shows no numbered menu: a line and Enter into a menu
+//!   would pick an answer. On a blocked row `r` replaces rename, which stays in the
+//!   actions menu;
 //! - `esc` and `C-c` cancel a reply, a choice waiting for its second press, or an
 //!   answer still being checked;
 //! - `⏎` jumps to the pane, as on any row.
 //!
 //! Every answer waits for a fresh read of the agent ([`Portal::checked`]): sent only
-//! while it is still blocked on the message the card shows. The read runs on a
-//! worker with a deadline, so no key waits for it.
+//! while it is still blocked on the message the card shows, since the same time.
+//! The read runs on a worker with a deadline, so no key waits for it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use tde_core::{ItemId, State, Target};
 
 use super::{InputMode, Outcome, Overlay, Portal, PromptKind, Request};
 use crate::card::{
-    self, Answers, BlockedOn, Card, CardKind, Guard, Press, Reach, Recheck, Verdict,
+    self, Answers, Blocked, BlockedOn, Card, CardKind, Guard, HintFor, Press, Reach, Recheck,
+    Verdict,
 };
 use crate::entry::{Entry, RowKind};
 use crate::keys::Key;
 use crate::preview::{Preview, PreviewState, Shown, Want};
 
-/// What a card can do now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CardStatus {
-    /// Waiting on you.
-    Open,
-    /// Its choices are being read off the agent's screen.
-    Reading,
-    /// An answer is out for its fresh read.
-    Checking,
-    /// Answered from here: what was sent.
-    Answered(String),
-    /// A fresh read said it is no longer blocked.
-    Gone,
-}
+/// What a card can do now: [`card::Phase`].
+pub use crate::card::Phase as CardStatus;
 
 /// The card on the cursor's row, as the view draws it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,8 +50,12 @@ pub struct CardShown {
     pub armed: Option<char>,
     /// What the multiplexer can type.
     pub reach: Reach,
-    /// Whether the portal is in search, where digits are typed: `esc` first.
-    pub insert: bool,
+    /// The question is new: a fresh read found the agent asking it after the card
+    /// showed another.
+    pub new: bool,
+    /// The hint under the card ([`card::hint`]), parts most needed first. Empty while
+    /// the keys belong to something else (Visual mode, a mark prompt).
+    pub hint: Vec<String>,
 }
 
 impl CardShown {
@@ -88,8 +84,10 @@ pub(super) struct CardState {
     check: Option<Recheck<Request>>,
     deadline: Option<Duration>,
     /// What a fresh read said each agent is blocked on, when it differs from the
-    /// row: `Some(message)` while blocked, `None` for not blocked.
-    fresh: HashMap<ItemId, Option<Option<String>>>,
+    /// row: `Some(block)` while blocked, `None` for not blocked.
+    fresh: HashMap<ItemId, Option<Blocked>>,
+    /// The agents whose question a fresh read found new: marked `new`.
+    renewed: HashSet<ItemId>,
     /// The agents answered from here, with what was sent: their cards take no more
     /// keys while this portal is open.
     answered: HashMap<ItemId, String>,
@@ -100,13 +98,22 @@ pub(super) struct CardState {
     pub(super) reply_guard: Option<Guard>,
 }
 
+/// A row's agent and what it is blocked on: `blocked` is false once a fresh read
+/// said it is not.
+struct Row {
+    agent: ItemId,
+    message: Option<String>,
+    since: Option<i64>,
+    blocked: bool,
+}
+
 impl Portal {
     /// With `read`: what an agent is blocked on now, past every cache. Without it
     /// the portal never sends an answer.
     #[must_use]
     pub fn with_blocked_on(
         mut self,
-        read: impl Fn(&ItemId) -> Result<Option<Option<String>>, String> + Send + Sync + 'static,
+        read: impl Fn(&ItemId) -> card::Read + Send + Sync + 'static,
     ) -> Self {
         self.card.reader = Some(Reader(std::sync::Arc::new(read)));
         self
@@ -133,23 +140,31 @@ impl Portal {
     /// The agent `e` carries and what it is blocked on, a fresh read first: `None`
     /// when it has no card. A row whose fresh read said "not blocked" keeps its
     /// card, which says so.
-    fn card_of_row(&self, e: &Entry) -> Option<(ItemId, Option<String>, bool)> {
+    fn card_of_row(&self, e: &Entry) -> Option<Row> {
         if e.cached() || !matches!(e.row, RowKind::Session | RowKind::Agent) {
             return None;
         }
         let agent = e.agent.clone()?;
+        let row = |message: Option<String>, since: Option<i64>, blocked: bool| Row {
+            agent: agent.clone(),
+            message,
+            since,
+            blocked,
+        };
         match self.card.fresh.get(&agent) {
-            Some(Some(m)) => Some((agent, m.clone(), true)),
-            Some(None) => Some((agent, e.message.clone(), false)),
-            None => (e.state == Some(State::Blocked)).then(|| (agent, e.message.clone(), true)),
+            Some(Some(b)) => Some(row(b.message.clone(), b.since, true)),
+            Some(None) => Some(row(e.message.clone(), e.agent_since, false)),
+            None => (e.state == Some(State::Blocked))
+                .then(|| row(e.message.clone(), e.agent_since, true)),
         }
     }
 
-    /// Read the choices of the cursor's agent off its screen, for the message it is
-    /// blocked on: from the preview when it shows that screen, else through the
-    /// card's own state. Only a screen read since the last answer counts.
+    /// Read the cursor's agent's screen for the message it is blocked on: its
+    /// numbered choices, or that it shows none. From the preview when it shows that
+    /// screen, else through the card's own state. Only a screen read since the last
+    /// answer, or the last change of message, counts.
     fn read_choices(&mut self, e: &Entry, agent: &ItemId, message: Option<&str>) {
-        if card::card(message).kind != CardKind::Approval || !self.card.reach.keys {
+        if card::card(message).kind == CardKind::Secret {
             return;
         }
         let Some(pane) = e.pane.clone().or_else(|| e.session.clone()) else {
@@ -184,12 +199,13 @@ impl Portal {
         }
     }
 
-    /// The card of the cursor's row, with its choices read: `None` when the row is
+    /// The card of the cursor's row, with its screen read: `None` when the row is
     /// not a blocked agent (or a session carrying one).
     pub fn card_shown(&mut self) -> Option<CardShown> {
         let e = self.cursor_entry()?.clone();
-        let (agent, message, blocked) = self.card_of_row(&e)?;
-        if blocked && !self.card.answered.contains_key(&agent) {
+        let row = self.card_of_row(&e)?;
+        let (agent, message) = (row.agent, row.message);
+        if row.blocked && !self.card.answered.contains_key(&agent) {
             self.read_choices(&e, &agent, message.as_deref());
         }
         let mut c = self.card.answers.card_of(&agent, message.as_deref());
@@ -197,7 +213,8 @@ impl Portal {
         if !reach.keys {
             c.choices.clear();
         }
-        let status = if !blocked {
+        let read = self.card.answers.read(&agent, message.as_deref());
+        let status = if !row.blocked {
             CardStatus::Gone
         } else if let Some(a) = self.card.answered.get(&agent) {
             CardStatus::Answered(a.clone())
@@ -208,27 +225,42 @@ impl Portal {
             .is_some_and(|k| k.guard().agent == agent)
         {
             CardStatus::Checking
-        } else if c.kind == CardKind::Approval
-            && reach.keys
-            && !self.card.answers.read(&agent, message.as_deref())
-        {
+        } else if c.kind != CardKind::Secret && !read {
             CardStatus::Reading
         } else {
             CardStatus::Open
         };
-        let armed = self
-            .card
-            .answers
-            .armed()
-            .filter(|(a, _)| *a == agent)
-            .map(|(_, d)| *d);
+        let armed = self.card.answers.armed_on(&agent, message.as_deref());
+        let replying = matches!(
+            self.overlay,
+            Some(Overlay::Prompt {
+                kind: PromptKind::Reply,
+                ..
+            })
+        );
+        // In Visual mode or a mark prompt the keys are not the card's.
+        let busy = self.input == InputMode::Visual || self.arg_for.is_some();
+        let hint = if busy {
+            Vec::new()
+        } else {
+            card::hint(&HintFor {
+                card: &c,
+                phase: &status,
+                reach,
+                armed: armed.is_some(),
+                insert: self.input == InputMode::Insert,
+                replying,
+                keys: ("⏎", "r"),
+            })
+        };
         Some(CardShown {
+            new: self.card.renewed.contains(&agent),
             agent,
             card: c,
             status,
             armed,
             reach,
-            insert: self.input == InputMode::Insert,
+            hint,
         })
     }
 
@@ -276,9 +308,11 @@ impl Portal {
     /// Why `shown` takes no answer now, if it does not.
     fn refuse(shown: &CardShown) -> Option<String> {
         match &shown.status {
-            CardStatus::Gone => Some("it is no longer blocked: nothing sent".to_owned()),
-            CardStatus::Answered(what) => Some(format!("already answered ({what}): nothing sent")),
-            CardStatus::Checking => Some("still checking the last answer: nothing sent".to_owned()),
+            CardStatus::Gone => Some("nothing sent · it is no longer blocked".to_owned()),
+            CardStatus::Answered(what) => Some(format!("nothing sent · already answered ({what})")),
+            CardStatus::Checking => {
+                Some("nothing sent · still checking the last answer".to_owned())
+            }
             CardStatus::Open | CardStatus::Reading => None,
         }
     }
@@ -289,6 +323,10 @@ impl Portal {
             return;
         }
         match shown.card.kind {
+            CardKind::Question if shown.status == CardStatus::Reading => {
+                self.flash = Some("nothing sent · still reading its screen".to_owned());
+                return;
+            }
             CardKind::Question => {
                 self.flash = Some("a question: r replies".to_owned());
                 return;
@@ -306,13 +344,13 @@ impl Portal {
         let Some(e) = self.cursor_entry().cloned() else {
             return;
         };
-        let Some((agent, message, _)) = self.card_of_row(&e) else {
+        let Some(row) = self.card_of_row(&e) else {
             return;
         };
         let choice = match self
             .card
             .answers
-            .press(&agent, message.as_deref(), d, false)
+            .press(&row.agent, row.message.as_deref(), d, false)
         {
             Press::NotACard => return,
             Press::Quiet => {
@@ -321,22 +359,23 @@ impl Portal {
             }
             Press::Unknown => {
                 self.flash = Some(if shown.status == CardStatus::Reading {
-                    "still reading its choices: nothing sent".to_owned()
+                    "nothing sent · still reading its choices".to_owned()
                 } else {
                     "answer in the pane: no choices read".to_owned()
                 });
                 return;
             }
             Press::NoSuch => {
-                self.flash = Some(format!("no choice {d} here: nothing sent"));
+                self.flash = Some(format!("nothing sent · no choice {d} here"));
                 return;
             }
-            Press::Armed(c) => {
-                self.flash = Some(format!(
-                    "{}: {}",
-                    card::press_again(d),
-                    c.label.to_lowercase()
-                ));
+            // The chip says it, in place: `2 Always · press again`.
+            Press::Armed(_) => {
+                self.flash = None;
+                return;
+            }
+            Press::TooSoon(_) => {
+                self.flash = Some("too soon after the first press: still waiting".to_owned());
                 return;
             }
             Press::Send(c) => c,
@@ -347,23 +386,32 @@ impl Portal {
         };
         let what = format!("{}: {}", target.name, choice.said());
         let req = Request::Answer {
-            agent: agent.clone(),
+            agent: row.agent.clone(),
             target,
             text: d.to_string(),
             enter: false,
             what,
         };
-        self.start_check(Guard { agent, message }, req);
+        self.start_check(
+            Guard {
+                agent: row.agent,
+                message: row.message,
+                since: row.since,
+            },
+            req,
+        );
     }
 
-    /// `r` on a blocked row: the one-line reply, in the mode line.
+    /// `r` on a blocked row: the one-line reply, in the mode line. Only on a
+    /// question whose screen shows no numbered menu.
     fn open_reply(&mut self, shown: &CardShown) {
         if let Some(why) = Self::refuse(shown) {
-            self.flash = Some(why.replace("nothing sent", "⏎ jumps to it"));
+            self.flash = Some(why.replace("nothing sent · ", "⏎ jumps to it · "));
             return;
         }
-        if shown.card.kind == CardKind::Secret {
-            self.flash = Some("answer a password or login in the pane".to_owned());
+        let read = shown.status != CardStatus::Reading;
+        if let Some(why) = card::no_reply(&shown.card, read) {
+            self.flash = Some(why.to_owned());
             return;
         }
         if !shown.reach.reply {
@@ -373,14 +421,16 @@ impl Portal {
         let Some(e) = self.cursor_entry().cloned() else {
             return;
         };
-        let (Some(target), Some((agent, message, _))) =
-            (Self::answer_target(&e), self.card_of_row(&e))
-        else {
+        let (Some(target), Some(row)) = (Self::answer_target(&e), self.card_of_row(&e)) else {
             self.flash = Some("it has no pane to type into".to_owned());
             return;
         };
         self.card.answers.disarm();
-        self.card.reply_guard = Some(Guard { agent, message });
+        self.card.reply_guard = Some(Guard {
+            agent: row.agent,
+            message: row.message,
+            since: row.since,
+        });
         self.overlay = Some(Overlay::Prompt {
             kind: PromptKind::Reply,
             text: String::new(),
@@ -412,11 +462,11 @@ impl Portal {
     /// Ask for the fresh read an answer waits on.
     fn start_check(&mut self, guard: Guard, req: Request) {
         if self.card.check.is_some() {
-            self.flash = Some("still checking the last answer: nothing sent".to_owned());
+            self.flash = Some("nothing sent · still checking the last answer".to_owned());
             return;
         }
         let Some(Reader(read)) = self.card.reader.clone() else {
-            self.flash = Some("cannot read the agent's state again: nothing sent".to_owned());
+            self.flash = Some("nothing sent · cannot read the agent's state again".to_owned());
             return;
         };
         // Digits that follow at once are a paste or a burst, never the next answer.
@@ -452,9 +502,11 @@ impl Portal {
                 self.card.answers.sent(&guard.agent);
                 return Some(req);
             }
-            Verdict::Moved(m) => {
-                // The card shows what it asks now; its choices are read again.
-                self.card.fresh.insert(guard.agent.clone(), Some(m.clone()));
+            Verdict::Moved(b) => {
+                // The card shows what it asks now, marked new; its screen is read
+                // again.
+                self.card.fresh.insert(guard.agent.clone(), Some(b.clone()));
+                self.card.renewed.insert(guard.agent.clone());
                 self.previews.invalidate();
                 self.card.screens.invalidate();
             }
@@ -464,7 +516,7 @@ impl Portal {
             Verdict::Failed(_) | Verdict::Late => {}
         }
         self.card.answers.disarm();
-        self.flash = verdict.refusal().map(|why| format!("{who}: {why}"));
+        self.flash = verdict.refusal(&who);
         self.flash_quiet = false;
         None
     }
@@ -473,6 +525,7 @@ impl Portal {
     pub(super) fn answered(&mut self, agent: &ItemId, what: &str) {
         let said = what.rsplit_once(": ").map_or("reply", |(_, w)| w);
         self.card.answered.insert(agent.clone(), said.to_owned());
+        self.card.renewed.remove(agent);
         self.previews.invalidate();
         self.card.screens.invalidate();
     }
@@ -526,9 +579,8 @@ impl Portal {
                 self.flash = lines.then(|| "pasted as one line".to_owned());
             }
             None => {
-                self.flash = Some(
-                    "paste ignored: r opens a reply on a blocked agent, / the search".to_owned(),
-                );
+                self.flash =
+                    Some("paste ignored: r opens a reply on a question, / the search".to_owned());
             }
         }
         self.flash_quiet = false;

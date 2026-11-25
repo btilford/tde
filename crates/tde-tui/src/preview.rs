@@ -108,6 +108,29 @@ fn sample_screen(id: &str) -> String {
             String::new(),
             format!("  {B}1{R} yes   {B}2{R} yes, and do not ask again   {B}3{R} no"),
         ]
+    } else if matches!(key, "%10" | "vol") {
+        vec![
+            format!("{B}Draft{R} the routing ADR"),
+            format!("{G}✓{R} read {C}docs/adr/{R}, 11 records"),
+            format!("{G}✓{R} outlined the decision and its options"),
+            String::new(),
+            format!("{B}Which ADR number for this?{R}"),
+            String::new(),
+            format!("{C}>{R} "),
+        ]
+    } else if matches!(key, "%14" | "site-deploy") {
+        vec![
+            format!("{G}✓{R} built the site, 214 pages"),
+            format!("{Y}→{R} deploying to staging"),
+            String::new(),
+            format!("{RED}{B}Bash command{R}"),
+            format!("  {B}./scripts/deploy.sh --env staging --tag v2.4.1 --migrate --no-cache{R}"),
+            String::new(),
+            format!("{B}Do you want to proceed?{R}"),
+            format!("{C}❯{R} 1. Yes"),
+            "  2. Yes, and allow Bash commands during this session".to_owned(),
+            "  3. No, and tell Claude what to do differently".to_owned(),
+        ]
     } else if matches!(key, "%3" | "api-docs-sync") {
         vec![
             format!("{B}Synced the API docs{R}"),

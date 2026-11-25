@@ -508,6 +508,10 @@ impl MuxActions for MuxBridge {
         self.mux.types_keys()
     }
 
+    fn sends(&self) -> bool {
+        self.mux.replies()
+    }
+
     fn type_keys(&mut self, target: &Target, text: &str) -> Result<(), MuxError> {
         let id = self.resolve(target)?;
         let to = self

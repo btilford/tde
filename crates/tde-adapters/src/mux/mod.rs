@@ -273,6 +273,13 @@ pub trait Mux: Adapter {
         false
     }
 
+    /// Whether a card's reply may go through [`Mux::send`] to a pane that may not
+    /// have focus. Not zellij yet: `write-chars` is documented for the focused pane,
+    /// and its `--pane-id` path is not verified on a real server.
+    fn replies(&self) -> bool {
+        true
+    }
+
     /// The keys the running multiplexer binds in its root and prefix tables (and,
     /// for Rex, its modes). Empty when it cannot say, as for zellij.
     fn bindings(&self) -> Result<Vec<Binding>, AdapterError> {
