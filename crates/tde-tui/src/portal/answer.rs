@@ -142,6 +142,12 @@ impl Portal {
         self.card.check.is_some()
     }
 
+    /// Whether `agent` still waits on an answer from here: not answered from this
+    /// portal, and no fresh read has said it is not blocked.
+    pub(super) fn still_blocked(&self, agent: &ItemId) -> bool {
+        !self.card.answered.contains_key(agent) && !matches!(self.card.fresh.get(agent), Some(None))
+    }
+
     /// The agent `e` carries and what it is blocked on, a fresh read first: `None`
     /// when it has no card. A row whose fresh read said "not blocked" keeps its
     /// card, which says so.

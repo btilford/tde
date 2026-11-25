@@ -98,6 +98,15 @@ impl Attention {
         matches!(self, Self::NeedsYou | Self::Stalled)
     }
 
+    /// Whether the attention cycle (`]a`) stops here: blocked, error, stalled, or done
+    /// and not seen.
+    pub const fn in_cycle(self) -> bool {
+        matches!(
+            self,
+            Self::NeedsYou | Self::Error | Self::Stalled | Self::DoneUnseen
+        )
+    }
+
     /// The name tde shows, for example `needs you`.
     pub const fn label(self) -> &'static str {
         match self {

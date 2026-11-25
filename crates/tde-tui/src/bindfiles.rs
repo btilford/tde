@@ -734,6 +734,68 @@ pub fn export_rex_nav(prefix: &[Key], keys: &[Key]) -> String {
     )
 }
 
+/// The command that opens the portal on the first item that needs you: the launch
+/// bind's popup, running `tde portal --attention`.
+const ATTENTION_POPUP: &str = "if-shell -F \"#{<:#{client_width},60}\" \
+     \"display-popup -E -w 100% -h 100% -T 'tde · attention' 'tde portal --attention'\" \
+     \"display-popup -E -w 80% -h 70% -T 'tde · attention' 'tde portal --attention'\"";
+
+/// The `.tmux.conf` lines that open the portal on the first item that needs you, on
+/// `prefix <keys>` (story tde-attention-cycle): one key binds it in the prefix table.
+/// Two keys bind the second in the `tde-nav` table when the first is the nav
+/// toggle's (the default `a a` beside `a n`: one key table, never two binds of `a`),
+/// else in a `tde-attention` table of its own. Empty `keys` prints nothing.
+pub fn export_tmux_attention(nav: &[Key], keys: &[Key]) -> Result<String, KeyError> {
+    let note = format!(
+        "# tde attention: prefix {} opens the portal on the first item that needs you \
+         (`tde portal --attention`); ]a and [a step through the rest.",
+        format_keys(keys)
+    );
+    let mut out = String::new();
+    match keys {
+        [] => {}
+        [one] => {
+            let _ = writeln!(out, "{note}");
+            let _ = writeln!(out, "bind-key {} {ATTENTION_POPUP}", tmux_key_arg(*one));
+        }
+        [first, second] => {
+            let _ = writeln!(out, "{note}");
+            let table = if nav.len() == 2 && nav[0] == *first {
+                "tde-nav"
+            } else {
+                let _ = writeln!(
+                    out,
+                    "bind-key {} switch-client -T tde-attention",
+                    tmux_key_arg(*first)
+                );
+                "tde-attention"
+            };
+            let _ = writeln!(
+                out,
+                "bind-key -T {table} {} {ATTENTION_POPUP}",
+                tmux_key_arg(*second)
+            );
+        }
+        _ => return Err(KeyError::Sequence(format_keys(keys))),
+    }
+    Ok(out)
+}
+
+/// The `keys.lua` line that opens the portal on the first item that needs you, on
+/// `prefix <keys>`: the action `tde_attention` runs `tde portal --float --attention`;
+/// dotfiles defines it beside `tde_portal`.
+pub fn export_rex_attention(prefix: &[Key], keys: &[Key]) -> String {
+    if keys.is_empty() {
+        return String::new();
+    }
+    let mut seq: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
+    seq.extend(keys.iter().map(|k| to_rex(*k)));
+    format!(
+        "rex.bind(\"{}\", \"tde_attention\") -- tde portal --float --attention\n",
+        seq.join(">")
+    )
+}
+
 /// The collisions as `tde keys --check` prints them: one line per tde key and
 /// multiplexer binding, naming every context the key is bound in.
 pub fn describe(found: &[Collision<'_>], file: &str) -> Vec<String> {
@@ -1028,6 +1090,40 @@ mod jump_tests {
         assert_eq!(
             r,
             "rex.bind(\"ctrl+b>a>n\", \"tde_nav\") -- tde nav --toggle\n"
+        );
+    }
+
+    #[test]
+    fn the_attention_key_shares_the_nav_table_when_it_starts_with_the_same_key() {
+        let nav = parse_keys("a n").expect("keys");
+        let aa = parse_keys("a a").expect("keys");
+        let t = export_tmux_attention(&nav, &aa).expect("tmux");
+        // One `a` bind (the nav's): this adds only the second key, in its table.
+        assert!(!t.contains("switch-client"), "{t}");
+        assert!(t.contains("bind-key -T tde-nav a if-shell -F"), "{t}");
+        assert!(t.contains("tde portal --attention"), "{t}");
+        // A key of its own gets its own table; one key binds in the prefix table.
+        let other = export_tmux_attention(&nav, &parse_keys("g a").expect("keys")).expect("tmux");
+        assert!(
+            other.contains("bind-key g switch-client -T tde-attention\n"),
+            "{other}"
+        );
+        assert!(
+            other.contains("bind-key -T tde-attention a if-shell"),
+            "{other}"
+        );
+        let one = export_tmux_attention(&nav, &parse_keys("A").expect("key")).expect("tmux");
+        assert!(one.contains("bind-key A if-shell"), "{one}");
+        assert!(export_tmux_attention(&nav, &parse_keys("a b c").expect("keys")).is_err());
+        assert_eq!(export_tmux_attention(&nav, &[]).expect("none"), "");
+        let r = export_rex_attention(&parse_keys("C-b").expect("prefix"), &aa);
+        assert_eq!(
+            r,
+            "rex.bind(\"ctrl+b>a>a\", \"tde_attention\") -- tde portal --float --attention\n"
+        );
+        assert_eq!(
+            export_rex_attention(&parse_keys("C-b").expect("prefix"), &[]),
+            ""
         );
     }
 }

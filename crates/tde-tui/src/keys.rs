@@ -276,6 +276,8 @@ actions! {
     Bottom => "tde:bottom", Move, "last row";
     PageDown => "tde:page-down", Move, "down a page";
     PageUp => "tde:page-up", Move, "up a page";
+    AttentionNext => "tde:attention-next", Move, "next item that needs you (blocked, error, stalled, done)";
+    AttentionPrev => "tde:attention-prev", Move, "previous item that needs you";
     NextMode => "tde:next-mode", Modes, "next mode";
     PrevMode => "tde:prev-mode", Modes, "previous mode";
     ModeAll => "tde:mode-all", Modes, "All";
@@ -434,6 +436,13 @@ const VI_NORMAL: &[Spec] = &[
     ("H", Action::ModeHistory),
 ];
 
+/// Chords over keys that act on their own: `]` is the next mode, `] a` the next item
+/// that needs you.
+const CHORDS: &[Spec] = &[
+    ("] a", Action::AttentionNext),
+    ("[ a", Action::AttentionPrev),
+];
+
 /// History's own keys (decision 3 of the history design).
 const HISTORY: &[Spec] = &[
     ("h", Action::PrevDay),
@@ -499,6 +508,14 @@ impl Keymap {
             add(Context::Insert, FZF);
             add(Context::Normal, FZF);
         }
+        // `]a` and `[a` start with the mode keys `]` and `[`, which keep acting at
+        // once: the portal puts the mode back when the second key makes a chord
+        // ([`Keymap::continues`]).
+        for (spec, action) in CHORDS {
+            if let Ok(keys) = parse_keys(spec) {
+                map.bind_chord(Context::Normal, keys, *action);
+            }
+        }
         map
     }
 
@@ -545,6 +562,25 @@ impl Keymap {
             keys,
             action,
         });
+    }
+
+    /// Bind `keys` in `context` beside a shorter binding that is its prefix: only a
+    /// binding on exactly the same keys is replaced.
+    fn bind_chord(&mut self, context: Context, keys: Vec<Key>, action: Action) {
+        self.bindings
+            .retain(|b| !(b.context == context && b.keys == keys));
+        self.bindings.push(Binding {
+            context,
+            keys,
+            action,
+        });
+    }
+
+    /// Whether `keys`, a whole binding in `context`, also starts a longer one: `]`
+    /// acts as the next mode and starts `] a`.
+    pub fn continues(&self, context: Context, keys: &[Key]) -> bool {
+        self.effective(context)
+            .any(|b| b.keys.len() > keys.len() && prefix_of(keys, &b.keys))
     }
 
     fn check_prefix(&self) -> Result<(), KeyError> {
@@ -710,11 +746,44 @@ mod tests {
             .chain(VI_NORMAL)
             .chain(HISTORY)
             .chain(FZF)
+            .chain(CHORDS)
         {
             assert!(parse_keys(spec).is_ok(), "{spec}");
         }
-        let n = SHARED.len() * 2 + VI_INSERT.len() + VI_NORMAL.len() + HISTORY.len();
+        let n = SHARED.len() * 2 + VI_INSERT.len() + VI_NORMAL.len() + HISTORY.len() + CHORDS.len();
         assert_eq!(Keymap::preset(KeyPreset::Vi).bindings().len(), n);
+    }
+
+    #[test]
+    fn a_mode_key_that_starts_a_chord_still_acts_alone() {
+        let map = Keymap::preset(KeyPreset::Vi);
+        let one = |c: char| [Key::Char(c)];
+        assert_eq!(
+            map.lookup(Context::Normal, &one(']')),
+            Lookup::Run(Action::NextMode)
+        );
+        assert!(map.continues(Context::Normal, &one(']')));
+        assert!(map.continues(Context::Normal, &one('[')));
+        assert!(!map.continues(Context::Normal, &one('j')));
+        let chord = [Key::Char(']'), Key::Char('a')];
+        assert_eq!(
+            map.lookup(Context::Normal, &chord),
+            Lookup::Run(Action::AttentionNext)
+        );
+        assert_eq!(
+            map.keys_for(Context::Normal, Action::AttentionPrev),
+            ["[ a"]
+        );
+        // Never in search, where `]` and `a` are typed.
+        assert_eq!(map.lookup(Context::Insert, &chord), Lookup::None);
+        // A binding the user writes over `]` still wins, and takes the chord's start.
+        let mut keys = KeysConfig::default();
+        keys.normal.insert("] x".to_owned(), "tde:kill".to_owned());
+        let map = Keymap::from_config(&keys).expect("keys");
+        assert_eq!(
+            map.lookup(Context::Normal, &[Key::Char(']'), Key::Char('x')]),
+            Lookup::Run(Action::Kill)
+        );
     }
 
     #[test]

@@ -1118,6 +1118,12 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
                         {
                             pairs.push((format!("{n} {p}"), "mode"));
                         }
+                        // `]a`, written close, while something needs you.
+                        if portal.can_cycle()
+                            && let Some(h) = key(ctx, Action::AttentionNext)
+                        {
+                            pairs.push((h.replace(' ', ""), "next needs you"));
+                        }
                         for (a, what) in [
                             (Action::Actions, "actions"),
                             (Action::Visual, "select"),

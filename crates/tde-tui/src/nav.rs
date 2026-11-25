@@ -31,6 +31,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::card::{Answers, Press};
 pub use crate::card::{Card, CardKind, Choice, Guard, Reach, card, parse_choices};
+use crate::cycle::{Cycle, Dir};
 use crate::entry::{Entries, Entry, HostStatus, PaneInfo, RowKind};
 use crate::keys::{Key, KeyError, format_keys, parse_keys};
 
@@ -751,6 +752,10 @@ pub enum NavAction {
     Jump,
     /// Reply to the agent.
     Reply,
+    /// The next agent that needs you (`]a`): blocked, error, stalled, done-unseen.
+    AttentionNext,
+    /// The one before (`[a`).
+    AttentionPrev,
     /// The keys.
     Help,
     /// Close the nav.
@@ -759,7 +764,7 @@ pub enum NavAction {
 
 impl NavAction {
     /// Every action, in `tde keys` order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::Down,
         Self::Up,
         Self::Top,
@@ -775,6 +780,8 @@ impl NavAction {
         Self::Filter,
         Self::Jump,
         Self::Reply,
+        Self::AttentionNext,
+        Self::AttentionPrev,
         Self::Help,
         Self::Quit,
     ];
@@ -797,6 +804,8 @@ impl NavAction {
             Self::Filter => "nav:filter",
             Self::Jump => "nav:jump",
             Self::Reply => "nav:reply",
+            Self::AttentionNext => "nav:attention-next",
+            Self::AttentionPrev => "nav:attention-prev",
             Self::Help => "nav:help",
             Self::Quit => "nav:quit",
         }
@@ -820,6 +829,8 @@ impl NavAction {
             Self::Filter => "filter",
             Self::Jump => "jump to the pane",
             Self::Reply => "reply to the agent",
+            Self::AttentionNext => "next agent that needs you",
+            Self::AttentionPrev => "previous agent that needs you",
             Self::Help => "these keys",
             Self::Quit => "close the nav",
         }
@@ -835,6 +846,10 @@ impl NavAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavKeys {
     map: Vec<(Key, NavAction)>,
+    /// Two keys in a row (`]` then `a`), for the attention cycle: the first key is
+    /// held until the second says what it was. A key bound alone (`keys.nav`)
+    /// shadows a chord that starts with it.
+    chords: Vec<(Key, Key, NavAction)>,
 }
 
 impl Default for NavKeys {
@@ -870,6 +885,10 @@ impl Default for NavKeys {
                 (c('?'), A::Help),
                 (c('q'), A::Quit),
                 (Key::Ctrl('c'), A::Quit),
+            ],
+            chords: vec![
+                (c(']'), c('a'), A::AttentionNext),
+                (c('['), c('a'), A::AttentionPrev),
             ],
         }
     }
@@ -907,16 +926,37 @@ impl NavKeys {
         self.map.iter().find(|(k, _)| *k == key).map(|(_, a)| *a)
     }
 
-    /// The keys of `action`, as `tde keys` writes them.
-    pub fn keys_for(&self, action: NavAction) -> Vec<String> {
-        self.map
-            .iter()
-            .filter(|(_, a)| *a == action)
-            .map(|(k, _)| k.to_string())
-            .collect()
+    /// The action a key starts when a second key follows, if `key` is not bound
+    /// alone: the keys held back for a chord.
+    fn starts_chord(&self, key: Key) -> bool {
+        self.action(key).is_none() && self.chords.iter().any(|(first, _, _)| *first == key)
     }
 
-    /// The first key of `action`, for a hint.
+    /// The action of `first` then `second`.
+    fn chord(&self, first: Key, second: Key) -> Option<NavAction> {
+        self.chords
+            .iter()
+            .find(|(f, s, _)| *f == first && *s == second)
+            .map(|(_, _, a)| *a)
+    }
+
+    /// The keys of `action`, as `tde keys` writes them: a chord is its two keys with
+    /// a space, `] a`.
+    pub fn keys_for(&self, action: NavAction) -> Vec<String> {
+        let single = self
+            .map
+            .iter()
+            .filter(|(_, a)| *a == action)
+            .map(|(k, _)| k.to_string());
+        let chords = self
+            .chords
+            .iter()
+            .filter(|(f, _, a)| *a == action && self.action(*f).is_none())
+            .map(|(f, s, _)| format!("{f} {s}"));
+        single.chain(chords).collect()
+    }
+
+    /// The first key of `action`, for a hint: a chord is written close, `]a`.
     pub fn hint(&self, action: NavAction) -> Option<String> {
         self.map
             .iter()
@@ -925,6 +965,12 @@ impl NavKeys {
                 Key::Enter => "⏎".to_owned(),
                 Key::Char(' ') => "space".to_owned(),
                 other => other.to_string(),
+            })
+            .or_else(|| {
+                self.chords
+                    .iter()
+                    .find(|(f, _, a)| *a == action && self.action(*f).is_none())
+                    .map(|(f, s, _)| format!("{f}{s}"))
             })
     }
 }
@@ -1029,6 +1075,13 @@ pub struct Nav {
     hits: Vec<(usize, usize, usize, Hit)>,
     /// How many body rows the last frame had, for paging and scrolling.
     rows: usize,
+    /// The attention cycle's walk ([`crate::cycle`]).
+    cycle: Cycle,
+    /// The first key of a chord, held until the next key.
+    held: Option<Key>,
+    /// The agents answered from here, and what they were blocked on: not waiting on
+    /// you again until they ask something else.
+    answered: HashMap<ItemId, Option<String>>,
 }
 
 impl Nav {
@@ -1062,6 +1115,9 @@ impl Nav {
             loading: true,
             hits: Vec::new(),
             rows: 0,
+            cycle: Cycle::default(),
+            held: None,
+            answered: HashMap::new(),
         }
     }
 
@@ -1395,6 +1451,7 @@ impl Nav {
     /// Answer a key.
     pub fn key(&mut self, key: Key) -> NavOutcome {
         self.status = None;
+        let held = self.held.take();
         // C-c closes from anywhere: a line being typed is dropped, nothing is sent.
         if key == Key::Ctrl('c') {
             return NavOutcome::Quit;
@@ -1423,6 +1480,15 @@ impl Nav {
             return NavOutcome::Continue;
         }
         self.answers.disarm();
+        if let Some(first) = held
+            && let Some(action) = self.keys.chord(first, key)
+        {
+            return self.act(action);
+        }
+        if self.keys.starts_chord(key) {
+            self.held = Some(key);
+            return NavOutcome::Continue;
+        }
         let Some(action) = self.keys.action(key) else {
             return NavOutcome::Continue;
         };
@@ -1476,10 +1542,86 @@ impl Nav {
                 };
             }
             NavAction::Reply => self.reply(),
+            NavAction::AttentionNext => {
+                self.attention(Dir::Next);
+            }
+            NavAction::AttentionPrev => {
+                self.attention(Dir::Prev);
+            }
             NavAction::Help => self.overlay = Some(Overlay::Help),
             NavAction::Quit => return NavOutcome::Quit,
         }
         NavOutcome::Continue
+    }
+
+    /// The agents that need you, most urgent first, as (agent, block): blocked, error,
+    /// stalled, then done and not seen; within a level by host, session and id, never
+    /// by age, so the list does not reorder as time passes. A host that does not
+    /// answer shows only its cache, which needs no one. An agent answered from here
+    /// is not waiting until it asks something else.
+    fn attention_list(&self) -> Vec<(ItemId, ItemId)> {
+        let mut found: Vec<(Attention, &HostId, &str, &ItemId, &ItemId)> = Vec::new();
+        for b in self.blocks() {
+            if b.cached() {
+                continue;
+            }
+            for a in &b.agents {
+                let again =
+                    a.state == Some(State::Blocked) && self.answered.get(&a.id) == Some(&a.message);
+                if a.attention.in_cycle() && !again && !found.iter().any(|f| f.3 == &a.id) {
+                    found.push((a.attention, &b.host, &b.name, &a.id, &b.id));
+                }
+            }
+        }
+        found.sort();
+        found
+            .into_iter()
+            .map(|f| (f.3.clone(), f.4.clone()))
+            .collect()
+    }
+
+    /// Whether `]a` has anywhere to go: something needs you.
+    pub fn can_cycle(&self) -> bool {
+        !self.attention_list().is_empty()
+    }
+
+    /// The agent the cursor is on, for the cycle: an agent row, or a block's lead.
+    fn cursor_agent(&self) -> Option<ItemId> {
+        match self.cursor.as_ref()? {
+            LineKey::Agent(_, a) => Some(a.clone()),
+            LineKey::Block(b) => self.block(b)?.lead().map(|a| a.id.clone()),
+            LineKey::Pane(..) => None,
+        }
+    }
+
+    /// `]a` and `[a`: put the cursor on the next agent that needs you, its block
+    /// unfolded so its card shows (the answer is the card's, [`Nav::digit`]).
+    /// Returns where it landed, as the status line says it.
+    fn attention(&mut self, dir: Dir) -> Option<String> {
+        let list = self.attention_list();
+        let now: Vec<ItemId> = list.iter().map(|(a, _)| a.clone()).collect();
+        let here = self.cursor_agent();
+        let Some(landed) = self.cycle.step(&now, here.as_ref(), dir) else {
+            self.status = Some("nothing needs you".to_owned());
+            return None;
+        };
+        let block = list
+            .iter()
+            .find(|(a, _)| *a == landed.id)
+            .map(|(_, b)| b.clone())?;
+        let name = self
+            .block(&block)
+            .map(|b| b.name.clone())
+            .unwrap_or_default();
+        if self.dense {
+            self.cursor = Some(LineKey::Block(block));
+        } else {
+            self.folds.insert(block.clone(), true);
+            self.cursor = Some(LineKey::Agent(block, landed.id));
+        }
+        let said = format!("{} of {} need you · {name}", landed.place, landed.of);
+        self.status = Some(said.clone());
+        Some(said)
     }
 
     /// `r`: open the reply line for the agent under the cursor.
@@ -1702,6 +1844,9 @@ impl Nav {
     /// An answer went out to `agent`: its choices are read again before the next.
     pub fn sent(&mut self, agent: &ItemId) {
         self.answers.sent(agent);
+        if let Some(a) = self.agent_by_id(agent) {
+            self.answered.insert(agent.clone(), a.message);
+        }
     }
 
     /// The blocked agents waiting on an approval, with their panes: what the loop
@@ -1948,11 +2093,29 @@ impl Nav {
 
     /// What a request came to: its status line.
     pub fn finish(&mut self, req: &NavRequest, result: Result<(), String>) {
+        let sent = matches!(
+            (req, &result),
+            (NavRequest::Send { guard: Some(_), .. }, Ok(()))
+        );
         self.status = Some(match (req, result) {
             (NavRequest::Jump(t), Ok(())) => format!("jumped to {}", t.name),
             (NavRequest::Send { what, .. }, Ok(())) => format!("sent to {what}"),
             (_, Err(e)) => e,
         });
+        // In the middle of a cycle, an answer to the agent the cursor is on moves to
+        // the next one that needs you.
+        if sent
+            && self.cycle.active()
+            && let NavRequest::Send { guard: Some(g), .. } = req
+            && self.cursor_agent().as_ref() == Some(&g.agent)
+        {
+            let done = self.status.take().unwrap_or_default();
+            let next = self.attention(Dir::Next);
+            self.status = Some(match next {
+                Some(n) => format!("{done} · {n}"),
+                None => format!("{done} · nothing else needs you"),
+            });
+        }
     }
 
     /// Record the frame's click targets and body height ([`crate::nav_view`]).

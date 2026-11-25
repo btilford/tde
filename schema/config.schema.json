@@ -546,6 +546,16 @@
       "additionalProperties": false,
       "description": "`keys:` in the config file.",
       "properties": {
+        "attention": {
+          "default": [
+            "a a"
+          ],
+          "description": "Keys after the prefix that open the portal on the first item that needs you\n(`tde portal --attention`), for `tde keys export`. Default `a a`: the prefix,\n`a`, `a`, sharing the `a` table with `nav_toggle`. `]a` and `[a` then step\nthrough the rest. One or two keys; empty prints no lines.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "history": {
           "additionalProperties": {
             "type": "string"
@@ -1529,6 +1539,9 @@
     "keys": {
       "$ref": "#/$defs/KeysConfig",
       "default": {
+        "attention": [
+          "a a"
+        ],
         "insert": {},
         "jump": [
           "'"

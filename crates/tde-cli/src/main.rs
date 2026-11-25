@@ -267,6 +267,11 @@ struct PortalArgs {
     /// Rex floating layer, a zellij floating pane) instead of this terminal.
     #[arg(long, conflicts_with_all = ["fake", "multi", "json"])]
     float: bool,
+    /// Open on the first row that needs you (blocked, error, stalled, done and not
+    /// seen), in normal mode, so `]a` and `[a` carry on from there. What
+    /// `prefix a a` from `tde keys export` runs.
+    #[arg(long, conflicts_with_all = ["multi", "json"])]
+    attention: bool,
     /// Select several rows (`v`, `space`); Enter prints the selection and closes.
     #[arg(long)]
     multi: bool,
@@ -305,6 +310,9 @@ impl PortalArgs {
         }
         if self.no_bookmarks {
             flag("--no-bookmarks", None);
+        }
+        if self.attention {
+            flag("--attention", None);
         }
         a
     }
@@ -844,6 +852,11 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     } else {
         portal
     };
+    let portal = if args.attention {
+        portal.with_attention()
+    } else {
+        portal
+    };
     let opts = Options {
         mouse: config.mouse.on(),
         fake: args.fake,
@@ -925,16 +938,48 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
                 );
             }
         }
+        // The attention key (story tde-attention-cycle): one entry, one or two keys. It
+        // may share its first key with the nav toggle's (`a n`, `a a`: one key table).
+        let attention = match config.keys.attention.as_slice() {
+            [] => Vec::new(),
+            [one] => parse_keys(one).with_context(|| format!("keys.attention: {one}"))?,
+            _ => anyhow::bail!(
+                "{}: keys.attention: one entry, the keys after the prefix",
+                config_path.display()
+            ),
+        };
+        if let Some(first) = attention.first() {
+            let taken = launch
+                .iter()
+                .chain(jump.iter())
+                .chain(views.iter().map(|(_, k)| k))
+                .any(|k| k.first() == Some(first));
+            let nav_clash = match (nav_toggle.as_slice(), attention.as_slice()) {
+                ([n], a) => n == first && !a.is_empty(),
+                ([n1, n2], [a1, a2]) => n1 == a1 && n2 == a2,
+                ([n1, _], [a1]) => n1 == a1,
+                _ => false,
+            };
+            if taken || nav_clash {
+                anyhow::bail!(
+                    "{}: keys.attention starts with {first}, which another tde bind uses",
+                    config_path.display()
+                );
+            }
+        }
         emit(&match mux {
             MuxArg::Tmux => {
                 bindfiles::export_tmux(&launch).context("keys.launch")?
                     + &bindfiles::export_tmux_nav(&nav_toggle).context("keys.nav_toggle")?
+                    + &bindfiles::export_tmux_attention(&nav_toggle, &attention)
+                        .context("keys.attention")?
                     + &bindfiles::export_tmux_views(&views).context("views.<name>.key")?
                     + &bindfiles::export_tmux_jump(&jump).context("keys.jump")?
             }
             MuxArg::Rex => {
                 bindfiles::export_rex(keymap.prefix(), &launch)
                     + &bindfiles::export_rex_nav(keymap.prefix(), &nav_toggle)
+                    + &bindfiles::export_rex_attention(keymap.prefix(), &attention)
                     + &bindfiles::export_rex_views(keymap.prefix(), &views)
                     + &bindfiles::export_rex_jump(keymap.prefix(), &jump)
             }

@@ -102,8 +102,20 @@ working directory, whichever file set it. `~` is the home directory.
 
 Colors are tokens (`theme.text.muted`, `theme.status.quiet`, `theme.selection`,
 `theme.accent`, ...). A value is `default`, `dim`, `inverse` (for `bg.selected`), one
-of the 16 ANSI names, or a quoted `"#rrggbb"`.
+of the 16 ANSI names, `color0` to `color255` (a slot of the 256-color palette; `color0`
+to `color15` are the ANSI colors), or a quoted `"#rrggbb"`. An ANSI color above 15 is a
+config error naming the key, never masked into one of the 16.
 
+- `status.stalled` (default: `color208`, orange) is a working agent that went silent
+  (see Stalled agents below). Orange is outside the 16 ANSI colors, so it is a 256-color
+  slot. tde guesses whether the terminal has them from `COLORTERM` (`truecolor`) and
+  `TERM` (`256color`, kitty, ghostty, alacritty, foot, wezterm have them; `linux`,
+  `dumb`, `vt*` and a bare `xterm`, `screen` or `tmux` do not), and on a 16-color
+  terminal a 256-color slot becomes the nearest ANSI color: yellow for orange. There is
+  no terminal query, so a wrong guess has a flag: `tde portal --colors 16|256|truecolor`
+  (also on `tde nav` and `tde context`). Stalled also has its own glyph and the word
+  `stalled`, so color is never the only cue; the palette's ANSI 7 and 8 are never
+  assumed to be grey.
 - `text.muted` and `status.quiet` default to `dim`: the terminal's default foreground
   with the dim attribute (SGR 2). They need no palette slot, so they stay readable on
   a palette that shifts ANSI 7 and 8 (some invert them). A value you set wins.
@@ -135,7 +147,8 @@ in order: `--palette`, `theme.palette`, a wallust palette found in
 else xterm's. Either JSON shape works: wallust's (`special` and `colors`) or the flat
 one (`background`, `foreground`, `color0` to `color15`). The output names the file.
 It checks `text.muted` and `status.quiet` on the terminal background: a color needs
-4.5:1, `dim` 3:1. Dim is modelled as the foreground blended halfway to the background,
+4.5:1, `dim` 3:1. A `status.*` token set to a 256-color slot (the default stalled
+orange) needs 3:1 there: its RGB is fixed, so it is measured on any palette. Dim is modelled as the foreground blended halfway to the background,
 an estimate because terminals render dim differently, and the report says so. It
 checks the selection pair, `text.selected` on `bg.selected`, at 4.5:1: that covers
 every muted and status text on the selected row, since they are all drawn in
@@ -208,6 +221,34 @@ unless it is still blocked on the same message, asked at the same time. The card
 shows what it asks now, marked `new`. A paste is never read as keys. Digits and
 replies work in tmux and Rex. In zellij the card says to answer in the pane, and a
 reply is not supported yet. The nav (`tde nav`) shares this card and its rules.
+
+### The attention cycle
+
+`]a` and `[a` step through everything that needs you, like vim's quickfix list: blocked
+first, then error, stalled, and done-but-not-seen, across every host, in the portal and
+the nav. Inside a list the order is by host and name, never by age, so a row does not
+move because a clock ticked, and the walk keeps the order it started with while you go
+round. Each stop shows the inline answer: a blocked agent's card is the shared one
+above, so digits and `r` answer it, and after an answer goes out the cursor moves to the
+next item. The answered agent is not waiting again until it asks something else. `]` and
+`[` alone still change the portal's mode at once; the chord puts the mode back. In
+search (insert mode) they are typed. Rebind with `tde:attention-next` and
+`tde:attention-prev` under `keys.normal`, or `nav:attention-next` and
+`nav:attention-prev` under `keys.nav`.
+
+`tde portal --attention` opens on the first item that needs you, in normal mode, with
+the walk started. `tde keys export` prints `prefix a a` for it (`keys.attention`,
+default `a a`), sharing the `a` key table with the nav toggle `prefix a n`, in both tmux
+and Rex. It is a suggestion: tde never writes your bind files.
+
+### Stalled agents
+
+A working agent with no output and no tool event for `status.stalled_after` (default
+`20m`; `90s`, `1h30m` work too) is stalled: `◑ stalled` in `status.stalled`, counted in
+`? N need you`, and a stop of the attention cycle. The status machine decides it from the
+hook event log (one place, with done-unseen), so the nav, the portal and the context
+sidebar agree. A stalled agent that moves again is working again. Idle agents still go
+quiet after 15 minutes; a working one never does, it stalls instead.
 
 ### Collisions
 

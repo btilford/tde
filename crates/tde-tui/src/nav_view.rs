@@ -77,6 +77,12 @@ fn need_you(nav: &Nav, long: bool) -> Vec<Seg> {
     vec![seg(text, tone)]
 }
 
+/// `]a next`, while something needs you: the key that steps to it.
+fn cycle_hint(nav: &Nav) -> Option<String> {
+    let key = nav.keys().hint(NavAction::AttentionNext)?;
+    nav.can_cycle().then(|| format!("{key} next"))
+}
+
 /// The mode line in `w` columns: the mode, the `? N need you` count, then hints.
 /// The mode and the count always fit (the count shortens to `? N`), and with a line
 /// being typed `esc cancel` is kept before any other hint.
@@ -102,8 +108,20 @@ pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
         .into_iter()
         .flatten()
         .collect(),
-        (None, None) if nav.dense() => vec![format!("{} full", k(NavAction::Toggle))],
-        (None, None) => vec![format!("{} keys", k(NavAction::Help))],
+        (None, None) if nav.dense() => [
+            Some(format!("{} full", k(NavAction::Toggle))),
+            cycle_hint(nav),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        (None, None) => [
+            Some(format!("{} keys", k(NavAction::Help))),
+            cycle_hint(nav),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
     };
     let sep = if nav.phone() { " · " } else { "  " };
     let left = |long: bool| {

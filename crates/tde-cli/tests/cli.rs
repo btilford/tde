@@ -5090,3 +5090,154 @@ fn portal_a_reply_reaches_only_the_agents_pane_on_a_private_tmux() {
         "nothing reaches another pane: {bystander}"
     );
 }
+
+#[test]
+fn keys_export_adds_prefix_a_a_beside_the_nav_toggle() {
+    let dir = scratch("attention-export");
+    let p = dir.join("config.yaml");
+    fs::write(&p, "").expect("write");
+    let export = |mux: &str| {
+        let o = tde(&[
+            "--config",
+            p.to_str().expect("utf-8"),
+            "keys",
+            "export",
+            mux,
+        ]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        stdout(&o)
+    };
+    let out = export("tmux");
+    // One `a` bind, the nav's; the attention key is the second key in its table.
+    assert_eq!(out.matches("switch-client -T tde-nav").count(), 1, "{out}");
+    assert!(out.contains("bind-key -T tde-nav n run-shell"), "{out}");
+    assert!(out.contains("bind-key -T tde-nav a if-shell"), "{out}");
+    assert!(out.contains("tde portal --attention"), "{out}");
+    assert!(
+        export("rex").contains(r#"rex.bind("ctrl+b>a>a", "tde_attention")"#),
+        "{}",
+        export("rex")
+    );
+    // Its own key, or none.
+    fs::write(&p, "keys:\n  attention: [A]\n").expect("write");
+    assert!(export("tmux").contains("bind-key A if-shell"));
+    fs::write(&p, "keys:\n  attention: []\n").expect("write");
+    assert!(!export("tmux").contains("--attention"));
+    // The same keys as the nav toggle, or a key another bind uses, are refused.
+    for bad in ["[\"a n\"]", "[S]", "[\"S a\"]"] {
+        fs::write(&p, format!("keys:\n  attention: {bad}\n")).expect("write");
+        let o = tde(&[
+            "--config",
+            p.to_str().expect("utf-8"),
+            "keys",
+            "export",
+            "tmux",
+        ]);
+        assert!(!o.status.success(), "{bad}: {}", stdout(&o));
+        assert!(stderr(&o).contains("keys.attention"), "{}", stderr(&o));
+    }
+}
+
+#[test]
+fn tde_keys_lists_the_attention_cycle_in_the_portal_and_the_nav() {
+    let dir = scratch("attention-keys");
+    let p = dir.join("config.yaml");
+    fs::write(&p, "").expect("write");
+    let o = tde(&["--config", p.to_str().expect("utf-8"), "keys"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    let line = |name: &str| {
+        out.lines()
+            .find(|l| l.starts_with(name))
+            .unwrap_or_else(|| panic!("{name}: {out}"))
+            .to_owned()
+    };
+    assert!(line("tde:attention-next").contains("] a"), "{out}");
+    assert!(line("tde:attention-prev").contains("[ a"), "{out}");
+    assert!(line("nav:attention-next").contains("] a"), "{out}");
+}
+
+#[test]
+fn the_snapshot_schema_names_the_stalled_state() {
+    let o = tde(&["snapshot", "--json", "--fake"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    // The mockup has no stalled agent; the state is part of the wire format.
+    let schema = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../schema/snapshot.schema.json"
+    ))
+    .expect("schema");
+    assert!(
+        schema.contains("\"stalled\""),
+        "stalled is a state in the wire format"
+    );
+}
+
+#[test]
+fn an_ansi_color_above_15_names_its_key_and_the_stalled_color_loads() {
+    let dir = scratch("stalled-theme");
+    let p = dir.join("config.yaml");
+    fs::write(&p, "theme:\n  status:\n    stalled: color202\n").expect("write");
+    let o = tde(&["--config", p.to_str().expect("utf-8"), "theme"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("status.stalled"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("color202"), "{}", stdout(&o));
+    // A name that is not a color is the loader's error, with its line.
+    fs::write(&p, "theme:\n  status:\n    stalled: color300\n").expect("write");
+    let o = tde(&["--config", p.to_str().expect("utf-8"), "theme"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("color300"), "{}", stderr(&o));
+    // And a stalled_after that is not a duration.
+    fs::write(&p, "status:\n  stalled_after: soon\n").expect("write");
+    let o = tde(&["--config", p.to_str().expect("utf-8"), "theme"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("status.stalled_after"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+/// `]a` in the real nav, on a private tmux server: blocked agents first, across hosts.
+#[cfg(unix)]
+#[test]
+fn nav_fake_bracket_a_steps_through_what_needs_you() {
+    let dir = scratch("nav-fake-cycle");
+    let Some(t) = PrivateTmux::start_sized("navc", &nav_cmd(&dir, "--fake"), 60) else {
+        return;
+    };
+    t.wait_for("%0", "? 3 need you");
+    t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
+    t.wait_for("%0", "1 of 4 need you · vol");
+    t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
+    t.wait_for("%0", "2 of 4 need you · api-refactor");
+    t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
+    let screen = t.wait_for("%0", "3 of 4 need you · clipborg");
+    assert!(screen.contains("stalled"), "{screen}");
+    // `[a` goes back.
+    t.tmux(&["send-keys", "-t", "%0", "-l", "[a"]);
+    t.wait_for("%0", "2 of 4 need you · api-refactor");
+}
+
+/// `tde portal --attention` (what `prefix a a` runs) on a private tmux server: it
+/// opens on the first item that needs you, and `]a` goes on, never typing into a pane.
+#[cfg(unix)]
+#[test]
+fn portal_fake_attention_opens_on_the_first_item_and_bracket_a_goes_on() {
+    let dir = scratch("portal-attention");
+    let Some(t) = PrivateTmux::start_sized(
+        "pattn",
+        &portal_cmd(&dir, "--fake-set card --attention"),
+        130,
+    ) else {
+        return;
+    };
+    t.wait_for("%0", "1 of 5 need you · site-deploy");
+    t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
+    let screen = t.wait_for("%0", "2 of 5 need you · vol");
+    // The mode did not change: `]` alone would have gone to Sessions.
+    assert!(screen.contains("[All"), "{screen}");
+    t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
+    t.wait_for("%0", "3 of 5 need you · api-refactor");
+    t.wait_for("%0", "Allow Bash: rm -rf dist/");
+}

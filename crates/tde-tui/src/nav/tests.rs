@@ -4,7 +4,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use tde_adapters::fake::{FAKE_NOW, FAKE_STALLED_AGENT};
 use tde_adapters::{Adapter, Fake};
-use tde_core::{Graph, IconSet, ItemId, ProfileFilter, Theme};
+use tde_core::{EntityKind, Graph, IconSet, ItemId, KeysConfig, ProfileFilter, State, Theme};
 use unicode_width::UnicodeWidthStr;
 
 use super::*;
@@ -287,7 +287,7 @@ fn a_done_unseen_agent_shows_its_last_lines_and_a_seen_one_does_not() {
     d.viewed.insert(id(DOCS_AGENT));
     n.set_data(d);
     assert!(n.wants_last().is_empty());
-    assert_eq!(n.model().need_you, 2);
+    assert_eq!(n.model().need_you, 3, "two blocked and one stalled");
     assert!(!screen(&mut n, 34, 40).contains("Wrote docs"));
 }
 
@@ -322,7 +322,7 @@ fn the_mode_line_and_count_show_at_every_height_and_width() {
             let mut n = nav();
             let text = screen(&mut n, w, h);
             assert!(text.contains("NOR"), "{w}x{h}:\n{text}");
-            assert!(text.contains("? 2"), "{w}x{h}:\n{text}");
+            assert!(text.contains("? 3"), "{w}x{h}:\n{text}");
         }
     }
     // Typing: INS and esc cancel at every width down to 28.
@@ -331,7 +331,7 @@ fn the_mode_line_and_count_show_at_every_height_and_width() {
         n.key(Key::Char('/'));
         let l = mode_line(&n, w - 4).text(w - 4);
         assert!(
-            l.contains("INS") && l.contains("esc cancel") && l.contains("? 2"),
+            l.contains("INS") && l.contains("esc cancel") && l.contains("? 3"),
             "{w}: {l}"
         );
     }
@@ -611,7 +611,7 @@ fn phone_rows_are_two_line_tap_targets_and_clicks_match_them() {
     let mut n = nav().with_phone(true);
     let text = screen(&mut n, 50, 60);
     assert!(text.starts_with("╭─ tde ─"), "{text}");
-    assert!(text.contains("? 2 need you"), "{text}");
+    assert!(text.contains("? 3 need you"), "{text}");
     // Each block head has a second line with the same key: both rows hit it.
     let lines = layout(&n, IconSet::Unicode, 46);
     let key = LineKey::Block(id(VOL));
@@ -866,9 +866,17 @@ fn the_footer_counts_what_the_needs_you_header_counts() {
         .iter()
         .find(|g| g.key == SectionKey::Status(Attention::NeedsYou))
         .expect("needs you");
-    assert_eq!(needs.count(), n.model().need_you);
+    // Blocked and stalled agents both need you (decision 50): the status lens gives
+    // each its header, and the footer counts the two.
+    let stalled = n
+        .model()
+        .groups
+        .iter()
+        .find(|g| g.key == SectionKey::Status(Attention::Stalled))
+        .expect("stalled");
+    assert_eq!(needs.count() + stalled.count(), n.model().need_you);
     let text = screen(&mut n, 34, 40);
-    assert!(text.contains("? 2 need you"), "{text}");
+    assert!(text.contains("? 3 need you"), "{text}");
     // Cached rows sit under CACHED, with their host's state said.
     assert!(text.contains("CACHED"), "{text}");
     // Both hosts' marks, and no `cached` word beside them (names keep their room).
@@ -923,19 +931,19 @@ fn the_footer_and_last_lines_fit_34_columns() {
     let mut n = nav();
     n.key(Key::Char('/'));
     let f = mode_line(&n, 30).text(30);
-    assert_eq!(f.trim_end(), " INS  ? 2 need you  esc cancel");
+    assert_eq!(f.trim_end(), " INS  ? 3 need you  esc cancel");
     let mut n = nav();
     on_agent(&mut n, VOL, VOL_AGENT);
     n.key(Key::Char('r'));
     let f = mode_line(&n, 30).text(30);
     assert!(
-        f.starts_with(" INS  ? 2 need you") && f.contains("esc"),
+        f.starts_with(" INS  ? 3 need you") && f.contains("esc"),
         "{f}"
     );
     assert!(f.width() <= 30, "{f}");
     // Narrower: the hints go to keys before the count goes short.
     let f = mode_line(&n, 26).text(26);
-    assert!(f.contains("? 2 need you") && f.contains("esc ⏎"), "{f}");
+    assert!(f.contains("? 3 need you") && f.contains("esc ⏎"), "{f}");
     // The last lines cut with an ellipsis, inside the frame.
     let mut n = nav();
     n.set_last(
@@ -1218,4 +1226,181 @@ fn the_phone_footer_offers_r_reply_only_where_r_replies() {
     on_agent(&mut n, VOL, VOL_AGENT);
     let foot = crate::nav_view::mode_line(&n, 80).text(80);
     assert!(foot.contains("r reply"), "a question: {foot}");
+}
+
+const STALLED_BLOCK: &str = "session:host-a:tmux/clipborg";
+
+fn press(n: &mut Nav, keys: &str) {
+    for c in keys.chars() {
+        let _ = n.key(Key::Char(c));
+    }
+}
+
+/// The agent the cursor is on.
+fn at(n: &Nav) -> String {
+    n.cursor_agent().map(|a| a.to_string()).unwrap_or_default()
+}
+
+#[test]
+fn bracket_a_steps_through_blocked_stalled_then_done_unseen_across_hosts() {
+    let mut n = nav();
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        press(&mut n, "]a");
+        seen.push(at(&n));
+    }
+    assert_eq!(
+        seen,
+        [VOL_AGENT, REFACTOR_AGENT, FAKE_STALLED_AGENT, DOCS_AGENT],
+        "blocked on host-a, blocked on host-b, stalled, then done and not seen"
+    );
+    // And round again: the walk wraps.
+    press(&mut n, "]a");
+    assert_eq!(at(&n), VOL_AGENT);
+    // `[a` goes back, wrapping over the first.
+    press(&mut n, "[a");
+    assert_eq!(at(&n), DOCS_AGENT);
+    press(&mut n, "[a");
+    assert_eq!(at(&n), FAKE_STALLED_AGENT);
+}
+
+#[test]
+fn the_cycle_unfolds_the_block_so_its_card_shows_and_says_where_it_is() {
+    let mut n = nav();
+    n.folds.insert(id(VOL), false);
+    press(&mut n, "]a");
+    assert_eq!(n.cursor(), Some(&LineKey::Agent(id(VOL), id(VOL_AGENT))));
+    assert!(n.open(n.block(&id(VOL)).expect("vol")), "unfolded");
+    assert_eq!(n.status(), Some("1 of 4 need you · vol"));
+    let s = screen(&mut n, 60, 40);
+    assert!(s.contains("Which ADR number for"), "the card shows\n{s}");
+}
+
+#[test]
+fn a_key_after_a_bracket_that_is_not_a_chord_is_its_own() {
+    let mut n = nav();
+    n.cursor = None;
+    n.settle();
+    press(&mut n, "]");
+    assert_eq!(n.status(), None, "the bracket waits for the next key");
+    // `j` after `]` moves down as it always does.
+    let before = n.cursor().cloned();
+    press(&mut n, "j");
+    assert_ne!(n.cursor().cloned(), before);
+    // A lone `]` then Esc leaves nothing held: the next `a` is not a chord.
+    press(&mut n, "]");
+    let _ = n.key(Key::Esc);
+    let at_ = n.cursor().cloned();
+    press(&mut n, "a");
+    assert_eq!(n.cursor().cloned(), at_);
+}
+
+#[test]
+fn an_answer_moves_the_cycle_to_the_next_item_and_the_order_holds() {
+    let mut n = nav();
+    press(&mut n, "]a");
+    assert_eq!(at(&n), VOL_AGENT);
+    // vol asks a question: answer it with a reply.
+    press(&mut n, "r");
+    press(&mut n, "ADR 12");
+    let out = n.key(Key::Enter);
+    let NavOutcome::Run(req @ NavRequest::Send { .. }) = out else {
+        panic!("{out:?}");
+    };
+    n.sent(&id(VOL_AGENT));
+    n.finish(&req, Ok(()));
+    assert_eq!(at(&n), REFACTOR_AGENT, "on to the next one that needs you");
+    let said = n.status().expect("status").to_owned();
+    assert!(said.starts_with("sent to"), "{said}");
+    assert!(
+        said.contains("1 of 3 need you · api-refactor") || said.contains("of 3 need you"),
+        "{said}"
+    );
+    // The answered agent is not waiting until it asks something else, so `[a` from
+    // the first remaining one wraps to the last, never back to vol.
+    press(&mut n, "[a");
+    assert_eq!(at(&n), DOCS_AGENT);
+}
+
+#[test]
+fn an_answer_off_the_cycle_does_not_move_the_cursor() {
+    let mut n = nav();
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    gap();
+    let _ = n.key(Key::Char('1'));
+    n.sent(&id(REFACTOR_AGENT));
+    let req = NavRequest::Send {
+        target: Target {
+            id: id(REFACTOR_PANE),
+            name: "x".into(),
+            path: None,
+        },
+        text: "1".into(),
+        what: "x".into(),
+        enter: false,
+        guard: Some(Guard {
+            agent: id(REFACTOR_AGENT),
+            message: None,
+            since: None,
+        }),
+    };
+    n.finish(&req, Ok(()));
+    assert_eq!(at(&n), REFACTOR_AGENT, "no cycle walk was going");
+}
+
+#[test]
+fn nothing_needing_you_says_so() {
+    let mut n = nav();
+    let mut d = data();
+    let calm: Vec<_> = Fake::nav()
+        .snapshot()
+        .expect("snapshot")
+        .into_iter()
+        .map(|mut i| {
+            if i.kind() == EntityKind::Agent {
+                i.state = Some(State::Idle);
+            }
+            i
+        })
+        .collect();
+    d.graph = Graph::build(calm).expect("valid").view(ProfileFilter::ALL);
+    n.set_data(d);
+    press(&mut n, "]a");
+    assert_eq!(n.status(), Some("nothing needs you"));
+}
+
+#[test]
+fn condensed_lands_on_the_block_and_a_stalled_agent_is_orange_with_its_word() {
+    let mut n = nav();
+    n.dense = true;
+    n.settle();
+    press(&mut n, "]a]a]a");
+    assert_eq!(n.cursor(), Some(&LineKey::Block(id(STALLED_BLOCK))));
+    let s = screen(&mut n, 34, 30);
+    assert!(s.contains("stalled"), "{s}");
+}
+
+#[test]
+fn the_cycle_keys_can_be_rebound_and_a_bound_bracket_is_not_held() {
+    let mut keys = KeysConfig::default();
+    keys.nav
+        .insert("A".to_owned(), "nav:attention-next".to_owned());
+    keys.nav.insert("]".to_owned(), "nav:bottom".to_owned());
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW)
+        .with_keys(NavKeys::from_config(&keys).expect("keys"));
+    n.set_data(data());
+    press(&mut n, "A");
+    assert_eq!(at(&n), VOL_AGENT);
+    // `]` is bound alone now, so it acts at once and `]a` is gone.
+    let before = at(&n);
+    press(&mut n, "]a");
+    assert_ne!(at(&n), before, "] went to the bottom");
+    assert_eq!(
+        NavKeys::default().keys_for(NavAction::AttentionNext),
+        ["] a"]
+    );
+    assert_eq!(
+        NavKeys::default().hint(NavAction::AttentionPrev).as_deref(),
+        Some("[a")
+    );
 }

@@ -4,6 +4,102 @@ The current look of every surface, captured from `tde <surface> --fake`.
 **Generated: do not edit.** Run `mise run media:shots` after changing a surface.
 Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
+## portal-attention-start
+
+**180 columns**
+
+![portal-attention-start at 180 columns](portal-attention-start-180.png)
+
+**120 columns**
+
+![portal-attention-start at 120 columns](portal-attention-start-120.png)
+
+**80 columns**
+
+![portal-attention-start at 80 columns](portal-attention-start-80.png)
+
+**50 columns**
+
+![portal-attention-start at 50 columns](portal-attention-start-50.png)
+
+## portal-cycle-1
+
+**120 columns**
+
+![portal-cycle-1 at 120 columns](portal-cycle-1-120.png)
+
+**50 columns**
+
+![portal-cycle-1 at 50 columns](portal-cycle-1-50.png)
+
+## portal-cycle-2
+
+**120 columns**
+
+![portal-cycle-2 at 120 columns](portal-cycle-2-120.png)
+
+**50 columns**
+
+![portal-cycle-2 at 50 columns](portal-cycle-2-50.png)
+
+## portal-cycle-3
+
+**120 columns**
+
+![portal-cycle-3 at 120 columns](portal-cycle-3-120.png)
+
+**50 columns**
+
+![portal-cycle-3 at 50 columns](portal-cycle-3-50.png)
+
+## portal-cycle-stalled
+
+**180 columns**
+
+![portal-cycle-stalled at 180 columns](portal-cycle-stalled-180.png)
+
+**120 columns**
+
+![portal-cycle-stalled at 120 columns](portal-cycle-stalled-120.png)
+
+**80 columns**
+
+![portal-cycle-stalled at 80 columns](portal-cycle-stalled-80.png)
+
+**50 columns**
+
+![portal-cycle-stalled at 50 columns](portal-cycle-stalled-50.png)
+
+## portal-cycle-done
+
+**120 columns**
+
+![portal-cycle-done at 120 columns](portal-cycle-done-120.png)
+
+## portal-cycle-back
+
+**120 columns**
+
+![portal-cycle-back at 120 columns](portal-cycle-back-120.png)
+
+## portal-cycle-checking
+
+**120 columns**
+
+![portal-cycle-checking at 120 columns](portal-cycle-checking-120.png)
+
+## portal-cycle-answered
+
+**120 columns**
+
+![portal-cycle-answered at 120 columns](portal-cycle-answered-120.png)
+
+## portal-stalled-16-colors
+
+**120 columns**
+
+![portal-stalled-16-colors at 120 columns](portal-stalled-16-colors-120.png)
+
 ## portal-card-permission
 
 **180 columns**
@@ -583,6 +679,42 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 **50 columns**
 
 ![nav-phone-card at 50 columns](nav-phone-card-50.png)
+
+## nav-cycle-1
+
+**42 columns**
+
+![nav-cycle-1 at 42 columns](nav-cycle-1-42.png)
+
+## nav-cycle-2
+
+**42 columns**
+
+![nav-cycle-2 at 42 columns](nav-cycle-2-42.png)
+
+## nav-cycle-stalled
+
+**42 columns**
+
+![nav-cycle-stalled at 42 columns](nav-cycle-stalled-42.png)
+
+## nav-cycle-done
+
+**42 columns**
+
+![nav-cycle-done at 42 columns](nav-cycle-done-42.png)
+
+## nav-stalled-condensed
+
+**42 columns**
+
+![nav-stalled-condensed at 42 columns](nav-stalled-condensed-42.png)
+
+## nav-stalled-16-colors
+
+**42 columns**
+
+![nav-stalled-16-colors at 42 columns](nav-stalled-16-colors-42.png)
 
 ## portal-all
 
