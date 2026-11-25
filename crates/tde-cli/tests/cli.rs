@@ -1854,12 +1854,12 @@ fn context_fake_draws_tabs_and_cycles_them_with_brackets() {
     );
     assert!(screen.contains("Move v1 handlers to v2 routes"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "]"]);
-    let screen = t.wait_for("%0", "[Checks]");
+    t.wait_for("%0", "[Checks]");
+    // The tab bar is drawn before the rows under it: wait for the agent todo, the
+    // lowest row asserted, so a capture mid-frame cannot miss it.
+    let screen = t.wait_for("%0", "rerun bundle after cleanup");
+    assert!(screen.contains("[Checks]"), "{screen}");
     assert!(screen.contains("this worktree: api"), "{screen}");
-    assert!(
-        screen.contains("rerun bundle after cleanup"),
-        "agent todo: {screen}"
-    );
     t.tmux(&["send-keys", "-t", "%0", "["]);
     t.wait_for("%0", "[Ticket]");
 }
@@ -4733,6 +4733,13 @@ fn nav_reply_types_into_the_agents_pane_on_a_private_tmux() {
     // The first frame is drawn before the first snapshot lands: wait for it.
     let screen = t.wait_for("%1", "? 1 need you");
     assert!(screen.contains("blocked"), "{screen}");
+    // Focus on the agent's pane folds its card; back on the nav, it opens again
+    // (the live source reports the nav's own pane as the focus, review R4).
+    t.wait_for("%1", "Allow Bash");
+    t.tmux(&["select-pane", "-t", "%0"]);
+    t.wait_for("%1", "answering in the pane");
+    t.tmux(&["select-pane", "-t", "%1"]);
+    t.wait_for("%1", "Allow Bash");
     t.tmux(&["send-keys", "-t", "%1", "r"]);
     t.wait_for("%1", "esc cancel");
     t.tmux(&["send-keys", "-t", "%1", "-l", "hi nav"]);
@@ -4793,8 +4800,9 @@ fn nav_toggle_opens_and_closes_the_nav_in_a_private_tmux() {
     assert_eq!(count(), 1, "{}", t.tmux(&["list-panes"]));
 }
 
-/// The review's M2 repro: a pane that ran `tde nav` by hand, even one still marked
-/// (as an older tde left it), is never closed by `--toggle`.
+/// Review M2, R5 and R6: a pane running `tde nav` by hand, even one carrying a mark
+/// an older tde left, is never closed by `--toggle`; and the nav clears a mark on
+/// its pane when it exits.
 #[cfg(unix)]
 #[test]
 fn nav_toggle_never_closes_a_pane_that_once_ran_the_nav() {
@@ -4803,14 +4811,7 @@ fn nav_toggle_never_closes_a_pane_that_once_ran_the_nav() {
         return;
     };
     t.wait_for("%0", "need you");
-    t.tmux(&["send-keys", "-t", "%0", "q"]);
-    t.wait_for("%0", "CLOSED");
-    // The nav cleared its own mark on the way out; set one as an old tde left it.
-    assert_eq!(
-        t.tmux(&["show-options", "-p", "-t", "%0", "-v", "@tde-nav"])
-            .trim(),
-        ""
-    );
+    // The stale mark of an older build, on a nav that is running by hand.
     t.tmux(&["set-option", "-p", "-t", "%0", "@tde-nav", "1"]);
     let home = dir.display();
     let toggle = format!(
@@ -4820,14 +4821,17 @@ fn nav_toggle_never_closes_a_pane_that_once_ran_the_nav() {
         env!("CARGO_BIN_EXE_tde")
     );
     let ids = || t.tmux(&["list-panes", "-F", "#{pane_id}"]);
-    t.tmux(&["run-shell", &toggle]);
-    for _ in 0..50 {
-        if ids().lines().count() == 2 {
-            break;
+    let wait_count = |n: usize| {
+        for _ in 0..50 {
+            if ids().lines().count() == n {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    assert!(ids().contains("%0"), "the old pane survives: {}", ids());
+    };
+    t.tmux(&["run-shell", &toggle]);
+    wait_count(2);
+    assert!(ids().contains("%0"), "the hand-run nav survives: {}", ids());
     assert_eq!(
         ids().lines().count(),
         2,
@@ -4842,13 +4846,17 @@ fn nav_toggle_never_closes_a_pane_that_once_ran_the_nav() {
         .to_owned();
     t.wait_for(&new, "NOR");
     t.tmux(&["run-shell", &toggle]);
-    for _ in 0..50 {
-        if ids().lines().count() == 1 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    wait_count(1);
     assert_eq!(ids().trim(), "%0");
+    // Quitting the nav clears the mark on its own pane.
+    t.tmux(&["send-keys", "-t", "%0", "q"]);
+    t.wait_for("%0", "CLOSED");
+    assert_eq!(
+        t.tmux(&["show-options", "-p", "-t", "%0", "-v", "@tde-nav"])
+            .trim(),
+        "",
+        "the mark is gone"
+    );
 }
 
 /// The review's M1 repro, end to end: a paste of "looks fine\r1" into a reply is

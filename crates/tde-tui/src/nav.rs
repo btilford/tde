@@ -673,31 +673,101 @@ pub struct Choice {
     pub key: char,
     /// What the prompt says.
     pub label: String,
-    /// Whether the answer lasts beyond this question ("always", "don't ask
-    /// again"): it needs a second press.
+    /// Whether the answer is anything but a plain yes or no: "always", "don't ask
+    /// again", "allow all edits during this session". It needs a second press.
     pub persists: bool,
+    /// What the card shows, never the same as another choice's: `Yes`,
+    /// `Yes, session (2×)`, `Always (2×)`, `No`.
+    pub short: String,
 }
 
 impl Choice {
-    /// The short form a card shows: the first word, or `Always (2×)` for an answer
-    /// that lasts, which says it needs pressing twice.
+    /// The short form a card shows ([`Choice::short`] as stored).
     pub fn short(&self) -> String {
-        if self.persists {
-            return "Always (2×)".to_owned();
-        }
-        let w: String = self
-            .label
-            .split_whitespace()
-            .next()
-            .unwrap_or("")
-            .chars()
-            .filter(|c| c.is_alphanumeric() || *c == '\'' || *c == '-')
-            .collect();
-        let mut c = w.chars();
-        c.next()
-            .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
-            .unwrap_or_default()
+        self.short.clone()
     }
+}
+
+/// The first word of a label, capitalised, without its punctuation.
+fn first_word(label: &str) -> String {
+    let w: String = label
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '\'' || *c == '-')
+        .collect();
+    let mut c = w.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
+}
+
+/// Whether a choice is a plain yes or a no: the only answers one press may send.
+/// Anything else (always, for the session, for the project, all edits, or words
+/// tde does not know) lasts or may last, so it takes two.
+fn plain(label: &str) -> bool {
+    let l = label.trim().to_lowercase();
+    let lasting = [
+        "always",
+        "don't ask",
+        "do not ask",
+        "session",
+        "all edits",
+        "allow all",
+        "for this project",
+        "project",
+        "remember",
+        "auto",
+    ];
+    if lasting.iter().any(|w| l.contains(w)) {
+        return false;
+    }
+    let bare = l.trim_end_matches(['.', '!']);
+    bare == "yes"
+        || bare == "y"
+        || bare == "no"
+        || bare == "n"
+        || l.starts_with("no,")
+        || l.starts_with("no ")
+}
+
+/// The short forms of a prompt's choices, made distinct: a plain answer is its first
+/// word; a lasting one says how it lasts, `Always (2×)` or `Yes, session (2×)`.
+fn shorts(labels: &[(String, bool)]) -> Vec<String> {
+    let mut out: Vec<String> = labels
+        .iter()
+        .map(|(label, persists)| {
+            if !persists {
+                return first_word(label);
+            }
+            let l = label.to_lowercase();
+            let how = if l.contains("always") || l.contains("don't ask") || l.contains("do not ask")
+            {
+                return "Always (2×)".to_owned();
+            } else if l.contains("session") {
+                "session"
+            } else if l.contains("project") {
+                "project"
+            } else if l.contains("all edits") || l.contains("allow all") {
+                "all"
+            } else {
+                "more"
+            };
+            format!("{}, {how} (2×)", first_word(label))
+        })
+        .collect();
+    // Two the same: say more of the label until they differ.
+    for i in 0..out.len() {
+        for j in 0..out.len() {
+            if i != j && out[i] == out[j] {
+                let words: Vec<&str> = labels[j].0.split_whitespace().take(4).collect();
+                let mark = if labels[j].1 { " (2×)" } else { "" };
+                out[j] = format!("{}{mark}", words.join(" ").trim_end_matches(','));
+            }
+        }
+    }
+    out
 }
 
 /// A blocked agent's inline card: the question and its choices.
@@ -775,19 +845,23 @@ pub fn parse_choices(screen: &[String]) -> Vec<Choice> {
     if run < 2 {
         return Vec::new();
     }
-    found
+    let found: Vec<(char, String, bool)> = found
         .into_iter()
         .take(run)
         .map(|(key, label)| {
-            let l = label.to_lowercase();
-            let persists = l.contains("always")
-                || l.contains("don't ask again")
-                || l.contains("do not ask again");
-            Choice {
-                key,
-                label,
-                persists,
-            }
+            let persists = !plain(&label);
+            (key, label, persists)
+        })
+        .collect();
+    let labels: Vec<(String, bool)> = found.iter().map(|(_, l, p)| (l.clone(), *p)).collect();
+    found
+        .into_iter()
+        .zip(shorts(&labels))
+        .map(|((key, label, persists), short)| Choice {
+            key,
+            label,
+            persists,
+            short,
         })
         .collect()
 }
@@ -1199,7 +1273,8 @@ pub struct Nav {
     status: Option<String>,
     keys: NavKeys,
     last: HashMap<ItemId, Vec<String>>,
-    choices: HashMap<ItemId, Vec<Choice>>,
+    /// Each blocked agent's choices, with the message they were read for.
+    choices: HashMap<ItemId, (Option<String>, Vec<Choice>)>,
     /// Digits are not answers until then: just after a send.
     quiet_until: Option<std::time::Instant>,
     loading: bool,
@@ -1761,20 +1836,38 @@ impl Nav {
         }
     }
 
-    /// The card of `agent`, with the choices read off its pane.
+    /// The card of `agent`, with the choices read off its pane for the question it
+    /// asks now. Choices read for another message are not its: the card has none.
     pub fn card_of(&self, agent: &Agent) -> Card {
         let mut c = card(agent.message.as_deref());
         if c.kind == CardKind::Approval
-            && let Some(ch) = self.choices.get(&agent.id)
+            && let Some((message, ch)) = self.choices.get(&agent.id)
+            && *message == agent.message
         {
             c.choices.clone_from(ch);
         }
         c
     }
 
-    /// The numbered choices read off a blocked agent's pane.
+    /// Whether choices were read for `agent`'s current message (none found counts).
+    fn choices_read(&self, agent: &Agent) -> bool {
+        self.choices
+            .get(&agent.id)
+            .is_some_and(|(m, _)| *m == agent.message)
+    }
+
+    /// The numbered choices read off a blocked agent's pane, for the message it is
+    /// blocked on now.
     pub fn set_choices(&mut self, agent: &ItemId, choices: Vec<Choice>) {
-        self.choices.insert(agent.clone(), choices);
+        let mut message = None;
+        visit(&self.model.groups, &mut |b| {
+            if let Some(a) = b.agents.iter().find(|a| &a.id == agent) {
+                message = Some(a.message.clone());
+            }
+        });
+        if let Some(m) = message {
+            self.choices.insert(agent.clone(), (m, choices));
+        }
     }
 
     /// The blocked agents waiting on an approval, with their panes: what the loop
@@ -2371,8 +2464,14 @@ fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine
     let open = nav.open(b);
     let phone = nav.phone();
     if b.cached() || !b.session {
-        // A cached session or a lone row: one line, `· name   cached 4m`.
-        let word = if b.cached() { "cached " } else { "" };
+        // A cached session or a lone row: one line, `· name   cached 4m`. Where the
+        // host's state is said instead (`4m · ✗ host-d`), `cached` would repeat it.
+        let mark = host_mark(nav, g, b);
+        let word = if b.cached() && mark.is_none() {
+            "cached "
+        } else {
+            ""
+        };
         out.push(NavLine {
             left: vec![
                 seg(format!("{} ", glyph(state)), tone(state)),
@@ -2385,9 +2484,7 @@ fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine
                 format!(
                     "{word}{}{}",
                     age_of(now, b.changed_at),
-                    host_mark(nav, g, b)
-                        .map(|m| format!(" · {m}"))
-                        .unwrap_or_default()
+                    mark.map(|m| format!(" · {m}")).unwrap_or_default()
                 ),
                 Tone::Muted,
             )],
@@ -2422,7 +2519,9 @@ fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine
         if !nav.lens().group_by.contains(&Level::Host) {
             right.push(seg(format!("{} ", b.host), Tone::Muted));
         }
-        right.push(seg(age_of(now, b.changed_at), Tone::Plain));
+        // The age of the agent that most needs you, as condensed rows show it.
+        let at = b.lead().map_or(b.changed_at, |a| a.changed_at);
+        right.push(seg(age_of(now, at), Tone::Plain));
     } else if !open {
         if let Some(a) = b.lead() {
             right.push(seg(format!("{} ", glyph(a.state)), tone(a.state)));
@@ -2555,11 +2654,11 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
             return;
         }
         let c = nav.card_of(a);
-        let reading = c.kind == CardKind::Approval && !nav.choices.contains_key(&a.id);
+        let reading = c.kind == CardKind::Approval && !nav.choices_read(a);
         let hint = match c.kind {
-            CardKind::Question => "  r reply",
+            CardKind::Question => "  ⏎ jump · r reply",
             CardKind::Secret => "  in the pane",
-            CardKind::Approval if reading => "  ⋯",
+            CardKind::Approval if reading => "  ⋯ in the pane",
             CardKind::Approval if c.choices.is_empty() => "  in the pane",
             CardKind::Approval => "",
         };
@@ -2612,18 +2711,16 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
             None => out.push(sub("│ ⋯".to_owned(), Tone::Muted)),
         }
     }
-    if nav.phone() {
-        // The second line of the tap target: the hints on the cursor's row only.
-        let text = if nav.cursor() == Some(&key) {
+    if nav.phone() && nav.cursor() == Some(&key) && st != Some(State::Blocked) {
+        // The cursor's row only: its hints. Other rows reserve no line for them.
+        out.push(sub(
             format!(
                 "{} jump · {} reply",
                 nav.keys().hint(NavAction::Jump).unwrap_or_default(),
                 nav.keys().hint(NavAction::Reply).unwrap_or_default()
-            )
-        } else {
-            String::new()
-        };
-        out.push(sub(text, Tone::Muted));
+            ),
+            Tone::Muted,
+        ));
     }
 }
 

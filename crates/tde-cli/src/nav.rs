@@ -380,16 +380,17 @@ fn toggle(args: &NavArgs, config_path: &Path) -> Result<ExitCode> {
     }
     ask.push("#{window_id}");
     let window = r.stdout("tmux", &ask)?.trim().to_owned();
-    let format = format!("#{{pane_id}}\t#{{{MARK}}}\t#{{pane_current_command}}");
+    let format =
+        format!("#{{pane_id}}\t#{{{MARK}}}\t#{{pane_current_command}}\t#{{pane_start_command}}");
     let panes = r.stdout("tmux", &["list-panes", "-t", &window, "-F", &format])?;
-    let navs = nav_panes(&panes);
+    let exe = std::env::current_exe().context("finding the tde binary")?;
+    let navs = nav_panes(&panes, &exe.display().to_string());
     if !navs.is_empty() {
         for id in navs {
             r.stdout("tmux", &["kill-pane", "-t", id])?;
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let exe = std::env::current_exe().context("finding the tde binary")?;
     let mut a: Vec<String> = [
         "split-window",
         "-h",
@@ -427,15 +428,19 @@ fn toggle(args: &NavArgs, config_path: &Path) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The panes of a `list-panes` answer (id, mark, command) that are a nav this toggle
-/// opened and that still run tde.
-fn nav_panes(list: &str) -> Vec<&str> {
+/// The panes of a `list-panes` answer (id, mark, command, start command) that are
+/// a nav a toggle opened: marked, running tde now, and started as `<exe> … nav` by
+/// this tde binary. A shell where someone ran `tde nav` by hand was started as the
+/// shell, so it is never one, even with a mark an older tde left on it.
+fn nav_panes<'a>(list: &'a str, exe: &str) -> Vec<&'a str> {
     list.lines()
         .filter_map(|l| {
-            let mut f = l.split('\t');
-            Some((f.next()?, f.next()?, f.next()?))
+            let mut f = l.splitn(4, '\t');
+            Some((f.next()?, f.next()?, f.next()?, f.next()?))
         })
-        .filter(|(_, mark, cmd)| *mark == "1" && *cmd == "tde")
+        .filter(|(_, mark, cmd, start)| {
+            *mark == "1" && *cmd == "tde" && start.contains(exe) && start.contains(" nav")
+        })
         .map(|(id, ..)| id)
         .collect()
 }
@@ -509,7 +514,14 @@ mod tests {
 
     #[test]
     fn only_a_marked_pane_still_running_tde_is_a_nav_to_close() {
-        let list = "%0\t1\tzsh\n%1\t1\ttde\n%2\t\ttde\n%3\t\tsleep\n";
-        assert_eq!(nav_panes(list), ["%1"]);
+        let exe = "/path/to/bin/tde";
+        let list = "%0\t1\tzsh\t\n\
+                    %1\t1\ttde\t/path/to/bin/tde --config /path/to/c.yaml nav\n\
+                    %2\t\ttde\t/path/to/bin/tde --config /path/to/c.yaml nav\n\
+                    %3\t\tsleep\t\n\
+                    %4\t1\ttde\t\n";
+        // %4: a shell (empty start command) running a hand-started nav, with a mark
+        // an older tde left: never closed.
+        assert_eq!(nav_panes(list, exe), ["%1"]);
     }
 }

@@ -476,8 +476,11 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
             .count()
             .max(1)
     });
-    // More lines than rows: the last row says how many rows are below.
-    let overflow = nav.overlay().is_none() && lines.len() > body_rows && body_rows >= 2;
+    // A list that fills the body keeps its last row off the footer: blank, or a
+    // `↓ N more` when there are rows below.
+    let overflow = nav.overlay().is_none()
+        && (lines.len() > body_rows || (lines.len() == body_rows && body_rows >= 4))
+        && body_rows >= 2;
     let shown_rows = if overflow { body_rows - 1 } else { body_rows };
     if nav.overlay().is_none() {
         nav.follow(first, tall, shown_rows);
@@ -495,18 +498,14 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
         keys.dedup();
         keys.len()
     };
-    let body_rows = if overflow && more > 0 {
-        shown_rows
-    } else {
-        body_rows
-    };
-    if overflow && more > 0 {
-        put(
-            y + shown_rows,
-            &line(vec![seg(format!("↓ {more} more"), Tone::Muted)], Vec::new()),
-            false,
-            buf,
-        );
+    let body_rows = shown_rows;
+    if overflow {
+        let cue = if more > 0 {
+            line(vec![seg(format!("↓ {more} more"), Tone::Muted)], Vec::new())
+        } else {
+            NavLine::default()
+        };
+        put(y + shown_rows, &cue, false, buf);
     }
     for (i, l) in lines.iter().skip(skip).take(body_rows).enumerate() {
         let cursor = cursor_key.is_some() && l.key == cursor_key;

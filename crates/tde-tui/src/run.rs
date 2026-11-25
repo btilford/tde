@@ -614,6 +614,8 @@ pub struct NavDriver {
     /// `--fake`: a jump moves the (made-up) focus, so the card folds as it would.
     fake: bool,
     problem: Option<String>,
+    /// A choice waiting for its fresh read.
+    pending: Option<Pending>,
 }
 
 impl std::fmt::Debug for NavDriver {
@@ -660,6 +662,7 @@ impl NavDriver {
             focused: None,
             fake,
             problem: None,
+            pending: None,
         }
     }
 
@@ -723,7 +726,7 @@ impl NavDriver {
             st.tick();
         }
         for (agent, pane) in last {
-            if let Some(text) = self.screen(&pane) {
+            if let Some(text) = self.screen(&pane, false) {
                 let lines = text
                     .map(|t| crate::nav::last_lines(&t, 3))
                     .unwrap_or_default();
@@ -731,7 +734,7 @@ impl NavDriver {
             }
         }
         for (agent, pane) in choices {
-            if let Some(text) = self.screen(&pane) {
+            if let Some(text) = self.screen(&pane, true) {
                 let found = text
                     .map(|t| crate::nav::parse_choices(&t))
                     .unwrap_or_default();
@@ -742,11 +745,14 @@ impl NavDriver {
 
     /// The screen of `pane` as plain lines: `None` while it is read, `Some(None)`
     /// when it could not be.
-    fn screen(&mut self, pane: &ItemId) -> Option<Option<Vec<String>>> {
+    /// With `fresh`, a stale screen (read before the last snapshot) counts as not
+    /// read yet: choices must come from a read of the question asked now.
+    fn screen(&mut self, pane: &ItemId, fresh: bool) -> Option<Option<Vec<String>>> {
         use crate::preview::{Preview, Shown, Want};
         let make = &self.make_screens;
         let st = self.screens.entry(pane.clone()).or_insert_with(make);
         match st.get(&Want::Screen(pane.clone())) {
+            Some(Preview::Stale(_)) if fresh => None,
             Some(Preview::Ready(Shown::Lines(l)) | Preview::Stale(Shown::Lines(l))) => Some(Some(
                 l.iter()
                     .map(|spans| spans.iter().map(|s| s.content.as_ref()).collect())
@@ -759,7 +765,8 @@ impl NavDriver {
 
     /// How long the loop may wait for an event: soon while a read is out.
     pub fn wait(&self) -> Duration {
-        if self.snap.busy()
+        if self.pending.is_some()
+            || self.snap.busy()
             || self.focus.busy()
             || self
                 .screens
@@ -774,19 +781,62 @@ impl NavDriver {
 
     /// Whether the agent a choice answers is still blocked on the same thing, read
     /// fresh on a worker with a deadline. `Err` says why nothing may be sent.
-    fn still_blocked(&self, guard: &crate::nav::Guard) -> Result<(), String> {
+    /// Ask the source, on a worker, what the agent a choice answers is blocked on
+    /// now. The answer is taken in by [`NavDriver::settle`]; the UI never waits.
+    fn recheck(&self, guard: &crate::nav::Guard) -> std::sync::mpsc::Receiver<Recheck> {
         let source = std::sync::Arc::clone(&self.source);
         let agent = guard.agent.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(source.blocked_on(&agent));
         });
-        match rx.recv_timeout(NAV_RECHECK) {
-            Ok(Ok(Some(m))) if m == guard.message => Ok(()),
-            Ok(Ok(Some(_))) => Err("it is blocked on something else now: nothing sent".to_owned()),
-            Ok(Ok(None)) => Err("it is no longer blocked: nothing sent".to_owned()),
-            Ok(Err(e)) => Err(format!("{e}: nothing sent")),
+        rx
+    }
+
+    /// Whether a choice is waiting for its fresh read before it is sent.
+    pub const fn checking(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Send a choice whose fresh read has come back, if it still matches, or say why
+    /// not. Past [`NAV_RECHECK`] with no answer, nothing is sent. Never waits.
+    pub fn settle(&mut self, mux: &mut dyn MuxActions) {
+        let Some(p) = self.pending.take() else {
+            return;
+        };
+        let verdict = match p.rx.try_recv() {
+            Ok(r) => match r {
+                Ok(Some(m)) if m == p.guard.message => Ok(()),
+                Ok(Some(_)) => Err("it is blocked on something else now: nothing sent".to_owned()),
+                Ok(None) => Err("it is no longer blocked: nothing sent".to_owned()),
+                Err(e) => Err(format!("{e}: nothing sent")),
+            },
+            Err(std::sync::mpsc::TryRecvError::Empty) if p.at.elapsed() < NAV_RECHECK => {
+                self.pending = Some(p);
+                return;
+            }
             Err(_) => Err("its state did not read in time: nothing sent".to_owned()),
+        };
+        let result = verdict.and_then(|()| Self::deliver(&p.req, mux));
+        self.focused = None;
+        self.nav.finish(&p.req, result);
+    }
+
+    fn deliver(req: &crate::nav::NavRequest, mux: &mut dyn MuxActions) -> Result<(), String> {
+        use crate::nav::NavRequest;
+        match req {
+            NavRequest::Jump(t) => mux.switch(t).map_err(|e| format!("jump {}: {e}", t.name)),
+            NavRequest::Send {
+                target,
+                text,
+                enter,
+                ..
+            } => if *enter {
+                mux.send(target, text)
+            } else {
+                mux.type_keys(target, text)
+            }
+            .map_err(|e| format!("send to {}: {e}", target.name)),
         }
     }
 
@@ -798,26 +848,29 @@ impl NavDriver {
     /// Carry out `req` through `mux` and tell the nav how it went.
     pub fn run(&mut self, req: &crate::nav::NavRequest, mux: &mut dyn MuxActions) {
         use crate::nav::NavRequest;
-        let result = match req {
-            NavRequest::Jump(t) => mux.switch(t).map_err(|e| format!("jump {}: {e}", t.name)),
-            NavRequest::Send {
-                target,
-                text,
-                enter,
-                guard,
-                ..
-            } => guard
-                .as_ref()
-                .map_or(Ok(()), |g| self.still_blocked(g))
-                .and_then(|()| {
-                    if *enter {
-                        mux.send(target, text)
-                    } else {
-                        mux.type_keys(target, text)
-                    }
-                    .map_err(|e| format!("send to {}: {e}", target.name))
-                }),
-        };
+        // A choice goes out only once its agent is read again: off the UI thread.
+        if let NavRequest::Send {
+            guard: Some(g),
+            what,
+            ..
+        } = req
+        {
+            if self.pending.is_some() {
+                self.nav.set_status(Some(
+                    "still checking the last answer: nothing sent".to_owned(),
+                ));
+                return;
+            }
+            self.pending = Some(Pending {
+                rx: self.recheck(g),
+                guard: g.clone(),
+                req: req.clone(),
+                at: Instant::now(),
+            });
+            self.nav.set_status(Some(format!("checking {what}…")));
+            return;
+        }
+        let result = Self::deliver(req, mux);
         if self.fake
             && result.is_ok()
             && let NavRequest::Jump(t) = req
@@ -830,6 +883,52 @@ impl NavDriver {
     }
 }
 
+/// What a fresh read of an agent says: what it is blocked on, if it is.
+type Recheck = Result<Option<Option<String>>, String>;
+
+/// A choice waiting for its agent's fresh read.
+struct Pending {
+    rx: std::sync::mpsc::Receiver<Recheck>,
+    guard: crate::nav::Guard,
+    req: crate::nav::NavRequest,
+    at: Instant,
+}
+
+/// Puts the terminal back however the nav ends, a panic or an early error
+/// included: bracketed paste off (no panic hook knows it was on), then raw mode,
+/// the mouse and the alternate screen. Made before the terminal is touched.
+struct Restore<W: io::Write> {
+    out: W,
+    mouse: bool,
+    /// Also restore raw mode and the screen ([`stop`]); off in tests.
+    stop: bool,
+    done: bool,
+}
+
+impl<W: io::Write> Restore<W> {
+    /// Restore now, reporting a failure, rather than on drop.
+    fn finish(mut self) -> io::Result<()> {
+        self.done = true;
+        let _ = execute!(self.out, DisableBracketedPaste);
+        if self.stop {
+            stop(self.mouse)?;
+        }
+        Ok(())
+    }
+}
+
+impl<W: io::Write> Drop for Restore<W> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let _ = execute!(self.out, DisableBracketedPaste);
+        if self.stop {
+            let _ = stop(self.mouse);
+        }
+    }
+}
+
 /// Run the nav full screen until it closes.
 pub fn run_nav(
     mut driver: NavDriver,
@@ -838,6 +937,12 @@ pub fn run_nav(
     opts: Options,
 ) -> io::Result<()> {
     use crate::nav::NavOutcome;
+    let restore = Restore {
+        out: io::stdout(),
+        mouse: opts.mouse,
+        stop: true,
+        done: false,
+    };
     let mut terminal = start(opts.mouse)?;
     // A paste arrives as one event, never as keys: a pasted Enter must not send a
     // reply and a digit after it must not answer a card.
@@ -849,6 +954,7 @@ pub fn run_nav(
     let result = (|| -> io::Result<()> {
         loop {
             driver.pump();
+            driver.settle(mux);
             terminal.draw(|f| {
                 let area = f.area();
                 if let Some((x, y)) =
@@ -899,8 +1005,7 @@ pub fn run_nav(
             }
         }
     })();
-    let _ = execute!(io::stdout(), DisableBracketedPaste);
-    stop(opts.mouse)?;
+    restore.finish()?;
     result
 }
 
@@ -908,6 +1013,55 @@ pub fn run_nav(
 mod tests {
     use super::*;
     use crate::fake_mux::RecordingMux;
+
+    /// Take in a choice's fresh read, as the loop does on each pass.
+    fn settled(d: &mut NavDriver, mux: &mut RecordingMux) {
+        let t = Instant::now();
+        while d.checking() {
+            d.settle(mux);
+            assert!(t.elapsed() < Duration::from_secs(5), "never settled");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn the_restore_guard_turns_bracketed_paste_off_when_dropped() {
+        let mut out: Vec<u8> = Vec::new();
+        {
+            let _guard = Restore {
+                out: &mut out,
+                mouse: false,
+                stop: false,
+                done: false,
+            };
+            // A panic or an early `?` unwinds through here.
+        }
+        assert_eq!(String::from_utf8_lossy(&out), "\u{1b}[?2004l");
+        // A panic unwinds through it too.
+        let mut out: Vec<u8> = Vec::new();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = Restore {
+                out: &mut out,
+                mouse: false,
+                stop: false,
+                done: false,
+            };
+            panic!("a bug in a surface");
+        }));
+        assert!(caught.is_err());
+        assert_eq!(String::from_utf8_lossy(&out), "\u{1b}[?2004l");
+        // And a normal finish writes it once.
+        let mut out: Vec<u8> = Vec::new();
+        Restore {
+            out: &mut out,
+            mouse: false,
+            stop: false,
+            done: false,
+        }
+        .finish()
+        .expect("finish");
+        assert_eq!(String::from_utf8_lossy(&out), "\u{1b}[?2004l");
+    }
 
     #[test]
     fn decodes_keys_with_their_modifiers() {
@@ -1206,12 +1360,17 @@ mod tests {
         let mut d = driver(Some(Some("approval: Bash: ls".into())));
         let mut mux = RecordingMux::sample();
         d.run(&req, &mut mux);
+        // The read runs on a worker: nothing is typed until it answers.
+        assert!(mux.calls.is_empty() && d.checking());
+        assert!(d.nav().status().is_some_and(|s| s.starts_with("checking")));
+        settled(&mut d, &mut mux);
         assert_eq!(mux.calls, ["type claude in api 1"]);
         // Answered meanwhile, or blocked on something else: nothing goes out.
         for now in [None, Some(Some("approval: Bash: rm -rf /tmp/x".into()))] {
             let mut d = driver(now);
             let mut mux = RecordingMux::sample();
             d.run(&req, &mut mux);
+            settled(&mut d, &mut mux);
             assert!(mux.calls.is_empty(), "{:?}", mux.calls);
             assert!(d.nav().status().is_some_and(|s| s.contains("nothing sent")));
         }
@@ -1233,7 +1392,70 @@ mod tests {
         );
         let mut mux = RecordingMux::sample();
         d.run(&req, &mut mux);
+        settled(&mut d, &mut mux);
         assert!(mux.calls.is_empty());
+    }
+
+    /// A source whose fresh read never answers.
+    struct Hangs(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+
+    impl crate::nav::NavSource for Hangs {
+        fn snapshot(&self) -> Result<crate::nav::NavData, String> {
+            Ok(crate::nav::NavData::default())
+        }
+        fn blocked_on(&self, _: &ItemId) -> Result<Option<Option<String>>, String> {
+            let _ = self.0.lock().map(|r| r.recv());
+            Ok(None)
+        }
+        fn now(&self) -> i64 {
+            0
+        }
+    }
+
+    #[test]
+    fn a_choice_waiting_on_its_read_never_holds_up_a_key() {
+        use crate::nav::{Guard, Nav, NavOutcome, NavRequest};
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut d = NavDriver::new(
+            Nav::new(tde_core::Lenses::default(), "host-project", 0),
+            std::sync::Arc::new(Hangs(std::sync::Mutex::new(rx))),
+            crate::preview::PreviewState::default,
+            false,
+        );
+        let req = NavRequest::Send {
+            target: Target {
+                id: ItemId::new("pane:host-a:%1"),
+                name: "claude in api".into(),
+                path: None,
+            },
+            text: "1".into(),
+            what: "claude in api: yes".into(),
+            enter: false,
+            guard: Some(Guard {
+                agent: ItemId::new("agent:host-a:%1"),
+                message: None,
+            }),
+        };
+        let mut mux = RecordingMux::sample();
+        let t = Instant::now();
+        d.run(&req, &mut mux);
+        d.settle(&mut mux);
+        assert_eq!(d.nav_mut().key(Key::Char('z')), NavOutcome::Continue);
+        assert!(d.nav().dense());
+        assert!(
+            t.elapsed() < Duration::from_millis(200),
+            "{:?}",
+            t.elapsed()
+        );
+        // A second answer while one is checked is refused, not queued.
+        d.run(&req, &mut mux);
+        assert!(
+            d.nav()
+                .status()
+                .is_some_and(|s| s.contains("still checking"))
+        );
+        assert!(mux.calls.is_empty());
+        drop(tx);
     }
 
     /// The nav sample, as `tde nav --fake` reads it.

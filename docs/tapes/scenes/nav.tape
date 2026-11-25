@@ -36,9 +36,11 @@ Shot nav-hosts
 @scene nav-condensed sizes=42 cmd=nav args=--dense
 Shot nav-condensed
 
-# L or :lens opens the picker, with the config's lenses too; 2 picks status.
+# L or :lens opens the picker, with the config's lenses too; 2 picks status. The
+# cursor moves off the lens shown (●), so the two marks show apart.
 @scene nav-lenses sizes=42 cmd=nav
 Type "L"
+Type "j"
 Shot nav-lens-picker
 Type "2"
 Shot nav-lens-status
@@ -58,3 +60,9 @@ Shot nav-reply
 # The phone (`--full`, decision 37): two-line tap targets, buttons for choices.
 @scene nav-phone sizes=50 cmd=nav args=--full
 Shot nav-phone
+# The permission card as padded buttons, a blank row above and below.
+Type "/"
+Type "refactor"
+Enter
+Sleep 600ms
+Shot nav-phone-card

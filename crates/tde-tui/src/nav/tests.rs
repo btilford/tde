@@ -844,9 +844,44 @@ fn the_footer_counts_what_the_needs_you_header_counts() {
     assert!(text.contains("? 2 need you"), "{text}");
     // Cached rows sit under CACHED, with their host's state said.
     assert!(text.contains("CACHED"), "{text}");
+    // Both hosts' marks, and no `cached` word beside them (names keep their room).
+    let rows: Vec<&str> = text.lines().collect();
+    let down = rows
+        .iter()
+        .find(|l| l.contains("api-ios-build"))
+        .expect("down row");
+    let loading = rows
+        .iter()
+        .find(|l| l.contains("api-gateway"))
+        .expect("loading row");
     assert!(
-        text.contains("✗ host-d") || text.contains("⋯ host-c"),
-        "{text}"
+        down.contains("2h · ✗ host-d") && !down.contains("cached"),
+        "{down}"
+    );
+    assert!(
+        loading.contains("4m · ⋯ host-c") && !loading.contains("cached"),
+        "{loading}"
+    );
+    // The same with the nerd glyphs: the down mark is the error glyph.
+    let mut nerd = Buffer::empty(Rect::new(0, 0, 34, 40));
+    render_nav(
+        &mut n,
+        &Look::new(Theme::default(), IconSet::Nerd),
+        Rect::new(0, 0, 34, 40),
+        &mut nerd,
+    );
+    let nerd_text: String = (0..40_u16)
+        .map(|y| {
+            (0..34_u16)
+                .map(|x| nerd[(x, y)].symbol().to_owned())
+                .collect::<String>()
+                + "\n"
+        })
+        .collect();
+    let glyph = IconSet::Nerd.state(State::Error);
+    assert!(
+        nerd_text.contains(&format!("{glyph} host-d")),
+        "{nerd_text}"
     );
     // A session with no agent is idle, not "no status".
     assert!(
@@ -901,7 +936,15 @@ fn condensed_takes_the_worst_agents_state_and_age_and_says_stalled() {
 fn a_long_list_says_how_much_is_below() {
     let mut n = nav().with_phone(true);
     let text = screen(&mut n, 50, 30);
-    assert!(text.contains("↓ ") && text.contains(" more"), "{text}");
+    // N is the rows below the last one shown, counted from the layout.
+    let lines = layout(&n, IconSet::Unicode, 46);
+    let body = 30 - 2 - 1 - 1 - 1; // frame, lens line, mode line, the cue row
+    let mut below: Vec<&LineKey> = lines[body..]
+        .iter()
+        .filter_map(|l| l.key.as_ref())
+        .collect();
+    below.dedup();
+    assert!(text.contains(&format!("↓ {} more", below.len())), "{text}");
     n.key(Key::Char('G'));
     let text = screen(&mut n, 50, 30);
     assert!(text.contains("api-ios-build"), "{text}");
@@ -919,4 +962,114 @@ fn focus_on_the_nav_itself_unfolds_the_card() {
         !text.contains("answering in the pane") && text.contains("1 Yes"),
         "{text}"
     );
+}
+
+#[test]
+fn any_choice_but_a_plain_yes_or_no_takes_two_presses_and_labels_stay_distinct() {
+    // Invented shapes: an edit prompt with a session-wide option, and a project one.
+    let edit = [
+        "Do you want to make this edit to notes.txt?",
+        "❯ 1. Yes",
+        "  2. Yes, allow all edits during this session (shift+tab)",
+        "  3. No, and tell the agent what to do differently (esc)",
+    ]
+    .map(str::to_owned);
+    let c = parse_choices(&edit);
+    let got: Vec<(String, bool)> = c.iter().map(|c| (c.short(), c.persists)).collect();
+    assert_eq!(
+        got,
+        [
+            ("Yes".to_owned(), false),
+            ("Yes, session (2×)".to_owned(), true),
+            ("No".to_owned(), false)
+        ]
+    );
+    let project = [
+        "❯ 1. Yes",
+        "  2. Yes, and allow it for this project",
+        "  3. Yes, proceed with changes",
+        "  4. No",
+    ]
+    .map(str::to_owned);
+    let c = parse_choices(&project);
+    assert!(!c[0].persists && c[1].persists && c[2].persists && !c[3].persists);
+    // Never two the same.
+    let shorts: Vec<String> = c.iter().map(Choice::short).collect();
+    for (i, a) in shorts.iter().enumerate() {
+        assert!(!shorts[i + 1..].contains(a), "{shorts:?}");
+    }
+    // One press of a session-wide answer only arms it.
+    let mut n = nav();
+    n.set_choices(&id(REFACTOR_AGENT), parse_choices(&edit));
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    assert_eq!(n.key(Key::Char('2')), NavOutcome::Continue);
+    assert!(screen(&mut n, 50, 40).contains("2 press again"));
+    assert!(matches!(
+        n.key(Key::Char('2')),
+        NavOutcome::Run(NavRequest::Send { .. })
+    ));
+}
+
+#[test]
+fn choices_read_for_another_message_are_not_this_cards() {
+    let mut n = nav();
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    // A new approval arrives before the pane is read again.
+    let mut d = data();
+    let mut items: Vec<_> = d.graph.items().cloned().collect();
+    for i in &mut items {
+        if i.id == id(REFACTOR_AGENT)
+            && let tde_core::Detail::Agent { message, .. } = &mut i.detail
+        {
+            *message = Some("approval: Bash: git push --force".into());
+        }
+    }
+    d.graph = Graph::build(items).expect("graph");
+    n.set_data(d);
+    assert_eq!(n.key(Key::Char('1')), NavOutcome::Continue, "no digit acts");
+    let text = screen(&mut n, 50, 40);
+    assert!(text.contains("Allow Bash: git push --force"), "{text}");
+    assert!(
+        text.contains("in the pane") && !text.contains("1 Yes"),
+        "{text}"
+    );
+    // Read again for the new message: its choices show.
+    n.set_choices(&id(REFACTOR_AGENT), parse_choices(&prompt_screen()));
+    assert!(screen(&mut n, 50, 40).contains("1 Yes"));
+}
+
+#[test]
+fn the_phone_reserves_no_hint_rows_and_its_headers_take_the_worst_agents_age() {
+    let mut n = nav().with_phone(true);
+    let lines = layout(&n, IconSet::Unicode, 46);
+    let hints = lines
+        .iter()
+        .filter(|l| l.left.iter().any(|s| s.text.contains("jump · ")))
+        .count();
+    // The two blocked cards carry their own; no other row has a hint line (the
+    // cursor is on a block head).
+    assert_eq!(hints, 2, "{lines:#?}");
+    // No two blank rows in a row.
+    let blank = |l: &NavLine| l.left.iter().all(|s| s.text.trim().is_empty()) && l.right.is_empty();
+    assert!(
+        !lines.windows(2).any(|w| blank(&w[0]) && blank(&w[1])),
+        "{lines:#?}"
+    );
+    let text = screen(&mut n, 50, 60);
+    let clip = text
+        .lines()
+        .find(|l| l.contains("clipborg"))
+        .expect("clipborg");
+    assert!(clip.contains("25m"), "stalled pi leads: {clip}");
+    // On an agent row, its hints show.
+    on_agent(&mut n, "session:host-a:tmux/clipborg", FAKE_STALLED_AGENT);
+    assert!(screen(&mut n, 50, 60).contains("⏎ jump · r reply"));
+}
+
+#[test]
+fn a_question_card_says_jump_and_reply() {
+    let mut n = nav();
+    let text = screen(&mut n, 50, 40);
+    assert!(text.contains("Which ADR number for this?"), "{text}");
+    assert!(text.contains("⏎ jump · r reply"), "{text}");
 }

@@ -504,6 +504,12 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![nav-phone at 50 columns](nav-phone-50.png)
 
+## nav-phone-card
+
+**50 columns**
+
+![nav-phone-card at 50 columns](nav-phone-card-50.png)
+
 ## portal-all
 
 **180 columns**
