@@ -168,13 +168,25 @@ pub enum Want {
     /// A live session's focused pane, or a pane.
     Screen(ItemId),
     /// A `preview.<kind>.command`, its placeholders filled in.
-    Command(Vec<String>),
+    Command {
+        /// The program and its arguments.
+        argv: Vec<String>,
+        /// Whether it previews something live (a session, pane or agent), so it is
+        /// read again like a screen. A project's or a conversation's command is read
+        /// once.
+        live: bool,
+    },
 }
 
 impl Want {
-    /// Whether the answer changes while the portal is open: a screen or a command.
+    /// Whether the answer changes while the portal is open: a screen, or a
+    /// command for a live kind.
     pub const fn live(&self) -> bool {
-        !matches!(self, Self::Project(_))
+        match self {
+            Self::Project(_) => false,
+            Self::Screen(_) => true,
+            Self::Command { live, .. } => *live,
+        }
     }
 }
 
@@ -196,6 +208,9 @@ pub enum Preview<'a> {
     Loading,
     /// Read (a live one may be refreshing behind it).
     Ready(&'a Shown),
+    /// The last good answer of a live preview whose latest read failed or timed
+    /// out: shown, marked stale, and read again after [`LIVE_TTL`].
+    Stale(&'a Shown),
     /// Not read within [`DEADLINE`]: a stalled file system or multiplexer, say.
     TimedOut,
 }
@@ -205,6 +220,8 @@ struct Done {
     shown: Shown,
     at: Instant,
     stale: bool,
+    /// The latest read of it failed or timed out; `shown` is the last good one.
+    failed: bool,
 }
 
 /// The source and what it has answered. Each preview is read on a worker thread
@@ -327,12 +344,22 @@ impl PreviewState {
                 continue;
             }
             self.timed_out.remove(&w);
+            // A failed refresh keeps the last good screen, marked stale.
+            if let (Shown::Failed(_), Some(d)) = (&shown, self.done.get_mut(&w))
+                && !matches!(d.shown, Shown::Failed(_))
+            {
+                d.at = Instant::now();
+                d.stale = false;
+                d.failed = true;
+                continue;
+            }
             self.done.insert(
                 w,
                 Done {
                     shown,
                     at: Instant::now(),
                     stale: false,
+                    failed: false,
                 },
             );
         }
@@ -345,11 +372,23 @@ impl PreviewState {
             .collect();
         for w in expired {
             self.pending.remove(&w);
-            if !self.done.contains_key(&w) {
-                self.timed_out.insert(w);
+            match self.done.get_mut(&w) {
+                // A refresh that timed out: keep the old answer, marked stale, and
+                // try again after the TTL, not on the next frame.
+                Some(d) => {
+                    d.at = Instant::now();
+                    d.stale = false;
+                    d.failed = true;
+                }
+                None => {
+                    self.timed_out.insert(w);
+                }
             }
         }
         self.starved = false;
+        // Only a preview drawn this frame is wanted: one the view stopped drawing
+        // (hidden, too narrow, a card over it) asks for no refresh.
+        self.wanted = None;
     }
 
     /// The preview of `want`, the row under the cursor: what is known now. The first
@@ -372,7 +411,11 @@ impl PreviewState {
             }
         }
         if let Some(d) = self.done.get(want) {
-            return Some(Preview::Ready(&d.shown));
+            return Some(if d.failed {
+                Preview::Stale(&d.shown)
+            } else {
+                Preview::Ready(&d.shown)
+            });
         }
         if self.timed_out.contains(want) {
             return Some(Preview::TimedOut);
@@ -392,7 +435,7 @@ impl PreviewState {
             let shown = match &want {
                 Want::Project(path) => Shown::Project(source.project(path)),
                 Want::Screen(id) => lines(source.screen(id)),
-                Want::Command(argv) => lines(source.command(argv)),
+                Want::Command { argv, .. } => lines(source.command(argv)),
             };
             // The portal may be gone, or have given up on it; a late project answer
             // is still kept for next time.
@@ -603,8 +646,10 @@ mod tests {
         // Stale: still Ready (no Loading flash), and a fresh read started.
         assert!(matches!(s.get(&w), Some(Preview::Ready(_))));
         assert!(s.busy());
+        // Frames: tick, then the view asks again for what it draws.
         for _ in 0..100 {
             s.tick();
+            s.get(&w);
             if asked.load(Ordering::SeqCst) == 2 && !s.busy() {
                 break;
             }
@@ -653,6 +698,88 @@ mod tests {
         assert!(!s.busy(), "a hung capture does not keep the portal drawing");
         s.invalidate();
         assert!(matches!(s.get(&w), Some(Preview::Loading)));
+    }
+
+    /// Answers the first screen, then fails every one after (a pane that closed).
+    #[derive(Debug)]
+    struct FailsLater(AtomicU32);
+    impl Previews for FailsLater {
+        fn project(&self, _: &str) -> ProjectPreview {
+            ProjectPreview::default()
+        }
+        fn screen(&self, _: &ItemId) -> Result<String, String> {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok("good".to_owned())
+            } else {
+                Err("gone".to_owned())
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_refresh_keeps_the_last_good_screen_marked_stale() {
+        let mut s = PreviewState::with(FailsLater(AtomicU32::new(0)));
+        let w = screen("pane:host-a:tmux/%1");
+        assert_eq!(wait_screen(&mut s, &w), "good");
+        s.invalidate();
+        s.get(&w);
+        for _ in 0..200 {
+            s.tick();
+            if let Some(Preview::Stale(Shown::Lines(l))) = s.get(&w) {
+                let t: String = l.iter().flatten().map(|sp| sp.content.as_ref()).collect();
+                assert_eq!(t, "good");
+                // Not read again on the next frame: after the TTL.
+                assert!(!s.busy());
+                assert!(s.due().is_some_and(|d| d > Duration::from_secs(1)));
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("never stale");
+    }
+
+    #[test]
+    fn a_timed_out_refresh_keeps_the_last_good_screen_and_waits_for_the_ttl() {
+        let hung = "pane:host-a:tmux/%9";
+        let w = screen(hung);
+        let mut s = PreviewState::with(Hangs(vec![])).with_deadline(Duration::from_millis(40));
+        wait_screen(&mut s, &w);
+        // Now the source hangs on it.
+        s.source = Some(Arc::new(Hangs(vec![hung])));
+        s.invalidate();
+        s.get(&w);
+        std::thread::sleep(Duration::from_millis(80));
+        s.tick();
+        assert!(matches!(s.get(&w), Some(Preview::Stale(_))));
+        assert!(!s.busy(), "not asked again at once");
+        assert!(s.pending.is_empty());
+    }
+
+    #[test]
+    fn a_preview_not_drawn_this_frame_wants_no_refresh() {
+        let (mut s, _) = slow(5);
+        let w = screen("pane:host-a:tmux/%1");
+        wait_screen(&mut s, &w);
+        assert!(s.due().is_some());
+        // A frame that draws no preview: tick, no get.
+        s.tick();
+        assert_eq!(s.due(), None);
+    }
+
+    #[test]
+    fn only_live_kinds_commands_are_read_again() {
+        let project = Want::Command {
+            argv: vec!["git".to_owned(), "log".to_owned()],
+            live: false,
+        };
+        assert!(!project.live());
+        assert!(
+            Want::Command {
+                argv: vec![],
+                live: true
+            }
+            .live()
+        );
     }
 
     #[test]

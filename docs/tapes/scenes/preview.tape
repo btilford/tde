@@ -5,9 +5,14 @@
 Escape
 Shot portal-preview-columns
 
-@scene preview-top sizes=120,80,50
+@scene preview-top sizes=120,80
 Escape
 Shot portal-preview-top
+
+# A phone: no preview at all, rich rows (decision 34).
+@scene preview-phone sizes=50
+Escape
+Shot portal-preview-phone-none
 
 @scene preview-bottom sizes=120 args=--config docs/tapes/preview-bottom.yaml
 Escape

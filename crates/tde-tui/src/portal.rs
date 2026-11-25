@@ -364,6 +364,8 @@ pub struct Portal {
     arg_for: Option<Action>,
     overlay: Option<Overlay>,
     flash: Option<String>,
+    /// The flash is a quiet state note (`preview hidden`), not news: drawn muted.
+    flash_quiet: bool,
     multi: bool,
     mux_keys: Vec<MuxKey>,
     pane: BookmarksPane,
@@ -511,6 +513,7 @@ impl Portal {
             arg_for: None,
             overlay: None,
             flash: None,
+            flash_quiet: false,
             multi: false,
             mux_keys: Vec::new(),
             pane: BookmarksPane::Hide,
@@ -740,7 +743,13 @@ impl Portal {
         // A host that is down has only its cache: nothing live to read.
         let live = !e.cached();
         let want = if let Some(argv) = over {
-            Some(Want::Command(fill(argv, &e)))
+            Some(Want::Command {
+                argv: fill(argv, &e),
+                live: matches!(
+                    kind,
+                    PreviewKind::Session | PreviewKind::Agent | PreviewKind::Pane
+                ),
+            })
         } else {
             match kind {
                 PreviewKind::Session if live => e
@@ -1356,6 +1365,7 @@ impl Portal {
                     }
                     .to_owned(),
                 );
+                self.flash_quiet = true;
             }
             Action::Back => {
                 if self.anchor.is_some() {
@@ -1378,6 +1388,7 @@ impl Portal {
             return Outcome::Quit;
         }
         self.flash = None;
+        self.flash_quiet = false;
         if let Some(picker) = self.picker.as_mut() {
             picker.key(key);
             match picker.outcome() {
@@ -1800,6 +1811,7 @@ impl Portal {
             return Outcome::Continue;
         }
         self.flash = None;
+        self.flash_quiet = false;
         let Some(hit) = self
             .hits
             .iter()
@@ -2514,6 +2526,11 @@ impl Portal {
     /// The message from the last action, until the next key.
     pub fn flash(&self) -> Option<&str> {
         self.flash.as_deref()
+    }
+
+    /// Whether the flash is a quiet state note, drawn muted rather than as news.
+    pub const fn flash_quiet(&self) -> bool {
+        self.flash_quiet
     }
 
     /// Whether `--multi` is on.

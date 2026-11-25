@@ -106,7 +106,9 @@ keys:
 
 `C-/` (`tde:preview`) shows or hides the preview, in insert, normal and History
 alike, in both presets (fzf's own key for it). A terminal sends `C-/` and `C-_` as the
-same byte, so either spelling binds it. Rebind it like any other action:
+same byte, so either spelling binds it. It is a key inside the portal, so it is in
+`tde keys` and the `?` menu but not in `tde keys export`, which prints only the
+multiplexer bindings that open the portal. Rebind it like any other action:
 
 ```yaml
 keys:
@@ -229,7 +231,7 @@ with a deadline so a key never waits for it:
 | Row | Preview |
 |---|---|
 | live session | its focused pane's screen, under its windows and panes with their state glyphs |
-| live agent | its pane's screen, under its state, time in that state and last `msg` |
+| live agent | its pane's screen, under its full name and last `msg` (its state, host and time in state are on the row beside it) |
 | bookmarked pane or window | its screen |
 | saved conversation | History's preview: title, times, model, last messages |
 | project | its VCS summary, then the head of its README |
@@ -240,7 +242,8 @@ Rex `capture --format=vt`, never starting a server); zellij has no capture of on
 on request, so its previews say so. A row from a host that is down shows no live
 screen. A live screen is read again every 2 seconds and on the portal's clock tick,
 the old one shown meanwhile; a project's preview is read once. A capture that lands
-after the cursor moved on is dropped.
+after the cursor moved on is dropped. When a fresh read fails or times out, the last
+good screen stays, marked `· stale`, and is tried again 2 seconds later.
 
 ```yaml
 preview:
@@ -249,29 +252,42 @@ preview:
   show: true          # C-/ shows or hides it while the portal is open
   project:
     command: [git, -C, "{path}", log, --oneline, --graph, -30]
+  pane:
+    command: [tail, -n, "40", --, "{path}/build.log"]
 ```
 
 - **`layout`** (decision 34). `columns` puts the preview to the right of the results;
   `rows` puts it above or below them at the full width. `auto` uses columns when the
   preview gets 80 columns beside 40 of results (plus the 24-column bookmarks pane when
   it shows): from 127 columns without the pane, 154 with it, so about 160 in practice.
-  Otherwise it uses rows. `columns` falls back to rows when the preview would get
-  fewer than 32 columns. The bookmarks pane sits left of the results in every layout,
-  from 100 columns.
+  Otherwise it uses rows. In columns the list gets up to half the width (at most 72
+  columns), the preview the rest. `columns` falls back to rows when the preview would
+  get fewer than 32 columns. The bookmarks pane sits left of the results in every
+  layout, from 100 columns.
 - **`position`**. With the preview on top, the search line sits under it, next to the
   results it filters.
-- **Width and height.** Below 60 columns (a phone) or with fewer than 12 lines for the
-  preview and the results, there is no preview.
+- **Width and height.** Below 60 columns (a phone), or when a rows preview would get
+  fewer than 8 lines (a 15-line body: 8 for it, a rule, 6 for the results), there is
+  no preview: a shorter one shows a title and a stub of the screen. A rows preview
+  whose content is shorter than its band gives the empty lines to the results when
+  they run out of room, down to 8. Rows cut at the bottom of the list end in
+  `… N more`, with or without the preview.
 - **Rows.** Slim (one line: state, kind, name, state word, host, age) while the preview
   shows, since it carries the details; rich (two lines) without it.
 - **`<kind>.command`** (`session`, `pane`, `agent`, `conversation`, `project`,
   `bookmark`) replaces that kind's preview with a program's output, colors kept. It is
   an argv list, never a shell string: `{id}`, `{name}`, `{path}` and `{host}` inside an
-  argument are replaced by the row's, and the argument stays one argument. It runs on
-  the worker thread and is killed after 2 seconds. `tde portal --fake` never runs it.
+  argument are replaced by the row's, and the argument stays one argument. A value
+  that starts with `-` still reaches the program as an option, so put `--` before
+  filled arguments where the program takes it (as in the `pane` example). It runs on
+  the worker thread and is killed after 2 seconds; a session's, pane's or agent's
+  command is read again like a screen, a project's or conversation's once.
+  `tde portal --fake` never runs it.
 
-The History view keeps its own preview beside its list (from 100 columns); `C-/` hides
-it too. The actions menu and the kill card take the preview's place while open.
+The History view keeps its own preview beside its list from 100 columns, rather than
+following `preview.layout`: its preview is wrapped prose (the last messages), which
+reads at 40 columns, while a pane screen needs 80; and its list is a fixed-width table
+with the week strip above it, which a top preview would push down. `C-/` hides it too. The actions menu and the kill card take the preview's place while open.
 
 Pane previews are text. The renderer behind them is a small SGR parser behind a
 `Renderer` trait, ready for libghostty-vt; a scaled-down Kitty image of a pane (Rex,

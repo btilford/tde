@@ -33,9 +33,13 @@ pub const MIN_SIDE_COLS: usize = 32;
 /// and carry the details themselves (decision 34).
 pub const PREVIEW_FROM: usize = 60;
 
-/// The fewest body lines a rows layout needs: a preview of a few lines and a band of
-/// results under it. Fewer, and the preview hides.
-pub const ROWS_MIN_BODY: usize = 12;
+/// The fewest lines a rows preview gets: fewer show a title and a stub of the
+/// screen, cut off before what matters (the question an agent asks), so it hides.
+pub const ROWS_MIN_PREVIEW: usize = 8;
+
+/// The fewest body lines a rows layout needs: a preview of [`ROWS_MIN_PREVIEW`]
+/// lines, the rule under it and a band of results. Fewer, and the preview hides.
+pub const ROWS_MIN_BODY: usize = ROWS_MIN_PREVIEW + 1 + ROWS_MIN_RESULTS;
 
 /// The fewest result lines a rows layout leaves under (or over) the preview.
 pub const ROWS_MIN_RESULTS: usize = 6;
@@ -221,8 +225,10 @@ pub fn arrange(layout: PreviewLayout, position: PreviewPosition, space: Space) -
         } else {
             MIN_SIDE_COLS
         };
-        let list = (band * 2 / 5)
-            .clamp(RESULTS_COLS, 64)
+        // The list gets up to half, so a slim row's name and note fit (`(ended
+        // 12m)`), and the preview keeps its 80.
+        let list = (band / 2)
+            .clamp(RESULTS_COLS, 72)
             .min(band - DIVIDER - floor);
         return Arrangement {
             preview: Some(Placement::Beside {
@@ -236,7 +242,7 @@ pub fn arrange(layout: PreviewLayout, position: PreviewPosition, space: Space) -
         return hidden;
     }
     // About half the body, leaving the results their band and a rule between.
-    let height = (space.body / 2).clamp(4, space.body - ROWS_MIN_RESULTS - 1);
+    let height = (space.body / 2).clamp(ROWS_MIN_PREVIEW, space.body - ROWS_MIN_RESULTS - 1);
     Arrangement {
         preview: Some(match position {
             PreviewPosition::Top => Placement::Above { height },
@@ -317,6 +323,33 @@ mod tests {
     }
 
     #[test]
+    fn a_rows_preview_is_never_a_stub() {
+        let at_body = |body| {
+            arrange(
+                PreviewLayout::Auto,
+                PreviewPosition::Top,
+                Space {
+                    cols: 80,
+                    body,
+                    pane: false,
+                    preview: true,
+                },
+            )
+            .preview
+        };
+        // 80x24 has 16 body lines: an 8-line preview.
+        assert_eq!(at_body(16), Some(Placement::Above { height: 8 }));
+        assert_eq!(at_body(ROWS_MIN_BODY - 1), None);
+    }
+
+    #[test]
+    fn the_columns_list_fits_a_slim_row_at_180() {
+        let a = at(180, true);
+        assert!(a.list >= 64, "{a:?}");
+        assert!(matches!(a.preview, Some(Placement::Beside { width }) if width >= PREVIEW_COLS));
+    }
+
+    #[test]
     fn the_pane_shows_from_100_columns_only() {
         assert_eq!(at(99, true).pane, None);
         assert_eq!(at(100, true).pane, Some(PANE_COLS));
@@ -390,7 +423,7 @@ mod tests {
                 panic!("{body}: {a:?}");
             };
             assert!(
-                height >= 4 && height + 1 + ROWS_MIN_RESULTS <= body,
+                height >= ROWS_MIN_PREVIEW && height + 1 + ROWS_MIN_RESULTS <= body,
                 "{body}"
             );
         }

@@ -801,12 +801,16 @@ fn a_command_override_fills_its_placeholders_one_argument_each() {
     let s = p.preview_subject().expect("a row");
     assert_eq!(
         s.want,
-        Some(Want::Command(vec![
-            "git".to_owned(),
-            "-C".to_owned(),
-            "/path/to/src/api".to_owned(),
-            "log api; rm x".to_owned(),
-        ]))
+        Some(Want::Command {
+            argv: vec![
+                "git".to_owned(),
+                "-C".to_owned(),
+                "/path/to/src/api".to_owned(),
+                "log api; rm x".to_owned(),
+            ],
+            // A project's command is read once, not on every tick.
+            live: false,
+        })
     );
     // Other kinds keep theirs.
     on(&mut p, "api-refactor");

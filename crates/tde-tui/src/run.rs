@@ -283,24 +283,24 @@ pub fn run(
                     f.set_cursor_position(Position::new(x, y));
                 }
             })?;
-            // A preview being read arrives with no key: look again soon.
-            if portal.preview_busy() && !event::poll(Duration::from_millis(60))? {
-                continue;
-            }
             // A portal with a clock looks again now and then, so a row ages out of
             // the live window and `(ended 12m)` moves while it sits open.
             // Steady input does not hold it back: the tick is due by time, not by
             // idleness, and the poll waits only for what is left of the interval.
-            if portal.ticking() {
-                let since = last_tick.elapsed();
-                if since >= CLOCK_TICK {
-                    portal.tick();
-                    last_tick = Instant::now();
-                    continue;
-                }
-                if !event::poll(CLOCK_TICK - since)? {
-                    continue;
-                }
+            let tick_left = portal
+                .ticking()
+                .then(|| CLOCK_TICK.saturating_sub(last_tick.elapsed()));
+            if tick_left == Some(Duration::ZERO) {
+                portal.tick();
+                last_tick = Instant::now();
+                continue;
+            }
+            // A preview being read arrives with no key, and a live screen is read
+            // again when it is due: wake for whichever comes first.
+            if let Some(wait) = wake_in(portal.preview_busy(), portal.preview_due(), tick_left)
+                && !event::poll(wait)?
+            {
+                continue;
             }
             let ev = event::read()?;
             active
@@ -356,6 +356,14 @@ pub fn run(
     })();
     stop(opts.mouse)?;
     result
+}
+
+/// How long the loop may wait for an event before it should draw again: 60 ms while
+/// a preview is being read, else until the live preview is due or the clock ticks.
+/// `None` waits for an event alone.
+fn wake_in(busy: bool, due: Option<Duration>, tick_left: Option<Duration>) -> Option<Duration> {
+    let soon = busy.then_some(Duration::from_millis(60));
+    [soon, due, tick_left].into_iter().flatten().min()
 }
 
 /// Now, in seconds since the Unix epoch.
@@ -603,6 +611,23 @@ mod tests {
         assert_eq!(k(KeyCode::Enter, KeyModifiers::NONE), Key::Enter);
         assert_eq!(k(KeyCode::BackTab, KeyModifiers::SHIFT), Key::BackTab);
         assert_eq!(k(KeyCode::F(1), KeyModifiers::NONE), Key::F(1));
+    }
+
+    #[test]
+    fn a_live_preview_wakes_the_loop_before_the_clock_tick() {
+        let s = Duration::from_secs;
+        // A live screen due in 2 s wakes the loop then, not at the 15 s tick.
+        assert_eq!(wake_in(false, Some(s(2)), Some(s(15))), Some(s(2)));
+        // Without a clock too.
+        assert_eq!(wake_in(false, Some(s(2)), None), Some(s(2)));
+        // A read in flight polls quickly.
+        assert_eq!(
+            wake_in(true, Some(s(2)), Some(s(15))),
+            Some(Duration::from_millis(60))
+        );
+        // Nothing live, no clock: wait for a key.
+        assert_eq!(wake_in(false, None, None), None);
+        assert_eq!(wake_in(false, None, Some(s(15))), Some(s(15)));
     }
 
     #[test]

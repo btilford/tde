@@ -1088,8 +1088,8 @@ mod tests {
 
     #[test]
     fn dim_on_the_selected_fill_is_held_to_full_foreground() {
-        // xterm: dim on the blue fill alone would be 2.4:1, but the fill row draws it
-        // at full foreground, 7.5:1.
+        // xterm, default `inverse` fill: the selection pair is the terminal's own
+        // foreground and background, nothing on the fill is dim, so nothing fails.
         let on_fill: Vec<_> = Theme::default()
             .check(&Palette::XTERM)
             .into_iter()

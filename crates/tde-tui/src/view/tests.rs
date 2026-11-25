@@ -603,7 +603,7 @@ fn selected_rows_mark_with_the_selection_token_and_a_bold_underlined_name_not_a_
     p.handle(Key::Esc);
     p.handle(Key::Char('v'));
     p.handle(Key::Char('j'));
-    let buf = draw_buf(&mut p, 80, 24);
+    let buf = draw_buf(&mut p, 80, 30);
     let s = lines(&buf);
     let (y, _) = line_with(&s, "│ ●r ? ◆ api-refactor");
     let dot = cell_at(&buf, &s, y, "●");
@@ -1101,7 +1101,7 @@ fn rows_with_the_preview_on_top_put_the_search_line_under_it() {
     }
     let (title, _) = line_with(&screen, "SESSION · api-refactor");
     let (search, _) = line_with(&screen, "/ type to search…");
-    let (row, line) = line_with(&screen, "▌r ? ◆ api-refactor cl");
+    let (row, line) = line_with(&screen, "▌r ? ◆ api-refactor ");
     assert!(title < search && search < row, "{}", screen.join("\n"));
     // The preview is the full width: no divider on its lines.
     assert!(!screen[title].contains(" │ "), "{}", screen[title]);
@@ -1123,7 +1123,7 @@ fn rows_with_the_preview_at_the_bottom_keep_the_search_line_on_top() {
     });
     let screen = draw_until_wh(&mut p, "rm -rf dist/", 120, 32);
     let (search, _) = line_with(&screen, "/ type to search…");
-    let (row, _) = line_with(&screen, "api-refactor cl");
+    let (row, _) = line_with(&screen, "? ◆ api-refactor ");
     let (title, _) = line_with(&screen, "SESSION · api-refactor");
     assert_eq!(search, 3);
     assert!(row < title, "{}", screen.join("\n"));
@@ -1135,8 +1135,10 @@ fn columns_at_180_put_the_preview_beside_the_results() {
     let screen = draw_until_wh(&mut p, "rm -rf dist/", 180, 32);
     let (title, line) = line_with(&screen, "SESSION · api-refactor");
     assert!(line.contains(" │ "), "beside: {line}");
-    let (row, _) = line_with(&screen, "api-refactor cl");
+    let (row, _) = line_with(&screen, "api-refactor ");
     assert!(row >= title.saturating_sub(4), "{}", screen.join("\n"));
+    // Wide enough for the ended note in full.
+    line_with(&screen, "(ended 12m)");
     let (search, _) = line_with(&screen, "/ type to search…");
     assert_eq!(search, 3);
 }
@@ -1178,17 +1180,26 @@ fn c_slash_hides_the_preview_and_the_rows_turn_rich() {
 fn an_agent_preview_shows_its_state_message_time_in_state_and_screen() {
     let mut p = previewing(tde_core::PreviewConfig::default()).with_mode(Mode::Agents);
     let screen = draw_until_wh(&mut p, "Allow this command?", 120, 32);
-    line_with(&screen, "AGENT · api-refactor · host-b");
-    line_with(&screen, "blocked for 2m");
+    // The header adds what the slim row leaves out: the agent's full name and its
+    // message. State, host and age are on the row beside it, once.
+    let (_, head) = line_with(&screen, "AGENT · api-refactor · claude");
+    assert!(!head.contains("host-b"), "{head}");
     line_with(&screen, "msg Bash command: rm -rf dist/");
+    let (_, row) = line_with(&screen, "? ◆ api-refactor ");
+    assert!(row.contains("blocked") && row.contains("host-b") && row.contains("2m"));
+    assert!(
+        !row.contains(" cl "),
+        "no agent tag beside the preview: {row}"
+    );
 }
 
 #[test]
 fn a_session_preview_lists_its_panes_with_status_markers() {
     let mut p = previewing(tde_core::PreviewConfig::default());
     let screen = draw_until_wh(&mut p, "Allow this command?", 120, 32);
-    let (_, pane) = line_with(&screen, "1 claude  blocked");
-    assert!(pane.contains('?'), "the state glyph: {pane}");
+    // The agent by its full name; no internal pane id (`%1`, `1`) when it has one.
+    let (_, pane) = line_with(&screen, "? claude  blocked");
+    assert!(!pane.contains(" 1 "), "{pane}");
 }
 
 #[test]
@@ -1204,7 +1215,7 @@ fn a_click_on_a_row_under_a_top_preview_lands_on_that_row() {
     let mut p = previewing(tde_core::PreviewConfig::default());
     p.handle(Key::Esc);
     let screen = draw_until_wh(&mut p, "rm -rf dist/", 120, 32);
-    let (y, _) = line_with(&screen, "api-docs-sync op");
+    let (y, _) = line_with(&screen, "api-docs-sync ");
     let want = p
         .visible()
         .position(|e| e.name == "api-docs-sync")
@@ -1310,4 +1321,90 @@ fn chips_and_esc_survive_with_a_preview_at_80_and_50() {
         let (_, mode) = line_with(&screen, "esc cancel");
         assert!(mode.contains("esc cancel"), "{w}: {mode}");
     }
+}
+
+#[test]
+fn cut_rows_say_how_many_more_and_a_short_preview_gives_the_list_its_lines() {
+    // No preview: the rich list at 50x24 cuts rows and says how many.
+    let mut p = personal();
+    let screen = draw(&mut p, 50, 24);
+    let (_, more) = line_with(&screen, " more");
+    assert!(more.contains("   … "), "{more}");
+    // A one-line screen: the top preview gives its empty lines to the list that
+    // ran out of room, down to its 8-line floor. At 120x26 it would get 9.
+    let mut p = personal().with_previews(OneLine);
+    let screen = draw_until_wh(&mut p, "just one line", 120, 26);
+    let (search, _) = line_with(&screen, "/ type to search…");
+    assert_eq!(search, 3 + 8 + 1, "{}", screen.join("\n"));
+}
+
+#[derive(Debug)]
+struct OneLine;
+impl crate::preview::Previews for OneLine {
+    fn project(&self, _: &str) -> tde_core::ProjectPreview {
+        tde_core::ProjectPreview::default()
+    }
+    fn screen(&self, _: &ItemId) -> Result<String, String> {
+        Ok("just one line".to_owned())
+    }
+}
+
+#[test]
+fn the_selected_rows_state_is_bold_and_the_active_tab_underlined() {
+    let mut p = personal();
+    let buf = draw_buf(&mut p, 50, 30);
+    let s = lines(&buf);
+    let (y, _) = line_with(&s, "? ◆ api-refactor");
+    assert!(cell_at(&buf, &s, y, "?").modifier.contains(Modifier::BOLD));
+    let (y, _) = line_with(&s, "cl · host-b · blocked");
+    assert!(
+        cell_at(&buf, &s, y, "blocked")
+            .modifier
+            .contains(Modifier::BOLD)
+    );
+    let (y, _) = line_with(&s, "All 9");
+    let tab = cell_at(&buf, &s, y, "All");
+    assert!(tab.modifier.contains(Modifier::UNDERLINED | Modifier::BOLD));
+}
+
+#[test]
+fn the_preview_hidden_note_is_muted_not_an_alert() {
+    let mut p = previewing(tde_core::PreviewConfig::default());
+    p.handle(Key::Ctrl('/'));
+    let buf = draw_buf(&mut p, 120, 32);
+    let s = lines(&buf);
+    let (y, _) = line_with(&s, "preview hidden");
+    let c = cell_at(&buf, &s, y, "preview hidden");
+    assert_ne!(c.fg, TuiColor::Magenta);
+    assert!(c.modifier.contains(Modifier::DIM));
+    // Any other key's note is news again.
+    p.handle(Key::Char('x'));
+    assert!(!p.flash_quiet());
+}
+
+#[derive(Debug)]
+struct GoneLater(std::sync::atomic::AtomicU32);
+impl crate::preview::Previews for GoneLater {
+    fn project(&self, _: &str) -> tde_core::ProjectPreview {
+        tde_core::ProjectPreview::default()
+    }
+    fn screen(&self, _: &ItemId) -> Result<String, String> {
+        if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            Ok("last good line".to_owned())
+        } else {
+            Err("pane gone".to_owned())
+        }
+    }
+}
+
+#[test]
+fn a_failed_refresh_keeps_the_screen_and_marks_it_stale() {
+    let mut p = personal()
+        .with_previews(GoneLater(std::sync::atomic::AtomicU32::new(0)))
+        .with_clock(|| FAKE_NOW + 60);
+    draw_until_wh(&mut p, "last good line", 120, 32);
+    assert!(p.tick(), "the clock tick marks it stale");
+    let screen = draw_until_wh(&mut p, "· stale", 120, 32);
+    line_with(&screen, "last good line");
+    assert!(screen.iter().all(|l| !l.contains("pane gone")));
 }
