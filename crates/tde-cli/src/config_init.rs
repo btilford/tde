@@ -81,7 +81,7 @@ struct Through {
 /// The nearest symlinked ancestor of `path` and what it resolves to. Looks no higher
 /// than the home directory (a symlinked `/home` is not a stow link); outside home, at
 /// the parent only.
-fn folded_ancestor(path: &Path) -> Option<(PathBuf, PathBuf)> {
+fn folded_ancestor(path: &Path) -> Option<(PathBuf, Result<PathBuf, PathBuf>)> {
     let home = dirs::home_dir().filter(|h| path.starts_with(h));
     for (n, anc) in path.ancestors().skip(1).enumerate() {
         if anc.as_os_str().is_empty() || home.as_deref() == Some(anc) {
@@ -91,7 +91,10 @@ fn folded_ancestor(path: &Path) -> Option<(PathBuf, PathBuf)> {
             break;
         }
         if fs::symlink_metadata(anc).is_ok_and(|m| m.file_type().is_symlink()) {
-            return fs::canonicalize(anc).ok().map(|r| (anc.to_owned(), r));
+            // A link whose target is gone does not resolve: name where it points.
+            let resolved = fs::canonicalize(anc)
+                .map_err(|_| fs::read_link(anc).unwrap_or_else(|_| PathBuf::from("?")));
+            return Some((anc.to_owned(), resolved));
         }
     }
     None
@@ -102,6 +105,25 @@ fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<Exi
     let mut through: Option<Through> = None;
     let mut real = path.to_owned();
     if let Some((anc, resolved)) = folded_ancestor(path) {
+        let resolved = match resolved {
+            Ok(r) => r,
+            Err(target) => {
+                eprintln!(
+                    "tde: {} is a symlink to {}, which does not exist (a stow package not \
+                     installed?), so {} cannot be written. Fix or remove the link, then run \
+                     again, or print the YAML with `tde config example`.",
+                    shown(&anc),
+                    shown(&target),
+                    shown(path)
+                );
+                // The first-install step must not abort `mise run install`.
+                return Ok(if lenient {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                });
+            }
+        };
         real = resolved.join(path.strip_prefix(&anc).unwrap_or(path));
         through = Some(Through {
             note: format!(
@@ -156,7 +178,7 @@ fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<Exi
         if dry_run {
             return write_fresh(&through.write_to, &example, true);
         }
-        if let Some(stop) = ask(through, yes, lenient, "Create it there?") {
+        if let Some(stop) = ask(yes, lenient, "Create it there?") {
             return Ok(stop);
         }
         return write_fresh(&through.write_to, &example, false);
@@ -207,7 +229,7 @@ fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<Exi
     }
     match &through {
         Some(t) => {
-            if let Some(stop) = ask(t, yes, lenient, &format!("Write {}?", shown(&t.write_to))) {
+            if let Some(stop) = ask(yes, lenient, &format!("Write {}?", shown(&t.write_to))) {
                 return Ok(stop);
             }
         }
@@ -247,14 +269,16 @@ fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<Exi
 }
 
 /// Ask before writing through a link. `Some` is an early exit.
-fn ask(through: &Through, yes: bool, lenient: bool, question: &str) -> Option<ExitCode> {
+fn ask(yes: bool, lenient: bool, question: &str) -> Option<ExitCode> {
     if yes {
         return None;
     }
     match confirm(question) {
         Answer::Yes => None,
         Answer::No => {
-            println!("not written");
+            println!(
+                "not written. To keep the link as it is, print the YAML with `tde config example`."
+            );
             Some(if lenient {
                 ExitCode::SUCCESS
             } else {
@@ -263,10 +287,9 @@ fn ask(through: &Through, yes: bool, lenient: bool, question: &str) -> Option<Ex
         }
         Answer::NoTerminal => {
             eprintln!(
-                "tde: {} Not a terminal, so there is nobody to ask: nothing written. Pass \
+                "tde: not a terminal, so there is nobody to ask: nothing written. Pass \
                  --yes to write through the link, or print the YAML with \
-                 `tde config example` and put it there yourself.",
-                through.note
+                 `tde config example` and put it there yourself."
             );
             Some(if lenient {
                 ExitCode::SUCCESS

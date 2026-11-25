@@ -42,20 +42,24 @@ impl Config {
         // the typed config. A number-looking plain scalar such as `1.10` is a string
         // to the types and a number to an untyped reader, so values never come from
         // the text.
-        let user =
-            if text
-                .lines()
-                .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
-            {
-                Value::Object(Map::new())
-            } else {
-                let keys: Keys = serde_saphyr::from_str_with_options(text, strict_options())
-                    .map_err(|e| ConfigError::Merge {
-                        message: format!("{}: cannot re-read: {e}", path.display()),
-                    })?;
-                let typed = serde_json::to_value(&parsed).unwrap_or(Value::Null);
-                prune(&typed, &keys)
-            };
+        let user = if text
+            .lines()
+            .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
+        {
+            Value::Object(Map::new())
+        } else {
+            // Read for keys only, so a `.inf` or `.nan` that the typed loader
+            // accepts must not fail here.
+            let mut options = strict_options();
+            options.non_finite_float_policy = serde_saphyr::NonFiniteFloatPolicy::PassThrough;
+            let keys: Keys = serde_saphyr::from_str_with_options(text, options).map_err(|e| {
+                ConfigError::Merge {
+                    message: format!("{}: cannot re-read: {e}", path.display()),
+                }
+            })?;
+            let typed = serde_json::to_value(&parsed).unwrap_or(Value::Null);
+            prune(&typed, &keys)
+        };
         let out = render(Some(&user));
         match Config::parse(&out, path) {
             Ok(back) if back == parsed => Ok(out),
@@ -75,11 +79,17 @@ impl Config {
 }
 
 /// The keys a YAML text sets, at every depth, and nothing of their values.
-struct Keys(Option<std::collections::BTreeMap<String, Keys>>);
+enum Keys {
+    /// A scalar (or null).
+    Leaf,
+    Map(std::collections::BTreeMap<String, Keys>),
+    /// One entry per element, so a list entry's own keys are known too.
+    Seq(Vec<Keys>),
+}
 
 impl<'de> serde::Deserialize<'de> for Keys {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+        use serde::de::{MapAccess, SeqAccess, Visitor};
         struct V;
         impl<'de> Visitor<'de> for V {
             type Value = Keys;
@@ -91,32 +101,35 @@ impl<'de> serde::Deserialize<'de> for Keys {
                 while let Some((k, v)) = a.next_entry::<String, Keys>()? {
                     m.insert(k, v);
                 }
-                Ok(Keys(Some(m)))
+                Ok(Keys::Map(m))
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Keys, A::Error> {
-                while a.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(Keys(None))
+                let mut items = Vec::new();
+                while let Some(k) = a.next_element::<Keys>()? {
+                    items.push(k);
+                }
+                Ok(Keys::Seq(items))
             }
             fn visit_bool<E>(self, _: bool) -> Result<Keys, E> {
-                Ok(Keys(None))
+                Ok(Keys::Leaf)
             }
             fn visit_i64<E>(self, _: i64) -> Result<Keys, E> {
-                Ok(Keys(None))
+                Ok(Keys::Leaf)
             }
             fn visit_u64<E>(self, _: u64) -> Result<Keys, E> {
-                Ok(Keys(None))
+                Ok(Keys::Leaf)
             }
             fn visit_f64<E>(self, _: f64) -> Result<Keys, E> {
-                Ok(Keys(None))
+                Ok(Keys::Leaf)
             }
             fn visit_str<E>(self, _: &str) -> Result<Keys, E> {
-                Ok(Keys(None))
+                Ok(Keys::Leaf)
             }
             fn visit_unit<E>(self) -> Result<Keys, E> {
-                Ok(Keys(None))
+                Ok(Keys::Leaf)
             }
             fn visit_none<E>(self) -> Result<Keys, E> {
-                Ok(Keys(None))
+                Ok(Keys::Leaf)
             }
             fn visit_some<D2: serde::Deserializer<'de>>(self, d: D2) -> Result<Keys, D2::Error> {
                 <Keys as serde::Deserialize>::deserialize(d)
@@ -127,14 +140,17 @@ impl<'de> serde::Deserialize<'de> for Keys {
 }
 
 /// `typed` cut down to the keys the file sets: a mapping the file has is cut key by
-/// key, anything else is taken whole. A key `typed` does not serialize is left out.
+/// key, and a list element by element; anything else is taken whole. A key `typed` does not serialize is left out.
 fn prune(typed: &Value, keys: &Keys) -> Value {
-    match (typed, &keys.0) {
-        (Value::Object(t), Some(set)) => Value::Object(
+    match (typed, keys) {
+        (Value::Object(t), Keys::Map(set)) => Value::Object(
             set.iter()
                 .filter_map(|(k, sub)| Some((k.clone(), prune(t.get(k)?, sub))))
                 .collect(),
         ),
+        (Value::Array(t), Keys::Seq(set)) if t.len() == set.len() => {
+            Value::Array(t.iter().zip(set).map(|(v, k)| prune(v, k)).collect())
+        }
         _ => typed.clone(),
     }
 }
@@ -534,6 +550,34 @@ mod tests {
         }
         let out = Config::example_preserving("worktree:\n  path: 1.10\n", path()).expect("ok");
         assert!(out.contains("path: \"1.10\""), "{out}");
+    }
+
+    #[test]
+    fn preserving_does_not_pin_defaults_inside_list_entries() {
+        let old = "tickets:\n  sources:\n    - name: notes\n      command: ~/bin/md-ticket\n\
+                   lenses:\n  - name: mine\n    group_by: [host]\n";
+        let out = Config::example_preserving(old, path()).expect("ok");
+        assert!(!out.contains("timeout"), "{out}");
+        assert!(!out.contains("cache_ttl"), "{out}");
+        assert!(!out.contains("attention"), "{out}");
+        assert_eq!(
+            Config::parse(&out, path()).expect("loads"),
+            Config::parse(old, path()).expect("old loads")
+        );
+        // What the entry does set stays.
+        let old = "tickets:\n  sources:\n    - name: notes\n      command: x\n      timeout: 3s\n";
+        let out = Config::example_preserving(old, path()).expect("ok");
+        assert!(out.contains("timeout: \"3s\""), "{out}");
+    }
+
+    #[test]
+    fn preserving_accepts_non_finite_floats_the_loader_accepts() {
+        for v in [".inf", ".Inf", ".nan", "-.inf"] {
+            let old = format!("projects:\n  ignore: [{v}]\n");
+            if Config::parse(&old, path()).is_ok() {
+                Config::example_preserving(&old, path()).unwrap_or_else(|e| panic!("{v}: {e}"));
+            }
+        }
     }
 
     #[test]

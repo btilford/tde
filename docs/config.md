@@ -55,6 +55,9 @@ through a temp file and a rename.
   never lands in the linked tree.
 - **`tde setup --home DIR`** (no agent) uses `DIR/.config/tde/config.yaml`, ahead of
   `--config` and `TDE_CONFIG`.
+
+Any config path whose parent folder is a symlink takes the symlink route above, whoever made
+the link (on macOS `/tmp` is one). That is only ever safe: `--yes` writes through it.
 - **`config.d/`** is never read, written or deleted by `init`.
 
 The modeline at the top of the example points at the schema URL in

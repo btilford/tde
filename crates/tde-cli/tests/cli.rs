@@ -4410,6 +4410,35 @@ mod config_init {
         assert!(!run(&link, &["init"]).status.success());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_folded_folder_with_a_gone_target_is_dangling_not_a_file_error() {
+        use std::os::unix::fs::symlink;
+        let home = scratch("init-folded-gone");
+        fs::create_dir_all(home.join(".config")).expect("mkdir");
+        let link = home.join(".config").join("tde");
+        symlink("../gone/tde", &link).expect("symlink");
+        let state = home.join("state");
+        let o = run_home(&home, &state, &["setup"]);
+        assert!(
+            o.status.success(),
+            "setup must not abort an install: {}",
+            stderr(&o)
+        );
+        assert!(stderr(&o).contains("../gone/tde"), "{}", stderr(&o));
+        assert!(stderr(&o).contains("does not exist"), "{}", stderr(&o));
+        assert!(!stderr(&o).contains("os error"), "{}", stderr(&o));
+        let o = run_home(&home, &state, &["config", "init", "--yes"]);
+        assert!(!o.status.success());
+        assert!(stderr(&o).contains("does not exist"), "{}", stderr(&o));
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("link")
+                .file_type()
+                .is_symlink()
+        );
+    }
+
     #[test]
     fn setup_with_home_puts_the_config_under_that_home_not_under_tde_config() {
         let dir = scratch("init-setup-home");
