@@ -122,21 +122,30 @@ rust-test:
   script:
     - cargo test --locked --workspace
 
-# The tmux adapter against a real tmux server on a private socket
-# (crates/tde-adapters/tests/tmux.rs). tmux is pinned to the image's Debian release;
-# TDE_REQUIRE_TMUX makes a missing tmux fail the job instead of skipping the tests.
-# rust-test runs the same tests without tmux, where they skip.
+# The tmux adapter tests (crates/tde-adapters/tests/tmux.rs) and the tde-cli tests
+# built on PrivateTmux (crates/tde-cli/tests/cli.rs: nav reply/toggle, portal,
+# context), all against a real tmux server on a private tde-ctx-* socket. tmux and
+# git are pinned to the image's Debian release; TDE_REQUIRE_TMUX and TDE_REQUIRE_GIT
+# make a missing one fail the job instead of skipping tests. rust-test runs the same
+# tests without tmux, where they skip. The cli run is captured with --nocapture and
+# the job fails if any test printed a "skipping: tmux" line, so a skip cannot pass.
 rust-tmux:
   extends: .rust
   stage: test
   variables:
     TMUX_VERSION: "3.5a-3"
+    GIT_VERSION: "1:2.47.3-0+deb13u1"
     TDE_REQUIRE_TMUX: "1"
+    TDE_REQUIRE_GIT: "1"
   before_script:
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends "tmux=${TMUX_VERSION}"
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends "tmux=${TMUX_VERSION}" "git=${GIT_VERSION}"
     - tmux -V
+    - git --version
   script:
     - cargo test --locked -p tde-adapters --test tmux
+    - cargo test --locked -p tde-cli --test cli -- --nocapture > cli-tmux.log 2>&1 || { cat cli-tmux.log; exit 1; }
+    - cat cli-tmux.log
+    - '! grep -q "skipping: tmux" cli-tmux.log'
 
 # deny.toml: advisories, bans, licenses, sources. The binary is the upstream
 # release, checksum-pinned, so the job does not compile cargo-deny every run.

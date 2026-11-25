@@ -3826,7 +3826,11 @@ fn new_story_starts_a_session_on_a_private_tmux() {
         .output()
         .is_ok_and(|o| o.status.success());
     if !have_tmux {
-        eprintln!("skipping: tmux not installed");
+        assert!(
+            std::env::var_os("TDE_REQUIRE_TMUX").is_none(),
+            "TDE_REQUIRE_TMUX is set but tmux is not on PATH"
+        );
+        eprintln!("skipping: tmux is not on PATH");
         return;
     }
     let Some(b) = feature_box("new-tmux") else {
