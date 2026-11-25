@@ -91,10 +91,10 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// Whether it waits on the user now: blocked, or done and not seen.
+    /// Whether it waits on the user now: blocked, stalled, or done and not seen.
     pub fn needs_you(&self) -> bool {
         match self.state {
-            Some(State::Blocked) => true,
+            Some(State::Blocked | State::Stalled) => true,
             Some(State::Done) => !self.viewed,
             _ => false,
         }
@@ -640,7 +640,7 @@ pub fn build(data: &NavData, lenses: &Lenses, lens: &Lens) -> Model {
         place_orphans(&parts, lens, &mut groups);
     }
     // One predicate for the footer and the status lens's NEEDS YOU header: an agent
-    // that is blocked, on a host that answers.
+    // that is blocked or stalled, on a host that answers.
     let need_you = parts
         .entries
         .rows
@@ -652,7 +652,7 @@ pub fn build(data: &NavData, lenses: &Lenses, lens: &Lens) -> Model {
                 .get(&e.id)
                 .copied()
                 .unwrap_or_else(|| e.state.map_or(Attention::Cached, Attention::from_state))
-                == Attention::NeedsYou
+                .is_needs_you()
         })
         .count();
     Model { groups, need_you }
@@ -2109,12 +2109,9 @@ fn age_of(now: i64, t: Option<i64>) -> String {
     t.map(|t| crate::view::age(now, t)).unwrap_or_default()
 }
 
-/// The word an agent row shows: its attention when the status machine said more
-/// than the state (stalled), else the state's name.
+/// The word an agent row shows: its state's name, `stalled` among them, so color is
+/// never the only cue.
 fn agent_word(a: &Agent) -> String {
-    if a.attention == Attention::Stalled {
-        return "stalled".to_owned();
-    }
     a.state.map(|s| s.name().to_owned()).unwrap_or_default()
 }
 
@@ -2291,7 +2288,8 @@ const fn attention_state(a: Attention) -> State {
     match a {
         Attention::NeedsYou => State::Blocked,
         Attention::Error => State::Error,
-        Attention::Stalled | Attention::Working => State::Working,
+        Attention::Stalled => State::Stalled,
+        Attention::Working => State::Working,
         Attention::DoneUnseen => State::Done,
         Attention::Idle => State::Idle,
         Attention::Cached => State::Quiet,
@@ -2318,7 +2316,7 @@ fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine
             };
             right.push(seg(format!("{}{more}", a.program), Tone::Muted));
             if a.attention == Attention::Stalled {
-                right.push(seg(" stalled", Tone::State(State::Working)));
+                right.push(seg(" stalled", Tone::State(State::Stalled)));
             }
         }
         if let Some(m) = host_mark(nav, g, b) {

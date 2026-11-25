@@ -186,11 +186,12 @@ impl Entry {
         self.row == RowKind::Conversation && self.state.is_none()
     }
 
-    /// Whether the row needs the user (decision 26): a blocked agent, or one that is
-    /// done and not viewed. Cached rows never do: their state is old.
+    /// Whether the row needs the user (decision 26): a blocked agent, a stalled one
+    /// (decision 50), or one that is done and not viewed. Cached rows never do: their
+    /// state is old.
     pub fn needs_you(&self, viewed: bool) -> bool {
         match self.shown_state() {
-            Some(State::Blocked) => true,
+            Some(State::Blocked | State::Stalled) => true,
             Some(State::Done) => !viewed,
             _ => false,
         }
@@ -287,10 +288,11 @@ const fn lead_rank(state: Option<State>) -> u8 {
         Some(State::Blocked) => 0,
         Some(State::Done) => 1,
         Some(State::Error) => 2,
-        Some(State::Working) => 3,
-        Some(State::Idle) => 4,
-        Some(State::Quiet) => 5,
-        None => 6,
+        Some(State::Stalled) => 3,
+        Some(State::Working) => 4,
+        Some(State::Idle) => 5,
+        Some(State::Quiet) => 6,
+        None => 7,
     }
 }
 

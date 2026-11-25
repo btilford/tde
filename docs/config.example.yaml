@@ -197,6 +197,13 @@ projects:
   # The scores feed frecency (decision 26). Skipped when zoxide is not installed.
   zoxide: true
 
+# What the status machine decides from the event log: `status.stalled_after`.
+status:
+  # How long an agent that is working may say nothing (no output, no tool event)
+  # before it shows as stalled, in orange, and counts as needing you (decision
+  # 50). A number and a unit: `90s`, `20m` (the default), `1h`, `1h30m`.
+  stalled_after: "20m"
+
 # Semantic color tokens. Unset tokens keep the 16-ANSI-color default.
 # theme:
 #   # `accent`
@@ -230,6 +237,9 @@ projects:
 #     idle:
 #     # Quiet or cached. Default `dim`.
 #     quiet:
+#     # Working, but silent for too long. Default `color208` (orange), yellow on a
+#     # 16-color terminal.
+#     stalled:
 #     # Running.
 #     working:
 #   # `text.*` tokens.

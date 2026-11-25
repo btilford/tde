@@ -1,12 +1,18 @@
 //! The one state machine (decision 25): working, blocked (with kind and message),
-//! idle, done (not seen), error, and quiet after a timeout.
+//! idle, done (not seen), error, and quiet or stalled after a timeout.
+//!
+//! This is the one place that decides what needs the user. [`Status::state`] says
+//! stalled (a working agent that went silent), and [`Status::attention`] and
+//! [`Statuses::attention`] turn a status into the lens engine's [`Attention`], with
+//! done-unseen. Every surface (nav, portal, context) reads those and never repeats
+//! the rule.
 //!
 //! [`Statuses::fold`] replays the log in time order. Each status is keyed as
 //! [`Event::key`] says: the pane, or the agent's session where there is no pane.
 
 use std::collections::{BTreeMap, HashSet};
 
-use tde_core::{EntityKind, HostId, ItemId, State};
+use tde_core::{Attention, EntityKind, HostId, ItemId, StalledAfter, State};
 
 use crate::event::{Event, Panes, Source};
 use crate::signal::{BlockKind, Signal};
@@ -57,8 +63,34 @@ pub struct Status {
     pub from_rex: bool,
 }
 
-/// How long a working or idle agent may stay silent before it shows as quiet.
+/// How long an idle agent, or an ended session, may stay silent before it shows as
+/// quiet. A working agent never goes quiet: it goes stalled ([`Timeouts`]).
 pub const QUIET_AFTER: i64 = 15 * 60;
+
+/// The silences that change what a status shows, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeouts {
+    /// An idle agent this silent is quiet.
+    pub quiet_after: i64,
+    /// A working agent this silent is stalled (`status.stalled_after`).
+    pub stalled_after: i64,
+}
+
+impl Timeouts {
+    /// The defaults with `stalled_after` from the config.
+    pub const fn with_stalled(stalled_after: StalledAfter) -> Self {
+        Self {
+            quiet_after: QUIET_AFTER,
+            stalled_after: stalled_after.secs(),
+        }
+    }
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self::with_stalled(StalledAfter::DEFAULT)
+    }
+}
 
 impl Status {
     fn new(e: &Event) -> Self {
@@ -117,19 +149,30 @@ impl Status {
         }
     }
 
-    /// The state to show at `now`. Working and idle agents that have said nothing for
-    /// `quiet_after` seconds, and ended sessions, are quiet. Blocked, done and error
-    /// stay: they need the user whatever the time.
-    pub fn state(&self, now: i64, quiet_after: i64) -> State {
-        let stale = now - self.last > quiet_after;
+    /// The state to show at `now`. A working agent that has said nothing (no output,
+    /// no tool event: every event moves [`Status::last`]) for `stalled_after` seconds
+    /// is stalled. Idle agents silent for `quiet_after` seconds, and ended sessions,
+    /// are quiet. Blocked, done and error stay: they need the user whatever the time.
+    pub fn state(&self, now: i64, t: Timeouts) -> State {
+        let silent = now - self.last;
         match &self.phase {
             Phase::Blocked { .. } => State::Blocked,
             Phase::Done => State::Done,
             Phase::Error { .. } => State::Error,
             Phase::Ended => State::Quiet,
-            Phase::Working | Phase::Idle if stale => State::Quiet,
+            Phase::Working if silent >= t.stalled_after => State::Stalled,
             Phase::Working => State::Working,
+            Phase::Idle if silent > t.quiet_after => State::Quiet,
             Phase::Idle => State::Idle,
+        }
+    }
+
+    /// How urgent the status is at `now`: [`Self::state`], with a finished turn the
+    /// user has seen ([`Status::viewed`]) no longer needing them.
+    pub fn attention(&self, now: i64, t: Timeouts) -> Attention {
+        match self.state(now, t) {
+            State::Done if self.viewed => Attention::Idle,
+            state => Attention::from_state(state),
         }
     }
 
@@ -240,6 +283,16 @@ impl Statuses {
             .strip_prefix(':')
     }
 
+    /// The attention of every agent on `host` that the lens engine cannot work out
+    /// from its state alone: a stalled one, and a done one the user has seen. This is
+    /// `Inputs::attention`, keyed on the agent ids the mux adapters use.
+    pub fn attention(&self, host: &HostId, now: i64, t: Timeouts) -> BTreeMap<ItemId, Attention> {
+        self.iter()
+            .filter(|(_, s)| s.phase != Phase::Ended)
+            .map(|(k, s)| (Self::agent_id(host, k, s), s.attention(now, t)))
+            .collect()
+    }
+
     /// The agent ids whose result the user has seen, for `Portal::with_viewed`.
     pub fn viewed(&self, host: &HostId) -> HashSet<ItemId> {
         self.iter()
@@ -276,7 +329,9 @@ mod tests {
             .map(|(i, s)| ev(i64::try_from(i).unwrap_or(0), s.clone()))
             .collect();
         let st = Statuses::fold(&events);
-        st.get("tmux:%1").expect("status").state(10, QUIET_AFTER)
+        st.get("tmux:%1")
+            .expect("status")
+            .state(10, Timeouts::default())
     }
 
     fn blocked() -> Signal {
@@ -320,16 +375,102 @@ mod tests {
     }
 
     #[test]
-    fn silence_turns_working_quiet_but_not_blocked_or_done() {
+    fn silence_turns_idle_quiet_but_not_blocked_or_done() {
         let st = Statuses::fold(&[ev(0, Signal::Working)]);
         let s = st.get("tmux:%1").expect("status");
-        assert_eq!(s.state(QUIET_AFTER, QUIET_AFTER), State::Working);
-        assert_eq!(s.state(QUIET_AFTER + 1, QUIET_AFTER), State::Quiet);
+        assert_eq!(
+            s.state(QUIET_AFTER + 1, Timeouts::default()),
+            State::Working
+        );
+        let st = Statuses::fold(&[ev(0, Signal::Idle), ev(0, Signal::SessionStart)]);
+        let s = st.get("tmux:%1").expect("status");
+        assert_eq!(s.state(QUIET_AFTER, Timeouts::default()), State::Idle);
+        assert_eq!(s.state(QUIET_AFTER + 1, Timeouts::default()), State::Quiet);
         let st = Statuses::fold(&[ev(0, blocked())]);
         let s = st.get("tmux:%1").expect("status");
-        assert_eq!(s.state(1_000_000, QUIET_AFTER), State::Blocked);
+        assert_eq!(s.state(1_000_000, Timeouts::default()), State::Blocked);
         assert_eq!(s.message().as_deref(), Some("approval: Bash"));
         assert_eq!(state_after(&[Signal::SessionEnd]), State::Quiet);
+    }
+
+    /// The fake clock: every time here is a number of seconds, so no test sleeps.
+    fn at(minutes: i64) -> i64 {
+        minutes * 60
+    }
+
+    #[test]
+    fn a_working_agent_silent_for_stalled_after_is_stalled() {
+        let t = Timeouts::default();
+        let st = Statuses::fold(&[ev(0, Signal::Working)]);
+        let s = st.get("tmux:%1").expect("status");
+        assert_eq!(s.state(at(19) + 59, t), State::Working);
+        assert_eq!(s.state(at(20), t), State::Stalled, "exactly N minutes");
+        assert_eq!(s.state(at(300), t), State::Stalled, "and it stays so");
+        assert_eq!(s.attention(at(20), t), Attention::Stalled);
+        assert_eq!(s.attention(at(19), t), Attention::Working);
+    }
+
+    #[test]
+    fn any_event_resets_the_stalled_clock() {
+        let t = Timeouts::default();
+        // A tool event (a todo update) is not a phase change, but it is output.
+        let todos = Signal::Task {
+            id: "1".into(),
+            content: None,
+            status: None,
+            deleted: false,
+        };
+        let st = Statuses::fold(&[ev(0, Signal::Working), ev(at(15), todos)]);
+        let s = st.get("tmux:%1").expect("status");
+        assert_eq!(s.state(at(30), t), State::Working, "15 minutes of silence");
+        assert_eq!(s.state(at(35), t), State::Stalled);
+    }
+
+    #[test]
+    fn the_threshold_is_the_configs() {
+        let st = Statuses::fold(&[ev(0, Signal::Working)]);
+        let s = st.get("tmux:%1").expect("status");
+        let five = Timeouts::with_stalled("5m".parse().expect("duration"));
+        assert_eq!(s.state(at(4), five), State::Working);
+        assert_eq!(s.state(at(5), five), State::Stalled);
+    }
+
+    #[test]
+    fn only_a_working_agent_stalls() {
+        let t = Timeouts::default();
+        let cases = [
+            (blocked(), State::Blocked),
+            (Signal::Done, State::Done),
+            (Signal::Failed { message: None }, State::Error),
+        ];
+        for (signal, want) in cases {
+            let st = Statuses::fold(&[ev(0, signal)]);
+            let s = st.get("tmux:%1").expect("status");
+            assert_eq!(s.state(at(600), t), want);
+        }
+        let st = Statuses::fold(&[ev(0, Signal::SessionStart)]);
+        let s = st.get("tmux:%1").expect("status");
+        assert_eq!(s.state(at(600), t), State::Quiet, "idle, not stalled");
+    }
+
+    #[test]
+    fn done_is_attention_until_it_is_viewed() {
+        let t = Timeouts::default();
+        let st = Statuses::fold(&[ev(0, Signal::Done)]);
+        let s = st.get("tmux:%1").expect("status");
+        assert_eq!(s.attention(at(1), t), Attention::DoneUnseen);
+        let st = Statuses::fold(&[ev(0, Signal::Done), ev(1, Signal::Viewed)]);
+        let s = st.get("tmux:%1").expect("status");
+        assert_eq!(s.attention(at(1), t), Attention::Idle);
+    }
+
+    #[test]
+    fn attention_is_keyed_on_the_agent_ids_the_adapters_use() {
+        let host = HostId::new("host-a");
+        let st = Statuses::fold(&[ev(0, Signal::Working)]);
+        let got = st.attention(&host, at(25), Timeouts::default());
+        let id = ItemId::new("agent:host-a:tmux:%1");
+        assert_eq!(got.get(&id), Some(&Attention::Stalled));
     }
 
     #[test]
@@ -430,12 +571,14 @@ mod tests {
         ];
         let st = Statuses::fold(&events[..3]);
         assert_eq!(
-            st.get("rex:block:1").expect("status").state(5, QUIET_AFTER),
+            st.get("rex:block:1")
+                .expect("status")
+                .state(5, Timeouts::default()),
             State::Blocked
         );
         let st = Statuses::fold(&events);
         let s = st.get("rex:block:1").expect("status");
-        assert_eq!(s.state(5, QUIET_AFTER), State::Done);
+        assert_eq!(s.state(5, Timeouts::default()), State::Done);
         assert!(s.viewed);
         assert_eq!(s.agent, "claude", "the hook names the agent, not Rex");
     }

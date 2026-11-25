@@ -155,6 +155,38 @@ enum KeysCommand {
     },
 }
 
+/// `--colors`: how many colors the terminal draws, when tde's guess from `COLORTERM`
+/// and `TERM` is wrong.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub(crate) enum ColorsArg {
+    /// The 16 ANSI colors: a 256-color slot such as the stalled orange becomes the
+    /// nearest of them (yellow).
+    #[value(name = "16")]
+    Ansi16,
+    /// The 256-color palette.
+    #[value(name = "256")]
+    Indexed256,
+    /// 24-bit color.
+    #[value(name = "truecolor")]
+    TrueColor,
+}
+
+impl From<ColorsArg> for tde_core::ColorDepth {
+    fn from(c: ColorsArg) -> Self {
+        match c {
+            ColorsArg::Ansi16 => Self::Ansi16,
+            ColorsArg::Indexed256 => Self::Indexed256,
+            ColorsArg::TrueColor => Self::TrueColor,
+        }
+    }
+}
+
+/// The theme a surface draws with: the config's, as the terminal can show it.
+pub(crate) fn terminal_theme(config: &Config, colors: Option<ColorsArg>) -> Theme {
+    let depth = colors.map_or_else(tde_core::ColorDepth::from_env, Into::into);
+    Theme::from_config(&config.theme).for_depth(depth)
+}
+
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum MuxArg {
     Rex,
@@ -197,6 +229,10 @@ struct PortalArgs {
     /// Show the built-in sample data instead of this machine.
     #[arg(long)]
     fake: bool,
+    /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
+    /// from COLORTERM and TERM.
+    #[arg(long, value_enum, value_name = "DEPTH")]
+    colors: Option<ColorsArg>,
     /// With --fake, which sample: the mockup, or the nav's (more blocked agents),
     /// for the card screenshots.
     #[arg(
@@ -611,7 +647,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         args.start.map(Into::into),
         args.no_bookmarks,
     );
-    let look = Look::new(Theme::from_config(&config.theme), config.icons.set)
+    let look = Look::new(terminal_theme(&config, args.colors), config.icons.set)
         .with_logos(logos::plan(&config, config_path, args.fake));
     // This machine: its multiplexer's items, its saved conversations and its
     // projects. Frecency is the file under the state directory plus zoxide's scores.
@@ -645,7 +681,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         // blocked on is its card (story tde-blocked-card), as in the nav.
         let host_id = LocalHost::new(SystemRunner, Profile::Personal).host_id()?;
         match nav::statuses() {
-            Ok(s) => nav::add_agents(&mut items, &host_id, &s, unix_now()),
+            Ok(s) => nav::add_agents(&mut items, &host_id, &s, unix_now(), nav::timeouts(&config)),
             Err(e) => eprintln!("tde: {e:#}"),
         }
         conversation::add(&mut items, &mut |w| eprintln!("tde: {w}"));

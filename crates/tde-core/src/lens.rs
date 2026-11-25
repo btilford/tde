@@ -85,10 +85,17 @@ impl Attention {
             State::Blocked => Self::NeedsYou,
             State::Error => Self::Error,
             State::Done => Self::DoneUnseen,
+            State::Stalled => Self::Stalled,
             State::Working => Self::Working,
             State::Idle => Self::Idle,
             State::Quiet => Self::Cached,
         }
+    }
+
+    /// Whether the row counts in `? N need you`: blocked, or stalled (decision 50).
+    /// Error and done-unseen are in the attention cycle but not in that count.
+    pub const fn is_needs_you(self) -> bool {
+        matches!(self, Self::NeedsYou | Self::Stalled)
     }
 
     /// The name tde shows, for example `needs you`.
@@ -1107,6 +1114,7 @@ mod tests {
         for a in [
             Attention::NeedsYou,
             Attention::Error,
+            Attention::Stalled,
             Attention::DoneUnseen,
             Attention::Working,
             Attention::Idle,

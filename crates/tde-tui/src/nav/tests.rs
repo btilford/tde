@@ -15,12 +15,10 @@ fn data() -> NavData {
     let graph = Graph::build(Fake::nav().snapshot().expect("snapshot"))
         .expect("valid model")
         .view(ProfileFilter::only(tde_core::Profile::Personal));
-    let mut attention = BTreeMap::new();
-    attention.insert(ItemId::new(FAKE_STALLED_AGENT), Attention::Stalled);
     NavData {
         graph,
         viewed: HashSet::new(),
-        attention,
+        attention: BTreeMap::new(),
         problem: None,
     }
 }
@@ -108,8 +106,9 @@ fn the_sample_groups_by_host_with_sessions_most_urgent_first() {
     };
     assert_eq!(names(0), ["vol", "clipborg", "api-docs-sync", "dotfiles"]);
     assert_eq!(names(1), ["api-refactor", "vault-db"]);
-    // Two blocked: the done, unseen one is not waiting on an answer.
-    assert_eq!(n.model().need_you, 2);
+    // Two blocked and one stalled (decision 50): the done, unseen one is not waiting on
+    // an answer.
+    assert_eq!(n.model().need_you, 3);
     let clip = &n.model().groups[0].blocks[1];
     assert_eq!(clip.agents.len(), 2, "a session block carries every agent");
     assert_eq!(

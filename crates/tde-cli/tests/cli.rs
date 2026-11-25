@@ -4644,7 +4644,7 @@ fn nav_fake_starts_full_and_z_switches_to_condensed_and_back() {
     let Some(t) = PrivateTmux::start_sized("navz", &nav_cmd(&dir, "--fake"), 34) else {
         return;
     };
-    let screen = t.wait_for("%0", "? 2 need you");
+    let screen = t.wait_for("%0", "? 3 need you");
     assert!(screen.contains("lens host › project"), "{screen}");
     assert!(
         screen.contains("Allow Bash: rm -rf dist/"),
@@ -4669,9 +4669,9 @@ fn nav_fake_lens_picker_and_filter_answer_their_keys() {
     let Some(t) = PrivateTmux::start_sized("navl", &nav_cmd(&dir, "--fake"), 34) else {
         return;
     };
-    t.wait_for("%0", "? 2 need you");
+    t.wait_for("%0", "? 3 need you");
     t.tmux(&["send-keys", "-t", "%0", "L"]);
-    let screen = t.wait_for("%0", "NOR  ? 2 need you   esc close");
+    let screen = t.wait_for("%0", "NOR  ? 3 need you   esc close");
     assert!(screen.contains("LENSES"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "2"]);
     t.wait_for("%0", "? keys");
@@ -4695,7 +4695,7 @@ fn nav_fake_reply_sends_nothing_until_enter() {
         return;
     };
     // `NOR` is on the first frame too, before the snapshot: wait for the count.
-    t.wait_for("%0", "? 2 need you");
+    t.wait_for("%0", "? 3 need you");
     // The first row is vol's block, with one agent: r replies to it, once its
     // screen is read and shows no numbered menu.
     t.wait_for("%0", "r reply");
@@ -4888,7 +4888,7 @@ fn nav_fake_paste_stays_in_the_reply_line() {
     let Some(t) = PrivateTmux::start_sized("navp", &nav_cmd(&dir, "--fake"), 34) else {
         return;
     };
-    t.wait_for("%0", "? 2 need you");
+    t.wait_for("%0", "? 3 need you");
     t.tmux(&["set-buffer", "-b", "navp", "looks fine\r1"]);
     // A paste with no line open is dropped whole.
     t.tmux(&["paste-buffer", "-p", "-b", "navp", "-t", "%0"]);

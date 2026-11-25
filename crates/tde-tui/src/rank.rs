@@ -86,6 +86,8 @@ pub enum Tier {
     Pinned,
     /// A blocked agent.
     Blocked,
+    /// A working agent that went silent.
+    Stalled,
     /// An agent that is done, result not viewed.
     DoneUnviewed,
     /// Everything else, by frecency.
@@ -100,6 +102,8 @@ impl Tier {
         } else if entry.needs_you(viewed) {
             if entry.shown_state() == Some(tde_core::State::Blocked) {
                 Self::Blocked
+            } else if entry.shown_state() == Some(tde_core::State::Stalled) {
+                Self::Stalled
             } else {
                 Self::DoneUnviewed
             }

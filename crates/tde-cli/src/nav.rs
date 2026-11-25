@@ -18,16 +18,14 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use clap::Args;
-use tde_adapters::fake::{
-    FAKE_MOVED_ON_AGENT, FAKE_MOVED_ON_MESSAGE, FAKE_NOW, FAKE_SLOW_AGENT, FAKE_STALLED_AGENT,
-};
+use tde_adapters::fake::{FAKE_MOVED_ON_AGENT, FAKE_MOVED_ON_MESSAGE, FAKE_NOW, FAKE_SLOW_AGENT};
 use tde_adapters::mux::{self, Env, MuxBridge, place};
 use tde_adapters::{Adapter, Fake, LocalHost, Runner, SystemRunner};
 use tde_core::{
-    Attention, Config, Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, MuxActions,
-    MuxKind, Profile, ProfileFilter, Theme,
+    Config, Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, MuxActions, MuxKind,
+    Profile, ProfileFilter,
 };
-use tde_store::{EventLog, Statuses};
+use tde_store::{EventLog, Statuses, Timeouts};
 use tde_tui::card::Blocked;
 use tde_tui::nav::{Nav, NavData, NavKeys, NavSource, find_lens};
 use tde_tui::preview::PreviewState;
@@ -71,6 +69,10 @@ pub struct NavArgs {
     /// Show the built-in sample data instead of this machine.
     #[arg(long)]
     fake: bool,
+    /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
+    /// from COLORTERM and TERM.
+    #[arg(long, value_enum, value_name = "DEPTH")]
+    colors: Option<crate::ColorsArg>,
     /// Show only items of this profile.
     #[arg(long, value_enum)]
     profile: Option<ProfileArg>,
@@ -108,12 +110,10 @@ impl NavSource for FakeSource {
         let graph = Graph::build(items)
             .map_err(|e| e.to_string())?
             .view(self.filter);
-        let mut attention = BTreeMap::new();
-        attention.insert(ItemId::new(FAKE_STALLED_AGENT), Attention::Stalled);
         Ok(NavData {
             graph,
             viewed: HashSet::new(),
-            attention,
+            attention: BTreeMap::new(),
             problem: None,
         })
     }
@@ -147,10 +147,15 @@ impl NavSource for LiveSource {
             items.retain(|i| i.id != own);
         }
         let mut viewed = HashSet::new();
+        let mut attention = BTreeMap::new();
         if let Some(host) = &self.host {
             match statuses() {
                 Ok(s) => {
-                    add_agents(&mut items, host, &s, unix_now());
+                    let (now, t) = (unix_now(), timeouts(&self.config));
+                    add_agents(&mut items, host, &s, now, t);
+                    // The status machine's verdict, stalled and done-unseen, for
+                    // every row; the lens engine takes it as it is.
+                    attention = s.attention(host, now, t);
                     viewed = s.viewed(host);
                 }
                 Err(e) => problems.push(format!("{e:#}")),
@@ -162,7 +167,7 @@ impl NavSource for LiveSource {
         Ok(NavData {
             graph,
             viewed,
-            attention: BTreeMap::new(),
+            attention,
             problem: problems.into_iter().next(),
         })
     }
@@ -195,7 +200,7 @@ pub(crate) fn blocked_now(agent: &ItemId) -> tde_tui::card::Read {
     let now = unix_now();
     Ok(s.iter()
         .find(|(key, st)| &Statuses::agent_id(&host, key, st) == agent)
-        .filter(|(_, st)| st.state(now, tde_store::status::QUIET_AFTER) == tde_core::State::Blocked)
+        .filter(|(_, st)| st.state(now, Timeouts::default()) == tde_core::State::Blocked)
         .map(|(_, st)| Blocked {
             message: st.message(),
             since: Some(st.last),
@@ -229,6 +234,11 @@ pub(crate) fn fake_blocked_on(data: Fake, agent: &ItemId, later: bool) -> tde_tu
         }))
 }
 
+/// The silences the status machine goes by: the config's `status.stalled_after`.
+pub(crate) fn timeouts(config: &Config) -> Timeouts {
+    Timeouts::with_stalled(config.status.stalled_after)
+}
+
 /// The status log of the last two days, folded.
 pub(crate) fn statuses() -> Result<Statuses> {
     let dir = tde_store::state_dir()?;
@@ -246,7 +256,13 @@ pub(crate) fn statuses() -> Result<Statuses> {
 /// An agent item for each live status whose pane the multiplexer reported, with
 /// its state and message, and a `runs` link from the pane: the shape the nav and
 /// the portal's entries read. A status with no pane here is left out.
-pub(crate) fn add_agents(items: &mut Vec<Item>, host: &HostId, statuses: &Statuses, now: i64) {
+pub(crate) fn add_agents(
+    items: &mut Vec<Item>,
+    host: &HostId,
+    statuses: &Statuses,
+    now: i64,
+    t: Timeouts,
+) {
     let mut have: HashSet<ItemId> = items.iter().map(|i| i.id.clone()).collect();
     for (key, s) in statuses.iter() {
         if s.phase == tde_store::Phase::Ended {
@@ -279,7 +295,7 @@ pub(crate) fn add_agents(items: &mut Vec<Item>, host: &HostId, statuses: &Status
                     message: s.message(),
                 },
             )
-            .with_state(s.state(now, tde_store::status::QUIET_AFTER))
+            .with_state(s.state(now, t))
             .changed_at(s.last),
         );
         have.insert(agent);
@@ -311,8 +327,11 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         eprintln!("tde nav: needs a terminal (stdin and stdout must be a tty)");
         return Ok(ExitCode::FAILURE);
     }
-    let look = Look::new(Theme::from_config(&config.theme), config.icons.set)
-        .with_logos(crate::logos::plan(&config, config_path, args.fake));
+    let look = Look::new(
+        crate::terminal_theme(&config, args.colors),
+        config.icons.set,
+    )
+    .with_logos(crate::logos::plan(&config, config_path, args.fake));
     let filter = args
         .profile
         .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
@@ -523,7 +542,7 @@ mod tests {
             // A pane the multiplexer did not report: left out.
             ev(10, "%9", Signal::Working),
         ]);
-        add_agents(&mut items, &h, &s, 20);
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
         assert_eq!(items.len(), 2, "{items:#?}");
         let agent = &items[1];
         assert_eq!(agent.id.as_str(), "agent:host-a:tmux:%3");
@@ -539,7 +558,7 @@ mod tests {
                 .any(|l| l.kind == LinkKind::Runs && l.to == agent.id)
         );
         // Idempotent.
-        add_agents(&mut items, &h, &s, 20);
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
         assert_eq!(items.len(), 2);
     }
 

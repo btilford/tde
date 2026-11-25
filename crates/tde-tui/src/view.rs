@@ -44,7 +44,7 @@ pub fn tui_color(c: Color) -> TuiColor {
         // `inverse` is reverse video, drawn by `Look::selected`; anywhere else it
         // is the default.
         Color::Default | Color::Dim | Color::Inverse => TuiColor::Reset,
-        Color::Ansi(i) => match i & 0x0f {
+        Color::Ansi(i) | Color::Indexed(i) => match i {
             0 => TuiColor::Black,
             1 => TuiColor::Red,
             2 => TuiColor::Green,
@@ -60,7 +60,10 @@ pub fn tui_color(c: Color) -> TuiColor {
             12 => TuiColor::LightBlue,
             13 => TuiColor::LightMagenta,
             14 => TuiColor::LightCyan,
-            _ => TuiColor::White,
+            15 => TuiColor::White,
+            // Never masked into the 16: a config error is caught before it gets here
+            // (`ThemeConfig::validate`), and 16 to 255 are the 256-color palette.
+            i => TuiColor::Indexed(i),
         },
         Color::Rgb(rgb) => TuiColor::Rgb(rgb.0, rgb.1, rgb.2),
     }

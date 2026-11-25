@@ -203,7 +203,7 @@ mod tests {
         let done = st
             .iter()
             .filter(|(_, s)| s.agent == "pi")
-            .map(|(_, s)| s.state(0, crate::status::QUIET_AFTER))
+            .map(|(_, s)| s.state(0, crate::status::Timeouts::default()))
             .collect::<Vec<_>>();
         assert!(done.contains(&tde_core::State::Done), "{done:?}");
     }

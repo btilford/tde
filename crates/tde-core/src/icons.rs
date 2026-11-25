@@ -108,6 +108,7 @@ impl IconSet {
                 S::Blocked => "\u{f256}", // nf-fa-hand_paper_o (decision 47)
                 S::Done => "\u{f00c}",    // nf-fa-check
                 S::Working => "\u{f110}", // nf-fa-spinner
+                S::Stalled => "\u{f252}", // nf-fa-hourglass_half
                 S::Idle => "\u{f10c}",    // nf-fa-circle_o
                 S::Error => "\u{f00d}",   // nf-fa-times
                 S::Quiet => "\u{f068}",   // nf-fa-minus
@@ -117,6 +118,7 @@ impl IconSet {
                 S::Blocked => "?",
                 S::Done => "✓",
                 S::Working => "◔",
+                S::Stalled => "◑",
                 S::Idle => "○",
                 S::Error => "✗",
                 S::Quiet => "·",
@@ -125,6 +127,7 @@ impl IconSet {
                 S::Blocked => "?",
                 S::Done => "+",
                 S::Working => "~",
+                S::Stalled => "!",
                 S::Idle => "o",
                 S::Error => "x",
                 S::Quiet => ".",
@@ -284,7 +287,7 @@ mod tests {
             .iter()
             .map(|s| IconSet::Unicode.state(*s))
             .collect();
-        assert_eq!(got, ["?", "✓", "◔", "○", "✗", "·"]);
+        assert_eq!(got, ["?", "✓", "◔", "◑", "○", "✗", "·"]);
     }
 
     #[test]

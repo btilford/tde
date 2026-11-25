@@ -79,6 +79,9 @@ pub enum State {
     Done,
     /// Running.
     Working,
+    /// Working, but silent for too long (`status.stalled_after`): it looks busy and
+    /// has stopped (decision 50).
+    Stalled,
     /// Alive and waiting for input.
     Idle,
     /// Failed.
@@ -89,10 +92,11 @@ pub enum State {
 
 impl State {
     /// All states, in display order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Blocked,
         Self::Done,
         Self::Working,
+        Self::Stalled,
         Self::Idle,
         Self::Error,
         Self::Quiet,
@@ -104,6 +108,7 @@ impl State {
             Self::Blocked => "blocked",
             Self::Done => "done",
             Self::Working => "working",
+            Self::Stalled => "stalled",
             Self::Idle => "idle",
             Self::Error => "error",
             Self::Quiet => "quiet",

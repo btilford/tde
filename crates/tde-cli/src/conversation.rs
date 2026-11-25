@@ -407,7 +407,7 @@ fn live(host: &HostId) -> Result<Vec<Live>> {
                     .pane
                     .key()
                     .map(|k| ItemId::on_host(EntityKind::Pane, host, &k.replacen(':', "/", 1))),
-                state: Some(s.state(now, tde_store::status::QUIET_AFTER)),
+                state: Some(s.state(now, tde_store::Timeouts::default())),
             })
         })
         .collect())

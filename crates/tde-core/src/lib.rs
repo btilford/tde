@@ -41,6 +41,7 @@ pub mod paths;
 pub mod portal_view;
 pub mod preview;
 pub mod projects;
+pub mod status;
 pub mod theme;
 pub mod ticket;
 pub mod tz;
@@ -69,7 +70,8 @@ pub use preview::{
     Arrangement, KindPreview, Placement, PreviewConfig, PreviewLayout, PreviewPosition, Space,
 };
 pub use projects::{ProjectEntry, ProjectPreview, ProjectsConfig, Vcs, VcsSummary};
-pub use theme::{Color, Palette, PaletteError, Similar, Theme};
+pub use status::{StalledAfter, StatusConfig};
+pub use theme::{Color, ColorDepth, Palette, PaletteError, Similar, Theme};
 pub use work::{
     Anchor, Check, CheckSource, CheckState, Locus, NoWork, Plan, RefGroup, Reference, Tick,
     WorkItem, WorkItemSource,
