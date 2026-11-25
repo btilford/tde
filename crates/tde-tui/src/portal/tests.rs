@@ -732,3 +732,126 @@ fn a_visit_moves_the_row_up_the_empty_query_ranking() {
         "{before:?} -> {after:?}"
     );
 }
+
+/// Move the cursor to the first row named `name`.
+fn on(p: &mut Portal, name: &str) {
+    let i = p.visible().position(|e| e.name == name).expect("row");
+    while p.cursor() < i {
+        p.act(Action::Down);
+    }
+    while p.cursor() > i {
+        p.act(Action::Up);
+    }
+}
+
+#[test]
+fn each_row_kind_asks_for_its_own_preview() {
+    let mut p = portal();
+    p.handle(Key::Esc);
+    let s = p.preview_subject().expect("a row");
+    assert_eq!(
+        (s.entry.name.as_str(), s.kind),
+        ("api-refactor", PreviewKind::Session)
+    );
+    assert!(
+        matches!(&s.want, Some(Want::Screen(id)) if id.as_str().starts_with("session:")),
+        "{s:?}"
+    );
+    on(&mut p, "api");
+    let s = p.preview_subject().expect("a row");
+    assert_eq!(s.kind, PreviewKind::Project);
+    assert!(matches!(&s.want, Some(Want::Project(path)) if path == "/path/to/src/api"));
+    // An agent: its own pane's screen.
+    let mut p = portal().with_mode(Mode::Agents);
+    p.handle(Key::Esc);
+    let s = p.preview_subject().expect("a row");
+    assert_eq!(s.kind, PreviewKind::Agent);
+    assert!(matches!(&s.want, Some(Want::Screen(id)) if id.as_str().starts_with("pane:")));
+    // A saved conversation: History's preview, nothing to read.
+    on(&mut p, "api auth middleware");
+    let s = p.preview_subject().expect("a row");
+    assert_eq!((s.kind, s.want), (PreviewKind::Conversation, None));
+}
+
+#[test]
+fn a_cached_row_reads_nothing_live() {
+    let mut p = portal();
+    typed(&mut p, "ios");
+    let s = p.preview_subject().expect("a row");
+    assert!(s.entry.cached());
+    assert_eq!(s.want, None);
+}
+
+#[test]
+fn a_command_override_fills_its_placeholders_one_argument_each() {
+    let config = PreviewConfig {
+        project: tde_core::KindPreview {
+            command: Some(vec![
+                "git".to_owned(),
+                "-C".to_owned(),
+                "{path}".to_owned(),
+                "log {name}; rm x".to_owned(),
+            ]),
+        },
+        ..PreviewConfig::default()
+    };
+    let mut p = portal().with_preview_config(config);
+    p.handle(Key::Esc);
+    on(&mut p, "api");
+    let s = p.preview_subject().expect("a row");
+    assert_eq!(
+        s.want,
+        Some(Want::Command {
+            argv: vec![
+                "git".to_owned(),
+                "-C".to_owned(),
+                "/path/to/src/api".to_owned(),
+                "log api; rm x".to_owned(),
+            ],
+            // A project's command is read once, not on every tick.
+            live: false,
+        })
+    );
+    // Other kinds keep theirs.
+    on(&mut p, "api-refactor");
+    assert!(matches!(
+        p.preview_subject().expect("row").want,
+        Some(Want::Screen(_))
+    ));
+}
+
+#[test]
+fn the_preview_key_flips_the_preview_and_says_so() {
+    let mut p = portal().with_preview_config(PreviewConfig::default());
+    assert!(p.preview);
+    p.handle(Key::Ctrl('/'));
+    assert!(!p.preview);
+    assert_eq!(p.flash(), Some("preview hidden"));
+    // In History too, and from normal mode.
+    p.handle(Key::Esc);
+    p.act(Action::ModeHistory);
+    p.handle(Key::Ctrl('/'));
+    assert!(p.preview);
+}
+
+#[test]
+fn the_snapshot_tick_marks_live_previews_stale() {
+    let mut p = portal()
+        .with_previews(crate::preview::SamplePreviews)
+        .with_clock(|| tde_adapters::fake::FAKE_NOW + 60);
+    p.handle(Key::Esc);
+    let want = p.preview_subject().and_then(|s| s.want).expect("a screen");
+    for _ in 0..200 {
+        p.preview_tick();
+        if matches!(p.preview_of(&want), Some(Preview::Ready(_))) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        p.preview_due()
+            .is_some_and(|d| d > std::time::Duration::ZERO)
+    );
+    assert!(p.tick());
+    assert_eq!(p.preview_due(), Some(std::time::Duration::ZERO));
+}

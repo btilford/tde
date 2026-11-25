@@ -15,6 +15,7 @@
 //! - [`actions`]: the multiplexer actions surfaces call, behind a trait.
 //! - [`names`]: branch names and ticket ids, checked before they reach a path or an argument.
 //! - [`bookmarks`]: bookmarks as vim marks, from config and the per-machine state file (decision 33).
+//! - [`preview`]: the portal preview's config and layout maths (decisions 18, 34).
 //! - [`projects`]: where projects come from (roots, zoxide, sesh) and the project preview data.
 //! - [`tz`]: the local time zone from the system tz database, DST-correct.
 //! - [`work`]: work items for the context sidebar, behind a source trait (decision 43).
@@ -37,6 +38,7 @@ pub mod mux;
 pub mod names;
 pub mod paths;
 pub mod portal_view;
+pub mod preview;
 pub mod projects;
 pub mod theme;
 pub mod ticket;
@@ -62,6 +64,9 @@ pub use mux::{DefaultMux, MuxKind};
 pub use names::{BranchError, TicketId, TicketIdError, branch_name, sanitize_branch};
 
 pub use portal_view::{BookmarksPane, PortalView, ViewLayout, ViewMode, ViewStart};
+pub use preview::{
+    Arrangement, KindPreview, Placement, PreviewConfig, PreviewLayout, PreviewPosition, Space,
+};
 pub use projects::{ProjectEntry, ProjectPreview, ProjectsConfig, Vcs, VcsSummary};
 pub use theme::{Color, Palette, PaletteError, Similar, Theme};
 pub use work::{

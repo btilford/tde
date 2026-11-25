@@ -573,3 +573,67 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 **120 columns**
 
 ![portal-agents-search at 120 columns](portal-agents-search-120.png)
+
+## portal-preview-columns
+
+**180 columns**
+
+![portal-preview-columns at 180 columns](portal-preview-columns-180.png)
+
+## portal-preview-top
+
+**120 columns**
+
+![portal-preview-top at 120 columns](portal-preview-top-120.png)
+
+**80 columns**
+
+![portal-preview-top at 80 columns](portal-preview-top-80.png)
+
+## portal-preview-phone-none
+
+**50 columns**
+
+![portal-preview-phone-none at 50 columns](portal-preview-phone-none-50.png)
+
+## portal-preview-bottom
+
+**120 columns**
+
+![portal-preview-bottom at 120 columns](portal-preview-bottom-120.png)
+
+## portal-preview-session
+
+**180 columns**
+
+![portal-preview-session at 180 columns](portal-preview-session-180.png)
+
+**120 columns**
+
+![portal-preview-session at 120 columns](portal-preview-session-120.png)
+
+## portal-preview-agent
+
+**180 columns**
+
+![portal-preview-agent at 180 columns](portal-preview-agent-180.png)
+
+**120 columns**
+
+![portal-preview-agent at 120 columns](portal-preview-agent-120.png)
+
+## portal-preview-pane
+
+**120 columns**
+
+![portal-preview-pane at 120 columns](portal-preview-pane-120.png)
+
+## portal-preview-hidden
+
+**120 columns**
+
+![portal-preview-hidden at 120 columns](portal-preview-hidden-120.png)
+
+**80 columns**
+
+![portal-preview-hidden at 80 columns](portal-preview-hidden-80.png)

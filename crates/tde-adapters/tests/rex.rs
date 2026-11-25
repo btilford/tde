@@ -300,3 +300,44 @@ fn bindings_come_from_the_server_keymap() {
         [("ctrl+h".to_owned(), "pane.focus direction=left".to_owned())]
     );
 }
+
+#[test]
+fn capture_reads_a_blocks_screen_with_its_colors() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let rex = server.adapter();
+    let cwd = std::env::temp_dir().canonicalize().expect("temp dir");
+    let id = rex
+        .create(&NewSession {
+            name: "captured".to_owned(),
+            cwd: cwd.display().to_string(),
+            command: Some(vec![
+                "sh".to_owned(),
+                "-c".to_owned(),
+                r"printf '\033[31mred-marker\033[0m plain\n'; sleep 600".to_owned(),
+            ]),
+        })
+        .expect("create");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let block = loop {
+        let items = rex.snapshot().expect("snapshot");
+        if let Some(p) = of_kind(&items, EntityKind::Pane).into_iter().next() {
+            break p.id.clone();
+        }
+        assert!(Instant::now() < deadline, "no block");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let text = loop {
+        let text = rex.capture(&block).expect("capture the block").text;
+        if text.contains("red-marker") || Instant::now() > deadline {
+            break text;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(text.contains("red-marker"), "{text:?}");
+    assert!(text.contains('\u{1b}'), "colors kept: {text:?}");
+    let by_session = rex.capture(&id).expect("capture the session").text;
+    assert!(by_session.contains("red-marker"), "{by_session:?}");
+}

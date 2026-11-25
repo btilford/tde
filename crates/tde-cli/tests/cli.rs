@@ -198,8 +198,9 @@ fn theme_check_fails_on_low_contrast_and_passes_by_default() {
         "--check",
     ]);
     assert!(!o.status.success());
+    // Every text on the selected fill is drawn in `text.selected`: that pair fails.
     assert!(
-        stderr(&o).contains("text.muted on bg.selected"),
+        stderr(&o).contains("text.selected on bg.selected"),
         "{}",
         stderr(&o)
     );
@@ -1080,7 +1081,7 @@ fn theme_check_passes_the_dim_defaults_on_an_inverted_palette_and_names_the_file
     ]);
     assert!(!o.status.success());
     let err = stderr(&o);
-    assert!(err.contains("text.muted on bg.selected"), "{err}");
+    assert!(err.contains("text.muted on terminal background"), "{err}");
     assert!(err.contains("status.quiet on terminal background"), "{err}");
     assert!(err.contains(p), "{err}");
 }
@@ -1970,9 +1971,10 @@ fn portal_q_closes_in_normal_mode_and_is_typed_in_search() {
         !t.tmux(&["capture-pane", "-p", "-t", "%0"])
             .contains("CLOSED")
     );
-    // `Esc` leaves search for normal mode, `Esc` again closes.
+    // `Esc` leaves search for normal mode, `Esc` again closes. Each Escape is
+    // waited on, so two never arrive in one read.
     t.tmux(&["send-keys", "-t", "%0", "Escape"]);
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    t.wait_for("%0", "NORMAL");
     assert!(
         !t.tmux(&["capture-pane", "-p", "-t", "%0"])
             .contains("CLOSED")
@@ -3097,6 +3099,8 @@ fn a_bookmark_made_in_the_portal_lands_in_the_state_file_and_is_never_the_config
     };
     t.wait_for("%0", "All");
     t.tmux(&["send-keys", "-t", "%0", "Escape"]);
+    // Escape and the next key in one read parse as Alt-m: wait for normal mode.
+    t.wait_for("%0", "NORMAL");
     t.tmux(&["send-keys", "-t", "%0", "m", "q"]);
     let file = dir.join("state").join("bookmarks.yaml");
     for _ in 0..50 {

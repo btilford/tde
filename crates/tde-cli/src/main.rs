@@ -157,9 +157,10 @@ enum MuxArg {
 
 #[derive(Debug, Args)]
 struct ThemeArgs {
-    /// Fail if text.muted or status.quiet is hard to read on bg.selected or the
-    /// terminal background (dim is an estimate), and warn about tokens that resolve
-    /// to nearly the same color.
+    /// Fail if text.muted or status.quiet is hard to read on the terminal background
+    /// (dim is an estimate), or text.selected on bg.selected (the selected row's
+    /// muted and status text), and warn about tokens that resolve to nearly the
+    /// same color.
     #[arg(long)]
     check: bool,
     /// A palette JSON (wallust colors.json or the flat shape) to resolve ANSI colors
@@ -616,6 +617,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
     // Built before the graph takes the items: the bridge resolves agents to their
     // panes from them.
+    let live_kind = live_mux.as_ref().map(|m| m.kind());
     let mut bridge = live_mux.map(|m| {
         let cwd =
             std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
@@ -663,6 +665,30 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     let graph = Graph::build(items)?.view(filter);
     let keymap = Keymap::from_config(&config.keys)
         .with_context(|| format!("{}: keys", config_path.display()))?;
+    // Pane captures go through a multiplexer handle of their own, on the preview
+    // worker. `--fake` captures nothing and runs no preview command.
+    let preview_source = if args.fake {
+        PreviewSource::Sample
+    } else {
+        PreviewSource::of(
+            false,
+            live_kind,
+            LocalHost::new(SystemRunner, Profile::Personal).host_id()?,
+        )
+    };
+    let mut preview_config = config.preview.clone();
+    if args.fake {
+        for k in [
+            &mut preview_config.session,
+            &mut preview_config.pane,
+            &mut preview_config.agent,
+            &mut preview_config.conversation,
+            &mut preview_config.project,
+            &mut preview_config.bookmark,
+        ] {
+            k.command = None;
+        }
+    }
     let mut fake_mux = RecordingMux::sample();
     let mut no_mux = NoMux;
     let mux: &mut dyn MuxActions = if args.fake {
@@ -675,7 +701,8 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     let portal = Portal::new(Entries::build(&graph), now)
         .with_live_window(config.agents.live_window.secs())
         .with_frecency(frecency)
-        .with_previews(PreviewSource::of(args.fake))
+        .with_previews(preview_source)
+        .with_preview_config(preview_config)
         .with_current(current)
         .with_viewed(viewed)
         .with_mode(tui_mode(view.mode))

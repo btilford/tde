@@ -43,13 +43,26 @@ working directory, whichever file set it. `~` is the home directory.
 ## Theme
 
 Colors are tokens (`theme.text.muted`, `theme.status.quiet`, `theme.selection`,
-`theme.accent`, ...). A value is `default`, `dim`, one of the 16 ANSI names, or a
-quoted `"#rrggbb"`.
+`theme.accent`, ...). A value is `default`, `dim`, `inverse` (for `bg.selected`), one
+of the 16 ANSI names, or a quoted `"#rrggbb"`.
 
 - `text.muted` and `status.quiet` default to `dim`: the terminal's default foreground
   with the dim attribute (SGR 2). They need no palette slot, so they stay readable on
-  a palette that shifts ANSI 7 and 8 (some invert them). On the selected row's fill
-  they draw at full foreground. A value you set wins.
+  a palette that shifts ANSI 7 and 8 (some invert them). A value you set wins.
+- `bg.selected` (default: `inverse`) is the selected row's fill, also used by the
+  active mode tab, buttons and chips. `inverse` is reverse video: the fill is the
+  terminal's foreground and the text on it is the terminal's background, the
+  palette's own main pair, so it reads in every palette without tde knowing one RGB
+  value. A palette color as the fill cannot promise that: the default foreground
+  nearly vanishes on a pastel blue (most modern dark themes), the background on
+  xterm's dark blue. Set a color to get a colored fill.
+- `text.selected` (default: `default`) is every text on that fill: muted text,
+  status words and glyphs, match highlights, the selection bar. No palette color is
+  drawn on the fill (a red `blocked` on blue nearly vanished) and nothing there is
+  dim. The state glyph is the exception: on the selected row it is a chip of its own
+  state color (reverse video of that color), so a blocked row still reads as blocked. On the `inverse` fill `default`
+  means the terminal's background. With a colored `bg.selected`, pick a
+  `text.selected` that reads on it; tde never assumes ANSI 7 is grey.
 - `selection` (default: foreground, bold) is the `●` on rows in the selection. Selected
   rows also draw their name bold and underlined, so the mark never depends on telling
   two palette colors apart. A row that is both the cursor's and selected keeps `▌` and
@@ -63,12 +76,14 @@ in order: `--palette`, `theme.palette`, a wallust palette found in
 `$XDG_CACHE_HOME/wallust/` (`colors.json`, else the newest `*.json` there that parses),
 else xterm's. Either JSON shape works: wallust's (`special` and `colors`) or the flat
 one (`background`, `foreground`, `color0` to `color15`). The output names the file.
-It checks `text.muted` and `status.quiet` on the terminal background and on
-`bg.selected`. A color needs 4.5:1 on both. `dim` needs 3:1 on the background; it is
-modelled as the foreground blended halfway to the background, an estimate because
-terminals render dim differently, and the report says so. On the selected row's fill
-a dim token is drawn at full foreground (dim on a palette-colored fill is the worst
-case), so there it is checked as the foreground at 4.5:1. It also warns when
+It checks `text.muted` and `status.quiet` on the terminal background: a color needs
+4.5:1, `dim` 3:1. Dim is modelled as the foreground blended halfway to the background,
+an estimate because terminals render dim differently, and the report says so. It
+checks the selection pair, `text.selected` on `bg.selected`, at 4.5:1: that covers
+every muted and status text on the selected row, since they are all drawn in
+`text.selected` there (a dim `text.selected` is drawn at full foreground on the fill;
+on `inverse` the pair is the terminal's foreground and background). It also checks
+that `bg.selected` stands out from the terminal background, and warns when
 `selection` and `accent`, or two status colors (`blocked` and `error` excepted),
 resolve to nearly the same color.
 
@@ -88,6 +103,18 @@ keys:
   normal:
     A: tde:actions   # an extra key
     a: none          # and unbind the default
+```
+
+`C-/` (`tde:preview`) shows or hides the preview, in insert, normal and History
+alike, in both presets (fzf's own key for it). A terminal sends `C-/` and `C-_` as the
+same byte, so either spelling binds it. It is a key inside the portal, so it is in
+`tde keys` and the `?` menu but not in `tde keys export`, which prints only the
+multiplexer bindings that open the portal. Rebind it like any other action:
+
+```yaml
+keys:
+  normal:
+    p: tde:preview
 ```
 
 No preset binds `C-h`, `C-j`, `C-k` or `C-l` (decision 57). Navigator plugins such as
@@ -196,6 +223,80 @@ rex.action({
   end,
 })
 ```
+
+## Preview
+
+The portal previews the row under the cursor (decision 18), read on a worker thread
+with a deadline so a key never waits for it:
+
+| Row | Preview |
+|---|---|
+| live session | its focused pane's screen, under its windows and panes with their state glyphs |
+| live agent | its pane's screen, under its full name and last `msg` (its state, host and time in state are on the row beside it) |
+| bookmarked pane or window | its screen |
+| saved conversation | History's preview: title, times, model, last messages |
+| project | its VCS summary, then the head of its README |
+| bookmarked directory | the project preview of that directory |
+
+A screen is captured through the multiplexer tde runs in (tmux `capture-pane -p -e`,
+Rex `capture --format=vt`, never starting a server); zellij has no capture of one pane
+on request, so its previews say so. A row from a host that is down shows no live
+screen. A live screen is read again every 2 seconds and on the portal's clock tick,
+the old one shown meanwhile; a project's preview is read once. A capture that lands
+after the cursor moved on is dropped. When a fresh read fails or times out, the last
+good screen stays, marked `· stale`, and is tried again 2 seconds later. A read that
+hangs (a wedged multiplexer) holds its worker thread; no second one starts for that
+preview until it answers, so it shows as timed out and costs one thread, not one per
+refresh.
+
+```yaml
+preview:
+  layout: auto        # auto, columns, rows
+  position: top       # rows only: top or bottom
+  show: true          # C-/ shows or hides it while the portal is open
+  project:
+    command: [git, -C, "{path}", log, --oneline, --graph, -30]
+  pane:
+    command: [tail, -n, "40", --, "{path}/build.log"]
+```
+
+- **`layout`** (decision 34). `columns` puts the preview to the right of the results;
+  `rows` puts it above or below them at the full width. `auto` uses columns when the
+  preview gets 80 columns beside 40 of results (plus the 24-column bookmarks pane when
+  it shows): from 127 columns without the pane, 154 with it, so about 160 in practice.
+  Otherwise it uses rows. In columns the list gets up to half the width (at most 72
+  columns), the preview the rest. `columns` falls back to rows when the preview would
+  get fewer than 32 columns. The bookmarks pane sits left of the results in every
+  layout, from 100 columns.
+- **`position`**. With the preview on top, the search line sits under it, next to the
+  results it filters.
+- **Width and height.** A rows preview gets at most half the body, so the results
+  always keep at least as many lines as it. Below 60 columns (a phone), or when that
+  half is fewer than 7 lines (a body under 15 lines), there is no preview: a shorter
+  one shows a title and a stub of the screen. A rows preview whose content is shorter
+  than its band gives the empty lines to the results when they run out of room, down
+  to 7, but not while it is still loading. Rows cut at the bottom of the list end in
+  `… N more`, with or without the preview.
+- **Rows.** Slim (one line: state, kind, name, state word, host, age) while the preview
+  shows, since it carries the details; rich (two lines) without it.
+- **`<kind>.command`** (`session`, `pane`, `agent`, `conversation`, `project`,
+  `bookmark`) replaces that kind's preview with a program's output, colors kept. It is
+  an argv list, never a shell string: `{id}`, `{name}`, `{path}` and `{host}` inside an
+  argument are replaced by the row's, and the argument stays one argument. A value
+  that starts with `-` still reaches the program as an option, so put `--` before
+  filled arguments where the program takes it (as in the `pane` example). It runs on
+  the worker thread and is killed after 2 seconds; a session's, pane's or agent's
+  command is read again like a screen, a project's or conversation's once.
+  `tde portal --fake` never runs it.
+
+The History view keeps its own preview beside its list from 100 columns, rather than
+following `preview.layout`: its preview is wrapped prose (the last messages), which
+reads at 40 columns, while a pane screen needs 80; and its list is a fixed-width table
+with the week strip above it, which a top preview would push down. `C-/` hides it too. The actions menu and the kill card take the preview's place while open.
+
+Pane previews are text. The renderer behind them is a small SGR parser behind a
+`Renderer` trait, ready for libghostty-vt; a scaled-down Kitty image of a pane (Rex,
+Ghostty) is not done yet.
 
 ## Agents
 

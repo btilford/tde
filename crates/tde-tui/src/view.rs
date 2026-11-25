@@ -21,21 +21,25 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color as TuiColor, Modifier, Style};
 use ratatui::text::{Line, Span};
-use tde_core::{BookmarksPane, Color, EntityKind, IconSet, State, Theme};
+use tde_core::{
+    BookmarksPane, Color, EntityKind, IconSet, Placement, PreviewConfig, Space, State, Theme,
+};
 use unicode_width::UnicodeWidthStr;
 
 use crate::entry::{Entry, HostStatus, RowKind};
 use crate::graphics::{Plan, Slots};
 use crate::keys::{Action, Context};
 use crate::mode::Mode;
-use crate::portal::{Hit, InputMode, Overlay, Portal, PromptKind, RowStyle};
-use crate::preview::Preview;
+use crate::portal::{Hit, InputMode, Overlay, Portal, PreviewKind, PromptKind, RowStyle, Subject};
+use crate::preview::{Preview, Shown};
 
 /// A theme color as ratatui draws it. ANSI colors stay ANSI, so the terminal's
 /// palette (Ghostty, Rex, wallust) decides the RGB.
 pub fn tui_color(c: Color) -> TuiColor {
     match c {
-        Color::Default | Color::Dim => TuiColor::Reset,
+        // `inverse` is reverse video, drawn by `Look::selected`; anywhere else it
+        // is the default.
+        Color::Default | Color::Dim | Color::Inverse => TuiColor::Reset,
         Color::Ansi(i) => match i & 0x0f {
             0 => TuiColor::Black,
             1 => TuiColor::Red,
@@ -139,10 +143,24 @@ impl Look {
         Self::fg(self.theme.status(s))
     }
 
-    /// The selected row's fill. Dim text on a palette-colored fill is the worst case
-    /// for legibility, so the fill lifts dim to the full foreground.
+    /// The selected row's fill, with its text in `text.selected`. Dim or palette
+    /// text on a palette-colored fill is the worst case for legibility (the red
+    /// `blocked` and the dim second line vanished on the blue fill), so every text on
+    /// it takes `text.selected`, never dim; the glyph still tells states apart.
+    ///
+    /// The default fill, `inverse`, is reverse video of the terminal's own colors:
+    /// the cell's foreground (the default) becomes the fill and its background (the
+    /// default, or `text.selected`) the text.
     pub(crate) fn selected(&self) -> Style {
+        if self.theme.bg_selected == Color::Inverse {
+            return Style::new()
+                .fg(TuiColor::Reset)
+                .bg(tui_color(self.theme.text_selected))
+                .add_modifier(Modifier::REVERSED)
+                .remove_modifier(Modifier::DIM);
+        }
         Style::new()
+            .fg(tui_color(self.theme.text_selected))
             .bg(tui_color(self.theme.bg_selected))
             .remove_modifier(Modifier::DIM)
     }
@@ -248,11 +266,11 @@ const SIDE_MIN: usize = 80;
 /// The narrowest window that shows the bookmarks pane beside the results.
 const PANE_MIN: usize = 100;
 
-/// Whether the bookmarks pane shows: not in the bookmarks mode (which is the list),
-/// not hidden, with bookmarks to show (or forced), and room beside the results.
-fn pane_shown(portal: &Portal, w: usize) -> bool {
+/// Whether the bookmarks pane wants to show: not in the bookmarks mode (which is the
+/// list), not hidden, with bookmarks to show (or forced). It shows from 100 columns
+/// ([`tde_core::preview::arrange`]).
+fn pane_wanted(portal: &Portal) -> bool {
     portal.mode() != Mode::Bookmarks
-        && w >= PANE_MIN
         && match portal.bookmarks_pane() {
             BookmarksPane::Hide => false,
             BookmarksPane::Show => true,
@@ -274,6 +292,8 @@ pub(crate) type Line_ = (Vec<Span<'static>>, Option<Hit>);
 pub(crate) struct Panel {
     pub(crate) lines: Vec<Vec<Span<'static>>>,
     pub(crate) hits: Vec<(usize, usize, usize, usize, Hit)>,
+    /// A preview still being read: its length says nothing yet.
+    pub(crate) loading: bool,
 }
 
 /// Draw the portal into `buf`. Returns where the terminal cursor goes: the search
@@ -358,147 +378,150 @@ pub fn render(
         format!("{} of {total} ", portal.shown()),
         look.muted(),
     ));
-    put(3, spread(left, right, iw), buf);
+    let search = spread(left, right, iw);
     let history = portal.mode() == Mode::History;
-    put(
-        4,
-        if history {
-            crate::history_view::status(portal, look, iw)
-        } else {
-            Vec::new()
-        },
-        buf,
-    );
+    let status = if history {
+        crate::history_view::status(portal, look, iw)
+    } else {
+        Vec::new()
+    };
 
-    // Body.
-    let body_top = 5;
-    let body_h = h - 3 - body_top;
     let overlay = portal.overlay().cloned();
     let card = matches!(
         overlay,
         Some(Overlay::Actions { .. } | Overlay::Confirm(_) | Overlay::Overwrite { .. })
     );
-    let side = card && w >= SIDE_MIN;
-    let project = (!history && !card && portal.overlay().is_none() && w >= PANE_MIN)
-        .then(|| project_panel(portal, look))
-        .flatten();
-    // The filter bar edits in the mode line: the preview stays, so nothing jumps.
-    let bar_open = matches!(
-        portal.overlay(),
-        Some(Overlay::Prompt {
-            kind: PromptKind::Filter,
-            ..
-        })
-    );
-    let conv_preview =
-        history && !card && (portal.overlay().is_none() || bar_open) && w >= PANE_MIN;
-    let pane = !card
-        && (portal.overlay().is_none() || conv_preview)
-        && (project.is_some() || conv_preview || (!history && pane_shown(portal, w)));
-    let split = side || pane;
+    let help = matches!(overlay, Some(Overlay::Help { .. }));
+    let mut search_y = 3;
     let mut help_cursor = None;
-    let lines: Vec<Line_> = if let Some(Overlay::Help { query, cursor }) = &overlay {
-        let (l, at) = help_body(portal, look, query, *cursor, body_h, iw);
-        help_cursor = Some((
-            area.x + 2 + u16::try_from(at).unwrap_or(0),
-            area.y + u16::try_from(body_top).unwrap_or(0),
-        ));
-        l
+    if !history && !card && !help {
+        // The preview layouts (decision 34): the search line may sit under the
+        // preview, so the whole region is laid out together.
+        let region = h - 6;
+        let (lines, at) = arranged(portal, look, area, iw, region, search, status);
+        search_y = 3 + at;
+        for y in 0..region {
+            put(3 + y, lines.get(y).cloned().unwrap_or_default(), buf);
+        }
     } else {
-        let side_w = if history {
-            (iw * 2 / 5).clamp(30, 60)
-        } else {
-            (iw / 3).clamp(30, 44)
-        };
-        let list_w = if split { iw - side_w - 3 } else { iw };
-        let bottom = if card && !side {
-            sheet(portal, look, overlay.as_ref(), list_w)
-        } else if portal.overlay().is_none() {
-            which_key(portal, look, list_w)
-        } else {
-            Panel::default()
-        };
-        let avail = body_h.saturating_sub(bottom.lines.len()).max(1);
-        let style = if split {
-            RowStyle::Slim
-        } else {
-            portal.row_style()
-        };
-        let mut list = if history {
-            let (l, strip_hits) = crate::history_view::body(portal, look, list_w, avail);
-            // Under a card or a prompt the strip is not a click target.
-            let strip_hits = if portal.overlay().is_none() {
-                strip_hits
-            } else {
-                Vec::new()
-            };
-            for (x, y, hw, hit) in strip_hits {
-                portal
-                    .hits
-                    .push((rect(ax + 2 + x, ay + body_top + y, hw, 1), hit));
-            }
+        put(3, search, buf);
+        put(4, status, buf);
+        let body_top = 5;
+        let body_h = h - 3 - body_top;
+        let side = card && w >= SIDE_MIN;
+        // The filter bar edits in the mode line: the preview stays, so nothing jumps.
+        let bar_open = matches!(
+            portal.overlay(),
+            Some(Overlay::Prompt {
+                kind: PromptKind::Filter,
+                ..
+            })
+        );
+        let conv_preview = history
+            && !card
+            && (portal.overlay().is_none() || bar_open)
+            && w >= PANE_MIN
+            && (portal.preview || !portal.has_previews());
+        let split = side || conv_preview;
+        let lines: Vec<Line_> = if let Some(Overlay::Help { query, cursor }) = &overlay {
+            let (l, at) = help_body(portal, look, query, *cursor, body_h, iw);
+            help_cursor = Some((
+                area.x + 2 + u16::try_from(at).unwrap_or(0),
+                area.y + u16::try_from(body_top).unwrap_or(0),
+            ));
             l
         } else {
-            body(portal, look, list_w, avail, style)
-        };
-        list.truncate(avail);
-        while list.len() < avail {
-            list.push((Vec::new(), None));
-        }
-        let panel = if side {
-            side_panel(portal, look, overlay.as_ref(), side_w)
-        } else if let Some(project) = project {
-            project
-        } else if conv_preview {
-            crate::history_view::preview(portal, look, side_w, avail)
-        } else if pane {
-            bookmarks_panel(portal, look)
-        } else {
-            Panel::default()
-        };
-        let px = ax + 2 + list_w + 3;
-        for &(x, y, hw, hh, hit) in &panel.hits {
-            portal
-                .hits
-                .push((rect(px + x, ay + body_top + y, hw, hh), hit));
-        }
-        let mut out = Vec::new();
-        for (i, (spans, hit)) in list.into_iter().enumerate() {
-            if !split {
-                out.push((spans, hit));
-                continue;
+            let side_w = if history {
+                (iw * 2 / 5).clamp(30, 60)
+            } else {
+                (iw / 3).clamp(30, 44)
+            };
+            let list_w = if split { iw - side_w - 3 } else { iw };
+            let bottom = if card && !side {
+                sheet(portal, look, overlay.as_ref(), list_w)
+            } else if portal.overlay().is_none() {
+                which_key(portal, look, list_w)
+            } else {
+                Panel::default()
+            };
+            let avail = body_h.saturating_sub(bottom.lines.len()).max(1);
+            let style = if split {
+                RowStyle::Slim
+            } else {
+                portal.row_style()
+            };
+            let mut list = if history {
+                let (l, strip_hits) = crate::history_view::body(portal, look, list_w, avail);
+                // Under a card or a prompt the strip is not a click target.
+                let strip_hits = if portal.overlay().is_none() {
+                    strip_hits
+                } else {
+                    Vec::new()
+                };
+                for (x, y, hw, hit) in strip_hits {
+                    portal
+                        .hits
+                        .push((rect(ax + 2 + x, ay + body_top + y, hw, 1), hit));
+                }
+                l
+            } else {
+                body(portal, look, list_w, avail, style, true)
+            };
+            list.truncate(avail);
+            while list.len() < avail {
+                list.push((Vec::new(), None));
             }
-            // List, a divider, the pane: the pane's hits are recorded here, the
-            // list's below with the rest.
-            let mut l = fit(spans, list_w);
-            let pad_n = list_w.saturating_sub(width(&l));
-            l.push(Span::raw(" ".repeat(pad_n)));
-            l.push(Span::styled(" │ ", look.muted()));
-            l.extend(fit(panel.lines.get(i).cloned().unwrap_or_default(), side_w));
+            let panel = if side {
+                side_panel(portal, look, overlay.as_ref(), side_w)
+            } else if conv_preview {
+                crate::history_view::preview(portal, look, side_w, avail)
+            } else {
+                Panel::default()
+            };
+            let px = ax + 2 + list_w + 3;
+            for &(x, y, hw, hh, hit) in &panel.hits {
+                portal
+                    .hits
+                    .push((rect(px + x, ay + body_top + y, hw, hh), hit));
+            }
+            let mut out = Vec::new();
+            for (i, (spans, hit)) in list.into_iter().enumerate() {
+                if !split {
+                    out.push((spans, hit));
+                    continue;
+                }
+                // List, a divider, the pane: the pane's hits are recorded here, the
+                // list's below with the rest.
+                let mut l = fit(spans, list_w);
+                let pad_n = list_w.saturating_sub(width(&l));
+                l.push(Span::raw(" ".repeat(pad_n)));
+                l.push(Span::styled(" │ ", look.muted()));
+                l.extend(fit(panel.lines.get(i).cloned().unwrap_or_default(), side_w));
+                if let Some(hit) = hit {
+                    portal
+                        .hits
+                        .push((rect(ax + 2, ay + body_top + i, list_w, 1), hit));
+                }
+                out.push((l, None));
+            }
+            let base = body_top + out.len();
+            for &(x, y, hw, hh, hit) in &bottom.hits {
+                portal
+                    .hits
+                    .push((rect(ax + 2 + x, ay + base + y, hw, hh), hit));
+            }
+            out.extend(bottom.lines.into_iter().map(|l| (l, None)));
+            out
+        };
+        for y in 0..body_h {
+            let (spans, hit) = lines.get(y).cloned().unwrap_or_default();
             if let Some(hit) = hit {
                 portal
                     .hits
-                    .push((rect(ax + 2, ay + body_top + i, list_w, 1), hit));
+                    .push((rect(ax + 2, ay + body_top + y, iw, 1), hit));
             }
-            out.push((l, None));
+            put(body_top + y, spans, buf);
         }
-        let base = body_top + out.len();
-        for &(x, y, hw, hh, hit) in &bottom.hits {
-            portal
-                .hits
-                .push((rect(ax + 2 + x, ay + base + y, hw, hh), hit));
-        }
-        out.extend(bottom.lines.into_iter().map(|l| (l, None)));
-        out
-    };
-    for y in 0..body_h {
-        let (spans, hit) = lines.get(y).cloned().unwrap_or_default();
-        if let Some(hit) = hit {
-            portal
-                .hits
-                .push((rect(ax + 2, ay + body_top + y, iw, 1), hit));
-        }
-        put(body_top + y, spans, buf);
     }
 
     rule(h - 3, "├", "─", "┤", border, buf);
@@ -531,7 +554,154 @@ pub fn render(
         return help_cursor;
     }
     (portal.input() == InputMode::Insert && portal.overlay().is_none())
-        .then_some((cursor_x, area.y + 3))
+        .then_some((cursor_x, area.y + u16::try_from(search_y).unwrap_or(3)))
+}
+
+/// The region under the tabs in the preview layouts (decision 34): the search line
+/// and its status line, the results band (with the bookmarks pane on its left) and
+/// the preview beside, above or below it. Returns the lines and where the search
+/// line is among them; records the rows' click targets.
+fn arranged(
+    portal: &mut Portal,
+    look: &Look,
+    area: Rect,
+    iw: usize,
+    region: usize,
+    search: Vec<Span<'static>>,
+    status: Vec<Span<'static>>,
+) -> (Vec<Vec<Span<'static>>>, usize) {
+    let (ax, ay) = (usize::from(area.x), usize::from(area.y));
+    let PreviewConfig {
+        layout, position, ..
+    } = *portal.preview_config();
+    let shows = portal.preview && portal.has_previews();
+    let band_total = region.saturating_sub(2);
+    let arr = tde_core::preview::arrange(
+        layout,
+        position,
+        Space {
+            cols: usize::from(area.width),
+            body: band_total,
+            pane: pane_wanted(portal),
+            preview: shows,
+        },
+    );
+    // Slim while the preview carries the details, rich without it (decision 34);
+    // with no source at all the flag alone decides (tests).
+    let style = if arr.preview.is_some() || (portal.preview && !portal.has_previews()) {
+        RowStyle::Slim
+    } else {
+        RowStyle::Rich
+    };
+    let (mut above, mut below, beside) = match arr.preview {
+        Some(Placement::Above { height }) => (height, 0, 0),
+        Some(Placement::Below { height }) => (0, height, 0),
+        Some(Placement::Beside { width }) => (0, 0, width),
+        None => (0, 0, 0),
+    };
+    let mut rows_h = above.max(below);
+    let mut band_h = band_total.saturating_sub(if rows_h > 0 { rows_h + 1 } else { 0 });
+    let pane_w = arr.pane.unwrap_or(0);
+    let list_w = arr.list;
+    // Without the preview the slim row keeps its agent; beside it, the preview's
+    // header has it (decision 34).
+    let tag = arr.preview.is_none();
+    let preview = match arr.preview {
+        Some(_) if beside > 0 => preview_panel(portal, look, beside, band_h),
+        Some(_) => preview_panel(portal, look, iw, rows_h),
+        None => Panel::default(),
+    };
+    // A rows preview gives its empty lines to a list that runs out of room, down to
+    // its floor, so a short preview does not cost rows.
+    if rows_h > 0 {
+        let floor = tde_core::preview::ROWS_MIN_PREVIEW.min(rows_h);
+        let spare = rows_h - preview.lines.len().clamp(floor, rows_h);
+        // Not while it loads: `Loading…` is one line, and the list would grow, then
+        // shrink when the screen lands, moving the search line twice.
+        if spare > 0 && !preview.loading {
+            let need = body(portal, look, list_w, usize::MAX / 2, style, tag).len();
+            let give = spare.min(need.saturating_sub(band_h));
+            rows_h -= give;
+            band_h += give;
+            if above > 0 {
+                above = rows_h;
+            } else {
+                below = rows_h;
+            }
+        }
+    }
+    let rule = || vec![Span::styled("─".repeat(iw), look.muted())];
+    let mut out: Vec<Vec<Span<'static>>> = Vec::new();
+    if above > 0 {
+        for i in 0..above {
+            out.push(preview.lines.get(i).cloned().unwrap_or_default());
+        }
+        out.push(rule());
+    }
+    let search_at = out.len();
+    out.push(search);
+    out.push(status);
+    let band_top = out.len();
+    let bottom = if portal.overlay().is_none() {
+        which_key(portal, look, list_w)
+    } else {
+        Panel::default()
+    };
+    let avail = band_h.saturating_sub(bottom.lines.len()).max(1);
+    let mut list = body(portal, look, list_w, avail, style, tag);
+    list.truncate(avail);
+    let pane = if pane_w > 0 {
+        bookmarks_panel(portal, look)
+    } else {
+        Panel::default()
+    };
+    let list_x = ax + 2 + if pane_w > 0 { pane_w + 3 } else { 0 };
+    for i in 0..band_h {
+        let (spans, hit) = if i < avail {
+            list.get(i).cloned().unwrap_or_default()
+        } else {
+            (
+                bottom.lines.get(i - avail).cloned().unwrap_or_default(),
+                None,
+            )
+        };
+        let mut l = Vec::new();
+        if pane_w > 0 {
+            let cell = fit(pane.lines.get(i).cloned().unwrap_or_default(), pane_w);
+            let n = pane_w.saturating_sub(width(&cell));
+            l.extend(cell);
+            l.push(Span::raw(" ".repeat(n)));
+            l.push(Span::styled(" │ ", look.muted()));
+        }
+        let cell = fit(spans, list_w);
+        let n = list_w.saturating_sub(width(&cell));
+        l.extend(cell);
+        if beside > 0 {
+            l.push(Span::raw(" ".repeat(n)));
+            l.push(Span::styled(" │ ", look.muted()));
+            l.extend(fit(
+                preview.lines.get(i).cloned().unwrap_or_default(),
+                beside,
+            ));
+        }
+        if let Some(hit) = hit {
+            portal
+                .hits
+                .push((rect(list_x, ay + 3 + band_top + i, list_w, 1), hit));
+        }
+        out.push(l);
+    }
+    let base = ay + 3 + band_top + avail;
+    for &(x, y, hw, hh, hit) in &bottom.hits {
+        portal.hits.push((rect(list_x + x, base + y, hw, hh), hit));
+    }
+    if below > 0 {
+        out.push(rule());
+        for i in 0..below {
+            out.push(preview.lines.get(i).cloned().unwrap_or_default());
+        }
+    }
+    (out, search_at)
 }
 
 fn header(portal: &Portal, look: &Look, w: usize) -> Vec<Span<'static>> {
@@ -659,8 +829,10 @@ fn tabs(
             };
             let n = portal.count(m).to_string();
             if m == portal.mode() {
+                // In brackets, so it never reads as the selected row's fill; the
+                // same width as the plain tab, so nothing moves.
                 let s = look.selected().add_modifier(Modifier::BOLD);
-                out.push(Span::styled(format!(" {label} {n} "), s));
+                out.push(Span::styled(format!("[{label} {n}]"), s));
             } else {
                 out.push(Span::styled(format!(" {label} "), look.muted()));
                 out.push(Span::raw(format!("{n} ")));
@@ -949,7 +1121,14 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
     out.push(Span::raw(" "));
     let right = portal
         .flash()
-        .map(|f| vec![Span::styled(format!("{f} "), look.accent())])
+        .map(|f| {
+            let style = if portal.flash_quiet() {
+                look.muted()
+            } else {
+                look.accent()
+            };
+            vec![Span::styled(format!("{f} "), style)]
+        })
         .unwrap_or_default();
     // Hints that do not fit go from the middle: the first ones say how to move,
     // the last ones how to get help and out, and a hint is never cut mid-word.
@@ -977,7 +1156,14 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
 /// The body lines: first-run block, hosts-down banner, then the rows from the one
 /// at the top of the window, or the empty state. Scrolls to keep the cursor's row
 /// in the `avail` lines.
-fn body(portal: &mut Portal, look: &Look, iw: usize, avail: usize, style: RowStyle) -> Vec<Line_> {
+fn body(
+    portal: &mut Portal,
+    look: &Look,
+    iw: usize,
+    avail: usize,
+    style: RowStyle,
+    tag: bool,
+) -> Vec<Line_> {
     let mut out: Vec<Line_> = getting_started(portal, look)
         .into_iter()
         .map(|l| (l, None))
@@ -1029,7 +1215,7 @@ fn body(portal: &mut Portal, look: &Look, iw: usize, avail: usize, style: RowSty
             chosen: portal.is_selected(i),
         };
         let mut lines = match style {
-            RowStyle::Slim => vec![slim(e, &matches, sel, portal.now(), look, iw)],
+            RowStyle::Slim => vec![slim(e, &matches, sel, portal.now(), look, iw, tag)],
             RowStyle::Rich => rich(e, &matches, sel, portal.now(), look, iw),
         };
         if sel.cursor {
@@ -1040,22 +1226,45 @@ fn body(portal: &mut Portal, look: &Look, iw: usize, avail: usize, style: RowSty
         }
         drawn.push(lines);
     }
-    // Keep the cursor's row in the window.
+    // Keep the cursor's row in the window. When rows are cut below it, the last
+    // line says how many: `… 3 more`.
+    let total = drawn.len();
+    let window = |room: usize, portal: &Portal| {
+        let mut top = portal.top.min(cursor);
+        while top < cursor && drawn[top..=cursor].iter().map(Vec::len).sum::<usize>() > room {
+            top += 1;
+        }
+        // The rows from `top` that fit whole.
+        let mut used = 0;
+        let mut end = top;
+        while end < total && used + drawn[end].len() <= room {
+            used += drawn[end].len();
+            end += 1;
+        }
+        (top, end.max((cursor + 1).min(total)))
+    };
     let room = avail.saturating_sub(out.len()).max(1);
-    let mut top = portal.top.min(cursor);
-    while top < cursor && drawn[top..=cursor].iter().map(Vec::len).sum::<usize>() > room {
-        top += 1;
+    let (mut top, mut end) = window(room, portal);
+    if end < total && room > 1 {
+        (top, end) = window(room - 1, portal);
     }
     portal.top = top;
-    for (i, lines) in drawn.into_iter().enumerate().skip(top) {
+    for (i, lines) in drawn.into_iter().enumerate().take(end).skip(top) {
         for l in lines {
             out.push((l, Some(Hit::Row(i))));
         }
     }
+    if end < total {
+        out.push((
+            vec![Span::styled(
+                format!("   … {} more", total - end),
+                look.muted(),
+            )],
+            None,
+        ));
+        return out;
+    }
     if !loading.is_empty() {
-        if style == RowStyle::Slim {
-            out.push((Vec::new(), None));
-        }
         for h in loading {
             out.push((
                 vec![
@@ -1070,13 +1279,24 @@ fn body(portal: &mut Portal, look: &Look, iw: usize, avail: usize, style: RowSty
     out
 }
 
-/// Fill a row with the selected background, to the full width.
+/// Fill a row with the selected background, to the full width. Its text takes
+/// `text.selected` ([`Look::selected`]), except a logo's placeholder cells, whose
+/// foreground names the image.
 pub(crate) fn select(mut l: Vec<Span<'static>>, look: &Look, iw: usize) -> Vec<Span<'static>> {
     let pad_n = iw.saturating_sub(width(&l));
     l.push(Span::raw(" ".repeat(pad_n)));
     l.into_iter()
         .map(|s| {
-            let style = s.style.patch(look.selected());
+            // A logo's placeholder cells name the image by their foreground: kept,
+            // and never reversed. A span already reversed (the state glyph's chip)
+            // keeps its own color.
+            let style = if s.content.starts_with(crate::graphics::PLACEHOLDER)
+                || s.style.add_modifier.contains(Modifier::REVERSED)
+            {
+                s.style
+            } else {
+                s.style.patch(look.selected())
+            };
             Span::styled(s.content, style)
         })
         .collect()
@@ -1144,57 +1364,194 @@ fn bookmarks_panel(portal: &Portal, look: &Look) -> Panel {
     p
 }
 
-/// The project preview beside the results (decision 27): the name and directory,
-/// the VCS summary, then the head of the README. `None` unless the cursor is on a
-/// project the portal has a preview for.
-fn project_panel(portal: &mut Portal, look: &Look) -> Option<Panel> {
-    let (e, preview) = portal.project_preview()?;
+/// The preview of the row under the cursor (decision 18), `w` columns by `h` lines:
+/// a title line, what the row is, then what was read for it. A live session shows
+/// its windows and panes, then its focused pane's screen; a live agent its state,
+/// message and time in state, then its screen; a pane its screen; a saved
+/// conversation History's preview; a project (and a bookmarked directory) its VCS
+/// summary and README. A `preview.<kind>.command` replaces what is read.
+fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel {
     let mut p = Panel::default();
-    p.lines.push(vec![
-        Span::styled("PROJECT", Style::new().add_modifier(Modifier::BOLD)),
-        Span::styled(format!(" · {}", e.name), look.muted()),
-    ]);
-    if let Some(path) = &e.path {
-        p.lines.push(vec![Span::styled(path.clone(), look.muted())]);
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let Some(Subject {
+        entry: e,
+        kind,
+        want,
+    }) = portal.preview_subject()
+    else {
+        p.lines.push(vec![Span::styled("PREVIEW", bold)]);
+        p.lines
+            .push(vec![Span::styled("Nothing to preview.", look.muted())]);
+        return p;
+    };
+    if kind == PreviewKind::Conversation && want.is_none() {
+        return crate::history_view::preview(portal, look, w, h);
     }
-    p.lines.push(Vec::new());
-    let preview = match preview {
-        Preview::Ready(p) => p,
-        Preview::Loading => {
-            p.lines.push(vec![Span::styled("Loading…", look.muted())]);
-            return Some(p);
+    // A short preview (a top band at 80x24) keeps its room for what was read: one
+    // title line, no directory, no blank line, at most one pane.
+    let compact = h < 10;
+    let title = match kind {
+        PreviewKind::Session => "SESSION",
+        PreviewKind::Pane => "PANE",
+        PreviewKind::Agent => "AGENT",
+        PreviewKind::Conversation => "CONVERSATION",
+        PreviewKind::Project => "PROJECT",
+        PreviewKind::Bookmark => "BOOKMARK",
+    };
+    // The row beside it already shows the state, host and age (decision 34): the
+    // header adds what the slim row leaves out, the agent by its full name.
+    let mut head = vec![
+        Span::styled(title, bold),
+        Span::styled(format!(" · {}", e.name), look.muted()),
+    ];
+    if kind == PreviewKind::Agent
+        && let Some(prog) = &e.program
+    {
+        head.push(Span::styled(format!(" · {prog}"), look.muted()));
+    }
+    p.lines.push(head);
+    match kind {
+        PreviewKind::Agent => {
+            if let Some(msg) = &e.message {
+                p.lines.push(vec![
+                    Span::styled("msg ", look.muted()),
+                    Span::raw(msg.clone()),
+                ]);
+            }
         }
-        Preview::TimedOut => {
+        PreviewKind::Session => {
+            if !compact && let Some(path) = &e.path {
+                p.lines.push(vec![Span::styled(path.clone(), look.muted())]);
+            }
+            let panes = portal
+                .entries()
+                .panes
+                .get(&e.id)
+                .cloned()
+                .unwrap_or_default();
+            // A few panes, so the screen keeps most of the room.
+            let room = if compact { 1 } else { (h / 3).max(1) };
+            for (i, pane) in panes.iter().enumerate() {
+                if i + 1 == room && panes.len() > room {
+                    p.lines.push(vec![Span::styled(
+                        format!("  +{} more panes", panes.len() - i),
+                        look.muted(),
+                    )]);
+                    break;
+                }
+                p.lines.push(pane_line(pane, look));
+            }
+        }
+        PreviewKind::Pane | PreviewKind::Project | PreviewKind::Bookmark => {
+            if !compact && let Some(path) = &e.path {
+                p.lines.push(vec![Span::styled(path.clone(), look.muted())]);
+            }
+        }
+        PreviewKind::Conversation => {}
+    }
+    if !compact {
+        p.lines.push(Vec::new());
+    }
+    let Some(want) = want else {
+        let why = if e.cached() {
+            format!("{} is down: nothing live to show.", e.host)
+        } else {
+            "Nothing to preview.".to_owned()
+        };
+        p.lines.push(vec![Span::styled(why, look.muted())]);
+        return p;
+    };
+    let room = h.saturating_sub(p.lines.len());
+    match portal.preview_of(&want) {
+        None => {}
+        Some(Preview::Loading) => {
+            p.lines.push(vec![Span::styled("Loading…", look.muted())]);
+            p.loading = true;
+        }
+        Some(Preview::TimedOut) => {
             p.lines.push(vec![Span::styled(
                 "The preview took too long to read.",
                 look.muted(),
             )]);
-            return Some(p);
         }
-    };
-    if let Some(v) = &preview.vcs {
-        let style = if v.dirty() {
-            look.state(State::Working)
-        } else {
-            look.muted()
-        };
-        p.lines.push(vec![Span::styled(v.line(), style)]);
-        p.lines.push(Vec::new());
+        Some(Preview::Ready(Shown::Failed(why))) => {
+            p.lines.push(vec![Span::styled(
+                format!("No preview: {why}"),
+                look.muted(),
+            )]);
+        }
+        Some(Preview::Stale(shown)) => {
+            // The last good screen: the latest read failed or took too long.
+            p.lines[0].push(Span::styled(" · stale", look.muted()));
+            if let Shown::Lines(lines) = shown {
+                let skip = lines.len().saturating_sub(room);
+                p.lines.extend(lines.iter().skip(skip).cloned());
+            }
+        }
+        Some(Preview::Ready(Shown::Lines(lines))) => {
+            if lines.is_empty() {
+                p.lines.push(vec![Span::styled("(empty)", look.muted())]);
+            }
+            // The bottom of a screen is where the prompt and the latest output are.
+            let skip = lines.len().saturating_sub(room);
+            p.lines.extend(lines.iter().skip(skip).cloned());
+        }
+        Some(Preview::Ready(Shown::Project(preview))) => {
+            if let Some(v) = &preview.vcs {
+                let style = if v.dirty() {
+                    look.state(State::Working)
+                } else {
+                    look.muted()
+                };
+                p.lines.push(vec![Span::styled(v.line(), style)]);
+                p.lines.push(Vec::new());
+            }
+            if preview.readme.is_empty() {
+                p.lines.push(vec![Span::styled(
+                    if preview.vcs.is_some() {
+                        "No README."
+                    } else {
+                        "No repo, no README."
+                    },
+                    look.muted(),
+                )]);
+            }
+            for line in &preview.readme {
+                p.lines.push(vec![Span::raw(line.clone())]);
+            }
+        }
     }
-    if preview.readme.is_empty() {
-        p.lines.push(vec![Span::styled(
-            if preview.vcs.is_some() {
-                "No README."
-            } else {
-                "No repo, no README."
-            },
-            look.muted(),
-        )]);
+    p.lines.truncate(h.max(1));
+    p
+}
+
+/// One pane of a session preview: its state glyph, its window (`1:api`), then what
+/// runs in it (the agent by its full name, else the command), then its state. The
+/// multiplexer's own id (`%3`) shows only when there is nothing else to name it by.
+fn pane_line(pane: &crate::entry::PaneInfo, look: &Look) -> Vec<Span<'static>> {
+    let mut l = vec![Span::raw("  ")];
+    l.push(match pane.state {
+        Some(st) => Span::styled(look.icons.state(st), look.state(st)),
+        None => Span::raw(" "),
+    });
+    l.push(Span::raw(" "));
+    if let Some((index, name)) = &pane.window {
+        l.push(Span::styled(format!("{index}:{name} "), look.accent()));
     }
-    for line in &preview.readme {
-        p.lines.push(vec![Span::raw(line.clone())]);
+    match pane.agent.as_ref().or(pane.command.as_ref()) {
+        Some(what) => l.push(Span::raw(what.clone())),
+        None => {
+            let tail = pane
+                .id
+                .as_str()
+                .rsplit(['/', ':'])
+                .next()
+                .unwrap_or_default();
+            l.push(Span::styled(tail.to_owned(), look.muted()));
+        }
     }
-    Some(p)
+    // The state is the glyph: its word is on the row beside the preview.
+    l
 }
 
 /// The key bound to the actions menu, normal mode first, for panel titles.
@@ -1637,8 +1994,23 @@ fn lead(e: &Entry, matches: &[usize], sel: Sel, now: i64, look: &Look) -> Vec<Sp
         None => Span::raw(" "),
     });
     out.push(gap(sel, look));
+    // On the selected fill every text is `text.selected`: the state stays told apart
+    // by its glyph, drawn bold there.
+    let on = |st: Style| {
+        if sel.cursor {
+            st.add_modifier(Modifier::BOLD)
+        } else {
+            st
+        }
+    };
     out.push(match e.shown_state() {
-        Some(s) => Span::styled(look.icons.state(s), look.state(s)),
+        // On the selected row the glyph is a chip of its own state color, kept by
+        // `select` (reverse video of its color): bold alone does not show on a glyph.
+        Some(s) if sel.cursor => Span::styled(
+            look.icons.state(s),
+            on(look.state(s)).add_modifier(Modifier::REVERSED),
+        ),
+        Some(s) => Span::styled(look.icons.state(s), on(look.state(s))),
         None => Span::raw(" "),
     });
     out.push(Span::raw(" "));
@@ -1678,7 +2050,9 @@ fn agents_badge(e: &Entry) -> Option<String> {
     (e.more_agents > 0).then(|| format!("+{}", e.more_agents))
 }
 
-/// One line: state, kind, name (and agent), then state word, host and age.
+/// One line: state, kind, name (and agent), then state word, host and age. With the
+/// preview beside it (`tag` false) the agent is in the preview's header only
+/// (decision 34).
 fn slim(
     e: &Entry,
     matches: &[usize],
@@ -1686,9 +2060,10 @@ fn slim(
     now: i64,
     look: &Look,
     iw: usize,
+    tag: bool,
 ) -> Vec<Span<'static>> {
     let mut left = lead(e, matches, sel, now, look);
-    if let (RowKind::Session | RowKind::Agent, Some(p)) = (e.row, &e.program) {
+    if tag && let (RowKind::Session | RowKind::Agent, Some(p)) = (e.row, &e.program) {
         left.push(Span::raw(" "));
         left.extend(look.agent(p));
     }
@@ -1697,8 +2072,13 @@ fn slim(
     }
     let age_s = e.changed_at.map(|t| age(now, t)).unwrap_or_default();
     // The host label is always drawn, local or not: results keep it (review finding 8).
+    let word = if sel.cursor {
+        word_style(e, look).add_modifier(Modifier::BOLD)
+    } else {
+        word_style(e, look)
+    };
     let right = vec![
-        Span::styled(pad(e.word().unwrap_or(""), 9), word_style(e, look)),
+        Span::styled(pad(e.word().unwrap_or(""), 9), word),
         Span::styled(pad(e.host.as_str(), 9), look.muted()),
         Span::styled(
             pad_left(&age_s, 4),
@@ -1752,7 +2132,12 @@ fn rich(
     }
     let mut parts = vec![what, vec![Span::styled(e.host.to_string(), look.muted())]];
     if let Some(word) = e.word() {
-        parts.push(vec![Span::styled(word.to_owned(), word_style(e, look))]);
+        let style = if sel.cursor {
+            word_style(e, look).add_modifier(Modifier::BOLD)
+        } else {
+            word_style(e, look)
+        };
+        parts.push(vec![Span::styled(word.to_owned(), style)]);
     }
     let mut second = vec![bar(), Span::raw("      ")];
     second.extend(join(parts, &Span::styled(" · ", look.muted())));

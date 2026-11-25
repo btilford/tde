@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 
 use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
 
-use super::{Binding, Env, Float, Ids, KeyTable, Mux, NewSession, check_name, place};
+use super::{Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Screen, check_name, place};
 use crate::{Adapter, AdapterError, Runner};
 
 /// Between fields. Printable on purpose: tmux rewrites a tab or any other control
@@ -386,6 +386,19 @@ impl<R: Runner> Mux for Tmux<R> {
         self.on_session(target, key, &["send-keys", "-t", &t, "-l", "--", text])?;
         self.on_session(target, key, &["send-keys", "-t", &t, "Enter"])
             .map(drop)
+    }
+
+    fn capture(&self, target: &ItemId) -> Result<Screen, AdapterError> {
+        let (kind, key) = self.ids.parse(target)?;
+        let t = match kind {
+            // The active pane of the session's active window.
+            EntityKind::Session => format!("{}:", session_target(key)),
+            EntityKind::Window | EntityKind::Pane => key.to_owned(),
+            _ => return Err(self.ids.foreign(target)),
+        };
+        // `-p` prints, `-e` keeps the colors; the visible screen only.
+        let text = self.on_session(target, key, &["capture-pane", "-p", "-e", "-t", &t])?;
+        Ok(Screen { text })
     }
 
     fn bindings(&self) -> Result<Vec<Binding>, AdapterError> {
@@ -853,6 +866,32 @@ mod tests {
         let err = t
             .send(&ItemId::new("window:host-a:tmux/@1"), "hi")
             .expect_err("a window has no one pane");
+        assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
+    }
+
+    #[test]
+    fn capture_prints_the_visible_screen_with_colors() {
+        let r = FixtureRunner::new()
+            .with(
+                &key(&["capture-pane", "-p", "-e", "-t", "%3"]),
+                CommandOutput::ok("\u{1b}[1mcargo\u{1b}[0m test\n"),
+            )
+            .with(
+                &key(&["capture-pane", "-p", "-e", "-t", "=api:"]),
+                CommandOutput::ok("$ \n"),
+            );
+        let t = tmux(r, Env::default());
+        let s = t
+            .capture(&ItemId::new("pane:host-a:tmux/%3"))
+            .expect("pane");
+        assert_eq!(s.text, "\u{1b}[1mcargo\u{1b}[0m test\n");
+        let s = t
+            .capture(&ItemId::new("session:host-a:tmux/api"))
+            .expect("the session's active pane");
+        assert_eq!(s.text, "$ \n");
+        let err = t
+            .capture(&ItemId::new("pane:host-a:rex/x/block:1"))
+            .expect_err("foreign");
         assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
     }
 

@@ -23,6 +23,7 @@ use crate::keys::{KeysConfig, Mouse};
 use crate::lens::{GroupDef, Lens, Lenses};
 use crate::mux::DefaultMux;
 use crate::portal_view::PortalView;
+use crate::preview::PreviewConfig;
 use crate::projects::ProjectsConfig;
 use crate::theme::ThemeConfig;
 use crate::ticket::TicketsConfig;
@@ -74,6 +75,9 @@ pub struct Config {
     /// The History view's defaults: `history.group`, `history.sort` and
     /// `history.window`.
     pub history: HistoryConfig,
+    /// The portal preview: `preview.layout`, `preview.position`, `preview.show`, and
+    /// a `command` override for each row kind (`preview.project.command`).
+    pub preview: PreviewConfig,
 }
 
 /// Display settings that more than one surface reads.

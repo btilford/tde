@@ -265,6 +265,8 @@ mod tests {
             session: Some(ItemId::new(format!("session:host-a:{name}"))),
             path: None,
             agent: None,
+            pane: None,
+            target: None,
         }
     }
 

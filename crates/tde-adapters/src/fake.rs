@@ -702,6 +702,12 @@ fn mockup(b: &mut Builder) {
     );
     b.conversation("host-a", "billing refactor plan", "billing", &wt_bill, DAY);
     b.bookmark('b', "billing", &billing);
+    // A bookmarked pane: a row of its own, previewed by its screen.
+    b.bookmark(
+        'w',
+        "billing agent pane",
+        &ItemId::on_host(EntityKind::Pane, &HostId::new("host-a"), "%7"),
+    );
     b.profile = Profile::Personal;
 }
 

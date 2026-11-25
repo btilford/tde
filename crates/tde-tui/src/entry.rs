@@ -94,6 +94,11 @@ pub struct Entry {
     /// session row. "Viewed" is keyed on it, so viewing an agent also demotes the
     /// session row that shows it (decision 26).
     pub agent: Option<ItemId>,
+    /// The pane the row's agent runs in, for its screen preview: an agent row's, or a
+    /// session row's lead agent's.
+    pub pane: Option<ItemId>,
+    /// A bookmark row's target and its kind, for the target's preview.
+    pub target: Option<(ItemId, EntityKind)>,
 }
 
 impl Entry {
@@ -238,6 +243,22 @@ pub struct ConvMeta {
     pub resume: Vec<String>,
 }
 
+/// One pane of a live session, for the session preview's pane list (decision 18).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneInfo {
+    /// The pane.
+    pub id: ItemId,
+    /// The window it is in: its index and name. `None` for a pane straight under
+    /// the session.
+    pub window: Option<(u32, String)>,
+    /// Its foreground command.
+    pub command: Option<String>,
+    /// The state of the agent it runs, else its own.
+    pub state: Option<State>,
+    /// The agent program it runs, if any.
+    pub agent: Option<String>,
+}
+
 /// The rows of one graph, plus what the header and the first-run block need.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Entries {
@@ -245,6 +266,8 @@ pub struct Entries {
     pub rows: Vec<Entry>,
     /// The History metadata of each saved conversation, by its row's id.
     pub conversations: HashMap<ItemId, ConvMeta>,
+    /// Each live session's panes, in window order, by the session's id.
+    pub panes: HashMap<ItemId, Vec<PaneInfo>>,
     /// Every host, ordered by name.
     pub hosts: Vec<HostInfo>,
     /// Whether any bookmark exists.
@@ -291,19 +314,51 @@ impl Entries {
         let mut agents_of: HashMap<&ItemId, Vec<&Item>> = HashMap::new();
         let mut cwd_of: HashMap<&ItemId, String> = HashMap::new();
         let mut session_of: HashMap<&ItemId, &Item> = HashMap::new();
+        let mut pane_of: HashMap<&ItemId, ItemId> = HashMap::new();
+        let mut pane_lists: HashMap<ItemId, Vec<PaneInfo>> = HashMap::new();
         for session in graph.items().filter(|i| i.kind() == EntityKind::Session) {
             let mut panes: Vec<&Item> = Vec::new();
+            let mut windows: HashMap<&ItemId, (u32, String)> = HashMap::new();
             for c in kids(&session.id) {
                 match c.kind() {
                     EntityKind::Pane => panes.push(c),
-                    EntityKind::Window => panes.extend(
-                        kids(&c.id)
-                            .iter()
-                            .copied()
-                            .filter(|p| p.kind() == EntityKind::Pane),
-                    ),
+                    EntityKind::Window => {
+                        if let Detail::Window { index } = c.detail {
+                            windows.insert(&c.id, (index, c.name.clone()));
+                        }
+                        panes.extend(
+                            kids(&c.id)
+                                .iter()
+                                .copied()
+                                .filter(|p| p.kind() == EntityKind::Pane),
+                        );
+                    }
                     _ => {}
                 }
+            }
+            let mut list: Vec<PaneInfo> = panes
+                .iter()
+                .map(|p| {
+                    let agent = p
+                        .links
+                        .iter()
+                        .find(|l| l.kind == LinkKind::Runs)
+                        .and_then(|l| graph.get(&l.to));
+                    PaneInfo {
+                        id: p.id.clone(),
+                        window: p.parents.iter().find_map(|w| windows.get(w).cloned()),
+                        command: match &p.detail {
+                            Detail::Pane { command, .. } => command.clone(),
+                            _ => None,
+                        },
+                        state: agent.and_then(|a| a.state).or(p.state),
+                        agent: agent.map(|a| a.name.clone()),
+                    }
+                })
+                .collect();
+            list.sort_by_key(|p| p.window.as_ref().map_or(0, |w| w.0));
+            if !list.is_empty() {
+                pane_lists.insert(session.id.clone(), list);
             }
             if let Some(cwd) = panes.iter().find_map(|p| match &p.detail {
                 Detail::Pane { cwd, .. } => cwd.clone(),
@@ -316,6 +371,7 @@ impl Entries {
                     if let Some(agent) = graph.get(&l.to) {
                         agents_of.entry(&session.id).or_default().push(agent);
                         session_of.insert(&agent.id, session);
+                        pane_of.insert(&agent.id, pane.id.clone());
                     }
                 }
             }
@@ -341,6 +397,8 @@ impl Entries {
                 session: None,
                 path: None,
                 agent: None,
+                pane: None,
+                target: None,
             };
             match &item.detail {
                 Detail::Session { .. } => {
@@ -352,6 +410,7 @@ impl Entries {
                     if let Some(lead) = agents.first() {
                         e.kind = EntityKind::Agent;
                         e.agent = Some(lead.id.clone());
+                        e.pane = pane_of.get(&lead.id).cloned();
                         e.program = Some(lead.name.clone());
                         e.state = lead.state.or(item.state);
                         e.message = agent_message(lead);
@@ -367,6 +426,7 @@ impl Entries {
                 Detail::Agent { .. } => {
                     let mut e = base(RowKind::Agent, EntityKind::Agent);
                     e.agent = Some(item.id.clone());
+                    e.pane = pane_of.get(&item.id).cloned();
                     e.program = Some(item.name.clone());
                     e.message = agent_message(item);
                     if let Some(s) = session_of.get(&item.id) {
@@ -454,6 +514,12 @@ impl Entries {
                 }
                 None => {
                     let host_status = status(&bm.host);
+                    let to = target.and_then(|t| graph.get(t));
+                    let path = to.and_then(|t| match &t.detail {
+                        Detail::Worktree { path, .. } | Detail::Root { path } => Some(path.clone()),
+                        Detail::Pane { cwd, .. } => cwd.clone(),
+                        _ => None,
+                    });
                     own.push(Entry {
                         id: bm.id.clone(),
                         row: RowKind::Bookmark,
@@ -469,8 +535,10 @@ impl Entries {
                         pinned: true,
                         mark: key,
                         session: None,
-                        path: None,
+                        path,
                         agent: None,
+                        pane: None,
+                        target: to.map(|t| (t.id.clone(), t.kind())),
                     });
                 }
             }
@@ -483,6 +551,7 @@ impl Entries {
         Self {
             rows,
             conversations,
+            panes: pane_lists,
             hosts: hosts
                 .into_iter()
                 .map(|(id, status)| HostInfo { id, status })
