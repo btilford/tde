@@ -1822,9 +1822,19 @@ impl PrivateTmux {
 #[cfg(unix)]
 impl Drop for PrivateTmux {
     fn drop(&mut self) {
+        // kill-server leaves the socket file behind; read its path first and
+        // remove only this test's own `tde-ctx-*` socket.
+        let path = Command::new("tmux")
+            .args(["-L", &self.0, "display-message", "-p", "#{socket_path}"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
         let _ = Command::new("tmux")
             .args(["-L", &self.0, "kill-server"])
             .status();
+        if let Some(p) = path.filter(|p| p.ends_with(&self.0)) {
+            let _ = fs::remove_file(p);
+        }
     }
 }
 
@@ -3319,7 +3329,7 @@ fn opening_a_project_is_remembered_and_ranks_it_first_next_time() {
     let path = std::env::var("PATH").unwrap_or_default();
 
     // First run: nothing is known, so alpha leads. Open beta.
-    let Some(t) = PrivateTmux::start_sized("fre1", &projects_portal_cmd(&dir, &cfg, &path), 130)
+    let Some(t) = PrivateTmux::start_sized("fre1", &projects_portal_cmd(&dir, &cfg, &path), 220)
     else {
         return;
     };
@@ -3336,7 +3346,7 @@ fn opening_a_project_is_remembered_and_ranks_it_first_next_time() {
     assert!(text.contains("\"count\": 1"), "{text}");
 
     // Second run loads the file: beta now leads.
-    let Some(t) = PrivateTmux::start_sized("fre2", &projects_portal_cmd(&dir, &cfg, &path), 130)
+    let Some(t) = PrivateTmux::start_sized("fre2", &projects_portal_cmd(&dir, &cfg, &path), 220)
     else {
         return;
     };
@@ -3364,7 +3374,7 @@ fn zoxide_scores_rank_directories_with_no_history_of_their_own() {
         ),
     )
     .expect("config");
-    let Some(t) = PrivateTmux::start_sized("zrank", &projects_portal_cmd(&dir, &cfg, &path), 130)
+    let Some(t) = PrivateTmux::start_sized("zrank", &projects_portal_cmd(&dir, &cfg, &path), 220)
     else {
         return;
     };
@@ -3826,7 +3836,11 @@ fn new_story_starts_a_session_on_a_private_tmux() {
         .output()
         .is_ok_and(|o| o.status.success());
     if !have_tmux {
-        eprintln!("skipping: tmux not installed");
+        assert!(
+            std::env::var_os("TDE_REQUIRE_TMUX").is_none(),
+            "TDE_REQUIRE_TMUX is set but tmux is not on PATH"
+        );
+        eprintln!("skipping: tmux is not on PATH");
         return;
     }
     let Some(b) = feature_box("new-tmux") else {
