@@ -36,6 +36,9 @@ fn press(p: &mut Portal, keys: &str) {
     }
 }
 
+/// How many rows of the card sample need you (P10).
+const ALL_NEEDING_YOU: usize = 5;
+
 fn here(p: &Portal) -> (String, Option<State>) {
     let e = p.cursor_entry().expect("a row");
     (e.name.clone(), e.state)
@@ -199,6 +202,9 @@ fn the_header_count_is_the_length_of_the_cycle() {
     let mut p = sample();
     let all = p.need_you();
     assert_eq!(all, p.attention_rows().len());
+    // The sample's own count, said out loud, so the header cannot drift back to a
+    // narrower one (blocked and done only) and still agree with the cycle.
+    assert_eq!(all, ALL_NEEDING_YOU, "the sample's rows that need you");
     // Blocked, stalled and done-unseen, each at least once, and nothing else.
     let states: std::collections::HashSet<_> =
         p.attention_rows().iter().filter_map(|e| e.state).collect();

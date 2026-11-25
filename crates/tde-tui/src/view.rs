@@ -2280,6 +2280,9 @@ fn lead(e: &Entry, matches: &[usize], sel: Sel, now: i64, look: &Look) -> Vec<Sp
         }
     };
     out.push(match e.shown_state() {
+        // An answer sent or being checked: the agent no longer asks, so its row does
+        // not keep the blocked glyph.
+        Some(_) if e.note.is_some() && !dim => Span::styled("·", on(look.muted())),
         // On the selected row the glyph is a chip of its own state color, kept by
         // `select` (reverse video of its color): bold alone does not show on a glyph.
         Some(s) if sel.cursor => Span::styled(

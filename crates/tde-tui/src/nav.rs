@@ -70,6 +70,9 @@ pub trait NavSource: Send + Sync {
     fn now(&self) -> i64;
 }
 
+/// What a snapshot says of an agent: its state, message and `changed_at`.
+type Seen = (Option<State>, Option<String>, Option<i64>);
+
 /// One agent in a session block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agent {
@@ -1078,7 +1081,7 @@ pub struct Nav {
     held: Option<Key>,
     /// The agents answered from here, and what they were blocked on: not waiting on
     /// you again until they ask something else.
-    answered: HashMap<ItemId, Option<String>>,
+    answered: HashMap<ItemId, (Option<String>, Option<i64>)>,
 }
 
 impl Nav {
@@ -1566,8 +1569,11 @@ impl Nav {
                 return;
             }
             for a in &b.agents {
-                let again =
-                    a.state == Some(State::Blocked) && self.answered.get(&a.id) == Some(&a.message);
+                let again = a.state == Some(State::Blocked)
+                    && self
+                        .answered
+                        .get(&a.id)
+                        .is_some_and(|(m, at)| m == &a.message && at == &a.changed_at);
                 if a.attention.needs_you() && !again && !found.iter().any(|f| f.3 == &a.id) {
                     found.push((a.attention, &b.host, &b.name, &a.id, &b.id));
                 }
@@ -1580,21 +1586,22 @@ impl Nav {
             .collect()
     }
 
-    /// An answered agent is skipped by the cycle only while it is still blocked on what
-    /// it was asked. Once a snapshot sees it anything else (working again, another
-    /// message, gone), it is forgotten: an approval that repeats (`approval: Bash`) is
-    /// a new ask, and is a stop again.
+    /// An answered agent is skipped by the cycle only while it is still blocked on the
+    /// same ask: the same message since the same time. Claude never leaves Blocked
+    /// within a turn, so a repeated approval (`approval: Bash`) is told apart by its
+    /// `since`, which every new block moves and no heartbeat does. Once a snapshot
+    /// sees anything else (working again, another ask, gone), it is forgotten.
     fn forget_answered(&mut self) {
-        let mut now: HashMap<ItemId, (Option<State>, Option<String>)> = HashMap::new();
+        let mut now: HashMap<ItemId, Seen> = HashMap::new();
         visit(&self.model.groups, &mut |b| {
             for a in &b.agents {
                 now.entry(a.id.clone())
-                    .or_insert_with(|| (a.state, a.message.clone()));
+                    .or_insert_with(|| (a.state, a.message.clone(), a.changed_at));
             }
         });
-        self.answered.retain(
-            |id, message| matches!(now.get(id), Some((Some(State::Blocked), m)) if m == message),
-        );
+        self.answered.retain(|id, (message, since)| {
+            matches!(now.get(id), Some((Some(State::Blocked), m, at)) if m == message && at == since)
+        });
     }
 
     /// Whether `]a` has anywhere to go: something needs you.
@@ -1872,7 +1879,8 @@ impl Nav {
     pub fn sent(&mut self, agent: &ItemId) {
         self.answers.sent(agent);
         if let Some(a) = self.agent_by_id(agent) {
-            self.answered.insert(agent.clone(), a.message);
+            self.answered
+                .insert(agent.clone(), (a.message, a.changed_at));
         }
     }
 

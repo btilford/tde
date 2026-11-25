@@ -1896,7 +1896,16 @@ impl Portal {
                     None => self.flash = said,
                 }
             }
-            Err(e) => self.flash = Some(e),
+            Err(e) => {
+                // A send that failed leaves the row what it was: back in the count
+                // and the cycle, not stuck on `checking`.
+                if let Request::Answer { agent, .. } = request {
+                    self.note_agent(agent, None);
+                    self.card.forget_ask(agent);
+                }
+                self.flash = Some(format!("not sent · {e}"));
+                self.flash_quiet = false;
+            }
         }
     }
 

@@ -31,7 +31,7 @@ impl Portal {
         }
         let agent = e.agent.as_ref()?;
         match e.shown_state()? {
-            State::Blocked if self.still_blocked(agent) => Some(Attention::NeedsYou),
+            State::Blocked if self.still_blocked(e, agent) => Some(Attention::NeedsYou),
             State::Error => Some(Attention::Error),
             State::Stalled => Some(Attention::Stalled),
             State::Done if !self.viewed(e) => Some(Attention::DoneUnseen),

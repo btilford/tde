@@ -1464,6 +1464,51 @@ fn card_portal() -> Portal {
     p
 }
 
+/// The card sample with one agent that was working now in error.
+fn error_portal() -> Portal {
+    let mut flipped = false;
+    let items: Vec<_> = Fake::card()
+        .snapshot()
+        .expect("snapshot")
+        .into_iter()
+        .map(|mut i| {
+            let agent = matches!(i.detail, tde_core::Detail::Agent { .. });
+            if !flipped && agent && matches!(i.state, Some(State::Working | State::Idle)) {
+                i.state = Some(State::Error);
+                flipped = true;
+            }
+            i
+        })
+        .collect();
+    assert!(flipped, "the sample has a working agent to fail");
+    let g = Graph::build(items).expect("graph");
+    let mut p = Portal::new(
+        Entries::build(&g.view(ProfileFilter::only(Profile::Personal))),
+        FAKE_NOW,
+    )
+    .with_previews(crate::preview::SamplePreviews);
+    p.handle(Key::Esc);
+    p
+}
+
+#[test]
+fn an_agent_in_error_counts_in_the_header_and_the_cycle() {
+    let base = card_portal().need_you();
+    let mut p = error_portal();
+    assert_eq!(p.need_you(), base + 1, "error needs you (P10)");
+    let screen = draw(&mut p, 120, 40).join("\n");
+    assert!(
+        screen.contains(&format!("{} need you", base + 1)),
+        "{screen}"
+    );
+    let mut seen = Vec::new();
+    for _ in 0..=base {
+        step(&mut p, "]a");
+        seen.push(p.row_at(p.cursor()).and_then(|e| e.state));
+    }
+    assert!(seen.contains(&Some(State::Error)), "{seen:?}");
+}
+
 fn step(p: &mut Portal, keys: &str) {
     for c in keys.chars() {
         p.handle(Key::Char(c));

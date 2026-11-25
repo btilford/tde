@@ -51,6 +51,11 @@ pub struct Status {
     pub phase: Phase,
     /// The last event's time, seconds since the Unix epoch.
     pub last: i64,
+    /// When the phase last changed, seconds since the Unix epoch. Heartbeats (tool
+    /// calls, todo updates) never move it; every new block does, even on the same
+    /// message. It identifies "this ask", so an answer is only ever to the ask that
+    /// was shown, however busy the agent's other tools are.
+    pub since: i64,
     /// Whether the user has looked since the last turn ended (decision 26).
     pub viewed: bool,
     /// The agent's session id.
@@ -98,6 +103,7 @@ impl Status {
             agent: crate::signal::agent_name(&e.agent),
             phase: Phase::Idle,
             last: e.at,
+            since: e.at,
             viewed: false,
             session: None,
             pane: Panes::default(),
@@ -117,13 +123,16 @@ impl Status {
             Signal::SessionStart => {
                 if self.phase == Phase::Ended {
                     self.phase = Phase::Idle;
+                    self.since = at;
                 }
             }
             Signal::Working | Signal::Unblocked { .. } => {
                 self.phase = Phase::Working;
                 self.viewed = false;
+                self.since = at;
             }
             Signal::Blocked { kind, message } => {
+                self.since = at;
                 self.phase = Phase::Blocked {
                     kind: *kind,
                     message: message.clone(),
@@ -132,21 +141,27 @@ impl Status {
             Signal::Done => {
                 self.phase = Phase::Done;
                 self.viewed = false;
+                self.since = at;
             }
             Signal::Failed { message } => {
                 self.phase = Phase::Error {
                     message: message.clone(),
                 };
                 self.viewed = false;
+                self.since = at;
             }
             // An interrupt after a finished turn keeps "done": the result is still
             // unseen.
             Signal::Idle => {
                 if matches!(self.phase, Phase::Working | Phase::Blocked { .. }) {
                     self.phase = Phase::Idle;
+                    self.since = at;
                 }
             }
-            Signal::SessionEnd => self.phase = Phase::Ended,
+            Signal::SessionEnd => {
+                self.phase = Phase::Ended;
+                self.since = at;
+            }
             Signal::Viewed => self.viewed = true,
             // A todo list says the agent is alive, nothing about its phase.
             // A heartbeat: the agent is alive (`last` moved), its phase is not changed.
@@ -435,6 +450,31 @@ mod tests {
         // The heartbeat is not a turn: a finished agent stays finished.
         let st = Statuses::fold(&[ev(0, Signal::Done), ev(1, Signal::Tool)]);
         assert_eq!(st.get("tmux:%1").expect("status").phase, Phase::Done);
+    }
+
+    #[test]
+    fn a_repeated_approval_is_a_new_ask_and_heartbeats_do_not_move_since() {
+        // Claude never leaves Blocked within a turn: the tools after an answer are
+        // heartbeats, and the next approval has the same message.
+        let st = Statuses::fold(&[
+            ev(0, Signal::Working),
+            ev(10, Signal::Tool),
+            ev(20, blocked()),
+            ev(30, Signal::Tool),
+            ev(40, Signal::Tool),
+        ]);
+        let s = st.get("tmux:%1").expect("status");
+        assert_eq!(s.since, 20, "heartbeats leave the ask's time alone");
+        assert_eq!(s.last, 40);
+        assert_eq!(s.message().as_deref(), Some("approval: Bash"));
+        let st = Statuses::fold(&[
+            ev(0, Signal::Working),
+            ev(20, blocked()),
+            ev(30, Signal::Tool),
+            ev(50, blocked()),
+        ]);
+        let s = st.get("tmux:%1").expect("status");
+        assert_eq!(s.since, 50, "the same message again is a new block");
     }
 
     #[test]

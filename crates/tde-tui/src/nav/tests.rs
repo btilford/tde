@@ -1490,6 +1490,82 @@ fn an_approval_that_asks_the_same_thing_again_is_a_stop_again() {
 }
 
 #[test]
+fn an_agent_in_error_counts_in_the_footer_the_header_and_the_cycle() {
+    let mut n = nav();
+    let base = n.need_you();
+    let mut flipped = false;
+    let items: Vec<_> = Fake::nav()
+        .snapshot()
+        .expect("snapshot")
+        .into_iter()
+        .map(|mut i| {
+            let agent = matches!(i.detail, tde_core::Detail::Agent { .. });
+            // The working agent beside clipborg's stalled one, on a host that answers.
+            if agent && i.id.as_str() == "agent:host-a:%11" {
+                i.state = Some(State::Error);
+                flipped = true;
+            }
+            i
+        })
+        .collect();
+    assert!(flipped, "the sample has a working agent to fail");
+    let mut d = data();
+    d.graph = Graph::build(items)
+        .expect("valid")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    n.set_data(d);
+    assert_eq!(n.need_you(), base + 1);
+    assert_eq!(n.model().need_you, base + 1, "the header counts it too");
+    assert_eq!(
+        n.attention_list().len(),
+        base + 1,
+        "and the cycle visits it"
+    );
+    let text = screen(&mut n, 60, 40);
+    assert!(text.contains(&format!("? {} need you", base + 1)), "{text}");
+}
+
+#[test]
+fn a_repeated_approval_with_no_working_between_is_a_stop_again() {
+    // Claude never leaves Blocked within a turn: the answer's tools are heartbeats and
+    // the next approval has the same message. Only the block's `since` tells it apart.
+    let mut n = nav();
+    let all = n.need_you();
+    press(&mut n, "]a");
+    assert_eq!(at(&n), VOL_AGENT);
+    n.sent(&id(VOL_AGENT));
+    n.set_data(data());
+    assert_eq!(n.need_you(), all - 1, "the same ask is still answered");
+    let again = |dt: i64| {
+        let mut d = data();
+        let items: Vec<_> = Fake::nav()
+            .snapshot()
+            .expect("snapshot")
+            .into_iter()
+            .map(|mut i| {
+                if i.id == id(VOL_AGENT) {
+                    i.changed_at = i.changed_at.map(|t| t + dt);
+                }
+                i
+            })
+            .collect();
+        d.graph = Graph::build(items)
+            .expect("valid")
+            .view(ProfileFilter::only(tde_core::Profile::Personal));
+        d
+    };
+    n.set_data(again(120));
+    assert_eq!(
+        n.need_you(),
+        all,
+        "a new block of the same text counts again"
+    );
+    n.cycle.reset();
+    press(&mut n, "]a");
+    assert_eq!(at(&n), VOL_AGENT);
+}
+
+#[test]
 fn a_stalled_agent_has_a_one_line_card_of_what_to_act_on() {
     let mut n = nav();
     for w in [34_u16, 50, 80] {

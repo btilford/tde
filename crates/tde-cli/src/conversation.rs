@@ -399,8 +399,17 @@ fn live(host: &HostId, timeouts: tde_store::Timeouts) -> Result<Vec<Live>> {
         .read()
         .context("reading the launch record")?;
     tde_store::hermes::attach_panes(&mut statuses, &launches, &[]);
-    let now = unix_now();
-    Ok(statuses
+    Ok(live_of(host, &statuses, unix_now(), timeouts))
+}
+
+/// The live agents of `statuses` at `now`, each in the state `timeouts` give it.
+fn live_of(
+    host: &HostId,
+    statuses: &Statuses,
+    now: i64,
+    timeouts: tde_store::Timeouts,
+) -> Vec<Live> {
+    statuses
         .iter()
         .filter(|(_, s)| !matches!(s.phase, tde_store::Phase::Ended))
         .filter_map(|(key, s)| {
@@ -415,7 +424,7 @@ fn live(host: &HostId, timeouts: tde_store::Timeouts) -> Result<Vec<Live>> {
                 state: Some(s.state(now, timeouts)),
             })
         })
-        .collect())
+        .collect()
 }
 
 /// Record a Hermes session tde started in a pane: its hooks carry no pane, so
@@ -894,6 +903,39 @@ mod tests {
         let missing = Exporter::of(&[], None, false).markdown(&item.id, &[]);
         assert!(missing.is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_live_conversations_state_uses_the_configured_stalled_after() {
+        use tde_store::{Event, Panes, Source, Timeouts, signal::Signal};
+        let ev = |at, signal| Event {
+            at,
+            agent: "claude".into(),
+            event: String::new(),
+            session: Some("s1".into()),
+            pane: Panes {
+                tmux: Some("%1".into()),
+                ..Panes::default()
+            },
+            cwd: None,
+            signal,
+            source: Source::Hook,
+        };
+        let statuses = Statuses::fold(&[ev(0, Signal::Working)]);
+        let host = HostId::new("host-a");
+        let state = |stalled_after: i64| {
+            let t = Timeouts {
+                stalled_after,
+                ..Timeouts::default()
+            };
+            live_of(&host, &statuses, 5 * 60, t)[0].state
+        };
+        // Five silent minutes: stalled for a 2m setting, working for the default 20m.
+        assert_eq!(state(2 * 60), Some(tde_core::State::Stalled));
+        assert_eq!(
+            state(Timeouts::default().stalled_after),
+            Some(tde_core::State::Working)
+        );
     }
 
     #[test]

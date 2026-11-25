@@ -201,10 +201,17 @@ pub(crate) fn blocked_now(agent: &ItemId) -> tde_tui::card::Read {
     Ok(s.iter()
         .find(|(key, st)| &Statuses::agent_id(&host, key, st) == agent)
         .filter(|(_, st)| st.state(now, Timeouts::default()) == tde_core::State::Blocked)
-        .map(|(_, st)| Blocked {
-            message: st.message(),
-            since: Some(st.last),
-        }))
+        .map(|(_, st)| block_of(st)))
+}
+
+/// A blocked status as the card's send guard knows it: the message and the time the
+/// block began. Heartbeats (every tool call) move `last`, never `since`, so a busy
+/// agent's answer is not refused as "moved on".
+fn block_of(st: &tde_store::Status) -> Blocked {
+    Blocked {
+        message: st.message(),
+        since: Some(st.since),
+    }
 }
 
 /// What `agent` of the sample data is blocked on, read again. With `later`, the
@@ -273,6 +280,7 @@ pub(crate) fn add_agents(
         };
         let pane = ItemId::on_host(EntityKind::Pane, host, &pane_key.replacen(':', "/", 1));
         let agent = Statuses::agent_id(host, key, s);
+        let state = s.state(now, t);
         if have.contains(&agent) {
             continue;
         }
@@ -295,8 +303,13 @@ pub(crate) fn add_agents(
                     message: s.message(),
                 },
             )
-            .with_state(s.state(now, t))
-            .changed_at(s.last),
+            .with_state(state)
+            .changed_at(match state {
+                // A stalled agent's age is its silence; any other, the phase's age (the
+                // block's own time is what the card's send guard compares).
+                tde_core::State::Stalled => s.last,
+                _ => s.since,
+            }),
         );
         have.insert(agent);
     }
@@ -560,6 +573,60 @@ mod tests {
         // Idempotent.
         add_agents(&mut items, &h, &s, 20, Timeouts::default());
         assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn heartbeats_from_a_blocked_agents_session_do_not_move_what_the_guard_compares() {
+        let h = HostId::new("host-a");
+        let pane = Item::new(
+            ItemId::on_host(EntityKind::Pane, &h, "tmux/%3"),
+            "%3",
+            h.clone(),
+            Profile::Personal,
+            Detail::Pane {
+                cwd: None,
+                command: Some("claude".into()),
+            },
+        );
+        let ask = Signal::Blocked {
+            kind: tde_store::signal::BlockKind::Approval,
+            message: Some("Bash".into()),
+        };
+        let at_ask = Statuses::fold(&[ev(10, "%3", Signal::Working), ev(20, "%3", ask.clone())]);
+        let busy = Statuses::fold(&[
+            ev(10, "%3", Signal::Working),
+            ev(20, "%3", ask),
+            // Parallel subagents: tool calls keep coming while the ask waits.
+            ev(25, "%3", Signal::Tool),
+            ev(31, "%3", Signal::Tool),
+        ]);
+        let guard = |s: &Statuses| block_of(s.iter().next().expect("a status").1);
+        // What the card was drawn from, and what the send guard reads again, agree.
+        assert_eq!(guard(&at_ask), guard(&busy), "the send is not refused");
+        let mut items = vec![pane];
+        add_agents(&mut items, &h, &busy, 40, Timeouts::default());
+        assert_eq!(items[1].changed_at, guard(&busy).since);
+        assert_eq!(items[1].changed_at, Some(20));
+    }
+
+    #[test]
+    fn a_stalled_agents_age_is_its_silence_not_its_turn() {
+        let h = HostId::new("host-a");
+        let pane = Item::new(
+            ItemId::on_host(EntityKind::Pane, &h, "tmux/%3"),
+            "%3",
+            h.clone(),
+            Profile::Personal,
+            Detail::Pane {
+                cwd: None,
+                command: Some("claude".into()),
+            },
+        );
+        let s = Statuses::fold(&[ev(0, "%3", Signal::Working), ev(600, "%3", Signal::Tool)]);
+        let mut items = vec![pane];
+        add_agents(&mut items, &h, &s, 600 + 1300, Timeouts::default());
+        assert_eq!(items[1].state, Some(tde_core::State::Stalled));
+        assert_eq!(items[1].changed_at, Some(600), "since its last output");
     }
 
     #[test]
