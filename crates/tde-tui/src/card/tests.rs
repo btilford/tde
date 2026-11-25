@@ -30,13 +30,14 @@ fn answers() -> Answers {
     a
 }
 
-/// Press `d` twice, the second time past the least gap.
+/// Press `d` twice, the second time after the quiet a second thought takes: a
+/// deliberate second press, never a held key's repeat.
 fn twice(a: &mut Answers, agent: &ItemId, message: &str, d: char) -> Press {
     assert!(matches!(
         a.press(agent, Some(message), d, false),
         Press::Armed(_)
     ));
-    std::thread::sleep(SECOND_PRESS + Duration::from_millis(20));
+    std::thread::sleep(REPEAT + Duration::from_millis(20));
     a.press(agent, Some(message), d, false)
 }
 
@@ -60,16 +61,24 @@ fn a_plain_answer_goes_on_one_press_and_a_lasting_one_on_two() {
 fn a_held_or_repeated_digit_never_confirms() {
     let mut a = answers();
     let agent = id("agent:h:1");
+    // A held key: the first press, then auto-repeat every 30 ms for a second (it
+    // starts ~500-660 ms in; every 30 ms from the start is the harder case).
+    let at = Instant::now();
+    let mut sent = 0;
+    while at.elapsed() < Duration::from_secs(1) {
+        if matches!(a.press(&agent, Some(ASK), '2', false), Press::Send(_)) {
+            sent += 1;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert_eq!(sent, 0, "a held key never confirms");
+    assert_eq!(a.armed(), Some((&agent, '2')), "still armed");
+    // Let go, a pause, one press: that is a second thought.
+    std::thread::sleep(REPEAT + Duration::from_millis(30));
     assert!(matches!(
         a.press(&agent, Some(ASK), '2', false),
-        Press::Armed(_)
+        Press::Send(_)
     ));
-    // The key's repeat, right after: still waiting.
-    assert!(matches!(
-        a.press(&agent, Some(ASK), '2', false),
-        Press::TooSoon(_)
-    ));
-    assert_eq!(a.armed(), Some((&agent, '2')));
 }
 
 #[test]
@@ -88,7 +97,7 @@ fn the_armed_choice_belongs_to_its_message_and_its_choices() {
         parse_choices(&screen(&["  1 yes   2 always   3 no"])),
     );
     assert_eq!(a.armed(), None, "a new message disarms");
-    std::thread::sleep(SECOND_PRESS + Duration::from_millis(20));
+    std::thread::sleep(REPEAT + Duration::from_millis(20));
     assert!(
         matches!(a.press(&agent, Some(next), '2', false), Press::Armed(_)),
         "the new prompt's 2 is armed afresh, never sent on the old press"

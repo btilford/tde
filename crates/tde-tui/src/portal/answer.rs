@@ -88,6 +88,11 @@ pub(super) struct CardState {
     fresh: HashMap<ItemId, Option<Blocked>>,
     /// The agents whose question a fresh read found new: marked `new`.
     renewed: HashSet<ItemId>,
+    /// The agents whose screen could not be read for what they ask now: unknown,
+    /// never "no menu", so neither a digit nor a reply.
+    unread: HashSet<ItemId>,
+    /// What the answer out for its fresh read sends: `1 Yes`, `reply`.
+    checking: String,
     /// The agents answered from here, with what was sent: their cards take no more
     /// keys while this portal is open.
     answered: HashMap<ItemId, String>,
@@ -189,10 +194,18 @@ impl Portal {
                     .collect();
                 Some(card::parse_choices(&text))
             }
-            Some(Preview::Ready(_) | Preview::TimedOut) => Some(Vec::new()),
+            // A read that failed or timed out says nothing about a menu: unknown,
+            // never an empty read.
+            Some(Preview::Ready(_) | Preview::TimedOut | Preview::Stale(_)) => {
+                if !self.card.answers.read(agent, message) {
+                    self.card.unread.insert(agent.clone());
+                }
+                None
+            }
             _ => None,
         };
         if let Some(found) = found {
+            self.card.unread.remove(agent);
             self.card
                 .answers
                 .set_choices(agent, message.map(str::to_owned), found);
@@ -224,7 +237,9 @@ impl Portal {
             .as_ref()
             .is_some_and(|k| k.guard().agent == agent)
         {
-            CardStatus::Checking
+            CardStatus::Checking(self.card.checking.clone())
+        } else if c.kind != CardKind::Secret && !read && self.card.unread.contains(&agent) {
+            CardStatus::Unread
         } else if c.kind != CardKind::Secret && !read {
             CardStatus::Reading
         } else {
@@ -310,8 +325,11 @@ impl Portal {
         match &shown.status {
             CardStatus::Gone => Some("nothing sent · it is no longer blocked".to_owned()),
             CardStatus::Answered(what) => Some(format!("nothing sent · already answered ({what})")),
-            CardStatus::Checking => {
+            CardStatus::Checking(_) => {
                 Some("nothing sent · still checking the last answer".to_owned())
+            }
+            CardStatus::Unread => {
+                Some("nothing sent · its screen did not read: answer in the pane".to_owned())
             }
             CardStatus::Open | CardStatus::Reading => None,
         }
@@ -392,6 +410,11 @@ impl Portal {
             enter: false,
             what,
         };
+        self.card.checking = format!(
+            "{} {}",
+            choice.key,
+            choice.short().trim_end_matches(" (2×)")
+        );
         self.start_check(
             Guard {
                 agent: row.agent,
@@ -448,6 +471,30 @@ impl Portal {
             self.flash = Some("empty reply: nothing sent".to_owned());
             return Outcome::Continue;
         }
+        // The screen is read again as the line is typed: a menu that showed up
+        // meanwhile takes no reply. Nothing is sent, and the line stays.
+        let why = match self.card_shown() {
+            Some(c) if c.agent == guard.agent => match c.status {
+                CardStatus::Open => card::no_reply(&c.card, true).map(str::to_owned),
+                CardStatus::Reading => Some("still reading its screen".to_owned()),
+                _ => Self::refuse(&c),
+            },
+            _ => Some("it is not on the cursor's row any more".to_owned()),
+        };
+        if let Some(why) = why {
+            self.flash = Some(format!(
+                "nothing sent · {}",
+                why.trim_start_matches("nothing sent · ")
+            ));
+            self.card.reply_guard = Some(guard);
+            self.overlay = Some(Overlay::Prompt {
+                kind: PromptKind::Reply,
+                text,
+                targets: vec![target],
+            });
+            return Outcome::Continue;
+        }
+        self.card.checking = "reply".to_owned();
         let req = Request::Answer {
             agent: guard.agent.clone(),
             what: target.name.clone(),

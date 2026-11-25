@@ -50,7 +50,7 @@ fn nav() -> Nav {
 
 /// Past the least gap between the two presses of a choice that lasts.
 fn gap() {
-    std::thread::sleep(crate::card::SECOND_PRESS + std::time::Duration::from_millis(30));
+    std::thread::sleep(crate::card::REPEAT + std::time::Duration::from_millis(30));
 }
 
 fn look() -> Look {
@@ -1139,4 +1139,84 @@ fn r_on_a_permission_card_opens_nothing() {
             .status()
             .is_some_and(|s| s.starts_with("still reading"))
     );
+}
+
+#[test]
+fn a_screen_that_did_not_read_takes_neither_a_reply_nor_a_digit() {
+    // vol's screen read failed or timed out: whether it is a menu is unknown.
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    n.set_data(data());
+    n.set_unread(&id(VOL_AGENT));
+    on_agent(&mut n, VOL, VOL_AGENT);
+    assert!(screen(&mut n, 50, 40).contains("answer in the pane"));
+    assert_eq!(n.key(Key::Char('r')), NavOutcome::Continue);
+    assert!(n.input().is_none(), "no reply");
+    assert_eq!(
+        n.status(),
+        Some("its screen did not read: answer in the pane")
+    );
+    assert_eq!(n.key(Key::Char('1')), NavOutcome::Continue, "no digit");
+    // A good read later clears it.
+    n.set_choices(&id(VOL_AGENT), Vec::new());
+    n.key(Key::Char('r'));
+    assert!(n.input().is_some());
+}
+
+#[test]
+fn a_menu_that_shows_up_while_the_reply_is_typed_takes_no_reply() {
+    let mut n = nav();
+    on_agent(&mut n, VOL, VOL_AGENT);
+    n.key(Key::Char('r'));
+    for c in "looks fine".chars() {
+        n.key(Key::Char(c));
+    }
+    // vol's screen is read again meanwhile, and now shows a numbered menu.
+    n.set_choices(&id(VOL_AGENT), parse_choices(&prompt_screen()));
+    assert_eq!(n.key(Key::Enter), NavOutcome::Continue, "nothing sent");
+    assert_eq!(
+        n.status(),
+        Some("nothing sent · answer with a digit, or in the pane")
+    );
+    match n.input() {
+        Some(Input::Reply { text, .. }) => assert_eq!(text, "looks fine"),
+        other => panic!("the line stays: {other:?}"),
+    }
+}
+
+#[test]
+fn a_permission_command_is_never_cut_silently() {
+    let cmd = "Allow Bash: ./scripts/deploy.sh --env staging --tag v2.4.1 --migrate --no-cache";
+    let rows = question_rows(cmd, 30, true);
+    assert!(rows.len() > 2, "{rows:?}");
+    assert!(
+        rows.iter().all(|r| r.width() <= 30 && !r.contains('…')),
+        "{rows:?}"
+    );
+    assert_eq!(rows.join(" "), cmd, "every word, in order");
+    // A word longer than a row is broken, not cut.
+    let rows = question_rows(
+        "Allow Bash: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        16,
+        true,
+    );
+    assert_eq!(
+        rows.concat().replace(' ', ""),
+        "AllowBash:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    // Past six rows it says where to read the rest.
+    let long = "word ".repeat(80);
+    let rows = question_rows(&long, 20, true);
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[5], "… ⏎ jump to read");
+}
+
+#[test]
+fn the_phone_footer_offers_r_reply_only_where_r_replies() {
+    let mut n = nav().with_phone(true);
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    let foot = crate::nav_view::mode_line(&n, 80).text(80);
+    assert!(!foot.contains("r reply"), "a permission card: {foot}");
+    on_agent(&mut n, VOL, VOL_AGENT);
+    let foot = crate::nav_view::mode_line(&n, 80).text(80);
+    assert!(foot.contains("r reply"), "a question: {foot}");
 }

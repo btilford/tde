@@ -1142,9 +1142,17 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
             vec![Span::styled(format!("{f} "), style)]
         })
         .unwrap_or_default();
+    // The message gives way before the badge does: the mode is never cut.
+    let right = if right.is_empty() {
+        right
+    } else {
+        fit(right, iw.saturating_sub(width(&out) + 1))
+    };
     // Hints that do not fit go from the middle: the first ones say how to move,
-    // the last ones how to get help and out, and a hint is never cut mid-word.
-    let room = iw.saturating_sub(width(&out) + width(&right) + usize::from(!right.is_empty()));
+    // the last ones how to get help and out, and a hint is never cut mid-word. A
+    // gap of three keeps the last hint apart from the message.
+    let room =
+        iw.saturating_sub(width(&out) + width(&right) + if right.is_empty() { 0 } else { 3 });
     let hint_width = |p: &[(String, &str)]| {
         p.iter()
             .map(|(k, w)| 2 + k.width() + 1 + w.width())
@@ -1486,18 +1494,35 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
         }
         p.lines.extend(card_lines(c, look, w, false));
     }
-    if !compact {
+    // A blank row between the card and the screen, at every size.
+    if !compact || card.is_some() {
         p.lines.push(Vec::new());
     }
-    // The card shows the choices: the screen's own choice lines would read as a
-    // second card, so they are left out while it does.
-    let drop_choices = card.as_ref().is_some_and(CardShown::has_choices);
-    let keep = |l: &&Vec<Span<'static>>| {
-        !drop_choices || {
+    // The screen's own choice lines would read as a second card: while a card
+    // shows, in any state, they are left out, and blank rows do not pile up.
+    let drop_choices = card.is_some();
+    let screen_of = |lines: &[Vec<Span<'static>>]| -> Vec<Vec<Span<'static>>> {
+        let mut out: Vec<Vec<Span<'static>>> = Vec::new();
+        for l in lines {
             let text: String = l.iter().map(|s| s.content.as_ref()).collect();
-            !crate::card::is_choice_line(&text)
+            if drop_choices && crate::card::is_choice_line(&text) {
+                continue;
+            }
+            let blank = text.trim().is_empty();
+            if drop_choices
+                && blank
+                && out.last().is_some_and(|p: &Vec<Span<'static>>| {
+                    p.iter().all(|s| s.content.trim().is_empty())
+                })
+            {
+                continue;
+            }
+            out.push(l.clone());
         }
+        out
     };
+    // Under a card, a tail too short to read (under two rows) is left out.
+    let tail_room = |room: usize| if card.is_some() && room < 2 { 0 } else { room };
     let Some(want) = want else {
         let why = if e.cached() {
             format!("{} is down: nothing live to show.", e.host)
@@ -1530,9 +1555,14 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
             // The last good screen: the latest read failed or took too long.
             p.lines[0].push(Span::styled(" · stale", look.muted()));
             if let Shown::Lines(lines) = shown {
-                let lines: Vec<_> = lines.iter().filter(keep).collect();
+                let lines = screen_of(lines);
+                let room = tail_room(room);
                 let skip = lines.len().saturating_sub(room);
-                p.lines.extend(lines.into_iter().skip(skip).cloned());
+                p.lines.extend(
+                    lines.into_iter().skip(skip).skip_while(|l| {
+                        drop_choices && l.iter().all(|s| s.content.trim().is_empty())
+                    }),
+                );
             }
         }
         Some(Preview::Ready(Shown::Lines(lines))) => {
@@ -1541,9 +1571,15 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
             }
             // The bottom of a screen is where the prompt and the latest output are:
             // when room is short, the top goes.
-            let lines: Vec<_> = lines.iter().filter(keep).collect();
+            let lines = screen_of(lines);
+            let room = tail_room(room);
             let skip = lines.len().saturating_sub(room);
-            p.lines.extend(lines.into_iter().skip(skip).cloned());
+            p.lines.extend(
+                lines
+                    .into_iter()
+                    .skip(skip)
+                    .skip_while(|l| drop_choices && l.iter().all(|s| s.content.trim().is_empty())),
+            );
         }
         Some(Preview::Ready(Shown::Project(preview))) => {
             if let Some(v) = &preview.vcs {
@@ -1575,7 +1611,7 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
 }
 
 /// A blocked agent's card (story tde-blocked-card), `w` columns wide: the question
-/// (on two rows when it is long, so a command is not cut), its choices, then the
+/// (a permission's command wraps and is never cut silently), its choices, then the
 /// hint ([`crate::card::hint`]). A choice waiting for its second press keeps its
 /// label and says so in its place, `2 Always · press again`. A question a fresh read
 /// found new is marked `new`. On the phone the choices are padded buttons with a
@@ -1603,7 +1639,8 @@ pub(crate) fn card_lines(
     }
     let room = w.saturating_sub(width(&lead)).max(8);
     let mut out = Vec::new();
-    for (i, l) in crate::nav::wrap(&c.card.question, room, 2)
+    let approval = c.card.kind == crate::card::CardKind::Approval;
+    for (i, l) in crate::nav::question_rows(&c.card.question, room, approval)
         .into_iter()
         .enumerate()
     {
@@ -1615,7 +1652,7 @@ pub(crate) fn card_lines(
         row.push(Span::styled(l, bold));
         out.push(fit(row, w));
     }
-    let live = matches!(c.status, CardStatus::Open | CardStatus::Checking);
+    let live = matches!(c.status, CardStatus::Open | CardStatus::Checking(_));
     if c.has_choices() && live {
         let shown: Vec<Span<'static>> = c
             .card
@@ -1653,16 +1690,21 @@ pub(crate) fn card_lines(
         if width(&row) <= w {
             out.push(row);
         } else {
-            // Too wide for one row: one per row, as the agent's own menu has them.
+            // Too wide for one row: one per row, as the agent's own menu has them,
+            // padded to one width.
+            let widest = shown.iter().map(|s| s.content.width()).max().unwrap_or(0);
             for s in shown {
-                out.push(fit(vec![Span::raw("  "), s], w));
+                let pad = widest.saturating_sub(s.content.width());
+                let padded = Span::styled(format!("{}{}", s.content, " ".repeat(pad)), s.style);
+                out.push(fit(vec![Span::raw("  "), padded], w));
             }
         }
         if phone {
             out.push(Vec::new());
         }
     }
-    let style = if c.status == CardStatus::Checking || c.armed.is_some() {
+    // Waiting is not an error: only the armed choice's hint is accented.
+    let style = if c.armed.is_some() {
         look.accent()
     } else {
         look.muted()

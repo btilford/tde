@@ -691,6 +691,34 @@ mod tests {
         MuxBridge::new(Box::new(tmux), &items(), "/path/to/here")
     }
 
+    #[test]
+    fn a_card_answers_only_where_the_multiplexer_can_type_into_its_pane() {
+        // What the portal's and the nav's cards ask the bridge: tmux and Rex type a
+        // key and a reply; zellij does neither yet, so its cards say "answer in the
+        // pane" and "reply not supported yet".
+        let host = || HostId::new("host-a");
+        let of = |kind| {
+            MuxBridge::new(
+                crate::mux::local(
+                    kind,
+                    FixtureRunner::new(),
+                    host(),
+                    Profile::Personal,
+                    Env::default(),
+                ),
+                &items(),
+                "/path/to/here",
+            )
+        };
+        for kind in [tde_core::MuxKind::Tmux, tde_core::MuxKind::Rex] {
+            let b = of(kind);
+            assert!(b.types_keys() && b.sends(), "{kind:?}");
+        }
+        let z = of(tde_core::MuxKind::Zellij);
+        assert!(!z.types_keys(), "zellij types no key");
+        assert!(!z.sends(), "zellij takes no reply");
+    }
+
     fn t(id: &str, name: &str, path: Option<&str>) -> Target {
         Target {
             id: ItemId::new(id),

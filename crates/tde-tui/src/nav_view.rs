@@ -91,12 +91,17 @@ pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
         (Some(Input::Filter(_)), _) => vec!["esc cancel".into(), "⏎ keep".into()],
         (Some(Input::Command(_)), _) => vec!["esc cancel".into(), "⏎ run".into()],
         (None, Some(_)) => vec!["esc close".into()],
-        (None, None) if nav.phone() => vec![
-            format!("{} lens", k(NavAction::Lens)),
-            format!("{} jump", k(NavAction::Jump)),
-            format!("{} reply", k(NavAction::Reply)),
-            "tap".into(),
-        ],
+        // `r reply` only where `r` would reply: never on a permission card.
+        (None, None) if nav.phone() => [
+            Some(format!("{} lens", k(NavAction::Lens))),
+            Some(format!("{} jump", k(NavAction::Jump))),
+            nav.cursor_replies()
+                .then(|| format!("{} reply", k(NavAction::Reply))),
+            Some("tap".into()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         (None, None) if nav.dense() => vec![format!("{} full", k(NavAction::Toggle))],
         (None, None) => vec![format!("{} keys", k(NavAction::Help))],
     };

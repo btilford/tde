@@ -197,9 +197,12 @@ These keys come before the keymap on a blocked row: a binding of your own on `r`
 a digit applies on every other row.
 
 A choice that is anything but a plain yes or no (`Always`, for the session, for the
-project, all edits) takes a second press of the same digit, at least a quarter of a
-second later, so a held key never confirms. It shows in place as
-`2 Always · press again`. A new question disarms it. Right before sending, tde reads
+project, all edits) takes a second press of the same digit, after the key has been
+quiet for three quarters of a second: a press within that of the last one is a repeat,
+starts the wait again and never confirms, so a held key never sends. It shows in place
+as `2 Always · press again`, and waits ten seconds. A new question disarms it. When the
+agent's screen could not be read, the card says to answer in the pane: it takes neither
+a digit nor a reply until a read says whether it shows a menu. Right before sending, tde reads
 the agent's state again from the status log, past every cache, and sends nothing
 unless it is still blocked on the same message, asked at the same time. The card then
 shows what it asks now, marked `new`. A paste is never read as keys. Digits and

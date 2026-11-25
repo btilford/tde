@@ -337,8 +337,9 @@ pub enum Press {
     NoSuch,
     /// It lasts (or was clicked): press it again to send.
     Armed(Choice),
-    /// The second press came too soon after the first: a held or repeated key, not
-    /// a second thought. Still armed.
+    /// The same digit again within [`REPEAT`] of the last press of it: a held key's
+    /// auto-repeat or a bounce, not a second thought. Still armed, and the window
+    /// starts again.
     TooSoon(Choice),
     /// Send this.
     Send(Choice),
@@ -357,9 +358,13 @@ pub fn press_again(choice: &Choice) -> String {
 /// How long after a send digits are not taken as answers.
 const QUIET: Duration = Duration::from_millis(500);
 
-/// The least time between the two presses of a choice that lasts: a held key's
-/// repeat, or a bounce, never confirms.
-pub const SECOND_PRESS: Duration = Duration::from_millis(250);
+/// The quiet a choice that lasts needs before its second press: a press of the same
+/// digit within this of the last one is a repeat (a held key repeats every ~30 ms
+/// after ~500-660 ms), restarts the window and never confirms.
+pub const REPEAT: Duration = Duration::from_millis(750);
+
+/// How long an armed choice waits for its second press; past it a press arms again.
+pub const ARMED_FOR: Duration = Duration::from_secs(10);
 
 /// Why `r` may not reply on a card, if it may not.
 pub fn no_reply(c: &Card, read: bool) -> Option<&'static str> {
@@ -374,7 +379,7 @@ pub fn no_reply(c: &Card, read: bool) -> Option<&'static str> {
 }
 
 /// The armed choice: which agent, the message it was armed on, the digit, the
-/// choices then, and when.
+/// choices then, when it was armed and when its digit was last pressed.
 #[derive(Debug, Clone)]
 struct Armed {
     agent: ItemId,
@@ -382,6 +387,7 @@ struct Armed {
     key: char,
     choices: Vec<Choice>,
     at: Instant,
+    last: Instant,
 }
 
 /// The answers state both surfaces share: the choices read for each agent, keyed by
@@ -465,7 +471,8 @@ impl Answers {
 
     /// The digit `d` on `agent`'s card while it is blocked on `message`. A choice that
     /// lasts, and any choice by click, takes the same digit twice, on the same
-    /// message and the same choices, at least [`SECOND_PRESS`] apart.
+    /// message and the same choices, after [`REPEAT`] of quiet and within
+    /// [`ARMED_FOR`] of the first. A held key never confirms.
     pub fn press(
         &mut self,
         agent: &ItemId,
@@ -500,19 +507,26 @@ impl Answers {
                 && a.choices == c.choices
         });
         if choice.persists || clicked {
+            let now = Instant::now();
             match armed {
-                None => {
+                Some(a) if a.last.elapsed() < REPEAT => {
+                    if let Some(a) = self.armed.as_mut() {
+                        a.last = now;
+                    }
+                    return Press::TooSoon(choice);
+                }
+                Some(a) if a.at.elapsed() <= ARMED_FOR => {}
+                _ => {
                     self.armed = Some(Armed {
                         agent: agent.clone(),
                         message: message.map(str::to_owned),
                         key: d,
                         choices: c.choices.clone(),
-                        at: Instant::now(),
+                        at: now,
+                        last: now,
                     });
                     return Press::Armed(choice);
                 }
-                Some(a) if a.at.elapsed() < SECOND_PRESS => return Press::TooSoon(choice),
-                Some(_) => {}
             }
         }
         self.armed = None;
@@ -527,8 +541,11 @@ pub enum Phase {
     Open,
     /// Its screen is being read: the choices, or whether it shows a menu.
     Reading,
-    /// An answer is out for its fresh read.
-    Checking,
+    /// Its screen could not be read (it failed or timed out): whether it shows a
+    /// menu is unknown, so it takes neither a digit nor a reply here.
+    Unread,
+    /// An answer is out for its fresh read: what it sends, `1 Yes` or `reply`.
+    Checking(String),
     /// Answered from here: what was sent.
     Answered(String),
     /// A fresh read said it is no longer blocked.
@@ -570,7 +587,10 @@ pub fn hint(h: &HintFor<'_>) -> Vec<String> {
         return vec!["replying below".to_owned()];
     }
     match h.phase {
-        Phase::Checking => return vec!["checking…".to_owned(), "esc cancel".to_owned()],
+        Phase::Checking(what) => {
+            return vec![format!("checking {what}…"), "esc cancel".to_owned()];
+        }
+        Phase::Unread => return vec!["answer in the pane".to_owned(), jump],
         Phase::Answered(a) => return vec![format!("✓ sent {a}"), jump],
         Phase::Gone => return vec!["no longer blocked".to_owned(), jump],
         Phase::Reading => return vec!["⋯ reading its screen".to_owned(), jump],

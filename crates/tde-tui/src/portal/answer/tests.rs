@@ -9,7 +9,7 @@ use tde_adapters::{Adapter, Fake};
 use tde_core::{Graph, Profile, ProfileFilter};
 
 use super::*;
-use crate::card::{Choice, Reach, SECOND_PRESS};
+use crate::card::{Choice, REPEAT, Reach};
 use crate::entry::Entries;
 use crate::preview::SamplePreviews;
 
@@ -119,7 +119,7 @@ fn flash(p: &Portal) -> String {
 }
 
 fn gap() {
-    std::thread::sleep(SECOND_PRESS + Duration::from_millis(30));
+    std::thread::sleep(REPEAT + Duration::from_millis(30));
 }
 
 #[test]
@@ -233,15 +233,144 @@ fn r_on_a_permission_card_opens_nothing_and_sends_nothing() {
     assert_eq!(fresh.asked(), 0);
 }
 
+/// Screens for the card's tests: by what `mode` says, a slow read, a failed one,
+/// or vol's question, then a numbered menu once `menu` is set.
+#[derive(Debug)]
+struct Screens {
+    mode: &'static str,
+    menu: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl crate::preview::Previews for Screens {
+    fn project(&self, _: &str) -> tde_core::ProjectPreview {
+        tde_core::ProjectPreview::default()
+    }
+    fn screen(&self, _: &ItemId) -> Result<String, String> {
+        match self.mode {
+            "slow" => {
+                std::thread::sleep(Duration::from_secs(2));
+                Ok(String::new())
+            }
+            "fail" => Err("pane gone".to_owned()),
+            _ if self.menu.load(std::sync::atomic::Ordering::SeqCst) => {
+                Ok("Which ADR number for this?\n  1. 11\n  2. 12\n".to_owned())
+            }
+            _ => Ok("Which ADR number for this?\n> ".to_owned()),
+        }
+    }
+}
+
+/// vol (a question) over screens read through `screens`.
+fn vol_over(
+    fresh: &Fresh,
+    mode: &'static str,
+    deadline: Duration,
+) -> (Portal, Arc<std::sync::atomic::AtomicBool>) {
+    let menu = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let g = Graph::build(Fake::nav().snapshot().expect("snapshot")).expect("graph");
+    let state = crate::preview::PreviewState::with(Screens {
+        mode,
+        menu: Arc::clone(&menu),
+    })
+    .with_deadline(deadline)
+    .with_ttl(Duration::from_millis(5));
+    let mut p = Portal::new(
+        Entries::build(&g.view(ProfileFilter::only(Profile::Personal))),
+        FAKE_NOW,
+    )
+    .with_preview_state(state)
+    .with_blocked_on(fresh.read());
+    for c in "vol".chars() {
+        p.handle(Key::Char(c));
+    }
+    p.handle(Key::Esc);
+    while p
+        .cursor_entry()
+        .is_some_and(|e| e.name != "vol" || e.row != RowKind::Session)
+    {
+        p.handle(Key::Char('j'));
+    }
+    (p, menu)
+}
+
+/// The card once it leaves `Reading`.
+fn settled_card(p: &mut Portal) -> CardShown {
+    for _ in 0..400 {
+        p.preview_tick();
+        if let Some(c) = p.card_shown()
+            && c.status != CardStatus::Reading
+        {
+            return c;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("never settled: {:?}", p.card_shown());
+}
+
 #[test]
 fn r_before_the_screen_is_read_opens_nothing() {
     let fresh = Fresh::blocked_on("clarify: Which ADR number for this?");
-    let mut p = on_vol(&fresh);
+    let (mut p, _) = vol_over(&fresh, "slow", Duration::from_secs(5));
     // When in doubt, no free text: it may be a menu.
-    if p.card_shown().map(|c| c.status) == Some(CardStatus::Reading) {
+    assert_eq!(p.card_shown().map(|c| c.status), Some(CardStatus::Reading));
+    p.handle(Key::Char('r'));
+    assert!(p.overlay().is_none());
+    assert!(flash(&p).starts_with("still reading"), "{}", flash(&p));
+}
+
+#[test]
+fn a_screen_that_did_not_read_is_unknown_never_no_menu() {
+    // Failed, and timed out: neither says there is no menu.
+    for (mode, deadline) in [
+        ("fail", Duration::from_secs(5)),
+        ("slow", Duration::from_millis(40)),
+    ] {
+        let fresh = Fresh::blocked_on("clarify: Which ADR number for this?");
+        let (mut p, _) = vol_over(&fresh, mode, deadline);
+        let c = settled_card(&mut p);
+        assert_eq!(c.status, CardStatus::Unread, "{mode}");
+        assert_eq!(c.hint, ["answer in the pane", "⏎ jump"], "{mode}");
         p.handle(Key::Char('r'));
-        assert!(p.overlay().is_none());
-        assert!(flash(&p).starts_with("still reading"), "{}", flash(&p));
+        assert!(p.overlay().is_none(), "{mode}: no reply");
+        p.handle(Key::Char('1'));
+        assert!(!p.checking(), "{mode}: no digit");
+        assert_eq!(fresh.asked(), 0);
+    }
+}
+
+#[test]
+fn a_menu_that_shows_up_while_the_reply_is_typed_takes_no_reply() {
+    let fresh = Fresh::blocked_on("clarify: Which ADR number for this?");
+    let (mut p, menu) = vol_over(&fresh, "menu", Duration::from_secs(5));
+    assert_eq!(settled_card(&mut p).hint, ["r reply", "⏎ jump"]);
+    p.handle(Key::Char('r'));
+    for c in "looks fine".chars() {
+        p.handle(Key::Char(c));
+    }
+    // The agent's screen turns into a numbered menu meanwhile.
+    menu.store(true, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..400 {
+        p.preview_tick();
+        if p.card_shown().is_some_and(|c| c.has_choices()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    p.handle(Key::Enter);
+    assert!(!p.checking(), "nothing sent");
+    assert_eq!(fresh.asked(), 0);
+    assert_eq!(
+        flash(&p),
+        "nothing sent · answer with a digit, or in the pane"
+    );
+    // The line stays, to copy or to drop with esc.
+    match p.overlay() {
+        Some(Overlay::Prompt {
+            kind: PromptKind::Reply,
+            text,
+            ..
+        }) => assert_eq!(text, "looks fine"),
+        other => panic!("{other:?}"),
     }
 }
 

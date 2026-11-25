@@ -789,11 +789,11 @@ impl NavDriver {
             }
         }
         for (agent, pane) in choices {
-            if let Some(text) = self.screen(&pane, true) {
-                let found = text
-                    .map(|t| crate::nav::parse_choices(&t))
-                    .unwrap_or_default();
-                self.nav.set_choices(&agent, found);
+            match self.screen(&pane, true) {
+                Some(Some(t)) => self.nav.set_choices(&agent, crate::nav::parse_choices(&t)),
+                // Failed or timed out: unknown, never "no menu".
+                Some(None) => self.nav.set_unread(&agent),
+                None => {}
             }
         }
     }
@@ -814,7 +814,8 @@ impl NavDriver {
             st.get(&want)
         };
         match got {
-            Some(Preview::Stale(_)) if fresh => None,
+            // The read since the last change failed: not read, and unknown.
+            Some(Preview::Stale(_)) if fresh => Some(None),
             Some(Preview::Ready(Shown::Lines(l)) | Preview::Stale(Shown::Lines(l))) => Some(Some(
                 l.iter()
                     .map(|spans| spans.iter().map(|s| s.content.as_ref()).collect())
@@ -1635,6 +1636,49 @@ mod tests {
                 t.elapsed() < Duration::from_secs(5),
                 "lines {lines}, choices {choices}"
             );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Screens that never read.
+    #[derive(Debug)]
+    struct Gone;
+
+    impl crate::preview::Previews for Gone {
+        fn project(&self, _: &str) -> tde_core::ProjectPreview {
+            tde_core::ProjectPreview::default()
+        }
+        fn screen(&self, _: &ItemId) -> Result<String, String> {
+            Err("pane gone".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_screen_that_does_not_read_leaves_the_card_unknown_not_empty() {
+        use crate::nav::Nav;
+        let mut d = NavDriver::new(
+            Nav::new(tde_core::Lenses::default(), "host-project", 0),
+            std::sync::Arc::new(Sample),
+            || crate::preview::PreviewState::with(Gone),
+            true,
+        );
+        let vol = ItemId::new("agent:host-a:%10");
+        let t = Instant::now();
+        loop {
+            d.pump();
+            let agent = d
+                .nav()
+                .model()
+                .groups
+                .iter()
+                .flat_map(|g| &g.blocks)
+                .flat_map(|b| &b.agents)
+                .find(|a| a.id == vol)
+                .cloned();
+            if agent.as_ref().is_some_and(|a| d.nav().unread(a)) {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "never marked unread");
             std::thread::sleep(Duration::from_millis(20));
         }
     }

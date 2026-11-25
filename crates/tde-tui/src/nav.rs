@@ -1020,6 +1020,9 @@ pub struct Nav {
     /// The choices read for each (agent, message), the one waiting for its second
     /// press, and the quiet spell after a send ([`crate::card`]).
     answers: Answers,
+    /// The agents whose screen could not be read for what they ask now: unknown,
+    /// never "no menu", so neither a digit nor a reply.
+    unread: HashSet<ItemId>,
     reach: Reach,
     loading: bool,
     /// The rows on screen and what a click on each hits: `(y, x0, x1, hit)`.
@@ -1054,6 +1057,7 @@ impl Nav {
             keys: NavKeys::default(),
             last: HashMap::new(),
             answers: Answers::default(),
+            unread: HashSet::new(),
             reach: Reach::default(),
             loading: true,
             hits: Vec::new(),
@@ -1504,10 +1508,8 @@ impl Nav {
         }
         // A line and Enter into a numbered menu would pick an answer: a blocked
         // agent takes a reply only on a question whose screen shows no menu.
-        if agent.state == Some(State::Blocked)
-            && let Some(why) = crate::card::no_reply(&self.card_of(agent), self.choices_read(agent))
-        {
-            self.status = Some(why.to_owned());
+        if let Some(why) = self.reply_refused(agent) {
+            self.status = Some(why);
             return;
         }
         // A reply to a blocked agent answers what it asks now: it goes out only
@@ -1645,8 +1647,56 @@ impl Nav {
             }
         });
         if let Some(m) = message {
+            self.unread.remove(agent);
             self.answers.set_choices(agent, m, choices);
         }
+    }
+
+    /// `agent`'s screen could not be read (it failed or timed out). Unless it was
+    /// read for this message already, whether it shows a menu stays unknown: the
+    /// card says to answer in the pane, and takes neither a digit nor a reply.
+    pub fn set_unread(&mut self, agent: &ItemId) {
+        if let Some(a) = self.agent_by_id(agent)
+            && !self.choices_read(&a)
+        {
+            self.unread.insert(agent.clone());
+        }
+    }
+
+    /// Whether `agent`'s screen could not be read for what it asks now.
+    pub fn unread(&self, agent: &Agent) -> bool {
+        !self.choices_read(agent) && self.unread.contains(&agent.id)
+    }
+
+    fn agent_by_id(&self, id: &ItemId) -> Option<Agent> {
+        let mut found = None;
+        visit(&self.model.groups, &mut |b| {
+            if found.is_none() {
+                found = b.agents.iter().find(|a| &a.id == id).cloned();
+            }
+        });
+        found
+    }
+
+    /// Whether `r` would open a reply on the cursor's row now: never on a permission
+    /// card or a screen not read, so no hint offers it there.
+    pub fn cursor_replies(&self) -> bool {
+        self.reach.reply
+            && self.agent_at_cursor().is_some_and(|(b, a)| {
+                !b.cached() && a.pane.is_some() && self.reply_refused(a).is_none()
+            })
+    }
+
+    /// Why a blocked agent takes no reply now, if it does not: a menu, a secret, a
+    /// screen not read yet or not readable.
+    fn reply_refused(&self, agent: &Agent) -> Option<String> {
+        if agent.state != Some(State::Blocked) {
+            return None;
+        }
+        if self.unread(agent) {
+            return Some("its screen did not read: answer in the pane".to_owned());
+        }
+        crate::card::no_reply(&self.card_of(agent), self.choices_read(agent)).map(str::to_owned)
     }
 
     /// An answer went out to `agent`: its choices are read again before the next.
@@ -1721,6 +1771,24 @@ impl Nav {
                 Key::Esc => self.status = Some("reply cancelled: nothing sent".to_owned()),
                 Key::Enter if text.trim().is_empty() => {
                     self.status = Some("empty reply: nothing sent".to_owned());
+                }
+                // The screen was read again as the line was typed: a menu that
+                // showed up meanwhile takes no reply. Nothing is sent; the line stays.
+                Key::Enter
+                    if guard.is_some()
+                        && let Some(why) = self
+                            .agent_by_id(&agent)
+                            .map_or(Some("it is gone".to_owned()), |a| self.reply_refused(&a)) =>
+                {
+                    self.status = Some(format!("nothing sent · {why}"));
+                    self.input = Some(Input::Reply {
+                        guard,
+                        agent,
+                        program,
+                        session,
+                        target,
+                        text,
+                    });
                 }
                 Key::Enter => {
                     let what = target.name.clone();
@@ -2079,6 +2147,47 @@ pub(crate) fn wrap(text: &str, w: usize, max: usize) -> Vec<String> {
     lines.into_iter().map(|l| cut(&l, w)).collect()
 }
 
+/// The most rows a permission card's question takes before it says to read the rest
+/// in the pane.
+const QUESTION_ROWS: usize = 6;
+
+/// A card's question in rows of `w`. A question takes two rows, cut after. A
+/// permission's command is never cut silently: it wraps, a word longer than a row is
+/// broken, and past [`QUESTION_ROWS`] the last row says `… ⏎ jump to read`.
+pub(crate) fn question_rows(q: &str, w: usize, approval: bool) -> Vec<String> {
+    if !approval {
+        return wrap(q, w, 2);
+    }
+    let w = w.max(8);
+    let mut words: Vec<String> = Vec::new();
+    for word in q.split_whitespace() {
+        let mut rest = word;
+        while rest.width() > w {
+            let mut cut_at = 0;
+            let mut used = 0;
+            for (i, c) in rest.char_indices() {
+                let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+                if used + cw > w {
+                    break;
+                }
+                used += cw;
+                cut_at = i + c.len_utf8();
+            }
+            words.push(rest[..cut_at].to_owned());
+            rest = &rest[cut_at..];
+        }
+        if !rest.is_empty() {
+            words.push(rest.to_owned());
+        }
+    }
+    let mut lines = wrap(&words.join(" "), w, usize::MAX);
+    if lines.len() > QUESTION_ROWS {
+        lines.truncate(QUESTION_ROWS - 1);
+        lines.push("… ⏎ jump to read".to_owned());
+    }
+    lines
+}
+
 /// The body lines of `nav` at `w` columns: headers, blocks, cards, last lines.
 /// Pure: what shows, folds and how each line is cut, for the view and the tests.
 pub fn layout(nav: &Nav, g: IconSet, w: usize) -> Vec<NavLine> {
@@ -2427,7 +2536,9 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
             return;
         }
         let c = nav.card_of(a);
-        let phase = if c.kind != CardKind::Secret && !nav.choices_read(a) {
+        let phase = if c.kind != CardKind::Secret && nav.unread(a) {
+            crate::card::Phase::Unread
+        } else if c.kind != CardKind::Secret && !nav.choices_read(a) {
             crate::card::Phase::Reading
         } else {
             crate::card::Phase::Open
@@ -2460,7 +2571,7 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
                 ..NavLine::default()
             });
         } else {
-            for l in wrap(&q, inner, 2) {
+            for l in question_rows(&q, inner, c.kind == CardKind::Approval) {
                 out.push(sub(l, Tone::Plain));
             }
             if c.choices.is_empty() {
