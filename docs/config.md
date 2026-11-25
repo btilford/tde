@@ -45,7 +45,16 @@ through a temp file and a rename.
 - **A symlink** (a stow package, decision 44) is written through, so the link stays a
   link. `init` says where it points and asks first. With no terminal it refuses unless
   `--yes`, and `tde config example` prints the YAML to put in the target by hand. A link
-  to nothing is an error. The backup goes beside the link, not into the dotfiles.
+  to nothing is an error for `init` (and a warning for `tde setup`, which then exits 0 so
+  `mise run install` goes on). The backup goes beside the link, not into the dotfiles.
+- **A symlinked config folder** (stow folds `~/.config/tde` into one link when nothing
+  conflicts) counts the same: `init` says where it resolves, asks, and with no terminal
+  refuses unless `--yes`. `tde setup` on a first install there asks too, and with no
+  terminal leaves the config unwritten (exit 0) and says so. Here the backup is written to
+  `$TDE_STATE_DIR/config-backups/` (default `~/.local/state/tde/config-backups/`), so it
+  never lands in the linked tree.
+- **`tde setup --home DIR`** (no agent) uses `DIR/.config/tde/config.yaml`, ahead of
+  `--config` and `TDE_CONFIG`.
 - **`config.d/`** is never read, written or deleted by `init`.
 
 The modeline at the top of the example points at the schema URL in

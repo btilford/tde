@@ -38,18 +38,24 @@ impl Config {
     /// The result is checked to load to the same config as `text`.
     pub fn example_preserving(text: &str, path: &Path) -> Result<String, ConfigError> {
         let parsed = Config::parse(text, path)?;
-        let user: Value = if text
-            .lines()
-            .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
-        {
-            Value::Object(Map::new())
-        } else {
-            serde_saphyr::from_str_with_options(text, strict_options()).map_err(|e| {
-                ConfigError::Merge {
-                    message: format!("{}: cannot re-read: {e}", path.display()),
-                }
-            })?
-        };
+        // Which keys the file sets comes from the text; what they are set to comes from
+        // the typed config. A number-looking plain scalar such as `1.10` is a string
+        // to the types and a number to an untyped reader, so values never come from
+        // the text.
+        let user =
+            if text
+                .lines()
+                .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
+            {
+                Value::Object(Map::new())
+            } else {
+                let keys: Keys = serde_saphyr::from_str_with_options(text, strict_options())
+                    .map_err(|e| ConfigError::Merge {
+                        message: format!("{}: cannot re-read: {e}", path.display()),
+                    })?;
+                let typed = serde_json::to_value(&parsed).unwrap_or(Value::Null);
+                prune(&typed, &keys)
+            };
         let out = render(Some(&user));
         match Config::parse(&out, path) {
             Ok(back) if back == parsed => Ok(out),
@@ -65,6 +71,71 @@ impl Config {
                 ),
             }),
         }
+    }
+}
+
+/// The keys a YAML text sets, at every depth, and nothing of their values.
+struct Keys(Option<std::collections::BTreeMap<String, Keys>>);
+
+impl<'de> serde::Deserialize<'de> for Keys {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Keys;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any YAML value")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Keys, A::Error> {
+                let mut m = std::collections::BTreeMap::new();
+                while let Some((k, v)) = a.next_entry::<String, Keys>()? {
+                    m.insert(k, v);
+                }
+                Ok(Keys(Some(m)))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Keys, A::Error> {
+                while a.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Keys(None))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Keys, E> {
+                Ok(Keys(None))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Keys, E> {
+                Ok(Keys(None))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Keys, E> {
+                Ok(Keys(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Keys, E> {
+                Ok(Keys(None))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Keys, E> {
+                Ok(Keys(None))
+            }
+            fn visit_unit<E>(self) -> Result<Keys, E> {
+                Ok(Keys(None))
+            }
+            fn visit_none<E>(self) -> Result<Keys, E> {
+                Ok(Keys(None))
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(self, d: D2) -> Result<Keys, D2::Error> {
+                <Keys as serde::Deserialize>::deserialize(d)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// `typed` cut down to the keys the file sets: a mapping the file has is cut key by
+/// key, anything else is taken whole. A key `typed` does not serialize is left out.
+fn prune(typed: &Value, keys: &Keys) -> Value {
+    match (typed, &keys.0) {
+        (Value::Object(t), Some(set)) => Value::Object(
+            set.iter()
+                .filter_map(|(k, sub)| Some((k.clone(), prune(t.get(k)?, sub))))
+                .collect(),
+        ),
+        _ => typed.clone(),
     }
 }
 
@@ -236,7 +307,7 @@ impl<'a> Writer<'a> {
             }
             Value::Array(items) if items.iter().any(is_compound) => {
                 self.line(indent, off, &format!("{k}:"));
-                for l in block(v, indent) {
+                for l in block(v, indent + 2) {
                     self.line(0, off, &l);
                 }
             }
@@ -310,7 +381,12 @@ fn block(v: &Value, indent: usize) -> Vec<String> {
     let mut lines = Vec::new();
     match v {
         Value::Object(m) => {
-            for (k, child) in m {
+            // A named entry reads best with its `name` first.
+            let first = m.get_key_value("name");
+            for (k, child) in first
+                .into_iter()
+                .chain(m.iter().filter(|(k, _)| *k != "name"))
+            {
                 let k = key(k);
                 match child {
                     Value::Object(inner) if !inner.is_empty() => {
@@ -319,7 +395,7 @@ fn block(v: &Value, indent: usize) -> Vec<String> {
                     }
                     Value::Array(items) if items.iter().any(is_compound) => {
                         lines.push(format!("{pad}{k}:"));
-                        lines.extend(block(child, indent));
+                        lines.extend(block(child, indent + 2));
                     }
                     other => lines.push(format!("{pad}{k}: {}", inline(other))),
                 }
@@ -439,6 +515,32 @@ mod tests {
         let err = Config::example_preserving("icons: nerd\nicons: ascii\n", path())
             .expect_err("duplicate");
         assert!(err.to_string().contains(":2:1: "), "{err}");
+    }
+
+    #[test]
+    fn preserving_keeps_number_looking_strings_as_strings() {
+        for old in [
+            "worktree:\n  path: 1.10\n",
+            "projects:\n  ignore: [1e3, 0x10, 012, 1_000, -0, +1]\n",
+            "projects:\n  ignore:\n    - 1.10\n    - ok\n",
+        ] {
+            let out =
+                Config::example_preserving(old, path()).unwrap_or_else(|e| panic!("{old:?}: {e}"));
+            assert_eq!(
+                Config::parse(&out, path()).expect("loads"),
+                Config::parse(old, path()).expect("old loads"),
+                "{old:?}"
+            );
+        }
+        let out = Config::example_preserving("worktree:\n  path: 1.10\n", path()).expect("ok");
+        assert!(out.contains("path: \"1.10\""), "{out}");
+    }
+
+    #[test]
+    fn a_named_entry_writes_its_name_first() {
+        let old = "lenses:\n  - group_by: [host]\n    name: mine\n    key: m\n";
+        let out = Config::example_preserving(old, path()).expect("ok");
+        assert!(out.contains("  - name: \"mine\"\n"), "{out}");
     }
 
     #[test]

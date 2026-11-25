@@ -42,7 +42,8 @@ pub struct SetupArgs {
     /// Remove tde's hooks, and only tde's.
     #[arg(long, requires = "agent")]
     uninstall: bool,
-    /// The home directory whose configs to edit, instead of yours.
+    /// The home directory whose configs to edit, instead of yours. With no agent it
+    /// also places the config at `<DIR>/.config/tde/config.yaml`, ignoring `--config`.
     #[arg(long, value_name = "DIR")]
     home: Option<PathBuf>,
     /// The tde command the hooks run. Claude runs hooks in your shell, so `tde` on
@@ -60,10 +61,11 @@ pub fn run(args: &SetupArgs, config: Option<&Path>) -> Result<ExitCode> {
     };
     match args.agent {
         None => {
-            // `--home` is a scratch home, so its config lives under it too.
-            let path = match (config, &args.home) {
-                (Some(p), _) => p.to_owned(),
-                (None, Some(h)) => h.join(".config").join("tde").join("config.yaml"),
+            // `--home` names a scratch home and wins over `--config` and `TDE_CONFIG`:
+            // its config lives under it, so nothing outside it is touched.
+            let path = match (&args.home, config) {
+                (Some(h), _) => h.join(".config").join("tde").join("config.yaml"),
+                (None, Some(p)) => p.to_owned(),
                 (None, None) => tde_core::Config::default_path()?,
             };
             crate::config_init::first_install(&path)

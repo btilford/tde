@@ -64,38 +64,102 @@ pub fn run(args: &InitArgs, path: &Path) -> Result<ExitCode> {
 /// The first-install step of `tde setup`: write the example when there is no file, and
 /// say so and change nothing when there is one.
 pub fn first_install(path: &Path) -> Result<ExitCode> {
-    init(path, Existing::Skip, true, false)
+    init(path, Existing::Skip, false, false)
+}
+
+/// Where the config really lives when a link is in the way.
+struct Through {
+    /// What to tell the user, one line.
+    note: String,
+    /// Where the write lands.
+    write_to: PathBuf,
+    /// A symlinked folder holds the file (stow folds a whole directory when nothing
+    /// conflicts), so the backup must not be written beside it.
+    folded: bool,
+}
+
+/// The nearest symlinked ancestor of `path` and what it resolves to. Looks no higher
+/// than the home directory (a symlinked `/home` is not a stow link); outside home, at
+/// the parent only.
+fn folded_ancestor(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let home = dirs::home_dir().filter(|h| path.starts_with(h));
+    for (n, anc) in path.ancestors().skip(1).enumerate() {
+        if anc.as_os_str().is_empty() || home.as_deref() == Some(anc) {
+            break;
+        }
+        if home.is_none() && n > 0 {
+            break;
+        }
+        if fs::symlink_metadata(anc).is_ok_and(|m| m.file_type().is_symlink()) {
+            return fs::canonicalize(anc).ok().map(|r| (anc.to_owned(), r));
+        }
+    }
+    None
 }
 
 fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<ExitCode> {
-    let meta = fs::symlink_metadata(path);
-    let is_link = meta.as_ref().is_ok_and(|m| m.file_type().is_symlink());
-    let target = if is_link {
-        let t = link_target(path).with_context(|| format!("reading the link {}", shown(path)))?;
-        Some(t)
-    } else {
-        None
-    };
-    let write_to = target.as_deref().unwrap_or(path);
+    let lenient = existing == Existing::Skip;
+    let mut through: Option<Through> = None;
+    let mut real = path.to_owned();
+    if let Some((anc, resolved)) = folded_ancestor(path) {
+        real = resolved.join(path.strip_prefix(&anc).unwrap_or(path));
+        through = Some(Through {
+            note: format!(
+                "{} is a symlink to {}: {} is written at {}",
+                shown(&anc),
+                shown(&resolved),
+                shown(path),
+                shown(&real)
+            ),
+            write_to: real.clone(),
+            folded: true,
+        });
+    }
+    let is_link = fs::symlink_metadata(&real).is_ok_and(|m| m.file_type().is_symlink());
+    if is_link {
+        let t = link_target(&real).with_context(|| format!("reading the link {}", shown(path)))?;
+        through = Some(Through {
+            note: format!("{} is a symlink to {}", shown(path), shown(&t)),
+            write_to: t,
+            folded: through.is_some_and(|t| t.folded),
+        });
+    }
 
     let old = match fs::read_to_string(path) {
         Ok(t) => Some(t),
         Err(e) if e.kind() == io::ErrorKind::NotFound && !is_link => None,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let t = through.as_ref().map_or(path, |t| t.write_to.as_path());
             eprintln!(
                 "tde: {} is a symlink to {}, which does not exist (a stow package not \
                  installed?). Fix or remove the link, then run again, or print the YAML \
                  with `tde config example`.",
                 shown(path),
-                shown(write_to)
+                shown(t)
             );
-            return Ok(ExitCode::FAILURE);
+            // The first-install step must not abort `mise run install`.
+            return Ok(if lenient {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            });
         }
         Err(e) => return Err(e).with_context(|| format!("reading {}", shown(path))),
     };
 
     let Some(old) = old else {
-        return write_fresh(path, &Config::example(), dry_run);
+        let example = Config::example();
+        let Some(through) = &through else {
+            return write_fresh(path, &example, dry_run);
+        };
+        println!("{}", through.note);
+        if dry_run {
+            return write_fresh(&through.write_to, &example, true);
+        }
+        if let Some(stop) = ask(through, yes, lenient, "Create it there?") {
+            return Ok(stop);
+        }
+        return write_fresh(&through.write_to, &example, false);
     };
 
     match existing {
@@ -133,20 +197,21 @@ fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<Exi
         return Ok(ExitCode::SUCCESS);
     }
 
-    if let Some(t) = &target {
-        println!("{} is a symlink to {}", shown(path), shown(t));
+    if let Some(t) = &through {
+        println!("{}", t.note);
     }
     print!("{}", unified_diff(&old, &new, &shown(path)));
     if dry_run {
         println!("dry run: nothing written");
         return Ok(ExitCode::SUCCESS);
     }
-    if !yes {
-        let what = match &target {
-            Some(t) => format!("Write through the symlink to {}?", shown(t)),
-            None => format!("Overwrite {}?", shown(path)),
-        };
-        match confirm(&what) {
+    match &through {
+        Some(t) => {
+            if let Some(stop) = ask(t, yes, lenient, &format!("Write {}?", shown(&t.write_to))) {
+                return Ok(stop);
+            }
+        }
+        None if !yes => match confirm(&format!("Overwrite {}?", shown(path))) {
             Answer::Yes => {}
             Answer::No => {
                 println!("not written");
@@ -155,26 +220,61 @@ fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<Exi
             Answer::NoTerminal => {
                 eprintln!(
                     "tde: not a terminal, so there is nobody to ask. Pass --yes to write, or \
-                     --dry-run to only see the diff.{}",
-                    if target.is_some() {
-                        " To keep the link as it is, print the YAML with `tde config example`."
-                    } else {
-                        ""
-                    }
+                     --dry-run to only see the diff."
                 );
                 return Ok(ExitCode::FAILURE);
             }
-        }
+        },
+        None => {}
     }
 
+    let write_to = through.as_ref().map_or(path, |t| t.write_to.as_path());
     let ctx = || format!("writing {}", shown(write_to));
     let perms = fs::metadata(write_to).ok().map(|m| m.permissions());
-    let backup = backup_path(path);
+    let backup = if through.as_ref().is_some_and(|t| t.folded) {
+        // Beside the file would be inside the linked tree (a dotfiles repo).
+        let dir = tde_store::state_dir()?.join("config-backups");
+        fs::create_dir_all(&dir).with_context(ctx)?;
+        backup_path(&dir.join("config.yaml"))
+    } else {
+        backup_path(path)
+    };
     write_new(&backup, &old, perms.as_ref()).with_context(ctx)?;
     println!("saved the previous file as {}", shown(&backup));
     replace(write_to, &new, perms.as_ref()).with_context(ctx)?;
     println!("wrote {}", shown(write_to));
     Ok(ExitCode::SUCCESS)
+}
+
+/// Ask before writing through a link. `Some` is an early exit.
+fn ask(through: &Through, yes: bool, lenient: bool, question: &str) -> Option<ExitCode> {
+    if yes {
+        return None;
+    }
+    match confirm(question) {
+        Answer::Yes => None,
+        Answer::No => {
+            println!("not written");
+            Some(if lenient {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+        Answer::NoTerminal => {
+            eprintln!(
+                "tde: {} Not a terminal, so there is nobody to ask: nothing written. Pass \
+                 --yes to write through the link, or print the YAML with \
+                 `tde config example` and put it there yourself.",
+                through.note
+            );
+            Some(if lenient {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+    }
 }
 
 /// No file yet: create the folder and the file. Nothing is overwritten, so nothing is
@@ -197,8 +297,10 @@ fn write_fresh(path: &Path, text: &str, dry_run: bool) -> Result<ExitCode> {
 /// Write `text` to a temp file beside `path`, then rename it over `path`, so an
 /// interrupted write never leaves half a config. `perms` is the old file's mode.
 fn replace(path: &Path, text: &str, perms: Option<&fs::Permissions>) -> io::Result<()> {
-    let tmp = with_suffix(path, ".tde-tmp");
-    let _ = fs::remove_file(&tmp);
+    // Unique per process and call, so two inits at once cannot trip over each other.
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = with_suffix(path, &format!(".tde-tmp-{}-{n}", std::process::id()));
     write_new(&tmp, text, perms)?;
     fs::rename(&tmp, path).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);

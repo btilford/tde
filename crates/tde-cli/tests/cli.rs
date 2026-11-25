@@ -4296,6 +4296,156 @@ mod config_init {
         );
     }
 
+    /// A stow-folded config folder: `$HOME/.config/tde` is a link into a dotfiles tree.
+    /// Returns (home, the link, the dotfiles folder it points at, the state dir).
+    #[cfg(unix)]
+    fn folded(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        use std::os::unix::fs::symlink;
+        let home = scratch(name);
+        let dotfiles = home.join("dotfiles").join(".config").join("tde");
+        fs::create_dir_all(&dotfiles).expect("mkdir");
+        fs::create_dir_all(home.join(".config")).expect("mkdir");
+        let link = home.join(".config").join("tde");
+        symlink(&dotfiles, &link).expect("symlink");
+        (home.clone(), link, dotfiles, home.join("state"))
+    }
+
+    #[cfg(unix)]
+    fn run_home(home: &Path, state: &Path, args: &[&str]) -> Output {
+        bin()
+            .env("HOME", home)
+            .env("TDE_STATE_DIR", state)
+            .env(
+                "TDE_CONFIG",
+                home.join(".config").join("tde").join("config.yaml"),
+            )
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run tde")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folded_config_folder_follows_the_symlink_rule() {
+        let (home, link, dotfiles, state) = folded("init-folded");
+        let real = dotfiles.join("config.yaml");
+        fs::write(&real, "icons: ascii\n").expect("write");
+
+        // No terminal, no --yes: refuse, say where it resolves, offer the print.
+        let o = run_home(&home, &state, &["config", "init", "--preserve"]);
+        assert!(!o.status.success());
+        assert!(stdout(&o).contains("is a symlink to"), "{}", stdout(&o));
+        assert!(stderr(&o).contains("config example"), "{}", stderr(&o));
+        assert_eq!(fs::read_to_string(&real).expect("read"), "icons: ascii\n");
+
+        // --dry-run: diff, no write.
+        let o = run_home(&home, &state, &["config", "init", "--force", "--dry-run"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert_eq!(fs::read_to_string(&real).expect("read"), "icons: ascii\n");
+
+        // --yes writes through; the folder stays a link; the backup is NOT in the
+        // dotfiles tree.
+        let o = run_home(&home, &state, &["config", "init", "--force", "--yes"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("link")
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            fs::read_to_string(&real)
+                .expect("read")
+                .contains("# The multiplexer")
+        );
+        assert!(
+            backups(&dotfiles).is_empty(),
+            "no backup inside the linked tree"
+        );
+        assert_eq!(backups(&state.join("config-backups")).len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fresh_setup_does_not_write_into_a_folded_folder_without_asking() {
+        let (home, _link, dotfiles, state) = folded("init-folded-setup");
+        let o = run_home(&home, &state, &["setup"]);
+        assert!(
+            o.status.success(),
+            "setup must not abort an install: {}",
+            stderr(&o)
+        );
+        assert!(
+            !dotfiles.join("config.yaml").exists(),
+            "nothing written unasked"
+        );
+        assert!(stderr(&o).contains("config example"), "{}", stderr(&o));
+        // Plain init refuses the same way.
+        let o = run_home(&home, &state, &["config", "init"]);
+        assert!(!o.status.success());
+        assert!(!dotfiles.join("config.yaml").exists());
+        // --yes creates it there.
+        let o = run_home(&home, &state, &["config", "init", "--yes"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(dotfiles.join("config.yaml").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_warns_and_succeeds_on_a_dangling_config_link_while_init_refuses() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("init-setup-dangling");
+        let link = dir.join("config.yaml");
+        symlink(dir.join("missing").join("config.yaml"), &link).expect("symlink");
+        let o = setup(&dir, &[]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(stderr(&o).contains("does not exist"), "{}", stderr(&o));
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("link")
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!run(&link, &["init"]).status.success());
+    }
+
+    #[test]
+    fn setup_with_home_puts_the_config_under_that_home_not_under_tde_config() {
+        let dir = scratch("init-setup-home");
+        let home = dir.join("home");
+        let elsewhere = dir.join("elsewhere.yaml");
+        let o = bin()
+            .env("TDE_CONFIG", &elsewhere)
+            .args(["setup", "--home"])
+            .arg(&home)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run tde");
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(
+            home.join(".config")
+                .join("tde")
+                .join("config.yaml")
+                .exists()
+        );
+        assert!(!elsewhere.exists(), "TDE_CONFIG is not touched");
+    }
+
+    #[test]
+    fn preserve_keeps_number_looking_strings() {
+        let dir = scratch("init-numeric");
+        let path = dir.join("config.yaml");
+        fs::write(
+            &path,
+            "worktree:\n  path: 1.10\nprojects:\n  ignore: [1e3, 0x10]\n",
+        )
+        .expect("write");
+        let o = run(&path, &["init", "--preserve", "--yes"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(run(&path, &["check"]).status.success());
+    }
+
     fn setup(dir: &Path, args: &[&str]) -> Output {
         bin()
             .arg("--config")
