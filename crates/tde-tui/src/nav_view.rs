@@ -45,8 +45,9 @@ fn line(left: Vec<Seg>, right: Vec<Seg>) -> NavLine {
 
 /// The lens line: the lens, and `L` (full), `condensed`, or the count on the phone.
 pub fn lens_line(nav: &Nav) -> NavLine {
+    // The phone's count is in its footer: said once.
     let right = if nav.phone() {
-        need_you(nav, true)
+        Vec::new()
     } else if nav.dense() {
         vec![seg("condensed", Tone::Muted)]
     } else {
@@ -91,10 +92,10 @@ pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
         (Some(Input::Command(_)), _) => vec!["esc cancel".into(), "⏎ run".into()],
         (None, Some(_)) => vec!["esc close".into()],
         (None, None) if nav.phone() => vec![
-            "tap".into(),
+            format!("{} lens", k(NavAction::Lens)),
             format!("{} jump", k(NavAction::Jump)),
             format!("{} reply", k(NavAction::Reply)),
-            format!("{} lens", k(NavAction::Lens)),
+            "tap".into(),
         ],
         (None, None) if nav.dense() => vec![format!("{} full", k(NavAction::Toggle))],
         (None, None) => vec![format!("{} keys", k(NavAction::Help))],
@@ -117,6 +118,10 @@ pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
         }
     }
     if typing {
+        // The badge and the count never drop: the hints collapse first, to keys.
+        let keys = if hints.len() > 1 { "esc ⏎" } else { "esc" };
+        tries.insert(hints.len(), (true, vec![keys.to_owned()]));
+        tries.push((false, vec![keys.to_owned()]));
         tries.push((false, vec!["esc".to_owned()]));
         tries.push((false, Vec::new()));
     }
@@ -147,7 +152,17 @@ pub fn input_line(nav: &Nav, w: usize) -> Option<(NavLine, usize)> {
     let (prompt, text) = match nav.input()? {
         Input::Filter(f) => ("/ ".to_owned(), f.clone()),
         Input::Command(c) => (":".to_owned(), c.clone()),
-        Input::Reply { program, text, .. } => (format!("reply {program} › "), text.clone()),
+        Input::Reply {
+            program,
+            session,
+            text,
+            ..
+        } => (format!("reply {session}/{program} › "), text.clone()),
+    };
+    // A narrow pane keeps room to type: the prompt shortens to its agent.
+    let prompt = match nav.input()? {
+        Input::Reply { program, .. } if prompt.width() * 2 > w => format!("{program} › "),
+        _ => prompt,
     };
     // The end of the text stays in view: a long reply scrolls left.
     let room = w.saturating_sub(prompt.width() + 1);
@@ -193,11 +208,27 @@ pub fn picker_lines(nav: &Nav, w: usize) -> Vec<NavLine> {
         ),
         NavLine::default(),
     ];
+    let current = nav.lens().name.clone();
+    // The name as `lenses:` and `--lens` write it, then its path, for every row when
+    // every row fits; else the path alone (a config lens by its name), so the rows
+    // read alike. The lens shown now is marked apart from the cursor.
+    let full = |i: usize, l: &tde_core::Lens| {
+        let config = if nav.from_config(i) { " (config)" } else { "" };
+        format!("{}{config} · {}", l.name, lens_label(l))
+    };
+    let all_fit = nav
+        .lenses()
+        .iter()
+        .enumerate()
+        .all(|(i, l)| full(i, l).width() + 2 + 3 <= w);
     for (i, l) in nav.lenses().iter().enumerate() {
-        let label = if nav.from_config(i) {
-            format!("from config: {}", l.name)
+        let mark = if l.name == current { "● " } else { "  " };
+        let label = if all_fit {
+            format!("{mark}{}", full(i, l))
+        } else if nav.from_config(i) {
+            format!("{mark}{} (config)", l.name)
         } else {
-            lens_label(l)
+            format!("{mark}{}", lens_label(l))
         };
         let key = crate::nav::LineKey::Block(tde_core::ItemId::new(format!("lens:{i}")));
         out.push(NavLine {
@@ -288,6 +319,7 @@ fn style(tone: Tone, look: &Look) -> Style {
         Tone::State(s) => look.state(s),
         Tone::Accent | Tone::Bar => look.accent(),
         Tone::Header => Style::new().add_modifier(Modifier::BOLD),
+        Tone::Button => look.muted().add_modifier(Modifier::REVERSED),
         Tone::Badge => {
             Look::fg(look.theme.accent).add_modifier(Modifier::REVERSED | Modifier::BOLD)
         }
@@ -444,15 +476,38 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
             .count()
             .max(1)
     });
+    // More lines than rows: the last row says how many rows are below.
+    let overflow = nav.overlay().is_none() && lines.len() > body_rows && body_rows >= 2;
+    let shown_rows = if overflow { body_rows - 1 } else { body_rows };
     if nav.overlay().is_none() {
-        nav.follow(first, tall, body_rows);
-        nav.clamp_scroll(lines.len(), body_rows);
+        nav.follow(first, tall, shown_rows);
+        nav.clamp_scroll(lines.len(), shown_rows);
     }
     let skip = if nav.overlay().is_none() {
         nav.scroll()
     } else {
         first.map_or(0, |f| (f + 1).saturating_sub(body_rows))
     };
+    let below: Vec<&NavLine> = lines.iter().skip(skip + shown_rows).collect();
+    let more = {
+        let mut keys: Vec<&crate::nav::LineKey> =
+            below.iter().filter_map(|l| l.key.as_ref()).collect();
+        keys.dedup();
+        keys.len()
+    };
+    let body_rows = if overflow && more > 0 {
+        shown_rows
+    } else {
+        body_rows
+    };
+    if overflow && more > 0 {
+        put(
+            y + shown_rows,
+            &line(vec![seg(format!("↓ {more} more"), Tone::Muted)], Vec::new()),
+            false,
+            buf,
+        );
+    }
     for (i, l) in lines.iter().skip(skip).take(body_rows).enumerate() {
         let cursor = cursor_key.is_some() && l.key == cursor_key;
         put(y + i, l, cursor, buf);

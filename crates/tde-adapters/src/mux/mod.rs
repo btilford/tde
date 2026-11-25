@@ -256,6 +256,17 @@ pub trait Mux: Adapter {
     /// The text goes as one argument and is never read by a shell or as keys.
     fn send(&self, target: &ItemId, text: &str) -> Result<(), AdapterError>;
 
+    /// Type `text` into a pane, or into a session's active pane, with no Enter: a
+    /// key for a select prompt, which acts on it by itself. Same rules as
+    /// [`Mux::send`].
+    fn type_text(&self, target: &ItemId, text: &str) -> Result<(), AdapterError> {
+        let _ = (target, text);
+        Err(AdapterError::Unsupported {
+            adapter: self.name().to_owned(),
+            operation: "typing without Enter",
+        })
+    }
+
     /// The keys the running multiplexer binds in its root and prefix tables (and,
     /// for Rex, its modes). Empty when it cannot say, as for zellij.
     fn bindings(&self) -> Result<Vec<Binding>, AdapterError> {

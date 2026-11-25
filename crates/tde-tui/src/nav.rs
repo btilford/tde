@@ -55,6 +55,13 @@ pub trait NavSource: Send + Sync {
     fn focus(&self) -> Result<Option<ItemId>, String> {
         Ok(None)
     }
+    /// What `agent` is blocked on now, read fresh, past any cache: `Ok(Some(message))`
+    /// while it is blocked, `Ok(None)` when it is not. A choice is sent only when
+    /// this still matches the card. `Err` when it cannot say: nothing is sent.
+    fn blocked_on(&self, agent: &ItemId) -> Result<Option<Option<String>>, String> {
+        let _ = agent;
+        Err("cannot read the agent's state again".to_owned())
+    }
     /// Now, in seconds since the Unix epoch.
     fn now(&self) -> i64;
 }
@@ -179,8 +186,13 @@ pub struct Group {
 }
 
 impl Group {
-    fn block_count(&self) -> usize {
-        self.blocks.len() + self.groups.iter().map(Self::block_count).sum::<usize>()
+    /// What a header counts: the agents under it, and a session with none as one.
+    pub fn count(&self) -> usize {
+        self.blocks
+            .iter()
+            .map(|b| b.agents.len().max(1))
+            .sum::<usize>()
+            + self.groups.iter().map(Self::count).sum::<usize>()
     }
 }
 
@@ -225,11 +237,20 @@ pub fn find_lens<'a>(lenses: &'a Lenses, name: &str) -> Result<&'a Lens, String>
 }
 
 /// The attention the engine is told, over what states imply: a done agent the user
-/// has seen is no longer "done, unseen".
+/// has seen is no longer "done, unseen", and an agent on a host that is down or
+/// still loading is cached, whatever it last reported.
 fn inputs(graph: &Graph, data: &NavData) -> Inputs {
     let mut attention = data.attention.clone();
+    let cached: HashSet<&HostId> = graph
+        .items()
+        .filter(|i| i.kind() == EntityKind::Host)
+        .filter(|i| matches!(HostStatus::of(i), HostStatus::Down | HostStatus::Loading))
+        .map(|i| &i.host)
+        .collect();
     for a in graph.items().filter(|i| i.kind() == EntityKind::Agent) {
-        if a.state == Some(State::Done) && data.viewed.contains(&a.id) {
+        if cached.contains(&a.host) {
+            attention.insert(a.id.clone(), Attention::Cached);
+        } else if a.state == Some(State::Done) && data.viewed.contains(&a.id) {
             attention.entry(a.id.clone()).or_insert(Attention::Idle);
         }
     }
@@ -521,18 +542,30 @@ fn place_orphans(parts: &Parts<'_>, lens: &Lens, groups: &mut Vec<Group>) {
             &b.name,
         ))
     });
-    let by_host = lens.group_by.first() == Some(&Level::Host) && lens.group_by.len() > 1;
+    let first = lens.group_by.first().filter(|_| lens.group_by.len() > 1);
     for b in orphans {
-        let key = if by_host {
-            SectionKey::Host(b.host.clone())
-        } else {
-            SectionKey::Ungrouped
+        let key = match first {
+            Some(Level::Host) => SectionKey::Host(b.host.clone()),
+            // A session with no agent has its own status: idle, cached.
+            Some(Level::Status) => SectionKey::Status(b.attention),
+            _ => SectionKey::Ungrouped,
         };
         if let Some(g) = groups.iter_mut().find(|g| g.key == key) {
             g.blocks.push(b);
             continue;
         }
+        let at = match &key {
+            SectionKey::Status(a) => groups
+                .iter()
+                .position(|g| {
+                    matches!(g.key, SectionKey::Status(x) if x > *a)
+                        || g.key == SectionKey::Ungrouped
+                })
+                .unwrap_or(groups.len()),
+            _ => groups.len(),
+        };
         let (label, host_status) = match &key {
+            SectionKey::Status(a) => (a.label().to_uppercase(), None),
             SectionKey::Host(h) => (h.as_str().to_uppercase(), Some(parts.status(h))),
             _ => (
                 lens.group_by
@@ -542,14 +575,17 @@ fn place_orphans(parts: &Parts<'_>, lens: &Lens, groups: &mut Vec<Group>) {
                 None,
             ),
         };
-        groups.push(Group {
-            key,
-            label,
-            attention: b.attention,
-            host_status,
-            groups: Vec::new(),
-            blocks: vec![b],
-        });
+        groups.insert(
+            at,
+            Group {
+                key,
+                label,
+                attention: b.attention,
+                host_status,
+                groups: Vec::new(),
+                blocks: vec![b],
+            },
+        );
     }
 }
 
@@ -600,15 +636,20 @@ pub fn build(data: &NavData, lenses: &Lenses, lens: &Lens) -> Model {
     if lens.filter == tde_core::lens::Filter::default() {
         place_orphans(&parts, lens, &mut groups);
     }
+    // One predicate for the footer and the status lens's NEEDS YOU header: an agent
+    // that is blocked, on a host that answers.
     let need_you = parts
         .entries
         .rows
         .iter()
-        .filter(|e| e.row == RowKind::Agent && !e.cached())
-        .filter(|e| match e.state {
-            Some(State::Blocked) => true,
-            Some(State::Done) => !data.viewed.contains(&e.id),
-            _ => false,
+        .filter(|e| e.row == RowKind::Agent)
+        .filter(|e| {
+            parts
+                .attention
+                .get(&e.id)
+                .copied()
+                .unwrap_or_else(|| e.state.map_or(Attention::Cached, Attention::from_state))
+                == Attention::NeedsYou
         })
         .count();
     Model { groups, need_you }
@@ -625,16 +666,38 @@ pub enum CardKind {
     Secret,
 }
 
-/// One answer on a card.
+/// One answer on a card, as the agent's own prompt numbers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
     /// The digit that answers it.
     pub key: char,
-    /// What it says.
-    pub label: &'static str,
-    /// Whether the answer lasts beyond this question ("always"): it needs a second
-    /// press.
+    /// What the prompt says.
+    pub label: String,
+    /// Whether the answer lasts beyond this question ("always", "don't ask
+    /// again"): it needs a second press.
     pub persists: bool,
+}
+
+impl Choice {
+    /// The short form a card shows: the first word, or `Always (2×)` for an answer
+    /// that lasts, which says it needs pressing twice.
+    pub fn short(&self) -> String {
+        if self.persists {
+            return "Always (2×)".to_owned();
+        }
+        let w: String = self
+            .label
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .filter(|c| c.is_alphanumeric() || *c == '\'' || *c == '-')
+            .collect();
+        let mut c = w.chars();
+        c.next()
+            .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+            .unwrap_or_default()
+    }
 }
 
 /// A blocked agent's inline card: the question and its choices.
@@ -644,13 +707,14 @@ pub struct Card {
     pub kind: CardKind,
     /// The question.
     pub question: String,
-    /// The numbered answers; empty for a question or a secret.
+    /// The numbered answers the agent's prompt shows, when they were read from its
+    /// pane; empty until then, and for a question or a secret.
     pub choices: Vec<Choice>,
 }
 
 /// The card of a status message as the status machine writes it, `<kind>: <text>`.
-/// An approval gets the agents' three answers (yes, always, no); a question is
-/// answered with `r`; a sudo or auth prompt only in the pane.
+/// The choices are not in the message: [`parse_choices`] reads them off the pane.
+/// A question is answered with `r`; a sudo or auth prompt only in the pane.
 pub fn card(message: Option<&str>) -> Card {
     let text = message.unwrap_or("").trim();
     let (kind, rest) = match text.split_once(':') {
@@ -666,39 +730,106 @@ pub fn card(message: Option<&str>) -> Card {
             _ => (CardKind::Question, text),
         },
     };
+    // No `?` after a command: it would read as part of it, and it is a glob.
     let question = match (kind, rest.is_empty()) {
-        (CardKind::Approval, false) => format!("Allow {rest}?"),
-        (CardKind::Approval, true) => "Allow this?".to_owned(),
+        (CardKind::Approval, false) => format!("Allow {rest}"),
+        (CardKind::Approval, true) => "Wants approval".to_owned(),
         (CardKind::Secret, _) if rest.is_empty() => "Wants a password".to_owned(),
         (CardKind::Question, true) => "Waiting on you".to_owned(),
         _ => rest.to_owned(),
     };
-    let choices = if kind == CardKind::Approval {
-        vec![
-            Choice {
-                key: '1',
-                label: "Yes",
-                persists: false,
-            },
-            Choice {
-                key: '2',
-                label: "Always",
-                persists: true,
-            },
-            Choice {
-                key: '3',
-                label: "No",
-                persists: false,
-            },
-        ]
-    } else {
-        Vec::new()
-    };
     Card {
         kind,
         question,
-        choices,
+        choices: Vec::new(),
     }
+}
+
+/// The numbered choices of the prompt at the bottom of a pane's screen: `1. Yes`
+/// on lines of their own (a cursor `❯` before one is fine), or several on one line
+/// (`1 yes   2 always   3 no`). They must run 1, 2, 3... with at least two; any
+/// other screen has none. The answer that lasts is the one that says "always" or
+/// "don't ask again".
+pub fn parse_choices(screen: &[String]) -> Vec<Choice> {
+    // Each line's choices, from the bottom up: the prompt is the last thing shown.
+    let mut found: Vec<(char, String)> = Vec::new();
+    for line in screen.iter().rev() {
+        let mut here = choices_in(line);
+        if here.is_empty() {
+            if found.is_empty() {
+                continue;
+            }
+            break;
+        }
+        here.extend(found);
+        found = here;
+        if found.first().is_some_and(|(k, _)| *k == '1') {
+            break;
+        }
+    }
+    let run = found
+        .iter()
+        .zip('1'..='9')
+        .take_while(|((k, _), want)| k == want)
+        .count();
+    if run < 2 {
+        return Vec::new();
+    }
+    found
+        .into_iter()
+        .take(run)
+        .map(|(key, label)| {
+            let l = label.to_lowercase();
+            let persists = l.contains("always")
+                || l.contains("don't ask again")
+                || l.contains("do not ask again");
+            Choice {
+                key,
+                label,
+                persists,
+            }
+        })
+        .collect()
+}
+
+/// The `<digit> <label>` choices on one line.
+fn choices_in(line: &str) -> Vec<(char, String)> {
+    let t = line.trim().trim_start_matches(['❯', '>', '›', '│', ' ']);
+    let chars: Vec<char> = t.chars().collect();
+    let mut starts = Vec::new();
+    for i in 0..chars.len() {
+        let c = chars[i];
+        if !('1'..='9').contains(&c) {
+            continue;
+        }
+        // At the start, or after two spaces (or a cursor): a choice, not a number
+        // inside a label.
+        let lead = i == 0
+            || (i >= 2 && chars[i - 1] == ' ' && chars[i - 2] == ' ')
+            || (i >= 2 && chars[i - 1] == ' ' && matches!(chars[i - 2], '❯' | '>'));
+        let next = chars.get(i + 1).copied();
+        let sep = matches!(next, Some('.' | ')' | ' '));
+        if lead && sep && chars.get(i + 2).is_some_and(|c| !c.is_ascii_digit()) {
+            starts.push(i);
+        }
+    }
+    let mut out = Vec::new();
+    for (n, &i) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).copied().unwrap_or(chars.len());
+        let label: String = chars[i + 1..end]
+            .iter()
+            .collect::<String>()
+            .trim_start_matches(['.', ')'])
+            .trim()
+            .trim_start_matches(['❯', '>'])
+            .trim()
+            .to_owned();
+        if label.is_empty() {
+            return Vec::new();
+        }
+        out.push((chars[i], label));
+    }
+    out
 }
 
 /// The last `n` lines worth showing of a pane's screen: blank lines, rules and box
@@ -985,6 +1116,8 @@ pub enum Input {
         agent: ItemId,
         /// Its program, for the prompt.
         program: String,
+        /// Its session's name, for the prompt: `reply vol/claude ›`.
+        session: String,
         /// Where it goes.
         target: Target,
         /// What has been typed.
@@ -997,7 +1130,7 @@ pub enum Input {
 pub enum NavRequest {
     /// Switch the client to a pane or session, through the portal's jump path.
     Jump(Target),
-    /// Type `text` into a pane, then Enter.
+    /// Type `text` into a pane, then Enter when `enter` is set.
     Send {
         /// The pane or session.
         target: Target,
@@ -1005,7 +1138,24 @@ pub enum NavRequest {
         text: String,
         /// The agent it answers, for the status line.
         what: String,
+        /// Press Enter after it. A reply is a line; a choice digit is a key, which a
+        /// select prompt acts on by itself, and a stray Enter could confirm the next
+        /// prompt's default.
+        enter: bool,
+        /// Send only if the agent is still blocked on this, read again right before
+        /// sending ([`NavSource::blocked_on`]).
+        guard: Option<Guard>,
     },
+}
+
+/// What a choice answers: the agent and what it was blocked on when the card was
+/// drawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guard {
+    /// The agent.
+    pub agent: ItemId,
+    /// Its status message then.
+    pub message: Option<String>,
 }
 
 /// What a key or click came to.
@@ -1049,6 +1199,9 @@ pub struct Nav {
     status: Option<String>,
     keys: NavKeys,
     last: HashMap<ItemId, Vec<String>>,
+    choices: HashMap<ItemId, Vec<Choice>>,
+    /// Digits are not answers until then: just after a send.
+    quiet_until: Option<std::time::Instant>,
     loading: bool,
     /// The rows on screen and what a click on each hits: `(y, x0, x1, hit)`.
     hits: Vec<(usize, usize, usize, Hit)>,
@@ -1082,6 +1235,8 @@ impl Nav {
             status: None,
             keys: NavKeys::default(),
             last: HashMap::new(),
+            choices: HashMap::new(),
+            quiet_until: None,
             loading: true,
             hits: Vec::new(),
             rows: 0,
@@ -1517,6 +1672,7 @@ impl Nav {
         self.input = Some(Input::Reply {
             agent: agent.id.clone(),
             program: agent.program.clone(),
+            session: block.name.clone(),
             target: Target {
                 id: pane,
                 name: format!("{} in {}", agent.program, block.name),
@@ -1536,9 +1692,19 @@ impl Nav {
         if agent.state != Some(State::Blocked) || block.cached() {
             return None;
         }
-        let c = card(agent.message.as_deref());
+        // A digit that comes right after a send is part of a paste or a burst the
+        // terminal did not bracket: never an answer.
+        if self
+            .quiet_until
+            .is_some_and(|t| std::time::Instant::now() < t)
+        {
+            self.status = Some("a key right after a send: not taken as an answer".to_owned());
+            return Some(NavOutcome::Continue);
+        }
+        let c = self.card_of(agent);
         let choice = c.choices.iter().find(|x| x.key == d)?.clone();
         let pane = agent.pane.clone()?;
+        let message = agent.message.clone();
         let aid = agent.id.clone();
         let what = format!("{} in {}", agent.program, block.name);
         let path = block.path.clone();
@@ -1555,8 +1721,83 @@ impl Nav {
                 path,
             },
             text: d.to_string(),
-            what: format!("{what}: {}", choice.label.to_lowercase()),
+            what: format!("{what}: {}", choice.short().to_lowercase()),
+            enter: false,
+            guard: Some(Guard {
+                agent: aid,
+                message,
+            }),
         }))
+    }
+
+    /// A paste: into the line being typed, on one line with control characters
+    /// taken out, so a pasted Enter never sends and nothing after it becomes a key.
+    /// With no line open a paste is dropped: it is never read as keys.
+    pub fn paste(&mut self, text: &str) {
+        let clean: String = text
+            .chars()
+            .map(|c| {
+                if matches!(c, '\r' | '\n' | '\t') {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .filter(|c| !c.is_control())
+            .collect();
+        let clean = clean.trim_end_matches(' ');
+        match &mut self.input {
+            Some(Input::Filter(t) | Input::Command(t) | Input::Reply { text: t, .. }) => {
+                t.push_str(clean);
+                if text.contains(['\r', '\n']) {
+                    self.status = Some("pasted as one line: ⏎ sends it".to_owned());
+                }
+                self.settle();
+            }
+            None => {
+                self.status =
+                    Some("paste ignored: open a reply (r) or the filter (/) first".to_owned());
+            }
+        }
+    }
+
+    /// The card of `agent`, with the choices read off its pane.
+    pub fn card_of(&self, agent: &Agent) -> Card {
+        let mut c = card(agent.message.as_deref());
+        if c.kind == CardKind::Approval
+            && let Some(ch) = self.choices.get(&agent.id)
+        {
+            c.choices.clone_from(ch);
+        }
+        c
+    }
+
+    /// The numbered choices read off a blocked agent's pane.
+    pub fn set_choices(&mut self, agent: &ItemId, choices: Vec<Choice>) {
+        self.choices.insert(agent.clone(), choices);
+    }
+
+    /// The blocked agents waiting on an approval, with their panes: what the loop
+    /// reads screens for, to find the choices.
+    pub fn wants_choices(&self) -> Vec<(ItemId, ItemId)> {
+        if self.dense {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        visit(&self.model.groups, &mut |b| {
+            if b.cached() || !self.open(b) {
+                return;
+            }
+            for a in &b.agents {
+                if a.state == Some(State::Blocked)
+                    && card(a.message.as_deref()).kind == CardKind::Approval
+                    && let Some(p) = &a.pane
+                {
+                    out.push((a.id.clone(), p.clone()));
+                }
+            }
+        });
+        out
     }
 
     fn typed(&mut self, input: Input, key: Key) -> NavOutcome {
@@ -1607,6 +1848,7 @@ impl Nav {
             Input::Reply {
                 agent,
                 program,
+                session,
                 target,
                 mut text,
             } => match key {
@@ -1616,13 +1858,22 @@ impl Nav {
                 }
                 Key::Enter => {
                     let what = target.name.clone();
-                    return NavOutcome::Run(NavRequest::Send { target, text, what });
+                    self.quiet_until =
+                        Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
+                    return NavOutcome::Run(NavRequest::Send {
+                        target,
+                        text,
+                        what,
+                        enter: true,
+                        guard: None,
+                    });
                 }
                 _ => {
                     edit(&mut text);
                     self.input = Some(Input::Reply {
                         agent,
                         program,
+                        session,
                         target,
                         text,
                     });
@@ -1820,6 +2071,8 @@ pub enum Tone {
     Bar,
     /// The mode badge, `NOR` or `INS`.
     Badge,
+    /// A padded button on the phone.
+    Button,
 }
 
 /// A piece of a line.
@@ -2018,9 +2271,9 @@ fn group_lines(
                 format!("{} down", g.state(State::Error)),
                 Tone::State(State::Error),
             )],
-            (SectionKey::Status(_), _) => vec![seg(group.block_count().to_string(), Tone::Muted)],
+            (SectionKey::Status(_), _) => vec![seg(group.count().to_string(), Tone::Muted)],
             (SectionKey::Host(_), _) => Vec::new(),
-            _ => vec![seg(group.block_count().to_string(), Tone::Muted)],
+            _ => vec![seg(group.count().to_string(), Tone::Muted)],
         };
         if let SectionKey::Status(a) = group.key {
             let st = attention_state(a);
@@ -2079,15 +2332,24 @@ fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine
     if nav.dense() {
         // One row: glyph, name, agent (+N), age.
         let mut right = Vec::new();
-        if let Some(a) = b.lead().filter(|_| !b.cached()) {
+        // The lead is the agent that most needs you (blocked, stalled, done...): its
+        // state, its age, and `stalled` said in words, not by color alone.
+        let lead = b.lead().filter(|_| !b.cached());
+        if let Some(a) = lead {
             let more = if b.agents.len() > 1 {
                 format!(" +{}", b.agents.len() - 1)
             } else {
                 String::new()
             };
             right.push(seg(format!("{}{more}", a.program), Tone::Muted));
+            if a.attention == Attention::Stalled {
+                right.push(seg(" stalled", Tone::State(State::Working)));
+            }
         }
-        let age = age_of(now, b.changed_at);
+        if let Some(m) = host_mark(nav, g, b) {
+            right.push(seg(format!(" {m}"), Tone::Muted));
+        }
+        let age = age_of(now, lead.map_or(b.changed_at, |a| a.changed_at));
         if !age.is_empty() {
             right.push(seg(format!(" {age:>3}"), Tone::Plain));
         }
@@ -2120,7 +2382,13 @@ fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine
                 ),
             ],
             right: vec![seg(
-                format!("{word}{}", age_of(now, b.changed_at)),
+                format!(
+                    "{word}{}{}",
+                    age_of(now, b.changed_at),
+                    host_mark(nav, g, b)
+                        .map(|m| format!(" · {m}"))
+                        .unwrap_or_default()
+                ),
                 Tone::Muted,
             )],
             key: Some(key.clone()),
@@ -2128,8 +2396,11 @@ fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine
             spots: Vec::new(),
         });
         if phone {
+            let what = b
+                .lead()
+                .map_or_else(|| "no agent".to_owned(), |a| a.program.clone());
             out.push(NavLine {
-                left: vec![seg(format!("  {}", b.host), Tone::Muted)],
+                left: vec![seg(format!("  {what}"), Tone::Muted)],
                 key: Some(key.clone()),
                 hit: Some(Hit::Line(key)),
                 ..NavLine::default()
@@ -2147,7 +2418,10 @@ fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine
     if nav.here(b) {
         right.push(seg("◀ here", Tone::Accent));
     } else if phone {
-        right.push(seg(format!("{} ", b.host), Tone::Muted));
+        // Under a host header the host is said once, by the header.
+        if !nav.lens().group_by.contains(&Level::Host) {
+            right.push(seg(format!("{} ", b.host), Tone::Muted));
+        }
         right.push(seg(age_of(now, b.changed_at), Tone::Plain));
     } else if !open {
         if let Some(a) = b.lead() {
@@ -2181,7 +2455,15 @@ fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine
                 };
                 format!("{}{more} · {}", a.program, agent_word(a))
             }
-            None => crate::view::plural(b.panes.len(), "pane", "panes"),
+            // What its panes run, since the head already counts them.
+            None => {
+                let cmds: Vec<String> = b.panes.iter().filter_map(|p| p.command.clone()).collect();
+                if cmds.is_empty() {
+                    "no agent".to_owned()
+                } else {
+                    cmds.join(", ")
+                }
+            }
         };
         out.push(NavLine {
             left: vec![seg(format!("  {what}"), Tone::Muted)],
@@ -2218,6 +2500,20 @@ fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine
     if phone {
         blank(out);
     }
+}
+
+/// Where a cached row's host stands, for a lens with no host header to say it:
+/// `⋯ host-c` (loading) or `✗ host-d` (down).
+fn host_mark(nav: &Nav, g: IconSet, b: &Block) -> Option<String> {
+    if !b.cached() || nav.lens().group_by.contains(&Level::Host) {
+        return None;
+    }
+    let sign = if b.host_status == HostStatus::Down {
+        g.state(State::Error)
+    } else {
+        "⋯"
+    };
+    Some(format!("{sign} {}", b.host))
 }
 
 fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut Vec<NavLine>) {
@@ -2258,10 +2554,13 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
             out.push(sub("answering in the pane →".to_owned(), Tone::Accent));
             return;
         }
-        let c = card(a.message.as_deref());
+        let c = nav.card_of(a);
+        let reading = c.kind == CardKind::Approval && !nav.choices.contains_key(&a.id);
         let hint = match c.kind {
             CardKind::Question => "  r reply",
             CardKind::Secret => "  in the pane",
+            CardKind::Approval if reading => "  ⋯",
+            CardKind::Approval if c.choices.is_empty() => "  in the pane",
             CardKind::Approval => "",
         };
         let q = c.question.clone();
@@ -2271,6 +2570,7 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
                 left: vec![seg("    ", Tone::Plain), seg(q, Tone::Plain)],
                 right: vec![seg(hint.trim_start().to_owned(), Tone::Muted)],
                 key: Some(key.clone()),
+                hit: Some(Hit::Line(key.clone())),
                 ..NavLine::default()
             });
         } else {
@@ -2283,13 +2583,21 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
         }
         if !c.choices.is_empty() {
             if nav.phone() {
-                // A blank cell above and below the buttons (decision 37).
+                // A blank row above and below the buttons (decision 37).
                 out.push(sub(String::new(), Tone::Plain));
             }
-            out.push(choice_line(nav, b, a, &c, w.saturating_sub(1)));
+            out.extend(choice_lines(nav, b, a, &c, w.saturating_sub(1)));
             if nav.phone() {
                 out.push(sub(String::new(), Tone::Plain));
             }
+            out.push(sub(
+                format!(
+                    "{} jump · {} reply",
+                    nav.keys().hint(NavAction::Jump).unwrap_or_default(),
+                    nav.keys().hint(NavAction::Reply).unwrap_or_default()
+                ),
+                Tone::Muted,
+            ));
         }
         return;
     } else if a.unseen() {
@@ -2305,60 +2613,80 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
         }
     }
     if nav.phone() {
-        // The second line of the tap target.
-        out.push(sub(
+        // The second line of the tap target: the hints on the cursor's row only.
+        let text = if nav.cursor() == Some(&key) {
             format!(
                 "{} jump · {} reply",
                 nav.keys().hint(NavAction::Jump).unwrap_or_default(),
                 nav.keys().hint(NavAction::Reply).unwrap_or_default()
-            ),
-            Tone::Muted,
-        ));
+            )
+        } else {
+            String::new()
+        };
+        out.push(sub(text, Tone::Muted));
     }
 }
 
-/// The choices of a card, `1 Yes  2 Always  3 No`, each its own click target. A
-/// choice waiting for its second press says so; on the phone they are spaced as
-/// buttons with a blank cell between.
-fn choice_line(nav: &Nav, b: &Block, a: &Agent, c: &Card, w: usize) -> NavLine {
+/// The choices of a card, `1 Yes  2 Always (2×)  3 No`, each its own click target,
+/// on one row when it fits and one per row when not. A choice waiting for its second
+/// press says so. On the phone they are padded buttons with a blank cell between.
+fn choice_lines(nav: &Nav, b: &Block, a: &Agent, c: &Card, w: usize) -> Vec<NavLine> {
     let key = LineKey::Agent(b.id.clone(), a.id.clone());
-    let gap = if nav.phone() { "    " } else { "  " };
-    let build = |short: bool| {
-        let mut left = vec![seg("    ", Tone::Plain)];
-        let mut spots = Vec::new();
-        let mut x = 4;
-        for (i, ch) in c.choices.iter().enumerate() {
-            if i > 0 {
-                let g = if short { " " } else { gap };
-                left.push(seg(g, Tone::Plain));
-                x += g.width();
-            }
-            let armed = nav.armed() == Some(&(a.id.clone(), ch.key));
-            let text = match (armed, short) {
-                (true, false) => format!("{} again", ch.key),
-                (true, true) => format!("{}!", ch.key),
-                (false, false) => format!("{} {}", ch.key, ch.label),
-                (false, true) => format!("{}{}", ch.key, ch.label.chars().next().unwrap_or(' ')),
-            };
-            let tw = text.width();
-            left.push(seg(text, if armed { Tone::Accent } else { Tone::Plain }));
-            spots.push((x, x + tw, Hit::Choice(a.id.clone(), ch.key)));
-            x += tw;
-        }
-        NavLine {
-            left,
-            key: Some(key.clone()),
-            spots,
-            ..NavLine::default()
-        }
+    let phone = nav.phone();
+    let text = |ch: &Choice| {
+        let armed = nav.armed() == Some(&(a.id.clone(), ch.key));
+        let t = if armed {
+            format!("{} press again", ch.key)
+        } else {
+            format!("{} {}", ch.key, ch.short())
+        };
+        let tone = if armed {
+            Tone::Accent
+        } else if phone {
+            Tone::Button
+        } else {
+            Tone::Plain
+        };
+        (if phone { format!(" {t} ") } else { t }, tone)
     };
-    let line = build(false);
-    // Wider than the pane: keep the digits, drop the words.
-    if line.text(w).contains('…') {
-        build(true)
-    } else {
-        line
+    let gap = if phone { "   " } else { "  " };
+    let mut left = vec![seg("    ", Tone::Plain)];
+    let mut spots = Vec::new();
+    let mut x = 4;
+    for (i, ch) in c.choices.iter().enumerate() {
+        if i > 0 {
+            left.push(seg(gap, Tone::Plain));
+            x += gap.width();
+        }
+        let (t, tone) = text(ch);
+        let tw = t.width();
+        left.push(seg(t, tone));
+        spots.push((x, x + tw, Hit::Choice(a.id.clone(), ch.key)));
+        x += tw;
     }
+    let row = NavLine {
+        left,
+        key: Some(key.clone()),
+        spots,
+        ..NavLine::default()
+    };
+    if !row.text(w).contains('…') {
+        return vec![row];
+    }
+    // Too wide for one row: one choice per row, as the agent's own menu has them.
+    c.choices
+        .iter()
+        .map(|ch| {
+            let (t, tone) = text(ch);
+            let tw = t.width();
+            NavLine {
+                left: vec![seg("    ", Tone::Plain), seg(t, tone)],
+                key: Some(key.clone()),
+                spots: vec![(4, 4 + tw, Hit::Choice(a.id.clone(), ch.key))],
+                ..NavLine::default()
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

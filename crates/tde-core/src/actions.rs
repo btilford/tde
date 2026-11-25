@@ -60,6 +60,13 @@ pub trait MuxActions {
     fn kill(&mut self, target: &Target) -> Result<(), MuxError>;
     /// Send `text` to the agent in `target`'s pane, as typed input.
     fn send(&mut self, target: &Target, text: &str) -> Result<(), MuxError>;
+    /// Type `text` into `target`'s pane with no Enter: a key for a select prompt.
+    fn type_keys(&mut self, target: &Target, text: &str) -> Result<(), MuxError> {
+        let _ = (target, text);
+        Err(MuxError::Unsupported(
+            "typing without Enter is not supported here".to_owned(),
+        ))
+    }
     /// The keys the multiplexer binds, for the `?` menu. Empty when unknown.
     fn keys(&mut self) -> Vec<MuxKey>;
     /// Run a multiplexer key's action, chosen from the `?` menu.

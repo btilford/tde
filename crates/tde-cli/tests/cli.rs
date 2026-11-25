@@ -4630,10 +4630,10 @@ fn nav_fake_starts_full_and_z_switches_to_condensed_and_back() {
     let Some(t) = PrivateTmux::start_sized("navz", &nav_cmd(&dir, "--fake"), 34) else {
         return;
     };
-    let screen = t.wait_for("%0", "? 3 need you");
+    let screen = t.wait_for("%0", "? 2 need you");
     assert!(screen.contains("lens host › project"), "{screen}");
     assert!(
-        screen.contains("Allow Bash: rm -rf dist/?"),
+        screen.contains("Allow Bash: rm -rf dist/"),
         "full: {screen}"
     );
     assert!(screen.contains("? keys"), "{screen}");
@@ -4655,9 +4655,9 @@ fn nav_fake_lens_picker_and_filter_answer_their_keys() {
     let Some(t) = PrivateTmux::start_sized("navl", &nav_cmd(&dir, "--fake"), 34) else {
         return;
     };
-    t.wait_for("%0", "? 3 need you");
+    t.wait_for("%0", "? 2 need you");
     t.tmux(&["send-keys", "-t", "%0", "L"]);
-    let screen = t.wait_for("%0", "NOR  ? 3 need you   esc close");
+    let screen = t.wait_for("%0", "NOR  ? 2 need you   esc close");
     assert!(screen.contains("LENSES"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "2"]);
     t.wait_for("%0", "? keys");
@@ -4681,11 +4681,12 @@ fn nav_fake_reply_sends_nothing_until_enter() {
         return;
     };
     // `NOR` is on the first frame too, before the snapshot: wait for the count.
-    t.wait_for("%0", "? 3 need you");
+    t.wait_for("%0", "? 2 need you");
     // The first row is vol's block, with one agent: r replies to it.
     t.tmux(&["send-keys", "-t", "%0", "r"]);
     let screen = t.wait_for("%0", "esc cancel");
-    assert!(screen.contains("reply claude ›"), "{screen}");
+    // At 34 columns the prompt is the agent's name alone.
+    assert!(screen.contains("claude ›"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "-l", "ADR 12"]);
     let screen = t.wait_for("%0", "› ADR 12");
     assert!(!screen.contains("sent to"), "{screen}");
@@ -4790,4 +4791,85 @@ fn nav_toggle_opens_and_closes_the_nav_in_a_private_tmux() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert_eq!(count(), 1, "{}", t.tmux(&["list-panes"]));
+}
+
+/// The review's M2 repro: a pane that ran `tde nav` by hand, even one still marked
+/// (as an older tde left it), is never closed by `--toggle`.
+#[cfg(unix)]
+#[test]
+fn nav_toggle_never_closes_a_pane_that_once_ran_the_nav() {
+    let dir = scratch("nav-toggle-keep");
+    let Some(t) = PrivateTmux::start_sized("navk", &nav_cmd(&dir, ""), 120) else {
+        return;
+    };
+    t.wait_for("%0", "need you");
+    t.tmux(&["send-keys", "-t", "%0", "q"]);
+    t.wait_for("%0", "CLOSED");
+    // The nav cleared its own mark on the way out; set one as an old tde left it.
+    assert_eq!(
+        t.tmux(&["show-options", "-p", "-t", "%0", "-v", "@tde-nav"])
+            .trim(),
+        ""
+    );
+    t.tmux(&["set-option", "-p", "-t", "%0", "@tde-nav", "1"]);
+    let home = dir.display();
+    let toggle = format!(
+        "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
+         XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         {} nav --toggle",
+        env!("CARGO_BIN_EXE_tde")
+    );
+    let ids = || t.tmux(&["list-panes", "-F", "#{pane_id}"]);
+    t.tmux(&["run-shell", &toggle]);
+    for _ in 0..50 {
+        if ids().lines().count() == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(ids().contains("%0"), "the old pane survives: {}", ids());
+    assert_eq!(
+        ids().lines().count(),
+        2,
+        "a new nav opened instead: {}",
+        ids()
+    );
+    // Closing closes the new one only.
+    let new = ids()
+        .lines()
+        .find(|l| *l != "%0")
+        .expect("new pane")
+        .to_owned();
+    t.wait_for(&new, "NOR");
+    t.tmux(&["run-shell", &toggle]);
+    for _ in 0..50 {
+        if ids().lines().count() == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(ids().trim(), "%0");
+}
+
+/// The review's M1 repro, end to end: a paste of "looks fine\r1" into a reply is
+/// one line in the reply, sends nothing, and answers no card.
+#[cfg(unix)]
+#[test]
+fn nav_fake_paste_stays_in_the_reply_line() {
+    let dir = scratch("nav-fake-paste");
+    let Some(t) = PrivateTmux::start_sized("navp", &nav_cmd(&dir, "--fake"), 34) else {
+        return;
+    };
+    t.wait_for("%0", "? 2 need you");
+    t.tmux(&["set-buffer", "-b", "navp", "looks fine\r1"]);
+    // A paste with no line open is dropped whole.
+    t.tmux(&["paste-buffer", "-p", "-b", "navp", "-t", "%0"]);
+    t.wait_for("%0", "paste ignored");
+    t.tmux(&["send-keys", "-t", "%0", "r"]);
+    t.wait_for("%0", "esc cancel");
+    // `-p`: bracketed, as a terminal pastes into an app that asked for it.
+    t.tmux(&["paste-buffer", "-p", "-b", "navp", "-t", "%0"]);
+    let screen = t.wait_for("%0", "› looks fine 1");
+    assert!(!screen.contains("sent to"), "{screen}");
+    assert!(screen.contains("esc cancel"), "still typing: {screen}");
 }

@@ -73,6 +73,24 @@ pub struct NavArgs {
     profile: Option<ProfileArg>,
 }
 
+/// One [`PreviewSource`] behind every pane's preview state.
+#[derive(Debug, Clone)]
+struct Shared(Arc<PreviewSource>);
+
+impl tde_tui::Previews for Shared {
+    fn project(&self, path: &str) -> tde_core::ProjectPreview {
+        self.0.project(path)
+    }
+
+    fn screen(&self, target: &ItemId) -> Result<String, String> {
+        self.0.screen(target)
+    }
+
+    fn command(&self, argv: &[String]) -> Result<String, String> {
+        self.0.command(argv)
+    }
+}
+
 /// The tmux pane option that marks a pane as running the nav, for `--toggle`.
 const MARK: &str = "@tde-nav";
 
@@ -95,6 +113,17 @@ impl NavSource for FakeSource {
             attention,
             problem: None,
         })
+    }
+
+    fn blocked_on(&self, agent: &ItemId) -> Result<Option<Option<String>>, String> {
+        let items = Fake::nav().snapshot().map_err(|e| e.to_string())?;
+        Ok(items
+            .into_iter()
+            .find(|i| &i.id == agent && i.state == Some(tde_core::State::Blocked))
+            .map(|i| match i.detail {
+                Detail::Agent { message, .. } => message,
+                _ => None,
+            }))
     }
 
     fn now(&self) -> i64 {
@@ -146,9 +175,22 @@ impl NavSource for LiveSource {
         let Some(m) = &self.focus else {
             return Ok(None);
         };
-        let focused = m.focused().map_err(|e| format!("{}: {e}", m.kind()))?;
-        // On the nav itself: keep the pane known.
-        Ok(focused.filter(|f| Some(f) != m.own_pane().as_ref()))
+        // Focus on the nav's own pane is focus too: you are reading the cards, so
+        // none of them is folded to "answering in the pane".
+        m.focused().map_err(|e| format!("{}: {e}", m.kind()))
+    }
+
+    fn blocked_on(&self, agent: &ItemId) -> Result<Option<Option<String>>, String> {
+        let host = self.host.as_ref().ok_or("this host has no name")?;
+        // The event log itself, not the last snapshot.
+        let s = statuses().map_err(|e| format!("{e:#}"))?;
+        let now = unix_now();
+        Ok(s.iter()
+            .find(|(key, st)| &Statuses::agent_id(host, key, st) == agent)
+            .filter(|(_, st)| {
+                st.state(now, tde_store::status::QUIET_AFTER) == tde_core::State::Blocked
+            })
+            .map(|(_, st)| st.message()))
     }
 
     fn now(&self) -> i64 {
@@ -232,7 +274,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     let keys = NavKeys::from_config(&config.keys)
         .with_context(|| format!("{}: keys.nav", config_path.display()))?;
     if args.toggle {
-        return toggle(args);
+        return toggle(args, config_path);
     }
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         eprintln!("tde nav: needs a terminal (stdin and stdout must be a tty)");
@@ -254,7 +296,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     };
     if args.fake {
         let source = Arc::new(FakeSource { filter });
-        let screens = PreviewState::with(PreviewSource::Sample);
+        let screens = || PreviewState::with(PreviewSource::Sample);
         let driver = NavDriver::new(nav, source, screens, true);
         let mut mux = RecordingMux::sample();
         tde_tui::run_nav(driver, &look, &mut mux, opts).context("nav")?;
@@ -265,12 +307,11 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         .ok();
     let env = Env::from_process();
     let kind = mux::detect(&env, config.default_mux.kind(), &SystemRunner);
-    if kind == Some(MuxKind::Tmux)
-        && let Some(pane) = &env.tmux_pane
-    {
-        // Marks this pane for `--toggle`. A pane option of the nav's own pane only.
-        let _ = SystemRunner.stdout("tmux", &["set-option", "-p", "-t", pane, MARK, "1"]);
-    }
+    // `--toggle` marks the pane it opens; on the way out the mark goes with the nav,
+    // so the pane, if it outlives it, is never taken for one.
+    let own_tmux_pane = (kind == Some(MuxKind::Tmux))
+        .then(|| env.tmux_pane.clone())
+        .flatten();
     // The bridge acts for the keys (jump, reply), the way the portal's does.
     let found = local_with(&config, &mut |_| {})?;
     let cwd =
@@ -292,26 +333,34 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         host: host.clone(),
         focus,
     });
-    let screens = PreviewState::with(PreviewSource::of(
+    // One capture source for every pane's preview state.
+    let shared = Shared(Arc::new(PreviewSource::of(
         false,
         kind,
         host.unwrap_or_else(|| HostId::new("local")),
-    ))
-    .with_ttl(std::time::Duration::from_secs(10));
+    )));
+    let screens =
+        move || PreviewState::with(shared.clone()).with_ttl(std::time::Duration::from_secs(10));
     let driver = NavDriver::new(nav, source, screens, false);
     let mut no_mux = NoMux;
     let mux: &mut dyn MuxActions = match bridge.as_mut() {
         Some(b) => b,
         None => &mut no_mux,
     };
-    tde_tui::run_nav(driver, &look, mux, opts).context("nav")?;
+    let ran = tde_tui::run_nav(driver, &look, mux, opts).context("nav");
+    if let Some(pane) = own_tmux_pane {
+        let _ = SystemRunner.stdout("tmux", &["set-option", "-p", "-u", "-t", &pane, MARK]);
+    }
+    ran?;
     Ok(ExitCode::SUCCESS)
 }
 
 /// `--toggle`: close the nav in the client's current tmux window, or open one as a
-/// full-height pane on `--side`, 34 columns wide. tmux only for now; Rex and zellij
-/// bind the nav through their own layouts.
-fn toggle(args: &NavArgs) -> Result<ExitCode> {
+/// full-height pane on `--side`, 34 columns wide. A nav pane is one this command
+/// opened (marked with `@tde-nav`) that still runs tde: a pane where tde nav once ran
+/// by hand, or that now runs something else, is never closed. tmux only for now;
+/// Rex and zellij bind the nav through their own layouts.
+fn toggle(args: &NavArgs, config_path: &Path) -> Result<ExitCode> {
     let env = Env::from_process();
     match mux::detect(&env, None, &SystemRunner) {
         Some(MuxKind::Tmux) => {}
@@ -331,22 +380,9 @@ fn toggle(args: &NavArgs) -> Result<ExitCode> {
     }
     ask.push("#{window_id}");
     let window = r.stdout("tmux", &ask)?.trim().to_owned();
-    let panes = r.stdout(
-        "tmux",
-        &[
-            "list-panes",
-            "-t",
-            &window,
-            "-F",
-            &format!("#{{pane_id}}\t#{{{MARK}}}"),
-        ],
-    )?;
-    let navs: Vec<&str> = panes
-        .lines()
-        .filter_map(|l| l.split_once('\t'))
-        .filter(|(_, mark)| *mark == "1")
-        .map(|(id, _)| id)
-        .collect();
+    let format = format!("#{{pane_id}}\t#{{{MARK}}}\t#{{pane_current_command}}");
+    let panes = r.stdout("tmux", &["list-panes", "-t", &window, "-F", &format])?;
+    let navs = nav_panes(&panes);
     if !navs.is_empty() {
         for id in navs {
             r.stdout("tmux", &["kill-pane", "-t", id])?;
@@ -354,20 +390,54 @@ fn toggle(args: &NavArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let exe = std::env::current_exe().context("finding the tde binary")?;
-    let mut a: Vec<String> = ["split-window", "-h", "-f", "-l", "34", "-t", &window]
-        .map(str::to_owned)
-        .into();
+    let mut a: Vec<String> = [
+        "split-window",
+        "-h",
+        "-f",
+        "-l",
+        "34",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-t",
+        &window,
+    ]
+    .map(str::to_owned)
+    .into();
     if args.side == Side::Left {
         a.insert(1, "-b".to_owned());
     }
-    let mut argv = vec![exe.display().to_string(), "nav".to_owned()];
+    // The same config and profile as this command, the config by path.
+    let mut argv = vec![
+        exe.display().to_string(),
+        "--config".to_owned(),
+        config_path.display().to_string(),
+        "nav".to_owned(),
+    ];
     if let Some(l) = &args.lens {
         argv.extend(["--lens".to_owned(), l.clone()]);
     }
+    if let Some(p) = args.profile {
+        argv.extend(["--profile".to_owned(), p.name().to_owned()]);
+    }
     a.extend(place::tmux_argv(&argv));
     let a: Vec<&str> = a.iter().map(String::as_str).collect();
-    r.stdout("tmux", &a)?;
+    let id = r.stdout("tmux", &a)?.trim().to_owned();
+    r.stdout("tmux", &["set-option", "-p", "-t", &id, MARK, "1"])?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// The panes of a `list-panes` answer (id, mark, command) that are a nav this toggle
+/// opened and that still run tde.
+fn nav_panes(list: &str) -> Vec<&str> {
+    list.lines()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            Some((f.next()?, f.next()?, f.next()?))
+        })
+        .filter(|(_, mark, cmd)| *mark == "1" && *cmd == "tde")
+        .map(|(id, ..)| id)
+        .collect()
 }
 
 #[cfg(test)]
@@ -435,5 +505,11 @@ mod tests {
         // Idempotent.
         add_agents(&mut items, &h, &s, 20);
         assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn only_a_marked_pane_still_running_tde_is_a_nav_to_close() {
+        let list = "%0\t1\tzsh\n%1\t1\ttde\n%2\t\ttde\n%3\t\tsleep\n";
+        assert_eq!(nav_panes(list), ["%1"]);
     }
 }

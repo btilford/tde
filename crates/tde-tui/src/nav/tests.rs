@@ -25,9 +25,24 @@ fn data() -> NavData {
     }
 }
 
+/// The bottom of a permission prompt, as an agent draws it in its pane.
+fn prompt_screen() -> Vec<String> {
+    [
+        "Bash command",
+        "  rm -rf dist/",
+        "Do you want to proceed?",
+        "❯ 1. Yes",
+        "  2. Yes, and don't ask again for rm commands",
+        "  3. No, and tell the agent what to do differently",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
 fn nav() -> Nav {
     let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
     n.set_data(data());
+    n.set_choices(&id(REFACTOR_AGENT), parse_choices(&prompt_screen()));
     n
 }
 
@@ -86,8 +101,8 @@ fn the_sample_groups_by_host_with_sessions_most_urgent_first() {
     };
     assert_eq!(names(0), ["vol", "clipborg", "api-docs-sync", "dotfiles"]);
     assert_eq!(names(1), ["api-refactor", "vault-db"]);
-    // Two blocked, one done and unseen.
-    assert_eq!(n.model().need_you, 3);
+    // Two blocked: the done, unseen one is not waiting on an answer.
+    assert_eq!(n.model().need_you, 2);
     let clip = &n.model().groups[0].blocks[1];
     assert_eq!(clip.agents.len(), 2, "a session block carries every agent");
     assert_eq!(
@@ -226,8 +241,15 @@ fn z_toggles_full_and_condensed_and_can_be_rebound() {
 fn a_blocked_card_shows_its_choices_and_folds_when_its_pane_has_focus() {
     let mut n = nav();
     let text = screen(&mut n, 34, 40);
-    assert!(text.contains("Allow Bash: rm -rf dist/?"), "{text}");
-    assert!(text.contains("1 Yes  2 Always  3 No"), "{text}");
+    assert!(text.contains("Allow Bash: rm -rf dist/"), "{text}");
+    assert!(!text.contains("dist/?"), "no `?` after a command: {text}");
+    // Too wide for one row at 34: one per row, as the agent's menu has them.
+    assert!(
+        text.contains("1 Yes") && text.contains("2 Always (2×)") && text.contains("3 No"),
+        "{text}"
+    );
+    let wide = screen(&mut nav(), 50, 40);
+    assert!(wide.contains("1 Yes  2 Always (2×)  3 No"), "{wide}");
     assert!(text.contains("Which ADR number for"), "{text}");
     assert!(text.contains("r reply"), "{text}");
     n.set_focus(Some(id(REFACTOR_PANE)));
@@ -294,7 +316,7 @@ fn the_mode_line_and_count_show_at_every_height_and_width() {
             let mut n = nav();
             let text = screen(&mut n, w, h);
             assert!(text.contains("NOR"), "{w}x{h}:\n{text}");
-            assert!(text.contains("? 3"), "{w}x{h}:\n{text}");
+            assert!(text.contains("? 2"), "{w}x{h}:\n{text}");
         }
     }
     // Typing: INS and esc cancel at every width down to 28.
@@ -303,7 +325,7 @@ fn the_mode_line_and_count_show_at_every_height_and_width() {
         n.key(Key::Char('/'));
         let l = mode_line(&n, w - 4).text(w - 4);
         assert!(
-            l.contains("INS") && l.contains("esc cancel") && l.contains("? 3"),
+            l.contains("INS") && l.contains("esc cancel") && l.contains("? 2"),
             "{w}: {l}"
         );
     }
@@ -325,7 +347,11 @@ fn the_lens_picker_lists_config_lenses_and_picks_by_key_or_enter() {
     assert_eq!(n.overlay(), Some(Overlay::Lenses(0)));
     let text = screen(&mut n, 34, 30);
     assert!(text.contains("LENSES · L or :lens"), "{text}");
-    assert!(text.contains("from config: review"), "{text}");
+    assert!(text.contains("review (config)"), "{text}");
+    assert!(
+        text.contains("● host › project"),
+        "the current lens is marked: {text}"
+    );
     assert!(text.contains("1-6 pick  ⏎ apply  esc close"), "{text}");
     n.key(Key::Char('2'));
     assert_eq!(n.lens().name, "status-agent");
@@ -432,7 +458,9 @@ fn r_sends_nothing_until_enter_and_esc_cancels() {
         );
     }
     let text = screen(&mut n, 34, 30);
-    assert!(text.contains("reply claude › ADR 12"), "{text}");
+    // At 34 the prompt shortens to the agent, to leave room to type.
+    assert!(text.contains("claude › ADR 12"), "{text}");
+    assert!(screen(&mut n, 50, 30).contains("reply vol/claude › ADR 12"));
     assert!(text.contains("esc cancel"), "{text}");
     match n.key(Key::Enter) {
         NavOutcome::Run(NavRequest::Send { target, text, .. }) => {
@@ -464,9 +492,19 @@ fn a_choice_digit_answers_and_always_needs_a_second_press() {
     let mut n = nav();
     on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
     match n.key(Key::Char('1')) {
-        NavOutcome::Run(NavRequest::Send { target, text, .. }) => {
+        NavOutcome::Run(NavRequest::Send {
+            target,
+            text,
+            enter,
+            guard,
+            ..
+        }) => {
             assert_eq!(target.id, id(REFACTOR_PANE));
             assert_eq!(text, "1");
+            assert!(!enter, "a choice is a key: no Enter after it");
+            let g = guard.expect("checked again before sending");
+            assert_eq!(g.agent, id(REFACTOR_AGENT));
+            assert_eq!(g.message.as_deref(), Some("approval: Bash: rm -rf dist/"));
         }
         other => panic!("{other:?}"),
     }
@@ -475,7 +513,7 @@ fn a_choice_digit_answers_and_always_needs_a_second_press() {
         NavOutcome::Continue,
         "always: armed only"
     );
-    assert!(screen(&mut n, 34, 40).contains("2 again"));
+    assert!(screen(&mut n, 34, 40).contains("2 press again"));
     assert!(matches!(
         n.key(Key::Char('2')),
         NavOutcome::Run(NavRequest::Send { .. })
@@ -522,9 +560,8 @@ fn a_password_prompt_is_answered_in_the_pane_only() {
 fn cards_take_their_kind_from_the_status_message() {
     let c = card(Some("approval: Bash: rm -rf dist/"));
     assert_eq!(c.kind, CardKind::Approval);
-    assert_eq!(c.question, "Allow Bash: rm -rf dist/?");
-    assert_eq!(c.choices.iter().map(|c| c.key).collect::<String>(), "123");
-    assert!(c.choices[1].persists);
+    assert_eq!(c.question, "Allow Bash: rm -rf dist/");
+    assert!(c.choices.is_empty(), "the message carries no choices");
     let c = card(Some("clarify: Which ADR?"));
     assert_eq!(
         (c.kind, c.question.as_str()),
@@ -549,7 +586,7 @@ fn phone_rows_are_two_line_tap_targets_and_clicks_match_them() {
     let mut n = nav().with_phone(true);
     let text = screen(&mut n, 50, 60);
     assert!(text.starts_with("╭─ tde ─"), "{text}");
-    assert!(text.contains("? 3 need you"), "{text}");
+    assert!(text.contains("? 2 need you"), "{text}");
     // Each block head has a second line with the same key: both rows hit it.
     let lines = layout(&n, IconSet::Unicode, 46);
     let key = LineKey::Block(id(VOL));
@@ -714,4 +751,172 @@ fn c_c_closes_from_a_line_being_typed_and_from_an_overlay() {
     let mut n = nav();
     n.key(Key::Char('L'));
     assert_eq!(n.key(Key::Ctrl('c')), NavOutcome::Quit);
+}
+
+#[test]
+fn choices_are_read_off_the_pane_and_only_those_show() {
+    let c = parse_choices(&prompt_screen());
+    let got: Vec<(char, String, bool)> = c.iter().map(|c| (c.key, c.short(), c.persists)).collect();
+    assert_eq!(
+        got,
+        [
+            ('1', "Yes".to_owned(), false),
+            ('2', "Always (2×)".to_owned(), true),
+            ('3', "No".to_owned(), false)
+        ]
+    );
+    // Several on one line, as some agents draw them.
+    let one = [
+        "Allow this command?",
+        "  1 yes   2 yes, and do not ask again   3 no",
+    ]
+    .map(str::to_owned);
+    assert_eq!(parse_choices(&one).len(), 3);
+    assert!(parse_choices(&one)[1].persists);
+    // A two-choice prompt shows two, not a made-up third.
+    let two = ["❯ 1. Yes", "  2. No"].map(str::to_owned);
+    let mut n = nav();
+    n.set_choices(&id(REFACTOR_AGENT), parse_choices(&two));
+    let text = screen(&mut n, 50, 40);
+    assert!(
+        text.contains("1 Yes  2 No") && !text.contains("3 No"),
+        "{text}"
+    );
+    assert_eq!(n.key(Key::Char('3')), NavOutcome::Continue);
+    // Numbers in prose are not choices.
+    let prose = ["Ran 14 tests in 2 files", "1 failed"].map(str::to_owned);
+    assert!(parse_choices(&prose).is_empty());
+    // None read: the card says to answer in the pane, and digits do nothing.
+    let mut n = nav();
+    n.set_choices(&id(REFACTOR_AGENT), Vec::new());
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    assert!(screen(&mut n, 34, 40).contains("in the pane"));
+    assert_eq!(n.key(Key::Char('1')), NavOutcome::Continue);
+}
+
+#[test]
+fn a_paste_goes_into_the_open_line_only_and_never_becomes_keys() {
+    // The review's repro: `r`, then a paste of "looks fine\r1".
+    let mut n = nav();
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    n.key(Key::Char('r'));
+    n.paste("looks fine\r1");
+    match n.input() {
+        Some(Input::Reply { text, .. }) => assert_eq!(text, "looks fine 1"),
+        other => panic!("{other:?}"),
+    }
+    // Still open: nothing was sent, and no card was answered.
+    assert!(n.armed().is_none());
+    match n.key(Key::Enter) {
+        NavOutcome::Run(NavRequest::Send { text, enter, .. }) => {
+            assert_eq!(text, "looks fine 1");
+            assert!(enter);
+        }
+        other => panic!("{other:?}"),
+    }
+    // A digit right after a send is not an answer.
+    assert_eq!(n.key(Key::Char('1')), NavOutcome::Continue);
+    // With no line open, a paste is dropped whole.
+    let mut n = nav();
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    n.paste("1");
+    n.paste("\r2\n2");
+    assert!(n.input().is_none() && n.armed().is_none());
+    assert!(n.status().is_some_and(|s| s.contains("paste ignored")));
+    // Control characters are taken out.
+    n.key(Key::Char('/'));
+    n.paste("cl\u{1b}[2~ip");
+    assert_eq!(n.filter(), "cl[2~ip");
+}
+
+#[test]
+fn the_footer_counts_what_the_needs_you_header_counts() {
+    let mut n = nav();
+    n.set_lens("status").expect("lens");
+    let needs = n
+        .model()
+        .groups
+        .iter()
+        .find(|g| g.key == SectionKey::Status(Attention::NeedsYou))
+        .expect("needs you");
+    assert_eq!(needs.count(), n.model().need_you);
+    let text = screen(&mut n, 34, 40);
+    assert!(text.contains("? 2 need you"), "{text}");
+    // Cached rows sit under CACHED, with their host's state said.
+    assert!(text.contains("CACHED"), "{text}");
+    assert!(
+        text.contains("✗ host-d") || text.contains("⋯ host-c"),
+        "{text}"
+    );
+    // A session with no agent is idle, not "no status".
+    assert!(
+        text.contains("IDLE") && !text.contains("NO STATUS"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_footer_and_last_lines_fit_34_columns() {
+    // 34 columns is 30 inside the frame.
+    let mut n = nav();
+    n.key(Key::Char('/'));
+    let f = mode_line(&n, 30).text(30);
+    assert_eq!(f.trim_end(), " INS  ? 2 need you  esc cancel");
+    let mut n = nav();
+    on_agent(&mut n, VOL, VOL_AGENT);
+    n.key(Key::Char('r'));
+    let f = mode_line(&n, 30).text(30);
+    assert!(
+        f.starts_with(" INS  ? 2 need you") && f.contains("esc"),
+        "{f}"
+    );
+    assert!(f.width() <= 30, "{f}");
+    // Narrower: the hints go to keys before the count goes short.
+    let f = mode_line(&n, 26).text(26);
+    assert!(f.contains("? 2 need you") && f.contains("esc ⏎"), "{f}");
+    // The last lines cut with an ellipsis, inside the frame.
+    let mut n = nav();
+    n.set_last(
+        &id(DOCS_AGENT),
+        vec!["Wrote docs/api.md (212 lines)".to_owned()],
+    );
+    let text = screen(&mut n, 34, 40);
+    let row = text
+        .lines()
+        .find(|l| l.contains("Wrote docs"))
+        .expect("row");
+    assert!(row.contains('…') && row.ends_with('│'), "{row}");
+}
+
+#[test]
+fn condensed_takes_the_worst_agents_state_and_age_and_says_stalled() {
+    let mut n = nav().with_dense(true);
+    let text = screen(&mut n, 34, 30);
+    let row = text.lines().find(|l| l.contains("clipborg")).expect("row");
+    // pi stalled 25m leads, not claude working 1m.
+    assert!(row.contains("stalled") && row.contains("25m"), "{row}");
+}
+
+#[test]
+fn a_long_list_says_how_much_is_below() {
+    let mut n = nav().with_phone(true);
+    let text = screen(&mut n, 50, 30);
+    assert!(text.contains("↓ ") && text.contains(" more"), "{text}");
+    n.key(Key::Char('G'));
+    let text = screen(&mut n, 50, 30);
+    assert!(text.contains("api-ios-build"), "{text}");
+}
+
+#[test]
+fn focus_on_the_nav_itself_unfolds_the_card() {
+    let mut n = nav();
+    n.set_focus(Some(id(REFACTOR_PANE)));
+    assert!(screen(&mut n, 34, 40).contains("answering in the pane"));
+    // The multiplexer says focus is on the nav's own pane: the card opens again.
+    n.set_focus(Some(id("pane:host-b:nav")));
+    let text = screen(&mut n, 34, 40);
+    assert!(
+        !text.contains("answering in the pane") && text.contains("1 Yes"),
+        "{text}"
+    );
 }

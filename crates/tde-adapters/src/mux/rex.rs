@@ -356,6 +356,20 @@ impl<R: Runner + Sync> Mux for Rex<R> {
         self.rex(&["send", flag, value, "--", &typed]).map(drop)
     }
 
+    fn type_text(&self, target: &ItemId, text: &str) -> Result<(), AdapterError> {
+        let (flag, value) = match self.ids.parse(target)? {
+            (EntityKind::Session, session) => ("-s", session),
+            (EntityKind::Pane, key) => (
+                "-b",
+                key.split_once('/')
+                    .map(|(_, block)| block)
+                    .ok_or_else(|| self.ids.foreign(target))?,
+            ),
+            _ => return Err(self.ids.foreign(target)),
+        };
+        self.rex(&["send", flag, value, "--", text]).map(drop)
+    }
+
     fn capture(&self, target: &ItemId) -> Result<Screen, AdapterError> {
         let (flag, value) = match self.ids.parse(target)? {
             // The session's focused block.
