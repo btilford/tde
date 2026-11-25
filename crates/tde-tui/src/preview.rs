@@ -101,7 +101,7 @@ fn sample_screen(id: &str) -> String {
             format!("{B}Plan{R} split the v2 routes out of the router"),
             format!("{G}✓{R} moved handlers to {C}src/routes/v2.rs{R}"),
             format!("{G}✓{R} updated the route table"),
-            format!("{Y}…{R} cleaning the build output"),
+            format!("{Y}→{R} cleaning the build output"),
             String::new(),
             format!("{RED}{B}Allow this command?{R}"),
             format!("  {B}rm -rf dist/{R}"),
@@ -233,6 +233,11 @@ pub struct PreviewState {
     done: HashMap<Want, Done>,
     timed_out: HashSet<Want>,
     pending: HashMap<Want, Instant>,
+    /// Every worker that has not answered yet, past its deadline or not. A hung
+    /// multiplexer holds its thread; no second one is started for the same preview
+    /// until it answers, so a wedged server costs one thread per row, not one per
+    /// refresh.
+    running: HashSet<Want>,
     wanted: Option<Want>,
     starved: bool,
     deadline: Duration,
@@ -250,6 +255,7 @@ impl Default for PreviewState {
             done: HashMap::new(),
             timed_out: HashSet::new(),
             pending: HashMap::new(),
+            running: HashSet::new(),
             wanted: None,
             starved: false,
             deadline: DEADLINE,
@@ -339,8 +345,11 @@ impl PreviewState {
     pub fn tick(&mut self) {
         for (w, shown) in self.rx.try_iter() {
             self.pending.remove(&w);
+            self.running.remove(&w);
+            // A live answer for a preview not drawn last frame is dropped; an older
+            // answer it would have replaced is kept, so coming back to the row (or
+            // closing a card over it) shows that, not `Loading…`.
             if w.live() && self.wanted.as_ref() != Some(&w) {
-                self.done.remove(&w);
                 continue;
             }
             self.timed_out.remove(&w);
@@ -403,7 +412,7 @@ impl PreviewState {
             .get(want)
             .is_some_and(|d| want.live() && (d.stale || d.at.elapsed() >= self.ttl));
         let ask = !self.done.contains_key(want) && !self.timed_out.contains(want);
-        if (refresh || ask) && !self.pending.contains_key(want) {
+        if (refresh || ask) && !self.pending.contains_key(want) && !self.running.contains(want) {
             if self.pending.len() >= IN_FLIGHT {
                 self.starved = true;
             } else {
@@ -417,7 +426,11 @@ impl PreviewState {
                 Preview::Ready(&d.shown)
             });
         }
-        if self.timed_out.contains(want) {
+        // Past its deadline, or still held by a worker that is (a hung read is
+        // never asked again until it answers).
+        if self.timed_out.contains(want)
+            || (self.running.contains(want) && !self.pending.contains_key(want))
+        {
             return Some(Preview::TimedOut);
         }
         Some(Preview::Loading)
@@ -425,6 +438,7 @@ impl PreviewState {
 
     fn spawn(&mut self, source: Arc<dyn PreviewsDebug>, want: Want) {
         self.pending.insert(want.clone(), Instant::now());
+        self.running.insert(want.clone());
         let tx = self.tx.clone();
         let renderer = self.renderer.clone();
         std::thread::spawn(move || {
@@ -685,7 +699,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stalled_capture_times_out_without_blocking_and_is_tried_again_on_the_tick() {
+    fn a_stalled_capture_times_out_without_blocking_and_is_not_asked_again_while_it_hangs() {
         let hung = "pane:host-a:tmux/%9";
         let mut s = PreviewState::with(Hangs(vec![hung])).with_deadline(Duration::from_millis(60));
         let w = screen(hung);
@@ -696,8 +710,11 @@ mod tests {
         s.tick();
         assert!(matches!(s.get(&w), Some(Preview::TimedOut)));
         assert!(!s.busy(), "a hung capture does not keep the portal drawing");
+        // The tick asks for live screens again, but this one's worker still hangs:
+        // no second worker, and it still reads as timed out.
         s.invalidate();
-        assert!(matches!(s.get(&w), Some(Preview::Loading)));
+        assert!(matches!(s.get(&w), Some(Preview::TimedOut)));
+        assert!(s.pending.is_empty() && s.running.len() == 1);
     }
 
     /// Answers the first screen, then fails every one after (a pane that closed).
@@ -764,6 +781,63 @@ mod tests {
         // A frame that draws no preview: tick, no get.
         s.tick();
         assert_eq!(s.due(), None);
+    }
+
+    /// Blocks forever on every screen and counts the workers that started.
+    #[derive(Debug)]
+    struct Wedged(Arc<AtomicU32>);
+    impl Previews for Wedged {
+        fn project(&self, _: &str) -> ProjectPreview {
+            ProjectPreview::default()
+        }
+        fn screen(&self, _: &ItemId) -> Result<String, String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(3600));
+            Ok(String::new())
+        }
+    }
+
+    #[test]
+    fn a_wedged_multiplexer_holds_one_worker_per_row_not_one_per_refresh() {
+        let started = Arc::new(AtomicU32::new(0));
+        let mut s = PreviewState::with(Wedged(started.clone()))
+            .with_deadline(Duration::from_millis(20))
+            .with_ttl(Duration::from_millis(20));
+        let w = screen("pane:host-a:tmux/%1");
+        // Many refresh cycles with the cursor on the row: deadline, tick, TTL.
+        for _ in 0..30 {
+            s.tick();
+            s.get(&w);
+            s.invalidate();
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            1,
+            "one worker, still blocked"
+        );
+        assert!(matches!(s.get(&w), Some(Preview::TimedOut)));
+        // Another row still gets its own worker.
+        s.get(&screen("pane:host-a:tmux/%2"));
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(started.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_live_answer_landing_while_the_preview_is_not_drawn_keeps_the_old_one() {
+        let (s, _) = slow(40);
+        let mut s = s.with_ttl(Duration::from_secs(3600));
+        let w = screen("pane:host-a:tmux/%1");
+        wait_screen(&mut s, &w);
+        s.invalidate();
+        s.get(&w);
+        // A card opens: frames tick but draw no preview while the refresh lands.
+        for _ in 0..20 {
+            s.tick();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Closing it shows the old screen at once, not `Loading…`.
+        assert!(matches!(s.get(&w), Some(Preview::Ready(_))));
     }
 
     #[test]

@@ -292,6 +292,8 @@ pub(crate) type Line_ = (Vec<Span<'static>>, Option<Hit>);
 pub(crate) struct Panel {
     pub(crate) lines: Vec<Vec<Span<'static>>>,
     pub(crate) hits: Vec<(usize, usize, usize, usize, Hit)>,
+    /// A preview still being read: its length says nothing yet.
+    pub(crate) loading: bool,
 }
 
 /// Draw the portal into `buf`. Returns where the terminal cursor goes: the search
@@ -614,7 +616,9 @@ fn arranged(
     if rows_h > 0 {
         let floor = tde_core::preview::ROWS_MIN_PREVIEW.min(rows_h);
         let spare = rows_h - preview.lines.len().clamp(floor, rows_h);
-        if spare > 0 {
+        // Not while it loads: `Loading…` is one line, and the list would grow, then
+        // shrink when the screen lands, moving the search line twice.
+        if spare > 0 && !preview.loading {
             let need = body(portal, look, list_w, usize::MAX / 2, style, tag).len();
             let give = spare.min(need.saturating_sub(band_h));
             rows_h -= give;
@@ -825,11 +829,10 @@ fn tabs(
             };
             let n = portal.count(m).to_string();
             if m == portal.mode() {
-                // Underlined too, so it never reads as the selected row's fill.
-                let s = look
-                    .selected()
-                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
-                out.push(Span::styled(format!(" {label} {n} "), s));
+                // In brackets, so it never reads as the selected row's fill; the
+                // same width as the plain tab, so nothing moves.
+                let s = look.selected().add_modifier(Modifier::BOLD);
+                out.push(Span::styled(format!("[{label} {n}]"), s));
             } else {
                 out.push(Span::styled(format!(" {label} "), look.muted()));
                 out.push(Span::raw(format!("{n} ")));
@@ -1262,9 +1265,6 @@ fn body(
         return out;
     }
     if !loading.is_empty() {
-        if style == RowStyle::Slim {
-            out.push((Vec::new(), None));
-        }
         for h in loading {
             out.push((
                 vec![
@@ -1288,8 +1288,11 @@ pub(crate) fn select(mut l: Vec<Span<'static>>, look: &Look, iw: usize) -> Vec<S
     l.into_iter()
         .map(|s| {
             // A logo's placeholder cells name the image by their foreground: kept,
-            // and never reversed.
-            let style = if s.content.starts_with(crate::graphics::PLACEHOLDER) {
+            // and never reversed. A span already reversed (the state glyph's chip)
+            // keeps its own color.
+            let style = if s.content.starts_with(crate::graphics::PLACEHOLDER)
+                || s.style.add_modifier.contains(Modifier::REVERSED)
+            {
                 s.style
             } else {
                 s.style.patch(look.selected())
@@ -1386,7 +1389,7 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
     }
     // A short preview (a top band at 80x24) keeps its room for what was read: one
     // title line, no directory, no blank line, at most one pane.
-    let compact = h < 12;
+    let compact = h < 10;
     let title = match kind {
         PreviewKind::Session => "SESSION",
         PreviewKind::Pane => "PANE",
@@ -1463,6 +1466,7 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
         None => {}
         Some(Preview::Loading) => {
             p.lines.push(vec![Span::styled("Loading…", look.muted())]);
+            p.loading = true;
         }
         Some(Preview::TimedOut) => {
             p.lines.push(vec![Span::styled(
@@ -1546,9 +1550,7 @@ fn pane_line(pane: &crate::entry::PaneInfo, look: &Look) -> Vec<Span<'static>> {
             l.push(Span::styled(tail.to_owned(), look.muted()));
         }
     }
-    if let Some(st) = pane.state {
-        l.push(Span::styled(format!("  {}", st.name()), look.state(st)));
-    }
+    // The state is the glyph: its word is on the row beside the preview.
     l
 }
 
@@ -2002,6 +2004,12 @@ fn lead(e: &Entry, matches: &[usize], sel: Sel, now: i64, look: &Look) -> Vec<Sp
         }
     };
     out.push(match e.shown_state() {
+        // On the selected row the glyph is a chip of its own state color, kept by
+        // `select` (reverse video of its color): bold alone does not show on a glyph.
+        Some(s) if sel.cursor => Span::styled(
+            look.icons.state(s),
+            on(look.state(s)).add_modifier(Modifier::REVERSED),
+        ),
         Some(s) => Span::styled(look.icons.state(s), on(look.state(s))),
         None => Span::raw(" "),
     });

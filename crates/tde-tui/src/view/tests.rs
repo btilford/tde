@@ -1198,8 +1198,9 @@ fn a_session_preview_lists_its_panes_with_status_markers() {
     let mut p = previewing(tde_core::PreviewConfig::default());
     let screen = draw_until_wh(&mut p, "Allow this command?", 120, 32);
     // The agent by its full name; no internal pane id (`%1`, `1`) when it has one.
-    let (_, pane) = line_with(&screen, "? claude  blocked");
-    assert!(!pane.contains(" 1 "), "{pane}");
+    // The state is the glyph; its word is on the row beside the preview.
+    let (_, pane) = line_with(&screen, "  ? claude");
+    assert!(!pane.contains(" 1 ") && !pane.contains("blocked"), "{pane}");
 }
 
 #[test]
@@ -1331,11 +1332,12 @@ fn cut_rows_say_how_many_more_and_a_short_preview_gives_the_list_its_lines() {
     let (_, more) = line_with(&screen, " more");
     assert!(more.contains("   … "), "{more}");
     // A one-line screen: the top preview gives its empty lines to the list that
-    // ran out of room, down to its 8-line floor. At 120x26 it would get 9.
+    // ran out of room, down to its floor. At 120x26 it would get 8.
     let mut p = personal().with_previews(OneLine);
     let screen = draw_until_wh(&mut p, "just one line", 120, 26);
     let (search, _) = line_with(&screen, "/ type to search…");
-    assert_eq!(search, 3 + 8 + 1, "{}", screen.join("\n"));
+    let floor = tde_core::preview::ROWS_MIN_PREVIEW;
+    assert_eq!(search, 3 + floor + 1, "{}", screen.join("\n"));
 }
 
 #[derive(Debug)]
@@ -1350,7 +1352,7 @@ impl crate::preview::Previews for OneLine {
 }
 
 #[test]
-fn the_selected_rows_state_is_bold_and_the_active_tab_underlined() {
+fn the_selected_rows_state_is_bold_and_the_active_tab_bracketed() {
     let mut p = personal();
     let buf = draw_buf(&mut p, 50, 30);
     let s = lines(&buf);
@@ -1362,9 +1364,18 @@ fn the_selected_rows_state_is_bold_and_the_active_tab_underlined() {
             .modifier
             .contains(Modifier::BOLD)
     );
-    let (y, _) = line_with(&s, "All 9");
-    let tab = cell_at(&buf, &s, y, "All");
-    assert!(tab.modifier.contains(Modifier::UNDERLINED | Modifier::BOLD));
+    // The active tab is in brackets, so it never reads as a selected row.
+    let (y, _) = line_with(&s, "[All 9]");
+    assert!(
+        cell_at(&buf, &s, y, "All")
+            .modifier
+            .contains(Modifier::BOLD)
+    );
+    // The selected row's state glyph is a chip of its own color.
+    let (y, _) = line_with(&s, "? ◆ api-refactor");
+    let glyph = cell_at(&buf, &s, y, "?");
+    assert_eq!(glyph.fg, TuiColor::Red);
+    assert!(glyph.modifier.contains(Modifier::REVERSED));
 }
 
 #[test]
@@ -1407,4 +1418,26 @@ fn a_failed_refresh_keeps_the_screen_and_marks_it_stale() {
     let screen = draw_until_wh(&mut p, "· stale", 120, 32);
     line_with(&screen, "last good line");
     assert!(screen.iter().all(|l| !l.contains("pane gone")));
+}
+
+#[derive(Debug)]
+struct SlowScreen;
+impl crate::preview::Previews for SlowScreen {
+    fn project(&self, _: &str) -> tde_core::ProjectPreview {
+        tde_core::ProjectPreview::default()
+    }
+    fn screen(&self, _: &ItemId) -> Result<String, String> {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        Ok("late".to_owned())
+    }
+}
+
+#[test]
+fn a_loading_preview_keeps_its_band_so_the_search_line_does_not_jump() {
+    // `Loading…` is one line; the list would take the rest, then give it back.
+    let mut p = personal().with_previews(SlowScreen);
+    let screen = draw(&mut p, 120, 26);
+    line_with(&screen, "Loading…");
+    let (search, _) = line_with(&screen, "/ type to search…");
+    assert_eq!(search, 3 + 8 + 1, "{}", screen.join("\n"));
 }

@@ -1971,9 +1971,10 @@ fn portal_q_closes_in_normal_mode_and_is_typed_in_search() {
         !t.tmux(&["capture-pane", "-p", "-t", "%0"])
             .contains("CLOSED")
     );
-    // `Esc` leaves search for normal mode, `Esc` again closes.
+    // `Esc` leaves search for normal mode, `Esc` again closes. Each Escape is
+    // waited on, so two never arrive in one read.
     t.tmux(&["send-keys", "-t", "%0", "Escape"]);
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    t.wait_for("%0", "NORMAL");
     assert!(
         !t.tmux(&["capture-pane", "-p", "-t", "%0"])
             .contains("CLOSED")
@@ -3098,6 +3099,8 @@ fn a_bookmark_made_in_the_portal_lands_in_the_state_file_and_is_never_the_config
     };
     t.wait_for("%0", "All");
     t.tmux(&["send-keys", "-t", "%0", "Escape"]);
+    // Escape and the next key in one read parse as Alt-m: wait for normal mode.
+    t.wait_for("%0", "NORMAL");
     t.tmux(&["send-keys", "-t", "%0", "m", "q"]);
     let file = dir.join("state").join("bookmarks.yaml");
     for _ in 0..50 {

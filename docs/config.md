@@ -59,7 +59,8 @@ of the 16 ANSI names, or a quoted `"#rrggbb"`.
 - `text.selected` (default: `default`) is every text on that fill: muted text,
   status words and glyphs, match highlights, the selection bar. No palette color is
   drawn on the fill (a red `blocked` on blue nearly vanished) and nothing there is
-  dim; the state glyph still tells states apart. On the `inverse` fill `default`
+  dim. The state glyph is the exception: on the selected row it is a chip of its own
+  state color (reverse video of that color), so a blocked row still reads as blocked. On the `inverse` fill `default`
   means the terminal's background. With a colored `bg.selected`, pick a
   `text.selected` that reads on it; tde never assumes ANSI 7 is grey.
 - `selection` (default: foreground, bold) is the `●` on rows in the selection. Selected
@@ -243,7 +244,10 @@ on request, so its previews say so. A row from a host that is down shows no live
 screen. A live screen is read again every 2 seconds and on the portal's clock tick,
 the old one shown meanwhile; a project's preview is read once. A capture that lands
 after the cursor moved on is dropped. When a fresh read fails or times out, the last
-good screen stays, marked `· stale`, and is tried again 2 seconds later.
+good screen stays, marked `· stale`, and is tried again 2 seconds later. A read that
+hangs (a wedged multiplexer) holds its worker thread; no second one starts for that
+preview until it answers, so it shows as timed out and costs one thread, not one per
+refresh.
 
 ```yaml
 preview:
@@ -266,11 +270,12 @@ preview:
   layout, from 100 columns.
 - **`position`**. With the preview on top, the search line sits under it, next to the
   results it filters.
-- **Width and height.** Below 60 columns (a phone), or when a rows preview would get
-  fewer than 8 lines (a 15-line body: 8 for it, a rule, 6 for the results), there is
-  no preview: a shorter one shows a title and a stub of the screen. A rows preview
-  whose content is shorter than its band gives the empty lines to the results when
-  they run out of room, down to 8. Rows cut at the bottom of the list end in
+- **Width and height.** A rows preview gets at most half the body, so the results
+  always keep at least as many lines as it. Below 60 columns (a phone), or when that
+  half is fewer than 7 lines (a body under 15 lines), there is no preview: a shorter
+  one shows a title and a stub of the screen. A rows preview whose content is shorter
+  than its band gives the empty lines to the results when they run out of room, down
+  to 7, but not while it is still loading. Rows cut at the bottom of the list end in
   `… N more`, with or without the preview.
 - **Rows.** Slim (one line: state, kind, name, state word, host, age) while the preview
   shows, since it carries the details; rich (two lines) without it.

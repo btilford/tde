@@ -35,14 +35,12 @@ pub const PREVIEW_FROM: usize = 60;
 
 /// The fewest lines a rows preview gets: fewer show a title and a stub of the
 /// screen, cut off before what matters (the question an agent asks), so it hides.
-pub const ROWS_MIN_PREVIEW: usize = 8;
+pub const ROWS_MIN_PREVIEW: usize = 7;
 
 /// The fewest body lines a rows layout needs: a preview of [`ROWS_MIN_PREVIEW`]
-/// lines, the rule under it and a band of results. Fewer, and the preview hides.
-pub const ROWS_MIN_BODY: usize = ROWS_MIN_PREVIEW + 1 + ROWS_MIN_RESULTS;
-
-/// The fewest result lines a rows layout leaves under (or over) the preview.
-pub const ROWS_MIN_RESULTS: usize = 6;
+/// lines, the rule under it and at least as many lines of results. Fewer, and the
+/// preview hides: the list never pays more for the preview than the preview gets.
+pub const ROWS_MIN_BODY: usize = 2 * ROWS_MIN_PREVIEW + 1;
 
 /// The columns the portal's frame takes: a border and a margin on each side.
 const FRAME: usize = 4;
@@ -242,7 +240,8 @@ pub fn arrange(layout: PreviewLayout, position: PreviewPosition, space: Space) -
         return hidden;
     }
     // About half the body, leaving the results their band and a rule between.
-    let height = (space.body / 2).clamp(ROWS_MIN_PREVIEW, space.body - ROWS_MIN_RESULTS - 1);
+    // At most half: the results keep at least as many lines as the preview.
+    let height = (space.body - 1) / 2;
     Arrangement {
         preview: Some(match position {
             PreviewPosition::Top => Placement::Above { height },
@@ -278,11 +277,11 @@ mod tests {
         assert_eq!(a.list, 46);
         assert!(!a.slim());
         // 80: rows, the preview on top.
-        assert_eq!(at(80, false).preview, Some(Placement::Above { height: 12 }));
+        assert_eq!(at(80, false).preview, Some(Placement::Above { height: 11 }));
         assert_eq!(at(80, false).list, 76);
         // 100: rows, and the pane beside the results.
         let a = at(100, true);
-        assert_eq!(a.preview, Some(Placement::Above { height: 12 }));
+        assert_eq!(a.preview, Some(Placement::Above { height: 11 }));
         assert_eq!(a.pane, Some(PANE_COLS));
         assert_eq!(a.list, 96 - PANE_COLS - 3);
         // 120: still rows, with or without the pane (an 80-column preview needs 127).
@@ -337,8 +336,8 @@ mod tests {
             )
             .preview
         };
-        // 80x24 has 16 body lines: an 8-line preview.
-        assert_eq!(at_body(16), Some(Placement::Above { height: 8 }));
+        // 80x24 has 16 body lines: a 7-line preview and 8 lines of results.
+        assert_eq!(at_body(16), Some(Placement::Above { height: 7 }));
         assert_eq!(at_body(ROWS_MIN_BODY - 1), None);
     }
 
@@ -368,7 +367,7 @@ mod tests {
                 preview: true,
             },
         );
-        assert_eq!(a.preview, Some(Placement::Below { height: 12 }));
+        assert_eq!(a.preview, Some(Placement::Below { height: 11 }));
     }
 
     #[test]
@@ -423,7 +422,7 @@ mod tests {
                 panic!("{body}: {a:?}");
             };
             assert!(
-                height >= ROWS_MIN_PREVIEW && height + 1 + ROWS_MIN_RESULTS <= body,
+                height >= ROWS_MIN_PREVIEW && height + 1 + height <= body,
                 "{body}"
             );
         }

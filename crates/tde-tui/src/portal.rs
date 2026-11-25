@@ -655,6 +655,7 @@ impl Portal {
                         self.input = InputMode::Normal;
                     }
                     self.flash = Some("the range start aged out: visual mode ended".to_owned());
+                    self.flash_quiet = false;
                 }
             }
         }
