@@ -16,6 +16,8 @@
 //! - [`context`] and [`context_view`]: the context sidebar (surface P2, decision 43).
 //! - [`datepicker`] and [`datepicker_view`]: the date picker, a reusable popup over
 //!   [`tde_core::daterange`] (decision 58).
+//! - [`nav`] and [`nav_view`]: the nav sidebar (surface P1, decisions 38, 42).
+//! - [`worker`]: a read on a worker thread with a deadline, for the nav's snapshots.
 //! - [`run()`]: the terminal loop, mouse included (decision 37).
 
 pub mod bindfiles;
@@ -30,12 +32,15 @@ pub mod history;
 pub mod history_view;
 pub mod keys;
 pub mod mode;
+pub mod nav;
+pub mod nav_view;
 pub mod portal;
 pub mod preview;
 pub mod rank;
 pub mod renderer;
 pub mod run;
 pub mod view;
+pub mod worker;
 
 pub use context::{Follow, Sidebar, Tab};
 pub use context_view::render_context;
@@ -49,5 +54,7 @@ pub use portal::{Exporter, InputMode, Outcome, Portal, Request, RowStyle};
 pub use preview::{Previews, SamplePreviews, Want};
 pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
 pub use renderer::{Ansi, Renderer};
-pub use run::{Exit, Feed, Options, run, run_context, run_date_picker, terminal_cols};
+pub use run::{
+    Exit, Feed, NavDriver, Options, run, run_context, run_date_picker, run_nav, terminal_cols,
+};
 pub use view::{Look, render};

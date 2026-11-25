@@ -65,6 +65,10 @@ impl MuxActions for RecordingMux {
         self.record(format!("send {} {text}", t.name))
     }
 
+    fn type_keys(&mut self, t: &Target, text: &str) -> Result<(), MuxError> {
+        self.record(format!("type {} {text}", t.name))
+    }
+
     fn keys(&mut self) -> Vec<MuxKey> {
         self.keys.clone()
     }

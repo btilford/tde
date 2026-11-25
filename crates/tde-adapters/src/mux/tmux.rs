@@ -388,6 +388,17 @@ impl<R: Runner> Mux for Tmux<R> {
             .map(drop)
     }
 
+    fn type_text(&self, target: &ItemId, text: &str) -> Result<(), AdapterError> {
+        let (kind, key) = self.ids.parse(target)?;
+        let t = match kind {
+            EntityKind::Session => format!("{}:", session_target(key)),
+            EntityKind::Pane => key.to_owned(),
+            _ => return Err(self.ids.foreign(target)),
+        };
+        self.on_session(target, key, &["send-keys", "-t", &t, "-l", "--", text])
+            .map(drop)
+    }
+
     fn capture(&self, target: &ItemId) -> Result<Screen, AdapterError> {
         let (kind, key) = self.ids.parse(target)?;
         let t = match kind {
@@ -867,6 +878,22 @@ mod tests {
             .send(&ItemId::new("window:host-a:tmux/@1"), "hi")
             .expect_err("a window has no one pane");
         assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
+    }
+
+    #[test]
+    fn type_text_types_literally_with_no_enter() {
+        // Only the literal send is in the fixture: an Enter would not match it.
+        let r = FixtureRunner::new().with(
+            &key(&["send-keys", "-t", "%3", "-l", "--", "1"]),
+            CommandOutput::ok(""),
+        );
+        let t = tmux(r, Env::default());
+        t.type_text(&ItemId::new("pane:host-a:tmux/%3"), "1")
+            .expect("pane");
+        assert!(
+            t.send(&ItemId::new("pane:host-a:tmux/%3"), "1").is_err(),
+            "the fixture refuses an Enter"
+        );
     }
 
     #[test]

@@ -504,6 +504,17 @@ impl MuxActions for MuxBridge {
         self.mux.send(&to, text).map_err(error)
     }
 
+    fn type_keys(&mut self, target: &Target, text: &str) -> Result<(), MuxError> {
+        let id = self.resolve(target)?;
+        let to = self
+            .pane_of
+            .get(&id)
+            .or_else(|| self.agent_panes.get(&id).and_then(|p| p.first()))
+            .unwrap_or(&id)
+            .clone();
+        self.mux.type_text(&to, text).map_err(error)
+    }
+
     fn keys(&mut self) -> Vec<MuxKey> {
         // The `?` menu lists what a keyboard can press: root and prefix, no mouse.
         self.bindings = self

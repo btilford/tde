@@ -87,6 +87,13 @@ keys:
   # Keys after the prefix that open the portal, for `tde keys export`
   # (decision 27). Default `C-s` and `S`.
   launch: ["C-s", "S"]
+#   # The nav's keys added over its defaults: one key to a `nav:` action, for
+#   # example `n: nav:toggle`, or `none` to unbind it. Run `tde keys` for the names.
+#   nav:
+  # Keys after the prefix that show or hide the nav, for `tde keys export`
+  # (decision 42). Default `a n`: the prefix, then `a`, then `n`. One or two keys;
+  # empty prints no nav lines.
+  nav_toggle: ["a n"]
   # Normal-mode keys added over the preset: a key spec to an action name, for
   # example `x: tde:kill` or `"d d": tde:kill`. `none` unbinds the key. Run
   # `tde keys` for the action names.
