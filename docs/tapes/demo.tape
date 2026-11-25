@@ -116,6 +116,22 @@ Sleep 800ms
 Enter
 Sleep 2s
 
+## Portal: previews for each row, C-/ hides them (tde-portal-layout-preview)
+# `Type` with a raw 0x1f character sends C-/: VHS has no Ctrl+/.
+Type "tde portal --fake --mode agents"
+Sleep 500ms
+Enter
+Sleep 1.5s
+Escape
+Type "jjj"
+Sleep 1.5s
+Type ""
+Sleep 1.2s
+Type ""
+Sleep 1s
+Ctrl+C
+Sleep 600ms
+
 ## Profiles: a work view shows work items only (tde-entity-model-adapters)
 Type "tde portal --fake --profile work"
 Sleep 500ms

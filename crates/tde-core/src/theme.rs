@@ -130,6 +130,11 @@ pub enum Color {
     Dim,
     /// One of the 16 ANSI colors, by index (0 to 15).
     Ansi(u8),
+    /// For `bg.selected`: reverse video. The fill is the terminal's default
+    /// foreground and the text on it its default background, so the selected row
+    /// reads in any palette without knowing a single RGB value. As a foreground it is
+    /// the terminal's background.
+    Inverse,
     /// A literal RGB color.
     Rgb(Rgb),
 }
@@ -169,6 +174,10 @@ impl Color {
             },
             Self::Ansi(i) => palette.ansi[usize::from(i & 0x0f)],
             Self::Rgb(rgb) => rgb,
+            Self::Inverse => match layer {
+                Layer::Foreground => palette.background,
+                Layer::Background => palette.foreground,
+            },
         }
     }
 }
@@ -180,6 +189,7 @@ impl fmt::Display for Color {
             Self::Dim => f.write_str("dim"),
             Self::Ansi(i) => f.write_str(ANSI_NAMES[usize::from(i & 0x0f)]),
             Self::Rgb(rgb) => rgb.fmt(f),
+            Self::Inverse => f.write_str("inverse"),
         }
     }
 }
@@ -187,7 +197,7 @@ impl fmt::Display for Color {
 /// A color string that is not `default`, an ANSI name or `#rrggbb`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "invalid color `{0}`: expected `default`, `dim`, an ANSI name such as `bright-black`, or \"#rrggbb\""
+    "invalid color `{0}`: expected `default`, `dim`, `inverse`, an ANSI name such as `bright-black`, or \"#rrggbb\""
 )]
 pub struct ParseColorError(String);
 
@@ -200,6 +210,9 @@ impl FromStr for Color {
         }
         if s == "dim" {
             return Ok(Self::Dim);
+        }
+        if s == "inverse" {
+            return Ok(Self::Inverse);
         }
         if let Some(i) = ANSI_NAMES.iter().position(|n| *n == s) {
             // ANSI_NAMES has 16 entries, so the index always fits.
@@ -230,10 +243,10 @@ impl JsonSchema for Color {
     }
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        let mut names = vec!["default", "dim"];
+        let mut names = vec!["default", "dim", "inverse"];
         names.extend(ANSI_NAMES);
         json_schema!({
-            "description": "`default`, `dim` (default foreground, dim), one of the 16 ANSI color names, or a quoted \"#rrggbb\".",
+            "description": "`default`, `dim` (default foreground, dim), `inverse` (for `bg.selected`: reverse video), one of the 16 ANSI color names, or a quoted \"#rrggbb\".",
             "anyOf": [
                 { "type": "string", "enum": names },
                 { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
@@ -424,13 +437,22 @@ pub struct Theme {
     pub text_muted: Color,
     /// `bg.selected`: the selected row.
     pub bg_selected: Color,
+    /// `text.selected`: every text on the selected row's fill (and the active mode
+    /// tab). Muted and status colors give way to it there, since a palette color on
+    /// a palette-colored fill is the worst case for legibility; the state glyph
+    /// still tells states apart. The default foreground by default.
+    pub text_selected: Color,
 }
 
 impl Default for Theme {
     /// The 16-ANSI-color default.
     ///
-    /// `bg.selected` is blue, not black: ANSI 0 is the terminal background in most
-    /// palettes, which would make the selected row's fill invisible. `text.muted` and
+    /// `bg.selected` is `inverse`, reverse video: the fill is the terminal's
+    /// foreground and `text.selected` (`default`) draws on it in the terminal's
+    /// background. That pair is the palette's own main contrast, so it reads in any
+    /// palette. A palette color as the fill cannot: the default foreground vanished
+    /// on a pastel blue, the background on xterm's dark one. ANSI 0 is never the
+    /// fill either: it is the terminal background in most palettes. `text.muted` and
     /// `status.quiet` are the default foreground, dim: a palette may set ANSI 7 and 8
     /// anywhere (some invert them), but the foreground is always readable. `selection`
     /// is the foreground, bold. `status.idle` follows the foreground so its glyph does
@@ -449,7 +471,8 @@ impl Default for Theme {
             selection: Color::Default,
             mark: Color::Ansi(3),
             text_muted: Color::Dim,
-            bg_selected: Color::Ansi(4),
+            bg_selected: Color::Inverse,
+            text_selected: Color::Default,
         }
     }
 }
@@ -497,7 +520,7 @@ impl Theme {
     }
 
     /// Every token with its color, in display order.
-    pub fn tokens(&self) -> [(&'static str, Color); 12] {
+    pub fn tokens(&self) -> [(&'static str, Color); 13] {
         [
             ("status.blocked", self.status_blocked),
             ("status.done", self.status_done),
@@ -511,6 +534,7 @@ impl Theme {
             ("mark", self.mark),
             ("text.muted", self.text_muted),
             ("bg.selected", self.bg_selected),
+            ("text.selected", self.text_selected),
         ]
     }
 
@@ -534,17 +558,20 @@ impl Theme {
         set(&mut t.mark, config.mark);
         set(&mut t.text_muted, config.text.muted);
         set(&mut t.bg_selected, config.bg.selected);
+        set(&mut t.text_selected, config.text.selected);
         t
     }
 
     /// Lint the theme under `palette`. Empty means it passes.
     ///
-    /// - `text.muted` and `status.quiet` are legible on the terminal background and on
-    ///   `bg.selected`. A color needs [`MIN_MUTED_CONTRAST`] on both. `dim` needs
-    ///   [`MIN_DIM_CONTRAST`] on the background (an estimate: the foreground blended
-    ///   halfway to the background), and on `bg.selected` it is drawn at full
-    ///   foreground, because a palette-colored fill leaves no room for dim, so it needs
-    ///   [`MIN_MUTED_CONTRAST`] as the foreground.
+    /// - `text.muted` and `status.quiet` are legible on the terminal background. A
+    ///   color needs [`MIN_MUTED_CONTRAST`]; `dim` needs [`MIN_DIM_CONTRAST`] (an
+    ///   estimate: the foreground blended halfway to the background).
+    /// - The selection pairs: on the selected row's fill every text (muted, status,
+    ///   accent and plain) is drawn in `text.selected`, so `text.selected` on
+    ///   `bg.selected` needs [`MIN_MUTED_CONTRAST`]. A `dim` `text.selected` is drawn
+    ///   at full foreground there, because a palette-colored fill leaves no room for
+    ///   dim.
     /// - `bg.selected` stands out from the terminal background by
     ///   [`MIN_SELECTED_FILL_CONTRAST`], so the selected row is visible.
     pub fn check(&self, palette: &Palette) -> Vec<Finding> {
@@ -554,31 +581,36 @@ impl Theme {
             ("text.muted", self.text_muted),
             ("status.quiet", self.status_quiet),
         ] {
-            for (bg_name, behind) in [
-                ("bg.selected", selected),
-                ("terminal background", palette.background),
-            ] {
-                // On the fill, dim is lifted to the full foreground (see `Look`).
-                let dim_here = color.is_dim() && bg_name == "terminal background";
-                let shown = if color.is_dim() && !dim_here {
-                    Color::Default
+            let behind = palette.background;
+            let fg = color.resolve_on(palette, Layer::Foreground, behind);
+            out.push(Finding {
+                fg: name,
+                bg: "terminal background",
+                ratio: fg.contrast(behind),
+                min: if color.is_dim() {
+                    MIN_DIM_CONTRAST
                 } else {
-                    color
-                };
-                let fg = shown.resolve_on(palette, Layer::Foreground, behind);
-                out.push(Finding {
-                    fg: name,
-                    bg: bg_name,
-                    ratio: fg.contrast(behind),
-                    min: if dim_here {
-                        MIN_DIM_CONTRAST
-                    } else {
-                        MIN_MUTED_CONTRAST
-                    },
-                    estimate: dim_here,
-                });
-            }
+                    MIN_MUTED_CONTRAST
+                },
+                estimate: color.is_dim(),
+            });
         }
+        // On the fill, dim is lifted to the full foreground (see `Look::selected`);
+        // `default` on an `inverse` fill is the terminal background (reverse video).
+        let on_fill = match (self.bg_selected, self.text_selected) {
+            (Color::Inverse, Color::Default | Color::Dim) => Color::Inverse,
+            (_, c) if c.is_dim() => Color::Default,
+            (_, c) => c,
+        };
+        out.push(Finding {
+            fg: "text.selected",
+            bg: "bg.selected",
+            ratio: on_fill
+                .resolve_on(palette, Layer::Foreground, selected)
+                .contrast(selected),
+            min: MIN_MUTED_CONTRAST,
+            estimate: false,
+        });
         out.push(Finding {
             fg: "bg.selected",
             bg: "terminal background",
@@ -722,6 +754,10 @@ pub struct TextColors {
     /// the selected row's fill).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub muted: Option<Color>,
+    /// Text on the selected row's fill, muted and status text included (default
+    /// `default`: the terminal's foreground). Pick one that reads on `bg.selected`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected: Option<Color>,
 }
 
 /// `theme.bg`
@@ -741,7 +777,10 @@ mod tests {
     fn default_theme_uses_only_terminal_colors() {
         for (token, color) in Theme::default().tokens() {
             assert!(
-                matches!(color, Color::Default | Color::Dim | Color::Ansi(0..16)),
+                matches!(
+                    color,
+                    Color::Default | Color::Dim | Color::Inverse | Color::Ansi(0..16)
+                ),
                 "{token} is {color}"
             );
         }
@@ -784,7 +823,9 @@ mod tests {
     }
 
     #[test]
-    fn low_contrast_muted_text_fails_check() {
+    fn low_contrast_text_on_the_selected_fill_fails_check() {
+        // A light fill under the light default foreground: every muted and status
+        // text on the selected row is drawn in `text.selected`, so that is the pair.
         let theme = Theme {
             text_muted: Color::Ansi(8),
             bg_selected: Color::Ansi(7),
@@ -792,11 +833,77 @@ mod tests {
             ..Theme::default()
         };
         let findings = theme.check(&Palette::XTERM);
-        let muted: Vec<_> = findings.iter().filter(|f| f.fg == "text.muted").collect();
-        assert_eq!(muted.len(), 1, "{findings:?}");
-        assert_eq!(muted[0].bg, "bg.selected");
-        assert!(muted[0].ratio < MIN_MUTED_CONTRAST);
-        assert!(!muted[0].estimate);
+        let on_fill: Vec<_> = findings.iter().filter(|f| f.bg == "bg.selected").collect();
+        assert_eq!(on_fill.len(), 1, "{findings:?}");
+        assert_eq!(on_fill[0].fg, "text.selected");
+        assert!(on_fill[0].ratio < MIN_MUTED_CONTRAST);
+        assert!(!on_fill[0].estimate);
+        // A dark `text.selected` fixes it, whatever text.muted is.
+        let fixed = Theme {
+            text_selected: Color::Ansi(0),
+            ..theme
+        };
+        assert!(
+            fixed
+                .check(&Palette::XTERM)
+                .iter()
+                .all(|f| f.bg != "bg.selected"),
+        );
+    }
+
+    #[test]
+    fn selection_pairs_never_assume_ansi_7_is_grey() {
+        // The inverted palette's ANSI 7 is dark: `text.selected: white` (7) on a blue
+        // fill fails there.
+        let theme = Theme {
+            bg_selected: Color::Ansi(4),
+            text_selected: Color::Ansi(7),
+            ..Theme::default()
+        };
+        assert!(
+            theme
+                .check(&inverted())
+                .iter()
+                .any(|f| f.fg == "text.selected"),
+        );
+    }
+
+    /// A pastel dark palette, invented: a light foreground and a light blue, the
+    /// shape of many modern themes. The default foreground on its blue is ~1.5:1.
+    fn pastel() -> Palette {
+        let mut ansi = Palette::XTERM.ansi;
+        ansi[4] = Rgb(0x8a, 0xb0, 0xf8);
+        ansi[1] = Rgb(0xf0, 0x8a, 0xa8);
+        Palette {
+            ansi,
+            foreground: Rgb(0xd0, 0xd8, 0xf0),
+            background: Rgb(0x1c, 0x1c, 0x2c),
+        }
+    }
+
+    #[test]
+    fn the_inverse_fill_reads_in_every_palette_and_a_blue_one_does_not() {
+        for p in [Palette::XTERM, inverted(), pastel()] {
+            assert_eq!(Theme::default().check(&p), vec![], "{p:?}");
+        }
+        // The old blue fill with the default foreground: fine on xterm, gone on a
+        // pastel blue (the 2026-11-21 screenshots).
+        let blue = Theme {
+            bg_selected: Color::Ansi(4),
+            ..Theme::default()
+        };
+        assert!(blue.check(&Palette::XTERM).is_empty());
+        let f = blue.check(&pastel());
+        assert!(
+            f.iter()
+                .any(|f| (f.fg, f.bg) == ("text.selected", "bg.selected") && f.ratio < 2.0),
+            "{f:?}"
+        );
+        // `inverse` is the foreground as a fill and the background as text.
+        let p = pastel();
+        assert_eq!(Color::Inverse.resolve(&p, Layer::Background), p.foreground);
+        assert_eq!(Color::Inverse.resolve(&p, Layer::Foreground), p.background);
+        assert_eq!("inverse".parse::<Color>(), Ok(Color::Inverse));
     }
 
     #[test]
@@ -918,6 +1025,7 @@ mod tests {
         let config = ThemeConfig {
             text: TextColors {
                 muted: Some(Color::Ansi(7)),
+                selected: None,
             },
             status: StatusColors {
                 quiet: Some(Color::Ansi(8)),
@@ -996,7 +1104,7 @@ mod tests {
         let f = theme.check(&Palette::XTERM);
         let m = f
             .iter()
-            .find(|f| f.fg == "text.muted" && f.bg == "bg.selected")
+            .find(|f| f.fg == "text.selected" && f.bg == "bg.selected")
             .expect("reported");
         assert_eq!(m.min, MIN_MUTED_CONTRAST);
         assert!(!m.estimate);

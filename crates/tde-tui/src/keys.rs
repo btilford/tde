@@ -137,6 +137,10 @@ fn modified(rest: &str, wrap: fn(char) -> Key) -> Option<Key> {
     if rest.eq_ignore_ascii_case("space") {
         return Some(wrap(' '));
     }
+    // C-_ and C-/ are one byte (0x1f) on a terminal: one key, named `C-/`.
+    if rest == "_" && wrap('_') == Key::Ctrl('_') {
+        return Some(Key::Ctrl('/'));
+    }
     let mut cs = rest.chars();
     match (cs.next(), cs.next()) {
         (Some(c), None) => Some(wrap(c.to_ascii_lowercase())),
@@ -309,6 +313,7 @@ actions! {
     DeleteChar => "tde:delete-char", Portal, "delete a character";
     Actions => "tde:actions", Portal, "actions menu";
     Help => "tde:keys", Portal, "all keys, searchable";
+    TogglePreview => "tde:preview", Portal, "show or hide the preview";
     Back => "tde:back", Portal, "leave visual, clear the selection, then close";
     Quit => "tde:close", Portal, "close";
 }
@@ -389,6 +394,7 @@ const SHARED: &[Spec] = &[
     ("pgup", Action::PageUp),
     ("C-u", Action::ClearQuery),
     ("f1", Action::Help),
+    ("C-/", Action::TogglePreview),
 ];
 
 const VI_INSERT: &[Spec] = &[
@@ -626,6 +632,54 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    #[test]
+    fn c_slash_toggles_the_preview_everywhere_and_collides_with_nothing() {
+        for preset in [KeyPreset::Vi, KeyPreset::Fzf] {
+            let map = Keymap::preset(preset);
+            for ctx in [Context::Insert, Context::Normal, Context::History] {
+                assert_eq!(
+                    map.lookup(ctx, &[Key::Ctrl('/')]),
+                    Lookup::Run(Action::TogglePreview),
+                    "{preset:?} {ctx:?}"
+                );
+                // Nothing else is on C-/, and it starts no longer binding.
+                let on: Vec<_> = map
+                    .bindings()
+                    .iter()
+                    .filter(|b| b.keys.first() == Some(&Key::Ctrl('/')))
+                    .collect();
+                assert!(
+                    on.iter().all(|b| b.action == Action::TogglePreview),
+                    "{on:?}"
+                );
+            }
+            assert_eq!(
+                map.hint(Context::Normal, Action::TogglePreview).as_deref(),
+                Some("C-/")
+            );
+        }
+    }
+
+    #[test]
+    fn c_underscore_is_the_same_key_as_c_slash() {
+        assert_eq!(parse_keys("C-_"), Ok(vec![Key::Ctrl('/')]));
+        assert_eq!(parse_keys("C-/"), Ok(vec![Key::Ctrl('/')]));
+        assert_eq!(parse_keys("M-_"), Ok(vec![Key::Alt('_')]));
+    }
+
+    #[test]
+    fn the_preview_key_can_be_rebound() {
+        let config = KeysConfig {
+            normal: [("p".to_owned(), "tde:preview".to_owned())].into(),
+            ..KeysConfig::default()
+        };
+        let map = Keymap::from_config(&config).expect("keymap");
+        assert_eq!(
+            map.lookup(Context::Normal, &[Key::Char('p')]),
+            Lookup::Run(Action::TogglePreview)
+        );
+    }
 
     #[test]
     fn key_specs_parse_and_print_back() {

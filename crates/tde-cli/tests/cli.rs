@@ -198,8 +198,9 @@ fn theme_check_fails_on_low_contrast_and_passes_by_default() {
         "--check",
     ]);
     assert!(!o.status.success());
+    // Every text on the selected fill is drawn in `text.selected`: that pair fails.
     assert!(
-        stderr(&o).contains("text.muted on bg.selected"),
+        stderr(&o).contains("text.selected on bg.selected"),
         "{}",
         stderr(&o)
     );
@@ -1080,7 +1081,7 @@ fn theme_check_passes_the_dim_defaults_on_an_inverted_palette_and_names_the_file
     ]);
     assert!(!o.status.success());
     let err = stderr(&o);
-    assert!(err.contains("text.muted on bg.selected"), "{err}");
+    assert!(err.contains("text.muted on terminal background"), "{err}");
     assert!(err.contains("status.quiet on terminal background"), "{err}");
     assert!(err.contains(p), "{err}");
 }

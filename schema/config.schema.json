@@ -196,6 +196,7 @@
           "enum": [
             "default",
             "dim",
+            "inverse",
             "black",
             "red",
             "green",
@@ -220,7 +221,7 @@
           "type": "string"
         }
       ],
-      "description": "`default`, `dim` (default foreground, dim), one of the 16 ANSI color names, or a quoted \"#rrggbb\"."
+      "description": "`default`, `dim` (default foreground, dim), `inverse` (for `bg.selected`: reverse video), one of the 16 ANSI color names, or a quoted \"#rrggbb\"."
     },
     "DefaultMux": {
       "description": "The config's `default_mux`: the multiplexer to use when tde runs inside none\n(decision 12), or `none` to use no multiplexer there.",
@@ -612,6 +613,23 @@
       },
       "type": "object"
     },
+    "KindPreview": {
+      "additionalProperties": false,
+      "description": "`preview.<kind>`: one row kind's preview.",
+      "properties": {
+        "command": {
+          "description": "A program and its arguments whose output replaces the built-in preview, for\nexample `[git, -C, \"{path}\", log, --oneline, -20]`. Never run by a shell.\n`{id}`, `{name}`, `{path}` and `{host}` in an argument are replaced by the\nrow's. It runs on a worker thread with a deadline, and `--fake` never runs it.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Layout": {
       "description": "How a surface lays a lens out (epic: cards, list or dashboard). The engine only\ncarries it; the surface decides what it looks like.",
       "oneOf": [
@@ -807,6 +825,93 @@
         }
       },
       "type": "object"
+    },
+    "PreviewConfig": {
+      "additionalProperties": false,
+      "description": "The `preview:` section of the config.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/KindPreview",
+          "default": {},
+          "description": "A live agent's preview: its screen, state, message and time in state."
+        },
+        "bookmark": {
+          "$ref": "#/$defs/KindPreview",
+          "default": {},
+          "description": "A bookmark's preview: its target's."
+        },
+        "conversation": {
+          "$ref": "#/$defs/KindPreview",
+          "default": {},
+          "description": "A saved conversation's preview: History's."
+        },
+        "layout": {
+          "$ref": "#/$defs/PreviewLayout",
+          "default": "auto",
+          "description": "`auto` (the default), `columns` or `rows`."
+        },
+        "pane": {
+          "$ref": "#/$defs/KindPreview",
+          "default": {},
+          "description": "A live pane's preview (a bookmarked pane): its screen."
+        },
+        "position": {
+          "$ref": "#/$defs/PreviewPosition",
+          "default": "top",
+          "description": "Where a rows layout puts the preview: `top` (the default) or `bottom`."
+        },
+        "project": {
+          "$ref": "#/$defs/KindPreview",
+          "default": {},
+          "description": "A project's preview: its VCS summary and README."
+        },
+        "session": {
+          "$ref": "#/$defs/KindPreview",
+          "default": {},
+          "description": "A live session's preview: its focused pane's screen and its windows and panes."
+        },
+        "show": {
+          "default": true,
+          "description": "Whether the preview shows when the portal opens (default `true`). `C-/`\n(`tde:preview`) shows or hides it while the portal is open.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "PreviewLayout": {
+      "description": "`preview.layout`.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Columns when the window is wide enough (about 160 columns), else rows.",
+          "type": "string"
+        },
+        {
+          "const": "columns",
+          "description": "The preview to the right of the results, whenever it gets\n[`MIN_SIDE_COLS`] columns.",
+          "type": "string"
+        },
+        {
+          "const": "rows",
+          "description": "The preview above or below the results, at the full width.",
+          "type": "string"
+        }
+      ]
+    },
+    "PreviewPosition": {
+      "description": "`preview.position`: where a rows layout puts the preview.",
+      "oneOf": [
+        {
+          "const": "top",
+          "description": "Above the results; the search line moves under the preview, next to the\nresults it filters.",
+          "type": "string"
+        },
+        {
+          "const": "bottom",
+          "description": "Below the results.",
+          "type": "string"
+        }
+      ]
     },
     "Profile": {
       "description": "Where an item's data may go (principle 4). There is no \"both\": an item is one or\nthe other, and the daemon never links or replicates across the two.",
@@ -1100,6 +1205,17 @@
             }
           ],
           "description": "Secondary text. Default `dim`: the default foreground, dim (full foreground on\nthe selected row's fill)."
+        },
+        "selected": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Text on the selected row's fill, muted and status text included (default\n`default`: the terminal's foreground). Pick one that reads on `bg.selected`."
         }
       },
       "type": "object"
@@ -1390,6 +1506,21 @@
       "$ref": "#/$defs/Mouse",
       "default": true,
       "description": "Mouse and touch: `true` (the default) or `false`."
+    },
+    "preview": {
+      "$ref": "#/$defs/PreviewConfig",
+      "default": {
+        "agent": {},
+        "bookmark": {},
+        "conversation": {},
+        "layout": "auto",
+        "pane": {},
+        "position": "top",
+        "project": {},
+        "session": {},
+        "show": true
+      },
+      "description": "The portal preview: `preview.layout`, `preview.position`, `preview.show`, and\na `command` override for each row kind (`preview.project.command`)."
     },
     "projects": {
       "$ref": "#/$defs/ProjectsConfig",

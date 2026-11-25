@@ -4,7 +4,8 @@
 //!
 //! - [`entry`]: rows built from the entity graph, one per session (decision 38).
 //! - [`mode`]: the tabs and their order (decision 20).
-//! - [`preview`]: the project preview, a VCS summary and the README head (decision 27).
+//! - [`preview`]: the previews of each row kind, read on a worker thread (decisions 18, 27).
+//! - [`renderer`]: terminal text to styled lines for pane previews (decision 4).
 //! - [`rank`]: nucleo search, frecency and the ranking tiers (decision 26).
 //! - [`keys`]: keys, actions and the keymap with its presets (decisions 20, 23).
 //! - [`portal`]: the state, the keys and the actions menu (decisions 20, 32, 35).
@@ -32,6 +33,7 @@ pub mod mode;
 pub mod portal;
 pub mod preview;
 pub mod rank;
+pub mod renderer;
 pub mod run;
 pub mod view;
 
@@ -39,12 +41,13 @@ pub use context::{Follow, Sidebar, Tab};
 pub use context_view::render_context;
 pub use datepicker::{DatePicker, Outcome as PickOutcome};
 pub use datepicker_view::render_date_picker;
-pub use entry::{ConvMeta, Entries, Entry, HostStatus, RowKind};
+pub use entry::{ConvMeta, Entries, Entry, HostStatus, PaneInfo, RowKind};
 pub use fake_mux::{NoMux, RecordingMux};
 pub use keys::{Action, Context, Key, KeyError, Keymap};
 pub use mode::Mode;
 pub use portal::{Exporter, InputMode, Outcome, Portal, Request, RowStyle};
-pub use preview::{Previews, SamplePreviews};
+pub use preview::{Previews, SamplePreviews, Want};
 pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
+pub use renderer::{Ansi, Renderer};
 pub use run::{Exit, Feed, Options, run, run_context, run_date_picker, terminal_cols};
 pub use view::{Look, render};

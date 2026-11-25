@@ -18,8 +18,8 @@ use serde_json::Value;
 use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
 
 use super::{
-    Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Warnings, check_name, json_list, json_str,
-    place,
+    Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Screen, Warnings, check_name, json_list,
+    json_str, place,
 };
 use crate::{Adapter, AdapterError, Runner};
 
@@ -354,6 +354,30 @@ impl<R: Runner + Sync> Mux for Rex<R> {
         // `rex send` types its text as is and adds nothing; `\r` is Enter.
         let typed = format!("{text}\r");
         self.rex(&["send", flag, value, "--", &typed]).map(drop)
+    }
+
+    fn capture(&self, target: &ItemId) -> Result<Screen, AdapterError> {
+        let (flag, value) = match self.ids.parse(target)? {
+            // The session's focused block.
+            (EntityKind::Session, session) => ("-s", session),
+            (EntityKind::Pane, key) => (
+                "-b",
+                key.split_once('/')
+                    .map(|(_, block)| block)
+                    .ok_or_else(|| self.ids.foreign(target))?,
+            ),
+            _ => return Err(self.ids.foreign(target)),
+        };
+        // VT keeps the colors; a preview never starts a server.
+        let text = self.rex(&[
+            "--autostart=false",
+            "capture",
+            flag,
+            value,
+            "--format=vt",
+            "--trim",
+        ])?;
+        Ok(Screen { text })
     }
 
     fn bindings(&self) -> Result<Vec<Binding>, AdapterError> {
@@ -792,6 +816,34 @@ mod tests {
         );
         let err = rex(r, Env::default()).snapshot().expect_err("bad");
         assert!(matches!(err, AdapterError::Parse { .. }), "{err}");
+    }
+
+    #[test]
+    fn capture_reads_a_block_or_the_sessions_focused_block_as_vt_never_starting_a_server() {
+        let r = FixtureRunner::new()
+            .with(
+                "rex --autostart=false capture -b block:01a2-0111 --format=vt --trim",
+                CommandOutput::ok("\u{1b}[32mok\u{1b}[0m\n"),
+            )
+            .with(
+                &format!("rex --autostart=false capture -s {S1} --format=vt --trim"),
+                CommandOutput::ok("$ \n"),
+            );
+        let x = rex(r, Env::default());
+        let s = x
+            .capture(&ItemId::new(format!(
+                "pane:host-a:rex/{S1}/block:01a2-0111"
+            )))
+            .expect("block");
+        assert_eq!(s.text, "\u{1b}[32mok\u{1b}[0m\n");
+        let s = x
+            .capture(&ItemId::new(format!("session:host-a:rex/{S1}")))
+            .expect("session");
+        assert_eq!(s.text, "$ \n");
+        let err = x
+            .capture(&ItemId::new("pane:host-a:tmux/%1"))
+            .expect_err("foreign");
+        assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
     }
 
     #[test]

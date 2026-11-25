@@ -303,12 +303,33 @@ pub trait Mux: Adapter {
         })
     }
 
+    /// What a session's focused pane, or a pane, shows now: its visible screen as
+    /// terminal text, SGR colors kept, for the portal preview (decision 18). Read
+    /// only; it never starts a server or changes the pane. Unsupported where the
+    /// multiplexer cannot capture one pane on request (zellij's `dump-screen` writes a
+    /// file and reads the focused pane only).
+    fn capture(&self, target: &ItemId) -> Result<Screen, AdapterError> {
+        let _ = target;
+        Err(AdapterError::Unsupported {
+            adapter: self.kind().name().to_owned(),
+            operation: "capturing a pane",
+        })
+    }
+
     /// What the last [`Adapter::snapshot`] skipped past rather than failed on, for
     /// example a session that could not be listed. Draining: a second call returns
     /// nothing until the next snapshot.
     fn warnings(&self) -> Vec<AdapterError> {
         Vec::new()
     }
+}
+
+/// A pane's screen from [`Mux::capture`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Screen {
+    /// The lines as the terminal draws them, with SGR escape sequences (`ESC [ … m`)
+    /// for colors and attributes. A renderer turns them into styled lines.
+    pub text: String,
 }
 
 /// The errors an adapter skips past during a snapshot, kept for [`Mux::warnings`].
@@ -346,6 +367,22 @@ pub fn local<R: Runner + Sync + 'static>(
         MuxKind::Rex => Box::new(Rex::new(runner, host, profile, env)),
         MuxKind::Tmux => Box::new(Tmux::new(runner, host, profile, env)),
         MuxKind::Zellij => Box::new(Zellij::new(runner, host, profile, env)),
+    }
+}
+
+/// [`local`], for a reader on another thread: the portal's preview worker captures
+/// panes through it while the UI thread keeps the keys.
+pub fn local_shared<R: Runner + Send + Sync + 'static>(
+    kind: MuxKind,
+    runner: R,
+    host: HostId,
+    profile: Profile,
+    env: Env,
+) -> std::sync::Arc<dyn Mux + Send + Sync> {
+    match kind {
+        MuxKind::Rex => std::sync::Arc::new(Rex::new(runner, host, profile, env)),
+        MuxKind::Tmux => std::sync::Arc::new(Tmux::new(runner, host, profile, env)),
+        MuxKind::Zellij => std::sync::Arc::new(Zellij::new(runner, host, profile, env)),
     }
 }
 

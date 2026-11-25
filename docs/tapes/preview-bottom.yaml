@@ -1,0 +1,5 @@
+# The preview-bottom scene's config (docs/tapes/scenes/preview.tape): the rows layout
+# with the preview under the results. Read with `--config`, from the repo root.
+preview:
+  layout: rows
+  position: bottom

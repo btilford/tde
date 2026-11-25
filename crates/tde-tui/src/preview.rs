@@ -1,29 +1,56 @@
-//! The project preview (decision 27): a VCS summary, then the head of the README.
+//! Previews (decisions 18 and 27): what the portal shows of the row under the cursor.
 //!
-//! The portal draws it in the pane beside the results when the row under the cursor
-//! is a project. It asks a [`Previews`] source, which runs `git` or `jj` and reads
-//! the README, and keeps each answer for as long as the portal is open, so moving
-//! over a row again costs nothing and a redraw never touches the disk.
+//! A project's preview is its VCS summary and the head of its README. A live
+//! session, pane or agent shows its screen, captured through the multiplexer and
+//! turned into styled lines by a [`Renderer`]. A `preview.<kind>.command` shows that
+//! program's output instead. Every one of them is read on a worker thread through a
+//! [`Previews`] source, with a deadline, so a keystroke never waits for one.
+//!
+//! [`PreviewState`] keeps the answers by what was asked ([`Want`]). A project's
+//! answer is kept while the portal is open, so moving over a row again costs
+//! nothing. A live screen changes, so its answer goes stale after [`LIVE_TTL`] or on
+//! the snapshot tick ([`PreviewState::invalidate`]); the stale one stays on screen
+//! while a fresh one is read. A live answer that lands after the cursor moved on is
+//! dropped, not kept.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use tde_core::{ProjectPreview, Vcs, VcsSummary};
+use tde_core::{ItemId, ProjectPreview, Vcs, VcsSummary};
+
+use crate::renderer::{Ansi, Renderer, Styled};
 
 /// Where previews come from. Called on a worker thread, never the UI thread: a
-/// source may run `git` or read a slow file system, and should bound that itself.
+/// source may run `git`, a multiplexer or a command, or read a slow file system, and
+/// should bound that itself.
 pub trait Previews: Send + Sync {
     /// The preview of the project directory at `path`.
     fn project(&self, path: &str) -> ProjectPreview;
+
+    /// What a live session's focused pane, or a pane, shows now, as terminal text
+    /// with SGR escapes. `Err` says why there is none.
+    fn screen(&self, target: &ItemId) -> Result<String, String> {
+        let _ = target;
+        Err("no screen capture here".to_owned())
+    }
+
+    /// The output of a `preview.<kind>.command`: a program and its arguments, never
+    /// read by a shell. `Err` says why there is none.
+    fn command(&self, argv: &[String]) -> Result<String, String> {
+        let _ = argv;
+        Err("preview commands do not run here".to_owned())
+    }
 }
 
 /// [`Previews`] plus `Debug`, so [`crate::Portal`] can derive it.
 pub trait PreviewsDebug: Previews + std::fmt::Debug {}
 impl<T: Previews + std::fmt::Debug> PreviewsDebug for T {}
 
-/// Invented previews for `--fake`: the same for every project, from its directory name.
+/// Invented previews for `--fake`: projects from their directory name, and made-up
+/// screens for the sample sessions and agents. Never a capture of a real pane, and
+/// never a command run.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SamplePreviews;
 
@@ -48,38 +75,153 @@ impl Previews for SamplePreviews {
             ],
         }
     }
+
+    fn screen(&self, target: &ItemId) -> Result<String, String> {
+        Ok(sample_screen(target.as_str()))
+    }
+
+    fn command(&self, _argv: &[String]) -> Result<String, String> {
+        Err("--fake runs no preview command".to_owned())
+    }
+}
+
+/// An invented screen for a sample pane, chosen by its id so each one differs.
+fn sample_screen(id: &str) -> String {
+    const R: &str = "\u{1b}[0m";
+    const B: &str = "\u{1b}[1m";
+    const G: &str = "\u{1b}[32m";
+    const Y: &str = "\u{1b}[33m";
+    const C: &str = "\u{1b}[36m";
+    const D: &str = "\u{1b}[2m";
+    const RED: &str = "\u{1b}[31m";
+    // The sample pane or session name: `1`, `%3`, `api-refactor`.
+    let key = id.rsplit(['/', ':']).next().unwrap_or(id);
+    let lines: Vec<String> = if matches!(key, "1" | "api-refactor") {
+        vec![
+            format!("{B}Plan{R} split the v2 routes out of the router"),
+            format!("{G}✓{R} moved handlers to {C}src/routes/v2.rs{R}"),
+            format!("{G}✓{R} updated the route table"),
+            format!("{Y}…{R} cleaning the build output"),
+            String::new(),
+            format!("{RED}{B}Allow this command?{R}"),
+            format!("  {B}rm -rf dist/{R}"),
+            String::new(),
+            format!("  {B}1{R} yes   {B}2{R} yes, and do not ask again   {B}3{R} no"),
+        ]
+    } else if matches!(key, "%3" | "api-docs-sync") {
+        vec![
+            format!("{B}Synced the API docs{R}"),
+            format!("{G}✓{R} 14 endpoints, 3 changed"),
+            format!("{G}✓{R} examples regenerated"),
+            String::new(),
+            format!("{D}Wrote docs/api.md (212 lines){R}"),
+            String::new(),
+            format!("{C}>{R} "),
+        ]
+    } else if matches!(key, "%1" | "api-gateway-tests") {
+        vec![
+            format!("{D}$ cargo test -p gateway{R}"),
+            format!("   {G}Compiling{R} gateway v0.4.0"),
+            format!("    {G}Finished{R} test profile in 4.1s"),
+            "running 38 tests".to_owned(),
+            format!("test routes::v2::lists ... {G}ok{R}"),
+            format!("test routes::v2::limits ... {G}ok{R}"),
+            format!("test auth::expired_token ... {Y}running{R}"),
+        ]
+    } else if matches!(key, "%7" | "billing-fix") {
+        vec![
+            format!("{B}Fix{R} invoice rounding to the cent"),
+            format!("{G}✓{R} found the float sum in {C}totals.rs{R}"),
+            format!("{Y}…{R} switching it to integer cents"),
+            String::new(),
+            format!("{D}Editing src/totals.rs{R}"),
+        ]
+    } else {
+        vec![
+            format!("{G}~/src/dotfiles{R} on {C}master{R}"),
+            format!("{B}${R} git status --short"),
+            format!("{Y} M{R} nvim/init.lua"),
+            format!("{B}${R} "),
+        ]
+    };
+    lines.join("\n")
 }
 
 /// How long a preview may take before the portal stops waiting for it.
 pub const DEADLINE: Duration = Duration::from_secs(5);
 
-/// How many previews are read at once. Holding `j` over many projects starts no more
+/// How long a live screen is shown before it is read again.
+pub const LIVE_TTL: Duration = Duration::from_secs(2);
+
+/// The most lines a screen or command preview keeps: its last ones.
+pub const MAX_LINES: usize = 200;
+
+/// How many previews are read at once. Holding `j` over many rows starts no more
 /// than this; the rest wait for a free slot.
 const IN_FLIGHT: usize = 3;
 
-/// What the portal has for a project's preview now.
+/// What a preview is of: the cache key.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Want {
+    /// A project's directory.
+    Project(String),
+    /// A live session's focused pane, or a pane.
+    Screen(ItemId),
+    /// A `preview.<kind>.command`, its placeholders filled in.
+    Command(Vec<String>),
+}
+
+impl Want {
+    /// Whether the answer changes while the portal is open: a screen or a command.
+    pub const fn live(&self) -> bool {
+        !matches!(self, Self::Project(_))
+    }
+}
+
+/// A preview that was read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shown {
+    /// A project's VCS summary and README.
+    Project(ProjectPreview),
+    /// A screen or a command's output, styled by the [`Renderer`].
+    Lines(Vec<Styled>),
+    /// Why there is none: no capture here, or the command failed.
+    Failed(String),
+}
+
+/// What the portal has for a preview now.
 #[derive(Debug, Clone, Copy)]
 pub enum Preview<'a> {
     /// Being read on a worker thread.
     Loading,
-    /// Read.
-    Ready(&'a ProjectPreview),
-    /// Not read within [`DEADLINE`]: a stalled file system, say.
+    /// Read (a live one may be refreshing behind it).
+    Ready(&'a Shown),
+    /// Not read within [`DEADLINE`]: a stalled file system or multiplexer, say.
     TimedOut,
 }
 
-/// The source and what it has answered. Each directory is read once, on a worker
-/// thread, and the answer is kept; the UI thread only looks.
+#[derive(Debug)]
+struct Done {
+    shown: Shown,
+    at: Instant,
+    stale: bool,
+}
+
+/// The source and what it has answered. Each preview is read on a worker thread
+/// and the answer kept; the UI thread only looks.
 #[derive(Debug)]
 pub struct PreviewState {
     source: Option<Arc<dyn PreviewsDebug>>,
-    done: HashMap<String, ProjectPreview>,
-    timed_out: HashSet<String>,
-    pending: HashMap<String, Instant>,
+    renderer: Arc<dyn Renderer>,
+    done: HashMap<Want, Done>,
+    timed_out: HashSet<Want>,
+    pending: HashMap<Want, Instant>,
+    wanted: Option<Want>,
     starved: bool,
     deadline: Duration,
-    tx: Sender<(String, ProjectPreview)>,
-    rx: Receiver<(String, ProjectPreview)>,
+    ttl: Duration,
+    tx: Sender<(Want, Shown)>,
+    rx: Receiver<(Want, Shown)>,
 }
 
 impl Default for PreviewState {
@@ -87,11 +229,14 @@ impl Default for PreviewState {
         let (tx, rx) = mpsc::channel();
         Self {
             source: None,
+            renderer: Arc::new(Ansi),
             done: HashMap::new(),
             timed_out: HashSet::new(),
             pending: HashMap::new(),
+            wanted: None,
             starved: false,
             deadline: DEADLINE,
+            ttl: LIVE_TTL,
             tx,
             rx,
         }
@@ -114,9 +259,28 @@ impl PreviewState {
         self
     }
 
+    /// Read a live screen again after `ttl` instead of [`LIVE_TTL`].
+    #[must_use]
+    pub fn with_ttl(mut self, ttl: Duration) -> Self {
+        self.ttl = ttl;
+        self
+    }
+
+    /// Style screens and command output with `renderer` instead of [`Ansi`].
+    #[must_use]
+    pub fn with_renderer(mut self, renderer: impl Renderer + 'static) -> Self {
+        self.renderer = Arc::new(renderer);
+        self
+    }
+
+    /// Whether there is a source at all.
+    pub fn has_source(&self) -> bool {
+        self.source.is_some()
+    }
+
     /// Whether the caller should draw again soon: a read in flight, or the row under
     /// the cursor waiting for a free slot. Reads past their deadline do not count, so
-    /// a stalled file system does not keep the portal redrawing.
+    /// a stalled source does not keep the portal redrawing.
     pub fn busy(&self) -> bool {
         self.pending
             .values()
@@ -124,59 +288,116 @@ impl PreviewState {
             || self.starved
     }
 
+    /// How long until the live preview under the cursor should be read again, for
+    /// the loop's next wake-up. `None` when it shows nothing live.
+    pub fn due(&self) -> Option<Duration> {
+        let want = self.wanted.as_ref().filter(|w| w.live())?;
+        let d = self.done.get(want)?;
+        Some(if d.stale {
+            Duration::ZERO
+        } else {
+            self.ttl.saturating_sub(d.at.elapsed())
+        })
+    }
+
+    /// Mark every live answer stale (the snapshot tick): the next look reads it
+    /// again, showing the old one meanwhile. A live read that timed out is tried
+    /// again. Projects are kept.
+    pub fn invalidate(&mut self) {
+        for (w, d) in &mut self.done {
+            if w.live() {
+                d.stale = true;
+            }
+        }
+        self.timed_out.retain(|w| !w.live());
+    }
+
     /// Take in finished reads and give up on the ones past their deadline, freeing
     /// their slots even while their threads stay blocked (a `stat` on a stalled
     /// network mount cannot be killed). Called once per frame, before any [`get`],
-    /// whether or not the cursor is on a project.
+    /// whether or not the cursor is on a row with a preview. A live answer for a row
+    /// the cursor has left is dropped: the next look reads it fresh.
     ///
     /// [`get`]: PreviewState::get
     pub fn tick(&mut self) {
-        for (p, preview) in self.rx.try_iter() {
-            self.pending.remove(&p);
-            self.timed_out.remove(&p);
-            self.done.insert(p, preview);
+        for (w, shown) in self.rx.try_iter() {
+            self.pending.remove(&w);
+            if w.live() && self.wanted.as_ref() != Some(&w) {
+                self.done.remove(&w);
+                continue;
+            }
+            self.timed_out.remove(&w);
+            self.done.insert(
+                w,
+                Done {
+                    shown,
+                    at: Instant::now(),
+                    stale: false,
+                },
+            );
         }
         let deadline = self.deadline;
-        let expired: Vec<String> = self
+        let expired: Vec<Want> = self
             .pending
             .iter()
             .filter(|(_, since)| since.elapsed() >= deadline)
-            .map(|(p, _)| p.clone())
+            .map(|(w, _)| w.clone())
             .collect();
-        for p in expired {
-            self.pending.remove(&p);
-            self.timed_out.insert(p);
+        for w in expired {
+            self.pending.remove(&w);
+            if !self.done.contains_key(&w) {
+                self.timed_out.insert(w);
+            }
         }
         self.starved = false;
     }
 
-    /// The preview of `path`, the row under the cursor: what is known now. The first
-    /// call starts reading it on a worker thread and answers [`Preview::Loading`]. Only
-    /// the cursor's row asks, so it takes the first free slot. `None` with no source.
-    pub fn get(&mut self, path: &str) -> Option<Preview<'_>> {
+    /// The preview of `want`, the row under the cursor: what is known now. The first
+    /// call starts reading it on a worker thread and answers [`Preview::Loading`]. A
+    /// stale live answer is shown while a fresh one is read. Only the cursor's row
+    /// asks, so it takes the first free slot. `None` with no source.
+    pub fn get(&mut self, want: &Want) -> Option<Preview<'_>> {
         let source = self.source.clone()?;
-        if let Some(p) = self.done.get(path) {
-            return Some(Preview::Ready(p));
-        }
-        if self.timed_out.contains(path) {
-            return Some(Preview::TimedOut);
-        }
-        if !self.pending.contains_key(path) {
+        self.wanted = Some(want.clone());
+        let refresh = self
+            .done
+            .get(want)
+            .is_some_and(|d| want.live() && (d.stale || d.at.elapsed() >= self.ttl));
+        let ask = !self.done.contains_key(want) && !self.timed_out.contains(want);
+        if (refresh || ask) && !self.pending.contains_key(want) {
             if self.pending.len() >= IN_FLIGHT {
                 self.starved = true;
             } else {
-                self.pending.insert(path.to_owned(), Instant::now());
-                let tx = self.tx.clone();
-                let owned = path.to_owned();
-                std::thread::spawn(move || {
-                    let preview = source.project(&owned);
-                    // The portal may be gone, or have given up on it; a late answer
-                    // is still kept for next time.
-                    let _ = tx.send((owned, preview));
-                });
+                self.spawn(source, want.clone());
             }
         }
+        if let Some(d) = self.done.get(want) {
+            return Some(Preview::Ready(&d.shown));
+        }
+        if self.timed_out.contains(want) {
+            return Some(Preview::TimedOut);
+        }
         Some(Preview::Loading)
+    }
+
+    fn spawn(&mut self, source: Arc<dyn PreviewsDebug>, want: Want) {
+        self.pending.insert(want.clone(), Instant::now());
+        let tx = self.tx.clone();
+        let renderer = self.renderer.clone();
+        std::thread::spawn(move || {
+            let lines = |r: Result<String, String>| match r {
+                Ok(text) => Shown::Lines(renderer.render(&text, MAX_LINES)),
+                Err(why) => Shown::Failed(why),
+            };
+            let shown = match &want {
+                Want::Project(path) => Shown::Project(source.project(path)),
+                Want::Screen(id) => lines(source.screen(id)),
+                Want::Command(argv) => lines(source.command(argv)),
+            };
+            // The portal may be gone, or have given up on it; a late project answer
+            // is still kept for next time.
+            let _ = tx.send((want, shown));
+        });
     }
 }
 
@@ -191,6 +412,11 @@ mod tests {
         delay: Duration,
     }
     impl Previews for Slow {
+        fn screen(&self, target: &ItemId) -> Result<String, String> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(self.delay);
+            Ok(format!("{target} {}", self.asked.load(Ordering::SeqCst)))
+        }
         fn project(&self, path: &str) -> ProjectPreview {
             self.asked.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(self.delay);
@@ -210,10 +436,14 @@ mod tests {
         (s, asked)
     }
 
+    fn p(path: &str) -> Want {
+        Want::Project(path.to_owned())
+    }
+
     /// One frame: tick, then ask for the cursor's row.
     fn frame<'a>(s: &'a mut PreviewState, path: &str) -> Option<Preview<'a>> {
         s.tick();
-        s.get(path)
+        s.get(&p(path))
     }
 
     fn wait_ready(s: &mut PreviewState, path: &str) {
@@ -230,7 +460,7 @@ mod tests {
     fn a_slow_source_does_not_block_the_caller_and_answers_loading_first() {
         let (mut s, _) = slow(300);
         let start = Instant::now();
-        assert!(matches!(s.get("/path/to/a"), Some(Preview::Loading)));
+        assert!(matches!(s.get(&p("/path/to/a")), Some(Preview::Loading)));
         assert!(start.elapsed() < Duration::from_millis(100), "get waited");
         assert!(s.busy());
         wait_ready(&mut s, "/path/to/a");
@@ -240,10 +470,10 @@ mod tests {
     #[test]
     fn a_path_is_asked_once() {
         let (mut s, asked) = slow(20);
-        s.get("/path/to/a");
-        s.get("/path/to/a");
+        s.get(&p("/path/to/a"));
+        s.get(&p("/path/to/a"));
         wait_ready(&mut s, "/path/to/a");
-        s.get("/path/to/a");
+        s.get(&p("/path/to/a"));
         assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 
@@ -251,7 +481,7 @@ mod tests {
     fn holding_j_starts_no_more_than_a_few_reads_at_once() {
         let (mut s, asked) = slow(300);
         for i in 0..20 {
-            s.get(&format!("/path/to/p{i}"));
+            s.get(&p(&format!("/path/to/p{i}")));
         }
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(asked.load(Ordering::SeqCst), IN_FLIGHT as u32);
@@ -285,6 +515,12 @@ mod tests {
                 std::thread::sleep(Duration::from_secs(3600));
             }
             ProjectPreview::default()
+        }
+        fn screen(&self, target: &ItemId) -> Result<String, String> {
+            if self.0.iter().any(|h| target.as_str() == *h) {
+                std::thread::sleep(Duration::from_secs(3600));
+            }
+            Ok(String::new())
         }
     }
 
@@ -327,7 +563,128 @@ mod tests {
 
     #[test]
     fn no_source_is_no_preview() {
-        assert!(PreviewState::default().get("/path/to/a").is_none());
+        assert!(PreviewState::default().get(&p("/path/to/a")).is_none());
+    }
+
+    fn screen(id: &str) -> Want {
+        Want::Screen(ItemId::new(id))
+    }
+
+    fn wait_screen(s: &mut PreviewState, w: &Want) -> String {
+        for _ in 0..200 {
+            s.tick();
+            if let Some(Preview::Ready(Shown::Lines(l))) = s.get(w) {
+                return l.iter().flatten().map(|sp| sp.content.as_ref()).collect();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("never ready");
+    }
+
+    #[test]
+    fn a_screen_is_read_on_a_worker_and_rendered() {
+        let (mut s, _) = slow(30);
+        let w = screen("pane:host-a:tmux/%1");
+        let start = Instant::now();
+        assert!(matches!(s.get(&w), Some(Preview::Loading)));
+        assert!(start.elapsed() < Duration::from_millis(20), "get waited");
+        assert_eq!(wait_screen(&mut s, &w), "pane:host-a:tmux/%1 1");
+    }
+
+    #[test]
+    fn a_live_screen_goes_stale_and_shows_the_old_one_while_it_is_read_again() {
+        let (s, asked) = slow(80);
+        let mut s = s.with_ttl(Duration::from_secs(3600));
+        let w = screen("pane:host-a:tmux/%1");
+        wait_screen(&mut s, &w);
+        assert_eq!(s.due().map(|d| d > Duration::from_secs(60)), Some(true));
+        s.invalidate();
+        assert_eq!(s.due(), Some(Duration::ZERO));
+        // Stale: still Ready (no Loading flash), and a fresh read started.
+        assert!(matches!(s.get(&w), Some(Preview::Ready(_))));
+        assert!(s.busy());
+        for _ in 0..100 {
+            s.tick();
+            if asked.load(Ordering::SeqCst) == 2 && !s.busy() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(wait_screen(&mut s, &w), "pane:host-a:tmux/%1 2");
+    }
+
+    #[test]
+    fn a_projects_preview_is_never_stale() {
+        let (mut s, asked) = slow(10);
+        wait_ready(&mut s, "/path/to/a");
+        s.invalidate();
+        frame(&mut s, "/path/to/a");
+        assert!(!s.busy());
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(s.due(), None, "nothing live under the cursor");
+    }
+
+    #[test]
+    fn a_live_answer_for_a_row_the_cursor_left_is_dropped() {
+        let (mut s, _) = slow(60);
+        let a = screen("pane:host-a:tmux/%1");
+        let b = screen("pane:host-a:tmux/%2");
+        s.get(&a);
+        // The cursor moves on before the capture of a lands.
+        s.get(&b);
+        std::thread::sleep(Duration::from_millis(150));
+        s.tick();
+        assert!(matches!(s.get(&b), Some(Preview::Ready(_))));
+        // a's answer was not kept: looking at it again reads it again.
+        assert!(matches!(s.get(&a), Some(Preview::Loading)));
+    }
+
+    #[test]
+    fn a_stalled_capture_times_out_without_blocking_and_is_tried_again_on_the_tick() {
+        let hung = "pane:host-a:tmux/%9";
+        let mut s = PreviewState::with(Hangs(vec![hung])).with_deadline(Duration::from_millis(60));
+        let w = screen(hung);
+        let start = Instant::now();
+        assert!(matches!(s.get(&w), Some(Preview::Loading)));
+        assert!(start.elapsed() < Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(100));
+        s.tick();
+        assert!(matches!(s.get(&w), Some(Preview::TimedOut)));
+        assert!(!s.busy(), "a hung capture does not keep the portal drawing");
+        s.invalidate();
+        assert!(matches!(s.get(&w), Some(Preview::Loading)));
+    }
+
+    #[test]
+    fn a_failed_capture_says_why() {
+        let mut s = PreviewState::with(NoScreens);
+        let w = screen("pane:host-a:tmux/%1");
+        for _ in 0..200 {
+            s.tick();
+            if let Some(Preview::Ready(Shown::Failed(why))) = s.get(&w) {
+                assert_eq!(why, "no screen capture here");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("never answered");
+    }
+
+    #[derive(Debug)]
+    struct NoScreens;
+    impl Previews for NoScreens {
+        fn project(&self, _: &str) -> ProjectPreview {
+            ProjectPreview::default()
+        }
+    }
+
+    #[test]
+    fn the_sample_screens_are_invented_and_commands_never_run() {
+        let s = SamplePreviews
+            .screen(&ItemId::new("pane:host-b:1"))
+            .expect("a sample");
+        assert!(s.contains("rm -rf dist/"));
+        assert!(SamplePreviews.command(&["true".to_owned()]).is_err());
     }
 
     #[test]

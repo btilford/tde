@@ -28,11 +28,13 @@ pub fn decode(k: KeyEvent) -> Key {
     let alt = k.modifiers.contains(KeyModifiers::ALT);
     match k.code {
         // Terminals send C-\ C-] C-^ C-_ as 0x1c-0x1f, which crossterm reads as C-4..C-7.
+        // 0x1f is also what C-/ sends, and `C-/` is the name keys use for it (fzf's
+        // preview toggle), so it decodes as that.
         KeyCode::Char(c @ '4'..='7') if ctrl => Key::Ctrl(match c {
             '4' => '\\',
             '5' => ']',
             '6' => '^',
-            _ => '_',
+            _ => '/',
         }),
         KeyCode::Char(c) if ctrl => Key::Ctrl(c.to_ascii_lowercase()),
         KeyCode::Char(c) if alt => Key::Alt(c),
@@ -590,6 +592,9 @@ mod tests {
         assert_eq!(k(KeyCode::Char('c'), KeyModifiers::CONTROL), Key::Ctrl('c'));
         assert_eq!(k(KeyCode::Char('k'), KeyModifiers::CONTROL), Key::Ctrl('k'));
         assert_eq!(k(KeyCode::Char('5'), KeyModifiers::CONTROL), Key::Ctrl(']'));
+        // C-/ arrives as 0x1f (read as C-7), or as itself with the kitty protocol.
+        assert_eq!(k(KeyCode::Char('7'), KeyModifiers::CONTROL), Key::Ctrl('/'));
+        assert_eq!(k(KeyCode::Char('/'), KeyModifiers::CONTROL), Key::Ctrl('/'));
         assert_eq!(k(KeyCode::Char('x'), KeyModifiers::ALT), Key::Alt('x'));
         assert_eq!(k(KeyCode::Char(']'), KeyModifiers::NONE), Key::Char(']'));
         assert_eq!(k(KeyCode::Char('A'), KeyModifiers::SHIFT), Key::Char('A'));

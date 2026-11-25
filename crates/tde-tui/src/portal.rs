@@ -19,14 +19,14 @@ use tde_core::bookmarks::{Applied, Change};
 use tde_core::daterange::{Date, WeekStart, Zone};
 use tde_core::history::{self, Grouping, HistoryConfig, Sort};
 use tde_core::history_state::{self, Change as HistoryChange, HistoryMarks};
-use tde_core::{BookmarksPane, ItemId, Marks, MuxKey, Target};
+use tde_core::{BookmarksPane, EntityKind, ItemId, Marks, MuxKey, PreviewConfig, Target};
 
 use crate::datepicker::{DatePicker, Outcome as PickOutcome};
 use crate::entry::{Entries, Entry, RowKind};
 use crate::history::HistoryState;
 use crate::keys::{Action, Context, Group, Key, Keymap, Lookup, format_keys};
 use crate::mode::Mode;
-use crate::preview::{Preview, PreviewState, Previews};
+use crate::preview::{Preview, PreviewState, Previews, Want};
 use crate::rank::{Frecency, MemoryFrecency, Search, Signals, rank};
 
 /// vi-style input mode (decision 35).
@@ -283,6 +283,48 @@ pub enum Hit {
     Day(Date),
 }
 
+/// Which preview a row gets (decision 18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PreviewKind {
+    /// A live session: its focused pane's screen and its windows and panes.
+    Session,
+    /// A live pane (a bookmarked pane or window): its screen.
+    Pane,
+    /// A live agent: its screen, state, message and time in state.
+    Agent,
+    /// A saved conversation: History's preview.
+    Conversation,
+    /// A project: its VCS summary and README.
+    Project,
+    /// A bookmark: its target's preview (a directory's).
+    Bookmark,
+}
+
+/// The preview of the row under the cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subject {
+    /// The row.
+    pub entry: Entry,
+    /// Which preview it gets.
+    pub kind: PreviewKind,
+    /// What to read for it: a screen, a project, a command. `None` when there is
+    /// nothing to read (a conversation's preview is in the row; a cached row).
+    pub want: Option<Want>,
+}
+
+/// `argv` with `{id}`, `{name}`, `{path}` and `{host}` replaced by the row's. Each
+/// argument stays one argument: nothing is split or read by a shell.
+fn fill(argv: &[String], e: &Entry) -> Vec<String> {
+    argv.iter()
+        .map(|a| {
+            a.replace("{id}", e.id.as_str())
+                .replace("{name}", &e.name)
+                .replace("{path}", e.path.as_deref().unwrap_or(""))
+                .replace("{host}", e.host.as_str())
+        })
+        .collect()
+}
+
 /// A source of the current time, in seconds since the Unix epoch.
 struct Clock(Box<dyn Fn() -> i64>);
 
@@ -300,9 +342,11 @@ pub struct Portal {
     input: InputMode,
     query: String,
     order: Vec<usize>,
-    /// Whether the preview pane shows. It decides the row style. The preview itself
-    /// is a later story, so the caller sets this.
+    /// Whether the preview shows: `preview.show`, then `C-/` (`tde:preview`). A
+    /// portal with no preview source draws none, and this alone picks the row
+    /// style (tests).
     pub preview: bool,
+    preview_config: PreviewConfig,
     current: Option<ItemId>,
     viewed: HashSet<ItemId>,
     frecency: Box<dyn FrecencyDebug>,
@@ -450,6 +494,7 @@ impl Portal {
             query: String::new(),
             order: Vec::new(),
             preview: false,
+            preview_config: PreviewConfig::default(),
             current: None,
             viewed: HashSet::new(),
             frecency: Box::new(MemoryFrecency::new()),
@@ -585,6 +630,8 @@ impl Portal {
         }
         self.now = now;
         self.history.set_now(now);
+        // The snapshot tick: live screens are read again, projects are kept.
+        self.previews.invalidate();
         // The visual anchor is a list position: hold it to its row across the
         // re-rank. If that row aged out, leave visual mode and say so.
         let anchor = self
@@ -629,26 +676,105 @@ impl Portal {
         }
     }
 
-    /// With a source of project previews, drawn beside the results when the cursor
-    /// is on a project.
+    /// With a source of previews (decision 18), drawn beside, above or below the
+    /// results (decision 34). Shows the preview until the config or `C-/` says not.
     #[must_use]
     pub fn with_previews(mut self, source: impl Previews + std::fmt::Debug + 'static) -> Self {
         self.previews = PreviewState::with(source);
+        self.preview = true;
         self
     }
 
-    /// The project under the cursor and its preview, when there is a source and the
-    /// row is a project with a directory. The first call for a directory reads it.
-    pub fn project_preview(&mut self) -> Option<(&Entry, Preview<'_>)> {
-        let e = self
-            .order
-            .get(self.cursor)
-            .map(|&i| &self.entries.rows[i])?;
-        if e.row != RowKind::Project {
-            return None;
-        }
-        let preview = self.previews.get(e.path.as_deref()?)?;
-        Some((e, preview))
+    /// With the preview state given whole: a test's deadline or renderer.
+    #[must_use]
+    pub fn with_preview_state(mut self, state: PreviewState) -> Self {
+        self.previews = state;
+        self.preview = true;
+        self
+    }
+
+    /// With the `preview:` config: layout, position, whether it shows at first, and
+    /// each kind's command override.
+    #[must_use]
+    pub fn with_preview_config(mut self, config: PreviewConfig) -> Self {
+        self.preview = config.show;
+        self.preview_config = config;
+        self
+    }
+
+    /// The `preview:` config.
+    pub const fn preview_config(&self) -> &PreviewConfig {
+        &self.preview_config
+    }
+
+    /// Whether a preview source is set: without one the view draws no preview.
+    pub fn has_previews(&self) -> bool {
+        self.previews.has_source()
+    }
+
+    /// What the preview of the row under the cursor shows, and what it reads
+    /// (decision 18). `None` with no rows.
+    pub fn preview_subject(&self) -> Option<Subject> {
+        let e = self.cursor_entry()?.clone();
+        let kind = match (e.row, &e.target) {
+            (RowKind::Session, _) => PreviewKind::Session,
+            (RowKind::Agent, _) => PreviewKind::Agent,
+            (RowKind::Conversation, _) => PreviewKind::Conversation,
+            (RowKind::Project, _) => PreviewKind::Project,
+            (RowKind::Bookmark, Some((_, EntityKind::Pane | EntityKind::Window))) => {
+                PreviewKind::Pane
+            }
+            (RowKind::Bookmark, _) => PreviewKind::Bookmark,
+        };
+        let c = &self.preview_config;
+        let over = match e.row {
+            RowKind::Session => c.session.argv(),
+            RowKind::Agent => c.agent.argv(),
+            RowKind::Conversation => c.conversation.argv(),
+            RowKind::Project => c.project.argv(),
+            RowKind::Bookmark if kind == PreviewKind::Pane => {
+                c.bookmark.argv().or_else(|| c.pane.argv())
+            }
+            RowKind::Bookmark => c.bookmark.argv(),
+        };
+        // A host that is down has only its cache: nothing live to read.
+        let live = !e.cached();
+        let want = if let Some(argv) = over {
+            Some(Want::Command(fill(argv, &e)))
+        } else {
+            match kind {
+                PreviewKind::Session if live => e
+                    .session
+                    .clone()
+                    .or_else(|| Some(e.id.clone()))
+                    .map(Want::Screen),
+                PreviewKind::Agent if live => e
+                    .pane
+                    .clone()
+                    .or_else(|| e.session.clone())
+                    .map(Want::Screen),
+                PreviewKind::Pane if live => e.target.clone().map(|(t, _)| Want::Screen(t)),
+                PreviewKind::Project | PreviewKind::Bookmark => e.path.clone().map(Want::Project),
+                _ => None,
+            }
+        };
+        Some(Subject {
+            entry: e,
+            kind,
+            want,
+        })
+    }
+
+    /// What the preview source has for `want` now; the first ask reads it on a
+    /// worker thread. `None` with no source.
+    pub fn preview_of(&mut self, want: &Want) -> Option<Preview<'_>> {
+        self.previews.get(want)
+    }
+
+    /// How long until the live preview on screen should be read again: the loop
+    /// wakes for it. `None` when nothing live shows.
+    pub fn preview_due(&self) -> Option<std::time::Duration> {
+        self.preview.then(|| self.previews.due()).flatten()
     }
 
     /// Take in finished previews and give up on late ones; once per frame.
@@ -1219,6 +1345,17 @@ impl Portal {
                     query: String::new(),
                     cursor: 0,
                 });
+            }
+            Action::TogglePreview => {
+                self.preview = !self.preview;
+                self.flash = Some(
+                    if self.preview {
+                        "preview shown"
+                    } else {
+                        "preview hidden"
+                    }
+                    .to_owned(),
+                );
             }
             Action::Back => {
                 if self.anchor.is_some() {

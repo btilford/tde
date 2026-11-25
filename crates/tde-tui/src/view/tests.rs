@@ -45,6 +45,11 @@ fn lines(buf: &Buffer) -> Vec<String> {
         .collect()
 }
 
+/// Whether a cell is on the selected fill: reverse video by default.
+fn filled(c: &ratatui::buffer::Cell) -> bool {
+    c.modifier.contains(Modifier::REVERSED)
+}
+
 fn draw(portal: &mut Portal, w: u16, h: u16) -> Vec<String> {
     lines(&draw_buf(portal, w, h))
 }
@@ -114,8 +119,8 @@ fn the_current_tab_is_filled_and_follows_brackets() {
     let buf = draw_buf(&mut p, 80, 24);
     let s = lines(&buf);
     let (y, _) = line_with(&s, "Sessions 5");
-    assert_eq!(cell_at(&buf, &s, y, "Sessions").bg, TuiColor::Blue);
-    assert_ne!(cell_at(&buf, &s, y, "All").bg, TuiColor::Blue);
+    assert!(filled(cell_at(&buf, &s, y, "Sessions")));
+    assert!(!filled(cell_at(&buf, &s, y, "All")));
 }
 
 #[test]
@@ -249,6 +254,9 @@ fn more_agents_show_as_plus_n() {
 fn state_glyphs_carry_their_theme_color_as_a_second_cue() {
     let mut p = personal();
     p.preview = true;
+    // Off the first row: the selected row draws every text in `text.selected`.
+    p.handle(Key::Esc);
+    p.handle(Key::Char('G'));
     let buf = draw_buf(&mut p, 120, 24);
     let s = lines(&buf);
     let (y, _) = line_with(&s, "? ◆ api-refactor");
@@ -269,7 +277,7 @@ fn the_first_row_is_selected_with_a_bar_and_a_fill() {
         row.contains("api-refactor"),
         "blocked, pinned row first: {row}"
     );
-    assert_eq!(cell_at(&buf, &s, y, "api-refactor").bg, TuiColor::Blue);
+    assert!(filled(cell_at(&buf, &s, y, "api-refactor")));
 }
 
 #[test]
@@ -606,11 +614,12 @@ fn selected_rows_mark_with_the_selection_token_and_a_bold_underlined_name_not_a_
         name.modifier
             .contains(Modifier::BOLD | Modifier::UNDERLINED)
     );
-    // The cursor's row shows both marks and keeps the fill.
+    // The cursor's row shows both marks and keeps the fill; on the fill every
+    // text is `text.selected`, the bar included.
     let (y, _) = line_with(&s, "│ ▌a●");
-    assert_eq!(cell_at(&buf, &s, y, "▌").fg, TuiColor::Magenta);
+    assert_eq!(cell_at(&buf, &s, y, "▌").fg, TuiColor::Reset);
     assert_eq!(cell_at(&buf, &s, y, "●").fg, TuiColor::Reset);
-    assert_eq!(cell_at(&buf, &s, y, "api").bg, TuiColor::Blue);
+    assert!(filled(cell_at(&buf, &s, y, "api")));
     // An unselected row has neither.
     let (y, _) = line_with(&s, "api-docs-sync");
     assert!(!s[y].contains('●'));
@@ -742,7 +751,7 @@ fn a_project_row_shows_its_vcs_summary_then_the_readme_head() {
 #[test]
 fn the_preview_needs_a_project_row_a_source_and_room() {
     let mut p = personal().with_previews(crate::preview::SamplePreviews);
-    // A session row: the bookmarks pane, not a preview.
+    // A session row: its own preview, not a project's.
     p.handle(Key::Esc);
     let screen = draw(&mut p, 120, 30);
     assert!(
@@ -755,10 +764,25 @@ fn the_preview_needs_a_project_row_a_source_and_room() {
     on_project(&mut bare);
     let screen = draw(&mut bare, 120, 30);
     assert!(screen.iter().all(|l| !l.contains("PROJECT ·")));
-    // Narrower than the pane's minimum.
+    // A phone: no preview at all (decision 34); 80 columns has it on top.
     on_project(&mut p);
-    let screen = draw(&mut p, 80, 30);
+    let screen = draw(&mut p, 50, 30);
     assert!(screen.iter().all(|l| !l.contains("PROJECT ·")));
+    let screen = draw_until_at(&mut p, "PROJECT ·", 80);
+    line_with(&screen, "PROJECT ·");
+}
+
+/// [`draw_until`] at another width.
+fn draw_until_at(p: &mut Portal, want: &str, w: u16) -> Vec<String> {
+    let mut screen = draw(p, w, 30);
+    for _ in 0..200 {
+        if screen.iter().any(|l| l.contains(want)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        screen = draw(p, w, 30);
+    }
+    screen
 }
 
 fn draw_with(portal: &mut Portal, look: &Look, w: u16, h: u16) -> Buffer {
@@ -1037,4 +1061,253 @@ fn an_old_bookmarked_conversation_stays_out_of_agents_and_its_header() {
     );
     assert!(s[0].contains(", 1 ended 12m ago"), "{}", s[0]);
     assert!(screen.contains("Agents 4"), "{screen}");
+}
+
+/// A portal with the sample previews and this `preview:` config.
+fn previewing(config: tde_core::PreviewConfig) -> Portal {
+    personal()
+        .with_previews(crate::preview::SamplePreviews)
+        .with_preview_config(config)
+}
+
+/// Draw at `w` x `h` until `want` shows: previews are read on a worker thread.
+fn draw_until_wh(p: &mut Portal, want: &str, w: u16, h: u16) -> Vec<String> {
+    let mut screen = draw(p, w, h);
+    for _ in 0..200 {
+        if screen.iter().any(|l| l.contains(want)) {
+            return screen;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        screen = draw(p, w, h);
+    }
+    panic!("{want:?} never showed:\n{}", screen.join("\n"));
+}
+
+#[test]
+fn rows_with_the_preview_on_top_put_the_search_line_under_it() {
+    let mut p = previewing(tde_core::PreviewConfig::default());
+    let mut at = None;
+    let look = Look::new(Theme::default(), IconSet::Unicode);
+    let mut screen = Vec::new();
+    for _ in 0..200 {
+        let mut t = Terminal::new(TestBackend::new(120, 32)).expect("terminal");
+        t.draw(|f| at = render(&mut p, &look, f.area(), f.buffer_mut()))
+            .expect("draw");
+        screen = lines(t.backend().buffer());
+        if screen.iter().any(|l| l.contains("rm -rf dist/")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let (title, _) = line_with(&screen, "SESSION · api-refactor");
+    let (search, _) = line_with(&screen, "/ type to search…");
+    let (row, line) = line_with(&screen, "▌r ? ◆ api-refactor cl");
+    assert!(title < search && search < row, "{}", screen.join("\n"));
+    // The preview is the full width: no divider on its lines.
+    assert!(!screen[title].contains(" │ "), "{}", screen[title]);
+    // Slim rows while it shows.
+    assert!(
+        line.contains("blocked") && line.contains("host-b"),
+        "{line}"
+    );
+    // The insert cursor follows the search line.
+    assert_eq!(at.map(|(_, y)| usize::from(y)), Some(search));
+}
+
+#[test]
+fn rows_with_the_preview_at_the_bottom_keep_the_search_line_on_top() {
+    let mut p = previewing(tde_core::PreviewConfig {
+        layout: tde_core::PreviewLayout::Rows,
+        position: tde_core::PreviewPosition::Bottom,
+        ..tde_core::PreviewConfig::default()
+    });
+    let screen = draw_until_wh(&mut p, "rm -rf dist/", 120, 32);
+    let (search, _) = line_with(&screen, "/ type to search…");
+    let (row, _) = line_with(&screen, "api-refactor cl");
+    let (title, _) = line_with(&screen, "SESSION · api-refactor");
+    assert_eq!(search, 3);
+    assert!(row < title, "{}", screen.join("\n"));
+}
+
+#[test]
+fn columns_at_180_put_the_preview_beside_the_results() {
+    let mut p = previewing(tde_core::PreviewConfig::default());
+    let screen = draw_until_wh(&mut p, "rm -rf dist/", 180, 32);
+    let (title, line) = line_with(&screen, "SESSION · api-refactor");
+    assert!(line.contains(" │ "), "beside: {line}");
+    let (row, _) = line_with(&screen, "api-refactor cl");
+    assert!(row >= title.saturating_sub(4), "{}", screen.join("\n"));
+    let (search, _) = line_with(&screen, "/ type to search…");
+    assert_eq!(search, 3);
+}
+
+#[test]
+fn c_slash_hides_the_preview_and_the_rows_turn_rich() {
+    let mut p = previewing(tde_core::PreviewConfig::default());
+    draw_until_wh(&mut p, "rm -rf dist/", 120, 32);
+    p.handle(Key::Ctrl('/'));
+    let screen = draw(&mut p, 120, 32);
+    assert!(
+        screen.iter().all(|l| !l.contains("SESSION ·")),
+        "{}",
+        screen.join("\n")
+    );
+    let (y, _) = line_with(&screen, "? ◆ api-refactor");
+    assert!(
+        screen[y + 1].contains("cl · host-b · blocked"),
+        "{}",
+        screen[y + 1]
+    );
+    line_with(&screen, "preview hidden");
+    // And back.
+    p.handle(Key::Ctrl('/'));
+    draw_until_wh(&mut p, "SESSION · api-refactor", 120, 32);
+    // `preview.show: false` opens without it.
+    let mut off = previewing(tde_core::PreviewConfig {
+        show: false,
+        ..tde_core::PreviewConfig::default()
+    });
+    assert!(
+        draw(&mut off, 120, 32)
+            .iter()
+            .all(|l| !l.contains("SESSION ·"))
+    );
+}
+
+#[test]
+fn an_agent_preview_shows_its_state_message_time_in_state_and_screen() {
+    let mut p = previewing(tde_core::PreviewConfig::default()).with_mode(Mode::Agents);
+    let screen = draw_until_wh(&mut p, "Allow this command?", 120, 32);
+    line_with(&screen, "AGENT · api-refactor · host-b");
+    line_with(&screen, "blocked for 2m");
+    line_with(&screen, "msg Bash command: rm -rf dist/");
+}
+
+#[test]
+fn a_session_preview_lists_its_panes_with_status_markers() {
+    let mut p = previewing(tde_core::PreviewConfig::default());
+    let screen = draw_until_wh(&mut p, "Allow this command?", 120, 32);
+    let (_, pane) = line_with(&screen, "1 claude  blocked");
+    assert!(pane.contains('?'), "the state glyph: {pane}");
+}
+
+#[test]
+fn a_cached_rows_preview_reads_nothing_live() {
+    let mut p = previewing(tde_core::PreviewConfig::default());
+    type_str(&mut p, "ios");
+    let screen = draw(&mut p, 120, 32);
+    line_with(&screen, "host-d is down: nothing live to show.");
+}
+
+#[test]
+fn a_click_on_a_row_under_a_top_preview_lands_on_that_row() {
+    let mut p = previewing(tde_core::PreviewConfig::default());
+    p.handle(Key::Esc);
+    let screen = draw_until_wh(&mut p, "rm -rf dist/", 120, 32);
+    let (y, _) = line_with(&screen, "api-docs-sync op");
+    let want = p
+        .visible()
+        .position(|e| e.name == "api-docs-sync")
+        .expect("row");
+    p.click(40, u16::try_from(y).expect("y"), false);
+    assert_eq!(p.cursor(), want);
+    // A click on the preview hits nothing.
+    let (ty, _) = line_with(&screen, "SESSION ·");
+    p.click(40, u16::try_from(ty).expect("y"), false);
+    assert_eq!(p.cursor(), want);
+}
+
+#[derive(Debug)]
+struct Commands;
+impl crate::preview::Previews for Commands {
+    fn project(&self, _: &str) -> tde_core::ProjectPreview {
+        tde_core::ProjectPreview::default()
+    }
+    fn command(&self, argv: &[String]) -> Result<String, String> {
+        Ok(format!("\u{1b}[32mran\u{1b}[0m {}", argv.join(" ")))
+    }
+}
+
+#[test]
+fn a_command_override_replaces_the_kinds_preview_through_the_renderer() {
+    let config = tde_core::PreviewConfig {
+        session: tde_core::KindPreview {
+            command: Some(vec![
+                "show".to_owned(),
+                "{name}".to_owned(),
+                "on {host}".to_owned(),
+            ]),
+        },
+        ..tde_core::PreviewConfig::default()
+    };
+    let mut p = personal()
+        .with_previews(Commands)
+        .with_preview_config(config);
+    let buf = {
+        let mut screen = draw(&mut p, 120, 32);
+        for _ in 0..200 {
+            if screen.iter().any(|l| l.contains("ran show")) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            screen = draw(&mut p, 120, 32);
+        }
+        draw_buf(&mut p, 120, 32)
+    };
+    let s = lines(&buf);
+    // One argument each: `on host-b` stays one.
+    let (y, _) = line_with(&s, "ran show api-refactor on host-b");
+    assert_eq!(cell_at(&buf, &s, y, "ran").fg, TuiColor::Green);
+}
+
+#[test]
+fn the_selected_row_draws_muted_and_status_text_in_text_selected() {
+    let mut p = personal();
+    let buf = draw_buf(&mut p, 50, 30);
+    let s = lines(&buf);
+    // The cursor's rich row: `cl · host-b · blocked`, then what it is blocked on.
+    // The default fill is reverse video of the terminal's own colors: no palette
+    // color on it, nothing dim.
+    let (y, _) = line_with(&s, "cl · host-b · blocked");
+    for needle in ["host-b", "blocked", "·"] {
+        let c = cell_at(&buf, &s, y, needle);
+        assert_eq!(
+            (c.fg, c.bg),
+            (TuiColor::Reset, TuiColor::Reset),
+            "{needle}: the terminal's colors, not red or dim"
+        );
+        assert!(filled(c), "{needle}");
+        assert!(!c.modifier.contains(Modifier::DIM), "{needle}");
+    }
+    // A palette fill takes `text.selected` as the text, never ANSI 7 assumed grey.
+    let look = Look::new(
+        Theme {
+            bg_selected: tde_core::Color::Ansi(4),
+            text_selected: tde_core::Color::Ansi(15),
+            ..Theme::default()
+        },
+        IconSet::Unicode,
+    );
+    let buf = draw_with(&mut p, &look, 50, 30);
+    let s = lines(&buf);
+    let (y, _) = line_with(&s, "cl · host-b · blocked");
+    assert_eq!(cell_at(&buf, &s, y, "blocked").fg, TuiColor::White);
+    // Off the selection the status keeps its color.
+    let (y, _) = line_with(&s, "op · host-a · done");
+    assert_eq!(cell_at(&buf, &s, y, "done").fg, TuiColor::Green);
+    // The active mode tab reads the same way.
+    let (y, _) = line_with(&s, "All 9");
+    assert_eq!(cell_at(&buf, &s, y, "All").fg, TuiColor::White);
+}
+
+#[test]
+fn chips_and_esc_survive_with_a_preview_at_80_and_50() {
+    for w in [80, 50] {
+        let mut p = previewing(tde_core::PreviewConfig::default());
+        p.handle(Key::Esc);
+        p.handle(Key::Char(':'));
+        let screen = draw(&mut p, w, 30);
+        let (_, mode) = line_with(&screen, "esc cancel");
+        assert!(mode.contains("esc cancel"), "{w}: {mode}");
+    }
 }

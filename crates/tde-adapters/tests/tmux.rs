@@ -665,3 +665,47 @@ fn a_project_startup_command_runs_once_when_its_session_is_created() {
     assert_eq!(runs.lines().count(), 1, "ran once, not again: {runs:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn capture_reads_a_panes_screen_with_its_colors_on_a_private_server() {
+    let cwd = scratch();
+    let Some(server) = Server::start(&cwd) else {
+        return;
+    };
+    let tmux = server.adapter(Env::default());
+    let id = tmux
+        .create(&NewSession {
+            name: "tde-capture".to_owned(),
+            cwd: cwd.display().to_string(),
+            command: Some(vec![
+                "sh".to_owned(),
+                "-c".to_owned(),
+                r"printf '\033[31mred-marker\033[0m plain\n'; sleep 600".to_owned(),
+            ]),
+        })
+        .expect("create");
+    let mut text = String::new();
+    for _ in 0..100 {
+        text = tmux.capture(&id).expect("capture").text;
+        if text.contains("red-marker") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    assert!(
+        text.contains("red-marker") && text.contains(" plain"),
+        "{text:?}"
+    );
+    assert!(text.contains("\u{1b}[31m"), "colors kept: {text:?}");
+    let items = tmux.snapshot().expect("snapshot");
+    let pane = by_kind(&items, EntityKind::Pane)
+        .into_iter()
+        .find(|p| {
+            items
+                .iter()
+                .any(|w| p.parents.contains(&w.id) && w.parents.contains(&id))
+        })
+        .expect("the session's pane");
+    let by_pane = tmux.capture(&pane.id).expect("capture the pane").text;
+    assert!(by_pane.contains("red-marker"), "{by_pane:?}");
+}

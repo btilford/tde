@@ -228,29 +228,89 @@ impl Frecency for PersistedFrecency {
 const PREVIEW_RUNNER: tde_adapters::BoundedRunner =
     tde_adapters::BoundedRunner::new(std::time::Duration::from_secs(2));
 
-/// Where the portal's project previews come from: this machine's `git` or `jj` and
-/// the README, or the invented ones for `--fake`.
-#[derive(Debug, Clone, Copy)]
+/// How long a preview command or a pane capture may run before it is killed.
+const PREVIEW_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Where the portal's previews come from: this machine's `git` or `jj`, the README,
+/// its multiplexer's pane captures and the configured preview commands; or the
+/// invented ones for `--fake`, which capture nothing and run no command.
+#[derive(Clone)]
 pub enum PreviewSource {
-    /// This machine.
-    System,
+    /// This machine, capturing through its multiplexer when it has one.
+    System {
+        /// The multiplexer to capture panes through.
+        mux: Option<Arc<dyn tde_adapters::mux::Mux + Send + Sync>>,
+    },
     /// The sample data's.
     Sample,
 }
 
-impl PreviewSource {
-    /// The source for a portal that shows sample data or this machine.
-    pub fn of(fake: bool) -> Self {
-        if fake { Self::Sample } else { Self::System }
+impl std::fmt::Debug for PreviewSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::System { mux } => f
+                .debug_struct("System")
+                .field("mux", &mux.as_ref().map(|m| m.kind()))
+                .finish(),
+            Self::Sample => f.write_str("Sample"),
+        }
     }
 }
+
+impl PreviewSource {
+    /// The source for a portal that shows sample data, or this machine with the
+    /// multiplexer `kind` it runs in.
+    pub fn of(fake: bool, kind: Option<tde_core::MuxKind>, host: tde_core::HostId) -> Self {
+        if fake {
+            return Self::Sample;
+        }
+        Self::System {
+            mux: kind.map(|k| {
+                tde_adapters::mux::local_shared(
+                    k,
+                    PREVIEW_RUNNER_LIVE,
+                    host,
+                    Profile::Personal,
+                    tde_adapters::mux::Env::from_process(),
+                )
+            }),
+        }
+    }
+}
+
+/// The runner pane captures and preview commands go through: each one is killed at
+/// the deadline, so a stalled multiplexer or command frees its worker.
+const PREVIEW_RUNNER_LIVE: tde_adapters::BoundedRunner =
+    tde_adapters::BoundedRunner::new(PREVIEW_DEADLINE);
 
 impl Previews for PreviewSource {
     fn project(&self, path: &str) -> ProjectPreview {
         match self {
-            Self::System => projects::preview(&PREVIEW_RUNNER, Path::new(path)),
+            Self::System { .. } => projects::preview(&PREVIEW_RUNNER, Path::new(path)),
             Self::Sample => tde_tui::SamplePreviews.project(path),
         }
+    }
+
+    fn screen(&self, target: &ItemId) -> Result<String, String> {
+        match self {
+            Self::System { mux: Some(m) } => {
+                m.capture(target).map(|s| s.text).map_err(|e| e.to_string())
+            }
+            Self::System { mux: None } => Err("no multiplexer to capture from".to_owned()),
+            Self::Sample => tde_tui::SamplePreviews.screen(target),
+        }
+    }
+
+    fn command(&self, argv: &[String]) -> Result<String, String> {
+        use tde_adapters::Runner as _;
+        let Self::System { .. } = self else {
+            return tde_tui::SamplePreviews.command(argv);
+        };
+        let (program, args) = argv.split_first().ok_or("an empty command")?;
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        PREVIEW_RUNNER_LIVE
+            .stdout(program, &args)
+            .map_err(|e| e.to_string())
     }
 }
 

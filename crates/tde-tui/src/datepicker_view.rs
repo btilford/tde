@@ -217,20 +217,31 @@ fn grid_rows(p: &DatePicker, look: &Look, w: usize) -> Vec<Spans> {
 }
 
 fn cell(p: &DatePicker, look: &Look, marked: Option<Range>, d: Date) -> Span<'static> {
-    let mut style = Style::new();
-    if marked.is_some_and(|r| covers(r, d)) {
-        style = look.selected();
-    }
+    let in_range = marked.is_some_and(|r| covers(r, d));
+    let mut style = if in_range {
+        look.selected()
+    } else {
+        Style::new()
+    };
+    let mark = Modifier::BOLD | Modifier::UNDERLINED;
     if d == p.today() {
-        style = style.patch(
-            look.accent()
-                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        );
+        // On the range's fill every text is `text.selected`: today keeps its
+        // underline there, and the accent outside it.
+        style = if in_range {
+            style.add_modifier(mark)
+        } else {
+            style.patch(look.accent().add_modifier(mark))
+        };
     }
     if p.focus() == Focus::Grid && d == p.cursor() {
-        style = style.patch(
-            Look::fg(look.theme.selection).add_modifier(Modifier::BOLD | Modifier::REVERSED),
-        );
+        style = if style.add_modifier.contains(Modifier::REVERSED) {
+            // Already on the reverse-video fill: marked by bold and an underline.
+            style.add_modifier(mark)
+        } else {
+            style.patch(
+                Look::fg(look.theme.selection).add_modifier(Modifier::BOLD | Modifier::REVERSED),
+            )
+        };
     }
     if p.anchor() == Some(d) {
         style = style.add_modifier(Modifier::BOLD);
@@ -392,15 +403,28 @@ mod tests {
         p.key(Key::Char('j'));
         p.key(Key::Char('j'));
         let buf = draw(&p, 47, 15);
-        let theme = Theme::default();
-        let fill = Look::new(theme, IconSet::Unicode).selected().bg;
+        // The default fill is reverse video (`bg.selected: inverse`).
+        let filled = |x, y| {
+            let st: ratatui::style::Style = buf[(x, y)].style();
+            st.add_modifier.contains(Modifier::REVERSED)
+        };
         // "This week" is Mon 16 to Sun 22: both ends are filled, the 15th is not.
         let (x, y) = find(&buf, " 16 17 18 19 20 21 22");
-        assert_eq!(buf[(x + 1, y)].style().bg, fill, "16 is in the range");
-        assert_eq!(buf[(x + 19, y)].style().bg, fill, "22 is in the range");
+        assert!(filled(x + 1, y), "16 is in the range");
+        assert!(filled(x + 19, y), "22 is in the range");
         let (x15, y15) = find(&buf, "9 10 11 12 13 14 15");
-        assert_ne!(buf[(x15 + 17, y15)].style().bg, fill, "15 is not");
-        // Today carries the accent and an underline.
+        assert!(!filled(x15 + 17, y15), "15 is not");
+        // Today, in the range, is underlined in the fill's text color, not the accent
+        // (a palette color on the fill is what made it unreadable).
+        let t = buf[(x + 10, y)].style();
+        assert!(t.add_modifier.contains(Modifier::UNDERLINED), "{t:?}");
+        assert!(filled(x + 10, y));
+        assert_ne!(t.fg, Some(TuiColor::Magenta));
+        // Out of the range, today carries the accent.
+        let mut p = picker();
+        p.key(Key::Char('j'));
+        let buf = draw(&p, 47, 15);
+        let (x, y) = find(&buf, " 16 17 18 19 20 21 22");
         let t = buf[(x + 10, y)].style();
         assert!(t.add_modifier.contains(Modifier::UNDERLINED), "{t:?}");
         assert_eq!(t.fg, Some(TuiColor::Magenta), "the accent token");
