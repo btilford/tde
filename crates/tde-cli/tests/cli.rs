@@ -180,7 +180,7 @@ fn bad_key_reports_line_and_column() {
 fn the_documented_example_config_is_valid() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/config.example.yaml"
+        "/../../docs/tickets.example.yaml"
     );
     let o = tde(&["--config", path, "config", "check"]);
     assert!(o.status.success(), "{}", stderr(&o));
@@ -3985,4 +3985,349 @@ fn worktree_new_refuses_a_path_an_old_record_still_names() {
     let rows = b.ls_json();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["branch"], "fa-2");
+}
+
+// ---- tde config example / tde config init (story tde-config-init) ----
+
+mod config_init {
+    use super::*;
+    use std::path::Path;
+    use std::process::Stdio;
+
+    /// `tde --config <path> config <args>` with no terminal on stdin, so nothing can
+    /// prompt and nothing touches a real config.
+    fn run(path: &Path, args: &[&str]) -> Output {
+        bin()
+            .arg("--config")
+            .arg(path)
+            .arg("config")
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run tde")
+    }
+
+    fn example() -> String {
+        stdout(&run(Path::new("unused.yaml"), &["example"]))
+    }
+
+    fn backups(dir: &Path) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = fs::read_dir(dir)
+            .expect("read dir")
+            .map(|e| e.expect("entry").path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("config.yaml.bak-"))
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn example_loads_cleanly_and_starts_with_the_modeline() {
+        let dir = scratch("init-example");
+        let text = example();
+        assert!(
+            text.starts_with("# yaml-language-server: $schema="),
+            "{text}"
+        );
+        let path = dir.join("config.yaml");
+        fs::write(&path, &text).expect("write");
+        let o = run(&path, &["check"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        // The effective config of the example is the effective config of no file.
+        let shown = stdout(&run(&path, &["show"]));
+        let none = stdout(&run(&dir.join("absent.yaml"), &["show"]));
+        assert_eq!(shown, none);
+    }
+
+    #[test]
+    fn fresh_init_writes_the_example_and_creates_the_folder() {
+        let dir = scratch("init-fresh");
+        let path = dir.join("not").join("yet").join("config.yaml");
+        let o = run(&path, &["init"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert_eq!(fs::read_to_string(&path).expect("written"), example());
+        assert!(backups(path.parent().expect("dir")).is_empty());
+    }
+
+    #[test]
+    fn init_refuses_over_a_file_and_says_how_to_proceed() {
+        let dir = scratch("init-refuse");
+        let path = dir.join("config.yaml");
+        fs::write(&path, "icons: ascii\n").expect("write");
+        let o = run(&path, &["init"]);
+        assert!(!o.status.success());
+        let err = stderr(&o);
+        assert!(
+            err.contains("--preserve") && err.contains("--force"),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(&path).expect("read"), "icons: ascii\n");
+        assert!(backups(&dir).is_empty());
+    }
+
+    #[test]
+    fn preserve_keeps_a_changed_value_adds_new_keys_and_backs_up() {
+        let dir = scratch("init-preserve");
+        let path = dir.join("config.yaml");
+        let old = "icons: ascii\nmouse: true\nui:\n  week_start: sunday\n";
+        fs::write(&path, old).expect("write");
+        let o = run(&path, &["init", "--preserve", "--yes"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let out = stdout(&o);
+        assert!(out.contains("+default_mux: \"tmux\""), "diff shown: {out}");
+        let new = fs::read_to_string(&path).expect("read");
+        assert!(new.contains("\nicons: \"ascii\"\n"), "{new}");
+        assert!(
+            new.contains("\nmouse: true\n"),
+            "a set default stays set: {new}"
+        );
+        assert!(new.contains("  week_start: \"sunday\"\n"), "{new}");
+        assert!(
+            new.contains("\ndefault_mux: \"tmux\"\n"),
+            "new key added: {new}"
+        );
+        assert!(
+            new.contains("# The multiplexer to use"),
+            "doc comments: {new}"
+        );
+        let shown = |p: &Path| stdout(&run(p, &["show"]));
+        let want = dir.join("want.yaml");
+        fs::write(&want, old).expect("write");
+        assert_eq!(shown(&path), shown(&want), "same effective config");
+        let b = backups(&dir);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert_eq!(fs::read_to_string(&b[0]).expect("backup"), old);
+    }
+
+    #[test]
+    fn force_backs_up_and_replaces_with_the_example() {
+        let dir = scratch("init-force");
+        let path = dir.join("config.yaml");
+        fs::write(&path, "icons: ascii\n").expect("write");
+        let o = run(&path, &["init", "--force", "--yes"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert_eq!(fs::read_to_string(&path).expect("read"), example());
+        let b = backups(&dir);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert_eq!(fs::read_to_string(&b[0]).expect("backup"), "icons: ascii\n");
+    }
+
+    #[test]
+    fn two_overwrites_in_one_second_make_two_backups() {
+        let dir = scratch("init-backups");
+        let path = dir.join("config.yaml");
+        fs::write(&path, "icons: ascii\n").expect("write");
+        for _ in 0..2 {
+            let o = run(&path, &["init", "--force", "--yes"]);
+            assert!(o.status.success(), "{}", stderr(&o));
+            fs::write(&path, "icons: unicode\n").expect("write");
+        }
+        let b = backups(&dir);
+        assert_eq!(b.len(), 2, "{b:?}");
+        assert_eq!(fs::read_to_string(&b[0]).expect("first"), "icons: ascii\n");
+    }
+
+    #[test]
+    fn a_rejected_file_stops_init_and_names_line_and_column() {
+        let dir = scratch("init-rejected");
+        let path = dir.join("config.yaml");
+        let bad = "icons: nerd\ntheme:\n  accnet: red\n";
+        fs::write(&path, bad).expect("write");
+        let o = run(&path, &["init", "--preserve", "--yes"]);
+        assert!(!o.status.success());
+        assert!(stderr(&o).contains("config.yaml:3:3: "), "{}", stderr(&o));
+        assert_eq!(fs::read_to_string(&path).expect("read"), bad);
+        assert!(backups(&dir).is_empty());
+        let dup = "icons: nerd\nicons: ascii\n";
+        fs::write(&path, dup).expect("write");
+        let o = run(&path, &["init", "--preserve", "--yes"]);
+        assert!(!o.status.success());
+        assert!(stderr(&o).contains("config.yaml:2:1: "), "{}", stderr(&o));
+        assert_eq!(fs::read_to_string(&path).expect("read"), dup);
+    }
+
+    #[test]
+    fn without_a_terminal_and_without_yes_init_refuses_and_names_the_flags() {
+        let dir = scratch("init-no-tty");
+        let path = dir.join("config.yaml");
+        fs::write(&path, "icons: ascii\n").expect("write");
+        for flag in ["--preserve", "--force"] {
+            let o = run(&path, &["init", flag]);
+            assert!(!o.status.success(), "{flag}");
+            let err = stderr(&o);
+            assert!(err.contains("--yes") && err.contains("--dry-run"), "{err}");
+            assert_eq!(fs::read_to_string(&path).expect("read"), "icons: ascii\n");
+            assert!(backups(&dir).is_empty());
+        }
+    }
+
+    #[test]
+    fn dry_run_shows_the_diff_and_writes_nothing() {
+        let dir = scratch("init-dry");
+        let path = dir.join("config.yaml");
+        fs::write(&path, "icons: ascii\n").expect("write");
+        for flag in ["--preserve", "--force"] {
+            let o = run(&path, &["init", flag, "--dry-run"]);
+            assert!(o.status.success(), "{}", stderr(&o));
+            assert!(stdout(&o).contains("@@"), "{}", stdout(&o));
+            assert_eq!(fs::read_to_string(&path).expect("read"), "icons: ascii\n");
+            assert!(backups(&dir).is_empty());
+        }
+        let fresh = dir.join("fresh").join("config.yaml");
+        let o = run(&fresh, &["init", "--dry-run"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(!dir.join("fresh").exists(), "no folder either");
+    }
+
+    #[test]
+    fn config_d_is_never_touched() {
+        let dir = scratch("init-config-d");
+        let path = dir.join("config.yaml");
+        fs::write(&path, "icons: ascii\n").expect("write");
+        let drop_in = dir.join("config.d");
+        fs::create_dir_all(&drop_in).expect("mkdir");
+        fs::write(
+            drop_in.join("10-mine.yaml"),
+            "mouse: false\nui:\n  week_start: sunday\n",
+        )
+        .expect("write");
+        fs::write(drop_in.join("notes.txt"), "keep me\n").expect("write");
+        let snapshot = || {
+            let mut v: Vec<(String, Vec<u8>)> = fs::read_dir(&drop_in)
+                .expect("read")
+                .map(|e| {
+                    let p = e.expect("entry").path();
+                    (p.display().to_string(), fs::read(&p).expect("read"))
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        let before = snapshot();
+        for flag in ["--preserve", "--force"] {
+            let o = run(&path, &["init", flag, "--yes"]);
+            assert!(o.status.success(), "{}", stderr(&o));
+            assert_eq!(snapshot(), before, "{flag}");
+        }
+        // A drop-in's value is not folded into config.yaml.
+        fs::write(&path, "icons: ascii\n").expect("write");
+        let o = run(&path, &["init", "--preserve", "--yes"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let new = fs::read_to_string(&path).expect("read");
+        assert!(
+            new.contains("\nmouse: true\n"),
+            "mouse stays its default: {new}"
+        );
+        assert!(new.contains("\n  week_start: \"monday\"\n"), "{new}");
+        assert_eq!(snapshot(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_written_through_and_never_replaced() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("init-symlink");
+        let real_dir = dir.join("dotfiles");
+        fs::create_dir_all(&real_dir).expect("mkdir");
+        let real = real_dir.join("config.yaml");
+        fs::write(&real, "icons: ascii\n").expect("write");
+        let cfg_dir = dir.join("xdg");
+        fs::create_dir_all(&cfg_dir).expect("mkdir");
+        let link = cfg_dir.join("config.yaml");
+        symlink(&real, &link).expect("symlink");
+
+        // No terminal and no --yes: refuse, say where it points, offer the print.
+        let o = run(&link, &["init", "--preserve"]);
+        assert!(!o.status.success());
+        let err = stderr(&o);
+        assert!(err.contains("config example"), "{err}");
+        assert!(stdout(&o).contains("is a symlink to"), "{}", stdout(&o));
+        assert!(
+            stdout(&o).contains(&real.display().to_string()),
+            "{}",
+            stdout(&o)
+        );
+        assert_eq!(fs::read_to_string(&real).expect("read"), "icons: ascii\n");
+
+        // --dry-run does not write and does not ask.
+        let o = run(&link, &["init", "--preserve", "--dry-run"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert_eq!(fs::read_to_string(&real).expect("read"), "icons: ascii\n");
+
+        for flag in ["--preserve", "--force"] {
+            fs::write(&real, "icons: ascii\n").expect("write");
+            let o = run(&link, &["init", flag, "--yes"]);
+            assert!(o.status.success(), "{}", stderr(&o));
+            assert!(
+                fs::symlink_metadata(&link)
+                    .expect("link")
+                    .file_type()
+                    .is_symlink(),
+                "{flag}: the link must stay a link"
+            );
+            assert_eq!(fs::read_link(&link).expect("readlink"), real);
+            let new = fs::read_to_string(&real).expect("read");
+            assert!(new.contains("# The multiplexer to use"), "{flag}: {new}");
+        }
+        // The backup sits beside the link, not in the dotfiles folder.
+        assert!(!backups(&cfg_dir).is_empty());
+        assert!(backups(&real_dir).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_is_not_replaced_by_a_file() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("init-dangling");
+        let link = dir.join("config.yaml");
+        symlink(dir.join("missing").join("config.yaml"), &link).expect("symlink");
+        let o = run(&link, &["init", "--yes"]);
+        assert!(!o.status.success());
+        assert!(stderr(&o).contains("does not exist"), "{}", stderr(&o));
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("link")
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    fn setup(dir: &Path, args: &[&str]) -> Output {
+        bin()
+            .arg("--config")
+            .arg(dir.join("config.yaml"))
+            .arg("setup")
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run tde")
+    }
+
+    #[test]
+    fn setup_without_an_agent_runs_init_and_leaves_an_existing_file_alone() {
+        let dir = scratch("init-setup");
+        let path = dir.join("config.yaml");
+        let o = setup(&dir, &[]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert_eq!(fs::read_to_string(&path).expect("written"), example());
+        fs::write(&path, "icons: ascii\n").expect("write");
+        let o = setup(&dir, &[]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert_eq!(fs::read_to_string(&path).expect("read"), "icons: ascii\n");
+        assert!(backups(&dir).is_empty());
+    }
+
+    #[test]
+    fn setup_with_an_agent_never_writes_the_config() {
+        let dir = scratch("init-setup-agent");
+        let home = dir.join("home");
+        fs::create_dir_all(&home).expect("mkdir");
+        let o = setup(&dir, &["claude", "--home", home.to_str().expect("utf-8")]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(!dir.join("config.yaml").exists());
+    }
 }

@@ -4,6 +4,7 @@
 //! reshaping the CLI. Commands that have no story yet say so and exit non-zero.
 
 mod bookmark;
+mod config_init;
 mod context;
 mod conversation;
 mod date;
@@ -68,7 +69,8 @@ enum Command {
     P(PortalArgs),
     /// Receive a status hook from an agent or shell (payload on stdin).
     Hook(hook::HookArgs),
-    /// Install, check (--status) or remove (--uninstall) an agent's status hooks.
+    /// First install (no agent): write the default config if there is none. With an
+    /// agent: install, check (--status) or remove (--uninstall) its status hooks.
     Setup(setup::SetupArgs),
     /// Shell integration.
     #[command(subcommand)]
@@ -412,8 +414,14 @@ enum ConfigCommand {
     Schema,
     /// Print the config path tde reads.
     Path,
-    /// Load the config and report errors. tde never writes the file.
+    /// Load the config and report errors. Never writes.
     Check,
+    /// Print the documented default config: every key at its default, each explained
+    /// by its doc comment. This is `docs/config.example.yaml`.
+    Example,
+    /// Write the documented default config to the config path. The only command that
+    /// writes config.yaml, and it never touches config.d/.
+    Init(config_init::InitArgs),
     /// Print the effective config: `config.yaml` plus `config.d/*.yaml`, merged.
     Show {
         /// Name the file that set each value.
@@ -445,7 +453,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Portal(ref args) | Command::P(ref args) => portal(&config_path()?, args),
         Command::Hook(ref args) => Ok(hook::run(args)),
-        Command::Setup(ref args) => setup::run(args),
+        Command::Setup(ref args) => setup::run(args, cli.config.as_deref()),
         Command::Shell(ShellCommand::Init { shell }) => {
             emit(&shell::init(shell))?;
             Ok(ExitCode::SUCCESS)
@@ -466,6 +474,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             ))?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Config(ConfigCommand::Example) => {
+            emit(&Config::example())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Config(ConfigCommand::Init(ref args)) => config_init::run(args, &config_path()?),
         Command::Config(ConfigCommand::Path) => {
             emit(&format!("{}\n", config_path()?.display()))?;
             Ok(ExitCode::SUCCESS)

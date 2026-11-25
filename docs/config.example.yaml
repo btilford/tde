@@ -1,19 +1,266 @@
-# An example of the ticket layout (docs/config.md#layout-cards-and-tabs): one card in
-# the Ticket tab and one tab of its own. Invented names; copy what you need into
-# ~/.config/tde/config.d/tickets.yaml, which tde never writes.
-tickets:
-  sources:
-    - name: notes
-      command: ~/bin/md-ticket      # a name on PATH, or a path
-      args: [/path/to/notes]        # the id is appended as one more argument
-      layout:
-        groups:
-          # A card: a titled, bordered block in the Ticket tab.
-          - {name: planning, kind: card, label: Planning, position: 1}
-          # A tab: one more tab after Agents, holding the comments and the criteria.
-          - {name: review, kind: tab, label: Review, position: 1, sections: [comments, acceptance]}
-        fields:
-          points: planning          # fields in a group show in their own position order
-          due: planning
-          reviewer: review
-  id_patterns: ['(?P<id>[A-Z]+-\d+)']
+# yaml-language-server: $schema=https://example.com/tde/schema/config.schema.json
+#
+# tde config: every setting at its default, each explained above it.
+# Written by `tde config example` and `tde config init`. Change what you want and
+# leave the rest, or delete it: a missing key is its default. Lines that start
+# with `# key:` are unset settings; remove the `# ` to set one. Drop-in files in
+# config.d/ are separate and are never written by tde.
+
+# Per-agent settings: `agents.<name>.logo` points at a PNG or SVG to draw as
+# that agent's logo.
+# agents:
+#   # Claude Code.
+#   claude:
+#     # A PNG or SVG to draw as this agent's logo, instead of the one found in its
+#     # install (or where none is found). `~` is your home directory; a relative
+#     # path is relative to the config file. tde never ships a logo.
+#     logo:
+#   # Hermes.
+#   hermes:
+#     # A PNG or SVG to draw as this agent's logo, instead of the one found in its
+#     # install (or where none is found). `~` is your home directory; a relative
+#     # path is relative to the config file. tde never ships a logo.
+#     logo:
+#   # How long a conversation stays in the default agent list after its last
+#   # activity: a number and ms, s, m or h (`1h`), or `0` for running agents only.
+#   # A typed search still finds every saved conversation.
+#   live_window:
+#   # opencode.
+#   opencode:
+#     # A PNG or SVG to draw as this agent's logo, instead of the one found in its
+#     # install (or where none is found). `~` is your home directory; a relative
+#     # path is relative to the config file. tde never ships a logo.
+#     logo:
+#   # pi.
+#   pi:
+#     # A PNG or SVG to draw as this agent's logo, instead of the one found in its
+#     # install (or where none is found). `~` is your home directory; a relative
+#     # path is relative to the config file. tde never ships a logo.
+#     logo:
+
+# Bookmarks with fixed mark letters (decision 33). Read only to tde: bookmarks
+# made in the portal live in the per-machine state file, and
+# `tde bookmark export` prints them as YAML for this list. A letter set here
+# always wins over an auto letter.
+bookmarks: []
+
+# The multiplexer to use outside tmux, Rex and zellij (decision 12), or `none`.
+# Values: rex, tmux, zellij, none
+default_mux: "tmux"
+
+# Your own groups, shown by the `group` level of a lens: matched by `path`,
+# `repo` or `tag`, with an optional `pin` and `order`.
+groups: []
+
+# The History view's defaults: `history.group`, `history.sort` and
+# `history.window`.
+history:
+  # How the list is grouped when History opens: `day` (the default), `project`,
+  # `agent` or `channel`.
+  # Values: day, project, agent, channel
+  group: "day"
+  # How rows are sorted: `recent` (last activity, the default), `started` or
+  # `name`.
+  # Values: recent, started, name
+  sort: "recent"
+#   # The date range History opens with, as the date picker reads it: `all` (the
+#   # default), `30d`, `this month`, `since mon`.
+#   window:
+
+# Glyph set for entity kinds and states (`icons: nerd`), or a map that also says
+# how agent types are drawn (`icons: {set: nerd, agents: auto}`).
+icons: "nerd"
+
+# Keymap preset, key overrides and the multiplexer bind files to check.
+keys:
+#   # History's keys added over the preset, in the same form: `h`, `l`, `g`, `s`,
+#   # `d`, `F`, `X` and the rest. Normal-mode keys History does not bind still work
+#   # there.
+#   history:
+  # Insert-mode (search) keys added over the preset, in the same form. Plain
+  # characters are always typed into the query in insert mode.
+  insert: {}
+  # Keys after the prefix that start a jump to a bookmark: the prefix, one of
+  # these, then a mark letter, for `tde keys export` (decision 33). Default `'`;
+  # empty prints no jump lines.
+  jump: ["'"]
+  # Keys after the prefix that open the portal, for `tde keys export`
+  # (decision 27). Default `C-s` and `S`.
+  launch: ["C-s", "S"]
+  # Normal-mode keys added over the preset: a key spec to an action name, for
+  # example `x: tde:kill` or `"d d": tde:kill`. `none` unbinds the key. Run
+  # `tde keys` for the action names.
+  normal: {}
+  # The multiplexer prefix, which tde never binds (decision 20). Write it as tde
+  # writes keys: `C-b`, `C-a`, `M-space`.
+  prefix: "C-b"
+  # The keymap to start from: `vi` (the default) or `fzf`.
+  # Values: vi, fzf
+  preset: "vi"
+#   # Rex's `keys.lua`, for `tde keys --check`. Relative to the config file's
+#   # directory; `~` is the home directory. Read only.
+#   rex:
+#   # tmux's `.tmux.conf`, for `tde keys --check`. Same rules as `rex`.
+#   tmux:
+
+# Your own lenses, added to the five built-in ones (a built-in's name replaces
+# it). A lens is a `group_by` path, a `filter` and a `layout`.
+lenses: []
+
+# Mouse and touch: `true` (the default) or `false`.
+mouse: true
+
+# The portal preview: `preview.layout`, `preview.position`, `preview.show`, and
+# a `command` override for each row kind (`preview.project.command`).
+preview:
+#   # A live agent's preview: its screen, state, message and time in state.
+#   agent:
+#     # A program and its arguments whose output replaces the built-in preview, for
+#     # example `[git, -C, "{path}", log, --oneline, -20]`. Never run by a shell.
+#     # `{id}`, `{name}`, `{path}` and `{host}` in an argument are replaced by the
+#     # row's. It runs on a worker thread with a deadline, and `--fake` never runs it.
+#     command:
+#   # A bookmark's preview: its target's.
+#   bookmark:
+#     # A program and its arguments whose output replaces the built-in preview, for
+#     # example `[git, -C, "{path}", log, --oneline, -20]`. Never run by a shell.
+#     # `{id}`, `{name}`, `{path}` and `{host}` in an argument are replaced by the
+#     # row's. It runs on a worker thread with a deadline, and `--fake` never runs it.
+#     command:
+#   # A saved conversation's preview: History's.
+#   conversation:
+#     # A program and its arguments whose output replaces the built-in preview, for
+#     # example `[git, -C, "{path}", log, --oneline, -20]`. Never run by a shell.
+#     # `{id}`, `{name}`, `{path}` and `{host}` in an argument are replaced by the
+#     # row's. It runs on a worker thread with a deadline, and `--fake` never runs it.
+#     command:
+  # `auto` (the default), `columns` or `rows`.
+  # Values: auto, columns, rows
+  layout: "auto"
+#   # A live pane's preview (a bookmarked pane): its screen.
+#   pane:
+#     # A program and its arguments whose output replaces the built-in preview, for
+#     # example `[git, -C, "{path}", log, --oneline, -20]`. Never run by a shell.
+#     # `{id}`, `{name}`, `{path}` and `{host}` in an argument are replaced by the
+#     # row's. It runs on a worker thread with a deadline, and `--fake` never runs it.
+#     command:
+  # Where a rows layout puts the preview: `top` (the default) or `bottom`.
+  # Values: top, bottom
+  position: "top"
+#   # A project's preview: its VCS summary and README.
+#   project:
+#     # A program and its arguments whose output replaces the built-in preview, for
+#     # example `[git, -C, "{path}", log, --oneline, -20]`. Never run by a shell.
+#     # `{id}`, `{name}`, `{path}` and `{host}` in an argument are replaced by the
+#     # row's. It runs on a worker thread with a deadline, and `--fake` never runs it.
+#     command:
+#   # A live session's preview: its focused pane's screen and its windows and panes.
+#   session:
+#     # A program and its arguments whose output replaces the built-in preview, for
+#     # example `[git, -C, "{path}", log, --oneline, -20]`. Never run by a shell.
+#     # `{id}`, `{name}`, `{path}` and `{host}` in an argument are replaced by the
+#     # row's. It runs on a worker thread with a deadline, and `--fake` never runs it.
+#     command:
+  # Whether the preview shows when the portal opens (default `true`). `C-/`
+  # (`tde:preview`) shows or hides it while the portal is open.
+  show: true
+
+# Where projects come from: roots to scan for repos, zoxide, the sesh config,
+# and named directories.
+projects:
+  # How many directory levels below a root to look: `1` is the root's own
+  # children, `0` only the root itself. A repo is a project and is not searched
+  # inside.
+  depth: 3
+  # Named directories, added to what the scan finds. An entry here wins over the
+  # same directory from sesh or the scan. `tde import sesh` prints entries to
+  # paste here.
+  entries: []
+  # Directory names the scan skips, besides hidden directories, `node_modules`
+  # and `target`. A name matches whole, or with a `*` at the start or end
+  # (`*-old`, `scratch-*`).
+  ignore: []
+  # Directories to scan for repos (git and jj). `~` is the home directory.
+  roots: []
+  # Read the sesh config in place. tde never writes it.
+  sesh: true
+#   # The sesh config to read. Default: `sesh/sesh.toml` in the XDG config directory.
+#   sesh_path:
+  # Import directories and scores from zoxide (`zoxide query --list --score`).
+  # The scores feed frecency (decision 26). Skipped when zoxide is not installed.
+  zoxide: true
+
+# Semantic color tokens. Unset tokens keep the 16-ANSI-color default.
+# theme:
+#   # `accent`
+#   accent:
+#   # `bg.*` tokens.
+#   bg:
+#     # The selected row.
+#     selected:
+#   # `border.*` tokens.
+#   border:
+#     # The focused pane's divider.
+#     focus:
+#   # `mark`: a bookmark's mark letter (default: yellow).
+#   mark:
+#   # A palette JSON (wallust's `colors.json` or the flat shape) to resolve ANSI colors
+#   # with (for `tde theme --check`). Without it the lint uses a wallust palette if
+#   # one is found, else xterm's. `~` is the home directory; a relative path is relative to this config file's
+#   # directory. Read only, never written.
+#   palette:
+#   # `selection`: the mark on rows in the selection (default: foreground, bold).
+#   selection:
+#   # `status.*` tokens.
+#   status:
+#     # Waiting on the user.
+#     blocked:
+#     # Finished, result not seen yet.
+#     done:
+#     # Failed.
+#     error:
+#     # Waiting for input.
+#     idle:
+#     # Quiet or cached. Default `dim`.
+#     quiet:
+#     # Running.
+#     working:
+#   # `text.*` tokens.
+#   text:
+#     # Secondary text. Default `dim`: the default foreground, dim (full foreground on
+#     # the selected row's fill).
+#     muted:
+#     # Text on the selected row's fill, muted and status text included (default
+#     # `default`: the terminal's foreground). Pick one that reads on `bg.selected`.
+#     selected:
+
+# Ticket sources: commands that print a ticket as JSON, and the patterns that
+# find a ticket id in a branch name.
+# tickets:
+#   # Regexes with a named `id` group, tried in order on a branch the
+#   # `worktree.branch` template did not produce, for example `(?P<id>[A-Z]+-\d+)`.
+#   id_patterns:
+#   # Commands that print a ticket as JSON, tried in order for an id.
+#   sources:
+
+# Display settings shared by every surface: `ui.week_start`.
+ui:
+  # The first day of the week in the date picker and in "this week": `monday`
+  # (the default), `sunday` or `saturday`.
+  # Values: monday, sunday, saturday
+  week_start: "monday"
+
+# Your own portal views, added to the built-in `all`, `bookmarks`, `history` and `search`
+# (a built-in's name replaces it). Open one with `tde portal --view <name>`.
+views: {}
+
+# Where worktrees go: the `worktree.path` template.
+worktree:
+#   # The branch a new worktree gets, for example `feat/{ticket}`. Same
+#   # placeholders as `path` except `{branch}`; the result is made a valid branch
+#   # name. Unset: `tde worktree new` names the branch `{feature}`, and ticket ids
+#   # are inferred from branches by `tickets.id_patterns` only.
+#   branch:
+  # Where a feature's worktrees go. Placeholders: `{feature}`, `{repo}`,
+  # `{branch}`, `{host}`, `{ticket}`. Default `~/worktrees/{feature}/{repo}`.
+  path: "~/worktrees/{feature}/{repo}"

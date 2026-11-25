@@ -1,9 +1,55 @@
 # Config
 
-tde reads `config.yaml` plus drop-ins from `config.d/` beside it. It never writes
-either. `tde config path` prints the path, `tde config check` loads and validates,
-`tde config show [--origin]` prints the effective config, and `tde config schema`
-prints the JSON Schema.
+tde reads `config.yaml` plus drop-ins from `config.d/` beside it. The only command that
+writes `config.yaml` is `tde config init`, and nothing ever writes `config.d/`.
+`tde config path` prints the path, `tde config check` loads and validates,
+`tde config show [--origin]` prints the effective config, `tde config schema` prints the
+JSON Schema, and `tde config example` prints the documented defaults.
+
+## The documented defaults and `tde config init`
+
+[`docs/config.example.yaml`](config.example.yaml) is every setting at its default, each
+one preceded by its doc comment. It is generated from the config types, so it cannot
+disagree with them: `tde config example` prints it, and a test (`committed_example_is_current`,
+run by `rust-test` in CI) fails when the committed file drifts. Regenerate with:
+
+```sh
+tde config example > docs/config.example.yaml
+```
+
+Settings that have no default value, and sections of which nothing is set, appear as
+`# key:` lines. Remove the `# ` to set one. Strings are always double-quoted.
+
+`tde config init` writes that text to the config path (`--config`, `TDE_CONFIG`, else
+`$XDG_CONFIG_HOME/tde/config.yaml`), creating the folder. `tde setup` with no agent does
+the same on first install and leaves an existing file alone, so an update never touches
+your config. `mise run install` runs `cargo install` and then `tde setup`.
+
+With a file already there, `init` refuses unless you say what to do:
+
+| Flag | Effect |
+| ---- | ------ |
+| `--preserve` | Keep every key `config.yaml` sets (even one equal to its default), add the missing keys at their defaults, and re-render with the doc comments. Reads `config.yaml` alone: values from `config.d/` do not count as set. |
+| `--force` | Replace the file with the example. |
+| `--yes` | Do not ask before writing. |
+| `--dry-run` | Show the diff and stop. Nothing is written, not even the backup. |
+
+`--preserve` and `--force` first save `config.yaml.bak-<UTC time>` beside the file (a
+`-1`, `-2` ... is added if that name is taken), show a unified diff, and ask. With no
+terminal and no `--yes`, `init` refuses and says so; it never guesses. The write goes
+through a temp file and a rename.
+
+- **A file the loader rejects** (unknown or duplicate keys) is never merged: `init`
+  stops, writes nothing, and prints the `file:line:column` errors. `--preserve` also
+  checks that the new file loads to the same config as the old one before it writes.
+- **A symlink** (a stow package, decision 44) is written through, so the link stays a
+  link. `init` says where it points and asks first. With no terminal it refuses unless
+  `--yes`, and `tde config example` prints the YAML to put in the target by hand. A link
+  to nothing is an error. The backup goes beside the link, not into the dotfiles.
+- **`config.d/`** is never read, written or deleted by `init`.
+
+The modeline at the top of the example points at the schema URL in
+`schema/schemastore-entry.json` (a placeholder until the schema has a public home).
 
 ## Drop-ins and merge rules
 
@@ -571,7 +617,7 @@ tickets:
 
 A change to a group the source sent replaces only the keys it sets; `hide: false`
 shows a group the source hid. Both
-`docs/config.example.yaml` and [the example source](../examples/ticket-sources/README.md)
+`docs/tickets.example.yaml` and [the example source](../examples/ticket-sources/README.md)
 show one card and one tab.
 
 ### Which ticket a pane shows

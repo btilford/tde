@@ -58,7 +58,7 @@ the session sesh would start and the one tde starts are the same. Everything els
 file, `import` included, is ignored.
 
 `tde import sesh [--path PATH]` prints the sessions as `projects.entries` YAML for you to
-paste into the config. tde never writes the config either.
+paste into the config. `tde import` never writes the config; only `tde config init` does.
 
 ## `startup_command`
 
