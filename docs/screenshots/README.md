@@ -590,9 +590,11 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![portal-preview-top at 80 columns](portal-preview-top-80.png)
 
+## portal-preview-phone-none
+
 **50 columns**
 
-![portal-preview-top at 50 columns](portal-preview-top-50.png)
+![portal-preview-phone-none at 50 columns](portal-preview-phone-none-50.png)
 
 ## portal-preview-bottom
 
