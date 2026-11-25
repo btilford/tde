@@ -145,7 +145,7 @@ rust-tmux:
     - cargo test --locked -p tde-adapters --test tmux
     - cargo test --locked -p tde-cli --test cli -- --nocapture > cli-tmux.log 2>&1 || { cat cli-tmux.log; exit 1; }
     - cat cli-tmux.log
-    - '! grep -q "skipping: tmux" cli-tmux.log'
+    - 'if grep -q "skipping: tmux" cli-tmux.log; then echo "a cli tmux test skipped"; exit 1; fi'
 
 # deny.toml: advisories, bans, licenses, sources. The binary is the upstream
 # release, checksum-pinned, so the job does not compile cargo-deny every run.

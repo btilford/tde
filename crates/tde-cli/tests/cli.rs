@@ -1822,9 +1822,19 @@ impl PrivateTmux {
 #[cfg(unix)]
 impl Drop for PrivateTmux {
     fn drop(&mut self) {
+        // kill-server leaves the socket file behind; read its path first and
+        // remove only this test's own `tde-ctx-*` socket.
+        let path = Command::new("tmux")
+            .args(["-L", &self.0, "display-message", "-p", "#{socket_path}"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
         let _ = Command::new("tmux")
             .args(["-L", &self.0, "kill-server"])
             .status();
+        if let Some(p) = path.filter(|p| p.ends_with(&self.0)) {
+            let _ = fs::remove_file(p);
+        }
     }
 }
 
