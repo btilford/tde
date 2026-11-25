@@ -35,9 +35,8 @@ pub struct Fake {
     card: bool,
 }
 
-/// The agent `tde nav --fake` shows as stalled: the nav board's `pi review` in
-/// `clipborg`. The model has no stalled state; the status machine's verdict comes
-/// in beside the graph.
+/// The agent the nav and card samples show as stalled: the nav board's `pi review` in
+/// `clipborg`, working but silent for 25 minutes.
 pub const FAKE_STALLED_AGENT: &str = "agent:host-a:%12";
 
 /// The agent the sample world has moved on by the time it is read again: `vol`'s
@@ -893,7 +892,10 @@ fn nav(b: &mut Builder) {
         &clip,
     );
     let clip_s = b.session("host-a", "tmux", "clipborg", &wt_clip, State::Working);
-    for (pane, program, ago) in [("%11", "claude", MINUTE), ("%12", "pi", 25 * MINUTE)] {
+    for (pane, program, ago, state) in [
+        ("%11", "claude", MINUTE, State::Working),
+        ("%12", "pi", 25 * MINUTE, State::Stalled),
+    ] {
         b.agent_in(
             "host-a",
             &clip_s,
@@ -902,7 +904,7 @@ fn nav(b: &mut Builder) {
             AgentRow {
                 program,
                 message: None,
-                state: State::Working,
+                state,
                 changed_at: FAKE_NOW - ago,
             },
         );

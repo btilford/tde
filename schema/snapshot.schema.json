@@ -517,6 +517,11 @@
           "type": "string"
         },
         {
+          "const": "stalled",
+          "description": "Working, but silent for too long (`status.stalled_after`): it looks busy and\nhas stopped (decision 50).",
+          "type": "string"
+        },
+        {
           "const": "idle",
           "description": "Alive and waiting for input.",
           "type": "string"

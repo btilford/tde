@@ -559,7 +559,12 @@ mod tests {
         let out = Config::example_preserving(old, path()).expect("ok");
         assert!(!out.contains("timeout"), "{out}");
         assert!(!out.contains("cache_ttl"), "{out}");
-        assert!(!out.contains("attention"), "{out}");
+        // A lens's `filter.attention`, not `keys.attention` (two spaces deep).
+        assert!(
+            !out.lines()
+                .any(|l| l.starts_with("      ") && l.trim_start().starts_with("attention:")),
+            "{out}"
+        );
         assert_eq!(
             Config::parse(&out, path()).expect("loads"),
             Config::parse(old, path()).expect("old loads")

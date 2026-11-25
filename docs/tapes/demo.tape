@@ -223,6 +223,42 @@ Type "clear"
 Enter
 Sleep 300ms
 
+## Attention cycle: ]a steps through everything that needs you, a stalled agent in orange (tde-attention-cycle)
+Type "tde portal --fake --fake-set card --attention"
+Sleep 500ms
+Enter
+Sleep 2s
+Type "]a"
+Sleep 1.5s
+Type "]a"
+Sleep 1.5s
+Type "]a"
+Sleep 1.5s
+Type "]a"
+Sleep 2s
+Type "[a"
+Sleep 1.5s
+Type "q"
+Sleep 300ms
+Type "clear"
+Enter
+Sleep 300ms
+Type "tde nav --fake"
+Sleep 500ms
+Enter
+Sleep 2s
+Type "]a"
+Sleep 1.2s
+Type "]a"
+Sleep 1.2s
+Type "]a"
+Sleep 1.5s
+Type "q"
+Sleep 300ms
+Type "clear"
+Enter
+Sleep 300ms
+
 ## Portal views and the bind lines (tde-portal-placement)
 Type "tde portal --fake --view bookmarks"
 Sleep 500ms

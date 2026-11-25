@@ -21,6 +21,7 @@ use tde_core::history::{self, Grouping, HistoryConfig, Sort};
 use tde_core::history_state::{self, Change as HistoryChange, HistoryMarks};
 use tde_core::{BookmarksPane, EntityKind, ItemId, Marks, MuxKey, PreviewConfig, Target};
 
+use crate::cycle::{Cycle, Dir};
 use crate::datepicker::{DatePicker, Outcome as PickOutcome};
 use crate::entry::{Entries, Entry, RowKind};
 use crate::history::HistoryState;
@@ -401,6 +402,12 @@ pub struct Portal {
     pub(crate) hits: Vec<(Rect, Hit)>,
     /// The inline card of a blocked agent ([`answer`]).
     card: answer::CardState,
+    /// The attention cycle's walk ([`cycle`]).
+    cycle: Cycle,
+    /// A key that acted at once but starts a chord (`]` is the next mode and starts
+    /// `] a`), with the mode and the row it left: the next key may make the chord,
+    /// which puts both back.
+    chord: Option<(Vec<Key>, Mode, Option<ItemId>)>,
 }
 
 /// [`Frecency`] plus `Debug`, so [`Portal`] can derive it.
@@ -547,6 +554,8 @@ impl Portal {
             history_top: 0,
             hits: Vec::new(),
             card: answer::CardState::default(),
+            cycle: Cycle::default(),
+            chord: None,
         };
         p.refresh();
         p
@@ -1301,6 +1310,12 @@ impl Portal {
             Action::Bottom => self.cursor = self.order.len().saturating_sub(1),
             Action::PageDown => self.step(PAGE.cast_signed()),
             Action::PageUp => self.step(-PAGE.cast_signed()),
+            Action::AttentionNext => {
+                self.attention(Dir::Next);
+            }
+            Action::AttentionPrev => {
+                self.attention(Dir::Prev);
+            }
             Action::NextMode => self.set_mode(self.mode.next()),
             Action::PrevMode => self.set_mode(self.mode.prev()),
             Action::ModeAll => self.set_mode(Mode::All),
@@ -1411,6 +1426,7 @@ impl Portal {
 
     /// Handle one key.
     pub fn handle(&mut self, key: Key) -> Outcome {
+        let chord = self.chord.take();
         if key == Key::Ctrl('c') {
             // C-c cancels a reply, an answer being checked or one waiting for its
             // second press; with none of them it closes.
@@ -1459,10 +1475,35 @@ impl Portal {
         {
             return out;
         }
+        // The second key of a chord whose first already acted (`]`, then `a`): put the
+        // first one's mode change back and run the chord instead.
+        if self.pending.is_empty()
+            && let Some((first, mode, row)) = chord
+        {
+            let mut keys = first;
+            keys.push(key);
+            if let Lookup::Run(a) = self.keymap.lookup(ctx, &keys) {
+                self.set_mode(mode);
+                // The mode change put the cursor at the top: back on its row.
+                if let Some(at) = row.and_then(|id| {
+                    self.order
+                        .iter()
+                        .position(|&i| self.entries.rows[i].id == id)
+                }) {
+                    self.cursor = at;
+                }
+                return self.act(a);
+            }
+        }
         self.pending.push(key);
         match self.keymap.lookup(ctx, &self.pending) {
             Lookup::Run(a) => {
-                self.pending.clear();
+                let keys = std::mem::take(&mut self.pending);
+                if matches!(a, Action::NextMode | Action::PrevMode)
+                    && self.keymap.continues(ctx, &keys)
+                {
+                    self.chord = Some((keys, self.mode, self.cursor_entry().map(|e| e.id.clone())));
+                }
                 self.act(a)
             }
             Lookup::Pending(_) => Outcome::Continue,
@@ -1819,6 +1860,7 @@ impl Portal {
     pub fn finish(&mut self, request: &Request, result: Result<String, String>) {
         match result {
             Ok(msg) => {
+                let mut answered = None;
                 match request {
                     Request::Kill(targets) => {
                         self.history.invalidate();
@@ -1833,7 +1875,10 @@ impl Portal {
                             self.input = InputMode::Normal;
                         }
                     }
-                    Request::Answer { agent, what, .. } => self.answered(agent, what),
+                    Request::Answer { agent, what, .. } => {
+                        self.answered(agent, what);
+                        answered = Some(agent.clone());
+                    }
                     Request::Rename { target, name } => {
                         self.history.invalidate();
                         for e in &mut self.entries.rows {
@@ -1845,9 +1890,22 @@ impl Portal {
                     _ => {}
                 }
                 self.refresh();
-                self.flash = (!msg.is_empty()).then_some(msg);
+                let said = (!msg.is_empty()).then_some(msg);
+                match answered {
+                    Some(agent) => self.advance_after(&agent, said),
+                    None => self.flash = said,
+                }
             }
-            Err(e) => self.flash = Some(e),
+            Err(e) => {
+                // A send that failed leaves the row what it was: back in the count
+                // and the cycle, not stuck on `checking`.
+                if let Request::Answer { agent, .. } = request {
+                    self.note_agent(agent, None);
+                    self.card.forget_ask(agent);
+                }
+                self.flash = Some(format!("not sent · {e}"));
+                self.flash_quiet = false;
+            }
         }
     }
 
@@ -2641,13 +2699,14 @@ impl Portal {
             .collect()
     }
 
-    /// Rows that need the user, for the header (decision 26's second tier).
+    /// Rows that need the user, for the header: the rows the `]a` cycle visits, so the
+    /// count and the cycle agree ([`tde_core::Attention::needs_you`]). A row answered
+    /// from here stops counting at once.
     pub fn need_you(&self) -> usize {
-        // Count sessions, not agents, so a session and its agent count once.
         self.entries
             .rows
             .iter()
-            .filter(|r| r.in_mode(Mode::Sessions) && r.needs_you(self.viewed(r)))
+            .filter(|r| self.attention_of(r).is_some())
             .count()
     }
 
@@ -2661,7 +2720,9 @@ impl Portal {
 }
 
 mod answer;
+mod cycle;
 pub use answer::{CardShown, CardStatus};
+pub use cycle::StalledShown;
 
 #[cfg(test)]
 mod tests;

@@ -72,6 +72,10 @@ pub enum Signal {
     SessionEnd,
     /// The user looked at the agent's result.
     Viewed,
+    /// The agent ran a tool: a heartbeat that says it is alive and working, and
+    /// nothing else. It carries no payload on purpose: the tool's input and output
+    /// are never read or stored. It only resets the stalled clock.
+    Tool,
     /// The agent's todo list, whole: each event replaces the last (decision 43a).
     /// Not a state change.
     Todos {
@@ -231,6 +235,7 @@ pub fn from_hook(agent: &str, event: &str, payload: &Value) -> Option<Hooked> {
     }?;
     let session = match agent {
         "opencode" => text(payload, &["properties", "sessionID"])
+            .or_else(|| text(payload, &["properties", "part", "sessionID"]))
             .or_else(|| text(payload, &["properties", "info", "id"])),
         _ => text(payload, &["session_id"]).or_else(|| text(payload, &["sessionId"])),
     };
@@ -256,6 +261,10 @@ fn claude(event: &str, p: &Value) -> Option<Signal> {
         // full output, so tde hooks it only for the todo tools (below). An answered
         // permission prompt therefore shows blocked until the turn ends.
         "UserPromptSubmit" => Signal::Working,
+        // Every tool call, installed with matcher `*`: a payload-free heartbeat, so a
+        // long turn of Bash and Edit is not taken for a stalled one. Nothing of the
+        // payload is read.
+        "PreToolUse" => Signal::Tool,
         "PermissionRequest" => Signal::Blocked {
             kind: BlockKind::Approval,
             message: text(p, &["tool_name"]).or_else(|| text(p, &["message"])),
@@ -298,6 +307,8 @@ fn hermes(event: &str, p: &Value) -> Option<Signal> {
     Some(match event {
         "on_session_open" | "on_session_start" => Signal::SessionStart,
         "on_stream_start" => Signal::Working,
+        // Each tool call: a payload-free heartbeat.
+        "pre_tool_call" => Signal::Tool,
         "on_human_input_request" => Signal::Blocked {
             kind: match extra.get("kind").and_then(Value::as_str) {
                 Some("approval") => BlockKind::Approval,
@@ -356,6 +367,9 @@ fn opencode(event: &str, p: &Value) -> Option<Signal> {
                 == Some("reject"),
         },
         "session.deleted" => Signal::SessionEnd,
+        // A message part changed: a tool ran or the model streamed. A heartbeat; the
+        // plugin sends only the session id.
+        "message.part.updated" => Signal::Tool,
         // The whole list after every `todowrite` (opencode v1.19 schema).
         "todo.updated" => Signal::Todos {
             items: todos(p.pointer("/properties/todos")),
@@ -370,6 +384,8 @@ fn pi(event: &str) -> Option<Signal> {
         "session_start" => Signal::SessionStart,
         "agent_start" => Signal::Working,
         "agent_end" => Signal::Done,
+        // A tool call or its result: a heartbeat.
+        "tool_call" | "tool_result" => Signal::Tool,
         "session_shutdown" => Signal::SessionEnd,
         _ => return None,
     })
@@ -397,6 +413,41 @@ mod tests {
 
     fn sig(agent: &str, event: &str, p: &Value) -> Option<Signal> {
         from_hook(agent, event, p).map(|h| h.signal)
+    }
+
+    #[test]
+    fn tool_calls_are_payload_free_heartbeats_for_every_agent() {
+        // Whatever the payload holds is never read: not the tool, not its input.
+        let secret = json!({
+            "session_id": "abc",
+            "tool_name": "Bash",
+            "tool_input": {"command": "echo hunter2"},
+            "tool_response": "hunter2"
+        });
+        let h = from_hook("claude", "PreToolUse", &secret).expect("mapped");
+        assert_eq!(h.signal, Signal::Tool);
+        assert!(!format!("{h:?}").contains("hunter2"), "{h:?}");
+        assert_eq!(
+            sig("hermes", "pre_tool_call", &json!({"extra": {"args": "x"}})),
+            Some(Signal::Tool)
+        );
+        assert_eq!(
+            sig(
+                "opencode",
+                "message.part.updated",
+                &json!({"properties": {"part": {"text": "x"}}})
+            ),
+            Some(Signal::Tool)
+        );
+        let o = from_hook(
+            "opencode",
+            "message.part.updated",
+            &json!({"properties": {"sessionID": "s9"}}),
+        )
+        .expect("mapped");
+        assert_eq!(o.session.as_deref(), Some("s9"));
+        assert_eq!(sig("pi", "tool_call", &json!({})), Some(Signal::Tool));
+        assert_eq!(sig("pi", "tool_result", &json!({})), Some(Signal::Tool));
     }
 
     #[test]
@@ -434,7 +485,7 @@ mod tests {
                 ..
             })
         ));
-        assert_eq!(sig("claude", "PreToolUse", &p), None);
+        assert_eq!(sig("claude", "PreCompact", &p), None);
         assert_eq!(sig("claude", "PostToolUse", &p), None, "only TodoWrite");
     }
 

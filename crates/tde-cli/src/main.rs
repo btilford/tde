@@ -155,6 +155,38 @@ enum KeysCommand {
     },
 }
 
+/// `--colors`: how many colors the terminal draws, when tde's guess from `COLORTERM`
+/// and `TERM` is wrong.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub(crate) enum ColorsArg {
+    /// The 16 ANSI colors: a 256-color slot such as the stalled orange becomes the
+    /// nearest of them (yellow).
+    #[value(name = "16")]
+    Ansi16,
+    /// The 256-color palette.
+    #[value(name = "256")]
+    Indexed256,
+    /// 24-bit color.
+    #[value(name = "truecolor")]
+    TrueColor,
+}
+
+impl From<ColorsArg> for tde_core::ColorDepth {
+    fn from(c: ColorsArg) -> Self {
+        match c {
+            ColorsArg::Ansi16 => Self::Ansi16,
+            ColorsArg::Indexed256 => Self::Indexed256,
+            ColorsArg::TrueColor => Self::TrueColor,
+        }
+    }
+}
+
+/// The theme a surface draws with: the config's, as the terminal can show it.
+pub(crate) fn terminal_theme(config: &Config, colors: Option<ColorsArg>) -> Theme {
+    let depth = colors.map_or_else(tde_core::ColorDepth::from_env, Into::into);
+    Theme::from_config(&config.theme).for_depth(depth)
+}
+
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum MuxArg {
     Rex,
@@ -197,6 +229,10 @@ struct PortalArgs {
     /// Show the built-in sample data instead of this machine.
     #[arg(long)]
     fake: bool,
+    /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
+    /// from COLORTERM and TERM.
+    #[arg(long, value_enum, value_name = "DEPTH")]
+    colors: Option<ColorsArg>,
     /// With --fake, which sample: the mockup, or the nav's (more blocked agents),
     /// for the card screenshots.
     #[arg(
@@ -231,6 +267,11 @@ struct PortalArgs {
     /// Rex floating layer, a zellij floating pane) instead of this terminal.
     #[arg(long, conflicts_with_all = ["fake", "multi", "json"])]
     float: bool,
+    /// Open on the first row that needs you (blocked, error, stalled, done and not
+    /// seen), in normal mode, so `]a` and `[a` carry on from there. What
+    /// `prefix a a` from `tde keys export` runs.
+    #[arg(long, conflicts_with_all = ["multi", "json"])]
+    attention: bool,
     /// Select several rows (`v`, `space`); Enter prints the selection and closes.
     #[arg(long)]
     multi: bool,
@@ -269,6 +310,9 @@ impl PortalArgs {
         }
         if self.no_bookmarks {
             flag("--no-bookmarks", None);
+        }
+        if self.attention {
+            flag("--attention", None);
         }
         a
     }
@@ -611,7 +655,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         args.start.map(Into::into),
         args.no_bookmarks,
     );
-    let look = Look::new(Theme::from_config(&config.theme), config.icons.set)
+    let look = Look::new(terminal_theme(&config, args.colors), config.icons.set)
         .with_logos(logos::plan(&config, config_path, args.fake));
     // This machine: its multiplexer's items, its saved conversations and its
     // projects. Frecency is the file under the state directory plus zoxide's scores.
@@ -645,10 +689,12 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         // blocked on is its card (story tde-blocked-card), as in the nav.
         let host_id = LocalHost::new(SystemRunner, Profile::Personal).host_id()?;
         match nav::statuses() {
-            Ok(s) => nav::add_agents(&mut items, &host_id, &s, unix_now()),
+            Ok(s) => nav::add_agents(&mut items, &host_id, &s, unix_now(), nav::timeouts(&config)),
             Err(e) => eprintln!("tde: {e:#}"),
         }
-        conversation::add(&mut items, &mut |w| eprintln!("tde: {w}"));
+        conversation::add(&mut items, nav::timeouts(&config), &mut |w| {
+            eprintln!("tde: {w}")
+        });
         let found = project::add(&config, config_path, &mut items, &mut |w| {
             eprintln!("tde: {w}");
         })?;
@@ -808,6 +854,11 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     } else {
         portal
     };
+    let portal = if args.attention {
+        portal.with_attention()
+    } else {
+        portal
+    };
     let opts = Options {
         mouse: config.mouse.on(),
         fake: args.fake,
@@ -889,16 +940,48 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
                 );
             }
         }
+        // The attention key (story tde-attention-cycle): one entry, one or two keys. It
+        // may share its first key with the nav toggle's (`a n`, `a a`: one key table).
+        let attention = match config.keys.attention.as_slice() {
+            [] => Vec::new(),
+            [one] => parse_keys(one).with_context(|| format!("keys.attention: {one}"))?,
+            _ => anyhow::bail!(
+                "{}: keys.attention: one entry, the keys after the prefix",
+                config_path.display()
+            ),
+        };
+        if let Some(first) = attention.first() {
+            let taken = launch
+                .iter()
+                .chain(jump.iter())
+                .chain(views.iter().map(|(_, k)| k))
+                .any(|k| k.first() == Some(first));
+            let nav_clash = match (nav_toggle.as_slice(), attention.as_slice()) {
+                ([n], a) => n == first && !a.is_empty(),
+                ([n1, n2], [a1, a2]) => n1 == a1 && n2 == a2,
+                ([n1, _], [a1]) => n1 == a1,
+                _ => false,
+            };
+            if taken || nav_clash {
+                anyhow::bail!(
+                    "{}: keys.attention starts with {first}, which another tde bind uses",
+                    config_path.display()
+                );
+            }
+        }
         emit(&match mux {
             MuxArg::Tmux => {
                 bindfiles::export_tmux(&launch).context("keys.launch")?
                     + &bindfiles::export_tmux_nav(&nav_toggle).context("keys.nav_toggle")?
+                    + &bindfiles::export_tmux_attention(&nav_toggle, &attention)
+                        .context("keys.attention")?
                     + &bindfiles::export_tmux_views(&views).context("views.<name>.key")?
                     + &bindfiles::export_tmux_jump(&jump).context("keys.jump")?
             }
             MuxArg::Rex => {
                 bindfiles::export_rex(keymap.prefix(), &launch)
                     + &bindfiles::export_rex_nav(keymap.prefix(), &nav_toggle)
+                    + &bindfiles::export_rex_attention(keymap.prefix(), &attention)
                     + &bindfiles::export_rex_views(keymap.prefix(), &views)
                     + &bindfiles::export_rex_jump(keymap.prefix(), &jump)
             }
@@ -1237,7 +1320,9 @@ fn snapshot(config_path: &Path, args: &SnapshotArgs) -> Result<ExitCode> {
     } else {
         let config = Config::load_from(config_path)?;
         let mut items = local(&config)?.items;
-        conversation::add(&mut items, &mut |w| eprintln!("tde: {w}"));
+        conversation::add(&mut items, nav::timeouts(&config), &mut |w| {
+            eprintln!("tde: {w}")
+        });
         project::add(&config, config_path, &mut items, &mut |w| {
             eprintln!("tde: {w}");
         })?;
@@ -1299,15 +1384,21 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
     };
 
     if args.check {
-        let findings = theme.check(&palette);
+        let findings = theme.check_with(&palette, &config.theme.set_names());
         for w in theme.similar(&palette) {
             eprintln!("tde theme: warning: {w} (palette {palette_name})");
         }
-        if findings.is_empty() {
+        // tde's own defaults that read poorly on this palette are warnings: only a
+        // color you set fails the check.
+        let (advisory, failed): (Vec<_>, Vec<_>) = findings.iter().partition(|f| f.advisory);
+        for f in &advisory {
+            eprintln!("tde theme: warning: {f} (palette {palette_name})");
+        }
+        if failed.is_empty() {
             emit(&format!("theme ok under {palette_name}\n"))?;
             return Ok(ExitCode::SUCCESS);
         }
-        for f in &findings {
+        for f in &failed {
             eprintln!("tde theme: {f} (palette {palette_name})");
         }
         return Ok(ExitCode::FAILURE);

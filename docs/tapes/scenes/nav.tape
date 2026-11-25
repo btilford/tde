@@ -66,3 +66,32 @@ Type "refactor"
 Enter
 Sleep 600ms
 Shot nav-phone-card
+
+# The attention cycle in the nav (story tde-attention-cycle): `]a` steps to the next
+# agent that needs you, its block unfolded so the card shows, and the mode line says
+# the place in the walk. Blocked first, then the stalled agent in orange, then done.
+@scene nav-cycle sizes=42 cmd=nav
+Type "]a"
+Sleep 300ms
+Shot nav-cycle-1
+Type "]a"
+Sleep 300ms
+Shot nav-cycle-2
+Type "]a"
+Sleep 300ms
+Shot nav-cycle-stalled
+Type "]a"
+Sleep 300ms
+Shot nav-cycle-done
+
+# Condensed, the stalled agent's row says it in a word as well as the orange.
+@scene nav-cycle-condensed sizes=42 cmd=nav args=--dense
+Type "]a]a]a"
+Sleep 300ms
+Shot nav-stalled-condensed
+
+# A 16-color terminal: stalled falls back to yellow, the word and glyph stay.
+@scene nav-stalled-16-colors sizes=42 cmd=nav args=--colors 16
+Type "]a]a]a"
+Sleep 300ms
+Shot nav-stalled-16-colors

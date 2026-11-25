@@ -18,7 +18,7 @@ use tde_adapters::mux::MuxBridge;
 use tde_adapters::tickets::{Pin, TicketWork};
 use tde_adapters::{Adapter, Fake, FakeWork, LocalHost, SystemRunner};
 use tde_core::{
-    Check, Config, EntityKind, Graph, HostId, ItemId, Locus, NoWork, Profile, ProfileFilter, Theme,
+    Check, Config, EntityKind, Graph, HostId, ItemId, Locus, NoWork, Profile, ProfileFilter,
     TicketId, WorkItemSource,
 };
 use tde_store::{Event, EventLog, Panes, Source, Todos, signal};
@@ -54,6 +54,10 @@ pub struct ContextArgs {
     /// Show the built-in sample data instead of this machine.
     #[arg(long)]
     fake: bool,
+    /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
+    /// from COLORTERM and TERM.
+    #[arg(long, value_enum, value_name = "DEPTH")]
+    colors: Option<crate::ColorsArg>,
     /// Show only items of this profile.
     #[arg(long, value_enum)]
     profile: Option<ProfileArg>,
@@ -136,7 +140,25 @@ impl Feed for CliFeed {
 
     fn snapshot(&mut self) -> Option<Graph> {
         let mut problems = Vec::new();
-        let found = local_with(self.config.as_ref()?, &mut |w| problems.push(w));
+        let config = self.config.as_ref()?;
+        let found = local_with(config, &mut |w| problems.push(w));
+        // The agents in the panes from the status log, so a stalled one shows here
+        // as it does in the nav and the portal.
+        let found = found.map(|mut l| {
+            if let Some(host) = &self.host {
+                match crate::nav::statuses() {
+                    Ok(s) => crate::nav::add_agents(
+                        &mut l.items,
+                        host,
+                        &s,
+                        unix_now(),
+                        crate::nav::timeouts(config),
+                    ),
+                    Err(e) => problems.push(format!("{e:#}")),
+                }
+            }
+            l
+        });
         let graph = found
             .map_err(|e| format!("{e:#}"))
             .and_then(|l| Graph::build(l.items).map_err(|e| e.to_string()));
@@ -196,8 +218,11 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     let config = Config::load_from(config_path)?;
-    let look = Look::new(Theme::from_config(&config.theme), config.icons.set)
-        .with_logos(crate::logos::plan(&config, config_path, args.fake));
+    let look = Look::new(
+        crate::terminal_theme(&config, args.colors),
+        config.icons.set,
+    )
+    .with_logos(crate::logos::plan(&config, config_path, args.fake));
     let filter = args
         .profile
         .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));

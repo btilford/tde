@@ -713,3 +713,32 @@ fn rows_with_no_blocked_agent_keep_their_keys() {
         })
     ));
 }
+
+#[test]
+fn a_send_that_fails_leaves_the_row_in_the_count_and_the_cycle() {
+    let fresh = Fresh::blocked_on(ASKED);
+    let mut p = portal(&fresh);
+    let all = p.need_you();
+    read(&mut p);
+    p.handle(Key::Char('1'));
+    let req = settle(&mut p).expect("sent");
+    assert_eq!(p.need_you(), all - 1, "checking: out of the count");
+    p.finish(&req, Err("the pane is gone".to_owned()));
+    assert_eq!(p.need_you(), all, "back in the count");
+    assert!(p.can_cycle());
+    assert!(flash(&p).contains("the pane is gone"), "{}", flash(&p));
+    let c = read(&mut p);
+    assert_ne!(c.status, CardStatus::Checking("1".to_owned()));
+}
+
+#[test]
+fn an_answer_that_went_out_stays_out_of_the_count_for_the_same_ask() {
+    let fresh = Fresh::blocked_on(ASKED);
+    let mut p = portal(&fresh);
+    let all = p.need_you();
+    read(&mut p);
+    p.handle(Key::Char('1'));
+    let req = settle(&mut p).expect("sent");
+    p.finish(&req, Ok("sent 1".to_owned()));
+    assert_eq!(p.need_you(), all - 1);
+}

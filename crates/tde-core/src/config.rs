@@ -26,6 +26,7 @@ use crate::mux::DefaultMux;
 use crate::portal_view::PortalView;
 use crate::preview::PreviewConfig;
 use crate::projects::ProjectsConfig;
+use crate::status::StatusConfig;
 use crate::theme::ThemeConfig;
 use crate::ticket::TicketsConfig;
 use crate::worktree::WorktreeConfig;
@@ -76,6 +77,8 @@ pub struct Config {
     /// The History view's defaults: `history.group`, `history.sort` and
     /// `history.window`.
     pub history: HistoryConfig,
+    /// What the status machine decides from the event log: `status.stalled_after`.
+    pub status: StatusConfig,
     /// The portal preview: `preview.layout`, `preview.position`, `preview.show`, and
     /// a `command` override for each row kind (`preview.project.command`).
     pub preview: PreviewConfig,
@@ -169,6 +172,11 @@ impl Config {
         crate::bookmarks::validate(&self.bookmarks).map_err(|message| ConfigError::Merge {
             message: format!("{}: {message}", path.display()),
         })?;
+        self.theme
+            .validate()
+            .map_err(|message| ConfigError::Merge {
+                message: format!("{}: {message}", path.display()),
+            })?;
         Lenses::resolve(&self.lenses, &self.groups)
             .map(drop)
             .map_err(|e| ConfigError::Merge {

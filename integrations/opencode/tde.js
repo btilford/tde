@@ -22,6 +22,12 @@ const EVENTS = new Set([
 
 const TDE = process.env.TDE_BIN || "tde";
 
+// A heartbeat, so a long working turn is not taken for a stalled one: a message part
+// changed (a tool ran, the model streamed). Only the session id is sent, never the
+// part, and at most one every 10 s per session (one opencode process can run several).
+const BEAT = "message.part.updated";
+const lastBeat = new Map();
+
 function send(type, payload) {
   try {
     const child = spawn(TDE, ["hook", "opencode", type], {
@@ -37,6 +43,20 @@ function send(type, payload) {
 
 export const TdeStatus = async () => ({
   event: async ({ event }) => {
-    if (event && EVENTS.has(event.type)) send(event.type, event);
+    if (!event) return;
+    if (event.type === BEAT) {
+      const props = event.properties || {};
+      const sessionID = props.sessionID || (props.part && props.part.sessionID);
+      const now = Date.now();
+      if (now - (lastBeat.get(sessionID) || 0) < 10_000) return;
+      lastBeat.set(sessionID, now);
+      send(BEAT, { properties: { sessionID } });
+      return;
+    }
+    if (event.type === "session.deleted") {
+      const p = event.properties || {};
+      lastBeat.delete(p.sessionID || (p.info && p.info.id));
+    }
+    if (EVENTS.has(event.type)) send(event.type, event);
   },
 });

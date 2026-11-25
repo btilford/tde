@@ -102,6 +102,10 @@ pub struct Entry {
     /// When the row's agent last changed (its own, not the session's): when what it
     /// is blocked on began, for the card's send guard.
     pub agent_since: Option<i64>,
+    /// What the portal says about the row's agent right now, over its state: `checking`
+    /// while an answer waits for its fresh read, `sent` once it went out. Such a row
+    /// no longer counts as needing you.
+    pub note: Option<&'static str>,
 }
 
 impl Entry {
@@ -125,7 +129,17 @@ impl Entry {
         if self.cached() {
             return Some("cached");
         }
-        self.state.map(State::name)
+        self.note.or_else(|| self.state.map(State::name))
+    }
+
+    /// The age to show: when the row last changed, but for a stalled agent the time it
+    /// has been silent (its own, not the session's: a session whose other agent is
+    /// working reads `1m`, and the stalled one `25m`).
+    pub fn shown_age_at(&self) -> Option<i64> {
+        match self.shown_state() {
+            Some(State::Stalled) => self.agent_since.or(self.changed_at),
+            _ => self.changed_at,
+        }
     }
 
     /// Whether this row is in `mode`.
@@ -186,11 +200,12 @@ impl Entry {
         self.row == RowKind::Conversation && self.state.is_none()
     }
 
-    /// Whether the row needs the user (decision 26): a blocked agent, or one that is
-    /// done and not viewed. Cached rows never do: their state is old.
+    /// Whether the row needs the user (decision 26): a blocked agent, a stalled one
+    /// (decision 50), or one that is done and not viewed. Cached rows never do: their
+    /// state is old.
     pub fn needs_you(&self, viewed: bool) -> bool {
         match self.shown_state() {
-            Some(State::Blocked) => true,
+            Some(State::Blocked | State::Stalled | State::Error) => true,
             Some(State::Done) => !viewed,
             _ => false,
         }
@@ -287,10 +302,11 @@ const fn lead_rank(state: Option<State>) -> u8 {
         Some(State::Blocked) => 0,
         Some(State::Done) => 1,
         Some(State::Error) => 2,
-        Some(State::Working) => 3,
-        Some(State::Idle) => 4,
-        Some(State::Quiet) => 5,
-        None => 6,
+        Some(State::Stalled) => 3,
+        Some(State::Working) => 4,
+        Some(State::Idle) => 5,
+        Some(State::Quiet) => 6,
+        None => 7,
     }
 }
 
@@ -403,6 +419,7 @@ impl Entries {
                 pane: None,
                 target: None,
                 agent_since: None,
+                note: None,
             };
             match &item.detail {
                 Detail::Session { .. } => {
@@ -543,6 +560,7 @@ impl Entries {
                         session: None,
                         path,
                         agent_since: None,
+                        note: None,
                         agent: None,
                         pane: None,
                         target: to.map(|t| (t.id.clone(), t.kind())),

@@ -31,6 +31,6 @@ pub mod worktree;
 pub use event::{Event, EventLog, KEEP_DAYS, Panes, Source, StoreError, data_dir, state_dir};
 pub use frecency::{FrecencyStore, Visit};
 pub use signal::{BlockKind, Signal};
-pub use status::{Phase, Status, Statuses};
+pub use status::{Phase, Status, Statuses, Timeouts};
 pub use todos::Todos;
 pub use worktree::{Inserted, NewWorktree, Origin, Step, StepState, Worktree, WorktreeStore};

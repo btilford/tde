@@ -95,12 +95,24 @@ pub(super) struct CardState {
     checking: String,
     /// The agents answered from here, with what was sent: their cards take no more
     /// keys while this portal is open.
-    answered: HashMap<ItemId, String>,
+    answered: HashMap<ItemId, Answered>,
+    /// What each answer going out was an answer to: the block's message and `since`,
+    /// until [`Portal::answered`] files it with the answer.
+    asked: HashMap<ItemId, Blocked>,
     /// Screens for the card, beside the preview's own: the phone has no preview,
     /// and a `preview.agent.command` shows something else.
     pub(super) screens: PreviewState,
     /// What the open reply answers.
     pub(super) reply_guard: Option<Guard>,
+}
+
+/// An answer sent from here: what was sent, and the ask it answered. A block with
+/// another `since` (or message) is a new ask, even for the same text: Claude's
+/// approvals repeat (`approval: Bash`) without the agent ever leaving Blocked.
+#[derive(Debug)]
+struct Answered {
+    said: String,
+    ask: Option<Blocked>,
 }
 
 /// A row's agent and what it is blocked on: `blocked` is false once a fresh read
@@ -110,6 +122,13 @@ struct Row {
     message: Option<String>,
     since: Option<i64>,
     blocked: bool,
+}
+
+impl CardState {
+    /// An answer that did not go out: nothing was answered.
+    pub(super) fn forget_ask(&mut self, agent: &ItemId) {
+        self.asked.remove(agent);
+    }
 }
 
 impl Portal {
@@ -140,6 +159,27 @@ impl Portal {
     /// Whether an answer is out for its fresh read.
     pub const fn checking(&self) -> bool {
         self.card.check.is_some()
+    }
+
+    /// Whether `agent` still waits on an answer from here: not answered from this
+    /// portal, and no fresh read has said it is not blocked.
+    pub(super) fn still_blocked(&self, e: &Entry, agent: &ItemId) -> bool {
+        self.answer_of(e, agent).is_none() && !matches!(self.card.fresh.get(agent), Some(None))
+    }
+
+    /// What was sent to `agent` from here, while it is still blocked on that same
+    /// ask (message and `since`, a fresh read first). A new block of the same text
+    /// is not answered.
+    fn answer_of(&self, e: &Entry, agent: &ItemId) -> Option<&String> {
+        let a = self.card.answered.get(agent)?;
+        let now = match self.card.fresh.get(agent) {
+            Some(Some(b)) => Some(b.clone()),
+            _ => Some(Blocked {
+                message: e.message.clone(),
+                since: e.agent_since,
+            }),
+        };
+        (a.ask.is_none() || a.ask == now).then_some(&a.said)
     }
 
     /// The agent `e` carries and what it is blocked on, a fresh read first: `None`
@@ -218,7 +258,7 @@ impl Portal {
         let e = self.cursor_entry()?.clone();
         let row = self.card_of_row(&e)?;
         let (agent, message) = (row.agent, row.message);
-        if row.blocked && !self.card.answered.contains_key(&agent) {
+        if row.blocked && self.answer_of(&e, &agent).is_none() {
             self.read_choices(&e, &agent, message.as_deref());
         }
         let mut c = self.card.answers.card_of(&agent, message.as_deref());
@@ -229,7 +269,7 @@ impl Portal {
         let read = self.card.answers.read(&agent, message.as_deref());
         let status = if !row.blocked {
             CardStatus::Gone
-        } else if let Some(a) = self.card.answered.get(&agent) {
+        } else if let Some(a) = self.answer_of(&e, &agent) {
             CardStatus::Answered(a.clone())
         } else if self
             .card
@@ -523,6 +563,8 @@ impl Portal {
             _ => String::new(),
         };
         let deadline = self.card.deadline.unwrap_or(card::RECHECK);
+        // The row says so, and stops counting as waiting, while the answer is checked.
+        self.note_agent(&guard.agent, Some("checking"));
         self.card.check = Some(Recheck::with_deadline(&read, guard, req, deadline));
         self.flash = Some(format!("checking {what}…"));
         self.flash_quiet = false;
@@ -544,11 +586,23 @@ impl Portal {
             Request::Answer { target, .. } => target.name.clone(),
             _ => String::new(),
         };
+        // Anything but a send leaves the row what it was.
+        if !matches!(verdict, Verdict::Same) {
+            self.note_agent(&guard.agent, None);
+        }
         match &verdict {
             Verdict::Same => {
+                self.card.asked.insert(
+                    guard.agent.clone(),
+                    Blocked {
+                        message: guard.message.clone(),
+                        since: guard.since,
+                    },
+                );
                 self.card.answers.sent(&guard.agent);
                 return Some(req);
             }
+
             Verdict::Moved(b) => {
                 // The card shows what it asks now, marked new; its screen is read
                 // again.
@@ -570,8 +624,16 @@ impl Portal {
 
     /// An answer went out: the card says so and takes no more keys.
     pub(super) fn answered(&mut self, agent: &ItemId, what: &str) {
+        self.note_agent(agent, Some("sent"));
         let said = what.rsplit_once(": ").map_or("reply", |(_, w)| w);
-        self.card.answered.insert(agent.clone(), said.to_owned());
+        let ask = self.card.asked.remove(agent);
+        self.card.answered.insert(
+            agent.clone(),
+            Answered {
+                said: said.to_owned(),
+                ask,
+            },
+        );
         self.card.renewed.remove(agent);
         self.previews.invalidate();
         self.card.screens.invalidate();
@@ -591,7 +653,9 @@ impl Portal {
             self.card.reply_guard = None;
             return Some("reply cancelled: nothing sent".to_owned());
         }
-        if self.card.check.take().is_some() {
+        if let Some(check) = self.card.check.take() {
+            let agent = check.guard().agent.clone();
+            self.note_agent(&agent, None);
             return Some("answer cancelled: nothing sent".to_owned());
         }
         self.card

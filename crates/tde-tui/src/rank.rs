@@ -86,6 +86,10 @@ pub enum Tier {
     Pinned,
     /// A blocked agent.
     Blocked,
+    /// An agent whose last turn failed.
+    Error,
+    /// A working agent that went silent.
+    Stalled,
     /// An agent that is done, result not viewed.
     DoneUnviewed,
     /// Everything else, by frecency.
@@ -100,6 +104,10 @@ impl Tier {
         } else if entry.needs_you(viewed) {
             if entry.shown_state() == Some(tde_core::State::Blocked) {
                 Self::Blocked
+            } else if entry.shown_state() == Some(tde_core::State::Error) {
+                Self::Error
+            } else if entry.shown_state() == Some(tde_core::State::Stalled) {
+                Self::Stalled
             } else {
                 Self::DoneUnviewed
             }
@@ -268,6 +276,7 @@ mod tests {
             pane: None,
             target: None,
             agent_since: None,
+            note: None,
         }
     }
 

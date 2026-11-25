@@ -4,7 +4,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use tde_adapters::fake::{FAKE_NOW, FAKE_STALLED_AGENT};
 use tde_adapters::{Adapter, Fake};
-use tde_core::{Graph, IconSet, ItemId, ProfileFilter, Theme};
+use tde_core::{EntityKind, Graph, IconSet, ItemId, KeysConfig, ProfileFilter, State, Theme};
 use unicode_width::UnicodeWidthStr;
 
 use super::*;
@@ -15,12 +15,10 @@ fn data() -> NavData {
     let graph = Graph::build(Fake::nav().snapshot().expect("snapshot"))
         .expect("valid model")
         .view(ProfileFilter::only(tde_core::Profile::Personal));
-    let mut attention = BTreeMap::new();
-    attention.insert(ItemId::new(FAKE_STALLED_AGENT), Attention::Stalled);
     NavData {
         graph,
         viewed: HashSet::new(),
-        attention,
+        attention: BTreeMap::new(),
         problem: None,
     }
 }
@@ -108,8 +106,10 @@ fn the_sample_groups_by_host_with_sessions_most_urgent_first() {
     };
     assert_eq!(names(0), ["vol", "clipborg", "api-docs-sync", "dotfiles"]);
     assert_eq!(names(1), ["api-refactor", "vault-db"]);
-    // Two blocked: the done, unseen one is not waiting on an answer.
-    assert_eq!(n.model().need_you, 2);
+    // Two blocked, one stalled (decision 50) and one done and not seen: the one
+    // definition of "needs you" (P10).
+    assert_eq!(n.model().need_you, 4);
+    assert_eq!(n.need_you(), 4);
     let clip = &n.model().groups[0].blocks[1];
     assert_eq!(clip.agents.len(), 2, "a session block carries every agent");
     assert_eq!(
@@ -288,7 +288,11 @@ fn a_done_unseen_agent_shows_its_last_lines_and_a_seen_one_does_not() {
     d.viewed.insert(id(DOCS_AGENT));
     n.set_data(d);
     assert!(n.wants_last().is_empty());
-    assert_eq!(n.model().need_you, 2);
+    assert_eq!(
+        n.model().need_you,
+        3,
+        "two blocked and one stalled (done is now seen)"
+    );
     assert!(!screen(&mut n, 34, 40).contains("Wrote docs"));
 }
 
@@ -323,7 +327,7 @@ fn the_mode_line_and_count_show_at_every_height_and_width() {
             let mut n = nav();
             let text = screen(&mut n, w, h);
             assert!(text.contains("NOR"), "{w}x{h}:\n{text}");
-            assert!(text.contains("? 2"), "{w}x{h}:\n{text}");
+            assert!(text.contains("? 4"), "{w}x{h}:\n{text}");
         }
     }
     // Typing: INS and esc cancel at every width down to 28.
@@ -332,7 +336,7 @@ fn the_mode_line_and_count_show_at_every_height_and_width() {
         n.key(Key::Char('/'));
         let l = mode_line(&n, w - 4).text(w - 4);
         assert!(
-            l.contains("INS") && l.contains("esc cancel") && l.contains("? 2"),
+            l.contains("INS") && l.contains("esc cancel") && l.contains("? 4"),
             "{w}: {l}"
         );
     }
@@ -612,7 +616,7 @@ fn phone_rows_are_two_line_tap_targets_and_clicks_match_them() {
     let mut n = nav().with_phone(true);
     let text = screen(&mut n, 50, 60);
     assert!(text.starts_with("╭─ tde ─"), "{text}");
-    assert!(text.contains("? 2 need you"), "{text}");
+    assert!(text.contains("? 4 need you"), "{text}");
     // Each block head has a second line with the same key: both rows hit it.
     let lines = layout(&n, IconSet::Unicode, 46);
     let key = LineKey::Block(id(VOL));
@@ -867,9 +871,19 @@ fn the_footer_counts_what_the_needs_you_header_counts() {
         .iter()
         .find(|g| g.key == SectionKey::Status(Attention::NeedsYou))
         .expect("needs you");
-    assert_eq!(needs.count(), n.model().need_you);
-    let text = screen(&mut n, 34, 40);
-    assert!(text.contains("? 2 need you"), "{text}");
+    // Blocked, error, stalled and done-unseen agents all need you (P10): the status
+    // lens gives each its header, and the footer counts them all.
+    let counted: usize = n
+        .model()
+        .groups
+        .iter()
+        .filter(|g| matches!(g.key, SectionKey::Status(a) if a.needs_you()))
+        .map(Group::count)
+        .sum();
+    assert!(needs.count() < counted);
+    assert_eq!(counted, n.model().need_you);
+    let text = screen(&mut n, 34, 46);
+    assert!(text.contains("? 4 need you"), "{text}");
     // Cached rows sit under CACHED, with their host's state said.
     assert!(text.contains("CACHED"), "{text}");
     // Both hosts' marks, and no `cached` word beside them (names keep their room).
@@ -891,14 +905,14 @@ fn the_footer_counts_what_the_needs_you_header_counts() {
         "{loading}"
     );
     // The same with the nerd glyphs: the down mark is the error glyph.
-    let mut nerd = Buffer::empty(Rect::new(0, 0, 34, 40));
+    let mut nerd = Buffer::empty(Rect::new(0, 0, 34, 46));
     render_nav(
         &mut n,
         &Look::new(Theme::default(), IconSet::Nerd),
-        Rect::new(0, 0, 34, 40),
+        Rect::new(0, 0, 34, 46),
         &mut nerd,
     );
-    let nerd_text: String = (0..40_u16)
+    let nerd_text: String = (0..46_u16)
         .map(|y| {
             (0..34_u16)
                 .map(|x| nerd[(x, y)].symbol().to_owned())
@@ -924,19 +938,19 @@ fn the_footer_and_last_lines_fit_34_columns() {
     let mut n = nav();
     n.key(Key::Char('/'));
     let f = mode_line(&n, 30).text(30);
-    assert_eq!(f.trim_end(), " INS  ? 2 need you  esc cancel");
+    assert_eq!(f.trim_end(), " INS  ? 4 need you  esc cancel");
     let mut n = nav();
     on_agent(&mut n, VOL, VOL_AGENT);
     n.key(Key::Char('r'));
     let f = mode_line(&n, 30).text(30);
     assert!(
-        f.starts_with(" INS  ? 2 need you") && f.contains("esc"),
+        f.starts_with(" INS  ? 4 need you") && f.contains("esc"),
         "{f}"
     );
     assert!(f.width() <= 30, "{f}");
     // Narrower: the hints go to keys before the count goes short.
     let f = mode_line(&n, 26).text(26);
-    assert!(f.contains("? 2 need you") && f.contains("esc ⏎"), "{f}");
+    assert!(f.contains("? 4 need you") && f.contains("esc ⏎"), "{f}");
     // The last lines cut with an ellipsis, inside the frame.
     let mut n = nav();
     n.set_last(
@@ -1075,9 +1089,9 @@ fn the_phone_reserves_no_hint_rows_and_its_headers_take_the_worst_agents_age() {
         .iter()
         .filter(|l| l.left.iter().any(|s| s.text.contains("⏎ jump")))
         .count();
-    // The two blocked cards carry their own; no other row has a hint line (the
-    // cursor is on a block head).
-    assert_eq!(hints, 2, "{lines:#?}");
+    // The two blocked cards and the stalled agent's line carry their own; no other row
+    // has a hint line (the cursor is on a block head).
+    assert_eq!(hints, 3, "{lines:#?}");
     // No two blank rows in a row.
     let blank = |l: &NavLine| l.left.iter().all(|s| s.text.trim().is_empty()) && l.right.is_empty();
     assert!(
@@ -1219,4 +1233,347 @@ fn the_phone_footer_offers_r_reply_only_where_r_replies() {
     on_agent(&mut n, VOL, VOL_AGENT);
     let foot = crate::nav_view::mode_line(&n, 80).text(80);
     assert!(foot.contains("r reply"), "a question: {foot}");
+}
+
+const STALLED_BLOCK: &str = "session:host-a:tmux/clipborg";
+
+fn press(n: &mut Nav, keys: &str) {
+    for c in keys.chars() {
+        let _ = n.key(Key::Char(c));
+    }
+}
+
+/// The agent the cursor is on.
+fn at(n: &Nav) -> String {
+    n.cursor_agent().map(|a| a.to_string()).unwrap_or_default()
+}
+
+#[test]
+fn bracket_a_steps_through_blocked_stalled_then_done_unseen_across_hosts() {
+    let mut n = nav();
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        press(&mut n, "]a");
+        seen.push(at(&n));
+    }
+    assert_eq!(
+        seen,
+        [VOL_AGENT, REFACTOR_AGENT, FAKE_STALLED_AGENT, DOCS_AGENT],
+        "blocked on host-a, blocked on host-b, stalled, then done and not seen"
+    );
+    // And round again: the walk wraps.
+    press(&mut n, "]a");
+    assert_eq!(at(&n), VOL_AGENT);
+    // `[a` goes back, wrapping over the first.
+    press(&mut n, "[a");
+    assert_eq!(at(&n), DOCS_AGENT);
+    press(&mut n, "[a");
+    assert_eq!(at(&n), FAKE_STALLED_AGENT);
+}
+
+#[test]
+fn the_cycle_unfolds_the_block_so_its_card_shows_and_says_where_it_is() {
+    let mut n = nav();
+    n.folds.insert(id(VOL), false);
+    press(&mut n, "]a");
+    assert_eq!(n.cursor(), Some(&LineKey::Agent(id(VOL), id(VOL_AGENT))));
+    assert!(n.open(n.block(&id(VOL)).expect("vol")), "unfolded");
+    assert_eq!(n.status(), Some("1 of 4 need you · vol"));
+    let s = screen(&mut n, 60, 40);
+    assert!(s.contains("Which ADR number for"), "the card shows\n{s}");
+}
+
+#[test]
+fn a_key_after_a_bracket_that_is_not_a_chord_is_its_own() {
+    let mut n = nav();
+    n.cursor = None;
+    n.settle();
+    press(&mut n, "]");
+    assert_eq!(n.status(), None, "the bracket waits for the next key");
+    // `j` after `]` moves down as it always does.
+    let before = n.cursor().cloned();
+    press(&mut n, "j");
+    assert_ne!(n.cursor().cloned(), before);
+    // A lone `]` then Esc leaves nothing held: the next `a` is not a chord.
+    press(&mut n, "]");
+    let _ = n.key(Key::Esc);
+    let at_ = n.cursor().cloned();
+    press(&mut n, "a");
+    assert_eq!(n.cursor().cloned(), at_);
+}
+
+#[test]
+fn an_answer_moves_the_cycle_to_the_next_item_and_the_order_holds() {
+    let mut n = nav();
+    press(&mut n, "]a");
+    assert_eq!(at(&n), VOL_AGENT);
+    // vol asks a question: answer it with a reply.
+    press(&mut n, "r");
+    press(&mut n, "ADR 12");
+    let out = n.key(Key::Enter);
+    let NavOutcome::Run(req @ NavRequest::Send { .. }) = out else {
+        panic!("{out:?}");
+    };
+    n.sent(&id(VOL_AGENT));
+    n.finish(&req, Ok(()));
+    assert_eq!(at(&n), REFACTOR_AGENT, "on to the next one that needs you");
+    let said = n.status().expect("status").to_owned();
+    assert!(said.starts_with("sent to"), "{said}");
+    assert!(
+        said.contains("1 of 3 need you · api-refactor") || said.contains("of 3 need you"),
+        "{said}"
+    );
+    // The answered agent is not waiting until it asks something else, so `[a` from
+    // the first remaining one wraps to the last, never back to vol.
+    press(&mut n, "[a");
+    assert_eq!(at(&n), DOCS_AGENT);
+}
+
+#[test]
+fn an_answer_off_the_cycle_does_not_move_the_cursor() {
+    let mut n = nav();
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    gap();
+    let _ = n.key(Key::Char('1'));
+    n.sent(&id(REFACTOR_AGENT));
+    let req = NavRequest::Send {
+        target: Target {
+            id: id(REFACTOR_PANE),
+            name: "x".into(),
+            path: None,
+        },
+        text: "1".into(),
+        what: "x".into(),
+        enter: false,
+        guard: Some(Guard {
+            agent: id(REFACTOR_AGENT),
+            message: None,
+            since: None,
+        }),
+    };
+    n.finish(&req, Ok(()));
+    assert_eq!(at(&n), REFACTOR_AGENT, "no cycle walk was going");
+}
+
+#[test]
+fn nothing_needing_you_says_so() {
+    let mut n = nav();
+    let mut d = data();
+    let calm: Vec<_> = Fake::nav()
+        .snapshot()
+        .expect("snapshot")
+        .into_iter()
+        .map(|mut i| {
+            if i.kind() == EntityKind::Agent {
+                i.state = Some(State::Idle);
+            }
+            i
+        })
+        .collect();
+    d.graph = Graph::build(calm).expect("valid").view(ProfileFilter::ALL);
+    n.set_data(d);
+    press(&mut n, "]a");
+    assert_eq!(n.status(), Some("nothing needs you"));
+}
+
+#[test]
+fn condensed_lands_on_the_block_and_a_stalled_agent_is_orange_with_its_word() {
+    let mut n = nav();
+    n.dense = true;
+    n.settle();
+    press(&mut n, "]a]a]a");
+    assert_eq!(n.cursor(), Some(&LineKey::Block(id(STALLED_BLOCK))));
+    let s = screen(&mut n, 34, 30);
+    assert!(s.contains("stalled"), "{s}");
+}
+
+#[test]
+fn the_cycle_keys_can_be_rebound_and_a_bound_bracket_is_not_held() {
+    let mut keys = KeysConfig::default();
+    keys.nav
+        .insert("A".to_owned(), "nav:attention-next".to_owned());
+    keys.nav.insert("]".to_owned(), "nav:bottom".to_owned());
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW)
+        .with_keys(NavKeys::from_config(&keys).expect("keys"));
+    n.set_data(data());
+    press(&mut n, "A");
+    assert_eq!(at(&n), VOL_AGENT);
+    // `]` is bound alone now, so it acts at once and `]a` is gone.
+    let before = at(&n);
+    press(&mut n, "]a");
+    assert_ne!(at(&n), before, "] went to the bottom");
+    assert_eq!(
+        NavKeys::default().keys_for(NavAction::AttentionNext),
+        ["] a"]
+    );
+    assert_eq!(
+        NavKeys::default().hint(NavAction::AttentionPrev).as_deref(),
+        Some("[a")
+    );
+}
+
+#[test]
+fn the_footer_count_is_the_length_of_the_cycle_even_under_a_filter() {
+    let mut n = nav();
+    let all = n.need_you();
+    let mut walked = HashSet::new();
+    for _ in 0..all {
+        press(&mut n, "]a");
+        walked.insert(at(&n));
+    }
+    assert_eq!(walked.len(), all, "every stop once");
+    assert_eq!(n.model().need_you, all);
+    // A filter hides blocks but not what needs you: the count holds, and landing on a
+    // hidden one clears the filter.
+    press(&mut n, "/");
+    press(&mut n, "dotfiles");
+    let _ = n.key(Key::Enter);
+    assert_eq!(n.need_you(), all);
+    n.cycle.reset();
+    press(&mut n, "]a");
+    assert_eq!(n.filter(), "");
+    assert_eq!(at(&n), VOL_AGENT);
+}
+
+#[test]
+fn an_answered_agent_leaves_the_footer_count_at_once() {
+    let mut n = nav();
+    let all = n.need_you();
+    press(&mut n, "]a");
+    n.sent(&id(VOL_AGENT));
+    assert_eq!(n.need_you(), all - 1);
+    let text = screen(&mut n, 60, 40);
+    assert!(text.contains(&format!("? {} need you", all - 1)), "{text}");
+}
+
+#[test]
+fn an_approval_that_asks_the_same_thing_again_is_a_stop_again() {
+    let mut n = nav();
+    press(&mut n, "]a");
+    assert_eq!(at(&n), VOL_AGENT);
+    n.sent(&id(VOL_AGENT));
+    // Answered and still blocked in the next snapshot: skipped.
+    n.set_data(data());
+    assert!(
+        !n.attention_list().iter().any(|(a, _)| *a == id(VOL_AGENT)),
+        "still the same ask"
+    );
+    // The agent worked on, and a snapshot saw it.
+    let working = |state: State| {
+        let mut d = data();
+        let items: Vec<_> = Fake::nav()
+            .snapshot()
+            .expect("snapshot")
+            .into_iter()
+            .map(|mut i| {
+                if i.id == id(VOL_AGENT) {
+                    i.state = Some(state);
+                }
+                i
+            })
+            .collect();
+        d.graph = Graph::build(items)
+            .expect("valid")
+            .view(ProfileFilter::only(tde_core::Profile::Personal));
+        d
+    };
+    n.set_data(working(State::Working));
+    // Then it asks the very same question: it is a stop again.
+    n.set_data(data());
+    assert!(
+        n.attention_list().iter().any(|(a, _)| *a == id(VOL_AGENT)),
+        "same message, new ask"
+    );
+    n.cycle.reset();
+    press(&mut n, "]a");
+    assert_eq!(at(&n), VOL_AGENT);
+}
+
+#[test]
+fn an_agent_in_error_counts_in_the_footer_the_header_and_the_cycle() {
+    let mut n = nav();
+    let base = n.need_you();
+    let mut flipped = false;
+    let items: Vec<_> = Fake::nav()
+        .snapshot()
+        .expect("snapshot")
+        .into_iter()
+        .map(|mut i| {
+            let agent = matches!(i.detail, tde_core::Detail::Agent { .. });
+            // The working agent beside clipborg's stalled one, on a host that answers.
+            if agent && i.id.as_str() == "agent:host-a:%11" {
+                i.state = Some(State::Error);
+                flipped = true;
+            }
+            i
+        })
+        .collect();
+    assert!(flipped, "the sample has a working agent to fail");
+    let mut d = data();
+    d.graph = Graph::build(items)
+        .expect("valid")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    n.set_data(d);
+    assert_eq!(n.need_you(), base + 1);
+    assert_eq!(n.model().need_you, base + 1, "the header counts it too");
+    assert_eq!(
+        n.attention_list().len(),
+        base + 1,
+        "and the cycle visits it"
+    );
+    let text = screen(&mut n, 60, 40);
+    assert!(text.contains(&format!("? {} need you", base + 1)), "{text}");
+}
+
+#[test]
+fn a_repeated_approval_with_no_working_between_is_a_stop_again() {
+    // Claude never leaves Blocked within a turn: the answer's tools are heartbeats and
+    // the next approval has the same message. Only the block's `since` tells it apart.
+    let mut n = nav();
+    let all = n.need_you();
+    press(&mut n, "]a");
+    assert_eq!(at(&n), VOL_AGENT);
+    n.sent(&id(VOL_AGENT));
+    n.set_data(data());
+    assert_eq!(n.need_you(), all - 1, "the same ask is still answered");
+    let again = |dt: i64| {
+        let mut d = data();
+        let items: Vec<_> = Fake::nav()
+            .snapshot()
+            .expect("snapshot")
+            .into_iter()
+            .map(|mut i| {
+                if i.id == id(VOL_AGENT) {
+                    i.changed_at = i.changed_at.map(|t| t + dt);
+                }
+                i
+            })
+            .collect();
+        d.graph = Graph::build(items)
+            .expect("valid")
+            .view(ProfileFilter::only(tde_core::Profile::Personal));
+        d
+    };
+    n.set_data(again(120));
+    assert_eq!(
+        n.need_you(),
+        all,
+        "a new block of the same text counts again"
+    );
+    n.cycle.reset();
+    press(&mut n, "]a");
+    assert_eq!(at(&n), VOL_AGENT);
+}
+
+#[test]
+fn a_stalled_agent_has_a_one_line_card_of_what_to_act_on() {
+    let mut n = nav();
+    for w in [34_u16, 50, 80] {
+        let text = screen(&mut n, w, 50);
+        assert!(text.contains("pi · no output 25m · ⏎"), "{w}:\n{text}");
+    }
+    // Nothing to answer: no choices, and the age is the stalled agent's own.
+    let text = screen(&mut n, 50, 50);
+    let row = text.lines().find(|l| l.contains("stalled")).expect("row");
+    assert!(row.contains("25m"), "{row}");
 }

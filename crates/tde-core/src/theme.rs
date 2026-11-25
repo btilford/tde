@@ -118,8 +118,9 @@ impl fmt::Display for Rgb {
 ///
 /// Spelled in YAML as `default` (the terminal's own foreground or background), `dim`
 /// (the default foreground with the dim attribute), one of the 16 ANSI names
-/// (`black` ... `bright-white`), or a quoted `"#rrggbb"`. The quotes
-/// matter: unquoted, YAML reads `#` as the start of a comment.
+/// (`black` ... `bright-white`), `color0` to `color255` (a slot of the 256-color
+/// palette; `color0` to `color15` are the ANSI colors), or a quoted `"#rrggbb"`. The
+/// quotes matter: unquoted, YAML reads `#` as the start of a comment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Color {
     /// The terminal's default foreground or background, depending on where it is used.
@@ -128,8 +129,13 @@ pub enum Color {
     /// so it stays readable on a palette that shifts ANSI 7 and 8. As a background it
     /// is the default background.
     Dim,
-    /// One of the 16 ANSI colors, by index (0 to 15).
+    /// One of the 16 ANSI colors, by index (0 to 15). A larger index is a config error
+    /// ([`ThemeConfig::validate`]), never masked down to one of the 16.
     Ansi(u8),
+    /// A slot of the 256-color palette (16 to 255; 0 to 15 are [`Color::Ansi`]). The
+    /// terminal decides the RGB of 0 to 15 only: 16 to 255 are the fixed xterm cube
+    /// and gray ramp, so the contrast lint can resolve them without a palette.
+    Indexed(u8),
     /// For `bg.selected`: reverse video. The fill is the terminal's default
     /// foreground and the text on it its default background, so the selected row
     /// reads in any palette without knowing a single RGB value. As a foreground it is
@@ -172,7 +178,7 @@ impl Color {
                 Layer::Foreground => palette.foreground,
                 Layer::Background => palette.background,
             },
-            Self::Ansi(i) => palette.ansi[usize::from(i & 0x0f)],
+            Self::Ansi(i) | Self::Indexed(i) => xterm_256(i, palette),
             Self::Rgb(rgb) => rgb,
             Self::Inverse => match layer {
                 Layer::Foreground => palette.background,
@@ -187,7 +193,11 @@ impl fmt::Display for Color {
         match self {
             Self::Default => f.write_str("default"),
             Self::Dim => f.write_str("dim"),
-            Self::Ansi(i) => f.write_str(ANSI_NAMES[usize::from(i & 0x0f)]),
+            Self::Ansi(i) => match ANSI_NAMES.get(usize::from(*i)) {
+                Some(name) => f.write_str(name),
+                None => write!(f, "color{i}"),
+            },
+            Self::Indexed(i) => write!(f, "color{i}"),
             Self::Rgb(rgb) => rgb.fmt(f),
             Self::Inverse => f.write_str("inverse"),
         }
@@ -197,7 +207,7 @@ impl fmt::Display for Color {
 /// A color string that is not `default`, an ANSI name or `#rrggbb`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "invalid color `{0}`: expected `default`, `dim`, `inverse`, an ANSI name such as `bright-black`, or \"#rrggbb\""
+    "invalid color `{0}`: expected `default`, `dim`, `inverse`, an ANSI name such as `bright-black`, `color0` to `color255`, or \"#rrggbb\""
 )]
 pub struct ParseColorError(String);
 
@@ -218,9 +228,86 @@ impl FromStr for Color {
             // ANSI_NAMES has 16 entries, so the index always fits.
             return Ok(Self::Ansi(u8::try_from(i).unwrap_or(0)));
         }
+        if let Some(n) = s.strip_prefix("color")
+            && !n.is_empty()
+            && n.bytes().all(|b| b.is_ascii_digit())
+        {
+            return match n.parse::<u8>() {
+                Ok(i) if i < 16 => Ok(Self::Ansi(i)),
+                Ok(i) => Ok(Self::Indexed(i)),
+                Err(_) => Err(ParseColorError(s.to_owned())),
+            };
+        }
         Rgb::parse_hex(s)
             .map(Self::Rgb)
             .ok_or_else(|| ParseColorError(s.to_owned()))
+    }
+}
+
+/// The RGB of slot `i` of the 256-color palette: 0 to 15 are the terminal's ANSI
+/// colors (`palette`), 16 to 231 the 6x6x6 cube, 232 to 255 the gray ramp. A slot above
+/// 15 is the same on every terminal, which is what lets the lint resolve it.
+fn xterm_256(i: u8, palette: &Palette) -> Rgb {
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    match i {
+        0..=15 => palette.ansi[usize::from(i)],
+        16..=231 => {
+            let n = usize::from(i - 16);
+            Rgb(LEVELS[n / 36], LEVELS[n / 6 % 6], LEVELS[n % 6])
+        }
+        _ => {
+            let v = 8 + 10 * (i - 232);
+            Rgb(v, v, v)
+        }
+    }
+}
+
+/// How many colors the terminal draws, for [`Theme::for_depth`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ColorDepth {
+    /// The 16 ANSI colors only: the Linux console, a bare `xterm` or `screen`.
+    Ansi16,
+    /// The 256-color palette.
+    Indexed256,
+    /// 24-bit color.
+    TrueColor,
+}
+
+impl ColorDepth {
+    /// What the terminal draws, from `COLORTERM` and `TERM` read through `var`.
+    /// There is no terminal query: this is a heuristic.
+    ///
+    /// - `COLORTERM=truecolor` or `24bit`: [`Self::TrueColor`].
+    /// - `TERM` naming `256color`, or a terminal known to draw 256 (kitty, ghostty,
+    ///   alacritty, foot, wezterm): [`Self::Indexed256`].
+    /// - `TERM` of `linux`, `dumb`, `ansi`, `vt*`, or a bare `xterm`, `screen` or
+    ///   `tmux`: [`Self::Ansi16`].
+    /// - Anything else, and no `TERM` at all: [`Self::Indexed256`], the case for a
+    ///   terminal modern enough to run tde.
+    pub fn detect(var: impl Fn(&str) -> Option<String>) -> Self {
+        let colorterm = var("COLORTERM").unwrap_or_default().to_ascii_lowercase();
+        if colorterm == "truecolor" || colorterm == "24bit" {
+            return Self::TrueColor;
+        }
+        let term = var("TERM").unwrap_or_default().to_ascii_lowercase();
+        let known_256 = ["kitty", "ghostty", "alacritty", "foot", "wezterm"];
+        if term.contains("256color") || known_256.iter().any(|t| term.contains(t)) {
+            return Self::Indexed256;
+        }
+        let basic = matches!(
+            term.as_str(),
+            "linux" | "dumb" | "ansi" | "xterm" | "screen" | "tmux" | "cons25" | "cygwin"
+        ) || term.starts_with("vt");
+        if basic {
+            Self::Ansi16
+        } else {
+            Self::Indexed256
+        }
+    }
+
+    /// [`Self::detect`] on this process's environment.
+    pub fn from_env() -> Self {
+        Self::detect(|k| std::env::var(k).ok())
     }
 }
 
@@ -246,9 +333,10 @@ impl JsonSchema for Color {
         let mut names = vec!["default", "dim", "inverse"];
         names.extend(ANSI_NAMES);
         json_schema!({
-            "description": "`default`, `dim` (default foreground, dim), `inverse` (for `bg.selected`: reverse video), one of the 16 ANSI color names, or a quoted \"#rrggbb\".",
+            "description": "`default`, `dim` (default foreground, dim), `inverse` (for `bg.selected`: reverse video), one of the 16 ANSI color names, `color0` to `color255` (a 256-color palette slot), or a quoted \"#rrggbb\".",
             "anyOf": [
                 { "type": "string", "enum": names },
+                { "type": "string", "pattern": "^color(0|[1-9][0-9]?|1[0-9][0-9]|2[0-4][0-9]|25[0-5])$" },
                 { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
             ]
         })
@@ -417,6 +505,8 @@ pub struct Theme {
     pub status_done: Color,
     /// `status.working`
     pub status_working: Color,
+    /// `status.stalled`: working, but silent past `status.stalled_after` (decision 50).
+    pub status_stalled: Color,
     /// `status.idle`
     pub status_idle: Color,
     /// `status.error`
@@ -463,6 +553,9 @@ impl Default for Theme {
             status_blocked: Color::Ansi(1),
             status_done: Color::Ansi(2),
             status_working: Color::Ansi(3),
+            // Orange is outside the 16 ANSI colors: 256-color slot 208, which
+            // `Theme::for_depth` takes to yellow on a 16-color terminal.
+            status_stalled: Color::Indexed(208),
             status_idle: Color::Default,
             status_error: Color::Ansi(1),
             status_quiet: Color::Dim,
@@ -490,6 +583,10 @@ pub struct Finding {
     pub min: f64,
     /// The ratio models `dim`, which terminals render differently.
     pub estimate: bool,
+    /// The color is tde's own 256-color default, not one you set: a warning that does
+    /// not fail `tde theme --check` (the orange `status.stalled` is about 2.3:1 on
+    /// white). Set the token to a color that reads on your palette to clear it.
+    pub advisory: bool,
 }
 
 impl fmt::Display for Finding {
@@ -502,6 +599,9 @@ impl fmt::Display for Finding {
         if self.estimate {
             f.write_str(" (dim, estimated)")?;
         }
+        if self.advisory {
+            f.write_str(" (tde's default; set it to a color that reads on your palette)")?;
+        }
         Ok(())
     }
 }
@@ -513,6 +613,7 @@ impl Theme {
             State::Blocked => self.status_blocked,
             State::Done => self.status_done,
             State::Working => self.status_working,
+            State::Stalled => self.status_stalled,
             State::Idle => self.status_idle,
             State::Error => self.status_error,
             State::Quiet => self.status_quiet,
@@ -520,11 +621,12 @@ impl Theme {
     }
 
     /// Every token with its color, in display order.
-    pub fn tokens(&self) -> [(&'static str, Color); 13] {
+    pub fn tokens(&self) -> [(&'static str, Color); 14] {
         [
             ("status.blocked", self.status_blocked),
             ("status.done", self.status_done),
             ("status.working", self.status_working),
+            ("status.stalled", self.status_stalled),
             ("status.idle", self.status_idle),
             ("status.error", self.status_error),
             ("status.quiet", self.status_quiet),
@@ -549,6 +651,7 @@ impl Theme {
         set(&mut t.status_blocked, config.status.blocked);
         set(&mut t.status_done, config.status.done);
         set(&mut t.status_working, config.status.working);
+        set(&mut t.status_stalled, config.status.stalled);
         set(&mut t.status_idle, config.status.idle);
         set(&mut t.status_error, config.status.error);
         set(&mut t.status_quiet, config.status.quiet);
@@ -560,6 +663,37 @@ impl Theme {
         set(&mut t.bg_selected, config.bg.selected);
         set(&mut t.text_selected, config.text.selected);
         t
+    }
+
+    /// The theme as a terminal of `depth` can draw it. The 256-color slots (`color16`
+    /// to `color255`) need a terminal that has them: on a 16-color one each becomes
+    /// the nearest ANSI color, so the default `status.stalled` (`color208`, orange)
+    /// is yellow. Glyph and word still tell stalled from working, which is yellow
+    /// too.
+    #[must_use]
+    pub fn for_depth(mut self, depth: ColorDepth) -> Self {
+        if depth > ColorDepth::Ansi16 {
+            return self;
+        }
+        let down = |c: Color| match c {
+            Color::Indexed(i) => nearest_ansi(i),
+            other => other,
+        };
+        self.status_blocked = down(self.status_blocked);
+        self.status_done = down(self.status_done);
+        self.status_working = down(self.status_working);
+        self.status_stalled = down(self.status_stalled);
+        self.status_idle = down(self.status_idle);
+        self.status_error = down(self.status_error);
+        self.status_quiet = down(self.status_quiet);
+        self.border_focus = down(self.border_focus);
+        self.accent = down(self.accent);
+        self.selection = down(self.selection);
+        self.mark = down(self.mark);
+        self.text_muted = down(self.text_muted);
+        self.bg_selected = down(self.bg_selected);
+        self.text_selected = down(self.text_selected);
+        self
     }
 
     /// Lint the theme under `palette`. Empty means it passes.
@@ -574,7 +708,18 @@ impl Theme {
     ///   dim.
     /// - `bg.selected` stands out from the terminal background by
     ///   [`MIN_SELECTED_FILL_CONTRAST`], so the selected row is visible.
+    /// - A `status.*` token set to a 256-color slot is legible on the terminal
+    ///   background ([`MIN_DIM_CONTRAST`], the floor for glyphs and UI parts: the word
+    ///   says the state too). Its RGB is fixed, so it can be measured on any palette;
+    ///   the ANSI status colors are the palette's own and are not.
     pub fn check(&self, palette: &Palette) -> Vec<Finding> {
+        self.check_with(palette, &[])
+    }
+
+    /// [`Self::check`], knowing which tokens the config set (`set`, as
+    /// [`ThemeConfig::set_names`] names them): a default 256-color token the user did
+    /// not set is an advisory finding, and one they set is a failure.
+    pub fn check_with(&self, palette: &Palette, set: &[&str]) -> Vec<Finding> {
         let selected = self.bg_selected.resolve(palette, Layer::Background);
         let mut out = Vec::new();
         for (name, color) in [
@@ -593,7 +738,22 @@ impl Theme {
                     MIN_MUTED_CONTRAST
                 },
                 estimate: color.is_dim(),
+                advisory: false,
             });
+        }
+        for (name, color) in self.tokens() {
+            if name.starts_with("status.") && matches!(color, Color::Indexed(_)) {
+                out.push(Finding {
+                    fg: name,
+                    bg: "terminal background",
+                    ratio: color
+                        .resolve(palette, Layer::Foreground)
+                        .contrast(palette.background),
+                    min: MIN_DIM_CONTRAST,
+                    estimate: false,
+                    advisory: !set.contains(&name) && self_default_is(name, color),
+                });
+            }
         }
         // On the fill, dim is lifted to the full foreground (see `Look::selected`);
         // `default` on an `inverse` fill is the terminal background (reverse video).
@@ -610,6 +770,7 @@ impl Theme {
                 .contrast(selected),
             min: MIN_MUTED_CONTRAST,
             estimate: false,
+            advisory: false,
         });
         out.push(Finding {
             fg: "bg.selected",
@@ -617,6 +778,7 @@ impl Theme {
             ratio: selected.contrast(palette.background),
             min: MIN_SELECTED_FILL_CONTRAST,
             estimate: false,
+            advisory: false,
         });
         out.retain(|f| f.ratio < f.min);
         out
@@ -650,6 +812,29 @@ impl Theme {
             })
             .collect()
     }
+}
+
+/// Whether `color` is what tde's own default theme sets for `token`: the user did not
+/// choose it.
+fn self_default_is(token: &str, color: Color) -> bool {
+    Theme::default()
+        .tokens()
+        .iter()
+        .any(|(n, c)| *n == token && *c == color)
+}
+
+/// The ANSI color nearest to slot `i` of the 256-color palette, measured against xterm's
+/// stock 16, which is the palette `Theme::check` assumes. Slot 208 (orange) is yellow.
+fn nearest_ansi(i: u8) -> Color {
+    let want = xterm_256(i, &Palette::XTERM);
+    let best = (0u8..16)
+        .min_by(|a, b| {
+            let da = Palette::XTERM.ansi[usize::from(*a)].distance(want);
+            let db = Palette::XTERM.ansi[usize::from(*b)].distance(want);
+            da.total_cmp(&db)
+        })
+        .unwrap_or(0);
+    Color::Ansi(best)
 }
 
 /// Two tokens that resolve to nearly the same color: a warning, not a failure.
@@ -704,6 +889,52 @@ pub struct ThemeConfig {
 }
 
 impl ThemeConfig {
+    /// Every token the config sets, with its key as written (`status.stalled`).
+    fn set_tokens(&self) -> [(&'static str, Option<Color>); 14] {
+        [
+            ("status.blocked", self.status.blocked),
+            ("status.done", self.status.done),
+            ("status.working", self.status.working),
+            ("status.stalled", self.status.stalled),
+            ("status.idle", self.status.idle),
+            ("status.error", self.status.error),
+            ("status.quiet", self.status.quiet),
+            ("border.focus", self.border.focus),
+            ("accent", self.accent),
+            ("selection", self.selection),
+            ("mark", self.mark),
+            ("text.muted", self.text.muted),
+            ("bg.selected", self.bg.selected),
+            ("text.selected", self.text.selected),
+        ]
+    }
+
+    /// The tokens the config sets, by name (`status.stalled`).
+    pub fn set_names(&self) -> Vec<&'static str> {
+        self.set_tokens()
+            .into_iter()
+            .filter_map(|(n, c)| c.map(|_| n))
+            .collect()
+    }
+
+    /// The checks the types cannot express: an ANSI color above 15 is an error naming
+    /// its key. The parser never makes one (`color16` and up are 256-color slots), so
+    /// this guards a config built in code; it is never masked down to a valid color,
+    /// which would draw black where something else was asked for.
+    pub fn validate(&self) -> Result<(), String> {
+        for (key, color) in self.set_tokens() {
+            if let Some(Color::Ansi(i)) = color
+                && i > 15
+            {
+                return Err(format!(
+                    "theme.{key}: ANSI color {i} is out of range (0 to 15); \
+                     use `color{i}` for a 256-color slot"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// `palette` as a path: `~` expanded, relative paths taken from the directory of
     /// the config file at `config_path`.
     pub fn palette_path(&self, config_path: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -726,6 +957,10 @@ pub struct StatusColors {
     /// Running.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub working: Option<Color>,
+    /// Working, but silent for too long. Default `color208` (orange), yellow on a
+    /// 16-color terminal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stalled: Option<Color>,
     /// Waiting for input.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle: Option<Color>,
@@ -774,13 +1009,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_theme_uses_only_terminal_colors() {
+    fn default_theme_uses_only_terminal_colors_and_orange() {
         for (token, color) in Theme::default().tokens() {
             assert!(
                 matches!(
                     color,
                     Color::Default | Color::Dim | Color::Inverse | Color::Ansi(0..16)
-                ),
+                ) || (token == "status.stalled" && color == Color::Indexed(208)),
                 "{token} is {color}"
             );
         }
@@ -1172,5 +1407,181 @@ mod tests {
         std::fs::write(dir.join("colors.json"), flat_json("")).expect("write");
         assert_eq!(Palette::discover_in(&dir), Some(dir.join("colors.json")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn indexed_colors_parse_print_and_resolve() {
+        assert_eq!("color208".parse(), Ok(Color::Indexed(208)));
+        assert_eq!(Color::Indexed(208).to_string(), "color208");
+        // 0 to 15 are the ANSI colors, so there is one spelling of each.
+        assert_eq!("color3".parse(), Ok(Color::Ansi(3)));
+        assert_eq!(Color::Ansi(3).to_string(), "yellow");
+        for bad in ["color256", "color", "color-1", "color08x"] {
+            assert!(bad.parse::<Color>().is_err(), "{bad}");
+        }
+        // The cube and the gray ramp are the same on every palette.
+        let p = Palette::XTERM;
+        assert_eq!(
+            Color::Indexed(208).resolve(&p, Layer::Foreground),
+            Rgb(255, 135, 0)
+        );
+        assert_eq!(
+            Color::Indexed(16).resolve(&p, Layer::Foreground),
+            Rgb(0, 0, 0)
+        );
+        assert_eq!(
+            Color::Indexed(231).resolve(&p, Layer::Foreground),
+            Rgb(255, 255, 255)
+        );
+        assert_eq!(
+            Color::Indexed(232).resolve(&p, Layer::Foreground),
+            Rgb(8, 8, 8)
+        );
+        assert_eq!(
+            Color::Indexed(255).resolve(&p, Layer::Foreground),
+            Rgb(238, 238, 238)
+        );
+    }
+
+    #[test]
+    fn an_ansi_color_above_15_is_an_error_naming_the_key_never_masked() {
+        let mut config = ThemeConfig::default();
+        assert_eq!(config.validate(), Ok(()));
+        config.status.stalled = Some(Color::Ansi(17));
+        let e = config.validate().expect_err("out of range");
+        assert!(e.starts_with("theme.status.stalled:"), "{e}");
+        assert!(e.contains("17"), "{e}");
+        // Ansi(17) & 0x0f would have been red (1).
+        assert_ne!(
+            Color::Ansi(17).resolve(&Palette::XTERM, Layer::Foreground),
+            Palette::XTERM.ansi[1]
+        );
+        config.status.stalled = None;
+        config.accent = Some(Color::Ansi(16));
+        assert!(
+            config
+                .validate()
+                .expect_err("accent")
+                .starts_with("theme.accent:")
+        );
+    }
+
+    #[test]
+    fn stalled_is_orange_with_a_yellow_fallback_on_16_colors() {
+        let theme = Theme::default();
+        assert_eq!(theme.status(State::Stalled), Color::Indexed(208));
+        assert_eq!(theme.tokens()[3].0, "status.stalled");
+        assert_eq!(
+            theme
+                .clone()
+                .for_depth(ColorDepth::Indexed256)
+                .status_stalled,
+            Color::Indexed(208)
+        );
+        assert_eq!(
+            theme
+                .clone()
+                .for_depth(ColorDepth::TrueColor)
+                .status_stalled,
+            Color::Indexed(208)
+        );
+        let sixteen = theme.for_depth(ColorDepth::Ansi16);
+        assert_eq!(sixteen.status_stalled, Color::Ansi(3), "yellow");
+        assert_eq!(
+            sixteen.status_blocked,
+            Color::Ansi(1),
+            "ANSI colors are kept"
+        );
+    }
+
+    #[test]
+    fn config_sets_stalled_by_name() {
+        let config: ThemeConfig =
+            serde_saphyr::from_str("status:\n  stalled: color202\n").expect("parses");
+        assert_eq!(
+            Theme::from_config(&config).status_stalled,
+            Color::Indexed(202)
+        );
+        let config: ThemeConfig =
+            serde_saphyr::from_str("status:\n  stalled: red\n").expect("parses");
+        assert_eq!(Theme::from_config(&config).status_stalled, Color::Ansi(1));
+    }
+
+    #[test]
+    fn color_depth_comes_from_colorterm_and_term() {
+        let depth = |colorterm: &str, term: &str| {
+            ColorDepth::detect(|k| {
+                let v = if k == "COLORTERM" { colorterm } else { term };
+                (!v.is_empty()).then(|| v.to_owned())
+            })
+        };
+        assert_eq!(depth("truecolor", "xterm"), ColorDepth::TrueColor);
+        assert_eq!(depth("24bit", ""), ColorDepth::TrueColor);
+        assert_eq!(depth("", "xterm-256color"), ColorDepth::Indexed256);
+        assert_eq!(depth("", "tmux-256color"), ColorDepth::Indexed256);
+        assert_eq!(depth("", "xterm-kitty"), ColorDepth::Indexed256);
+        assert_eq!(depth("", "linux"), ColorDepth::Ansi16);
+        assert_eq!(depth("", "xterm"), ColorDepth::Ansi16);
+        assert_eq!(depth("", "screen"), ColorDepth::Ansi16);
+        assert_eq!(depth("", "vt100"), ColorDepth::Ansi16);
+        assert_eq!(
+            depth("", ""),
+            ColorDepth::Indexed256,
+            "unknown: assume modern"
+        );
+    }
+
+    #[test]
+    fn check_covers_indexed_status_colors() {
+        assert_eq!(Theme::default().check(&Palette::XTERM), vec![]);
+        // Slot 232 (near black) is unreadable on a dark background, and the lint
+        // needs no palette entry for it.
+        let theme = Theme {
+            status_stalled: Color::Indexed(233),
+            ..Theme::default()
+        };
+        let findings = theme.check(&Palette::XTERM);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].fg, "status.stalled");
+        assert!(findings[0].ratio < MIN_DIM_CONTRAST);
+        // Orange on a light background is a different story: 208 is about 2.3:1 there.
+        let light = Palette {
+            background: Rgb(0xff, 0xff, 0xff),
+            foreground: Rgb(0x10, 0x10, 0x10),
+            ..Palette::XTERM
+        };
+        let f = Theme::default().check(&light);
+        let orange = f
+            .iter()
+            .find(|f| f.fg == "status.stalled")
+            .expect("flagged");
+        assert!(
+            orange.advisory,
+            "tde's own default is a warning, not a failure"
+        );
+        // The same color set by the user is a failure.
+        let mine = Theme {
+            status_stalled: Color::Indexed(209),
+            ..Theme::default()
+        };
+        let f = mine.check_with(&light, &["status.stalled"]);
+        assert!(
+            f.iter().any(|f| f.fg == "status.stalled" && !f.advisory),
+            "{f:?}"
+        );
+    }
+
+    #[test]
+    fn stalled_orange_reads_apart_from_the_other_status_colors() {
+        // The inverted palette squeezes the ANSI colors together; orange is a fixed
+        // slot and stays clear of every one of them.
+        for p in [Palette::XTERM, inverted()] {
+            let near: Vec<_> = Theme::default()
+                .similar(&p)
+                .into_iter()
+                .filter(|s| s.a == "status.stalled" || s.b == "status.stalled")
+                .collect();
+            assert_eq!(near, vec![], "{p:?}");
+        }
     }
 }

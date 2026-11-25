@@ -217,11 +217,15 @@
           "type": "string"
         },
         {
+          "pattern": "^color(0|[1-9][0-9]?|1[0-9][0-9]|2[0-4][0-9]|25[0-5])$",
+          "type": "string"
+        },
+        {
           "pattern": "^#[0-9a-fA-F]{6}$",
           "type": "string"
         }
       ],
-      "description": "`default`, `dim` (default foreground, dim), `inverse` (for `bg.selected`: reverse video), one of the 16 ANSI color names, or a quoted \"#rrggbb\"."
+      "description": "`default`, `dim` (default foreground, dim), `inverse` (for `bg.selected`: reverse video), one of the 16 ANSI color names, `color0` to `color255` (a 256-color palette slot), or a quoted \"#rrggbb\"."
     },
     "DefaultMux": {
       "description": "The config's `default_mux`: the multiplexer to use when tde runs inside none\n(decision 12), or `none` to use no multiplexer there.",
@@ -542,6 +546,16 @@
       "additionalProperties": false,
       "description": "`keys:` in the config file.",
       "properties": {
+        "attention": {
+          "default": [
+            "a a"
+          ],
+          "description": "Keys after the prefix that open the portal on the first item that needs you\n(`tde portal --attention`), for `tde keys export`. Default `a a`: the prefix,\n`a`, `a`, sharing the `a` table with `nav_toggle`. `]a` and `[a` then step\nthrough the rest. One or two keys; empty prints no lines.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "history": {
           "additionalProperties": {
             "type": "string"
@@ -1135,6 +1149,11 @@
       "pattern": "^[0-9]+(ms|s|m|h)$",
       "type": "string"
     },
+    "StalledAfter": {
+      "description": "A duration of whole hours, minutes and seconds, largest unit first: 90s, 20m, 1h30m.",
+      "pattern": "^([0-9]+h([0-9]+m)?([0-9]+s)?|[0-9]+m([0-9]+s)?|[0-9]+s)$",
+      "type": "string"
+    },
     "StatusColors": {
       "additionalProperties": false,
       "description": "`theme.status`",
@@ -1194,6 +1213,17 @@
           ],
           "description": "Quiet or cached. Default `dim`."
         },
+        "stalled": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Working, but silent for too long. Default `color208` (orange), yellow on a\n16-color terminal."
+        },
         "working": {
           "anyOf": [
             {
@@ -1204,6 +1234,18 @@
             }
           ],
           "description": "Running."
+        }
+      },
+      "type": "object"
+    },
+    "StatusConfig": {
+      "additionalProperties": false,
+      "description": "`status:` in the config file.",
+      "properties": {
+        "stalled_after": {
+          "$ref": "#/$defs/StalledAfter",
+          "default": "20m",
+          "description": "How long an agent that is working may say nothing (no output, no tool event)\nbefore it shows as stalled, in orange, and counts as needing you (decision\n50). A number and a unit: `90s`, `20m` (the default), `1h`, `1h30m`."
         }
       },
       "type": "object"
@@ -1497,6 +1539,9 @@
     "keys": {
       "$ref": "#/$defs/KeysConfig",
       "default": {
+        "attention": [
+          "a a"
+        ],
         "insert": {},
         "jump": [
           "'"
@@ -1553,6 +1598,13 @@
         "zoxide": true
       },
       "description": "Where projects come from: roots to scan for repos, zoxide, the sesh config,\nand named directories."
+    },
+    "status": {
+      "$ref": "#/$defs/StatusConfig",
+      "default": {
+        "stalled_after": "20m"
+      },
+      "description": "What the status machine decides from the event log: `status.stalled_after`."
     },
     "theme": {
       "$ref": "#/$defs/ThemeConfig",

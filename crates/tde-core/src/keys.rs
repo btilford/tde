@@ -60,6 +60,11 @@ pub struct KeysConfig {
     /// (decision 42). Default `a n`: the prefix, then `a`, then `n`. One or two keys;
     /// empty prints no nav lines.
     pub nav_toggle: Vec<String>,
+    /// Keys after the prefix that open the portal on the first item that needs you
+    /// (`tde portal --attention`), for `tde keys export`. Default `a a`: the prefix,
+    /// `a`, `a`, sharing the `a` table with `nav_toggle`. `]a` and `[a` then step
+    /// through the rest. One or two keys; empty prints no lines.
+    pub attention: Vec<String>,
     /// Rex's `keys.lua`, for `tde keys --check`. Relative to the config file's
     /// directory; `~` is the home directory. Read only.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,6 +86,7 @@ impl Default for KeysConfig {
             jump: vec!["'".to_owned()],
             nav: BTreeMap::new(),
             nav_toggle: vec!["a n".to_owned()],
+            attention: vec!["a a".to_owned()],
             rex: None,
             tmux: None,
         }

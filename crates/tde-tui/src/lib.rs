@@ -26,6 +26,7 @@ pub mod bindfiles;
 pub mod card;
 pub mod context;
 pub mod context_view;
+pub mod cycle;
 pub mod datepicker;
 pub mod datepicker_view;
 pub mod entry;

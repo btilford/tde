@@ -1451,3 +1451,188 @@ fn a_loading_preview_keeps_its_band_so_the_search_line_does_not_jump() {
     let (search, _) = line_with(&screen, "/ type to search…");
     assert_eq!(search, 3 + 8 + 1, "{}", screen.join("\n"));
 }
+
+/// The card sample: blocked agents on three hosts, a stalled `pi` and an unseen done.
+fn card_portal() -> Portal {
+    let g = Graph::build(Fake::card().snapshot().expect("snapshot")).expect("graph");
+    let mut p = Portal::new(
+        Entries::build(&g.view(ProfileFilter::only(Profile::Personal))),
+        FAKE_NOW,
+    )
+    .with_previews(crate::preview::SamplePreviews);
+    p.handle(Key::Esc);
+    p
+}
+
+/// The card sample with one agent that was working now in error.
+fn error_portal() -> Portal {
+    let mut flipped = false;
+    let items: Vec<_> = Fake::card()
+        .snapshot()
+        .expect("snapshot")
+        .into_iter()
+        .map(|mut i| {
+            let agent = matches!(i.detail, tde_core::Detail::Agent { .. });
+            if !flipped && agent && matches!(i.state, Some(State::Working | State::Idle)) {
+                i.state = Some(State::Error);
+                flipped = true;
+            }
+            i
+        })
+        .collect();
+    assert!(flipped, "the sample has a working agent to fail");
+    let g = Graph::build(items).expect("graph");
+    let mut p = Portal::new(
+        Entries::build(&g.view(ProfileFilter::only(Profile::Personal))),
+        FAKE_NOW,
+    )
+    .with_previews(crate::preview::SamplePreviews);
+    p.handle(Key::Esc);
+    p
+}
+
+#[test]
+fn an_agent_in_error_counts_in_the_header_and_the_cycle() {
+    let base = card_portal().need_you();
+    let mut p = error_portal();
+    assert_eq!(p.need_you(), base + 1, "error needs you (P10)");
+    let screen = draw(&mut p, 120, 40).join("\n");
+    assert!(
+        screen.contains(&format!("{} need you", base + 1)),
+        "{screen}"
+    );
+    let mut seen = Vec::new();
+    for _ in 0..=base {
+        step(&mut p, "]a");
+        seen.push(p.row_at(p.cursor()).and_then(|e| e.state));
+    }
+    assert!(seen.contains(&Some(State::Error)), "{seen:?}");
+}
+
+fn step(p: &mut Portal, keys: &str) {
+    for c in keys.chars() {
+        p.handle(Key::Char(c));
+    }
+}
+
+fn to_stalled(p: &mut Portal) {
+    for _ in 0..8 {
+        step(p, "]a");
+        if p.stalled_shown().is_some() {
+            return;
+        }
+    }
+    panic!("the cycle never reached the stalled agent");
+}
+
+#[test]
+fn a_stalled_row_shows_the_age_of_the_stalled_agent_not_the_sessions() {
+    let mut p = card_portal();
+    to_stalled(&mut p);
+    let screen = draw(&mut p, 120, 40);
+    let (_, row) = line_with(&screen, "clipborg +1");
+    assert!(row.contains("stalled") && row.contains("25m"), "{row}");
+    assert!(!row.contains(" 1m"), "not the working agent's age: {row}");
+}
+
+#[test]
+fn a_stalled_agent_has_a_one_line_card_at_every_width_and_the_preview_is_its_own() {
+    for w in [180_u16, 120, 80, 50] {
+        let mut p = card_portal();
+        to_stalled(&mut p);
+        let mut screen = draw(&mut p, w, 40).join("\n");
+        for _ in 0..200 {
+            if !screen.contains("Loading…") {
+                break;
+            }
+            p.preview_tick();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            screen = draw(&mut p, w, 40).join("\n");
+        }
+        assert!(screen.contains("pi · no output 25m"), "{w}:\n{screen}");
+        assert!(screen.contains("⏎"), "{w}:\n{screen}");
+        // Not an unrelated pane's screen.
+        assert!(!screen.contains("~/src/dotfiles"), "{w}:\n{screen}");
+    }
+    let mut p = card_portal();
+    to_stalled(&mut p);
+    let mut screen = draw(&mut p, 120, 40).join("\n");
+    for _ in 0..200 {
+        if screen.contains("running the layout tests") {
+            break;
+        }
+        p.preview_tick();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        screen = draw(&mut p, 120, 40).join("\n");
+    }
+    assert!(screen.contains("running the layout tests"), "{screen}");
+}
+
+#[test]
+fn an_answer_shows_checking_then_sent_and_leaves_the_count_at_once() {
+    let mut p = card_portal();
+    let all = p.need_you();
+    step(&mut p, "]a");
+    let agent = p
+        .row_at(p.cursor())
+        .and_then(|e| e.agent.clone())
+        .expect("agent");
+    // Nothing is sent from a test: the notes are what the portal sets around a send.
+    p.note_agent(&agent, Some("checking"));
+    assert_eq!(p.need_you(), all - 1);
+    let list_row = |screen: &[String]| -> String {
+        screen
+            .iter()
+            .find(|l| l.contains("site-deploy") && l.contains("host-a"))
+            .cloned()
+            .expect("the list row")
+    };
+    let screen = draw(&mut p, 120, 40);
+    let row = list_row(&screen);
+    assert!(
+        row.contains("checking") && !row.contains("blocked"),
+        "{row}"
+    );
+    p.note_agent(&agent, Some("sent"));
+    let screen = draw(&mut p, 120, 40);
+    assert!(list_row(&screen).contains("sent"));
+    assert!(screen.join("\n").contains(&format!("{} need you", all - 1)));
+}
+
+#[test]
+fn the_mode_line_names_the_next_stop_and_keeps_the_cycle_key_pinned() {
+    let mut p = card_portal();
+    step(&mut p, "]a");
+    let next = p.next_stop().expect("a next stop");
+    let wide = draw(&mut p, 180, 40);
+    let (_, foot) = line_with(&wide, "NORMAL");
+    assert!(foot.contains(&format!("]a → {next}")), "{foot}");
+    // At 80 columns and under: the short form, and `a actions` stays.
+    let narrow = draw(&mut p, 80, 40);
+    let (_, foot) = line_with(&narrow, "NORMAL");
+    assert!(foot.contains("]a next"), "{foot}");
+    // Even with a long message on the right, the cycle key stays.
+    p.handle(Key::Char('?'));
+    p.handle(Key::Esc);
+    for w in [120_u16, 80, 60] {
+        let screen = draw(&mut p, w, 40);
+        let (_, foot) = line_with(&screen, "NORMAL");
+        assert!(foot.contains("]a"), "{w}: {foot}");
+    }
+}
+
+#[test]
+fn the_cycle_says_when_it_wraps() {
+    let mut p = card_portal();
+    let n = p.need_you();
+    for _ in 0..n {
+        step(&mut p, "]a");
+    }
+    assert!(!p.flash().unwrap_or("").starts_with("wrapped"));
+    step(&mut p, "]a");
+    assert!(
+        p.flash().unwrap_or("").starts_with("wrapped to 1 of"),
+        "{:?}",
+        p.flash()
+    );
+}
