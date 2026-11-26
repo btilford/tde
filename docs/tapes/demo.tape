@@ -214,6 +214,23 @@ Type "clear"
 Enter
 Sleep 300ms
 
+## Status bar: one line, segments drop as it narrows, the need-you count stays (tde-status-bar)
+Type "tde status --line --fake"
+Sleep 500ms
+Enter
+Sleep 1.5s
+Type "tde status --line --fake --width 80"
+Sleep 500ms
+Enter
+Sleep 1.2s
+Type "tde status --line --fake --width 50"
+Sleep 500ms
+Enter
+Sleep 2s
+Type "clear"
+Enter
+Sleep 300ms
+
 ## Answer a blocked agent from the portal: choices, two presses for "always" (tde-blocked-card)
 Type "tde portal --fake"
 Sleep 500ms

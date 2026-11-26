@@ -88,7 +88,7 @@ fn version_prints_the_lowercase_name() {
 fn every_planned_subcommand_exists() {
     for cmd in [
         "portal", "p", "hook", "setup", "shell", "host", "bookmark", "keys", "theme", "snapshot",
-        "config", "context", "nav", "new", "cd",
+        "config", "context", "nav", "new", "cd", "status",
     ] {
         let o = tde(&[cmd, "--help"]);
         assert!(o.status.success(), "{cmd}: {}", stderr(&o));
@@ -5438,4 +5438,99 @@ fn setup_claude_adds_a_payload_free_tool_heartbeat_and_status_names_a_missing_on
     assert!(o.status.success(), "{}", stderr(&o));
     let o = tde(&["setup", "claude", "--home", h, "--status"]);
     assert!(o.status.success(), "{}", stdout(&o));
+}
+
+/// `tde status --line --fake` at `w` columns, with a config that does not exist (the
+/// defaults), piped.
+fn status_line(w: &str, extra: &[&str]) -> String {
+    let dir = scratch(&format!("status-{w}-{}", extra.len()));
+    let p = dir.join("config.yaml");
+    let p = p.to_str().expect("utf-8");
+    let mut args = vec!["--config", p, "status", "--line", "--fake", "--width", w];
+    args.extend_from_slice(extra);
+    let o = tde(&args);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert_eq!(out.lines().count(), 1, "one line: {out:?}");
+    assert!(!out.contains('\x1b'), "no color when piped: {out:?}");
+    out.trim_end_matches('\n').to_owned()
+}
+
+#[test]
+fn status_line_drops_segments_as_the_width_shrinks() {
+    let at = |w: &str| status_line(w, &[]);
+    let wide = at("160");
+    for part in [
+        "Move v1 handlers to v2 routes",
+        "MR !42",
+        "stack 2/3",
+        "stage",
+        "health",
+        "62%",
+    ] {
+        assert!(wide.contains(part), "{part}: {wide}");
+    }
+    let l120 = at("120");
+    assert!(!l120.contains("stage") && l120.contains("health"), "{l120}");
+    let l80 = at("80");
+    assert!(
+        !l80.contains("health") && !l80.contains("2/3") && l80.contains('█'),
+        "{l80}"
+    );
+    let l50 = at("50");
+    assert!(!l50.contains('█') && l50.contains("62%"), "{l50}");
+    for l in [&wide, &l120, &l80, &l50, &at("30"), &at("16")] {
+        assert!(l.ends_with("? 2 need you "), "{l}");
+    }
+    assert_eq!(at("120").chars().count(), 120);
+    assert_eq!(at("50").chars().count(), 50);
+}
+
+#[test]
+fn status_needs_line_or_json() {
+    let o = tde(&["status"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("--line"), "{}", stderr(&o));
+}
+
+#[test]
+fn status_json_has_every_fake_segment() {
+    let dir = scratch("status-json");
+    let p = dir.join("config.yaml");
+    let o = tde(&[
+        "--config",
+        p.to_str().expect("utf-8"),
+        "status",
+        "--json",
+        "--fake",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("json");
+    assert_eq!(v["need_you"], 2);
+    assert_eq!(v["stack"]["at"], 2);
+    assert_eq!(v["code"]["id"], "!42");
+    assert_eq!(v["quota"]["percent"], 62);
+    assert_eq!(v["health"]["ok"], true);
+}
+
+#[test]
+fn status_with_nothing_focused_prints_only_the_count() {
+    let dir = scratch("status-live");
+    let p = dir.join("config.yaml");
+    let state = dir.join("state");
+    let o = bin()
+        .args([
+            "--config",
+            p.to_str().expect("utf-8"),
+            "status",
+            "--line",
+            "--width",
+            "40",
+        ])
+        .env_remove("TDE_CONFIG")
+        .env("TDE_STATE_DIR", &state)
+        .output()
+        .expect("run tde");
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), format!("{}? 0 need you \n", " ".repeat(27)));
 }

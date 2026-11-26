@@ -183,6 +183,121 @@ pub fn repo_name(main: &Path) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+/// Where a branch sits in its git-spice stack: the `2` and `3` of `stack 2/3`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StackPos {
+    /// Its place above trunk, from 1.
+    pub at: usize,
+    /// How many branches the stack has, trunk not counted: this branch's place plus
+    /// the longest line of branches stacked on it.
+    pub of: usize,
+}
+
+/// The git-spice stack position of the branch checked out at `path`, for the status
+/// bar. `None` when the repo has no git-spice state, git-spice is missing or fails,
+/// the branch is trunk or untracked, or the output does not parse.
+///
+/// Read-only: `git-spice log` initializes a repo that has no state yet, so it runs
+/// only once `refs/spice/data` exists. Give it a [`crate::BoundedRunner`]: a slow
+/// git-spice must never hold up the bar.
+pub fn spice_stack(runner: &dyn Runner, path: &Path) -> Option<StackPos> {
+    let dir = utf8(path).ok()?;
+    runner
+        .stdout(
+            "git",
+            &[
+                "-C",
+                dir,
+                "--no-optional-locks",
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "refs/spice/data",
+            ],
+        )
+        .ok()?;
+    let out = runner
+        .stdout(
+            "git-spice",
+            &[
+                "-C",
+                dir,
+                "--no-prompt",
+                "log",
+                "short",
+                "--json",
+                "--no-cr-status",
+                "--no-cr-comments",
+            ],
+        )
+        .ok()?;
+    parse_spice_log(&out)
+}
+
+#[derive(Deserialize)]
+struct SpiceRef {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct SpiceBranch {
+    name: String,
+    #[serde(default)]
+    current: bool,
+    down: Option<SpiceRef>,
+    #[serde(default)]
+    ups: Vec<SpiceRef>,
+}
+
+/// The position of the current branch in `git-spice log short --json` output: one
+/// JSON object per line, in no set order. Trunk is the branch with nothing below.
+pub fn parse_spice_log(out: &str) -> Option<StackPos> {
+    use std::collections::HashMap;
+    let branches: HashMap<String, SpiceBranch> = out
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str::<SpiceBranch>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?
+        .into_iter()
+        .map(|b| (b.name.clone(), b))
+        .collect();
+    let current = branches.values().find(|b| b.current)?;
+    // A cycle or a broken chain is not a stack: the walk gives up past every branch.
+    let limit = branches.len();
+    let mut at = 0;
+    let mut b = current;
+    while let Some(down) = &b.down {
+        at += 1;
+        if at > limit {
+            return None;
+        }
+        // A base that is not listed is trunk (or outside the stack shown).
+        match branches.get(&down.name) {
+            Some(next) => b = next,
+            None => break,
+        }
+    }
+    if at == 0 {
+        return None;
+    }
+    fn above(branches: &HashMap<String, SpiceBranch>, b: &SpiceBranch, left: usize) -> usize {
+        if left == 0 {
+            return 0;
+        }
+        b.ups
+            .iter()
+            .filter_map(|u| branches.get(&u.name))
+            .map(|u| 1 + above(branches, u, left - 1))
+            .max()
+            .unwrap_or(0)
+    }
+    Some(StackPos {
+        at,
+        of: at + above(&branches, current, limit),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,6 +404,55 @@ prunable gitdir file points to non-existent location
                 .ok()
                 .and_then(|s| s.branch),
             Some("master".to_owned())
+        );
+    }
+
+    #[test]
+    fn spice_log_gives_the_current_branchs_place_in_its_stack() {
+        let out = r#"{"name":"main","ups":[{"name":"a"}]}
+{"name":"b","current":true,"down":{"name":"a"},"ups":[{"name":"c"}]}
+{"name":"a","down":{"name":"main"},"ups":[{"name":"b"}]}
+{"name":"c","down":{"name":"b"}}
+"#;
+        assert_eq!(parse_spice_log(out), Some(StackPos { at: 2, of: 3 }));
+    }
+
+    #[test]
+    fn spice_log_on_trunk_or_garbage_has_no_position() {
+        let trunk = r#"{"name":"main","current":true,"ups":[{"name":"a"}]}
+{"name":"a","down":{"name":"main"}}"#;
+        assert_eq!(parse_spice_log(trunk), None);
+        assert_eq!(parse_spice_log("not json"), None);
+        assert_eq!(parse_spice_log(""), None);
+        // A cycle never loops.
+        let cycle = r#"{"name":"a","current":true,"down":{"name":"b"},"ups":[{"name":"b"}]}
+{"name":"b","down":{"name":"a"},"ups":[{"name":"a"}]}"#;
+        assert_eq!(parse_spice_log(cycle), None);
+    }
+
+    #[test]
+    fn spice_stack_never_runs_git_spice_in_a_repo_without_its_state() {
+        // Only the rev-parse is answered: running git-spice would fail to start, and
+        // with no state it must not even be tried (it would initialize the repo).
+        let runner = FixtureRunner::new().with(
+            "git -C /path/to/api --no-optional-locks rev-parse --verify --quiet refs/spice/data",
+            CommandOutput::failed(1, ""),
+        );
+        assert_eq!(spice_stack(&runner, Path::new("/path/to/api")), None);
+        let runner = FixtureRunner::new()
+            .with(
+                "git -C /path/to/api --no-optional-locks rev-parse --verify --quiet refs/spice/data",
+                CommandOutput::ok("0123abcd\n"),
+            )
+            .with(
+                "git-spice -C /path/to/api --no-prompt log short --json --no-cr-status --no-cr-comments",
+                CommandOutput::ok(
+                    "{\"name\":\"main\"}\n{\"name\":\"x\",\"current\":true,\"down\":{\"name\":\"main\"}}\n",
+                ),
+            );
+        assert_eq!(
+            spice_stack(&runner, Path::new("/path/to/api")),
+            Some(StackPos { at: 1, of: 1 })
         );
     }
 }

@@ -146,30 +146,13 @@ impl NavSource for LiveSource {
         if let Some(own) = self.focus.as_ref().and_then(|m| m.own_pane()) {
             items.retain(|i| i.id != own);
         }
-        let mut viewed = HashSet::new();
-        let mut attention = BTreeMap::new();
-        if let Some(host) = &self.host {
-            match statuses() {
-                Ok(s) => {
-                    let (now, t) = (unix_now(), timeouts(&self.config));
-                    add_agents(&mut items, host, &s, now, t);
-                    // The status machine's verdict, stalled and done-unseen, for
-                    // every row; the lens engine takes it as it is.
-                    attention = s.attention(host, now, t);
-                    viewed = s.viewed(host);
-                }
-                Err(e) => problems.push(format!("{e:#}")),
-            }
-        }
-        let graph = Graph::build(items)
-            .map_err(|e| e.to_string())?
-            .view(self.filter);
-        Ok(NavData {
-            graph,
-            viewed,
-            attention,
-            problem: problems.into_iter().next(),
-        })
+        live_data(
+            &self.config,
+            self.filter,
+            self.host.as_ref(),
+            items,
+            problems,
+        )
     }
 
     fn focus(&self) -> Result<Option<ItemId>, String> {
@@ -188,6 +171,41 @@ impl NavSource for LiveSource {
     fn now(&self) -> i64 {
         unix_now()
     }
+}
+
+/// This machine's nav data from the items the multiplexer and host reported: the
+/// agents of the status log added in their panes, with the status machine's
+/// attention and what the user has seen. What the nav shows, and what the status
+/// bar counts `? N need you` from, so the two never disagree.
+pub(crate) fn live_data(
+    config: &Config,
+    filter: ProfileFilter,
+    host: Option<&HostId>,
+    mut items: Vec<Item>,
+    mut problems: Vec<String>,
+) -> Result<NavData, String> {
+    let mut viewed = HashSet::new();
+    let mut attention = BTreeMap::new();
+    if let Some(host) = host {
+        match statuses() {
+            Ok(s) => {
+                let (now, t) = (unix_now(), timeouts(config));
+                add_agents(&mut items, host, &s, now, t);
+                // The status machine's verdict, stalled and done-unseen, for
+                // every row; the lens engine takes it as it is.
+                attention = s.attention(host, now, t);
+                viewed = s.viewed(host);
+            }
+            Err(e) => problems.push(format!("{e:#}")),
+        }
+    }
+    let graph = Graph::build(items).map_err(|e| e.to_string())?.view(filter);
+    Ok(NavData {
+        graph,
+        viewed,
+        attention,
+        problem: problems.into_iter().next(),
+    })
 }
 
 /// What `agent` is blocked on now, from the event log itself, never a snapshot: the

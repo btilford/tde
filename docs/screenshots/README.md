@@ -931,3 +931,23 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 **80 columns**
 
 ![portal-preview-hidden at 80 columns](portal-preview-hidden-80.png)
+
+## status-line
+
+**120 columns**
+
+![status-line at 120 columns](status-line-120.png)
+
+**80 columns**
+
+![status-line at 80 columns](status-line-80.png)
+
+**50 columns**
+
+![status-line at 50 columns](status-line-50.png)
+
+## status-narrow
+
+**50 columns**
+
+![status-narrow at 50 columns](status-narrow-50.png)
