@@ -162,6 +162,80 @@ impl Tmux {
     pub(crate) fn kill(&self, pane: &str) -> Result<()> {
         self.run(&["kill-pane", "-t", pane]).map(drop)
     }
+
+    /// The size of `window`, columns then rows. An answer that does not read as two
+    /// numbers is an error, never a size to skip a check with.
+    pub(crate) fn window_size(&self, window: &str) -> Result<(u16, u16)> {
+        let got = self.run(&[
+            "display-message",
+            "-p",
+            "-t",
+            window,
+            "#{window_width} #{window_height}",
+        ])?;
+        parse_size(&got)
+            .with_context(|| format!("tmux gave {:?} for the size of {window}", got.trim()))
+    }
+}
+
+/// `"<cols> <rows>"` as tmux prints `#{window_width} #{window_height}`.
+fn parse_size(text: &str) -> Option<(u16, u16)> {
+    let mut f = text.split_whitespace().map(str::parse::<u16>);
+    match (f.next(), f.next(), f.next()) {
+        (Some(Ok(c)), Some(Ok(r)), None) => Some((c, r)),
+        _ => None,
+    }
+}
+
+/// What a layout does with the panes of a window: the calls `tde layout apply`
+/// makes, so they can be tested against a fake.
+pub(crate) trait Panes {
+    /// [`Tmux::marked`].
+    fn marked(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>>;
+    /// [`Tmux::window_size`].
+    fn window_size(&self, window: &str) -> Result<(u16, u16)>;
+    /// [`Tmux::open`].
+    fn open(
+        &self,
+        window: &str,
+        split: Split,
+        argv: &[String],
+        mark: &str,
+        value: &str,
+    ) -> Result<String>;
+    /// [`Tmux::resize`].
+    fn resize(&self, pane: &str, split: Split) -> Result<()>;
+    /// [`Tmux::kill`].
+    fn kill(&self, pane: &str) -> Result<()>;
+}
+
+impl Panes for Tmux {
+    fn marked(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>> {
+        Tmux::marked(self, window, mark, word)
+    }
+
+    fn window_size(&self, window: &str) -> Result<(u16, u16)> {
+        Tmux::window_size(self, window)
+    }
+
+    fn open(
+        &self,
+        window: &str,
+        split: Split,
+        argv: &[String],
+        mark: &str,
+        value: &str,
+    ) -> Result<String> {
+        Tmux::open(self, window, split, argv, mark, value)
+    }
+
+    fn resize(&self, pane: &str, split: Split) -> Result<()> {
+        Tmux::resize(self, pane, split)
+    }
+
+    fn kill(&self, pane: &str) -> Result<()> {
+        Tmux::kill(self, pane)
+    }
 }
 
 /// `tde --config <path> <args>`: this binary, with the same config as the command
@@ -225,6 +299,15 @@ pub(crate) fn marked_panes(list: &str, exe: &str, word: &str) -> Vec<Marked> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_size_is_two_numbers_or_nothing() {
+        assert_eq!(parse_size("180 48\n"), Some((180, 48)));
+        assert_eq!(parse_size(""), None);
+        assert_eq!(parse_size("180"), None);
+        assert_eq!(parse_size("wide 48"), None);
+        assert_eq!(parse_size("180 48 2"), None);
+    }
 
     #[test]
     fn only_a_marked_pane_still_running_tde_is_one_tde_opened() {

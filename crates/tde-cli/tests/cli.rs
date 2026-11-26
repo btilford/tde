@@ -575,7 +575,7 @@ fn keys_check_in_tmux(name: &str, config: &str, fixture: Option<&str>) -> Output
     ] {
         cmd.env_remove(var);
     }
-    cmd.env("TMUX", format!("{},1,0", dir.join("sock").display()))
+    cmd.env("TMUX", tmux_var(&dir.join("sock")))
         .env("PATH", &bin)
         .output()
         .expect("run tde")
@@ -1759,6 +1759,17 @@ fn setup_claude_hooks_only_the_todo_and_task_tools_after_each_call() {
     assert!(o.status.success(), "{}", stdout(&o));
 }
 
+/// `$TMUX` naming the server on `socket`, for a child process. The socket must be an
+/// absolute, non-empty path: tmux reads an empty socket in `$TMUX` as its default
+/// socket, which would be the user's own server.
+fn tmux_var(socket: &std::path::Path) -> String {
+    assert!(
+        socket.is_absolute() && socket.file_name().is_some(),
+        "refusing a $TMUX socket that is not an absolute path: {socket:?}"
+    );
+    format!("{},1,0", socket.display())
+}
+
 /// A private tmux server for the context sidebar, killed on drop.
 #[cfg(unix)]
 struct PrivateTmux(String);
@@ -1794,14 +1805,45 @@ impl PrivateTmux {
         Some(Self(socket))
     }
 
+    /// Run tmux on this server, and fail the test if tmux fails: a call that falls
+    /// through (the server is gone) must never pass for an empty answer.
     fn tmux(&self, args: &[&str]) -> String {
-        let o = Command::new("tmux")
-            .arg("-L")
-            .arg(&self.0)
-            .args(args)
-            .output()
-            .expect("tmux");
+        let o = self.tmux_output(args);
+        assert!(
+            o.status.success(),
+            "tmux -L {} {}: {}",
+            self.0,
+            args.join(" "),
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
         String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+
+    /// Run tmux on this server and hand back what happened, for a call that may
+    /// fail on purpose.
+    fn tmux_output(&self, args: &[&str]) -> Output {
+        let mut c = Command::new("tmux");
+        for v in MUX_VARS {
+            c.env_remove(v);
+        }
+        c.arg("-L").arg(&self.0).args(args).output().expect("tmux")
+    }
+
+    /// `$TMUX` for a child that should act on this server, and only on it. The
+    /// socket must be an absolute path named exactly as this server's `-L` name:
+    /// an empty `$TMUX` socket means tmux's default socket, the user's own server.
+    fn tmux_var(&self) -> String {
+        let o = self.tmux_output(&["display-message", "-p", "#{socket_path}"]);
+        let socket = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+        let path = std::path::Path::new(&socket);
+        assert!(
+            o.status.success()
+                && path.is_absolute()
+                && path.file_name().is_some_and(|n| n == self.0.as_str()),
+            "refusing to run tde: private tmux server {} is not answering (socket {socket:?})",
+            self.0
+        );
+        tmux_var(path)
     }
 
     /// A pane's screen, once it shows `want` (up to ten seconds: the sidebar
@@ -3096,7 +3138,7 @@ fn doctor_reports_the_mode_its_reason_and_each_agents_logo() {
     let out = doctor(&dir, "", &[("REX_SESSION", "s1")]);
     assert!(out.contains("inside Rex"), "{out}");
     let sock = dir.join("no-server");
-    let tmux = format!("{},1,0", sock.display());
+    let tmux = tmux_var(&sock);
     let out = doctor(&dir, "", &[("TMUX", tmux.as_str()), ("TMUX_PANE", "%0")]);
     assert!(out.contains("allow-passthrough could not be read"), "{out}");
     assert!(out.contains("  tmux allow-passthrough: unknown\n"), "{out}");
@@ -4111,7 +4153,7 @@ fn new_story_starts_a_session_on_a_private_tmux() {
     cmd.args(["new", "--story", "big-change", "--repo", &arg(&b, "api")])
         .env("TDE_CONFIG", b.path("config.yaml"))
         .env("TDE_STATE_DIR", b.path("state"))
-        .env("TMUX", format!("{sock_s},1,0"));
+        .env("TMUX", tmux_var(&sock));
     b.env(&mut cmd);
     let o = cmd.output().expect("run tde");
     let listed = tmux(&["list-sessions", "-F", "#{session_name} #{session_path}"]);
@@ -5233,9 +5275,10 @@ fn nav_toggle_never_closes_a_pane_that_once_ran_the_nav() {
     // Quitting the nav clears the mark on its own pane.
     t.tmux(&["send-keys", "-t", "%0", "q"]);
     t.wait_for("%0", "CLOSED");
+    // An unset option is an error to show-options: the call may fail, on purpose.
+    let mark = t.tmux_output(&["show-options", "-p", "-t", "%0", "-v", "@tde-nav"]);
     assert_eq!(
-        t.tmux(&["show-options", "-p", "-t", "%0", "-v", "@tde-nav"])
-            .trim(),
+        String::from_utf8_lossy(&mark.stdout).trim(),
         "",
         "the mark is gone"
     );
@@ -5830,7 +5873,7 @@ fn status_never_sets_the_multiplexer_status_line() {
             "--width",
             "60",
         ])
-        .env("TMUX", format!("{},1,0", dir.join("sock").display()))
+        .env("TMUX", tmux_var(&dir.join("sock")))
         .env("TMUX_PANE", "%1")
         .env("TDE_STATE_DIR", dir.join("state"))
         // git must not walk up into the repo this test runs in.
@@ -6160,14 +6203,14 @@ impl PrivateTmux {
     /// `tde layout ARGS` run as if from pane `%0` of this server ($TMUX and
     /// $TMUX_PANE name it), in a scratch home, for its exit code and output.
     fn tde_in(&self, dir: &std::path::Path, args: &[&str]) -> Output {
-        let socket = self.tmux(&["display-message", "-p", "#{socket_path}"]);
+        let tmux = self.tmux_var();
         bin()
             .args(args)
             .env("HOME", dir)
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("TDE_STATE_DIR", dir.join("state"))
             .env("TDE_CONFIG", dir.join("none.yaml"))
-            .env("TMUX", format!("{},0,0", socket.trim()))
+            .env("TMUX", tmux)
             .env("TMUX_PANE", "%0")
             .output()
             .expect("run tde")
@@ -6304,4 +6347,19 @@ fn layout_close_says_when_nothing_was_closed() {
         "{}",
         stderr(&o)
     );
+}
+
+/// Review 2, item 1: once the private server is gone, `tde_in` refuses to run tde
+/// rather than hand it an empty `$TMUX` socket, which tmux reads as the default
+/// socket (the user's own server).
+#[cfg(unix)]
+#[test]
+#[should_panic(expected = "refusing to run tde: private tmux server")]
+fn tde_in_refuses_when_its_private_server_is_gone() {
+    let dir = scratch("tde-in-gone");
+    let Some(t) = PrivateTmux::start_sized("gone", "sleep 120", 120) else {
+        panic!("refusing to run tde: private tmux server (tmux is not on PATH)");
+    };
+    let _ = t.tmux_output(&["kill-server"]);
+    let _ = t.tde_in(&dir, &["layout", "apply", "dev"]);
 }

@@ -12,7 +12,9 @@ tde layout list         # the layouts, built in and from the config
 
 | 180 columns | 120 columns |
 | --- | --- |
-| ![the dev layout at 180 columns](screenshots/layout-dev-180.png) | ![the dev layout at 120 columns](screenshots/layout-dev-120.png) |
+| [![the dev layout at 180 columns](screenshots/layout-dev-180.png)](screenshots/layout-dev-180.png) | [![the dev layout at 120 columns](screenshots/layout-dev-120.png)](screenshots/layout-dev-120.png) |
+
+Click a shot for its full size.
 
 `dev` is built in. It is the SurfWorkspace board: the nav on the left (34 columns,
 full height), the context sidebar on the right (42 columns) and the status bar as one
@@ -26,7 +28,9 @@ less 78. It is comfortable from **158 columns**, where they get 80. At 120 (the 
 shot above) they get 42.
 
 `apply` refuses a window narrower than **118 columns** or shorter than 7 rows: its
-side panes plus 40 columns for yours, and its rows plus 5. Below 40 columns an
+side panes plus 40 columns for yours, and its rows plus 5. The 40 columns are for all
+the panes you already had together, not for each one: two panes side by side get
+about 20 each. Below 40 columns an
 agent's prompt and its answers wrap on almost every line. The refusal says the
 window's size and what the layout needs, exits non-zero and opens nothing. A layout
 of your own needs its own panes plus the same 40 by 5.
