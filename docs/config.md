@@ -25,6 +25,14 @@ Settings that have no default value, and sections of which nothing is set, appea
 the same on first install and leaves an existing file alone, so an update never touches
 your config. `mise run install` runs `cargo install` and then `tde setup`.
 
+**Rust from mise needs a global version.** With a mise-managed Rust, mise puts a shim
+named `tde` on the PATH, usually ahead of the cargo bin folder. The shim resolves only
+where a Rust version is set, so with none set globally, `tde` works inside a project
+that pins Rust and fails everywhere else: in agents' hooks and in the multiplexer's
+key bindings, with `No version is set for shim: tde`. Set one with
+`mise use -g rust@stable`, or put the cargo bin folder ahead of mise's shims.
+`tde doctor` checks for this.
+
 With a file already there, `init` refuses unless you say what to do:
 
 | Flag | Effect |

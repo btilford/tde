@@ -9,6 +9,7 @@ mod context;
 mod conversation;
 mod date;
 mod hook;
+mod install_check;
 mod logos;
 mod nav;
 mod new;
@@ -121,8 +122,9 @@ enum Command {
     /// Open the date picker on its own and print the range you choose as JSON. A
     /// component for other surfaces; this is how to try it.
     Date(date::DateArgs),
-    /// Check the setup: how agent types are drawn (logos or text) and why, and the
-    /// logo found for each agent. Reports only; changes nothing.
+    /// Check the setup: which `tde` the PATH finds and whether it runs from any
+    /// folder, how agent types are drawn (logos or text) and why, and the logo found
+    /// for each agent. Reports only; changes nothing.
     Doctor,
     /// Start a session in the multiplexer; with --story, make the story's worktrees
     /// first.
@@ -588,7 +590,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Doctor => {
             let path = config_path()?;
             let config = Config::load_from(&path)?;
-            emit(&logos::report(&config, &path))?;
+            let path_var = std::env::var_os("PATH");
+            let runner =
+                tde_adapters::runner::BoundedRunner::new(std::time::Duration::from_secs(2));
+            let install =
+                install_check::report(path_var.as_deref(), &runner, &std::env::temp_dir());
+            emit(&(install + &logos::report(&config, &path)))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::New(ref args) => new::run(args, &config_path()?),
