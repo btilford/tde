@@ -1772,7 +1772,13 @@ fn tmux_var(socket: &std::path::Path) -> String {
 
 /// A private tmux server for the context sidebar, killed on drop.
 #[cfg(unix)]
-struct PrivateTmux(String);
+struct PrivateTmux {
+    /// The `-L` name.
+    name: String,
+    /// Its socket file, recorded once at creation, so `Drop` can remove it even
+    /// when the server is already gone.
+    path: PathBuf,
+}
 
 #[cfg(unix)]
 impl PrivateTmux {
@@ -1802,7 +1808,22 @@ impl PrivateTmux {
             .expect("tmux")
             .success();
         assert!(ok, "private tmux server");
-        Some(Self(socket))
+        let mut c = Command::new("tmux");
+        for v in MUX_VARS {
+            c.env_remove(v);
+        }
+        let o = c
+            .args(["-L", &socket, "display-message", "-p", "#{socket_path}"])
+            .output()
+            .expect("tmux");
+        let path = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
+        assert!(
+            o.status.success()
+                && path.is_absolute()
+                && path.file_name().is_some_and(|n| n == socket.as_str()),
+            "private tmux server {socket} has no socket of its own: {path:?}"
+        );
+        Some(Self { name: socket, path })
     }
 
     /// Run tmux on this server, and fail the test if tmux fails: a call that falls
@@ -1812,7 +1833,7 @@ impl PrivateTmux {
         assert!(
             o.status.success(),
             "tmux -L {} {}: {}",
-            self.0,
+            self.name,
             args.join(" "),
             String::from_utf8_lossy(&o.stderr).trim()
         );
@@ -1826,7 +1847,11 @@ impl PrivateTmux {
         for v in MUX_VARS {
             c.env_remove(v);
         }
-        c.arg("-L").arg(&self.0).args(args).output().expect("tmux")
+        c.arg("-L")
+            .arg(&self.name)
+            .args(args)
+            .output()
+            .expect("tmux")
     }
 
     /// `$TMUX` for a child that should act on this server, and only on it. The
@@ -1839,9 +1864,9 @@ impl PrivateTmux {
         assert!(
             o.status.success()
                 && path.is_absolute()
-                && path.file_name().is_some_and(|n| n == self.0.as_str()),
+                && path.file_name().is_some_and(|n| n == self.name.as_str()),
             "refusing to run tde: private tmux server {} is not answering (socket {socket:?})",
-            self.0
+            self.name
         );
         tmux_var(path)
     }
@@ -1864,19 +1889,13 @@ impl PrivateTmux {
 #[cfg(unix)]
 impl Drop for PrivateTmux {
     fn drop(&mut self) {
-        // kill-server leaves the socket file behind; read its path first and
-        // remove only this test's own `tde-ctx-*` socket.
-        let path = Command::new("tmux")
-            .args(["-L", &self.0, "display-message", "-p", "#{socket_path}"])
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+        // kill-server leaves the socket file behind. Its path was recorded (and
+        // checked to be this test's own `tde-ctx-*` socket) when the server
+        // started, so it is removed even if the test already killed the server.
         let _ = Command::new("tmux")
-            .args(["-L", &self.0, "kill-server"])
+            .args(["-L", &self.name, "kill-server"])
             .status();
-        if let Some(p) = path.filter(|p| p.ends_with(&self.0)) {
-            let _ = fs::remove_file(p);
-        }
+        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -6358,6 +6377,10 @@ fn layout_close_says_when_nothing_was_closed() {
 fn tde_in_refuses_when_its_private_server_is_gone() {
     let dir = scratch("tde-in-gone");
     let Some(t) = PrivateTmux::start_sized("gone", "sleep 120", 120) else {
+        // Without tmux there is no server to lose. This message is chosen to match
+        // `expected` so the test does not fail on a machine with no tmux; CI sets
+        // TDE_REQUIRE_TMUX, where start_sized fails instead of returning None, so
+        // the real path (a killed server, then tde_in) always runs there.
         panic!("refusing to run tde: private tmux server (tmux is not on PATH)");
     };
     let _ = t.tmux_output(&["kill-server"]);

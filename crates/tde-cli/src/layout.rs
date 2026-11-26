@@ -94,11 +94,18 @@ pub fn run(config_path: &Path, args: &LayoutArgs) -> Result<ExitCode> {
             let done = apply(&tmux, &window, name, &layout, |s| {
                 split::tde_argv(config_path, s.args())
             })?;
-            if let Applied::NoRoom(why) = done {
-                eprintln!("tde layout apply: {why}");
-                return Ok(ExitCode::FAILURE);
+            match done {
+                Applied::NoRoom(why) => {
+                    eprintln!("tde layout apply: {why}");
+                    Ok(ExitCode::FAILURE)
+                }
+                Applied::Opened { warnings, .. } => {
+                    for w in warnings {
+                        eprintln!("tde layout apply: {w}");
+                    }
+                    Ok(ExitCode::SUCCESS)
+                }
             }
-            Ok(ExitCode::SUCCESS)
         }
         LayoutCommand::Close { name, client } => {
             if args.fake {
@@ -197,8 +204,15 @@ fn no_room(name: &str, layout: &Layout, cols: u16, rows: u16) -> Option<String> 
 /// What [`apply`] did.
 #[derive(Debug, PartialEq, Eq)]
 enum Applied {
-    /// It opened these panes (none when the layout was already whole).
-    Opened(Vec<String>),
+    /// It opened these panes (none when the layout was already whole). Once every
+    /// split was up, what still went wrong (closing an old pane, sizing one) is a
+    /// warning: the panes stay.
+    Opened {
+        /// The panes it opened.
+        ids: Vec<String>,
+        /// What went wrong after the splits, for stderr.
+        warnings: Vec<String>,
+    },
     /// The window is too small: nothing was opened, and this says why.
     NoRoom(String),
 }
@@ -214,7 +228,8 @@ enum Applied {
 /// Nothing opens unless the whole layout fits the window ([`needs`]); a window size
 /// tmux does not answer with is an error. A split that fails part-way closes the
 /// panes this call opened and leaves the ones that were there, and the error is
-/// returned. A pane opened again closes its old one only after every split is up.
+/// returned. A pane opened again closes its old one only after every split is up,
+/// and past that point a failure is a warning: nothing this call opened is closed.
 fn apply(
     tmux: &impl Panes,
     window: &str,
@@ -228,7 +243,10 @@ fn apply(
         .filter(|&i| id_of(layout.panes[i].surface).is_none())
         .collect();
     if missing.is_empty() {
-        return Ok(Applied::Opened(Vec::new()));
+        return Ok(Applied::Opened {
+            ids: Vec::new(),
+            warnings: Vec::new(),
+        });
     }
     let (cols, rows) = tmux.window_size(window)?;
     if let Some(why) = no_room(name, layout, cols, rows) {
@@ -259,23 +277,6 @@ fn apply(
             opened.push(id.clone());
             replaced.extend(ids[i].replace(id));
         }
-        // The panes opened again replace their old ones only once every split is
-        // up: one that fails leaves the old panes where they were.
-        for old in &replaced {
-            tmux.kill(old)?;
-        }
-        // A full-height or full-width split takes its room from every pane across
-        // the window, the layout's own included: set each back to its size.
-        for (p, id) in layout.panes.iter().zip(&ids) {
-            if let Some(id) = id {
-                let at = Split {
-                    side: p.side,
-                    size: p.size(),
-                    detached: true,
-                };
-                tmux.resize(id, at)?;
-            }
-        }
         Ok(())
     })();
     if let Err(e) = result {
@@ -284,7 +285,33 @@ fn apply(
         }
         return Err(e);
     }
-    Ok(Applied::Opened(opened))
+    // Every split is up: from here nothing this call opened is closed again, so a
+    // failure can never leave the window without the panes it had. What goes
+    // wrong now is a warning. The panes opened again replace their old ones.
+    let mut warnings = Vec::new();
+    for old in &replaced {
+        if let Err(e) = tmux.kill(old) {
+            warnings.push(format!("could not close the old pane {old}: {e:#}"));
+        }
+    }
+    // A full-height or full-width split takes its room from every pane across the
+    // window, the layout's own included: set each back to its size.
+    for (p, id) in layout.panes.iter().zip(&ids) {
+        if let Some(id) = id {
+            let at = Split {
+                side: p.side,
+                size: p.size(),
+                detached: true,
+            };
+            if let Err(e) = tmux.resize(id, at) {
+                warnings.push(format!("could not size {} ({id}): {e:#}", p.surface.name()));
+            }
+        }
+    }
+    Ok(Applied::Opened {
+        ids: opened,
+        warnings,
+    })
 }
 
 /// Close the panes a layout opened in `window`: `name`'s, or every layout's.
@@ -400,6 +427,8 @@ mod tests {
         panes: RefCell<Vec<Marked>>,
         calls: RefCell<Vec<String>>,
         fail_open: Option<usize>,
+        fail_kill: Option<&'static str>,
+        fail_resize: bool,
         size: Option<(u16, u16)>,
         next: RefCell<usize>,
     }
@@ -418,6 +447,8 @@ mod tests {
                 ),
                 calls: RefCell::new(Vec::new()),
                 fail_open: None,
+                fail_kill: None,
+                fail_resize: false,
                 size: Some((180, 48)),
                 next: RefCell::new(10),
             }
@@ -465,11 +496,17 @@ mod tests {
 
         fn resize(&self, pane: &str, _: Split) -> Result<()> {
             self.calls.borrow_mut().push(format!("resize {pane}"));
+            if self.fail_resize {
+                anyhow::bail!("resize-pane: no such pane");
+            }
             Ok(())
         }
 
         fn kill(&self, pane: &str) -> Result<()> {
             self.calls.borrow_mut().push(format!("kill {pane}"));
+            if self.fail_kill == Some(pane) {
+                anyhow::bail!("kill-pane: can't find pane {pane}");
+            }
             self.panes.borrow_mut().retain(|m| m.id != pane);
             Ok(())
         }
@@ -503,7 +540,10 @@ mod tests {
         let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
         assert_eq!(
             done,
-            Applied::Opened(vec!["%10".to_owned(), "%11".to_owned()])
+            Applied::Opened {
+                ids: vec!["%10".to_owned(), "%11".to_owned()],
+                warnings: Vec::new(),
+            }
         );
         let calls = f.calls.borrow();
         assert_eq!(&calls[..3], ["open dev/nav", "open dev/status", "kill %3"]);
@@ -530,6 +570,35 @@ mod tests {
     }
 
     #[test]
+    fn past_the_splits_a_failure_is_a_warning_and_the_new_bar_stays() {
+        // The nav comes back and the bar opens again after it; then the old bar
+        // will not close and no pane can be sized.
+        let mut f = FakePanes::with(&[("%2", "dev/context"), ("%3", "dev/status")]);
+        f.fail_kill = Some("%3");
+        f.fail_resize = true;
+        let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        let Applied::Opened { ids, warnings } = done else {
+            panic!("refused");
+        };
+        assert_eq!(ids, ["%10", "%11"]);
+        assert_eq!(warnings.len(), 4, "one kill and three sizes: {warnings:?}");
+        assert!(
+            warnings[0].contains("could not close the old pane %3"),
+            "{warnings:?}"
+        );
+        // Nothing this call opened was closed: the new nav and bar are there.
+        let marks = f.marks();
+        assert!(marks.contains(&"%10 dev/nav".to_owned()), "{marks:?}");
+        assert!(marks.contains(&"%11 dev/status".to_owned()), "{marks:?}");
+        assert!(
+            !f.calls
+                .borrow()
+                .iter()
+                .any(|c| c == "kill %10" || c == "kill %11")
+        );
+    }
+
+    #[test]
     fn a_window_size_tmux_did_not_give_is_an_error_not_a_skipped_check() {
         let mut f = FakePanes::with(&[]);
         f.size = None;
@@ -546,7 +615,10 @@ mod tests {
         ]);
         assert_eq!(
             apply(&f, "@1", "dev", &dev(), argv).expect("applies"),
-            Applied::Opened(Vec::new())
+            Applied::Opened {
+                ids: Vec::new(),
+                warnings: Vec::new(),
+            }
         );
         assert!(f.calls.borrow().is_empty());
     }
