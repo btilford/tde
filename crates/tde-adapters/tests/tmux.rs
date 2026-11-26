@@ -733,9 +733,20 @@ fn two_sesh_sessions_on_one_directory_each_start_their_own_session_and_command()
             "{err}"
         );
     }
-    let sessions = server.tmux(&["list-sessions", "-F", "#{session_name}"]);
+    // Both sessions start in the shared directory: the markers are absolute paths,
+    // so they alone would not catch a session started somewhere else.
+    let sessions = server.tmux(&["list-sessions", "-F", "#{session_name}\t#{session_path}"]);
+    let shared = dir.canonicalize().expect("dir");
     for name in ["notes", "reviews"] {
-        assert!(sessions.lines().any(|l| l == name), "{name}: {sessions}");
+        let path = sessions
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{name}\t")))
+            .unwrap_or_else(|| panic!("{name}: {sessions}"));
+        assert_eq!(
+            Path::new(path).canonicalize().expect("session path"),
+            shared,
+            "{name} starts in the shared directory"
+        );
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let ran = |n: &str| std::fs::read_to_string(marker(n)).unwrap_or_default();

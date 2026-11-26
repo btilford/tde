@@ -3814,15 +3814,26 @@ fn snapshot_shows_every_sesh_session_on_a_shared_directory_under_its_own_name() 
     let projects: Vec<&str> = out.lines().filter(|l| l.starts_with("project ")).collect();
     assert_eq!(projects.len(), 3, "{out}");
     // The config entry keeps the directory's id; each sesh name is its own project.
+    // Ids are matched as whole tokens, so the bare directory id does not also match
+    // `<dir>#notes`.
+    let host = projects
+        .iter()
+        .find_map(|l| {
+            l.split_whitespace()
+                .find_map(|t| t.strip_prefix("project:"))
+                .and_then(|t| t.split_once(':'))
+                .map(|(h, _)| h.to_owned())
+        })
+        .expect("a local project id");
     for (name, id) in [
-        ("journal", format!(":{notes}")),
-        ("notes", format!(":{notes}#notes")),
-        ("reviews", format!(":{notes}#reviews")),
+        ("journal", format!("project:{host}:{notes}")),
+        ("notes", format!("project:{host}:{notes}#notes")),
+        ("reviews", format!("project:{host}:{notes}#reviews")),
     ] {
         assert!(
             projects
                 .iter()
-                .any(|l| l.contains(&format!(" {name} ")) && l.contains(&id)),
+                .any(|l| l.contains(&format!(" {name} ")) && l.split_whitespace().any(|t| t == id)),
             "{name} ({id}) missing:\n{out}"
         );
     }

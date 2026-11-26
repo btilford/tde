@@ -151,7 +151,12 @@ fn work_item_session_puts_untracked_sessions_last() {
 #[test]
 fn repo_worktree_lists_each_checkout_under_its_repo() {
     let v = apply("repo-worktree", &personal());
-    assert_eq!(labels(&v.sections), ["api", "dotfiles"]);
+    // notes and reviews are two sessions on one directory: a section each, with the
+    // same checkout.
+    assert_eq!(labels(&v.sections), ["api", "dotfiles", "notes", "reviews"]);
+    for name in ["notes", "reviews"] {
+        assert_eq!(section(&v.sections, name).rows.len(), 1, "{name}");
+    }
     let api = section(&v.sections, "api");
     assert_eq!(api.rows.len(), 4, "one worktree per host");
     assert!(api.rows.iter().all(|r| r.kind == EntityKind::Worktree));

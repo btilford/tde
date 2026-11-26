@@ -31,6 +31,14 @@ that name, with that entry's command.
 - A config entry and a sesh session with **different** names on one directory both
   show. The config entry is first, so it keeps the directory's ids.
 
+**The order of the names decides which one owns the directory's ids.** "First" means
+the order of `entries`, then the order of the `[[session]]` blocks in `sesh.toml`. Swap
+two sessions on one directory, or add a config entry for a directory sesh already
+names, and the ids move to the other name. Bookmarks match their target by id first,
+and frecency and zoxide's score are kept by id, so all three then follow the ids to the
+name that is now first. To avoid it, keep the order of names on a shared directory
+stable. If you do reorder them, bookmark the rows again.
+
 ```yaml
 projects:
   roots: [~/src, ~/work]

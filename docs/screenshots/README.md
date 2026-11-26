@@ -942,6 +942,16 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![portal-preview-hidden at 80 columns](portal-preview-hidden-80.png)
 
+## portal-preview-shared-path
+
+**120 columns**
+
+![portal-preview-shared-path at 120 columns](portal-preview-shared-path-120.png)
+
+**80 columns**
+
+![portal-preview-shared-path at 80 columns](portal-preview-shared-path-80.png)
+
 ## status-line
 
 **120 columns**

@@ -773,7 +773,7 @@ mod tests {
             .with_dir("/path/to/notes", &["a.md"])
             .with_file(
                 "/path/to/sesh.toml",
-                "[[session]]\nname = \"Notes\"\npath = \"/path/to/notes\"\nstartup_command = \"ls\"\n[[session]]\nname = \"PRs\"\npath = \"/path/to/notes/\"\nstartup_command = \"gh dash\"\n[[session]]\nname = \"PRs\"\npath = \"/path/to/notes\"\nstartup_command = \"not me\"\n",
+                "[[session]]\nname = \"notes\"\npath = \"/path/to/notes\"\nstartup_command = \"ls\"\n[[session]]\nname = \"reviews\"\npath = \"/path/to/notes/\"\nstartup_command = \"echo reviews\"\n[[session]]\nname = \"reviews\"\npath = \"/path/to/notes\"\nstartup_command = \"not me\"\n",
             )
             .with(
                 "zoxide query --list --score",
@@ -786,30 +786,30 @@ mod tests {
         assert_eq!(project_count(&d), 2, "{:?}", d.items);
         let host = HostId::new(HOST);
         // The first keeps the ids a directory named once has.
-        let notes = project(&d, "Notes").id.clone();
+        let notes = project(&d, "notes").id.clone();
         assert_eq!(notes.as_str(), "project:host-a:/path/to/notes");
         assert_eq!(
             worktree_id(&d, &notes),
             &ItemId::on_host(EntityKind::Worktree, &host, "/path/to/notes")
         );
-        let prs = project(&d, "PRs").id.clone();
-        assert_eq!(prs.as_str(), "project:host-a:/path/to/notes#PRs");
+        let reviews = project(&d, "reviews").id.clone();
+        assert_eq!(reviews.as_str(), "project:host-a:/path/to/notes#reviews");
         assert_eq!(
-            worktree_id(&d, &prs).as_str(),
-            "worktree:host-a:/path/to/notes#PRs"
+            worktree_id(&d, &reviews).as_str(),
+            "worktree:host-a:/path/to/notes#reviews"
         );
         assert_eq!(
-            worktree_path(&d, &prs),
+            worktree_path(&d, &reviews),
             "/path/to/notes",
             "the real directory"
         );
         let startup =
             |name: &str| d.startups[&(name.to_owned(), "/path/to/notes".to_owned())].clone();
-        assert_eq!(startup("Notes"), "ls");
+        assert_eq!(startup("notes"), "ls");
         assert_eq!(
-            startup("PRs"),
-            "gh dash",
-            "the first PRs wins over the repeat"
+            startup("reviews"),
+            "echo reviews",
+            "the first reviews wins over the repeat"
         );
         assert_eq!(d.startups.len(), 2);
         // zoxide's score folds into the first name only.
