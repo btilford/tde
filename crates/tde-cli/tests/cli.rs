@@ -88,7 +88,7 @@ fn version_prints_the_lowercase_name() {
 fn every_planned_subcommand_exists() {
     for cmd in [
         "portal", "p", "hook", "setup", "shell", "host", "bookmark", "keys", "theme", "snapshot",
-        "config", "context", "nav", "new", "cd",
+        "config", "context", "nav", "new", "cd", "status",
     ] {
         let o = tde(&[cmd, "--help"]);
         assert!(o.status.success(), "{cmd}: {}", stderr(&o));
@@ -5438,4 +5438,241 @@ fn setup_claude_adds_a_payload_free_tool_heartbeat_and_status_names_a_missing_on
     assert!(o.status.success(), "{}", stderr(&o));
     let o = tde(&["setup", "claude", "--home", h, "--status"]);
     assert!(o.status.success(), "{}", stdout(&o));
+}
+
+/// `tde status --line --fake` at `w` columns, with a config that does not exist (the
+/// defaults), piped.
+fn status_line(w: &str, extra: &[&str]) -> String {
+    let dir = scratch(&format!("status-{w}-{}", extra.len()));
+    let p = dir.join("config.yaml");
+    let p = p.to_str().expect("utf-8");
+    let mut args = vec!["--config", p, "status", "--line", "--fake", "--width", w];
+    args.extend_from_slice(extra);
+    let o = tde(&args);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert_eq!(out.lines().count(), 1, "one line: {out:?}");
+    assert!(!out.contains('\x1b'), "no color when piped: {out:?}");
+    out.trim_end_matches('\n').to_owned()
+}
+
+#[test]
+fn status_line_drops_segments_as_the_width_shrinks() {
+    use unicode_width::UnicodeWidthStr as _;
+    let at = |w: &str| status_line(w, &[]);
+    let wide = at("160");
+    for part in [
+        "Move v1 handlers to v2 routes",
+        "MR !42",
+        "stack 2/3",
+        "stage",
+        "health",
+        "62%",
+    ] {
+        assert!(wide.contains(part), "{part}: {wide}");
+    }
+    // Labels shorten inside each drop level; env links give way to the whole title.
+    let l130 = at("130");
+    assert!(
+        l130.contains("!42") && !l130.contains("MR !42") && l130.contains("stage"),
+        "{l130}"
+    );
+    let l120 = at("120");
+    assert!(
+        l120.contains("Move v1 handlers to v2 routes")
+            && l120.contains("MR !42")
+            && !l120.contains("stage"),
+        "{l120}"
+    );
+    let l80 = at("80");
+    assert!(
+        !l80.contains("stage")
+            && !l80.contains("health")
+            && l80.contains("2/3")
+            && l80.contains('█'),
+        "{l80}"
+    );
+    let l50 = at("50");
+    assert!(
+        !l50.contains("2/3") && !l50.contains('█') && l50.contains("62%"),
+        "{l50}"
+    );
+    for (w, l) in [
+        (160, &wide),
+        (130, &l130),
+        (120, &l120),
+        (80, &l80),
+        (50, &l50),
+        (30, &at("30")),
+        (16, &at("16")),
+    ] {
+        assert!(l.ends_with("? 2 need you  "), "{l}");
+        assert_eq!(l.width(), w, "{l}");
+    }
+    assert_eq!(at("5000").width(), 1000, "clamped");
+}
+
+/// Decision 45: `tde status --line` run inside tmux reads it and never sets
+/// anything. `tmux` here is a script first on PATH that logs its argv and answers
+/// from a fixture: one session, one window, and pane `%2` focused (the bar's own is
+/// `%1`), so the focused path runs too: the sidebar's lookup, then git-spice for
+/// the pane's directory. No tmux server is reached, the default socket least of all.
+#[cfg(unix)]
+#[test]
+fn status_never_sets_the_multiplexer_status_line() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Some(real_git) = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    else {
+        assert!(
+            std::env::var_os("TDE_REQUIRE_GIT").is_none(),
+            "TDE_REQUIRE_GIT is set but git is not installed"
+        );
+        eprintln!("skipping: git is not installed");
+        return;
+    };
+    let dir = scratch("status-tmux-argv");
+    let fake = dir.join("bin");
+    let work = dir.join("work");
+    fs::create_dir_all(&fake).expect("bin");
+    fs::create_dir_all(&work).expect("work");
+    let log = dir.join("argv.log");
+    let git_log = dir.join("git.log");
+    let write = |name: &str, body: String| {
+        let script = fake.join(name);
+        fs::write(&script, body).expect("script");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+    };
+    write(
+        "tmux",
+        format!(
+            "#!/bin/sh\n\
+             for a in \"$@\"; do printf '%s\\n' \"$a\" >> '{log}'; done\n\
+             echo -- >> '{log}'\n\
+             case \"$1 $2\" in\n\
+             \"list-sessions -F\") echo '$1|~|1|~|1700000000|~|work';;\n\
+             \"list-windows -a\") echo '@1|~|1|~|$1|~|main';;\n\
+             \"list-panes -a\") echo '%2|~|@1|~|zsh|~|{work}';;\n\
+             \"list-panes -s\") echo '1|~|1|~|%2';;\n\
+             \"display-message -p\") echo 'work';;\n\
+             esac\n",
+            log = log.display(),
+            work = work.display(),
+        ),
+    );
+    write(
+        "git",
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{real_git}' \"$@\"\n",
+            git_log.display()
+        ),
+    );
+    let path = format!(
+        "{}:{}",
+        fake.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let p = dir.join("config.yaml");
+    let o = bin()
+        .env_remove("TDE_CONFIG")
+        .args([
+            "--config",
+            p.to_str().expect("utf-8"),
+            "status",
+            "--line",
+            "--width",
+            "60",
+        ])
+        .env("TMUX", format!("{},1,0", dir.join("sock").display()))
+        .env("TMUX_PANE", "%1")
+        .env("TDE_STATE_DIR", dir.join("state"))
+        // git must not walk up into the repo this test runs in.
+        .env("GIT_CEILING_DIRECTORIES", &dir)
+        .env("PATH", path)
+        .output()
+        .expect("run tde");
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("? 0 need you"), "{}", stdout(&o));
+    let log = fs::read_to_string(&log).expect("tde ran tmux at least once");
+    let calls: Vec<Vec<&str>> = log
+        .split("--\n")
+        .filter(|c| !c.is_empty())
+        .map(|c| c.lines().collect())
+        .collect();
+    assert!(
+        calls.iter().any(|c| c.starts_with(&["list-panes", "-s"])),
+        "focus was read: {calls:?}"
+    );
+    for argv in &calls {
+        for a in argv {
+            assert!(
+                !(*a == "set"
+                    || a.starts_with("set-")
+                    || a.starts_with("setw")
+                    || a.contains("status")),
+                "tmux called with {argv:?}"
+            );
+        }
+    }
+    // The focused path ran: the pane's directory went to the git-spice lookup.
+    let git = fs::read_to_string(&git_log).unwrap_or_default();
+    let want = format!("-C {} --no-optional-locks rev-parse", work.display());
+    assert!(
+        git.lines()
+            .any(|l| l.starts_with(&want) && l.contains("refs/spice/data")),
+        "no git-spice lookup for the focused pane: {git}"
+    );
+}
+
+#[test]
+fn status_needs_line_or_json() {
+    let o = tde(&["status"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("--line"), "{}", stderr(&o));
+}
+
+#[test]
+fn status_json_has_every_fake_segment() {
+    let dir = scratch("status-json");
+    let p = dir.join("config.yaml");
+    let o = tde(&[
+        "--config",
+        p.to_str().expect("utf-8"),
+        "status",
+        "--json",
+        "--fake",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("json");
+    assert_eq!(v["need_you"], 2);
+    assert_eq!(v["stack"]["at"], 2);
+    assert_eq!(v["code"]["id"], "!42");
+    assert_eq!(v["quota"]["percent"], 62);
+    assert_eq!(v["health"]["ok"], true);
+}
+
+#[test]
+fn status_with_nothing_focused_prints_only_the_count() {
+    let dir = scratch("status-live");
+    let p = dir.join("config.yaml");
+    let state = dir.join("state");
+    let o = bin()
+        .args([
+            "--config",
+            p.to_str().expect("utf-8"),
+            "status",
+            "--line",
+            "--width",
+            "40",
+        ])
+        .env_remove("TDE_CONFIG")
+        .env("TDE_STATE_DIR", &state)
+        .output()
+        .expect("run tde");
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), format!("{}? 0 need you \n", " ".repeat(27)));
 }

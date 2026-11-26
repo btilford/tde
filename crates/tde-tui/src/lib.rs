@@ -43,6 +43,7 @@ pub mod preview;
 pub mod rank;
 pub mod renderer;
 pub mod run;
+pub mod status_bar;
 pub mod view;
 pub mod worker;
 

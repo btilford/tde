@@ -15,6 +15,7 @@ mod new;
 mod project;
 mod setup;
 mod shell;
+mod status;
 mod ticket;
 mod worktree;
 mod worktree_new;
@@ -102,6 +103,9 @@ enum Command {
     /// Open the context sidebar: the ticket, checks, plan, links and agents of
     /// the focused pane. Runs in a 42-column pane (`--full` at 50).
     Context(context::ContextArgs),
+    /// Print the status bar: one line with the focused work item, its MR and stack,
+    /// and how many things need you. Never sets the tmux or Rex status line.
+    Status(status::StatusArgs),
     /// Saved agent conversations (claude, pi, opencode, Hermes): list, show,
     /// resume in a new pane, and the metadata cache.
     #[command(subcommand)]
@@ -569,6 +573,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Worktree(ref cmd) => worktree::run(cmd, &config_path()?),
         Command::Context(ref args) => context::run(&config_path()?, args),
+        Command::Status(ref args) => status::run(&config_path()?, args),
         Command::Nav(ref args) => nav::run(&config_path()?, args),
         Command::Date(ref args) => date::run(&config_path()?, args),
         Command::Conversation(ref cmd) => conversation::run(cmd, &config_path()?),

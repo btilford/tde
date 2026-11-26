@@ -9,7 +9,9 @@ adapters come next.
 ![tde portal demo](docs/demo.gif)
 
 The context sidebar (`tde context`) follows the focused pane and shows its ticket,
-checks, plan, links and agents: [docs/context.md](docs/context.md).
+checks, plan, links and agents: [docs/context.md](docs/context.md). The status bar
+(`tde status --line`) puts the work item, its MR and stack, and how many things need
+you on one line: [docs/status.md](docs/status.md).
 
 More: [screenshots of every surface](docs/screenshots/README.md) ·
 [how they are made](docs/media.md) · [config](docs/config.md) ·

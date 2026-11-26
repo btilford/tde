@@ -706,10 +706,20 @@ impl Ticket {
                     LinkKind::Doc => RefGroup::Notes,
                     LinkKind::Url => RefGroup::Elsewhere,
                 };
-                match &l.label {
-                    Some(label) => Reference::new(group, label.clone()).detail(l.url.as_str()),
-                    None => Reference::new(group, l.url.as_str()),
-                }
+                // An MR or PR is named by its kind and number (`MR !36`), so the
+                // sidebar's label and the status bar's segment are the same
+                // whether or not the source gave a label.
+                let short = matches!(l.kind, LinkKind::Mr | LinkKind::Pr)
+                    .then(|| change_label(l.url.as_str()))
+                    .flatten();
+                let given = l.label.as_deref().map(str::trim).filter(|g| !g.is_empty());
+                let label = match (short, given) {
+                    (Some(short), Some(g)) => change_with(&short, g),
+                    (Some(short), None) => short,
+                    (None, Some(g)) => g.to_owned(),
+                    (None, None) => return Reference::new(group, l.url.as_str()),
+                };
+                Reference::new(group, label).detail(l.url.as_str())
             })
             .collect();
         WorkItem {
@@ -727,6 +737,49 @@ impl Ticket {
             ..WorkItem::default()
         }
     }
+}
+
+/// `short` (`MR !36`) followed by what `label` says beyond it: `label`'s own kind
+/// word (`MR`, `mr`) and the id (`!36`, any case) are dropped from it, so a label
+/// that already names the change is not named twice. `MR !36 routes` from `routes`,
+/// `mr !36` and `!36` are both `MR !36`. A label that leads with another change's id
+/// (`MR !7 …` on `…/merge_requests/36`) is kept as given.
+fn change_with(short: &str, label: &str) -> String {
+    let (kind, id) = short.split_once(' ').unwrap_or((short, ""));
+    let mut words: Vec<&str> = label.split_whitespace().collect();
+    if words.first().is_some_and(|w| w.eq_ignore_ascii_case(kind)) {
+        if words
+            .get(1)
+            .is_some_and(|w| w.starts_with(['!', '#']) && !w.eq_ignore_ascii_case(id))
+        {
+            return label.to_owned();
+        }
+        words.remove(0);
+    }
+    words.retain(|w| !w.eq_ignore_ascii_case(id));
+    if words.is_empty() {
+        short.to_owned()
+    } else {
+        format!("{short} {}", words.join(" "))
+    }
+}
+
+/// `MR !36` for a GitLab merge request URL (`…/merge_requests/36`), `PR #12` for a
+/// GitHub pull request (`…/pull/12`); `None` for any other URL.
+pub fn change_label(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
+    parts.windows(2).rev().find_map(|w| {
+        let n = w[1];
+        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        match w[0] {
+            "merge_requests" => Some(format!("MR !{n}")),
+            "pull" | "pulls" => Some(format!("PR #{n}")),
+            _ => None,
+        }
+    })
 }
 
 // ── Config ─────────────────────────────────────────────────────────────────────

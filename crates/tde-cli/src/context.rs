@@ -101,7 +101,7 @@ pub fn fake_todo_events() -> Vec<Event> {
 }
 
 /// The mockup's focused pane: the agent in `api-refactor`, as on SurfWorkspace.
-fn fake_focus() -> ItemId {
+pub(crate) fn fake_focus() -> ItemId {
     ItemId::on_host(EntityKind::Pane, &HostId::new("host-b"), FAKE_TODO_PANE)
 }
 

@@ -300,6 +300,7 @@ pub struct Sidebar {
     full: bool,
     following: Option<String>,
     place: Place,
+    locus: Locus,
     work: Option<WorkItem>,
     agent_checks: Vec<Check>,
     agents: Vec<AgentRow>,
@@ -321,6 +322,7 @@ impl Sidebar {
             full: false,
             following: None,
             place: Place::default(),
+            locus: Locus::default(),
             work: None,
             agent_checks: Vec::new(),
             agents: Vec::new(),
@@ -428,6 +430,7 @@ impl Sidebar {
             },
         };
         self.work = source.locate(&anchors, &locus);
+        self.locus = locus;
         let sessions = match self.work.as_ref().and_then(|w| w.item.as_ref()) {
             Some(w) => self
                 .graph
@@ -483,6 +486,12 @@ impl Sidebar {
     /// Where focus is.
     pub const fn place(&self) -> &Place {
         &self.place
+    }
+
+    /// Where the shown pane is: its worktree and branch, what the work item was
+    /// located by. The status bar reads the stack position from it.
+    pub const fn locus(&self) -> &Locus {
+        &self.locus
     }
 
     /// The work item shown, if any.

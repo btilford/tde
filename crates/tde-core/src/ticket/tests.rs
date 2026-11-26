@@ -890,3 +890,67 @@ fn config_validation_skips_hidden_entries() {
     );
     assert!(bad.is_err());
 }
+
+#[test]
+fn an_mr_or_pr_link_is_named_by_its_kind_and_number() {
+    let t = read(
+        r#"{"links": [
+            {"url": "https://gitlab.example.com/g/api/-/merge_requests/36", "kind": "mr"},
+            {"url": "https://github.com/o/api/pull/12/files", "kind": "pr", "label": "routes"},
+            {"url": "https://gitlab.example.com/g/api/-/merge_requests/7", "kind": "mr", "label": "MR !7 keep"},
+            {"url": "https://example.com/review/9", "kind": "mr"},
+            {"url": "https://gitlab.example.com/g/api/-/merge_requests/40", "kind": "url"}
+        ]}"#,
+    )
+    .expect("valid");
+    let w = t.to_work_item();
+    let labels: Vec<_> = w.links.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "MR !36",
+            "PR #12 routes",
+            "MR !7 keep",
+            "https://example.com/review/9",
+            "https://gitlab.example.com/g/api/-/merge_requests/40",
+        ]
+    );
+    assert_eq!(
+        w.links[0].detail.as_deref(),
+        Some("https://gitlab.example.com/g/api/-/merge_requests/36")
+    );
+}
+
+#[test]
+fn an_mr_label_that_already_names_the_change_is_not_named_twice() {
+    let mr = "https://gitlab.example.com/g/api/-/merge_requests/36";
+    let label_of = |label: &str| {
+        let json = format!(r#"{{"links": [{{"url": "{mr}", "kind": "mr", "label": {label}}}]}}"#);
+        read(&json).expect("valid").to_work_item().links[0]
+            .label
+            .clone()
+    };
+    assert_eq!(label_of(r#""""#), "MR !36");
+    assert_eq!(label_of(r#""   ""#), "MR !36");
+    assert_eq!(label_of(r#""mr !36""#), "MR !36");
+    assert_eq!(label_of(r#""!36""#), "MR !36");
+    assert_eq!(label_of(r#""MR !36 routes""#), "MR !36 routes");
+    assert_eq!(label_of(r#""fix !36 now""#), "MR !36 fix now");
+    assert_eq!(label_of(r#""routes""#), "MR !36 routes");
+    // Another change's id leads: kept as the source wrote it.
+    assert_eq!(label_of(r#""MR !7 keep""#), "MR !7 keep");
+}
+
+#[test]
+fn change_labels_come_from_the_url_path_only() {
+    assert_eq!(
+        change_label("https://gitlab.example.com/a/b/-/merge_requests/36?tab=diffs#x"),
+        Some("MR !36".to_owned())
+    );
+    assert_eq!(
+        change_label("https://github.com/o/r/pulls/3/"),
+        Some("PR #3".to_owned())
+    );
+    assert_eq!(change_label("https://github.com/o/r/pull/abc"), None);
+    assert_eq!(change_label("https://example.com/"), None);
+}

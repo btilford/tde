@@ -1976,6 +1976,7 @@ dependencies = [
  "tde-proto",
  "tde-store",
  "tde-tui",
+ "unicode-width",
 ]
 
 [[package]]
