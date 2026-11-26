@@ -73,8 +73,12 @@ const TMUX: &str = r#"# tde (tmux): focusing a pane marks its agent's finished r
 # portal, once the portal records that).
 #   tde shell init tmux > ~/.config/tmux/tde.conf
 #   then, in your tmux.conf:  source-file -q ~/.config/tmux/tde.conf
+# The hook sits at a fixed index of the pane-focus-in array rather than being
+# appended (-a), so re-sourcing this file replaces it instead of adding a copy.
+# 77 is far above the low indexes other tools take by appending, and anything
+# appended later lands after it, so their hooks are never overwritten.
 set -g focus-events on
-set-hook -ga pane-focus-in 'run-shell -b "TMUX_PANE=#{pane_id} tde hook tmux viewed </dev/null >/dev/null 2>&1"'
+set-hook -g 'pane-focus-in[77]' 'run-shell -b "TMUX_PANE=#{pane_id} tde hook tmux viewed </dev/null >/dev/null 2>&1"'
 "#;
 
 /// `tde cd` as a real `cd`, for zsh and bash.

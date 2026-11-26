@@ -979,8 +979,12 @@ fn tmux_init_marks_the_focused_pane_viewed() {
     assert!(o.status.success());
     let s = stdout(&o);
     assert!(
-        s.contains("pane-focus-in") && s.contains("tde hook tmux viewed"),
+        s.contains("set-hook -g 'pane-focus-in[77]' ") && s.contains("tde hook tmux viewed"),
         "{s}"
+    );
+    assert!(
+        !s.contains("-ga"),
+        "an appending hook duplicates on reload: {s}"
     );
 
     // The event it sends marks a done agent in that pane, and only that one.
@@ -1897,6 +1901,73 @@ impl Drop for PrivateTmux {
             .status();
         let _ = fs::remove_file(&self.path);
     }
+}
+
+/// Re-sourcing `tmux.conf` (`prefix r`) must not stack copies of what tde prints:
+/// one focus hook however often the file is read, and another tool's
+/// `pane-focus-in` hook left alone.
+#[cfg(unix)]
+#[test]
+fn tmux_output_is_idempotent_when_sourced_again() {
+    let dir = scratch("tmux-resource");
+    let init = dir.join("init.conf");
+    let o = tde(&["shell", "init", "tmux"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    fs::write(&init, stdout(&o)).expect("write");
+    let keys = dir.join("keys.conf");
+    let o = tde_with(&dir.join("config.yaml"), &["keys", "export", "tmux"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    fs::write(&keys, stdout(&o)).expect("write");
+    let (init, keys) = (init.to_str().expect("utf-8"), keys.to_str().expect("utf-8"));
+
+    let Some(t) = PrivateTmux::start("resource", "sleep 30") else {
+        return;
+    };
+    let hooks = |t: &PrivateTmux| t.tmux(&["show-hooks", "-g", "pane-focus-in"]);
+    let state = |t: &PrivateTmux| {
+        [
+            hooks(t),
+            t.tmux(&["show-options", "-g"]),
+            t.tmux(&["list-keys"]),
+        ]
+        .join("\n")
+    };
+    let tde_hooks = |h: &str| {
+        h.lines()
+            .filter(|l| l.contains("tde hook tmux viewed"))
+            .count()
+    };
+
+    // Another tool's hook, set before tde's file is first read.
+    t.tmux(&[
+        "set-hook",
+        "-ga",
+        "pane-focus-in",
+        "run-shell 'true other-before'",
+    ]);
+    t.tmux(&["source-file", init]);
+    t.tmux(&["source-file", keys]);
+    let once = state(&t);
+    assert_eq!(tde_hooks(&hooks(&t)), 1, "{}", hooks(&t));
+
+    t.tmux(&["source-file", init]);
+    t.tmux(&["source-file", keys]);
+    assert_eq!(state(&t), once, "a second source changed the server");
+
+    // Another tool appending after tde's hook, then a third reload.
+    t.tmux(&[
+        "set-hook",
+        "-ga",
+        "pane-focus-in",
+        "run-shell 'true other-after'",
+    ]);
+    t.tmux(&["source-file", init]);
+    let h = hooks(&t);
+    assert_eq!(tde_hooks(&h), 1, "{h}");
+    assert!(
+        h.contains("other-before") && h.contains("other-after"),
+        "another tool's hook was lost: {h}"
+    );
 }
 
 /// `tde context` in a pane of a scratch home: TMUX comes from the private server.
