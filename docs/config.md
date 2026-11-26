@@ -649,8 +649,9 @@ through `worktree.path` and `worktree.branch` for every id.
 
 tde has no built-in tracker. A ticket source is a command that prints one ticket as
 JSON; any tracker plugs in through one. The format is published as JSON Schema by
-`tde ticket schema`, and a reference source that reads markdown notes is in
-[`examples/ticket-sources/`](../examples/ticket-sources/README.md).
+`tde ticket schema`. [`examples/ticket-sources/`](../examples/ticket-sources/README.md)
+has ready sources for a folder of markdown notes, an Obsidian or Operon vault or an
+LLM wiki (`vault-ticket`), Shortcut (`shortcut-ticket`) and Jira (`jira-ticket`).
 
 ```yaml
 tickets:

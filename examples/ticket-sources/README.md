@@ -82,8 +82,86 @@ in the Ticket tab, a **tab** is one more tab in the sidebar:
 
 See [the config reference](../../docs/config.md#layout-cards-and-tabs).
 
+## More sources
+
+Three more sources sit beside `md-ticket`. Each takes the id as its last argument
+and prints the same format. Copy the one you need somewhere of your own.
+
+### `vault-ticket`: Obsidian, Operon, an LLM wiki, any markdown vault
+
+```yaml
+tickets:
+  sources:
+    - name: vault
+      command: ~/bin/vault-ticket
+      args: [/path/to/vault]
+  # Branches named after a story's slug (`garden-shed`, `feat/garden-shed`).
+  id_patterns: ['^(?:[a-z]+/)?(?P<id>[a-z0-9]+(?:-[a-z0-9]+)+)$']
+```
+
+It finds the note for an id anywhere in the vault: a frontmatter `id:` (also
+`story-<id>`, `task-<id>` and the other ticket kinds), then Operon's `operonId:`, then
+a file named `<id>.md`. A note outside `Archive/` wins, and dot directories
+(`.obsidian`, `.git`) are skipped. It reads:
+
+- the title, status (without Operon's `Project.` pipeline prefix), type, priority
+  and assignee (`assignee:` or `assigned_to:`);
+- the description, acceptance criteria (an `## Acceptance` section, or every
+  checkbox, for Operon subtasks) and an `## Activity Log`;
+- `mr:` and `url:` links, and `[[wiki links]]` in `epic:`, `depends_on:`,
+  `sources:` and the other relationship keys;
+- points, estimate, area, due, updated and tags.
+
+The script's header lists every key. `vault/` holds invented fixtures:
+
+```console
+$ examples/ticket-sources/vault-ticket examples/ticket-sources/vault garden-shed
+{"id": "garden-shed", "title": "Build the garden shed", "status": "in-progress", ...}
+```
+
+POSIX `sh`, `find`, `grep` and `awk`; nothing to install.
+
+### `shortcut-ticket`: Shortcut stories
+
+```yaml
+tickets:
+  sources:
+    - name: shortcut
+      command: ~/bin/shortcut-ticket
+  id_patterns: ['sc-(?P<id>\d+)']     # Shortcut names branches <user>/sc-123/title
+```
+
+It runs `short story <n> -q -f '%j'` from
+[shortcut-cli](https://github.com/shortcut-cli/shortcut-cli) and maps the story:
+the workflow state, owners, tasks as acceptance criteria, comments, pull and merge
+requests, the epic as parent, and story links as blocks, blocked by and related.
+Auth is `short`'s own (`short install` or `SHORTCUT_API_TOKEN`). It needs `jq`.
+
+### `jira-ticket`: Jira issues
+
+```yaml
+tickets:
+  sources:
+    - name: jira
+      command: ~/bin/jira-ticket
+  id_patterns: ['(?P<id>[A-Z][A-Z0-9]+-\d+)']
+```
+
+It runs `acli jira workitem view KEY --fields '*all' --json` from
+[Atlassian's CLI](https://developer.atlassian.com/cloud/acli/) and maps the issue:
+status, type, priority, assignee, the description and comments (Atlassian Document
+Format becomes plain text), the parent, subtasks, and issue links as blocks,
+blocked by and related. Auth is `acli`'s own. It needs `jq`. Atlassian does not
+document the exact shape of `--json`, so try one issue with
+`jira-ticket KEY` before you rely on it; the mapping also accepts the issue's keys
+without the REST `fields` wrapper.
+
+Neither script sees a token, and both are tested against invented fixtures in
+`fixtures/` with a stand-in for the CLI, so the tests need no account.
+
 ## Why sh and awk
 
-So the example runs anywhere tde does on Unix without installing anything. A real
+So `md-ticket` and `vault-ticket` run anywhere tde does on Unix without installing
+anything. The Shortcut and Jira sources add `jq`, since their CLIs speak nested JSON. A real
 source can be any program: a script against a tracker's API, or a query against a
 local index.

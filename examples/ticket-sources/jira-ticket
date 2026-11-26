@@ -1,0 +1,126 @@
+#!/bin/sh
+# jira-ticket: a tde ticket source for Jira issues, through Atlassian's official
+# CLI, `acli` (https://developer.atlassian.com/cloud/acli/).
+#
+#   jira-ticket KEY
+#
+# KEY is an issue key such as `DEMO-7`. Prints the issue as JSON in the format of
+# `tde ticket schema`, or exits 1 when `acli` cannot fetch it. Needs `acli` and `jq`
+# on PATH; `ACLI` and `JQ` name other binaries.
+#
+# Auth is `acli`'s own (`acli jira auth login`). This script never sees or prints a
+# token.
+#
+# It runs `acli jira workitem view KEY --fields '*all' --json`. The mapping reads the
+# Jira REST issue shape (`key`, `fields.summary`, `fields.status.name`, ...), and
+# also accepts the same keys at the top level, without `fields`. On Jira Cloud the
+# description and comment bodies are Atlassian Document Format; they become plain
+# text here. Check one issue with `jira-ticket KEY` before you rely on it: Atlassian
+# does not document the exact shape of `--json`.
+#
+# What it reads:
+#
+#   title        summary
+#   status       status.name
+#   type         issuetype.name
+#   priority     priority.name
+#   assignee     assignee.displayName
+#   description  description (text, or ADF made plain)
+#   comments     comment.comments: author.displayName, created, body
+#   links        the issue's page, built from `self` (remote links are not read)
+#   relationships
+#                parent; subtasks as children; issue links as blocks, blocked_by
+#                (a link type whose outward verb is "blocks") or related
+#   fields       due (date), labels (list), components (list)
+#
+# Jira branches usually carry the key (`feat/DEMO-7-paint`); to find it there, set
+# `tickets.id_patterns: ['(?P<id>[A-Z][A-Z0-9]+-\d+)']`.
+set -eu
+
+if [ $# -ne 1 ]; then
+  echo "usage: jira-ticket KEY" >&2
+  exit 2
+fi
+key=$1
+case $key in
+  [A-Za-z]*-[0-9]*) ;;
+  *)
+    echo "jira-ticket: not an issue key: $key" >&2
+    exit 2
+    ;;
+esac
+case $key in
+  *[!A-Za-z0-9_-]*)
+    echo "jira-ticket: not an issue key: $key" >&2
+    exit 2
+    ;;
+esac
+acli=${ACLI:-acli}
+jq=${JQ:-jq}
+for tool in "$acli" "$jq"; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "jira-ticket: $tool is not on PATH" >&2
+    exit 1
+  fi
+done
+
+if ! issue=$("$acli" jira workitem view "$key" --fields '*all' --json </dev/null); then
+  echo "jira-ticket: acli could not fetch $key" >&2
+  exit 1
+fi
+
+# shellcheck disable=SC2016 # a jq program: its $ names are jq's, not the shell's
+printf '%s\n' "$issue" | "$jq" -c --arg id "$key" '
+  def nonempty: select(. != null and . != "");
+  # Atlassian Document Format as plain text; a string stays as it is.
+  def adf:
+    if type == "string" then .
+    elif type == "array" then map(adf) | join("")
+    elif type == "object" then
+      if .type == "text" then .text // ""
+      elif .type == "hardBreak" then "\n"
+      elif .type == "mention" then .attrs.text // ""
+      else ((.content // []) | map(adf) | join(""))
+        + (if (.type // "") | test("^(paragraph|heading|listItem|codeBlock|blockquote|rule)$") then "\n" else "" end)
+      end
+    else "" end;
+  def text: adf | sub("\\n+$"; "");
+  def ref: {id: .key} + (if .fields.summary? then {title: .fields.summary} else {} end)
+    + (if .fields.status.name? then {status: .fields.status.name} else {} end);
+  def browse: if type == "string" then sub("/rest/api/[0-9]+/issue/.*$"; "/browse/\($id)") else empty end;
+  . as $raw
+  | ($raw.fields // $raw) as $f
+  | ($f.issuelinks // []) as $links
+  | {
+      id: $id,
+      title: ($f.summary // $id),
+      status: ($f.status.name? // null),
+      type: ($f.issuetype.name? // null),
+      priority: ($f.priority.name? // null),
+      assignee: ($f.assignee.displayName? // null),
+      description: ($f.description | select(. != null) | text | nonempty // null),
+      comments: [$f.comment.comments[]? | {
+        author: (.author.displayName? // "unknown"),
+        time: .created,
+        body: (.body | text)
+      }],
+      links: [$raw.self | browse | {url: ., kind: "url", label: "Jira"}],
+      relationships: (
+        {
+          parent: (($f.parent | select(. != null) | ref) // null),
+          children: [$f.subtasks[]? | ref],
+          blocks: [$links[] | select(.type.outward == "blocks" and .outwardIssue) | .outwardIssue | ref],
+          blocked_by: [$links[] | select(.type.outward == "blocks" and .inwardIssue) | .inwardIssue | ref],
+          related: [$links[] | select(.type.outward != "blocks") | (.outwardIssue // .inwardIssue) | select(. != null) | ref]
+        }
+        | with_entries(select(.value != null and .value != []))
+      ),
+      fields: (
+        [ ($f.duedate | nonempty | {name: "due", type: "date", label: "Due", value: .[0:10]}),
+          ([$f.labels[]?] | select(length > 0) | {name: "labels", type: "list", label: "Labels", value: .}),
+          ([$f.components[]?.name] | select(length > 0) | {name: "components", type: "list", label: "Components", value: .})
+        ] | to_entries | map(.value + {position: .key})
+      )
+    }
+  | with_entries(select(.value != null and .value != [] and .value != {}))
+'

@@ -2751,6 +2751,170 @@ fn the_markdown_example_is_a_working_source() {
 
 #[cfg(unix)]
 #[test]
+fn the_vault_example_reads_stories_operon_tasks_and_wiki_pages() {
+    let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+    let source = format!(
+        "    - name: vault\n      command: {root}/examples/ticket-sources/vault-ticket\n      args: [{root}/examples/ticket-sources/vault]\n"
+    );
+    let t = Tickets::new("tickets-vault", &source);
+    let show = |id: &str| {
+        let o = t.tde(&["ticket", "show", id, "--json"]);
+        assert!(o.status.success(), "{id}: {}", stderr(&o));
+        serde_json::from_str::<serde_json::Value>(&stdout(&o)).expect("JSON")
+    };
+    // The story wins over the handoff and the hidden note that share its name.
+    let v = show("garden-shed");
+    assert_eq!(v["title"], "Build the garden shed");
+    assert_eq!(v["type"], "story");
+    assert_eq!(v["status"], "in-progress", "the Operon prefix goes");
+    assert_eq!(v["assignee"], "sam");
+    assert_eq!(v["description"], "Frame, roof and door, on the slab.");
+    assert_eq!(v["acceptance"][0]["done"], true);
+    assert_eq!(v["acceptance"].as_array().map(Vec::len), Some(2));
+    assert_eq!(v["activity"][0]["actor"], "sam");
+    assert_eq!(
+        v["activity"].as_array().map(Vec::len),
+        Some(1),
+        "undated lines skip"
+    );
+    assert_eq!(v["links"][0]["kind"], "mr");
+    assert_eq!(v["relationships"]["parent"]["id"], "garden");
+    assert_eq!(
+        v["relationships"]["depends_on"],
+        serde_json::json!([{"id": "garden-slab"}, {"id": "buy-timber"}]),
+        "wiki links resolve; a value that is no ticket id is skipped"
+    );
+    assert_eq!(v["fields"][0]["value"], 5);
+    assert_eq!(
+        v["fields"][3]["value"],
+        serde_json::json!(["garden", "diy"])
+    );
+    // An Operon task by its operonId, the live note over the archived one.
+    let v = show("k3x9q2a");
+    assert_eq!(v["title"], "Buy timber");
+    assert_eq!(v["status"], "todo");
+    assert_eq!(
+        v["acceptance"].as_array().map(Vec::len),
+        Some(2),
+        "subtasks"
+    );
+    assert!(
+        v.get("description").is_none(),
+        "checkboxes are not description"
+    );
+    // An LLM wiki page: its sources are related.
+    let v = show("sheds");
+    assert_eq!(v["type"], "wiki");
+    assert_eq!(v["relationships"]["related"][0]["id"], "garden-shed");
+    let o = t.tde(&["ticket", "show", "no-such-note"]);
+    assert!(
+        stderr(&o).contains("no note for no-such-note"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+/// Whether jq is installed: the Shortcut and Jira examples need it. Skips the
+/// caller without it; TDE_REQUIRE_JQ=1 (CI) makes a missing jq fail instead.
+#[cfg(unix)]
+fn have_jq() -> bool {
+    let have = Command::new("jq")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !have {
+        assert!(
+            std::env::var_os("TDE_REQUIRE_JQ").is_none(),
+            "TDE_REQUIRE_JQ is set but jq is not installed"
+        );
+        eprintln!("skipping: jq not installed");
+    }
+    have
+}
+
+/// A ticket source config that runs `script` with `var` naming a stand-in CLI that
+/// prints `fixture`, through `env`, so no network or account is needed.
+#[cfg(unix)]
+fn stand_in_source(script: &str, var: &str, fixture: &str) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+    let fake = scratch(&format!("tickets-{script}-bin")).join(format!("fake-{var}"));
+    fs::write(
+        &fake,
+        format!("#!/bin/sh\ncat '{root}/examples/ticket-sources/fixtures/{fixture}'\n"),
+    )
+    .expect("fake");
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).expect("chmod");
+    format!(
+        "    - name: {script}\n      command: env\n      args: ['{var}={}', '{root}/examples/ticket-sources/{script}']\n",
+        fake.display()
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn the_shortcut_example_maps_a_story() {
+    if !have_jq() {
+        return;
+    }
+    let source = stand_in_source("shortcut-ticket", "SHORT", "shortcut-story.json");
+    let t = Tickets::new("tickets-shortcut", &source);
+    let o = t.tde(&["ticket", "show", "sc-123", "--json"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("JSON");
+    assert_eq!(v["title"], "Paint the bikeshed");
+    assert_eq!(v["status"], "In Progress");
+    assert_eq!(v["assignee"], "Sam Example, Alex Example");
+    assert_eq!(v["acceptance"][0]["done"], true);
+    assert_eq!(
+        v["comments"].as_array().map(Vec::len),
+        Some(1),
+        "deleted ones go"
+    );
+    assert_eq!(v["comments"][0]["author"], "Sam Example");
+    assert_eq!(v["relationships"]["parent"]["id"], "epic-42");
+    assert_eq!(v["relationships"]["blocks"][0]["id"], "sc-124");
+    assert_eq!(v["relationships"]["blocked_by"][0]["id"], "sc-120");
+    assert_eq!(v["relationships"]["related"][0]["id"], "sc-99");
+    assert_eq!(v["links"][1]["kind"], "pr");
+    assert_eq!(v["fields"][1]["value"], "2026-02-01");
+    let o = t.tde(&["ticket", "show", "sc-x"]);
+    assert!(!o.status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_jira_example_maps_an_issue_with_document_format_text() {
+    if !have_jq() {
+        return;
+    }
+    let source = stand_in_source("jira-ticket", "ACLI", "jira-issue.json");
+    let t = Tickets::new("tickets-jira", &source);
+    let o = t.tde(&["ticket", "show", "DEMO-7", "--json"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("JSON");
+    assert_eq!(v["title"], "Paint the bikeshed");
+    assert_eq!(v["status"], "In Progress");
+    assert_eq!(v["priority"], "High");
+    assert_eq!(
+        v["description"],
+        "Pick a colour\nand paint it.\nThe tin is in the shed."
+    );
+    assert_eq!(v["comments"][0]["body"], "Green, please.");
+    assert_eq!(
+        v["links"][0]["url"],
+        "https://example.atlassian.net/browse/DEMO-7"
+    );
+    assert_eq!(v["relationships"]["parent"]["id"], "DEMO-1");
+    assert_eq!(v["relationships"]["children"][0]["status"], "Done");
+    assert_eq!(v["relationships"]["blocks"][0]["id"], "DEMO-9");
+    assert_eq!(v["relationships"]["blocked_by"][0]["id"], "DEMO-3");
+    assert_eq!(v["relationships"]["related"][0]["id"], "DEMO-2");
+    assert_eq!(v["fields"][2]["value"], serde_json::json!(["Outdoors"]));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_source_layout_groups_the_examples_fields_and_unknown_groups_warn() {
     let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
     let source = format!(
