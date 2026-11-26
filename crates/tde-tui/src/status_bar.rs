@@ -2,7 +2,7 @@
 //! bottom of the window, printed by `tde status --line`.
 //!
 //! ```text
-//!  ◆ Move v1 handlers to v2 routes │ MR !42 ✓ │ stack 2/3 │ ✓ health   quota ████░░░░ 62% 4h12m │ ? 2 need you
+//!  ☰ Move v1 handlers to v2 routes │ MR !42 ✓ │ stack 2/3 │ ✓ health   quota █████░░░ 62% 4h12m │  ? 2 need you
 //! ```
 //!
 //! [`Bar`] is what the line says: the focused work item, its MR and pipeline, its
@@ -11,10 +11,14 @@
 //!
 //! - Segments run from the left; quota and `? N need you` sit at the far right.
 //! - An absent segment takes no space and leaves no separator.
-//! - As the width shrinks the work item title shortens with `…` first, then segments
-//!   drop in the story's order: environment links, health, stack, then the quota bar
-//!   (its percent stays). Past those, labels shorten and the rest goes, see
-//!   [`STAGES`]. `? N need you` never drops, and stays far right.
+//! - As the width shrinks the work item title shortens with `…` first and labels
+//!   shorten (`!42 ✓`, `2/3`, a quota glyph for the word), then segments drop in the
+//!   story's order: environment links, health, stack, then the quota bar (its
+//!   percent stays). Past those the rest goes, see [`STAGES`]. `? N need you` never
+//!   drops, and stays far right.
+//! - Every text from a source has its control characters made spaces
+//!   ([`Bar::sanitized`]): a title cannot break the line or reach the terminal as
+//!   an escape sequence.
 //!
 //! Nothing here prints or talks to a multiplexer: the bar never sets the tmux or Rex
 //! status line (decision 45).
@@ -78,8 +82,8 @@ pub struct Bar {
 }
 
 impl Bar {
-    /// The work item's segments: its title, MR and pipeline (links in
-    /// [`RefGroup::Code`] labelled `MR …`, `PR …` and `pipeline …`), a `stack …`
+    /// The work item's segments: its title (none when blank), MR and pipeline (links
+    /// in [`RefGroup::Code`] labelled `MR …`, `PR …` and `pipeline …`), a `stack …`
     /// link's `2/3` detail, and its environment links that are not down.
     pub fn from_work(work: &WorkItem) -> Self {
         let code_refs = || work.links.iter().filter(|r| r.group == RefGroup::Code);
@@ -113,7 +117,52 @@ impl Bar {
             envs,
             ..Self::default()
         }
+        .sanitized()
     }
+
+    /// Give the bar a change request when it has none: git-spice's id for the
+    /// branch (`!36` is an MR, `#12` a PR).
+    pub fn or_change(&mut self, id: &str) {
+        if self.code.as_ref().is_some_and(|c| c.change.is_some()) {
+            return;
+        }
+        let kind = if id.starts_with('!') { "MR" } else { "PR" };
+        let code = self.code.get_or_insert_with(Code::default);
+        code.change = Some((kind.to_owned(), id.to_owned()));
+        *self = std::mem::take(self).sanitized();
+    }
+
+    /// The bar with every text's control characters made spaces, and a title that
+    /// is blank taken as none. [`fit`] lays out only this form.
+    #[must_use]
+    pub fn sanitized(mut self) -> Self {
+        self.work = self
+            .work
+            .map(|t| clean(&t))
+            .filter(|t| !t.trim().is_empty());
+        if let Some(c) = &mut self.code {
+            c.change = c
+                .change
+                .take()
+                .map(|(k, i)| (clean(&k), clean(&i)))
+                .filter(|(_, i)| !i.trim().is_empty());
+        }
+        for e in &mut self.envs {
+            e.text = clean(&e.text);
+        }
+        self.envs.retain(|e| !e.text.trim().is_empty());
+        if let Some(h) = &mut self.health {
+            h.label = clean(&h.label);
+        }
+        self
+    }
+}
+
+/// `s` with every control character (newlines, ESC, DEL, C1) made a space.
+fn clean(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// `2/3` as `(2, 3)`.
@@ -140,16 +189,18 @@ fn env_text(label: &str, detail: Option<&str>) -> String {
 pub enum Tone {
     /// The default foreground.
     Plain,
-    /// `text.muted`: separators and labels.
+    /// `text.muted`: separators, labels, a quota well under its limit.
     Muted,
     /// `accent`: the work item glyph.
     Accent,
     /// `status.done`: a green check.
     Good,
-    /// `status.error`: a red one.
+    /// `status.stalled`: a quota getting close (75 to 89%).
+    Warn,
+    /// `status.error`: a red check, a quota at 90% or more.
     Bad,
-    /// `status.blocked`: something needs you.
-    Attention,
+    /// `status.blocked`, reversed: the `? N need you` chip while N > 0.
+    Chip,
 }
 
 /// A run of text in one tone.
@@ -173,10 +224,13 @@ impl Span {
 /// The glyphs of an icon set the bar draws with.
 #[derive(Debug, Clone, Copy)]
 struct Glyphs {
+    ascii: bool,
     work: &'static str,
     good: &'static str,
     bad: &'static str,
+    quota: &'static str,
     sep: &'static str,
+    env_sep: &'static str,
     full: &'static str,
     empty: &'static str,
     ellipsis: &'static str,
@@ -186,16 +240,29 @@ impl Glyphs {
     const fn of(set: IconSet) -> Self {
         let ascii = matches!(set, IconSet::Ascii);
         Self {
-            work: match set {
-                IconSet::Unicode => "◆",
-                _ => set.kind(EntityKind::WorkItem),
-            },
+            ascii,
+            work: set.kind(EntityKind::WorkItem),
             good: set.state(State::Done),
             bad: set.state(State::Error),
+            quota: match set {
+                IconSet::Nerd => "\u{f0e4}", // nf-fa-gauge (tachometer)
+                IconSet::Unicode => "◔",
+                IconSet::Ascii => "Q",
+            },
             sep: if ascii { "|" } else { "│" },
+            env_sep: if ascii { ", " } else { " · " },
             full: if ascii { "#" } else { "█" },
             empty: if ascii { "-" } else { "░" },
             ellipsis: if ascii { "..." } else { "…" },
+        }
+    }
+
+    /// An environment link's text in this set: `↗` is `^` in ASCII.
+    fn env(self, text: &str) -> String {
+        if self.ascii {
+            text.replace('↗', "^")
+        } else {
+            text.to_owned()
         }
     }
 }
@@ -214,13 +281,14 @@ pub struct Stage {
     /// Long labels: `MR !42 ✓ pipeline`, `stack 2/3`, `quota`, `resets 4h12m`.
     /// Medium ones (`MR !42 ✓`, `4h12m`) while `false` and [`Stage::short`] is too.
     pub long: bool,
-    /// Short labels: `!42 ✓`, `2/3`, no `quota` word.
+    /// Short labels: `!42 ✓`, `2/3`, a quota glyph for the `quota` word.
     pub short: bool,
     /// The quota's reset time.
     pub reset: bool,
-    /// The fewest columns the title may shorten to here, `None` once it is gone.
+    /// The fewest columns the title may shorten to here, `None` once it is gone
+    /// (with the work item glyph).
     pub title_min: Option<usize>,
-    /// The work item's glyph and MR.
+    /// The MR and pipeline.
     pub code: bool,
     /// The quota percent.
     pub quota: bool,
@@ -229,7 +297,7 @@ pub struct Stage {
 }
 
 /// The fewest columns the title shortens to before a segment drops.
-pub const TITLE_MIN: usize = 24;
+pub const TITLE_MIN: usize = 20;
 
 const FULL: Stage = Stage {
     envs: true,
@@ -246,23 +314,23 @@ const FULL: Stage = Stage {
 };
 
 /// The shrink order. Each stage keeps less than the one before; [`fit`] takes the
-/// first one that fits, shortening the title down to its `title_min` first. The
-/// first five steps are the story's: long labels, then environment links, health,
-/// stack and the quota bar drop.
+/// first one that fits, shortening the title down to its `title_min` first. Labels
+/// shorten before anything drops; then the story's drops: environment links,
+/// health, stack and the quota bar.
 pub const STAGES: [Stage; 13] = {
     let s0 = FULL;
     let s1 = Stage { long: false, ..s0 };
-    let s2 = Stage { envs: false, ..s1 };
-    let s3 = Stage {
+    let s2 = Stage { short: true, ..s1 };
+    let s3 = Stage { envs: false, ..s2 };
+    let s4 = Stage {
         health: false,
-        ..s2
+        ..s3
     };
-    let s4 = Stage { stack: false, ..s3 };
-    let s5 = Stage {
+    let s5 = Stage { stack: false, ..s4 };
+    let s6 = Stage {
         quota_bar: false,
-        ..s4
+        ..s5
     };
-    let s6 = Stage { short: true, ..s5 };
     let s7 = Stage { reset: false, ..s6 };
     let s8 = Stage {
         title_min: Some(8),
@@ -283,6 +351,9 @@ pub const STAGES: [Stage; 13] = {
 
 /// Cells of the quota bar.
 const BAR_CELLS: usize = 8;
+
+/// The widest line [`fit`] lays out; a larger width is taken as this.
+pub const MAX_WIDTH: usize = 1000;
 
 /// `4h12m`, `12m`, `2d3h`.
 pub fn duration(secs: i64) -> String {
@@ -323,6 +394,29 @@ fn shorten(text: &str, w: usize, ellipsis: &str) -> String {
     }
 }
 
+/// The quota bar's tone: muted well under the limit, warning from 75%, red from 90%.
+const fn quota_tone(percent: u8) -> Tone {
+    match percent {
+        0..75 => Tone::Muted,
+        75..90 => Tone::Warn,
+        _ => Tone::Bad,
+    }
+}
+
+/// `? N need you` (or `? N`): a chip, padded, while N > 0; muted at 0.
+fn need_span(n: usize, long: bool) -> Span {
+    let text = if long {
+        format!("? {n} need you")
+    } else {
+        format!("? {n}")
+    };
+    if n > 0 {
+        Span::new(format!(" {text} "), Tone::Chip)
+    } else {
+        Span::new(text, Tone::Muted)
+    }
+}
+
 /// The segments of `bar` at `stage`, left and right, with a placeholder title (its
 /// text is filled in by [`fit`]). A segment is a list of spans.
 fn segments(bar: &Bar, stage: &Stage, g: Glyphs) -> (Vec<Vec<Span>>, Vec<Vec<Span>>) {
@@ -332,14 +426,14 @@ fn segments(bar: &Bar, stage: &Stage, g: Glyphs) -> (Vec<Vec<Span>>, Vec<Vec<Spa
         Some(false) => Some(Span::new(g.bad, Tone::Bad)),
         None => None,
     };
-    if bar.work.is_some() && (stage.code || stage.title_min.is_some()) {
-        let mut s = vec![Span::new(g.work, Tone::Accent)];
-        if stage.title_min.is_some() {
+    // The glyph goes with the title: alone it says nothing.
+    if bar.work.is_some() && stage.title_min.is_some() {
+        left.push(vec![
+            Span::new(g.work, Tone::Accent),
+            Span::new(" ", Tone::Plain),
             // The title: replaced by `fit` once it knows the room.
-            s.push(Span::new(" ", Tone::Plain));
-            s.push(Span::new(String::new(), Tone::Plain));
-        }
-        left.push(s);
+            Span::new(String::new(), Tone::Plain),
+        ]);
     }
     if stage.code
         && let Some(c) = &bar.code
@@ -378,31 +472,31 @@ fn segments(bar: &Bar, stage: &Stage, g: Glyphs) -> (Vec<Vec<Span>>, Vec<Vec<Spa
         left.push(s);
     }
     if stage.envs && !bar.envs.is_empty() {
-        let text = bar
-            .envs
-            .iter()
-            .map(|e| e.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        left.push(vec![Span::new(text, Tone::Plain)]);
+        let mut s = Vec::new();
+        for (i, e) in bar.envs.iter().enumerate() {
+            if i > 0 {
+                s.push(Span::new(g.env_sep, Tone::Muted));
+            }
+            s.push(Span::new(g.env(&e.text), Tone::Plain));
+        }
+        left.push(s);
     }
-    if stage.health
-        && let Some(h) = &bar.health
-    {
-        left.push(vec![
-            check(Some(h.ok)).unwrap_or_else(|| Span::new("", Tone::Plain)),
-            Span::new(format!(" {}", h.label), Tone::Plain),
-        ]);
+    if let (true, Some(h)) = (stage.health, &bar.health) {
+        let ok = check(Some(h.ok)).into_iter();
+        let mut s: Vec<Span> = ok.collect();
+        s.push(Span::new(format!(" {}", h.label), Tone::Plain));
+        left.push(s);
     }
     let mut right = Vec::new();
     if stage.quota
         && let Some(q) = bar.quota
     {
-        let mut s = Vec::new();
         let mut words: Vec<Span> = Vec::new();
-        if !stage.short {
-            words.push(Span::new("quota", Tone::Muted));
-        }
+        words.push(if stage.short {
+            Span::new(g.quota, Tone::Muted)
+        } else {
+            Span::new("quota", Tone::Muted)
+        });
         if stage.quota_bar {
             let filled = (usize::from(q.percent.min(100)) * BAR_CELLS + 50) / 100;
             words.push(Span::new(
@@ -411,11 +505,7 @@ fn segments(bar: &Bar, stage: &Stage, g: Glyphs) -> (Vec<Vec<Span>>, Vec<Vec<Spa
                     g.full.repeat(filled),
                     g.empty.repeat(BAR_CELLS - filled)
                 ),
-                if q.percent >= 90 {
-                    Tone::Bad
-                } else {
-                    Tone::Plain
-                },
+                quota_tone(q.percent),
             ));
         }
         words.push(Span::new(format!("{}%", q.percent), Tone::Plain));
@@ -429,6 +519,7 @@ fn segments(bar: &Bar, stage: &Stage, g: Glyphs) -> (Vec<Vec<Span>>, Vec<Vec<Spa
             };
             words.push(Span::new(text, Tone::Muted));
         }
+        let mut s = Vec::new();
         for (i, w) in words.into_iter().enumerate() {
             if i > 0 {
                 s.push(Span::new(" ", Tone::Plain));
@@ -437,16 +528,7 @@ fn segments(bar: &Bar, stage: &Stage, g: Glyphs) -> (Vec<Vec<Span>>, Vec<Vec<Spa
         }
         right.push(s);
     }
-    let n = bar.need_you;
-    let text = if stage.need_long {
-        format!("? {n} need you")
-    } else {
-        format!("? {n}")
-    };
-    right.push(vec![Span::new(
-        text,
-        if n > 0 { Tone::Attention } else { Tone::Muted },
-    )]);
+    right.push(vec![need_span(bar.need_you, stage.need_long)]);
     (left, right)
 }
 
@@ -462,39 +544,84 @@ fn join(parts: Vec<Vec<Span>>, g: Glyphs) -> Vec<Span> {
     out
 }
 
-/// `bar` laid out in exactly `w` columns (fewer only when even `? N` does not fit):
-/// a one-column margin at each end, the left segments, a gap, then the right ones.
-pub fn fit(bar: &Bar, w: usize, set: IconSet) -> Vec<Span> {
-    let g = Glyphs::of(set);
+/// The first stage that fits `w`, laid out with an empty title.
+struct Layout {
+    left: Vec<Span>,
+    right: Vec<Span>,
+    /// The gap between the sides.
+    gap: usize,
+    /// The columns left for the title (and padding).
+    room: usize,
+    /// The title's width there, as wide as the room allows.
+    title_w: usize,
+}
+
+/// The stage [`fit`] takes at `w`.
+fn layout(bar: &Bar, w: usize, g: Glyphs) -> Option<Layout> {
     for stage in &STAGES {
         let (left, right) = segments(bar, stage, g);
-        let mut left = join(left, g);
+        let left = join(left, g);
         let right = join(right, g);
         // Margins, and a gap of two between the sides when there is a left one.
         let gap = if left.is_empty() { 0 } else { 2 };
-        let fixed = width(&left) + width(&right) + gap + 2;
+        let Some(room) = w.checked_sub(width(&left) + width(&right) + gap + 2) else {
+            continue;
+        };
         let title = bar.work.as_deref().filter(|_| stage.title_min.is_some());
         let title_w = match title {
             Some(t) => {
-                let room = w.saturating_sub(fixed);
-                let min = stage.title_min.unwrap_or(0).min(t.width());
+                let min = stage.title_min.unwrap_or(0).min(t.width()).max(1);
                 if room < min {
                     continue;
                 }
-                let t = shorten(t, room, g.ellipsis);
+                room.min(t.width())
+            }
+            None => 0,
+        };
+        return Some(Layout {
+            left,
+            right,
+            gap,
+            room,
+            title_w,
+        });
+    }
+    None
+}
+
+/// `bar` laid out in exactly `w` columns (fewer only when even `? N` does not fit;
+/// at most [`MAX_WIDTH`]): a one-column margin at each end, the left segments, a
+/// gap, then the right ones. Texts are [`Bar::sanitized`] first.
+///
+/// Within a stage the title takes the room there is; when a segment drops, the room
+/// it frees goes to the title, so the title can be a little longer just past a drop
+/// than just before it. Capping it there instead leaves a wide line half empty.
+pub fn fit(bar: &Bar, w: usize, set: IconSet) -> Vec<Span> {
+    let bar = bar.clone().sanitized();
+    let w = w.min(MAX_WIDTH);
+    let g = Glyphs::of(set);
+    if let Some(Layout {
+        mut left,
+        right,
+        gap,
+        room,
+        title_w,
+    }) = layout(&bar, w, g)
+    {
+        let title_w = match bar.work.as_deref() {
+            Some(t) if title_w > 0 => {
+                let t = shorten(t, title_w, g.ellipsis);
                 let tw = t.width();
                 if let Some(s) = left.get_mut(2) {
                     s.text = t;
                 }
                 tw
             }
-            None if fixed > w => continue,
-            None => 0,
+            _ => 0,
         };
-        let pad = w - fixed - title_w + gap;
         let mut out = vec![Span::new(" ", Tone::Plain)];
         out.extend(left);
-        out.push(Span::new(" ".repeat(pad), Tone::Plain));
+        out.push(Span::new(" ".repeat(room + gap - title_w), Tone::Plain));
         out.extend(right);
         out.push(Span::new(" ", Tone::Plain));
         return out;
@@ -504,7 +631,7 @@ pub fn fit(bar: &Bar, w: usize, set: IconSet) -> Vec<Span> {
     let text = shorten(&format!("? {n}"), w, "");
     vec![Span::new(
         text,
-        if n > 0 { Tone::Attention } else { Tone::Muted },
+        if n > 0 { Tone::Chip } else { Tone::Muted },
     )]
 }
 

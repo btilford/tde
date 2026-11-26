@@ -706,10 +706,23 @@ impl Ticket {
                     LinkKind::Doc => RefGroup::Notes,
                     LinkKind::Url => RefGroup::Elsewhere,
                 };
-                match &l.label {
-                    Some(label) => Reference::new(group, label.clone()).detail(l.url.as_str()),
-                    None => Reference::new(group, l.url.as_str()),
-                }
+                // An MR or PR is named by its kind and number (`MR !36`), so the
+                // sidebar's label and the status bar's segment are the same
+                // whether or not the source gave a label.
+                let short = matches!(l.kind, LinkKind::Mr | LinkKind::Pr)
+                    .then(|| change_label(l.url.as_str()))
+                    .flatten();
+                let label = match (short, &l.label) {
+                    (Some(short), Some(label))
+                        if !(label.starts_with("MR ") || label.starts_with("PR ")) =>
+                    {
+                        format!("{short} {label}")
+                    }
+                    (Some(short), None) => short,
+                    (_, Some(label)) => label.clone(),
+                    (None, None) => return Reference::new(group, l.url.as_str()),
+                };
+                Reference::new(group, label).detail(l.url.as_str())
             })
             .collect();
         WorkItem {
@@ -727,6 +740,24 @@ impl Ticket {
             ..WorkItem::default()
         }
     }
+}
+
+/// `MR !36` for a GitLab merge request URL (`…/merge_requests/36`), `PR #12` for a
+/// GitHub pull request (`…/pull/12`); `None` for any other URL.
+pub fn change_label(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
+    parts.windows(2).rev().find_map(|w| {
+        let n = w[1];
+        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        match w[0] {
+            "merge_requests" => Some(format!("MR !{n}")),
+            "pull" | "pulls" => Some(format!("PR #{n}")),
+            _ => None,
+        }
+    })
 }
 
 // ── Config ─────────────────────────────────────────────────────────────────────

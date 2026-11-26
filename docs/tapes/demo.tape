@@ -227,6 +227,10 @@ Type "tde status --line --fake --width 50"
 Sleep 500ms
 Enter
 Sleep 2s
+Type "tde status --line --fake --width 24"
+Sleep 500ms
+Enter
+Sleep 2s
 Type "clear"
 Enter
 Sleep 300ms

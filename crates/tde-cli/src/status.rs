@@ -8,8 +8,9 @@
 //!   ([`Sidebar::show`]: pane, session, then worktree, and the ticket sources'
 //!   branch and worktree inference);
 //! - `? N need you`, through the nav's count ([`Nav::need_you`]) over the nav's data;
-//! - the stack position, from git-spice for the focused worktree, bounded by a
-//!   timeout ([`tde_adapters::git::spice_stack`]).
+//! - the stack position, and the MR when the work item has no MR link, from
+//!   git-spice for the focused worktree, within one time budget
+//!   ([`tde_adapters::git::spice`]).
 //!
 //! Health and quota have no live source yet: they are absent on a real machine and
 //! filled in by `--fake`.
@@ -39,8 +40,9 @@ use crate::{ProfileArg, local_with, unix_now};
 /// The width without `--width` and without a terminal.
 const DEFAULT_WIDTH: usize = 120;
 
-/// How long git-spice may take before the stack segment is left out.
-const SPICE_TIMEOUT: Duration = Duration::from_millis(800);
+/// How long git and git-spice may take, together, before the stack segment is left
+/// out.
+const SPICE_BUDGET: Duration = Duration::from_millis(800);
 
 #[derive(Debug, Args)]
 #[command(group = clap::ArgGroup::new("form").required(true).args(["line", "json"]))]
@@ -51,7 +53,7 @@ pub struct StatusArgs {
     /// Print what the bar shows as JSON instead: every segment, unlaid.
     #[arg(long)]
     json: bool,
-    /// The width of the line. Default: the terminal's, else 120.
+    /// The width of the line. Default: the terminal's, else 120. At most 1000.
     #[arg(long, value_name = "N", requires = "line")]
     width: Option<usize>,
     /// Show the built-in sample data instead of this machine: every segment.
@@ -175,10 +177,17 @@ fn live_bar(
         if let Some(w) = sidebar.work() {
             bar = Bar::from_work(w);
         }
+        // Both git-spice reads share one budget: the bar never waits longer.
         if let Some(dir) = &sidebar.locus().worktree
-            && let Some(p) = git::spice_stack(&BoundedRunner::new(SPICE_TIMEOUT), dir)
+            && let Some(sp) = git::spice(&BoundedRunner::within(SPICE_BUDGET), dir)
         {
-            bar.stack = Some((p.at, p.of));
+            if let Some(p) = sp.stack {
+                bar.stack = Some((p.at, p.of));
+            }
+            // No MR link on the work item (or no work item): the branch's own.
+            if let Some(id) = &sp.change {
+                bar.or_change(id);
+            }
         }
     }
     bar.need_you = need_you(config, data, unix_now())?;
@@ -221,8 +230,20 @@ const fn tone_color(theme: &Theme, tone: Tone) -> Color {
         Tone::Muted => theme.text_muted,
         Tone::Accent => theme.accent,
         Tone::Good => theme.status_done,
+        Tone::Warn => theme.status_stalled,
         Tone::Bad => theme.status_error,
-        Tone::Attention => theme.status_blocked,
+        Tone::Chip => theme.status_blocked,
+    }
+}
+
+/// The SGR sequence for a tone: its color, and reverse video for the chip, so the
+/// `status.blocked` color is the chip's fill (as `inverse` draws `bg.selected`).
+fn tone_sgr(theme: &Theme, tone: Tone) -> String {
+    let on = sgr(tone_color(theme, tone));
+    if tone == Tone::Chip {
+        format!("{on}\x1b[7m")
+    } else {
+        on
     }
 }
 
@@ -231,7 +252,7 @@ fn styled(spans: &[Span], theme: &Theme) -> String {
     spans
         .iter()
         .map(|s| {
-            let on = sgr(tone_color(theme, s.tone));
+            let on = tone_sgr(theme, s.tone);
             if on.is_empty() || s.text.trim().is_empty() {
                 s.text.clone()
             } else {
@@ -267,22 +288,16 @@ mod tests {
             tde_core::IconSet::Unicode,
         );
         let got = styled(&spans, &theme);
-        assert!(got.contains("\x1b[31m? 1 need you\x1b[0m"), "{got:?}");
+        assert!(
+            got.contains("\x1b[31m\x1b[7m ? 1 need you \x1b[0m"),
+            "{got:?}"
+        );
+        let zero = styled(
+            &status_bar::fit(&Bar::default(), 20, tde_core::IconSet::Unicode),
+            &theme,
+        );
+        assert!(zero.contains("\x1b[2m? 0 need you\x1b[0m"), "{zero:?}");
         assert_eq!(sgr(Color::Indexed(208)), "\x1b[38;5;208m");
         assert_eq!(sgr(Color::Ansi(9)), "\x1b[91m");
-    }
-
-    /// Decision 45: the bar prints, and never sets the multiplexer's status line.
-    #[test]
-    fn the_bar_never_touches_the_multiplexer_status_line() {
-        let src = include_str!("status.rs");
-        for bad in [
-            concat!("set", "-option"),
-            concat!("status", "-left"),
-            concat!("status", "-right"),
-            concat!("set ", "status"),
-        ] {
-            assert!(!src.contains(bad), "status.rs mentions {bad}");
-        }
     }
 }

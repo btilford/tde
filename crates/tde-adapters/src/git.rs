@@ -2,6 +2,7 @@
 //! one worktree. Read-only: every call passes `--no-optional-locks`, so even
 //! `git status` never refreshes (writes) the index.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -193,14 +194,26 @@ pub struct StackPos {
     pub of: usize,
 }
 
-/// The git-spice stack position of the branch checked out at `path`, for the status
-/// bar. `None` when the repo has no git-spice state, git-spice is missing or fails,
-/// the branch is trunk or untracked, or the output does not parse.
+/// What git-spice knows about the branch checked out: its stack position and its
+/// change request.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Spice {
+    /// Its place in the stack; `None` on trunk.
+    pub stack: Option<StackPos>,
+    /// Its change request's id as git-spice records it: `!36` (GitLab) or `#12`
+    /// (GitHub).
+    pub change: Option<String>,
+}
+
+/// What git-spice knows about the branch checked out at `path`, for the status bar.
+/// `None` when the repo has no git-spice state, git-spice is missing or fails, the
+/// branch is untracked, or the output does not parse.
 ///
 /// Read-only: `git-spice log` initializes a repo that has no state yet, so it runs
-/// only once `refs/spice/data` exists. Give it a [`crate::BoundedRunner`]: a slow
-/// git-spice must never hold up the bar.
-pub fn spice_stack(runner: &dyn Runner, path: &Path) -> Option<StackPos> {
+/// only once `refs/spice/data` exists. It runs two commands: give it a
+/// [`crate::BoundedRunner::within`] one budget, so a slow git or git-spice cannot
+/// hold up the bar.
+pub fn spice(runner: &dyn Runner, path: &Path) -> Option<Spice> {
     let dir = utf8(path).ok()?;
     runner
         .stdout(
@@ -240,6 +253,11 @@ struct SpiceRef {
 }
 
 #[derive(Deserialize)]
+struct SpiceChange {
+    id: String,
+}
+
+#[derive(Deserialize)]
 struct SpiceBranch {
     name: String,
     #[serde(default)]
@@ -247,12 +265,26 @@ struct SpiceBranch {
     down: Option<SpiceRef>,
     #[serde(default)]
     ups: Vec<SpiceRef>,
+    change: Option<SpiceChange>,
 }
 
-/// The position of the current branch in `git-spice log short --json` output: one
-/// JSON object per line, in no set order. Trunk is the branch with nothing below.
-pub fn parse_spice_log(out: &str) -> Option<StackPos> {
-    use std::collections::HashMap;
+/// The longest line of branches stacked on `b`, at most `left` deep.
+fn above(branches: &HashMap<String, SpiceBranch>, b: &SpiceBranch, left: usize) -> usize {
+    if left == 0 {
+        return 0;
+    }
+    b.ups
+        .iter()
+        .filter_map(|u| branches.get(&u.name))
+        .map(|u| 1 + above(branches, u, left - 1))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The current branch in `git-spice log short --json` output: one JSON object per
+/// line, in no set order. Trunk is the branch with nothing below. `None` when no
+/// branch is current or the output does not parse.
+pub fn parse_spice_log(out: &str) -> Option<Spice> {
     let branches: HashMap<String, SpiceBranch> = out
         .lines()
         .filter(|l| !l.trim().is_empty())
@@ -263,39 +295,43 @@ pub fn parse_spice_log(out: &str) -> Option<StackPos> {
         .map(|b| (b.name.clone(), b))
         .collect();
     let current = branches.values().find(|b| b.current)?;
+    let change = current
+        .change
+        .as_ref()
+        .map(|c| c.id.trim().to_owned())
+        .filter(|id| !id.is_empty());
     // A cycle or a broken chain is not a stack: the walk gives up past every branch.
     let limit = branches.len();
     let mut at = 0;
     let mut b = current;
-    while let Some(down) = &b.down {
+    let mut stack = None;
+    loop {
+        let Some(down) = &b.down else {
+            if at > 0 {
+                stack = Some(StackPos {
+                    at,
+                    of: at + above(&branches, current, limit),
+                });
+            }
+            break;
+        };
         at += 1;
         if at > limit {
-            return None;
+            break;
         }
         // A base that is not listed is trunk (or outside the stack shown).
         match branches.get(&down.name) {
             Some(next) => b = next,
-            None => break,
+            None => {
+                stack = Some(StackPos {
+                    at,
+                    of: at + above(&branches, current, limit),
+                });
+                break;
+            }
         }
     }
-    if at == 0 {
-        return None;
-    }
-    fn above(branches: &HashMap<String, SpiceBranch>, b: &SpiceBranch, left: usize) -> usize {
-        if left == 0 {
-            return 0;
-        }
-        b.ups
-            .iter()
-            .filter_map(|u| branches.get(&u.name))
-            .map(|u| 1 + above(branches, u, left - 1))
-            .max()
-            .unwrap_or(0)
-    }
-    Some(StackPos {
-        at,
-        of: at + above(&branches, current, limit),
-    })
+    Some(Spice { stack, change })
 }
 
 #[cfg(test)]
@@ -414,20 +450,23 @@ prunable gitdir file points to non-existent location
 {"name":"a","down":{"name":"main"},"ups":[{"name":"b"}]}
 {"name":"c","down":{"name":"b"}}
 "#;
-        assert_eq!(parse_spice_log(out), Some(StackPos { at: 2, of: 3 }));
+        assert_eq!(
+            parse_spice_log(out).and_then(|s| s.stack),
+            Some(StackPos { at: 2, of: 3 })
+        );
     }
 
     #[test]
     fn spice_log_on_trunk_or_garbage_has_no_position() {
         let trunk = r#"{"name":"main","current":true,"ups":[{"name":"a"}]}
 {"name":"a","down":{"name":"main"}}"#;
-        assert_eq!(parse_spice_log(trunk), None);
+        assert_eq!(parse_spice_log(trunk), Some(Spice::default()));
         assert_eq!(parse_spice_log("not json"), None);
         assert_eq!(parse_spice_log(""), None);
         // A cycle never loops.
         let cycle = r#"{"name":"a","current":true,"down":{"name":"b"},"ups":[{"name":"b"}]}
 {"name":"b","down":{"name":"a"},"ups":[{"name":"a"}]}"#;
-        assert_eq!(parse_spice_log(cycle), None);
+        assert_eq!(parse_spice_log(cycle).and_then(|s| s.stack), None);
     }
 
     #[test]
@@ -438,7 +477,7 @@ prunable gitdir file points to non-existent location
             "git -C /path/to/api --no-optional-locks rev-parse --verify --quiet refs/spice/data",
             CommandOutput::failed(1, ""),
         );
-        assert_eq!(spice_stack(&runner, Path::new("/path/to/api")), None);
+        assert_eq!(spice(&runner, Path::new("/path/to/api")), None);
         let runner = FixtureRunner::new()
             .with(
                 "git -C /path/to/api --no-optional-locks rev-parse --verify --quiet refs/spice/data",
@@ -447,12 +486,15 @@ prunable gitdir file points to non-existent location
             .with(
                 "git-spice -C /path/to/api --no-prompt log short --json --no-cr-status --no-cr-comments",
                 CommandOutput::ok(
-                    "{\"name\":\"main\"}\n{\"name\":\"x\",\"current\":true,\"down\":{\"name\":\"main\"}}\n",
+                    "{\"name\":\"main\"}\n{\"name\":\"x\",\"current\":true,\"down\":{\"name\":\"main\"},\"change\":{\"id\":\"!36\",\"url\":\"https://gitlab.example.com/a/b/-/merge_requests/36\"}}\n",
                 ),
             );
         assert_eq!(
-            spice_stack(&runner, Path::new("/path/to/api")),
-            Some(StackPos { at: 1, of: 1 })
+            spice(&runner, Path::new("/path/to/api")),
+            Some(Spice {
+                stack: Some(StackPos { at: 1, of: 1 }),
+                change: Some("!36".to_owned()),
+            })
         );
     }
 }

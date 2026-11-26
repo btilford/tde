@@ -5458,6 +5458,7 @@ fn status_line(w: &str, extra: &[&str]) -> String {
 
 #[test]
 fn status_line_drops_segments_as_the_width_shrinks() {
+    use unicode_width::UnicodeWidthStr as _;
     let at = |w: &str| status_line(w, &[]);
     let wide = at("160");
     for part in [
@@ -5470,20 +5471,107 @@ fn status_line_drops_segments_as_the_width_shrinks() {
     ] {
         assert!(wide.contains(part), "{part}: {wide}");
     }
+    // Labels shorten first; then env links, health, stack and the quota bar drop.
     let l120 = at("120");
-    assert!(!l120.contains("stage") && l120.contains("health"), "{l120}");
+    assert!(
+        l120.contains("!42") && !l120.contains("MR !42") && l120.contains("stage"),
+        "{l120}"
+    );
     let l80 = at("80");
     assert!(
-        !l80.contains("health") && !l80.contains("2/3") && l80.contains('█'),
+        !l80.contains("stage")
+            && !l80.contains("health")
+            && l80.contains("2/3")
+            && l80.contains('█'),
         "{l80}"
     );
     let l50 = at("50");
-    assert!(!l50.contains('█') && l50.contains("62%"), "{l50}");
-    for l in [&wide, &l120, &l80, &l50, &at("30"), &at("16")] {
-        assert!(l.ends_with("? 2 need you "), "{l}");
+    assert!(
+        !l50.contains("2/3") && !l50.contains('█') && l50.contains("62%"),
+        "{l50}"
+    );
+    for (w, l) in [
+        (160, &wide),
+        (120, &l120),
+        (80, &l80),
+        (50, &l50),
+        (30, &at("30")),
+        (16, &at("16")),
+    ] {
+        assert!(l.ends_with("? 2 need you  "), "{l}");
+        assert_eq!(l.width(), w, "{l}");
     }
-    assert_eq!(at("120").chars().count(), 120);
-    assert_eq!(at("50").chars().count(), 50);
+    assert_eq!(at("5000").width(), 1000, "clamped");
+}
+
+/// Decision 45: `tde status --line` run inside tmux reads it and never sets
+/// anything. `tmux` here is a script first on PATH that logs its argv and answers
+/// nothing: no tmux server is reached, the default socket least of all.
+#[cfg(unix)]
+#[test]
+fn status_never_sets_the_multiplexer_status_line() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = scratch("status-tmux-argv");
+    let fake = dir.join("bin");
+    fs::create_dir_all(&fake).expect("bin");
+    let log = dir.join("argv.log");
+    let script = fake.join("tmux");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh
+for a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\necho -- >> '{}'\n",
+            log.display(),
+            log.display()
+        ),
+    )
+    .expect("script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let path = format!(
+        "{}:{}",
+        fake.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let p = dir.join("config.yaml");
+    let o = bin()
+        .env_remove("TDE_CONFIG")
+        .args([
+            "--config",
+            p.to_str().expect("utf-8"),
+            "status",
+            "--line",
+            "--width",
+            "60",
+        ])
+        .env("TMUX", format!("{},1,0", dir.join("sock").display()))
+        .env("TMUX_PANE", "%1")
+        .env("TDE_STATE_DIR", dir.join("state"))
+        .env("PATH", path)
+        .output()
+        .expect("run tde");
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("? 0 need you"), "{}", stdout(&o));
+    let log = fs::read_to_string(&log).expect("tde ran tmux at least once");
+    let calls: Vec<Vec<&str>> = log
+        .split("--\n")
+        .filter(|c| !c.is_empty())
+        .map(|c| c.lines().collect())
+        .collect();
+    assert!(
+        !calls.is_empty(),
+        "the test must reach tmux to mean anything"
+    );
+    for argv in &calls {
+        for a in argv {
+            assert!(
+                !(*a == "set"
+                    || a.starts_with("set-")
+                    || a.starts_with("setw")
+                    || a.contains("status")),
+                "tmux called with {argv:?}"
+            );
+        }
+    }
 }
 
 #[test]

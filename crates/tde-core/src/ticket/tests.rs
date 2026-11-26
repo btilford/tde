@@ -890,3 +890,47 @@ fn config_validation_skips_hidden_entries() {
     );
     assert!(bad.is_err());
 }
+
+#[test]
+fn an_mr_or_pr_link_is_named_by_its_kind_and_number() {
+    let t = read(
+        r#"{"links": [
+            {"url": "https://gitlab.example.com/g/api/-/merge_requests/36", "kind": "mr"},
+            {"url": "https://github.com/o/api/pull/12/files", "kind": "pr", "label": "routes"},
+            {"url": "https://gitlab.example.com/g/api/-/merge_requests/7", "kind": "mr", "label": "MR !7 keep"},
+            {"url": "https://example.com/review/9", "kind": "mr"},
+            {"url": "https://gitlab.example.com/g/api/-/merge_requests/40", "kind": "url"}
+        ]}"#,
+    )
+    .expect("valid");
+    let w = t.to_work_item();
+    let labels: Vec<_> = w.links.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "MR !36",
+            "PR #12 routes",
+            "MR !7 keep",
+            "https://example.com/review/9",
+            "https://gitlab.example.com/g/api/-/merge_requests/40",
+        ]
+    );
+    assert_eq!(
+        w.links[0].detail.as_deref(),
+        Some("https://gitlab.example.com/g/api/-/merge_requests/36")
+    );
+}
+
+#[test]
+fn change_labels_come_from_the_url_path_only() {
+    assert_eq!(
+        change_label("https://gitlab.example.com/a/b/-/merge_requests/36?tab=diffs#x"),
+        Some("MR !36".to_owned())
+    );
+    assert_eq!(
+        change_label("https://github.com/o/r/pulls/3/"),
+        Some("PR #3".to_owned())
+    );
+    assert_eq!(change_label("https://github.com/o/r/pull/abc"), None);
+    assert_eq!(change_label("https://example.com/"), None);
+}

@@ -176,12 +176,34 @@ pub const READ_CAP: u64 = 64 * 1024;
 #[derive(Debug, Clone, Copy)]
 pub struct BoundedRunner {
     timeout: std::time::Duration,
+    /// One deadline shared by every command run, when set: each gets what is left.
+    deadline: Option<std::time::Instant>,
 }
 
 impl BoundedRunner {
     /// A runner that gives every command `timeout`.
     pub const fn new(timeout: std::time::Duration) -> Self {
-        Self { timeout }
+        Self {
+            timeout,
+            deadline: None,
+        }
+    }
+
+    /// A runner whose commands share one budget: `budget` from now, for all of them
+    /// together, so a surface that runs several stays bounded as a whole.
+    pub fn within(budget: std::time::Duration) -> Self {
+        Self {
+            timeout: budget,
+            deadline: std::time::Instant::now().checked_add(budget),
+        }
+    }
+
+    /// How long the next command may take.
+    fn limit(&self) -> std::time::Duration {
+        self.deadline.map_or(self.timeout, |d| {
+            d.saturating_duration_since(std::time::Instant::now())
+                .min(self.timeout)
+        })
     }
 }
 
@@ -189,6 +211,13 @@ impl Runner for BoundedRunner {
     fn run(&self, program: &str, args: &[&str]) -> io::Result<CommandOutput> {
         use std::process::Stdio;
         use std::time::Instant;
+        let limit = self.limit();
+        if limit.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{program}: no time left"),
+            ));
+        }
         let mut child = crate::tickets::spawn_grouped(
             Command::new(program)
                 .args(args)
@@ -202,11 +231,11 @@ impl Runner for BoundedRunner {
         let status = loop {
             match child.try_wait()? {
                 Some(s) => break s,
-                None if start.elapsed() >= self.timeout => {
+                None if start.elapsed() >= limit => {
                     crate::tickets::kill_all(&mut child);
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
-                        format!("{program} took longer than {:?}", self.timeout),
+                        format!("{program} took longer than {:?}", limit),
                     ));
                 }
                 None => std::thread::sleep(std::time::Duration::from_millis(5)),
@@ -214,7 +243,7 @@ impl Runner for BoundedRunner {
         };
         // Not joined past the timeout: something the command started may hold the pipes.
         while !(out.is_finished() && err.is_finished()) {
-            if start.elapsed() >= self.timeout {
+            if start.elapsed() >= limit {
                 crate::tickets::kill_all(&mut child);
                 return Err(io::Error::new(io::ErrorKind::TimedOut, program.to_owned()));
             }
@@ -358,6 +387,19 @@ mod tests {
             .run("sh", &["-c", "echo hi"])
             .expect("ok");
         assert_eq!(ok.stdout, "hi\n");
+    }
+
+    #[test]
+    fn commands_within_one_budget_share_it() {
+        // Two sleeps of 30s under one 300ms budget: the first uses it all, the second
+        // is refused without starting, and the pair ends well inside two budgets.
+        let start = std::time::Instant::now();
+        let r = BoundedRunner::within(T);
+        let first = r.run("sh", &["-c", "sleep 30"]).expect_err("timeout");
+        assert_eq!(first.kind(), io::ErrorKind::TimedOut);
+        let second = r.run("sh", &["-c", "sleep 30"]).expect_err("no time left");
+        assert_eq!(second.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < T * 2, "{:?}", start.elapsed());
     }
 
     #[cfg(unix)]

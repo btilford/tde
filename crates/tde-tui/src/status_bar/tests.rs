@@ -1,5 +1,5 @@
 use super::*;
-use tde_core::Reference;
+use tde_core::{EntityKind, Reference};
 
 fn full() -> Bar {
     Bar {
@@ -52,55 +52,65 @@ fn every_width_is_filled_exactly() {
         assert_eq!(got.width(), w, "width {w}: {got:?}");
         assert!(got.trim_end().ends_with("? 2 need you") || got.trim_end().ends_with("? 2"));
     }
+    // Clamped, not allocated as asked.
+    assert_eq!(
+        plain(&fit(&bar, usize::MAX, IconSet::Unicode)).width(),
+        MAX_WIDTH
+    );
 }
 
 #[test]
 fn wide_shows_every_segment_with_long_labels() {
     assert_eq!(
         squeezed(&full(), 160),
-        "◆ Move v1 handlers to v2 routes │ MR !42 ✓ pipeline │ stack 2/3 │ local :3000 stage ↗ │ ✓ health quota ████▓░░░ 62% resets 4h12m │ ? 2 need you"
-            .replace('▓', "█")
+        "☰ Move v1 handlers to v2 routes │ MR !42 ✓ pipeline │ stack 2/3 │ local :3000 · stage ↗ │ ✓ health quota █████░░░ 62% resets 4h12m │ ? 2 need you"
     );
 }
 
 #[test]
-fn at_120_the_environment_links_drop_first_and_the_title_stays_whole() {
+fn labels_shorten_before_any_segment_drops() {
     assert_eq!(
         squeezed(&full(), 120),
-        "◆ Move v1 handlers to v2 routes │ MR !42 ✓ │ stack 2/3 │ ✓ health quota █████░░░ 62% 4h12m │ ? 2 need you"
+        "☰ Move v1 handlers to v2 rou… │ !42 ✓ │ 2/3 │ local :3000 · stage ↗ │ ✓ health ◔ █████░░░ 62% 4h12m │ ? 2 need you"
     );
-    // Right-aligned: the count ends one column from the edge.
-    assert!(line(&full(), 120).ends_with("? 2 need you "));
+    // Right-aligned: the chip ends one column from the edge.
+    assert!(line(&full(), 120).ends_with(" ? 2 need you  "));
 }
 
 #[test]
-fn at_80_health_and_stack_have_dropped_and_the_title_is_shortened() {
-    let got = line(&full(), 80);
+fn at_80_env_links_and_health_have_dropped_and_the_stack_stays() {
     assert_eq!(
         squeezed(&full(), 80),
-        "◆ Move v1 handlers to v2… │ MR !42 ✓ quota █████░░░ 62% 4h12m │ ? 2 need you"
+        "☰ Move v1 handlers to v… │ !42 ✓ │ 2/3 ◔ █████░░░ 62% 4h12m │ ? 2 need you"
     );
-    assert!(!got.contains("health") && !got.contains("2/3"));
 }
 
 #[test]
-fn at_50_the_quota_bar_is_gone_and_its_percent_stays() {
+fn at_50_the_quota_bar_is_gone_and_its_percent_stays_labelled() {
     assert_eq!(
         squeezed(&full(), 50),
-        "◆ Move v1 handlers… │ !42 ✓ 62% │ ? 2 need you"
+        "☰ Move v1 hand… │ !42 ✓ ◔ 62% │ ? 2 need you"
     );
 }
 
 #[test]
-fn below_50_the_title_then_quota_then_mr_go_and_need_you_stays() {
+fn below_50_the_title_goes_with_its_glyph_then_quota_then_mr() {
     assert_eq!(
-        squeezed(&full(), 40),
-        "◆ Move v1… │ !42 ✓ 62% │ ? 2 need you"
+        squeezed(&full(), 45),
+        "☰ Move v1… │ !42 ✓ ◔ 62% │ ? 2 need you"
     );
-    assert_eq!(squeezed(&full(), 30), "◆ │ !42 ✓ ? 2 need you");
-    assert_eq!(squeezed(&full(), 20), "? 2 need you");
-    assert_eq!(squeezed(&full(), 6), "? 2");
+    // No lone glyph: the title and its glyph go together, and the MR stays.
+    assert_eq!(squeezed(&full(), 40), "!42 ✓ ◔ 62% │ ? 2 need you");
+    assert_eq!(squeezed(&full(), 30), "!42 ✓ ? 2 need you");
+    assert_eq!(squeezed(&full(), 25), "!42 ✓ ? 2 need you");
+    assert_eq!(squeezed(&full(), 21), "? 2 need you");
+    assert_eq!(squeezed(&full(), 12), "? 2");
     assert_eq!(line(&full(), 2), "?");
+    for w in 9..=60 {
+        let l = line(&full(), w);
+        let glyph = l.contains('☰');
+        assert_eq!(glyph, l.contains("Move"), "{w}: {l}");
+    }
 }
 
 #[test]
@@ -159,14 +169,15 @@ fn an_absent_segment_leaves_no_separator() {
     };
     assert_eq!(
         squeezed(&bar, 160),
-        "◆ Move v1 handlers to v2 routes │ MR !42 ✓ pipeline quota █████░░░ 62% resets 4h12m │ ? 2 need you"
+        "☰ Move v1 handlers to v2 routes │ MR !42 ✓ pipeline quota █████░░░ 62% resets 4h12m │ ? 2 need you"
     );
     let only_mr = Bar {
         work: None,
         quota: None,
+        need_you: 0,
         ..bar
     };
-    assert_eq!(squeezed(&only_mr, 80), "MR !42 ✓ pipeline ? 2 need you");
+    assert_eq!(squeezed(&only_mr, 80), "MR !42 ✓ pipeline ? 0 need you");
     assert!(!line(&only_mr, 80).contains('│'));
 }
 
@@ -186,16 +197,15 @@ fn with_nothing_focused_the_count_still_prints_far_right() {
     let busy = Bar { need_you: 3, ..bar };
     let spans = fit(&busy, 50, IconSet::Unicode);
     let count = spans.iter().find(|s| s.text.contains('?')).expect("count");
-    assert_eq!(count.tone, Tone::Attention);
+    assert_eq!(count.tone, Tone::Chip);
+    assert_eq!(count.text, " ? 3 need you ", "a padded chip");
 }
 
 #[test]
 fn ascii_draws_no_unicode() {
     for w in [160, 120, 80, 50, 30] {
         let got = plain(&fit(&full(), w, IconSet::Ascii));
-        // The env links are the fixture's own text, so only check the bar's glyphs.
-        let mine: String = got.replace("stage ↗", "");
-        assert!(mine.is_ascii(), "{w}: {got}");
+        assert!(got.is_ascii(), "{w}: {got}");
     }
 }
 
@@ -252,4 +262,116 @@ fn durations_read_short() {
     assert_eq!(duration(300), "5m");
     assert_eq!(duration(3 * 86_400 + 7_200), "3d2h");
     assert_eq!(duration(-5), "0m");
+}
+
+#[test]
+fn ascii_and_unicode_draw_their_sets_glyphs() {
+    let a = plain(&fit(&full(), 160, IconSet::Ascii));
+    assert!(a.starts_with(" I Move"), "{a}");
+    assert!(a.contains("local :3000, stage ^"), "{a}");
+    let a = plain(&fit(&full(), 120, IconSet::Ascii));
+    assert!(a.contains("Q #####--- 62%"), "{a}");
+    let n = plain(&fit(&full(), 160, IconSet::Nerd));
+    assert!(n.starts_with(&format!(
+        " {} Move",
+        IconSet::Nerd.kind(EntityKind::WorkItem)
+    )));
+}
+
+#[test]
+fn a_blank_title_is_no_title_and_never_panics() {
+    for t in ["", "   ", "\n\t"] {
+        let bar = Bar {
+            work: Some(t.into()),
+            ..full()
+        };
+        for w in 0..=200 {
+            let got = plain(&fit(&bar, w, IconSet::Unicode));
+            assert!(got.width() <= w.max(1), "{w}: {got:?}");
+            assert!(!got.contains('☰'), "{w}: {got:?}");
+        }
+    }
+    let work = WorkItem {
+        title: String::new(),
+        ..WorkItem::default()
+    };
+    assert_eq!(Bar::from_work(&work).work, None);
+}
+
+#[test]
+fn control_characters_become_spaces() {
+    let bar = Bar {
+        work: Some("Fix\nthe thing\x1b[2J\x1b]52;c;aGk=\x07".into()),
+        envs: vec![EnvLink {
+            text: "local\r\x1b[31m".into(),
+        }],
+        health: Some(Health {
+            ok: true,
+            label: "ok\x1b".into(),
+        }),
+        code: Some(Code {
+            change: Some(("MR".into(), "!4\n2".into())),
+            ok: None,
+            pipeline: false,
+        }),
+        ..Bar::default()
+    };
+    for w in [200, 80, 40] {
+        let got = plain(&fit(&bar, w, IconSet::Unicode));
+        assert!(!got.chars().any(char::is_control), "{w}: {got:?}");
+        assert_eq!(got.width(), w, "{got:?}");
+    }
+    let got = plain(&fit(&bar, 200, IconSet::Unicode));
+    assert!(got.contains("Fix the thing [2J ]52;c;aGk="), "{got:?}");
+}
+
+#[test]
+fn the_quota_bar_warns_as_it_fills() {
+    let at = |percent: u8| {
+        let bar = Bar {
+            quota: Some(Quota {
+                percent,
+                resets_in: None,
+            }),
+            ..Bar::default()
+        };
+        fit(&bar, 80, IconSet::Unicode)
+            .into_iter()
+            .find(|s| s.text.contains('░') || s.text.contains('█'))
+            .map(|s| s.tone)
+    };
+    assert_eq!(at(10), Some(Tone::Muted));
+    assert_eq!(at(74), Some(Tone::Muted));
+    assert_eq!(at(75), Some(Tone::Warn));
+    assert_eq!(at(89), Some(Tone::Warn));
+    assert_eq!(at(90), Some(Tone::Bad));
+}
+
+#[test]
+fn git_spices_change_fills_a_missing_mr_only() {
+    let mut bar = Bar {
+        code: Some(Code {
+            change: None,
+            ok: Some(true),
+            pipeline: true,
+        }),
+        ..Bar::default()
+    };
+    bar.or_change("!36");
+    assert_eq!(
+        bar.code.as_ref().and_then(|c| c.change.clone()),
+        Some(("MR".into(), "!36".into()))
+    );
+    bar.or_change("#9");
+    assert_eq!(
+        bar.code.and_then(|c| c.change),
+        Some(("MR".into(), "!36".into())),
+        "a link's MR wins"
+    );
+    let mut none = Bar::default();
+    none.or_change("#12");
+    assert_eq!(
+        none.code.and_then(|c| c.change),
+        Some(("PR".into(), "#12".into()))
+    );
 }

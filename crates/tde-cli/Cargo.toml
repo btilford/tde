@@ -22,6 +22,7 @@ tde-tui.workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true
+unicode-width.workspace = true
 
 [lints]
 workspace = true
