@@ -32,6 +32,7 @@ pub mod icons;
 pub mod keys;
 pub mod kind;
 pub mod layers;
+pub mod layout;
 pub mod lens;
 pub mod lock;
 pub mod model;
@@ -57,6 +58,7 @@ pub use history::{Grouping, HistoryConfig, Sort};
 pub use icons::{AgentIconMode, IconSet, Icons};
 pub use keys::{KeyPreset, KeysConfig, Mouse};
 pub use kind::{EntityKind, State};
+pub use layout::{Layout, LayoutPane};
 pub use lens::{Attention, GroupDef, Inputs, Lens, LensError, Lenses, View};
 pub use model::{
     Detail, Edge, EdgeKind, Graph, HostId, Item, ItemId, Link, LinkKind, ModelError, Profile,

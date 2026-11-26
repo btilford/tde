@@ -235,6 +235,17 @@ Type "clear"
 Enter
 Sleep 300ms
 
+## Layouts: the nav, the context sidebar and a live status bar in one command (tde-layouts)
+Type "tde layout apply dev --fake"
+Sleep 500ms
+Enter
+Sleep 4s
+Ctrl+C
+Sleep 500ms
+Type "clear"
+Enter
+Sleep 300ms
+
 ## Answer a blocked agent from the portal: choices, two presses for "always" (tde-blocked-card)
 Type "tde portal --fake"
 Sleep 500ms

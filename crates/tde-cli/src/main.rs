@@ -10,12 +10,14 @@ mod conversation;
 mod date;
 mod hook;
 mod install_check;
+mod layout;
 mod logos;
 mod nav;
 mod new;
 mod project;
 mod setup;
 mod shell;
+mod split;
 mod status;
 mod ticket;
 mod worktree;
@@ -107,6 +109,10 @@ enum Command {
     /// Print the status bar: one line with the focused work item, its MR and stack,
     /// and how many things need you. Never sets the tmux or Rex status line.
     Status(status::StatusArgs),
+    /// Open a named layout's panes around this window's: `dev` puts the nav on the
+    /// left, the context sidebar on the right and the status bar along the bottom.
+    /// tmux only for now.
+    Layout(layout::LayoutArgs),
     /// Saved agent conversations (claude, pi, opencode, Hermes): list, show,
     /// resume in a new pane, and the metadata cache.
     #[command(subcommand)]
@@ -576,6 +582,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Worktree(ref cmd) => worktree::run(cmd, &config_path()?),
         Command::Context(ref args) => context::run(&config_path()?, args),
         Command::Status(ref args) => status::run(&config_path()?, args),
+        Command::Layout(ref args) => layout::run(&config_path()?, args),
         Command::Nav(ref args) => nav::run(&config_path()?, args),
         Command::Date(ref args) => date::run(&config_path()?, args),
         Command::Conversation(ref cmd) => conversation::run(cmd, &config_path()?),

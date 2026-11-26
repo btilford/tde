@@ -88,7 +88,7 @@ fn version_prints_the_lowercase_name() {
 fn every_planned_subcommand_exists() {
     for cmd in [
         "portal", "p", "hook", "setup", "shell", "host", "bookmark", "keys", "theme", "snapshot",
-        "config", "context", "nav", "new", "cd", "status",
+        "config", "context", "nav", "new", "cd", "status", "layout",
     ] {
         let o = tde(&[cmd, "--help"]);
         assert!(o.status.success(), "{cmd}: {}", stderr(&o));
@@ -5917,4 +5917,225 @@ fn status_with_nothing_focused_prints_only_the_count() {
         .expect("run tde");
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(stdout(&o), format!("{}? 0 need you \n", " ".repeat(27)));
+}
+
+/// `tde layout ARGS` in a pane of a scratch home: TMUX comes from the private server.
+#[cfg(unix)]
+fn layout_cmd(dir: &std::path::Path, args: &str) -> String {
+    let home = dir.display();
+    format!(
+        "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
+         XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         {} layout {args}",
+        env!("CARGO_BIN_EXE_tde")
+    )
+}
+
+/// `dev` in a private tmux window at 180 columns, around two panes already there: the
+/// nav full height on the left at 34, the context sidebar on the right at 42, and a
+/// live status bar as one full-width row at the bottom. Applied twice, nothing
+/// doubles; `close` removes the three it opened and leaves the user's own panes.
+#[cfg(unix)]
+#[test]
+fn layout_dev_opens_nav_context_and_a_live_bar_once_and_closes_only_its_own() {
+    let dir = scratch("layout-dev");
+    let Some(t) = PrivateTmux::start_sized("lay", "sleep 120", 180) else {
+        return;
+    };
+    // The user's own second pane, beside the first.
+    t.tmux(&["split-window", "-h", "-d", "sleep 120"]);
+    let panes = || {
+        t.tmux(&[
+            "list-panes",
+            "-F",
+            "#{pane_id} #{pane_left} #{pane_top} #{pane_width} #{pane_height} #{@tde-layout} #{pane_active}",
+        ])
+    };
+    let wait_count = |n: usize| {
+        for _ in 0..50 {
+            if panes().lines().count() == n {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("never {n} panes:\n{}", panes());
+    };
+    let focused = || {
+        panes()
+            .lines()
+            .find(|l| l.ends_with(" 1"))
+            .and_then(|l| l.split(' ').next())
+            .map(str::to_owned)
+    };
+    let before = focused();
+    t.tmux(&["run-shell", &layout_cmd(&dir, "apply dev")]);
+    wait_count(5);
+    let list = panes();
+    let find = |mark: &str| -> Vec<String> {
+        list.lines()
+            .find(|l| l.split(' ').nth(5) == Some(mark))
+            .unwrap_or_else(|| panic!("no {mark} pane:\n{list}"))
+            .split(' ')
+            .map(str::to_owned)
+            .collect()
+    };
+    // id left top width height mark active
+    let nav = find("dev/nav");
+    assert_eq!(
+        (&nav[1][..], &nav[2][..], &nav[3][..]),
+        ("0", "0", "34"),
+        "{list}"
+    );
+    let ctx = find("dev/context");
+    assert_eq!(ctx[3], "42", "{list}");
+    assert_eq!(ctx[1], (180 - 42).to_string(), "on the right edge: {list}");
+    let bar = find("dev/status");
+    assert_eq!(
+        (&bar[1][..], &bar[3][..], &bar[4][..]),
+        ("0", "180", "1"),
+        "{list}"
+    );
+    // The nav and the sidebar stop above the bar: it runs under both.
+    assert_eq!(nav[4], ctx[4], "{list}");
+    assert_eq!(focused(), before, "focus stays where it was: {list}");
+    t.wait_for(&nav[0], "NOR");
+    t.wait_for(&ctx[0], "tde · context");
+    // The bar is live: it draws in place, one row, the count at the right.
+    let line = t.wait_for(&bar[0], "need you");
+    assert_eq!(line.trim_end_matches('\n').lines().count(), 1, "{line:?}");
+    // Again: the panes it opened are found and left, nothing doubles.
+    t.tmux(&["run-shell", &layout_cmd(&dir, "apply dev")]);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(panes().lines().count(), 5, "{}", panes());
+    // A resize redraws the bar at its new width, still one row.
+    // The count ends at the right edge (its chip's padding trimmed by the capture).
+    let ends_at = |cols: usize| {
+        let mut shown = String::new();
+        for _ in 0..50 {
+            shown = t.tmux(&["capture-pane", "-p", "-t", &bar[0]]);
+            let row = shown.trim_end();
+            let n = row.chars().count();
+            if row.ends_with("need you") && n + 2 >= cols && n <= cols {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("the bar does not fill {cols} columns: {shown:?}");
+    };
+    ends_at(180);
+    t.tmux(&["resize-window", "-x", "150"]);
+    ends_at(150);
+    // Close: the three it opened go, the user's two stay.
+    t.tmux(&["run-shell", &layout_cmd(&dir, "close dev")]);
+    wait_count(2);
+    let left = panes();
+    assert!(
+        left.lines()
+            .all(|l| l.split(' ').nth(5).is_none_or(str::is_empty)),
+        "{left}"
+    );
+}
+
+/// Only panes a layout opened are closed: a pane that runs `tde status --line
+/// --follow` by hand, even marked as a layout's by an older tde, stays.
+#[cfg(unix)]
+#[test]
+fn layout_close_never_closes_a_pane_it_did_not_open() {
+    let dir = scratch("layout-keep");
+    let home = dir.display();
+    let by_hand = format!(
+        "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
+         XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         sh -c '{} status --line --follow --fake; sleep 30'",
+        env!("CARGO_BIN_EXE_tde")
+    );
+    let Some(t) = PrivateTmux::start_sized("layk", &by_hand, 120) else {
+        return;
+    };
+    t.wait_for("%0", "need you");
+    t.tmux(&["set-option", "-p", "-t", "%0", "@tde-layout", "dev/status"]);
+    t.tmux(&["run-shell", &layout_cmd(&dir, "close")]);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(t.tmux(&["list-panes", "-F", "#{pane_id}"]).trim(), "%0");
+    // And apply opens a bar of its own beside it rather than taking it for one.
+    t.tmux(&["run-shell", &layout_cmd(&dir, "apply dev")]);
+    for _ in 0..50 {
+        if t.tmux(&["list-panes"]).lines().count() == 4 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(
+        t.tmux(&["list-panes"]).lines().count(),
+        4,
+        "{}",
+        t.tmux(&["list-panes"])
+    );
+}
+
+#[test]
+fn layout_apply_says_what_it_cannot_do_and_fails() {
+    let dir = scratch("layout-refuse");
+    let p = dir.join("config.yaml");
+    let p = p.to_str().expect("utf-8 path");
+    // Outside any multiplexer.
+    let o = tde(&["--config", p, "layout", "apply", "dev"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("not inside tmux"), "{}", stderr(&o));
+    // Rex and zellij have no sized split in their adapters yet: said, not faked.
+    for (var, name) in [("REX_SESSION", "rex"), ("ZELLIJ", "zellij")] {
+        let o = bin()
+            .args(["--config", p, "layout", "apply", "dev"])
+            .env(var, "s1")
+            .output()
+            .expect("run");
+        assert!(!o.status.success(), "{name}");
+        assert!(
+            stderr(&o).contains(&format!("tmux only for now, not {name}")),
+            "{name}: {}",
+            stderr(&o)
+        );
+    }
+    let o = tde(&["--config", p, "layout", "apply", "nope"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("no layout named nope: known layouts are dev"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
+fn layout_list_shows_built_in_and_configured_layouts() {
+    let dir = scratch("layout-list");
+    let p = dir.join("config.yaml");
+    fs::write(
+        &p,
+        "layouts:\n  dev:\n    panes:\n      - {surface: status, side: top}\n",
+    )
+    .expect("write");
+    let o = tde(&["--config", p.to_str().expect("utf-8"), "layout", "list"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "dev\tstatus top 1\t(config)\n");
+    fs::write(
+        &p,
+        "layouts:\n  dev:\n    panes:\n      - {surface: status, side: top}\n      - {surface: status, side: left}\n",
+    )
+    .expect("write");
+    let o = tde(&["--config", p.to_str().expect("utf-8"), "layout", "list"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("status is listed twice"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
+fn status_follow_needs_the_line_and_a_terminal() {
+    let o = tde(&["status", "--json", "--follow", "--fake"]);
+    assert!(!o.status.success());
+    let o = tde(&["status", "--line", "--follow", "--fake"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("needs a terminal"), "{}", stderr(&o));
 }

@@ -21,6 +21,7 @@ use crate::daterange::WeekStart;
 use crate::history::HistoryConfig;
 use crate::icons::Icons;
 use crate::keys::{KeysConfig, Mouse};
+use crate::layout::Layout;
 use crate::lens::{GroupDef, Lens, Lenses};
 use crate::mux::DefaultMux;
 use crate::portal_view::PortalView;
@@ -58,6 +59,10 @@ pub struct Config {
     /// Your own portal views, added to the built-in `all`, `bookmarks`, `history` and `search`
     /// (a built-in's name replaces it). Open one with `tde portal --view <name>`.
     pub views: BTreeMap<String, PortalView>,
+    /// Your own layouts, added to the built-in `dev` (a built-in's name replaces it):
+    /// the panes `tde layout apply <name>` opens, each a `surface` (`nav`, `context`
+    /// or `status`) on a `side` of the window at a `size`.
+    pub layouts: BTreeMap<String, Layout>,
     /// Ticket sources: commands that print a ticket as JSON, and the patterns that
     /// find a ticket id in a branch name.
     pub tickets: TicketsConfig,
@@ -182,6 +187,9 @@ impl Config {
             .map_err(|e| ConfigError::Merge {
                 message: format!("{}: {e}", origin(&e.entry()).unwrap_or(path).display()),
             })?;
+        crate::layout::validate(&self.layouts).map_err(|message| ConfigError::Merge {
+            message: format!("{}: {message}", path.display()),
+        })?;
         self.tickets.validate().map_err(|e| ConfigError::Merge {
             message: format!("{}: {e}", path.display()),
         })?;
