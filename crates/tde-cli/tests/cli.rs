@@ -515,7 +515,15 @@ fn keys_check_lists_collisions_from_bind_files_in_config_or_flags() {
         out.contains("tde:actions") && out.contains("tmux.conf:2"),
         "{out}"
     );
-    assert!(out.contains("1 collision"), "{out}");
+    // The default `keys.jump` (`'`) is tmux's own window-index prompt, which the
+    // file does not rebind: the prefix-table check names it.
+    assert!(
+        out.lines().any(|l| l.contains("prefix '")
+            && l.contains("keys.jump")
+            && l.contains("collides with tmux default: Prompt for window index to select")),
+        "{out}"
+    );
+    assert!(out.contains("2 collisions"), "{out}");
     assert!(
         out.contains("live: not inside a multiplexer; checked bind files only"),
         "{out}"
@@ -607,13 +615,189 @@ fn keys_check_with_no_bind_files_reports_live_root_collisions() {
     assert!(stdout(&o).contains("no collisions"));
 }
 
+/// An invented rc file: a session picker on `prefix S`, as a user might keep one.
+const PICKER_RC: &str = "# fixture, not anyone's real config\n\
+set -g prefix C-a\n\
+bind-key S display-popup -E 'my-session-picker'\n\
+bind r source-file ~/.tmux.conf\n";
+
+#[test]
+fn keys_check_names_prefix_keys_the_rc_file_and_tmux_defaults_hold() {
+    let dir = scratch("keys-check-prefix");
+    let rc = dir.join("tmux.conf");
+    fs::write(&rc, PICKER_RC).expect("write");
+    let p = dir.join("config.yaml");
+    let o = tde_with(
+        &p,
+        &["keys", "--check", "--tmux", rc.to_str().expect("utf-8")],
+    );
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}{}", stderr(&o));
+    // The built-in sessions view binds `S`, which the file gave to the picker.
+    let s = out
+        .lines()
+        .find(|l| l.contains("prefix S "))
+        .unwrap_or_else(|| panic!("no S line: {out}"));
+    assert!(s.contains("views.sessions.key"), "{s}");
+    assert!(
+        s.contains("collides with bind-key S display-popup -E 'my-session-picker'")
+            && s.contains("tmux.conf:3)"),
+        "{s}"
+    );
+    // `'` is tmux's default, which the file never touched.
+    let q = out
+        .lines()
+        .find(|l| l.contains("prefix ' "))
+        .unwrap_or_else(|| panic!("no ' line: {out}"));
+    assert!(
+        q.contains("keys.jump")
+            && q.contains("collides with tmux default: Prompt for window index to select"),
+        "{q}"
+    );
+    assert!(out.contains("2 collisions"), "{out}");
+
+    // Unbinding the default frees the key.
+    fs::write(&rc, "unbind \"'\"\n").expect("write");
+    let o = tde_with(
+        &p,
+        &["keys", "--check", "--tmux", rc.to_str().expect("utf-8")],
+    );
+    assert!(o.status.success(), "{}", stdout(&o));
+    assert!(stdout(&o).contains("no collisions"), "{}", stdout(&o));
+}
+
+#[test]
+fn keys_check_does_not_flag_the_lines_tde_keys_export_prints() {
+    let dir = scratch("keys-check-own-lines");
+    let p = dir.join("config.yaml");
+    let export = tde_with(&p, &["keys", "export", "tmux"]);
+    assert!(export.status.success(), "{}", stderr(&export));
+    // The picker was on `S` first; the pasted export replaces it, and `'` too.
+    let rc = dir.join("tmux.conf");
+    fs::write(&rc, format!("{PICKER_RC}{}", stdout(&export))).expect("write");
+    let o = tde_with(
+        &p,
+        &["keys", "--check", "--tmux", rc.to_str().expect("utf-8")],
+    );
+    assert!(o.status.success(), "{}", stdout(&o));
+    assert!(stdout(&o).contains("no collisions"), "{}", stdout(&o));
+
+    // A picker bound after the export takes `S` back.
+    fs::write(
+        &rc,
+        format!(
+            "{}bind S display-popup -E 'my-session-picker'\n",
+            stdout(&export)
+        ),
+    )
+    .expect("write");
+    let o = tde_with(
+        &p,
+        &["keys", "--check", "--tmux", rc.to_str().expect("utf-8")],
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
+    assert!(stdout(&o).contains("1 collision\n"), "{}", stdout(&o));
+
+    // The same for Rex: its own export is no collision.
+    let export = tde_with(&p, &["keys", "export", "rex"]);
+    let lua = dir.join("keys.lua");
+    fs::write(&lua, stdout(&export)).expect("write");
+    let o = tde_with(
+        &p,
+        &["keys", "--check", "--rex", lua.to_str().expect("utf-8")],
+    );
+    assert!(o.status.success(), "{}", stdout(&o));
+}
+
+#[test]
+fn keys_check_names_rex_sequences_the_keys_file_holds() {
+    let dir = scratch("keys-check-rex-prefix");
+    let lua = dir.join("keys.lua");
+    fs::write(
+        &lua,
+        "-- fixture\n\
+         rex.bind(\"ctrl+b>shift+s\", \"my_session_picker\")\n\
+         rex.bind(\"ctrl+b>a\", \"my_action\")\n\
+         rex.bind(\"ctrl+b>c\", \"client.tab.new\")\n",
+    )
+    .expect("write");
+    let p = dir.join("config.yaml");
+    let o = tde_with(
+        &p,
+        &["keys", "--check", "--rex", lua.to_str().expect("utf-8")],
+    );
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}{}", stderr(&o));
+    assert!(
+        out.lines().any(|l| l.contains("C-b S ")
+            && l.contains("views.sessions.key")
+            && l.contains("my_session_picker")
+            && l.contains("keys.lua:2)")),
+        "{out}"
+    );
+    // `ctrl+b>a` is a whole bind, so the nav toggle's `a n` never gets past it.
+    assert!(
+        out.lines().any(|l| l.contains("C-b a n")
+            && l.contains("keys.nav_toggle")
+            && l.contains("keys.lua:3)")),
+        "{out}"
+    );
+    assert!(!out.contains("client.tab.new"), "{out}");
+    // Rex clients' own default shortcuts are not known, so `'` is free here.
+    assert!(!out.contains("keys.jump"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn keys_check_reads_the_live_prefix_table_of_a_private_tmux() {
+    let Some(server) = PrivateTmux::start("keys-check-prefix", "sleep 600") else {
+        return;
+    };
+    server.tmux(&[
+        "bind-key",
+        "-T",
+        "prefix",
+        "S",
+        "display-message",
+        "my-session-picker",
+    ]);
+    let dir = scratch("keys-check-prefix-live");
+    let o = server.tde_in(&dir, &["keys", "--check"]);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}{}", stderr(&o));
+    assert!(
+        out.lines().any(|l| l.contains("prefix S ")
+            && l.contains("views.sessions.key")
+            && l.contains("collides with tmux prefix (live): S display-message my-session-picker")),
+        "{out}"
+    );
+    // The server runs with no rc file, so `'` is tmux's default, read live.
+    assert!(
+        out.lines()
+            .any(|l| l.contains("prefix ' ") && l.contains("tmux prefix (live)")),
+        "{out}"
+    );
+    assert!(out.contains("2 collisions"), "{out}");
+    // tde's own export line on the key is not a collision.
+    server.tmux(&[
+        "bind-key",
+        "-T",
+        "prefix",
+        "S",
+        "run-shell",
+        "tde portal --view sessions",
+    ]);
+    let o = server.tde_in(&dir, &["keys", "--check"]);
+    assert!(stdout(&o).contains("1 collision\n"), "{}", stdout(&o));
+}
+
 #[test]
 fn keys_check_says_why_when_tmux_cannot_be_read() {
     // No `tmux` on PATH, as in CI: with no bind file there is nothing to check.
     let o = keys_check_in_tmux("keys-check-live-missing", "", None);
     assert!(!o.status.success());
     assert!(
-        stderr(&o).contains("tmux root bindings not read"),
+        stderr(&o).contains("tmux key bindings not read"),
         "{}",
         stderr(&o)
     );
