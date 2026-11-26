@@ -734,13 +734,14 @@ fn two_sesh_sessions_on_one_directory_each_start_their_own_session_and_command()
         );
     }
     // Both sessions start in the shared directory: the markers are absolute paths,
-    // so they alone would not catch a session started somewhere else.
-    let sessions = server.tmux(&["list-sessions", "-F", "#{session_name}\t#{session_path}"]);
+    // so they alone would not catch a session started somewhere else. A `|`, not
+    // a tab, separates the fields: older tmux prints a tab in a format as `_`.
+    let sessions = server.tmux(&["list-sessions", "-F", "#{session_name}|#{session_path}"]);
     let shared = dir.canonicalize().expect("dir");
     for name in ["notes", "reviews"] {
         let path = sessions
             .lines()
-            .find_map(|l| l.strip_prefix(&format!("{name}\t")))
+            .find_map(|l| l.strip_prefix(&format!("{name}|")))
             .unwrap_or_else(|| panic!("{name}: {sessions}"));
         assert_eq!(
             Path::new(path).canonicalize().expect("session path"),
