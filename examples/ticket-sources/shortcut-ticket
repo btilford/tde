@@ -1,0 +1,109 @@
+#!/bin/sh
+# shortcut-ticket: a tde ticket source for Shortcut (shortcut.com) stories, through
+# the `short` CLI (https://github.com/shortcut-cli/shortcut-cli, 5.x).
+#
+#   shortcut-ticket ID
+#
+# ID is a story number, with or without Shortcut's `sc-` prefix (`123`, `sc-123`).
+# Prints the story as JSON in the format of `tde ticket schema`, or exits 1 when
+# `short` cannot fetch it. Needs `short` and `jq` on PATH; `SHORT` and `JQ` name
+# other binaries.
+#
+# Auth is `short`'s own: `short install`, or `SHORTCUT_API_TOKEN` in the
+# environment. This script never sees or prints the token.
+#
+# What it reads, from `short story ID -q -f '%j'` (the API story, with its workflow
+# state, epic, iteration, group and owners resolved by `short`):
+#
+#   title        name
+#   status       the workflow state's name
+#   type         story_type (feature, bug, chore)
+#   assignee     the owners' names, comma-separated
+#   description  description
+#   acceptance   the story's tasks (done when complete)
+#   comments     comments that are not deleted; an author who owns or requested the
+#                story shows by name, anyone else by member id
+#   links        the story's page, its pull and merge requests, its external links
+#   relationships
+#                the epic as parent (`epic-N`); story links as blocks, blocked_by and
+#                related (`sc-N`)
+#   fields       estimate (int), deadline (date), iteration, team, labels (list)
+#
+# Shortcut names branches `<user>/sc-<id>/<title>`; to find the id there, set
+# `tickets.id_patterns: ['sc-(?P<id>\d+)']`.
+set -eu
+
+if [ $# -ne 1 ]; then
+  echo "usage: shortcut-ticket ID" >&2
+  exit 2
+fi
+id=$1
+num=${id#sc-}
+case $num in
+  "" | *[!0-9]*)
+    echo "shortcut-ticket: not a story number: $id" >&2
+    exit 2
+    ;;
+esac
+short=${SHORT:-short}
+jq=${JQ:-jq}
+for tool in "$short" "$jq"; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "shortcut-ticket: $tool is not on PATH" >&2
+    exit 1
+  fi
+done
+
+if ! story=$("$short" story "$num" -q -f '%j' </dev/null); then
+  echo "shortcut-ticket: short could not fetch story $num" >&2
+  exit 1
+fi
+
+# shellcheck disable=SC2016 # a jq program: its $ names are jq's, not the shell's
+printf '%s\n' "$story" | "$jq" -c --arg id "$id" '
+  def nonempty: select(. != null and . != "");
+  def sid: "sc-\(.)";
+  def day: if type == "string" then .[0:10] else empty end;
+  def mrkind: if test("/merge_requests/") then "mr" else "pr" end;
+  . as $s
+  | ([$s.owners[]? | .profile.name? // .name? // empty] | join(", ")) as $owners
+  | ([$s.owners[]?, $s.requester? | select(. != null and .id != null)
+      | {key: .id, value: (.profile.name? // .name? // .id)}] | from_entries) as $names
+  | {
+      id: $id,
+      title: ($s.name // $id),
+      status: ($s.state.name? // null),
+      type: ($s.story_type // null),
+      assignee: (if $owners == "" then null else $owners end),
+      description: ($s.description | nonempty // null),
+      acceptance: [$s.tasks[]? | {text: .description, done: (.complete == true)}],
+      comments: [$s.comments[]? | select(.deleted != true)
+        | {author: ($names[.author_id // ""] // (.author_id // "unknown" | tostring)), time: .created_at, body: (.text // "")}],
+      links: (
+        [($s.url // $s.app_url) | nonempty | {url: ., kind: "url", label: "Shortcut"}]
+        + [$s.pull_requests[]? | .url | nonempty | {url: ., kind: mrkind}]
+        + [$s.external_links[]? | nonempty | {url: ., kind: "url"}]
+      ),
+      relationships: (
+        { parent: (($s.epic | select(. != null) | {id: "epic-\(.id)", title: .name}) // null) }
+        + {
+            blocks: [$s.story_links[]? | select(.verb == "blocks" and .subject_id == $s.id)
+              | {id: (.object_id | sid)}],
+            blocked_by: [$s.story_links[]? | select(.verb == "blocks" and .object_id == $s.id)
+              | {id: (.subject_id | sid)}],
+            related: [$s.story_links[]? | select(.verb != "blocks")
+              | {id: ((if .subject_id == $s.id then .object_id else .subject_id end) | sid)}]
+          }
+        | with_entries(select(.value != null and .value != []))
+      ),
+      fields: (
+        [ ($s.estimate | numbers | {name: "estimate", type: "int", label: "Estimate", value: .}),
+          ($s.deadline | day | {name: "deadline", type: "date", label: "Deadline", value: .}),
+          ($s.iteration.name? | nonempty | {name: "iteration", type: "string", label: "Iteration", value: .}),
+          ($s.group.name? | nonempty | {name: "team", type: "string", label: "Team", value: .}),
+          ([$s.labels[]?.name] | select(length > 0) | {name: "labels", type: "list", label: "Labels", value: .})
+        ] | to_entries | map(.value + {position: .key})
+      )
+    }
+  | with_entries(select(.value != null and .value != [] and .value != {}))
+'

@@ -107,18 +107,22 @@ rust-clippy:
     - rustup component add clippy
     - cargo clippy --locked --all-targets -- -D warnings
 
-# The worktree tests build temp repos with git, which the slim image lacks. git is
-# pinned to the image's Debian release, like tmux in rust-tmux; TDE_REQUIRE_GIT
-# makes a missing git fail the job instead of skipping those tests.
+# The worktree tests build temp repos with git, and the Shortcut and Jira ticket
+# source examples need jq; the slim image has neither. Both are pinned to the
+# image's Debian release, like tmux in rust-tmux; TDE_REQUIRE_GIT and
+# TDE_REQUIRE_JQ make a missing tool fail the job instead of skipping those tests.
 rust-test:
   extends: .rust
   stage: test
   variables:
     GIT_VERSION: "1:2.47.3-0+deb13u1"
+    JQ_VERSION: "1.7.1-6+deb13u4"
     TDE_REQUIRE_GIT: "1"
+    TDE_REQUIRE_JQ: "1"
   before_script:
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends "git=${GIT_VERSION}"
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends "git=${GIT_VERSION}" "jq=${JQ_VERSION}"
     - git --version
+    - jq --version
   script:
     - cargo test --locked --workspace
 

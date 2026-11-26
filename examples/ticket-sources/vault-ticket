@@ -1,0 +1,261 @@
+#!/bin/sh
+# vault-ticket: a tde ticket source for a markdown vault: Obsidian notes, Operon
+# tasks, an LLM wiki, or any folder of markdown files with frontmatter.
+#
+#   vault-ticket VAULT ID
+#
+# Finds the note for ID anywhere under VAULT and prints it as JSON in the format of
+# `tde ticket schema`, or exits 1 when there is none. POSIX sh, find, grep and awk.
+#
+# Finding the note, first match wins:
+#
+#   1. a note whose frontmatter says `id: ID`, or `id: story-ID` (also `task-`,
+#      `epic-`, `goal-`, `bug-` and `issue-`): the ticket kinds, so a story wins
+#      over a handoff or a plan that shares its file name;
+#   2. a note whose frontmatter says `operonId: ID` (Operon's task id);
+#   3. a file named ID.md.
+#
+# Within each step a note outside `Archive/` wins. Directories whose names start
+# with a dot (`.obsidian`, `.git`, `.trash`) are skipped.
+#
+# What it reads:
+#
+#   title        `title:`, else the first `# ` heading, else ID
+#   status       `status:`, without an Operon pipeline prefix (`Project.done` is done)
+#   type         `type:`
+#   priority     `priority:`
+#   assignee     `assignee:`, else `assigned_to:`
+#   description  the body before the first `## ` heading, without the `# ` title and
+#                without checkboxes (those are acceptance criteria)
+#   acceptance   the `- [ ]` / `- [x]` items under an `## Acceptance...` heading; with
+#                no such heading, every top-level checkbox in the body (Operon
+#                subtasks), outside the activity log
+#   activity     the items under `## Activity Log` (or `## Activity`) that start with a
+#                date: `- 2026-01-31 · actor · what happened`
+#   links        `mr:`, `pr:`, `url:`, `source:` and `link:` values that are URLs
+#   relationships
+#                `parent:` (else `epic:`), `children:`, `blocks:`, `blocked_by:`,
+#                `depends_on:`, `related:` and `sources:` (an LLM wiki page's sources,
+#                shown as related). Values may be `[[wiki links]]`: the link's note
+#                name is the id. A value that is not a valid ticket id is skipped.
+#   fields       `points` (int), `estimate`, `area`, `due` and `updated` (dates), and
+#                `tags` (list)
+#
+# Lists may be inline (`[a, b]`) or one `- item` per line under the key.
+set -eu
+
+if [ $# -ne 2 ]; then
+  echo "usage: vault-ticket VAULT ID" >&2
+  exit 2
+fi
+vault=$1
+id=$2
+# tde passes args as they are written; a config path that starts with `~/` is home.
+# shellcheck disable=SC2088 # the literal `~` is what is matched here
+case $vault in
+  "~") vault=$HOME ;;
+  "~/"*) vault=$HOME/${vault#"~/"} ;;
+esac
+case $id in
+  "" | .* | */* | *\\* | *[!A-Za-z0-9._-]*)
+    echo "vault-ticket: bad id: $id" >&2
+    exit 2
+    ;;
+esac
+if [ ! -d "$vault" ]; then
+  echo "vault-ticket: no vault at $vault" >&2
+  exit 2
+fi
+# An absolute path: grep's --exclude-dir='.*' below also matches a command-line
+# directory written as `.` or through `..`, which would skip the whole vault.
+vault=$(cd "$vault" && pwd -P)
+
+# The id is limited to [A-Za-z0-9._-] above; escape the dots for a regex.
+re_id=$(printf '%s' "$id" | sed 's/\./\\./g')
+
+# Notes outside Archive/ first, then the rest; the first line of the result.
+first() { awk '/\/Archive\// { late = late $0 "\n"; next } { print } END { printf "%s", late }' | head -n 1; }
+by_key() {
+  grep -rlE --include='*.md' --exclude-dir='.*' "^$1:[[:space:]]*[\"']?$2[\"']?[[:space:]]*\$" "$vault" 2>/dev/null | first || true
+}
+
+note=$(by_key id "((story|task|epic|goal|bug|issue)-)?$re_id")
+if [ -z "$note" ]; then
+  note=$(by_key operonId "$re_id")
+fi
+if [ -z "$note" ]; then
+  note=$(find "$vault" -name '.*' -prune -o -type f -name "$id.md" -print 2>/dev/null | first)
+fi
+if [ -z "$note" ]; then
+  echo "vault-ticket: no note for $id" >&2
+  exit 1
+fi
+
+exec awk -v id="$id" '
+function esc(s) {
+  gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\t/, "\\t", s); gsub(/\r/, "", s)
+  gsub(/[\001-\010\013\014\016-\037]/, " ", s)
+  return s
+}
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+function unquote(s) {
+  s = trim(s)
+  if (s ~ /^".*"$/ || s ~ /^\047.*\047$/) s = substr(s, 2, length(s) - 2)
+  return s
+}
+# A value or a `[[wiki link]]` as a ticket id: the note name, without folders, an
+# alias, a heading or `.md`. Empty when that is not a valid ticket id.
+function ref(s) {
+  s = unquote(s)
+  sub(/^\[\[/, "", s); sub(/\]\]$/, "", s)
+  sub(/\|.*/, "", s); sub(/#.*/, "", s); sub(/.*\//, "", s); sub(/\.md$/, "", s)
+  s = trim(s)
+  if (s !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/ || s ~ /--/ || s ~ /\.\./ || s ~ /[-.]$/ || s ~ /\.lock$/) return ""
+  if (length(s) > 64) return ""
+  return s
+}
+# Every item of key k, inline `[a, b]` or one `- item` per line, joined with SUBSEP.
+function items(k,   v, n, parts, i, out) {
+  if (k in blk) return blk[k]
+  v = fm[k]
+  if (v !~ /^\[/) return (v == "" ? "" : v)
+  sub(/^\[/, "", v); sub(/\]$/, "", v)
+  n = split(v, parts, ",")
+  out = ""
+  for (i = 1; i <= n; i++) {
+    parts[i] = unquote(parts[i])
+    if (parts[i] == "") continue
+    out = out (out == "" ? "" : SUBSEP) parts[i]
+  }
+  return out
+}
+function refs(k,   all, n, parts, i, r, out) {
+  all = items(k)
+  if (all == "") return ""
+  n = split(all, parts, SUBSEP)
+  out = ""
+  for (i = 1; i <= n; i++) {
+    r = ref(parts[i])
+    if (r == "") continue
+    out = out (out == "" ? "" : ", ") "{\"id\": \"" esc(r) "\"}"
+  }
+  return out
+}
+function strings(k,   all, n, parts, i, out) {
+  all = items(k)
+  n = split(all, parts, SUBSEP)
+  out = ""
+  for (i = 1; i <= n; i++) {
+    parts[i] = unquote(parts[i])
+    if (parts[i] == "") continue
+    out = out (out == "" ? "" : ", ") "\"" esc(parts[i]) "\""
+  }
+  return out
+}
+function isdate(s) { return s ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ }
+function field(name, type, label, value) {
+  fields = fields (fields == "" ? "" : ", ") "{\"name\": \"" name "\", \"type\": \"" type "\", \"position\": " npos++ ", \"label\": \"" label "\", \"value\": " value "}"
+}
+function addlink(url, kind) {
+  links = links (links == "" ? "" : ", ") "{\"url\": \"" esc(url) "\", \"kind\": \"" kind "\"}"
+}
+function checkbox(line,   done, t) {
+  done = (line ~ /^[-*] \[[xX]\]/) ? "true" : "false"
+  t = line; sub(/^[-*] \[[ xX]\] /, "", t)
+  return "{\"text\": \"" esc(t) "\", \"done\": " done "}"
+}
+
+NR == 1 && $0 == "---" { infm = 1; next }
+infm && $0 == "---" { infm = 0; body = 1; next }
+infm {
+  if ($0 ~ /^[ \t]+- / && last != "") {
+    v = $0; sub(/^[ \t]+- /, "", v)
+    blk[last] = blk[last] (blk[last] == "" ? "" : SUBSEP) unquote(v)
+    next
+  }
+  if ($0 !~ /^[A-Za-z_][A-Za-z0-9_-]*:/) next
+  k = $0; sub(/:.*/, "", k)
+  v = $0; sub(/^[^:]*:/, "", v)
+  v = trim(v)
+  fm[k] = (v ~ /^\[/ && v !~ /^\[\[/) ? v : unquote(v)
+  last = (v == "") ? k : ""
+  next
+}
+NR == 1 { body = 1 }
+body && !titled && /^# / { if (h1 == "") h1 = substr($0, 3); titled = 1; next }
+body && /^## / {
+  sec = tolower($0)
+  inacc = (sec ~ /^## +acceptance/); hadacc = hadacc || inacc
+  inact = (sec ~ /^## +activity/)
+  pastdesc = 1
+  next
+}
+body && !pastdesc && !/^[-*] \[[ xX]\] / {
+  if ($0 == "" && desc == "") next
+  desc = desc (desc == "" ? "" : "\\n") esc($0)
+}
+body && inact && /^[-*] / {
+  line = $0; sub(/^[-*] +/, "", line)
+  if (line !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/) next
+  n = split(line, p, / +· +/)
+  time = p[1]; sub(/ .*/, "", time)
+  actor = (n >= 3) ? p[2] : "note"
+  gsub(/`/, "", actor); actor = trim(actor)
+  text = ""
+  for (i = (n >= 3 ? 3 : 2); i <= n; i++) text = text (text == "" ? "" : " · ") p[i]
+  if (text == "") text = line
+  act = act (act == "" ? "" : ", ") "{\"time\": \"" esc(time) "\", \"actor\": \"" esc(actor) "\", \"text\": \"" esc(text) "\"}"
+  next
+}
+body && /^[-*] \[[ xX]\] / {
+  if (inacc) crit = crit (crit == "" ? "" : ", ") checkbox($0)
+  else if (!inact) boxes = boxes (boxes == "" ? "" : ", ") checkbox($0)
+}
+
+END {
+  title = (fm["title"] != "") ? fm["title"] : (h1 != "" ? h1 : id)
+  status = fm["status"]; sub(/^[A-Za-z]+\./, "", status)
+  assignee = (fm["assignee"] != "") ? fm["assignee"] : fm["assigned_to"]
+  sub(/(\\n)+$/, "", desc)
+
+  out = "{\"id\": \"" esc(id) "\", \"title\": \"" esc(title) "\""
+  if (status != "") out = out ", \"status\": \"" esc(status) "\""
+  if (fm["type"] != "") out = out ", \"type\": \"" esc(fm["type"]) "\""
+  if (fm["priority"] != "") out = out ", \"priority\": \"" esc(fm["priority"]) "\""
+  if (assignee != "") out = out ", \"assignee\": \"" esc(assignee) "\""
+  if (desc != "") out = out ", \"description\": \"" desc "\""
+  if (!hadacc) crit = boxes
+  if (crit != "") out = out ", \"acceptance\": [" crit "]"
+  if (act != "") out = out ", \"activity\": [" act "]"
+
+  n = split("mr pr url source link", keys, " ")
+  for (i = 1; i <= n; i++) {
+    v = unquote(fm[keys[i]])
+    if (v !~ /^[A-Za-z][A-Za-z0-9+.-]*:[^ ]+$/) continue
+    kind = (keys[i] == "mr" || v ~ /\/merge_requests\//) ? "mr" : ((keys[i] == "pr" || v ~ /\/pull\//) ? "pr" : "url")
+    addlink(v, kind)
+  }
+  if (links != "") out = out ", \"links\": [" links "]"
+
+  rel = ""
+  parent = ref(fm["parent"]); if (parent == "") parent = ref(fm["epic"])
+  if (parent != "") rel = "\"parent\": {\"id\": \"" esc(parent) "\"}"
+  n = split("children blocks blocked_by depends_on related", keys, " ")
+  for (i = 1; i <= n; i++) {
+    r = refs(keys[i])
+    if (keys[i] == "related") { s = refs("sources"); if (s != "") r = r (r == "" ? "" : ", ") s }
+    if (r != "") rel = rel (rel == "" ? "" : ", ") "\"" keys[i] "\": [" r "]"
+  }
+  if (rel != "") out = out ", \"relationships\": {" rel "}"
+
+  npos = 0
+  if (fm["points"] ~ /^-?[0-9]+$/) field("points", "int", "Points", fm["points"])
+  if (fm["estimate"] != "") field("estimate", "string", "Estimate", "\"" esc(fm["estimate"]) "\"")
+  if (fm["area"] != "") field("area", "string", "Area", "\"" esc(fm["area"]) "\"")
+  if (isdate(fm["due"])) field("due", "date", "Due", "\"" fm["due"] "\"")
+  if (isdate(fm["updated"])) field("updated", "date", "Updated", "\"" fm["updated"] "\"")
+  t = strings("tags"); if (t != "") field("tags", "list", "Tags", "[" t "]")
+  if (fields != "") out = out ", \"fields\": [" fields "]"
+  print out "}"
+}
+' "$note"

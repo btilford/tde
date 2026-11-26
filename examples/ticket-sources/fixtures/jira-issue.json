@@ -1,0 +1,29 @@
+{
+  "key": "DEMO-7",
+  "self": "https://example.atlassian.net/rest/api/3/issue/10007",
+  "fields": {
+    "summary": "Paint the bikeshed",
+    "status": {"name": "In Progress"},
+    "issuetype": {"name": "Story"},
+    "priority": {"name": "High"},
+    "assignee": {"displayName": "Sam Example"},
+    "description": {"type": "doc", "version": 1, "content": [
+      {"type": "paragraph", "content": [{"type": "text", "text": "Pick a colour"}, {"type": "hardBreak"}, {"type": "text", "text": "and paint it."}]},
+      {"type": "paragraph", "content": [{"type": "text", "text": "The tin is in the shed."}]}
+    ]},
+    "parent": {"key": "DEMO-1", "fields": {"summary": "Garden", "status": {"name": "To Do"}}},
+    "subtasks": [{"key": "DEMO-8", "fields": {"summary": "Buy paint", "status": {"name": "Done"}}}],
+    "issuelinks": [
+      {"type": {"name": "Blocks", "inward": "is blocked by", "outward": "blocks"}, "outwardIssue": {"key": "DEMO-9"}},
+      {"type": {"name": "Blocks", "inward": "is blocked by", "outward": "blocks"}, "inwardIssue": {"key": "DEMO-3", "fields": {"summary": "Pour the slab"}}},
+      {"type": {"name": "Relates", "inward": "relates to", "outward": "relates to"}, "outwardIssue": {"key": "DEMO-2"}}
+    ],
+    "comment": {"comments": [
+      {"author": {"displayName": "Alex Example"}, "created": "2026-01-30T09:30:00.000+0000",
+       "body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Green, please."}]}]}}
+    ]},
+    "duedate": "2026-02-01",
+    "labels": ["garden", "diy"],
+    "components": [{"name": "Outdoors"}]
+  }
+}
