@@ -3053,8 +3053,10 @@ fn doctor_reports_the_mode_its_reason_and_each_agents_logo() {
         "agents:\n  claude:\n    logo: {fixtures}/claude.png\n  hermes:\n    logo: {fixtures}/hermes.svg\n  pi:\n    logo: missing.svg\n"
     );
     let out = doctor(&dir, &config, &[]);
+    // First which tde the PATH finds, then the icon report.
+    assert!(out.starts_with("tde on PATH: "), "{out}");
     assert!(
-        out.starts_with("agent icons: text (not a terminal)\n"),
+        out.contains("\nagent icons: text (not a terminal)\n"),
         "{out}"
     );
     assert!(out.contains("  icons.agents: auto\n"), "{out}");
@@ -3080,12 +3082,12 @@ fn doctor_reports_the_mode_its_reason_and_each_agents_logo() {
 
     let out = doctor(&dir, "icons:\n  agents: text\n", &[]);
     assert!(
-        out.starts_with("agent icons: text (icons.agents is text)\n"),
+        out.contains("\nagent icons: text (icons.agents is text)\n"),
         "{out}"
     );
     let out = doctor(&dir, "icons:\n  set: ascii\n  agents: image\n", &[]);
     assert!(
-        out.starts_with("agent icons: logos (icons.agents is image"),
+        out.contains("\nagent icons: logos (icons.agents is image"),
         "{out}"
     );
 
