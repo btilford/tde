@@ -1,0 +1,21 @@
+{
+  "id": "7d1c0b0e-3f2a-4c55-9d1e-6a2b8c4f9e10",
+  "identifier": "PAP-39",
+  "title": "Paint the bikeshed",
+  "description": "Pick a colour and paint it.",
+  "status": "in_progress",
+  "priority": "high",
+  "assigneeAgentId": "agent-1",
+  "assigneeAgent": {"id": "agent-1", "name": "Painter"},
+  "parentId": "1a2b3c4d-0000-4000-8000-000000000001",
+  "ancestors": [
+    {"id": "1a2b3c4d-0000-4000-8000-000000000001", "identifier": "PAP-10", "title": "Garden", "status": "todo"}
+  ],
+  "project": {"id": "proj-1", "name": "Garden"},
+  "goal": {"id": "goal-1", "title": "A tidy garden"},
+  "blockedBy": [{"id": "b-1", "identifier": "PAP-38", "title": "Pour the slab", "status": "done"}],
+  "blocks": [{"id": "b-2", "identifier": "PAP-40", "title": "Hang the door", "status": "todo"}],
+  "workProducts": [{"type": "pull_request", "title": "Paint PR", "url": "https://example.com/acme/garden/pull/12"}],
+  "createdAt": "2026-01-29T08:00:00.000Z",
+  "updatedAt": "2026-01-30T09:30:00.000Z"
+}

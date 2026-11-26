@@ -651,7 +651,8 @@ tde has no built-in tracker. A ticket source is a command that prints one ticket
 JSON; any tracker plugs in through one. The format is published as JSON Schema by
 `tde ticket schema`. [`examples/ticket-sources/`](../examples/ticket-sources/README.md)
 has ready sources for a folder of markdown notes, an Obsidian or Operon vault or an
-LLM wiki (`vault-ticket`), Shortcut (`shortcut-ticket`) and Jira (`jira-ticket`).
+LLM wiki (`vault-ticket`), Shortcut (`shortcut-ticket`), Jira (`jira-ticket`),
+Linear (`linear-ticket`) and Paperclip (`paperclip-ticket`).
 
 ```yaml
 tickets:

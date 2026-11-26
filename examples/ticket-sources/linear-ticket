@@ -1,0 +1,143 @@
+#!/bin/sh
+# linear-ticket: a tde ticket source for Linear (linear.app) issues, through Linear's
+# GraphQL API (Linear publishes no official CLI).
+#
+#   linear-ticket ID
+#
+# ID is an issue identifier such as `ENG-123` (a UUID works too). Prints the issue as
+# JSON in the format of `tde ticket schema`, or exits 1 when Linear cannot return it.
+# Needs `curl` and `jq` on PATH; `CURL` and `JQ` name other binaries.
+#
+# Auth: a personal API key in `LINEAR_API_KEY`. curl reads the header from stdin, so
+# the key never appears in a process list, and this script never prints it.
+# `LINEAR_API_URL` overrides the endpoint (default https://api.linear.app/graphql).
+#
+# What it reads (field names from Linear's published schema):
+#
+#   title        title
+#   status       state.name
+#   priority     priorityLabel (No priority, Urgent, High, Medium, Low)
+#   assignee     assignee.displayName
+#   description  description (markdown)
+#   comments     comments: user.displayName, createdAt, body
+#   links        the issue's url, and attachments (pull and merge requests, any URL)
+#   relationships
+#                parent; children; relations and inverse relations of type
+#                `blocks` as blocks and blocked_by, the rest as related
+#   fields       estimate (int), due (date), cycle, project, team, labels (list),
+#                branch (Linear's branch name for the issue)
+#
+# Linear names branches with the identifier in lower case (`eng-123-fix-login`); to
+# find it there, set `tickets.id_patterns: ['(?P<id>[a-z][a-z0-9]+-\d+)']`; this script
+# upper-cases the identifier before it asks Linear.
+set -eu
+
+if [ $# -ne 1 ]; then
+  echo "usage: linear-ticket ID" >&2
+  exit 2
+fi
+id=$1
+case $id in
+  "" | *[!A-Za-z0-9-]*)
+    echo "linear-ticket: not an issue id: $id" >&2
+    exit 2
+    ;;
+esac
+if [ -z "${LINEAR_API_KEY:-}" ]; then
+  echo "linear-ticket: LINEAR_API_KEY is not set" >&2
+  exit 1
+fi
+curl=${CURL:-curl}
+jq=${JQ:-jq}
+for tool in "$curl" "$jq"; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "linear-ticket: $tool is not on PATH" >&2
+    exit 1
+  fi
+done
+url=${LINEAR_API_URL:-https://api.linear.app/graphql}
+
+# shellcheck disable=SC2016 # GraphQL variables, not the shell's
+query='query($id: String!) { issue(id: $id) {
+  identifier title description url branchName priorityLabel estimate dueDate
+  state { name } assignee { displayName }
+  team { key } cycle { name number } project { name }
+  labels { nodes { name } }
+  parent { identifier title state { name } }
+  children { nodes { identifier title state { name } } }
+  relations { nodes { type relatedIssue { identifier title state { name } } } }
+  inverseRelations { nodes { type issue { identifier title state { name } } } }
+  comments { nodes { body createdAt user { displayName } } }
+  attachments { nodes { url title sourceType } }
+} }'
+# Branches carry the identifier in lower case; Linear keys are upper case. A UUID
+# (with hex letters) is left as it is.
+case $id in
+  [A-Za-z]*-[0-9]*) lookup=$(printf '%s' "$id" | tr '[:lower:]' '[:upper:]') ;;
+  *) lookup=$id ;;
+esac
+# shellcheck disable=SC2016 # a jq program
+body=$("$jq" -cn --arg q "$query" --arg id "$lookup" '{query: $q, variables: {id: $id}}')
+
+if ! response=$(printf 'Authorization: %s\n' "$LINEAR_API_KEY" |
+  "$curl" -sS --fail-with-body --max-time 8 -X POST "$url" \
+    -H 'Content-Type: application/json' -H @- --data "$body"); then
+  echo "linear-ticket: Linear did not answer for $id" >&2
+  exit 1
+fi
+if printf '%s\n' "$response" | "$jq" -e '(.errors // []) | length > 0' >/dev/null; then
+  msg=$(printf '%s\n' "$response" | "$jq" -r '.errors[0].message // "error"')
+  echo "linear-ticket: $msg" >&2
+  exit 1
+fi
+
+# shellcheck disable=SC2016 # a jq program: its $ names are jq's, not the shell's
+printf '%s\n' "$response" | "$jq" -c --arg id "$id" '
+  def nonempty: select(. != null and . != "");
+  def ref: {id: .identifier} + (if .title then {title: .title} else {} end)
+    + (if .state.name? then {status: .state.name} else {} end);
+  def kind: if test("/merge_requests/") then "mr" elif test("/pull/") then "pr" else "url" end;
+  .data.issue as $i
+  | if $i == null then error("no issue \($id)") else . end
+  | ($i.relations.nodes // []) as $out
+  | ($i.inverseRelations.nodes // []) as $in
+  | {
+      id: $id,
+      title: ($i.title // $id),
+      status: ($i.state.name? // null),
+      priority: ($i.priorityLabel // null),
+      assignee: ($i.assignee.displayName? // null),
+      description: ($i.description | nonempty // null),
+      comments: [$i.comments.nodes[]? | {
+        author: (.user.displayName? // "unknown"), time: .createdAt, body: (.body // "")
+      }],
+      links: (
+        [$i.url | nonempty | {url: ., kind: "url", label: "Linear"}]
+        + [$i.attachments.nodes[]? | select(.url | nonempty)
+            | {url: .url, kind: (.url | kind)} + (if .title then {label: .title} else {} end)]
+      ),
+      relationships: (
+        {
+          parent: (($i.parent | select(. != null) | ref) // null),
+          children: [$i.children.nodes[]? | ref],
+          blocks: [$out[] | select(.type == "blocks") | .relatedIssue | ref],
+          blocked_by: [$in[] | select(.type == "blocks") | .issue | ref],
+          related: ([$out[] | select(.type != "blocks") | .relatedIssue | ref]
+            + [$in[] | select(.type != "blocks") | .issue | ref])
+        }
+        | with_entries(select(.value != null and .value != []))
+      ),
+      fields: (
+        [ ($i.estimate | numbers | floor | {name: "estimate", type: "int", label: "Estimate", value: .}),
+          ($i.dueDate | nonempty | {name: "due", type: "date", label: "Due", value: .[0:10]}),
+          ($i.cycle | select(. != null) | {name: "cycle", type: "string", label: "Cycle",
+            value: (.name // "Cycle \(.number)")}),
+          ($i.project.name? | nonempty | {name: "project", type: "string", label: "Project", value: .}),
+          ($i.team.key? | nonempty | {name: "team", type: "string", label: "Team", value: .}),
+          ([$i.labels.nodes[]?.name] | select(length > 0) | {name: "labels", type: "list", label: "Labels", value: .}),
+          ($i.branchName | nonempty | {name: "branch", type: "string", label: "Branch", value: .})
+        ] | to_entries | map(.value + {position: .key})
+      )
+    }
+  | with_entries(select(.value != null and .value != [] and .value != {}))
+'

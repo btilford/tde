@@ -1,0 +1,27 @@
+{"data": {"issue": {
+  "identifier": "ENG-123",
+  "title": "Paint the bikeshed",
+  "description": "Pick a colour and paint it.",
+  "url": "https://linear.app/example/issue/ENG-123/paint-the-bikeshed",
+  "branchName": "sam/eng-123-paint-the-bikeshed",
+  "priorityLabel": "High",
+  "estimate": 3,
+  "dueDate": "2026-02-01",
+  "state": {"name": "In Progress"},
+  "assignee": {"displayName": "sam"},
+  "team": {"key": "ENG"},
+  "cycle": {"name": null, "number": 7},
+  "project": {"name": "Garden"},
+  "labels": {"nodes": [{"name": "garden"}, {"name": "diy"}]},
+  "parent": {"identifier": "ENG-100", "title": "Garden", "state": {"name": "Todo"}},
+  "children": {"nodes": [{"identifier": "ENG-124", "title": "Buy paint", "state": {"name": "Done"}}]},
+  "relations": {"nodes": [
+    {"type": "blocks", "relatedIssue": {"identifier": "ENG-125", "title": "Hang the door", "state": {"name": "Todo"}}},
+    {"type": "related", "relatedIssue": {"identifier": "ENG-99", "title": "Fence", "state": {"name": "Done"}}}
+  ]},
+  "inverseRelations": {"nodes": [
+    {"type": "blocks", "issue": {"identifier": "ENG-120", "title": "Pour the slab", "state": {"name": "Done"}}}
+  ]},
+  "comments": {"nodes": [{"body": "Green, please.", "createdAt": "2026-01-30T09:30:00.000Z", "user": {"displayName": "alex"}}]},
+  "attachments": {"nodes": [{"url": "https://example.com/acme/garden/pull/12", "title": "Paint PR", "sourceType": "github"}]}
+}}}
