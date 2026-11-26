@@ -1125,6 +1125,14 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
                         {
                             pairs.push((format!("{n} {p}"), "mode"));
                         }
+                        // Rows that carry a mark letter can be reached with `'` and that
+                        // letter: say so while one is on screen, or the letters read as
+                        // decoration.
+                        if portal.visible().any(|e| e.mark.is_some())
+                            && let Some(h) = key(ctx, Action::Jump)
+                        {
+                            pairs.push((format!("{h}+mark"), "jump"));
+                        }
                         // `]a`, written close, while something needs you: pinned, so it
                         // stays whatever else gives way.
                         if portal.can_cycle()

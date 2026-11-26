@@ -1636,3 +1636,29 @@ fn the_cycle_says_when_it_wraps() {
         p.flash()
     );
 }
+
+#[test]
+fn the_mode_line_says_how_to_jump_while_a_marked_row_shows() {
+    let mut p = personal();
+    p.handle(Key::Esc);
+    assert!(
+        p.visible().any(|e| e.mark.is_some()),
+        "the mockup marks rows"
+    );
+    let screen = draw(&mut p, 180, 40);
+    let (_, foot) = line_with(&screen, "NORMAL");
+    assert!(foot.contains("'+mark jump"), "{foot}");
+    // A search that leaves no marked row on screen leaves the hint out.
+    p.handle(Key::Char('/'));
+    for c in "api-docs".chars() {
+        p.handle(Key::Char(c));
+    }
+    p.handle(Key::Esc);
+    assert!(
+        p.visible().all(|e| e.mark.is_none()),
+        "only unmarked rows match"
+    );
+    let screen = draw(&mut p, 180, 40);
+    let (_, foot) = line_with(&screen, "NORMAL");
+    assert!(!foot.contains("jump"), "{foot}");
+}
