@@ -4663,6 +4663,66 @@ fn keys_export_built_in_view_keys_give_way_to_the_config() {
     let out = export(&p);
     assert!(!out.contains("--view sessions"), "{out}");
     assert!(out.contains("bind-key S switch-client -T tde-nav"), "{out}");
+    // keys.jump, a view of the config's own and keys.attention take a key the same
+    // way, and the export says which built-in gave it up.
+    for (config, view, note) in [
+        ("keys:\n  jump: [A]\n", "agents", "A is in keys.jump"),
+        (
+            "views:\n  mine: {mode: projects, key: B}\n",
+            "bookmarks",
+            "B is in a view of the config's own",
+        ),
+        (
+            "keys:\n  attention: [\"H x\"]\n",
+            "history",
+            "H is in keys.attention",
+        ),
+    ] {
+        fs::write(&p, config).expect("write");
+        let out = export(&p);
+        assert!(!out.contains(&format!("--view {view}")), "{config}: {out}");
+        assert!(
+            out.contains(&format!(
+                "# tde: the built-in {view} view has no bind: {note}."
+            )),
+            "{config}: {out}"
+        );
+    }
+    // Rex drops the same view, with a Lua comment.
+    fs::write(&p, "keys:\n  launch: [C-s, S]\n").expect("write");
+    let o = tde(&[
+        "--config",
+        p.to_str().expect("utf-8"),
+        "keys",
+        "export",
+        "rex",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let rex = stdout(&o);
+    assert!(!rex.contains("tde_portal_sessions"), "{rex}");
+    assert!(
+        rex.contains("-- tde: the built-in sessions view has no bind: S is in keys.launch."),
+        "{rex}"
+    );
+    // A view the config replaces is the config's own: its key still clashes.
+    fs::write(
+        &p,
+        "keys:\n  launch: [C-s, S]\nviews:\n  sessions: {mode: sessions, key: S}\n",
+    )
+    .expect("write");
+    let o = tde(&[
+        "--config",
+        p.to_str().expect("utf-8"),
+        "keys",
+        "export",
+        "tmux",
+    ]);
+    assert!(!o.status.success(), "{}", stdout(&o));
+    assert!(
+        stderr(&o).contains("views.sessions.key: S is already bound by keys.launch"),
+        "{}",
+        stderr(&o)
+    );
 }
 
 /// `tde nav ARGS` in a pane of a scratch home: TMUX comes from the private server.

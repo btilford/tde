@@ -51,7 +51,7 @@ Sleep 1s
 Type "["
 Sleep 800ms
 
-## Portal: a capital per tab, the same letter as prefix S, A, B and H
+## Portal: a capital per tab (S A P B H, * for All), the keys prefix S, A, B and H open
 Type "S"
 Sleep 1s
 Type "*"

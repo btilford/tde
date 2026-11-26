@@ -885,38 +885,76 @@ fn render_selection(targets: &[Target], json: bool) -> Result<String> {
     Ok(targets.iter().map(|t| format!("{}\n", t.id)).collect())
 }
 
+/// A built-in view that gets no bind because the config binds its key itself.
+struct Yielded {
+    view: String,
+    key: String,
+    to: &'static str,
+}
+
 /// Drop the key of a built-in view when the config itself binds that key: in
 /// `keys.launch`, `keys.jump`, a view of its own, or as the first key of
 /// `keys.nav_toggle` or `keys.attention`. A built-in's key is a default, so it gives
 /// way instead of failing the export. Configs written before the built-in `sessions`
 /// view existed hold `launch: ["C-s", "S"]`, and those keep opening the whole portal
-/// on `S`. A clash between two keys the config sets is still refused.
+/// on `S`. A clash between two keys the config sets is still refused. The views
+/// dropped come back too, so the export can say so.
 fn yield_built_in_view_keys(
     config: &Config,
     views: Vec<(String, Vec<tde_tui::keys::Key>)>,
-) -> Vec<(String, Vec<tde_tui::keys::Key>)> {
-    let parse = |k: &String| parse_keys(k).ok();
-    let whole: Vec<_> = config
-        .keys
-        .launch
-        .iter()
-        .chain(config.keys.jump.iter())
-        .chain(config.views.values().filter_map(|v| v.key.as_ref()))
-        .filter_map(parse)
+) -> (Vec<(String, Vec<tde_tui::keys::Key>)>, Vec<Yielded>) {
+    // A key that fails to parse is reported by the export's own parse of it.
+    let parsed =
+        |keys: &[String], to: &'static str| -> Vec<(Vec<tde_tui::keys::Key>, &'static str)> {
+            keys.iter()
+                .filter_map(|k| parse_keys(k).ok())
+                .map(|k| (k, to))
+                .collect()
+        };
+    let own_views: Vec<String> = config
+        .views
+        .values()
+        .filter_map(|v| v.key.clone())
         .collect();
-    let tables: Vec<_> = config
-        .keys
-        .nav_toggle
+    let mut whole = parsed(&config.keys.launch, "keys.launch");
+    whole.extend(parsed(&config.keys.jump, "keys.jump"));
+    whole.extend(parsed(&own_views, "a view of the config's own"));
+    let mut tables = parsed(&config.keys.nav_toggle, "keys.nav_toggle");
+    tables.extend(parsed(&config.keys.attention, "keys.attention"));
+    let mut kept = Vec::new();
+    let mut yielded = Vec::new();
+    for (name, k) in views {
+        let by = if config.views.contains_key(&name) {
+            None
+        } else {
+            whole
+                .iter()
+                .find(|(w, _)| *w == k)
+                .or_else(|| tables.iter().find(|(t, _)| t.first() == k.first()))
+                .map(|(_, to)| *to)
+        };
+        match by {
+            Some(to) => yielded.push(Yielded {
+                view: name,
+                key: tde_tui::keys::format_keys(&k),
+                to,
+            }),
+            None => kept.push((name, k)),
+        }
+    }
+    (kept, yielded)
+}
+
+/// One comment line per built-in view that gave its key away, in the bind file's
+/// own comment syntax (`#` for tmux, `--` for Rex's Lua).
+fn yielded_note(yielded: &[Yielded], comment: &str) -> String {
+    yielded
         .iter()
-        .chain(config.keys.attention.iter())
-        .filter_map(parse)
-        .filter_map(|k| k.first().cloned())
-        .collect();
-    views
-        .into_iter()
-        .filter(|(name, k)| {
-            config.views.contains_key(name)
-                || !(whole.contains(k) || k.first().is_some_and(|f| tables.contains(f)))
+        .map(|y| {
+            format!(
+                "{comment} tde: the built-in {} view has no bind: {} is in {}.\n",
+                y.view, y.key, y.to
+            )
         })
         .collect()
 }
@@ -945,7 +983,7 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
-        let views = yield_built_in_view_keys(&config, views);
+        let (views, yielded) = yield_built_in_view_keys(&config, views);
         let jump = config
             .keys
             .jump
@@ -1012,6 +1050,7 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
                     + &bindfiles::export_tmux_nav(&nav_toggle).context("keys.nav_toggle")?
                     + &bindfiles::export_tmux_attention(&nav_toggle, &attention)
                         .context("keys.attention")?
+                    + &yielded_note(&yielded, "#")
                     + &bindfiles::export_tmux_views(&views).context("views.<name>.key")?
                     + &bindfiles::export_tmux_jump(&jump).context("keys.jump")?
             }
@@ -1019,6 +1058,7 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
                 bindfiles::export_rex(keymap.prefix(), &launch)
                     + &bindfiles::export_rex_nav(keymap.prefix(), &nav_toggle)
                     + &bindfiles::export_rex_attention(keymap.prefix(), &attention)
+                    + &yielded_note(&yielded, "--")
                     + &bindfiles::export_rex_views(keymap.prefix(), &views)
                     + &bindfiles::export_rex_jump(keymap.prefix(), &jump)
             }

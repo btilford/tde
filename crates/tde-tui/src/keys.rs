@@ -280,12 +280,12 @@ actions! {
     AttentionPrev => "tde:attention-prev", Move, "previous needing you";
     NextMode => "tde:next-mode", Modes, "next mode";
     PrevMode => "tde:prev-mode", Modes, "previous mode";
-    ModeAll => "tde:mode-all", Modes, "All";
     ModeSessions => "tde:mode-sessions", Modes, "Sessions";
     ModeAgents => "tde:mode-agents", Modes, "Agents";
     ModeProjects => "tde:mode-projects", Modes, "Projects";
     ModeBookmarks => "tde:mode-bookmarks", Modes, "Bookmarks";
     ModeHistory => "tde:mode-history", Modes, "History";
+    ModeAll => "tde:mode-all", Modes, "All";
     Visual => "tde:visual", Select, "visual range";
     Toggle => "tde:toggle", Select, "select or unselect the row";
     ToggleDown => "tde:toggle-down", Select, "select the row, then down";

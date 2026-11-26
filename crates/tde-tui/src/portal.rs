@@ -1526,15 +1526,22 @@ impl Portal {
             .collect()
     }
 
-    /// Every `?` menu entry: tde's keys by group, then the multiplexer's.
+    /// Every `?` menu entry: tde's keys by group, then the multiplexer's. In History
+    /// its own keys come first and the normal keys it shadows are left out, so `A`
+    /// shows as the agent filter there and not as the Agents tab.
     pub fn help_items(&self) -> Vec<HelpItem> {
         let mut out: Vec<HelpItem> = Vec::new();
         let mut groups: Vec<Group> = Action::ALL.iter().map(|a| a.group()).collect();
         groups.dedup();
+        let (first, rest): (Context, &[Context]) = if self.mode == Mode::History {
+            (Context::History, &[Context::Insert])
+        } else {
+            (Context::Normal, &[Context::Insert, Context::History])
+        };
         for g in groups {
             for a in Action::ALL.iter().filter(|a| a.group() == g) {
-                let mut keys = self.keymap.keys_for(Context::Normal, *a);
-                for ctx in [Context::Insert, Context::History] {
+                let mut keys = self.keymap.keys_for(first, *a);
+                for &ctx in rest {
                     for k in self.keymap.keys_for(ctx, *a) {
                         if !keys.contains(&k) {
                             keys.push(k);

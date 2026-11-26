@@ -854,3 +854,43 @@ fn the_snapshot_tick_marks_live_previews_stale() {
     assert!(p.tick());
     assert_eq!(p.preview_due(), Some(std::time::Duration::ZERO));
 }
+
+#[test]
+fn the_key_menu_lists_the_keys_of_the_tab_it_is_opened_on() {
+    let keys_of = |p: &Portal, what: &str| -> String {
+        p.help_items()
+            .into_iter()
+            .find(|h| h.what == what)
+            .map(|h| h.keys)
+            .unwrap_or_default()
+    };
+    let mut p = portal();
+    p.handle(Key::Esc);
+    // Outside History, A is the Agents tab and the modes read in tab order.
+    assert_eq!(keys_of(&p, "Agents"), "A");
+    let modes: Vec<String> = p
+        .help_items()
+        .into_iter()
+        .filter(|h| h.group == "tde · modes" && h.what != "next mode" && h.what != "previous mode")
+        .map(|h| h.what)
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            "Sessions",
+            "Agents",
+            "Projects",
+            "Bookmarks",
+            "History",
+            "All"
+        ]
+    );
+    // In History, A, P and H are its own: the tab entries no longer claim them.
+    p.handle(Key::Char('H'));
+    assert_eq!(p.mode(), Mode::History);
+    assert_eq!(keys_of(&p, "Agents"), "");
+    assert_eq!(keys_of(&p, "Projects"), "");
+    assert_eq!(keys_of(&p, "Sessions"), "S");
+    assert_eq!(keys_of(&p, "All"), "*");
+    assert!(keys_of(&p, "keep only this agent, or stop").starts_with('A'));
+}
