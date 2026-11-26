@@ -433,7 +433,15 @@ const VI_NORMAL: &[Spec] = &[
     ("y", Action::CopyPath),
     ("m", Action::MarkAs),
     ("'", Action::Jump),
+    // One capital per tab, the same letter as the view's key after the multiplexer
+    // prefix (`prefix S` opens Sessions, `S` in the portal goes to it). History's
+    // own keys take A, P and H inside History.
+    ("S", Action::ModeSessions),
+    ("A", Action::ModeAgents),
+    ("P", Action::ModeProjects),
+    ("B", Action::ModeBookmarks),
     ("H", Action::ModeHistory),
+    ("*", Action::ModeAll),
 ];
 
 /// Chords over keys that act on their own: `]` is the next mode, `] a` the next item
@@ -815,6 +823,43 @@ mod tests {
             matches!(map.lookup(Context::Normal, &[Key::Char('g')]), Lookup::Pending(v) if v.len() == 1)
         );
         assert!(map.bindings().iter().all(|b| b.keys[0] != Key::Ctrl('b')));
+    }
+
+    #[test]
+    fn each_tab_has_a_capital_in_normal_mode_and_history_keeps_its_own() {
+        let map = Keymap::default();
+        for (c, want) in [
+            ('S', Action::ModeSessions),
+            ('A', Action::ModeAgents),
+            ('P', Action::ModeProjects),
+            ('B', Action::ModeBookmarks),
+            ('H', Action::ModeHistory),
+            ('*', Action::ModeAll),
+        ] {
+            assert_eq!(
+                map.lookup(Context::Normal, &[Key::Char(c)]),
+                Lookup::Run(want),
+                "{c}"
+            );
+        }
+        // Inside History, A, P and H stay its filters and week step; the other
+        // capitals still leave for their tab.
+        for (c, want) in [
+            ('A', Action::FilterAgent),
+            ('P', Action::FilterProject),
+            ('H', Action::PrevWeek),
+            ('S', Action::ModeSessions),
+            ('B', Action::ModeBookmarks),
+            ('*', Action::ModeAll),
+        ] {
+            assert_eq!(
+                map.lookup(Context::History, &[Key::Char(c)]),
+                Lookup::Run(want),
+                "{c}"
+            );
+        }
+        // Typed into the query in insert mode, never a tab switch.
+        assert_eq!(map.lookup(Context::Insert, &[Key::Char('S')]), Lookup::None);
     }
 
     #[test]

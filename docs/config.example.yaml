@@ -90,8 +90,9 @@ keys:
   # empty prints no jump lines.
   jump: ["'"]
   # Keys after the prefix that open the portal, for `tde keys export`
-  # (decision 27). Default `C-s` and `S`.
-  launch: ["C-s", "S"]
+  # (decision 27). Default `C-s`. `S`, `A`, `B` and `H` open the built-in sessions,
+  # agents, bookmarks and history views (`views:`).
+  launch: ["C-s"]
 #   # The nav's keys added over its defaults: one key to a `nav:` action, for
 #   # example `n: nav:toggle`, or `none` to unbind it. Run `tde keys` for the names.
 #   nav:

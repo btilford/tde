@@ -51,6 +51,14 @@ Sleep 1s
 Type "["
 Sleep 800ms
 
+## Portal: a capital per tab, the same letter as prefix S, A, B and H
+Type "S"
+Sleep 1s
+Type "*"
+Sleep 1s
+Type "P"
+Sleep 800ms
+
 ## Portal: search within a mode, / to type again
 Type "/"
 Sleep 300ms

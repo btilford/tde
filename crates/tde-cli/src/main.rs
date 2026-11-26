@@ -885,6 +885,42 @@ fn render_selection(targets: &[Target], json: bool) -> Result<String> {
     Ok(targets.iter().map(|t| format!("{}\n", t.id)).collect())
 }
 
+/// Drop the key of a built-in view when the config itself binds that key: in
+/// `keys.launch`, `keys.jump`, a view of its own, or as the first key of
+/// `keys.nav_toggle` or `keys.attention`. A built-in's key is a default, so it gives
+/// way instead of failing the export. Configs written before the built-in `sessions`
+/// view existed hold `launch: ["C-s", "S"]`, and those keep opening the whole portal
+/// on `S`. A clash between two keys the config sets is still refused.
+fn yield_built_in_view_keys(
+    config: &Config,
+    views: Vec<(String, Vec<tde_tui::keys::Key>)>,
+) -> Vec<(String, Vec<tde_tui::keys::Key>)> {
+    let parse = |k: &String| parse_keys(k).ok();
+    let whole: Vec<_> = config
+        .keys
+        .launch
+        .iter()
+        .chain(config.keys.jump.iter())
+        .chain(config.views.values().filter_map(|v| v.key.as_ref()))
+        .filter_map(parse)
+        .collect();
+    let tables: Vec<_> = config
+        .keys
+        .nav_toggle
+        .iter()
+        .chain(config.keys.attention.iter())
+        .filter_map(parse)
+        .filter_map(|k| k.first().cloned())
+        .collect();
+    views
+        .into_iter()
+        .filter(|(name, k)| {
+            config.views.contains_key(name)
+                || !(whole.contains(k) || k.first().is_some_and(|f| tables.contains(f)))
+        })
+        .collect()
+}
+
 fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
     let config = Config::load_from(config_path)?;
     let keymap = Keymap::from_config(&config.keys)
@@ -909,6 +945,7 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
+        let views = yield_built_in_view_keys(&config, views);
         let jump = config
             .keys
             .jump

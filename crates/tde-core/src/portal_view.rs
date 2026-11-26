@@ -1,7 +1,7 @@
 //! Portal views: named presets for `tde portal --view <name>` (decisions 27, 36, 41).
 //!
 //! A view sets the mode the portal opens in, its layout, where the cursor starts and
-//! whether the bookmarks pane shows. Four are built in; `views:` in the config adds
+//! whether the bookmarks pane shows. Six are built in; `views:` in the config adds
 //! more and replaces a built-in of the same name. The flags `--mode`, `--layout`,
 //! `--start` and `--no-bookmarks` override the view they come with.
 
@@ -90,10 +90,37 @@ pub struct PortalView {
 /// The key after the multiplexer prefix that opens the built-in `history` view.
 pub const HISTORY_KEY: &str = "H";
 
-/// The views tde ships: `all`, `bookmarks`, `history` and `search`.
+/// The key after the multiplexer prefix that opens the built-in `sessions` view.
+pub const SESSIONS_KEY: &str = "S";
+
+/// The key after the multiplexer prefix that opens the built-in `agents` view.
+pub const AGENTS_KEY: &str = "A";
+
+/// The key after the multiplexer prefix that opens the built-in `bookmarks` view.
+pub const BOOKMARKS_KEY: &str = "B";
+
+/// The views tde ships: `all`, `sessions`, `agents`, `bookmarks`, `history` and
+/// `search`. Each mode's view has the capital the portal uses for that tab, so one
+/// letter reaches it from the multiplexer and from inside the portal.
 pub fn built_in() -> BTreeMap<String, PortalView> {
     BTreeMap::from([
         ("all".to_owned(), PortalView::default()),
+        (
+            "sessions".to_owned(),
+            PortalView {
+                mode: ViewMode::Sessions,
+                key: Some(SESSIONS_KEY.to_owned()),
+                ..PortalView::default()
+            },
+        ),
+        (
+            "agents".to_owned(),
+            PortalView {
+                mode: ViewMode::Agents,
+                key: Some(AGENTS_KEY.to_owned()),
+                ..PortalView::default()
+            },
+        ),
         (
             "bookmarks".to_owned(),
             PortalView {
@@ -101,7 +128,7 @@ pub fn built_in() -> BTreeMap<String, PortalView> {
                 layout: ViewLayout::Bookmarks,
                 start: ViewStart::Normal,
                 bookmarks_pane: BookmarksPane::Hide,
-                key: None,
+                key: Some(BOOKMARKS_KEY.to_owned()),
             },
         ),
         (
@@ -234,6 +261,24 @@ mod tests {
     }
 
     #[test]
+    fn sessions_agents_and_bookmarks_are_built_ins_on_their_capitals() {
+        let none = BTreeMap::new();
+        for (name, mode, key) in [
+            ("sessions", ViewMode::Sessions, SESSIONS_KEY),
+            ("agents", ViewMode::Agents, AGENTS_KEY),
+            ("bookmarks", ViewMode::Bookmarks, BOOKMARKS_KEY),
+        ] {
+            let v = resolve(name, &none).expect(name);
+            assert_eq!((v.mode, v.key.as_deref()), (mode, Some(key)), "{name}");
+        }
+        assert_eq!(
+            resolve("all", &none).expect("all").key,
+            None,
+            "all is keys.launch"
+        );
+    }
+
+    #[test]
     fn history_is_a_built_in_with_its_own_key() {
         let none = BTreeMap::new();
         let h = resolve("history", &none).expect("history");
@@ -283,7 +328,7 @@ mod tests {
         let err = resolve("nope", &cfg).expect_err("unknown");
         assert_eq!(
             err.to_string(),
-            "no view named nope: known views are all, bookmarks, history, mine, search"
+            "no view named nope: known views are agents, all, bookmarks, history, mine, search, sessions"
         );
     }
 

@@ -291,12 +291,14 @@ directories. See [projects](projects.md).
 ## Portal views and placement
 
 `tde portal` opens a **view**: a named preset of the mode to open in, the layout, where
-the cursor starts and whether the bookmarks pane shows. Four are built in:
+the cursor starts and whether the bookmarks pane shows. Six are built in:
 
 | View | Mode | Start | Bookmarks pane | Key |
 |---|---|---|---|---|
 | `all` (the default) | all | search | auto: beside the results when there are bookmarks and 100+ columns | `keys.launch` |
-| `bookmarks` | bookmarks | normal | none | |
+| `sessions` | sessions | search | auto | `S` |
+| `agents` | agents | search | auto | `A` |
+| `bookmarks` | bookmarks | normal | none | `B` |
 | `history` | history | normal | none | `H` |
 | `search` | all | search | hidden: the search line and the results only | |
 
@@ -324,9 +326,10 @@ exits with an error instead of opening a popup on some other client. The size co
 from the window width the multiplexer reports. The popup command is passed to tmux
 as separate arguments, never through a shell.
 
-`tde keys export tmux|rex` prints the bind lines for `keys.launch` (default `C-s` and
-`S`, after the prefix) and one for each view with a `key`, built-in or yours (the
-built-in `history` view is on `H`), running `tde portal --view <name>`, so your
+`tde keys export tmux|rex` prints the bind lines for `keys.launch` (default `C-s`,
+after the prefix) and one for each view with a `key`, built-in or yours (the built-in
+`sessions`, `agents`, `bookmarks` and `history` views are on `S`, `A`, `B` and `H`, the
+same capitals that switch to those tabs inside the portal), running `tde portal --view <name>`, so your
 dotfiles hold them; tde never writes those files. A view of your own named `history`
 replaces the built-in, key and all.
 
@@ -342,7 +345,12 @@ replaces the built-in, key and all.
 > ```
 
 A key used twice (in `keys.launch` and a view, or by two views) is refused, because a
-second bind would silently replace the first.
+second bind would silently replace the first. The exception is a built-in view's key:
+it is only a default, so when your config binds that key itself (in `keys.launch`,
+`keys.jump`, a view of your own, or as the first key of `keys.nav_toggle` or
+`keys.attention`), the built-in view gets no bind and yours wins. A config written
+before the `sessions` view existed has `launch: [C-s, S]` and so keeps the whole
+portal on `S`; take `S` out of `launch` to get the sessions view.
 
 `tde keys export` also prints the jump lines for `keys.jump` (default `'`): after the
 prefix, that key and then a mark letter run `tde jump <letter>`, with no portal. tmux

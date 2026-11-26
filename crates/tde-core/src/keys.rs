@@ -46,7 +46,8 @@ pub struct KeysConfig {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub history: BTreeMap<String, String>,
     /// Keys after the prefix that open the portal, for `tde keys export`
-    /// (decision 27). Default `C-s` and `S`.
+    /// (decision 27). Default `C-s`. `S`, `A`, `B` and `H` open the built-in sessions,
+    /// agents, bookmarks and history views (`views:`).
     pub launch: Vec<String>,
     /// Keys after the prefix that start a jump to a bookmark: the prefix, one of
     /// these, then a mark letter, for `tde keys export` (decision 33). Default `'`;
@@ -82,7 +83,7 @@ impl Default for KeysConfig {
             normal: BTreeMap::new(),
             insert: BTreeMap::new(),
             history: BTreeMap::new(),
-            launch: vec!["C-s".to_owned(), "S".to_owned()],
+            launch: vec!["C-s".to_owned()],
             jump: vec!["'".to_owned()],
             nav: BTreeMap::new(),
             nav_toggle: vec!["a n".to_owned()],
