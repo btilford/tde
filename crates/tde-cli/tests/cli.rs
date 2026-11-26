@@ -2040,7 +2040,7 @@ fn portal_float_names_an_unknown_view_and_a_missing_multiplexer() {
     assert!(!o.status.success());
     assert!(
         stderr(&o)
-            .contains("no view named nope: known views are all, bookmarks, history, mine, search"),
+            .contains("no view named nope: known views are agents, all, bookmarks, history, mine, search, sessions"),
         "{}",
         stderr(&o)
     );
@@ -2312,12 +2312,12 @@ fn keys_export_refuses_a_key_bound_twice() {
     let p = dir.join("config.yaml");
     for (config, want) in [
         (
-            "views:\n  agents: {key: S}\n",
-            "views.agents.key: S is already bound by keys.launch",
+            "views:\n  mine: {key: C-s}\n",
+            "views.mine.key: C-s is already bound by keys.launch",
         ),
         (
-            "views:\n  a: {key: A}\n  b: {key: A}\n",
-            "views.b.key: A is already bound by views.a.key",
+            "views:\n  a: {key: X}\n  b: {key: X}\n",
+            "views.b.key: X is already bound by views.a.key",
         ),
     ] {
         fs::write(&p, config).expect("write");
@@ -3083,11 +3083,11 @@ fn keys_export_prints_the_jump_lines_after_the_portal_lines() {
     fs::write(&p, "keys:\n  jump: []\n").expect("write");
     let tmux = stdout(&tde_with(&p, &["keys", "export", "tmux"]));
     assert!(!tmux.contains("tde-jump"), "{tmux}");
-    fs::write(&p, "keys:\n  jump: [\"S\"]\n").expect("write");
+    fs::write(&p, "keys:\n  jump: [\"C-s\"]\n").expect("write");
     let o = tde_with(&p, &["keys", "export", "tmux"]);
     assert!(!o.status.success());
     assert!(
-        stderr(&o).contains("keys.jump: S is already bound by keys.launch"),
+        stderr(&o).contains("keys.jump: C-s is already bound by keys.launch"),
         "{}",
         stderr(&o)
     );
@@ -4580,7 +4580,7 @@ fn keys_export_puts_the_nav_toggle_next_to_the_portal() {
     ]);
     assert!(o.status.success(), "{}", stderr(&o));
     let out = stdout(&o);
-    let portal = out.find("bind-key S ").expect("portal bind");
+    let portal = out.find("bind-key C-s ").expect("portal bind");
     let nav = out
         .find("bind-key a switch-client -T tde-nav")
         .expect("nav bind");
@@ -4613,7 +4613,7 @@ fn keys_export_puts_the_nav_toggle_next_to_the_portal() {
         "{}",
         stdout(&o)
     );
-    fs::write(&p, "keys:\n  nav_toggle: [\"S n\"]\n").expect("write");
+    fs::write(&p, "keys:\n  nav_toggle: [\"C-s n\"]\n").expect("write");
     let o = tde(&[
         "--config",
         p.to_str().expect("utf-8"),
@@ -4622,6 +4622,126 @@ fn keys_export_puts_the_nav_toggle_next_to_the_portal() {
         "tmux",
     ]);
     assert!(!o.status.success(), "{}", stdout(&o));
+}
+
+#[test]
+fn keys_export_built_in_view_keys_give_way_to_the_config() {
+    let dir = scratch("keys-export-yield");
+    let p = dir.join("config.yaml");
+    let export = |p: &std::path::Path| {
+        let o = tde(&[
+            "--config",
+            p.to_str().expect("utf-8"),
+            "keys",
+            "export",
+            "tmux",
+        ]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        stdout(&o)
+    };
+    // The defaults: S, A, B and H open their views, C-s the whole portal.
+    fs::write(&p, "{}\n").expect("write");
+    let out = export(&p);
+    for (key, view) in [
+        ("S", "sessions"),
+        ("A", "agents"),
+        ("B", "bookmarks"),
+        ("H", "history"),
+    ] {
+        let line = out
+            .lines()
+            .find(|l| l.starts_with(&format!("bind-key {key} ")))
+            .unwrap_or_else(|| panic!("no bind for {key}: {out}"));
+        assert!(line.contains(&format!("--view {view}")), "{key}: {line}");
+    }
+    // A config written before the sessions view existed keeps S on the whole portal.
+    fs::write(&p, "keys:\n  launch: [C-s, S]\n").expect("write");
+    let out = export(&p);
+    assert!(!out.contains("--view sessions"), "{out}");
+    assert_eq!(out.matches("bind-key S ").count(), 1, "{out}");
+    // So does a table key: the nav on `S n` takes S from the sessions view.
+    fs::write(&p, "keys:\n  nav_toggle: [\"S n\"]\n").expect("write");
+    let out = export(&p);
+    assert!(!out.contains("--view sessions"), "{out}");
+    assert!(out.contains("bind-key S switch-client -T tde-nav"), "{out}");
+    assert!(
+        out.contains("# tde: the built-in sessions view has no bind: S is in keys.nav_toggle."),
+        "{out}"
+    );
+    // keys.jump, a view of the config's own and keys.attention take a key the same
+    // way, and the export says which built-in gave it up.
+    for (config, view, note) in [
+        ("keys:\n  jump: [A]\n", "agents", "A is in keys.jump"),
+        (
+            "views:\n  mine: {mode: projects, key: B}\n",
+            "bookmarks",
+            "B is in a view of the config's own",
+        ),
+        (
+            "keys:\n  attention: [\"H x\"]\n",
+            "history",
+            "H is in keys.attention",
+        ),
+    ] {
+        fs::write(&p, config).expect("write");
+        let out = export(&p);
+        assert!(!out.contains(&format!("--view {view}")), "{config}: {out}");
+        assert!(
+            out.contains(&format!(
+                "# tde: the built-in {view} view has no bind: {note}."
+            )),
+            "{config}: {out}"
+        );
+    }
+    // Rex drops the same view, with a Lua comment.
+    fs::write(&p, "keys:\n  launch: [C-s, S]\n").expect("write");
+    let o = tde(&[
+        "--config",
+        p.to_str().expect("utf-8"),
+        "keys",
+        "export",
+        "rex",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let rex = stdout(&o);
+    assert!(!rex.contains("tde_portal_sessions"), "{rex}");
+    assert!(
+        rex.contains("-- tde: the built-in sessions view has no bind: S is in keys.launch."),
+        "{rex}"
+    );
+    // A sequence of the config's that starts with a built-in's key takes it too: Rex
+    // binds sequences, and `S` beside `S x` would shadow it.
+    fs::write(&p, "keys:\n  launch: [C-s, \"S x\"]\n").expect("write");
+    let o = tde(&[
+        "--config",
+        p.to_str().expect("utf-8"),
+        "keys",
+        "export",
+        "rex",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let rex = stdout(&o);
+    assert!(rex.contains("ctrl+b>shift+s>x"), "{rex}");
+    assert!(!rex.contains("tde_portal_sessions"), "{rex}");
+    // A view the config replaces is the config's own: its key still clashes.
+    fs::write(
+        &p,
+        "keys:\n  launch: [C-s, S]\nviews:\n  sessions: {mode: sessions, key: S}\n",
+    )
+    .expect("write");
+    let o = tde(&[
+        "--config",
+        p.to_str().expect("utf-8"),
+        "keys",
+        "export",
+        "tmux",
+    ]);
+    assert!(!o.status.success(), "{}", stdout(&o));
+    assert!(
+        stderr(&o).contains("views.sessions.key: S is already bound by keys.launch"),
+        "{}",
+        stderr(&o)
+    );
 }
 
 /// `tde nav ARGS` in a pane of a scratch home: TMUX comes from the private server.
@@ -5119,12 +5239,12 @@ fn keys_export_adds_prefix_a_a_beside_the_nav_toggle() {
         export("rex")
     );
     // Its own key, or none.
-    fs::write(&p, "keys:\n  attention: [A]\n").expect("write");
-    assert!(export("tmux").contains("bind-key A if-shell"));
+    fs::write(&p, "keys:\n  attention: [X]\n").expect("write");
+    assert!(export("tmux").contains("bind-key X if-shell"));
     fs::write(&p, "keys:\n  attention: []\n").expect("write");
     assert!(!export("tmux").contains("--attention"));
     // The same keys as the nav toggle, or a key another bind uses, are refused.
-    for bad in ["[\"a n\"]", "[S]", "[\"S a\"]"] {
+    for bad in ["[\"a n\"]", "[C-s]", "[\"C-s a\"]"] {
         fs::write(&p, format!("keys:\n  attention: {bad}\n")).expect("write");
         let o = tde(&[
             "--config",

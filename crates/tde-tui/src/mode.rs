@@ -21,24 +21,25 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// Every mode, in tab order.
+    /// Every mode, in tab order. All comes last: it is where the portal opens, and
+    /// the tabs to its left read as the parts it is made of.
     pub const ALL: [Self; 6] = [
-        Self::All,
         Self::Sessions,
         Self::Agents,
         Self::Projects,
         Self::Bookmarks,
         Self::History,
+        Self::All,
     ];
 
     const fn index(self) -> usize {
         match self {
-            Self::All => 0,
-            Self::Sessions => 1,
-            Self::Agents => 2,
-            Self::Projects => 3,
-            Self::Bookmarks => 4,
-            Self::History => 5,
+            Self::Sessions => 0,
+            Self::Agents => 1,
+            Self::Projects => 2,
+            Self::Bookmarks => 3,
+            Self::History => 4,
+            Self::All => 5,
         }
     }
 
@@ -110,14 +111,17 @@ mod tests {
 
     #[test]
     fn next_and_prev_cycle_every_mode_and_wrap() {
-        let mut m = Mode::All;
+        let mut m = Mode::Sessions;
         let mut seen = Vec::new();
         for _ in 0..Mode::ALL.len() {
             seen.push(m);
             m = m.next();
         }
         assert_eq!(seen, Mode::ALL);
-        assert_eq!(m, Mode::All);
+        assert_eq!(m, Mode::Sessions);
+        // All is the last tab: past it wraps to Sessions, before it is History.
+        assert_eq!(Mode::ALL.last(), Some(&Mode::All));
+        assert_eq!(Mode::All.next(), Mode::Sessions);
         assert_eq!(Mode::All.prev(), Mode::History);
         assert_eq!(Mode::Bookmarks.next(), Mode::History);
         for m in Mode::ALL {

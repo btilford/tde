@@ -1526,15 +1526,28 @@ impl Portal {
             .collect()
     }
 
-    /// Every `?` menu entry: tde's keys by group, then the multiplexer's.
+    /// Every `?` menu entry: tde's keys by group, then the multiplexer's. The keys are
+    /// those of the tab it is opened on. In History its own group comes first and the
+    /// normal keys it shadows are left out, so `A` shows as the agent filter there.
+    /// Elsewhere History's own keys are left out, so `A` shows only as the Agents tab.
     pub fn help_items(&self) -> Vec<HelpItem> {
         let mut out: Vec<HelpItem> = Vec::new();
         let mut groups: Vec<Group> = Action::ALL.iter().map(|a| a.group()).collect();
         groups.dedup();
+        let first = if self.mode == Mode::History {
+            if let Some(i) = groups.iter().position(|g| *g == Group::History) {
+                let history = groups.remove(i);
+                groups.insert(0, history);
+            }
+            Context::History
+        } else {
+            Context::Normal
+        };
+        let rest: &[Context] = &[Context::Insert];
         for g in groups {
             for a in Action::ALL.iter().filter(|a| a.group() == g) {
-                let mut keys = self.keymap.keys_for(Context::Normal, *a);
-                for ctx in [Context::Insert, Context::History] {
+                let mut keys = self.keymap.keys_for(first, *a);
+                for &ctx in rest {
                     for k in self.keymap.keys_for(ctx, *a) {
                         if !keys.contains(&k) {
                             keys.push(k);
@@ -1813,7 +1826,7 @@ impl Portal {
                 }
                 None => {
                     self.flash = Some(
-                        "mode: one of all, sessions, agents, projects, bookmarks, history"
+                        "mode: one of sessions, agents, projects, bookmarks, history, all"
                             .to_owned(),
                     );
                     Outcome::Continue

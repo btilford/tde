@@ -472,6 +472,16 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![history-keys at 120 columns](history-keys-120.png)
 
+## history-key-menu
+
+**120 columns**
+
+![history-key-menu at 120 columns](history-key-menu-120.png)
+
+**50 columns**
+
+![history-key-menu at 50 columns](history-key-menu-50.png)
+
 ## history-hidden
 
 **120 columns**

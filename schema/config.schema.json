@@ -583,10 +583,9 @@
         },
         "launch": {
           "default": [
-            "C-s",
-            "S"
+            "C-s"
           ],
-          "description": "Keys after the prefix that open the portal, for `tde keys export`\n(decision 27). Default `C-s` and `S`.",
+          "description": "Keys after the prefix that open the portal, for `tde keys export`\n(decision 27). Default `C-s`. `S`, `A`, `B` and `H` open the built-in sessions,\nagents, bookmarks and history views (`views:`).",
           "items": {
             "type": "string"
           },
@@ -1547,8 +1546,7 @@
           "'"
         ],
         "launch": [
-          "C-s",
-          "S"
+          "C-s"
         ],
         "nav_toggle": [
           "a n"
