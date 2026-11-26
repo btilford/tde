@@ -88,7 +88,7 @@ fn version_prints_the_lowercase_name() {
 fn every_planned_subcommand_exists() {
     for cmd in [
         "portal", "p", "hook", "setup", "shell", "host", "bookmark", "keys", "theme", "snapshot",
-        "config", "context", "nav", "new", "cd", "status",
+        "config", "context", "nav", "new", "cd", "status", "layout",
     ] {
         let o = tde(&[cmd, "--help"]);
         assert!(o.status.success(), "{cmd}: {}", stderr(&o));
@@ -575,7 +575,7 @@ fn keys_check_in_tmux(name: &str, config: &str, fixture: Option<&str>) -> Output
     ] {
         cmd.env_remove(var);
     }
-    cmd.env("TMUX", format!("{},1,0", dir.join("sock").display()))
+    cmd.env("TMUX", tmux_var(&dir.join("sock")))
         .env("PATH", &bin)
         .output()
         .expect("run tde")
@@ -1759,9 +1759,26 @@ fn setup_claude_hooks_only_the_todo_and_task_tools_after_each_call() {
     assert!(o.status.success(), "{}", stdout(&o));
 }
 
+/// `$TMUX` naming the server on `socket`, for a child process. The socket must be an
+/// absolute, non-empty path: tmux reads an empty socket in `$TMUX` as its default
+/// socket, which would be the user's own server.
+fn tmux_var(socket: &std::path::Path) -> String {
+    assert!(
+        socket.is_absolute() && socket.file_name().is_some(),
+        "refusing a $TMUX socket that is not an absolute path: {socket:?}"
+    );
+    format!("{},1,0", socket.display())
+}
+
 /// A private tmux server for the context sidebar, killed on drop.
 #[cfg(unix)]
-struct PrivateTmux(String);
+struct PrivateTmux {
+    /// The `-L` name.
+    name: String,
+    /// Its socket file, recorded once at creation, so `Drop` can remove it even
+    /// when the server is already gone.
+    path: PathBuf,
+}
 
 #[cfg(unix)]
 impl PrivateTmux {
@@ -1791,17 +1808,67 @@ impl PrivateTmux {
             .expect("tmux")
             .success();
         assert!(ok, "private tmux server");
-        Some(Self(socket))
-    }
-
-    fn tmux(&self, args: &[&str]) -> String {
-        let o = Command::new("tmux")
-            .arg("-L")
-            .arg(&self.0)
-            .args(args)
+        let mut c = Command::new("tmux");
+        for v in MUX_VARS {
+            c.env_remove(v);
+        }
+        let o = c
+            .args(["-L", &socket, "display-message", "-p", "#{socket_path}"])
             .output()
             .expect("tmux");
+        let path = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
+        assert!(
+            o.status.success()
+                && path.is_absolute()
+                && path.file_name().is_some_and(|n| n == socket.as_str()),
+            "private tmux server {socket} has no socket of its own: {path:?}"
+        );
+        Some(Self { name: socket, path })
+    }
+
+    /// Run tmux on this server, and fail the test if tmux fails: a call that falls
+    /// through (the server is gone) must never pass for an empty answer.
+    fn tmux(&self, args: &[&str]) -> String {
+        let o = self.tmux_output(args);
+        assert!(
+            o.status.success(),
+            "tmux -L {} {}: {}",
+            self.name,
+            args.join(" "),
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
         String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+
+    /// Run tmux on this server and hand back what happened, for a call that may
+    /// fail on purpose.
+    fn tmux_output(&self, args: &[&str]) -> Output {
+        let mut c = Command::new("tmux");
+        for v in MUX_VARS {
+            c.env_remove(v);
+        }
+        c.arg("-L")
+            .arg(&self.name)
+            .args(args)
+            .output()
+            .expect("tmux")
+    }
+
+    /// `$TMUX` for a child that should act on this server, and only on it. The
+    /// socket must be an absolute path named exactly as this server's `-L` name:
+    /// an empty `$TMUX` socket means tmux's default socket, the user's own server.
+    fn tmux_var(&self) -> String {
+        let o = self.tmux_output(&["display-message", "-p", "#{socket_path}"]);
+        let socket = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+        let path = std::path::Path::new(&socket);
+        assert!(
+            o.status.success()
+                && path.is_absolute()
+                && path.file_name().is_some_and(|n| n == self.name.as_str()),
+            "refusing to run tde: private tmux server {} is not answering (socket {socket:?})",
+            self.name
+        );
+        tmux_var(path)
     }
 
     /// A pane's screen, once it shows `want` (up to ten seconds: the sidebar
@@ -1822,19 +1889,13 @@ impl PrivateTmux {
 #[cfg(unix)]
 impl Drop for PrivateTmux {
     fn drop(&mut self) {
-        // kill-server leaves the socket file behind; read its path first and
-        // remove only this test's own `tde-ctx-*` socket.
-        let path = Command::new("tmux")
-            .args(["-L", &self.0, "display-message", "-p", "#{socket_path}"])
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+        // kill-server leaves the socket file behind. Its path was recorded (and
+        // checked to be this test's own `tde-ctx-*` socket) when the server
+        // started, so it is removed even if the test already killed the server.
         let _ = Command::new("tmux")
-            .args(["-L", &self.0, "kill-server"])
+            .args(["-L", &self.name, "kill-server"])
             .status();
-        if let Some(p) = path.filter(|p| p.ends_with(&self.0)) {
-            let _ = fs::remove_file(p);
-        }
+        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -3096,7 +3157,7 @@ fn doctor_reports_the_mode_its_reason_and_each_agents_logo() {
     let out = doctor(&dir, "", &[("REX_SESSION", "s1")]);
     assert!(out.contains("inside Rex"), "{out}");
     let sock = dir.join("no-server");
-    let tmux = format!("{},1,0", sock.display());
+    let tmux = tmux_var(&sock);
     let out = doctor(&dir, "", &[("TMUX", tmux.as_str()), ("TMUX_PANE", "%0")]);
     assert!(out.contains("allow-passthrough could not be read"), "{out}");
     assert!(out.contains("  tmux allow-passthrough: unknown\n"), "{out}");
@@ -4111,7 +4172,7 @@ fn new_story_starts_a_session_on_a_private_tmux() {
     cmd.args(["new", "--story", "big-change", "--repo", &arg(&b, "api")])
         .env("TDE_CONFIG", b.path("config.yaml"))
         .env("TDE_STATE_DIR", b.path("state"))
-        .env("TMUX", format!("{sock_s},1,0"));
+        .env("TMUX", tmux_var(&sock));
     b.env(&mut cmd);
     let o = cmd.output().expect("run tde");
     let listed = tmux(&["list-sessions", "-F", "#{session_name} #{session_path}"]);
@@ -5233,9 +5294,10 @@ fn nav_toggle_never_closes_a_pane_that_once_ran_the_nav() {
     // Quitting the nav clears the mark on its own pane.
     t.tmux(&["send-keys", "-t", "%0", "q"]);
     t.wait_for("%0", "CLOSED");
+    // An unset option is an error to show-options: the call may fail, on purpose.
+    let mark = t.tmux_output(&["show-options", "-p", "-t", "%0", "-v", "@tde-nav"]);
     assert_eq!(
-        t.tmux(&["show-options", "-p", "-t", "%0", "-v", "@tde-nav"])
-            .trim(),
+        String::from_utf8_lossy(&mark.stdout).trim(),
         "",
         "the mark is gone"
     );
@@ -5748,7 +5810,8 @@ fn status_line_drops_segments_as_the_width_shrinks() {
         (30, &at("30")),
         (16, &at("16")),
     ] {
-        assert!(l.ends_with("? 2 need you  "), "{l}");
+        // The fake nav's count: `tde nav --fake` shows `? 4 need you` too.
+        assert!(l.ends_with("? 4 need you  "), "{l}");
         assert_eq!(l.width(), w, "{l}");
     }
     assert_eq!(at("5000").width(), 1000, "clamped");
@@ -5829,7 +5892,7 @@ fn status_never_sets_the_multiplexer_status_line() {
             "--width",
             "60",
         ])
-        .env("TMUX", format!("{},1,0", dir.join("sock").display()))
+        .env("TMUX", tmux_var(&dir.join("sock")))
         .env("TMUX_PANE", "%1")
         .env("TDE_STATE_DIR", dir.join("state"))
         // git must not walk up into the repo this test runs in.
@@ -5890,7 +5953,7 @@ fn status_json_has_every_fake_segment() {
     ]);
     assert!(o.status.success(), "{}", stderr(&o));
     let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("json");
-    assert_eq!(v["need_you"], 2);
+    assert_eq!(v["need_you"], 4, "the fake nav's count");
     assert_eq!(v["stack"]["at"], 2);
     assert_eq!(v["code"]["id"], "!42");
     assert_eq!(v["quota"]["percent"], 62);
@@ -5917,4 +5980,409 @@ fn status_with_nothing_focused_prints_only_the_count() {
         .expect("run tde");
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(stdout(&o), format!("{}? 0 need you \n", " ".repeat(27)));
+}
+
+/// `tde layout ARGS` in a pane of a scratch home: TMUX comes from the private server.
+#[cfg(unix)]
+fn layout_cmd(dir: &std::path::Path, args: &str) -> String {
+    let home = dir.display();
+    format!(
+        "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
+         XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         {} layout {args}",
+        env!("CARGO_BIN_EXE_tde")
+    )
+}
+
+/// `dev` in a private tmux window at 180 columns, around two panes already there: the
+/// nav full height on the left at 34, the context sidebar on the right at 42, and a
+/// live status bar as one full-width row at the bottom. Applied twice, nothing
+/// doubles; `close` removes the three it opened and leaves the user's own panes.
+#[cfg(unix)]
+#[test]
+fn layout_dev_opens_nav_context_and_a_live_bar_once_and_closes_only_its_own() {
+    let dir = scratch("layout-dev");
+    let Some(t) = PrivateTmux::start_sized("lay", "sleep 120", 180) else {
+        return;
+    };
+    // The user's own second pane, beside the first.
+    t.tmux(&["split-window", "-h", "-d", "sleep 120"]);
+    let panes = || {
+        t.tmux(&[
+            "list-panes",
+            "-F",
+            "#{pane_id} #{pane_left} #{pane_top} #{pane_width} #{pane_height} #{@tde-layout} #{pane_active}",
+        ])
+    };
+    let wait_count = |n: usize| {
+        for _ in 0..50 {
+            if panes().lines().count() == n {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("never {n} panes:\n{}", panes());
+    };
+    let focused = || {
+        panes()
+            .lines()
+            .find(|l| l.ends_with(" 1"))
+            .and_then(|l| l.split(' ').next())
+            .map(str::to_owned)
+    };
+    let before = focused();
+    t.tmux(&["run-shell", &layout_cmd(&dir, "apply dev")]);
+    wait_count(5);
+    let list = panes();
+    let find = |mark: &str| -> Vec<String> {
+        list.lines()
+            .find(|l| l.split(' ').nth(5) == Some(mark))
+            .unwrap_or_else(|| panic!("no {mark} pane:\n{list}"))
+            .split(' ')
+            .map(str::to_owned)
+            .collect()
+    };
+    // id left top width height mark active
+    let nav = find("dev/nav");
+    assert_eq!(
+        (&nav[1][..], &nav[2][..], &nav[3][..]),
+        ("0", "0", "34"),
+        "{list}"
+    );
+    let ctx = find("dev/context");
+    assert_eq!(ctx[3], "42", "{list}");
+    assert_eq!(ctx[1], (180 - 42).to_string(), "on the right edge: {list}");
+    let bar = find("dev/status");
+    assert_eq!(
+        (&bar[1][..], &bar[3][..], &bar[4][..]),
+        ("0", "180", "1"),
+        "{list}"
+    );
+    // The nav and the sidebar stop above the bar: it runs under both.
+    assert_eq!(nav[4], ctx[4], "{list}");
+    assert_eq!(focused(), before, "focus stays where it was: {list}");
+    t.wait_for(&nav[0], "NOR");
+    t.wait_for(&ctx[0], "tde · context");
+    // The bar is live: it draws in place, one row, the count at the right.
+    let line = t.wait_for(&bar[0], "need you");
+    assert_eq!(line.trim_end_matches('\n').lines().count(), 1, "{line:?}");
+    // Again: the panes it opened are found and left, nothing doubles.
+    t.tmux(&["run-shell", &layout_cmd(&dir, "apply dev")]);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(panes().lines().count(), 5, "{}", panes());
+    // A resize redraws the bar at its new width, still one row.
+    // The count ends at the right edge (its chip's padding trimmed by the capture).
+    let ends_at = |cols: usize| {
+        let mut shown = String::new();
+        for _ in 0..50 {
+            shown = t.tmux(&["capture-pane", "-p", "-t", &bar[0]]);
+            let row = shown.trim_end();
+            let n = row.chars().count();
+            if row.ends_with("need you") && n + 2 >= cols && n <= cols {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("the bar does not fill {cols} columns: {shown:?}");
+    };
+    ends_at(180);
+    t.tmux(&["resize-window", "-x", "150"]);
+    ends_at(150);
+    // Close: the three it opened go, the user's two stay.
+    t.tmux(&["run-shell", &layout_cmd(&dir, "close dev")]);
+    wait_count(2);
+    let left = panes();
+    assert!(
+        left.lines()
+            .all(|l| l.split(' ').nth(5).is_none_or(str::is_empty)),
+        "{left}"
+    );
+}
+
+/// Only panes a layout opened are closed: a pane that runs `tde status --line
+/// --follow` by hand, even marked as a layout's by an older tde, stays. It runs tde
+/// (exec'd), so the start-command check is what keeps it.
+#[cfg(unix)]
+#[test]
+fn layout_close_never_closes_a_pane_it_did_not_open() {
+    let dir = scratch("layout-keep");
+    let home = dir.display();
+    // `exec`: the pane runs tde itself, as a layout's does, so only the start
+    // command (`exec env …`, not this tde binary) tells it from one.
+    let by_hand = format!(
+        "exec env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
+         XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         {} status --line --follow --fake",
+        env!("CARGO_BIN_EXE_tde")
+    );
+    let Some(t) = PrivateTmux::start_sized("layk", &by_hand, 120) else {
+        return;
+    };
+    t.wait_for("%0", "need you");
+    assert_eq!(
+        t.tmux(&[
+            "display-message",
+            "-p",
+            "-t",
+            "%0",
+            "#{pane_current_command}"
+        ])
+        .trim(),
+        "tde"
+    );
+    t.tmux(&["set-option", "-p", "-t", "%0", "@tde-layout", "dev/status"]);
+    t.tmux(&["run-shell", &layout_cmd(&dir, "close")]);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(t.tmux(&["list-panes", "-F", "#{pane_id}"]).trim(), "%0");
+    // And apply opens a bar of its own beside it rather than taking it for one.
+    t.tmux(&["run-shell", &layout_cmd(&dir, "apply dev")]);
+    for _ in 0..50 {
+        if t.tmux(&["list-panes"]).lines().count() == 4 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(
+        t.tmux(&["list-panes"]).lines().count(),
+        4,
+        "{}",
+        t.tmux(&["list-panes"])
+    );
+}
+
+#[test]
+fn layout_apply_says_what_it_cannot_do_and_fails() {
+    let dir = scratch("layout-refuse");
+    let p = dir.join("config.yaml");
+    let p = p.to_str().expect("utf-8 path");
+    // Outside any multiplexer.
+    let o = tde(&["--config", p, "layout", "apply", "dev"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("not inside tmux"), "{}", stderr(&o));
+    // Rex and zellij have no sized split in their adapters yet: said, not faked.
+    for (var, name) in [("REX_SESSION", "rex"), ("ZELLIJ", "zellij")] {
+        let o = bin()
+            .args(["--config", p, "layout", "apply", "dev"])
+            .env(var, "s1")
+            .output()
+            .expect("run");
+        assert!(!o.status.success(), "{name}");
+        assert!(
+            stderr(&o).contains(&format!("tmux only for now, not {name}")),
+            "{name}: {}",
+            stderr(&o)
+        );
+    }
+    let o = tde(&["--config", p, "layout", "apply", "nope"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("no layout named nope: known layouts are dev"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
+fn layout_list_shows_built_in_and_configured_layouts() {
+    let dir = scratch("layout-list");
+    let p = dir.join("config.yaml");
+    fs::write(
+        &p,
+        "layouts:\n  dev:\n    panes:\n      - {surface: status, side: top}\n",
+    )
+    .expect("write");
+    let o = tde(&["--config", p.to_str().expect("utf-8"), "layout", "list"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "dev\tstatus top 1\t(config)\n");
+    fs::write(
+        &p,
+        "layouts:\n  dev:\n    panes:\n      - {surface: status, side: top}\n      - {surface: status, side: left}\n",
+    )
+    .expect("write");
+    let o = tde(&["--config", p.to_str().expect("utf-8"), "layout", "list"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("status is listed twice"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
+fn status_follow_needs_the_line_and_a_terminal() {
+    let o = tde(&["status", "--json", "--follow", "--fake"]);
+    assert!(!o.status.success());
+    let o = tde(&["status", "--line", "--follow", "--fake"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("needs a terminal"), "{}", stderr(&o));
+}
+
+#[cfg(unix)]
+impl PrivateTmux {
+    /// `tde layout ARGS` run as if from pane `%0` of this server ($TMUX and
+    /// $TMUX_PANE name it), in a scratch home, for its exit code and output.
+    fn tde_in(&self, dir: &std::path::Path, args: &[&str]) -> Output {
+        let tmux = self.tmux_var();
+        bin()
+            .args(args)
+            .env("HOME", dir)
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("TDE_STATE_DIR", dir.join("state"))
+            .env("TDE_CONFIG", dir.join("none.yaml"))
+            .env("TMUX", tmux)
+            .env("TMUX_PANE", "%0")
+            .output()
+            .expect("run tde")
+    }
+
+    /// Each pane as `id left top width height mark`, once there are `n` of them.
+    fn panes_once(&self, n: usize) -> Vec<Vec<String>> {
+        let list = || {
+            self.tmux(&[
+                "list-panes",
+                "-F",
+                "#{pane_id} #{pane_left} #{pane_top} #{pane_width} #{pane_height} #{@tde-layout}",
+            ])
+        };
+        for _ in 0..50 {
+            if list().lines().count() == n {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let got = list();
+        assert_eq!(got.lines().count(), n, "{got}");
+        got.lines()
+            .map(|l| l.split(' ').map(str::to_owned).collect())
+            .collect()
+    }
+}
+
+/// The pane marked `mark` in a [`PrivateTmux::panes_once`] listing.
+#[cfg(unix)]
+fn marked<'a>(panes: &'a [Vec<String>], mark: &str) -> &'a [String] {
+    panes
+        .iter()
+        .find(|p| p.get(5).map(String::as_str) == Some(mark))
+        .unwrap_or_else(|| panic!("no {mark} pane: {panes:?}"))
+}
+
+/// Review F1: closing one of dev's panes and applying again brings it back at its
+/// size, keeps the others at theirs, and keeps the bar under everything.
+#[cfg(unix)]
+#[test]
+fn layout_reapply_restores_a_closed_pane_and_keeps_every_size() {
+    for gone in ["dev/nav", "dev/context"] {
+        let dir = scratch(&format!("layout-reapply-{}", &gone[4..]));
+        let Some(t) = PrivateTmux::start_sized(&format!("lr{}", &gone[4..7]), "sleep 120", 180)
+        else {
+            return;
+        };
+        let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let panes = t.panes_once(4);
+        t.tmux(&["kill-pane", "-t", &marked(&panes, gone)[0]]);
+        t.panes_once(3);
+        let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let panes = t.panes_once(4);
+        let nav = marked(&panes, "dev/nav");
+        let ctx = marked(&panes, "dev/context");
+        let bar = marked(&panes, "dev/status");
+        assert_eq!((&nav[1][..], &nav[3][..]), ("0", "34"), "{gone}: {panes:?}");
+        assert_eq!(ctx[3], "42", "{gone}: {panes:?}");
+        assert_eq!(ctx[1], (180 - 42).to_string(), "{gone}: {panes:?}");
+        // The bar is full width at the bottom, under the nav and the sidebar.
+        assert_eq!(
+            (&bar[1][..], &bar[3][..], &bar[4][..]),
+            ("0", "180", "1"),
+            "{gone}: {panes:?}"
+        );
+        assert_eq!(nav[4], ctx[4], "{gone}: {panes:?}");
+    }
+}
+
+/// Review F2: `tde nav --toggle` takes a layout's nav for the nav and closes it,
+/// rather than opening a second one beside it.
+#[cfg(unix)]
+#[test]
+fn nav_toggle_closes_a_layouts_nav() {
+    let dir = scratch("layout-nav-toggle");
+    let Some(t) = PrivateTmux::start_sized("lnt", "sleep 120", 180) else {
+        return;
+    };
+    let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    t.panes_once(4);
+    let o = t.tde_in(&dir, &["nav", "--toggle"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(3);
+    assert!(
+        panes
+            .iter()
+            .all(|p| p.get(5).map(String::as_str) != Some("dev/nav")),
+        "{panes:?}"
+    );
+    assert_eq!(marked(&panes, "dev/context")[3], "42", "{panes:?}");
+}
+
+/// Review F3: a window too small for the layout is refused before any split, with
+/// a non-zero exit, and nothing is left behind.
+#[cfg(unix)]
+#[test]
+fn layout_apply_refuses_a_window_too_small_and_opens_nothing() {
+    for (cols, rows) in [(70_u16, 12_u16), (30, 8)] {
+        let dir = scratch(&format!("layout-small-{cols}"));
+        let name = format!("lsm{cols}");
+        let Some(t) = PrivateTmux::start_sized(&name, "sleep 120", cols) else {
+            return;
+        };
+        t.tmux(&["resize-window", "-y", &rows.to_string()]);
+        let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+        assert!(!o.status.success(), "{cols}x{rows}");
+        assert!(
+            stderr(&o).contains(&format!(
+                "the window is {cols}x{rows}, and dev needs at least 118x7"
+            )),
+            "{}",
+            stderr(&o)
+        );
+        assert_eq!(t.panes_once(1)[0][3], cols.to_string(), "untouched");
+    }
+}
+
+/// Review F9: closing a layout with no panes here says so, and still succeeds.
+#[cfg(unix)]
+#[test]
+fn layout_close_says_when_nothing_was_closed() {
+    let dir = scratch("layout-close-none");
+    let Some(t) = PrivateTmux::start_sized("lcn", "sleep 120", 120) else {
+        return;
+    };
+    let o = t.tde_in(&dir, &["layout", "close", "nope"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("no panes of nope here, nothing closed"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+/// Review 2, item 1: once the private server is gone, `tde_in` refuses to run tde
+/// rather than hand it an empty `$TMUX` socket, which tmux reads as the default
+/// socket (the user's own server).
+#[cfg(unix)]
+#[test]
+#[should_panic(expected = "refusing to run tde: private tmux server")]
+fn tde_in_refuses_when_its_private_server_is_gone() {
+    let dir = scratch("tde-in-gone");
+    let Some(t) = PrivateTmux::start_sized("gone", "sleep 120", 120) else {
+        // Without tmux there is no server to lose. This message is chosen to match
+        // `expected` so the test does not fail on a machine with no tmux; CI sets
+        // TDE_REQUIRE_TMUX, where start_sized fails instead of returning None, so
+        // the real path (a killed server, then tde_in) always runs there.
+        panic!("refusing to run tde: private tmux server (tmux is not on PATH)");
+    };
+    let _ = t.tmux_output(&["kill-server"]);
+    let _ = t.tde_in(&dir, &["layout", "apply", "dev"]);
 }

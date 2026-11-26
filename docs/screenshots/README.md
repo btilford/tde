@@ -624,6 +624,16 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![portal-marked at 50 columns](portal-marked-50.png)
 
+## layout-dev
+
+**180 columns**
+
+![layout-dev at 180 columns](layout-dev-180.png)
+
+**120 columns**
+
+![layout-dev at 120 columns](layout-dev-120.png)
+
 ## nav-full
 
 **42 columns**

@@ -22,3 +22,4 @@ Type "tde status --fake --line --width 12"
 Enter
 Sleep 800ms
 Shot status-narrow
+

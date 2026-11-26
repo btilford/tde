@@ -116,6 +116,11 @@ keys:
 #   # tmux's `.tmux.conf`, for `tde keys --check`. Same rules as `rex`.
 #   tmux:
 
+# Your own layouts, added to the built-in `dev` (a built-in's name replaces it):
+# the panes `tde layout apply <name>` opens, each a `surface` (`nav`, `context`
+# or `status`) on a `side` of the window at a `size`.
+layouts: {}
+
 # Your own lenses, added to the five built-in ones (a built-in's name replaces
 # it). A lens is a `group_by` path, a `filter` and a `layout`.
 lenses: []

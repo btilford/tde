@@ -636,6 +636,70 @@ pub fn terminal_cols() -> Option<u16> {
     ratatui::crossterm::terminal::size().ok().map(|(c, _)| c)
 }
 
+/// Keep one line drawn in place at the top of the terminal until `q`, `Esc` or `C-c`:
+/// the status bar in a one-row pane (`tde status --line --follow`). `fetch` reads
+/// what to show, at once and then every `every`; `draw` lays it out at a width, the
+/// terminal's or `width`, and runs again when the terminal is resized. Each redraw
+/// clears the row and writes it with no newline, so the line never scrolls. Raw mode
+/// and a hidden cursor last as long as the loop, and are put back however it ends.
+pub fn follow_line<T>(
+    mut fetch: impl FnMut() -> T,
+    mut draw: impl FnMut(&T, usize) -> String,
+    width: Option<usize>,
+    every: Duration,
+) -> io::Result<()> {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = ratatui::crossterm::terminal::disable_raw_mode();
+            let _ = execute!(io::stdout(), ratatui::crossterm::cursor::Show);
+        }
+    }
+    enable_raw_mode()?;
+    let _restore = Restore;
+    let mut out = io::stdout();
+    execute!(out, ratatui::crossterm::cursor::Hide)?;
+    let cols = || {
+        width
+            .unwrap_or_else(|| terminal_cols().map_or(80, usize::from))
+            .max(1)
+    };
+    let mut data = fetch();
+    let mut fetched = Instant::now();
+    let mut dirty = true;
+    loop {
+        if dirty {
+            let line = draw(&data, cols());
+            write!(out, "\x1b[H\r\x1b[2K{line}")?;
+            out.flush()?;
+            dirty = false;
+        }
+        let wait = every.saturating_sub(fetched.elapsed());
+        if wait.is_zero() {
+            data = fetch();
+            fetched = Instant::now();
+            dirty = true;
+            continue;
+        }
+        if !event::poll(wait.min(TICK))? {
+            continue;
+        }
+        match event::read()? {
+            Event::Resize(..) => dirty = true,
+            Event::Key(k) if k.kind != KeyEventKind::Release => match decode(k) {
+                Key::Char('q') | Key::Esc | Key::Ctrl('c') => return Ok(()),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+/// The terminal's size, columns then rows, when stdout is a terminal.
+pub fn terminal_size() -> Option<(u16, u16)> {
+    ratatui::crossterm::terminal::size().ok()
+}
+
 /// How often the nav reads a fresh snapshot.
 const NAV_RELOAD: Duration = Duration::from_secs(5);
 /// How often it asks where focus is.

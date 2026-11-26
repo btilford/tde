@@ -1,0 +1,339 @@
+//! Opening TDE surfaces as tmux split panes, and finding the ones tde opened: what
+//! `tde nav --toggle` and `tde layout` share.
+//!
+//! Each pane runs `<exe> --config <path> <surface>` as argv ([`place::tmux_argv`]),
+//! never through the user's shell, and carries a tmux pane option, its mark, so a
+//! later command finds the panes it opened and only those ([`Tmux::marked`]).
+
+use std::path::Path;
+use std::process::{Command, ExitCode};
+
+use anyhow::{Context as _, Result, bail};
+use tde_adapters::mux::{self, Env, place};
+use tde_adapters::{Runner, SystemRunner};
+use tde_core::MuxKind;
+use tde_core::layout::Side;
+
+/// The variables that place a process inside a multiplexer: stripped from tmux
+/// calls to a private server, so they reach that server and only it.
+pub(crate) const MUX_VARS: [&str; 9] = [
+    "TMUX",
+    "TMUX_PANE",
+    "REX_SESSION",
+    "REX_CLIENT",
+    "REX_BLOCK",
+    "REX_SERVER",
+    "ZELLIJ",
+    "ZELLIJ_SESSION_NAME",
+    "ZELLIJ_PANE_ID",
+];
+
+/// The tmux server to talk to: the one tde runs in (`$TMUX`), or a private one on
+/// its own socket (`tmux -L <name>`) that tde started, for the sample.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Tmux {
+    socket: Option<String>,
+}
+
+/// One pane a [`Tmux::marked`] listing found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Marked {
+    /// Its id, `%N`.
+    pub id: String,
+    /// The mark's value.
+    pub value: String,
+}
+
+/// How to split a new pane off a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Split {
+    /// The edge of the window the pane spans, full height or full width.
+    pub side: Side,
+    /// Columns beside, rows above or below.
+    pub size: u16,
+    /// Keep focus where it is (`-d`) instead of moving it to the new pane.
+    pub detached: bool,
+}
+
+impl Tmux {
+    /// The tmux this process runs in.
+    pub(crate) fn current() -> Self {
+        Self::default()
+    }
+
+    /// A private server on socket `name`, never the user's.
+    pub(crate) fn private(name: &str) -> Self {
+        Self {
+            socket: Some(name.to_owned()),
+        }
+    }
+
+    /// The socket name of a private server.
+    pub(crate) fn socket(&self) -> Option<&str> {
+        self.socket.as_deref()
+    }
+
+    /// Run tmux with `args` and return what it printed.
+    pub(crate) fn run(&self, args: &[&str]) -> Result<String> {
+        let Some(socket) = &self.socket else {
+            return Ok(SystemRunner.stdout("tmux", args)?);
+        };
+        let mut c = Command::new("tmux");
+        for v in MUX_VARS {
+            c.env_remove(v);
+        }
+        let out = c
+            .arg("-L")
+            .arg(socket)
+            .args(args)
+            .output()
+            .context("running tmux")?;
+        if !out.status.success() {
+            bail!(
+                "tmux {}: {}",
+                args.first().unwrap_or(&""),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// The window the user is in: the one of `client` (a key bind's
+    /// `#{client_name}`), else of the pane tde runs in, else tmux's current one.
+    pub(crate) fn window(&self, client: Option<&str>, pane: Option<&str>) -> Result<String> {
+        let mut ask = vec!["display-message", "-p"];
+        match (client, pane) {
+            (Some(c), _) => ask.extend(["-c", c]),
+            (None, Some(p)) => ask.extend(["-t", p]),
+            (None, None) => {}
+        }
+        ask.push("#{window_id}");
+        Ok(self.run(&ask)?.trim().to_owned())
+    }
+
+    /// The panes of `window` that carry `mark` and are still a TDE surface this
+    /// binary started as `<exe> … <word> …`. An empty `word` is any surface.
+    pub(crate) fn marked(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>> {
+        let format = format!(
+            "#{{pane_id}}\t#{{{mark}}}\t#{{pane_current_command}}\t#{{pane_start_command}}"
+        );
+        let list = self.run(&["list-panes", "-t", window, "-F", &format])?;
+        let exe = std::env::current_exe().context("finding the tde binary")?;
+        Ok(marked_panes(&list, &exe.display().to_string(), word))
+    }
+
+    /// Split a pane off `window` as `split` says, running `argv`, mark it `mark` =
+    /// `value`, and return its id.
+    pub(crate) fn open(
+        &self,
+        window: &str,
+        split: Split,
+        argv: &[String],
+        mark: &str,
+        value: &str,
+    ) -> Result<String> {
+        let size = split.size.to_string();
+        let mut a: Vec<String> = ["split-window"].map(str::to_owned).into();
+        a.push(if split.side.beside() { "-h" } else { "-v" }.to_owned());
+        if matches!(split.side, Side::Left | Side::Top) {
+            a.push("-b".to_owned());
+        }
+        if split.detached {
+            a.push("-d".to_owned());
+        }
+        a.extend(["-f", "-l", &size, "-P", "-F", "#{pane_id}", "-t", window].map(str::to_owned));
+        a.extend(place::tmux_argv(argv));
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        let id = self.run(&a)?.trim().to_owned();
+        self.run(&["set-option", "-p", "-t", &id, mark, value])?;
+        Ok(id)
+    }
+
+    /// Set a pane opened with `split` back to its size: columns for a pane beside
+    /// the others, rows for one above or below.
+    pub(crate) fn resize(&self, pane: &str, split: Split) -> Result<()> {
+        let axis = if split.side.beside() { "-x" } else { "-y" };
+        let size = split.size.to_string();
+        self.run(&["resize-pane", "-t", pane, axis, &size])
+            .map(drop)
+    }
+
+    /// Close a pane.
+    pub(crate) fn kill(&self, pane: &str) -> Result<()> {
+        self.run(&["kill-pane", "-t", pane]).map(drop)
+    }
+
+    /// The size of `window`, columns then rows. An answer that does not read as two
+    /// numbers is an error, never a size to skip a check with.
+    pub(crate) fn window_size(&self, window: &str) -> Result<(u16, u16)> {
+        let got = self.run(&[
+            "display-message",
+            "-p",
+            "-t",
+            window,
+            "#{window_width} #{window_height}",
+        ])?;
+        parse_size(&got)
+            .with_context(|| format!("tmux gave {:?} for the size of {window}", got.trim()))
+    }
+}
+
+/// `"<cols> <rows>"` as tmux prints `#{window_width} #{window_height}`.
+fn parse_size(text: &str) -> Option<(u16, u16)> {
+    let mut f = text.split_whitespace().map(str::parse::<u16>);
+    match (f.next(), f.next(), f.next()) {
+        (Some(Ok(c)), Some(Ok(r)), None) => Some((c, r)),
+        _ => None,
+    }
+}
+
+/// What a layout does with the panes of a window: the calls `tde layout apply`
+/// makes, so they can be tested against a fake.
+pub(crate) trait Panes {
+    /// [`Tmux::marked`].
+    fn marked(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>>;
+    /// [`Tmux::window_size`].
+    fn window_size(&self, window: &str) -> Result<(u16, u16)>;
+    /// [`Tmux::open`].
+    fn open(
+        &self,
+        window: &str,
+        split: Split,
+        argv: &[String],
+        mark: &str,
+        value: &str,
+    ) -> Result<String>;
+    /// [`Tmux::resize`].
+    fn resize(&self, pane: &str, split: Split) -> Result<()>;
+    /// [`Tmux::kill`].
+    fn kill(&self, pane: &str) -> Result<()>;
+}
+
+impl Panes for Tmux {
+    fn marked(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>> {
+        Tmux::marked(self, window, mark, word)
+    }
+
+    fn window_size(&self, window: &str) -> Result<(u16, u16)> {
+        Tmux::window_size(self, window)
+    }
+
+    fn open(
+        &self,
+        window: &str,
+        split: Split,
+        argv: &[String],
+        mark: &str,
+        value: &str,
+    ) -> Result<String> {
+        Tmux::open(self, window, split, argv, mark, value)
+    }
+
+    fn resize(&self, pane: &str, split: Split) -> Result<()> {
+        Tmux::resize(self, pane, split)
+    }
+
+    fn kill(&self, pane: &str) -> Result<()> {
+        Tmux::kill(self, pane)
+    }
+}
+
+/// `tde --config <path> <args>`: this binary, with the same config as the command
+/// that opens the pane, by path.
+pub(crate) fn tde_argv(config_path: &Path, args: &[&str]) -> Result<Vec<String>> {
+    let exe = std::env::current_exe().context("finding the tde binary")?;
+    let mut argv = vec![
+        exe.display().to_string(),
+        "--config".to_owned(),
+        config_path.display().to_string(),
+    ];
+    argv.extend(args.iter().map(|a| (*a).to_owned()));
+    Ok(argv)
+}
+
+/// `Ok(())` inside tmux; otherwise what `what` says to stderr, and the exit code.
+/// Rex and zellij have no split with a size in their adapters yet.
+pub(crate) fn require_tmux(what: &str, env: &Env) -> Result<(), ExitCode> {
+    match mux::detect(env, None, &SystemRunner) {
+        Some(MuxKind::Tmux) => Ok(()),
+        Some(other) => {
+            eprintln!("{what}: tmux only for now, not {other}");
+            Err(ExitCode::FAILURE)
+        }
+        None => {
+            eprintln!("{what}: not inside tmux ($TMUX is not set)");
+            Err(ExitCode::FAILURE)
+        }
+    }
+}
+
+/// The panes of a `list-panes` answer (id, mark, command, start command) that tde
+/// opened: marked, running tde now (or about to: just forked), and started as `<exe> … <word>` by this tde
+/// binary, the program first (tmux joins an argv with spaces, quoting a path that
+/// has one). A shell where someone ran the surface by hand was started as the shell,
+/// and a command line given to tmux as one string starts with whatever ran first
+/// (`exec env … tde …`), so neither is one, even with a mark an older tde left on it.
+pub(crate) fn marked_panes(list: &str, exe: &str, word: &str) -> Vec<Marked> {
+    let word = format!(" {word}");
+    list.lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(4, '\t');
+            Some((f.next()?, f.next()?, f.next()?, f.next()?))
+        })
+        .filter(|(_, mark, cmd, start)| {
+            let program = start.strip_prefix('"').unwrap_or(start);
+            // A pane tmux has just forked reports `tmux` until the program execs:
+            // a second command right after the first must still find it.
+            !mark.is_empty()
+                && (*cmd == "tde" || *cmd == "tmux")
+                && program.starts_with(exe)
+                && start.contains(&word)
+        })
+        .map(|(id, mark, ..)| Marked {
+            id: id.to_owned(),
+            value: mark.to_owned(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_size_is_two_numbers_or_nothing() {
+        assert_eq!(parse_size("180 48\n"), Some((180, 48)));
+        assert_eq!(parse_size(""), None);
+        assert_eq!(parse_size("180"), None);
+        assert_eq!(parse_size("wide 48"), None);
+        assert_eq!(parse_size("180 48 2"), None);
+    }
+
+    #[test]
+    fn only_a_marked_pane_still_running_tde_is_one_tde_opened() {
+        let exe = "/path/to/bin/tde";
+        let list = "%0\t1\tzsh\t\n\
+                    %1\t1\ttde\t/path/to/bin/tde --config /path/to/c.yaml nav\n\
+                    %2\t\ttde\t/path/to/bin/tde --config /path/to/c.yaml nav\n\
+                    %3\t\tsleep\t\n\
+                    %4\t1\ttde\t\n\
+                    %5\tdev/status\ttde\t/path/to/bin/tde --config /path/to/c.yaml status --line --follow\n\
+                    %6\tdev/status\ttde\t\"exec env /path/to/bin/tde status --line --follow\"\n\
+                    %7\tdev/nav\ttmux\t/path/to/bin/tde --config /path/to/c.yaml nav\n";
+        // %4: a shell (empty start command) running a hand-started nav, with a mark
+        // an older tde left: never one.
+        let ids = |word| {
+            marked_panes(list, exe, word)
+                .into_iter()
+                .map(|m| m.id)
+                .collect::<Vec<_>>()
+        };
+        // %7: just forked, not yet exec'd: tmux names it `tmux` for a moment.
+        assert_eq!(ids("nav"), ["%1", "%7"]);
+        // %6: a command line run by hand that execs tde: started as `exec`, not tde.
+        assert_eq!(ids("status"), ["%5"]);
+        assert_eq!(marked_panes(list, exe, "status")[0].value, "dev/status");
+        // Another binary's panes are not this one's.
+        assert!(marked_panes(list, "/path/to/other/tde", "nav").is_empty());
+    }
+}

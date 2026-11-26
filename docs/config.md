@@ -404,6 +404,12 @@ rex.action({
 })
 ```
 
+## Layouts
+
+`layouts:` adds named layouts for `tde layout apply <name>`, or replaces the built-in
+`dev`: each a list of panes, each a `surface`, a `side` and a `size`. See
+[layouts.md](layouts.md).
+
 ## Preview
 
 The portal previews the row under the cursor (decision 18), read on a worker thread

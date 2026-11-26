@@ -15,7 +15,10 @@
 //! Health and quota have no live source yet: they are absent on a real machine and
 //! filled in by `--fake`.
 //!
-//! It prints and exits. It never sets the tmux or Rex status line (decision 45).
+//! It prints and exits. With `--follow` it stays, redrawing the line in place, for a
+//! one-row pane that a layout opens (`tde layout apply dev`); there the bar follows
+//! the pane focused in its window, never its own. It never sets the tmux or Rex
+//! status line (decision 45).
 
 use std::io::{self, IsTerminal as _};
 use std::path::Path;
@@ -30,7 +33,7 @@ use tde_adapters::mux::MuxBridge;
 use tde_adapters::tickets::TicketWork;
 use tde_adapters::{Adapter, BoundedRunner, Fake, FakeWork, LocalHost, SystemRunner, git};
 use tde_core::theme::Color;
-use tde_core::{Config, Graph, NoWork, Profile, ProfileFilter, Theme, WorkItemSource};
+use tde_core::{Config, Graph, ItemId, NoWork, Profile, ProfileFilter, Theme, WorkItemSource};
 use tde_tui::Sidebar;
 use tde_tui::nav::{Nav, NavData};
 use tde_tui::status_bar::{self, Bar, Health, Quota, Span, Tone};
@@ -39,6 +42,9 @@ use crate::{ProfileArg, local_with, unix_now};
 
 /// The width without `--width` and without a terminal.
 const DEFAULT_WIDTH: usize = 120;
+
+/// How often `--follow` reads what the bar shows again.
+const FOLLOW_EVERY: Duration = Duration::from_secs(3);
 
 /// How long git and git-spice may take, together, before the stack segment is left
 /// out.
@@ -53,6 +59,11 @@ pub struct StatusArgs {
     /// Print what the bar shows as JSON instead: every segment, unlaid.
     #[arg(long)]
     json: bool,
+    /// With --line: stay and redraw the line in place, every few seconds and when
+    /// the terminal is resized, for a one-row pane. Follows the focused pane, never
+    /// its own. `q`, Esc or C-c stops it.
+    #[arg(long, requires = "line")]
+    follow: bool,
     /// The width of the line. Default: the terminal's, else 120. At most 1000.
     #[arg(long, value_name = "N", requires = "line")]
     width: Option<usize>,
@@ -74,10 +85,13 @@ pub fn run(config_path: &Path, args: &StatusArgs) -> Result<ExitCode> {
     let filter = args
         .profile
         .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
+    if args.follow {
+        return follow(&config, config_path, filter, args);
+    }
     let (bar, problem) = if args.fake {
         (fake_bar(&config, filter)?, None)
     } else {
-        live_bar(&config, config_path, filter)?
+        live_bar(&config, config_path, filter, None)?
     };
     if let Some(p) = problem {
         eprintln!("tde status: {p}");
@@ -92,14 +106,52 @@ pub fn run(config_path: &Path, args: &StatusArgs) -> Result<ExitCode> {
     let width = args
         .width
         .unwrap_or_else(|| tde_tui::terminal_cols().map_or(DEFAULT_WIDTH, usize::from));
-    let spans = status_bar::fit(&bar, width, config.icons.set);
     let color = io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    let text = if color {
-        styled(&spans, &crate::terminal_theme(&config, args.colors))
-    } else {
-        status_bar::plain(&spans)
-    };
+    let theme = color.then(|| crate::terminal_theme(&config, args.colors));
+    let text = line(&bar, width, &config, theme.as_ref());
     crate::emit(&format!("{text}\n"))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The bar laid out at `width`, in the theme's colors when there is one.
+fn line(bar: &Bar, width: usize, config: &Config, theme: Option<&Theme>) -> String {
+    let spans = status_bar::fit(bar, width, config.icons.set);
+    match theme {
+        Some(t) => styled(&spans, t),
+        None => status_bar::plain(&spans),
+    }
+}
+
+/// `--follow`: the line redrawn in place until stopped. A read that fails shows its
+/// error on the line instead, and the next read tries again; problems that still
+/// let the line print are not shown, since stderr is this same row.
+fn follow(
+    config: &Config,
+    config_path: &Path,
+    filter: ProfileFilter,
+    args: &StatusArgs,
+) -> Result<ExitCode> {
+    if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
+        eprintln!("tde status --follow: needs a terminal (stdin and stdout must be a tty)");
+        return Ok(ExitCode::FAILURE);
+    }
+    let color = std::env::var_os("NO_COLOR").is_none();
+    let theme = color.then(|| crate::terminal_theme(config, args.colors));
+    let mut last_focus = None;
+    let fetch = || -> Result<Bar, String> {
+        if args.fake {
+            fake_bar(config, filter).map_err(|e| format!("{e:#}"))
+        } else {
+            live_bar(config, config_path, filter, Some(&mut last_focus))
+                .map(|(bar, _)| bar)
+                .map_err(|e| format!("{e:#}"))
+        }
+    };
+    let draw = |got: &Result<Bar, String>, width: usize| match got {
+        Ok(bar) => line(bar, width, config, theme.as_ref()),
+        Err(e) => clip(&format!("tde status: {e}"), width),
+    };
+    tde_tui::follow_line(fetch, draw, args.width, FOLLOW_EVERY)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -113,7 +165,7 @@ fn need_you(config: &Config, data: NavData, now: i64) -> Result<usize> {
 }
 
 /// The sample: the mockup's focused `api-refactor` pane and its story, with a
-/// healthy check and a 62% quota that resets in 4h12m.
+/// healthy check and a 62% quota that resets in 4h12m, and the fake nav's count.
 fn fake_bar(config: &Config, filter: ProfileFilter) -> Result<Bar> {
     let graph = Graph::build(Fake::mockup().snapshot()?)?.view(filter);
     let source = FakeWork::new(&graph);
@@ -130,20 +182,22 @@ fn fake_bar(config: &Config, filter: ProfileFilter) -> Result<Bar> {
         percent: 62,
         resets_in: Some(4 * 3600 + 12 * 60),
     });
-    let data = NavData {
-        graph,
-        ..NavData::default()
-    };
+    // The count is the fake nav's own, over its own sample, so the two agree.
+    let data = crate::nav::fake_data(filter).map_err(anyhow::Error::msg)?;
     bar.need_you = need_you(config, data, FAKE_NOW)?;
     Ok(bar)
 }
 
 /// This machine: the multiplexer's focused pane, its work item and stack, and the
 /// nav's count. The first problem met comes back for stderr; the line still prints.
+///
+/// With `follow` (`--follow`), the bar's own pane never counts as focused: focus on
+/// it keeps the pane focused before, which `follow` holds between reads.
 fn live_bar(
     config: &Config,
     config_path: &Path,
     filter: ProfileFilter,
+    follow: Option<&mut Option<ItemId>>,
 ) -> Result<(Bar, Option<String>)> {
     let mut problems = Vec::new();
     let found = local_with(config, &mut |w| problems.push(w))?;
@@ -160,6 +214,10 @@ fn live_bar(
             None
         }
         None => None,
+    };
+    let focus = match follow {
+        Some(last) => followed(focus, bridge.as_ref().and_then(MuxBridge::own_pane), last),
+        None => focus,
     };
     let data = crate::nav::live_data(config, filter, host.as_ref(), found.items, problems)
         .map_err(anyhow::Error::msg)?;
@@ -192,6 +250,29 @@ fn live_bar(
     }
     bar.need_you = need_you(config, data, unix_now())?;
     Ok((bar, problem))
+}
+
+/// `text` cut to `width` characters, with control characters as spaces: an error's
+/// text on the one row `--follow` owns.
+fn clip(text: &str, width: usize) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(width)
+        .collect()
+}
+
+/// The pane `--follow` shows: the focused one, unless that is the bar's own pane
+/// (or nothing), when it keeps the last pane that had focus. `last` carries it from
+/// one read to the next.
+fn followed(
+    focus: Option<ItemId>,
+    own: Option<ItemId>,
+    last: &mut Option<ItemId>,
+) -> Option<ItemId> {
+    if focus.is_some() && focus != own {
+        last.clone_from(&focus);
+    }
+    last.clone()
 }
 
 /// What `--json` prints.
@@ -274,6 +355,26 @@ mod tests {
         assert_eq!(bar.stack, Some((2, 3)));
         assert_eq!(bar.envs.len(), 2);
         assert!(bar.need_you > 0);
+    }
+
+    #[test]
+    fn follow_never_takes_its_own_pane_for_the_focused_one() {
+        let pane = |k: &str| ItemId::new(format!("pane:host-a:tmux/{k}"));
+        let own = Some(pane("%9"));
+        let mut last = None;
+        // Focus on the bar before any other pane had it: nothing to show yet.
+        assert_eq!(followed(own.clone(), own.clone(), &mut last), None);
+        assert_eq!(
+            followed(Some(pane("%1")), own.clone(), &mut last),
+            Some(pane("%1"))
+        );
+        // Clicking into the bar keeps the pane the user came from.
+        assert_eq!(
+            followed(own.clone(), own.clone(), &mut last),
+            Some(pane("%1"))
+        );
+        assert_eq!(followed(None, own.clone(), &mut last), Some(pane("%1")));
+        assert_eq!(followed(Some(pane("%2")), own, &mut last), Some(pane("%2")));
     }
 
     #[test]

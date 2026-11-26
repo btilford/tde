@@ -19,7 +19,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use clap::Args;
 use tde_adapters::fake::{FAKE_MOVED_ON_AGENT, FAKE_MOVED_ON_MESSAGE, FAKE_NOW, FAKE_SLOW_AGENT};
-use tde_adapters::mux::{self, Env, MuxBridge, place};
+use tde_adapters::mux::{self, Env, MuxBridge};
 use tde_adapters::{Adapter, Fake, LocalHost, Runner, SystemRunner};
 use tde_core::{
     Config, Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, MuxActions, MuxKind,
@@ -32,6 +32,7 @@ use tde_tui::preview::PreviewState;
 use tde_tui::{Look, NavDriver, NoMux, Options, RecordingMux};
 
 use crate::project::PreviewSource;
+use crate::split;
 use crate::{ProfileArg, local_with, unix_now};
 
 /// Which side of the window `--toggle` opens the nav on.
@@ -106,16 +107,7 @@ struct FakeSource {
 
 impl NavSource for FakeSource {
     fn snapshot(&self) -> Result<NavData, String> {
-        let items = Fake::nav().snapshot().map_err(|e| e.to_string())?;
-        let graph = Graph::build(items)
-            .map_err(|e| e.to_string())?
-            .view(self.filter);
-        Ok(NavData {
-            graph,
-            viewed: HashSet::new(),
-            attention: BTreeMap::new(),
-            problem: None,
-        })
+        fake_data(self.filter)
     }
 
     fn blocked_on(&self, agent: &ItemId) -> tde_tui::card::Read {
@@ -125,6 +117,19 @@ impl NavSource for FakeSource {
     fn now(&self) -> i64 {
         FAKE_NOW
     }
+}
+
+/// The sample nav data: what `tde nav --fake` shows, and what `tde status --fake`
+/// counts `? N need you` from, so the two agree.
+pub(crate) fn fake_data(filter: ProfileFilter) -> Result<NavData, String> {
+    let items = Fake::nav().snapshot().map_err(|e| e.to_string())?;
+    let graph = Graph::build(items).map_err(|e| e.to_string())?.view(filter);
+    Ok(NavData {
+        graph,
+        viewed: HashSet::new(),
+        attention: BTreeMap::new(),
+        problem: None,
+    })
 }
 
 /// This machine.
@@ -438,92 +443,49 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
 
 /// `--toggle`: close the nav in the client's current tmux window, or open one as a
 /// full-height pane on `--side`, 34 columns wide. A nav pane is one this command
-/// opened (marked with `@tde-nav`) that still runs tde: a pane where tde nav once ran
-/// by hand, or that now runs something else, is never closed. tmux only for now;
+/// opened (marked with `@tde-nav`), or a layout's nav (`@tde-layout` =
+/// `<layout>/nav`), that still runs tde: a pane where tde nav once ran by hand, or
+/// that now runs something else, is never closed. tmux only for now;
 /// Rex and zellij bind the nav through their own layouts.
 fn toggle(args: &NavArgs, config_path: &Path) -> Result<ExitCode> {
     let env = Env::from_process();
-    match mux::detect(&env, None, &SystemRunner) {
-        Some(MuxKind::Tmux) => {}
-        Some(other) => {
-            eprintln!("tde nav --toggle: tmux only for now, not {other}");
-            return Ok(ExitCode::FAILURE);
-        }
-        None => {
-            eprintln!("tde nav --toggle: not inside tmux ($TMUX is not set)");
-            return Ok(ExitCode::FAILURE);
-        }
+    if let Err(code) = split::require_tmux("tde nav --toggle", &env) {
+        return Ok(code);
     }
-    let r = SystemRunner;
-    let mut ask = vec!["display-message", "-p"];
-    if let Some(c) = &args.client {
-        ask.extend(["-c", c.as_str()]);
-    }
-    ask.push("#{window_id}");
-    let window = r.stdout("tmux", &ask)?.trim().to_owned();
-    let format =
-        format!("#{{pane_id}}\t#{{{MARK}}}\t#{{pane_current_command}}\t#{{pane_start_command}}");
-    let panes = r.stdout("tmux", &["list-panes", "-t", &window, "-F", &format])?;
-    let exe = std::env::current_exe().context("finding the tde binary")?;
-    let navs = nav_panes(&panes, &exe.display().to_string());
+    let tmux = split::Tmux::current();
+    let window = tmux.window(args.client.as_deref(), None)?;
+    // A layout's nav is a nav too: toggling closes it rather than opening a second.
+    let mut navs = tmux.marked(&window, MARK, "nav")?;
+    navs.extend(
+        tmux.marked(&window, crate::layout::MARK, "nav")?
+            .into_iter()
+            .filter(|m| m.value.ends_with("/nav")),
+    );
     if !navs.is_empty() {
-        for id in navs {
-            r.stdout("tmux", &["kill-pane", "-t", id])?;
+        for m in navs {
+            tmux.kill(&m.id)?;
         }
         return Ok(ExitCode::SUCCESS);
     }
-    let mut a: Vec<String> = [
-        "split-window",
-        "-h",
-        "-f",
-        "-l",
-        "34",
-        "-P",
-        "-F",
-        "#{pane_id}",
-        "-t",
-        &window,
-    ]
-    .map(str::to_owned)
-    .into();
-    if args.side == Side::Left {
-        a.insert(1, "-b".to_owned());
-    }
     // The same config and profile as this command, the config by path.
-    let mut argv = vec![
-        exe.display().to_string(),
-        "--config".to_owned(),
-        config_path.display().to_string(),
-        "nav".to_owned(),
-    ];
+    let mut argv = split::tde_argv(config_path, &["nav"])?;
     if let Some(l) = &args.lens {
         argv.extend(["--lens".to_owned(), l.clone()]);
     }
     if let Some(p) = args.profile {
         argv.extend(["--profile".to_owned(), p.name().to_owned()]);
     }
-    a.extend(place::tmux_argv(&argv));
-    let a: Vec<&str> = a.iter().map(String::as_str).collect();
-    let id = r.stdout("tmux", &a)?.trim().to_owned();
-    r.stdout("tmux", &["set-option", "-p", "-t", &id, MARK, "1"])?;
+    let side = match args.side {
+        Side::Left => tde_core::layout::Side::Left,
+        Side::Right => tde_core::layout::Side::Right,
+    };
+    let at = split::Split {
+        side,
+        size: tde_core::layout::Surface::Nav.default_size(),
+        detached: false,
+    };
+    tmux.open(&window, at, &argv, MARK, "1")?;
     Ok(ExitCode::SUCCESS)
-}
-
-/// The panes of a `list-panes` answer (id, mark, command, start command) that are
-/// a nav a toggle opened: marked, running tde now, and started as `<exe> … nav` by
-/// this tde binary. A shell where someone ran `tde nav` by hand was started as the
-/// shell, so it is never one, even with a mark an older tde left on it.
-fn nav_panes<'a>(list: &'a str, exe: &str) -> Vec<&'a str> {
-    list.lines()
-        .filter_map(|l| {
-            let mut f = l.splitn(4, '\t');
-            Some((f.next()?, f.next()?, f.next()?, f.next()?))
-        })
-        .filter(|(_, mark, cmd, start)| {
-            *mark == "1" && *cmd == "tde" && start.contains(exe) && start.contains(" nav")
-        })
-        .map(|(id, ..)| id)
-        .collect()
 }
 
 #[cfg(test)]
@@ -645,18 +607,5 @@ mod tests {
         add_agents(&mut items, &h, &s, 600 + 1300, Timeouts::default());
         assert_eq!(items[1].state, Some(tde_core::State::Stalled));
         assert_eq!(items[1].changed_at, Some(600), "since its last output");
-    }
-
-    #[test]
-    fn only_a_marked_pane_still_running_tde_is_a_nav_to_close() {
-        let exe = "/path/to/bin/tde";
-        let list = "%0\t1\tzsh\t\n\
-                    %1\t1\ttde\t/path/to/bin/tde --config /path/to/c.yaml nav\n\
-                    %2\t\ttde\t/path/to/bin/tde --config /path/to/c.yaml nav\n\
-                    %3\t\tsleep\t\n\
-                    %4\t1\ttde\t\n";
-        // %4: a shell (empty start command) running a hand-started nav, with a mark
-        // an older tde left: never closed.
-        assert_eq!(nav_panes(list, exe), ["%1"]);
     }
 }

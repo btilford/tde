@@ -9,14 +9,35 @@ tde status --line              # at the terminal's width (120 without a terminal
 tde status --line --width 80   # at 80 columns (at most 1000)
 tde status --line --fake       # the built-in sample data: every segment
 tde status --json              # what the bar shows, as JSON, not laid out
+tde status --line --follow     # stay, and redraw the line in place
 ```
 
 ![the status bar at 120 columns](screenshots/status-line-120.png)
 
-It prints and exits. It never sets the tmux or Rex status line (decision 45): place
-it with a layout, or run it wherever one line of output is wanted. This is the
+It prints and exits, or with `--follow` stays and redraws itself (below). It never
+sets the tmux or Rex status line (decision 45): place it with a
+[layout](layouts.md), or run it wherever one line of output is wanted. This is the
 `status` command, not the `status:` section of the config, which sets how long a
 silent agent may go before it counts as stalled.
+
+## Follow mode
+
+`tde status --line --follow` is the bar for a one-row pane, the one
+`tde layout apply dev` opens along the bottom of the window. It keeps itself current:
+
+- it reads what the bar shows again every 3 seconds, and lays it out again at once
+  when the pane is resized;
+- each redraw clears the row and writes the line with no newline, so the pane never
+  scrolls, and the cursor is hidden while it runs;
+- it follows the pane that is focused in its window and never its own: when you click
+  into the bar, it keeps showing the pane you came from, as the context sidebar does;
+- a read that fails shows its error on the row instead, and the next read tries again.
+
+`q`, Esc or C-c stops it and gives the cursor back. `--width` fixes the width, and
+`--fake` follows the sample data. It needs a terminal: without one it says so and
+fails. The one-shot `--line` is unchanged.
+
+The [layout shots](layouts.md) show it in its pane along the bottom.
 
 ## Segments
 
@@ -30,7 +51,7 @@ From the left:
 | environment links | `local :3000 · stage ↗` | the work item's environment links that are not down |
 | health | `✓ health` | no live source yet: shown by `--fake` only |
 | quota | `quota █████░░░ 62% 4h12m` | no live source yet: shown by `--fake` only |
-| need you | ` ? 2 need you ` | the nav's count: blocked, error, stalled and done-unseen agents |
+| need you | ` ? 4 need you ` | the nav's count: blocked, error, stalled and done-unseen agents |
 
 `quota` and `? N need you` sit at the far right. A segment with no data takes no
 space and leaves no separator. With nothing focused the bar still prints the count.

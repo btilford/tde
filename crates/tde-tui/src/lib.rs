@@ -60,6 +60,7 @@ pub use preview::{Previews, SamplePreviews, Want};
 pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
 pub use renderer::{Ansi, Renderer};
 pub use run::{
-    Exit, Feed, NavDriver, Options, run, run_context, run_date_picker, run_nav, terminal_cols,
+    Exit, Feed, NavDriver, Options, follow_line, run, run_context, run_date_picker, run_nav,
+    terminal_cols, terminal_size,
 };
 pub use view::{Look, render};

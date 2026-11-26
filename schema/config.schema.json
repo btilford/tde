@@ -680,6 +680,21 @@
         }
       ]
     },
+    "Layout2": {
+      "additionalProperties": false,
+      "description": "One layout: the panes it opens, in order. Each spans the whole edge of the window\nit goes on, so a later pane spans the ones before it: `dev` opens its status bar\nlast, and that row runs under the nav and the context sidebar.",
+      "properties": {
+        "panes": {
+          "default": [],
+          "description": "The panes, in the order they open. A surface appears at most once.",
+          "items": {
+            "$ref": "#/$defs/LayoutPane"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "LayoutConfig": {
       "additionalProperties": false,
       "description": "`tickets.sources[].layout`: changes to a source's groups. Config wins.",
@@ -702,6 +717,35 @@
           "type": "array"
         }
       },
+      "type": "object"
+    },
+    "LayoutPane": {
+      "additionalProperties": false,
+      "description": "One pane of a layout.",
+      "properties": {
+        "side": {
+          "$ref": "#/$defs/Side",
+          "description": "The edge of the window it spans: `left` or `right` (full height), `top` or\n`bottom` (full width)."
+        },
+        "size": {
+          "description": "Columns for `left` and `right`, rows for `top` and `bottom`. Default: the\nsurface's own, 34 for the nav, 42 for the context sidebar, 1 for the status\nbar.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "surface": {
+          "$ref": "#/$defs/Surface",
+          "description": "What runs in it: `nav`, `context` or `status`."
+        }
+      },
+      "required": [
+        "surface",
+        "side"
+      ],
       "type": "object"
     },
     "Lens": {
@@ -1069,6 +1113,31 @@
         }
       ]
     },
+    "Side": {
+      "description": "The edge of the window a pane goes on.",
+      "oneOf": [
+        {
+          "const": "left",
+          "description": "The left edge, full height.",
+          "type": "string"
+        },
+        {
+          "const": "right",
+          "description": "The right edge, full height.",
+          "type": "string"
+        },
+        {
+          "const": "top",
+          "description": "The top edge, full width.",
+          "type": "string"
+        },
+        {
+          "const": "bottom",
+          "description": "The bottom edge, full width.",
+          "type": "string"
+        }
+      ]
+    },
     "Sort": {
       "description": "How rows are ordered (`s` cycles, `history.sort`).",
       "oneOf": [
@@ -1248,6 +1317,26 @@
         }
       },
       "type": "object"
+    },
+    "Surface": {
+      "description": "A TDE surface a layout can open.",
+      "oneOf": [
+        {
+          "const": "nav",
+          "description": "The nav sidebar, `tde nav`.",
+          "type": "string"
+        },
+        {
+          "const": "context",
+          "description": "The context sidebar, `tde context`.",
+          "type": "string"
+        },
+        {
+          "const": "status",
+          "description": "The status bar, `tde status --line --follow`.",
+          "type": "string"
+        }
+      ]
     },
     "TextColors": {
       "additionalProperties": false,
@@ -1556,6 +1645,14 @@
         "preset": "vi"
       },
       "description": "Keymap preset, key overrides and the multiplexer bind files to check."
+    },
+    "layouts": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Layout2"
+      },
+      "default": {},
+      "description": "Your own layouts, added to the built-in `dev` (a built-in's name replaces it):\nthe panes `tde layout apply <name>` opens, each a `surface` (`nav`, `context`\nor `status`) on a `side` of the window at a `size`.",
+      "type": "object"
     },
     "lenses": {
       "default": [],
