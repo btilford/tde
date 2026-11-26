@@ -777,7 +777,7 @@ mod tests {
             all.count(Mode::Sessions),
             personal.count(Mode::Sessions) + 1
         );
-        assert_eq!(personal.count(Mode::Projects), 3);
+        assert_eq!(personal.count(Mode::Projects), 4);
         assert_eq!(personal.hosts.len(), 4, "hosts show in every view");
     }
 }

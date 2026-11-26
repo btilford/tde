@@ -731,6 +731,9 @@ fn mockup(b: &mut Builder) {
     );
     b.session("host-a", "tmux", "dotfiles", &wt_dot, State::Idle);
     let notes = b.local_project("host-a", "notes", "/path/to/src/notes", &src_a);
+    // A second sesh session on the same directory: a project of its own, keyed by
+    // the directory and its name (see `projects`).
+    b.local_project("host-a", "reviews", "/path/to/src/notes#reviews", &src_a);
 
     b.work_item(
         "vault",

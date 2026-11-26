@@ -667,6 +667,89 @@ fn a_project_startup_command_runs_once_when_its_session_is_created() {
 }
 
 #[test]
+fn two_sesh_sessions_on_one_directory_each_start_their_own_session_and_command() {
+    let cwd = scratch();
+    let Some(server) = Server::start(&cwd) else {
+        return;
+    };
+    let dir = cwd.join(format!("tde-shared-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let marker = |n: &str| dir.join(format!("ran-{n}"));
+    let sesh = dir.join("sesh.toml");
+    std::fs::write(
+        &sesh,
+        format!(
+            "[[session]]\nname = \"notes\"\npath = \"{d}\"\nstartup_command = \"echo notes >> {a}\"\n\
+             [[session]]\nname = \"reviews\"\npath = \"{d}\"\nstartup_command = \"echo reviews >> {b}\"\n",
+            d = dir.display(),
+            a = marker("notes").display(),
+            b = marker("reviews").display(),
+        ),
+    )
+    .expect("sesh");
+    let config = tde_core::ProjectsConfig {
+        sesh_path: Some(sesh.display().to_string()),
+        zoxide: false,
+        ..tde_core::ProjectsConfig::default()
+    };
+    let found = tde_adapters::projects::discover(
+        &SystemRunner,
+        &tde_adapters::projects::Sources {
+            host: &HostId::new("host-a"),
+            profile: Profile::Personal,
+            config: &config,
+            config_path: &dir.join("config.yaml"),
+            home: None,
+        },
+    );
+    assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+    let graph = Graph::build(found.items).expect("graph");
+    // The portal's target for a project row: its name and its clone's directory.
+    let target = |name: &str| {
+        let p = graph
+            .items()
+            .find(|i| i.kind() == EntityKind::Project && i.name == name)
+            .unwrap_or_else(|| panic!("no project {name}"));
+        let path = graph.clones(&p.id).iter().find_map(|c| match &c.detail {
+            Detail::Worktree { path, .. } => Some(path.clone()),
+            _ => None,
+        });
+        Target {
+            id: p.id.clone(),
+            name: name.to_owned(),
+            path,
+        }
+    };
+    server.tmux(&["set-option", "-g", "default-shell", "/bin/sh"]);
+    let tmux = server.adapter(Env::default());
+    let items = tmux.snapshot().expect("snapshot");
+    let mut bridge = MuxBridge::new(Box::new(tmux), &items, "/").with_startups(found.startups);
+    for name in ["notes", "reviews"] {
+        // No tmux client here, so the switch fails after the session is made.
+        let err = bridge.switch(&target(name)).expect_err("no client");
+        assert!(
+            err.to_string().starts_with(&format!("created {name}, but")),
+            "{err}"
+        );
+    }
+    let sessions = server.tmux(&["list-sessions", "-F", "#{session_name}"]);
+    for name in ["notes", "reviews"] {
+        assert!(sessions.lines().any(|l| l == name), "{name}: {sessions}");
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let ran = |n: &str| std::fs::read_to_string(marker(n)).unwrap_or_default();
+    while (ran("notes").is_empty() || ran("reviews").is_empty())
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(ran("notes"), "notes\n", "notes ran its own command");
+    assert_eq!(ran("reviews"), "reviews\n", "reviews ran its own command");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn capture_reads_a_panes_screen_with_its_colors_on_a_private_server() {
     let cwd = scratch();
     let Some(server) = Server::start(&cwd) else {

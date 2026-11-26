@@ -190,9 +190,10 @@ projects:
   # children, `0` only the root itself. A repo is a project and is not searched
   # inside.
   depth: 3
-  # Named directories, added to what the scan finds. An entry here wins over the
-  # same directory from sesh or the scan. `tde import sesh` prints entries to
-  # paste here.
+  # Named directories, added to what the scan finds. An entry here wins over a
+  # sesh session with the same name and directory, and names a directory the
+  # scan finds. A sesh session with another name on the same directory is a
+  # project of its own. `tde import sesh` prints entries to paste here.
   entries: []
   # Directory names the scan skips, besides hidden directories, `node_modules`
   # and `target`. A name matches whole, or with a `*` at the start or end

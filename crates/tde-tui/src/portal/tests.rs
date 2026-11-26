@@ -319,15 +319,17 @@ fn bookmarks_take_the_next_free_letter_and_jump() {
     assert!(e.pinned);
     let letter = e.mark.expect("a letter");
     assert!(p.flash().is_some_and(|f| f.contains(&name)));
-    p.handle(Key::Char('m'));
-    assert_eq!(p.pending().1, Some(Action::MarkAs));
-    p.handle(Key::Char('z'));
-    assert!(p.visible().any(|e| e.mark == Some('z')));
+    // Jump before `m z`: the cursor may still be on this row, and `m z` would then
+    // move its bookmark to z.
     p.handle(Key::Char('\''));
     match p.handle(Key::Char(letter)) {
         Outcome::Run(Request::Switch(t)) => assert_eq!(t.name, name),
         other => panic!("{other:?}"),
     }
+    p.handle(Key::Char('m'));
+    assert_eq!(p.pending().1, Some(Action::MarkAs));
+    p.handle(Key::Char('z'));
+    assert!(p.visible().any(|e| e.mark == Some('z')));
 }
 
 #[test]
@@ -397,7 +399,8 @@ fn clicks_select_then_open_and_tabs_change_mode() {
     p.click(12, 1, false);
     assert_eq!(p.mode(), Mode::Projects);
     p.wheel(true);
-    assert_eq!(p.cursor(), 2.min(p.shown() - 1));
+    // A wheel notch moves three rows, stopping at the last.
+    assert_eq!(p.cursor(), 3.min(p.shown() - 1));
     assert_eq!(
         p.click(79, 30, false),
         Outcome::Continue,

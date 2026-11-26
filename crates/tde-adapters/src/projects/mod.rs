@@ -8,6 +8,15 @@
 //! with a git remote is the project keyed by that remote (so a second clone of it is
 //! the same project); anything else is keyed by its path on this host.
 //!
+//! The exception is a second *name* for a directory. sesh starts one session per
+//! `[[session]]`, so two entries may share a path and differ in name and
+//! `startup_command`. Each further name the config or sesh gives a directory is a
+//! project of its own, keyed `project:<host>:<path>#<name>` with a worktree
+//! `worktree:<host>:<path>#<name>`, so choosing it starts the session of that name.
+//! The first name keeps the directory's ids, which are the ones a directory named
+//! once has always had, and everything else the directory gets: the scan's root,
+//! zoxide's score.
+//!
 //! The shape of the graph: root → project → worktree. The worktree is the clone on
 //! this host, and carries the path the portal opens and starts sessions in.
 //!
@@ -21,7 +30,7 @@ pub mod scan;
 pub mod sesh;
 pub mod zoxide;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use tde_core::projects::{default_sesh_path, resolve};
@@ -73,6 +82,9 @@ struct Candidate {
     named: bool,
     startup: Option<String>,
     score: f64,
+    /// Further names the user gave this directory, in the order given, each with
+    /// its own startup command: a project each (see the module docs).
+    also: Vec<(String, Option<String>)>,
 }
 
 /// Find the projects of this machine.
@@ -181,8 +193,14 @@ fn named(
 ) {
     let path = resolve(&e.path, base);
     let k = key(&path);
-    if found.contains_key(&k) {
-        // The first source to name a directory keeps it.
+    if let Some(c) = found.get_mut(&k) {
+        // The first source to give a directory a name keeps that name, its
+        // command and the directory's ids. Another name is a session of its own;
+        // the same name again (a config entry and the sesh session it was
+        // imported from) adds nothing.
+        if c.name != e.name && c.also.iter().all(|(n, _)| *n != e.name) {
+            c.also.push((e.name.clone(), e.startup_command.clone()));
+        }
         return;
     }
     found.insert(
@@ -310,6 +328,8 @@ fn emit(
         root_ids.insert(root.as_path(), id);
     }
     let mut scores: BTreeMap<ItemId, f64> = BTreeMap::new();
+    // Every directory's own key, so that a further name never takes one.
+    let mut taken: HashSet<String> = found.keys().cloned().collect();
     for (path, c) in found {
         let remote = c.detected.and_then(|d| remote(runner, &path, d));
         let id = remote
@@ -321,7 +341,9 @@ fn emit(
             c.name.clone(),
             host.clone(),
             s.profile,
-            Detail::Project { remote },
+            Detail::Project {
+                remote: remote.clone(),
+            },
         );
         if let Some(rid) = c.root.as_deref().and_then(|r| root_ids.get(r)) {
             project = project.child_of(rid);
@@ -340,6 +362,7 @@ fn emit(
             },
         )
         .child_of(&id);
+        let parent = project.parents.clone();
         out.items.push(project);
         out.items.push(worktree);
         if let Some(cmd) = c.startup {
@@ -347,6 +370,49 @@ fn emit(
         }
         if c.score > 0.0 {
             *scores.entry(id).or_insert(0.0) += c.score;
+        }
+        // Each further name is a project of its own in the same directory.
+        for (name, startup) in c.also {
+            let at = format!("{path}#{name}");
+            if !taken.insert(at.clone()) {
+                // A directory whose own path is `<path>#<name>` has that key
+                // already, and the graph refuses a repeated worktree, so this
+                // name is left out rather than every project.
+                out.warnings.push(format!(
+                    "projects: {name} in {path} has the key of another directory, skipped"
+                ));
+                continue;
+            }
+            let id = ItemId::local_project(host, &at);
+            let mut project = Item::new(
+                id.clone(),
+                name.clone(),
+                host.clone(),
+                s.profile,
+                Detail::Project {
+                    remote: remote.clone(),
+                },
+            );
+            project.parents.clone_from(&parent);
+            let worktree = Item::new(
+                ItemId::on_host(EntityKind::Worktree, host, &at),
+                name.clone(),
+                host.clone(),
+                s.profile,
+                Detail::Worktree {
+                    path: path.clone(),
+                    branch: None,
+                    ahead: 0,
+                    behind: 0,
+                    changed: 0,
+                },
+            )
+            .child_of(&id);
+            out.items.push(project);
+            out.items.push(worktree);
+            if let Some(cmd) = startup {
+                out.startups.insert((name, path.clone()), cmd);
+            }
         }
     }
     out.scores = scores.into_iter().collect();
@@ -629,21 +695,45 @@ mod tests {
         assert_eq!(project_count(&d), 2);
     }
 
+    fn entry(name: &str, path: &str, startup: Option<&str>) -> ProjectEntry {
+        ProjectEntry {
+            name: name.into(),
+            path: path.into(),
+            startup_command: startup.map(Into::into),
+        }
+    }
+
+    fn worktree_id<'a>(d: &'a Discovered, project: &ItemId) -> &'a ItemId {
+        &d.items
+            .iter()
+            .find(|i| i.kind() == EntityKind::Worktree && i.parents.contains(project))
+            .unwrap_or_else(|| panic!("no worktree of {project}: {:?}", d.items))
+            .id
+    }
+
+    fn worktree_path(d: &Discovered, project: &ItemId) -> String {
+        let id = worktree_id(d, project);
+        match &d
+            .items
+            .iter()
+            .find(|i| &i.id == id)
+            .expect("worktree")
+            .detail
+        {
+            Detail::Worktree { path, .. } => path.clone(),
+            other => panic!("not a worktree: {other:?}"),
+        }
+    }
+
     #[test]
-    fn config_entries_win_over_sesh_for_the_same_directory() {
+    fn config_entries_win_over_sesh_for_the_same_name_and_directory() {
         let r = fixture().with_file(
             "/path/to/sesh.toml",
-            "[[session]]\nname = \"from sesh\"\npath = \"/path/to/p\"\nstartup_command = \"a\"\n",
+            "[[session]]\nname = \"mine\"\npath = \"/path/to/p\"\nstartup_command = \"a\"\n",
         );
         let d = run(
             &r,
-            &cfg(|c| {
-                c.entries = vec![ProjectEntry {
-                    name: "mine".into(),
-                    path: "/path/to/p".into(),
-                    startup_command: None,
-                }];
-            }),
+            &cfg(|c| c.entries = vec![entry("mine", "/path/to/p", None)]),
         );
         assert_eq!(project_count(&d), 1);
         project(&d, "mine");
@@ -651,6 +741,119 @@ mod tests {
             d.startups.is_empty(),
             "the winner has no command, sesh's is not mixed in"
         );
+    }
+
+    #[test]
+    fn a_config_entry_and_a_sesh_session_with_other_names_on_one_directory_both_show() {
+        let r = fixture().with_file(
+            "/path/to/sesh.toml",
+            "[[session]]\nname = \"from sesh\"\npath = \"/path/to/p\"\nstartup_command = \"a\"\n",
+        );
+        let d = run(
+            &r,
+            &cfg(|c| c.entries = vec![entry("mine", "/path/to/p", None)]),
+        );
+        assert_eq!(project_count(&d), 2);
+        // The config entry comes first, so it keeps the directory's ids.
+        assert_eq!(project(&d, "mine").id.as_str(), "project:host-a:/path/to/p");
+        let sesh = project(&d, "from sesh");
+        assert_eq!(sesh.id.as_str(), "project:host-a:/path/to/p#from sesh");
+        assert_eq!(worktree_path(&d, &sesh.id), "/path/to/p");
+        assert_eq!(d.startups.len(), 1, "{:?}", d.startups);
+        assert_eq!(
+            d.startups[&("from sesh".to_owned(), "/path/to/p".to_owned())],
+            "a"
+        );
+        tde_core::Graph::build(d.items).expect("graph");
+    }
+
+    #[test]
+    fn two_sesh_sessions_on_one_directory_are_two_projects_with_their_own_startups() {
+        let r = fixture()
+            .with_dir("/path/to/notes", &["a.md"])
+            .with_file(
+                "/path/to/sesh.toml",
+                "[[session]]\nname = \"Notes\"\npath = \"/path/to/notes\"\nstartup_command = \"ls\"\n[[session]]\nname = \"PRs\"\npath = \"/path/to/notes/\"\nstartup_command = \"gh dash\"\n[[session]]\nname = \"PRs\"\npath = \"/path/to/notes\"\nstartup_command = \"not me\"\n",
+            )
+            .with(
+                "zoxide query --list --score",
+                CommandOutput::ok("  50.0 /path/to/notes
+   5.0 /path/to/notes/sub
+"),
+            );
+        let d = run(&r, &cfg(|_| {}));
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        assert_eq!(project_count(&d), 2, "{:?}", d.items);
+        let host = HostId::new(HOST);
+        // The first keeps the ids a directory named once has.
+        let notes = project(&d, "Notes").id.clone();
+        assert_eq!(notes.as_str(), "project:host-a:/path/to/notes");
+        assert_eq!(
+            worktree_id(&d, &notes),
+            &ItemId::on_host(EntityKind::Worktree, &host, "/path/to/notes")
+        );
+        let prs = project(&d, "PRs").id.clone();
+        assert_eq!(prs.as_str(), "project:host-a:/path/to/notes#PRs");
+        assert_eq!(
+            worktree_id(&d, &prs).as_str(),
+            "worktree:host-a:/path/to/notes#PRs"
+        );
+        assert_eq!(
+            worktree_path(&d, &prs),
+            "/path/to/notes",
+            "the real directory"
+        );
+        let startup =
+            |name: &str| d.startups[&(name.to_owned(), "/path/to/notes".to_owned())].clone();
+        assert_eq!(startup("Notes"), "ls");
+        assert_eq!(
+            startup("PRs"),
+            "gh dash",
+            "the first PRs wins over the repeat"
+        );
+        assert_eq!(d.startups.len(), 2);
+        // zoxide's score folds into the first name only.
+        assert_eq!(d.scores, [(notes, 55.0)]);
+        tde_core::Graph::build(d.items).expect("graph");
+    }
+
+    #[test]
+    fn a_second_name_for_a_scanned_repo_keeps_the_root_and_leaves_the_remote_id_alone() {
+        let r = fixture().with_file(
+            "/path/to/sesh.toml",
+            "[[session]]\nname = \"api\"\npath = \"/path/to/src/api\"\n[[session]]\nname = \"api logs\"\npath = \"/path/to/src/api\"\nstartup_command = \"tail -f log\"\n",
+        );
+        let d = run(&r, &cfg(|c| c.roots = vec!["/path/to/src".into()]));
+        let api = project(&d, "api");
+        assert_eq!(api.id.as_str(), "project:example.com/team/api");
+        let logs = project(&d, "api logs");
+        assert_eq!(logs.id.as_str(), "project:host-a:/path/to/src/api#api logs");
+        assert_eq!(logs.parents, api.parents, "under the same root");
+        assert!(
+            matches!(&logs.detail, Detail::Project { remote: Some(r) } if r.contains("team/api")),
+            "the remote is kept, for matching: {:?}",
+            logs.detail
+        );
+        let g = tde_core::Graph::build(d.items.clone()).expect("graph");
+        assert_eq!(g.clones(&api.id).len(), 1, "not a clone of the remote");
+    }
+
+    #[test]
+    fn a_second_name_that_spells_another_directory_is_skipped_and_warned() {
+        let r = FixtureRunner::new().with_file(
+            "/path/to/sesh.toml",
+            "[[session]]\nname = \"a\"\npath = \"/path/to/p\"\n[[session]]\nname = \"b\"\npath = \"/path/to/p\"\n[[session]]\nname = \"odd\"\npath = \"/path/to/p#b\"\n",
+        );
+        let d = run(&r, &cfg(|_| {}));
+        assert_eq!(project_count(&d), 2, "{:?}", d.items);
+        project(&d, "a");
+        project(&d, "odd");
+        assert!(
+            d.warnings.iter().any(|w| w.contains("b in /path/to/p")),
+            "{:?}",
+            d.warnings
+        );
+        tde_core::Graph::build(d.items).expect("graph");
     }
 
     #[test]

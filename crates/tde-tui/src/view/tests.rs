@@ -93,8 +93,8 @@ fn cell_at<'a>(
 fn tabs_show_every_mode_with_its_count() {
     let mut p = personal();
     let s = draw(&mut p, 80, 24);
-    let (_, tabs) = line_with(&s, "All 9");
-    for want in ["Sessions 5", "Agents 4", "Projects 3", "Bookmarks 4"] {
+    let (_, tabs) = line_with(&s, "All 10");
+    for want in ["Sessions 5", "Agents 4", "Projects 4", "Bookmarks 4"] {
         assert!(tabs.contains(want), "{want} not in {tabs}");
     }
 }
@@ -104,8 +104,8 @@ fn narrow_tabs_use_glyphs_not_abbreviations() {
     // FinderPhone: "All 152  λ 118  □ 9 ...", review finding 10.
     let mut p = personal();
     let s = draw(&mut p, 50, 30);
-    let (_, tabs) = line_with(&s, "All 9");
-    for want in ["❯ 5", "◆ 4", "▣ 3", "★ 4"] {
+    let (_, tabs) = line_with(&s, "All 10");
+    for want in ["❯ 5", "◆ 4", "▣ 4", "★ 4"] {
         assert!(tabs.contains(want), "{want} not in {tabs}");
     }
     assert!(!tabs.contains("Sessions"));
@@ -148,7 +148,7 @@ fn opens_in_search_with_a_slash_prompt_and_a_mode_aware_line() {
     let mut p = personal();
     let s = draw(&mut p, 80, 24);
     let (_, search) = line_with(&s, "/ type to search…");
-    assert!(search.contains("9 of 9"));
+    assert!(search.contains("10 of 10"));
     let (_, mode) = line_with(&s, "INSERT");
     assert!(mode.contains("esc normal"));
     assert!(!mode.contains("] [ mode"), "] is typed in insert");
@@ -329,7 +329,7 @@ fn no_results_board_names_the_mode_and_offers_next_steps() {
     line_with(&s, "/ xyzzy");
     line_with(&s, "0 of 5");
     line_with(&s, "No session matches \"xyzzy\"");
-    line_with(&s, "esc [ search All instead (10 items)");
+    line_with(&s, "esc [ search All instead (11 items)");
     line_with(&s, "C-u clear the query");
     line_with(&s, "esc ]] search Projects, to start a new session");
     line_with(&s, "◔ host-c is still loading. More may appear.");
@@ -1311,7 +1311,7 @@ fn the_selected_row_draws_muted_and_status_text_in_text_selected() {
     let (y, _) = line_with(&s, "op · host-a · done");
     assert_eq!(cell_at(&buf, &s, y, "done").fg, TuiColor::Green);
     // The active mode tab reads the same way.
-    let (y, _) = line_with(&s, "All 9");
+    let (y, _) = line_with(&s, "All 10");
     assert_eq!(cell_at(&buf, &s, y, "All").fg, TuiColor::White);
 }
 
@@ -1368,7 +1368,7 @@ fn the_selected_rows_state_is_bold_and_the_active_tab_bracketed() {
             .contains(Modifier::BOLD)
     );
     // The active tab is in brackets, so it never reads as a selected row.
-    let (y, _) = line_with(&s, "[All 9]");
+    let (y, _) = line_with(&s, "[All 10]");
     assert!(
         cell_at(&buf, &s, y, "All")
             .modifier
