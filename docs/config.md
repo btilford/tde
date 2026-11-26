@@ -282,11 +282,40 @@ quiet after 15 minutes; a working one never does, it stalls instead.
 
 ### Collisions
 
-`tde keys --check` lists tde keys that the multiplexer takes first. It reads:
+`tde keys --check` lists tde keys that the multiplexer takes first. It checks two
+things:
 
-- the bind files named by `keys.tmux` and `keys.rex` (or `--tmux`, `--rex`), and
-- when it runs inside a multiplexer, the live root table: `tmux list-keys -T root`
-  for the current server, read-only. These are reported as `tmux root (live)`.
+- **tde's own keys** (the portal and nav keymap) against the multiplexer's prefix and
+  the keys it binds with no prefix (its root table);
+- **the keys `tde keys export` binds after the prefix** (`keys.launch`, the views'
+  keys, `keys.jump`, `keys.nav_toggle`, `keys.attention`) against what the prefix
+  table already holds.
+
+It reads:
+
+- the bind files named by `keys.tmux` and `keys.rex` (or `--tmux`, `--rex`). For tmux
+  the prefix table is tmux's built-in defaults (from tmux 3.8) with the file's `bind`
+  and `unbind` lines applied in order; for Rex it is the file's sequences
+  (`ctrl+b>c`). Rex clients ship default shortcuts of their own that neither the
+  file nor `rex keymap` shows, so those are not checked.
+- when it runs inside a multiplexer, the live tables, read-only: `tmux list-keys -T
+  root` and `-T prefix` for the current server. These are reported as `tmux root
+  (live)` and `tmux prefix (live)`.
+
+Each prefix collision names the key, the config entry that binds it, what holds it
+now and where that comes from: a file line, `tmux default`, or `live`:
+
+```text
+tmux: /path/to/tmux.conf (0 keys with no prefix, prefix C-a)
+  prefix S   views.sessions.key collides with bind-key S display-popup -E 'my-session-picker' (/path/to/tmux.conf:3)
+  prefix '   keys.jump        collides with tmux default: Prompt for window index to select
+```
+
+A key bound to one of tde's own export lines (the lines run `tde portal`, `tde jump`,
+`tde nav` or open a `tde-` key table; in Rex, a `tde_` action) is not a collision: it
+is the binding the export asks for. Paste the export after your own lines, since the
+last bind of a key wins. A Rex sequence also collides with one it starts: `ctrl+b>a`
+keeps `ctrl+b>a>n` from ever being reached.
 
 Outside a multiplexer, or if the live read fails, it says so and checks the files
 alone. It exits 1 on a collision.

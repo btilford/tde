@@ -35,6 +35,159 @@ pub struct MuxBinds {
     pub skipped: Vec<(usize, String)>,
     /// Read from the running multiplexer rather than a file (decision 57).
     pub live: bool,
+    /// The prefix table as it stands after the file (or live): what each key after
+    /// the prefix runs now. For tmux a file starts from tmux's own defaults.
+    pub table: Vec<PrefixBind>,
+}
+
+/// Where a prefix-table binding comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindSource {
+    /// A line of the bind file, 1-based.
+    Line(usize),
+    /// tmux's built-in default prefix table ([`TMUX_DEFAULT_PREFIX`]).
+    Default,
+    /// The running multiplexer.
+    Live,
+}
+
+/// A key bound in the multiplexer's prefix table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrefixBind {
+    /// tmux: the one key after the prefix. Rex: the whole sequence, prefix first,
+    /// as `ctrl+b>c` is written.
+    pub keys: Vec<Key>,
+    /// What holds the key: the line as written, tmux's note for a default, or the
+    /// live command.
+    pub text: String,
+    /// Where it comes from.
+    pub source: BindSource,
+    /// One of the lines `tde keys export` prints, recognised by its command: not a
+    /// collision, since it is the binding the export asks for.
+    pub tde: bool,
+}
+
+/// tmux's built-in prefix table, the keys tde can bind, with tmux's own note for
+/// each: from tmux 3.8, `tmux -f /dev/null list-keys -N -T prefix` on a fresh
+/// server. Keys tde has no notation for (`DC`, `S-Up`, `M-Up`, `C-Up` ...) are left
+/// out, since no tde key can collide with them. A newer tmux may add keys.
+pub const TMUX_DEFAULT_PREFIX: &[(&str, &str)] = &[
+    ("Tab", "Switch to a window"),
+    ("Space", "Select next layout"),
+    ("!", "Break pane to a new window"),
+    ("\"", "Split window vertically"),
+    ("#", "List all paste buffers"),
+    ("$", "Rename current session"),
+    ("%", "Split window horizontally"),
+    ("&", "Kill current window"),
+    ("'", "Prompt for window index to select"),
+    ("(", "Switch to previous client"),
+    (")", "Switch to next client"),
+    ("*", "New floating pane"),
+    (",", "Rename current window"),
+    ("-", "Delete the most recent paste buffer"),
+    (".", "Move the current window"),
+    ("/", "Describe key binding"),
+    ("0", "Select window 0"),
+    ("1", "Select window 1"),
+    ("2", "Select window 2"),
+    ("3", "Select window 3"),
+    ("4", "Select window 4"),
+    ("5", "Select window 5"),
+    ("6", "Select window 6"),
+    ("7", "Select window 7"),
+    ("8", "Select window 8"),
+    ("9", "Select window 9"),
+    (":", "Prompt for a command"),
+    (";", "Move to the previously active pane"),
+    ("<", "Display window menu"),
+    ("=", "Choose a paste buffer from a list"),
+    (">", "Display pane menu"),
+    ("?", "List key bindings"),
+    ("@", "Toggle pane between floating and tiled"),
+    ("C", "Customize options"),
+    ("D", "Choose and detach a client from a list"),
+    ("E", "Spread panes out evenly"),
+    ("L", "Switch to the last client"),
+    ("M", "Clear the marked pane"),
+    ("T", "Change the pane title"),
+    ("[", "Enter copy mode"),
+    ("]", "Paste the most recent paste buffer"),
+    ("c", "Create a new window"),
+    ("d", "Detach the current client"),
+    ("f", "Search for a pane"),
+    ("g", "Move a floating pane"),
+    ("i", "Display window information"),
+    ("l", "Select the previously current window"),
+    ("m", "Toggle the marked pane"),
+    ("n", "Select the next window"),
+    ("o", "Select the next pane"),
+    ("p", "Select the previous window"),
+    ("q", "Display pane numbers"),
+    ("r", "Redraw the current client"),
+    ("s", "Choose a session from a list"),
+    ("t", "Show a clock"),
+    ("w", "Choose a window from a list"),
+    ("x", "Kill the active pane"),
+    ("z", "Zoom the active pane"),
+    ("{", "Swap the active pane with the pane above"),
+    ("}", "Swap the active pane with the pane below"),
+    ("~", "Show messages"),
+    ("PPage", "Enter copy mode and scroll up"),
+    ("BTab", "Switch to a session"),
+    ("Up", "Select the pane above the active pane"),
+    ("Down", "Select the pane below the active pane"),
+    ("Left", "Select the pane to the left of the active pane"),
+    ("Right", "Select the pane to the right of the active pane"),
+    ("M-1", "Set the even-horizontal layout"),
+    ("M-2", "Set the even-vertical layout"),
+    ("M-3", "Set the main-horizontal layout"),
+    ("M-4", "Set the main-vertical layout"),
+    ("M-5", "Select the tiled layout"),
+    ("M-6", "Set the main-horizontal-mirrored layout"),
+    ("M-7", "Set the main-vertical-mirrored layout"),
+    ("M-n", "Select the next window with an alert"),
+    ("M-o", "Rotate through the panes in reverse"),
+    ("M-p", "Select the previous window with an alert"),
+    ("C-b", "Send the prefix key"),
+    ("C-o", "Rotate through the panes"),
+    ("C-z", "Suspend the current client"),
+];
+
+/// Whether a tmux command is one `tde keys export tmux` prints: it runs tde, or
+/// opens one of the key tables the export defines.
+fn tde_tmux_command(cmd: &str) -> bool {
+    ["tde portal", "tde jump", "tde nav", "switch-client -T tde-"]
+        .iter()
+        .any(|t| cmd.contains(t))
+}
+
+/// Whether a Rex action is one `tde keys export rex` names (`tde_portal`,
+/// `tde_jump_a`, `tde_nav` ...).
+fn tde_rex_action(action: &str) -> bool {
+    action.starts_with("tde_")
+}
+
+/// Bind `b` in `table`, replacing what held the same keys: the newest bind wins,
+/// in tmux and in Rex.
+fn upsert(table: &mut Vec<PrefixBind>, b: PrefixBind) {
+    table.retain(|t| t.keys != b.keys);
+    table.push(b);
+}
+
+/// tmux's default prefix table, before any rc file line.
+fn tmux_defaults() -> Vec<PrefixBind> {
+    TMUX_DEFAULT_PREFIX
+        .iter()
+        .filter_map(|(k, note)| {
+            Some(PrefixBind {
+                keys: vec![tmux_key(k)?],
+                text: (*note).to_owned(),
+                source: BindSource::Default,
+                tde: false,
+            })
+        })
+        .collect()
 }
 
 /// Split a tmux command line into words, honouring quotes and stopping at `#`.
@@ -148,6 +301,7 @@ pub fn parse_tmux(text: &str) -> MuxBinds {
         root: Vec::new(),
         skipped: Vec::new(),
         live: false,
+        table: tmux_defaults(),
     };
     let mut prefix_set = false;
     for (i, raw) in text.lines().enumerate() {
@@ -198,6 +352,22 @@ pub fn parse_tmux(text: &str) -> MuxBinds {
                         }
                     }
                 }
+                if table == "prefix" {
+                    // A key tde has no notation for cannot be one tde binds.
+                    if let Some(k) = key.as_deref().and_then(tmux_key) {
+                        let cmd: Vec<&str> = args.map(String::as_str).collect();
+                        upsert(
+                            &mut out.table,
+                            PrefixBind {
+                                keys: vec![k],
+                                text: raw.trim().to_owned(),
+                                source: BindSource::Line(line),
+                                tde: tde_tmux_command(&cmd.join(" ")),
+                            },
+                        );
+                    }
+                    continue;
+                }
                 if table != "root" {
                     continue;
                 }
@@ -208,6 +378,38 @@ pub fn parse_tmux(text: &str) -> MuxBinds {
                         line,
                     }),
                     None => out.skipped.push((line, raw.trim().to_owned())),
+                }
+            }
+            "unbind" | "unbind-key" => {
+                let mut table = "prefix".to_owned();
+                let mut all = false;
+                let mut key = None;
+                let mut args = w[1..].iter();
+                while let Some(a) = args.next() {
+                    match a.as_str() {
+                        f if f.starts_with('-') && f.len() > 1 => {
+                            for c in f[1..].chars() {
+                                match c {
+                                    'a' => all = true,
+                                    'n' => table = "root".to_owned(),
+                                    'T' => table = args.next().cloned().unwrap_or_default(),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        k => {
+                            key = Some(k.to_owned());
+                            break;
+                        }
+                    }
+                }
+                if table != "prefix" {
+                    continue;
+                }
+                if all {
+                    out.table.clear();
+                } else if let Some(k) = key.as_deref().and_then(tmux_key) {
+                    out.table.retain(|t| t.keys != [k]);
                 }
             }
             _ => {}
@@ -291,7 +493,29 @@ fn first_literal(s: &str) -> Option<(String, bool)> {
     ))
 }
 
+/// A Rex sequence (`ctrl+b>a>n`) as keys, `None` if any key is one tde cannot read.
+fn rex_keys(seq: &str) -> Option<Vec<Key>> {
+    if seq.is_empty() {
+        return None;
+    }
+    // `>` itself is a key only as the last one (`ctrl+b>>`).
+    let (body, last_gt) = match seq.strip_suffix(">>") {
+        Some(b) => (b, true),
+        None => (seq, false),
+    };
+    let mut keys: Vec<Key> = body.split('>').map(rex_key).collect::<Option<_>>()?;
+    if last_gt {
+        keys.push(Key::Char('>'));
+    }
+    Some(keys)
+}
+
 /// Read a Rex `keys.lua` (or any Lua file that calls `rex.bind`).
+///
+/// Rex's prefix table is every sequence (`ctrl+b>c`). Its clients ship their own
+/// default shortcuts, which differ by client and which neither this file nor `rex
+/// keymap` shows, so only what the file binds is in the table: there is no Rex
+/// counterpart of [`TMUX_DEFAULT_PREFIX`].
 pub fn parse_rex(text: &str) -> MuxBinds {
     let mut out = MuxBinds {
         mux: "rex",
@@ -299,6 +523,7 @@ pub fn parse_rex(text: &str) -> MuxBinds {
         root: Vec::new(),
         skipped: Vec::new(),
         live: false,
+        table: Vec::new(),
     };
     let add_prefix = |k: Key, out: &mut MuxBinds| {
         if !out.prefix.contains(&k) {
@@ -316,6 +541,15 @@ pub fn parse_rex(text: &str) -> MuxBinds {
         {
             if let Some(k) = rex_key(p) {
                 add_prefix(k, &mut out);
+            }
+            continue;
+        }
+        // `rex.unbind("ctrl+b>s")` takes a sequence back out of the table.
+        if let Some(at) = code.find("rex.unbind(") {
+            if let Some((lit, _)) = first_literal(&code[at + "rex.unbind(".len()..])
+                && let Some(keys) = rex_keys(&lit)
+            {
+                out.table.retain(|t| t.keys != keys);
             }
             continue;
         }
@@ -339,6 +573,25 @@ pub fn parse_rex(text: &str) -> MuxBinds {
             if let Some(k) = rex_key(first) {
                 add_prefix(k, &mut out);
             }
+            // The action is the next argument: `"tde_portal"` and the like are tde's.
+            let after = &arg[arg.find(&lit).map_or(0, |i| i + lit.len() + 1)..];
+            let action = after
+                .trim_start()
+                .strip_prefix(',')
+                .and_then(first_literal)
+                .map(|(a, _)| a)
+                .unwrap_or_default();
+            if let Some(keys) = rex_keys(&lit) {
+                upsert(
+                    &mut out.table,
+                    PrefixBind {
+                        keys,
+                        text: raw.trim().to_owned(),
+                        source: BindSource::Line(line),
+                        tde: tde_rex_action(&action),
+                    },
+                );
+            }
             continue;
         }
         // A key only the app sees (cmd+…) has no key here, and cannot collide.
@@ -353,18 +606,26 @@ pub fn parse_rex(text: &str) -> MuxBinds {
     out
 }
 
-/// The live root table of a running multiplexer, as `Mux::root_keys`
-/// reports it: `(keys, command)` pairs, in the multiplexer's own key notation.
-/// A key tde cannot read is listed in `skipped` (line 0), not guessed at. There is
-/// no prefix: the live prefix table is not read here.
-pub fn live_binds(mux: &'static str, root: &[(String, String)]) -> MuxBinds {
-    let parse = if mux == "rex" { rex_key } else { tmux_key };
+/// The live root and prefix tables of a running multiplexer, as `Mux::bindings`
+/// reports them: `(keys, command)` pairs, in the multiplexer's own key notation.
+/// `prefix` keys are, for tmux, the key after the prefix (`c`), and for Rex the whole
+/// sequence (`ctrl+b>c`). A root key tde cannot read is listed in `skipped` (line
+/// 0), not guessed at; a prefix key tde cannot read is left out, since no tde bind
+/// can take it. There is no prefix: the live prefix option is not read here.
+pub fn live_binds(
+    mux: &'static str,
+    root: &[(String, String)],
+    prefix: &[(String, String)],
+) -> MuxBinds {
+    let rex = mux == "rex";
+    let parse = if rex { rex_key } else { tmux_key };
     let mut out = MuxBinds {
         mux,
         prefix: Vec::new(),
         root: Vec::new(),
         skipped: Vec::new(),
         live: true,
+        table: Vec::new(),
     };
     for (keys, command) in root {
         let text = format!("{keys} {command}");
@@ -372,6 +633,28 @@ pub fn live_binds(mux: &'static str, root: &[(String, String)]) -> MuxBinds {
             Some(key) => out.root.push(RootBind { key, text, line: 0 }),
             None => out.skipped.push((0, text)),
         }
+    }
+    for (keys, command) in prefix {
+        let parsed = if rex {
+            rex_keys(keys)
+        } else {
+            tmux_key(keys).map(|k| vec![k])
+        };
+        let Some(parsed) = parsed else { continue };
+        let tde = if rex {
+            tde_rex_action(command)
+        } else {
+            tde_tmux_command(command)
+        };
+        upsert(
+            &mut out.table,
+            PrefixBind {
+                keys: parsed,
+                text: format!("{keys} {command}"),
+                source: BindSource::Live,
+                tde,
+            },
+        );
     }
     out
 }
@@ -417,6 +700,124 @@ pub fn collisions<'a>(keymap: &'a Keymap, binds: &MuxBinds) -> Vec<Collision<'a>
         }
     }
     out
+}
+
+/// The keys `tde keys export` binds, as the config sets them: each is the keys
+/// after the prefix.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Exports {
+    /// `keys.launch`.
+    pub launch: Vec<Vec<Key>>,
+    /// The views with a key, after the built-ins gave way.
+    pub views: Vec<(String, Vec<Key>)>,
+    /// `keys.jump`.
+    pub jump: Vec<Vec<Key>>,
+    /// `keys.nav_toggle`.
+    pub nav_toggle: Vec<Key>,
+    /// `keys.attention`.
+    pub attention: Vec<Key>,
+}
+
+impl Exports {
+    /// What the export binds in the multiplexer's prefix table, each with the
+    /// config key that sets it. tmux binds one key after the prefix, so a two-key
+    /// nav toggle binds its first key (to open the `tde-nav` table), and an
+    /// attention key that shares that first key binds nothing more there. Rex binds
+    /// whole sequences, `prefix` first.
+    pub fn prefix_keys(&self, mux: &str, prefix: &[Key]) -> Vec<(String, Vec<Key>)> {
+        let mut all: Vec<(String, Vec<Key>)> = Vec::new();
+        all.extend(
+            self.launch
+                .iter()
+                .map(|k| ("keys.launch".to_owned(), k.clone())),
+        );
+        all.push(("keys.nav_toggle".to_owned(), self.nav_toggle.clone()));
+        let shares_nav = self.nav_toggle.len() == 2
+            && self.attention.len() == 2
+            && self.nav_toggle[0] == self.attention[0];
+        if mux == "rex" || !shares_nav {
+            all.push(("keys.attention".to_owned(), self.attention.clone()));
+        }
+        all.extend(
+            self.views
+                .iter()
+                .map(|(n, k)| (format!("views.{n}.key"), k.clone())),
+        );
+        all.extend(
+            self.jump
+                .iter()
+                .map(|k| ("keys.jump".to_owned(), k.clone())),
+        );
+        all.into_iter()
+            .filter(|(_, k)| !k.is_empty())
+            .map(|(by, k)| {
+                let keys = if mux == "rex" {
+                    prefix.iter().chain(k.iter()).copied().collect()
+                } else {
+                    vec![k[0]]
+                };
+                (by, keys)
+            })
+            .collect()
+    }
+}
+
+/// A key tde's export binds in the prefix table that something else holds now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrefixCollision {
+    /// The multiplexer.
+    pub mux: &'static str,
+    /// tde's keys, as in [`Exports::prefix_keys`].
+    pub keys: Vec<Key>,
+    /// The config key that sets them (`keys.jump`).
+    pub by: String,
+    /// What holds the key now.
+    pub what: String,
+    /// Where that binding comes from.
+    pub source: BindSource,
+}
+
+/// Every key the export binds in the prefix table that the table already gives to
+/// something that is not tde's own export line. For Rex a sequence also collides
+/// with one it starts, or that starts it (`ctrl+b>a` and `ctrl+b>a>n`).
+pub fn prefix_collisions(exports: &[(String, Vec<Key>)], binds: &MuxBinds) -> Vec<PrefixCollision> {
+    let mut out = Vec::new();
+    for (by, keys) in exports {
+        for t in binds.table.iter().filter(|t| !t.tde) {
+            let n = keys.len().min(t.keys.len());
+            if keys[..n] == t.keys[..n] {
+                out.push(PrefixCollision {
+                    mux: binds.mux,
+                    keys: keys.clone(),
+                    by: by.clone(),
+                    what: t.text.clone(),
+                    source: t.source,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The prefix-table collisions as `tde keys --check` prints them: the key, the
+/// config key that binds it, what holds it now and where that comes from.
+pub fn describe_prefix(found: &[PrefixCollision], file: &str) -> Vec<String> {
+    found
+        .iter()
+        .map(|c| {
+            let keys = if c.mux == "tmux" {
+                format!("prefix {}", format_keys(&c.keys))
+            } else {
+                format_keys(&c.keys)
+            };
+            let what = match c.source {
+                BindSource::Line(n) => format!("{} ({file}:{n})", c.what),
+                BindSource::Default => format!("{} default: {}", c.mux, c.what),
+                BindSource::Live => format!("{} prefix (live): {}", c.mux, c.what),
+            };
+            format!("{keys:<10} {:<16} collides with {what}", c.by)
+        })
+        .collect()
 }
 
 /// A key in tmux's notation, for export.
@@ -1004,6 +1405,150 @@ for _, k in ipairs({ "h", "l" }) do rex.bind("ctrl+" .. k, "focus") end
             Some("views.b.key: A is already bound by views.a.key")
         );
         assert!(duplicate_bind(&[vec![Key::Char('x')], vec![Key::Char('x')]], &[]).is_some());
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::*;
+    use crate::keys::parse_keys;
+
+    fn keys(s: &str) -> Vec<Key> {
+        parse_keys(s).expect("keys")
+    }
+
+    /// The default config's exports: `C-s`, the built-in views, `'`, `a n`, `a a`.
+    fn defaults() -> Exports {
+        Exports {
+            launch: vec![keys("C-s")],
+            views: vec![("sessions".to_owned(), keys("S"))],
+            jump: vec![keys("'")],
+            nav_toggle: keys("a n"),
+            attention: keys("a a"),
+        }
+    }
+
+    #[test]
+    fn the_tmux_defaults_hold_the_keys_tde_can_bind() {
+        let t = tmux_defaults();
+        let has = |k: Key| {
+            t.iter()
+                .any(|b| b.keys == [k] && b.source == BindSource::Default)
+        };
+        assert!(has(Key::Char('\'')));
+        assert!(has(Key::Char('s')));
+        assert!(has(Key::Char('"')));
+        assert!(!has(Key::Char('S')), "S is not a tmux default");
+        // Every entry parses: one that did not would be a silent hole.
+        assert_eq!(t.len(), TMUX_DEFAULT_PREFIX.len());
+    }
+
+    #[test]
+    fn tmux_exports_bind_one_key_and_share_the_nav_table() {
+        let got = defaults().prefix_keys("tmux", &keys("C-b"));
+        let shown: Vec<(String, String)> = got
+            .iter()
+            .map(|(by, k)| (by.clone(), format_keys(k)))
+            .collect();
+        let want: Vec<(String, String)> = [
+            ("keys.launch", "C-s"),
+            ("keys.nav_toggle", "a"),
+            ("views.sessions.key", "S"),
+            ("keys.jump", "'"),
+        ]
+        .iter()
+        .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+        .collect();
+        assert_eq!(shown, want);
+        let rex = defaults().prefix_keys("rex", &keys("C-b"));
+        assert!(
+            rex.iter()
+                .any(|(by, k)| by == "keys.attention" && *k == keys("C-b a a"))
+        );
+    }
+
+    #[test]
+    fn the_rc_file_rebinds_and_unbinds_over_the_defaults() {
+        let b = parse_tmux("bind S run sesh\nunbind s\nbind -T prefix x display hi\n");
+        let at = |k: Key| b.table.iter().find(|t| t.keys == [k]);
+        assert_eq!(
+            at(Key::Char('S')).map(|t| t.source),
+            Some(BindSource::Line(1))
+        );
+        assert!(at(Key::Char('s')).is_none());
+        assert_eq!(
+            at(Key::Char('x')).map(|t| t.source),
+            Some(BindSource::Line(3))
+        );
+        assert_eq!(
+            at(Key::Char('\'')).map(|t| t.source),
+            Some(BindSource::Default)
+        );
+        // `-n` and other tables leave the prefix table alone; `-a` empties it.
+        let b = parse_tmux("unbind -n \"'\"\nunbind -T copy-mode c\n");
+        assert_eq!(b.table.len(), TMUX_DEFAULT_PREFIX.len());
+        assert!(parse_tmux("unbind -a\n").table.is_empty());
+    }
+
+    #[test]
+    fn prefix_collisions_skip_tde_s_own_lines() {
+        let ex = defaults().prefix_keys("tmux", &keys("C-b"));
+        let user = parse_tmux("bind S run sesh\n");
+        let found = prefix_collisions(&ex, &user);
+        let by: Vec<&str> = found.iter().map(|c| c.by.as_str()).collect();
+        assert_eq!(by, vec!["views.sessions.key", "keys.jump"]);
+        let lines = describe_prefix(&found, "tmux.conf");
+        assert!(lines[0].starts_with("prefix S "), "{lines:?}");
+        assert!(
+            lines[0].ends_with("collides with bind S run sesh (tmux.conf:1)"),
+            "{lines:?}"
+        );
+        assert!(lines[1].ends_with("tmux default: Prompt for window index to select"));
+        let own = export_tmux_jump(&[keys("'")]).expect("jump")
+            + &export_tmux_views(&[("sessions".to_owned(), keys("S"))]).expect("views")
+            + &export_tmux_nav(&keys("a n")).expect("nav");
+        assert!(prefix_collisions(&ex, &parse_tmux(&own)).is_empty());
+    }
+
+    #[test]
+    fn rex_sequences_collide_with_the_sequences_they_start() {
+        let ex = defaults().prefix_keys("rex", &keys("C-b"));
+        let b = parse_rex(
+            "rex.bind(\"ctrl+b>a\", \"mine\")\nrex.bind(\"ctrl+b>a>x\", \"deeper\")\n\
+             rex.bind(\"ctrl+b>shift+s\", \"tde_portal_sessions\")\n",
+        );
+        let found = prefix_collisions(&ex, &b);
+        // `ctrl+b>a` is under both `a n` and `a a`; `a x` is under neither.
+        let by: Vec<&str> = found.iter().map(|c| c.by.as_str()).collect();
+        assert_eq!(by, vec!["keys.nav_toggle", "keys.attention"]);
+        assert!(found.iter().all(|c| c.source == BindSource::Line(1)));
+        let b = parse_rex("rex.bind(\"ctrl+b>a\", \"mine\")\nrex.unbind(\"ctrl+b>a\")\n");
+        assert!(b.table.is_empty());
+        assert_eq!(
+            rex_keys("ctrl+b>>"),
+            Some(vec![Key::Ctrl('b'), Key::Char('>')])
+        );
+        assert_eq!(rex_keys("ctrl+b>cmd+x"), None);
+    }
+
+    #[test]
+    fn live_prefix_keys_are_read_in_each_notation() {
+        let pair = |k: &str, c: &str| (k.to_owned(), c.to_owned());
+        let t = live_binds(
+            "tmux",
+            &[],
+            &[
+                pair("S", "display-popup -E sesh"),
+                pair("'", "switch-client -T tde-jump"),
+                pair("S-Up", "refresh-client -U 10"),
+            ],
+        );
+        assert_eq!(t.table.len(), 2, "S-Up has no tde notation");
+        assert!(t.table.iter().all(|b| b.source == BindSource::Live));
+        assert!(t.table[1].tde && !t.table[0].tde);
+        let r = live_binds("rex", &[], &[pair("ctrl+b>shift+s", "tde_portal_sessions")]);
+        assert_eq!(r.table[0].keys, keys("C-b S"));
+        assert!(r.table[0].tde);
     }
 }
 

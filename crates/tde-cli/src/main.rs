@@ -979,6 +979,99 @@ fn yielded_note(yielded: &[Yielded], comment: &str) -> String {
         .collect()
 }
 
+/// The keys `tde keys export` binds, checked the way the export checks them, and
+/// the built-in views that gave their key away. `tde keys --check` reads the same.
+fn export_keys(config_path: &Path, config: &Config) -> Result<(bindfiles::Exports, Vec<Yielded>)> {
+    let launch = config
+        .keys
+        .launch
+        .iter()
+        .map(|k| parse_keys(k).with_context(|| format!("keys.launch: {k}")))
+        .collect::<Result<Vec<_>>>()?;
+    let views = tde_core::portal_view::all(&config.views);
+    let views = views
+        .iter()
+        .filter_map(|(name, v)| Some((name, v.key.as_ref()?)))
+        .map(|(name, k)| {
+            Ok((
+                name.clone(),
+                parse_keys(k).with_context(|| format!("views.{name}.key: {k}"))?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (views, yielded) = yield_built_in_view_keys(config, views);
+    let jump = config
+        .keys
+        .jump
+        .iter()
+        .map(|k| parse_keys(k).with_context(|| format!("keys.jump: {k}")))
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(dup) = bindfiles::duplicate_bind_all(&launch, &views, &jump) {
+        anyhow::bail!("{}: {dup}", config_path.display());
+    }
+    // The nav toggle (decision 42): one entry, one or two keys after the prefix.
+    let nav_toggle = match config.keys.nav_toggle.as_slice() {
+        [] => Vec::new(),
+        [one] => parse_keys(one).with_context(|| format!("keys.nav_toggle: {one}"))?,
+        _ => anyhow::bail!(
+            "{}: keys.nav_toggle: one entry, the keys after the prefix",
+            config_path.display()
+        ),
+    };
+    if let Some(first) = nav_toggle.first() {
+        let taken = launch
+            .iter()
+            .chain(jump.iter())
+            .chain(views.iter().map(|(_, k)| k))
+            .any(|k| k.first() == Some(first));
+        if taken {
+            anyhow::bail!(
+                "{}: keys.nav_toggle starts with {first}, which another tde bind uses",
+                config_path.display()
+            );
+        }
+    }
+    // The attention key (story tde-attention-cycle): one entry, one or two keys. It
+    // may share its first key with the nav toggle's (`a n`, `a a`: one key table).
+    let attention = match config.keys.attention.as_slice() {
+        [] => Vec::new(),
+        [one] => parse_keys(one).with_context(|| format!("keys.attention: {one}"))?,
+        _ => anyhow::bail!(
+            "{}: keys.attention: one entry, the keys after the prefix",
+            config_path.display()
+        ),
+    };
+    if let Some(first) = attention.first() {
+        let taken = launch
+            .iter()
+            .chain(jump.iter())
+            .chain(views.iter().map(|(_, k)| k))
+            .any(|k| k.first() == Some(first));
+        let nav_clash = match (nav_toggle.as_slice(), attention.as_slice()) {
+            ([n], a) => n == first && !a.is_empty(),
+            ([n1, n2], [a1, a2]) => n1 == a1 && n2 == a2,
+            ([n1, _], [a1]) => n1 == a1,
+            _ => false,
+        };
+        if taken || nav_clash {
+            anyhow::bail!(
+                "{}: keys.attention starts with {first}, which another tde bind uses",
+                config_path.display()
+            );
+        }
+    }
+    Ok((
+        bindfiles::Exports {
+            launch,
+            views,
+            jump,
+            nav_toggle,
+            attention,
+        },
+        yielded,
+    ))
+}
+
 fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
     let config = Config::load_from(config_path)?;
     let keymap = Keymap::from_config(&config.keys)
@@ -986,84 +1079,14 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
     let nav_keys = tde_tui::nav::NavKeys::from_config(&config.keys)
         .with_context(|| format!("{}: keys.nav", config_path.display()))?;
     if let Some(KeysCommand::Export { mux }) = &args.command {
-        let launch = config
-            .keys
-            .launch
-            .iter()
-            .map(|k| parse_keys(k).with_context(|| format!("keys.launch: {k}")))
-            .collect::<Result<Vec<_>>>()?;
-        let views = tde_core::portal_view::all(&config.views);
-        let views = views
-            .iter()
-            .filter_map(|(name, v)| Some((name, v.key.as_ref()?)))
-            .map(|(name, k)| {
-                Ok((
-                    name.clone(),
-                    parse_keys(k).with_context(|| format!("views.{name}.key: {k}"))?,
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let (views, yielded) = yield_built_in_view_keys(&config, views);
-        let jump = config
-            .keys
-            .jump
-            .iter()
-            .map(|k| parse_keys(k).with_context(|| format!("keys.jump: {k}")))
-            .collect::<Result<Vec<_>>>()?;
-        if let Some(dup) = bindfiles::duplicate_bind_all(&launch, &views, &jump) {
-            anyhow::bail!("{}: {dup}", config_path.display());
-        }
-        // The nav toggle (decision 42): one entry, one or two keys after the prefix.
-        let nav_toggle = match config.keys.nav_toggle.as_slice() {
-            [] => Vec::new(),
-            [one] => parse_keys(one).with_context(|| format!("keys.nav_toggle: {one}"))?,
-            _ => anyhow::bail!(
-                "{}: keys.nav_toggle: one entry, the keys after the prefix",
-                config_path.display()
-            ),
-        };
-        if let Some(first) = nav_toggle.first() {
-            let taken = launch
-                .iter()
-                .chain(jump.iter())
-                .chain(views.iter().map(|(_, k)| k))
-                .any(|k| k.first() == Some(first));
-            if taken {
-                anyhow::bail!(
-                    "{}: keys.nav_toggle starts with {first}, which another tde bind uses",
-                    config_path.display()
-                );
-            }
-        }
-        // The attention key (story tde-attention-cycle): one entry, one or two keys. It
-        // may share its first key with the nav toggle's (`a n`, `a a`: one key table).
-        let attention = match config.keys.attention.as_slice() {
-            [] => Vec::new(),
-            [one] => parse_keys(one).with_context(|| format!("keys.attention: {one}"))?,
-            _ => anyhow::bail!(
-                "{}: keys.attention: one entry, the keys after the prefix",
-                config_path.display()
-            ),
-        };
-        if let Some(first) = attention.first() {
-            let taken = launch
-                .iter()
-                .chain(jump.iter())
-                .chain(views.iter().map(|(_, k)| k))
-                .any(|k| k.first() == Some(first));
-            let nav_clash = match (nav_toggle.as_slice(), attention.as_slice()) {
-                ([n], a) => n == first && !a.is_empty(),
-                ([n1, n2], [a1, a2]) => n1 == a1 && n2 == a2,
-                ([n1, _], [a1]) => n1 == a1,
-                _ => false,
-            };
-            if taken || nav_clash {
-                anyhow::bail!(
-                    "{}: keys.attention starts with {first}, which another tde bind uses",
-                    config_path.display()
-                );
-            }
-        }
+        let (e, yielded) = export_keys(config_path, &config)?;
+        let bindfiles::Exports {
+            launch,
+            views,
+            jump,
+            nav_toggle,
+            attention,
+        } = e;
         emit(&match mux {
             MuxArg::Tmux => {
                 bindfiles::export_tmux(&launch).context("keys.launch")?
@@ -1167,7 +1190,11 @@ fn check_keys(
     .into_iter()
     .filter_map(|(m, p)| p.map(|p| (m, p)))
     .collect();
-    let live = live_root_keys();
+    // What the export binds in the prefix table (story tde-keys-check-prefix): tmux
+    // binds the key after its prefix, Rex the whole sequence after tde's `prefix`.
+    let (exports, _) = export_keys(config_path, config)?;
+    let exported = |mux: &str| exports.prefix_keys(mux, keymap.prefix());
+    let live = live_keys();
     if files.is_empty() && !matches!(live, Live::Binds(_)) {
         anyhow::bail!(
             "keys --check: no bind files and no live multiplexer ({}); pass --rex or --tmux, or set keys.rex or keys.tmux",
@@ -1203,6 +1230,14 @@ fn check_keys(
         for line in bindfiles::describe(&hits, &shown) {
             let _ = writeln!(out, "  {line}");
         }
+        let taken = bindfiles::describe_prefix(
+            &bindfiles::prefix_collisions(&exported(mux), &binds),
+            &shown,
+        );
+        found += taken.len();
+        for line in taken {
+            let _ = writeln!(out, "  {line}");
+        }
         for (line, text) in &binds.skipped {
             let _ = writeln!(out, "  not checked ({shown}:{line}): {text}");
         }
@@ -1223,6 +1258,20 @@ fn check_keys(
             }
             for (_, text) in &binds.skipped {
                 let _ = writeln!(out, "  not checked (live): {text}");
+            }
+            let taken = bindfiles::describe_prefix(
+                &bindfiles::prefix_collisions(&exported(binds.mux), binds),
+                "",
+            );
+            found += taken.len();
+            let _ = writeln!(
+                out,
+                "{} prefix (live): {} bound after the prefix",
+                binds.mux,
+                plural_keys(binds.table.len())
+            );
+            for line in taken {
+                let _ = writeln!(out, "  {line}");
             }
         }
         other => {
@@ -1252,7 +1301,7 @@ enum Live {
     Outside,
     /// The multiplexer would not say, for example no server answered.
     Failed(String),
-    /// The root table, read-only.
+    /// The root and prefix tables, read-only.
     Binds(MuxBinds),
 }
 
@@ -1261,15 +1310,16 @@ impl Live {
         match self {
             Self::Outside => "not inside a multiplexer".to_owned(),
             Self::Failed(why) => why.clone(),
-            Self::Binds(b) => format!("{} root table read", b.mux),
+            Self::Binds(b) => format!("{} root and prefix tables read", b.mux),
         }
     }
 }
 
-/// The live root bindings of this context's multiplexer: env detection
+/// The live root and prefix bindings of this context's multiplexer: env detection
 /// only: outside a multiplexer there is nothing live to read, and `default_mux` must
-/// not send this check to a server tde is not in. Read-only (`tmux list-keys -T root`).
-fn live_root_keys() -> Live {
+/// not send this check to a server tde is not in. Read-only (`tmux list-keys -T root`
+/// and `-T prefix`).
+fn live_keys() -> Live {
     let env = Env::from_process();
     let Some(kind) = mux::detect(&env, None, &SystemRunner) else {
         return Live::Outside;
@@ -1284,13 +1334,35 @@ fn live_root_keys() -> Live {
     }
 }
 
-/// Read one multiplexer's root table. Split out so tests drive it with fixtures.
+/// Read one multiplexer's root and prefix tables. Split out so tests drive it with
+/// fixtures.
 fn read_live(mux: &dyn mux::Mux) -> Live {
     let kind = mux.kind();
-    match mux.root_keys() {
-        Ok(root) => Live::Binds(bindfiles::live_binds(kind.name(), &root)),
-        Err(e) => Live::Failed(format!("{kind} root bindings not read: {e}")),
+    let all = match mux.bindings() {
+        Ok(all) => all,
+        Err(e) => return Live::Failed(format!("{kind} key bindings not read: {e}")),
+    };
+    let mut root = Vec::new();
+    let mut prefix = Vec::new();
+    for b in all.into_iter().filter(|b| !b.is_mouse()) {
+        match b.table {
+            mux::KeyTable::Root => root.push((b.keys, b.command)),
+            // tmux writes a prefix-table key after the prefix (`C-b c`); Rex writes
+            // the whole sequence (`ctrl+b>c`), which is how its table is kept.
+            mux::KeyTable::Prefix => {
+                let keys = match kind {
+                    tde_core::MuxKind::Rex => b.keys,
+                    _ => b
+                        .keys
+                        .split_once(' ')
+                        .map_or(b.keys.clone(), |(_, k)| k.to_owned()),
+                };
+                prefix.push((keys, b.command));
+            }
+            mux::KeyTable::Other(_) => {}
+        }
     }
+    Live::Binds(bindfiles::live_binds(kind.name(), &root, &prefix))
 }
 
 fn plural_keys(n: usize) -> String {
@@ -1612,10 +1684,39 @@ mod tests {
     }
 
     #[test]
+    fn the_live_prefix_table_is_read_without_the_prefix() {
+        let key = |a: &[&str]| format!("tmux {}", a.join(" "));
+        let mux = tmux_on(
+            FixtureRunner::new()
+                .with(
+                    &key(&["show-options", "-gv", "prefix"]),
+                    CommandOutput::ok("C-a\n"),
+                )
+                .with(&key(&["list-keys", "-T", "root"]), CommandOutput::ok(""))
+                .with(
+                    &key(&["list-keys", "-T", "prefix"]),
+                    CommandOutput::ok(concat!(
+                        "bind-key    -T prefix S display-popup -E sesh\n",
+                        "bind-key    -T prefix \\' command-prompt -T window-target\n",
+                    )),
+                ),
+        );
+        let Live::Binds(binds) = read_live(&mux) else {
+            panic!("expected binds");
+        };
+        let keys: Vec<String> = binds
+            .table
+            .iter()
+            .map(|b| tde_tui::keys::format_keys(&b.keys))
+            .collect();
+        assert_eq!(keys, vec!["S", "'"]);
+    }
+
+    #[test]
     fn an_unreadable_multiplexer_says_why() {
         // No fixture answers: the call fails, as with tmux not installed.
         match read_live(&tmux_on(FixtureRunner::new())) {
-            Live::Failed(why) => assert!(why.contains("tmux root bindings not read"), "{why}"),
+            Live::Failed(why) => assert!(why.contains("tmux key bindings not read"), "{why}"),
             _ => panic!("expected a failure"),
         }
     }
