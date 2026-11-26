@@ -2836,14 +2836,21 @@ fn have_jq() -> bool {
 /// prints `fixture`, through `env`, so no network or account is needed.
 #[cfg(unix)]
 fn stand_in_source(script: &str, var: &str, fixture: &str) -> String {
+    let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+    stand_in_with(
+        script,
+        var,
+        &format!("cat '{root}/examples/ticket-sources/fixtures/{fixture}'\n"),
+    )
+}
+
+/// [`stand_in_source`] with the stand-in's own script body.
+#[cfg(unix)]
+fn stand_in_with(script: &str, var: &str, body: &str) -> String {
     use std::os::unix::fs::PermissionsExt as _;
     let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
     let fake = scratch(&format!("tickets-{script}-bin")).join(format!("fake-{var}"));
-    fs::write(
-        &fake,
-        format!("#!/bin/sh\ncat '{root}/examples/ticket-sources/fixtures/{fixture}'\n"),
-    )
-    .expect("fake");
+    fs::write(&fake, format!("#!/bin/sh\n{body}")).expect("fake");
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).expect("chmod");
     format!(
         "    - name: {script}\n      command: env\n      args: ['{var}={}', '{root}/examples/ticket-sources/{script}']\n",
@@ -2911,6 +2918,75 @@ fn the_jira_example_maps_an_issue_with_document_format_text() {
     assert_eq!(v["relationships"]["blocked_by"][0]["id"], "DEMO-3");
     assert_eq!(v["relationships"]["related"][0]["id"], "DEMO-2");
     assert_eq!(v["fields"][2]["value"], serde_json::json!(["Outdoors"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_linear_example_maps_an_issue_and_keeps_the_key_off_the_command_line() {
+    if !have_jq() {
+        return;
+    }
+    let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+    let log = scratch("tickets-linear-log");
+    // The stand-in curl records its argv and stdin, then answers with the fixture.
+    let source = stand_in_with(
+        "linear-ticket",
+        "CURL",
+        &format!(
+            "printf '%s\\n' \"$@\" > '{log}/args'\ncat > '{log}/stdin'\ncat '{root}/examples/ticket-sources/fixtures/linear-issue.json'\n",
+            log = log.display()
+        ),
+    );
+    let source = source.replace(
+        "args: ['CURL=",
+        "args: ['LINEAR_API_KEY=lin_example_key', 'CURL=",
+    );
+    let t = Tickets::new("tickets-linear", &source);
+    let o = t.tde(&["ticket", "show", "eng-123", "--json"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("JSON");
+    assert_eq!(v["title"], "Paint the bikeshed");
+    assert_eq!(v["status"], "In Progress");
+    assert_eq!(v["priority"], "High");
+    assert_eq!(v["relationships"]["blocks"][0]["id"], "ENG-125");
+    assert_eq!(v["relationships"]["blocked_by"][0]["id"], "ENG-120");
+    assert_eq!(v["relationships"]["related"][0]["id"], "ENG-99");
+    assert_eq!(v["links"][1]["kind"], "pr");
+    assert_eq!(v["fields"][2]["value"], "Cycle 7", "a cycle with no name");
+    let args = fs::read_to_string(log.join("args")).expect("args");
+    assert!(!args.contains("lin_example_key"), "the key is not in argv");
+    assert!(args.contains("\"id\":\"ENG-123\""), "upper-cased: {args}");
+    let stdin = fs::read_to_string(log.join("stdin")).expect("stdin");
+    assert_eq!(stdin.trim(), "Authorization: lin_example_key");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_paperclip_example_maps_an_issue_and_its_comments() {
+    if !have_jq() {
+        return;
+    }
+    let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+    let source = stand_in_with(
+        "paperclip-ticket",
+        "PAPERCLIP",
+        &format!(
+            "f='{root}/examples/ticket-sources/fixtures'\ncase \"$2\" in get) cat \"$f/paperclip-issue.json\" ;; comments) cat \"$f/paperclip-comments.json\" ;; *) exit 1 ;; esac\n"
+        ),
+    );
+    let t = Tickets::new("tickets-paperclip", &source);
+    let o = t.tde(&["ticket", "show", "PAP-39", "--json"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("JSON");
+    assert_eq!(v["title"], "Paint the bikeshed");
+    assert_eq!(v["status"], "in_progress");
+    assert_eq!(v["assignee"], "Painter");
+    assert_eq!(v["comments"][0]["body"], "Green, please.");
+    assert_eq!(v["relationships"]["parent"]["id"], "PAP-10");
+    assert_eq!(v["relationships"]["blocked_by"][0]["id"], "PAP-38");
+    assert_eq!(v["relationships"]["blocks"][0]["id"], "PAP-40");
+    assert_eq!(v["links"][0]["kind"], "pr");
+    assert_eq!(v["fields"][1]["value"], "A tidy garden");
 }
 
 #[cfg(unix)]

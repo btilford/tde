@@ -1,0 +1,118 @@
+#!/bin/sh
+# paperclip-ticket: a tde ticket source for Paperclip (paperclip.ing) issues, through
+# its CLI, `paperclipai`.
+#
+#   paperclip-ticket ID
+#
+# ID is an issue identifier with the company's prefix, such as `PAP-39` (a UUID works
+# too). Prints the issue as JSON in the format of `tde ticket schema`, or exits 1 when
+# Paperclip cannot return it. Needs `paperclipai` and `jq` on PATH; `PAPERCLIP` and
+# `JQ` name other binaries. `PAPERCLIP` is one program, not a command line: install
+# the CLI (`npm install -g paperclipai`) rather than pointing it at `npx`.
+#
+# Auth and server are the CLI's own: `PAPERCLIP_API_URL` and `PAPERCLIP_API_KEY` (with
+# a key set, the CLI never prompts), or a CLI profile. This script never sees a key.
+#
+# It runs `paperclipai issue get ID --json`, then `paperclipai issue comments ID
+# --json` for the comments; when the second fails, the ticket shows without them.
+#
+# What it reads (from Paperclip's issue API: the issue with its project, goal,
+# ancestors, and blocker summaries):
+#
+#   title        title
+#   status       status (backlog, todo, in_progress, in_review, done, ...)
+#   priority     priority
+#   assignee     the assigned agent's or user's name when the issue carries one,
+#                else its id
+#   description  description
+#   comments     body, createdAt, and the author's name or id
+#   links        work products that have a URL (pull and merge requests, any URL)
+#   relationships
+#                parent (from ancestors, else parentId); blockedBy and blocks
+#   fields       project, goal
+#
+# Paperclip documents the issue fields but not the comment or agent objects in
+# full, so check one issue with `paperclip-ticket ID` before you rely on the author
+# and assignee names; ids show where names are missing.
+set -eu
+
+if [ $# -ne 1 ]; then
+  echo "usage: paperclip-ticket ID" >&2
+  exit 2
+fi
+id=$1
+case $id in
+  "" | *[!A-Za-z0-9-]*)
+    echo "paperclip-ticket: not an issue id: $id" >&2
+    exit 2
+    ;;
+esac
+pc=${PAPERCLIP:-paperclipai}
+jq=${JQ:-jq}
+for tool in "$pc" "$jq"; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "paperclip-ticket: $tool is not on PATH" >&2
+    exit 1
+  fi
+done
+
+if ! issue=$("$pc" issue get "$id" --json </dev/null); then
+  echo "paperclip-ticket: paperclipai could not fetch $id" >&2
+  exit 1
+fi
+comments=$("$pc" issue comments "$id" --json </dev/null 2>/dev/null) || comments='[]'
+case $comments in
+  "["* | "{"*) ;;
+  *) comments='[]' ;;
+esac
+
+# shellcheck disable=SC2016 # a jq program: its $ names are jq's, not the shell's
+printf '%s\n' "$issue" | "$jq" -c --arg id "$id" --argjson comments "$comments" '
+  def nonempty: select(. != null and . != "");
+  def name: .name? // .displayName? // .title? // null;
+  def ref: {id: (.identifier // .id | tostring)}
+    + (if .title then {title: .title} else {} end)
+    + (if .status then {status: .status} else {} end);
+  def kind: if test("/merge_requests/") then "mr" elif test("/pull/") then "pr" else "url" end;
+  . as $i
+  | ($comments | if type == "object" then (.comments // .items // .data // []) else . end) as $cs
+  | {
+      id: $id,
+      title: ($i.title // $id),
+      status: ($i.status // null),
+      priority: ($i.priority // null),
+      assignee: (($i.assigneeAgent | select(. != null) | name)
+        // ($i.assigneeUser | select(. != null) | name)
+        // $i.assigneeAgentId // $i.assigneeUserId // null),
+      description: ($i.description | nonempty // null),
+      comments: [$cs[]? | select(type == "object") | {
+        author: ((.authorAgent | select(. != null) | name) // (.authorUser | select(. != null) | name)
+          // .authorAgentId // .authorUserId // .author // "unknown" | tostring),
+        time: (.createdAt // .created_at),
+        body: (.body // "")
+      } | select(.time != null)],
+      links: [$i.workProducts[]? | (.url // .externalUrl // empty) as $u
+        | select($u | type == "string" and test("^[A-Za-z][A-Za-z0-9+.-]*:"))
+        | {url: $u, kind: ($u | kind)} + (if .title then {label: .title} else {} end)],
+      relationships: (
+        {
+          parent: (
+            ((([$i.ancestors[]? | select(.id == $i.parentId)][0] // $i.ancestors[0]?)
+              | select(. != null) | ref)
+             // ($i.parentId | nonempty | {id: .}))
+            // null),
+          blocked_by: [$i.blockedBy[]? | ref],
+          blocks: [$i.blocks[]? | ref]
+        }
+        | with_entries(select(.value != null and .value != []))
+      ),
+      fields: (
+        [ ($i.project | select(. != null) | name | nonempty
+            | {name: "project", type: "string", label: "Project", value: .}),
+          ($i.goal | select(. != null) | name | nonempty
+            | {name: "goal", type: "string", label: "Goal", value: .})
+        ] | to_entries | map(.value + {position: .key})
+      )
+    }
+  | with_entries(select(.value != null and .value != [] and .value != {}))
+'

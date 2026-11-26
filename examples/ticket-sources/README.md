@@ -84,7 +84,7 @@ See [the config reference](../../docs/config.md#layout-cards-and-tabs).
 
 ## More sources
 
-Three more sources sit beside `md-ticket`. Each takes the id as its last argument
+Five more sources sit beside `md-ticket`. Each takes the id as its last argument
 and prints the same format. Copy the one you need somewhere of your own.
 
 ### `vault-ticket`: Obsidian, Operon, an LLM wiki, any markdown vault
@@ -156,12 +156,48 @@ document the exact shape of `--json`, so try one issue with
 `jira-ticket KEY` before you rely on it; the mapping also accepts the issue's keys
 without the REST `fields` wrapper.
 
-Neither script sees a token, and both are tested against invented fixtures in
-`fixtures/` with a stand-in for the CLI, so the tests need no account.
+### `linear-ticket`: Linear issues
+
+```yaml
+tickets:
+  sources:
+    - name: linear
+      command: ~/bin/linear-ticket
+  id_patterns: ['(?P<id>[a-z][a-z0-9]+-\d+)']   # Linear branches: sam/eng-123-title
+```
+
+Linear has no official CLI, so this calls its GraphQL API with `curl`, with the
+field names from Linear's published schema. It maps the state, priority label,
+assignee, comments, attachments (pull and merge requests), the parent and children,
+and relations as blocks, blocked by and related. The key is `LINEAR_API_KEY`; curl
+reads the header from stdin, so the key never shows in a process list. An id from
+a branch (`eng-123`) is upper-cased before the query. It needs `curl` and `jq`.
+
+### `paperclip-ticket`: Paperclip issues
+
+```yaml
+tickets:
+  sources:
+    - name: paperclip
+      command: ~/bin/paperclip-ticket
+  id_patterns: ['(?P<id>[A-Z]+-\d+)']
+```
+
+It runs `paperclipai issue get ID --json` and `paperclipai issue comments ID --json`
+from [Paperclip](https://github.com/paperclipai/paperclip) and maps the issue: status,
+priority, the assignee, comments, work products with a URL, the parent from the
+ancestors, blockers, and the project and goal. Auth is the CLI's own
+(`PAPERCLIP_API_URL`, `PAPERCLIP_API_KEY`). Paperclip does not document the comment
+and agent objects in full, so names fall back to ids; try one issue first. It needs
+`jq`.
+
+None of these scripts prints a token. Each is tested against invented fixtures in
+`fixtures/` with a stand-in for its CLI or for curl, so the tests need no account.
 
 ## Why sh and awk
 
 So `md-ticket` and `vault-ticket` run anywhere tde does on Unix without installing
-anything. The Shortcut and Jira sources add `jq`, since their CLIs speak nested JSON. A real
+anything. The Shortcut, Jira, Linear and Paperclip sources add `jq`, since they read
+nested JSON. A real
 source can be any program: a script against a tracker's API, or a query against a
 local index.
