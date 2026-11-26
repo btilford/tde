@@ -389,6 +389,7 @@ mod tests {
         assert_eq!(ok.stdout, "hi\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn commands_within_one_budget_share_it() {
         // Two sleeps of 30s under one 300ms budget: the first uses it all, the second

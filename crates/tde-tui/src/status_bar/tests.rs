@@ -69,12 +69,65 @@ fn wide_shows_every_segment_with_long_labels() {
 
 #[test]
 fn labels_shorten_before_any_segment_drops() {
+    // Inside the first drop level: long, then medium, then short labels, all with
+    // the title whole and the env links shown.
+    assert_eq!(
+        squeezed(&full(), 140),
+        "☰ Move v1 handlers to v2 routes │ MR !42 ✓ │ stack 2/3 │ local :3000 · stage ↗ │ ✓ health quota █████░░░ 62% 4h12m │ ? 2 need you"
+    );
+    assert_eq!(
+        squeezed(&full(), 125),
+        "☰ Move v1 handlers to v2 routes │ !42 ✓ │ 2/3 │ local :3000 · stage ↗ │ ✓ health ◔ █████░░░ 62% 4h12m │ ? 2 need you"
+    );
+}
+
+#[test]
+fn at_120_the_env_links_give_way_to_the_whole_title() {
+    // The mockup's 120 row: env links gone, labels long again, title whole.
     assert_eq!(
         squeezed(&full(), 120),
-        "☰ Move v1 handlers to v2 rou… │ !42 ✓ │ 2/3 │ local :3000 · stage ↗ │ ✓ health ◔ █████░░░ 62% 4h12m │ ? 2 need you"
+        "☰ Move v1 handlers to v2 routes │ MR !42 ✓ │ stack 2/3 │ ✓ health quota █████░░░ 62% 4h12m │ ? 2 need you"
     );
     // Right-aligned: the chip ends one column from the edge.
     assert!(line(&full(), 120).ends_with(" ? 2 need you  "));
+}
+
+#[test]
+fn the_title_is_never_cut_while_env_links_show() {
+    for w in 9..=200 {
+        let l = line(&full(), w);
+        if l.contains("stage") {
+            assert!(l.contains("Move v1 handlers to v2 routes"), "{w}: {l}");
+        }
+    }
+}
+
+#[test]
+fn where_the_whole_title_fits_once_env_links_drop_it_is_not_cut() {
+    // The narrowest width that still shows health: the level after the env links.
+    let bar = full();
+    let narrowest = (9..=200)
+        .find(|&w| line(&bar, w).contains("health"))
+        .expect("health shows somewhere");
+    let whole = (narrowest..=200)
+        .find(|&w| line(&bar, w).contains("v2 routes") && line(&bar, w).contains("health"))
+        .expect("the whole title fits with health");
+    for w in whole..=200 {
+        let l = line(&bar, w);
+        if l.contains("health") && !l.contains("stage") {
+            assert!(!l.contains('…'), "{w}: {l}");
+        }
+    }
+    // Below that, labels are short before the title is cut.
+    for w in narrowest..whole {
+        let l = line(&bar, w);
+        if l.contains('…') {
+            assert!(
+                !l.contains("MR !42") && !l.contains("stack 2/3"),
+                "{w}: {l}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -145,18 +198,6 @@ fn the_drop_order_is_the_storys() {
             (false, false, false, false, false),
         ]
     );
-}
-
-#[test]
-fn the_title_shortens_before_anything_drops() {
-    let bar = full();
-    let whole = (9..=200)
-        .find(|&w| line(&bar, w).contains("stage"))
-        .expect("fits somewhere");
-    // At the narrowest width that keeps the env links, the title has given way.
-    let got = line(&bar, whole);
-    assert!(got.contains('…'), "{got}");
-    assert!(!line(&bar, whole - 1).contains("stage"));
 }
 
 #[test]
@@ -345,6 +386,41 @@ fn the_quota_bar_warns_as_it_fills() {
     assert_eq!(at(75), Some(Tone::Warn));
     assert_eq!(at(89), Some(Tone::Warn));
     assert_eq!(at(90), Some(Tone::Bad));
+}
+
+#[test]
+fn the_quota_warning_outlives_the_bar() {
+    // At 30 columns there is no bar: the percent carries the warning alone.
+    let pct = |percent: u8| {
+        let bar = Bar {
+            quota: Some(Quota {
+                percent,
+                resets_in: None,
+            }),
+            ..Bar::default()
+        };
+        let spans = fit(&bar, 30, IconSet::Unicode);
+        assert!(!plain(&spans).contains('█'), "{}", plain(&spans));
+        spans
+            .into_iter()
+            .find(|s| s.text.ends_with('%'))
+            .map(|s| s.tone)
+    };
+    assert_eq!(pct(74), Some(Tone::Plain));
+    assert_eq!(pct(75), Some(Tone::Warn));
+    assert_eq!(pct(89), Some(Tone::Warn));
+    assert_eq!(pct(90), Some(Tone::Bad));
+}
+
+#[test]
+fn bidi_controls_become_spaces() {
+    let bar = Bar {
+        work: Some("a\u{202e}b\u{2066}c\u{2069}d\u{202a}e".into()),
+        ..Bar::default()
+    };
+    let got = plain(&fit(&bar, 80, IconSet::Unicode));
+    assert!(got.contains("a b c d e"), "{got:?}");
+    assert_eq!(got.width(), 80);
 }
 
 #[test]

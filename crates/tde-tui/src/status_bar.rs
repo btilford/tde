@@ -14,7 +14,7 @@
 //! - As the width shrinks the work item title shortens with `…` first and labels
 //!   shorten (`!42 ✓`, `2/3`, a quota glyph for the word), then segments drop in the
 //!   story's order: environment links, health, stack, then the quota bar (its
-//!   percent stays). Past those the rest goes, see [`STAGES`]. `? N need you` never
+//!   percent stays). Past those the rest goes, see [`stages`]. `? N need you` never
 //!   drops, and stays far right.
 //! - Every text from a source has its control characters made spaces
 //!   ([`Bar::sanitized`]): a title cannot break the line or reach the terminal as
@@ -158,10 +158,18 @@ impl Bar {
     }
 }
 
-/// `s` with every control character (newlines, ESC, DEL, C1) made a space.
+/// `s` with every control character (newlines, ESC, DEL, C1) and every bidi
+/// embedding, override and isolate (U+202A to U+202E, U+2066 to U+2069) made a
+/// space, so a source cannot reorder what the line shows.
 fn clean(s: &str) -> String {
     s.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
@@ -299,55 +307,122 @@ pub struct Stage {
 /// The fewest columns the title shortens to before a segment drops.
 pub const TITLE_MIN: usize = 20;
 
-const FULL: Stage = Stage {
-    envs: true,
-    health: true,
-    stack: true,
-    quota_bar: true,
-    long: true,
-    short: false,
-    reset: true,
-    title_min: Some(TITLE_MIN),
-    code: true,
-    quota: true,
-    need_long: true,
-};
+/// A `title_min` that keeps the title whole: it is never cut at that stage.
+const WHOLE: usize = usize::MAX;
 
-/// The shrink order. Each stage keeps less than the one before; [`fit`] takes the
-/// first one that fits, shortening the title down to its `title_min` first. Labels
-/// shorten before anything drops; then the story's drops: environment links,
-/// health, stack and the quota bar.
-pub const STAGES: [Stage; 13] = {
-    let s0 = FULL;
-    let s1 = Stage { long: false, ..s0 };
-    let s2 = Stage { short: true, ..s1 };
-    let s3 = Stage { envs: false, ..s2 };
-    let s4 = Stage {
-        health: false,
-        ..s3
+/// The shrink order. Each stage keeps no more than the one before; [`fit`] takes the
+/// first one that fits, shortening the title down to its `title_min`.
+///
+/// The outer loop is the story's drop order: everything, then without environment
+/// links, health, stack and the quota bar, in that order. Inside each drop level,
+/// labels shorten (long, medium, short) with the title whole, and only then is the
+/// title cut, down to [`TITLE_MIN`]. While the environment links are still shown the
+/// title is never cut: they give way to it (the mockup's 120-column row). Past the
+/// drops, the reset time goes, the title shortens to 8 columns and then goes with
+/// its glyph, then the quota, the MR, and `? N need you` becomes `? N`.
+pub fn stages() -> Vec<Stage> {
+    let full = Stage {
+        envs: true,
+        health: true,
+        stack: true,
+        quota_bar: true,
+        long: true,
+        short: false,
+        reset: true,
+        title_min: Some(WHOLE),
+        code: true,
+        quota: true,
+        need_long: true,
     };
-    let s5 = Stage { stack: false, ..s4 };
-    let s6 = Stage {
-        quota_bar: false,
-        ..s5
+    let labels = |d: Stage| {
+        [
+            d,
+            Stage { long: false, ..d },
+            Stage {
+                long: false,
+                short: true,
+                ..d
+            },
+        ]
     };
-    let s7 = Stage { reset: false, ..s6 };
-    let s8 = Stage {
+    let mut out = Vec::new();
+    let drops = [
+        full,
+        Stage {
+            envs: false,
+            ..full
+        },
+        Stage {
+            envs: false,
+            health: false,
+            ..full
+        },
+        Stage {
+            envs: false,
+            health: false,
+            stack: false,
+            ..full
+        },
+        Stage {
+            envs: false,
+            health: false,
+            stack: false,
+            quota_bar: false,
+            ..full
+        },
+    ];
+    for (i, d) in drops.into_iter().enumerate() {
+        out.extend(labels(d));
+        if i > 0 {
+            out.push(Stage {
+                long: false,
+                short: true,
+                title_min: Some(TITLE_MIN),
+                ..d
+            });
+        }
+    }
+    let last = out[out.len() - 1];
+    let no_reset = Stage {
+        reset: false,
+        title_min: Some(WHOLE),
+        ..last
+    };
+    let cut = Stage {
+        title_min: Some(TITLE_MIN),
+        ..no_reset
+    };
+    let short_title = Stage {
         title_min: Some(8),
-        ..s7
+        ..no_reset
     };
-    let s9 = Stage {
+    let no_title = Stage {
         title_min: None,
-        ..s8
+        ..no_reset
     };
-    let s10 = Stage { quota: false, ..s9 };
-    let s11 = Stage { code: false, ..s10 };
-    let s12 = Stage {
+    let no_quota = Stage {
+        quota: false,
+        ..no_title
+    };
+    let no_code = Stage {
+        code: false,
+        ..no_quota
+    };
+    let short_need = Stage {
         need_long: false,
-        ..s11
+        ..no_code
     };
-    [s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12]
-};
+    out.extend([
+        no_reset,
+        cut,
+        short_title,
+        no_title,
+        no_quota,
+        no_code,
+        short_need,
+    ]);
+    out
+}
 
 /// Cells of the quota bar.
 const BAR_CELLS: usize = 8;
@@ -508,7 +583,13 @@ fn segments(bar: &Bar, stage: &Stage, g: Glyphs) -> (Vec<Vec<Span>>, Vec<Vec<Spa
                 quota_tone(q.percent),
             ));
         }
-        words.push(Span::new(format!("{}%", q.percent), Tone::Plain));
+        // The warning outlives the bar: the percent carries it once the bar is gone.
+        let pct = if q.percent >= 75 {
+            quota_tone(q.percent)
+        } else {
+            Tone::Plain
+        };
+        words.push(Span::new(format!("{}%", q.percent), pct));
         if stage.reset
             && let Some(r) = q.resets_in
         {
@@ -558,7 +639,7 @@ struct Layout {
 
 /// The stage [`fit`] takes at `w`.
 fn layout(bar: &Bar, w: usize, g: Glyphs) -> Option<Layout> {
-    for stage in &STAGES {
+    for stage in &stages() {
         let (left, right) = segments(bar, stage, g);
         let left = join(left, g);
         let right = join(right, g);

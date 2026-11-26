@@ -37,19 +37,24 @@ space and leaves no separator. With nothing focused the bar still prints the cou
 
 A ticket source's `mr` or `pr` link is named by its number, from its URL
 (`…/merge_requests/36` is `MR !36`, `…/pull/12` is `PR #12`), in the bar and in the
-sidebar's Links tab alike.
+sidebar's Links tab alike. Its label follows (`MR !36 routes`); a label that already
+names the change (`mr !36`, `!36`) is not repeated.
 
 The stack segment needs a repo that git-spice already tracks: tde only reads, and
 never runs git-spice in a repo without its state (that would initialize it). git and
 git-spice share one short time budget; past it the segment is left out.
 
 Text from a source never reaches the terminal raw: control characters (a newline,
-an escape sequence) print as spaces, and a blank title counts as no title.
+an escape sequence) and bidi embeddings, overrides and isolates print as spaces,
+and a blank title counts as no title.
 
 ## As it narrows
 
-The title shortens with `…` and the labels shorten first (`!42 ✓`, `2/3`, and the
-quota glyph for the word `quota`). Then segments drop, in this order:
+The line shrinks one drop level at a time. Inside each level the labels shorten
+first, with the title whole (`MR !42 ✓ pipeline`, then `MR !42 ✓`, then `!42 ✓`;
+`stack 2/3`, then `2/3`; the quota glyph for the word `quota`), and only then is the
+title cut with `…`, down to 20 columns. While the environment links still show, the
+title is never cut: they give way to it. The levels drop, in this order:
 
 1. environment links
 2. health
@@ -58,8 +63,9 @@ quota glyph for the word `quota`). Then segments drop, in this order:
 
 Past that the reset time goes, the title shortens further and then goes with its
 glyph, then the quota and the MR. `? N need you` never drops and stays far right;
-below 16 columns it shortens to `? N`. A segment that drops gives its room to the
-title, so just past a drop the title can be longer than just before it.
+it shortens to `? N` below 16 columns while N > 0 (the chip's padding) and below 14
+at zero. A segment that drops gives its room to the title and the labels, so just
+past a drop the title or labels can be longer than just before it.
 
 | Width | Line |
 | --- | --- |
@@ -77,13 +83,16 @@ Colors are theme tokens: the work item glyph is `accent`, separators and labels
 `text.muted`, checks `status.done` and `status.error`. The quota bar is
 `text.muted` below 75%, `status.stalled` from 75% and `status.error` from 90%.
 While something needs you the count is a chip, reversed on `status.blocked`; at
-zero it is muted. Glyphs come from the icon set (`icons:`): the work item's glyph
-is the set's work-item glyph, and the ASCII set draws `|`, `#`, `-`, `Q` and `^`.
+zero it is muted. From 75% the quota percent takes the bar's warning color too, so
+the warning stays once the bar has dropped. Glyphs come from the icon set (`icons:`): the work item's glyph
+is the set's work-item glyph. The ASCII set draws `|` between segments, `#` and
+`-` for the bar, `Q` for the quota, `^` for `↗`, joins env links with `, ` and cuts
+with `...`.
 Color is used only when stdout is a terminal and `NO_COLOR` is unset.
 
-Widths assume a terminal that draws `│ █ ░ … ↗` and Nerd Font glyphs one cell wide,
-as every tde surface does; a terminal set to draw East Asian Ambiguous characters
-two cells wide overflows the line.
+Widths assume a terminal that draws `│ █ ░ … ↗ · ◔` and Nerd Font glyphs one cell
+wide, as every tde surface does; a terminal set to draw East Asian Ambiguous
+characters two cells wide overflows the line.
 
 ## Options
 

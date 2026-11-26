@@ -922,6 +922,26 @@ fn an_mr_or_pr_link_is_named_by_its_kind_and_number() {
 }
 
 #[test]
+fn an_mr_label_that_already_names_the_change_is_not_named_twice() {
+    let mr = "https://gitlab.example.com/g/api/-/merge_requests/36";
+    let label_of = |label: &str| {
+        let json = format!(r#"{{"links": [{{"url": "{mr}", "kind": "mr", "label": {label}}}]}}"#);
+        read(&json).expect("valid").to_work_item().links[0]
+            .label
+            .clone()
+    };
+    assert_eq!(label_of(r#""""#), "MR !36");
+    assert_eq!(label_of(r#""   ""#), "MR !36");
+    assert_eq!(label_of(r#""mr !36""#), "MR !36");
+    assert_eq!(label_of(r#""!36""#), "MR !36");
+    assert_eq!(label_of(r#""MR !36 routes""#), "MR !36 routes");
+    assert_eq!(label_of(r#""fix !36 now""#), "MR !36 fix now");
+    assert_eq!(label_of(r#""routes""#), "MR !36 routes");
+    // Another change's id leads: kept as the source wrote it.
+    assert_eq!(label_of(r#""MR !7 keep""#), "MR !7 keep");
+}
+
+#[test]
 fn change_labels_come_from_the_url_path_only() {
     assert_eq!(
         change_label("https://gitlab.example.com/a/b/-/merge_requests/36?tab=diffs#x"),

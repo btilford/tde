@@ -5471,10 +5471,17 @@ fn status_line_drops_segments_as_the_width_shrinks() {
     ] {
         assert!(wide.contains(part), "{part}: {wide}");
     }
-    // Labels shorten first; then env links, health, stack and the quota bar drop.
+    // Labels shorten inside each drop level; env links give way to the whole title.
+    let l130 = at("130");
+    assert!(
+        l130.contains("!42") && !l130.contains("MR !42") && l130.contains("stage"),
+        "{l130}"
+    );
     let l120 = at("120");
     assert!(
-        l120.contains("!42") && !l120.contains("MR !42") && l120.contains("stage"),
+        l120.contains("Move v1 handlers to v2 routes")
+            && l120.contains("MR !42")
+            && !l120.contains("stage"),
         "{l120}"
     );
     let l80 = at("80");
@@ -5492,6 +5499,7 @@ fn status_line_drops_segments_as_the_width_shrinks() {
     );
     for (w, l) in [
         (160, &wide),
+        (130, &l130),
         (120, &l120),
         (80, &l80),
         (50, &l50),
@@ -5506,27 +5514,63 @@ fn status_line_drops_segments_as_the_width_shrinks() {
 
 /// Decision 45: `tde status --line` run inside tmux reads it and never sets
 /// anything. `tmux` here is a script first on PATH that logs its argv and answers
-/// nothing: no tmux server is reached, the default socket least of all.
+/// from a fixture: one session, one window, and pane `%2` focused (the bar's own is
+/// `%1`), so the focused path runs too: the sidebar's lookup, then git-spice for
+/// the pane's directory. No tmux server is reached, the default socket least of all.
 #[cfg(unix)]
 #[test]
 fn status_never_sets_the_multiplexer_status_line() {
     use std::os::unix::fs::PermissionsExt as _;
+    let Some(real_git) = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    else {
+        assert!(
+            std::env::var_os("TDE_REQUIRE_GIT").is_none(),
+            "TDE_REQUIRE_GIT is set but git is not installed"
+        );
+        eprintln!("skipping: git is not installed");
+        return;
+    };
     let dir = scratch("status-tmux-argv");
     let fake = dir.join("bin");
+    let work = dir.join("work");
     fs::create_dir_all(&fake).expect("bin");
+    fs::create_dir_all(&work).expect("work");
     let log = dir.join("argv.log");
-    let script = fake.join("tmux");
-    fs::write(
-        &script,
+    let git_log = dir.join("git.log");
+    let write = |name: &str, body: String| {
+        let script = fake.join(name);
+        fs::write(&script, body).expect("script");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+    };
+    write(
+        "tmux",
         format!(
-            "#!/bin/sh
-for a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\necho -- >> '{}'\n",
-            log.display(),
-            log.display()
+            "#!/bin/sh\n\
+             for a in \"$@\"; do printf '%s\\n' \"$a\" >> '{log}'; done\n\
+             echo -- >> '{log}'\n\
+             case \"$1 $2\" in\n\
+             \"list-sessions -F\") echo '$1|~|1|~|1700000000|~|work';;\n\
+             \"list-windows -a\") echo '@1|~|1|~|$1|~|main';;\n\
+             \"list-panes -a\") echo '%2|~|@1|~|zsh|~|{work}';;\n\
+             \"list-panes -s\") echo '1|~|1|~|%2';;\n\
+             \"display-message -p\") echo 'work';;\n\
+             esac\n",
+            log = log.display(),
+            work = work.display(),
         ),
-    )
-    .expect("script");
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
+    write(
+        "git",
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{real_git}' \"$@\"\n",
+            git_log.display()
+        ),
+    );
     let path = format!(
         "{}:{}",
         fake.display(),
@@ -5546,6 +5590,8 @@ for a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\necho -- >> '{}'\n",
         .env("TMUX", format!("{},1,0", dir.join("sock").display()))
         .env("TMUX_PANE", "%1")
         .env("TDE_STATE_DIR", dir.join("state"))
+        // git must not walk up into the repo this test runs in.
+        .env("GIT_CEILING_DIRECTORIES", &dir)
         .env("PATH", path)
         .output()
         .expect("run tde");
@@ -5558,8 +5604,8 @@ for a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\necho -- >> '{}'\n",
         .map(|c| c.lines().collect())
         .collect();
     assert!(
-        !calls.is_empty(),
-        "the test must reach tmux to mean anything"
+        calls.iter().any(|c| c.starts_with(&["list-panes", "-s"])),
+        "focus was read: {calls:?}"
     );
     for argv in &calls {
         for a in argv {
@@ -5572,6 +5618,14 @@ for a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\necho -- >> '{}'\n",
             );
         }
     }
+    // The focused path ran: the pane's directory went to the git-spice lookup.
+    let git = fs::read_to_string(&git_log).unwrap_or_default();
+    let want = format!("-C {} --no-optional-locks rev-parse", work.display());
+    assert!(
+        git.lines()
+            .any(|l| l.starts_with(&want) && l.contains("refs/spice/data")),
+        "no git-spice lookup for the focused pane: {git}"
+    );
 }
 
 #[test]

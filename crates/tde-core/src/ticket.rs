@@ -712,14 +712,11 @@ impl Ticket {
                 let short = matches!(l.kind, LinkKind::Mr | LinkKind::Pr)
                     .then(|| change_label(l.url.as_str()))
                     .flatten();
-                let label = match (short, &l.label) {
-                    (Some(short), Some(label))
-                        if !(label.starts_with("MR ") || label.starts_with("PR ")) =>
-                    {
-                        format!("{short} {label}")
-                    }
+                let given = l.label.as_deref().map(str::trim).filter(|g| !g.is_empty());
+                let label = match (short, given) {
+                    (Some(short), Some(g)) => change_with(&short, g),
                     (Some(short), None) => short,
-                    (_, Some(label)) => label.clone(),
+                    (None, Some(g)) => g.to_owned(),
                     (None, None) => return Reference::new(group, l.url.as_str()),
                 };
                 Reference::new(group, label).detail(l.url.as_str())
@@ -739,6 +736,31 @@ impl Ticket {
             ticket: Some(Box::new(self.clone())),
             ..WorkItem::default()
         }
+    }
+}
+
+/// `short` (`MR !36`) followed by what `label` says beyond it: `label`'s own kind
+/// word (`MR`, `mr`) and the id (`!36`, any case) are dropped from it, so a label
+/// that already names the change is not named twice. `MR !36 routes` from `routes`,
+/// `mr !36` and `!36` are both `MR !36`. A label that leads with another change's id
+/// (`MR !7 …` on `…/merge_requests/36`) is kept as given.
+fn change_with(short: &str, label: &str) -> String {
+    let (kind, id) = short.split_once(' ').unwrap_or((short, ""));
+    let mut words: Vec<&str> = label.split_whitespace().collect();
+    if words.first().is_some_and(|w| w.eq_ignore_ascii_case(kind)) {
+        if words
+            .get(1)
+            .is_some_and(|w| w.starts_with(['!', '#']) && !w.eq_ignore_ascii_case(id))
+        {
+            return label.to_owned();
+        }
+        words.remove(0);
+    }
+    words.retain(|w| !w.eq_ignore_ascii_case(id));
+    if words.is_empty() {
+        short.to_owned()
+    } else {
+        format!("{short} {}", words.join(" "))
     }
 }
 
