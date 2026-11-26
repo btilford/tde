@@ -10,12 +10,26 @@ tde layout close        # close the panes of every layout
 tde layout list         # the layouts, built in and from the config
 ```
 
-![the dev layout at 180 columns](screenshots/layout-dev-180.png)
+| 180 columns | 120 columns |
+| --- | --- |
+| ![the dev layout at 180 columns](screenshots/layout-dev-180.png) | ![the dev layout at 120 columns](screenshots/layout-dev-120.png) |
 
 `dev` is built in. It is the SurfWorkspace board: the nav on the left (34 columns,
 full height), the context sidebar on the right (42 columns) and the status bar as one
 full-width row along the bottom. The panes you had stay in the middle, and focus stays
 where it was.
+
+## How wide a window it needs
+
+`dev` takes 34 + 42 columns and two borders, so your panes get the window's width
+less 78. It is comfortable from **158 columns**, where they get 80. At 120 (the right
+shot above) they get 42.
+
+`apply` refuses a window narrower than **118 columns** or shorter than 7 rows: its
+side panes plus 40 columns for yours, and its rows plus 5. Below 40 columns an
+agent's prompt and its answers wrap on almost every line. The refusal says the
+window's size and what the layout needs, exits non-zero and opens nothing. A layout
+of your own needs its own panes plus the same 40 by 5.
 
 | Pane | Runs | Side | Size |
 | --- | --- | --- | --- |
@@ -34,6 +48,14 @@ Each pane a layout opens carries a mark (the tmux pane option `@tde-layout`, set
 so a second `apply dev` opens nothing, and one after you closed the nav brings back
 the nav alone. `close` removes marked panes that still run the tde that opened them. A
 pane where you ran `tde nav` by hand is never one of them, even with a mark left on it.
+
+Every pane of the layout is set back to its size after `apply` opens anything, so
+bringing back a closed pane does not squeeze the others. When the pane that comes
+back is a side pane, the bar is opened again after it, so it still runs under
+everything. `tde layout close` with nothing to close says so on one line and exits 0.
+
+`tde nav --toggle` counts a layout's nav as the nav: with `dev` applied, it closes the
+layout's nav instead of opening a second one.
 
 ## Your own layouts
 

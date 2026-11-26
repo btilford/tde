@@ -37,7 +37,7 @@ silent agent may go before it counts as stalled.
 `--fake` follows the sample data. It needs a terminal: without one it says so and
 fails. The one-shot `--line` is unchanged.
 
-![the bar in follow mode, one row](screenshots/status-follow-120.png)
+The [layout shots](layouts.md) show it in its pane along the bottom.
 
 ## Segments
 
@@ -51,7 +51,7 @@ From the left:
 | environment links | `local :3000 · stage ↗` | the work item's environment links that are not down |
 | health | `✓ health` | no live source yet: shown by `--fake` only |
 | quota | `quota █████░░░ 62% 4h12m` | no live source yet: shown by `--fake` only |
-| need you | ` ? 2 need you ` | the nav's count: blocked, error, stalled and done-unseen agents |
+| need you | ` ? 4 need you ` | the nav's count: blocked, error, stalled and done-unseen agents |
 
 `quota` and `? N need you` sit at the far right. A segment with no data takes no
 space and leaves no separator. With nothing focused the bar still prints the count.

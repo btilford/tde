@@ -236,15 +236,41 @@ Enter
 Sleep 300ms
 
 ## Layouts: the nav, the context sidebar and a live status bar in one command (tde-layouts)
+# The sample's own private tmux: prefix C-b and an arrow move between its panes, and
+# each surface takes its own keys there. Focus starts in the middle pane.
 Type "tde layout apply dev --fake"
 Sleep 500ms
 Enter
-Sleep 4s
+Sleep 3s
+# Into the nav: z condenses it, so every session fits; j moves down the rows.
+Ctrl+B
+Left
+Sleep 800ms
+Type "z"
+Sleep 1.5s
+Type "jj"
+Sleep 1.2s
+# Across to the context sidebar: ] steps through its tabs.
+Ctrl+B
+Right
+Ctrl+B
+Right
+Sleep 800ms
+Type "]"
+Sleep 1.2s
+Type "]"
+Sleep 1.5s
+# Back to the middle pane; its C-c ends the sample, off camera.
+Ctrl+B
+Left
+Sleep 800ms
+Hide
 Ctrl+C
-Sleep 500ms
+Sleep 800ms
 Type "clear"
 Enter
 Sleep 300ms
+Show
 
 ## Answer a blocked agent from the portal: choices, two presses for "always" (tde-blocked-card)
 Type "tde portal --fake"

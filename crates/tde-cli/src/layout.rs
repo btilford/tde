@@ -27,7 +27,7 @@ use tde_core::layout::{self, Layout, Surface};
 use crate::split::{self, Split, Tmux};
 
 /// The tmux pane option that marks a pane a layout opened: `<layout>/<surface>`.
-const MARK: &str = "@tde-layout";
+pub(crate) const MARK: &str = "@tde-layout";
 
 #[derive(Debug, Args)]
 pub struct LayoutArgs {
@@ -91,9 +91,13 @@ pub fn run(config_path: &Path, args: &LayoutArgs) -> Result<ExitCode> {
             }
             let tmux = Tmux::current();
             let window = tmux.window(client.as_deref(), env.tmux_pane.as_deref())?;
-            apply(&tmux, &window, name, &layout, |s| {
+            let done = apply(&tmux, &window, name, &layout, |s| {
                 split::tde_argv(config_path, s.args())
             })?;
+            if let Applied::NoRoom(why) = done {
+                eprintln!("tde layout apply: {why}");
+                return Ok(ExitCode::FAILURE);
+            }
             Ok(ExitCode::SUCCESS)
         }
         LayoutCommand::Close { name, client } => {
@@ -107,7 +111,12 @@ pub fn run(config_path: &Path, args: &LayoutArgs) -> Result<ExitCode> {
             }
             let tmux = Tmux::current();
             let window = tmux.window(client.as_deref(), env.tmux_pane.as_deref())?;
-            close(&tmux, &window, name.as_deref())?;
+            if close(&tmux, &window, name.as_deref())? == 0 {
+                match name {
+                    Some(n) => eprintln!("tde layout close: no panes of {n} here, nothing closed"),
+                    None => eprintln!("tde layout close: no layout panes here, nothing closed"),
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -149,47 +158,151 @@ fn open_surfaces(tmux: &Tmux, window: &str, name: &str) -> Result<Vec<(Surface, 
         .collect())
 }
 
+/// The narrowest the panes a layout goes around may get: 40 columns, so `dev`
+/// (34 + 42 and two borders) still fits the 120-column board of decision P15 and
+/// leaves 42 there. Below 40 an agent's own prompt and its answers wrap on almost
+/// every line.
+pub(crate) const MIN_MIDDLE_COLS: u16 = 40;
+
+/// The fewest rows the panes a layout goes around may get.
+pub(crate) const MIN_MIDDLE_ROWS: u16 = 5;
+
+/// The window size `layout` needs, columns then rows: its panes on each axis, one
+/// border beside each, and [`MIN_MIDDLE_COLS`] by [`MIN_MIDDLE_ROWS`] for the panes
+/// it goes around.
+pub(crate) fn needs(layout: &Layout) -> (u16, u16) {
+    layout
+        .panes
+        .iter()
+        .fold((MIN_MIDDLE_COLS, MIN_MIDDLE_ROWS), |(c, r), p| {
+            if p.side.beside() {
+                (c.saturating_add(p.size()).saturating_add(1), r)
+            } else {
+                (c, r.saturating_add(p.size()).saturating_add(1))
+            }
+        })
+}
+
+/// Why `layout` does not fit a `cols` x `rows` window, or `None` when it does.
+fn no_room(name: &str, layout: &Layout, cols: u16, rows: u16) -> Option<String> {
+    let (need_c, need_r) = needs(layout);
+    (cols < need_c || rows < need_r).then(|| {
+        format!(
+            "the window is {cols}x{rows}, and {name} needs at least {need_c}x{need_r} \
+             (its panes, and {MIN_MIDDLE_COLS}x{MIN_MIDDLE_ROWS} for yours): nothing opened"
+        )
+    })
+}
+
+/// What [`apply`] did.
+#[derive(Debug, PartialEq, Eq)]
+enum Applied {
+    /// It opened these panes (none when the layout was already whole).
+    Opened(Vec<String>),
+    /// The window is too small: nothing was opened, and this says why.
+    NoRoom(String),
+}
+
 /// Open each pane of `layout` that `window` does not have yet, in order, focus left
-/// where it is, each at its size. Returns the ids it opened.
+/// where it is, and set every pane of the layout to its size.
+///
+/// Each pane spans the whole edge it goes on, so order matters across the axes: a
+/// bar listed after the nav runs under it. When an earlier pane opens again (the nav
+/// was closed), a later pane on the other axis (the bar) is opened again after it,
+/// so it still spans it. A later pane on the same axis is left as it is.
+///
+/// Nothing opens unless the whole layout fits the window ([`needs`]). A split that
+/// fails part-way closes the panes this call opened, and the error is returned.
 fn apply(
     tmux: &Tmux,
     window: &str,
     name: &str,
     layout: &Layout,
     argv: impl Fn(Surface) -> Result<Vec<String>>,
-) -> Result<Vec<String>> {
+) -> Result<Applied> {
     let have = open_surfaces(tmux, window, name)?;
+    let id_of = |s: Surface| have.iter().find(|(h, _)| *h == s).map(|(_, id)| id.clone());
+    let missing: Vec<usize> = (0..layout.panes.len())
+        .filter(|&i| id_of(layout.panes[i].surface).is_none())
+        .collect();
+    if missing.is_empty() {
+        return Ok(Applied::Opened(Vec::new()));
+    }
+    let size = tmux.run(&[
+        "display-message",
+        "-p",
+        "-t",
+        window,
+        "#{window_width} #{window_height}",
+    ])?;
+    let mut dims = size.split_whitespace().map(str::parse::<u16>);
+    if let (Some(Ok(cols)), Some(Ok(rows))) = (dims.next(), dims.next())
+        && let Some(why) = no_room(name, layout, cols, rows)
+    {
+        return Ok(Applied::NoRoom(why));
+    }
+    // The panes to open: the missing ones, and each later one on the other axis.
+    let reopen = |i: usize| {
+        missing
+            .iter()
+            .any(|&m| m < i && layout.panes[m].side.beside() != layout.panes[i].side.beside())
+    };
+    let todo: Vec<usize> = (0..layout.panes.len())
+        .filter(|&i| missing.contains(&i) || reopen(i))
+        .collect();
+    let mut ids: Vec<Option<String>> = layout.panes.iter().map(|p| id_of(p.surface)).collect();
     let mut opened = Vec::new();
-    for p in &layout.panes {
-        if have.iter().any(|(s, _)| *s == p.surface) {
-            continue;
+    let result = (|| -> Result<()> {
+        for &i in &todo {
+            let p = &layout.panes[i];
+            if let Some(old) = ids[i].take() {
+                tmux.kill(&old)?;
+            }
+            let at = Split {
+                side: p.side,
+                size: p.size(),
+                detached: true,
+            };
+            let value = format!("{name}/{}", p.surface.name());
+            let id = tmux.open(window, at, &argv(p.surface)?, MARK, &value)?;
+            opened.push(id.clone());
+            ids[i] = Some(id);
         }
-        let at = Split {
-            side: p.side,
-            size: p.size(),
-            detached: true,
-        };
-        let value = format!("{name}/{}", p.surface.name());
-        let id = tmux.open(window, at, &argv(p.surface)?, MARK, &value)?;
-        opened.push((id, at));
+        // A full-height or full-width split takes its room from every pane across
+        // the window, the layout's own included: set each back to its size.
+        for (p, id) in layout.panes.iter().zip(&ids) {
+            if let Some(id) = id {
+                let at = Split {
+                    side: p.side,
+                    size: p.size(),
+                    detached: true,
+                };
+                tmux.resize(id, at)?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        for id in &opened {
+            let _ = tmux.kill(id);
+        }
+        return Err(e);
     }
-    // A full-height or full-width split takes its room from every pane across the
-    // window, the ones opened just before included: set each back to its size.
-    for (id, at) in &opened {
-        tmux.resize(id, *at)?;
-    }
-    Ok(opened.into_iter().map(|(id, _)| id).collect())
+    Ok(Applied::Opened(opened))
 }
 
 /// Close the panes a layout opened in `window`: `name`'s, or every layout's.
-fn close(tmux: &Tmux, window: &str, name: Option<&str>) -> Result<()> {
+/// Returns how many it closed.
+fn close(tmux: &Tmux, window: &str, name: Option<&str>) -> Result<usize> {
+    let mut n = 0;
     for m in tmux.marked(window, MARK, "")? {
         let layout = m.value.split_once('/').map_or("", |(l, _)| l);
         if name.is_none_or(|n| n == layout) {
             tmux.kill(&m.id)?;
+            n += 1;
         }
     }
-    Ok(())
+    Ok(n)
 }
 
 /// What the middle pane of the sample shows: the agent of the SurfWorkspace board,
@@ -244,11 +357,14 @@ fn sample(config_path: &Path, name: &str, layout: &Layout) -> Result<ExitCode> {
         // is never touched (decision 45).
         tmux.run(&["set-option", "-g", "status", "off"])?;
         let window = tmux.window(None, Some("sample:"))?;
-        apply(&tmux, &window, name, layout, |s| {
+        let done = apply(&tmux, &window, name, layout, |s| {
             let mut a: Vec<&str> = s.args().to_vec();
             a.push("--fake");
             split::tde_argv(config_path, &a)
         })?;
+        if let Applied::NoRoom(why) = done {
+            anyhow::bail!("{why}");
+        }
         let mut attach = Command::new("tmux");
         for v in split::MUX_VARS {
             attach.env_remove(v);
@@ -277,6 +393,22 @@ fn sample(config_path: &Path, name: &str, layout: &Layout) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dev_needs_its_panes_and_forty_columns_for_yours() {
+        let dev = layout::resolve("dev", &std::collections::BTreeMap::new()).expect("dev");
+        // 34 + 42 + 40, a border beside each side pane; one row and its border.
+        assert_eq!(needs(&dev), (118, 7));
+        assert_eq!(no_room("dev", &dev, 120, 40), None);
+        assert_eq!(no_room("dev", &dev, 118, 7), None);
+        let why = no_room("dev", &dev, 70, 12).expect("too narrow");
+        assert_eq!(
+            why,
+            "the window is 70x12, and dev needs at least 118x7 (its panes, and 40x5 \
+             for yours): nothing opened"
+        );
+        assert!(no_room("dev", &dev, 180, 6).is_some(), "too short");
+    }
 
     #[test]
     fn list_names_each_layouts_panes_and_where_it_comes_from() {

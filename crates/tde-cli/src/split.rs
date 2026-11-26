@@ -194,9 +194,11 @@ pub(crate) fn require_tmux(what: &str, env: &Env) -> Result<(), ExitCode> {
 }
 
 /// The panes of a `list-panes` answer (id, mark, command, start command) that tde
-/// opened: marked, running tde now, and started as `<exe> … <word>` by this tde
-/// binary. A shell where someone ran the surface by hand was started as the shell,
-/// so it is never one, even with a mark an older tde left on it.
+/// opened: marked, running tde now (or about to: just forked), and started as `<exe> … <word>` by this tde
+/// binary, the program first (tmux joins an argv with spaces, quoting a path that
+/// has one). A shell where someone ran the surface by hand was started as the shell,
+/// and a command line given to tmux as one string starts with whatever ran first
+/// (`exec env … tde …`), so neither is one, even with a mark an older tde left on it.
 pub(crate) fn marked_panes(list: &str, exe: &str, word: &str) -> Vec<Marked> {
     let word = format!(" {word}");
     list.lines()
@@ -205,7 +207,13 @@ pub(crate) fn marked_panes(list: &str, exe: &str, word: &str) -> Vec<Marked> {
             Some((f.next()?, f.next()?, f.next()?, f.next()?))
         })
         .filter(|(_, mark, cmd, start)| {
-            !mark.is_empty() && *cmd == "tde" && start.contains(exe) && start.contains(&word)
+            let program = start.strip_prefix('"').unwrap_or(start);
+            // A pane tmux has just forked reports `tmux` until the program execs:
+            // a second command right after the first must still find it.
+            !mark.is_empty()
+                && (*cmd == "tde" || *cmd == "tmux")
+                && program.starts_with(exe)
+                && start.contains(&word)
         })
         .map(|(id, mark, ..)| Marked {
             id: id.to_owned(),
@@ -226,7 +234,9 @@ mod tests {
                     %2\t\ttde\t/path/to/bin/tde --config /path/to/c.yaml nav\n\
                     %3\t\tsleep\t\n\
                     %4\t1\ttde\t\n\
-                    %5\tdev/status\ttde\t/path/to/bin/tde --config /path/to/c.yaml status --line --follow\n";
+                    %5\tdev/status\ttde\t/path/to/bin/tde --config /path/to/c.yaml status --line --follow\n\
+                    %6\tdev/status\ttde\t\"exec env /path/to/bin/tde status --line --follow\"\n\
+                    %7\tdev/nav\ttmux\t/path/to/bin/tde --config /path/to/c.yaml nav\n";
         // %4: a shell (empty start command) running a hand-started nav, with a mark
         // an older tde left: never one.
         let ids = |word| {
@@ -235,7 +245,9 @@ mod tests {
                 .map(|m| m.id)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids("nav"), ["%1"]);
+        // %7: just forked, not yet exec'd: tmux names it `tmux` for a moment.
+        assert_eq!(ids("nav"), ["%1", "%7"]);
+        // %6: a command line run by hand that execs tde: started as `exec`, not tde.
         assert_eq!(ids("status"), ["%5"]);
         assert_eq!(marked_panes(list, exe, "status")[0].value, "dev/status");
         // Another binary's panes are not this one's.

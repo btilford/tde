@@ -5748,7 +5748,8 @@ fn status_line_drops_segments_as_the_width_shrinks() {
         (30, &at("30")),
         (16, &at("16")),
     ] {
-        assert!(l.ends_with("? 2 need you  "), "{l}");
+        // The fake nav's count: `tde nav --fake` shows `? 4 need you` too.
+        assert!(l.ends_with("? 4 need you  "), "{l}");
         assert_eq!(l.width(), w, "{l}");
     }
     assert_eq!(at("5000").width(), 1000, "clamped");
@@ -5890,7 +5891,7 @@ fn status_json_has_every_fake_segment() {
     ]);
     assert!(o.status.success(), "{}", stderr(&o));
     let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("json");
-    assert_eq!(v["need_you"], 2);
+    assert_eq!(v["need_you"], 4, "the fake nav's count");
     assert_eq!(v["stack"]["at"], 2);
     assert_eq!(v["code"]["id"], "!42");
     assert_eq!(v["quota"]["percent"], 62);
@@ -6037,22 +6038,36 @@ fn layout_dev_opens_nav_context_and_a_live_bar_once_and_closes_only_its_own() {
 }
 
 /// Only panes a layout opened are closed: a pane that runs `tde status --line
-/// --follow` by hand, even marked as a layout's by an older tde, stays.
+/// --follow` by hand, even marked as a layout's by an older tde, stays. It runs tde
+/// (exec'd), so the start-command check is what keeps it.
 #[cfg(unix)]
 #[test]
 fn layout_close_never_closes_a_pane_it_did_not_open() {
     let dir = scratch("layout-keep");
     let home = dir.display();
+    // `exec`: the pane runs tde itself, as a layout's does, so only the start
+    // command (`exec env …`, not this tde binary) tells it from one.
     let by_hand = format!(
-        "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
+        "exec env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
          XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
-         sh -c '{} status --line --follow --fake; sleep 30'",
+         {} status --line --follow --fake",
         env!("CARGO_BIN_EXE_tde")
     );
     let Some(t) = PrivateTmux::start_sized("layk", &by_hand, 120) else {
         return;
     };
     t.wait_for("%0", "need you");
+    assert_eq!(
+        t.tmux(&[
+            "display-message",
+            "-p",
+            "-t",
+            "%0",
+            "#{pane_current_command}"
+        ])
+        .trim(),
+        "tde"
+    );
     t.tmux(&["set-option", "-p", "-t", "%0", "@tde-layout", "dev/status"]);
     t.tmux(&["run-shell", &layout_cmd(&dir, "close")]);
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -6138,4 +6153,155 @@ fn status_follow_needs_the_line_and_a_terminal() {
     let o = tde(&["status", "--line", "--follow", "--fake"]);
     assert!(!o.status.success());
     assert!(stderr(&o).contains("needs a terminal"), "{}", stderr(&o));
+}
+
+#[cfg(unix)]
+impl PrivateTmux {
+    /// `tde layout ARGS` run as if from pane `%0` of this server ($TMUX and
+    /// $TMUX_PANE name it), in a scratch home, for its exit code and output.
+    fn tde_in(&self, dir: &std::path::Path, args: &[&str]) -> Output {
+        let socket = self.tmux(&["display-message", "-p", "#{socket_path}"]);
+        bin()
+            .args(args)
+            .env("HOME", dir)
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("TDE_STATE_DIR", dir.join("state"))
+            .env("TDE_CONFIG", dir.join("none.yaml"))
+            .env("TMUX", format!("{},0,0", socket.trim()))
+            .env("TMUX_PANE", "%0")
+            .output()
+            .expect("run tde")
+    }
+
+    /// Each pane as `id left top width height mark`, once there are `n` of them.
+    fn panes_once(&self, n: usize) -> Vec<Vec<String>> {
+        let list = || {
+            self.tmux(&[
+                "list-panes",
+                "-F",
+                "#{pane_id} #{pane_left} #{pane_top} #{pane_width} #{pane_height} #{@tde-layout}",
+            ])
+        };
+        for _ in 0..50 {
+            if list().lines().count() == n {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let got = list();
+        assert_eq!(got.lines().count(), n, "{got}");
+        got.lines()
+            .map(|l| l.split(' ').map(str::to_owned).collect())
+            .collect()
+    }
+}
+
+/// The pane marked `mark` in a [`PrivateTmux::panes_once`] listing.
+#[cfg(unix)]
+fn marked<'a>(panes: &'a [Vec<String>], mark: &str) -> &'a [String] {
+    panes
+        .iter()
+        .find(|p| p.get(5).map(String::as_str) == Some(mark))
+        .unwrap_or_else(|| panic!("no {mark} pane: {panes:?}"))
+}
+
+/// Review F1: closing one of dev's panes and applying again brings it back at its
+/// size, keeps the others at theirs, and keeps the bar under everything.
+#[cfg(unix)]
+#[test]
+fn layout_reapply_restores_a_closed_pane_and_keeps_every_size() {
+    for gone in ["dev/nav", "dev/context"] {
+        let dir = scratch(&format!("layout-reapply-{}", &gone[4..]));
+        let Some(t) = PrivateTmux::start_sized(&format!("lr{}", &gone[4..7]), "sleep 120", 180)
+        else {
+            return;
+        };
+        let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let panes = t.panes_once(4);
+        t.tmux(&["kill-pane", "-t", &marked(&panes, gone)[0]]);
+        t.panes_once(3);
+        let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let panes = t.panes_once(4);
+        let nav = marked(&panes, "dev/nav");
+        let ctx = marked(&panes, "dev/context");
+        let bar = marked(&panes, "dev/status");
+        assert_eq!((&nav[1][..], &nav[3][..]), ("0", "34"), "{gone}: {panes:?}");
+        assert_eq!(ctx[3], "42", "{gone}: {panes:?}");
+        assert_eq!(ctx[1], (180 - 42).to_string(), "{gone}: {panes:?}");
+        // The bar is full width at the bottom, under the nav and the sidebar.
+        assert_eq!(
+            (&bar[1][..], &bar[3][..], &bar[4][..]),
+            ("0", "180", "1"),
+            "{gone}: {panes:?}"
+        );
+        assert_eq!(nav[4], ctx[4], "{gone}: {panes:?}");
+    }
+}
+
+/// Review F2: `tde nav --toggle` takes a layout's nav for the nav and closes it,
+/// rather than opening a second one beside it.
+#[cfg(unix)]
+#[test]
+fn nav_toggle_closes_a_layouts_nav() {
+    let dir = scratch("layout-nav-toggle");
+    let Some(t) = PrivateTmux::start_sized("lnt", "sleep 120", 180) else {
+        return;
+    };
+    let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    t.panes_once(4);
+    let o = t.tde_in(&dir, &["nav", "--toggle"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(3);
+    assert!(
+        panes
+            .iter()
+            .all(|p| p.get(5).map(String::as_str) != Some("dev/nav")),
+        "{panes:?}"
+    );
+    assert_eq!(marked(&panes, "dev/context")[3], "42", "{panes:?}");
+}
+
+/// Review F3: a window too small for the layout is refused before any split, with
+/// a non-zero exit, and nothing is left behind.
+#[cfg(unix)]
+#[test]
+fn layout_apply_refuses_a_window_too_small_and_opens_nothing() {
+    for (cols, rows) in [(70_u16, 12_u16), (30, 8)] {
+        let dir = scratch(&format!("layout-small-{cols}"));
+        let name = format!("lsm{cols}");
+        let Some(t) = PrivateTmux::start_sized(&name, "sleep 120", cols) else {
+            return;
+        };
+        t.tmux(&["resize-window", "-y", &rows.to_string()]);
+        let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+        assert!(!o.status.success(), "{cols}x{rows}");
+        assert!(
+            stderr(&o).contains(&format!(
+                "the window is {cols}x{rows}, and dev needs at least 118x7"
+            )),
+            "{}",
+            stderr(&o)
+        );
+        assert_eq!(t.panes_once(1)[0][3], cols.to_string(), "untouched");
+    }
+}
+
+/// Review F9: closing a layout with no panes here says so, and still succeeds.
+#[cfg(unix)]
+#[test]
+fn layout_close_says_when_nothing_was_closed() {
+    let dir = scratch("layout-close-none");
+    let Some(t) = PrivateTmux::start_sized("lcn", "sleep 120", 120) else {
+        return;
+    };
+    let o = t.tde_in(&dir, &["layout", "close", "nope"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("no panes of nope here, nothing closed"),
+        "{}",
+        stderr(&o)
+    );
 }

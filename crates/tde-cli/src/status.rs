@@ -165,7 +165,7 @@ fn need_you(config: &Config, data: NavData, now: i64) -> Result<usize> {
 }
 
 /// The sample: the mockup's focused `api-refactor` pane and its story, with a
-/// healthy check and a 62% quota that resets in 4h12m.
+/// healthy check and a 62% quota that resets in 4h12m, and the fake nav's count.
 fn fake_bar(config: &Config, filter: ProfileFilter) -> Result<Bar> {
     let graph = Graph::build(Fake::mockup().snapshot()?)?.view(filter);
     let source = FakeWork::new(&graph);
@@ -182,10 +182,8 @@ fn fake_bar(config: &Config, filter: ProfileFilter) -> Result<Bar> {
         percent: 62,
         resets_in: Some(4 * 3600 + 12 * 60),
     });
-    let data = NavData {
-        graph,
-        ..NavData::default()
-    };
+    // The count is the fake nav's own, over its own sample, so the two agree.
+    let data = crate::nav::fake_data(filter).map_err(anyhow::Error::msg)?;
     bar.need_you = need_you(config, data, FAKE_NOW)?;
     Ok(bar)
 }

@@ -107,16 +107,7 @@ struct FakeSource {
 
 impl NavSource for FakeSource {
     fn snapshot(&self) -> Result<NavData, String> {
-        let items = Fake::nav().snapshot().map_err(|e| e.to_string())?;
-        let graph = Graph::build(items)
-            .map_err(|e| e.to_string())?
-            .view(self.filter);
-        Ok(NavData {
-            graph,
-            viewed: HashSet::new(),
-            attention: BTreeMap::new(),
-            problem: None,
-        })
+        fake_data(self.filter)
     }
 
     fn blocked_on(&self, agent: &ItemId) -> tde_tui::card::Read {
@@ -126,6 +117,19 @@ impl NavSource for FakeSource {
     fn now(&self) -> i64 {
         FAKE_NOW
     }
+}
+
+/// The sample nav data: what `tde nav --fake` shows, and what `tde status --fake`
+/// counts `? N need you` from, so the two agree.
+pub(crate) fn fake_data(filter: ProfileFilter) -> Result<NavData, String> {
+    let items = Fake::nav().snapshot().map_err(|e| e.to_string())?;
+    let graph = Graph::build(items).map_err(|e| e.to_string())?.view(filter);
+    Ok(NavData {
+        graph,
+        viewed: HashSet::new(),
+        attention: BTreeMap::new(),
+        problem: None,
+    })
 }
 
 /// This machine.
@@ -439,8 +443,9 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
 
 /// `--toggle`: close the nav in the client's current tmux window, or open one as a
 /// full-height pane on `--side`, 34 columns wide. A nav pane is one this command
-/// opened (marked with `@tde-nav`) that still runs tde: a pane where tde nav once ran
-/// by hand, or that now runs something else, is never closed. tmux only for now;
+/// opened (marked with `@tde-nav`), or a layout's nav (`@tde-layout` =
+/// `<layout>/nav`), that still runs tde: a pane where tde nav once ran by hand, or
+/// that now runs something else, is never closed. tmux only for now;
 /// Rex and zellij bind the nav through their own layouts.
 fn toggle(args: &NavArgs, config_path: &Path) -> Result<ExitCode> {
     let env = Env::from_process();
@@ -449,7 +454,13 @@ fn toggle(args: &NavArgs, config_path: &Path) -> Result<ExitCode> {
     }
     let tmux = split::Tmux::current();
     let window = tmux.window(args.client.as_deref(), None)?;
-    let navs = tmux.marked(&window, MARK, "nav")?;
+    // A layout's nav is a nav too: toggling closes it rather than opening a second.
+    let mut navs = tmux.marked(&window, MARK, "nav")?;
+    navs.extend(
+        tmux.marked(&window, crate::layout::MARK, "nav")?
+            .into_iter()
+            .filter(|m| m.value.ends_with("/nav")),
+    );
     if !navs.is_empty() {
         for m in navs {
             tmux.kill(&m.id)?;

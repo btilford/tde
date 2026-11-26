@@ -23,9 +23,3 @@ Enter
 Sleep 800ms
 Shot status-narrow
 
-# Follow mode (story tde-layouts): `tde status --line --follow --fake` stays and
-# redraws the line in place on the first row, as in the one-row pane a layout opens.
-# No newline, so nothing scrolls, and the cursor is hidden while it runs.
-@scene status-follow sizes=120 cmd=status args=--line --follow
-Sleep 1s
-Shot status-follow

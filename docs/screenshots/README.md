@@ -961,9 +961,3 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 **50 columns**
 
 ![status-narrow at 50 columns](status-narrow-50.png)
-
-## status-follow
-
-**120 columns**
-
-![status-follow at 120 columns](status-follow-120.png)
