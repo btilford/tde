@@ -80,6 +80,10 @@ Type "?"
 Type "conversation"
 Shot history-keys
 
+@scene history-key-menu sizes=120,50 args=--view history
+Type "?"
+Shot history-key-menu
+
 @scene history-hidden sizes=120,50 args=--view history
 Type "jD"
 Type ":filter hidden=yes"

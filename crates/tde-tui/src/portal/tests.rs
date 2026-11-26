@@ -866,8 +866,9 @@ fn the_key_menu_lists_the_keys_of_the_tab_it_is_opened_on() {
     };
     let mut p = portal();
     p.handle(Key::Esc);
-    // Outside History, A is the Agents tab and the modes read in tab order.
+    // Outside History, A is the Agents tab only, and the modes read in tab order.
     assert_eq!(keys_of(&p, "Agents"), "A");
+    assert_eq!(keys_of(&p, "keep only this agent, or stop"), "");
     let modes: Vec<String> = p
         .help_items()
         .into_iter()
@@ -893,4 +894,9 @@ fn the_key_menu_lists_the_keys_of_the_tab_it_is_opened_on() {
     assert_eq!(keys_of(&p, "Sessions"), "S");
     assert_eq!(keys_of(&p, "All"), "*");
     assert!(keys_of(&p, "keep only this agent, or stop").starts_with('A'));
+    // History's own group leads the menu there.
+    assert_eq!(
+        p.help_items().first().map(|h| h.group.clone()).as_deref(),
+        Some("tde · history")
+    );
 }

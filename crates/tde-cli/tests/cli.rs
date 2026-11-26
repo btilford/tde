@@ -4648,10 +4648,11 @@ fn keys_export_built_in_view_keys_give_way_to_the_config() {
         ("B", "bookmarks"),
         ("H", "history"),
     ] {
-        assert!(
-            out.contains(&format!("bind-key {key} ")) && out.contains(&format!("--view {view}")),
-            "{key}: {out}"
-        );
+        let line = out
+            .lines()
+            .find(|l| l.starts_with(&format!("bind-key {key} ")))
+            .unwrap_or_else(|| panic!("no bind for {key}: {out}"));
+        assert!(line.contains(&format!("--view {view}")), "{key}: {line}");
     }
     // A config written before the sessions view existed keeps S on the whole portal.
     fs::write(&p, "keys:\n  launch: [C-s, S]\n").expect("write");
@@ -4663,6 +4664,10 @@ fn keys_export_built_in_view_keys_give_way_to_the_config() {
     let out = export(&p);
     assert!(!out.contains("--view sessions"), "{out}");
     assert!(out.contains("bind-key S switch-client -T tde-nav"), "{out}");
+    assert!(
+        out.contains("# tde: the built-in sessions view has no bind: S is in keys.nav_toggle."),
+        "{out}"
+    );
     // keys.jump, a view of the config's own and keys.attention take a key the same
     // way, and the export says which built-in gave it up.
     for (config, view, note) in [
@@ -4704,6 +4709,20 @@ fn keys_export_built_in_view_keys_give_way_to_the_config() {
         rex.contains("-- tde: the built-in sessions view has no bind: S is in keys.launch."),
         "{rex}"
     );
+    // A sequence of the config's that starts with a built-in's key takes it too: Rex
+    // binds sequences, and `S` beside `S x` would shadow it.
+    fs::write(&p, "keys:\n  launch: [C-s, \"S x\"]\n").expect("write");
+    let o = tde(&[
+        "--config",
+        p.to_str().expect("utf-8"),
+        "keys",
+        "export",
+        "rex",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let rex = stdout(&o);
+    assert!(rex.contains("ctrl+b>shift+s>x"), "{rex}");
+    assert!(!rex.contains("tde_portal_sessions"), "{rex}");
     // A view the config replaces is the config's own: its key still clashes.
     fs::write(
         &p,

@@ -892,9 +892,11 @@ struct Yielded {
     to: &'static str,
 }
 
-/// Drop the key of a built-in view when the config itself binds that key: in
-/// `keys.launch`, `keys.jump`, a view of its own, or as the first key of
-/// `keys.nav_toggle` or `keys.attention`. A built-in's key is a default, so it gives
+/// Drop the key of a built-in view when the config itself binds a key sequence that
+/// starts with it: in `keys.launch`, `keys.jump`, a view of its own,
+/// `keys.nav_toggle` or `keys.attention`. Built-in keys are one key, so a sequence of
+/// the config's such as Rex's `S x` would otherwise share its first key with a
+/// built-in's bind on `S`. A built-in's key is a default, so it gives
 /// way instead of failing the export. Configs written before the built-in `sessions`
 /// view existed hold `launch: ["C-s", "S"]`, and those keep opening the whole portal
 /// on `S`. A clash between two keys the config sets is still refused. The views
@@ -916,21 +918,20 @@ fn yield_built_in_view_keys(
         .values()
         .filter_map(|v| v.key.clone())
         .collect();
-    let mut whole = parsed(&config.keys.launch, "keys.launch");
-    whole.extend(parsed(&config.keys.jump, "keys.jump"));
-    whole.extend(parsed(&own_views, "a view of the config's own"));
-    let mut tables = parsed(&config.keys.nav_toggle, "keys.nav_toggle");
-    tables.extend(parsed(&config.keys.attention, "keys.attention"));
+    let mut taken = parsed(&config.keys.launch, "keys.launch");
+    taken.extend(parsed(&config.keys.jump, "keys.jump"));
+    taken.extend(parsed(&own_views, "a view of the config's own"));
+    taken.extend(parsed(&config.keys.nav_toggle, "keys.nav_toggle"));
+    taken.extend(parsed(&config.keys.attention, "keys.attention"));
     let mut kept = Vec::new();
     let mut yielded = Vec::new();
     for (name, k) in views {
         let by = if config.views.contains_key(&name) {
             None
         } else {
-            whole
+            taken
                 .iter()
-                .find(|(w, _)| *w == k)
-                .or_else(|| tables.iter().find(|(t, _)| t.first() == k.first()))
+                .find(|(t, _)| t.first() == k.first())
                 .map(|(_, to)| *to)
         };
         match by {
