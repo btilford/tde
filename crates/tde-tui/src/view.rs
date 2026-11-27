@@ -531,6 +531,18 @@ pub fn render(
         }
     }
 
+    // The `:` line's completion stands on the rows above the mode line, at most
+    // six (three when narrow) and never above the list (P4).
+    if let Some(edit) = portal.cmd_line() {
+        let comp = crate::cmdline::complete(edit.text(), &portal.cmd_ctx());
+        let said = crate::cmdline_view::Said::default();
+        let rows = crate::cmdline_view::above(edit, &comp, &said, look, iw, portal.now());
+        let room = h.saturating_sub(3 + 3);
+        let rows = &rows[rows.len().saturating_sub(room)..];
+        for (i, l) in rows.iter().enumerate() {
+            put(h - 3 - rows.len() + i, l.clone(), buf);
+        }
+    }
     rule(h - 3, "├", "─", "┤", border, buf);
     let (mode, prompt_x) = mode_line(portal, look, iw);
     put(h - 2, mode, buf);
@@ -948,6 +960,17 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
                         (k("tab"), "complete"),
                         ok.clone(),
                         (k("-tag"), "remove"),
+                        esc.clone(),
+                    ],
+                    vec![ok, esc.clone()],
+                    vec![esc],
+                ]
+            } else if *kind == PromptKind::Command {
+                vec![
+                    vec![
+                        (k("tab"), "complete"),
+                        (k("↑"), "history"),
+                        ok.clone(),
                         esc.clone(),
                     ],
                     vec![ok, esc.clone()],

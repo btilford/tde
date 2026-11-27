@@ -698,6 +698,18 @@ impl Verdict {
     }
 }
 
+/// What a fresh read says of the ask `guard` answers: [`Verdict::Same`] only while
+/// the agent is still blocked on the same message, since the same time. The one test
+/// every send guard makes: the nav's and the portal's cards, and `:send`.
+pub fn verdict(guard: &Guard, read: Read) -> Verdict {
+    match read {
+        Ok(Some(b)) if b.message == guard.message && b.since == guard.since => Verdict::Same,
+        Ok(Some(b)) => Verdict::Moved(b),
+        Ok(None) => Verdict::Gone,
+        Err(e) => Verdict::Failed(e),
+    }
+}
+
 /// A send waiting for its agent's fresh read. Started by [`Recheck::start`] on a
 /// worker; [`Recheck::poll`] never waits.
 pub struct Recheck<R> {
@@ -751,12 +763,7 @@ impl<R> Recheck<R> {
     /// `self` again while the read is out and not yet late.
     pub fn poll(self) -> Result<(R, Guard, Verdict), Self> {
         let verdict = match self.rx.try_recv() {
-            Ok(Ok(Some(b))) if b.message == self.guard.message && b.since == self.guard.since => {
-                Verdict::Same
-            }
-            Ok(Ok(Some(b))) => Verdict::Moved(b),
-            Ok(Ok(None)) => Verdict::Gone,
-            Ok(Err(e)) => Verdict::Failed(e),
+            Ok(read) => verdict(&self.guard, read),
             Err(TryRecvError::Empty) if self.at.elapsed() < self.deadline => return Err(self),
             Err(_) => Verdict::Late,
         };

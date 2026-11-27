@@ -143,6 +143,15 @@ impl Portal {
         self
     }
 
+    /// The fresh read of agents, for `:send`'s send guard; `None` when the portal has
+    /// none, and then nothing guarded is sent.
+    pub fn blocked_reader(&self) -> Option<BlockedOn> {
+        self.card
+            .reader
+            .as_ref()
+            .map(|r| std::sync::Arc::clone(&r.0))
+    }
+
     /// Give up on an answer's fresh read after `deadline` instead of
     /// [`card::RECHECK`], for tests.
     #[must_use]
@@ -675,6 +684,15 @@ impl Portal {
             return;
         }
         match &mut self.overlay {
+            Some(Overlay::Prompt {
+                kind: PromptKind::Command,
+                text,
+                ..
+            }) => {
+                self.cmd.paste(&clean);
+                text.clone_from(&self.cmd.text().to_owned());
+                self.flash = one_line();
+            }
             Some(Overlay::Prompt { text, .. }) => {
                 text.push_str(&clean);
                 self.flash = one_line();

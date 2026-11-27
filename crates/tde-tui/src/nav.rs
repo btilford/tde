@@ -1082,6 +1082,10 @@ pub struct Nav {
     /// The agents answered from here, and what they were blocked on: not waiting on
     /// you again until they ask something else.
     answered: HashMap<ItemId, (Option<String>, Option<i64>)>,
+    /// The `:` line being typed, with its place in the history and completion.
+    cmd: crate::cmdline::LineEdit,
+    /// The command line's history, shared with the portal and `tde cmd`.
+    cmd_history: crate::cmdline::History,
 }
 
 impl Nav {
@@ -1118,7 +1122,34 @@ impl Nav {
             cycle: Cycle::default(),
             held: None,
             answered: HashMap::new(),
+            cmd: crate::cmdline::LineEdit::new(),
+            cmd_history: crate::cmdline::History::default(),
         }
+    }
+
+    /// Keep the command line's history in this file, shared with the portal and
+    /// `tde cmd`.
+    #[must_use]
+    pub fn with_cmd_history(mut self, history: crate::cmdline::History) -> Self {
+        self.cmd_history = history;
+        self
+    }
+
+    /// What `:` completes against: the nav's verbs and lenses.
+    pub fn cmd_ctx(&self) -> crate::cmdline::Ctx {
+        let mut ctx = crate::cmdline::Ctx::new(crate::cmdline::Surface::Nav, self.now);
+        ctx.lenses = self
+            .lenses
+            .all()
+            .iter()
+            .map(|l| (l.name.clone(), format!("by {}", lens_label(l))))
+            .collect();
+        ctx
+    }
+
+    /// The `:` line, while it is open.
+    pub fn cmd_line(&self) -> Option<&crate::cmdline::LineEdit> {
+        matches!(self.input, Some(Input::Command(_))).then_some(&self.cmd)
     }
 
     /// Start condensed (`--dense`).
@@ -1534,7 +1565,10 @@ impl Nav {
                     .unwrap_or(0);
                 self.overlay = Some(Overlay::Lenses(at));
             }
-            NavAction::Command => self.input = Some(Input::Command(String::new())),
+            NavAction::Command => {
+                self.cmd = crate::cmdline::LineEdit::new();
+                self.input = Some(Input::Command(String::new()));
+            }
             NavAction::Filter => self.input = Some(Input::Filter(self.filter.clone())),
             NavAction::Jump => {
                 return match self.jump_target() {
@@ -1599,8 +1633,21 @@ impl Nav {
                     .or_insert_with(|| (a.state, a.message.clone(), a.changed_at));
             }
         });
+        // The send guard's own test ([`crate::card::verdict`]), on the snapshot.
         self.answered.retain(|id, (message, since)| {
-            matches!(now.get(id), Some((Some(State::Blocked), m, at)) if m == message && at == since)
+            let read = match now.get(id) {
+                Some((Some(State::Blocked), m, at)) => Ok(Some(crate::card::Blocked {
+                    message: m.clone(),
+                    since: *at,
+                })),
+                _ => Ok(None),
+            };
+            let asked = Guard {
+                agent: id.clone(),
+                message: message.clone(),
+                since: *since,
+            };
+            crate::card::verdict(&asked, read) == crate::card::Verdict::Same
         });
     }
 
@@ -1773,7 +1820,14 @@ impl Nav {
     pub fn paste(&mut self, text: &str) {
         let (clean, lines) = crate::card::clean_paste(text);
         match &mut self.input {
-            Some(Input::Filter(t) | Input::Command(t) | Input::Reply { text: t, .. }) => {
+            Some(Input::Command(t)) => {
+                self.cmd.paste(&clean);
+                t.clone_from(&self.cmd.text().to_owned());
+                if lines {
+                    self.status = Some("pasted as one line: ⏎ runs it".to_owned());
+                }
+            }
+            Some(Input::Filter(t) | Input::Reply { text: t, .. }) => {
                 t.push_str(&clean);
                 if lines {
                     self.status = Some("pasted as one line: ⏎ sends it".to_owned());
@@ -1932,14 +1986,26 @@ impl Nav {
                     self.settle();
                 }
             },
-            Input::Command(mut c) => match key {
-                Key::Esc => {}
-                Key::Enter => self.command(&c),
-                _ => {
-                    edit(&mut c);
-                    self.input = Some(Input::Command(c));
+            Input::Command(_) => {
+                let ctx = self.cmd_ctx();
+                match self.cmd.key(key, &self.cmd_history, &ctx) {
+                    crate::cmdline::Edit::Cancel => {}
+                    crate::cmdline::Edit::Submit(line) => {
+                        self.cmd = crate::cmdline::LineEdit::new();
+                        if !matches!(
+                            crate::cmdline::parse(crate::cmdline::Surface::Nav, &line),
+                            Err(crate::cmdline::ParseError::Unknown(_))
+                        ) && let Err(e) = self.cmd_history.push(&line)
+                        {
+                            self.status = Some(format!("command history not saved: {e}"));
+                        }
+                        return self.command(&line);
+                    }
+                    crate::cmdline::Edit::Continue => {
+                        self.input = Some(Input::Command(self.cmd.text().to_owned()));
+                    }
                 }
-            },
+            }
             Input::Reply {
                 guard,
                 agent,
@@ -1997,18 +2063,30 @@ impl Nav {
         NavOutcome::Continue
     }
 
-    fn command(&mut self, line: &str) {
-        let mut words = line.split_whitespace();
-        match (words.next(), words.next()) {
-            (Some("lens"), None) => self.act_lens_picker(),
-            (Some("lens"), Some(name)) => {
+    /// Run a `:` line: the nav's verbs of the one table
+    /// ([`tde_core::cmdline::VERBS`]), read by its parser.
+    fn command(&mut self, line: &str) -> NavOutcome {
+        use crate::cmdline::{Surface, parse};
+        let parsed = match parse(Surface::Nav, line) {
+            Ok(Some(l)) => l,
+            Ok(None) => return NavOutcome::Continue,
+            Err(e) => {
+                self.status = Some(e.to_string());
+                return NavOutcome::Continue;
+            }
+        };
+        match (parsed.verb.name, parsed.words.first()) {
+            ("lens", None) => self.act_lens_picker(),
+            ("lens", Some(name)) => {
                 if let Err(e) = self.set_lens(name) {
                     self.status = Some(e);
                 }
             }
-            (None, _) => {}
-            (Some(other), _) => self.status = Some(format!(":{other}: not a nav command (:lens)")),
+            ("keys", _) => self.overlay = Some(Overlay::Help),
+            ("q", _) => return NavOutcome::Quit,
+            (other, _) => self.status = Some(format!(":{other} is not a nav command")),
         }
+        NavOutcome::Continue
     }
 
     fn act_lens_picker(&mut self) {

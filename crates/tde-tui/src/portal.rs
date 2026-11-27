@@ -21,6 +21,7 @@ use tde_core::history::{self, Grouping, HistoryConfig, Sort};
 use tde_core::history_state::{self, Change as HistoryChange, HistoryMarks};
 use tde_core::{BookmarksPane, EntityKind, ItemId, Marks, MuxKey, PreviewConfig, Target};
 
+use crate::cmdline::{self, Surface};
 use crate::cycle::{Cycle, Dir};
 use crate::datepicker::{DatePicker, Outcome as PickOutcome};
 use crate::entry::{Entries, Entry, RowKind};
@@ -66,12 +67,17 @@ pub enum Request {
     Edit(Target),
     /// Copy these paths, one per line.
     CopyPath(Vec<Target>),
-    /// Send text to these agents.
+    /// Send text to these agents. Each one blocked when the line was typed is read
+    /// again right before its send, and skipped unless it is still blocked on the
+    /// same ask (the send guard, [`crate::cmdline::send_each`]).
     Send {
         /// The agents' rows.
         targets: Vec<Target>,
         /// What to type.
         text: String,
+        /// The ask each target answers, in the same order: `None` for one that was
+        /// not blocked.
+        guards: Vec<Option<crate::card::Guard>>,
     },
     /// Run a multiplexer key chosen in the `?` menu.
     MuxKey(MuxKey),
@@ -371,6 +377,10 @@ pub struct Portal {
     /// Each project's startup command, by `(name, directory)`, for its preview.
     startups: HashMap<(String, String), String>,
     frecency: Box<dyn FrecencyDebug>,
+    /// The `:` line being typed, with its place in the history and completion.
+    cmd: cmdline::LineEdit,
+    /// The command line's history, shared with the nav and `tde cmd`.
+    cmd_history: cmdline::History,
     now: i64,
     live_window: i64,
     clock: Option<Clock>,
@@ -530,6 +540,8 @@ impl Portal {
             viewed: HashSet::new(),
             startups: HashMap::new(),
             frecency: Box::new(MemoryFrecency::new()),
+            cmd: cmdline::LineEdit::new(),
+            cmd_history: cmdline::History::default(),
             now,
             live_window: tde_core::agents::LiveWindow::DEFAULT_SECS.cast_signed(),
             clock: None,
@@ -1344,6 +1356,7 @@ impl Portal {
             }
             Action::Command => {
                 let t = self.targets();
+                self.cmd = cmdline::LineEdit::new();
                 return self.prompt(PromptKind::Command, String::new(), t);
             }
             Action::MarkAs | Action::Jump => self.arg_for = Some(action),
@@ -1743,6 +1756,34 @@ impl Portal {
                 _ => self.overlay = Some(Overlay::Overwrite { id, path }),
             },
             Overlay::Prompt {
+                kind: PromptKind::Command,
+                targets,
+                ..
+            } => {
+                let ctx = self.cmd_ctx();
+                match self.cmd.key(key, &self.cmd_history, &ctx) {
+                    cmdline::Edit::Cancel => {}
+                    cmdline::Edit::Submit(line) => {
+                        self.cmd = cmdline::LineEdit::new();
+                        if !matches!(
+                            cmdline::parse(Surface::Portal, &line),
+                            Err(cmdline::ParseError::Unknown(_))
+                        ) && let Err(e) = self.cmd_history.push(&line)
+                        {
+                            self.flash = Some(format!("command history not saved: {e}"));
+                        }
+                        return self.command(&line);
+                    }
+                    cmdline::Edit::Continue => {
+                        self.overlay = Some(Overlay::Prompt {
+                            kind: PromptKind::Command,
+                            text: self.cmd.text().to_owned(),
+                            targets,
+                        });
+                    }
+                }
+            }
+            Overlay::Prompt {
                 kind,
                 mut text,
                 targets,
@@ -1798,50 +1839,56 @@ impl Portal {
                 Outcome::Run(Request::Rename { target, name: text })
             }
             (PromptKind::New, Some(target)) => Outcome::Run(Request::New { target, name: text }),
-            (PromptKind::Send, Some(_)) => Outcome::Run(Request::Send { targets, text }),
+            (PromptKind::Send, Some(_)) => {
+                let guards = self.guards_for(&targets);
+                Outcome::Run(Request::Send {
+                    targets,
+                    text,
+                    guards,
+                })
+            }
             _ => Outcome::Continue,
         }
     }
 
-    /// Run a `:` command line (decision 22, the portal's verbs).
+    /// Run a `:` command line (decision 22): the portal's verbs of the one table
+    /// ([`tde_core::cmdline::VERBS`]), read by its parser.
     pub fn command(&mut self, line: &str) -> Outcome {
-        let line = line.trim().trim_start_matches(':');
-        let (verb, rest) = line
-            .split_once(' ')
-            .map_or((line, ""), |(v, r)| (v, r.trim()));
+        let parsed = match cmdline::parse(Surface::Portal, line) {
+            Ok(Some(l)) => l,
+            Ok(None) => return Outcome::Continue,
+            Err(e) => {
+                self.flash = Some(e.to_string());
+                return Outcome::Continue;
+            }
+        };
+        let rest = parsed.rest.as_str();
         let with_text = |p: &mut Self, kind: PromptKind, action: Action| {
             if rest.is_empty() {
                 return p.act(action);
             }
             let targets = match kind {
-                PromptKind::Send => p.agent_targets(),
                 PromptKind::Rename => p.kill_targets(),
                 _ => p.targets(),
             };
             p.submit(kind, rest.to_owned(), targets)
         };
-        match verb {
-            "" => Outcome::Continue,
-            "q" | "quit" | "close" => Outcome::Quit,
+        match parsed.verb.name {
+            "q" => Outcome::Quit,
+            "switch" | "kill" | "yank" if !parsed.words.is_empty() => self.on_targets(&parsed),
             "switch" => self.act(Action::Switch),
             "kill" => self.act(Action::Kill),
-            "edit" | "e" => self.act(Action::Edit),
+            "edit" => self.act(Action::Edit),
             "yank" => self.act(Action::CopyPath),
             "bookmark" => self.act(Action::Mark),
             "keys" => self.act(Action::Help),
-            "hide" | "unhide" => self.act_in_history(Action::Hide),
-            "pin" | "unpin" => self.act_in_history(Action::Pin),
+            "hide" => self.act_in_history(Action::Hide),
+            "pin" => self.act_in_history(Action::Pin),
             "project" => self.act_in_history(Action::OpenProject),
             "copy-id" => self.act_in_history(Action::CopyId),
             "copy-resume" => self.act_in_history(Action::CopyResume),
-            "tag" | "export" if rest.is_empty() => {
-                let a = if verb == "tag" {
-                    Action::Tag
-                } else {
-                    Action::Export
-                };
-                self.act_in_history(a)
-            }
+            "tag" if rest.is_empty() => self.act_in_history(Action::Tag),
+            "export" if rest.is_empty() => self.act_in_history(Action::Export),
             "tag" => {
                 self.enter_history();
                 let t = self.history_targets();
@@ -1856,9 +1903,11 @@ impl Portal {
                 }
                 Outcome::Continue
             }
+            "rename" if rest.starts_with('@') => self.on_targets(&parsed),
             "rename" => with_text(self, PromptKind::Rename, Action::Rename),
             "new" => with_text(self, PromptKind::New, Action::NewSession),
-            "send" => with_text(self, PromptKind::Send, Action::Send),
+            "send" if rest.is_empty() => self.act(Action::Send),
+            "send" => self.send_line(&parsed),
             "mode" => match Mode::ALL
                 .iter()
                 .find(|m| m.label().eq_ignore_ascii_case(rest))
@@ -1905,10 +1954,139 @@ impl Portal {
                 Outcome::Continue
             }
             other => {
-                self.flash = Some(format!("unknown command :{other}"));
+                self.flash = Some(format!(":{other} is not a portal command"));
                 Outcome::Continue
             }
         }
+    }
+
+    /// Keep the command line's history in this file (tde's state directory), shared
+    /// with the nav and `tde cmd`.
+    #[must_use]
+    pub fn with_cmd_history(mut self, history: cmdline::History) -> Self {
+        self.cmd_history = history;
+        self
+    }
+
+    /// The `:` line being typed, while the command prompt is open.
+    pub fn cmd_line(&self) -> Option<&cmdline::LineEdit> {
+        matches!(
+            self.overlay,
+            Some(Overlay::Prompt {
+                kind: PromptKind::Command,
+                ..
+            })
+        )
+        .then_some(&self.cmd)
+    }
+
+    /// What `:` completes against: the portal's verbs, modes and rows, the
+    /// selection (else the cursor's row) as `@sel`.
+    pub fn cmd_ctx(&self) -> cmdline::Ctx {
+        let mut ctx = cmdline::Ctx::new(Surface::Portal, self.now);
+        ctx.scope = cmdline::Scope {
+            rows: cmdline::rows_of(&self.entries.rows),
+            selection: self
+                .chosen()
+                .into_iter()
+                .filter_map(cmdline::TargetRow::of)
+                .collect(),
+            focused: None,
+        };
+        ctx
+    }
+
+    /// `:send` with its text: to the `@` targets it names, else the selected agents.
+    /// Each blocked one is checked again right before its send.
+    fn send_line(&mut self, line: &cmdline::Line) -> Outcome {
+        let (specs, text) = line.targets_and_text();
+        if text.is_empty() {
+            self.flash = Some("send: what to send, after the targets".to_owned());
+            return Outcome::Continue;
+        }
+        let rows = if specs.is_empty() {
+            let chosen: Vec<cmdline::TargetRow> = self
+                .chosen()
+                .into_iter()
+                .filter(|e| e.program.is_some())
+                .filter_map(cmdline::TargetRow::of)
+                .collect();
+            if chosen.is_empty() {
+                self.flash = Some("no agent here to send to".to_owned());
+                return Outcome::Continue;
+            }
+            chosen
+        } else {
+            match self.cmd_ctx().scope.resolve(&specs) {
+                Ok(r) => r,
+                Err(e) => {
+                    self.flash = Some(e);
+                    return Outcome::Continue;
+                }
+            }
+        };
+        Outcome::Run(Request::Send {
+            guards: rows.iter().map(|r| r.guard.clone()).collect(),
+            targets: rows.into_iter().map(|r| r.target).collect(),
+            text,
+        })
+    }
+
+    /// `:switch`, `:kill`, `:yank` and `:rename` with `@` targets of their own.
+    fn on_targets(&mut self, line: &cmdline::Line) -> Outcome {
+        let (specs, text) = line.targets_and_text();
+        let rows = match self.cmd_ctx().scope.resolve(&specs) {
+            Ok(r) => r,
+            Err(e) => {
+                self.flash = Some(e);
+                return Outcome::Continue;
+            }
+        };
+        let sessions = || -> Vec<Target> { dedupe(rows.iter().filter_map(|r| r.session.clone())) };
+        match line.verb.name {
+            "switch" => Outcome::Run(Request::Switch(rows[0].target.clone())),
+            "yank" => Outcome::Run(Request::CopyPath(
+                rows.iter().map(|r| r.target.clone()).collect(),
+            )),
+            "kill" => {
+                let s = sessions();
+                if s.is_empty() {
+                    self.flash = Some("no session there to kill".to_owned());
+                    return Outcome::Continue;
+                }
+                // The same card as `x`: a kill is asked before it is done.
+                self.overlay = Some(Overlay::Confirm(s));
+                Outcome::Continue
+            }
+            "rename" => match (sessions().into_iter().next(), text.is_empty()) {
+                (Some(target), false) => Outcome::Run(Request::Rename { target, name: text }),
+                (None, _) => {
+                    self.flash = Some("no session there to rename".to_owned());
+                    Outcome::Continue
+                }
+                (_, true) => {
+                    self.flash = Some("rename: the new name, after the target".to_owned());
+                    Outcome::Continue
+                }
+            },
+            _ => Outcome::Continue,
+        }
+    }
+
+    /// The ask each of `targets` answers, while its row is a blocked agent: what a
+    /// send to it checks again right before it goes.
+    fn guards_for(&self, targets: &[Target]) -> Vec<Option<crate::card::Guard>> {
+        targets
+            .iter()
+            .map(|t| {
+                self.entries
+                    .rows
+                    .iter()
+                    .find(|e| e.id == t.id)
+                    .and_then(cmdline::TargetRow::of)
+                    .and_then(|r| r.guard)
+            })
+            .collect()
     }
 
     /// Report how a [`Request`] went: the message shows in the mode line, and a

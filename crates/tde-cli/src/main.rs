@@ -4,6 +4,7 @@
 //! reshaping the CLI. Commands that have no story yet say so and exit non-zero.
 
 mod bookmark;
+mod cmd;
 mod config_init;
 mod context;
 mod conversation;
@@ -137,6 +138,22 @@ enum Command {
     New(new::NewArgs),
     /// Print a feature's worktree directory. `tde shell init` makes it a real `cd`.
     Cd(worktree_new::CdArgs),
+    /// The command line (decision 22): run a `:` line, or type one in this terminal.
+    /// `prefix :` runs `tde cmd --open`, a one-line pane along the bottom of the
+    /// window. Every command is a CLI verb: `:send @x yes` is `tde send @x yes`.
+    Cmd(cmd::CmdArgs),
+    /// Type text then Enter into agents or sessions. Each target that is blocked is
+    /// read again right before its send, and skipped unless it is still blocked on
+    /// the same message, since the same time (the send guard).
+    Send(cmd::SendArgs),
+    /// Kill sessions.
+    Kill(cmd::TargetsArgs),
+    /// Rename a session.
+    Rename(cmd::RenameArgs),
+    /// Switch to a session or agent.
+    Switch(cmd::TargetsArgs),
+    /// Print the directories of sessions or agents (`:yank` copies them).
+    Yank(cmd::TargetsArgs),
 }
 
 #[derive(Debug, Args)]
@@ -576,6 +593,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::New(ref args) => new::run(args, &config_path()?),
         Command::Cd(ref args) => worktree_new::cd(args),
+        Command::Cmd(ref args) => cmd::run(&config_path()?, args),
+        Command::Send(ref a) => cmd::verb(&config_path()?, &cmd::Verb::Send(a)),
+        Command::Kill(ref a) => cmd::verb(&config_path()?, &cmd::Verb::Kill(a)),
+        Command::Rename(ref a) => cmd::verb(&config_path()?, &cmd::Verb::Rename(a)),
+        Command::Switch(ref a) => cmd::verb(&config_path()?, &cmd::Verb::Switch(a)),
+        Command::Yank(ref a) => cmd::verb(&config_path()?, &cmd::Verb::Yank(a)),
         Command::Config(ConfigCommand::Check) => {
             let path = config_path()?;
             Config::load_from(&path)?;
@@ -1040,6 +1063,8 @@ fn export_keys(config_path: &Path, config: &Config) -> Result<(bindfiles::Export
             jump,
             nav_toggle,
             attention,
+            // `prefix :` in Rex and tmux alike (decision 22): not a config key.
+            command: vec![tde_tui::keys::Key::Char(':')],
         },
         yielded,
     ))
