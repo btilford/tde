@@ -1046,7 +1046,9 @@ fn send_to_blocked_agents_carries_the_ask_each_one_answers() {
     assert_eq!(text, "yes please");
     assert_eq!(targets.len(), blocked.len());
     for (e, g) in blocked.iter().zip(&guards) {
-        let g = g.as_ref().expect("a blocked agent is guarded");
+        let Some(crate::card::Expect::Blocked(g)) = g else {
+            panic!("a blocked agent is guarded: {g:?}");
+        };
         assert_eq!(Some(&g.agent), e.agent.as_ref());
         assert_eq!(g.message, e.message);
         assert_eq!(g.since, e.agent_since);
@@ -1079,10 +1081,11 @@ fn the_command_prompt_completes_with_tab_and_walks_its_history() {
         p.cmd_line().map(cmdline::LineEdit::text),
         Some("mode projects")
     );
+    // A line `tde cmd` saved with its `:` comes back without it: the prompt has one.
     p.handle(Key::Up);
     assert_eq!(
         p.cmd_line().map(cmdline::LineEdit::text),
-        Some(":mode agents")
+        Some("mode agents")
     );
     p.handle(Key::Esc);
     assert!(p.cmd_line().is_none(), "Esc closes the line");

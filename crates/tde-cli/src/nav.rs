@@ -376,7 +376,8 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     let nav = Nav::new(lenses, &lens, now)
         .with_keys(keys)
         .with_dense(args.dense)
-        .with_phone(args.full);
+        .with_phone(args.full)
+        .with_cmd_history(crate::cmd::shared_history(args.fake));
     let opts = Options {
         mouse: config.mouse.on(),
         fake: args.fake,

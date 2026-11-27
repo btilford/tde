@@ -1,7 +1,8 @@
 //! Drawing the command line (P4, the COMMAND LINE board): the completion rows over
 //! the input, at most [`max_rows`] of them, then a rule and the input line with what
-//! the keys do at its right. At 60 columns and narrower the keys move to a line of
-//! their own under the input, and the count stays at its right.
+//! the keys do at its right. The input is always one row: where the keys do not
+//! all fit, whole hints are dropped, `↑ history` first, then `tab complete`; the
+//! targets count and `esc cancel` stay.
 //!
 //! The lines are built bottom up from the line typed, so `tde cmd`, the portal and the
 //! nav draw the same thing wherever the line sits: [`lines`] gives them top to
@@ -30,11 +31,13 @@ pub struct Said {
 /// and the input (decision 22: "about 10").
 pub const MAX_HEIGHT: usize = 10;
 
-/// The hints at the right of the input, fullest first.
-const HINTS: [&[(&str, &str)]; 3] = [
+/// The hints at the right of the input, fullest first: each drops a whole hint,
+/// never part of one.
+const HINTS: [&[(&str, &str)]; 4] = [
     &[("tab", "complete"), ("↑", "history"), ("esc", "cancel")],
-    &[("tab", "complete"), ("↑", "history"), ("esc", "")],
-    &[("esc", "")],
+    &[("tab", "complete"), ("esc", "cancel")],
+    &[("esc", "cancel")],
+    &[],
 ];
 
 fn hint_spans(look: &Look, set: &[(&str, &str)]) -> Vec<Span<'static>> {
@@ -140,7 +143,7 @@ fn window(n: usize, max: usize, at: Option<usize>) -> std::ops::Range<usize> {
 }
 
 /// The command line `w` columns wide, top to bottom, and the column of the cursor
-/// on its input line (the last line, or the one before at 60 columns and narrower).
+/// on its input line (the last line).
 /// Empty completion and nothing said give the input line alone.
 pub fn lines(
     edit: &LineEdit,
@@ -150,7 +153,6 @@ pub fn lines(
     w: usize,
     now: i64,
 ) -> (Vec<Vec<Span<'static>>>, usize) {
-    let narrow = w <= 60;
     let rule = || vec![Span::styled("─".repeat(w), look.muted())];
     let inner = w.saturating_sub(1);
     let row = |spans: Vec<Span<'static>>| {
@@ -189,8 +191,8 @@ pub fn lines(
             out.push(row(vec![Span::styled(l.clone(), style)]));
         }
     }
-    // Room for the two rules, the input and (narrow) the hints line.
-    let keep = MAX_HEIGHT - 3 - usize::from(narrow);
+    // Room for the two rules and the input.
+    let keep = MAX_HEIGHT - 3;
     if out.len() > keep {
         out.drain(..out.len() - keep);
     }
@@ -198,36 +200,31 @@ pub fn lines(
         out.insert(0, rule());
         out.push(rule());
     }
-    let mut input = vec![
+    let input = vec![
         Span::styled(":", look.accent().add_modifier(Modifier::BOLD)),
         Span::raw(edit.text().trim_start_matches(':').to_owned()),
     ];
     let cursor = width(&input);
     let count = comp.count.clone().map(|c| Span::styled(c, look.muted()));
-    if narrow {
-        let right: Vec<Span<'static>> = count.into_iter().collect();
-        input = spread(input, right, w);
-        out.push(input);
-        let mut hints = vec![Span::raw("  ")];
-        hints.extend(hint_spans(look, HINTS[1]));
-        out.push(fit(hints, w));
-    } else {
-        let right_of = |set: &[(&str, &str)]| {
-            let mut r: Vec<Span<'static>> = Vec::new();
-            if let Some(c) = &count {
-                r.push(c.clone());
+    let right_of = |set: &[(&str, &str)]| {
+        let mut r: Vec<Span<'static>> = Vec::new();
+        if let Some(c) = &count {
+            r.push(c.clone());
+            if !set.is_empty() {
                 r.push(Span::styled(" · ", look.muted()));
             }
-            r.extend(hint_spans(look, set));
-            r
-        };
-        let right = HINTS
-            .iter()
-            .map(|s| right_of(s))
-            .find(|r| cursor + width(r) + 2 <= w)
-            .unwrap_or_default();
-        out.push(spread(input, right, w));
-    }
+        }
+        r.extend(hint_spans(look, set));
+        r
+    };
+    // The fullest set of whole hints that fits beside what is typed: the count and
+    // `esc cancel` go last, and nothing shows when not even the count fits.
+    let right = HINTS
+        .iter()
+        .map(|s| right_of(s))
+        .find(|r| cursor + width(r) < w)
+        .unwrap_or_default();
+    out.push(spread(input, right, w));
     for l in &mut out {
         let n = width(l);
         if n < w {
@@ -238,8 +235,8 @@ pub fn lines(
 }
 
 /// The lines over the input, for a surface that draws the input itself in its own
-/// mode line (the portal): [`lines`] without its input, its keys line and the rule
-/// under the rows. Empty when there is nothing to show.
+/// mode line (the portal): [`lines`] without its input and the rule under the
+/// rows. Empty when there is nothing to show.
 pub fn above(
     edit: &LineEdit,
     comp: &Completion,
@@ -249,8 +246,7 @@ pub fn above(
     now: i64,
 ) -> Vec<Vec<Span<'static>>> {
     let (mut all, _) = lines(edit, comp, said, look, w, now);
-    let input = 1 + usize::from(w <= 60);
-    all.truncate(all.len().saturating_sub(input));
+    all.pop();
     // The rule under the rows: the surface's own rule stands there.
     all.pop();
     all
@@ -277,14 +273,10 @@ pub fn render(
     let skip = all.len().saturating_sub(h);
     let shown = &all[skip..];
     let top = area.y + u16::try_from(h - shown.len()).unwrap_or(0);
-    let narrow = w <= 60;
-    let mut input_y = area.bottom().saturating_sub(1);
+    let input_y = area.bottom().saturating_sub(1);
     for (i, l) in shown.iter().enumerate() {
         let y = top + u16::try_from(i).unwrap_or(0);
         buf.set_line(area.x, y, &Line::from(l.clone()), area.width);
-    }
-    if narrow && !shown.is_empty() {
-        input_y = input_y.saturating_sub(1);
     }
     let x = area.x + u16::try_from(cursor).unwrap_or(0);
     (x, input_y)
@@ -316,10 +308,11 @@ mod tests {
             message: Some(message.to_owned()),
             since: Some(880),
             guard: Some(crate::card::Guard {
-                agent: id,
+                agent: id.clone(),
                 message: Some(message.to_owned()),
                 since: Some(880),
             }),
+            agent_id: Some(id),
         }
     }
 
@@ -370,18 +363,60 @@ mod tests {
     }
 
     #[test]
-    fn narrow_moves_the_keys_under_the_line_and_shows_three_rows() {
+    fn narrow_keeps_one_input_row_and_drops_whole_hints() {
         let got = draw(":", 50);
-        // A rule, three verbs, `N more`, a rule, the input, the keys.
-        assert_eq!(got.len(), 8, "{got:#?}");
+        // A rule, three verbs, `N more`, a rule, the input: no line of keys under it.
+        assert_eq!(got.len(), 7, "{got:#?}");
         assert!(got[1].contains(":send") && got[1].contains("send text to a target"));
         assert!(got[4].contains("more · tab"));
-        assert_eq!(got[6].trim_end(), ":");
-        assert_eq!(got[7].trim_end(), "  tab complete · ↑ history · esc");
-        let got = draw(":send @agents:blocked", 50);
+        let input = got[6].trim_end();
+        assert!(input.starts_with(':'), "{input}");
         assert!(
-            got.iter().any(|l| l.contains("@agents:blocked")),
-            "{got:#?}"
+            input.ends_with("tab complete · ↑ history · esc cancel"),
+            "{input}"
+        );
+        // With targets counted, `↑ history` goes first, then `tab complete`: the count
+        // and `esc cancel` stay, and no hint is ever cut in half.
+        for (line, w, keys) in [
+            (":send @agents:b", 50, "tab complete · esc cancel"),
+            (
+                ":send @agents:blocked \"yes\"",
+                50,
+                "2 targets · esc cancel",
+            ),
+            (":send @agents:blocked \"yes please\"", 50, "2 targets"),
+        ] {
+            let got = draw(line, w);
+            let input = got.last().expect("the input");
+            assert_eq!(input.chars().count(), w, "{input}");
+            assert!(input.starts_with(line), "one row: {got:#?}");
+            assert!(input.trim_end().ends_with(keys), "{input}");
+            for half in ["esc\n", "esc ·", "↑\n", "tab\n"] {
+                assert!(!format!("{}\n", input.trim_end()).contains(half), "{input}");
+            }
+            assert!(
+                got.iter().all(|l| !l.contains("esc cancel") || l == input),
+                "hints only on the input row: {got:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn render_at_50_columns_puts_the_cursor_on_the_one_input_row() {
+        let look = Look::new(Theme::default(), IconSet::Unicode);
+        let line = ":send @agents:blocked \"yes\"";
+        let e = LineEdit::with(line);
+        let c = complete(line, &ctx());
+        let area = Rect::new(0, 0, 50, 10);
+        let mut buf = Buffer::empty(area);
+        let (x, y) = render(&e, &c, &Said::default(), &look, area, &mut buf, 1000);
+        assert_eq!(y, 9, "the bottom row is the input");
+        assert_eq!(usize::from(x), line.chars().count());
+        let bottom: String = (0..50).map(|i| buf[(i, 9)].symbol().to_owned()).collect();
+        assert!(bottom.starts_with(line), "{bottom}");
+        assert!(
+            bottom.trim_end().ends_with("2 targets · esc cancel"),
+            "{bottom}"
         );
     }
 

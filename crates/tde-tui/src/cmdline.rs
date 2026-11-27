@@ -8,11 +8,12 @@
 //! - `↑` and `↓` walk the history, kept in tde's state directory ([`History`]).
 //! - Completion shows at most [`max_rows`] rows: 6, or 3 in a narrow window.
 //!
-//! `:send` sends to each target in turn, and right before each send it reads the
-//! agent again: a target that was blocked when the line was typed is sent to only
-//! while it is still blocked on the same message, since the same time
-//! ([`crate::card::verdict`], the check the cards make). One that moved on is
-//! skipped and named in the result; nothing is sent to it.
+//! `:send` sends to each target in turn, and right before each send it reads every
+//! agent target again ([`crate::card::Expect`], the check the cards make): one that
+//! was blocked when the line was typed is sent to only while it is still blocked on
+//! the same message, since the same time; one that was not is sent to only while it
+//! is still not blocked. One that changed is skipped and named in the result;
+//! nothing is sent to it.
 
 use std::collections::HashSet;
 use std::io;
@@ -22,7 +23,7 @@ use tde_core::cmdline::{self as table, GROUP_SPECS};
 pub use tde_core::cmdline::{Arg, Line, ParseError, Surface, TargetSpec, VERBS, Verb, parse};
 use tde_core::{Grouping, ItemId, MuxActions, Sort, State, Target};
 
-use crate::card::{BlockedOn, Guard, Verdict, verdict};
+use crate::card::{BlockedOn, Expect, Guard, Verdict};
 use crate::entry::{Entry, RowKind};
 use crate::keys::Key;
 
@@ -58,6 +59,8 @@ pub struct TargetRow {
     /// The ask a send to it answers, while it is blocked: checked again right before
     /// the send.
     pub guard: Option<Guard>,
+    /// Its agent, if it runs one tde knows of: read again right before a send.
+    pub agent_id: Option<ItemId>,
 }
 
 impl TargetRow {
@@ -92,6 +95,7 @@ impl TargetRow {
             message: e.message.clone(),
             since: e.agent_since.or(e.changed_at),
             guard,
+            agent_id: e.agent.clone(),
         })
     }
 
@@ -110,6 +114,7 @@ impl TargetRow {
             message: None,
             since: None,
             guard: None,
+            agent_id: None,
         }
     }
 
@@ -121,6 +126,16 @@ impl TargetRow {
     /// Whether it runs an agent.
     pub const fn agent(&self) -> bool {
         self.program.is_some()
+    }
+
+    /// What a send to it expects of its agent, checked again right before the send:
+    /// still blocked on the same ask, or still not blocked. `None` for a row that
+    /// runs no agent: it is sent to as typed.
+    pub fn expect(&self) -> Option<Expect> {
+        self.guard
+            .clone()
+            .map(Expect::Blocked)
+            .or_else(|| self.agent_id.clone().map(Expect::Free))
     }
 }
 
@@ -261,25 +276,26 @@ fn skip_reason(v: &Verdict) -> String {
         Verdict::Gone => "it is no longer blocked".to_owned(),
         Verdict::Failed(e) => e.clone(),
         Verdict::Late => "it did not read in time".to_owned(),
+        Verdict::Asking(_) => "it is asking something now".to_owned(),
     }
 }
 
-/// Send `text` then Enter to each target, in order. Right before each send, a row
-/// that was blocked is read again through `read`: it is sent to only while it is
-/// still blocked on the same message, since the same time. A row that fails the
-/// check is skipped, and nothing is sent to it. Without `read`, a guarded target
-/// is never sent to.
+/// Send `text` then Enter to each target, in order. Right before each send, every
+/// agent target is read again through `read`: one that was blocked is sent to only
+/// while it is still blocked on the same message, since the same time, and one that
+/// was not only while it is still not blocked. A row that fails the check is
+/// skipped, and nothing is sent to it. Without `read`, no agent target is sent to.
 pub fn send_each<'a>(
-    rows: impl IntoIterator<Item = (&'a Target, Option<&'a Guard>)>,
+    rows: impl IntoIterator<Item = (&'a Target, Option<Expect>)>,
     text: &str,
     read: Option<&BlockedOn>,
     mux: &mut dyn MuxActions,
 ) -> Sent {
     let mut out = Sent::default();
-    for (target, guard) in rows {
-        if let Some(g) = guard {
+    for (target, expect) in rows {
+        if let Some(x) = expect {
             let v = match read {
-                Some(read) => verdict(g, read(&g.agent)),
+                Some(read) => x.verdict(read(x.agent())),
                 None => Verdict::Failed("its state cannot be read again".to_owned()),
             };
             if v != Verdict::Same {
@@ -295,7 +311,7 @@ pub fn send_each<'a>(
     out
 }
 
-/// [`send_each`] over target rows, each with its own guard.
+/// [`send_each`] over target rows, each with what it expects of its agent.
 pub fn send_rows(
     rows: &[TargetRow],
     text: &str,
@@ -303,7 +319,7 @@ pub fn send_rows(
     mux: &mut dyn MuxActions,
 ) -> Sent {
     send_each(
-        rows.iter().map(|r| (&r.target, r.guard.as_ref())),
+        rows.iter().map(|r| (&r.target, r.expect())),
         text,
         read,
         mux,
@@ -351,15 +367,19 @@ impl History {
 
     /// Add `line` as the newest and save: what another surface added since this one
     /// read the file is kept, the same line twice in a row is kept once, and only the
-    /// newest [`HISTORY_CAP`] stay.
+    /// newest [`HISTORY_CAP`] stay. A line is kept with its `:`, typed or not (the
+    /// portal's and the nav's `:` opens the line, so it is never in their text): every
+    /// surface reads the same line back.
     ///
     /// # Errors
     /// The file could not be written. The line is in this history either way.
     pub fn push(&mut self, line: &str) -> io::Result<()> {
-        let line = line.trim();
-        if line.is_empty() || line.contains('\n') {
+        let body = line.trim().trim_start_matches(':').trim_start();
+        if body.is_empty() || body.contains('\n') {
             return Ok(());
         }
+        let line = format!(":{body}");
+        let line = line.as_str();
         if let Some(p) = &self.path {
             self.lines = Self::load(p).lines;
         }
@@ -531,6 +551,15 @@ fn header(verb: &Verb, specs: &[TargetSpec], surface: Surface) -> String {
     format!("{spec} · {what}")
 }
 
+/// Where the last word of `text` starts: just past its last whitespace, which may be
+/// more than one byte (a no-break space is two, an ideographic space three).
+fn after_last_space(text: &str) -> Option<usize> {
+    text.char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map(|(i, c)| i + c.len_utf8())
+}
+
 /// What to show over `text`, the line typed (with or without its `:`).
 pub fn complete(text: &str, ctx: &Ctx) -> Completion {
     let lead = text.len() - text.trim_start().len();
@@ -574,7 +603,7 @@ pub fn complete(text: &str, ctx: &Ctx) -> Completion {
         }
     };
     // The word under the cursor: after the last space, unless the line ends in one.
-    let word_from = text.rfind(char::is_whitespace).map_or(at, |i| i + 1);
+    let word_from = after_last_space(text).unwrap_or(at);
     let word = &text[word_from..];
     let pick = |words: Vec<(String, String)>| -> Vec<Cand> {
         words
@@ -729,8 +758,8 @@ impl LineEdit {
             Key::Enter => return Edit::Submit(self.text.trim().to_owned()),
             Key::Tab => self.tab(ctx, true),
             Key::BackTab => self.tab(ctx, false),
-            Key::Up | Key::Ctrl('p') => self.walk(history, true),
-            Key::Down | Key::Ctrl('n') => self.walk(history, false),
+            Key::Up | Key::Ctrl('p') => self.walk(history, true, ctx.surface),
+            Key::Down | Key::Ctrl('n') => self.walk(history, false, ctx.surface),
             Key::Backspace => {
                 self.text.pop();
                 self.typed();
@@ -741,7 +770,7 @@ impl LineEdit {
             }
             Key::Ctrl('w') => {
                 let t = self.text.trim_end();
-                let cut = t.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+                let cut = after_last_space(t).unwrap_or(0);
                 self.text.truncate(cut);
                 self.typed();
             }
@@ -796,7 +825,9 @@ impl LineEdit {
 
     /// `↑` (older) and `↓` (newer) through the history; past the newest is the line
     /// that was being typed.
-    fn walk(&mut self, history: &History, older: bool) {
+    /// A line comes back as `surface` types it: the portal's and the nav's prompt
+    /// opened with `:` already, so the line's own `:` is left off there.
+    fn walk(&mut self, history: &History, older: bool, surface: Surface) {
         let lines = history.lines();
         if lines.is_empty() {
             return;
@@ -814,7 +845,13 @@ impl LineEdit {
         self.back = next;
         self.pick = None;
         self.text = match next {
-            Some(i) => lines[lines.len() - 1 - i].clone(),
+            Some(i) => {
+                let line = lines[lines.len() - 1 - i].as_str();
+                match surface {
+                    Surface::Cmd => line.to_owned(),
+                    _ => line.trim_start_matches(':').to_owned(),
+                }
+            }
             None => std::mem::take(&mut self.draft),
         };
     }

@@ -142,9 +142,9 @@ enum Command {
     /// `prefix :` runs `tde cmd --open`, a one-line pane along the bottom of the
     /// window. Every command is a CLI verb: `:send @x yes` is `tde send @x yes`.
     Cmd(cmd::CmdArgs),
-    /// Type text then Enter into agents or sessions. Each target that is blocked is
-    /// read again right before its send, and skipped unless it is still blocked on
-    /// the same message, since the same time (the send guard).
+    /// Type text then Enter into agents or sessions. Each agent target is read again
+    /// right before its send, and skipped unless it is as it was: still blocked on
+    /// the same message since the same time, or still not blocked (the send guard).
     Send(cmd::SendArgs),
     /// Kill sessions.
     Kill(cmd::TargetsArgs),
@@ -842,7 +842,8 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         .with_exporter(exporter, export_dir)
         .with_keymap(keymap)
         .with_multi(args.multi)
-        .with_mux_keys(mux.keys());
+        .with_mux_keys(mux.keys())
+        .with_cmd_history(cmd::shared_history(args.fake));
     // History reads days in the local zone; the demo data in UTC, so the pictures
     // are the same on every machine.
     let portal = if args.fake {

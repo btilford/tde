@@ -216,7 +216,7 @@ fn carry_out(
                 targets
                     .iter()
                     .enumerate()
-                    .map(|(i, t)| (t, guards.get(i).and_then(Option::as_ref))),
+                    .map(|(i, t)| (t, guards.get(i).cloned().flatten())),
                 text,
                 read,
                 mux,
@@ -1329,7 +1329,11 @@ mod tests {
         let req = Request::Send {
             targets: vec![t("a"), t("b"), t("c")],
             text: "yes".to_owned(),
-            guards: vec![Some(guard("agent:a")), Some(guard("agent:b")), None],
+            guards: vec![
+                Some(crate::card::Expect::Blocked(guard("agent:a"))),
+                Some(crate::card::Expect::Blocked(guard("agent:b"))),
+                None,
+            ],
         };
         let read: crate::card::BlockedOn = std::sync::Arc::new(|a: &tde_core::ItemId| {
             Ok((a.as_str() == "agent:a").then(|| crate::card::Blocked {

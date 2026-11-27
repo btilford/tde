@@ -8,9 +8,10 @@
 //! pane of its own. `Esc` closes it, and the pane goes with it.
 //!
 //! Targets are the pane that had focus (`@pane`, the default), or `@agents:blocked`,
-//! `@agents`, `@sessions`, `@sessions:<name>`, `@<name>`. `:send` reads each target
-//! that was blocked again right before its send, and sends only while it is still
-//! blocked on the same message, since the same time (the cards' send guard).
+//! `@agents`, `@sessions`, `@sessions:<name>`, `@<name>`. `:send` reads each agent
+//! target again right before its send, and sends only while it is as it was when
+//! the line was typed: still blocked on the same message since the same time, or
+//! still not blocked (the cards' send guard).
 //!
 //! `:tmux <cmd>` runs `tmux` with the words as argv, never through a shell.
 
@@ -588,7 +589,7 @@ pub fn run(config_path: &Path, args: &CmdArgs) -> Result<ExitCode> {
     let history = if args.fake {
         History::in_memory(&[":lens status", ":send @api-refactor \"go on\""])
     } else {
-        History::load(&tde_store::state_dir()?.join(cmdline::HISTORY_FILE))
+        shared_history(false)
     };
     let mut cmd = CmdLine::new(ctx, history);
     // The pane `--open` made grows and shrinks with the line; any other terminal is
@@ -646,4 +647,17 @@ fn open(args: &CmdArgs, config_path: &Path) -> Result<ExitCode> {
     // `remain-on-exit`.
     tmux.run(&["set-option", "-p", "-t", &id, "remain-on-exit", "off"])?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// The command line's history: `cmd-history` in tde's state directory, the one file
+/// the portal's `:`, the nav's `:` and `tde cmd` all read and add to. With `fake` it
+/// is kept in memory and never saved. A state directory that cannot be found is an
+/// empty history, never an error that stops the surface.
+pub(crate) fn shared_history(fake: bool) -> History {
+    if fake {
+        return History::in_memory(&[]);
+    }
+    tde_store::state_dir()
+        .map(|d| History::load(&d.join(cmdline::HISTORY_FILE)))
+        .unwrap_or_default()
 }

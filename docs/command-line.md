@@ -141,8 +141,10 @@ names them, with a line that says what `⏎` does:
 :send @agents:blocked "yes"                2 targets · tab complete · ↑ history · esc cancel
 ```
 
-Completion shows at most 6 rows above the line, and 3 at 60 columns and narrower,
-where the keys move to a line of their own under the input:
+Completion shows at most 6 rows above the line, and 3 at 60 columns and narrower.
+The input is always one row: where the keys do not all fit beside what is typed,
+whole hints are dropped, `↑ history` first, then `tab complete`. The targets count
+and `esc cancel` stay as long as there is room for them:
 
 ![the command line at 50 columns](screenshots/cmd-complete-50.png)
 
@@ -151,16 +153,23 @@ where the keys move to a line of their own under the input:
 Each line that reads is kept, run or not, so `↑` brings a mistyped one back to fix.
 The history is one file, `cmd-history` in tde's state directory
 (`$TDE_STATE_DIR`, else `$XDG_STATE_HOME/tde`, else `~/.local/state/tde`), shared by
-the portal, the nav and `tde cmd`. It keeps the newest 500 lines; a line typed twice
-in a row is kept once, and what another surface added meanwhile is kept.
+the portal, the nav and `tde cmd`: a line run in one is offered by `↑` in the others.
+Each line is kept with its `:`, and the portal's and the nav's `:` show it without
+one, since their prompt opens with it. It keeps the newest 500 lines; a line typed
+twice in a row is kept once, and what another surface added meanwhile is kept. Under
+`--fake` the history is kept in memory and never saved.
 
 ## The send guard
 
 `:send` types the text, then Enter, into each target in turn. Right before each send,
-a target that was blocked when the line was typed is read again from the status log
-(never a cached snapshot). It is sent to only while it is still blocked on the same
-message, since the same time: the check the portal's and the nav's cards make
-before an answer, from the same code.
+every agent target is read again from the status log (never a cached snapshot), and
+it is sent to only while it is as it was when the line was typed:
+
+- one that was blocked must still be blocked on the same message, since the same
+  time: the check the portal's and the nav's cards make before an answer, from the
+  same code;
+- one that was not blocked (working, idle) must still not be blocked, so a line
+  typed to a working agent never answers a permission prompt that came up since.
 
 A target that fails the check is skipped, nothing is sent to it, and the result line
 names it and why:
@@ -175,7 +184,8 @@ sent to site-deploy, api-refactor · skipped web: it is asking something else no
 | --- | --- |
 | `it is asking something else now` | it is blocked on another message, or on the same text asked again later |
 | `it is no longer blocked` | it went back to work, finished, or is gone |
-| `its state cannot be read again` | the status log does not read: nothing guarded is sent |
+| `it is asking something now` | it was not blocked when the line was typed, and is now |
+| `its state cannot be read again` | the status log does not read: nothing is sent to an agent |
 
-A target that was not blocked (a shell, a working agent) is sent to as typed. The
-exit code of `tde cmd LINE` and `tde send` is 1 when any target was skipped or failed.
+A target that runs no agent (a shell pane) has no state to read, and is sent to as
+typed. The exit code of `tde cmd LINE` and `tde send` is 1 when any target was skipped or failed.

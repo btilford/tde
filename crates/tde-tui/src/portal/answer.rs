@@ -623,7 +623,7 @@ impl Portal {
             Verdict::Gone => {
                 self.card.fresh.insert(guard.agent.clone(), None);
             }
-            Verdict::Failed(_) | Verdict::Late => {}
+            Verdict::Failed(_) | Verdict::Late | Verdict::Asking(_) => {}
         }
         self.card.answers.disarm();
         self.flash = verdict.refusal(&who);

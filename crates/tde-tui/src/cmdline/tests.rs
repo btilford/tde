@@ -23,10 +23,11 @@ fn agent(name: &str, state: State, message: &str, since: i64) -> TargetRow {
         message: Some(message.to_owned()),
         since: Some(since),
         guard: (state == State::Blocked).then(|| Guard {
-            agent: id,
+            agent: id.clone(),
             message: Some(message.to_owned()),
             since: Some(since),
         }),
+        agent_id: Some(id),
     }
 }
 
@@ -34,6 +35,7 @@ fn shell(name: &str) -> TargetRow {
     let mut r = agent(name, State::Idle, "", 0);
     r.program = None;
     r.message = None;
+    r.agent_id = None;
     r
 }
 
@@ -63,7 +65,7 @@ fn the_send_guard_sends_only_to_targets_still_blocked_on_the_same_ask() {
         agent("site", State::Blocked, "clarify: Which ADR?", 100),
         // The same text asked again: a new ask, since a new time.
         agent("docs", State::Blocked, "approval: Bash", 100),
-        // Not blocked when the line was typed: no guard, sent as typed.
+        // Runs no agent: nothing to read again, sent as typed.
         shell("notes"),
     ];
     let read = reader(vec![
@@ -95,6 +97,33 @@ fn the_send_guard_sends_only_to_targets_still_blocked_on_the_same_ask() {
         sent.line(),
         "sent to api, notes · skipped web: it is no longer blocked · skipped site: it is \
          asking something else now · skipped docs: it is asking something else now"
+    );
+}
+
+#[test]
+fn a_target_that_was_working_and_is_blocked_at_send_is_skipped_and_named() {
+    let rows = vec![
+        // Working when the line was typed, blocked on a permission prompt now.
+        agent("web", State::Working, "editing", 100),
+        // Working then, and still not blocked: sent to.
+        agent("api", State::Working, "editing", 100),
+    ];
+    let read = reader(vec![
+        ("web", blocked("approval: Bash: rm -rf dist/", 140)),
+        ("api", Ok(None)),
+    ]);
+    let mut mux = RecordingMux::default();
+    let sent = send_rows(&rows, "yes", Some(&read), &mut mux);
+    assert_eq!(mux.calls, ["send api yes"]);
+    assert_eq!(
+        sent.line(),
+        "sent to api · skipped web: it is asking something now"
+    );
+    // A working agent whose state cannot be read again is not sent to either.
+    let sent = send_rows(&rows[..1], "yes", None, &mut mux);
+    assert_eq!(
+        sent.line(),
+        "nothing sent · skipped web: its state cannot be read again"
     );
 }
 
@@ -324,6 +353,37 @@ fn tab_completes_and_cycles_and_history_walks_back() {
         LineEdit::with(" :keys ").key(Key::Enter, &h, &c),
         Edit::Submit(":keys".to_owned())
     );
+}
+
+#[test]
+fn a_multi_byte_space_never_splits_a_char() {
+    let c = ctx();
+    let h = History::in_memory(&[]);
+    // A no-break space (two bytes, Option+Space on macOS) and an ideographic space
+    // (three bytes) are whitespace too: the word after one starts past all of it.
+    for sp in ['\u{a0}', '\u{3000}'] {
+        for typed in [
+            format!(":lens{sp}s"),
+            format!(":send{sp}@agents:b"),
+            format!(":send @api{sp}"),
+            format!(":send{sp}"),
+        ] {
+            let done = complete(&typed, &c);
+            assert!(typed.is_char_boundary(done.from), "{typed:?}");
+            let mut e = LineEdit::with(&typed);
+            e.key(Key::Tab, &h, &c);
+            e.key(Key::Tab, &h, &c);
+            let mut e = LineEdit::with(&typed);
+            e.key(Key::Ctrl('w'), &h, &c);
+            assert!(typed.starts_with(e.text()), "{typed:?} -> {:?}", e.text());
+        }
+        let mut e = LineEdit::with(&format!(":lens{sp}s"));
+        e.key(Key::Tab, &h, &c);
+        assert_eq!(e.text(), format!(":lens{sp}status "));
+        let mut e = LineEdit::with(&format!(":send @api{sp}yes"));
+        e.key(Key::Ctrl('w'), &h, &c);
+        assert_eq!(e.text(), format!(":send @api{sp}"));
+    }
 }
 
 #[test]

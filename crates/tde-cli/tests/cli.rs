@@ -5758,6 +5758,67 @@ fn nav_cmd(dir: &std::path::Path, args: &str) -> String {
     )
 }
 
+/// A line run on the nav's `:` lands in `cmd-history` under the state directory,
+/// and the portal's `:` offers it on `↑`: one history for every surface. Both run
+/// live (not `--fake`, whose history is never saved) in a scratch home.
+#[cfg(unix)]
+#[test]
+fn a_line_run_in_the_nav_is_offered_by_the_portal() {
+    let dir = scratch("cmd-history-shared");
+    let home = dir.display();
+    let live = |verb: &str, args: &str| {
+        format!(
+            "env -u REX_SESSION -u REX_BLOCK -u REX_SERVER -u REX_CLIENT -u ZELLIJ \
+             -u ZELLIJ_SESSION_NAME HOME={home} XDG_CONFIG_HOME={home}/config \
+             TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml {} {verb} {args}; \
+             echo CLOSED; sleep 30",
+            env!("CARGO_BIN_EXE_tde")
+        )
+    };
+    let history = dir.join("state").join("cmd-history");
+    let Some(t) = PrivateTmux::start_sized("hist-nav", &live("nav", ""), 60) else {
+        return;
+    };
+    t.wait_for("%0", "? keys");
+    t.tmux(&["send-keys", "-t", "%0", ":"]);
+    t.tmux(&["send-keys", "-t", "%0", "-l", "lens status"]);
+    t.wait_for("%0", ":lens status");
+    t.tmux(&["send-keys", "-t", "%0", "Enter"]);
+    t.wait_for("%0", "lens status");
+    let saved = (0..50)
+        .find_map(|_| {
+            let text = std::fs::read_to_string(&history).ok();
+            if text.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            text
+        })
+        .expect("the nav saved its line");
+    // Kept with its `:`, though the nav's prompt opened with it.
+    assert_eq!(saved, ":lens status\n");
+    t.tmux(&["send-keys", "-t", "%0", "q"]);
+    t.wait_for("%0", "CLOSED");
+    drop(t);
+
+    let Some(t) = PrivateTmux::start_sized("hist-portal", &live("portal", "--start normal"), 130)
+    else {
+        return;
+    };
+    t.wait_for("%0", "NORMAL");
+    t.tmux(&["send-keys", "-t", "%0", ":"]);
+    t.wait_for("%0", "esc cancel");
+    t.tmux(&["send-keys", "-t", "%0", "Up"]);
+    // The prompt's own `:`, then the line without its `:`.
+    let screen = t.wait_for("%0", "lens status");
+    let prompt = screen
+        .lines()
+        .find(|l| l.contains("esc cancel"))
+        .expect("the prompt row");
+    assert!(prompt.contains(":  lens status"), "{screen}");
+    assert!(!prompt.contains("::"), "{screen}");
+    t.tmux(&["send-keys", "-t", "%0", "Escape"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn nav_fake_starts_full_and_z_switches_to_condensed_and_back() {

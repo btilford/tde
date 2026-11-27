@@ -682,6 +682,9 @@ pub enum Verdict {
     Failed(String),
     /// The read did not come back in time.
     Late,
+    /// Blocked now, when it was not as the line was typed: a send would answer an
+    /// ask nobody saw.
+    Asking(Blocked),
 }
 
 impl Verdict {
@@ -694,6 +697,7 @@ impl Verdict {
             Self::Gone => Some(format!("nothing sent · {who} is no longer blocked")),
             Self::Failed(e) => Some(format!("nothing sent · {e}")),
             Self::Late => Some(format!("nothing sent · {who} did not read in time")),
+            Self::Asking(_) => Some(format!("nothing sent · {who} is asking something now")),
         }
     }
 }
@@ -707,6 +711,38 @@ pub fn verdict(guard: &Guard, read: Read) -> Verdict {
         Ok(Some(b)) => Verdict::Moved(b),
         Ok(None) => Verdict::Gone,
         Err(e) => Verdict::Failed(e),
+    }
+}
+
+/// What a send to an agent expects of it, as it was when the line was typed: read
+/// again right before the send, and sent to only while it still holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Expect {
+    /// Blocked on this ask: the send answers it.
+    Blocked(Guard),
+    /// Not blocked: the send is a line typed to it, and must not answer an ask that
+    /// came up since.
+    Free(ItemId),
+}
+
+impl Expect {
+    /// The agent it is about.
+    pub const fn agent(&self) -> &ItemId {
+        match self {
+            Self::Blocked(g) => &g.agent,
+            Self::Free(a) => a,
+        }
+    }
+
+    /// What a fresh read says of it: [`Verdict::Same`] only while the agent is as it
+    /// was. A blocked one goes through [`verdict`]; a free one must still be free.
+    pub fn verdict(&self, read: Read) -> Verdict {
+        match (self, read) {
+            (Self::Blocked(g), read) => verdict(g, read),
+            (Self::Free(_), Ok(None)) => Verdict::Same,
+            (Self::Free(_), Ok(Some(b))) => Verdict::Asking(b),
+            (Self::Free(_), Err(e)) => Verdict::Failed(e),
+        }
     }
 }
 

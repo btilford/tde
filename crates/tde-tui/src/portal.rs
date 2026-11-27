@@ -67,17 +67,18 @@ pub enum Request {
     Edit(Target),
     /// Copy these paths, one per line.
     CopyPath(Vec<Target>),
-    /// Send text to these agents. Each one blocked when the line was typed is read
-    /// again right before its send, and skipped unless it is still blocked on the
-    /// same ask (the send guard, [`crate::cmdline::send_each`]).
+    /// Send text to these agents. Each agent target is read again right before its
+    /// send, and skipped unless it is as it was when the line was typed: still
+    /// blocked on the same ask, or still not blocked (the send guard,
+    /// [`crate::cmdline::send_each`]).
     Send {
         /// The agents' rows.
         targets: Vec<Target>,
         /// What to type.
         text: String,
-        /// The ask each target answers, in the same order: `None` for one that was
-        /// not blocked.
-        guards: Vec<Option<crate::card::Guard>>,
+        /// What each target's send expects of its agent, in the same order: `None`
+        /// for one that runs no agent.
+        guards: Vec<Option<crate::card::Expect>>,
     },
     /// Run a multiplexer key chosen in the `?` menu.
     MuxKey(MuxKey),
@@ -2026,7 +2027,7 @@ impl Portal {
             }
         };
         Outcome::Run(Request::Send {
-            guards: rows.iter().map(|r| r.guard.clone()).collect(),
+            guards: rows.iter().map(cmdline::TargetRow::expect).collect(),
             targets: rows.into_iter().map(|r| r.target).collect(),
             text,
         })
@@ -2073,9 +2074,9 @@ impl Portal {
         }
     }
 
-    /// The ask each of `targets` answers, while its row is a blocked agent: what a
-    /// send to it checks again right before it goes.
-    fn guards_for(&self, targets: &[Target]) -> Vec<Option<crate::card::Guard>> {
+    /// What a send to each of `targets` expects of its agent, while its row is one:
+    /// checked again right before the send goes.
+    fn guards_for(&self, targets: &[Target]) -> Vec<Option<crate::card::Expect>> {
         targets
             .iter()
             .map(|t| {
@@ -2084,7 +2085,7 @@ impl Portal {
                     .iter()
                     .find(|e| e.id == t.id)
                     .and_then(cmdline::TargetRow::of)
-                    .and_then(|r| r.guard)
+                    .and_then(|r| r.expect())
             })
             .collect()
     }
