@@ -588,6 +588,7 @@ impl TmuxParse {
                         continue;
                     }
                     for (p, single) in paths {
+                        let written = p.clone();
                         let p = if format {
                             // The one format tde expands: the sourcing file's directory,
                             // which tmux and tde agree on.
@@ -601,6 +602,19 @@ impl TmuxParse {
                         } else {
                             p
                         };
+                        // Any other format is one tde cannot expand, quoted or not: a
+                        // single-quoted path skips the check in `resolve_source`.
+                        if format && p.contains("#{") {
+                            self.out.skipped.push((
+                                file.map(str::to_owned),
+                                line,
+                                format!(
+                                    "{}: not followed, tde cannot resolve {written}",
+                                    raw.trim()
+                                ),
+                            ));
+                            continue;
+                        }
                         let at = SourceLine {
                             file,
                             line,

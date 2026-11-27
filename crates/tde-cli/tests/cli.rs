@@ -1015,6 +1015,34 @@ fn keys_check_resolves_current_file_for_a_bare_rc_name() {
     assert!(out.contains("1 collision\n"), "{out}");
 }
 
+/// Review 3 of !48: a single-quoted `-F` path with a format tde cannot expand is
+/// listed as not checked, with `-q` or without, never read as a file name.
+#[test]
+fn keys_check_lists_an_unexpanded_single_quoted_format_as_not_checked() {
+    let dir = scratch("keys-check-source-format-quoted");
+    let rc = dir.join("tmux.conf");
+    for quiet in ["", "-q "] {
+        fs::write(
+            &rc,
+            format!(
+                "# fixture, not anyone's real config\n\
+                 unbind \"'\"\n\
+                 source-file -F {quiet}'#{{d:current_file}}/#{{host}}.conf'\n"
+            ),
+        )
+        .expect("write");
+        let o = keys_check_rc(&dir, &rc);
+        let out = stdout(&o);
+        assert!(o.status.success(), "{quiet}: {out}{}", stderr(&o));
+        assert!(
+            out.lines().any(|l| l.contains("not checked")
+                && l.contains("tmux.conf:3)")
+                && l.contains("tde cannot resolve #{d:current_file}/#{host}.conf")),
+            "{quiet}: {out}"
+        );
+    }
+}
+
 /// A file that sources itself, or one that sources it back, is read once.
 #[test]
 fn keys_check_stops_at_a_source_file_cycle() {
