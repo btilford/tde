@@ -162,7 +162,7 @@ fn opens_in_search_with_a_slash_prompt_and_a_mode_aware_line() {
 
 #[test]
 fn slim_rows_are_one_line_with_word_host_and_age() {
-    // Main board: `▌? λ api-refactor cl    blocked  homelab   2m`.
+    // Main board: `▌? λ api-refactor cl    blocked  host-b   2m`.
     let mut p = personal();
     p.preview = true;
     type_str(&mut p, "api");
@@ -305,13 +305,12 @@ fn hosts_down_board_shows_a_banner_and_dim_cached_rows() {
     let cell = cell_at(&buf, &s, y, "api-ios-build");
     assert_eq!(
         cell.fg,
-        TuiColor::Reset,
-        "the default foreground, not ANSI 7"
+        TuiColor::Indexed(247),
+        "text.muted's grey, not ANSI 7"
     );
-    assert!(cell.modifier.contains(Modifier::DIM), "dim");
-    let (y, _) = line_with(&s, "dotfiles");
+    let (y, _) = line_with(&s, "infra");
     assert_ne!(
-        cell_at(&buf, &s, y, "dotfiles").fg,
+        cell_at(&buf, &s, y, "infra").fg,
         TuiColor::Gray,
         "local stays normal"
     );
@@ -640,12 +639,12 @@ fn the_cursor_row_lifts_dim_text_to_the_full_foreground() {
     let (y, _) = line_with(&s, "▌");
     let cell = cell_at(&buf, &s, y, "cl ");
     assert!(!cell.modifier.contains(Modifier::DIM), "{cell:?}");
-    // Off the cursor row the same kind of text is dim.
+    assert_ne!(cell.fg, TuiColor::Indexed(247), "{cell:?}");
+    // Off the cursor row the same kind of text is muted.
     let (y, _) = line_with(&s, "api-ios-build");
-    assert!(
-        cell_at(&buf, &s, y, "api-ios-build")
-            .modifier
-            .contains(Modifier::DIM)
+    assert_eq!(
+        cell_at(&buf, &s, y, "api-ios-build").fg,
+        TuiColor::Indexed(247)
     );
 }
 
@@ -1390,7 +1389,7 @@ fn the_preview_hidden_note_is_muted_not_an_alert() {
     let (y, _) = line_with(&s, "preview hidden");
     let c = cell_at(&buf, &s, y, "preview hidden");
     assert_ne!(c.fg, TuiColor::Magenta);
-    assert!(c.modifier.contains(Modifier::DIM));
+    assert_eq!(c.fg, TuiColor::Indexed(247), "text.muted");
     // Any other key's note is news again.
     p.handle(Key::Char('x'));
     assert!(!p.flash_quiet());
@@ -1530,7 +1529,7 @@ fn a_stalled_row_shows_the_age_of_the_stalled_agent_not_the_sessions() {
     let mut p = card_portal();
     to_stalled(&mut p);
     let screen = draw(&mut p, 120, 40);
-    let (_, row) = line_with(&screen, "clipborg +1");
+    let (_, row) = line_with(&screen, "cli +1");
     assert!(row.contains("stalled") && row.contains("25m"), "{row}");
     assert!(!row.contains(" 1m"), "not the working agent's age: {row}");
 }
@@ -1552,7 +1551,7 @@ fn a_stalled_agent_has_a_one_line_card_at_every_width_and_the_preview_is_its_own
         assert!(screen.contains("pi · no output 25m"), "{w}:\n{screen}");
         assert!(screen.contains("⏎"), "{w}:\n{screen}");
         // Not an unrelated pane's screen.
-        assert!(!screen.contains("~/src/dotfiles"), "{w}:\n{screen}");
+        assert!(!screen.contains("~/src/infra"), "{w}:\n{screen}");
     }
     let mut p = card_portal();
     to_stalled(&mut p);
@@ -1661,4 +1660,71 @@ fn the_mode_line_says_how_to_jump_while_a_marked_row_shows() {
     let screen = draw(&mut p, 180, 40);
     let (_, foot) = line_with(&screen, "NORMAL");
     assert!(!foot.contains("jump"), "{foot}");
+}
+
+/// The sample portal in Projects mode, the cursor on `reviews` by search, with the
+/// sample's startup commands.
+fn on_reviews() -> Portal {
+    let mut p = previewing(tde_core::PreviewConfig::default())
+        .with_startups(tde_adapters::fake::sample_startups())
+        .with_mode(crate::Mode::Projects);
+    type_str(&mut p, "reviews");
+    p
+}
+
+#[test]
+fn a_project_preview_shows_its_startup_command_and_who_shares_its_directory() {
+    let mut p = on_reviews();
+    let screen = draw_until_wh(&mut p, "A sample project", 120, 32).join("\n");
+    assert!(screen.contains("PROJECT · reviews"), "{screen}");
+    assert!(screen.contains("/path/to/src/notes"), "{screen}");
+    assert!(screen.contains("runs gh dash"), "{screen}");
+    assert!(screen.contains("also: notes"), "{screen}");
+}
+
+#[test]
+fn at_80_columns_the_project_preview_keeps_its_path_in_the_header() {
+    let mut p = on_reviews();
+    let s = draw_until_wh(&mut p, "A sample project", 80, 24);
+    let (_, head) = line_with(&s, "PROJECT · reviews");
+    assert!(head.contains("/path/to/src/notes"), "{head}");
+    line_with(&s, "runs gh dash · also: notes");
+}
+
+#[test]
+fn a_project_alone_on_its_directory_names_no_one_else() {
+    let mut p = previewing(tde_core::PreviewConfig::default())
+        .with_startups(tde_adapters::fake::sample_startups())
+        .with_mode(crate::Mode::Projects);
+    type_str(&mut p, "infra");
+    let screen = draw_until_wh(&mut p, "A sample project", 120, 32).join("\n");
+    assert!(screen.contains("PROJECT · infra"), "{screen}");
+    assert!(
+        !screen.contains("also:") && !screen.contains("runs "),
+        "{screen}"
+    );
+}
+
+#[test]
+fn a_host_still_loading_keeps_its_line_when_the_list_fills_the_room() {
+    let mut p = personal();
+    p.preview = true;
+    p.handle(Key::Esc);
+    p.handle(Key::Tab);
+    for h in [24, 20, 16] {
+        let s = draw(&mut p, 80, h);
+        line_with(&s, "host-c: loading…");
+    }
+}
+
+#[test]
+fn the_bookmark_message_leads_with_its_letter_and_fits_at_50() {
+    let mut p = personal();
+    type_str(&mut p, "api-ios-build");
+    p.handle(Key::Esc);
+    p.handle(Key::Char('b'));
+    let s = draw(&mut p, 50, 40);
+    // The mockup's next free letter is b.
+    let (_, bar) = line_with(&s, "'b bookmarked api-ios-build");
+    assert!(bar.contains("NORMAL"), "{bar}");
 }

@@ -560,6 +560,11 @@ fn sample(config_path: &Path, name: &str, layout: &Layout) -> Result<ExitCode> {
         let done = apply(&tmux, &window, name, layout, |s| {
             let mut a: Vec<&str> = s.args().to_vec();
             a.push("--fake");
+            // The sample's nav opens condensed: one row per session fits the window,
+            // where the full nav would cut a blocked card off mid-list.
+            if s == Surface::Nav {
+                a.push("--dense");
+            }
             split::tde_argv(config_path, &a)
         })?;
         if let Applied::NoRoom(why) = done {

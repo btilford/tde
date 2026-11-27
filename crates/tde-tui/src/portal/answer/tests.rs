@@ -70,16 +70,16 @@ fn portal(fresh: &Fresh) -> Portal {
     p
 }
 
-/// The nav's sample in normal mode, the cursor on vol (a question).
-fn on_vol(fresh: &Fresh) -> Portal {
+/// The nav's sample in normal mode, the cursor on web (a question).
+fn on_web(fresh: &Fresh) -> Portal {
     let mut p = sample(Fake::nav(), fresh);
-    for c in "vol".chars() {
+    for c in "web".chars() {
         p.handle(Key::Char(c));
     }
     p.handle(Key::Esc);
     while p
         .cursor_entry()
-        .is_some_and(|e| e.name != "vol" || e.row != RowKind::Session)
+        .is_some_and(|e| e.name != "web" || e.row != RowKind::Session)
     {
         p.handle(Key::Char('j'));
     }
@@ -234,7 +234,7 @@ fn r_on_a_permission_card_opens_nothing_and_sends_nothing() {
 }
 
 /// Screens for the card's tests: by what `mode` says, a slow read, a failed one,
-/// or vol's question, then a numbered menu once `menu` is set.
+/// or web's question, then a numbered menu once `menu` is set.
 #[derive(Debug)]
 struct Screens {
     mode: &'static str,
@@ -260,8 +260,8 @@ impl crate::preview::Previews for Screens {
     }
 }
 
-/// vol (a question) over screens read through `screens`.
-fn vol_over(
+/// web (a question) over screens read through `screens`.
+fn web_over(
     fresh: &Fresh,
     mode: &'static str,
     deadline: Duration,
@@ -280,13 +280,13 @@ fn vol_over(
     )
     .with_preview_state(state)
     .with_blocked_on(fresh.read());
-    for c in "vol".chars() {
+    for c in "web".chars() {
         p.handle(Key::Char(c));
     }
     p.handle(Key::Esc);
     while p
         .cursor_entry()
-        .is_some_and(|e| e.name != "vol" || e.row != RowKind::Session)
+        .is_some_and(|e| e.name != "web" || e.row != RowKind::Session)
     {
         p.handle(Key::Char('j'));
     }
@@ -310,7 +310,7 @@ fn settled_card(p: &mut Portal) -> CardShown {
 #[test]
 fn r_before_the_screen_is_read_opens_nothing() {
     let fresh = Fresh::blocked_on("clarify: Which ADR number for this?");
-    let (mut p, _) = vol_over(&fresh, "slow", Duration::from_secs(5));
+    let (mut p, _) = web_over(&fresh, "slow", Duration::from_secs(5));
     // When in doubt, no free text: it may be a menu.
     assert_eq!(p.card_shown().map(|c| c.status), Some(CardStatus::Reading));
     p.handle(Key::Char('r'));
@@ -326,7 +326,7 @@ fn a_screen_that_did_not_read_is_unknown_never_no_menu() {
         ("slow", Duration::from_millis(40)),
     ] {
         let fresh = Fresh::blocked_on("clarify: Which ADR number for this?");
-        let (mut p, _) = vol_over(&fresh, mode, deadline);
+        let (mut p, _) = web_over(&fresh, mode, deadline);
         let c = settled_card(&mut p);
         assert_eq!(c.status, CardStatus::Unread, "{mode}");
         assert_eq!(c.hint, ["answer in the pane", "⏎ jump"], "{mode}");
@@ -341,7 +341,7 @@ fn a_screen_that_did_not_read_is_unknown_never_no_menu() {
 #[test]
 fn a_menu_that_shows_up_while_the_reply_is_typed_takes_no_reply() {
     let fresh = Fresh::blocked_on("clarify: Which ADR number for this?");
-    let (mut p, menu) = vol_over(&fresh, "menu", Duration::from_secs(5));
+    let (mut p, menu) = web_over(&fresh, "menu", Duration::from_secs(5));
     assert_eq!(settled_card(&mut p).hint, ["r reply", "⏎ jump"]);
     p.handle(Key::Char('r'));
     for c in "looks fine".chars() {
@@ -523,7 +523,7 @@ fn r_on_a_question_opens_the_reply_which_sends_nothing_until_enter() {
         "clarify: Which ADR number for this?",
         FAKE_NOW - 6 * 60,
     ))));
-    let mut p = on_vol(&fresh);
+    let mut p = on_web(&fresh);
     let c = read(&mut p);
     assert_eq!(c.hint, ["r reply", "⏎ jump"]);
     p.handle(Key::Char('r'));
@@ -557,7 +557,7 @@ fn r_on_a_question_opens_the_reply_which_sends_nothing_until_enter() {
 #[test]
 fn esc_and_ctrl_c_cancel_the_reply_and_an_empty_one_sends_nothing() {
     let fresh = Fresh::blocked_on("clarify: Which ADR number for this?");
-    let mut p = on_vol(&fresh);
+    let mut p = on_web(&fresh);
     read(&mut p);
     p.handle(Key::Char('r'));
     p.handle(Key::Char('x'));
@@ -598,7 +598,7 @@ fn a_paste_with_a_cr_and_a_digit_sends_nothing() {
 #[test]
 fn a_pasted_reply_stays_in_the_input_on_one_line() {
     let fresh = Fresh::blocked_on("clarify: Which ADR number for this?");
-    let mut p = on_vol(&fresh);
+    let mut p = on_web(&fresh);
     read(&mut p);
     p.handle(Key::Char('r'));
     p.paste("looks fine\r1\n\u{1b}[A");
@@ -661,7 +661,7 @@ fn where_the_multiplexer_cannot_type_a_key_digits_say_answer_in_the_pane() {
     assert!(p.overlay().is_none());
     // A question: the reply is not supported yet.
     let fresh = Fresh::blocked_on("clarify: Which ADR number for this?");
-    let mut p = on_vol(&fresh);
+    let mut p = on_web(&fresh);
     p.set_reach(Reach {
         keys: false,
         reply: false,

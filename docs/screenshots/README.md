@@ -954,6 +954,10 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ## status-line
 
+**180 columns**
+
+![status-line at 180 columns](status-line-180.png)
+
 **120 columns**
 
 ![status-line at 120 columns](status-line-120.png)

@@ -649,7 +649,7 @@ pub fn history_sample(n: usize) -> Vec<Conversation> {
         Some("/path/to/api"),
         Some("/path/to/deploy"),
         Some("/path/to/notes"),
-        Some("/path/to/dotfiles"),
+        Some("/path/to/tools"),
         Some("/path/to/web"),
         Some("/path/to/infra"),
         None,

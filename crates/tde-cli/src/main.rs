@@ -245,16 +245,6 @@ struct PortalArgs {
     /// from COLORTERM and TERM.
     #[arg(long, value_enum, value_name = "DEPTH")]
     colors: Option<ColorsArg>,
-    /// With --fake, which sample: the mockup, or the nav's (more blocked agents),
-    /// for the card screenshots.
-    #[arg(
-        long,
-        hide = true,
-        requires = "fake",
-        value_enum,
-        default_value = "mockup"
-    )]
-    fake_set: FakeSet,
     /// Show only items of this profile.
     #[arg(long, value_enum)]
     profile: Option<ProfileArg>,
@@ -327,27 +317,6 @@ impl PortalArgs {
             flag("--attention", None);
         }
         a
-    }
-}
-
-/// The sample data `tde portal --fake` shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-enum FakeSet {
-    /// The portal mockup.
-    Mockup,
-    /// The nav boards' data: the mockup plus a question and more sessions.
-    Nav,
-    /// The nav's data plus an agent asking to run a long command: the card shots.
-    Card,
-}
-
-impl FakeSet {
-    const fn data(self) -> Fake {
-        match self {
-            Self::Mockup => Fake::mockup(),
-            Self::Nav => Fake::nav(),
-            Self::Card => Fake::card(),
-        }
     }
 }
 
@@ -679,7 +648,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     // This machine: its multiplexer's items, its saved conversations and its
     // projects. Frecency is the file under the state directory plus zoxide's scores.
     let (items, current, live_mux, now, frecency, viewed, startups, problems) = if args.fake {
-        let mut items = args.fake_set.data().snapshot()?;
+        let mut items = Fake::sample().snapshot()?;
         // A history to browse: invented, older than the live window, so the other
         // modes' default lists are the mockup's.
         let host = tde_core::HostId::new("host-a");
@@ -740,6 +709,10 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     // Built before the graph takes the items: the bridge resolves agents to their
     // panes from them.
     let live_kind = live_mux.as_ref().map(|m| m.kind());
+    // The projects' startup commands go to the multiplexer, which runs one in a new
+    // session, and to the portal, whose project preview shows it. `--fake` has no
+    // multiplexer to run them: its preview shows the sample's.
+    let preview_startups = startups.clone();
     let mut bridge = live_mux.map(|m| {
         let cwd =
             std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
@@ -822,10 +795,9 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     };
     // An answer from a card goes out only after a fresh read of its agent: the
     // event log itself here, the sample world (a moment later) with --fake.
-    let fake_set = args.fake_set;
     let blocked_on = move |agent: &ItemId| -> tde_tui::card::Read {
         if args_fake {
-            nav::fake_blocked_on(fake_set.data(), agent, true)
+            nav::fake_blocked_on(Fake::sample(), agent, true)
         } else {
             nav::blocked_now(agent)
         }
@@ -838,6 +810,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         .with_preview_config(preview_config)
         .with_current(current)
         .with_viewed(viewed)
+        .with_startups(preview_startups)
         .with_mode(tui_mode(view.mode))
         .with_bookmarks_pane(view.pane())
         .with_marks(marks, marks_path, &notices)
@@ -1485,7 +1458,7 @@ fn snapshot(config_path: &Path, args: &SnapshotArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let items = if args.fake {
-        Fake::mockup().snapshot()?
+        Fake::sample().snapshot()?
     } else {
         let config = Config::load_from(config_path)?;
         let mut items = local(&config)?.items;

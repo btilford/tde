@@ -5,7 +5,7 @@
 # glyph, then the quota, then the MR; `? N need you` never drops. Each line fills its
 # own width, so the count sits at that width's right edge, not the terminal's.
 
-@scene status-line sizes=120,80,50 cmd=status args=--line
+@scene status-line sizes=180,120,80,50 cmd=status args=--line
 Shot status-line
 
 @scene status-narrow sizes=50 cmd=status args=--line

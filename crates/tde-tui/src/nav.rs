@@ -991,7 +991,7 @@ pub enum Input {
         agent: ItemId,
         /// Its program, for the prompt.
         program: String,
-        /// Its session's name, for the prompt: `reply vol/claude ›`.
+        /// Its session's name, for the prompt: `reply web/claude ›`.
         session: String,
         /// Where it goes.
         target: Target,

@@ -179,7 +179,7 @@ Type "]"
 Sleep 1.5s
 Type "q"
 Sleep 300ms
-Type "tde context --fake --follow dotfiles"
+Type "tde context --fake --follow infra"
 Sleep 500ms
 Enter
 Sleep 2s
@@ -253,7 +253,7 @@ Enter
 Sleep 300ms
 
 ## Attention cycle: ]a steps through everything that needs you, a stalled agent in orange (tde-attention-cycle)
-Type "tde portal --fake --fake-set card --attention"
+Type "tde portal --fake --attention"
 Sleep 500ms
 Enter
 Sleep 2s
@@ -389,7 +389,7 @@ Escape
 Sleep 300ms
 Type "q"
 Sleep 500ms
-Type "tde jump --fake d"
+Type "tde jump --fake i"
 Sleep 500ms
 Enter
 Sleep 2s

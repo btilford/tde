@@ -286,6 +286,10 @@ pub struct Entries {
     pub conversations: HashMap<ItemId, ConvMeta>,
     /// Each live session's panes, in window order, by the session's id.
     pub panes: HashMap<ItemId, Vec<PaneInfo>>,
+    /// The other project names on a project's directory, by the project row's id:
+    /// two sesh sessions on one directory are two projects (`notes` and `reviews`),
+    /// and each one's preview names the other.
+    pub shared: HashMap<ItemId, Vec<String>>,
     /// Every host, ordered by name.
     pub hosts: Vec<HostInfo>,
     /// Whether any bookmark exists.
@@ -513,6 +517,26 @@ impl Entries {
             }
         }
 
+        // Projects that share a directory on one host: each names the others.
+        let mut by_dir: BTreeMap<(&HostId, &str), Vec<&Entry>> = BTreeMap::new();
+        for r in rows.iter().filter(|r| r.row == RowKind::Project) {
+            if let Some(path) = &r.path {
+                by_dir.entry((&r.host, path.as_str())).or_default().push(r);
+            }
+        }
+        let mut shared: HashMap<ItemId, Vec<String>> = HashMap::new();
+        for group in by_dir.values().filter(|g| g.len() > 1) {
+            for r in group {
+                let mut others: Vec<String> = group
+                    .iter()
+                    .filter(|o| o.id != r.id)
+                    .map(|o| o.name.clone())
+                    .collect();
+                others.sort();
+                shared.insert(r.id.clone(), others);
+            }
+        }
+
         // Bookmarks: a key on the target's row, or a row of their own.
         let mut has_bookmarks = false;
         let mut own = Vec::new();
@@ -577,6 +601,7 @@ impl Entries {
             rows,
             conversations,
             panes: pane_lists,
+            shared,
             hosts: hosts
                 .into_iter()
                 .map(|(id, status)| HostInfo { id, status })
@@ -649,7 +674,7 @@ mod tests {
             .iter()
             .filter(|r| r.row == RowKind::Session)
             .collect();
-        // api-refactor, api-docs-sync, api-gateway-tests, api-ios-build, dotfiles.
+        // api-refactor, api-docs-sync, api-gateway-tests, api-ios-build, infra.
         assert_eq!(sessions.len(), 5);
         let r = row(&e, RowKind::Session, "api-refactor");
         assert_eq!(r.kind, EntityKind::Agent);
@@ -657,7 +682,7 @@ mod tests {
         assert_eq!(r.state, Some(State::Blocked));
         assert_eq!(r.message.as_deref(), Some("approval: Bash: rm -rf dist/"));
         assert_eq!(r.host.as_str(), "host-b");
-        let plain = row(&e, RowKind::Session, "dotfiles");
+        let plain = row(&e, RowKind::Session, "infra");
         assert_eq!(plain.kind, EntityKind::Session);
         assert_eq!(plain.program, None);
     }
@@ -747,7 +772,7 @@ mod tests {
         assert!(r.cached());
         assert_eq!(r.shown_state(), Some(State::Quiet));
         assert_eq!(r.word(), Some("cached"));
-        assert!(!row(&e, RowKind::Session, "dotfiles").cached());
+        assert!(!row(&e, RowKind::Session, "infra").cached());
         let statuses: Vec<_> = e.hosts.iter().map(|h| h.status).collect();
         assert_eq!(
             statuses,

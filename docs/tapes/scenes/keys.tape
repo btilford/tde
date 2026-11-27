@@ -44,12 +44,13 @@ Type ":mode projects"
 Shot portal-command-line
 
 # b bookmarks the row on the next free letter; the letter shows in yellow on the row
-# and in the bookmarks pane, and the bar says which one it took. The row is the
-# cached session on the down host, api-ios-build: one above the last row (the quiet
-# reviews project), so the scene selects it by count rather than with G alone.
+# and in the bookmarks pane, and the bar says which one it took, letter first
+# (`'c bookmarked api-ios-build`). The row is the cached session on the down host,
+# api-ios-build, selected by searching for its name, never by its position, so a
+# change to the sample data cannot move the selection.
 @scene marked sizes=120,50
+Type "api-ios-build"
 Escape
-Type "G"
-Type "k"
+Sleep 300ms
 Type "b"
 Shot portal-marked

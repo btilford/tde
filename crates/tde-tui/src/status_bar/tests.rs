@@ -63,7 +63,7 @@ fn every_width_is_filled_exactly() {
 fn wide_shows_every_segment_with_long_labels() {
     assert_eq!(
         squeezed(&full(), 160),
-        "☰ Move v1 handlers to v2 routes │ MR !42 ✓ pipeline │ stack 2/3 │ local :3000 · stage ↗ │ ✓ health quota █████░░░ 62% resets 4h12m │ ? 2 need you"
+        "☰ Move v1 handlers to v2 routes │ MR !42 ✓ pipeline │ stack 2/3 │ local :3000 · stage ↗ │ ✓ health quota █████░░░ 62% ↻4h12m │ ? 2 need you"
     );
 }
 
@@ -73,11 +73,11 @@ fn labels_shorten_before_any_segment_drops() {
     // the title whole and the env links shown.
     assert_eq!(
         squeezed(&full(), 140),
-        "☰ Move v1 handlers to v2 routes │ MR !42 ✓ │ stack 2/3 │ local :3000 · stage ↗ │ ✓ health quota █████░░░ 62% 4h12m │ ? 2 need you"
+        "☰ Move v1 handlers to v2 routes │ MR !42 ✓ │ stack 2/3 │ local :3000 · stage ↗ │ ✓ health quota █████░░░ 62% ↻4h12m │ ? 2 need you"
     );
     assert_eq!(
         squeezed(&full(), 125),
-        "☰ Move v1 handlers to v2 routes │ !42 ✓ │ 2/3 │ local :3000 · stage ↗ │ ✓ health ◔ █████░░░ 62% 4h12m │ ? 2 need you"
+        "☰ Move v1 handlers to v2 routes │ !42 ✓ │ 2/3 │ local :3000 · stage ↗ │ ✓ health ◔ █████░░░ 62% ↻4h12m │ ? 2 need you"
     );
 }
 
@@ -86,7 +86,7 @@ fn at_120_the_env_links_give_way_to_the_whole_title() {
     // The mockup's 120 row: env links gone, labels long again, title whole.
     assert_eq!(
         squeezed(&full(), 120),
-        "☰ Move v1 handlers to v2 routes │ MR !42 ✓ │ stack 2/3 │ ✓ health quota █████░░░ 62% 4h12m │ ? 2 need you"
+        "☰ Move v1 handlers to v2 routes │ MR !42 ✓ │ stack 2/3 │ ✓ health quota █████░░░ 62% ↻4h12m │ ? 2 need you"
     );
     // Right-aligned: the chip ends one column from the edge.
     assert!(line(&full(), 120).ends_with(" ? 2 need you  "));
@@ -134,7 +134,7 @@ fn where_the_whole_title_fits_once_env_links_drop_it_is_not_cut() {
 fn at_80_env_links_and_health_have_dropped_and_the_stack_stays() {
     assert_eq!(
         squeezed(&full(), 80),
-        "☰ Move v1 handlers to v… │ !42 ✓ │ 2/3 ◔ █████░░░ 62% 4h12m │ ? 2 need you"
+        "☰ Move v1 handlers to… │ !42 ✓ │ 2/3 ◔ █████░░░ 62% ↻4h12m │ ? 2 need you"
     );
 }
 
@@ -210,7 +210,7 @@ fn an_absent_segment_leaves_no_separator() {
     };
     assert_eq!(
         squeezed(&bar, 160),
-        "☰ Move v1 handlers to v2 routes │ MR !42 ✓ pipeline quota █████░░░ 62% resets 4h12m │ ? 2 need you"
+        "☰ Move v1 handlers to v2 routes │ MR !42 ✓ pipeline quota █████░░░ 62% ↻4h12m │ ? 2 need you"
     );
     let only_mr = Bar {
         work: None,
@@ -311,7 +311,7 @@ fn ascii_and_unicode_draw_their_sets_glyphs() {
     assert!(a.starts_with(" I Move"), "{a}");
     assert!(a.contains("local :3000, stage ^"), "{a}");
     let a = plain(&fit(&full(), 120, IconSet::Ascii));
-    assert!(a.contains("Q #####--- 62%"), "{a}");
+    assert!(a.contains("#####--- 62% ~4h12m"), "{a}");
     let n = plain(&fit(&full(), 160, IconSet::Nerd));
     assert!(n.starts_with(&format!(
         " {} Move",

@@ -237,6 +237,7 @@ struct Glyphs {
     good: &'static str,
     bad: &'static str,
     quota: &'static str,
+    reset: &'static str,
     sep: &'static str,
     env_sep: &'static str,
     full: &'static str,
@@ -257,6 +258,8 @@ impl Glyphs {
                 IconSet::Unicode => "◔",
                 IconSet::Ascii => "Q",
             },
+            // The reset time's label, the same at every width: `↻4h12m`.
+            reset: if ascii { "~" } else { "↻" },
             sep: if ascii { "|" } else { "│" },
             env_sep: if ascii { ", " } else { " · " },
             full: if ascii { "#" } else { "█" },
@@ -286,8 +289,9 @@ pub struct Stage {
     pub stack: bool,
     /// The quota's bar (the percent is [`Stage::quota`]).
     pub quota_bar: bool,
-    /// Long labels: `MR !42 ✓ pipeline`, `stack 2/3`, `quota`, `resets 4h12m`.
-    /// Medium ones (`MR !42 ✓`, `4h12m`) while `false` and [`Stage::short`] is too.
+    /// Long labels: `MR !42 ✓ pipeline`, `stack 2/3`, `quota`. Medium ones
+    /// (`MR !42 ✓`) while `false` and [`Stage::short`] is too. The reset time is
+    /// `↻4h12m` at every width.
     pub long: bool,
     /// Short labels: `!42 ✓`, `2/3`, a quota glyph for the `quota` word.
     pub short: bool,
@@ -593,12 +597,10 @@ fn segments(bar: &Bar, stage: &Stage, g: Glyphs) -> (Vec<Vec<Span>>, Vec<Vec<Spa
         if stage.reset
             && let Some(r) = q.resets_in
         {
-            let text = if stage.long {
-                format!("resets {}", duration(r))
-            } else {
-                duration(r)
-            };
-            words.push(Span::new(text, Tone::Muted));
+            words.push(Span::new(
+                format!("{}{}", g.reset, duration(r)),
+                Tone::Muted,
+            ));
         }
         let mut s = Vec::new();
         for (i, w) in words.into_iter().enumerate() {

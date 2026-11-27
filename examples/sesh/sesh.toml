@@ -14,6 +14,6 @@ name = "notes"
 path = "/path/to/notes"
 
 [[session]]
-name = "dotfiles"
-path = "~/dotfiles"
+name = "infra"
+path = "~/src/infra"
 startup_command = "git status"

@@ -441,11 +441,11 @@ mod tests {
             },
             with_state("rapid", State::Blocked),
             entry("api"),
-            entry("dotfiles"),
+            entry("infra"),
         ];
         let got = Fixture::new().rank(&rows, "api");
         assert_eq!(got[0], "api", "best score first, not the pinned row");
-        assert!(!got.contains(&"dotfiles".to_owned()), "non-matches drop");
+        assert!(!got.contains(&"infra".to_owned()), "non-matches drop");
         assert!(got.contains(&"fix api rate limits".to_owned()));
     }
 

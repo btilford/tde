@@ -124,9 +124,19 @@ config error naming the key, never masked into one of the 16.
   (also on `tde nav` and `tde context`). Stalled also has its own glyph and the word
   `stalled`, so color is never the only cue; the palette's ANSI 7 and 8 are never
   assumed to be grey.
-- `text.muted` and `status.quiet` default to `dim`: the terminal's default foreground
-  with the dim attribute (SGR 2). They need no palette slot, so they stay readable on
-  a palette that shifts ANSI 7 and 8 (some invert them). A value you set wins.
+- `text.muted` (default: `color247`, the grey `#9e9e9e`) is secondary text: paths,
+  ages, labels such as `follows focus` and `from branch`, key hints. It carries
+  information, so it is held to 4.5:1, not the 3:1 for decoration. On the default
+  dark background it measures **6.1:1** (Catppuccin Mocha's `#1e1e2e`, the
+  screenshots' theme) and 7.8:1 on xterm's black. It used to be `dim`, which measured
+  3.9:1 on that background. Its RGB is fixed, so on a light palette it is 2.7:1 on
+  white: `tde theme --check` warns, and `text.muted: color240` (7.1:1 on white) fixes
+  it. A 16-color terminal has no grey that is grey in every palette, so there it is
+  `dim`. A value you set wins.
+- `status.quiet` defaults to `dim`: the terminal's default foreground with the dim
+  attribute (SGR 2). It needs no palette slot, so it stays readable on a palette that
+  shifts ANSI 7 and 8 (some invert them), and the cached and quiet rows it colors
+  say their state in a word as well.
 - `bg.selected` (default: `inverse`) is the selected row's fill, also used by the
   active mode tab, buttons and chips. `inverse` is reverse video: the fill is the
   terminal's foreground and the text on it is the terminal's background, the
@@ -151,24 +161,25 @@ config error naming the key, never masked into one of the 16.
 
 `tde theme --check` lints the colors the terminal will actually show. The palette is,
 in order: `--palette`, `theme.palette`, a wallust palette found in
-`$XDG_CACHE_HOME/wallust/` (`colors.json`, else the newest `*.json` there that parses),
-else xterm's. Either JSON shape works: wallust's (`special` and `colors`) or the flat
-one (`background`, `foreground`, `color0` to `color15`). The output names the file.
-It checks `text.muted` and `status.quiet` on the terminal background: a color needs
-4.5:1, `dim` 3:1. A `status.*` token set to a 256-color slot (the default stalled
-orange) needs 3:1 there: its RGB is fixed, so it is measured on any palette. Orange is
-about 2.3:1 on a white background, so on a light palette tde's own default `status.stalled`
-is a **warning** that does not fail the check; a color you set yourself still fails. On a
-light palette set `theme.status.stalled` to something darker, for example `color166` or
-`color130`. Dim is modelled as the foreground blended halfway to the background,
-an estimate because terminals render dim differently, and the report says so. It
-checks the selection pair, `text.selected` on `bg.selected`, at 4.5:1: that covers
-every muted and status text on the selected row, since they are all drawn in
-`text.selected` there (a dim `text.selected` is drawn at full foreground on the fill;
-on `inverse` the pair is the terminal's foreground and background). It also checks
-that `bg.selected` stands out from the terminal background, and warns when
-`selection` and `accent`, or two status colors (`blocked` and `error` excepted),
-resolve to nearly the same color.
+`$XDG_CACHE_HOME/wallust/` (`colors.json`, else the newest `*.json` there that
+parses), else xterm's. Either JSON shape works: wallust's (`special` and `colors`) or
+the flat one (`background`, `foreground`, `color0` to `color15`). The output names the
+file. It checks `text.muted` and `status.quiet` on the terminal background: a color
+needs 4.5:1, `dim` 3:1. tde's own `text.muted` grey below 4.5:1 (a light palette) is a
+warning that does not fail the check; a color you set yourself still fails. A
+`status.*` token set to a 256-color slot (the default stalled orange) needs 3:1 there:
+its RGB is fixed, so it is measured on any palette. Orange is about 2.3:1 on a white
+background, so on a light palette tde's own default `status.stalled` is a **warning**
+that does not fail the check; a color you set yourself still fails. On a light palette
+set `theme.status.stalled` to something darker, for example `color166` or `color130`.
+Dim is modelled as the foreground blended halfway to the background, an estimate
+because terminals render dim differently, and the report says so. It checks the
+selection pair, `text.selected` on `bg.selected`, at 4.5:1: that covers every muted
+and status text on the selected row, since they are all drawn in `text.selected` there
+(a dim `text.selected` is drawn at full foreground on the fill; on `inverse` the pair
+is the terminal's foreground and background). It also checks that `bg.selected` stands
+out from the terminal background, and warns when `selection` and `accent`, or two
+status colors (`blocked` and `error` excepted), resolve to nearly the same color.
 
 ## Keys
 

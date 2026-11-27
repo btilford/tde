@@ -167,7 +167,7 @@ fn need_you(config: &Config, data: NavData, now: i64) -> Result<usize> {
 /// The sample: the mockup's focused `api-refactor` pane and its story, with a
 /// healthy check and a 62% quota that resets in 4h12m, and the fake nav's count.
 fn fake_bar(config: &Config, filter: ProfileFilter) -> Result<Bar> {
-    let graph = Graph::build(Fake::mockup().snapshot()?)?.view(filter);
+    let graph = Graph::build(Fake::sample().snapshot()?)?.view(filter);
     let source = FakeWork::new(&graph);
     let mut sidebar = Sidebar::new(graph.clone(), FAKE_NOW);
     sidebar.show(Some(&crate::context::fake_focus()), &source, &|_| {
@@ -397,7 +397,10 @@ mod tests {
             &status_bar::fit(&Bar::default(), 20, tde_core::IconSet::Unicode),
             &theme,
         );
-        assert!(zero.contains("\x1b[2m? 0 need you\x1b[0m"), "{zero:?}");
+        assert!(
+            zero.contains("\x1b[38;5;247m? 0 need you\x1b[0m"),
+            "{zero:?}"
+        );
         assert_eq!(sgr(Color::Indexed(208)), "\x1b[38;5;208m");
         assert_eq!(sgr(Color::Ansi(9)), "\x1b[91m");
     }

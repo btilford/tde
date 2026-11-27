@@ -454,54 +454,41 @@ fn empty(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
     out
 }
 
-/// The tab bar, `w` columns. When the tabs do not fit it starts at the first one
-/// that lets the shown tab fit, with `‹` for what it dropped.
-fn tab_bar(s: &Sidebar, look: &Look, w: usize) -> Spans {
+/// The tab bar, `w` columns wide: every tab's whole label, on as many rows as they
+/// need. A tab never wraps inside its label and none is cut or hidden, so at the
+/// 42-column default the last ones go on a second row instead of ending in `Rev…`.
+fn tab_bar(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
     let cur = s.tab();
-    let tabs = s.tabs();
-    let item = |t: &Tab| -> Span<'static> {
-        if Some(t) == cur.as_ref() {
+    let mut rows: Vec<Spans> = vec![Vec::new()];
+    let mut used = 0;
+    for t in s.tabs() {
+        let item = if Some(&t) == cur.as_ref() {
             Span::styled(
-                format!("[{}]", s.label(t)),
+                format!("[{}]", s.label(&t)),
                 look.accent().add_modifier(Modifier::BOLD),
             )
         } else {
-            Span::styled(s.label(t), look.muted())
+            Span::styled(s.label(&t), look.muted())
+        };
+        let need = item.width() + usize::from(used > 0);
+        if used > 0 && used + need > w {
+            rows.push(Vec::new());
+            used = 0;
         }
-    };
-    let items: Vec<Span<'static>> = tabs.iter().map(item).collect();
-    let cur_at = cur
-        .as_ref()
-        .and_then(|c| tabs.iter().position(|t| t == c))
-        .unwrap_or(0);
-    let span_w = |from: usize| -> usize {
-        let n = cur_at + 1 - from;
-        let more = if from > 0 { 2 } else { 0 };
-        items[from..=cur_at]
-            .iter()
-            .map(|i| i.width())
-            .sum::<usize>()
-            + n.saturating_sub(1)
-            + more
-    };
-    let mut from = 0;
-    while from < cur_at && span_w(from) > w {
-        from += 1;
-    }
-    let mut out = Vec::new();
-    if from > 0 {
-        out.push(Span::styled("‹ ", look.muted()));
-    }
-    for (i, it) in items.into_iter().enumerate().skip(from) {
-        if i > from {
-            out.push(Span::raw(" "));
+        let row = rows.last_mut().expect("a row");
+        if used > 0 {
+            row.push(Span::raw(" "));
         }
-        out.push(it);
+        used += item.width() + usize::from(used > 0);
+        row.push(item);
     }
-    out
+    rows
 }
 
-fn mode_line(s: &Sidebar, look: &Look) -> Spans {
+/// The footer: the mode badge and the key hints that fit in `w` columns. Hints are
+/// listed most needed first and drop from the end, so a narrow pane loses `r refresh`
+/// before `c hide`, and never shows a hint cut in half.
+fn mode_line(s: &Sidebar, look: &Look, w: usize) -> Spans {
     let mut out = vec![
         Span::raw(" "),
         crate::view::badge(" NOR ", look.theme.accent),
@@ -523,10 +510,22 @@ fn mode_line(s: &Sidebar, look: &Look) -> Spans {
             },
         ));
     }
+    pairs.push(("c".into(), "hide"));
     if s.work().is_some_and(|w| w.id.is_some()) {
         pairs.push(("r".into(), "refresh"));
     }
-    pairs.push(("c".into(), "hide"));
+    // Each hint takes two spaces, the key, a space and the word.
+    let cost = |p: &(String, &str)| 2 + p.0.width() + 1 + p.1.width();
+    let mut room = w.saturating_sub(width(&out));
+    let mut keep = 0;
+    for p in &pairs {
+        if cost(p) > room {
+            break;
+        }
+        room -= cost(p);
+        keep += 1;
+    }
+    pairs.truncate(keep);
     hints(&mut out, look, &pairs);
     out
 }
@@ -845,7 +844,10 @@ pub fn render_context(s: &Sidebar, look: &Look, area: Rect, buf: &mut Buffer) {
     let (head, body): (Vec<Spans>, Vec<Spans>) = match s.tab() {
         None => (Vec::new(), empty(s, look, iw)),
         Some(t) => (
-            vec![tab_bar(s, look, iw), Vec::new()],
+            tab_bar(s, look, iw)
+                .into_iter()
+                .chain(std::iter::once(Vec::new()))
+                .collect(),
             match t {
                 Tab::Ticket => ticket(s, look, iw),
                 Tab::Checks => checks(s, look, iw),
@@ -870,7 +872,7 @@ pub fn render_context(s: &Sidebar, look: &Look, area: Rect, buf: &mut Buffer) {
     if let Some(p) = problem {
         put(h - 3, p, buf);
     }
-    put(h - 2, mode_line(s, look), buf);
+    put(h - 2, mode_line(s, look, iw), buf);
     let bottom = format!("╰{}╯", "─".repeat(w - 2));
     buf.set_line(area.x, row(h - 1), &Line::raw(bottom), area.width);
 }

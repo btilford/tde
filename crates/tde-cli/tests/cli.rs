@@ -1078,7 +1078,7 @@ fn setup_hermes_writes_hooks_and_the_allowlist_in_a_scratch_home() {
     let dir = home.join(".hermes");
     fs::create_dir_all(&dir).expect("mkdir");
     let original =
-        "model:\n  default: x\nhooks:\n  pre_tool_call:\n    - command: /path/to/vault-db.sh\n";
+        "model:\n  default: x\nhooks:\n  pre_tool_call:\n    - command: /path/to/other-tool.sh\n";
     fs::write(dir.join("config.yaml"), original).expect("write");
     let h = home.to_str().expect("utf-8");
     // Never run a real hermes from a test.
@@ -1091,7 +1091,7 @@ fn setup_hermes_writes_hooks_and_the_allowlist_in_a_scratch_home() {
     );
     assert!(o.status.success(), "{}", stderr(&o));
     let config = fs::read_to_string(dir.join("config.yaml")).expect("read");
-    assert!(config.contains("/path/to/vault-db.sh"));
+    assert!(config.contains("/path/to/other-tool.sh"));
     assert!(config.contains("\"/path/to/tde hook hermes on_human_input_request\""));
     let allow = fs::read_to_string(dir.join("shell-hooks-allowlist.json")).expect("read");
     assert!(allow.contains("\"event\": \"on_stream_start\""), "{allow}");
@@ -3577,10 +3577,10 @@ fn jump_fake_switches_to_the_bookmarked_item() {
     let o = tde_state(
         &dir.join("config.yaml"),
         &dir.join("state"),
-        &["jump", "--fake", "d"],
+        &["jump", "--fake", "i"],
     );
     assert!(o.status.success(), "{}", stderr(&o));
-    assert_eq!(stdout(&o), "switch dotfiles\n");
+    assert_eq!(stdout(&o), "switch infra\n");
 }
 
 #[test]
@@ -5442,10 +5442,11 @@ fn nav_fake_starts_full_and_z_switches_to_condensed_and_back() {
     let Some(t) = PrivateTmux::start_sized("navz", &nav_cmd(&dir, "--fake"), 34) else {
         return;
     };
-    let screen = t.wait_for("%0", "? 4 need you");
+    let screen = t.wait_for("%0", "? 5 need you");
     assert!(screen.contains("lens host › project"), "{screen}");
+    // Full: the deploy agent's permission card, inline, its command wrapped.
     assert!(
-        screen.contains("Allow Bash: rm -rf dist/"),
+        screen.contains("Allow Bash:") && screen.contains("./scripts/deploy.sh --env"),
         "full: {screen}"
     );
     assert!(screen.contains("? keys"), "{screen}");
@@ -5467,22 +5468,26 @@ fn nav_fake_lens_picker_and_filter_answer_their_keys() {
     let Some(t) = PrivateTmux::start_sized("navl", &nav_cmd(&dir, "--fake"), 34) else {
         return;
     };
-    t.wait_for("%0", "? 4 need you");
+    t.wait_for("%0", "? 5 need you");
     t.tmux(&["send-keys", "-t", "%0", "L"]);
-    let screen = t.wait_for("%0", "NOR  ? 4 need you   esc close");
+    let screen = t.wait_for("%0", "NOR  ? 5 need you   esc close");
     assert!(screen.contains("LENSES"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "2"]);
     t.wait_for("%0", "? keys");
     t.wait_for("%0", "lens status › agent");
     t.tmux(&["send-keys", "-t", "%0", "/"]);
     t.wait_for("%0", "esc cancel");
-    t.tmux(&["send-keys", "-t", "%0", "-l", "clip"]);
-    let screen = t.wait_for("%0", "/ clip");
-    assert!(!screen.contains("api-refactor"), "{screen}");
-    // Esc waited on alone, so it never reads as Alt with the next key.
+    t.tmux(&["send-keys", "-t", "%0", "-l", "cli"]);
+    let screen = t.wait_for("%0", "/ cli");
+    assert!(
+        !screen.contains("api-refactor") && !screen.contains("site-deploy"),
+        "{screen}"
+    );
+    // Esc waited on alone, so it never reads as Alt with the next key. The filter
+    // goes: a block it hid shows again.
     t.tmux(&["send-keys", "-t", "%0", "Escape"]);
     t.wait_for("%0", "? keys");
-    t.wait_for("%0", "api-refactor");
+    t.wait_for("%0", "site-deploy");
 }
 
 #[cfg(unix)]
@@ -5493,8 +5498,8 @@ fn nav_fake_reply_sends_nothing_until_enter() {
         return;
     };
     // `NOR` is on the first frame too, before the snapshot: wait for the count.
-    t.wait_for("%0", "? 4 need you");
-    // The first row is vol's block, with one agent: r replies to it, once its
+    t.wait_for("%0", "? 5 need you");
+    // The first row is web's block, with one agent: r replies to it, once its
     // screen is read and shows no numbered menu.
     t.wait_for("%0", "r reply");
     t.tmux(&["send-keys", "-t", "%0", "r"]);
@@ -5505,7 +5510,7 @@ fn nav_fake_reply_sends_nothing_until_enter() {
     let screen = t.wait_for("%0", "› ADR 12");
     assert!(!screen.contains("sent to"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "Enter"]);
-    t.wait_for("%0", "sent to claude in vol");
+    t.wait_for("%0", "sent to claude in web");
     // Esc cancels. After a send the screen is read again before the next reply.
     t.wait_for("%0", "r reply");
     t.tmux(&["send-keys", "-t", "%0", "r"]);
@@ -5687,7 +5692,7 @@ fn nav_fake_paste_stays_in_the_reply_line() {
     let Some(t) = PrivateTmux::start_sized("navp", &nav_cmd(&dir, "--fake"), 34) else {
         return;
     };
-    t.wait_for("%0", "? 4 need you");
+    t.wait_for("%0", "? 5 need you");
     t.tmux(&["set-buffer", "-b", "navp", "looks fine\r1"]);
     // A paste with no line open is dropped whole.
     t.tmux(&["paste-buffer", "-p", "-b", "navp", "-t", "%0"]);
@@ -5725,8 +5730,7 @@ fn lines_reading(screen: &str, text: &str) -> usize {
 #[test]
 fn portal_fake_card_takes_two_presses_to_persist_and_refuses_a_stale_reply() {
     let dir = scratch("portal-card");
-    let Some(t) = PrivateTmux::start_sized("pcard", &portal_cmd(&dir, "--fake-set nav"), 130)
-    else {
+    let Some(t) = PrivateTmux::start_sized("pcard", &portal_cmd(&dir, ""), 130) else {
         return;
     };
     t.wait_for("%0", "Allow Bash: rm -rf dist/");
@@ -5756,9 +5760,9 @@ fn portal_fake_card_takes_two_presses_to_persist_and_refuses_a_stale_reply() {
     t.tmux(&["send-keys", "-t", "%0", "2"]);
     t.wait_for("%0", "sent to claude in api-refactor: always");
     t.wait_for("%0", "✓ sent always");
-    // vol's question has moved on by the time it is read again: nothing is sent.
+    // web's question has moved on by the time it is read again: nothing is sent.
     t.tmux(&["send-keys", "-t", "%0", "i"]);
-    t.tmux(&["send-keys", "-t", "%0", "-l", "vol"]);
+    t.tmux(&["send-keys", "-t", "%0", "-l", "web"]);
     t.wait_for("%0", "2 of");
     t.tmux(&["send-keys", "-t", "%0", "Escape"]);
     t.wait_for("%0", "NORMAL");
@@ -5770,11 +5774,11 @@ fn portal_fake_card_takes_two_presses_to_persist_and_refuses_a_stale_reply() {
     t.wait_for("%0", "REPLY");
     t.tmux(&["send-keys", "-t", "%0", "-l", "ADR 12"]);
     let screen = t.wait_for("%0", "ADR 12");
-    assert!(!screen.contains("claude in vol: "), "{screen}");
+    assert!(!screen.contains("claude in web: "), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "Enter"]);
     let screen = t.wait_for(
         "%0",
-        "nothing sent · claude in vol is asking something else now",
+        "nothing sent · claude in web is asking something else now",
     );
     assert!(
         screen.contains("new Which branch should it go on?"),
@@ -6008,17 +6012,19 @@ fn nav_fake_bracket_a_steps_through_what_needs_you() {
     let Some(t) = PrivateTmux::start_sized("navc", &nav_cmd(&dir, "--fake"), 60) else {
         return;
     };
-    t.wait_for("%0", "? 4 need you");
+    t.wait_for("%0", "? 5 need you");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    t.wait_for("%0", "1 of 4 need you · vol");
+    t.wait_for("%0", "1 of 5 need you · site-deploy");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    t.wait_for("%0", "2 of 4 need you · api-refactor");
+    t.wait_for("%0", "2 of 5 need you · web");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    let screen = t.wait_for("%0", "3 of 4 need you · clipborg");
+    t.wait_for("%0", "3 of 5 need you · api-refactor");
+    t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
+    let screen = t.wait_for("%0", "4 of 5 need you · cli");
     assert!(screen.contains("stalled"), "{screen}");
     // `[a` goes back.
     t.tmux(&["send-keys", "-t", "%0", "-l", "[a"]);
-    t.wait_for("%0", "2 of 4 need you · api-refactor");
+    t.wait_for("%0", "3 of 5 need you · api-refactor");
 }
 
 /// `tde portal --attention` (what `prefix a a` runs) on a private tmux server: it
@@ -6027,16 +6033,12 @@ fn nav_fake_bracket_a_steps_through_what_needs_you() {
 #[test]
 fn portal_fake_attention_opens_on_the_first_item_and_bracket_a_goes_on() {
     let dir = scratch("portal-attention");
-    let Some(t) = PrivateTmux::start_sized(
-        "pattn",
-        &portal_cmd(&dir, "--fake-set card --attention"),
-        130,
-    ) else {
+    let Some(t) = PrivateTmux::start_sized("pattn", &portal_cmd(&dir, "--attention"), 130) else {
         return;
     };
     t.wait_for("%0", "1 of 5 need you · site-deploy");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    let screen = t.wait_for("%0", "2 of 5 need you · vol");
+    let screen = t.wait_for("%0", "2 of 5 need you · web");
     // The mode did not change: `]` alone would have gone to Sessions.
     assert!(screen.contains("[All"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
@@ -6185,8 +6187,8 @@ fn status_line_drops_segments_as_the_width_shrinks() {
         (30, &at("30")),
         (16, &at("16")),
     ] {
-        // The fake nav's count: `tde nav --fake` shows `? 4 need you` too.
-        assert!(l.ends_with("? 4 need you  "), "{l}");
+        // The fake nav's count: `tde nav --fake` shows `? 5 need you` too.
+        assert!(l.ends_with("? 5 need you  "), "{l}");
         assert_eq!(l.width(), w, "{l}");
     }
     assert_eq!(at("5000").width(), 1000, "clamped");
@@ -6328,7 +6330,7 @@ fn status_json_has_every_fake_segment() {
     ]);
     assert!(o.status.success(), "{}", stderr(&o));
     let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("json");
-    assert_eq!(v["need_you"], 4, "the fake nav's count");
+    assert_eq!(v["need_you"], 5, "the fake nav's count");
     assert_eq!(v["stack"]["at"], 2);
     assert_eq!(v["code"]["id"], "!42");
     assert_eq!(v["quota"]["percent"], 62);

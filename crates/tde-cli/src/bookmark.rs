@@ -72,7 +72,7 @@ pub fn jump(config: &Config, config_path: &std::path::Path, args: &JumpArgs) -> 
         anyhow::bail!("'{c} is not a letter: marks are a-z and A-Z");
     }
     if args.fake {
-        let items = tde_adapters::Adapter::snapshot(&tde_adapters::Fake::mockup())?;
+        let items = tde_adapters::Adapter::snapshot(&tde_adapters::Fake::sample())?;
         let marks = Marks::from_items(&items);
         let mut mux = RecordingMux::sample();
         let code = switch(&marks, &items, c, &mut mux)?;

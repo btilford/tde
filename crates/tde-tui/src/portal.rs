@@ -11,7 +11,7 @@
 //! comes back as [`Outcome::Run`] with a [`Request`] for the caller to carry out;
 //! the caller reports back with [`Portal::finish`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use ratatui::layout::Rect;
@@ -368,6 +368,8 @@ pub struct Portal {
     preview_config: PreviewConfig,
     current: Option<ItemId>,
     viewed: HashSet<ItemId>,
+    /// Each project's startup command, by `(name, directory)`, for its preview.
+    startups: HashMap<(String, String), String>,
     frecency: Box<dyn FrecencyDebug>,
     now: i64,
     live_window: i64,
@@ -526,6 +528,7 @@ impl Portal {
             preview_config: PreviewConfig::default(),
             current: None,
             viewed: HashSet::new(),
+            startups: HashMap::new(),
             frecency: Box::new(MemoryFrecency::new()),
             now,
             live_window: tde_core::agents::LiveWindow::DEFAULT_SECS.cast_signed(),
@@ -871,6 +874,22 @@ impl Portal {
         self
     }
 
+    /// With the projects' startup commands, by `(name, directory)` as sesh and the
+    /// projects config name them: a project's preview shows its own, so two names on
+    /// one directory tell apart by what they run.
+    #[must_use]
+    pub fn with_startups(mut self, startups: HashMap<(String, String), String>) -> Self {
+        self.startups = startups;
+        self
+    }
+
+    /// The startup command of the project `name` in `dir`, if it has one.
+    pub fn startup_of(&self, name: &str, dir: &str) -> Option<&str> {
+        self.startups
+            .get(&(name.to_owned(), dir.to_owned()))
+            .map(String::as_str)
+    }
+
     /// With the agents whose done result has been seen, by agent item id (from the
     /// event log). A session row counts as viewed when its lead agent is.
     #[must_use]
@@ -1212,15 +1231,16 @@ impl Portal {
             }
             // Another portal took it off first: there is nothing left to remove.
             Ok(Applied::Removed(false)) => format!("{name} was not bookmarked"),
+            // The letter first: on a narrow bar the end is what gets cut.
             Ok(Applied::Assigned(a)) => match a.moved {
                 Some((other, Some(to))) => {
-                    format!("bookmarked {name} on '{}; {other} moved to '{to}", a.key)
+                    format!("'{} bookmarked {name}; {other} moved to '{to}", a.key)
                 }
                 Some((other, None)) => format!(
-                    "bookmarked {name} on '{}; {other} lost its letter (all are taken)",
+                    "'{} bookmarked {name}; {other} lost its letter (all are taken)",
                     a.key
                 ),
-                None => format!("bookmarked {name} on '{}", a.key),
+                None => format!("'{} bookmarked {name}", a.key),
             },
             Err(e) => e.to_string(),
         });

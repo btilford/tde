@@ -50,8 +50,8 @@ From the left:
 | stack | `stack 2/3` | git-spice, for the focused worktree's branch |
 | environment links | `local :3000 · stage ↗` | the work item's environment links that are not down |
 | health | `✓ health` | no live source yet: shown by `--fake` only |
-| quota | `quota █████░░░ 62% 4h12m` | no live source yet: shown by `--fake` only |
-| need you | ` ? 4 need you ` | the nav's count: blocked, error, stalled and done-unseen agents |
+| quota | `quota █████░░░ 62% ↻4h12m` | no live source yet: shown by `--fake` only; `↻4h12m` is when the quota resets |
+| need you | ` ? 5 need you ` | the nav's count: blocked, error, stalled and done-unseen agents |
 
 `quota` and `? N need you` sit at the far right. A segment with no data takes no
 space and leaves no separator. With nothing focused the bar still prints the count.
@@ -82,7 +82,9 @@ title is never cut: they give way to it. The levels drop, in this order:
 3. stack
 4. the quota bar (the percent stays, after its glyph)
 
-Past that the reset time goes, the title shortens further and then goes with its
+The reset time is `↻4h12m` at every width: it keeps its `↻` label and never shows as a
+bare `4h12m`, so at 180 and at 120 columns it reads the same. Past the four levels the
+reset time goes whole, the title shortens further and then goes with its
 glyph, then the quota and the MR. `? N need you` never drops and stays far right;
 it shortens to `? N` below 16 columns while N > 0 (the chip's padding) and below 14
 at zero. A segment that drops gives its room to the title and the labels, so just
@@ -90,6 +92,7 @@ past a drop the title or labels can be longer than just before it.
 
 | Width | Line |
 | --- | --- |
+| 180 | ![180](screenshots/status-line-180.png) |
 | 120 | ![120](screenshots/status-line-120.png) |
 | 80 | ![80](screenshots/status-line-80.png) |
 | 50 | ![50](screenshots/status-line-50.png) |
@@ -101,17 +104,17 @@ ends at column 24.
 ## Look
 
 Colors are theme tokens: the work item glyph is `accent`, separators and labels
-`text.muted`, checks `status.done` and `status.error`. The quota bar is
-`text.muted` below 75%, `status.stalled` from 75% and `status.error` from 90%.
-While something needs you the count is a chip, reversed on `status.blocked`; at
-zero it is muted. From 75% the quota percent takes the bar's warning color too, so
-the warning stays once the bar has dropped. Glyphs come from the icon set (`icons:`): the work item's glyph
-is the set's work-item glyph. The ASCII set draws `|` between segments, `#` and
-`-` for the bar, `Q` for the quota, `^` for `↗`, joins env links with `, ` and cuts
-with `...`.
-Color is used only when stdout is a terminal and `NO_COLOR` is unset.
+`text.muted`, checks `status.done` and `status.error`. The quota bar is `text.muted`
+below 75%, `status.stalled` from 75% and `status.error` from 90%. While something
+needs you the count is a chip, reversed on `status.blocked`; at zero it is muted. From
+75% the quota percent takes the bar's warning color too, so the warning stays once the
+bar has dropped. Glyphs come from the icon set (`icons:`): the work item's glyph is
+the set's work-item glyph. The ASCII set draws `|` between segments, `#` and `-` for
+the bar, `Q` for the quota, `~` for the reset's `↻`, `^` for `↗`, joins env links with
+`, ` and cuts with `...`. Color is used only when stdout is a terminal and `NO_COLOR`
+is unset.
 
-Widths assume a terminal that draws `│ █ ░ … ↗ · ◔` and Nerd Font glyphs one cell
+Widths assume a terminal that draws `│ █ ░ … ↗ ↻ · ◔` and Nerd Font glyphs one cell
 wide, as every tde surface does; a terminal set to draw East Asian Ambiguous
 characters two cells wide overflows the line.
 

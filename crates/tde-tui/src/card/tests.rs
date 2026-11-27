@@ -301,15 +301,15 @@ fn the_guard_sends_only_on_the_same_message_since_the_same_time() {
         Verdict::Moved(blocked(ASK, 1)),
     ] {
         assert!(
-            v.refusal("claude in vol")
+            v.refusal("claude in web")
                 .is_some_and(|s| s.starts_with("nothing sent · "))
         );
     }
     assert_eq!(
         Verdict::Moved(blocked(ASK, 1))
-            .refusal("claude in vol")
+            .refusal("claude in web")
             .as_deref(),
-        Some("nothing sent · claude in vol is asking something else now")
+        Some("nothing sent · claude in web is asking something else now")
     );
     assert_eq!(Verdict::Same.refusal("x"), None);
 }

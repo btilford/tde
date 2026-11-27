@@ -1351,7 +1351,7 @@
               "type": "null"
             }
           ],
-          "description": "Secondary text. Default `dim`: the default foreground, dim (full foreground on\nthe selected row's fill)."
+          "description": "Secondary text. Default `color247`, a grey (`dim` on a 16-color terminal;\n`text.selected` on the selected row's fill)."
         },
         "selected": {
           "anyOf": [

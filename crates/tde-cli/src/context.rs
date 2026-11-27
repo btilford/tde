@@ -228,7 +228,7 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
     let follow = Follow::parse(&args.follow);
     let (graph, mut feed) = if args.fake {
-        let graph = Graph::build(Fake::mockup().snapshot()?)?.view(filter);
+        let graph = Graph::build(Fake::sample().snapshot()?)?.view(filter);
         let source = Box::new(FakeWork::new(&graph));
         (
             graph,

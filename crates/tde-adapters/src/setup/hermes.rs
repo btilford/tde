@@ -1,7 +1,7 @@
 //! `~/.hermes/config.yaml` and `~/.hermes/shell-hooks-allowlist.json`: Hermes shell
 //! hooks (v0.23.1).
 //!
-//! `config.yaml` holds every Hermes setting and other tools' hooks (vault-db's among
+//! `config.yaml` holds every Hermes setting and other tools' hooks (a notes indexer's among
 //! them), so tde edits it as text: it adds or removes only its own one-line list items
 //! under `hooks:`, keeping comments and layout. A YAML round trip would drop both. As
 //! a guard, every edit is re-parsed and compared with the original: if anything other
@@ -424,7 +424,7 @@ model:
 
 hooks:
   pre_tool_call:
-    - command: \"/path/to/vault-db/hook.sh\"
+    - command: \"/path/to/other-tool/hook.sh\"
       matcher: \"terminal\"
     - command: \"/path/to/other.sh\"
   subagent_stop:
@@ -442,7 +442,7 @@ terminal:
         for keep in [
             "# Hermes config",
             "# keep this comment",
-            "/path/to/vault-db/hook.sh",
+            "/path/to/other-tool/hook.sh",
             "      matcher: \"terminal\"",
             "    - command: /path/to/stop.sh",
             "terminal:\n  cwd: .",
@@ -510,7 +510,7 @@ terminal:
   "approvals": [
     {
       "approved_at": "2026-11-01T00:00:00Z",
-      "command": "/path/to/vault-db/hook.sh",
+      "command": "/path/to/other-tool/hook.sh",
       "event": "pre_tool_call"
     }
   ]

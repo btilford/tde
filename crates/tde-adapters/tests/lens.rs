@@ -68,10 +68,10 @@ fn host_project_groups_projects_under_hosts_local_first() {
             ItemId::project("git@example.com:team/api.git").expect("id")
         );
     }
-    // host-a also has dotfiles, notes and reviews (a second session on the notes
+    // host-a also has infra, notes and reviews (a second session on the notes
     // directory): attention, then name; the quiet ones last.
     let a = section(&v.sections, "host-a");
-    assert_eq!(names(&a.rows), ["api", "dotfiles", "notes", "reviews"]);
+    assert_eq!(names(&a.rows), ["api", "infra", "notes", "reviews"]);
     assert_eq!(a.attention, Attention::DoneUnseen);
     // The work item "api v2 routes" is blocked but lives with host-a's project; it
     // does not make host-a's api row need you.
@@ -142,7 +142,7 @@ fn work_item_session_puts_untracked_sessions_last() {
         [
             "api-docs-sync",
             "api-gateway-tests",
-            "dotfiles",
+            "infra",
             "api-ios-build"
         ]
     );
@@ -153,7 +153,7 @@ fn repo_worktree_lists_each_checkout_under_its_repo() {
     let v = apply("repo-worktree", &personal());
     // notes and reviews are two sessions on one directory: a section each, with the
     // same checkout.
-    assert_eq!(labels(&v.sections), ["api", "dotfiles", "notes", "reviews"]);
+    assert_eq!(labels(&v.sections), ["api", "infra", "notes", "reviews"]);
     for name in ["notes", "reviews"] {
         assert_eq!(section(&v.sections, name).rows.len(), 1, "{name}");
     }
@@ -189,8 +189,8 @@ fn custom_groups_match_by_path_repo_and_tag_pin_order_and_ungrouped_last() {
     let groups = [
         GroupDef {
             // A different spelling of the remote than the fake's: still the same repo.
-            repo: vec!["https://example.com/me/dotfiles".into()],
-            ..group("Dotfiles")
+            repo: vec!["https://example.com/team/infra".into()],
+            ..group("Infra")
         },
         GroupDef {
             path: vec!["/path/to/worktrees".into()],
@@ -220,7 +220,7 @@ fn custom_groups_match_by_path_repo_and_tag_pin_order_and_ungrouped_last() {
     // nothing; ungrouped last.
     assert_eq!(
         labels(&v.sections),
-        ["Remote", "Gateway", "Dotfiles", "ungrouped"]
+        ["Remote", "Gateway", "Infra", "ungrouped"]
     );
     assert_eq!(
         names(&section(&v.sections, "Remote").rows),
@@ -230,7 +230,7 @@ fn custom_groups_match_by_path_repo_and_tag_pin_order_and_ungrouped_last() {
         names(&section(&v.sections, "Gateway").rows),
         ["api-gateway-tests"]
     );
-    assert_eq!(names(&section(&v.sections, "Dotfiles").rows), ["dotfiles"]);
+    assert_eq!(names(&section(&v.sections, "Infra").rows), ["infra"]);
     let rest = section(&v.sections, "ungrouped");
     assert_eq!(rest.key, SectionKey::Ungrouped);
     assert_eq!(names(&rest.rows), ["api-docs-sync", "api-ios-build"]);

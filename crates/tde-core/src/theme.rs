@@ -19,6 +19,15 @@ use crate::kind::State;
 /// The minimum contrast of `text.muted` on `bg.selected` (WCAG AA, decision 39).
 pub const MIN_MUTED_CONTRAST: f64 = 4.5;
 
+/// The default `text.muted`: grey slot 247 of the 256-color palette, `#9e9e9e`. It is
+/// 6.1:1 on Catppuccin Mocha's background (`#1e1e2e`, the screenshots' theme) and 7.8:1
+/// on xterm's black, so muted text meets [`MIN_MUTED_CONTRAST`] on dark palettes. On a
+/// white background it is 2.7:1: `tde theme --check` warns there, and a light palette
+/// wants `text.muted: color240` (7.1:1 on white). A 16-color terminal draws `dim`,
+/// and so does a `text.muted: color247` set by hand: [`Theme::for_depth`] cannot tell
+/// it from the default.
+pub const DEFAULT_MUTED: Color = Color::Indexed(247);
+
 /// The minimum contrast of `bg.selected` against the terminal background. Below this
 /// the selected row's fill is invisible and selection is shown by nothing but text.
 /// A low bar on purpose: it catches a fill that equals (or nearly equals) the
@@ -542,9 +551,12 @@ impl Default for Theme {
     /// background. That pair is the palette's own main contrast, so it reads in any
     /// palette. A palette color as the fill cannot: the default foreground vanished
     /// on a pastel blue, the background on xterm's dark one. ANSI 0 is never the
-    /// fill either: it is the terminal background in most palettes. `text.muted` and
-    /// `status.quiet` are the default foreground, dim: a palette may set ANSI 7 and 8
-    /// anywhere (some invert them), but the foreground is always readable. `selection`
+    /// fill either: it is the terminal background in most palettes. `status.quiet` is
+    /// the default foreground, dim: a palette may set ANSI 7 and 8 anywhere (some
+    /// invert them), but the foreground is always readable. `text.muted` is grey
+    /// 256-color slot 247 ([`DEFAULT_MUTED`]), not dim: dim measured 3.9:1 on the
+    /// screenshots' background, short of the 4.5:1 that secondary text needs; it is
+    /// dim again on a 16-color terminal ([`Theme::for_depth`]). `selection`
     /// is the foreground, bold. `status.idle` follows the foreground so its glyph does
     /// not vanish into the fill. Status colors follow decision 50: blocked
     /// and error share red and differ by glyph, working is yellow, done is green.
@@ -563,7 +575,7 @@ impl Default for Theme {
             accent: Color::Ansi(5),
             selection: Color::Default,
             mark: Color::Ansi(3),
-            text_muted: Color::Dim,
+            text_muted: DEFAULT_MUTED,
             bg_selected: Color::Inverse,
             text_selected: Color::Default,
         }
@@ -690,7 +702,12 @@ impl Theme {
         self.accent = down(self.accent);
         self.selection = down(self.selection);
         self.mark = down(self.mark);
-        self.text_muted = down(self.text_muted);
+        // tde's own grey has no ANSI color that is grey on every palette: dim is.
+        self.text_muted = if self.text_muted == DEFAULT_MUTED {
+            Color::Dim
+        } else {
+            down(self.text_muted)
+        };
         self.bg_selected = down(self.bg_selected);
         self.text_selected = down(self.text_selected);
         self
@@ -738,7 +755,11 @@ impl Theme {
                     MIN_MUTED_CONTRAST
                 },
                 estimate: color.is_dim(),
-                advisory: false,
+                // tde's own grey is fixed RGB: on a light palette it is a warning
+                // until you set a darker one.
+                advisory: !set.contains(&name)
+                    && matches!(color, Color::Indexed(_))
+                    && self_default_is(name, color),
             });
         }
         for (name, color) in self.tokens() {
@@ -985,8 +1006,8 @@ pub struct BorderColors {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TextColors {
-    /// Secondary text. Default `dim`: the default foreground, dim (full foreground on
-    /// the selected row's fill).
+    /// Secondary text. Default `color247`, a grey (`dim` on a 16-color terminal;
+    /// `text.selected` on the selected row's fill).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub muted: Option<Color>,
     /// Text on the selected row's fill, muted and status text included (default
@@ -1015,7 +1036,8 @@ mod tests {
                 matches!(
                     color,
                     Color::Default | Color::Dim | Color::Inverse | Color::Ansi(0..16)
-                ) || (token == "status.stalled" && color == Color::Indexed(208)),
+                ) || (token == "status.stalled" && color == Color::Indexed(208))
+                    || (token == "text.muted" && color == DEFAULT_MUTED),
                 "{token} is {color}"
             );
         }
@@ -1236,11 +1258,56 @@ mod tests {
     }
 
     #[test]
-    fn muted_and_quiet_default_to_dim() {
+    fn quiet_defaults_to_dim_and_muted_to_a_grey_that_meets_aa() {
         let t = Theme::default();
-        assert_eq!(t.text_muted, Color::Dim);
+        assert_eq!(t.text_muted, Color::Indexed(247));
         assert_eq!(t.status_quiet, Color::Dim);
         assert_eq!(t.selection, Color::Default);
+        let grey = t.text_muted.resolve(&Palette::XTERM, Layer::Foreground);
+        assert_eq!(grey, Rgb(0x9e, 0x9e, 0x9e));
+        // The screenshots' background (Catppuccin Mocha) and xterm's.
+        let mocha = grey.contrast(Rgb(0x1e, 0x1e, 0x2e));
+        assert!((6.1..6.2).contains(&mocha), "{mocha}");
+        let black = grey.contrast(Palette::XTERM.background);
+        assert!((7.8..7.9).contains(&black), "{black}");
+        // Dim, the old default, fell short there.
+        let dim = Rgb(0xcd, 0xd6, 0xf4).blend_half(Rgb(0x1e, 0x1e, 0x2e));
+        assert!(dim.contrast(Rgb(0x1e, 0x1e, 0x2e)) < MIN_MUTED_CONTRAST);
+        // A 16-color terminal has no grey that is grey everywhere: dim.
+        assert_eq!(
+            t.clone().for_depth(ColorDepth::Ansi16).text_muted,
+            Color::Dim
+        );
+        assert_eq!(
+            t.for_depth(ColorDepth::Indexed256).text_muted,
+            Color::Indexed(247)
+        );
+    }
+
+    #[test]
+    fn the_default_muted_grey_is_a_warning_on_a_light_palette_and_a_set_one_fails() {
+        let light = Palette {
+            foreground: Rgb(0, 0, 0),
+            background: Rgb(0xff, 0xff, 0xff),
+            ..Palette::XTERM
+        };
+        let muted = |set: &[&str]| -> Vec<Finding> {
+            Theme::default()
+                .check_with(&light, set)
+                .into_iter()
+                .filter(|f| f.fg == "text.muted")
+                .collect()
+        };
+        let f = muted(&[]);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert!(f[0].advisory && f[0].ratio < MIN_MUTED_CONTRAST, "{f:?}");
+        let f = muted(&["text.muted"]);
+        assert!(f.len() == 1 && !f[0].advisory, "{f:?}");
+        let darker = Theme {
+            text_muted: Color::Indexed(240),
+            ..Theme::default()
+        };
+        assert!(darker.check(&light).iter().all(|f| f.fg != "text.muted"));
     }
 
     #[test]
@@ -1310,10 +1377,11 @@ mod tests {
             background: Rgb(0x80, 0x80, 0x80),
             ..Palette::XTERM
         };
+        // `status.quiet` is dim by default (and `text.muted` when set so).
         let findings = Theme::default().check(&p);
         let muted = findings
             .iter()
-            .find(|f| f.fg == "text.muted" && f.bg == "terminal background")
+            .find(|f| f.fg == "status.quiet" && f.bg == "terminal background")
             .expect("reported");
         assert!((2.0..3.0).contains(&muted.ratio), "{muted:?}");
         assert_eq!(muted.min, MIN_DIM_CONTRAST);
