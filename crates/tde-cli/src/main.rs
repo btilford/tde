@@ -1619,6 +1619,36 @@ mod tests {
 
     use super::{Cli, Live, bindfiles, read_live};
 
+    /// Every command-line verb maps to a CLI verb (decision 22): its subcommands
+    /// are in the clap tree, and its flags are that command's.
+    #[test]
+    fn every_command_line_verb_is_a_cli_verb() {
+        use tde_core::cmdline::{Cli as Maps, VERBS};
+        let root = Cli::command();
+        for v in VERBS {
+            let Maps::Tde(words) = v.cli else {
+                assert_eq!(v.name, "tmux", "only :tmux maps outside tde");
+                continue;
+            };
+            let mut at = &root;
+            for w in words.iter().copied() {
+                if let Some(flag) = w.strip_prefix("--") {
+                    assert!(
+                        at.get_arguments().any(|a| a.get_long() == Some(flag)),
+                        ":{} maps to `{}`, but `{}` has no --{flag}",
+                        v.name,
+                        v.cli.shown(),
+                        at.get_name()
+                    );
+                } else {
+                    at = at.find_subcommand(w).unwrap_or_else(|| {
+                        panic!(":{} maps to `{}`, which tde has not", v.name, v.cli.shown())
+                    });
+                }
+            }
+        }
+    }
+
     /// vim-tmux-navigator's root bindings, as `tmux list-keys -T root` prints them.
     const ROOT: &str = concat!(
         "bind-key    -T root C-h if-shell \"$is_vim\" \"send-keys C-h\" \"select-pane -L\"\n",

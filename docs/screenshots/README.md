@@ -180,6 +180,64 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![portal-card-phone at 50 columns](portal-card-phone-50.png)
 
+## cmd-complete
+
+**120 columns**
+
+![cmd-complete at 120 columns](cmd-complete-120.png)
+
+**80 columns**
+
+![cmd-complete at 80 columns](cmd-complete-80.png)
+
+**50 columns**
+
+![cmd-complete at 50 columns](cmd-complete-50.png)
+
+## cmd-targets
+
+**120 columns**
+
+![cmd-targets at 120 columns](cmd-targets-120.png)
+
+**50 columns**
+
+![cmd-targets at 50 columns](cmd-targets-50.png)
+
+## cmd-send-preview
+
+**120 columns**
+
+![cmd-send-preview at 120 columns](cmd-send-preview-120.png)
+
+**80 columns**
+
+![cmd-send-preview at 80 columns](cmd-send-preview-80.png)
+
+**50 columns**
+
+![cmd-send-preview at 50 columns](cmd-send-preview-50.png)
+
+## cmd-guard-skip
+
+**120 columns**
+
+![cmd-guard-skip at 120 columns](cmd-guard-skip-120.png)
+
+**50 columns**
+
+![cmd-guard-skip at 50 columns](cmd-guard-skip-50.png)
+
+## portal-cmd-complete
+
+**120 columns**
+
+![portal-cmd-complete at 120 columns](portal-cmd-complete-120.png)
+
+**50 columns**
+
+![portal-cmd-complete at 50 columns](portal-cmd-complete-50.png)
+
 ## context-ticket
 
 **42 columns**

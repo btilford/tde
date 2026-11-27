@@ -268,7 +268,7 @@ fn completion_shows_the_targets_a_send_acts_on_and_what_enter_does() {
 fn completion_lists_verbs_then_arguments() {
     let verbs =
         |t: &str| -> Vec<String> { complete(t, &ctx()).cands.iter().map(|c| c.text()).collect() };
-    assert_eq!(verbs(":s"), [":send", ":switch"]);
+    assert_eq!(verbs(":s"), ["send", "switch"]);
     assert_eq!(verbs(":mode a"), ["agents", "all"]);
     assert_eq!(verbs(":lens s"), ["status"]);
     // Target groups that name something, then names.

@@ -439,7 +439,7 @@ impl Cand {
     /// What `Tab` puts in the line for it.
     fn text(&self) -> String {
         match self {
-            Self::Verb(v) => format!(":{}", v.name),
+            Self::Verb(v) => v.name.to_owned(),
             Self::Word { text, .. } => text.clone(),
             Self::Target(r) => format!("@{}", r.name()),
         }
@@ -550,10 +550,11 @@ pub fn complete(text: &str, ctx: &Ctx) -> Completion {
             .collect();
         let problem =
             (cands.is_empty() && !body.is_empty()).then(|| format!("unknown command :{body}"));
+        // The verb replaces what is typed after the `:`, if one was typed.
         return Completion {
             cands,
             problem,
-            from: lead,
+            from: at,
             ..Completion::default()
         };
     }

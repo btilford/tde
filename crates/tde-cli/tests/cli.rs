@@ -7378,3 +7378,205 @@ fn a_toggle_in_a_shrunk_window_falls_back_and_apply_takes_it_over_later() {
     );
     assert_eq!(nav[4], ctx[4], "{panes:?}");
 }
+
+/// Story tde-command-line: a line run with --fake goes through the send guard. The
+/// sample's `web` agent has moved on to another question by the time the guard reads
+/// it again, so it is skipped and named, and nothing is sent to it.
+#[test]
+fn cmd_send_skips_a_target_that_moved_on_and_names_it() {
+    let dir = scratch("cmd-send-guard");
+    let o = tde_with(
+        &dir.join("config.yaml"),
+        &["cmd", "--fake", ":send @agents:blocked \"yes\""],
+    );
+    assert_eq!(o.status.code(), Some(1), "a skip is not a clean send");
+    assert_eq!(
+        stderr(&o).trim(),
+        "sent to site-deploy, api-refactor · skipped web: it is asking something else now"
+    );
+    // The CLI verb the line maps to does the same.
+    let o = tde_with(&dir.join("config.yaml"), &["send", "--fake", "web", "yes"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        stderr(&o).trim(),
+        "nothing sent · skipped web: it is asking something else now"
+    );
+    let o = tde_with(
+        &dir.join("config.yaml"),
+        &["send", "--fake", "@api-refactor", "go", "on"],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o).trim(), "sent to api-refactor");
+}
+
+#[test]
+fn cmd_lines_that_do_not_read_say_why() {
+    let dir = scratch("cmd-errors");
+    let run = |line: &str| {
+        let o = tde_with(&dir.join("config.yaml"), &["cmd", "--fake", line]);
+        assert_eq!(o.status.code(), Some(1), "{line}");
+        stderr(&o).trim().to_owned()
+    };
+    assert_eq!(run(":nope"), "unknown command :nope");
+    assert!(
+        run(":filter x").starts_with(":filter is not a tde cmd command (:send, :new"),
+        "a portal verb names the line's own"
+    );
+    assert_eq!(run(":send @nobody hi"), "@nobody names nothing here");
+    assert_eq!(run(":send \"open"), "a \" quote is not closed");
+    // `:tmux` with sample data runs nothing, and shows the argv it would.
+    let o = tde_with(
+        &dir.join("config.yaml"),
+        &["cmd", "--fake", ":tmux display-message \"a b\""],
+    );
+    assert!(o.status.success());
+    assert_eq!(
+        stdout(&o).trim(),
+        "would run tmux with argv [\"display-message\", \"a b\"] (sample data)"
+    );
+}
+
+#[test]
+fn the_verb_table_in_the_docs_is_what_tde_cmd_prints() {
+    let o = tde(&["cmd", "--verbs"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let doc = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/command-line.md"
+    ))
+    .expect("docs/command-line.md");
+    assert!(doc.contains(&stdout(&o)), "docs/command-line.md is stale");
+}
+
+/// `prefix :` (decision 22): the line is a one-line pane along the whole bottom of
+/// the window, it grows as completion shows, and `Esc` closes it and its pane.
+#[cfg(unix)]
+#[test]
+fn cmd_open_is_one_full_width_line_at_the_bottom_and_esc_leaves_no_trace() {
+    let Some(server) = PrivateTmux::start_sized("cmd-open", "sleep 600", 120) else {
+        return;
+    };
+    let dir = scratch("cmd-open");
+    // The line's own pane runs tde: in the scratch home, never the user's.
+    for (k, v) in [
+        ("HOME", dir.display().to_string()),
+        ("TDE_STATE_DIR", dir.join("state").display().to_string()),
+        ("XDG_CONFIG_HOME", dir.join("config").display().to_string()),
+    ] {
+        server.tmux(&["set-environment", "-g", k, &v]);
+    }
+    server.tmux(&["set-option", "-g", "remain-on-exit", "on"]);
+    let o = server.tde_in(&dir, &["cmd", "--open"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = || -> Vec<String> {
+        server
+            .tmux(&[
+                "list-panes",
+                "-F",
+                "#{pane_id} #{pane_width} #{pane_height} #{pane_at_bottom} #{@tde-cmd}",
+            ])
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
+    let line = panes()
+        .into_iter()
+        .find(|p| p.ends_with(" 1"))
+        .expect("a pane marked @tde-cmd");
+    let id = line.split(' ').next().expect("id").to_owned();
+    assert_eq!(line, format!("{id} 120 1 1 1"), "{:?}", panes());
+    server.wait_for(&id, "tab complete");
+    // A second `prefix :` focuses the line rather than opening another.
+    let o = server.tde_in(&dir, &["cmd", "--open"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(panes().len(), 2, "{:?}", panes());
+    // `:` lists the verbs: the pane grows, and the panes above give it the room.
+    server.tmux(&["send-keys", "-t", &id, "-l", ":"]);
+    server.wait_for(&id, "send text to a target");
+    let tall = |want: &str| {
+        for _ in 0..50 {
+            let h = server.tmux(&["display-message", "-p", "-t", &id, "#{pane_height}"]);
+            if h.trim() == want {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("the line never was {want} rows: {:?}", panes());
+    };
+    tall("10");
+    // `Esc` closes it, and the pane goes with it even with remain-on-exit on.
+    server.tmux(&["send-keys", "-t", &id, "Escape"]);
+    for _ in 0..50 {
+        if panes().len() == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let left = panes();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].starts_with("%0 120 30 1"), "{left:?}");
+}
+
+/// `:tmux <cmd>` passes its words to tmux as argv: a quoted space and a `;` reach
+/// tmux as one argument, never split by a shell or by tmux's own parser.
+#[cfg(unix)]
+#[test]
+fn cmd_tmux_passes_its_words_through_as_argv() {
+    let Some(server) = PrivateTmux::start_sized("cmd-tmux", "sleep 600", 120) else {
+        return;
+    };
+    let dir = scratch("cmd-tmux");
+    let o = server.tde_in(
+        &dir,
+        &[
+            "cmd",
+            ":tmux set-option -g @tde-cmd-test \"a b; kill-server\"",
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        server
+            .tmux(&["show-options", "-gv", "@tde-cmd-test"])
+            .trim_end(),
+        "a b; kill-server"
+    );
+}
+
+/// `prefix :` is tde's in tmux: `--check` does not report tmux's own prompt on `:`,
+/// which the export moves to `prefix M-:`, but does report a user's binding there.
+#[test]
+fn keys_check_takes_the_colon_from_tmux_but_reports_a_users_own() {
+    let dir = scratch("keys-check-colon");
+    let rc = dir.join("tmux.conf");
+    fs::write(&rc, "bind-key : command-prompt\n").expect("write");
+    let o = keys_check_rc(&dir, &rc);
+    let out = stdout(&o);
+    assert!(!out.contains("prefix :"), "{out}");
+    assert!(!out.contains("tmux prompt"), "{out}");
+    fs::write(
+        &rc,
+        "bind-key : display-message mine\nbind-key M-: choose-tree\n",
+    )
+    .expect("write");
+    let o = keys_check_rc(&dir, &rc);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(
+        out.lines().any(|l| l.contains("prefix :")
+            && l.contains("tde cmd")
+            && l.contains("collides with bind-key : display-message mine")),
+        "{out}"
+    );
+    assert!(
+        out.lines().any(|l| l.contains("prefix M-:")
+            && l.contains("tmux prompt")
+            && l.contains("choose-tree")),
+        "{out}"
+    );
+    // The export's own lines are no collision.
+    let o = tde_with(&dir.join("config.yaml"), &["keys", "export", "tmux"]);
+    assert!(stdout(&o).contains("bind-key M-: command-prompt\n"));
+    fs::write(&rc, stdout(&o)).expect("write");
+    let o = keys_check_rc(&dir, &rc);
+    assert!(stdout(&o).contains("no collisions"), "{}", stdout(&o));
+}

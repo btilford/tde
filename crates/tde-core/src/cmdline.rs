@@ -545,9 +545,48 @@ impl TargetSpec {
 /// The `@…` words completion offers before any name: the groups.
 pub const GROUP_SPECS: &[&str] = &["@agents:blocked", "@agents", "@sessions", "@pane", "@sel"];
 
+/// The verb table as markdown, for `docs/command-line.md` (`tde cmd --verbs`). A
+/// test keeps the committed copy current.
+pub fn markdown() -> String {
+    let mut out = String::from(
+        "| Verb | Does | Example | CLI verb | Typed in |\n| --- | --- | --- | --- | --- |\n",
+    );
+    for v in VERBS {
+        let names: Vec<String> = std::iter::once(v.name)
+            .chain(v.aliases.iter().copied())
+            .map(|n| format!("`:{n}`"))
+            .collect();
+        let at: Vec<&str> = v.surfaces.iter().map(|s| surface_word(*s)).collect();
+        out.push_str(&format!(
+            "| {} | {} | `{}` | `{}` | {} |\n",
+            names.join(" "),
+            v.about,
+            v.example,
+            v.cli.shown(),
+            at.join(", ")
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_committed_verb_table_is_current() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/command-line.md");
+        let doc = std::fs::read_to_string(path).unwrap_or_default();
+        let between = doc
+            .split_once("<!-- verbs:start -->\n")
+            .and_then(|(_, rest)| rest.split_once("<!-- verbs:end -->"))
+            .map(|(table, _)| table);
+        assert!(
+            between == Some(markdown().as_str()),
+            "docs/command-line.md's verb table is stale: replace the lines between its \
+             verbs markers with the output of `tde cmd --verbs`"
+        );
+    }
 
     #[test]
     fn every_verb_has_one_name_and_its_example_reads_on_a_surface_of_its_own() {

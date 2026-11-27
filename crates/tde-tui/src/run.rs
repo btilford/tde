@@ -1317,6 +1317,44 @@ mod tests {
         }
     }
 
+    /// The portal's `:send` goes through the send guard: a blocked target that has
+    /// moved on is skipped, the rest are sent to, and the result names the skip.
+    #[test]
+    fn a_portal_send_skips_a_target_that_moved_on() {
+        let guard = |agent: &str| crate::card::Guard {
+            agent: tde_core::ItemId::new(agent),
+            message: Some("approval: Bash".to_owned()),
+            since: Some(100),
+        };
+        let req = Request::Send {
+            targets: vec![t("a"), t("b"), t("c")],
+            text: "yes".to_owned(),
+            guards: vec![Some(guard("agent:a")), Some(guard("agent:b")), None],
+        };
+        let read: crate::card::BlockedOn = std::sync::Arc::new(|a: &tde_core::ItemId| {
+            Ok((a.as_str() == "agent:a").then(|| crate::card::Blocked {
+                message: Some("approval: Bash".to_owned()),
+                since: Some(100),
+            }))
+        });
+        let mut mux = RecordingMux::sample();
+        let opts = Options {
+            mouse: false,
+            fake: true,
+        };
+        let d = carry_out(&req, &mut mux, opts, Some(&read));
+        assert_eq!(mux.calls, ["send a yes", "send c yes"]);
+        assert_eq!(
+            d.result,
+            Err("sent to a, c · skipped b: it is no longer blocked".to_owned())
+        );
+        // With no fresh read, nothing guarded goes out.
+        let mut mux = RecordingMux::sample();
+        let d = carry_out(&req, &mut mux, opts, None);
+        assert_eq!(mux.calls, ["send c yes"]);
+        assert!(d.result.is_err());
+    }
+
     #[test]
     fn requests_go_through_the_mux_trait() {
         let mut mux = RecordingMux::sample();

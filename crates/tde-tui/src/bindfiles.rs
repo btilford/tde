@@ -2160,15 +2160,19 @@ mod prefix_tests {
         };
         // tmux's own prompt on `:`, as a default or written out, is tde's to move.
         assert!(on_colon(&parse_tmux("")).is_empty());
-        assert!(on_colon(&parse_tmux("bind-key : command-prompt
-")).is_empty());
+        assert!(on_colon(&parse_tmux("bind-key : command-prompt\n")).is_empty());
         // The export's own lines: `:` runs `tde cmd`, `M-:` is tmux's prompt.
         let text = defaults().tmux_text("").expect("export");
-        assert!(text.contains("bind-key : run-shell -b \"tde cmd --open"), "{text}");
+        assert!(
+            text.contains("bind-key : run-shell -b \"tde cmd --open"),
+            "{text}"
+        );
         assert!(text.contains("bind-key M-: command-prompt\n"), "{text}");
         assert!(prefix_collisions(&ex, &own, &parse_tmux(&text)).is_empty());
         // Anything else a user binds on either key collides.
-        let user = parse_tmux("bind : display hi\nbind M-: choose-tree\nbind-key : command-prompt -p go\n");
+        let user = parse_tmux(
+            "bind : display hi\nbind M-: choose-tree\nbind-key : command-prompt -p go\n",
+        );
         assert_eq!(
             on_colon(&user),
             [

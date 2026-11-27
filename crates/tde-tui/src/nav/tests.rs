@@ -1577,3 +1577,47 @@ fn a_stalled_agent_has_a_one_line_card_of_what_to_act_on() {
     let row = text.lines().find(|l| l.contains("stalled")).expect("row");
     assert!(row.contains("25m"), "{row}");
 }
+
+/// Story tde-command-line: the nav's `:` is the one verb table's, with `Tab` and the
+/// history; a verb of another surface says which verbs the nav takes.
+#[test]
+fn the_nav_line_completes_lenses_and_refuses_other_verbs() {
+    let mut n = nav().with_cmd_history(crate::cmdline::History::in_memory(&[":lens review"]));
+    n.key(Key::Char(':'));
+    for k in "le".chars() {
+        n.key(Key::Char(k));
+    }
+    n.key(Key::Tab);
+    assert_eq!(
+        n.cmd_line().map(crate::cmdline::LineEdit::text),
+        Some("lens ")
+    );
+    for k in "stat".chars() {
+        n.key(Key::Char(k));
+    }
+    n.key(Key::Tab);
+    n.key(Key::Enter);
+    assert_eq!(n.lens().name, "status-agent");
+    n.key(Key::Char(':'));
+    n.key(Key::Up);
+    assert!(
+        n.cmd_line()
+            .is_some_and(|l| l.text().contains("lens status")),
+        "the line just run comes back first"
+    );
+    n.key(Key::Esc);
+    n.key(Key::Char(':'));
+    for k in "send hi".chars() {
+        n.key(Key::Char(k));
+    }
+    n.key(Key::Enter);
+    assert!(
+        n.status()
+            .is_some_and(|s| s.starts_with(":send is not a nav command (:lens, :keys, :q)")),
+        "{:?}",
+        n.status()
+    );
+    n.key(Key::Char(':'));
+    n.key(Key::Char('q'));
+    assert_eq!(n.key(Key::Enter), NavOutcome::Quit);
+}

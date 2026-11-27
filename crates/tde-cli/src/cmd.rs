@@ -58,6 +58,9 @@ pub struct CmdArgs {
     /// Use the built-in sample data and a recording multiplexer.
     #[arg(long)]
     fake: bool,
+    /// Print the verb table as markdown (`docs/command-line.md`) and exit.
+    #[arg(long, conflicts_with_all = ["open", "line"])]
+    verbs: bool,
     /// Run this line (`':send @agents:blocked "yes"'`) and print what it says,
     /// instead of opening the line to type.
     #[arg(value_name = "LINE")]
@@ -552,6 +555,10 @@ fn open_output(lines: &[String], what: &str) -> Result<()> {
 }
 
 pub fn run(config_path: &Path, args: &CmdArgs) -> Result<ExitCode> {
+    if args.verbs {
+        crate::emit(&tde_core::cmdline::markdown())?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let config = Config::load_from(config_path)?;
     if args.open {
         return open(args, config_path);
