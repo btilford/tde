@@ -38,9 +38,12 @@ names, and the ids move to the other name.
 
 - **Bookmarks follow their name.** A bookmark keeps the name it was made on, so when its
   id now belongs to another name, it goes to the name it was made on, in the same
-  directory. The bookmark made in the portal stores the new id the next time the portal
-  writes it; one in the config keeps its id and finds the name each time. A bookmark
-  whose name is no longer on that directory keeps the id.
+  directory. The match is made each time tde loads the bookmarks. A bookmark made in
+  the portal stores the new id only when that bookmark is saved again (given a letter,
+  say); one in the config keeps its id and is matched each time. A bookmark whose name
+  is no longer on that directory keeps the id.
+- **A bookmark whose id is gone** is matched by name and kind, as before: first in its
+  own directory, then any item of that name.
 - **Frecency and zoxide's score follow the ids.** Visits are kept by id alone, with no
   name to check, so after a reorder the visit history counts for the name that is now
   first. To avoid it, keep the order of names on a shared directory stable.

@@ -282,6 +282,13 @@ impl Marks {
         target_of(&self.resolved, stored, name) == id
     }
 
+    /// The id `mark` points at now: where [`Marks::resolve`] found it, else its
+    /// stored target. Hand this, not `mark.target`, to [`Marks::for_target`],
+    /// [`Marks::assign`] or [`Marks::remove`], which match on the id it has now.
+    pub fn target<'a>(&'a self, mark: &'a Mark) -> &'a str {
+        target_of(&self.resolved, &mark.target, &mark.name)
+    }
+
     /// Match each bookmark to an item of `items`: by id, else by the same name and
     /// kind (a session that came back with a new id). A bookmark whose target is in
     /// neither form has nothing to point at yet and is left alone.
@@ -303,10 +310,13 @@ impl Marks {
                     continue;
                 }
                 let place = places(at, items);
+                // A remote project's worktrees may be on several hosts: the one on
+                // the target's own host comes first.
                 if let Some(i) = items
                     .iter()
                     .filter(named)
-                    .find(|i| places(i, items).iter().any(|p| place.contains(p)))
+                    .filter(|i| places(i, items).iter().any(|p| place.contains(p)))
+                    .min_by_key(|i| i.host != at.host)
                 {
                     found.push(((m.target.clone(), m.name.clone()), i.id.to_string()));
                 }
@@ -553,6 +563,11 @@ fn target_of<'a>(
 
 /// The id `id` of an item named `name` without the `#<name>` a further name of a
 /// directory carries: the id the directory's first name has, or `id` itself.
+///
+/// A directory whose real path ends in `#<name>` (`/path/to/notes#notes`, named
+/// `notes`) has the same base as `/path/to/notes`. That is harmless: the projects
+/// source already skips a further name that would take such a key, and `resolve`
+/// only moves a bookmark to an item that also has the bookmark's saved name.
 fn base<'a>(id: &'a str, name: &str) -> &'a str {
     id.strip_suffix(name)
         .and_then(|rest| rest.strip_suffix('#'))
@@ -1186,6 +1201,62 @@ mod tests {
         );
         m.resolve(&now);
         assert_eq!(linked(&m, &now), vec![("reviews".to_owned(), plain)]);
+    }
+
+    #[test]
+    fn a_moved_target_is_found_removed_and_relettered_by_its_id_now() {
+        let (mut m, _) = Marks::new(&[], vec![portal("web", "session:host-a:tmux/$1", 'w')]);
+        m.resolve(&[item("session:host-a:tmux/$7", "web")]);
+        let mark = m.holder('w').expect("ok");
+        // What a bookmark's own row hands over: the id it has now.
+        let now = m.target(&mark).to_owned();
+        assert_eq!(now, "session:host-a:tmux/$7");
+        assert_eq!(m.for_target(&now).expect("ok").key, Some('w'));
+        assert!(m.for_target("session:host-a:tmux/$1").is_none());
+        let got = m.assign(&now, "web", Some('x')).expect("ok");
+        assert_eq!((got.key, got.moved), ('x', None));
+        assert_eq!(m.all().len(), 1, "no second mark: {:?}", m.all());
+        assert!(m.remove(&now));
+        assert!(m.all().is_empty());
+    }
+
+    #[test]
+    fn a_remote_project_prefers_the_name_on_its_own_host() {
+        let remote = "project:example.com/team/notes";
+        let further = format!("{NOTES}#notes");
+        let on = |host: &str, mut i: Item| {
+            i.host = HostId::new(host);
+            i.id = ItemId::new(i.id.as_str().replace("host-a", host));
+            i.parents = i
+                .parents
+                .iter()
+                .map(|p| ItemId::new(p.as_str().replace("host-a", host)))
+                .collect();
+            i
+        };
+        // One clone per host. The project item seen is host-a's; host-b's further
+        // name is listed first.
+        let [p_a, w_a] = named(remote, NOTES, "reviews");
+        let [_, w_b] = named(remote, NOTES, "reviews");
+        let [n_a, nw_a] = named(&format!("project:host-a:{further}"), &further, "notes");
+        let [n_b, nw_b] = named(&format!("project:host-a:{further}"), &further, "notes");
+        let mut w_b = on("host-b", w_b);
+        w_b.parents = vec![ItemId::new(remote)];
+        let now = vec![
+            on("host-b", n_b),
+            on("host-b", nw_b),
+            p_a,
+            w_a,
+            w_b,
+            n_a,
+            nw_a,
+        ];
+        let (mut m, _) = Marks::new(&[], vec![portal("notes", remote, 'n')]);
+        m.resolve(&now);
+        assert_eq!(
+            linked(&m, &now),
+            vec![("notes".to_owned(), format!("project:host-a:{further}"))]
+        );
     }
 
     #[test]
