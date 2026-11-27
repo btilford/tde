@@ -453,7 +453,8 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
 ///
 /// With no nav open, a layout applied in the window has the say: one with a nav
 /// opens it in its own slot, as `tde layout apply` would (its other panes kept at
-/// their sizes, the bar still under everything). Otherwise the nav opens as a
+/// their sizes, the bar still under everything), unless the window is now too small
+/// for that layout. Otherwise the nav opens as a
 /// full-height pane on `--side`, 34 columns wide, and a layout without a nav gets its
 /// panes' sizes back after that split. tmux only for now; Rex and zellij bind the
 /// nav through their own layouts.
@@ -482,8 +483,12 @@ fn toggle(args: &NavArgs, config: &Config, config_path: &Path) -> Result<ExitCod
         return Ok(ExitCode::SUCCESS);
     }
     let here = crate::layout::layouts_here(&tmux, &window)?;
-    if let Some((name, layout)) = crate::layout::with_nav(&here, &config.layouts) {
-        return crate::layout::apply_here(WHAT, &tmux, &window, &name, &layout, config_path);
+    // A window since shrunk below the layout's minimum gets a nav of its own
+    // instead, rather than an error and no nav.
+    if let Some((name, layout)) = crate::layout::with_nav(&here, &config.layouts)
+        && crate::layout::try_apply(WHAT, &tmux, &window, &name, &layout, config_path)?.is_ok()
+    {
+        return Ok(ExitCode::SUCCESS);
     }
     // The same config and profile as this command, the config by path.
     let mut argv = split::tde_argv(config_path, &["nav"])?;

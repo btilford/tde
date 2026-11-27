@@ -6857,11 +6857,17 @@ fn layout_apply_takes_a_toggled_nav_for_its_own() {
             assert_ne!(nav[0], toggled, "replaced: {panes:?}");
         }
         assert_eq!(nav_mark(&t, &nav[0]), "", "one mark, the layout's");
-        // Toggling now closes the one nav, and the layout opens it again.
+        // Toggling now closes the one nav, and again opens it in the layout's slot.
         t.wait_for(&nav[0], "NOR");
         let o = t.tde_in(&dir, &["nav", "--toggle"]);
         assert!(o.status.success(), "{}", stderr(&o));
         t.panes_once(3);
+        let o = t.tde_in(&dir, &["nav", "--toggle"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let panes = t.panes_once(4);
+        let nav = marked(&panes, "dev/nav");
+        assert_eq!((&nav[1][..], &nav[3][..]), ("0", "34"), "{side}: {panes:?}");
+        assert_eq!(nav_mark(&t, &nav[0]), "", "the layout's nav: {panes:?}");
     }
 }
 
@@ -6999,4 +7005,51 @@ fn layout_reopen_of_a_tall_bar_at_its_minimum_is_refused() {
     );
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(t.panes_once(2), before, "untouched");
+}
+
+/// Review 1 of !46, nits 1 and 2: with dev applied and the window since shrunk
+/// below its minimum, `nav --toggle` opens a nav of its own rather than failing.
+/// Back at full width, `layout apply` takes that nav over and opens the bar again,
+/// so it runs under the nav at the full width of the window.
+#[cfg(unix)]
+#[test]
+fn a_toggle_in_a_shrunk_window_falls_back_and_apply_takes_it_over_later() {
+    let dir = scratch("nav-toggle-shrunk");
+    let Some(t) = PrivateTmux::start_sized("ntk", "sleep 120", 180) else {
+        return;
+    };
+    let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(4);
+    t.wait_for(&marked(&panes, "dev/nav")[0], "NOR");
+    let o = t.tde_in(&dir, &["nav", "--toggle"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    t.panes_once(3);
+    t.tmux(&["resize-window", "-x", "100"]);
+    let o = t.tde_in(&dir, &["nav", "--toggle"]);
+    assert!(o.status.success(), "falls back: {}", stderr(&o));
+    let panes = t.panes_once(4);
+    let toggled = panes
+        .iter()
+        .find(|p| p[1] == "0" && p.get(5).is_none_or(String::is_empty))
+        .unwrap_or_else(|| panic!("no nav of its own on the left: {panes:?}"))[0]
+        .clone();
+    assert_eq!(nav_mark(&t, &toggled), "1");
+    t.wait_for(&toggled, "NOR");
+    t.tmux(&["resize-window", "-x", "180"]);
+    let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(4);
+    let nav = marked(&panes, "dev/nav");
+    let ctx = marked(&panes, "dev/context");
+    let bar = marked(&panes, "dev/status");
+    assert_eq!(nav[0], toggled, "taken over: {panes:?}");
+    assert_eq!((&nav[1][..], &nav[3][..]), ("0", "34"), "{panes:?}");
+    assert_eq!(ctx[3], "42", "{panes:?}");
+    assert_eq!(
+        (&bar[1][..], &bar[3][..], &bar[4][..]),
+        ("0", "180", "1"),
+        "the bar runs under the nav again: {panes:?}"
+    );
+    assert_eq!(nav[4], ctx[4], "{panes:?}");
 }

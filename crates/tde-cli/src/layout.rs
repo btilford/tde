@@ -133,20 +133,40 @@ pub(crate) fn apply_here(
     layout: &Layout,
     config_path: &Path,
 ) -> Result<ExitCode> {
-    match apply(tmux, window, name, layout, |s| {
-        split::tde_argv(config_path, s.args())
-    })? {
-        Applied::NoRoom(why) => {
-            eprintln!("{what}: {why}");
-            Ok(ExitCode::FAILURE)
-        }
-        Applied::Opened { warnings, .. } => {
-            for w in warnings {
-                eprintln!("{what}: {w}");
+    Ok(
+        match try_apply(what, tmux, window, name, layout, config_path)? {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(why) => {
+                eprintln!("{what}: {why}");
+                ExitCode::FAILURE
             }
-            Ok(ExitCode::SUCCESS)
-        }
-    }
+        },
+    )
+}
+
+/// [`apply`] `layout` to `window`, what went wrong after the splits on stderr as
+/// `what`. `Err` with the reason when the window is too small and nothing opened.
+pub(crate) fn try_apply(
+    what: &str,
+    tmux: &Tmux,
+    window: &str,
+    name: &str,
+    layout: &Layout,
+    config_path: &Path,
+) -> Result<Result<(), String>> {
+    Ok(
+        match apply(tmux, window, name, layout, |s| {
+            split::tde_argv(config_path, s.args())
+        })? {
+            Applied::NoRoom(why) => Err(why),
+            Applied::Opened { warnings, .. } => {
+                for w in warnings {
+                    eprintln!("{what}: {w}");
+                }
+                Ok(())
+            }
+        },
+    )
 }
 
 /// The layouts with a pane open in `window`, each once, in the order tmux lists
@@ -395,10 +415,13 @@ fn apply(
             warnings: Vec::new(),
         });
     }
-    // The panes to open: the missing ones, and each later one on the other axis.
+    // The panes to open: the missing ones, and each later one on the other axis. A
+    // nav taken over counts as a pane that came back: it spans the whole edge, a bar
+    // there now stops beside it, and opening the bar again runs it under the nav.
     let reopen = |i: usize| {
         missing
             .iter()
+            .chain(&adopt)
             .any(|&m| m < i && layout.panes[m].side.beside() != layout.panes[i].side.beside())
     };
     let todo: Vec<usize> = (0..layout.panes.len())
@@ -870,22 +893,31 @@ mod tests {
     }
 
     #[test]
-    fn a_toggled_nav_alone_missing_is_taken_over_and_sized_without_a_split() {
+    fn a_toggled_nav_alone_missing_is_taken_over_and_the_bar_opened_again_under_it() {
         let f = FakePanes::with(&[("%2", "dev/context"), ("%3", "dev/status")]).toggled("%5");
         let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        // The nav is never split again; the bar it cut short is, to run under it.
         assert_eq!(
             done,
             Applied::Opened {
-                ids: Vec::new(),
+                ids: vec!["%10".to_owned()],
                 warnings: Vec::new(),
             }
         );
-        assert!(
-            !f.calls.borrow().iter().any(|c| c.starts_with("open")),
-            "{:?}",
-            f.calls.borrow()
+        let calls = f.calls.borrow();
+        assert_eq!(
+            &calls[..4],
+            [
+                "mark %5 @tde-layout=dev/nav",
+                "mark %5 @tde-nav=",
+                "open dev/status",
+                "kill %3",
+            ]
         );
-        assert_eq!(f.marks(), ["%2 dev/context", "%3 dev/status", "%5 dev/nav"]);
+        assert_eq!(
+            f.marks(),
+            ["%2 dev/context", "%5 dev/nav", "%10 dev/status"]
+        );
     }
 
     #[test]

@@ -101,14 +101,7 @@ impl Tmux {
     /// The window the user is in: the one of `client` (a key bind's
     /// `#{client_name}`), else of the pane tde runs in, else tmux's current one.
     pub(crate) fn window(&self, client: Option<&str>, pane: Option<&str>) -> Result<String> {
-        let mut ask = vec!["display-message", "-p"];
-        match (client, pane) {
-            (Some(c), _) => ask.extend(["-c", c]),
-            (None, Some(p)) => ask.extend(["-t", p]),
-            (None, None) => {}
-        }
-        ask.push("#{window_id}");
-        Ok(self.run(&ask)?.trim().to_owned())
+        Ok(self.run(&window_query(client, pane))?.trim().to_owned())
     }
 
     /// The panes of `window` that carry `mark` and are still a TDE surface this
@@ -200,6 +193,18 @@ impl Tmux {
         parse_size(&got)
             .with_context(|| format!("tmux gave {:?} for the size of {window}", got.trim()))
     }
+}
+
+/// The tmux call that names the user's window: [`Tmux::window`].
+fn window_query<'a>(client: Option<&'a str>, pane: Option<&'a str>) -> Vec<&'a str> {
+    let mut ask = vec!["display-message", "-p"];
+    match (client, pane) {
+        (Some(c), _) => ask.extend(["-c", c]),
+        (None, Some(p)) => ask.extend(["-t", p]),
+        (None, None) => {}
+    }
+    ask.push("#{window_id}");
+    ask
 }
 
 /// `"<cols> <rows>"` as tmux prints `#{window_width} #{window_height}`.
@@ -368,6 +373,17 @@ mod tests {
         assert_eq!(parse_size("180"), None);
         assert_eq!(parse_size("wide 48"), None);
         assert_eq!(parse_size("180 48 2"), None);
+    }
+
+    #[test]
+    fn the_client_names_the_window_over_the_pane() {
+        let q = |c, p| window_query(c, p).join(" ");
+        assert_eq!(
+            q(Some("/dev/pts/3"), Some("%0")),
+            "display-message -p -c /dev/pts/3 #{window_id}"
+        );
+        assert_eq!(q(None, Some("%0")), "display-message -p -t %0 #{window_id}");
+        assert_eq!(q(None, None), "display-message -p #{window_id}");
     }
 
     #[test]

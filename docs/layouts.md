@@ -71,16 +71,19 @@ must be, and leaves the panes there as they were.
 
 - **Toggle with a layout's nav open:** it closes the layout's nav instead of opening a
   second one.
-- **Toggle with a layout applied and its nav closed:** it opens the nav in the
-  layout's slot, as `tde layout apply` would: the sidebar keeps its 42 columns, the
-  bar is opened again so it still runs under everything, and focus stays where it was.
-  The nav runs with the config's lens and profile, not the toggle's `--lens` or
-  `--profile`.
+- **Toggle with a layout applied and its nav closed:** it runs the whole of
+  `tde layout apply` for that layout, so the nav opens in the layout's slot: the
+  sidebar keeps its 42 columns, the bar is opened again so it still runs under
+  everything, and focus stays where it was. Any other pane of the layout you closed
+  (the context sidebar, say) comes back too. The nav runs with the config's lens and
+  profile, and on the layout's side: the toggle's `--lens`, `--profile` and `--side`
+  are ignored. If the window has since shrunk below the layout's minimum, it opens a
+  nav of its own instead, as without a layout.
 - **Toggle beside a layout with no nav:** it opens its own nav on `--side`, then sets
   the layout's panes back to their sizes.
 - **`apply` with a toggled nav open:** the layout takes it for its own nav. On the
   layout nav's edge (the left, for `dev`) it keeps the pane, marks it as the layout's
-  and sets it to the layout's size. On the other edge it opens the layout's nav and
+  and sets it to the layout's size, and opens the bar again so it runs under the nav. On the other edge it opens the layout's nav and
   closes the toggled one once every split is up.
 
 `--toggle` acts in the window of the pane it runs in (`$TMUX_PANE`), so a `run-shell`
