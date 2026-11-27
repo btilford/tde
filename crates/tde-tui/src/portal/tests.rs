@@ -903,3 +903,94 @@ fn the_key_menu_lists_the_keys_of_the_tab_it_is_opened_on() {
         Some("tde · history")
     );
 }
+
+/// A portal on the sample data with one pane bookmark, `%7`, saved on `stored`, and
+/// the cursor on that bookmark's own row. With `pane:host-a:%99` it was made on an
+/// id the pane no longer has (tmux restarted), and the name finds it again.
+fn portal_with_a_pane_mark(path: &std::path::Path, stored: &str) -> Portal {
+    let host = tde_core::HostId::new("host-a");
+    let mut items: Vec<_> = Fake::mockup()
+        .snapshot()
+        .expect("snapshot")
+        .into_iter()
+        .filter(|i| i.kind() != EntityKind::Bookmark)
+        .collect();
+    let state = vec![tde_core::StateMark {
+        name: "%7".to_owned(),
+        target: stored.to_owned(),
+        key: Some('w'),
+        auto: false,
+    }];
+    std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
+    std::fs::write(
+        path,
+        format!("bookmarks:\n- {{name: \"%7\", target: \"{stored}\", key: w}}\n"),
+    )
+    .expect("state file");
+    let (mut marks, _) = Marks::new(&[], state);
+    marks.resolve(&items);
+    let made = marks.items(&items, &host);
+    items.extend(made);
+    let g = Graph::build(items).expect("graph");
+    let p = Portal::new(
+        Entries::build(&g.view(ProfileFilter::only(Profile::Work))),
+        tde_adapters::fake::FAKE_NOW,
+    );
+    let mut p = p.with_marks(marks, Some(path.to_owned()), &[]);
+    p.handle(Key::Esc);
+    p.handle(Key::Char('g'));
+    p.handle(Key::Char('g'));
+    while p.visible().nth(p.cursor()).expect("row").row != RowKind::Bookmark {
+        let at = p.cursor();
+        p.handle(Key::Char('j'));
+        assert_ne!(p.cursor(), at, "no bookmark row");
+    }
+    p
+}
+
+#[test]
+fn a_bookmark_row_whose_target_moved_ids_can_be_taken_off() {
+    let path = scratch_state("moved-off");
+    let mut p = portal_with_a_pane_mark(&path, "pane:host-a:%99");
+    p.handle(Key::Char('b'));
+    assert!(
+        p.flash()
+            .is_some_and(|f| f.contains("removed the bookmark")),
+        "{:?}",
+        p.flash()
+    );
+    let (back, _) = Marks::load(&[], &path).expect("state file");
+    assert!(back.all().is_empty());
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+#[test]
+fn a_bookmark_row_whose_target_moved_ids_takes_a_letter_without_a_second_mark() {
+    let path = scratch_state("moved-letter");
+    let mut p = portal_with_a_pane_mark(&path, "pane:host-a:%99");
+    p.handle(Key::Char('m'));
+    p.handle(Key::Char('x'));
+    let (back, _) = Marks::load(&[], &path).expect("state file");
+    let all = back.all();
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(
+        (all[0].key, all[0].target.as_str()),
+        (Some('x'), "pane:host-a:%7")
+    );
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+#[test]
+fn taking_a_bookmark_off_its_own_row_drops_the_row() {
+    let path = scratch_state("own-row-off");
+    let mut p = portal_with_a_pane_mark(&path, "pane:host-a:%7");
+    p.handle(Key::Char('b'));
+    assert!(
+        p.flash()
+            .is_some_and(|f| f.contains("removed the bookmark")),
+        "{:?}",
+        p.flash()
+    );
+    assert!(p.visible().all(|e| e.row != RowKind::Bookmark));
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}

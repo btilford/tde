@@ -1134,7 +1134,9 @@ impl Portal {
         if e.row == RowKind::Bookmark
             && let Some(m) = e.mark.and_then(|c| self.marks.holder(c))
         {
-            return m.target;
+            // The id it has now, not the stored one: after a restart or a re-key
+            // the stored id names nothing, or another item.
+            return self.marks.target(&m).to_owned();
         }
         e.id.to_string()
     }
@@ -1152,9 +1154,30 @@ impl Portal {
         // A bookmark row of its own goes when its bookmark does.
         self.history.invalidate();
         let marks = &self.marks;
-        self.entries.rows.retain(|e| {
+        let stays = |e: &Entry| {
             e.row != RowKind::Bookmark || e.mark.is_some_and(|c| marks.holder(c).is_some())
-        });
+        };
+        // `order` holds row indices: map them past the rows that go, or the refresh
+        // that follows reads past the end (or the wrong row).
+        let mut next = 0;
+        let moved: Vec<Option<usize>> = self
+            .entries
+            .rows
+            .iter()
+            .map(|e| {
+                stays(e).then(|| {
+                    next += 1;
+                    next - 1
+                })
+            })
+            .collect();
+        self.entries.rows.retain(stays);
+        self.order = self
+            .order
+            .iter()
+            .filter_map(|&i| moved.get(i).copied().flatten())
+            .collect();
+        self.clamp();
         self.entries.has_bookmarks = !self.marks.all().is_empty();
     }
 
