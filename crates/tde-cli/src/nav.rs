@@ -8,7 +8,8 @@
 //! (`tmux send-keys -l`, `rex send`), never through a shell.
 //!
 //! `--toggle` is what `prefix a n` runs (`tde keys export`): it closes the nav in
-//! the client's tmux window, or opens one beside the panes.
+//! the client's tmux window, or opens one beside the panes (in a layout's nav slot,
+//! when a layout with one is applied there).
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, IsTerminal as _};
@@ -98,7 +99,7 @@ impl tde_tui::Previews for Shared {
 }
 
 /// The tmux pane option that marks a pane as running the nav, for `--toggle`.
-const MARK: &str = "@tde-nav";
+pub(crate) const MARK: &str = "@tde-nav";
 
 /// The sample data: the nav boards' hosts, sessions and agents, at the sample clock.
 struct FakeSource {
@@ -357,7 +358,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     let keys = NavKeys::from_config(&config.keys)
         .with_context(|| format!("{}: keys.nav", config_path.display()))?;
     if args.toggle {
-        return toggle(args, config_path);
+        return toggle(args, &config, config_path);
     }
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         eprintln!("tde nav: needs a terminal (stdin and stdout must be a tty)");
@@ -441,19 +442,29 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `--toggle`: close the nav in the client's current tmux window, or open one as a
-/// full-height pane on `--side`, 34 columns wide. A nav pane is one this command
-/// opened (marked with `@tde-nav`), or a layout's nav (`@tde-layout` =
-/// `<layout>/nav`), that still runs tde: a pane where tde nav once ran by hand, or
-/// that now runs something else, is never closed. tmux only for now;
-/// Rex and zellij bind the nav through their own layouts.
-fn toggle(args: &NavArgs, config_path: &Path) -> Result<ExitCode> {
+/// `--toggle`: close the nav in the user's tmux window, or open one. The window is
+/// the one of `--client` (a key bind's), else of the pane this runs in
+/// (`$TMUX_PANE`, so a `run-shell` against another window acts there), else tmux's
+/// current one.
+///
+/// A nav pane is one this command opened (marked with `@tde-nav`), or a layout's
+/// nav (`@tde-layout` = `<layout>/nav`), that still runs tde: a pane where tde nav
+/// once ran by hand, or that now runs something else, is never closed.
+///
+/// With no nav open, a layout applied in the window has the say: one with a nav
+/// opens it in its own slot, as `tde layout apply` would (its other panes kept at
+/// their sizes, the bar still under everything). Otherwise the nav opens as a
+/// full-height pane on `--side`, 34 columns wide, and a layout without a nav gets its
+/// panes' sizes back after that split. tmux only for now; Rex and zellij bind the
+/// nav through their own layouts.
+fn toggle(args: &NavArgs, config: &Config, config_path: &Path) -> Result<ExitCode> {
+    const WHAT: &str = "tde nav --toggle";
     let env = Env::from_process();
-    if let Err(code) = split::require_tmux("tde nav --toggle", &env) {
+    if let Err(code) = split::require_tmux(WHAT, &env) {
         return Ok(code);
     }
     let tmux = split::Tmux::current();
-    let window = tmux.window(args.client.as_deref(), None)?;
+    let window = tmux.window(args.client.as_deref(), env.tmux_pane.as_deref())?;
     // A layout's nav is a nav too: toggling closes it rather than opening a second.
     let mut navs = tmux.marked(&window, MARK, "nav")?;
     navs.extend(
@@ -461,11 +472,18 @@ fn toggle(args: &NavArgs, config_path: &Path) -> Result<ExitCode> {
             .into_iter()
             .filter(|m| m.value.ends_with("/nav")),
     );
+    // A pane carrying both marks is closed once.
+    let mut seen = HashSet::new();
+    navs.retain(|m| seen.insert(m.id.clone()));
     if !navs.is_empty() {
         for m in navs {
             tmux.kill(&m.id)?;
         }
         return Ok(ExitCode::SUCCESS);
+    }
+    let here = crate::layout::layouts_here(&tmux, &window)?;
+    if let Some((name, layout)) = crate::layout::with_nav(&here, &config.layouts) {
+        return crate::layout::apply_here(WHAT, &tmux, &window, &name, &layout, config_path);
     }
     // The same config and profile as this command, the config by path.
     let mut argv = split::tde_argv(config_path, &["nav"])?;
@@ -485,6 +503,9 @@ fn toggle(args: &NavArgs, config_path: &Path) -> Result<ExitCode> {
         detached: false,
     };
     tmux.open(&window, at, &argv, MARK, "1")?;
+    for w in crate::layout::restore_sizes(&tmux, &window, &here, &config.layouts)? {
+        eprintln!("{WHAT}: {w}");
+    }
     Ok(ExitCode::SUCCESS)
 }
 

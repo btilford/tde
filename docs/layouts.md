@@ -58,8 +58,34 @@ bringing back a closed pane does not squeeze the others. When the pane that come
 back is a side pane, the bar is opened again after it, so it still runs under
 everything. `tde layout close` with nothing to close says so on one line and exits 0.
 
-`tde nav --toggle` counts a layout's nav as the nav: with `dev` applied, it closes the
-layout's nav instead of opening a second one.
+When the pane that comes back is opened again beside its old one (the bar, after the
+nav), the window holds both for a moment, so the room check counts the old one too,
+with your panes squeezed to a row or a column each while it lasts. `dev` re-opens fine
+at its 7-row minimum. A tall bar of your own, applied again at its layout's minimum
+height, may not fit: `apply` refuses it before any split, says how big the window
+must be, and leaves the panes there as they were.
+
+## The nav toggle and a layout
+
+`tde nav --toggle` (`prefix a n`) and a layout agree on one nav:
+
+- **Toggle with a layout's nav open:** it closes the layout's nav instead of opening a
+  second one.
+- **Toggle with a layout applied and its nav closed:** it opens the nav in the
+  layout's slot, as `tde layout apply` would: the sidebar keeps its 42 columns, the
+  bar is opened again so it still runs under everything, and focus stays where it was.
+  The nav runs with the config's lens and profile, not the toggle's `--lens` or
+  `--profile`.
+- **Toggle beside a layout with no nav:** it opens its own nav on `--side`, then sets
+  the layout's panes back to their sizes.
+- **`apply` with a toggled nav open:** the layout takes it for its own nav. On the
+  layout nav's edge (the left, for `dev`) it keeps the pane, marks it as the layout's
+  and sets it to the layout's size. On the other edge it opens the layout's nav and
+  closes the toggled one once every split is up.
+
+`--toggle` acts in the window of the pane it runs in (`$TMUX_PANE`), so a `run-shell`
+aimed at another window acts there. `--client`, as the `tde keys export` bind passes
+it, names the window of the client that pressed the key instead.
 
 ## Your own layouts
 

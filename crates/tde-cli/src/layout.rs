@@ -14,6 +14,7 @@
 //! own (`tmux -L`), attached in this terminal, for the screenshots: never the user's
 //! server, and the server is gone when it ends.
 
+use std::collections::BTreeMap;
 use std::io::{self, IsTerminal as _};
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -91,21 +92,14 @@ pub fn run(config_path: &Path, args: &LayoutArgs) -> Result<ExitCode> {
             }
             let tmux = Tmux::current();
             let window = tmux.window(client.as_deref(), env.tmux_pane.as_deref())?;
-            let done = apply(&tmux, &window, name, &layout, |s| {
-                split::tde_argv(config_path, s.args())
-            })?;
-            match done {
-                Applied::NoRoom(why) => {
-                    eprintln!("tde layout apply: {why}");
-                    Ok(ExitCode::FAILURE)
-                }
-                Applied::Opened { warnings, .. } => {
-                    for w in warnings {
-                        eprintln!("tde layout apply: {w}");
-                    }
-                    Ok(ExitCode::SUCCESS)
-                }
-            }
+            apply_here(
+                "tde layout apply",
+                &tmux,
+                &window,
+                name,
+                &layout,
+                config_path,
+            )
         }
         LayoutCommand::Close { name, client } => {
             if args.fake {
@@ -127,6 +121,90 @@ pub fn run(config_path: &Path, args: &LayoutArgs) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// [`apply`] `layout` to `window` for the command `what`, and report it: what went
+/// wrong after the splits on stderr, and a window too small as a failure.
+pub(crate) fn apply_here(
+    what: &str,
+    tmux: &Tmux,
+    window: &str,
+    name: &str,
+    layout: &Layout,
+    config_path: &Path,
+) -> Result<ExitCode> {
+    match apply(tmux, window, name, layout, |s| {
+        split::tde_argv(config_path, s.args())
+    })? {
+        Applied::NoRoom(why) => {
+            eprintln!("{what}: {why}");
+            Ok(ExitCode::FAILURE)
+        }
+        Applied::Opened { warnings, .. } => {
+            for w in warnings {
+                eprintln!("{what}: {w}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+/// The layouts with a pane open in `window`, each once, in the order tmux lists
+/// their panes.
+pub(crate) fn layouts_here(tmux: &impl Panes, window: &str) -> Result<Vec<String>> {
+    let mut names: Vec<String> = Vec::new();
+    for m in tmux.marked(window, MARK, "")? {
+        if let Some((l, _)) = m.value.split_once('/')
+            && !names.iter().any(|n| n == l)
+        {
+            names.push(l.to_owned());
+        }
+    }
+    Ok(names)
+}
+
+/// The first of `names` (from [`layouts_here`]) that is a layout with a nav, for
+/// `tde nav --toggle` to open the nav in that layout's slot.
+pub(crate) fn with_nav(
+    names: &[String],
+    configured: &BTreeMap<String, Layout>,
+) -> Option<(String, Layout)> {
+    names.iter().find_map(|n| {
+        layout::resolve(n, configured)
+            .ok()
+            .filter(|l| l.panes.iter().any(|p| p.surface == Surface::Nav))
+            .map(|l| (n.clone(), l))
+    })
+}
+
+/// Set each pane of the layouts `names` in `window` back to its size, after a split
+/// that is not theirs took room from them. What could not be sized, for stderr.
+pub(crate) fn restore_sizes(
+    tmux: &impl Panes,
+    window: &str,
+    names: &[String],
+    configured: &BTreeMap<String, Layout>,
+) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    for name in names {
+        let Ok(layout) = layout::resolve(name, configured) else {
+            continue;
+        };
+        for (surface, id) in open_surfaces(tmux, window, name)? {
+            let Some(p) = layout.panes.iter().find(|p| p.surface == surface) else {
+                continue;
+            };
+            let at = Split {
+                side: p.side,
+                size: p.size(),
+                detached: true,
+            };
+            if let Err(e) = tmux.resize(&id, at) {
+                warnings.push(format!("could not size {} ({id}): {e:#}", surface.name()));
+            }
+        }
+    }
+    Ok(warnings)
 }
 
 /// `tde layout list`: one line per layout, its panes in order.
@@ -191,12 +269,56 @@ pub(crate) fn needs(layout: &Layout) -> (u16, u16) {
 }
 
 /// Why `layout` does not fit a `cols` x `rows` window, or `None` when it does.
-fn no_room(name: &str, layout: &Layout, cols: u16, rows: u16) -> Option<String> {
+///
+/// `reopened` are the panes (indexes into the layout) that open again while their
+/// old pane is still up: [`apply`] closes the old one only once every split is
+/// done, so for a moment the window holds both. That moment needs each old pane's
+/// room on top of the layout's, with the panes it goes around squeezed to a row or
+/// a column each (tmux's least): a re-open at dev's minimum, 7 rows, fits; a tall bar
+/// of your own opened again at its minimum may not, and is refused here rather
+/// than failing part-way.
+fn no_room(
+    name: &str,
+    layout: &Layout,
+    cols: u16,
+    rows: u16,
+    reopened: &[usize],
+) -> Option<String> {
     let (need_c, need_r) = needs(layout);
-    (cols < need_c || rows < need_r).then(|| {
-        format!(
+    if cols < need_c || rows < need_r {
+        return Some(format!(
             "the window is {cols}x{rows}, and {name} needs at least {need_c}x{need_r} \
              (its panes, and {MIN_MIDDLE_COLS}x{MIN_MIDDLE_ROWS} for yours): nothing opened"
+        ));
+    }
+    let (old_c, old_r) =
+        reopened
+            .iter()
+            .map(|&i| &layout.panes[i])
+            .fold((0_u16, 0_u16), |(c, r), p| {
+                let room = p.size().saturating_add(1);
+                if p.side.beside() {
+                    (c.saturating_add(room), r)
+                } else {
+                    (c, r.saturating_add(room))
+                }
+            });
+    // Never less than the layout itself needs, so the size it names is the window's.
+    let want_c = (need_c - (MIN_MIDDLE_COLS - 1))
+        .saturating_add(old_c)
+        .max(need_c);
+    let want_r = (need_r - (MIN_MIDDLE_ROWS - 1))
+        .saturating_add(old_r)
+        .max(need_r);
+    (cols < want_c || rows < want_r).then(|| {
+        let names: Vec<&str> = reopened
+            .iter()
+            .map(|&i| layout.panes[i].surface.name())
+            .collect();
+        format!(
+            "the window is {cols}x{rows}, and {name} needs at least {want_c}x{want_r} to \
+             open {} again while the old pane is still up: nothing opened",
+            names.join(" and ")
         )
     })
 }
@@ -225,6 +347,11 @@ enum Applied {
 /// was closed), a later pane on the other axis (the bar) is opened again after it,
 /// so it still spans it. A later pane on the same axis is left as it is.
 ///
+/// A nav `tde nav --toggle` opened (`@tde-nav`) stands in for a missing nav: one that
+/// spans the layout nav's edge is re-marked as the layout's and sized with the rest;
+/// one on another edge is replaced like an old pane. Either way the window ends with
+/// one nav.
+///
 /// Nothing opens unless the whole layout fits the window ([`needs`]); a window size
 /// tmux does not answer with is an error. A split that fails part-way closes the
 /// panes this call opened and leaves the ones that were there, and the error is
@@ -239,18 +366,34 @@ fn apply(
 ) -> Result<Applied> {
     let have = open_surfaces(tmux, window, name)?;
     let id_of = |s: Surface| have.iter().find(|(h, _)| *h == s).map(|(_, id)| id.clone());
+    let mut ids: Vec<Option<String>> = layout.panes.iter().map(|p| id_of(p.surface)).collect();
+    // A nav `tde nav --toggle` opened is this layout's nav, never a second one: it
+    // is taken over where it already spans the nav's edge, and otherwise replaced
+    // like an old pane, closed once the layout's own is up.
+    let mut adopt = None;
+    let mut stale = None;
+    if let Some(i) = layout.panes.iter().position(|p| p.surface == Surface::Nav)
+        && ids[i].is_none()
+        && let Some(m) = tmux
+            .marked(window, crate::nav::MARK, "nav")?
+            .into_iter()
+            .next()
+    {
+        if tmux.spans(&m.id, layout.panes[i].side)? {
+            adopt = Some(i);
+        } else {
+            stale = Some(i);
+        }
+        ids[i] = Some(m.id);
+    }
     let missing: Vec<usize> = (0..layout.panes.len())
-        .filter(|&i| id_of(layout.panes[i].surface).is_none())
+        .filter(|&i| ids[i].is_none() || stale == Some(i))
         .collect();
-    if missing.is_empty() {
+    if missing.is_empty() && adopt.is_none() {
         return Ok(Applied::Opened {
             ids: Vec::new(),
             warnings: Vec::new(),
         });
-    }
-    let (cols, rows) = tmux.window_size(window)?;
-    if let Some(why) = no_room(name, layout, cols, rows) {
-        return Ok(Applied::NoRoom(why));
     }
     // The panes to open: the missing ones, and each later one on the other axis.
     let reopen = |i: usize| {
@@ -261,7 +404,18 @@ fn apply(
     let todo: Vec<usize> = (0..layout.panes.len())
         .filter(|&i| missing.contains(&i) || reopen(i))
         .collect();
-    let mut ids: Vec<Option<String>> = layout.panes.iter().map(|p| id_of(p.surface)).collect();
+    let reopened: Vec<usize> = todo.iter().copied().filter(|&i| ids[i].is_some()).collect();
+    let (cols, rows) = tmux.window_size(window)?;
+    if let Some(why) = no_room(name, layout, cols, rows, &reopened) {
+        return Ok(Applied::NoRoom(why));
+    }
+    if let Some(i) = adopt
+        && let Some(id) = &ids[i]
+    {
+        let value = format!("{name}/{}", layout.panes[i].surface.name());
+        tmux.set_mark(id, MARK, Some(&value))?;
+        tmux.set_mark(id, crate::nav::MARK, None)?;
+    }
     let mut opened = Vec::new();
     let mut replaced = Vec::new();
     let result = (|| -> Result<()> {
@@ -421,15 +575,17 @@ mod tests {
 
     use crate::split::Marked;
 
-    /// A window of panes in memory: what is open (id and mark), every call in
-    /// order, and the open call that fails, if any.
+    /// A window of panes in memory: what is open (the mark's name, id and value),
+    /// every call in order, and the call that fails, if any.
     struct FakePanes {
-        panes: RefCell<Vec<Marked>>,
+        panes: RefCell<Vec<(&'static str, Marked)>>,
         calls: RefCell<Vec<String>>,
         fail_open: Option<usize>,
         fail_kill: Option<&'static str>,
         fail_resize: bool,
         size: Option<(u16, u16)>,
+        /// Whether a pane spans the edge [`Panes::spans`] asks about.
+        spans: bool,
         next: RefCell<usize>,
     }
 
@@ -439,9 +595,14 @@ mod tests {
                 panes: RefCell::new(
                     marks
                         .iter()
-                        .map(|(id, v)| Marked {
-                            id: (*id).to_owned(),
-                            value: (*v).to_owned(),
+                        .map(|(id, v)| {
+                            (
+                                MARK,
+                                Marked {
+                                    id: (*id).to_owned(),
+                                    value: (*v).to_owned(),
+                                },
+                            )
                         })
                         .collect(),
                 ),
@@ -450,22 +611,44 @@ mod tests {
                 fail_kill: None,
                 fail_resize: false,
                 size: Some((180, 48)),
+                spans: true,
                 next: RefCell::new(10),
             }
+        }
+
+        /// Add a nav that `tde nav --toggle` opened, as pane `id`.
+        fn toggled(self, id: &str) -> Self {
+            self.panes.borrow_mut().push((
+                crate::nav::MARK,
+                Marked {
+                    id: id.to_owned(),
+                    value: "1".to_owned(),
+                },
+            ));
+            self
         }
 
         fn marks(&self) -> Vec<String> {
             self.panes
                 .borrow()
                 .iter()
-                .map(|m| format!("{} {}", m.id, m.value))
+                .map(|(mark, m)| match *mark {
+                    MARK => format!("{} {}", m.id, m.value),
+                    other => format!("{} {other}={}", m.id, m.value),
+                })
                 .collect()
         }
     }
 
     impl Panes for FakePanes {
-        fn marked(&self, _: &str, _: &str, _: &str) -> Result<Vec<Marked>> {
-            Ok(self.panes.borrow().clone())
+        fn marked(&self, _: &str, mark: &str, _: &str) -> Result<Vec<Marked>> {
+            Ok(self
+                .panes
+                .borrow()
+                .iter()
+                .filter(|(m, _)| *m == mark)
+                .map(|(_, p)| p.clone())
+                .collect())
         }
 
         fn window_size(&self, _: &str) -> Result<(u16, u16)> {
@@ -487,10 +670,13 @@ mod tests {
             let mut next = self.next.borrow_mut();
             let id = format!("%{next}");
             *next += 1;
-            self.panes.borrow_mut().push(Marked {
-                id: id.clone(),
-                value: value.to_owned(),
-            });
+            self.panes.borrow_mut().push((
+                MARK,
+                Marked {
+                    id: id.clone(),
+                    value: value.to_owned(),
+                },
+            ));
             Ok(id)
         }
 
@@ -507,8 +693,38 @@ mod tests {
             if self.fail_kill == Some(pane) {
                 anyhow::bail!("kill-pane: can't find pane {pane}");
             }
-            self.panes.borrow_mut().retain(|m| m.id != pane);
+            self.panes.borrow_mut().retain(|(_, m)| m.id != pane);
             Ok(())
+        }
+
+        fn set_mark(&self, pane: &str, mark: &str, value: Option<&str>) -> Result<()> {
+            self.calls
+                .borrow_mut()
+                .push(format!("mark {pane} {mark}={}", value.unwrap_or("")));
+            let mut panes = self.panes.borrow_mut();
+            let at = panes.iter().position(|(m, p)| *m == mark && p.id == pane);
+            match (value, at) {
+                (Some(v), Some(i)) => v.clone_into(&mut panes[i].1.value),
+                (Some(v), None) => {
+                    let mark = if mark == MARK { MARK } else { crate::nav::MARK };
+                    panes.push((
+                        mark,
+                        Marked {
+                            id: pane.to_owned(),
+                            value: v.to_owned(),
+                        },
+                    ));
+                }
+                (None, Some(i)) => {
+                    panes.remove(i);
+                }
+                (None, None) => {}
+            }
+            Ok(())
+        }
+
+        fn spans(&self, _: &str, _: tde_core::layout::Side) -> Result<bool> {
+            Ok(self.spans)
         }
     }
 
@@ -624,19 +840,145 @@ mod tests {
     }
 
     #[test]
+    fn a_toggled_nav_on_the_navs_edge_becomes_the_layouts_nav() {
+        let f = FakePanes::with(&[]).toggled("%5");
+        let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        assert_eq!(
+            done,
+            Applied::Opened {
+                ids: vec!["%10".to_owned(), "%11".to_owned()],
+                warnings: Vec::new(),
+            }
+        );
+        // Re-marked before any split, never opened twice, and sized with the rest.
+        let calls = f.calls.borrow();
+        assert_eq!(
+            &calls[..4],
+            [
+                "mark %5 @tde-layout=dev/nav",
+                "mark %5 @tde-nav=",
+                "open dev/context",
+                "open dev/status",
+            ]
+        );
+        assert!(calls.contains(&"resize %5".to_owned()), "{calls:?}");
+        assert!(!calls.iter().any(|c| c.starts_with("kill")), "{calls:?}");
+        assert_eq!(
+            f.marks(),
+            ["%5 dev/nav", "%10 dev/context", "%11 dev/status"]
+        );
+    }
+
+    #[test]
+    fn a_toggled_nav_alone_missing_is_taken_over_and_sized_without_a_split() {
+        let f = FakePanes::with(&[("%2", "dev/context"), ("%3", "dev/status")]).toggled("%5");
+        let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        assert_eq!(
+            done,
+            Applied::Opened {
+                ids: Vec::new(),
+                warnings: Vec::new(),
+            }
+        );
+        assert!(
+            !f.calls.borrow().iter().any(|c| c.starts_with("open")),
+            "{:?}",
+            f.calls.borrow()
+        );
+        assert_eq!(f.marks(), ["%2 dev/context", "%3 dev/status", "%5 dev/nav"]);
+    }
+
+    #[test]
+    fn a_toggled_nav_on_another_edge_is_replaced_once_the_layouts_is_up() {
+        let mut f = FakePanes::with(&[]).toggled("%5");
+        f.spans = false;
+        apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        let calls = f.calls.borrow();
+        assert_eq!(
+            &calls[..4],
+            [
+                "open dev/nav",
+                "open dev/context",
+                "open dev/status",
+                "kill %5"
+            ]
+        );
+        assert_eq!(
+            f.marks(),
+            ["%10 dev/nav", "%11 dev/context", "%12 dev/status"],
+            "one nav"
+        );
+    }
+
+    #[test]
+    fn a_toggled_nav_is_left_alone_when_the_window_is_too_small() {
+        let mut f = FakePanes::with(&[]).toggled("%5");
+        f.size = Some((100, 48));
+        let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        assert!(matches!(done, Applied::NoRoom(_)), "{done:?}");
+        assert!(f.calls.borrow().is_empty(), "{:?}", f.calls.borrow());
+        assert_eq!(f.marks(), ["%5 @tde-nav=1"]);
+    }
+
+    #[test]
+    fn a_reopen_counts_the_old_pane_still_up() {
+        let dev = dev();
+        // dev's nav back at its minimum, 7 rows: the old bar (a row and a border)
+        // fits beside the new one once the middle gives up its spare rows.
+        assert_eq!(no_room("dev", &dev, 118, 7, &[2]), None);
+        // A bar of 4 rows (and its border): needs 5 + 5 = 10, and 1 + 5 + 5 = 11 while
+        // both bars are up.
+        let tall = Config::parse(
+            "layouts:\n  t:\n    panes:\n      - {surface: nav, side: left}\n      \
+             - {surface: status, side: bottom, size: 4}\n",
+            Path::new("/path/to/config.yaml"),
+        )
+        .expect("parses")
+        .layouts
+        .remove("t")
+        .expect("t");
+        assert_eq!(needs(&tall).1, 10);
+        assert_eq!(no_room("t", &tall, 180, 10, &[]), None, "first apply");
+        assert_eq!(no_room("t", &tall, 180, 11, &[1]), None);
+        assert_eq!(
+            no_room("t", &tall, 180, 10, &[1]).expect("refused"),
+            "the window is 180x10, and t needs at least 75x11 to open status again \
+             while the old pane is still up: nothing opened"
+        );
+    }
+
+    #[test]
+    fn a_reopen_at_the_minimum_is_refused_before_any_split() {
+        let tall = Config::parse(
+            "layouts:\n  t:\n    panes:\n      - {surface: nav, side: left}\n      \
+             - {surface: status, side: bottom, size: 4}\n",
+            Path::new("/path/to/config.yaml"),
+        )
+        .expect("parses")
+        .layouts
+        .remove("t")
+        .expect("t");
+        let mut f = FakePanes::with(&[("%3", "t/status")]);
+        f.size = Some((180, 10));
+        let done = apply(&f, "@1", "t", &tall, argv).expect("applies");
+        assert!(matches!(done, Applied::NoRoom(_)), "{done:?}");
+        assert!(f.calls.borrow().is_empty(), "{:?}", f.calls.borrow());
+    }
+
+    #[test]
     fn dev_needs_its_panes_and_forty_columns_for_yours() {
         let dev = layout::resolve("dev", &std::collections::BTreeMap::new()).expect("dev");
         // 34 + 42 + 40, a border beside each side pane; one row and its border.
         assert_eq!(needs(&dev), (118, 7));
-        assert_eq!(no_room("dev", &dev, 120, 40), None);
-        assert_eq!(no_room("dev", &dev, 118, 7), None);
-        let why = no_room("dev", &dev, 70, 12).expect("too narrow");
+        assert_eq!(no_room("dev", &dev, 120, 40, &[]), None);
+        assert_eq!(no_room("dev", &dev, 118, 7, &[]), None);
+        let why = no_room("dev", &dev, 70, 12, &[]).expect("too narrow");
         assert_eq!(
             why,
             "the window is 70x12, and dev needs at least 118x7 (its panes, and 40x5 \
              for yours): nothing opened"
         );
-        assert!(no_room("dev", &dev, 180, 6).is_some(), "too short");
+        assert!(no_room("dev", &dev, 180, 6, &[]).is_some(), "too short");
     }
 
     #[test]
