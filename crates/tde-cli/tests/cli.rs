@@ -5444,8 +5444,11 @@ fn nav_fake_starts_full_and_z_switches_to_condensed_and_back() {
     };
     let screen = t.wait_for("%0", "? 5 need you");
     assert!(screen.contains("lens host › project"), "{screen}");
-    // Full: the first blocked agents' cards, inline.
-    assert!(screen.contains("Allow Bash:"), "full: {screen}");
+    // Full: the deploy agent's permission card, inline, its command wrapped.
+    assert!(
+        screen.contains("Allow Bash:") && screen.contains("./scripts/deploy.sh --env"),
+        "full: {screen}"
+    );
     assert!(screen.contains("? keys"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "z"]);
     // The mode line is drawn last: once it says `z full`, the frame is whole.

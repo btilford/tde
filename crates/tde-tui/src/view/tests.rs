@@ -162,7 +162,7 @@ fn opens_in_search_with_a_slash_prompt_and_a_mode_aware_line() {
 
 #[test]
 fn slim_rows_are_one_line_with_word_host_and_age() {
-    // Main board: `▌? λ api-refactor cl    blocked  homelab   2m`.
+    // Main board: `▌? λ api-refactor cl    blocked  host-b   2m`.
     let mut p = personal();
     p.preview = true;
     type_str(&mut p, "api");

@@ -245,16 +245,6 @@ struct PortalArgs {
     /// from COLORTERM and TERM.
     #[arg(long, value_enum, value_name = "DEPTH")]
     colors: Option<ColorsArg>,
-    /// With --fake, which sample: the mockup, or the nav's (more blocked agents),
-    /// for the card screenshots.
-    #[arg(
-        long,
-        hide = true,
-        requires = "fake",
-        value_enum,
-        default_value = "sample"
-    )]
-    fake_set: FakeSet,
     /// Show only items of this profile.
     #[arg(long, value_enum)]
     profile: Option<ProfileArg>,
@@ -327,24 +317,6 @@ impl PortalArgs {
             flag("--attention", None);
         }
         a
-    }
-}
-
-/// The sample data `tde portal --fake` shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-enum FakeSet {
-    /// The sample every `--fake` surface shows ([`Fake::sample`]).
-    Sample,
-    /// The portal mockup alone: fewer rows, for tests that count them.
-    Mockup,
-}
-
-impl FakeSet {
-    const fn data(self) -> Fake {
-        match self {
-            Self::Sample => Fake::sample(),
-            Self::Mockup => Fake::mockup(),
-        }
     }
 }
 
@@ -676,7 +648,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     // This machine: its multiplexer's items, its saved conversations and its
     // projects. Frecency is the file under the state directory plus zoxide's scores.
     let (items, current, live_mux, now, frecency, viewed, startups, problems) = if args.fake {
-        let mut items = args.fake_set.data().snapshot()?;
+        let mut items = Fake::sample().snapshot()?;
         // A history to browse: invented, older than the live window, so the other
         // modes' default lists are the mockup's.
         let host = tde_core::HostId::new("host-a");
@@ -823,10 +795,9 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     };
     // An answer from a card goes out only after a fresh read of its agent: the
     // event log itself here, the sample world (a moment later) with --fake.
-    let fake_set = args.fake_set;
     let blocked_on = move |agent: &ItemId| -> tde_tui::card::Read {
         if args_fake {
-            nav::fake_blocked_on(fake_set.data(), agent, true)
+            nav::fake_blocked_on(Fake::sample(), agent, true)
         } else {
             nav::blocked_now(agent)
         }

@@ -883,7 +883,7 @@ fn nav(b: &mut Builder) {
     let src_a = at("root:host-a:/path/to/src");
     let wts_b = at("root:host-b:/path/to/worktrees");
 
-    // homelab: a session with an editor and no agent.
+    // host-b: a session with an editor and no agent.
     let tools = b.project("host-b", "tools", "git@example.com:team/tools.git", &wts_b);
     let wt_tools = b.worktree(
         "host-b",

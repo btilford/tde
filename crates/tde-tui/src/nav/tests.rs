@@ -110,10 +110,14 @@ fn the_sample_groups_by_host_with_sessions_most_urgent_first() {
     // definition of "needs you" (P10).
     assert_eq!(n.model().need_you, 4);
     assert_eq!(n.need_you(), 4);
-    let clip = &n.model().groups[0].blocks[1];
-    assert_eq!(clip.agents.len(), 2, "a session block carries every agent");
+    let cli_block = &n.model().groups[0].blocks[1];
     assert_eq!(
-        clip.agents[0].attention,
+        cli_block.agents.len(),
+        2,
+        "a session block carries every agent"
+    );
+    assert_eq!(
+        cli_block.agents[0].attention,
         Attention::Stalled,
         "the stalled one leads"
     );
@@ -418,15 +422,17 @@ fn clicks_and_the_wheel_never_reach_the_rows_behind_an_open_overlay() {
 fn slash_filters_the_blocks_and_esc_clears_the_filter() {
     let mut n = nav();
     n.key(Key::Char('/'));
-    for c in "clip".chars() {
+    for c in "cli".chars() {
         n.key(Key::Char(c));
     }
     let text = screen(&mut n, 34, 30);
-    assert!(text.contains("cli") && !text.contains("tools"), "{text}");
-    assert!(text.contains("/ clip"), "{text}");
+    assert!(text.contains("/ cli"), "{text}");
+    // The cli block shows (a block line, not the prompt), and the others do not.
+    assert!(text.lines().any(|l| l.contains("▾ cli")), "{text}");
+    assert!(!text.contains("tools"), "{text}");
     assert!(text.contains("INS"), "{text}");
     n.key(Key::Enter);
-    assert_eq!(n.filter(), "clip");
+    assert_eq!(n.filter(), "cli");
     assert!(screen(&mut n, 34, 30).contains("NOR"));
     n.key(Key::Esc);
     assert_eq!(n.filter(), "");
@@ -1096,8 +1102,8 @@ fn the_phone_reserves_no_hint_rows_and_its_headers_take_the_worst_agents_age() {
         "{lines:#?}"
     );
     let text = screen(&mut n, 50, 60);
-    let clip = text.lines().find(|l| l.contains("cli")).expect("cli");
-    assert!(clip.contains("25m"), "stalled pi leads: {clip}");
+    let cli_block = text.lines().find(|l| l.contains("cli")).expect("cli");
+    assert!(cli_block.contains("25m"), "stalled pi leads: {cli_block}");
     // On an agent row, its hints show.
     on_agent(&mut n, "session:host-a:tmux/cli", FAKE_STALLED_AGENT);
     assert!(screen(&mut n, 50, 60).contains("⏎ jump · r reply"));

@@ -46,7 +46,7 @@ fn sample() -> Vec<Record> {
             Some(HERMES_NO_PROJECT),
             at(today(), 0),
         ),
-        rec("newt pairing", "opencode", Some("homelab"), at(today(), -3)),
+        rec("newt pairing", "opencode", Some("infra"), at(today(), -3)),
         rec(
             "loop plan",
             "claude",
@@ -158,7 +158,7 @@ fn project_groups_put_no_project_last_and_count_rows() {
     q.sort = Sort::Name;
     let a = h.view(&q, &FixedZone(0), today());
     let l: Vec<String> = labels(&a).into_iter().map(|(s, _)| s).collect();
-    assert_eq!(l, ["homelab", "notes", "tde", "vault", "no project"]);
+    assert_eq!(l, ["infra", "notes", "tde", "vault", "no project"]);
 }
 
 #[test]
@@ -526,7 +526,7 @@ fn marked() -> History {
     v[4].pinned = true;
     v[4].tags.insert("keep".to_owned());
     v[2].tags.insert("keep".to_owned());
-    v[2].tags.insert("homelab".to_owned());
+    v[2].tags.insert("infra".to_owned());
     v[5].hidden = true;
     History::new(v, &FixedZone(0), WeekStart::Monday)
 }
@@ -594,11 +594,11 @@ fn a_pin_and_a_tag_outlast_the_date_range() {
 fn tag_and_pinned_filters_chips_and_the_bar_line() {
     let h = marked();
     let mut f = Filter::default();
-    pairs(&mut f, "tag=keep,homelab pinned=yes");
+    pairs(&mut f, "tag=keep,infra pinned=yes");
     let a = h.view(&query(&f), &FixedZone(0), today());
     assert_eq!(names(&h, &a), ["old idea"]);
     let chips: Vec<String> = f.chips(today()).into_iter().map(|c| c.text).collect();
-    assert_eq!(chips, ["tag:homelab,keep", "pinned"]);
+    assert_eq!(chips, ["tag:infra,keep", "pinned"]);
     // The bar's text reads back to the same filter.
     let mut back = Filter::default();
     back.apply_line(&f.line(), today(), WeekStart::Monday)
@@ -626,7 +626,7 @@ fn search_finds_a_conversation_by_its_tag() {
     let h = marked();
     let f = Filter::default();
     let mut q = query(&f);
-    q.text = "homelab";
+    q.text = "infra";
     let a = h.view(&q, &FixedZone(0), today());
     assert_eq!(names(&h, &a), ["newt pairing"]);
 }

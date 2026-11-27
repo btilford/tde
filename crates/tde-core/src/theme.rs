@@ -23,7 +23,9 @@ pub const MIN_MUTED_CONTRAST: f64 = 4.5;
 /// 6.1:1 on Catppuccin Mocha's background (`#1e1e2e`, the screenshots' theme) and 7.8:1
 /// on xterm's black, so muted text meets [`MIN_MUTED_CONTRAST`] on dark palettes. On a
 /// white background it is 2.7:1: `tde theme --check` warns there, and a light palette
-/// wants `text.muted: color240` (7.1:1 on white). A 16-color terminal draws `dim`.
+/// wants `text.muted: color240` (7.1:1 on white). A 16-color terminal draws `dim`,
+/// and so does a `text.muted: color247` set by hand: [`Theme::for_depth`] cannot tell
+/// it from the default.
 pub const DEFAULT_MUTED: Color = Color::Indexed(247);
 
 /// The minimum contrast of `bg.selected` against the terminal background. Below this

@@ -104,15 +104,15 @@ ends at column 24.
 ## Look
 
 Colors are theme tokens: the work item glyph is `accent`, separators and labels
-`text.muted`, checks `status.done` and `status.error`. The quota bar is
-`text.muted` below 75%, `status.stalled` from 75% and `status.error` from 90%.
-While something needs you the count is a chip, reversed on `status.blocked`; at
-zero it is muted. From 75% the quota percent takes the bar's warning color too, so
-the warning stays once the bar has dropped. Glyphs come from the icon set (`icons:`): the work item's glyph
-is the set's work-item glyph. The ASCII set draws `|` between segments, `#` and
-`-` for the bar, `Q` for the quota, `~` for the reset's `↻`, `^` for `↗`, joins env links with `, ` and cuts
-with `...`.
-Color is used only when stdout is a terminal and `NO_COLOR` is unset.
+`text.muted`, checks `status.done` and `status.error`. The quota bar is `text.muted`
+below 75%, `status.stalled` from 75% and `status.error` from 90%. While something
+needs you the count is a chip, reversed on `status.blocked`; at zero it is muted. From
+75% the quota percent takes the bar's warning color too, so the warning stays once the
+bar has dropped. Glyphs come from the icon set (`icons:`): the work item's glyph is
+the set's work-item glyph. The ASCII set draws `|` between segments, `#` and `-` for
+the bar, `Q` for the quota, `~` for the reset's `↻`, `^` for `↗`, joins env links with
+`, ` and cuts with `...`. Color is used only when stdout is a terminal and `NO_COLOR`
+is unset.
 
 Widths assume a terminal that draws `│ █ ░ … ↗ ↻ · ◔` and Nerd Font glyphs one cell
 wide, as every tde surface does; a terminal set to draw East Asian Ambiguous

@@ -1,11 +1,12 @@
 # A blocked agent's inline card in the portal (story tde-blocked-card). The `--fake`
 # sample, the one every surface shows, has a deploy agent asking to run a long
-# command, with a choice that lasts for the session, beside the nav's agents. The send guard reads the sample again "a moment later":
-# web has moved on to another question, so the reply to its old card is refused, and
-# the deploy agent's host answers slowly, so `checking…` shows. Every Escape is
-# followed by a Sleep, so it never reads as Alt with the next key. C-c cancels a reply
-# or a choice waiting for its second press before it closes the portal: such a scene
-# ends with an Escape, so the runner's C-c closes it.
+# command, with a choice that lasts for the session, beside the nav's agents. The send
+# guard reads the sample again "a moment later": web has moved on to another question,
+# so the reply to its old card is refused, and the deploy agent's host answers slowly,
+# so `checking…` shows. Every Escape is followed by a Sleep, so it never reads as Alt
+# with the next key. C-c cancels a reply or a choice waiting for its second press
+# before it closes the portal: such a scene ends with an Escape, so the runner's C-c
+# closes it.
 
 # A permission in the preview: the choices read off the agent's screen, the one
 # that lasts marked `Always (2×)`. The screen's own choice line is left out.
