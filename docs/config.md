@@ -309,6 +309,19 @@ It reads:
   and `unbind` lines applied in order; for Rex it is the file's sequences
   (`ctrl+b>c`). Rex clients ship default shortcuts of their own that neither the
   file nor `rex keymap` shows, so those are not checked.
+- for tmux, the files the rc file reads with `source-file [-q] <path>`, in place.
+  `~` and `$HOME` are your home directory, except inside single quotes, where tmux
+  takes them as written and so does tde. A glob in the file name (`conf.d/*.conf`) is
+  expanded. A relative path is resolved from the directory of the file that sources
+  it. That is tde's best guess: tmux itself resolves it from its working directory,
+  so the two can differ. For a path that means the same to both, write
+  `source-file -F '#{d:current_file}/keys.conf'`, which tde follows. A missing file
+  is an error, as it is to tmux, unless the line says `-q`. A file that is already
+  being read (a cycle) is read once, and a chain more than 16 files deep is cut off.
+  These are listed as `not checked`, and so are a path with any other variable or
+  `#{format}` and a `source-file` that another command runs (`if-shell ...
+  'source-file x.conf'`). Plugins (TPM) bind their keys when they run, so a file
+  check never sees them: only the live tables do.
 - when it runs inside a multiplexer, the live tables, read-only: `tmux list-keys -T
   root` and `-T prefix` for the current server. These are reported as `tmux root
   (live)` and `tmux prefix (live)`.
@@ -323,10 +336,30 @@ tmux: /path/to/tmux.conf (0 keys with no prefix, prefix C-a)
 ```
 
 A key bound to one of tde's own export lines (the lines run `tde portal`, `tde jump`,
-`tde nav` or open a `tde-` key table; in Rex, a `tde_` action) is not a collision: it
-is the binding the export asks for. Paste the export after your own lines, since the
-last bind of a key wins. A Rex sequence also collides with one it starts: `ctrl+b>a`
-keeps `ctrl+b>a>n` from ever being reached.
+`tde nav` or open a `tde-` key table; in Rex, a `tde_` action) is not a collision when
+it is what the current export binds on that key: the same tde command, with the same
+view. Any other tde line is a **stale tde binding**, left over from an older export or
+another config, and collides like any other line:
+
+```text
+  prefix S   views.sessions.key collides with a stale tde binding: bind S run-shell "tde portal --view repos" (/path/to/tmux.conf:3)
+```
+
+Paste the export after your own lines, since the last bind of a key wins, and paste
+it again after you change a key or a view. A Rex sequence also collides with one it
+starts: `ctrl+b>a` keeps `ctrl+b>a>n` from ever being reached.
+
+A collision that a bind file and the live server both hold is listed once, under the
+file, with what the live table says after `; also`:
+
+```text
+  prefix S   views.sessions.key collides with bind S display-popup -E 'my-session-picker' (/path/to/tmux.conf:3); also tmux prefix (live): S display-popup -E my-session-picker
+```
+
+The check reads your key config the way `tde keys export` does, first: a config the
+export refuses (a key bound twice, a `keys.nav_toggle` that starts with another tde
+key, a key tde cannot read) fails `--check` with that error, before any collision is
+listed. Fix it, and run the check again.
 
 Outside a multiplexer, or if the live read fails, it says so and checks the files
 alone. It exits 1 on a collision.

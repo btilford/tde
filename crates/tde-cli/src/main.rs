@@ -1053,31 +1053,11 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
         .with_context(|| format!("{}: keys.nav", config_path.display()))?;
     if let Some(KeysCommand::Export { mux }) = &args.command {
         let (e, yielded) = export_keys(config_path, &config)?;
-        let bindfiles::Exports {
-            launch,
-            views,
-            jump,
-            nav_toggle,
-            attention,
-        } = e;
         emit(&match mux {
-            MuxArg::Tmux => {
-                bindfiles::export_tmux(&launch).context("keys.launch")?
-                    + &bindfiles::export_tmux_nav(&nav_toggle).context("keys.nav_toggle")?
-                    + &bindfiles::export_tmux_attention(&nav_toggle, &attention)
-                        .context("keys.attention")?
-                    + &yielded_note(&yielded, "#")
-                    + &bindfiles::export_tmux_views(&views).context("views.<name>.key")?
-                    + &bindfiles::export_tmux_jump(&jump).context("keys.jump")?
-            }
-            MuxArg::Rex => {
-                bindfiles::export_rex(keymap.prefix(), &launch)
-                    + &bindfiles::export_rex_nav(keymap.prefix(), &nav_toggle)
-                    + &bindfiles::export_rex_attention(keymap.prefix(), &attention)
-                    + &yielded_note(&yielded, "--")
-                    + &bindfiles::export_rex_views(keymap.prefix(), &views)
-                    + &bindfiles::export_rex_jump(keymap.prefix(), &jump)
-            }
+            MuxArg::Tmux => e
+                .tmux_text(&yielded_note(&yielded, "#"))
+                .map_err(|(what, err)| anyhow::Error::new(err).context(what))?,
+            MuxArg::Rex => e.rex_text(keymap.prefix(), &yielded_note(&yielded, "--")),
         })?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -1164,10 +1144,24 @@ fn check_keys(
     .filter_map(|(m, p)| p.map(|p| (m, p)))
     .collect();
     // What the export binds in the prefix table (story tde-keys-check-prefix): tmux
-    // binds the key after its prefix, Rex the whole sequence after tde's `prefix`.
+    // binds the key after its prefix, Rex the whole sequence after tde's `prefix`. A
+    // config the export refuses fails here, before any collision is listed.
     let (exports, _) = export_keys(config_path, config)?;
     let exported = |mux: &str| exports.prefix_keys(mux, keymap.prefix());
+    // A tde line counts as the export's own only if it binds what the export binds
+    // now (story tde-keys-check-followups); any other tde line is stale.
+    let own = |mux: &str| exports.own(mux, keymap.prefix());
+    let prefix_hits = |binds: &MuxBinds| {
+        bindfiles::prefix_collisions(&exported(binds.mux), &own(binds.mux), binds)
+    };
     let live = live_keys();
+    // A key both a bind file and the live server hold is listed once, under the
+    // file, naming both; the live section lists what only the server holds.
+    let (mut live_hits, mut live_taken) = match &live {
+        Live::Binds(b) => (bindfiles::collisions(keymap, b), prefix_hits(b)),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
     if files.is_empty() && !matches!(live, Live::Binds(_)) {
         anyhow::bail!(
             "keys --check: no bind files and no live multiplexer ({}); pass --rex or --tmux, or set keys.rex or keys.tmux",
@@ -1177,15 +1171,20 @@ fn check_keys(
     let mut out = String::new();
     let mut found = 0;
     for (mux, path) in files {
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
         let binds = if mux == "rex" {
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("reading {}", path.display()))?;
             bindfiles::parse_rex(&text)
         } else {
-            bindfiles::parse_tmux(&text)
+            bindfiles::read_tmux(&path, home.as_deref()).map_err(anyhow::Error::msg)?
         };
         let shown = path.display().to_string();
-        let hits = bindfiles::collisions(keymap, &binds);
+        let mut hits = bindfiles::collisions(keymap, &binds);
+        let mut taken = prefix_hits(&binds);
+        if matches!(&live, Live::Binds(b) if b.mux == mux) {
+            bindfiles::merge_live(&mut hits, &mut live_hits);
+            bindfiles::merge_live_prefix(&mut taken, &mut live_taken);
+        }
         found += bindfiles::describe(&hits, &shown).len();
 
         let _ = writeln!(
@@ -1203,22 +1202,19 @@ fn check_keys(
         for line in bindfiles::describe(&hits, &shown) {
             let _ = writeln!(out, "  {line}");
         }
-        let taken = bindfiles::describe_prefix(
-            &bindfiles::prefix_collisions(&exported(mux), &binds),
-            &shown,
-        );
+        let taken = bindfiles::describe_prefix(&taken, &shown);
         found += taken.len();
         for line in taken {
             let _ = writeln!(out, "  {line}");
         }
-        for (line, text) in &binds.skipped {
-            let _ = writeln!(out, "  not checked ({shown}:{line}): {text}");
+        for (file, line, text) in &binds.skipped {
+            let at = file.as_deref().unwrap_or(&shown);
+            let _ = writeln!(out, "  not checked ({at}:{line}): {text}");
         }
     }
     match &live {
         Live::Binds(binds) => {
-            let hits = bindfiles::collisions(keymap, binds);
-            let lines = bindfiles::describe(&hits, "");
+            let lines = bindfiles::describe(&live_hits, "");
             found += lines.len();
             let _ = writeln!(
                 out,
@@ -1229,13 +1225,10 @@ fn check_keys(
             for line in lines {
                 let _ = writeln!(out, "  {line}");
             }
-            for (_, text) in &binds.skipped {
+            for (_, _, text) in &binds.skipped {
                 let _ = writeln!(out, "  not checked (live): {text}");
             }
-            let taken = bindfiles::describe_prefix(
-                &bindfiles::prefix_collisions(&exported(binds.mux), binds),
-                "",
-            );
+            let taken = bindfiles::describe_prefix(&live_taken, "");
             found += taken.len();
             let _ = writeln!(
                 out,

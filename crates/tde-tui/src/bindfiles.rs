@@ -3,11 +3,12 @@
 //! holds the bind lines.
 //!
 //! The parsers are best effort. They read `bind-key` and `set -g prefix` from
-//! `.tmux.conf`, and `rex.bind("...")` with a literal key from `keys.lua`. A
-//! binding they cannot read (a key built at run time, a mode) is listed as skipped,
-//! never guessed.
+//! `.tmux.conf` (and the files its `source-file` lines name, see [`read_tmux`]), and
+//! `rex.bind("...")` with a literal key from `keys.lua`. A binding they cannot read
+//! (a key built at run time, a mode) is listed as skipped, never guessed.
 
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 use crate::keys::{Binding, Key, KeyError, Keymap, format_keys};
 
@@ -20,7 +21,13 @@ pub struct RootBind {
     pub text: String,
     /// The 1-based line number.
     pub line: usize,
+    /// The file a `source-file` line read it from; `None` for the file itself.
+    pub file: Option<String>,
 }
+
+/// A line tde did not check: the file it is in (`None` for the bind file itself),
+/// its 1-based line number (0 for a live binding) and the line as written, or why.
+pub type Skipped = (Option<String>, usize, String);
 
 /// What one bind file binds, as far as tde can tell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,8 +38,9 @@ pub struct MuxBinds {
     pub prefix: Vec<Key>,
     /// Keys bound with no prefix.
     pub root: Vec<RootBind>,
-    /// Lines that bind something tde could not read: line number and text.
-    pub skipped: Vec<(usize, String)>,
+    /// Lines that bind something tde could not read, or a `source-file` it did not
+    /// follow.
+    pub skipped: Vec<Skipped>,
     /// Read from the running multiplexer rather than a file (decision 57).
     pub live: bool,
     /// The prefix table as it stands after the file (or live): what each key after
@@ -41,10 +49,13 @@ pub struct MuxBinds {
 }
 
 /// Where a prefix-table binding comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindSource {
     /// A line of the bind file, 1-based.
     Line(usize),
+    /// A line of a file that the bind file reads with `source-file`: that file as
+    /// shown, and the 1-based line.
+    Sourced(String, usize),
     /// tmux's built-in default prefix table ([`TMUX_DEFAULT_PREFIX`]).
     Default,
     /// The running multiplexer.
@@ -62,9 +73,11 @@ pub struct PrefixBind {
     pub text: String,
     /// Where it comes from.
     pub source: BindSource,
-    /// One of the lines `tde keys export` prints, recognised by its command: not a
-    /// collision, since it is the binding the export asks for.
-    pub tde: bool,
+    /// What the line does as tde, when its command is one `tde keys export` prints
+    /// ([`tmux_sig`], [`rex_sig`]). It is the binding the export asks for, and so no
+    /// collision, only while the current export binds the same on the same keys
+    /// ([`Exports::own`]); otherwise it is a stale tde binding.
+    pub tde: Option<String>,
 }
 
 /// tmux's built-in prefix table, the keys tde can bind, with tmux's own note for
@@ -154,18 +167,37 @@ pub const TMUX_DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("C-z", "Suspend the current client"),
 ];
 
-/// Whether a tmux command is one `tde keys export tmux` prints: it runs tde, or
-/// opens one of the key tables the export defines.
-fn tde_tmux_command(cmd: &str) -> bool {
-    ["tde portal", "tde jump", "tde nav", "switch-client -T tde-"]
+/// What a tmux command does as tde, when it is one `tde keys export tmux` prints:
+/// the tde command it runs without the client (`portal --view repos`, `nav
+/// --toggle`), or `table tde-jump` for one that opens a key table the export
+/// defines. `None` for any other command. The same bind reads the same whether it
+/// comes from the rc file or from `tmux list-keys`, which quotes it its own way.
+fn tmux_sig(cmd: &str) -> Option<String> {
+    if let Some(at) = cmd.find("switch-client -T tde-") {
+        let table: String = cmd[at + "switch-client -T ".len()..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        return Some(format!("table {table}"));
+    }
+    // The popup's title (`'tde · portal'`) comes before the command it runs.
+    let at = ["tde portal", "tde jump", "tde nav"]
         .iter()
-        .any(|t| cmd.contains(t))
+        .filter_map(|t| cmd.find(t))
+        .min()?;
+    let rest = &cmd[at + "tde ".len()..];
+    let end = rest.find(['\'', '"', '\\', ';']).unwrap_or(rest.len());
+    let words: Vec<&str> = rest[..end]
+        .split_whitespace()
+        .take_while(|w| *w != "--client")
+        .collect();
+    Some(words.join(" "))
 }
 
-/// Whether a Rex action is one `tde keys export rex` names (`tde_portal`,
-/// `tde_jump_a`, `tde_nav` ...).
-fn tde_rex_action(action: &str) -> bool {
-    action.starts_with("tde_")
+/// What a Rex action does as tde: the action itself when it is one `tde keys export
+/// rex` names (`tde_portal`, `tde_jump_a`, `tde_nav` ...).
+fn rex_sig(action: &str) -> Option<String> {
+    action.starts_with("tde_").then(|| action.to_owned())
 }
 
 /// Bind `b` in `table`, replacing what held the same keys: the newest bind wins,
@@ -184,7 +216,7 @@ fn tmux_defaults() -> Vec<PrefixBind> {
                 keys: vec![tmux_key(k)?],
                 text: (*note).to_owned(),
                 source: BindSource::Default,
-                tde: false,
+                tde: None,
             })
         })
         .collect()
@@ -192,10 +224,17 @@ fn tmux_defaults() -> Vec<PrefixBind> {
 
 /// Split a tmux command line into words, honouring quotes and stopping at `#`.
 fn words(line: &str) -> Vec<String> {
+    words_quoted(line).into_iter().map(|(w, _)| w).collect()
+}
+
+/// [`words`], each with whether any of it was single-quoted: tmux expands `~` and
+/// `$HOME` in a word only outside single quotes.
+fn words_quoted(line: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
     let mut started = false;
+    let mut single = false;
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
         match (quote, c) {
@@ -209,6 +248,7 @@ fn words(line: &str) -> Vec<String> {
             (None, '"' | '\'') => {
                 quote = Some(c);
                 started = true;
+                single |= c == '\'';
             }
             (None, '\\') => {
                 if let Some(n) = chars.next() {
@@ -219,8 +259,9 @@ fn words(line: &str) -> Vec<String> {
             (None, '#') if !started && cur.is_empty() => break,
             (None, c) if c.is_whitespace() => {
                 if started || !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
+                    out.push((std::mem::take(&mut cur), single));
                     started = false;
+                    single = false;
                 }
             }
             (None, c) => {
@@ -230,7 +271,7 @@ fn words(line: &str) -> Vec<String> {
         }
     }
     if started || !cur.is_empty() {
-        out.push(cur);
+        out.push((cur, single));
     }
     out
 }
@@ -293,132 +334,513 @@ pub fn tmux_key(s: &str) -> Option<Key> {
     }
 }
 
-/// Read a `.tmux.conf`.
+/// Read a `.tmux.conf` from its text. A `source-file` line is not followed, since
+/// there is no file to resolve its path from: [`read_tmux`] follows them.
 pub fn parse_tmux(text: &str) -> MuxBinds {
-    let mut out = MuxBinds {
-        mux: "tmux",
-        prefix: Vec::new(),
-        root: Vec::new(),
-        skipped: Vec::new(),
-        live: false,
-        table: tmux_defaults(),
+    let mut st = TmuxParse::new();
+    // With no file to follow from, reading cannot fail.
+    let _ = st.text(text, None, None);
+    st.finish()
+}
+
+/// How deep `source-file` lines are followed: a file this many files down is listed
+/// as not checked rather than read.
+pub const SOURCE_DEPTH: usize = 16;
+
+/// Read the `.tmux.conf` at `path`, following its `source-file [-q] <path>` lines in
+/// place. `~` (or `$HOME`) outside single quotes is `home`. A relative path is
+/// resolved from the directory of the file that sources it: a best guess, since
+/// tmux itself resolves it from its working directory. `source-file -F
+/// '#{d:current_file}/…'` means the same to both, and is followed. A file already
+/// being read (a cycle) and one more than [`SOURCE_DEPTH`] files down are listed as
+/// not checked. A missing file is an error, as it is to tmux, unless the line says
+/// `-q`. A glob is expanded in the last part of the path only; a path with any other
+/// `$VAR` or `#{format}`, and a `source-file` inside another command (`if-shell`),
+/// are listed as not checked. Plugins (TPM) bind their keys when they run, so only
+/// the live tables show them.
+pub fn read_tmux(path: &Path, home: Option<&Path>) -> Result<MuxBinds, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+    let mut st = TmuxParse::new();
+    let mut follow = Follow {
+        root: path.display().to_string(),
+        home,
+        stack: vec![std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())],
+        // Absolute, so `#{d:current_file}` and relative paths never start from an
+        // empty directory (`--tmux tmux.conf`) or join it twice.
+        dirs: vec![dir_of(
+            &std::path::absolute(path).unwrap_or_else(|_| path.to_owned()),
+        )],
     };
-    let mut prefix_set = false;
-    for (i, raw) in text.lines().enumerate() {
-        let line = i + 1;
-        let w = words(raw.trim());
-        let Some(cmd) = w.first() else { continue };
-        match cmd.as_str() {
-            "set" | "set-option" => {
-                let mut it = w[1..].iter().skip_while(|a| a.starts_with('-'));
-                let (Some(opt), Some(val)) = (it.next(), it.next()) else {
-                    continue;
-                };
-                if opt == "prefix" || opt == "prefix2" {
-                    if opt == "prefix" {
-                        prefix_set = true;
-                        out.prefix.retain(|_| false);
-                    }
-                    match tmux_key(val) {
-                        Some(k) => out.prefix.push(k),
-                        None if val == "None" => {}
-                        None => out.skipped.push((line, raw.trim().to_owned())),
-                    }
-                }
-            }
-            "bind" | "bind-key" => {
-                let mut table = "prefix".to_owned();
-                let mut key = None;
-                let mut args = w[1..].iter();
-                while let Some(a) = args.next() {
-                    match a.as_str() {
-                        // A flag cluster, `-n` or `-rn` or `-rT root`: `n` is the
-                        // root table, and `T` and `N` take the next word.
-                        f if f.starts_with('-') && f.len() > 1 => {
-                            for c in f[1..].chars() {
-                                match c {
-                                    'n' => table = "root".to_owned(),
-                                    'T' => table = args.next().cloned().unwrap_or_default(),
-                                    'N' => {
-                                        args.next();
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                        k => {
-                            key = Some(k.to_owned());
-                            break;
-                        }
-                    }
-                }
-                if table == "prefix" {
-                    // A key tde has no notation for cannot be one tde binds.
-                    if let Some(k) = key.as_deref().and_then(tmux_key) {
-                        let cmd: Vec<&str> = args.map(String::as_str).collect();
-                        upsert(
-                            &mut out.table,
-                            PrefixBind {
-                                keys: vec![k],
-                                text: raw.trim().to_owned(),
-                                source: BindSource::Line(line),
-                                tde: tde_tmux_command(&cmd.join(" ")),
-                            },
-                        );
-                    }
-                    continue;
-                }
-                if table != "root" {
-                    continue;
-                }
-                match key.as_deref().and_then(tmux_key) {
-                    Some(k) => out.root.push(RootBind {
-                        key: k,
-                        text: raw.trim().to_owned(),
-                        line,
-                    }),
-                    None => out.skipped.push((line, raw.trim().to_owned())),
-                }
-            }
-            "unbind" | "unbind-key" => {
-                let mut table = "prefix".to_owned();
-                let mut all = false;
-                let mut key = None;
-                let mut args = w[1..].iter();
-                while let Some(a) = args.next() {
-                    match a.as_str() {
-                        f if f.starts_with('-') && f.len() > 1 => {
-                            for c in f[1..].chars() {
-                                match c {
-                                    'a' => all = true,
-                                    'n' => table = "root".to_owned(),
-                                    'T' => table = args.next().cloned().unwrap_or_default(),
-                                    _ => {}
-                                }
-                            }
-                        }
-                        k => {
-                            key = Some(k.to_owned());
-                            break;
-                        }
-                    }
-                }
-                if table != "prefix" {
-                    continue;
-                }
-                if all {
-                    out.table.clear();
-                } else if let Some(k) = key.as_deref().and_then(tmux_key) {
-                    out.table.retain(|t| t.keys != [k]);
-                }
-            }
-            _ => {}
+    st.text(&text, None, Some(&mut follow))?;
+    Ok(st.finish())
+}
+
+/// What `source-file` needs to resolve and follow a path.
+struct Follow<'a> {
+    /// The bind file itself, as shown in an error.
+    root: String,
+    /// `~` and `$HOME`.
+    home: Option<&'a Path>,
+    /// The files being read, outermost first, as canonical paths: a cycle check.
+    stack: Vec<PathBuf>,
+    /// The directory of each, for relative paths.
+    dirs: Vec<PathBuf>,
+}
+
+/// The `source-file` line being followed: where it is, as written, and its `-q`.
+#[derive(Clone, Copy)]
+struct SourceLine<'a> {
+    /// The file it is in, `None` for the bind file itself.
+    file: Option<&'a str>,
+    /// Its 1-based line.
+    line: usize,
+    /// The line as written.
+    raw: &'a str,
+    /// `-q`: a missing file is not an error.
+    quiet: bool,
+}
+
+/// One `.tmux.conf` read in progress, across the files it sources.
+struct TmuxParse {
+    out: MuxBinds,
+    prefix_set: bool,
+}
+
+impl TmuxParse {
+    fn new() -> Self {
+        Self {
+            out: MuxBinds {
+                mux: "tmux",
+                prefix: Vec::new(),
+                root: Vec::new(),
+                skipped: Vec::new(),
+                live: false,
+                table: tmux_defaults(),
+            },
+            prefix_set: false,
         }
     }
-    if !prefix_set && out.prefix.is_empty() {
-        out.prefix.push(Key::Ctrl('b'));
+
+    fn finish(mut self) -> MuxBinds {
+        if !self.prefix_set && self.out.prefix.is_empty() {
+            self.out.prefix.push(Key::Ctrl('b'));
+        }
+        self.out
     }
-    out
+
+    /// Apply one file's lines in order. `file` is the file as shown, `None` for the
+    /// bind file itself.
+    fn text(
+        &mut self,
+        text: &str,
+        file: Option<&str>,
+        mut follow: Option<&mut Follow<'_>>,
+    ) -> Result<(), String> {
+        let at = |line: usize| match file {
+            Some(f) => BindSource::Sourced(f.to_owned(), line),
+            None => BindSource::Line(line),
+        };
+        let skip = |out: &mut MuxBinds, line: usize, why: String| {
+            out.skipped.push((file.map(str::to_owned), line, why));
+        };
+        for (i, raw) in text.lines().enumerate() {
+            let line = i + 1;
+            let w = words(raw.trim());
+            let Some(cmd) = w.first() else { continue };
+            let out = &mut self.out;
+            match cmd.as_str() {
+                "set" | "set-option" => {
+                    let mut it = w[1..].iter().skip_while(|a| a.starts_with('-'));
+                    let (Some(opt), Some(val)) = (it.next(), it.next()) else {
+                        continue;
+                    };
+                    if opt == "prefix" || opt == "prefix2" {
+                        if opt == "prefix" {
+                            self.prefix_set = true;
+                            out.prefix.retain(|_| false);
+                        }
+                        match tmux_key(val) {
+                            Some(k) => out.prefix.push(k),
+                            None if val == "None" => {}
+                            None => skip(out, line, raw.trim().to_owned()),
+                        }
+                    }
+                }
+                "bind" | "bind-key" => {
+                    let mut table = "prefix".to_owned();
+                    let mut key = None;
+                    let mut args = w[1..].iter();
+                    while let Some(a) = args.next() {
+                        match a.as_str() {
+                            // A flag cluster, `-n` or `-rn` or `-rT root`: `n` is the
+                            // root table, and `T` and `N` take the next word.
+                            f if f.starts_with('-') && f.len() > 1 => {
+                                for c in f[1..].chars() {
+                                    match c {
+                                        'n' => table = "root".to_owned(),
+                                        'T' => table = args.next().cloned().unwrap_or_default(),
+                                        'N' => {
+                                            args.next();
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            k => {
+                                key = Some(k.to_owned());
+                                break;
+                            }
+                        }
+                    }
+                    if table == "prefix" {
+                        // A key tde has no notation for cannot be one tde binds.
+                        if let Some(k) = key.as_deref().and_then(tmux_key) {
+                            let cmd: Vec<&str> = args.map(String::as_str).collect();
+                            upsert(
+                                &mut out.table,
+                                PrefixBind {
+                                    keys: vec![k],
+                                    text: raw.trim().to_owned(),
+                                    source: at(line),
+                                    tde: tmux_sig(&cmd.join(" ")),
+                                },
+                            );
+                        }
+                        continue;
+                    }
+                    if table != "root" {
+                        continue;
+                    }
+                    match key.as_deref().and_then(tmux_key) {
+                        Some(k) => out.root.push(RootBind {
+                            key: k,
+                            text: raw.trim().to_owned(),
+                            line,
+                            file: file.map(str::to_owned),
+                        }),
+                        None => skip(out, line, raw.trim().to_owned()),
+                    }
+                }
+                "unbind" | "unbind-key" => {
+                    let mut table = "prefix".to_owned();
+                    let mut all = false;
+                    let mut key = None;
+                    let mut args = w[1..].iter();
+                    while let Some(a) = args.next() {
+                        match a.as_str() {
+                            f if f.starts_with('-') && f.len() > 1 => {
+                                for c in f[1..].chars() {
+                                    match c {
+                                        'a' => all = true,
+                                        'n' => table = "root".to_owned(),
+                                        'T' => table = args.next().cloned().unwrap_or_default(),
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            k => {
+                                key = Some(k.to_owned());
+                                break;
+                            }
+                        }
+                    }
+                    if table != "prefix" {
+                        continue;
+                    }
+                    if all {
+                        out.table.clear();
+                    } else if let Some(k) = key.as_deref().and_then(tmux_key) {
+                        out.table.retain(|t| t.keys != [k]);
+                    }
+                }
+                "source" | "source-file" => {
+                    let Some(f) = follow.as_deref_mut() else {
+                        continue;
+                    };
+                    let mut quiet = false;
+                    let mut format = false;
+                    let mut paths = Vec::new();
+                    let mut unread = None;
+                    let wq = words_quoted(raw.trim());
+                    let mut args = wq[1..].iter();
+                    while let Some((a, single)) = args.next() {
+                        match a.as_str() {
+                            fl if fl.starts_with('-') && fl.len() > 1 && paths.is_empty() => {
+                                for c in fl[1..].chars() {
+                                    match c {
+                                        'q' => quiet = true,
+                                        // `-n` parses the file and runs nothing.
+                                        'n' => unread = Some("-n runs nothing"),
+                                        'F' => format = true,
+                                        't' => {
+                                            args.next();
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            p => paths.push((p.to_owned(), *single)),
+                        }
+                    }
+                    if let Some(why) = unread {
+                        skip(out, line, format!("{}: not followed, {why}", raw.trim()));
+                        continue;
+                    }
+                    for (p, single) in paths {
+                        let written = p.clone();
+                        let p = if format {
+                            // The one format tde expands: the sourcing file's directory,
+                            // which tmux and tde agree on.
+                            match p.strip_prefix("#{d:current_file}") {
+                                Some(rest) => {
+                                    let dir = f.dirs.last().cloned().unwrap_or_default();
+                                    format!("{}{rest}", dir.display())
+                                }
+                                None => p,
+                            }
+                        } else {
+                            p
+                        };
+                        // Any other format is one tde cannot expand, quoted or not: a
+                        // single-quoted path skips the check in `resolve_source`.
+                        if format && p.contains("#{") {
+                            self.out.skipped.push((
+                                file.map(str::to_owned),
+                                line,
+                                format!(
+                                    "{}: not followed, tde cannot resolve {written}",
+                                    raw.trim()
+                                ),
+                            ));
+                            continue;
+                        }
+                        let at = SourceLine {
+                            file,
+                            line,
+                            raw: raw.trim(),
+                            quiet,
+                        };
+                        // Single quotes keep `~` as written, with `-F` or without.
+                        self.source(&p, single, &at, f)?;
+                    }
+                }
+                // A `source-file` that another command runs (`if-shell ... "source-file
+                // x"`) depends on that command: not followed, and said so.
+                c if follow.is_some()
+                    && !matches!(c, "bind" | "bind-key")
+                    && w[1..]
+                        .iter()
+                        .any(|a| a.contains("source-file") || a.starts_with("source ")) =>
+                {
+                    skip(
+                        out,
+                        line,
+                        format!("{}: not followed, source-file inside {c}", raw.trim()),
+                    );
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Follow one `source-file` path: resolve it, expand a glob, and read each
+    /// file in place.
+    fn source(
+        &mut self,
+        path: &str,
+        literal: bool,
+        at: &SourceLine<'_>,
+        f: &mut Follow<'_>,
+    ) -> Result<(), String> {
+        let SourceLine {
+            file,
+            line,
+            raw,
+            quiet,
+        } = *at;
+        let skip = |out: &mut MuxBinds, why: String| {
+            out.skipped.push((
+                file.map(str::to_owned),
+                line,
+                format!("{raw}: not followed, {why}"),
+            ));
+        };
+        let Some(resolved) = resolve_source(path, literal, f) else {
+            skip(&mut self.out, format!("tde cannot resolve {path}"));
+            return Ok(());
+        };
+        let files = match glob_last(&resolved) {
+            Some(Ok(found)) => found,
+            Some(Err(why)) => {
+                skip(&mut self.out, why);
+                return Ok(());
+            }
+            None => vec![resolved],
+        };
+        let shown = file.unwrap_or(&f.root).to_owned();
+        if files.is_empty() && !quiet {
+            return Err(format!(
+                "{path}: no such file (source-file at {shown}:{line})"
+            ));
+        }
+        for p in files {
+            // The cycle and depth checks come first: a file not followed is not read.
+            let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            if f.stack.contains(&canon) {
+                skip(&mut self.out, format!("{} is already being read", tidy(&p)));
+                continue;
+            }
+            if f.stack.len() > SOURCE_DEPTH {
+                skip(
+                    &mut self.out,
+                    format!("more than {SOURCE_DEPTH} files deep"),
+                );
+                continue;
+            }
+            let text = match std::fs::read_to_string(&p) {
+                Ok(t) => t,
+                Err(_) if quiet => continue,
+                Err(e) => {
+                    return Err(format!(
+                        "reading {} (source-file at {shown}:{line}): {e}",
+                        tidy(&p)
+                    ));
+                }
+            };
+            f.stack.push(canon);
+            f.dirs.push(dir_of(&p));
+            let shown = tidy(&p);
+            let read = self.text(&text, Some(&shown), Some(&mut *f));
+            f.stack.pop();
+            f.dirs.pop();
+            read?;
+        }
+        Ok(())
+    }
+}
+
+/// The directory a file is in, `.` for a bare file name.
+fn dir_of(p: &Path) -> PathBuf {
+    match p.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_owned(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// A path as `--check` shows it: without `.` parts, so never `././picker.conf`.
+fn tidy(p: &Path) -> String {
+    let t: PathBuf = p
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .collect();
+    if t.as_os_str().is_empty() {
+        ".".to_owned()
+    } else {
+        t.display().to_string()
+    }
+}
+
+/// A `source-file` path as a file: `~` and `$HOME` expanded, and a relative path
+/// joined to the directory of the file that sources it (tmux would use its working
+/// directory; see [`read_tmux`]). A `literal` (single-quoted) path is taken as
+/// written, as tmux takes it. `None` for a path tde cannot resolve: one with any
+/// other variable or a `#{format}`, or `~` with no home.
+fn resolve_source(path: &str, literal: bool, f: &Follow<'_>) -> Option<PathBuf> {
+    if literal {
+        let p = PathBuf::from(path);
+        return Some(if p.is_absolute() {
+            p
+        } else {
+            f.dirs.last().cloned().unwrap_or_default().join(p)
+        });
+    }
+    let home_rest = ["~/", "$HOME/", "${HOME}/"]
+        .iter()
+        .find_map(|p| path.strip_prefix(p));
+    let p = match home_rest {
+        Some(rest) => f.home?.join(rest),
+        None if path == "~" => return None,
+        None => PathBuf::from(path),
+    };
+    let s = p.to_string_lossy();
+    if s.contains('$') || s.contains("#{") || s.starts_with('~') {
+        return None;
+    }
+    if p.is_absolute() {
+        Some(p)
+    } else {
+        Some(f.dirs.last().cloned().unwrap_or_default().join(p))
+    }
+}
+
+/// The files a glob in the last part of `path` matches, sorted as tmux's glob(3)
+/// sorts them. `None` when the path has no glob; an error for a glob in a directory.
+fn glob_last(path: &Path) -> Option<Result<Vec<PathBuf>, String>> {
+    let is_glob = |s: &str| s.contains(['*', '?', '[']);
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let dir = path.parent().unwrap_or(Path::new(""));
+    if is_glob(&dir.to_string_lossy()) {
+        return Some(Err(format!(
+            "tde expands a glob only in the file name: {}",
+            path.display()
+        )));
+    }
+    if !is_glob(&name) {
+        return None;
+    }
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .filter(|e| wildcard(&name, &e.file_name().to_string_lossy()))
+                .map(|e| e.path())
+                .collect()
+        })
+        .unwrap_or_default();
+    found.sort();
+    Some(Ok(found))
+}
+
+/// Whether `name` matches a shell wildcard of `*`, `?` and `[...]` classes. A
+/// leading `.` is matched only by a leading `.`, as in glob(3).
+fn wildcard(pat: &str, name: &str) -> bool {
+    fn go(p: &[char], n: &[char]) -> bool {
+        match p.split_first() {
+            None => n.is_empty(),
+            Some(('*', rest)) => (0..=n.len()).any(|i| go(rest, &n[i..])),
+            Some(('?', rest)) => !n.is_empty() && go(rest, &n[1..]),
+            Some(('[', rest)) => {
+                let Some(close) = rest.iter().skip(1).position(|c| *c == ']').map(|i| i + 1) else {
+                    return n.first() == Some(&'[') && go(rest, &n[1..]);
+                };
+                let Some(c) = n.first() else { return false };
+                let (neg, class) = match rest[..close].split_first() {
+                    Some(('!' | '^', cl)) => (true, cl),
+                    _ => (false, &rest[..close]),
+                };
+                let mut hit = false;
+                let mut i = 0;
+                while i < class.len() {
+                    if i + 2 < class.len() && class[i + 1] == '-' {
+                        hit |= (class[i]..=class[i + 2]).contains(c);
+                        i += 3;
+                    } else {
+                        hit |= class[i] == *c;
+                        i += 1;
+                    }
+                }
+                hit != neg && go(&rest[close + 1..], &n[1..])
+            }
+            Some((c, rest)) => n.first() == Some(c) && go(rest, &n[1..]),
+        }
+    }
+    let p: Vec<char> = pat.chars().collect();
+    let n: Vec<char> = name.chars().collect();
+    if n.first() == Some(&'.') && p.first() != Some(&'.') {
+        return false;
+    }
+    go(&p, &n)
 }
 
 /// A key in Rex's notation (`ctrl+k`, `alt+r`, `shift+s`, `space`). `None` for keys a
@@ -558,11 +980,11 @@ pub fn parse_rex(text: &str) -> MuxBinds {
         };
         let arg = &code[at + "rex.bind(".len()..];
         let Some((lit, whole)) = first_literal(arg) else {
-            out.skipped.push((line, raw.trim().to_owned()));
+            out.skipped.push((None, line, raw.trim().to_owned()));
             continue;
         };
         if !whole {
-            out.skipped.push((line, raw.trim().to_owned()));
+            out.skipped.push((None, line, raw.trim().to_owned()));
             continue;
         }
         // `mode/key` binds only inside a mode.
@@ -588,7 +1010,7 @@ pub fn parse_rex(text: &str) -> MuxBinds {
                         keys,
                         text: raw.trim().to_owned(),
                         source: BindSource::Line(line),
-                        tde: tde_rex_action(&action),
+                        tde: rex_sig(&action),
                     },
                 );
             }
@@ -600,6 +1022,7 @@ pub fn parse_rex(text: &str) -> MuxBinds {
                 key: k,
                 text: raw.trim().to_owned(),
                 line,
+                file: None,
             });
         }
     }
@@ -630,8 +1053,13 @@ pub fn live_binds(
     for (keys, command) in root {
         let text = format!("{keys} {command}");
         match parse(keys) {
-            Some(key) => out.root.push(RootBind { key, text, line: 0 }),
-            None => out.skipped.push((0, text)),
+            Some(key) => out.root.push(RootBind {
+                key,
+                text,
+                line: 0,
+                file: None,
+            }),
+            None => out.skipped.push((None, 0, text)),
         }
     }
     for (keys, command) in prefix {
@@ -642,9 +1070,9 @@ pub fn live_binds(
         };
         let Some(parsed) = parsed else { continue };
         let tde = if rex {
-            tde_rex_action(command)
+            rex_sig(command)
         } else {
-            tde_tmux_command(command)
+            tmux_sig(command)
         };
         upsert(
             &mut out.table,
@@ -670,6 +1098,14 @@ pub struct Collision<'a> {
     pub what: String,
     /// The bind file line, 0 for the default prefix.
     pub line: usize,
+    /// The file a `source-file` line read the root binding from; `None` for the bind
+    /// file itself.
+    pub file: Option<String>,
+    /// The multiplexer's prefix, rather than a key it binds without one.
+    pub prefix: bool,
+    /// The same collision as the live tables report it, when a bind file and the live
+    /// server both hold it ([`merge_live`]): it is listed once, with both.
+    pub also: Option<String>,
 }
 
 /// Every tde binding whose first key the multiplexer takes first: its prefix, or a
@@ -684,6 +1120,9 @@ pub fn collisions<'a>(keymap: &'a Keymap, binds: &MuxBinds) -> Vec<Collision<'a>
                 mux: binds.mux,
                 what: format!("the {} prefix", binds.mux),
                 line: 0,
+                file: None,
+                prefix: true,
+                also: None,
             });
         }
         for r in binds.root.iter().filter(|r| r.key == first) {
@@ -696,10 +1135,45 @@ pub fn collisions<'a>(keymap: &'a Keymap, binds: &MuxBinds) -> Vec<Collision<'a>
                     r.text.clone()
                 },
                 line: r.line,
+                file: r.file.clone(),
+                prefix: false,
+                also: None,
             });
         }
     }
     out
+}
+
+/// List a collision that a bind file and the live server both report once: each
+/// file collision that the live tables also hold takes the live one as `also`, and
+/// the live one is dropped from `live`. Only the same multiplexer's are matched.
+pub fn merge_live(file: &mut [Collision<'_>], live: &mut Vec<Collision<'_>>) {
+    for f in file.iter_mut() {
+        let same = |l: &Collision<'_>| {
+            l.mux == f.mux
+                && l.prefix == f.prefix
+                && l.binding.keys == f.binding.keys
+                && l.binding.action == f.binding.action
+                && l.binding.context == f.binding.context
+        };
+        if let Some(i) = live.iter().position(same) {
+            f.also = Some(live.remove(i).what);
+        }
+    }
+}
+
+/// [`merge_live`] for the prefix-table collisions: the same tde keys, set by the
+/// same config key, held at the same keys in the file and live.
+pub fn merge_live_prefix(file: &mut [PrefixCollision], live: &mut Vec<PrefixCollision>) {
+    for f in file.iter_mut() {
+        let same = |l: &PrefixCollision| {
+            l.mux == f.mux && l.keys == f.keys && l.by == f.by && l.held == f.held
+        };
+        if let Some(i) = live.iter().position(same) {
+            let l = live.remove(i);
+            f.also = Some(held_at(&l, ""));
+        }
+    }
 }
 
 /// The keys `tde keys export` binds, as the config sets them: each is the keys
@@ -760,6 +1234,51 @@ impl Exports {
             })
             .collect()
     }
+
+    /// The `.tmux.conf` lines `tde keys export tmux` prints, with `note` (comment
+    /// lines) after the attention bind. An error names the config key whose keys
+    /// tmux cannot bind.
+    pub fn tmux_text(&self, note: &str) -> Result<String, (&'static str, KeyError)> {
+        Ok(export_tmux(&self.launch).map_err(|e| ("keys.launch", e))?
+            + &export_tmux_nav(&self.nav_toggle).map_err(|e| ("keys.nav_toggle", e))?
+            + &export_tmux_attention(&self.nav_toggle, &self.attention)
+                .map_err(|e| ("keys.attention", e))?
+            + note
+            + &export_tmux_views(&self.views).map_err(|e| ("views.<name>.key", e))?
+            + &export_tmux_jump(&self.jump).map_err(|e| ("keys.jump", e))?)
+    }
+
+    /// The `keys.lua` lines `tde keys export rex` prints after `prefix`, with `note`
+    /// after the attention bind.
+    pub fn rex_text(&self, prefix: &[Key], note: &str) -> String {
+        export_rex(prefix, &self.launch)
+            + &export_rex_nav(prefix, &self.nav_toggle)
+            + &export_rex_attention(prefix, &self.attention)
+            + note
+            + &export_rex_views(prefix, &self.views)
+            + &export_rex_jump(prefix, &self.jump)
+    }
+
+    /// What the current export binds in the prefix table: each bind's keys and
+    /// what it does as tde ([`PrefixBind::tde`]). A tde line in a bind file or live
+    /// table is the export's own only when it is in this list; any other is stale.
+    /// Empty for tmux when tmux cannot bind the config's keys (a sequence).
+    pub fn own(&self, mux: &str, prefix: &[Key]) -> Vec<(Vec<Key>, String)> {
+        let binds = if mux == "rex" {
+            parse_rex(&self.rex_text(prefix, ""))
+        } else {
+            match self.tmux_text("") {
+                Ok(t) => parse_tmux(&t),
+                Err(_) => return Vec::new(),
+            }
+        };
+        binds
+            .table
+            .into_iter()
+            .filter(|t| matches!(t.source, BindSource::Line(_)))
+            .filter_map(|t| Some((t.keys, t.tde?)))
+            .collect()
+    }
 }
 
 /// A key tde's export binds in the prefix table that something else holds now.
@@ -771,32 +1290,70 @@ pub struct PrefixCollision {
     pub keys: Vec<Key>,
     /// The config key that sets them (`keys.jump`).
     pub by: String,
+    /// The keys that hold it: for Rex a sequence the tde keys start, or one that
+    /// starts them.
+    pub held: Vec<Key>,
     /// What holds the key now.
     pub what: String,
     /// Where that binding comes from.
     pub source: BindSource,
+    /// A tde line that the current export no longer binds on these keys: an older
+    /// export, or one for another config.
+    pub stale: bool,
+    /// The same collision as the live table reports it ([`merge_live_prefix`]).
+    pub also: Option<String>,
 }
 
 /// Every key the export binds in the prefix table that the table already gives to
-/// something that is not tde's own export line. For Rex a sequence also collides
-/// with one it starts, or that starts it (`ctrl+b>a` and `ctrl+b>a>n`).
-pub fn prefix_collisions(exports: &[(String, Vec<Key>)], binds: &MuxBinds) -> Vec<PrefixCollision> {
+/// something that is not tde's own export line. `own` is what the current export
+/// binds ([`Exports::own`]): a tde line that is not in it is a stale tde binding,
+/// and collides like any other. For Rex a sequence also collides with one it
+/// starts, or that starts it (`ctrl+b>a` and `ctrl+b>a>n`).
+pub fn prefix_collisions(
+    exports: &[(String, Vec<Key>)],
+    own: &[(Vec<Key>, String)],
+    binds: &MuxBinds,
+) -> Vec<PrefixCollision> {
     let mut out = Vec::new();
     for (by, keys) in exports {
-        for t in binds.table.iter().filter(|t| !t.tde) {
+        for t in &binds.table {
             let n = keys.len().min(t.keys.len());
-            if keys[..n] == t.keys[..n] {
-                out.push(PrefixCollision {
-                    mux: binds.mux,
-                    keys: keys.clone(),
-                    by: by.clone(),
-                    what: t.text.clone(),
-                    source: t.source,
-                });
+            if keys[..n] != t.keys[..n] {
+                continue;
             }
+            let stale = match &t.tde {
+                Some(sig) if own.iter().any(|(k, s)| *k == t.keys && s == sig) => continue,
+                Some(_) => true,
+                None => false,
+            };
+            out.push(PrefixCollision {
+                mux: binds.mux,
+                keys: keys.clone(),
+                by: by.clone(),
+                held: t.keys.clone(),
+                what: t.text.clone(),
+                source: t.source.clone(),
+                stale,
+                also: None,
+            });
         }
     }
     out
+}
+
+/// What holds a prefix key and where it comes from, as `--check` prints it.
+fn held_at(c: &PrefixCollision, file: &str) -> String {
+    let what = if c.stale {
+        format!("a stale tde binding: {}", c.what)
+    } else {
+        c.what.clone()
+    };
+    match &c.source {
+        BindSource::Line(n) => format!("{what} ({file}:{n})"),
+        BindSource::Sourced(f, n) => format!("{what} ({f}:{n})"),
+        BindSource::Default => format!("{} default: {what}", c.mux),
+        BindSource::Live => format!("{} prefix (live): {what}", c.mux),
+    }
 }
 
 /// The prefix-table collisions as `tde keys --check` prints them: the key, the
@@ -810,12 +1367,16 @@ pub fn describe_prefix(found: &[PrefixCollision], file: &str) -> Vec<String> {
             } else {
                 format_keys(&c.keys)
             };
-            let what = match c.source {
-                BindSource::Line(n) => format!("{} ({file}:{n})", c.what),
-                BindSource::Default => format!("{} default: {}", c.mux, c.what),
-                BindSource::Live => format!("{} prefix (live): {}", c.mux, c.what),
-            };
-            format!("{keys:<10} {:<16} collides with {what}", c.by)
+            let also = c
+                .also
+                .as_ref()
+                .map(|a| format!("; also {a}"))
+                .unwrap_or_default();
+            format!(
+                "{keys:<10} {:<16} collides with {}{also}",
+                c.by,
+                held_at(c, file)
+            )
         })
         .collect()
 }
@@ -1202,10 +1763,14 @@ pub fn export_rex_attention(prefix: &[Key], keys: &[Key]) -> String {
 pub fn describe(found: &[Collision<'_>], file: &str) -> Vec<String> {
     let mut out: Vec<(String, Vec<&str>)> = Vec::new();
     for c in found {
-        let at = if c.line == 0 {
-            String::new()
-        } else {
-            format!(" ({file}:{})", c.line)
+        let at = match (&c.file, c.line) {
+            (_, 0) => String::new(),
+            (Some(f), n) => format!(" ({f}:{n})"),
+            (None, n) => format!(" ({file}:{n})"),
+        };
+        let at = match &c.also {
+            Some(a) => format!("{at}; also {a}"),
+            None => at,
         };
         let head = format!(
             "{:<8} {:<16}",
@@ -1366,6 +1931,15 @@ for _, k in ipairs({ "h", "l" }) do rex.bind("ctrl+" .. k, "focus") end
             vec!["bind", "-n", "C-k", "run", "a b"]
         );
         assert_eq!(words("# only a comment"), Vec::<String>::new());
+        assert_eq!(
+            words_quoted(r#"source-file '~/a' "~/b" ~/c"#),
+            vec![
+                ("source-file".to_owned(), false),
+                ("~/a".to_owned(), true),
+                ("~/b".to_owned(), false),
+                ("~/c".to_owned(), false),
+            ]
+        );
     }
 
     #[test]
@@ -1472,16 +2046,16 @@ mod prefix_tests {
         let b = parse_tmux("bind S run sesh\nunbind s\nbind -T prefix x display hi\n");
         let at = |k: Key| b.table.iter().find(|t| t.keys == [k]);
         assert_eq!(
-            at(Key::Char('S')).map(|t| t.source),
+            at(Key::Char('S')).map(|t| t.source.clone()),
             Some(BindSource::Line(1))
         );
         assert!(at(Key::Char('s')).is_none());
         assert_eq!(
-            at(Key::Char('x')).map(|t| t.source),
+            at(Key::Char('x')).map(|t| t.source.clone()),
             Some(BindSource::Line(3))
         );
         assert_eq!(
-            at(Key::Char('\'')).map(|t| t.source),
+            at(Key::Char('\'')).map(|t| t.source.clone()),
             Some(BindSource::Default)
         );
         // `-n` and other tables leave the prefix table alone; `-a` empties it.
@@ -1494,7 +2068,8 @@ mod prefix_tests {
     fn prefix_collisions_skip_tde_s_own_lines() {
         let ex = defaults().prefix_keys("tmux", &keys("C-b"));
         let user = parse_tmux("bind S run sesh\n");
-        let found = prefix_collisions(&ex, &user);
+        let own = defaults().own("tmux", &keys("C-b"));
+        let found = prefix_collisions(&ex, &own, &user);
         let by: Vec<&str> = found.iter().map(|c| c.by.as_str()).collect();
         assert_eq!(by, vec!["views.sessions.key", "keys.jump"]);
         let lines = describe_prefix(&found, "tmux.conf");
@@ -1504,10 +2079,11 @@ mod prefix_tests {
             "{lines:?}"
         );
         assert!(lines[1].ends_with("tmux default: Prompt for window index to select"));
-        let own = export_tmux_jump(&[keys("'")]).expect("jump")
+        let own_lines = export_tmux_jump(&[keys("'")]).expect("jump")
             + &export_tmux_views(&[("sessions".to_owned(), keys("S"))]).expect("views")
             + &export_tmux_nav(&keys("a n")).expect("nav");
-        assert!(prefix_collisions(&ex, &parse_tmux(&own)).is_empty());
+        let lines = parse_tmux(&own_lines);
+        assert!(prefix_collisions(&ex, &own, &lines).is_empty());
     }
 
     #[test]
@@ -1517,7 +2093,8 @@ mod prefix_tests {
             "rex.bind(\"ctrl+b>a\", \"mine\")\nrex.bind(\"ctrl+b>a>x\", \"deeper\")\n\
              rex.bind(\"ctrl+b>shift+s\", \"tde_portal_sessions\")\n",
         );
-        let found = prefix_collisions(&ex, &b);
+        let own = defaults().own("rex", &keys("C-b"));
+        let found = prefix_collisions(&ex, &own, &b);
         // `ctrl+b>a` is under both `a n` and `a a`; `a x` is under neither.
         let by: Vec<&str> = found.iter().map(|c| c.by.as_str()).collect();
         assert_eq!(by, vec!["keys.nav_toggle", "keys.attention"]);
@@ -1545,10 +2122,207 @@ mod prefix_tests {
         );
         assert_eq!(t.table.len(), 2, "S-Up has no tde notation");
         assert!(t.table.iter().all(|b| b.source == BindSource::Live));
-        assert!(t.table[1].tde && !t.table[0].tde);
+        assert_eq!(t.table[1].tde.as_deref(), Some("table tde-jump"));
+        assert_eq!(t.table[0].tde, None);
         let r = live_binds("rex", &[], &[pair("ctrl+b>shift+s", "tde_portal_sessions")]);
         assert_eq!(r.table[0].keys, keys("C-b S"));
-        assert!(r.table[0].tde);
+        assert_eq!(r.table[0].tde.as_deref(), Some("tde_portal_sessions"));
+    }
+}
+
+#[cfg(test)]
+mod followup_tests {
+    use super::*;
+    use crate::keys::parse_keys;
+
+    fn keys(s: &str) -> Vec<Key> {
+        parse_keys(s).expect("keys")
+    }
+
+    fn defaults() -> Exports {
+        Exports {
+            launch: vec![keys("C-s")],
+            views: vec![("sessions".to_owned(), keys("S"))],
+            jump: vec![keys("'")],
+            nav_toggle: keys("a n"),
+            attention: keys("a a"),
+        }
+    }
+
+    #[test]
+    fn a_tde_command_reads_the_same_from_the_rc_file_and_from_list_keys() {
+        let popup = "if-shell -F \"#{<:#{client_width},60}\" \
+             \"display-popup -E -w 100% -h 100% -T 'tde · portal' 'tde portal --view repos'\" \
+             \"display-popup -E -w 80% -h 70% -T 'tde · portal' 'tde portal --view repos'\"";
+        assert_eq!(tmux_sig(popup).as_deref(), Some("portal --view repos"));
+        assert_eq!(
+            tmux_sig("run-shell \"tde portal --view repos\"").as_deref(),
+            Some("portal --view repos")
+        );
+        assert_eq!(
+            tmux_sig("run-shell -b \"tde nav --toggle --client '#{client_name}'\"").as_deref(),
+            Some("nav --toggle")
+        );
+        assert_eq!(
+            tmux_sig("switch-client -T tde-jump").as_deref(),
+            Some("table tde-jump")
+        );
+        assert_eq!(tmux_sig("display-popup -E sesh"), None);
+        assert_eq!(rex_sig("tde_nav").as_deref(), Some("tde_nav"));
+        assert_eq!(rex_sig("client.tab.new"), None);
+    }
+
+    #[test]
+    fn the_export_s_own_binds_are_what_it_prints_on_each_key() {
+        let own = defaults().own("tmux", &keys("C-b"));
+        let has = |k: &str, sig: &str| own.iter().any(|(ks, s)| *ks == keys(k) && s == sig);
+        assert!(has("C-s", "portal"), "{own:?}");
+        assert!(has("S", "portal --view sessions"), "{own:?}");
+        assert!(has("'", "table tde-jump"), "{own:?}");
+        assert!(has("a", "table tde-nav"), "{own:?}");
+        let rex = defaults().own("rex", &keys("C-b"));
+        assert!(
+            rex.iter()
+                .any(|(k, s)| *k == keys("C-b a n") && s == "tde_nav")
+        );
+        assert!(
+            rex.iter()
+                .any(|(k, s)| *k == keys("C-b ' q") && s == "tde_jump_q")
+        );
+        // tmux cannot bind a sequence after the prefix: nothing is its own then.
+        let seq = Exports {
+            launch: vec![keys("g g")],
+            ..defaults()
+        };
+        assert!(seq.own("tmux", &keys("C-b")).is_empty());
+    }
+
+    #[test]
+    fn a_stale_tde_line_is_a_collision_that_says_so() {
+        // Story tde-keys-check-followups: `S` opens another view than the export's.
+        let ex = defaults().prefix_keys("tmux", &keys("C-b"));
+        let own = defaults().own("tmux", &keys("C-b"));
+        let rc = parse_tmux("unbind \"'\"\nbind S run-shell \"tde portal --view repos\"\n");
+        let found = prefix_collisions(&ex, &own, &rc);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].stale);
+        let lines = describe_prefix(&found, "tmux.conf");
+        assert!(
+            lines[0].contains("views.sessions.key")
+                && lines[0].contains(
+                    "collides with a stale tde binding: bind S run-shell \"tde portal --view repos\" (tmux.conf:2)"
+                ),
+            "{lines:?}"
+        );
+        // The same command the export binds is its own, however it is written.
+        let rc = parse_tmux("unbind \"'\"\nbind S run-shell \"tde portal --view sessions\"\n");
+        assert!(prefix_collisions(&ex, &own, &rc).is_empty());
+        // A tde line on a key the export binds to something else is stale too.
+        let rc = parse_tmux("unbind \"'\"\nbind S switch-client -T tde-jump\n");
+        assert!(prefix_collisions(&ex, &own, &rc)[0].stale);
+
+        let ex = defaults().prefix_keys("rex", &keys("C-b"));
+        let own = defaults().own("rex", &keys("C-b"));
+        let lua = parse_rex("rex.bind(\"ctrl+b>shift+s\", \"tde_portal_repos\")\n");
+        let found = prefix_collisions(&ex, &own, &lua);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].stale && found[0].by == "views.sessions.key");
+        let lua = parse_rex("rex.bind(\"ctrl+b>shift+s\", \"tde_portal_sessions\")\n");
+        assert!(prefix_collisions(&ex, &own, &lua).is_empty());
+    }
+
+    #[test]
+    fn a_collision_in_the_file_and_live_is_listed_once_with_both() {
+        let ex = defaults().prefix_keys("tmux", &keys("C-b"));
+        let own = defaults().own("tmux", &keys("C-b"));
+        let file = parse_tmux("unbind \"'\"\nbind S display-popup -E sesh\n");
+        let pair = |k: &str, c: &str| (k.to_owned(), c.to_owned());
+        let live = live_binds(
+            "tmux",
+            &[pair("C-k", "select-pane -U")],
+            &[pair("S", "display-popup -E sesh"), pair("c", "new-window")],
+        );
+        let mut f = prefix_collisions(&ex, &own, &file);
+        let mut l = prefix_collisions(&ex, &own, &live);
+        merge_live_prefix(&mut f, &mut l);
+        assert!(l.is_empty(), "{l:?}");
+        let lines = describe_prefix(&f, "tmux.conf");
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].ends_with(
+                "collides with bind S display-popup -E sesh (tmux.conf:2); also tmux prefix (live): S display-popup -E sesh"
+            ),
+            "{lines:?}"
+        );
+
+        let mut cfg = tde_core::keys::KeysConfig::default();
+        cfg.normal
+            .insert("C-k".to_owned(), "tde:actions".to_owned());
+        let map = Keymap::from_config(&cfg).expect("keymap");
+        let file = parse_tmux("bind -n C-k select-pane -U\n");
+        let mut f = collisions(&map, &file);
+        let mut l = collisions(&map, &live);
+        assert_eq!((f.len(), l.len()), (1, 1));
+        merge_live(&mut f, &mut l);
+        assert!(l.is_empty());
+        let lines = describe(&f, "tmux.conf");
+        assert!(
+            lines[0].ends_with(
+                "collides with bind -n C-k select-pane -U (tmux.conf:1); also tmux root (live): C-k select-pane -U"
+            ),
+            "{lines:?}"
+        );
+        // Another multiplexer's live table is not the same collision.
+        let mut l = collisions(&map, &live_binds("rex", &[pair("ctrl+k", "focus")], &[]));
+        let mut f = collisions(&map, &file);
+        merge_live(&mut f, &mut l);
+        assert_eq!(l.len(), 1);
+        assert!(f[0].also.is_none());
+    }
+
+    #[test]
+    fn source_globs_match_like_the_shell() {
+        assert!(wildcard("*.conf", "a.conf"));
+        assert!(!wildcard("*.conf", "a.conf.bak"));
+        assert!(!wildcard("*.conf", ".hidden.conf"));
+        assert!(wildcard("?-[a-c].conf", "1-b.conf"));
+        assert!(!wildcard("?-[!a-c].conf", "1-b.conf"));
+        assert!(wildcard("plain", "plain"));
+    }
+
+    #[test]
+    fn source_paths_resolve_from_the_sourcing_file_and_home() {
+        let home = Path::new("/path/to/home");
+        let f = Follow {
+            root: "tmux.conf".to_owned(),
+            home: Some(home),
+            stack: Vec::new(),
+            dirs: vec![PathBuf::from("/path/to/tmux")],
+        };
+        assert_eq!(
+            resolve_source("~/a.conf", false, &f),
+            Some(PathBuf::from("/path/to/home/a.conf"))
+        );
+        assert_eq!(
+            resolve_source("$HOME/a.conf", false, &f),
+            Some(PathBuf::from("/path/to/home/a.conf"))
+        );
+        assert_eq!(
+            resolve_source("conf.d/b.conf", false, &f),
+            Some(PathBuf::from("/path/to/tmux/conf.d/b.conf"))
+        );
+        assert_eq!(
+            resolve_source("$XDG_CONFIG_HOME/tmux/c.conf", false, &f),
+            None
+        );
+        assert_eq!(resolve_source("#{d:current_file}/c.conf", false, &f), None);
+        // Single-quoted, tmux takes `~` as written.
+        assert_eq!(
+            resolve_source("~/a.conf", true, &f),
+            Some(PathBuf::from("/path/to/tmux/~/a.conf"))
+        );
+        let no_home = Follow { home: None, ..f };
+        assert_eq!(resolve_source("~/a.conf", false, &no_home), None);
     }
 }
 
