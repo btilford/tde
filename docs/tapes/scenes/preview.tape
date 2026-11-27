@@ -34,10 +34,12 @@ Shot portal-preview-pane
 Type ""
 Shot portal-preview-hidden
 
-# Two sesh sessions on one directory (story tde-sesh-shared-path): notes and reviews
-# are two projects, and the preview of reviews shows the directory it shares with
-# notes. reviews is the last project, after notes.
+# Two sesh sessions on one directory (stories tde-sesh-shared-path and
+# tde-project-preview-shared-dir): notes and reviews are two projects. The preview of
+# reviews shows the directory it shares (in its header at 80 columns), the command it
+# starts with (`runs gh dash`) and the other name there (`also: notes`). reviews is
+# selected by searching for it, not by its place in the list.
 @scene preview-shared-path sizes=120,80 args=--mode projects
-Escape
-Type "G"
+Type "reviews"
+Sleep 300ms
 Shot portal-preview-shared-path

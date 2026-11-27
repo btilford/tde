@@ -879,7 +879,7 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
     let key = |ctx: Context, a: Action| map.hint(ctx, a);
     let k = |s: &str| s.to_owned();
     let mut out = Vec::new();
-    // The next stop of the cycle, written out where the line is wide enough (`→ vol`),
+    // The next stop of the cycle, written out where the line is wide enough (`→ web`),
     // else `next`: the key is pinned in the line, so the jumps are predictable.
     let next_text = match portal.next_stop() {
         Some(name) if iw > 80 => format!("→ {name}"),
@@ -1171,6 +1171,7 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
     // The message gives way before the badge does: the mode is never cut, and nor is
     // the pinned `]a` hint beside it.
     let pinned_w = pin.map_or(0, |i| 2 + pairs[i].0.width() + 1 + pairs[i].1.width());
+    let whole = right.clone();
     let right = if right.is_empty() {
         right
     } else {
@@ -1200,9 +1201,18 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
             pin = Some(p - 1);
         }
     }
-    if hint_width(&pairs) > room {
+    // No hint fits beside the message, the pinned one included: the message takes
+    // the room that was kept for it, so it is not cut for a hint that is not shown.
+    let right = if hint_width(&pairs) > room {
         pairs.clear();
-    }
+        if whole.is_empty() {
+            right
+        } else {
+            fit(whole, iw.saturating_sub(width(&out) + 1))
+        }
+    } else {
+        right
+    };
     hints(&mut out, look, &pairs);
     if right.is_empty() {
         (out, None)
@@ -1325,6 +1335,15 @@ fn body(
         (top, end.max((cursor + 1).min(total)))
     };
     let room = avail.saturating_sub(out.len()).max(1);
+    // A host still loading keeps its line at the foot of the list whatever the
+    // height: a list that fills the room must not push it out of sight. Only a list
+    // too short for the cursor's row and those lines gives them up.
+    let reserve = if room > loading.len() + 1 {
+        loading.len()
+    } else {
+        0
+    };
+    let room = room - reserve;
     let (mut top, mut end) = window(room, portal);
     if end < total && room > 1 {
         (top, end) = window(room - 1, portal);
@@ -1343,7 +1362,9 @@ fn body(
             )],
             None,
         ));
-        return out;
+        if reserve == 0 {
+            return out;
+        }
     }
     if !loading.is_empty() {
         for h in loading {
@@ -1529,9 +1550,49 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
                 p.lines.push(pane_line(pane, look));
             }
         }
-        PreviewKind::Pane | PreviewKind::Project | PreviewKind::Bookmark => {
+        PreviewKind::Pane | PreviewKind::Bookmark => {
             if !compact && let Some(path) = &e.path {
                 p.lines.push(vec![Span::styled(path.clone(), look.muted())]);
+            }
+        }
+        PreviewKind::Project => {
+            // What tells two names on one directory apart: the directory (in the
+            // header when the preview is short), what it runs, and who else is there.
+            if let Some(path) = &e.path {
+                if compact {
+                    p.lines[0].push(Span::styled(format!(" · {path}"), look.muted()));
+                } else {
+                    p.lines.push(vec![Span::styled(path.clone(), look.muted())]);
+                }
+            }
+            let mut about: Vec<Vec<Span<'static>>> = Vec::new();
+            if let Some(cmd) = e
+                .path
+                .as_deref()
+                .and_then(|dir| portal.startup_of(&e.name, dir))
+            {
+                about.push(vec![
+                    Span::styled("runs ", look.muted()),
+                    Span::raw(cmd.to_owned()),
+                ]);
+            }
+            if let Some(others) = portal.entries().shared.get(&e.id) {
+                about.push(vec![
+                    Span::styled("also: ", look.muted()),
+                    Span::raw(others.join(", ")),
+                ]);
+            }
+            if compact && !about.is_empty() {
+                let mut line = Vec::new();
+                for (i, a) in about.into_iter().enumerate() {
+                    if i > 0 {
+                        line.push(Span::styled(" · ", look.muted()));
+                    }
+                    line.extend(a);
+                }
+                p.lines.push(line);
+            } else {
+                p.lines.extend(about);
             }
         }
         PreviewKind::Conversation => {}

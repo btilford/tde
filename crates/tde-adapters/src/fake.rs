@@ -36,10 +36,10 @@ pub struct Fake {
 }
 
 /// The agent the nav and card samples show as stalled: the nav board's `pi review` in
-/// `clipborg`, working but silent for 25 minutes.
+/// `cli`, working but silent for 25 minutes.
 pub const FAKE_STALLED_AGENT: &str = "agent:host-a:%12";
 
-/// The agent the sample world has moved on by the time it is read again: `vol`'s
+/// The agent the sample world has moved on by the time it is read again: `web`'s
 /// claude, asking a new question ([`FAKE_MOVED_ON_MESSAGE`]). `tde portal --fake`'s
 /// fresh read says so, so a reply to its old card shows the send guard's refusal.
 pub const FAKE_MOVED_ON_AGENT: &str = "agent:host-a:%10";
@@ -85,14 +85,21 @@ impl Fake {
     }
 
     /// The nav's data plus a deploy agent asking to run a long command, with an
-    /// "allow for this session" choice: the card screenshots' sample
-    /// (`tde portal --fake --fake-set card`).
+    /// "allow for this session" choice: what the card screenshots need.
     pub const fn card() -> Self {
         Self {
             extra_agents: 0,
             nav: true,
             card: true,
         }
+    }
+
+    /// The one sample every `--fake` surface shows: the portal, the nav, the status
+    /// bar, the context sidebar and the layouts. It is [`Fake::card`], the mockup with
+    /// everything the nav boards and the card shots add, so the `N need you` count is
+    /// the same on every surface and in every picture.
+    pub const fn sample() -> Self {
+        Self::card()
     }
 }
 
@@ -134,7 +141,8 @@ impl Adapter for Fake {
 
 /// Startup commands for the sample projects, by `(session name, directory)`: the
 /// second session on the notes directory runs its own command, as a sesh session
-/// would. `--fake` hands these to its recording multiplexer.
+/// would. `tde portal --fake` hands these to the portal, whose project preview shows
+/// them (`runs gh dash`). Its recording multiplexer runs nothing, so it gets none.
 pub fn sample_startups() -> crate::mux::Startups {
     [(
         ("reviews".to_owned(), "/path/to/src/notes".to_owned()),
@@ -155,7 +163,7 @@ pub fn mockup_visits() -> Vec<(ItemId, u32, i64)> {
             FAKE_NOW - 2 * MINUTE,
         ),
         (
-            on(EntityKind::Session, "host-a", "tmux/dotfiles"),
+            on(EntityKind::Session, "host-a", "tmux/infra"),
             8,
             FAKE_NOW - HOUR,
         ),
@@ -726,21 +734,16 @@ fn mockup(b: &mut Builder) {
     b.conversation("host-a", "api auth middleware", "api", &wt_a, 12 * MINUTE);
     b.conversation("host-b", "fix api rate limits", "api", &wt_b, 5 * DAY);
 
-    let dotfiles = b.project(
+    let infra = b.project("host-a", "infra", "git@example.com:team/infra.git", &src_a);
+    let wt_infra = b.worktree(
         "host-a",
-        "dotfiles",
-        "git@example.com:me/dotfiles.git",
-        &src_a,
-    );
-    let wt_dot = b.worktree(
-        "host-a",
-        "dotfiles",
-        "/path/to/src/dotfiles",
+        "infra",
+        "/path/to/src/infra",
         "master",
         (0, 1),
-        &dotfiles,
+        &infra,
     );
-    b.session("host-a", "tmux", "dotfiles", &wt_dot, State::Idle);
+    b.session("host-a", "tmux", "infra", &wt_infra, State::Idle);
     let notes = b.local_project("host-a", "notes", "/path/to/src/notes", &src_a);
     b.worktree(
         "host-a",
@@ -752,7 +755,8 @@ fn mockup(b: &mut Builder) {
     );
     // A second sesh session on the same directory: a project of its own, keyed by
     // the directory and its name, whose worktree is the same directory (see
-    // `projects`). Its startup command is in [`sample_startups`].
+    // `projects`). Its startup command is in [`sample_startups`], which the portal's
+    // project preview shows.
     let reviews = b.local_project("host-a", "reviews", "/path/to/src/notes#reviews", &src_a);
     b.push(
         Item::new(
@@ -785,7 +789,7 @@ fn mockup(b: &mut Builder) {
     );
 
     b.bookmark('a', "api", &api);
-    b.bookmark('d', "dotfiles", &dotfiles);
+    b.bookmark('i', "infra", &infra);
     b.bookmark('n', "notes", &notes);
     b.bookmark('r', "api-refactor", &refactor);
 
@@ -842,7 +846,7 @@ fn mockup(b: &mut Builder) {
 /// command with a choice that lasts for the session. Invented, like the rest.
 fn card(b: &mut Builder) {
     let src_a = ItemId::new("root:host-a:/path/to/src");
-    let site = b.project("host-a", "site", "git@example.com:me/site.git", &src_a);
+    let site = b.project("host-a", "site", "git@example.com:team/site.git", &src_a);
     let wt = b.worktree("host-a", "site", "/path/to/src/site", "main", (1, 0), &site);
     let s = b.session("host-a", "tmux", "site-deploy", &wt, State::Blocked);
     b.agent_in(
@@ -856,7 +860,7 @@ fn card(b: &mut Builder) {
                 "approval: Bash: ./scripts/deploy.sh --env staging --tag v2.4.1 --migrate --no-cache",
             ),
             state: State::Blocked,
-            changed_at: FAKE_NOW - 3 * MINUTE,
+            changed_at: FAKE_NOW - 8 * MINUTE,
         },
     );
 }
@@ -872,7 +876,7 @@ fn nav(b: &mut Builder) {
         if item.id == at("agent:host-c:%1") {
             item.changed_at = Some(FAKE_NOW - 4 * MINUTE);
         }
-        if item.id == at("session:host-a:tmux/dotfiles") {
+        if item.id == at("session:host-a:tmux/infra") {
             item.changed_at = Some(FAKE_NOW - 12 * MINUTE);
         }
     }
@@ -880,39 +884,34 @@ fn nav(b: &mut Builder) {
     let wts_b = at("root:host-b:/path/to/worktrees");
 
     // homelab: a session with an editor and no agent.
-    let vault = b.project(
+    let tools = b.project("host-b", "tools", "git@example.com:team/tools.git", &wts_b);
+    let wt_tools = b.worktree(
         "host-b",
-        "vault-db",
-        "git@example.com:me/vault-db.git",
-        &wts_b,
-    );
-    let wt_vault = b.worktree(
-        "host-b",
-        "vault-db",
-        "/path/to/worktrees/vault-db",
+        "tools",
+        "/path/to/worktrees/tools",
         "main",
         (0, 0),
-        &vault,
+        &tools,
     );
-    let vault_s = b.session("host-b", "rex", "vault-db", &wt_vault, State::Idle);
+    let tools_s = b.session("host-b", "rex", "tools", &wt_tools, State::Idle);
     b.pane(
         "host-b",
-        &vault_s,
+        &tools_s,
         "7",
-        "/path/to/worktrees/vault-db",
+        "/path/to/worktrees/tools",
         "nvim",
         FAKE_NOW - DAY,
     );
 
     // laptop: an agent asking a question, and a session with two agents.
-    let vol = b.project("host-a", "vol", "git@example.com:me/vol.git", &src_a);
-    let wt_vol = b.worktree("host-a", "vol", "/path/to/src/vol", "main", (0, 0), &vol);
-    let vol_s = b.session("host-a", "tmux", "vol", &wt_vol, State::Blocked);
+    let web = b.project("host-a", "web", "git@example.com:team/web.git", &src_a);
+    let wt_web = b.worktree("host-a", "web", "/path/to/src/web", "main", (0, 0), &web);
+    let web_s = b.session("host-a", "tmux", "web", &wt_web, State::Blocked);
     b.agent_in(
         "host-a",
-        &vol_s,
+        &web_s,
         "%10",
-        "/path/to/src/vol",
+        "/path/to/src/web",
         AgentRow {
             program: "claude",
             message: Some("clarify: Which ADR number for this?"),
@@ -920,30 +919,25 @@ fn nav(b: &mut Builder) {
             changed_at: FAKE_NOW - 6 * MINUTE,
         },
     );
-    let clip = b.project(
+    let cli = b.project("host-a", "cli", "git@example.com:team/cli.git", &src_a);
+    let wt_cli = b.worktree(
         "host-a",
-        "clipborg",
-        "git@example.com:me/clipborg.git",
-        &src_a,
-    );
-    let wt_clip = b.worktree(
-        "host-a",
-        "clipborg",
-        "/path/to/src/clipborg",
+        "cli",
+        "/path/to/src/cli",
         "feat/ui-parity",
         (4, 0),
-        &clip,
+        &cli,
     );
-    let clip_s = b.session("host-a", "tmux", "clipborg", &wt_clip, State::Working);
+    let cli_s = b.session("host-a", "tmux", "cli", &wt_cli, State::Working);
     for (pane, program, ago, state) in [
         ("%11", "claude", MINUTE, State::Working),
         ("%12", "pi", 25 * MINUTE, State::Stalled),
     ] {
         b.agent_in(
             "host-a",
-            &clip_s,
+            &cli_s,
             pane,
-            "/path/to/src/clipborg",
+            "/path/to/src/cli",
             AgentRow {
                 program,
                 message: None,
@@ -952,12 +946,12 @@ fn nav(b: &mut Builder) {
             },
         );
     }
-    let dot_s = at("session:host-a:tmux/dotfiles");
+    let infra_s = at("session:host-a:tmux/infra");
     b.pane(
         "host-a",
-        &dot_s,
+        &infra_s,
         "%4",
-        "/path/to/src/dotfiles",
+        "/path/to/src/infra",
         "zsh",
         FAKE_NOW - 12 * MINUTE,
     );
@@ -1128,6 +1122,36 @@ mod tests {
         }
     }
 
+    /// The sample is in every public screenshot: its projects carry generic names
+    /// only, never one that reads as somebody's real repo.
+    #[test]
+    fn the_sample_projects_have_generic_names() {
+        let generic = [
+            "api", "billing", "cli", "infra", "notes", "reviews", "site", "tools", "web",
+        ];
+        let mut seen = Vec::new();
+        for item in Fake::sample().snapshot().expect("snapshot") {
+            if item.kind() == EntityKind::Project {
+                assert!(generic.contains(&item.name.as_str()), "{}", item.name);
+                seen.push(item.name);
+            }
+            if let Detail::Project {
+                remote: Some(remote),
+            } = &item.detail
+            {
+                assert!(
+                    ["/team/", ":team/", ":corp/"]
+                        .iter()
+                        .any(|owner| remote.contains(owner)),
+                    "{remote}"
+                );
+            }
+        }
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen, generic);
+    }
+
     #[test]
     fn extra_agents_scale_the_data_and_stay_valid() {
         let base = graph().len();
@@ -1162,9 +1186,8 @@ mod tests {
             .expect("the api story");
         assert_eq!(w.title, "Move v1 handlers to v2 routes");
         assert!(w.item.is_some_and(|id| g.get(&id).is_some()));
-        let dotfiles =
-            ItemId::on_host(EntityKind::Session, &HostId::new("host-a"), "tmux/dotfiles");
-        assert!(work.lookup(&Anchor::Session(dotfiles)).is_none());
+        let infra = ItemId::on_host(EntityKind::Session, &HostId::new("host-a"), "tmux/infra");
+        assert!(work.lookup(&Anchor::Session(infra)).is_none());
         // The work-profile item has only its title.
         let billing = ItemId::on_host(
             EntityKind::Session,

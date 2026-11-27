@@ -70,16 +70,16 @@ fn portal(fresh: &Fresh) -> Portal {
     p
 }
 
-/// The nav's sample in normal mode, the cursor on vol (a question).
+/// The nav's sample in normal mode, the cursor on web (a question).
 fn on_vol(fresh: &Fresh) -> Portal {
     let mut p = sample(Fake::nav(), fresh);
-    for c in "vol".chars() {
+    for c in "web".chars() {
         p.handle(Key::Char(c));
     }
     p.handle(Key::Esc);
     while p
         .cursor_entry()
-        .is_some_and(|e| e.name != "vol" || e.row != RowKind::Session)
+        .is_some_and(|e| e.name != "web" || e.row != RowKind::Session)
     {
         p.handle(Key::Char('j'));
     }
@@ -234,7 +234,7 @@ fn r_on_a_permission_card_opens_nothing_and_sends_nothing() {
 }
 
 /// Screens for the card's tests: by what `mode` says, a slow read, a failed one,
-/// or vol's question, then a numbered menu once `menu` is set.
+/// or web's question, then a numbered menu once `menu` is set.
 #[derive(Debug)]
 struct Screens {
     mode: &'static str,
@@ -260,7 +260,7 @@ impl crate::preview::Previews for Screens {
     }
 }
 
-/// vol (a question) over screens read through `screens`.
+/// web (a question) over screens read through `screens`.
 fn vol_over(
     fresh: &Fresh,
     mode: &'static str,
@@ -280,13 +280,13 @@ fn vol_over(
     )
     .with_preview_state(state)
     .with_blocked_on(fresh.read());
-    for c in "vol".chars() {
+    for c in "web".chars() {
         p.handle(Key::Char(c));
     }
     p.handle(Key::Esc);
     while p
         .cursor_entry()
-        .is_some_and(|e| e.name != "vol" || e.row != RowKind::Session)
+        .is_some_and(|e| e.name != "web" || e.row != RowKind::Session)
     {
         p.handle(Key::Char('j'));
     }

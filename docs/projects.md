@@ -106,17 +106,29 @@ against a real tmux server; Rex and zellij are covered by fixtures only.
 
 ## Preview
 
-With 100 or more columns and the cursor on a project, the pane beside the results shows
-the project: its branch, how far ahead of and behind its upstream it is, how many files
-have changes, then the first lines of its README.
+With the cursor on a project, the preview shows the project: its directory, its
+startup command (`runs gh dash`) when it has one, the other names on the same
+directory (`also: notes`) when there are any, then its branch, how far ahead of and
+behind its upstream it is, how many files have changes, and the first lines of its
+README. Two names on one directory share all but the first three lines, so those are
+what tell them apart.
 
 ```text
+PROJECT · reviews
+/path/to/src/notes
+runs gh dash
+also: notes
+
 main · ↑2 ↓0 · 3 changed
 
-# api
+# notes
 
 Does a thing.
 ```
+
+A short preview (the band above the results at 80 columns) puts the directory in its
+title line and the command and the other names on one line:
+`PROJECT · reviews · /path/to/src/notes`, then `runs gh dash · also: notes`.
 
 Previews are read-only. git runs with `--no-optional-locks`. jj runs with
 `--ignore-working-copy`, so it never snapshots the repo: its changed count is as of the

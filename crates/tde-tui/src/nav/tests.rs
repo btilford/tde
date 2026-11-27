@@ -41,8 +41,8 @@ fn nav() -> Nav {
     let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
     n.set_data(data());
     n.set_choices(&id(REFACTOR_AGENT), parse_choices(&prompt_screen()));
-    // vol's screen is read too, and shows no menu: its question takes a reply.
-    n.set_choices(&id(VOL_AGENT), Vec::new());
+    // web's screen is read too, and shows no menu: its question takes a reply.
+    n.set_choices(&id(WEB_AGENT), Vec::new());
     n
 }
 
@@ -75,8 +75,8 @@ fn screen(nav: &mut Nav, w: u16, h: u16) -> String {
 const REFACTOR: &str = "session:host-b:rex/api-refactor";
 const REFACTOR_AGENT: &str = "agent:host-b:1";
 const REFACTOR_PANE: &str = "pane:host-b:1";
-const VOL: &str = "session:host-a:tmux/vol";
-const VOL_AGENT: &str = "agent:host-a:%10";
+const WEB: &str = "session:host-a:tmux/web";
+const WEB_AGENT: &str = "agent:host-a:%10";
 const DOCS: &str = "session:host-a:tmux/api-docs-sync";
 const DOCS_AGENT: &str = "agent:host-a:%3";
 
@@ -104,8 +104,8 @@ fn the_sample_groups_by_host_with_sessions_most_urgent_first() {
             .map(|b| b.name.as_str())
             .collect()
     };
-    assert_eq!(names(0), ["vol", "clipborg", "api-docs-sync", "dotfiles"]);
-    assert_eq!(names(1), ["api-refactor", "vault-db"]);
+    assert_eq!(names(0), ["web", "cli", "api-docs-sync", "infra"]);
+    assert_eq!(names(1), ["api-refactor", "tools"]);
     // Two blocked, one stalled (decision 50) and one done and not seen: the one
     // definition of "needs you" (P10).
     assert_eq!(n.model().need_you, 4);
@@ -130,8 +130,8 @@ fn every_lens_builds_and_a_lens_row_of_agents_keeps_only_that_agent() {
     let first = &n.model().groups[0];
     assert_eq!(first.label, "NEEDS YOU");
     let names: Vec<&str> = first.blocks.iter().map(|b| b.name.as_str()).collect();
-    assert_eq!(names, ["api-refactor", "vol"]);
-    // clipborg's two agents are under one status header, so one block with both.
+    assert_eq!(names, ["api-refactor", "web"]);
+    // cli's two agents are under one status header, so one block with both.
     let stalled = n
         .model()
         .groups
@@ -422,10 +422,7 @@ fn slash_filters_the_blocks_and_esc_clears_the_filter() {
         n.key(Key::Char(c));
     }
     let text = screen(&mut n, 34, 30);
-    assert!(
-        text.contains("clipborg") && !text.contains("vault-db"),
-        "{text}"
-    );
+    assert!(text.contains("cli") && !text.contains("tools"), "{text}");
     assert!(text.contains("/ clip"), "{text}");
     assert!(text.contains("INS"), "{text}");
     n.key(Key::Enter);
@@ -433,7 +430,7 @@ fn slash_filters_the_blocks_and_esc_clears_the_filter() {
     assert!(screen(&mut n, 34, 30).contains("NOR"));
     n.key(Key::Esc);
     assert_eq!(n.filter(), "");
-    assert!(screen(&mut n, 34, 30).contains("vault-db"));
+    assert!(screen(&mut n, 34, 30).contains("tools"));
 }
 
 #[test]
@@ -446,10 +443,10 @@ fn enter_jumps_to_the_agents_pane() {
     }
     // A pane with no agent jumps to that pane.
     n.cursor = Some(LineKey::Pane(
-        id("session:host-a:tmux/dotfiles"),
+        id("session:host-a:tmux/infra"),
         id("pane:host-a:%4"),
     ));
-    n.folds.insert(id("session:host-a:tmux/dotfiles"), true);
+    n.folds.insert(id("session:host-a:tmux/infra"), true);
     match n.key(Key::Enter) {
         NavOutcome::Run(NavRequest::Jump(t)) => assert_eq!(t.id, id("pane:host-a:%4")),
         other => panic!("{other:?}"),
@@ -459,7 +456,7 @@ fn enter_jumps_to_the_agents_pane() {
 #[test]
 fn r_sends_nothing_until_enter_and_esc_cancels() {
     let mut n = nav();
-    on_agent(&mut n, VOL, VOL_AGENT);
+    on_agent(&mut n, WEB, WEB_AGENT);
     assert_eq!(n.key(Key::Char('r')), NavOutcome::Continue);
     for c in "ADR 12".chars() {
         assert_eq!(
@@ -471,7 +468,7 @@ fn r_sends_nothing_until_enter_and_esc_cancels() {
     let text = screen(&mut n, 34, 30);
     // At 34 the prompt shortens to the agent, to leave room to type.
     assert!(text.contains("claude › ADR 12"), "{text}");
-    assert!(screen(&mut n, 50, 30).contains("reply vol/claude › ADR 12"));
+    assert!(screen(&mut n, 50, 30).contains("reply web/claude › ADR 12"));
     assert!(text.contains("esc cancel"), "{text}");
     match n.key(Key::Enter) {
         NavOutcome::Run(NavRequest::Send {
@@ -484,11 +481,11 @@ fn r_sends_nothing_until_enter_and_esc_cancels() {
             assert_eq!(target.id, id("pane:host-a:%10"));
             assert_eq!(text, "ADR 12");
             assert!(enter, "a reply is a line");
-            // vol is blocked: the reply waits for a fresh read of the same question.
+            // web is blocked: the reply waits for a fresh read of the same question.
             assert_eq!(
                 guard,
                 Some(Guard {
-                    agent: id(VOL_AGENT),
+                    agent: id(WEB_AGENT),
                     message: Some("clarify: Which ADR number for this?".to_owned()),
                     since: Some(FAKE_NOW - 6 * 60),
                 })
@@ -553,7 +550,7 @@ fn a_choice_digit_answers_and_always_needs_a_second_press() {
     n.key(Key::Char('j'));
     assert!(n.armed().is_none());
     // A question has no digits; condensed has no cards.
-    on_agent(&mut n, VOL, VOL_AGENT);
+    on_agent(&mut n, WEB, WEB_AGENT);
     assert_eq!(n.key(Key::Char('1')), NavOutcome::Continue);
 }
 
@@ -564,7 +561,7 @@ fn a_password_prompt_is_answered_in_the_pane_only() {
     let item = d
         .graph
         .items()
-        .find(|i| i.id == id(VOL_AGENT))
+        .find(|i| i.id == id(WEB_AGENT))
         .cloned()
         .expect("agent");
     let mut item = item;
@@ -581,7 +578,7 @@ fn a_password_prompt_is_answered_in_the_pane_only() {
     d.graph = Graph::build(items).expect("graph");
     let mut n = nav();
     n.set_data(d);
-    on_agent(&mut n, VOL, VOL_AGENT);
+    on_agent(&mut n, WEB, WEB_AGENT);
     n.key(Key::Char('r'));
     assert!(n.input().is_none(), "never typed by tde");
 }
@@ -619,7 +616,7 @@ fn phone_rows_are_two_line_tap_targets_and_clicks_match_them() {
     assert!(text.contains("? 4 need you"), "{text}");
     // Each block head has a second line with the same key: both rows hit it.
     let lines = layout(&n, IconSet::Unicode, 46);
-    let key = LineKey::Block(id(VOL));
+    let key = LineKey::Block(id(WEB));
     assert_eq!(
         lines
             .iter()
@@ -672,7 +669,7 @@ fn a_fold_glyph_click_folds_the_block() {
     let (y, x0, ..) = n
         .hits
         .iter()
-        .find(|(.., h)| *h == Hit::Fold(id(VOL)))
+        .find(|(.., h)| *h == Hit::Fold(id(WEB)))
         .cloned()
         .expect("fold");
     n.click(
@@ -680,25 +677,25 @@ fn a_fold_glyph_click_folds_the_block() {
         u16::try_from(y).expect("y"),
         false,
     );
-    assert!(screen(&mut n, 34, 40).contains("▸ vol"));
+    assert!(screen(&mut n, 34, 40).contains("▸ web"));
 }
 
 #[test]
 fn space_folds_and_unfolds_and_the_cursor_moves_over_rows() {
     let mut n = nav();
     screen(&mut n, 34, 40);
-    assert_eq!(n.cursor(), Some(&LineKey::Block(id(VOL))));
+    assert_eq!(n.cursor(), Some(&LineKey::Block(id(WEB))));
     n.key(Key::Char('j'));
-    assert_eq!(n.cursor(), Some(&LineKey::Agent(id(VOL), id(VOL_AGENT))));
+    assert_eq!(n.cursor(), Some(&LineKey::Agent(id(WEB), id(WEB_AGENT))));
     n.key(Key::Char(' '));
     assert_eq!(
         n.cursor(),
-        Some(&LineKey::Block(id(VOL))),
+        Some(&LineKey::Block(id(WEB))),
         "folding moves to the head"
     );
-    assert!(screen(&mut n, 34, 40).contains("▸ vol"));
+    assert!(screen(&mut n, 34, 40).contains("▸ web"));
     n.key(Key::Char(' '));
-    assert!(screen(&mut n, 34, 40).contains("▾ vol"));
+    assert!(screen(&mut n, 34, 40).contains("▾ web"));
     n.key(Key::Char('G'));
     assert_eq!(
         n.cursor(),
@@ -775,7 +772,7 @@ fn c_c_closes_from_a_line_being_typed_and_from_an_overlay() {
     n.key(Key::Char('a'));
     assert_eq!(n.key(Key::Ctrl('c')), NavOutcome::Quit);
     let mut n = nav();
-    on_agent(&mut n, VOL, VOL_AGENT);
+    on_agent(&mut n, WEB, WEB_AGENT);
     n.key(Key::Char('r'));
     n.key(Key::Char('x'));
     assert_eq!(n.key(Key::Ctrl('c')), NavOutcome::Quit, "and sends nothing");
@@ -830,7 +827,7 @@ fn a_paste_goes_into_the_open_line_only_and_never_becomes_keys() {
     // The review's repro: `r`, then a paste of "looks fine\r1". On a question: a
     // permission card takes no reply at all.
     let mut n = nav();
-    on_agent(&mut n, VOL, VOL_AGENT);
+    on_agent(&mut n, WEB, WEB_AGENT);
     n.key(Key::Char('r'));
     n.paste("looks fine\r1");
     match n.input() {
@@ -940,7 +937,7 @@ fn the_footer_and_last_lines_fit_34_columns() {
     let f = mode_line(&n, 30).text(30);
     assert_eq!(f.trim_end(), " INS  ? 4 need you  esc cancel");
     let mut n = nav();
-    on_agent(&mut n, VOL, VOL_AGENT);
+    on_agent(&mut n, WEB, WEB_AGENT);
     n.key(Key::Char('r'));
     let f = mode_line(&n, 30).text(30);
     assert!(
@@ -969,7 +966,7 @@ fn the_footer_and_last_lines_fit_34_columns() {
 fn condensed_takes_the_worst_agents_state_and_age_and_says_stalled() {
     let mut n = nav().with_dense(true);
     let text = screen(&mut n, 34, 30);
-    let row = text.lines().find(|l| l.contains("clipborg")).expect("row");
+    let row = text.lines().find(|l| l.contains("cli")).expect("row");
     // pi stalled 25m leads, not claude working 1m.
     assert!(row.contains("stalled") && row.contains("25m"), "{row}");
 }
@@ -1099,13 +1096,10 @@ fn the_phone_reserves_no_hint_rows_and_its_headers_take_the_worst_agents_age() {
         "{lines:#?}"
     );
     let text = screen(&mut n, 50, 60);
-    let clip = text
-        .lines()
-        .find(|l| l.contains("clipborg"))
-        .expect("clipborg");
+    let clip = text.lines().find(|l| l.contains("cli")).expect("cli");
     assert!(clip.contains("25m"), "stalled pi leads: {clip}");
     // On an agent row, its hints show.
-    on_agent(&mut n, "session:host-a:tmux/clipborg", FAKE_STALLED_AGENT);
+    on_agent(&mut n, "session:host-a:tmux/cli", FAKE_STALLED_AGENT);
     assert!(screen(&mut n, 50, 60).contains("⏎ jump · r reply"));
 }
 
@@ -1130,7 +1124,7 @@ fn r_on_a_permission_card_opens_nothing() {
     let mut d = data();
     let mut items: Vec<_> = d.graph.items().cloned().collect();
     for i in &mut items {
-        if i.id == id(VOL_AGENT)
+        if i.id == id(WEB_AGENT)
             && let tde_core::Detail::Agent { message, .. } = &mut i.detail
         {
             *message = Some("Claude needs your permission".into());
@@ -1138,14 +1132,14 @@ fn r_on_a_permission_card_opens_nothing() {
     }
     d.graph = Graph::build(items).expect("graph");
     n.set_data(d);
-    n.set_choices(&id(VOL_AGENT), parse_choices(&prompt_screen()));
-    on_agent(&mut n, VOL, VOL_AGENT);
+    n.set_choices(&id(WEB_AGENT), parse_choices(&prompt_screen()));
+    on_agent(&mut n, WEB, WEB_AGENT);
     assert_eq!(n.key(Key::Char('r')), NavOutcome::Continue);
     assert!(n.input().is_none());
     // And a question not read yet: when in doubt, no free text.
     let mut fresh = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
     fresh.set_data(data());
-    on_agent(&mut fresh, VOL, VOL_AGENT);
+    on_agent(&mut fresh, WEB, WEB_AGENT);
     fresh.key(Key::Char('r'));
     assert!(fresh.input().is_none());
     assert!(
@@ -1157,11 +1151,11 @@ fn r_on_a_permission_card_opens_nothing() {
 
 #[test]
 fn a_screen_that_did_not_read_takes_neither_a_reply_nor_a_digit() {
-    // vol's screen read failed or timed out: whether it is a menu is unknown.
+    // web's screen read failed or timed out: whether it is a menu is unknown.
     let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
     n.set_data(data());
-    n.set_unread(&id(VOL_AGENT));
-    on_agent(&mut n, VOL, VOL_AGENT);
+    n.set_unread(&id(WEB_AGENT));
+    on_agent(&mut n, WEB, WEB_AGENT);
     assert!(screen(&mut n, 50, 40).contains("answer in the pane"));
     assert_eq!(n.key(Key::Char('r')), NavOutcome::Continue);
     assert!(n.input().is_none(), "no reply");
@@ -1171,7 +1165,7 @@ fn a_screen_that_did_not_read_takes_neither_a_reply_nor_a_digit() {
     );
     assert_eq!(n.key(Key::Char('1')), NavOutcome::Continue, "no digit");
     // A good read later clears it.
-    n.set_choices(&id(VOL_AGENT), Vec::new());
+    n.set_choices(&id(WEB_AGENT), Vec::new());
     n.key(Key::Char('r'));
     assert!(n.input().is_some());
 }
@@ -1179,13 +1173,13 @@ fn a_screen_that_did_not_read_takes_neither_a_reply_nor_a_digit() {
 #[test]
 fn a_menu_that_shows_up_while_the_reply_is_typed_takes_no_reply() {
     let mut n = nav();
-    on_agent(&mut n, VOL, VOL_AGENT);
+    on_agent(&mut n, WEB, WEB_AGENT);
     n.key(Key::Char('r'));
     for c in "looks fine".chars() {
         n.key(Key::Char(c));
     }
-    // vol's screen is read again meanwhile, and now shows a numbered menu.
-    n.set_choices(&id(VOL_AGENT), parse_choices(&prompt_screen()));
+    // web's screen is read again meanwhile, and now shows a numbered menu.
+    n.set_choices(&id(WEB_AGENT), parse_choices(&prompt_screen()));
     assert_eq!(n.key(Key::Enter), NavOutcome::Continue, "nothing sent");
     assert_eq!(
         n.status(),
@@ -1230,12 +1224,12 @@ fn the_phone_footer_offers_r_reply_only_where_r_replies() {
     on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
     let foot = crate::nav_view::mode_line(&n, 80).text(80);
     assert!(!foot.contains("r reply"), "a permission card: {foot}");
-    on_agent(&mut n, VOL, VOL_AGENT);
+    on_agent(&mut n, WEB, WEB_AGENT);
     let foot = crate::nav_view::mode_line(&n, 80).text(80);
     assert!(foot.contains("r reply"), "a question: {foot}");
 }
 
-const STALLED_BLOCK: &str = "session:host-a:tmux/clipborg";
+const STALLED_BLOCK: &str = "session:host-a:tmux/cli";
 
 fn press(n: &mut Nav, keys: &str) {
     for c in keys.chars() {
@@ -1258,12 +1252,12 @@ fn bracket_a_steps_through_blocked_stalled_then_done_unseen_across_hosts() {
     }
     assert_eq!(
         seen,
-        [VOL_AGENT, REFACTOR_AGENT, FAKE_STALLED_AGENT, DOCS_AGENT],
+        [WEB_AGENT, REFACTOR_AGENT, FAKE_STALLED_AGENT, DOCS_AGENT],
         "blocked on host-a, blocked on host-b, stalled, then done and not seen"
     );
     // And round again: the walk wraps.
     press(&mut n, "]a");
-    assert_eq!(at(&n), VOL_AGENT);
+    assert_eq!(at(&n), WEB_AGENT);
     // `[a` goes back, wrapping over the first.
     press(&mut n, "[a");
     assert_eq!(at(&n), DOCS_AGENT);
@@ -1274,11 +1268,11 @@ fn bracket_a_steps_through_blocked_stalled_then_done_unseen_across_hosts() {
 #[test]
 fn the_cycle_unfolds_the_block_so_its_card_shows_and_says_where_it_is() {
     let mut n = nav();
-    n.folds.insert(id(VOL), false);
+    n.folds.insert(id(WEB), false);
     press(&mut n, "]a");
-    assert_eq!(n.cursor(), Some(&LineKey::Agent(id(VOL), id(VOL_AGENT))));
-    assert!(n.open(n.block(&id(VOL)).expect("vol")), "unfolded");
-    assert_eq!(n.status(), Some("1 of 4 need you · vol"));
+    assert_eq!(n.cursor(), Some(&LineKey::Agent(id(WEB), id(WEB_AGENT))));
+    assert!(n.open(n.block(&id(WEB)).expect("web")), "unfolded");
+    assert_eq!(n.status(), Some("1 of 4 need you · web"));
     let s = screen(&mut n, 60, 40);
     assert!(s.contains("Which ADR number for"), "the card shows\n{s}");
 }
@@ -1306,15 +1300,15 @@ fn a_key_after_a_bracket_that_is_not_a_chord_is_its_own() {
 fn an_answer_moves_the_cycle_to_the_next_item_and_the_order_holds() {
     let mut n = nav();
     press(&mut n, "]a");
-    assert_eq!(at(&n), VOL_AGENT);
-    // vol asks a question: answer it with a reply.
+    assert_eq!(at(&n), WEB_AGENT);
+    // web asks a question: answer it with a reply.
     press(&mut n, "r");
     press(&mut n, "ADR 12");
     let out = n.key(Key::Enter);
     let NavOutcome::Run(req @ NavRequest::Send { .. }) = out else {
         panic!("{out:?}");
     };
-    n.sent(&id(VOL_AGENT));
+    n.sent(&id(WEB_AGENT));
     n.finish(&req, Ok(()));
     assert_eq!(at(&n), REFACTOR_AGENT, "on to the next one that needs you");
     let said = n.status().expect("status").to_owned();
@@ -1324,7 +1318,7 @@ fn an_answer_moves_the_cycle_to_the_next_item_and_the_order_holds() {
         "{said}"
     );
     // The answered agent is not waiting until it asks something else, so `[a` from
-    // the first remaining one wraps to the last, never back to vol.
+    // the first remaining one wraps to the last, never back to web.
     press(&mut n, "[a");
     assert_eq!(at(&n), DOCS_AGENT);
 }
@@ -1397,7 +1391,7 @@ fn the_cycle_keys_can_be_rebound_and_a_bound_bracket_is_not_held() {
         .with_keys(NavKeys::from_config(&keys).expect("keys"));
     n.set_data(data());
     press(&mut n, "A");
-    assert_eq!(at(&n), VOL_AGENT);
+    assert_eq!(at(&n), WEB_AGENT);
     // `]` is bound alone now, so it acts at once and `]a` is gone.
     let before = at(&n);
     press(&mut n, "]a");
@@ -1426,13 +1420,13 @@ fn the_footer_count_is_the_length_of_the_cycle_even_under_a_filter() {
     // A filter hides blocks but not what needs you: the count holds, and landing on a
     // hidden one clears the filter.
     press(&mut n, "/");
-    press(&mut n, "dotfiles");
+    press(&mut n, "infra");
     let _ = n.key(Key::Enter);
     assert_eq!(n.need_you(), all);
     n.cycle.reset();
     press(&mut n, "]a");
     assert_eq!(n.filter(), "");
-    assert_eq!(at(&n), VOL_AGENT);
+    assert_eq!(at(&n), WEB_AGENT);
 }
 
 #[test]
@@ -1440,7 +1434,7 @@ fn an_answered_agent_leaves_the_footer_count_at_once() {
     let mut n = nav();
     let all = n.need_you();
     press(&mut n, "]a");
-    n.sent(&id(VOL_AGENT));
+    n.sent(&id(WEB_AGENT));
     assert_eq!(n.need_you(), all - 1);
     let text = screen(&mut n, 60, 40);
     assert!(text.contains(&format!("? {} need you", all - 1)), "{text}");
@@ -1450,12 +1444,12 @@ fn an_answered_agent_leaves_the_footer_count_at_once() {
 fn an_approval_that_asks_the_same_thing_again_is_a_stop_again() {
     let mut n = nav();
     press(&mut n, "]a");
-    assert_eq!(at(&n), VOL_AGENT);
-    n.sent(&id(VOL_AGENT));
+    assert_eq!(at(&n), WEB_AGENT);
+    n.sent(&id(WEB_AGENT));
     // Answered and still blocked in the next snapshot: skipped.
     n.set_data(data());
     assert!(
-        !n.attention_list().iter().any(|(a, _)| *a == id(VOL_AGENT)),
+        !n.attention_list().iter().any(|(a, _)| *a == id(WEB_AGENT)),
         "still the same ask"
     );
     // The agent worked on, and a snapshot saw it.
@@ -1466,7 +1460,7 @@ fn an_approval_that_asks_the_same_thing_again_is_a_stop_again() {
             .expect("snapshot")
             .into_iter()
             .map(|mut i| {
-                if i.id == id(VOL_AGENT) {
+                if i.id == id(WEB_AGENT) {
                     i.state = Some(state);
                 }
                 i
@@ -1481,12 +1475,12 @@ fn an_approval_that_asks_the_same_thing_again_is_a_stop_again() {
     // Then it asks the very same question: it is a stop again.
     n.set_data(data());
     assert!(
-        n.attention_list().iter().any(|(a, _)| *a == id(VOL_AGENT)),
+        n.attention_list().iter().any(|(a, _)| *a == id(WEB_AGENT)),
         "same message, new ask"
     );
     n.cycle.reset();
     press(&mut n, "]a");
-    assert_eq!(at(&n), VOL_AGENT);
+    assert_eq!(at(&n), WEB_AGENT);
 }
 
 #[test]
@@ -1500,7 +1494,7 @@ fn an_agent_in_error_counts_in_the_footer_the_header_and_the_cycle() {
         .into_iter()
         .map(|mut i| {
             let agent = matches!(i.detail, tde_core::Detail::Agent { .. });
-            // The working agent beside clipborg's stalled one, on a host that answers.
+            // The working agent beside cli's stalled one, on a host that answers.
             if agent && i.id.as_str() == "agent:host-a:%11" {
                 i.state = Some(State::Error);
                 flipped = true;
@@ -1532,8 +1526,8 @@ fn a_repeated_approval_with_no_working_between_is_a_stop_again() {
     let mut n = nav();
     let all = n.need_you();
     press(&mut n, "]a");
-    assert_eq!(at(&n), VOL_AGENT);
-    n.sent(&id(VOL_AGENT));
+    assert_eq!(at(&n), WEB_AGENT);
+    n.sent(&id(WEB_AGENT));
     n.set_data(data());
     assert_eq!(n.need_you(), all - 1, "the same ask is still answered");
     let again = |dt: i64| {
@@ -1543,7 +1537,7 @@ fn a_repeated_approval_with_no_working_between_is_a_stop_again() {
             .expect("snapshot")
             .into_iter()
             .map(|mut i| {
-                if i.id == id(VOL_AGENT) {
+                if i.id == id(WEB_AGENT) {
                     i.changed_at = i.changed_at.map(|t| t + dt);
                 }
                 i
@@ -1562,7 +1556,7 @@ fn a_repeated_approval_with_no_working_between_is_a_stop_again() {
     );
     n.cycle.reset();
     press(&mut n, "]a");
-    assert_eq!(at(&n), VOL_AGENT);
+    assert_eq!(at(&n), WEB_AGENT);
 }
 
 #[test]

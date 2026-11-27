@@ -256,8 +256,8 @@ status:
 #     working:
 #   # `text.*` tokens.
 #   text:
-#     # Secondary text. Default `dim`: the default foreground, dim (full foreground on
-#     # the selected row's fill).
+#     # Secondary text. Default `color247`, a grey (`dim` on a 16-color terminal;
+#     # `text.selected` on the selected row's fill).
 #     muted:
 #     # Text on the selected row's fill, muted and status text included (default
 #     # `default`: the terminal's foreground). Pick one that reads on `bg.selected`.

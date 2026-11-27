@@ -20,8 +20,8 @@ fn refactor_pane() -> ItemId {
     ItemId::on_host(EntityKind::Pane, &HostId::new("host-b"), "1")
 }
 
-fn dotfiles() -> ItemId {
-    ItemId::on_host(EntityKind::Session, &HostId::new("host-a"), "tmux/dotfiles")
+fn infra() -> ItemId {
+    ItemId::on_host(EntityKind::Session, &HostId::new("host-a"), "tmux/infra")
 }
 
 /// The agent's todo list in the refactor pane, as the store folds it.
@@ -104,7 +104,7 @@ fn tabs_show_only_when_they_have_data() {
     assert!(out.contains("invoice rounding"), "{out}");
     assert!(!out.contains("Checks"), "no checks, no Checks: {out}");
     // No work item: no tabs, and the empty state.
-    let e = sidebar_on(&dotfiles());
+    let e = sidebar_on(&infra());
     assert!(e.tabs().is_empty());
     assert_eq!(e.tab(), None);
 }
@@ -213,10 +213,10 @@ fn every_tab_draws_in_42_columns_and_full_in_50() {
 
 #[test]
 fn the_empty_state_names_the_pane_and_the_way_out() {
-    let s = sidebar_on(&dotfiles());
+    let s = sidebar_on(&infra());
     let out = draw(&s, 50, 16);
     assert!(out.contains("No work item for this pane"), "{out}");
-    assert!(out.contains("/path/to/src/dotfiles"), "{out}");
+    assert!(out.contains("/path/to/src/infra"), "{out}");
     assert!(
         out.contains(":link") && out.contains(":new --story"),
         "{out}"
@@ -232,8 +232,8 @@ fn the_empty_state_names_the_pane_and_the_way_out() {
 #[test]
 fn targets_resolve_by_id_or_name_and_panes_key_by_host_and_event_log_key() {
     let g = graph();
-    assert_eq!(resolve_target(&g, "dotfiles"), Some(dotfiles()));
-    assert_eq!(resolve_target(&g, dotfiles().as_str()), Some(dotfiles()));
+    assert_eq!(resolve_target(&g, "infra"), Some(infra()));
+    assert_eq!(resolve_target(&g, infra().as_str()), Some(infra()));
     assert_eq!(resolve_target(&g, "nope"), None);
     let pane = |id: &str, host: &str| {
         tde_core::Item::new(
@@ -699,15 +699,45 @@ fn with_tab_takes_an_exact_group_name() {
 }
 
 #[test]
-fn a_bar_wider_than_the_pane_starts_further_along_so_the_open_tab_shows() {
+fn a_bar_wider_than_the_pane_wraps_so_every_tab_reads_whole() {
     let mut s = sidebar_on(&refactor_pane());
+    for tab in [None, Some(Tab::Checks), Some(Tab::Group("review".into()))] {
+        if let Some(t) = tab {
+            s = s.with_tab(t);
+        }
+        let text = draw(&s, 42, 30);
+        let rows: Vec<&str> = text.lines().skip(1).take(2).collect();
+        let both = rows.join(" ");
+        for label in ["Ticket", "Checks", "Plan", "Links", "Agents", "Review"] {
+            assert!(both.contains(label), "{label} in {rows:?}");
+        }
+        assert!(!both.contains('…') && !both.contains('‹'), "{rows:?}");
+        for r in &rows {
+            assert!(r.width() <= 42, "{r}");
+        }
+    }
     let text = draw(&s, 42, 30);
-    assert!(text.contains("[Ticket] Checks Plan Links Agents"), "{text}");
-    s = s.with_tab(Tab::Group("review".into()));
+    assert!(text.contains("[Review]"), "{text}");
+    // Wide enough, it stays one row.
+    let text = draw(&s, 60, 30);
+    assert!(
+        text.contains("Ticket Checks Plan Links Agents [Review]"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_footer_drops_whole_hints_from_the_least_needed_at_42_columns() {
+    let s = sidebar_on(&refactor_pane()).with_tab(Tab::Checks);
     let text = draw(&s, 42, 30);
-    let bar = text.lines().nth(1).expect("bar");
-    assert!(bar.contains("‹ ") && bar.contains("[Review]"), "{bar}");
-    assert!(bar.contains("Agents"), "{bar}");
+    let footer = text.lines().nth(28).expect("footer");
+    assert!(footer.contains("] [ tab"), "{footer}");
+    assert!(footer.contains("c hide"), "{footer}");
+    assert!(!footer.contains('…'), "no hint is cut: {footer}");
+    assert!(!footer.contains("refresh"), "refresh goes first: {footer}");
+    let wide = draw(&s, 60, 30);
+    let footer = wide.lines().nth(28).expect("footer");
+    assert!(footer.contains("r refresh"), "{footer}");
 }
 
 /// A sidebar over a ticket given as JSON.

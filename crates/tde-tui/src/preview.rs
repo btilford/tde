@@ -108,7 +108,7 @@ fn sample_screen(id: &str) -> String {
             String::new(),
             format!("  {B}1{R} yes   {B}2{R} yes, and do not ask again   {B}3{R} no"),
         ]
-    } else if matches!(key, "%10" | "vol") {
+    } else if matches!(key, "%10" | "web") {
         vec![
             format!("{B}Draft{R} the routing ADR"),
             format!("{G}✓{R} read {C}docs/adr/{R}, 11 records"),
@@ -131,7 +131,7 @@ fn sample_screen(id: &str) -> String {
             "  2. Yes, and allow Bash commands during this session".to_owned(),
             "  3. No, and tell Claude what to do differently".to_owned(),
         ]
-    } else if matches!(key, "%12" | "clipborg") {
+    } else if matches!(key, "%12" | "cli") {
         vec![
             format!("{B}Review{R} the UI parity pass"),
             format!("{G}✓{R} read the clipboard spec"),
@@ -170,7 +170,7 @@ fn sample_screen(id: &str) -> String {
         ]
     } else {
         vec![
-            format!("{G}~/src/dotfiles{R} on {C}master{R}"),
+            format!("{G}~/src/infra{R} on {C}master{R}"),
             format!("{B}${R} git status --short"),
             format!("{Y} M{R} nvim/init.lua"),
             format!("{B}${R} "),

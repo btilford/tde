@@ -112,7 +112,7 @@ impl NavSource for FakeSource {
     }
 
     fn blocked_on(&self, agent: &ItemId) -> tde_tui::card::Read {
-        fake_blocked_on(Fake::nav(), agent, false)
+        fake_blocked_on(Fake::sample(), agent, false)
     }
 
     fn now(&self) -> i64 {
@@ -123,7 +123,7 @@ impl NavSource for FakeSource {
 /// The sample nav data: what `tde nav --fake` shows, and what `tde status --fake`
 /// counts `? N need you` from, so the two agree.
 pub(crate) fn fake_data(filter: ProfileFilter) -> Result<NavData, String> {
-    let items = Fake::nav().snapshot().map_err(|e| e.to_string())?;
+    let items = Fake::sample().snapshot().map_err(|e| e.to_string())?;
     let graph = Graph::build(items).map_err(|e| e.to_string())?.view(filter);
     Ok(NavData {
         graph,

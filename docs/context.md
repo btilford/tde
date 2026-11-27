@@ -50,8 +50,12 @@ A tab shows only when it has data: Ticket needs a work item, Checks acceptance
 criteria, plan tasks or agent todos, Plan a plan or handoff, Links links, and Agents
 agents. With none, the sidebar shows its empty state. A ticket's own tab groups
 ([config.md](config.md#layout-cards-and-tabs)) come after Agents, and show only when
-something is in them. When the bar is wider than the pane it starts further along,
-`‹`, so the open tab is always on it. `--tab` names the built-in tabs.
+something is in them. When the tabs do not fit on one row they wrap onto the next,
+each label whole, so at the default 42 columns every tab is readable and none is
+hidden. `--tab` names the built-in tabs.
+
+The key hints along the bottom drop whole when the pane is narrow, least needed first:
+`r refresh`, then `c hide`, then `A all repos`. A hint is never cut in half.
 
 Checks starts from the ticket's acceptance criteria and the plan's or handoff's
 tasks. It grows from the agents' todo lists, read from the event log: an agent item

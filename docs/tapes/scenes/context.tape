@@ -25,5 +25,5 @@ Type "["
 Shot context-full-review
 
 # A pane with no work item: the empty state.
-@scene context-empty sizes=42,50 cmd=context args=--follow dotfiles
+@scene context-empty sizes=42,50 cmd=context args=--follow infra
 Shot context-empty

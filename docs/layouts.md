@@ -148,5 +148,6 @@ client's window.
 `tde layout apply dev --fake` shows the layout with the built-in sample data. It starts
 a private tmux server of its own (`tmux -L`), never yours, at this terminal's size, and
 attaches to it here. That server's own status line is off, so the picture shows the
-layout and nothing else. C-c in the middle pane ends it, and the server and its socket
+layout and nothing else. Its nav opens condensed (`tde nav --dense`), one row per
+session, so the sample fits the window without a blocked card cut off mid-list. C-c in the middle pane ends it, and the server and its socket
 go with it. The screenshots above are taken this way.

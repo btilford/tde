@@ -18,9 +18,14 @@ JetBrainsMono Nerd Font. `oxipng` and `gifsicle` shrink the output when installe
 [VHS](https://github.com/charmbracelet/vhs) drives a real terminal from a script
 (a tape) and records it. `scripts/media.py` builds `tde`, writes a per-run
 `target/media/env.tape` (a throwaway `HOME`, the fresh binary on `PATH`), and runs
-the tapes. All captures use `tde portal --fake`, the built-in sample data with a fixed
-clock, so the same code gives the same pictures and nothing from this machine can
-appear in them.
+the tapes. All captures use `--fake`, the built-in sample data with a fixed clock, so
+the same code gives the same pictures and nothing from this machine can appear in
+them. Every `--fake` surface (portal, nav, status bar, context sidebar, layouts) draws
+from one sample (`Fake::sample` in `crates/tde-adapters/src/fake.rs`), so a count such
+as `5 need you` is the same in every shot. Its names are generic (`api`, `web`,
+`infra`, `notes`, `reviews`, ...): never use a name that reads as a real repo, and
+select a row in a tape by searching for its name, not by its place in the list, so a
+change to the sample cannot move the selection.
 
 - `docs/tapes/settings.tape`: font, theme and padding shared by every capture.
 - `docs/tapes/scenes/*.tape`: screenshot scenes. Each `@scene` block runs in a fresh

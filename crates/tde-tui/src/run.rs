@@ -1726,7 +1726,7 @@ mod tests {
             || crate::preview::PreviewState::with(Gone),
             true,
         );
-        let vol = ItemId::new("agent:host-a:%10");
+        let web = ItemId::new("agent:host-a:%10");
         let t = Instant::now();
         loop {
             d.pump();
@@ -1737,7 +1737,7 @@ mod tests {
                 .iter()
                 .flat_map(|g| &g.blocks)
                 .flat_map(|b| &b.agents)
-                .find(|a| a.id == vol)
+                .find(|a| a.id == web)
                 .cloned();
             if agent.as_ref().is_some_and(|a| d.nav().unread(a)) {
                 break;
