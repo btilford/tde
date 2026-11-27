@@ -7,6 +7,7 @@
 //!   lens, a target). Again moves to the next candidate.
 //! - `↑` and `↓` walk the history, kept in tde's state directory ([`History`]).
 //! - Completion shows at most [`max_rows`] rows: 6, or 3 in a narrow window.
+//! - `:e` completes a path against the row's directory ([`files`]).
 //!
 //! `:send` sends to each target in turn, and right before each send it reads every
 //! agent target again ([`crate::card::Expect`], the check the cards make): one that
@@ -416,6 +417,22 @@ pub struct Ctx {
     pub scope: Scope,
     /// Now, in seconds since the Unix epoch, for ages.
     pub now: i64,
+    /// The row `:e` opens a file in: the cursor's row. `None` where `:e` is not
+    /// typed, or there is no row.
+    pub edit: Option<EditRow>,
+    /// `$HOME`, what `~` stands for in a path.
+    pub home: Option<PathBuf>,
+    /// Where path completion reads directories from.
+    pub files: files::Files,
+}
+
+/// The row `:e` opens a file in, by its name and directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EditRow {
+    /// Its name, for what the line says.
+    pub name: String,
+    /// Its directory; `None` for a host, or an agent with no working directory.
+    pub dir: Option<PathBuf>,
 }
 
 impl Ctx {
@@ -435,6 +452,9 @@ impl Ctx {
             lenses: Vec::new(),
             scope: Scope::default(),
             now,
+            edit: None,
+            home: files::home(),
+            files: files::Files::Disk,
         }
     }
 }
@@ -453,6 +473,8 @@ pub enum Cand {
     },
     /// A target the line acts on, or one `@name` completes to.
     Target(Box<TargetRow>),
+    /// A path `:e` completes to: a directory ends in `/`.
+    Path(files::Entry),
 }
 
 impl Cand {
@@ -462,6 +484,7 @@ impl Cand {
             Self::Verb(v) => v.name.to_owned(),
             Self::Word { text, .. } => text.clone(),
             Self::Target(r) => format!("@{}", r.name()),
+            Self::Path(p) => p.text.clone(),
         }
     }
 }
@@ -633,7 +656,40 @@ pub fn complete(text: &str, ctx: &Ctx) -> Completion {
                 .collect(),
         )),
         a if a.takes_targets() => targets(&line, word, word_from, ctx),
+        Arg::Path => paths(word, word_from, ctx),
         _ => Completion::default(),
+    }
+}
+
+/// Completion for `:e`: the entries of the directory the path typed so far names,
+/// under the row's directory, that match what follows its last `/`.
+fn paths(word: &str, from: usize, ctx: &Ctx) -> Completion {
+    let problem = |p: String| Completion {
+        problem: Some(p),
+        ..Completion::default()
+    };
+    let Some(row) = &ctx.edit else {
+        return problem("no row here to open a file in".to_owned());
+    };
+    let Some(dir) = &row.dir else {
+        return problem(format!("{} has no directory", row.name));
+    };
+    let l = files::complete(word, dir, ctx.home.as_deref(), ctx.files);
+    if let Some(p) = l.problem {
+        return problem(p);
+    }
+    // No header: six rows, `N more` and the rules fill the line's ten. The count
+    // says how many match, or that a huge directory was read only so far.
+    let count = match l.entries.len() {
+        _ if l.capped => format!("first {} read", files::READ_CAP),
+        1 => "1 match".to_owned(),
+        n => format!("{n} matches"),
+    };
+    Completion {
+        count: Some(count),
+        cands: l.entries.into_iter().map(Cand::Path).collect(),
+        from,
+        ..Completion::default()
     }
 }
 
@@ -810,7 +866,10 @@ impl LineEdit {
         };
         let mut word = c.cands[next].text();
         // A single candidate, or a verb, is done: a space to type what comes next.
-        if n == 1 || matches!(c.cands[next], Cand::Verb(_)) {
+        // Not after a path: a directory goes on, and `:e` takes one path.
+        if (n == 1 || matches!(c.cands[next], Cand::Verb(_)))
+            && !matches!(c.cands[next], Cand::Path(_))
+        {
             word.push(' ');
         }
         let from = c.from.min(base.len());
@@ -952,6 +1011,8 @@ impl CmdLine {
         self.edit.paste(text);
     }
 }
+
+pub mod files;
 
 #[cfg(test)]
 mod tests;

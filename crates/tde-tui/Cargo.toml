@@ -6,6 +6,7 @@ license.workspace = true
 description = "Terminal UI surfaces for tde: the portal first."
 
 [dependencies]
+ignore.workspace = true
 nucleo-matcher.workspace = true
 ratatui.workspace = true
 tde-core.workspace = true

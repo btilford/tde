@@ -1090,3 +1090,122 @@ fn the_command_prompt_completes_with_tab_and_walks_its_history() {
     p.handle(Key::Esc);
     assert!(p.cmd_line().is_none(), "Esc closes the line");
 }
+
+/// Put the cursor on the first visible row that `pick` takes, in normal mode.
+fn cursor_to(p: &mut Portal, pick: impl Fn(&Entry) -> bool) -> String {
+    if p.input() != InputMode::Normal {
+        p.handle(Key::Esc);
+    }
+    let at = p
+        .visible()
+        .position(&pick)
+        .expect("a row to put the cursor on");
+    while p.cursor() > at {
+        p.handle(Key::Char('k'));
+    }
+    while p.cursor() < at {
+        p.handle(Key::Char('j'));
+    }
+    cursor_name(p)
+}
+
+fn edit_of(o: Outcome) -> (Target, Option<std::path::PathBuf>) {
+    match o {
+        Outcome::Run(Request::Edit { target, file }) => (target, file),
+        other => panic!("an edit: {other:?}"),
+    }
+}
+
+#[test]
+fn colon_e_with_no_path_opens_the_rows_directory() {
+    let mut p = portal();
+    let name = cursor_to(&mut p, |e| e.path.is_some());
+    let (t, file) = edit_of(p.command(":e"));
+    assert_eq!(t.name, name);
+    assert_eq!(
+        file, None,
+        "the editor opens on the directory, as tde:edit does"
+    );
+}
+
+#[test]
+fn colon_e_resolves_a_path_against_the_cursor_rows_directory() {
+    let mut p = portal();
+    cursor_to(&mut p, |e| e.path.is_some());
+    let dir = std::path::PathBuf::from(
+        p.visible()
+            .nth(p.cursor())
+            .and_then(|e| e.path.clone())
+            .expect("a directory"),
+    );
+    let (_, rel) = edit_of(p.command(":e Cargo.toml"));
+    let (_, pct) = edit_of(p.command(":e %/Cargo.toml"));
+    assert_eq!(rel, Some(dir.join("Cargo.toml")));
+    assert_eq!(rel, pct, "% is the row's directory");
+    let (_, abs) = edit_of(p.command(":e /path/to/elsewhere/notes.md"));
+    assert_eq!(abs, Some("/path/to/elsewhere/notes.md".into()));
+    // A file that does not exist goes to the editor as is: it opens a new file.
+    let (_, new) = edit_of(p.command(":e src/not-yet.rs"));
+    assert_eq!(new, Some(dir.join("src/not-yet.rs")));
+    assert!(!dir.join("src/not-yet.rs").exists());
+}
+
+#[test]
+fn colon_e_with_several_rows_marked_uses_the_cursor_row() {
+    let mut p = portal().with_multi(true);
+    let first = cursor_to(&mut p, |e| e.path.is_some());
+    p.handle(Key::Char(' '));
+    let dirs: Vec<String> = p.visible().filter_map(|e| e.path.clone()).collect();
+    let second_dir = dirs
+        .iter()
+        .find(|d| {
+            p.visible()
+                .find(|e| e.name == first)
+                .and_then(|e| e.path.as_ref())
+                != Some(d)
+        })
+        .cloned()
+        .expect("two rows in different directories");
+    let second = cursor_to(&mut p, |e| e.path.as_ref() == Some(&second_dir));
+    p.handle(Key::Char(' '));
+    assert!(p.selection_len() >= 2, "both rows marked");
+    let (t, file) = edit_of(p.command(":e README.md"));
+    assert_eq!(t.name, second, "the cursor's row, not the first marked");
+    assert_eq!(
+        file,
+        Some(std::path::Path::new(&second_dir).join("README.md"))
+    );
+}
+
+#[test]
+fn colon_e_on_a_row_with_no_directory_says_so_and_opens_nothing() {
+    let mut p = portal();
+    let name = cursor_to(&mut p, |e| e.path.is_none());
+    for line in [":e", ":e Cargo.toml", ":e /path/to/notes.md"] {
+        assert_eq!(p.command(line), Outcome::Continue, "{line}");
+        assert_eq!(p.flash(), Some(format!("{name} has no directory").as_str()));
+    }
+    // The line's completion says the same before ⏎.
+    let mut ctx = p.cmd_ctx();
+    ctx.files = cmdline::files::Files::Sample;
+    let c = cmdline::complete("e Car", &ctx);
+    assert_eq!(c.problem, Some(format!("{name} has no directory")));
+}
+
+#[test]
+fn colon_e_completes_from_the_samples_tree_under_fake() {
+    let mut p = portal().with_sample_files();
+    cursor_to(&mut p, |e| e.path.is_some());
+    p.handle(Key::Char(':'));
+    typed(&mut p, "e sr");
+    p.handle(Key::Tab);
+    assert_eq!(p.cmd_line().map(cmdline::LineEdit::text), Some("e src/"));
+    typed(&mut p, "ma");
+    p.handle(Key::Tab);
+    assert_eq!(
+        p.cmd_line().map(cmdline::LineEdit::text),
+        Some("e src/main.rs")
+    );
+    let (_, file) = edit_of(p.handle(Key::Enter));
+    assert!(file.is_some_and(|f| f.ends_with("src/main.rs")));
+}

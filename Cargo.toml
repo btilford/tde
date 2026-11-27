@@ -34,6 +34,8 @@ tde-tui = { path = "crates/tde-tui", version = "0.1.0" }
 anyhow = "=1.0.104"
 clap = { version = "=4.6.9", features = ["derive", "env"] }
 dirs = "=7.0.0"
+# `:e` path completion: one directory level, honouring .gitignore (tde-tui).
+ignore = "=0.4.35"
 nucleo-matcher = "=0.3.1"
 rusqlite = { version = "=0.43.0", features = ["bundled"] }
 ratatui = "=0.30.2"

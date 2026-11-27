@@ -31,3 +31,14 @@ Shot cmd-guard-skip
 Escape
 Type ":mode "
 Shot portal-cmd-complete
+
+# `:e ` in the portal lists the row's directory: directories first, ending in `/`,
+# dotfiles hidden. Under --fake it is the sample's invented tree, read from nothing
+# on disk. Then `src/mn` matches fuzzily inside `src/`.
+@scene portal-cmd-edit sizes=120,50
+Type "api"
+Escape
+Type ":e "
+Shot portal-cmd-edit
+Type "src/mn"
+Shot portal-cmd-edit-fuzzy

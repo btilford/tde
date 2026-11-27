@@ -555,3 +555,30 @@ Sleep 500ms
 Type "clear"
 Enter
 Sleep 300ms
+
+## :e opens a file from the row's directory, with path completion (tde-command-line)
+Type "tde portal --fake"
+Sleep 500ms
+Enter
+Sleep 1.5s
+Type "api"
+Sleep 500ms
+Escape
+Sleep 300ms
+Type ":e "
+Sleep 1.2s
+Type "sr"
+Sleep 400ms
+Tab
+Sleep 1s
+Type "mn"
+Sleep 600ms
+Tab
+Sleep 800ms
+Enter
+Sleep 2s
+Type "q"
+Sleep 500ms
+Type "clear"
+Enter
+Sleep 300ms

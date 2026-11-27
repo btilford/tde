@@ -45,6 +45,8 @@ pub enum Arg {
     Sort,
     /// A tmux command, as argv.
     Tmux,
+    /// A path, relative to the row's directory (`%`), `~/…` or `/…`.
+    Path,
 }
 
 impl Arg {
@@ -210,10 +212,10 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "edit",
         aliases: &["e"],
-        about: "open $EDITOR in the row's directory",
-        example: ":e",
+        about: "open $EDITOR in the row's directory, or on a file in it",
+        example: ":e Cargo.toml",
         cli: Cli::Tde(&["portal"]),
-        arg: Arg::None,
+        arg: Arg::Path,
         surfaces: &[Portal],
     },
     Verb {
@@ -377,6 +379,16 @@ pub struct Line {
 }
 
 impl Line {
+    /// The path `:e` names: the one word typed, its quotes taken off
+    /// (`:e "my notes.md"`), else the rest as typed (`:e my notes.md`). Empty for
+    /// none.
+    pub fn path(&self) -> String {
+        match self.words.as_slice() {
+            [one] => one.clone(),
+            _ => self.rest.clone(),
+        }
+    }
+
     /// The targets and the text after them: the leading `@…` words, then the rest
     /// joined by single spaces. With no `@` word, no targets: the surface's own
     /// (the selection, the focused pane).
@@ -626,6 +638,20 @@ mod tests {
     fn aliases_surfaces_and_unknown_verbs() {
         let e = parse(Surface::Portal, ":e").expect("reads").expect("line");
         assert_eq!(e.verb.name, "edit");
+        assert_eq!(e.path(), "");
+        let e = parse(Surface::Portal, ":e \"my notes.md\"")
+            .expect("reads")
+            .expect("line");
+        assert_eq!(e.path(), "my notes.md");
+        let e = parse(Surface::Portal, ":e my notes.md")
+            .expect("reads")
+            .expect("line");
+        assert_eq!(e.path(), "my notes.md");
+        // An apostrophe is part of the name, not a quote left open.
+        let e = parse(Surface::Portal, ":e it's.md")
+            .expect("reads")
+            .expect("line");
+        assert_eq!(e.path(), "it's.md");
         assert_eq!(parse(Surface::Portal, ":  ").expect("reads"), None);
         assert_eq!(
             parse(Surface::Portal, ":nope"),

@@ -83,7 +83,7 @@ takes. The table is generated from the code (`tde cmd --verbs`).
 | `:yank` | copy the targets' paths | `:yank @web` | `tde yank` | portal, tde cmd |
 | `:tmux` | run a tmux command | `:tmux display-message hello` | `tmux` | tde cmd |
 | `:keys` | show every key | `:keys` | `tde keys` | portal, nav, tde cmd |
-| `:edit` `:e` | open $EDITOR in the row's directory | `:e` | `tde portal` | portal |
+| `:edit` `:e` | open $EDITOR in the row's directory, or on a file in it | `:e Cargo.toml` | `tde portal` | portal |
 | `:bookmark` | bookmark the row on a mark | `:bookmark` | `tde bookmark` | portal |
 | `:project` | switch to a conversation's project | `:project` | `tde switch` | portal |
 | `:copy-id` | copy a conversation's id | `:copy-id` | `tde conversation show` | portal |
@@ -147,6 +147,62 @@ whole hints are dropped, `↑ history` first, then `tab complete`. The targets c
 and `esc cancel` stay as long as there is room for them:
 
 ![the command line at 50 columns](screenshots/cmd-complete-50.png)
+
+## `:e [path]`
+
+In the portal, `:e` with no path is `tde:edit` (`e`): `$EDITOR` in the directory of
+the row under the cursor. `:e <path>` opens that file in `$EDITOR` instead:
+
+| Typed | Opens |
+| --- | --- |
+| `:e Cargo.toml`, `:e src/main.rs` | a path relative to the row's directory |
+| `:e %/Cargo.toml` | the same: `%` is the row's directory |
+| `:e ~/notes.md` | a path under `$HOME` |
+| `:e /path/to/file` | an absolute path |
+| `:e "my notes.md"`, `:e my notes.md` | a name with a space, quoted or not |
+
+- With several rows marked, `:e` uses the row under the cursor.
+- A row with no directory (a host, an agent with no working directory) says
+  `<name> has no directory` and opens nothing.
+- A path that does not exist opens `$EDITOR` on it as a new file, as vim does. tde
+  does not create it.
+- The editor is `$VISUAL`, else `$EDITOR`, else `vi`. It runs in the row's
+  directory, with the path as one argument. The path never goes through a shell.
+- The portal suspends while the editor runs. When the editor exits, the portal
+  redraws with its keys and mouse back.
+- Under `--fake` no editor starts: the line says what it would open.
+
+`:e` is a portal verb. `tde cmd` runs in a one-line pane, which is no place for an
+editor, so `tde cmd` does not take `:e`.
+
+### Path completion
+
+After `:e `, the rows over the line are the entries of the row's directory.
+`Tab` puts the next one in the line, and `S-Tab` the one before.
+
+- What follows the last `/` typed is matched fuzzily against the entries of the
+  directory the path so far names: `:e src/mn` offers `src/main.rs`.
+- Directories come first, and end in `/`. `Tab` on a directory puts no space after
+  it, so the next `Tab` lists what is inside.
+- Entries that git ignores are left out: `.gitignore` files, `.git/info/exclude` and
+  your global excludes.
+- Dotfiles are hidden until the part being typed starts with `.`.
+- `%/`, `~/` and `/` complete the same way, from the row's directory, `$HOME` and
+  the root.
+
+Completion only reads, and only one directory at a time:
+
+- It reads at most 2000 entries of a directory, so a huge one cannot stall the line.
+  In such a directory, an entry past the first 2000 read is not offered: type its
+  path.
+- It never goes through a symlink that leads out of the tree the path started in.
+  Such a link is offered by its name, but `Tab` into it says
+  `<path>/ is a link out of this tree: not listed`.
+
+Under `--fake`, completion lists an invented sample tree (`src/`, `docs/`,
+`Cargo.toml` and so on) and reads nothing on disk.
+
+![path completion for :e](screenshots/portal-cmd-edit-120.png)
 
 ## History
 
