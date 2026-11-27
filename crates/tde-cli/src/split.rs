@@ -101,14 +101,7 @@ impl Tmux {
     /// The window the user is in: the one of `client` (a key bind's
     /// `#{client_name}`), else of the pane tde runs in, else tmux's current one.
     pub(crate) fn window(&self, client: Option<&str>, pane: Option<&str>) -> Result<String> {
-        let mut ask = vec!["display-message", "-p"];
-        match (client, pane) {
-            (Some(c), _) => ask.extend(["-c", c]),
-            (None, Some(p)) => ask.extend(["-t", p]),
-            (None, None) => {}
-        }
-        ask.push("#{window_id}");
-        Ok(self.run(&ask)?.trim().to_owned())
+        Ok(self.run(&window_query(client, pane))?.trim().to_owned())
     }
 
     /// The panes of `window` that carry `mark` and are still a TDE surface this
@@ -163,6 +156,30 @@ impl Tmux {
         self.run(&["kill-pane", "-t", pane]).map(drop)
     }
 
+    /// Set `mark` on `pane` to `value`, or unset it with `None`.
+    pub(crate) fn set_mark(&self, pane: &str, mark: &str, value: Option<&str>) -> Result<()> {
+        match value {
+            Some(v) => self.run(&["set-option", "-p", "-t", pane, mark, v]),
+            None => self.run(&["set-option", "-p", "-u", "-t", pane, mark]),
+        }
+        .map(drop)
+    }
+
+    /// Whether `pane` spans the whole of `side`'s edge of its window: full height
+    /// along the left or right edge, full width along the top or bottom.
+    pub(crate) fn spans(&self, pane: &str, side: Side) -> Result<bool> {
+        let got = self.run(&[
+            "display-message",
+            "-p",
+            "-t",
+            pane,
+            "#{pane_at_left} #{pane_at_right} #{pane_at_top} #{pane_at_bottom}",
+        ])?;
+        parse_edges(&got)
+            .map(|e| spans_edge(e, side))
+            .with_context(|| format!("tmux gave {:?} for the edges of {pane}", got.trim()))
+    }
+
     /// The size of `window`, columns then rows. An answer that does not read as two
     /// numbers is an error, never a size to skip a check with.
     pub(crate) fn window_size(&self, window: &str) -> Result<(u16, u16)> {
@@ -178,12 +195,49 @@ impl Tmux {
     }
 }
 
+/// The tmux call that names the user's window: [`Tmux::window`].
+fn window_query<'a>(client: Option<&'a str>, pane: Option<&'a str>) -> Vec<&'a str> {
+    let mut ask = vec!["display-message", "-p"];
+    match (client, pane) {
+        (Some(c), _) => ask.extend(["-c", c]),
+        (None, Some(p)) => ask.extend(["-t", p]),
+        (None, None) => {}
+    }
+    ask.push("#{window_id}");
+    ask
+}
+
 /// `"<cols> <rows>"` as tmux prints `#{window_width} #{window_height}`.
 fn parse_size(text: &str) -> Option<(u16, u16)> {
     let mut f = text.split_whitespace().map(str::parse::<u16>);
     match (f.next(), f.next(), f.next()) {
         (Some(Ok(c)), Some(Ok(r)), None) => Some((c, r)),
         _ => None,
+    }
+}
+
+/// `"<left> <right> <top> <bottom>"`, each `0` or `1`, as tmux prints
+/// `#{pane_at_left} #{pane_at_right} #{pane_at_top} #{pane_at_bottom}`.
+fn parse_edges(text: &str) -> Option<[bool; 4]> {
+    let mut e = [false; 4];
+    let mut f = text.split_whitespace();
+    for slot in &mut e {
+        *slot = match f.next()? {
+            "0" => false,
+            "1" => true,
+            _ => return None,
+        };
+    }
+    f.next().is_none().then_some(e)
+}
+
+/// Whether a pane touching the edges `[left, right, top, bottom]` spans `side`.
+fn spans_edge([left, right, top, bottom]: [bool; 4], side: Side) -> bool {
+    match side {
+        Side::Left => left && top && bottom,
+        Side::Right => right && top && bottom,
+        Side::Top => top && left && right,
+        Side::Bottom => bottom && left && right,
     }
 }
 
@@ -207,6 +261,10 @@ pub(crate) trait Panes {
     fn resize(&self, pane: &str, split: Split) -> Result<()>;
     /// [`Tmux::kill`].
     fn kill(&self, pane: &str) -> Result<()>;
+    /// [`Tmux::set_mark`].
+    fn set_mark(&self, pane: &str, mark: &str, value: Option<&str>) -> Result<()>;
+    /// [`Tmux::spans`].
+    fn spans(&self, pane: &str, side: Side) -> Result<bool>;
 }
 
 impl Panes for Tmux {
@@ -235,6 +293,14 @@ impl Panes for Tmux {
 
     fn kill(&self, pane: &str) -> Result<()> {
         Tmux::kill(self, pane)
+    }
+
+    fn set_mark(&self, pane: &str, mark: &str, value: Option<&str>) -> Result<()> {
+        Tmux::set_mark(self, pane, mark, value)
+    }
+
+    fn spans(&self, pane: &str, side: Side) -> Result<bool> {
+        Tmux::spans(self, pane, side)
     }
 }
 
@@ -307,6 +373,37 @@ mod tests {
         assert_eq!(parse_size("180"), None);
         assert_eq!(parse_size("wide 48"), None);
         assert_eq!(parse_size("180 48 2"), None);
+    }
+
+    #[test]
+    fn the_client_names_the_window_over_the_pane() {
+        let q = |c, p| window_query(c, p).join(" ");
+        assert_eq!(
+            q(Some("/dev/pts/3"), Some("%0")),
+            "display-message -p -c /dev/pts/3 #{window_id}"
+        );
+        assert_eq!(q(None, Some("%0")), "display-message -p -t %0 #{window_id}");
+        assert_eq!(q(None, None), "display-message -p #{window_id}");
+    }
+
+    #[test]
+    fn a_pane_spans_an_edge_only_along_the_whole_of_it() {
+        // A full-height pane on the left, as `nav --toggle` opens it.
+        let left = parse_edges("1 0 1 1\n").expect("edges");
+        assert!(spans_edge(left, Side::Left));
+        assert!(!spans_edge(left, Side::Right));
+        assert!(
+            !spans_edge(left, Side::Top),
+            "touches the top, not across it"
+        );
+        // Left of a bar: it stops above the bottom edge.
+        assert!(!spans_edge([true, false, true, false], Side::Left));
+        assert!(spans_edge([false, true, true, true], Side::Right));
+        assert!(spans_edge([true, true, false, true], Side::Bottom));
+        assert_eq!(parse_edges(""), None);
+        assert_eq!(parse_edges("1 0 1"), None);
+        assert_eq!(parse_edges("1 0 1 2"), None);
+        assert_eq!(parse_edges("1 0 1 1 0"), None);
     }
 
     #[test]

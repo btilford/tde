@@ -6761,3 +6761,295 @@ fn tde_in_refuses_when_its_private_server_is_gone() {
     let _ = t.tmux_output(&["kill-server"]);
     let _ = t.tde_in(&dir, &["layout", "apply", "dev"]);
 }
+
+/// What tmux says of `pane`'s `@tde-nav` mark: empty when it is unset.
+#[cfg(unix)]
+fn nav_mark(t: &PrivateTmux, pane: &str) -> String {
+    // An unset option is an error to show-options: the call may fail, on purpose.
+    let o = t.tmux_output(&["show-options", "-p", "-t", pane, "-v", "@tde-nav"]);
+    String::from_utf8_lossy(&o.stdout).trim().to_owned()
+}
+
+/// Story tde-nav-toggle-tmux-pane: run against a window that is not tmux's current
+/// one, `nav --toggle` opens and closes the nav in the window of `$TMUX_PANE`.
+#[cfg(unix)]
+#[test]
+fn nav_toggle_acts_in_the_window_of_tmux_pane_not_the_current_one() {
+    let dir = scratch("nav-toggle-pane");
+    let Some(t) = PrivateTmux::start_sized("ntp", "sleep 120", 120) else {
+        return;
+    };
+    // A second window, now tmux's current one; %0 stays in the first.
+    t.tmux(&["new-window", "sleep 120"]);
+    let first = t
+        .tmux(&["display-message", "-p", "-t", "%0", "#{window_id}"])
+        .trim()
+        .to_owned();
+    let current = t
+        .tmux(&["display-message", "-p", "#{window_id}"])
+        .trim()
+        .to_owned();
+    assert_ne!(first, current, "the pane's window is not the current one");
+    let count = |w: &str| {
+        t.tmux(&["list-panes", "-t", w, "-F", "#{pane_id}"])
+            .lines()
+            .count()
+    };
+    let wait = |w: &str, n: usize| {
+        for _ in 0..50 {
+            if count(w) == n {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("{w} never had {n} panes: {}", t.tmux(&["list-panes", "-a"]));
+    };
+    let o = t.tde_in(&dir, &["nav", "--toggle"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    wait(&first, 2);
+    assert_eq!(count(&current), 1, "nothing opened in the current window");
+    let o = t.tde_in(&dir, &["nav", "--toggle"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    wait(&first, 1);
+    assert_eq!(count(&current), 1);
+}
+
+/// Story tde-layout-apply-vs-toggle-nav, the nav first: `layout apply dev` takes a
+/// nav `--toggle` opened on the left for its own (the same pane, re-marked and at
+/// its size); one opened on the right is replaced by dev's on the left. Either way
+/// there is one nav.
+#[cfg(unix)]
+#[test]
+fn layout_apply_takes_a_toggled_nav_for_its_own() {
+    for side in ["left", "right"] {
+        let dir = scratch(&format!("layout-adopt-{side}"));
+        let Some(t) = PrivateTmux::start_sized(&format!("lad{}", &side[..1]), "sleep 120", 180)
+        else {
+            return;
+        };
+        let o = t.tde_in(&dir, &["nav", "--toggle", "--side", side]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let panes = t.panes_once(2);
+        let toggled = panes
+            .iter()
+            .find(|p| p[0] != "%0")
+            .expect("the toggled nav")[0]
+            .clone();
+        assert_eq!(nav_mark(&t, &toggled), "1");
+        let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        let panes = t.panes_once(4);
+        let nav = marked(&panes, "dev/nav");
+        let ctx = marked(&panes, "dev/context");
+        let bar = marked(&panes, "dev/status");
+        assert_eq!((&nav[1][..], &nav[3][..]), ("0", "34"), "{side}: {panes:?}");
+        assert_eq!(ctx[3], "42", "{side}: {panes:?}");
+        assert_eq!(ctx[1], (180 - 42).to_string(), "{side}: {panes:?}");
+        assert_eq!(
+            (&bar[1][..], &bar[3][..], &bar[4][..]),
+            ("0", "180", "1"),
+            "{side}: {panes:?}"
+        );
+        assert_eq!(nav[4], ctx[4], "the bar runs under both: {panes:?}");
+        if side == "left" {
+            assert_eq!(nav[0], toggled, "the same pane: {panes:?}");
+        } else {
+            assert_ne!(nav[0], toggled, "replaced: {panes:?}");
+        }
+        assert_eq!(nav_mark(&t, &nav[0]), "", "one mark, the layout's");
+        // Toggling now closes the one nav, and again opens it in the layout's slot.
+        t.wait_for(&nav[0], "NOR");
+        let o = t.tde_in(&dir, &["nav", "--toggle"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        t.panes_once(3);
+        let o = t.tde_in(&dir, &["nav", "--toggle"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let panes = t.panes_once(4);
+        let nav = marked(&panes, "dev/nav");
+        assert_eq!((&nav[1][..], &nav[3][..]), ("0", "34"), "{side}: {panes:?}");
+        assert_eq!(nav_mark(&t, &nav[0]), "", "the layout's nav: {panes:?}");
+    }
+}
+
+/// Story tde-layout-apply-vs-toggle-nav, the layout first: with dev applied and its
+/// nav closed, `nav --toggle` opens the nav in dev's slot, as `layout apply` would:
+/// 34 on the left, the sidebar kept at 42 and the bar full width under both.
+#[cfg(unix)]
+#[test]
+fn nav_toggle_opens_the_nav_in_the_layouts_slot() {
+    let dir = scratch("nav-toggle-slot");
+    let Some(t) = PrivateTmux::start_sized("nts", "sleep 120", 180) else {
+        return;
+    };
+    let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(4);
+    t.wait_for(&marked(&panes, "dev/nav")[0], "NOR");
+    let o = t.tde_in(&dir, &["nav", "--toggle"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    t.panes_once(3);
+    let o = t.tde_in(&dir, &["nav", "--toggle"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(4);
+    let nav = marked(&panes, "dev/nav");
+    let ctx = marked(&panes, "dev/context");
+    let bar = marked(&panes, "dev/status");
+    assert_eq!((&nav[1][..], &nav[3][..]), ("0", "34"), "{panes:?}");
+    assert_eq!(ctx[3], "42", "not squeezed: {panes:?}");
+    assert_eq!(
+        (&bar[1][..], &bar[3][..], &bar[4][..]),
+        ("0", "180", "1"),
+        "not cut by the nav: {panes:?}"
+    );
+    assert_eq!(nav[4], ctx[4], "{panes:?}");
+    assert_eq!(
+        nav_mark(&t, &nav[0]),
+        "",
+        "the layout's nav, not a toggled one"
+    );
+}
+
+/// Story tde-layout-apply-vs-toggle-nav: a layout with no nav keeps its sizes when
+/// `nav --toggle` opens one beside it.
+#[cfg(unix)]
+#[test]
+fn nav_toggle_beside_a_layout_without_a_nav_keeps_its_sizes() {
+    let dir = scratch("nav-toggle-side");
+    fs::write(
+        dir.join("none.yaml"),
+        "layouts:\n  side:\n    panes:\n      - {surface: context, side: right}\n",
+    )
+    .expect("write");
+    let Some(t) = PrivateTmux::start_sized("ntw", "sleep 120", 180) else {
+        return;
+    };
+    let o = t.tde_in(&dir, &["layout", "apply", "side"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    t.panes_once(2);
+    let o = t.tde_in(&dir, &["nav", "--toggle"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(3);
+    assert_eq!(marked(&panes, "side/context")[3], "42", "{panes:?}");
+    let nav = panes
+        .iter()
+        .find(|p| p[1] == "0" && p.get(5).is_none_or(String::is_empty))
+        .unwrap_or_else(|| panic!("no nav on the left: {panes:?}"));
+    assert_eq!(nav[3], "34", "{panes:?}");
+}
+
+/// Story tde-layout-reopen-row-budget: at exactly 7 rows, dev's minimum, the nav
+/// closed and applied again comes back, the bar opened again under it, with every
+/// size kept.
+#[cfg(unix)]
+#[test]
+fn layout_reopen_at_seven_rows_brings_the_nav_back() {
+    let dir = scratch("layout-reopen-7");
+    let Some(t) = PrivateTmux::start_sized("lr7", "sleep 120", 180) else {
+        return;
+    };
+    t.tmux(&["resize-window", "-y", "7"]);
+    let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(4);
+    let old_bar = marked(&panes, "dev/status")[0].clone();
+    t.tmux(&["kill-pane", "-t", &marked(&panes, "dev/nav")[0]]);
+    t.panes_once(3);
+    let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(4);
+    let nav = marked(&panes, "dev/nav");
+    let ctx = marked(&panes, "dev/context");
+    let bar = marked(&panes, "dev/status");
+    assert_ne!(bar[0], old_bar, "the bar was opened again: {panes:?}");
+    assert_eq!((&nav[1][..], &nav[3][..]), ("0", "34"), "{panes:?}");
+    assert_eq!(ctx[3], "42", "{panes:?}");
+    assert_eq!(
+        (&bar[1][..], &bar[2][..], &bar[3][..], &bar[4][..]),
+        ("0", "6", "180", "1"),
+        "{panes:?}"
+    );
+    assert_eq!((&nav[4][..], &ctx[4][..]), ("5", "5"), "{panes:?}");
+}
+
+/// Story tde-layout-reopen-row-budget: a bar of 4 rows at its layout's minimum, 10
+/// rows, cannot be opened again while the old one is up: refused before any split,
+/// and the panes there are left as they were.
+#[cfg(unix)]
+#[test]
+fn layout_reopen_of_a_tall_bar_at_its_minimum_is_refused() {
+    let dir = scratch("layout-reopen-tall");
+    fs::write(
+        dir.join("none.yaml"),
+        "layouts:\n  t:\n    panes:\n      - {surface: nav, side: left}\n      \
+         - {surface: status, side: bottom, size: 4}\n",
+    )
+    .expect("write");
+    let Some(t) = PrivateTmux::start_sized("lrt", "sleep 120", 180) else {
+        return;
+    };
+    t.tmux(&["resize-window", "-y", "10"]);
+    let o = t.tde_in(&dir, &["layout", "apply", "t"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(3);
+    t.tmux(&["kill-pane", "-t", &marked(&panes, "t/nav")[0]]);
+    let before = t.panes_once(2);
+    let o = t.tde_in(&dir, &["layout", "apply", "t"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains(
+            "the window is 180x10, and t needs at least 75x11 to open status again while \
+             the old pane is still up: nothing opened"
+        ),
+        "{}",
+        stderr(&o)
+    );
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(t.panes_once(2), before, "untouched");
+}
+
+/// Review 1 of !46, nits 1 and 2: with dev applied and the window since shrunk
+/// below its minimum, `nav --toggle` opens a nav of its own rather than failing.
+/// Back at full width, `layout apply` takes that nav over and opens the bar again,
+/// so it runs under the nav at the full width of the window.
+#[cfg(unix)]
+#[test]
+fn a_toggle_in_a_shrunk_window_falls_back_and_apply_takes_it_over_later() {
+    let dir = scratch("nav-toggle-shrunk");
+    let Some(t) = PrivateTmux::start_sized("ntk", "sleep 120", 180) else {
+        return;
+    };
+    let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(4);
+    t.wait_for(&marked(&panes, "dev/nav")[0], "NOR");
+    let o = t.tde_in(&dir, &["nav", "--toggle"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    t.panes_once(3);
+    t.tmux(&["resize-window", "-x", "100"]);
+    let o = t.tde_in(&dir, &["nav", "--toggle"]);
+    assert!(o.status.success(), "falls back: {}", stderr(&o));
+    let panes = t.panes_once(4);
+    let toggled = panes
+        .iter()
+        .find(|p| p[1] == "0" && p.get(5).is_none_or(String::is_empty))
+        .unwrap_or_else(|| panic!("no nav of its own on the left: {panes:?}"))[0]
+        .clone();
+    assert_eq!(nav_mark(&t, &toggled), "1");
+    t.wait_for(&toggled, "NOR");
+    t.tmux(&["resize-window", "-x", "180"]);
+    let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(4);
+    let nav = marked(&panes, "dev/nav");
+    let ctx = marked(&panes, "dev/context");
+    let bar = marked(&panes, "dev/status");
+    assert_eq!(nav[0], toggled, "taken over: {panes:?}");
+    assert_eq!((&nav[1][..], &nav[3][..]), ("0", "34"), "{panes:?}");
+    assert_eq!(ctx[3], "42", "{panes:?}");
+    assert_eq!(
+        (&bar[1][..], &bar[3][..], &bar[4][..]),
+        ("0", "180", "1"),
+        "the bar runs under the nav again: {panes:?}"
+    );
+    assert_eq!(nav[4], ctx[4], "{panes:?}");
+}
