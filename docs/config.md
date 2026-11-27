@@ -309,14 +309,19 @@ It reads:
   and `unbind` lines applied in order; for Rex it is the file's sequences
   (`ctrl+b>c`). Rex clients ship default shortcuts of their own that neither the
   file nor `rex keymap` shows, so those are not checked.
-- for tmux, the files the rc file reads with `source-file [-q] <path>`, in place, as
-  tmux reads them: a relative path is relative to the file that sources it, `~` and
-  `$HOME` are your home directory, and a glob in the file name (`conf.d/*.conf`) is
-  expanded. A missing file is an error, as it is to tmux, unless the line says `-q`.
-  A file that is already being read (a cycle) is read once, and a chain more than 16
-  files deep is cut off; both are listed as `not checked`, as is a path with any
-  other variable or a `#{format}`. Plugins (TPM) bind their keys when they run, so a
-  file check never sees them: only the live tables do.
+- for tmux, the files the rc file reads with `source-file [-q] <path>`, in place.
+  `~` and `$HOME` are your home directory, except inside single quotes, where tmux
+  takes them as written and so does tde. A glob in the file name (`conf.d/*.conf`) is
+  expanded. A relative path is resolved from the directory of the file that sources
+  it. That is tde's best guess: tmux itself resolves it from its working directory,
+  so the two can differ. For a path that means the same to both, write
+  `source-file -F '#{d:current_file}/keys.conf'`, which tde follows. A missing file
+  is an error, as it is to tmux, unless the line says `-q`. A file that is already
+  being read (a cycle) is read once, and a chain more than 16 files deep is cut off.
+  These are listed as `not checked`, and so are a path with any other variable or
+  `#{format}` and a `source-file` that another command runs (`if-shell ...
+  'source-file x.conf'`). Plugins (TPM) bind their keys when they run, so a file
+  check never sees them: only the live tables do.
 - when it runs inside a multiplexer, the live tables, read-only: `tmux list-keys -T
   root` and `-T prefix` for the current server. These are reported as `tmux root
   (live)` and `tmux prefix (live)`.

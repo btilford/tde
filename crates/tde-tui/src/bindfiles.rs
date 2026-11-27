@@ -224,10 +224,17 @@ fn tmux_defaults() -> Vec<PrefixBind> {
 
 /// Split a tmux command line into words, honouring quotes and stopping at `#`.
 fn words(line: &str) -> Vec<String> {
+    words_quoted(line).into_iter().map(|(w, _)| w).collect()
+}
+
+/// [`words`], each with whether any of it was single-quoted: tmux expands `~` and
+/// `$HOME` in a word only outside single quotes.
+fn words_quoted(line: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
     let mut started = false;
+    let mut single = false;
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
         match (quote, c) {
@@ -241,6 +248,7 @@ fn words(line: &str) -> Vec<String> {
             (None, '"' | '\'') => {
                 quote = Some(c);
                 started = true;
+                single |= c == '\'';
             }
             (None, '\\') => {
                 if let Some(n) = chars.next() {
@@ -251,8 +259,9 @@ fn words(line: &str) -> Vec<String> {
             (None, '#') if !started && cur.is_empty() => break,
             (None, c) if c.is_whitespace() => {
                 if started || !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
+                    out.push((std::mem::take(&mut cur), single));
                     started = false;
+                    single = false;
                 }
             }
             (None, c) => {
@@ -262,7 +271,7 @@ fn words(line: &str) -> Vec<String> {
         }
     }
     if started || !cur.is_empty() {
-        out.push(cur);
+        out.push((cur, single));
     }
     out
 }
@@ -339,18 +348,22 @@ pub fn parse_tmux(text: &str) -> MuxBinds {
 pub const SOURCE_DEPTH: usize = 16;
 
 /// Read the `.tmux.conf` at `path`, following its `source-file [-q] <path>` lines in
-/// place, as tmux reads them: a relative path is relative to the file that sources
-/// it, and `~` (or `$HOME`) is `home`. A file already being read (a cycle) and one
-/// more than [`SOURCE_DEPTH`] files down are listed as not checked. A missing file is
-/// an error, as it is to tmux, unless the line says `-q`. A glob is expanded in the
-/// last part of the path only; a path with any other `$VAR` or a `#{format}` is
-/// listed as not checked. Plugins (TPM) bind their keys when they run, so only the
-/// live tables show them.
+/// place. `~` (or `$HOME`) outside single quotes is `home`. A relative path is
+/// resolved from the directory of the file that sources it: a best guess, since
+/// tmux itself resolves it from its working directory. `source-file -F
+/// '#{d:current_file}/…'` means the same to both, and is followed. A file already
+/// being read (a cycle) and one more than [`SOURCE_DEPTH`] files down are listed as
+/// not checked. A missing file is an error, as it is to tmux, unless the line says
+/// `-q`. A glob is expanded in the last part of the path only; a path with any other
+/// `$VAR` or `#{format}`, and a `source-file` inside another command (`if-shell`),
+/// are listed as not checked. Plugins (TPM) bind their keys when they run, so only
+/// the live tables show them.
 pub fn read_tmux(path: &Path, home: Option<&Path>) -> Result<MuxBinds, String> {
     let text =
         std::fs::read_to_string(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
     let mut st = TmuxParse::new();
     let mut follow = Follow {
+        root: path.display().to_string(),
         home,
         stack: vec![std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())],
         dirs: vec![path.parent().map(Path::to_owned).unwrap_or_default()],
@@ -361,12 +374,27 @@ pub fn read_tmux(path: &Path, home: Option<&Path>) -> Result<MuxBinds, String> {
 
 /// What `source-file` needs to resolve and follow a path.
 struct Follow<'a> {
+    /// The bind file itself, as shown in an error.
+    root: String,
     /// `~` and `$HOME`.
     home: Option<&'a Path>,
     /// The files being read, outermost first, as canonical paths: a cycle check.
     stack: Vec<PathBuf>,
     /// The directory of each, for relative paths.
     dirs: Vec<PathBuf>,
+}
+
+/// The `source-file` line being followed: where it is, as written, and its `-q`.
+#[derive(Clone, Copy)]
+struct SourceLine<'a> {
+    /// The file it is in, `None` for the bind file itself.
+    file: Option<&'a str>,
+    /// Its 1-based line.
+    line: usize,
+    /// The line as written.
+    raw: &'a str,
+    /// `-q`: a missing file is not an error.
+    quiet: bool,
 }
 
 /// One `.tmux.conf` read in progress, across the files it sources.
@@ -527,10 +555,12 @@ impl TmuxParse {
                         continue;
                     };
                     let mut quiet = false;
+                    let mut format = false;
                     let mut paths = Vec::new();
                     let mut unread = None;
-                    let mut args = w[1..].iter();
-                    while let Some(a) = args.next() {
+                    let wq = words_quoted(raw.trim());
+                    let mut args = wq[1..].iter();
+                    while let Some((a, single)) = args.next() {
                         match a.as_str() {
                             fl if fl.starts_with('-') && fl.len() > 1 && paths.is_empty() => {
                                 for c in fl[1..].chars() {
@@ -538,7 +568,7 @@ impl TmuxParse {
                                         'q' => quiet = true,
                                         // `-n` parses the file and runs nothing.
                                         'n' => unread = Some("-n runs nothing"),
-                                        'F' => unread = Some("-F paths are formats"),
+                                        'F' => format = true,
                                         't' => {
                                             args.next();
                                         }
@@ -546,16 +576,49 @@ impl TmuxParse {
                                     }
                                 }
                             }
-                            p => paths.push(p.to_owned()),
+                            p => paths.push((p.to_owned(), *single)),
                         }
                     }
                     if let Some(why) = unread {
                         skip(out, line, format!("{}: not followed, {why}", raw.trim()));
                         continue;
                     }
-                    for p in paths {
-                        self.source(&p, quiet, line, file, raw.trim(), f)?;
+                    for (p, single) in paths {
+                        let p = if format {
+                            // The one format tde expands: the sourcing file's directory,
+                            // which tmux and tde agree on.
+                            match p.strip_prefix("#{d:current_file}") {
+                                Some(rest) => {
+                                    let dir = f.dirs.last().cloned().unwrap_or_default();
+                                    format!("{}{rest}", dir.display())
+                                }
+                                None => p,
+                            }
+                        } else {
+                            p
+                        };
+                        let at = SourceLine {
+                            file,
+                            line,
+                            raw: raw.trim(),
+                            quiet,
+                        };
+                        self.source(&p, single && !format, &at, f)?;
                     }
+                }
+                // A `source-file` that another command runs (`if-shell ... "source-file
+                // x"`) depends on that command: not followed, and said so.
+                c if follow.is_some()
+                    && !matches!(c, "bind" | "bind-key")
+                    && w[1..]
+                        .iter()
+                        .any(|a| a.contains("source-file") || a.starts_with("source ")) =>
+                {
+                    skip(
+                        out,
+                        line,
+                        format!("{}: not followed, source-file inside {c}", raw.trim()),
+                    );
                 }
                 _ => {}
             }
@@ -568,12 +631,16 @@ impl TmuxParse {
     fn source(
         &mut self,
         path: &str,
-        quiet: bool,
-        line: usize,
-        file: Option<&str>,
-        raw: &str,
+        literal: bool,
+        at: &SourceLine<'_>,
         f: &mut Follow<'_>,
     ) -> Result<(), String> {
+        let SourceLine {
+            file,
+            line,
+            raw,
+            quiet,
+        } = *at;
         let skip = |out: &mut MuxBinds, why: String| {
             out.skipped.push((
                 file.map(str::to_owned),
@@ -581,7 +648,7 @@ impl TmuxParse {
                 format!("{raw}: not followed, {why}"),
             ));
         };
-        let Some(resolved) = resolve_source(path, f) else {
+        let Some(resolved) = resolve_source(path, literal, f) else {
             skip(&mut self.out, format!("tde cannot resolve {path}"));
             return Ok(());
         };
@@ -593,24 +660,14 @@ impl TmuxParse {
             }
             None => vec![resolved],
         };
+        let shown = file.unwrap_or(&f.root).to_owned();
         if files.is_empty() && !quiet {
-            let shown = file.map_or_else(|| "the bind file".to_owned(), str::to_owned);
             return Err(format!(
                 "{path}: no such file (source-file at {shown}:{line})"
             ));
         }
         for p in files {
-            let text = match std::fs::read_to_string(&p) {
-                Ok(t) => t,
-                Err(_) if quiet => continue,
-                Err(e) => {
-                    let shown = file.map_or_else(|| "the bind file".to_owned(), str::to_owned);
-                    return Err(format!(
-                        "reading {} (source-file at {shown}:{line}): {e}",
-                        p.display()
-                    ));
-                }
-            };
+            // The cycle and depth checks come first: a file not followed is not read.
             let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
             if f.stack.contains(&canon) {
                 skip(
@@ -626,6 +683,16 @@ impl TmuxParse {
                 );
                 continue;
             }
+            let text = match std::fs::read_to_string(&p) {
+                Ok(t) => t,
+                Err(_) if quiet => continue,
+                Err(e) => {
+                    return Err(format!(
+                        "reading {} (source-file at {shown}:{line}): {e}",
+                        p.display()
+                    ));
+                }
+            };
             f.stack.push(canon);
             f.dirs
                 .push(p.parent().map(Path::to_owned).unwrap_or_default());
@@ -640,9 +707,19 @@ impl TmuxParse {
 }
 
 /// A `source-file` path as a file: `~` and `$HOME` expanded, and a relative path
-/// joined to the directory of the file that sources it. `None` for a path tde cannot
-/// resolve: one with any other variable or a `#{format}`, or `~` with no home.
-fn resolve_source(path: &str, f: &Follow<'_>) -> Option<PathBuf> {
+/// joined to the directory of the file that sources it (tmux would use its working
+/// directory; see [`read_tmux`]). A `literal` (single-quoted) path is taken as
+/// written, as tmux takes it. `None` for a path tde cannot resolve: one with any
+/// other variable or a `#{format}`, or `~` with no home.
+fn resolve_source(path: &str, literal: bool, f: &Follow<'_>) -> Option<PathBuf> {
+    if literal {
+        let p = PathBuf::from(path);
+        return Some(if p.is_absolute() {
+            p
+        } else {
+            f.dirs.last().cloned().unwrap_or_default().join(p)
+        });
+    }
     let home_rest = ["~/", "$HOME/", "${HOME}/"]
         .iter()
         .find_map(|p| path.strip_prefix(p));
@@ -1818,6 +1895,15 @@ for _, k in ipairs({ "h", "l" }) do rex.bind("ctrl+" .. k, "focus") end
             vec!["bind", "-n", "C-k", "run", "a b"]
         );
         assert_eq!(words("# only a comment"), Vec::<String>::new());
+        assert_eq!(
+            words_quoted(r#"source-file '~/a' "~/b" ~/c"#),
+            vec![
+                ("source-file".to_owned(), false),
+                ("~/a".to_owned(), true),
+                ("~/b".to_owned(), false),
+                ("~/c".to_owned(), false),
+            ]
+        );
     }
 
     #[test]
@@ -2172,26 +2258,35 @@ mod followup_tests {
     fn source_paths_resolve_from_the_sourcing_file_and_home() {
         let home = Path::new("/path/to/home");
         let f = Follow {
+            root: "tmux.conf".to_owned(),
             home: Some(home),
             stack: Vec::new(),
             dirs: vec![PathBuf::from("/path/to/tmux")],
         };
         assert_eq!(
-            resolve_source("~/a.conf", &f),
+            resolve_source("~/a.conf", false, &f),
             Some(PathBuf::from("/path/to/home/a.conf"))
         );
         assert_eq!(
-            resolve_source("$HOME/a.conf", &f),
+            resolve_source("$HOME/a.conf", false, &f),
             Some(PathBuf::from("/path/to/home/a.conf"))
         );
         assert_eq!(
-            resolve_source("conf.d/b.conf", &f),
+            resolve_source("conf.d/b.conf", false, &f),
             Some(PathBuf::from("/path/to/tmux/conf.d/b.conf"))
         );
-        assert_eq!(resolve_source("$XDG_CONFIG_HOME/tmux/c.conf", &f), None);
-        assert_eq!(resolve_source("#{d:current_file}/c.conf", &f), None);
+        assert_eq!(
+            resolve_source("$XDG_CONFIG_HOME/tmux/c.conf", false, &f),
+            None
+        );
+        assert_eq!(resolve_source("#{d:current_file}/c.conf", false, &f), None);
+        // Single-quoted, tmux takes `~` as written.
+        assert_eq!(
+            resolve_source("~/a.conf", true, &f),
+            Some(PathBuf::from("/path/to/tmux/~/a.conf"))
+        );
         let no_home = Follow { home: None, ..f };
-        assert_eq!(resolve_source("~/a.conf", &no_home), None);
+        assert_eq!(resolve_source("~/a.conf", false, &no_home), None);
     }
 }
 

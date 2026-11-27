@@ -906,12 +906,61 @@ fn keys_check_follows_source_file_lines() {
     fs::write(&rc, "source-file tmux.d/missing.conf\n").expect("write");
     let o = keys_check_rc(&dir, &rc);
     assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
+    // The error names the rc file itself, not a placeholder.
+    let at = format!("source-file at {}:1", rc.display());
     assert!(
-        stderr(&o).contains("missing.conf") && stderr(&o).contains("source-file at"),
+        stderr(&o).contains("missing.conf") && stderr(&o).contains(&at),
         "{}",
         stderr(&o)
     );
     assert!(!stdout(&o).contains("collision"), "{}", stdout(&o));
+}
+
+/// `-F '#{d:current_file}/…'` is followed, the one path tmux and tde resolve
+/// alike; a single-quoted `~` is taken as written, and a `source-file` inside
+/// `if-shell` is listed as not checked.
+#[test]
+fn keys_check_follows_current_file_paths_and_lists_what_it_cannot() {
+    let dir = scratch("keys-check-source-format");
+    let sub = dir.join("rc");
+    fs::create_dir_all(&sub).expect("dir");
+    let rc = sub.join("tmux.conf");
+    fs::write(
+        &rc,
+        "# fixture, not anyone's real config\n\
+         source-file -F '#{d:current_file}/picker.conf'\n\
+         source-file -q '~/home.conf'\n\
+         if-shell 'test -f x' 'source-file x.conf'\n",
+    )
+    .expect("write");
+    fs::write(
+        sub.join("picker.conf"),
+        "bind-key S display-popup -E 'my-session-picker'\n",
+    )
+    .expect("write");
+    // Under HOME: found if `~` were expanded, which single quotes prevent.
+    fs::write(dir.join("home.conf"), "bind -n C-k select-pane -U\n").expect("write");
+    fs::write(
+        dir.join("config.yaml"),
+        "keys:\n  normal:\n    C-k: tde:actions\n",
+    )
+    .expect("config");
+    let o = keys_check_rc(&dir, &rc);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}{}", stderr(&o));
+    assert!(
+        out.lines().any(|l| l.contains("prefix S ")
+            && l.contains("my-session-picker")
+            && l.contains("picker.conf:1)")),
+        "{out}"
+    );
+    assert!(!out.contains("tde:actions"), "{out}");
+    assert!(
+        out.lines().any(|l| l.contains("not checked")
+            && l.contains("tmux.conf:4)")
+            && l.contains("source-file inside if-shell")),
+        "{out}"
+    );
 }
 
 /// A file that sources itself, or one that sources it back, is read once.
