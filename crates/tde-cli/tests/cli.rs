@@ -5,12 +5,16 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::OnceLock;
 
-/// Variables that place a process inside a multiplexer. Every test runs tde without
-/// them, so no test reaches a user's tmux, Rex or zellij.
-const MUX_VARS: [&str; 8] = [
+/// Variables that place a process inside a multiplexer, or point it at one's
+/// server or socket directory. No test spawn inherits them ([`spawn`]), so no test
+/// reaches a user's tmux, Rex or zellij; a test that needs one names its own
+/// private server after this.
+const MUX_VARS: [&str; 10] = [
     "TMUX",
     "TMUX_PANE",
+    "TMUX_TMPDIR",
     "REX_SESSION",
+    "REX_CLIENT",
     "REX_BLOCK",
     "REX_SERVER",
     "ZELLIJ",
@@ -18,12 +22,20 @@ const MUX_VARS: [&str; 8] = [
     "ZELLIJ_PANE_ID",
 ];
 
-/// The tde binary, outside any multiplexer.
-fn bin() -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tde"));
+/// The one place a test spawns a process (tde, tmux, rex, git, a shell): `program`
+/// with every [`MUX_VARS`] variable removed. Every spawn in this file starts here,
+/// and tde through [`bin`], which adds a scratch HOME.
+fn spawn(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(program);
     for v in MUX_VARS {
         cmd.env_remove(v);
     }
+    cmd
+}
+
+/// The tde binary, outside any multiplexer, with an empty scratch HOME.
+fn bin() -> Command {
+    let mut cmd = spawn(env!("CARGO_BIN_EXE_tde"));
     // `tde theme` looks for a wallust palette in the XDG cache; never the user's. One
     // empty directory, created once and never deleted: tests run in parallel.
     static EMPTY_CACHE: OnceLock<PathBuf> = OnceLock::new();
@@ -417,23 +429,9 @@ fn config_show_merges_drop_ins_and_names_origins() {
 }
 
 fn tde_with(config: &std::path::Path, args: &[&str]) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tde"));
+    let mut cmd = bin();
     cmd.arg("--config").arg(config).args(args);
-    // Never read the multiplexer this test runs under.
-    for var in [
-        "TDE_CONFIG",
-        "TMUX",
-        "TMUX_PANE",
-        "REX_SESSION",
-        "REX_CLIENT",
-        "REX_BLOCK",
-        "REX_SERVER",
-        "ZELLIJ",
-        "ZELLIJ_SESSION_NAME",
-        "ZELLIJ_PANE_ID",
-    ] {
-        cmd.env_remove(var);
-    }
+    cmd.env_remove("TDE_CONFIG");
     cmd.output().expect("run tde")
 }
 
@@ -552,10 +550,10 @@ fn keys_check_lists_collisions_from_bind_files_in_config_or_flags() {
 fn keys_check_in_tmux(name: &str, config: &str, fixture: Option<&str>) -> Output {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = scratch(name);
-    let bin = dir.join("bin");
-    fs::create_dir_all(&bin).expect("bin");
+    let path = dir.join("bin");
+    fs::create_dir_all(&path).expect("bin");
     if let Some(root) = fixture {
-        let script = bin.join("tmux");
+        let script = path.join("tmux");
         fs::write(
             &script,
             format!(
@@ -568,23 +566,11 @@ fn keys_check_in_tmux(name: &str, config: &str, fixture: Option<&str>) -> Output
     }
     let p = dir.join("config.yaml");
     fs::write(&p, config).expect("config");
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tde"));
+    let mut cmd = bin();
     cmd.arg("--config").arg(&p).args(["keys", "--check"]);
-    for var in [
-        "TDE_CONFIG",
-        "TMUX_PANE",
-        "REX_SESSION",
-        "REX_CLIENT",
-        "REX_BLOCK",
-        "REX_SERVER",
-        "ZELLIJ",
-        "ZELLIJ_SESSION_NAME",
-        "ZELLIJ_PANE_ID",
-    ] {
-        cmd.env_remove(var);
-    }
+    cmd.env_remove("TDE_CONFIG");
     cmd.env("TMUX", tmux_var(&dir.join("sock")))
-        .env("PATH", &bin)
+        .env("PATH", &path)
         .output()
         .expect("run tde")
 }
@@ -791,6 +777,228 @@ fn keys_check_reads_the_live_prefix_table_of_a_private_tmux() {
     assert!(stdout(&o).contains("1 collision\n"), "{}", stdout(&o));
 }
 
+/// `tde keys --check --tmux <rc>` with `dir` as HOME, so `~` in a `source-file`
+/// line is the scratch directory, never the user's.
+fn keys_check_rc(dir: &std::path::Path, rc: &std::path::Path) -> Output {
+    let mut cmd = bin();
+    cmd.arg("--config")
+        .arg(dir.join("config.yaml"))
+        .args(["keys", "--check", "--tmux"])
+        .arg(rc)
+        .env_remove("TDE_CONFIG")
+        .env("HOME", dir);
+    cmd.output().expect("run tde")
+}
+
+/// Story tde-keys-check-followups: a tde line counts as the export's own only when
+/// it binds what the export binds now.
+#[test]
+fn keys_check_reports_a_stale_tde_line_as_a_collision() {
+    let dir = scratch("keys-check-stale");
+    let rc = dir.join("tmux.conf");
+    // An older export, from when `S` opened a view named `repos`. `'` is freed so
+    // the stale line is the only collision.
+    fs::write(
+        &rc,
+        "# fixture, not anyone's real config\n\
+         unbind \"'\"\n\
+         bind S run-shell \"tde portal --view repos\"\n",
+    )
+    .expect("write");
+    let o = keys_check_rc(&dir, &rc);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}{}", stderr(&o));
+    let s = out
+        .lines()
+        .find(|l| l.contains("prefix S "))
+        .unwrap_or_else(|| panic!("no S line: {out}"));
+    assert!(
+        s.contains("views.sessions.key")
+            && s.contains(
+                "collides with a stale tde binding: bind S run-shell \"tde portal --view repos\""
+            )
+            && s.contains("tmux.conf:3)"),
+        "{s}"
+    );
+    assert!(out.contains("1 collision\n"), "{out}");
+
+    // The line the export binds on `S` now is no collision.
+    fs::write(
+        &rc,
+        "unbind \"'\"\nbind S run-shell \"tde portal --view sessions\"\n",
+    )
+    .expect("write");
+    let o = keys_check_rc(&dir, &rc);
+    assert!(o.status.success(), "{}", stdout(&o));
+
+    // The same in a Rex keys file.
+    let lua = dir.join("keys.lua");
+    fs::write(
+        &lua,
+        "-- fixture\nrex.bind(\"ctrl+b>shift+s\", \"tde_portal_repos\")\n",
+    )
+    .expect("write");
+    let o = tde_with(
+        &dir.join("config.yaml"),
+        &["keys", "--check", "--rex", lua.to_str().expect("utf-8")],
+    );
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}{}", stderr(&o));
+    assert!(
+        out.lines().any(|l| l.contains("C-b S ")
+            && l.contains("views.sessions.key")
+            && l.contains(
+                "a stale tde binding: rex.bind(\"ctrl+b>shift+s\", \"tde_portal_repos\")"
+            )),
+        "{out}"
+    );
+}
+
+/// `source-file` lines are followed in place: relative to the file that sources
+/// them, `~` from HOME, with `-q` for a file that may be missing.
+#[test]
+fn keys_check_follows_source_file_lines() {
+    let dir = scratch("keys-check-source");
+    fs::create_dir_all(dir.join("tmux.d")).expect("dir");
+    let rc = dir.join("tmux.conf");
+    fs::write(
+        &rc,
+        "# fixture, not anyone's real config\n\
+         source-file tmux.d/picker.conf\n\
+         source-file -q tmux.d/missing.conf\n\
+         source-file ~/home.conf\n\
+         source-file tmux.d/*.glob\n",
+    )
+    .expect("write");
+    fs::write(
+        dir.join("tmux.d").join("picker.conf"),
+        "bind-key S display-popup -E 'my-session-picker'\n",
+    )
+    .expect("write");
+    fs::write(dir.join("home.conf"), "bind -n C-k select-pane -U\n").expect("write");
+    fs::write(dir.join("tmux.d").join("a.glob"), "unbind \"'\"\n").expect("write");
+    fs::write(
+        dir.join("config.yaml"),
+        "keys:\n  normal:\n    C-k: tde:actions\n",
+    )
+    .expect("config");
+    let o = keys_check_rc(&dir, &rc);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}{}", stderr(&o));
+    // The picker comes from the sourced file, named with its own line.
+    assert!(
+        out.lines().any(|l| l.contains("prefix S ")
+            && l.contains("my-session-picker")
+            && l.contains("picker.conf:1)")),
+        "{out}"
+    );
+    // `~/home.conf` is under HOME: its root bind takes tde's `C-k`.
+    assert!(
+        out.lines()
+            .any(|l| l.contains("C-k") && l.contains("tde:actions") && l.contains("home.conf:1)")),
+        "{out}"
+    );
+    // The glob's file unbound `'`, so tmux's default no longer collides.
+    assert!(!out.contains("keys.jump"), "{out}");
+    assert!(out.contains("2 collisions"), "{out}");
+
+    // Without `-q`, a missing file is an error, as it is to tmux.
+    fs::write(&rc, "source-file tmux.d/missing.conf\n").expect("write");
+    let o = keys_check_rc(&dir, &rc);
+    assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
+    assert!(
+        stderr(&o).contains("missing.conf") && stderr(&o).contains("source-file at"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!stdout(&o).contains("collision"), "{}", stdout(&o));
+}
+
+/// A file that sources itself, or one that sources it back, is read once.
+#[test]
+fn keys_check_stops_at_a_source_file_cycle() {
+    let dir = scratch("keys-check-source-cycle");
+    let a = dir.join("a.conf");
+    fs::write(
+        &a,
+        "# fixture\nsource-file b.conf\nbind S display-popup -E 'my-session-picker'\n",
+    )
+    .expect("write");
+    fs::write(dir.join("b.conf"), "source-file a.conf\nunbind \"'\"\n").expect("write");
+    let o = keys_check_rc(&dir, &a);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}{}", stderr(&o));
+    assert!(
+        out.lines().any(|l| l.contains("not checked")
+            && l.contains("b.conf:1)")
+            && l.contains("source-file a.conf: not followed")
+            && l.contains("already being read")),
+        "{out}"
+    );
+    assert!(out.contains("1 collision\n"), "{out}");
+
+    // A chain deeper than tde follows is cut off, and says where.
+    for i in 0..20 {
+        fs::write(
+            dir.join(format!("d{i}.conf")),
+            format!("source-file d{}.conf\n", i + 1),
+        )
+        .expect("write");
+    }
+    let o = keys_check_rc(&dir, &dir.join("d0.conf"));
+    assert!(
+        stdout(&o).contains("files deep"),
+        "{}{}",
+        stdout(&o),
+        stderr(&o)
+    );
+}
+
+/// A collision the rc file and the live server both hold is listed once, under the
+/// file, naming both.
+#[cfg(unix)]
+#[test]
+fn keys_check_lists_a_collision_in_the_file_and_live_once() {
+    let Some(server) = PrivateTmux::start("keys-check-dup", "sleep 600") else {
+        return;
+    };
+    server.tmux(&[
+        "bind-key",
+        "-T",
+        "prefix",
+        "S",
+        "display-message",
+        "my-session-picker",
+    ]);
+    let dir = scratch("keys-check-dup");
+    let rc = dir.join("tmux.conf");
+    fs::write(&rc, "# fixture\nbind S display-message my-session-picker\n").expect("write");
+    let o = server.tde_in(
+        &dir,
+        &["keys", "--check", "--tmux", rc.to_str().expect("utf-8")],
+    );
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}{}", stderr(&o));
+    let s: Vec<&str> = out.lines().filter(|l| l.contains("prefix S ")).collect();
+    assert_eq!(s.len(), 1, "{out}");
+    assert!(
+        s[0].contains("(")
+            && s[0].contains("tmux.conf:2)")
+            && s[0].contains("; also tmux prefix (live): S display-message my-session-picker"),
+        "{}",
+        s[0]
+    );
+    // `'` is tmux's default in the file and live: once too.
+    let q: Vec<&str> = out.lines().filter(|l| l.contains("prefix ' ")).collect();
+    assert_eq!(q.len(), 1, "{out}");
+    assert!(
+        q[0].contains("tmux default") && q[0].contains("also tmux prefix (live)"),
+        "{}",
+        q[0]
+    );
+    assert!(out.contains("2 collisions"), "{out}");
+}
+
 #[test]
 fn keys_check_says_why_when_tmux_cannot_be_read() {
     // No `tmux` on PATH, as in CI: with no bind file there is nothing to check.
@@ -882,21 +1090,24 @@ fn portal_json_needs_multi() {
     assert!(stderr(&o).contains("--multi"), "{}", stderr(&o));
 }
 
-/// Run tde with stdin and extra environment.
-fn tde_piped(args: &[&str], stdin: &str, env: &[(&str, &str)]) -> Output {
-    use std::io::Write as _;
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tde"));
+/// The command [`tde_piped`] runs: [`bin`], so outside every multiplexer.
+fn tde_piped_cmd(args: &[&str], env: &[(&str, &str)]) -> Command {
+    let mut cmd = bin();
     cmd.args(args)
         .env_remove("TDE_CONFIG")
-        .env_remove("TMUX_PANE")
-        .env_remove("REX_BLOCK")
-        .env_remove("ZELLIJ_PANE_ID")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     for (k, v) in env {
         cmd.env(k, v);
     }
+    cmd
+}
+
+/// Run tde with stdin and extra environment.
+fn tde_piped(args: &[&str], stdin: &str, env: &[(&str, &str)]) -> Output {
+    use std::io::Write as _;
+    let mut cmd = tde_piped_cmd(args, env);
     let mut child = cmd.spawn().expect("spawn tde");
     child
         .stdin
@@ -905,6 +1116,32 @@ fn tde_piped(args: &[&str], stdin: &str, env: &[(&str, &str)]) -> Output {
         .write_all(stdin.as_bytes())
         .expect("write stdin");
     child.wait_with_output().expect("wait")
+}
+
+/// Story tde-test-piped-mux-env: `tde_piped` once kept the parent's `TMUX`,
+/// `REX_SESSION`, `REX_SERVER` and `ZELLIJ`. Every spawn now removes every
+/// multiplexer variable, whatever the test passes on top.
+#[test]
+fn every_test_spawn_removes_every_multiplexer_variable() {
+    let removed = |cmd: &Command| -> Vec<String> {
+        cmd.get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect()
+    };
+    for cmd in [
+        tde_piped_cmd(&["hook", "claude"], &[("TDE_STATE_DIR", "state")]),
+        bin(),
+        spawn("tmux"),
+    ] {
+        let gone = removed(&cmd);
+        for v in MUX_VARS {
+            assert!(gone.iter().any(|g| g == v), "{v} is inherited: {gone:?}");
+        }
+    }
+    for v in ["TMUX", "REX_SESSION", "REX_SERVER", "ZELLIJ"] {
+        assert!(MUX_VARS.contains(&v), "{v}");
+    }
 }
 
 fn read_events(state: &std::path::Path) -> String {
@@ -1305,7 +1542,7 @@ struct GitBox {
 impl GitBox {
     /// `None` when git is not installed and not required.
     fn new(name: &str) -> Option<Self> {
-        let have_git = Command::new("git")
+        let have_git = spawn("git")
             .arg("--version")
             .output()
             .is_ok_and(|o| o.status.success());
@@ -1344,7 +1581,7 @@ impl GitBox {
 
     /// Run git in `dir` (relative to the box), and require it to succeed.
     fn git(&self, dir: &str, args: &[&str]) {
-        let mut cmd = Command::new("git");
+        let mut cmd = spawn("git");
         cmd.arg("-C").arg(self.path(dir)).args(args);
         self.env(&mut cmd);
         let o = cmd.output().expect("run git");
@@ -1976,7 +2213,7 @@ impl PrivateTmux {
 
     /// [`PrivateTmux::start`] with a window `cols` columns wide.
     fn start_sized(name: &str, cmd: &str, cols: u16) -> Option<Self> {
-        if Command::new("tmux").arg("-V").output().is_err() {
+        if spawn("tmux").arg("-V").output().is_err() {
             assert!(
                 std::env::var_os("TDE_REQUIRE_TMUX").is_none(),
                 "TDE_REQUIRE_TMUX is set but tmux is not on PATH"
@@ -1985,10 +2222,7 @@ impl PrivateTmux {
             return None;
         }
         let socket = format!("tde-ctx-{name}-{}", std::process::id());
-        let mut c = Command::new("tmux");
-        for v in MUX_VARS {
-            c.env_remove(v);
-        }
+        let mut c = spawn("tmux");
         let ok = c
             .args(["-L", &socket, "-f", "/dev/null", "new-session", "-d"])
             .args(["-x", &cols.to_string(), "-y", "30", cmd])
@@ -1996,10 +2230,7 @@ impl PrivateTmux {
             .expect("tmux")
             .success();
         assert!(ok, "private tmux server");
-        let mut c = Command::new("tmux");
-        for v in MUX_VARS {
-            c.env_remove(v);
-        }
+        let mut c = spawn("tmux");
         let o = c
             .args(["-L", &socket, "display-message", "-p", "#{socket_path}"])
             .output()
@@ -2031,10 +2262,7 @@ impl PrivateTmux {
     /// Run tmux on this server and hand back what happened, for a call that may
     /// fail on purpose.
     fn tmux_output(&self, args: &[&str]) -> Output {
-        let mut c = Command::new("tmux");
-        for v in MUX_VARS {
-            c.env_remove(v);
-        }
+        let mut c = spawn("tmux");
         c.arg("-L")
             .arg(&self.name)
             .args(args)
@@ -2080,7 +2308,7 @@ impl Drop for PrivateTmux {
         // kill-server leaves the socket file behind. Its path was recorded (and
         // checked to be this test's own `tde-ctx-*` socket) when the server
         // started, so it is removed even if the test already killed the server.
-        let _ = Command::new("tmux")
+        let _ = spawn("tmux")
             .args(["-L", &self.name, "kill-server"])
             .status();
         let _ = fs::remove_file(&self.path);
@@ -2432,16 +2660,13 @@ struct PrivateRex {
 #[cfg(unix)]
 impl PrivateRex {
     fn rex(address: &str) -> Command {
-        let mut c = Command::new("rex");
-        for v in MUX_VARS.iter().chain(&["REX_CLIENT", "TMUX_TMPDIR"]) {
-            c.env_remove(v);
-        }
+        let mut c = spawn("rex");
         c.args(["--autostart=false", "-S", address]);
         c
     }
 
     fn start(name: &str) -> Option<Self> {
-        if Command::new("rex").arg("version").output().is_err() {
+        if spawn("rex").arg("version").output().is_err() {
             assert!(
                 std::env::var_os("TDE_REQUIRE_REX").is_none(),
                 "TDE_REQUIRE_REX is set but rex is not on PATH"
@@ -2455,10 +2680,7 @@ impl PrivateRex {
         fs::create_dir_all(dir.join("state")).expect("temp dir");
         fs::write(dir.join("init.lua"), "").expect("config");
         let address = format!("unix://{}", dir.join("rex.sock").display());
-        let mut c = Command::new("rex");
-        for v in MUX_VARS.iter().chain(&["REX_CLIENT", "TMUX_TMPDIR"]) {
-            c.env_remove(v);
-        }
+        let mut c = spawn("rex");
         let child = c
             .args(["server", "run", "--listen", &address, "--restore=false"])
             .arg("--state-dir")
@@ -2889,19 +3111,6 @@ impl Tickets {
                 "GIT_CEILING_DIRECTORIES",
                 self.home.parent().expect("parent"),
             );
-        for var in [
-            "TMUX",
-            "TMUX_PANE",
-            "REX_SESSION",
-            "REX_CLIENT",
-            "REX_BLOCK",
-            "REX_SERVER",
-            "ZELLIJ",
-            "ZELLIJ_SESSION_NAME",
-            "ZELLIJ_PANE_ID",
-        ] {
-            cmd.env_remove(var);
-        }
         cmd.output().expect("run tde")
     }
 }
@@ -3134,7 +3343,7 @@ fn the_vault_example_reads_stories_operon_tasks_and_wiki_pages() {
 /// caller without it; TDE_REQUIRE_JQ=1 (CI) makes a missing jq fail instead.
 #[cfg(unix)]
 fn have_jq() -> bool {
-    let have = Command::new("jq")
+    let have = spawn("jq")
         .arg("--version")
         .output()
         .is_ok_and(|o| o.status.success());
@@ -3351,7 +3560,6 @@ fn doctor(dir: &std::path::Path, config: &str, env: &[(&str, &str)]) -> String {
     let mut cmd = bin();
     cmd.args(["--config", p.to_str().expect("utf-8"), "doctor"])
         .env_remove("TDE_CONFIG")
-        .env_remove("REX_CLIENT")
         .env("XDG_DATA_DIRS", dir.join("share"));
     for (k, v) in env {
         cmd.env(k, v);
@@ -3463,7 +3671,6 @@ fn the_live_check_fixture_config_loads_and_names_every_logo() {
     );
     let o = bin()
         .args(["--config", config, "doctor"])
-        .env_remove("REX_CLIENT")
         .output()
         .expect("run tde");
     assert!(o.status.success(), "{}", stderr(&o));
@@ -3479,14 +3686,11 @@ fn the_live_check_fixture_config_loads_and_names_every_logo() {
 
 /// `tde` with its state directory (bookmarks.yaml) in `state`.
 fn tde_state(config: &std::path::Path, state: &std::path::Path, args: &[&str]) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tde"));
+    let mut cmd = bin();
     cmd.arg("--config")
         .arg(config)
         .args(args)
         .env("TDE_STATE_DIR", state);
-    for v in MUX_VARS {
-        cmd.env_remove(v);
-    }
     cmd.env_remove("TDE_CONFIG");
     cmd.output().expect("run tde")
 }
@@ -3687,7 +3891,7 @@ fn a_bookmark_made_in_the_portal_lands_in_the_state_file_and_is_never_the_config
 /// A git repo with one commit, in `dir`.
 fn git_repo(dir: &std::path::Path) {
     fs::create_dir_all(dir).expect("repo dir");
-    let ok = Command::new("git")
+    let ok = spawn("git")
         .arg("-C")
         .arg(dir)
         .args(["init", "-q", "-b", "main"])
@@ -3860,17 +4064,13 @@ fn a_bookmark_stays_on_its_sesh_session_when_the_sessions_are_reordered() {
     let empty = dir.join("empty-path");
     fs::create_dir_all(&empty).expect("empty PATH dir");
     let run = |args: &[&str]| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tde"));
+        let mut cmd = bin();
         cmd.arg("--config")
             .arg(&cfg)
             .args(args)
             .env("TDE_STATE_DIR", &state)
             .env("PATH", &empty)
-            .env_remove("TDE_CONFIG")
-            .env_remove("TMUX_TMPDIR");
-        for v in MUX_VARS {
-            cmd.env_remove(v);
-        }
+            .env_remove("TDE_CONFIG");
         cmd.output().expect("run tde")
     };
     let session = |name: &str| format!("[[session]]\nname = \"{name}\"\npath = \"{notes}\"\n");
@@ -4107,7 +4307,7 @@ fn week_start_in_the_config_is_checked() {
 
 /// `git -C <box>/<dir> args`, its trimmed standard output.
 fn git_read(b: &GitBox, dir: &str, args: &[&str]) -> String {
-    let mut cmd = Command::new("git");
+    let mut cmd = spawn("git");
     cmd.arg("-C").arg(b.path(dir)).args(args);
     b.env(&mut cmd);
     let o = cmd.output().expect("run git");
@@ -4169,7 +4369,7 @@ fn worktree_new_branches_every_repo_from_the_fetched_origin_default() {
             "never the local master"
         );
         // No upstream: a push must not go to master.
-        let mut cmd = Command::new("git");
+        let mut cmd = spawn("git");
         cmd.arg("-C")
             .arg(b.path(&wt))
             .args(["rev-parse", "--abbrev-ref", "@{upstream}"]);
@@ -4354,7 +4554,7 @@ fn worktree_new_asks_origin_for_its_default_branch() {
 
 #[test]
 fn worktree_new_tracks_the_branch_in_a_git_spice_repo() {
-    let have = Command::new("git-spice")
+    let have = spawn("git-spice")
         .arg("--version")
         .output()
         .is_ok_and(|o| o.status.success());
@@ -4366,7 +4566,7 @@ fn worktree_new_tracks_the_branch_in_a_git_spice_repo() {
         return;
     };
     b.git("api", &["stash", "-q"]);
-    let mut init = Command::new("git-spice");
+    let mut init = spawn("git-spice");
     init.arg("-C").arg(b.path("api")).args([
         "repo",
         "init",
@@ -4396,7 +4596,7 @@ fn worktree_new_tracks_the_branch_in_a_git_spice_repo() {
     let rows = b.ls_json();
     assert_eq!(rows[0]["steps"][0]["name"], "git-spice", "{}", rows[0]);
     assert_eq!(rows[0]["steps"][0]["state"], "done", "{}", rows[0]);
-    let mut log = Command::new("git-spice");
+    let mut log = spawn("git-spice");
     log.arg("-C")
         .arg(b.path("home/worktrees/big-change/api"))
         .args(["log", "short", "--no-prompt"]);
@@ -4434,11 +4634,11 @@ fn shell_init_makes_tde_cd_change_directory() {
     let posix = r#"eval "$(command tde shell init SHELL)"; tde cd big-change web && pwd; tde cd nope || echo failed; pwd"#;
     let fish = r#"command tde shell init fish | source; tde cd big-change web; and pwd; tde cd nope; or echo failed; pwd"#;
     for (shell, script) in [("bash", posix), ("zsh", posix), ("fish", fish)] {
-        if Command::new(shell).arg("-c").arg("true").output().is_err() {
+        if spawn(shell).arg("-c").arg("true").output().is_err() {
             eprintln!("skipping {shell}: not installed");
             continue;
         }
-        let mut cmd = Command::new(shell);
+        let mut cmd = spawn(shell);
         // No rc files: the function comes from the script alone.
         match shell {
             "bash" => cmd.args(["--norc", "--noprofile"]),
@@ -4451,9 +4651,6 @@ fn shell_init_makes_tde_cd_change_directory() {
             .env("PATH", &path)
             .env("TDE_CONFIG", b.path("config.yaml"))
             .env("TDE_STATE_DIR", b.path("state"));
-        for v in MUX_VARS {
-            cmd.env_remove(v);
-        }
         b.env(&mut cmd);
         let o = cmd.output().expect("run shell");
         let lines: Vec<String> = stdout(&o).lines().map(str::to_owned).collect();
@@ -4509,7 +4706,7 @@ fn new_story_makes_the_worktrees_then_the_session() {
 /// `$TMUX`, which names the private socket.
 #[test]
 fn new_story_starts_a_session_on_a_private_tmux() {
-    let have_tmux = Command::new("tmux")
+    let have_tmux = spawn("tmux")
         .arg("-V")
         .output()
         .is_ok_and(|o| o.status.success());
@@ -4527,7 +4724,7 @@ fn new_story_starts_a_session_on_a_private_tmux() {
     let sock = std::env::temp_dir().join(format!("tde-new-{}", std::process::id()));
     let sock_s = sock.to_str().expect("utf-8").to_owned();
     let tmux = |args: &[&str]| {
-        let mut cmd = Command::new("tmux");
+        let mut cmd = spawn("tmux");
         cmd.arg("-S")
             .arg(&sock_s)
             .arg("-f")
@@ -4535,9 +4732,6 @@ fn new_story_starts_a_session_on_a_private_tmux() {
             .args(args)
             // A plain shell, not the user's: no rc file runs in the private server.
             .env("SHELL", "/bin/sh");
-        for v in MUX_VARS {
-            cmd.env_remove(v);
-        }
         cmd.output().expect("run tmux")
     };
     fs::write(b.path("config.yaml"), "default_mux: none\n").expect("write");
@@ -6203,7 +6397,7 @@ fn status_line_drops_segments_as_the_width_shrinks() {
 #[test]
 fn status_never_sets_the_multiplexer_status_line() {
     use std::os::unix::fs::PermissionsExt as _;
-    let Some(real_git) = Command::new("sh")
+    let Some(real_git) = spawn("sh")
         .args(["-c", "command -v git"])
         .output()
         .ok()
