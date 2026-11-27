@@ -68,9 +68,10 @@ fn host_project_groups_projects_under_hosts_local_first() {
             ItemId::project("git@example.com:team/api.git").expect("id")
         );
     }
-    // host-a also has dotfiles and notes: attention, then name; the quiet one last.
+    // host-a also has dotfiles, notes and reviews (a second session on the notes
+    // directory): attention, then name; the quiet ones last.
     let a = section(&v.sections, "host-a");
-    assert_eq!(names(&a.rows), ["api", "dotfiles", "notes"]);
+    assert_eq!(names(&a.rows), ["api", "dotfiles", "notes", "reviews"]);
     assert_eq!(a.attention, Attention::DoneUnseen);
     // The work item "api v2 routes" is blocked but lives with host-a's project; it
     // does not make host-a's api row need you.
@@ -150,7 +151,12 @@ fn work_item_session_puts_untracked_sessions_last() {
 #[test]
 fn repo_worktree_lists_each_checkout_under_its_repo() {
     let v = apply("repo-worktree", &personal());
-    assert_eq!(labels(&v.sections), ["api", "dotfiles"]);
+    // notes and reviews are two sessions on one directory: a section each, with the
+    // same checkout.
+    assert_eq!(labels(&v.sections), ["api", "dotfiles", "notes", "reviews"]);
+    for name in ["notes", "reviews"] {
+        assert_eq!(section(&v.sections, name).rows.len(), 1, "{name}");
+    }
     let api = section(&v.sections, "api");
     assert_eq!(api.rows.len(), 4, "one worktree per host");
     assert!(api.rows.iter().all(|r| r.kind == EntityKind::Worktree));

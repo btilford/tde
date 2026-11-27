@@ -42,9 +42,10 @@ pub struct ProjectsConfig {
     /// The sesh config to read. Default: `sesh/sesh.toml` in the XDG config directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sesh_path: Option<String>,
-    /// Named directories, added to what the scan finds. An entry here wins over the
-    /// same directory from sesh or the scan. `tde import sesh` prints entries to
-    /// paste here.
+    /// Named directories, added to what the scan finds. An entry here wins over a
+    /// sesh session with the same name and directory, and names a directory the
+    /// scan finds. A sesh session with another name on the same directory is a
+    /// project of its own. `tde import sesh` prints entries to paste here.
     pub entries: Vec<ProjectEntry>,
 }
 

@@ -132,6 +132,17 @@ impl Adapter for Fake {
     }
 }
 
+/// Startup commands for the sample projects, by `(session name, directory)`: the
+/// second session on the notes directory runs its own command, as a sesh session
+/// would. `--fake` hands these to its recording multiplexer.
+pub fn sample_startups() -> crate::mux::Startups {
+    [(
+        ("reviews".to_owned(), "/path/to/src/notes".to_owned()),
+        "gh dash".to_owned(),
+    )]
+    .into()
+}
+
 /// Open history for the mockup, as `(item, visits, last visit)`: what a frecency
 /// store would hold after a few days of use. The portal has no store yet (a later
 /// story persists it), so demos and tests seed an in-memory one from this.
@@ -731,6 +742,38 @@ fn mockup(b: &mut Builder) {
     );
     b.session("host-a", "tmux", "dotfiles", &wt_dot, State::Idle);
     let notes = b.local_project("host-a", "notes", "/path/to/src/notes", &src_a);
+    b.worktree(
+        "host-a",
+        "notes",
+        "/path/to/src/notes",
+        "main",
+        (0, 0),
+        &notes,
+    );
+    // A second sesh session on the same directory: a project of its own, keyed by
+    // the directory and its name, whose worktree is the same directory (see
+    // `projects`). Its startup command is in [`sample_startups`].
+    let reviews = b.local_project("host-a", "reviews", "/path/to/src/notes#reviews", &src_a);
+    b.push(
+        Item::new(
+            ItemId::on_host(
+                EntityKind::Worktree,
+                &HostId::new("host-a"),
+                "/path/to/src/notes#reviews",
+            ),
+            "reviews",
+            HostId::new("host-a"),
+            Profile::Personal,
+            Detail::Worktree {
+                path: "/path/to/src/notes".to_owned(),
+                branch: Some("main".to_owned()),
+                ahead: 0,
+                behind: 0,
+                changed: 0,
+            },
+        )
+        .child_of(&reviews),
+    );
 
     b.work_item(
         "vault",

@@ -3782,6 +3782,64 @@ fn snapshot_finds_repos_under_roots_and_directories_from_zoxide_and_sesh() {
 }
 
 #[test]
+fn snapshot_shows_every_sesh_session_on_a_shared_directory_under_its_own_name() {
+    let dir = scratch("projects-shared-path");
+    fs::create_dir_all(dir.join("notes")).expect("notes");
+    let notes = dir.join("notes").display().to_string();
+    fs::write(
+        dir.join("sesh.toml"),
+        format!(
+            "[[session]]\nname = \"notes\"\npath = \"{notes}\"\n\
+             [[session]]\nname = \"reviews\"\npath = \"{notes}\"\nstartup_command = \"ls\"\n"
+        ),
+    )
+    .expect("sesh");
+    let cfg = dir.join("config.yaml");
+    fs::write(
+        &cfg,
+        format!(
+            "projects:\n  zoxide: false\n  sesh_path: \"{}\"\n  entries:\n    - name: journal\n      path: \"{notes}\"\n",
+            dir.join("sesh.toml").display()
+        ),
+    )
+    .expect("config");
+    let o = bin()
+        .env("TDE_CONFIG", &cfg)
+        .env("TDE_STATE_DIR", dir.join("state"))
+        .args(["snapshot"])
+        .output()
+        .expect("run tde");
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    let projects: Vec<&str> = out.lines().filter(|l| l.starts_with("project ")).collect();
+    assert_eq!(projects.len(), 3, "{out}");
+    // The config entry keeps the directory's id; each sesh name is its own project.
+    // Ids are matched as whole tokens, so the bare directory id does not also match
+    // `<dir>#notes`.
+    let host = projects
+        .iter()
+        .find_map(|l| {
+            l.split_whitespace()
+                .find_map(|t| t.strip_prefix("project:"))
+                .and_then(|t| t.split_once(':'))
+                .map(|(h, _)| h.to_owned())
+        })
+        .expect("a local project id");
+    for (name, id) in [
+        ("journal", format!("project:{host}:{notes}")),
+        ("notes", format!("project:{host}:{notes}#notes")),
+        ("reviews", format!("project:{host}:{notes}#reviews")),
+    ] {
+        assert!(
+            projects
+                .iter()
+                .any(|l| l.contains(&format!(" {name} ")) && l.split_whitespace().any(|t| t == id)),
+            "{name} ({id}) missing:\n{out}"
+        );
+    }
+}
+
+#[test]
 fn a_bad_roots_entry_or_depth_is_refused_with_the_field_named() {
     let dir = scratch("projects-bad-config");
     let cfg = dir.join("config.yaml");

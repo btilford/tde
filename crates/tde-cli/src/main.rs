@@ -23,7 +23,7 @@ mod ticket;
 mod worktree;
 mod worktree_new;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use project::{PersistedFrecency, PreviewSource};
-use tde_adapters::fake::{FAKE_NOW, mockup_visits};
+use tde_adapters::fake::{FAKE_NOW, mockup_visits, sample_startups};
 use tde_adapters::mux::{self, Env, MuxBridge};
 use tde_adapters::{Adapter, AdapterError, Fake, LocalHost, SystemRunner};
 use tde_core::config::resolve_config_path;
@@ -695,7 +695,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
             FAKE_NOW,
             PersistedFrecency::in_memory(MemoryFrecency::from_visits(mockup_visits())),
             HashSet::new(),
-            HashMap::new(),
+            sample_startups(),
             None,
         )
     } else {

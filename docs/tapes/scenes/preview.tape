@@ -33,3 +33,11 @@ Shot portal-preview-pane
 @scene preview-hidden sizes=120,80
 Type ""
 Shot portal-preview-hidden
+
+# Two sesh sessions on one directory (story tde-sesh-shared-path): notes and reviews
+# are two projects, and the preview of reviews shows the directory it shares with
+# notes. reviews is the last project, after notes.
+@scene preview-shared-path sizes=120,80 args=--mode projects
+Escape
+Type "G"
+Shot portal-preview-shared-path

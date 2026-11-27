@@ -1,7 +1,8 @@
 # Projects
 
 Projects and directories appear in the portal without new setup. Four sources feed one
-set, and one directory is one project however many sources name it.
+set, and one directory is one project however many sources find it. The exception is a
+directory you give more than one name, below.
 
 | Source | What it gives | Config |
 | --- | --- | --- |
@@ -12,6 +13,31 @@ set, and one directory is one project however many sources name it.
 
 A directory takes its name from the first source in that order. Later sources only add
 what it lacks, and zoxide adds its score.
+
+### One directory, several names
+
+sesh starts one session per `[[session]]`, so two sessions may share a directory and
+differ in name and `startup_command`: `notes` (a shell) and `reviews` (`gh dash`), say.
+tde does the same. Every name the config's `entries` or sesh give a directory is a
+project of its own in the portal, and choosing it starts (or switches to) the session of
+that name, with that entry's command.
+
+- The **first** name keeps the directory's ids, the ones it has when it is named once
+  (`project:example.com/team/api`, or `project:<host>:<path>`), so bookmarks and history
+  on it still hold. It also takes the scan's root and zoxide's score.
+- Each **further** name is `project:<host>:<path>#<name>`, on that host only.
+- The same name and directory twice (a config entry and the sesh session it was
+  imported from) is one project, and the config entry wins: its command, not sesh's.
+- A config entry and a sesh session with **different** names on one directory both
+  show. The config entry is first, so it keeps the directory's ids.
+
+**The order of the names decides which one owns the directory's ids.** "First" means
+the order of `entries`, then the order of the `[[session]]` blocks in `sesh.toml`. Swap
+two sessions on one directory, or add a config entry for a directory sesh already
+names, and the ids move to the other name. Bookmarks match their target by id first,
+and frecency and zoxide's score are kept by id, so all three then follow the ids to the
+name that is now first. To avoid it, keep the order of names on a shared directory
+stable. If you do reorder them, bookmark the rows again.
 
 ```yaml
 projects:
@@ -54,7 +80,8 @@ tde reads `sesh.toml` in place (`$XDG_CONFIG_HOME/sesh/sesh.toml` unless `sesh_p
 otherwise) and **never writes it**: it usually lives in dotfiles behind a symbolic link.
 From each `[[session]]` it takes `name`, `path` and `startup_command`; a session without a
 `startup_command` gets `[default_session]`'s. A session's name is the project's name, so
-the session sesh would start and the one tde starts are the same. Everything else in the
+the session sesh would start and the one tde starts are the same, also when two sessions
+share a path (see above). Everything else in the
 file, `import` included, is ignored.
 
 `tde import sesh [--path PATH]` prints the sessions as `projects.entries` YAML for you to
