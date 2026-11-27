@@ -34,10 +34,16 @@ that name, with that entry's command.
 **The order of the names decides which one owns the directory's ids.** "First" means
 the order of `entries`, then the order of the `[[session]]` blocks in `sesh.toml`. Swap
 two sessions on one directory, or add a config entry for a directory sesh already
-names, and the ids move to the other name. Bookmarks match their target by id first,
-and frecency and zoxide's score are kept by id, so all three then follow the ids to the
-name that is now first. To avoid it, keep the order of names on a shared directory
-stable. If you do reorder them, bookmark the rows again.
+names, and the ids move to the other name.
+
+- **Bookmarks follow their name.** A bookmark keeps the name it was made on, so when its
+  id now belongs to another name, it goes to the name it was made on, in the same
+  directory. The bookmark made in the portal stores the new id the next time the portal
+  writes it; one in the config keeps its id and finds the name each time. A bookmark
+  whose name is no longer on that directory keeps the id.
+- **Frecency and zoxide's score follow the ids.** Visits are kept by id alone, with no
+  name to check, so after a reorder the visit history counts for the name that is now
+  first. To avoid it, keep the order of names on a shared directory stable.
 
 ```yaml
 projects:

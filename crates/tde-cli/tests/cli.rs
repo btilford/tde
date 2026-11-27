@@ -3840,6 +3840,68 @@ fn snapshot_shows_every_sesh_session_on_a_shared_directory_under_its_own_name() 
 }
 
 #[test]
+fn a_bookmark_stays_on_its_sesh_session_when_the_sessions_are_reordered() {
+    let dir = scratch("projects-shared-path-mark");
+    fs::create_dir_all(dir.join("notes")).expect("notes");
+    let notes = dir.join("notes").display().to_string();
+    let sesh = dir.join("sesh.toml");
+    let cfg = dir.join("config.yaml");
+    let state = dir.join("state");
+    fs::write(
+        &cfg,
+        format!(
+            "projects:\n  zoxide: false\n  sesh_path: \"{}\"\n",
+            sesh.display()
+        ),
+    )
+    .expect("config");
+    // No multiplexer on PATH either: a jump that finds its row would otherwise start
+    // that session on whatever tmux server the test runs beside.
+    let empty = dir.join("empty-path");
+    fs::create_dir_all(&empty).expect("empty PATH dir");
+    let run = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tde"));
+        cmd.arg("--config")
+            .arg(&cfg)
+            .args(args)
+            .env("TDE_STATE_DIR", &state)
+            .env("PATH", &empty)
+            .env_remove("TDE_CONFIG")
+            .env_remove("TMUX_TMPDIR");
+        for v in MUX_VARS {
+            cmd.env_remove(v);
+        }
+        cmd.output().expect("run tde")
+    };
+    let session = |name: &str| format!("[[session]]\nname = \"{name}\"\npath = \"{notes}\"\n");
+    // Made while `notes` came first and so held the directory's id.
+    fs::write(&sesh, session("notes") + &session("reviews")).expect("sesh");
+    let o = run(&["snapshot"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    let plain = out
+        .split_whitespace()
+        .find(|t| t.starts_with("project:") && t.ends_with(&notes))
+        .expect("the directory's id")
+        .to_owned();
+    fs::create_dir_all(&state).expect("state dir");
+    fs::write(
+        state.join("bookmarks.yaml"),
+        format!("bookmarks:\n- {{name: notes, target: \"{plain}\", key: n}}\n"),
+    )
+    .expect("write");
+    // The sessions swap: `reviews` now holds that id. With no multiplexer the jump
+    // fails, naming the session it would have switched to.
+    fs::write(&sesh, session("reviews") + &session("notes")).expect("sesh");
+    let o = run(&["jump", "n"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("switch to notes"), "{}", stderr(&o));
+    // The state file is not rewritten by a jump.
+    let file = fs::read_to_string(state.join("bookmarks.yaml")).expect("state file");
+    assert!(file.contains(&format!("\"{plain}\"")), "{file}");
+}
+
+#[test]
 fn a_bad_roots_entry_or_depth_is_refused_with_the_field_named() {
     let dir = scratch("projects-bad-config");
     let cfg = dir.join("config.yaml");

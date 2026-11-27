@@ -149,9 +149,11 @@ pub fn validate(defs: &[BookmarkDef]) -> Result<(), String> {
 pub struct Marks {
     config: Vec<BookmarkDef>,
     state: Vec<StateMark>,
-    /// A stored target to the id it has now, where the id changed (a tmux session
-    /// id restarts with the server) and the name found it again. Set by `resolve`.
-    resolved: BTreeMap<String, String>,
+    /// A bookmark's stored target and name to the id it has now, where the id
+    /// changed (a tmux session id restarts with the server) or now belongs to
+    /// another name, and the name found it again. Set by `resolve`. Keyed by the
+    /// name too, since two bookmarks may hold one stored id once names re-key.
+    resolved: BTreeMap<(String, String), String>,
 }
 
 impl Marks {
@@ -269,31 +271,56 @@ impl Marks {
 
     /// The bookmark pointing at `target`.
     pub fn for_target(&self, target: &str) -> Option<Mark> {
-        self.all().into_iter().find(|m| self.is(&m.target, target))
+        self.all()
+            .into_iter()
+            .find(|m| self.is(&m.target, &m.name, target))
     }
 
-    /// Whether the stored target `stored` is the item `id`, directly or through
-    /// [`Marks::resolve`].
-    fn is(&self, stored: &str, id: &str) -> bool {
-        stored == id || self.resolved.get(stored).is_some_and(|r| r == id)
+    /// Whether the bookmark `name` on the stored target `stored` is the item `id`,
+    /// directly or through [`Marks::resolve`].
+    fn is(&self, stored: &str, name: &str, id: &str) -> bool {
+        target_of(&self.resolved, stored, name) == id
     }
 
     /// Match each bookmark to an item of `items`: by id, else by the same name and
     /// kind (a session that came back with a new id). A bookmark whose target is in
     /// neither form has nothing to point at yet and is left alone.
+    ///
+    /// A directory with several names gives its first name the plain ids and each
+    /// further one `…#<name>`, so reordering the names moves the ids. When the
+    /// target id is there but its item has another name, a bookmark goes to the item
+    /// of its own name in the same place, when there is one, and keeps the id when
+    /// there is not. Only the mapping changes: the stored target is rewritten the
+    /// next time the portal writes that bookmark, and never in the config.
     pub fn resolve(&mut self, items: &[Item]) {
         self.resolved.clear();
         let mut found = Vec::new();
         for m in self.all() {
-            if items.iter().any(|i| i.id.as_str() == m.target) {
+            let kind = m.target.split(':').next().unwrap_or_default();
+            let named = |i: &&Item| i.kind().name() == kind && i.name == m.name;
+            if let Some(at) = items.iter().find(|i| i.id.as_str() == m.target) {
+                if at.name == m.name {
+                    continue;
+                }
+                let place = places(at, items);
+                if let Some(i) = items
+                    .iter()
+                    .filter(named)
+                    .find(|i| places(i, items).iter().any(|p| place.contains(p)))
+                {
+                    found.push(((m.target.clone(), m.name.clone()), i.id.to_string()));
+                }
                 continue;
             }
-            let kind = m.target.split(':').next().unwrap_or_default();
+            // Gone: the same name, in the same place first.
+            let place = base(&m.target, &m.name);
             if let Some(i) = items
                 .iter()
-                .find(|i| i.kind().name() == kind && i.name == m.name)
+                .filter(named)
+                .find(|i| places(i, items).contains(&place))
+                .or_else(|| items.iter().find(named))
             {
-                found.push((m.target, i.id.to_string()));
+                found.push(((m.target.clone(), m.name.clone()), i.id.to_string()));
             }
         }
         self.resolved.extend(found);
@@ -307,10 +334,7 @@ impl Marks {
         self.all()
             .into_iter()
             .filter_map(|m| {
-                let target = self
-                    .resolved
-                    .get(&m.target)
-                    .map_or(m.target.as_str(), String::as_str);
+                let target = target_of(&self.resolved, &m.target, &m.name).to_owned();
                 let to = items.iter().find(|i| i.id.as_str() == target)?;
                 let key = m
                     .key
@@ -380,7 +404,11 @@ impl Marks {
             return Err(MarkError::NotLetter(c));
         }
         // A target bookmarked in config is read-only: decide before anything moves.
-        if let Some(d) = self.config.iter().find(|d| self.is(&d.target, target)) {
+        if let Some(d) = self
+            .config
+            .iter()
+            .find(|d| self.is(&d.target, &d.name, target))
+        {
             return match (letter, d.key) {
                 (None, Some(key)) => Ok(Assigned { key, moved: None }),
                 (Some(c), Some(key)) if c == key => Ok(Assigned { key, moved: None }),
@@ -390,7 +418,7 @@ impl Marks {
         let mut moved = None;
         if let Some(c) = letter
             && let Some(h) = self.holder(c)
-            && !self.is(&h.target, target)
+            && !self.is(&h.target, &h.name, target)
         {
             if h.from_config {
                 return Err(MarkError::InConfig(c));
@@ -402,7 +430,11 @@ impl Marks {
                 moved = Some((m.name.clone(), new));
             }
         }
-        if let Some(i) = self.state.iter().position(|m| self.is(&m.target, target)) {
+        if let Some(i) = self
+            .state
+            .iter()
+            .position(|m| self.is(&m.target, &m.name, target))
+        {
             let key = match (letter, self.state[i].key) {
                 (Some(c), _) => c,
                 (None, Some(k)) => k,
@@ -431,9 +463,9 @@ impl Marks {
     /// stay (the config is read-only to tde).
     pub fn remove(&mut self, target: &str) -> bool {
         let before = self.state.len();
-        let resolved = self.resolved.clone();
+        let resolved = &self.resolved;
         self.state
-            .retain(|m| m.target != target && resolved.get(&m.target).is_none_or(|r| r != target));
+            .retain(|m| target_of(resolved, &m.target, &m.name) != target);
         self.state.len() != before
     }
 
@@ -505,6 +537,40 @@ impl Marks {
             Change::Remove { target } => Ok(Applied::Removed(self.remove(target))),
         }
     }
+}
+
+/// The id the bookmark `name` on `stored` points at now: what [`Marks::resolve`]
+/// mapped it to, else `stored`.
+fn target_of<'a>(
+    resolved: &'a BTreeMap<(String, String), String>,
+    stored: &'a str,
+    name: &str,
+) -> &'a str {
+    resolved
+        .get(&(stored.to_owned(), name.to_owned()))
+        .map_or(stored, String::as_str)
+}
+
+/// The id `id` of an item named `name` without the `#<name>` a further name of a
+/// directory carries: the id the directory's first name has, or `id` itself.
+fn base<'a>(id: &'a str, name: &str) -> &'a str {
+    id.strip_suffix(name)
+        .and_then(|rest| rest.strip_suffix('#'))
+        .unwrap_or(id)
+}
+
+/// Where `item` is, as the ids that name its directory: its own id without a
+/// `#<name>`, and those of its worktrees (a project with a git remote has an id of
+/// its own, but its worktree is on the path).
+fn places<'a>(item: &'a Item, items: &'a [Item]) -> Vec<&'a str> {
+    std::iter::once(base(item.id.as_str(), &item.name))
+        .chain(
+            items
+                .iter()
+                .filter(|w| w.kind() == EntityKind::Worktree && w.parents.contains(&item.id))
+                .map(|w| base(w.id.as_str(), &w.name)),
+        )
+        .collect()
 }
 
 /// A change to the bookmarks made in the portal.
@@ -945,6 +1011,181 @@ mod tests {
         assert!(m.items(&now, &HostId::new("host-a")).is_empty());
         assert_eq!(m.holder('g').expect("ok").name, "gone");
         assert_ne!(m.free_letter("gone"), Some('g'));
+    }
+
+    const NOTES: &str = "/path/to/src/notes";
+
+    /// A name of the directory `NOTES`: its project (`id`) and that project's
+    /// worktree (`at`, the path with any `#<name>`), as the projects source makes.
+    fn named(id: &str, at: &str, name: &str) -> [Item; 2] {
+        let project = Item::new(
+            ItemId::new(id),
+            name,
+            HostId::new("host-a"),
+            crate::Profile::Personal,
+            Detail::Project { remote: None },
+        );
+        let worktree = Item::new(
+            ItemId::new(format!("worktree:host-a:{at}")),
+            name,
+            HostId::new("host-a"),
+            crate::Profile::Personal,
+            Detail::Worktree {
+                path: NOTES.into(),
+                branch: None,
+                ahead: 0,
+                behind: 0,
+                changed: 0,
+            },
+        )
+        .child_of(&ItemId::new(id));
+        [project, worktree]
+    }
+
+    /// `first` holds the directory's plain ids and `second` the `#<name>` ones.
+    fn two_names(first: &str, second: &str) -> Vec<Item> {
+        let plain = format!("project:host-a:{NOTES}");
+        let further = format!("{NOTES}#{second}");
+        let mut items = named(&plain, NOTES, first).to_vec();
+        items.extend(named(
+            &format!("project:host-a:{further}"),
+            &further,
+            second,
+        ));
+        items
+    }
+
+    fn portal(name: &str, target: &str, key: char) -> StateMark {
+        StateMark {
+            name: name.into(),
+            target: target.into(),
+            key: Some(key),
+            auto: false,
+        }
+    }
+
+    fn linked(m: &Marks, items: &[Item]) -> Vec<(String, String)> {
+        m.items(items, &HostId::new("host-a"))
+            .into_iter()
+            .map(|b| (b.name, b.links[0].to.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_bookmark_stays_on_its_name_when_the_names_of_a_directory_swap() {
+        let plain = format!("project:host-a:{NOTES}");
+        let wt = format!("worktree:host-a:{NOTES}");
+        // Made while `notes` held the plain ids: one in the portal, one in config.
+        let (mut m, _) = Marks::new(
+            &[def("notes", &wt, Some('W'))],
+            vec![portal("notes", &plain, 'n')],
+        );
+        // sesh's two sessions swapped, so `reviews` now holds the plain ids.
+        let now = two_names("reviews", "notes");
+        m.resolve(&now);
+        let moved = format!("{plain}#notes");
+        assert_eq!(
+            linked(&m, &now),
+            vec![
+                ("notes".to_owned(), format!("{wt}#notes")),
+                ("notes".to_owned(), moved.clone()),
+            ]
+        );
+        assert_eq!(m.for_target(&moved).expect("on notes").key, Some('n'));
+        assert!(m.for_target(&plain).is_none(), "reviews is not bookmarked");
+        // The config is never written: the config mark still stores its old id.
+        assert_eq!(m.config[0].target, wt);
+        // The file follows when the portal writes that bookmark again.
+        m.assign(&moved, "notes", None).expect("ok");
+        assert_eq!(m.state[0].target, moved);
+    }
+
+    #[test]
+    fn the_same_name_on_the_plain_ids_is_unchanged() {
+        let plain = format!("project:host-a:{NOTES}");
+        let (mut m, _) = Marks::new(&[], vec![portal("notes", &plain, 'n')]);
+        let now = two_names("notes", "reviews");
+        m.resolve(&now);
+        assert!(m.resolved.is_empty());
+        assert_eq!(linked(&m, &now), vec![("notes".to_owned(), plain.clone())]);
+        assert_eq!(m.for_target(&plain).expect("ok").key, Some('n'));
+    }
+
+    #[test]
+    fn a_saved_name_on_no_item_in_that_place_leaves_the_id() {
+        let plain = format!("project:host-a:{NOTES}");
+        // The bookmark was renamed, and `docs` is a project elsewhere.
+        let mut items = two_names("notes", "reviews");
+        items.extend(named(
+            "project:host-a:/path/to/src/docs",
+            "/path/to/src/docs",
+            "docs",
+        ));
+        let (mut m, _) = Marks::new(&[], vec![portal("docs", &plain, 'd')]);
+        m.resolve(&items);
+        assert_eq!(linked(&m, &items), vec![("docs".to_owned(), plain)]);
+    }
+
+    #[test]
+    fn a_project_with_a_remote_is_found_by_its_worktree() {
+        // The first name has the remote's id, the further one the directory's.
+        let remote = "project:example.com/team/notes";
+        let further = format!("{NOTES}#notes");
+        let mut now = named(remote, NOTES, "reviews").to_vec();
+        now.extend(named(
+            &format!("project:host-a:{further}"),
+            &further,
+            "notes",
+        ));
+        let (mut m, _) = Marks::new(&[], vec![portal("notes", remote, 'n')]);
+        m.resolve(&now);
+        assert_eq!(
+            linked(&m, &now),
+            vec![("notes".to_owned(), format!("project:host-a:{further}"))]
+        );
+    }
+
+    #[test]
+    fn two_bookmarks_on_one_stored_id_resolve_each_by_name() {
+        let plain = format!("project:host-a:{NOTES}");
+        // `notes` was made before the swap and `reviews` after: both store `plain`.
+        let (mut m, _) = Marks::new(
+            &[],
+            vec![portal("notes", &plain, 'n'), portal("reviews", &plain, 'r')],
+        );
+        let now = two_names("reviews", "notes");
+        m.resolve(&now);
+        assert_eq!(
+            linked(&m, &now),
+            vec![
+                ("notes".to_owned(), format!("{plain}#notes")),
+                ("reviews".to_owned(), plain.clone()),
+            ]
+        );
+        assert_eq!(m.for_target(&plain).expect("ok").key, Some('r'));
+        // Taking the bookmark off reviews leaves the one on notes.
+        assert!(m.remove(&plain));
+        assert_eq!(m.all().len(), 1);
+        assert_eq!(m.all()[0].name, "notes");
+    }
+
+    #[test]
+    fn a_gone_further_name_is_found_again_in_its_own_place_first() {
+        let plain = format!("project:host-a:{NOTES}");
+        // A `reviews` elsewhere is listed first, but the bookmark's own directory wins.
+        let mut now = named(
+            "project:host-a:/path/to/src/other",
+            "/path/to/src/other",
+            "reviews",
+        )
+        .to_vec();
+        now.extend(two_names("reviews", "notes"));
+        let (mut m, _) = Marks::new(
+            &[],
+            vec![portal("reviews", &format!("{plain}#reviews"), 'r')],
+        );
+        m.resolve(&now);
+        assert_eq!(linked(&m, &now), vec![("reviews".to_owned(), plain)]);
     }
 
     #[test]
