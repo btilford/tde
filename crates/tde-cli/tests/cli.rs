@@ -963,6 +963,58 @@ fn keys_check_follows_current_file_paths_and_lists_what_it_cannot() {
     );
 }
 
+/// Review 2 of !48: `--tmux tmux.conf`, a bare name run from its own directory,
+/// once made `#{d:current_file}` the root directory. A single-quoted `~` under
+/// `-F` stays as written, and no path is shown with `./` in it.
+#[test]
+fn keys_check_resolves_current_file_for_a_bare_rc_name() {
+    let dir = scratch("keys-check-bare-rc");
+    fs::write(
+        dir.join("tmux.conf"),
+        "# fixture, not anyone's real config\n\
+         source-file -F '#{d:current_file}/picker.conf'\n\
+         source-file -F -q '~/home.conf'\n",
+    )
+    .expect("write");
+    fs::write(
+        dir.join("picker.conf"),
+        "bind-key S display-popup -E 'my-session-picker'\nunbind \"'\"\n",
+    )
+    .expect("write");
+    // Under HOME: found only if the single-quoted `~` were expanded.
+    fs::write(dir.join("home.conf"), "bind -n C-k select-pane -U\n").expect("write");
+    fs::write(
+        dir.join("config.yaml"),
+        "keys:\n  normal:\n    C-k: tde:actions\n",
+    )
+    .expect("config");
+    let mut cmd = bin();
+    cmd.current_dir(&dir)
+        .args([
+            "--config",
+            "config.yaml",
+            "keys",
+            "--check",
+            "--tmux",
+            "tmux.conf",
+        ])
+        .env_remove("TDE_CONFIG")
+        .env("HOME", &dir);
+    let o = cmd.output().expect("run tde");
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}{}", stderr(&o));
+    let s = out
+        .lines()
+        .find(|l| l.contains("prefix S "))
+        .unwrap_or_else(|| panic!("no S line: {out}{}", stderr(&o)));
+    assert!(
+        s.contains("my-session-picker") && s.contains("picker.conf:1)") && !s.contains("./"),
+        "{s}"
+    );
+    assert!(!out.contains("tde:actions"), "{out}");
+    assert!(out.contains("1 collision\n"), "{out}");
+}
+
 /// A file that sources itself, or one that sources it back, is read once.
 #[test]
 fn keys_check_stops_at_a_source_file_cycle() {

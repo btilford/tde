@@ -366,7 +366,11 @@ pub fn read_tmux(path: &Path, home: Option<&Path>) -> Result<MuxBinds, String> {
         root: path.display().to_string(),
         home,
         stack: vec![std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())],
-        dirs: vec![path.parent().map(Path::to_owned).unwrap_or_default()],
+        // Absolute, so `#{d:current_file}` and relative paths never start from an
+        // empty directory (`--tmux tmux.conf`) or join it twice.
+        dirs: vec![dir_of(
+            &std::path::absolute(path).unwrap_or_else(|_| path.to_owned()),
+        )],
     };
     st.text(&text, None, Some(&mut follow))?;
     Ok(st.finish())
@@ -603,7 +607,8 @@ impl TmuxParse {
                             raw: raw.trim(),
                             quiet,
                         };
-                        self.source(&p, single && !format, &at, f)?;
+                        // Single quotes keep `~` as written, with `-F` or without.
+                        self.source(&p, single, &at, f)?;
                     }
                 }
                 // A `source-file` that another command runs (`if-shell ... "source-file
@@ -670,10 +675,7 @@ impl TmuxParse {
             // The cycle and depth checks come first: a file not followed is not read.
             let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
             if f.stack.contains(&canon) {
-                skip(
-                    &mut self.out,
-                    format!("{} is already being read", p.display()),
-                );
+                skip(&mut self.out, format!("{} is already being read", tidy(&p)));
                 continue;
             }
             if f.stack.len() > SOURCE_DEPTH {
@@ -689,20 +691,40 @@ impl TmuxParse {
                 Err(e) => {
                     return Err(format!(
                         "reading {} (source-file at {shown}:{line}): {e}",
-                        p.display()
+                        tidy(&p)
                     ));
                 }
             };
             f.stack.push(canon);
-            f.dirs
-                .push(p.parent().map(Path::to_owned).unwrap_or_default());
-            let shown = p.display().to_string();
+            f.dirs.push(dir_of(&p));
+            let shown = tidy(&p);
             let read = self.text(&text, Some(&shown), Some(&mut *f));
             f.stack.pop();
             f.dirs.pop();
             read?;
         }
         Ok(())
+    }
+}
+
+/// The directory a file is in, `.` for a bare file name.
+fn dir_of(p: &Path) -> PathBuf {
+    match p.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_owned(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// A path as `--check` shows it: without `.` parts, so never `././picker.conf`.
+fn tidy(p: &Path) -> String {
+    let t: PathBuf = p
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .collect();
+    if t.as_os_str().is_empty() {
+        ".".to_owned()
+    } else {
+        t.display().to_string()
     }
 }
 
