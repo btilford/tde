@@ -528,3 +528,30 @@ Sleep 500ms
 Type "clear"
 Enter
 Sleep 300ms
+
+## The command line (tde-command-line)
+Type "tde cmd --fake"
+Sleep 500ms
+Enter
+Sleep 1.5s
+Type ":"
+Sleep 1s
+Type "se"
+Sleep 500ms
+Tab
+Sleep 600ms
+Type "@agents:b"
+Sleep 500ms
+Tab
+Sleep 800ms
+Type `"yes"`
+Sleep 1.5s
+Enter
+Sleep 3s
+Up
+Sleep 1s
+Escape
+Sleep 500ms
+Type "clear"
+Enter
+Sleep 300ms

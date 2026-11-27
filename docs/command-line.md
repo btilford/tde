@@ -1,0 +1,191 @@
+# The command line
+
+Run any tde verb against any target from one line, from any pane (decision 22,
+P4). The same line, with the same verbs, completion and history, is the `:` of the
+portal, the `:` of the nav, and `tde cmd`.
+
+```sh
+tde cmd                                   # type a line in this terminal
+tde cmd --open                            # what `prefix :` runs: a line along the bottom
+tde cmd ':send @agents:blocked "yes"'     # run one line and print what it says
+tde cmd --fake                            # the built-in sample data and a recording multiplexer
+tde cmd --verbs                           # the verb table below, as markdown
+```
+
+![the command line sending to the blocked agents](screenshots/cmd-send-preview-120.png)
+
+## `prefix :` and `prefix M-:`
+
+`tde keys export tmux` and `tde keys export rex` bind `prefix :` to the command line,
+the same key in both for muscle memory:
+
+```
+# tde command line: prefix : opens it along the bottom (`tde cmd --open`); tmux's own prompt moves to prefix M-:.
+bind-key : run-shell -b "tde cmd --open --client '#{client_name}'"
+bind-key M-: command-prompt
+```
+
+```lua
+rex.bind("ctrl+b>:", "tde_cmd") -- tde cmd: the command line
+```
+
+In tmux, tde takes `:` from tmux's own command prompt and moves that prompt to
+`prefix M-:`. `:tmux <cmd>` runs a tmux command from tde's line instead (below).
+`tde_cmd` is your Rex action that opens a one-line split along the bottom running
+`tde cmd`; dotfiles defines it beside `tde_portal`. tde never writes either file.
+
+`tde keys --check` does not report tde's own `:`, nor tmux's prompt on `:` (the
+default, or `bind-key : command-prompt` written out), since the export moves it. It
+does report any other binding a user has on `prefix :` or `prefix M-:`.
+
+## The line
+
+`tde cmd --open` splits a one-line pane off the bottom of the window, full width, so
+it covers no pane. The pane that had focus is the line's default target (`@pane`).
+The pane grows to about ten lines while completion or short output shows, and shrinks
+back to one line after. Output longer than six lines opens in a pane of its own (in
+`$PAGER`, else `less`). `Esc` closes the line, and its pane goes with it: nothing is
+left behind, whatever `remain-on-exit` says. A second `prefix :` moves the focus to
+the line already open rather than opening another.
+
+The line opens below the status bar of a [layout](layouts.md); it does not take the
+status bar's row in its place yet.
+
+Outside tmux (Rex, a plain terminal), `tde cmd` draws the line at the bottom of its
+own terminal and leaves the terminal its size.
+
+| Key | Does |
+| --- | --- |
+| `Tab`, `S-Tab` | complete the word under the cursor; again for the next candidate |
+| `↑`, `↓` (`C-p`, `C-n`) | older and newer lines from the history |
+| `⏎` | run the line; on an empty line, close |
+| `Esc`, `C-c` | close, running nothing |
+| `C-u`, `C-w` | clear the line, the last word |
+
+## Verbs
+
+Every command is a CLI verb: `:send @agents:blocked "yes"` is
+`tde send @agents:blocked yes`, and a test checks each verb of the table against
+tde's command tree. Verbs typed where they do not belong say which verbs that line
+takes. The table is generated from the code (`tde cmd --verbs`).
+
+<!-- verbs:start -->
+| Verb | Does | Example | CLI verb | Typed in |
+| --- | --- | --- | --- | --- |
+| `:send` | send text to a target | `:send @agents:blocked "yes"` | `tde send` | portal, tde cmd |
+| `:new` | start a session | `:new notes` | `tde new` | portal, tde cmd |
+| `:kill` | kill sessions | `:kill @sessions:notes` | `tde kill` | portal, tde cmd |
+| `:rename` | rename a session | `:rename @notes journal` | `tde rename` | portal, tde cmd |
+| `:switch` | switch to a session or agent | `:switch @web` | `tde switch` | portal, tde cmd |
+| `:mode` | show one kind of row | `:mode agents` | `tde portal --mode` | portal, tde cmd |
+| `:lens` | group the nav by a lens | `:lens status` | `tde nav --lens` | nav, tde cmd |
+| `:cd` | print a feature's worktree directory | `:cd api-v2` | `tde cd` | tde cmd |
+| `:yank` | copy the targets' paths | `:yank @web` | `tde yank` | portal, tde cmd |
+| `:tmux` | run a tmux command | `:tmux display-message hello` | `tmux` | tde cmd |
+| `:keys` | show every key | `:keys` | `tde keys` | portal, nav, tde cmd |
+| `:edit` `:e` | open $EDITOR in the row's directory | `:e` | `tde portal` | portal |
+| `:bookmark` | bookmark the row on a mark | `:bookmark` | `tde bookmark` | portal |
+| `:project` | switch to a conversation's project | `:project` | `tde switch` | portal |
+| `:copy-id` | copy a conversation's id | `:copy-id` | `tde conversation show` | portal |
+| `:copy-resume` | copy a conversation's resume command | `:copy-resume` | `tde conversation resume --print` | portal |
+| `:hide` `:unhide` | hide or unhide conversations | `:hide` | `tde portal` | portal |
+| `:pin` `:unpin` | pin or unpin conversations | `:pin` | `tde portal` | portal |
+| `:tag` | tag conversations (-tag removes) | `:tag review` | `tde portal` | portal |
+| `:export` | export a conversation as markdown | `:export notes.md` | `tde portal` | portal |
+| `:filter` | filter History | `:filter agent:claude` | `tde portal --view` | portal |
+| `:group` | group History | `:group project` | `tde portal --view` | portal |
+| `:sort` | sort History | `:sort started` | `tde portal --view` | portal |
+| `:q` `:quit` `:close` | close | `:q` | `tde portal` | portal, nav, tde cmd |
+<!-- verbs:end -->
+
+The words after the verb are split on spaces, with `"…"` and `'…'` keeping spaces in
+one word. Nothing else is special: no `$`, no globs, no escapes. `:tmux` passes its
+words to `tmux` as argv, one word per argument, so `:tmux set-option -g @x "a b; c"`
+sets `@x` to `a b; c`. A command is never handed to a shell.
+
+The portal's History verbs (`:hide`, `:pin`, `:tag`, `:export`, `:filter`, `:group`,
+`:sort`), `:edit` and `:q` act on the portal itself, so the CLI verb they map to is
+`tde portal`.
+
+## Targets
+
+| Target | Names |
+| --- | --- |
+| `@pane` | the pane that had focus (`tde cmd`'s default) |
+| `@sel` | the selection, else the cursor's row (the portal's default) |
+| `@agents` | every agent |
+| `@agents:blocked` | the agents that are blocked (any state works: `@agents:done`) |
+| `@sessions`, `@sessions:<name>` | every session, the session called `<name>` |
+| `@<name>` | the session or agent called `<name>` |
+
+A line names its targets first, then its text: `:send @web @api "go on"`. With no
+target, the line acts on its surface's own: the focused pane for `tde cmd`, the
+selected rows in the portal.
+
+## Completion
+
+`Tab` completes the verb, then its arguments: a mode for `:mode`, a lens for `:lens`,
+a grouping or sort for History, and the targets of `:send`, `:kill`, `:rename`,
+`:switch` and `:yank`. Each target group shows how many it names, and each row shows
+the target's state, its agent and host, and what it is asking.
+
+Once the targets are typed, the rows are what the line acts on, under a header that
+names them, with a line that says what `⏎` does:
+
+```
+ @agents:blocked · the agents this target sends to
+ ? web              claude · host-a · Which ADR number for this?                  6m
+ ? api-refactor     claude · host-b · Allow Bash: rm -rf dist/                    2m
+ send "yes" to both? ⏎ sends to each after the send guard checks it is still blocked
+───────────────────────────────────────────────────────────────────────────────────
+:send @agents:blocked "yes"                2 targets · tab complete · ↑ history · esc cancel
+```
+
+Completion shows at most 6 rows above the line, and 3 at 60 columns and narrower.
+The input is always one row: where the keys do not all fit beside what is typed,
+whole hints are dropped, `↑ history` first, then `tab complete`. The targets count
+and `esc cancel` stay as long as there is room for them:
+
+![the command line at 50 columns](screenshots/cmd-complete-50.png)
+
+## History
+
+Each line that reads is kept, run or not, so `↑` brings a mistyped one back to fix.
+The history is one file, `cmd-history` in tde's state directory
+(`$TDE_STATE_DIR`, else `$XDG_STATE_HOME/tde`, else `~/.local/state/tde`), shared by
+the portal, the nav and `tde cmd`: a line run in one is offered by `↑` in the others.
+Each line is kept with its `:`, and the portal's and the nav's `:` show it without
+one, since their prompt opens with it. It keeps the newest 500 lines; a line typed
+twice in a row is kept once, and what another surface added meanwhile is kept. Under
+`--fake` the history is kept in memory and never saved.
+
+## The send guard
+
+`:send` types the text, then Enter, into each target in turn. Right before each send,
+every agent target is read again from the status log (never a cached snapshot), and
+it is sent to only while it is as it was when the line was typed:
+
+- one that was blocked must still be blocked on the same message, since the same
+  time: the check the portal's and the nav's cards make before an answer, from the
+  same code;
+- one that was not blocked (working, idle) must still not be blocked, so a line
+  typed to a working agent never answers a permission prompt that came up since.
+
+A target that fails the check is skipped, nothing is sent to it, and the result line
+names it and why:
+
+```
+sent to site-deploy, api-refactor · skipped web: it is asking something else now
+```
+
+![a send that skipped a target](screenshots/cmd-guard-skip-120.png)
+
+| Why | Means |
+| --- | --- |
+| `it is asking something else now` | it is blocked on another message, or on the same text asked again later |
+| `it is no longer blocked` | it went back to work, finished, or is gone |
+| `it is asking something now` | it was not blocked when the line was typed, and is now |
+| `its state cannot be read again` | the status log does not read: nothing is sent to an agent |
+
+A target that runs no agent (a shell pane) has no state to read, and is sent to as
+typed. The exit code of `tde cmd LINE` and `tde send` is 1 when any target was skipped or failed.

@@ -1,0 +1,420 @@
+use std::sync::Arc;
+
+use super::*;
+use crate::card::{Blocked, Read};
+use crate::fake_mux::RecordingMux;
+
+fn agent(name: &str, state: State, message: &str, since: i64) -> TargetRow {
+    let id = ItemId::new(format!("agent:host-a:{name}"));
+    TargetRow {
+        target: Target {
+            id: id.clone(),
+            name: name.to_owned(),
+            path: Some(format!("/path/to/{name}")),
+        },
+        session: Some(Target {
+            id: ItemId::new(format!("session:host-a:tmux/{name}")),
+            name: name.to_owned(),
+            path: None,
+        }),
+        program: Some("claude".to_owned()),
+        host: "host-a".to_owned(),
+        state: Some(state),
+        message: Some(message.to_owned()),
+        since: Some(since),
+        guard: (state == State::Blocked).then(|| Guard {
+            agent: id.clone(),
+            message: Some(message.to_owned()),
+            since: Some(since),
+        }),
+        agent_id: Some(id),
+    }
+}
+
+fn shell(name: &str) -> TargetRow {
+    let mut r = agent(name, State::Idle, "", 0);
+    r.program = None;
+    r.message = None;
+    r.agent_id = None;
+    r
+}
+
+/// A fresh read that answers from a table: agent name → what it is blocked on now.
+fn reader(now: Vec<(&'static str, Read)>) -> BlockedOn {
+    Arc::new(move |a: &ItemId| {
+        now.iter()
+            .find(|(n, _)| a.as_str().ends_with(n))
+            .map_or(Ok(None), |(_, r)| r.clone())
+    })
+}
+
+fn blocked(message: &str, since: i64) -> Read {
+    Ok(Some(Blocked {
+        message: Some(message.to_owned()),
+        since: Some(since),
+    }))
+}
+
+#[test]
+fn the_send_guard_sends_only_to_targets_still_blocked_on_the_same_ask() {
+    let rows = vec![
+        agent("api", State::Blocked, "approval: Bash", 100),
+        // Moved on: working again.
+        agent("web", State::Blocked, "clarify: Which one?", 100),
+        // Blocked on another message now.
+        agent("site", State::Blocked, "clarify: Which ADR?", 100),
+        // The same text asked again: a new ask, since a new time.
+        agent("docs", State::Blocked, "approval: Bash", 100),
+        // Runs no agent: nothing to read again, sent as typed.
+        shell("notes"),
+    ];
+    let read = reader(vec![
+        ("api", blocked("approval: Bash", 100)),
+        ("web", Ok(None)),
+        ("site", blocked("clarify: Which branch?", 150)),
+        ("docs", blocked("approval: Bash", 160)),
+    ]);
+    let mut mux = RecordingMux::default();
+    let sent = send_rows(&rows, "yes", Some(&read), &mut mux);
+    assert_eq!(mux.calls, ["send api yes", "send notes yes"]);
+    assert_eq!(sent.sent, ["api", "notes"]);
+    assert_eq!(
+        sent.skipped,
+        [
+            ("web".to_owned(), "it is no longer blocked".to_owned()),
+            (
+                "site".to_owned(),
+                "it is asking something else now".to_owned()
+            ),
+            (
+                "docs".to_owned(),
+                "it is asking something else now".to_owned()
+            ),
+        ]
+    );
+    assert!(!sent.all_sent());
+    assert_eq!(
+        sent.line(),
+        "sent to api, notes · skipped web: it is no longer blocked · skipped site: it is \
+         asking something else now · skipped docs: it is asking something else now"
+    );
+}
+
+#[test]
+fn a_target_that_was_working_and_is_blocked_at_send_is_skipped_and_named() {
+    let rows = vec![
+        // Working when the line was typed, blocked on a permission prompt now.
+        agent("web", State::Working, "editing", 100),
+        // Working then, and still not blocked: sent to.
+        agent("api", State::Working, "editing", 100),
+    ];
+    let read = reader(vec![
+        ("web", blocked("approval: Bash: rm -rf dist/", 140)),
+        ("api", Ok(None)),
+    ]);
+    let mut mux = RecordingMux::default();
+    let sent = send_rows(&rows, "yes", Some(&read), &mut mux);
+    assert_eq!(mux.calls, ["send api yes"]);
+    assert_eq!(
+        sent.line(),
+        "sent to api · skipped web: it is asking something now"
+    );
+    // A working agent whose state cannot be read again is not sent to either.
+    let sent = send_rows(&rows[..1], "yes", None, &mut mux);
+    assert_eq!(
+        sent.line(),
+        "nothing sent · skipped web: its state cannot be read again"
+    );
+}
+
+#[test]
+fn a_target_that_cannot_be_read_again_is_never_sent_to() {
+    let rows = vec![agent("api", State::Blocked, "approval: Bash", 100)];
+    let mut mux = RecordingMux::default();
+    let sent = send_rows(&rows, "yes", None, &mut mux);
+    assert!(mux.calls.is_empty());
+    assert_eq!(
+        sent.line(),
+        "nothing sent · skipped api: its state cannot be read again"
+    );
+    let read = reader(vec![("api", Err("the event log does not read".to_owned()))]);
+    let sent = send_rows(&rows, "yes", Some(&read), &mut mux);
+    assert!(mux.calls.is_empty());
+    assert_eq!(sent.skipped[0].1, "the event log does not read");
+}
+
+#[test]
+fn the_guard_reads_each_target_right_before_its_own_send() {
+    // The read of the second target happens after the first send went out.
+    let rows = vec![
+        agent("api", State::Blocked, "approval: Bash", 100),
+        agent("web", State::Blocked, "approval: Bash", 100),
+    ];
+    let order = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let o = Arc::clone(&order);
+    let read: BlockedOn = Arc::new(move |a: &ItemId| {
+        o.lock().expect("lock").push(format!("read {}", a.as_str()));
+        blocked("approval: Bash", 100)
+    });
+    struct Logged(Arc<std::sync::Mutex<Vec<String>>>, RecordingMux);
+    impl MuxActions for Logged {
+        fn switch(&mut self, t: &Target) -> Result<(), tde_core::MuxError> {
+            self.1.switch(t)
+        }
+        fn new_session(&mut self, t: &Target, n: &str) -> Result<(), tde_core::MuxError> {
+            self.1.new_session(t, n)
+        }
+        fn rename(&mut self, t: &Target, n: &str) -> Result<(), tde_core::MuxError> {
+            self.1.rename(t, n)
+        }
+        fn kill(&mut self, t: &Target) -> Result<(), tde_core::MuxError> {
+            self.1.kill(t)
+        }
+        fn send(&mut self, t: &Target, text: &str) -> Result<(), tde_core::MuxError> {
+            self.0
+                .lock()
+                .expect("lock")
+                .push(format!("send {}", t.name));
+            self.1.send(t, text)
+        }
+        fn keys(&mut self) -> Vec<tde_core::MuxKey> {
+            Vec::new()
+        }
+        fn run_key(&mut self, k: &tde_core::MuxKey) -> Result<(), tde_core::MuxError> {
+            self.1.run_key(k)
+        }
+    }
+    let mut mux = Logged(Arc::clone(&order), RecordingMux::default());
+    let sent = send_rows(&rows, "yes", Some(&read), &mut mux);
+    assert!(sent.all_sent());
+    assert_eq!(
+        *order.lock().expect("lock"),
+        [
+            "read agent:host-a:api",
+            "send api",
+            "read agent:host-a:web",
+            "send web"
+        ]
+    );
+}
+
+fn scope() -> Scope {
+    Scope {
+        rows: vec![
+            agent(
+                "api",
+                State::Blocked,
+                "approval: Bash: rm -rf dist/",
+                1000 - 120,
+            ),
+            agent(
+                "web",
+                State::Blocked,
+                "clarify: Which ADR number?",
+                1000 - 360,
+            ),
+            agent("cli", State::Working, "", 900),
+            shell("notes"),
+        ],
+        selection: Vec::new(),
+        focused: Some(shell("notes")),
+    }
+}
+
+fn ctx() -> Ctx {
+    let mut c = Ctx::new(Surface::Cmd, 1000);
+    c.scope = scope();
+    c.lenses = vec![
+        ("host".to_owned(), "by host".to_owned()),
+        ("status".to_owned(), "by status".to_owned()),
+    ];
+    c
+}
+
+#[test]
+fn targets_resolve_by_group_name_and_default() {
+    let s = scope();
+    let names = |specs: &[TargetSpec]| -> Vec<String> {
+        s.resolve(specs)
+            .expect("resolves")
+            .iter()
+            .map(|r| r.name().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        names(&[TargetSpec::Agents(Some(State::Blocked))]),
+        ["api", "web"]
+    );
+    assert_eq!(names(&[TargetSpec::Agents(None)]), ["api", "web", "cli"]);
+    assert_eq!(names(&[TargetSpec::Named("cli".into())]), ["cli"]);
+    // No spec: the focused pane, since nothing is selected.
+    assert_eq!(names(&[]), ["notes"]);
+    // Each once.
+    assert_eq!(
+        names(&[TargetSpec::Named("api".into()), TargetSpec::Agents(None)]),
+        ["api", "web", "cli"]
+    );
+    assert_eq!(
+        s.resolve(&[TargetSpec::Named("gone".into())]),
+        Err("@gone names nothing here".to_owned())
+    );
+    assert_eq!(
+        s.resolve(&[TargetSpec::Selection]),
+        Err("no target: nothing selected".to_owned())
+    );
+}
+
+#[test]
+fn completion_shows_the_targets_a_send_acts_on_and_what_enter_does() {
+    let c = complete(":send @agents:blocked \"yes\"", &ctx());
+    assert!(c.acts_on);
+    assert_eq!(
+        c.header.as_deref(),
+        Some("@agents:blocked · the agents this target sends to")
+    );
+    assert_eq!(c.count.as_deref(), Some("2 targets"));
+    assert_eq!(
+        c.preview.as_deref(),
+        Some(
+            "send \"yes\" to both? ⏎ sends to each after the send guard checks it is still blocked"
+        )
+    );
+    let names: Vec<String> = c
+        .cands
+        .iter()
+        .map(|c| match c {
+            Cand::Target(r) => r.name().to_owned(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(names, ["api", "web"]);
+    // An open quote is text being typed: the rows show already.
+    let c = complete(":send @agents:blocked \"ye", &ctx());
+    assert_eq!(c.count.as_deref(), Some("2 targets"));
+}
+
+#[test]
+fn completion_lists_verbs_then_arguments() {
+    let verbs =
+        |t: &str| -> Vec<String> { complete(t, &ctx()).cands.iter().map(|c| c.text()).collect() };
+    assert_eq!(verbs(":s"), ["send", "switch"]);
+    assert_eq!(verbs(":mode a"), ["agents", "all"]);
+    assert_eq!(verbs(":lens s"), ["status"]);
+    // Target groups that name something, then names.
+    assert_eq!(verbs(":send @a"), ["@agents:blocked", "@agents", "@api"]);
+    assert_eq!(verbs(":kill @w"), ["@web"]);
+    assert_eq!(
+        complete(":nope", &ctx()).problem.as_deref(),
+        Some("unknown command :nope")
+    );
+    // A verb of another surface says so.
+    let mut nav = ctx();
+    nav.surface = Surface::Nav;
+    assert!(
+        complete(":send x", &nav)
+            .problem
+            .is_some_and(|p| p.starts_with(":send is not a nav command"))
+    );
+}
+
+#[test]
+fn tab_completes_and_cycles_and_history_walks_back() {
+    let c = ctx();
+    let h = History::in_memory(&[":lens host", ":send @api \"no\""]);
+    let mut e = LineEdit::with(":s");
+    e.key(Key::Tab, &h, &c);
+    assert_eq!(e.text(), ":send ");
+    // Again cycles through what `:s` completed to.
+    e.key(Key::Tab, &h, &c);
+    assert_eq!(e.text(), ":switch ");
+    let mut e = LineEdit::with(":lens s");
+    e.key(Key::Tab, &h, &c);
+    assert_eq!(
+        e.text(),
+        ":lens status ",
+        "one candidate: done, with a space"
+    );
+    let mut e = LineEdit::with(":send @agents:b");
+    e.key(Key::Tab, &h, &c);
+    assert_eq!(e.text(), ":send @agents:blocked ");
+    // ↑ is the newest line, ↑ again older, ↓ back, and ↓ past the newest is the draft.
+    let mut e = LineEdit::with(":ke");
+    e.key(Key::Up, &h, &c);
+    assert_eq!(e.text(), ":send @api \"no\"");
+    e.key(Key::Up, &h, &c);
+    assert_eq!(e.text(), ":lens host");
+    e.key(Key::Up, &h, &c);
+    assert_eq!(e.text(), ":lens host", "the oldest stays");
+    e.key(Key::Down, &h, &c);
+    e.key(Key::Down, &h, &c);
+    assert_eq!(e.text(), ":ke");
+    assert_eq!(e.key(Key::Esc, &h, &c), Edit::Cancel);
+    assert_eq!(
+        LineEdit::with(" :keys ").key(Key::Enter, &h, &c),
+        Edit::Submit(":keys".to_owned())
+    );
+}
+
+#[test]
+fn a_multi_byte_space_never_splits_a_char() {
+    let c = ctx();
+    let h = History::in_memory(&[]);
+    // A no-break space (two bytes, Option+Space on macOS) and an ideographic space
+    // (three bytes) are whitespace too: the word after one starts past all of it.
+    for sp in ['\u{a0}', '\u{3000}'] {
+        for typed in [
+            format!(":lens{sp}s"),
+            format!(":send{sp}@agents:b"),
+            format!(":send @api{sp}"),
+            format!(":send{sp}"),
+        ] {
+            let done = complete(&typed, &c);
+            assert!(typed.is_char_boundary(done.from), "{typed:?}");
+            let mut e = LineEdit::with(&typed);
+            e.key(Key::Tab, &h, &c);
+            e.key(Key::Tab, &h, &c);
+            let mut e = LineEdit::with(&typed);
+            e.key(Key::Ctrl('w'), &h, &c);
+            assert!(typed.starts_with(e.text()), "{typed:?} -> {:?}", e.text());
+        }
+        let mut e = LineEdit::with(&format!(":lens{sp}s"));
+        e.key(Key::Tab, &h, &c);
+        assert_eq!(e.text(), format!(":lens{sp}status "));
+        let mut e = LineEdit::with(&format!(":send @api{sp}yes"));
+        e.key(Key::Ctrl('w'), &h, &c);
+        assert_eq!(e.text(), format!(":send @api{sp}"));
+    }
+}
+
+#[test]
+fn history_is_saved_capped_and_keeps_what_another_surface_added() {
+    let dir = std::env::temp_dir().join(format!("tde-cmd-history-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join(HISTORY_FILE);
+    let mut a = History::load(&path);
+    assert!(a.lines().is_empty(), "a missing file is an empty history");
+    a.push(":lens host").expect("saved");
+    a.push(":lens host").expect("saved");
+    let mut b = History::load(&path);
+    b.push(":keys").expect("saved");
+    // `a` read the file before `b` wrote; its next line keeps `b`'s.
+    a.push(":q").expect("saved");
+    assert_eq!(History::load(&path).lines(), [":lens host", ":keys", ":q"]);
+    for i in 0..HISTORY_CAP + 5 {
+        a.push(&format!(":send @api {i}")).expect("saved");
+    }
+    let kept = History::load(&path);
+    assert_eq!(kept.lines().len(), HISTORY_CAP);
+    assert_eq!(
+        kept.lines().last().map(String::as_str),
+        Some(format!(":send @api {}", HISTORY_CAP + 4).as_str())
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn completion_shows_six_rows_or_three_when_narrow() {
+    assert_eq!(max_rows(120), 6);
+    assert_eq!(max_rows(80), 6);
+    assert_eq!(max_rows(50), 3);
+}

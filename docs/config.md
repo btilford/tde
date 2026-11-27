@@ -299,8 +299,10 @@ things:
 - **tde's own keys** (the portal and nav keymap) against the multiplexer's prefix and
   the keys it binds with no prefix (its root table);
 - **the keys `tde keys export` binds after the prefix** (`keys.launch`, the views'
-  keys, `keys.jump`, `keys.nav_toggle`, `keys.attention`) against what the prefix
-  table already holds.
+  keys, `keys.jump`, `keys.nav_toggle`, `keys.attention`, and `prefix :` for the
+  [command line](command-line.md), with `prefix M-:` for tmux's own prompt) against
+  what the prefix table already holds. tmux's prompt on `:` is not a collision: the
+  export moves it to `prefix M-:`. Any other binding on either key is.
 
 It reads:
 

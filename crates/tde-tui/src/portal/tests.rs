@@ -994,3 +994,99 @@ fn taking_a_bookmark_off_its_own_row_drops_the_row() {
     assert!(p.visible().all(|e| e.row != RowKind::Bookmark));
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
+
+/// Story tde-command-line: the portal's `:` is the one verb table's. Every verb it
+/// lists for the portal is one the portal runs.
+#[test]
+fn every_portal_verb_of_the_table_runs_in_the_portal() {
+    for v in tde_core::cmdline::on(tde_core::cmdline::Surface::Portal) {
+        let mut p = portal();
+        p.handle(Key::Esc);
+        let _ = p.command(&format!(":{}", v.name));
+        let said = p.flash().unwrap_or_default().to_owned();
+        assert!(
+            !said.contains("not a portal command") && !said.starts_with("unknown command"),
+            ":{} says {said}",
+            v.name
+        );
+    }
+    let mut p = portal();
+    let _ = p.command(":lens host");
+    assert!(
+        p.flash()
+            .is_some_and(|f| f.starts_with(":lens is not a portal command (:send")),
+        "{:?}",
+        p.flash()
+    );
+}
+
+#[test]
+fn send_to_blocked_agents_carries_the_ask_each_one_answers() {
+    let mut p = portal();
+    let blocked: Vec<Entry> = cmdline::rows_of(&p.entries().rows)
+        .into_iter()
+        .filter(|r| r.guard.is_some())
+        .filter_map(|r| {
+            p.entries()
+                .rows
+                .iter()
+                .find(|e| e.id == r.target.id)
+                .cloned()
+        })
+        .collect();
+    assert!(!blocked.is_empty(), "the sample has blocked agents");
+    let Outcome::Run(Request::Send {
+        targets,
+        text,
+        guards,
+    }) = p.command(":send @agents:blocked \"yes please\"")
+    else {
+        panic!("a send: {:?}", p.flash());
+    };
+    assert_eq!(text, "yes please");
+    assert_eq!(targets.len(), blocked.len());
+    for (e, g) in blocked.iter().zip(&guards) {
+        let Some(crate::card::Expect::Blocked(g)) = g else {
+            panic!("a blocked agent is guarded: {g:?}");
+        };
+        assert_eq!(Some(&g.agent), e.agent.as_ref());
+        assert_eq!(g.message, e.message);
+        assert_eq!(g.since, e.agent_since);
+    }
+    // A target that names nothing says so and sends nothing.
+    assert_eq!(p.command(":send @nobody hi"), Outcome::Continue);
+    assert_eq!(p.flash(), Some("@nobody names nothing here"));
+}
+
+#[test]
+fn the_command_prompt_completes_with_tab_and_walks_its_history() {
+    let mut p = portal().with_cmd_history(cmdline::History::in_memory(&[":mode agents"]));
+    p.handle(Key::Esc);
+    p.handle(Key::Char(':'));
+    typed(&mut p, "mo");
+    p.handle(Key::Tab);
+    assert_eq!(p.cmd_line().map(cmdline::LineEdit::text), Some("mode "));
+    typed(&mut p, "pro");
+    p.handle(Key::Tab);
+    assert_eq!(
+        p.cmd_line().map(cmdline::LineEdit::text),
+        Some("mode projects ")
+    );
+    p.handle(Key::Enter);
+    assert_eq!(p.mode(), Mode::Projects);
+    // The line just run is the newest; `↑` brings it back, `↑` again the older.
+    p.handle(Key::Char(':'));
+    p.handle(Key::Up);
+    assert_eq!(
+        p.cmd_line().map(cmdline::LineEdit::text),
+        Some("mode projects")
+    );
+    // A line `tde cmd` saved with its `:` comes back without it: the prompt has one.
+    p.handle(Key::Up);
+    assert_eq!(
+        p.cmd_line().map(cmdline::LineEdit::text),
+        Some("mode agents")
+    );
+    p.handle(Key::Esc);
+    assert!(p.cmd_line().is_none(), "Esc closes the line");
+}

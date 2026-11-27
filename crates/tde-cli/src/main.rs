@@ -4,6 +4,7 @@
 //! reshaping the CLI. Commands that have no story yet say so and exit non-zero.
 
 mod bookmark;
+mod cmd;
 mod config_init;
 mod context;
 mod conversation;
@@ -137,6 +138,22 @@ enum Command {
     New(new::NewArgs),
     /// Print a feature's worktree directory. `tde shell init` makes it a real `cd`.
     Cd(worktree_new::CdArgs),
+    /// The command line (decision 22): run a `:` line, or type one in this terminal.
+    /// `prefix :` runs `tde cmd --open`, a one-line pane along the bottom of the
+    /// window. Every command is a CLI verb: `:send @x yes` is `tde send @x yes`.
+    Cmd(cmd::CmdArgs),
+    /// Type text then Enter into agents or sessions. Each agent target is read again
+    /// right before its send, and skipped unless it is as it was: still blocked on
+    /// the same message since the same time, or still not blocked (the send guard).
+    Send(cmd::SendArgs),
+    /// Kill sessions.
+    Kill(cmd::TargetsArgs),
+    /// Rename a session.
+    Rename(cmd::RenameArgs),
+    /// Switch to a session or agent.
+    Switch(cmd::TargetsArgs),
+    /// Print the directories of sessions or agents (`:yank` copies them).
+    Yank(cmd::TargetsArgs),
 }
 
 #[derive(Debug, Args)]
@@ -576,6 +593,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::New(ref args) => new::run(args, &config_path()?),
         Command::Cd(ref args) => worktree_new::cd(args),
+        Command::Cmd(ref args) => cmd::run(&config_path()?, args),
+        Command::Send(ref a) => cmd::verb(&config_path()?, &cmd::Verb::Send(a)),
+        Command::Kill(ref a) => cmd::verb(&config_path()?, &cmd::Verb::Kill(a)),
+        Command::Rename(ref a) => cmd::verb(&config_path()?, &cmd::Verb::Rename(a)),
+        Command::Switch(ref a) => cmd::verb(&config_path()?, &cmd::Verb::Switch(a)),
+        Command::Yank(ref a) => cmd::verb(&config_path()?, &cmd::Verb::Yank(a)),
         Command::Config(ConfigCommand::Check) => {
             let path = config_path()?;
             Config::load_from(&path)?;
@@ -819,7 +842,8 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         .with_exporter(exporter, export_dir)
         .with_keymap(keymap)
         .with_multi(args.multi)
-        .with_mux_keys(mux.keys());
+        .with_mux_keys(mux.keys())
+        .with_cmd_history(cmd::shared_history(args.fake));
     // History reads days in the local zone; the demo data in UTC, so the pictures
     // are the same on every machine.
     let portal = if args.fake {
@@ -1040,6 +1064,8 @@ fn export_keys(config_path: &Path, config: &Config) -> Result<(bindfiles::Export
             jump,
             nav_toggle,
             attention,
+            // `prefix :` in Rex and tmux alike (decision 22): not a config key.
+            command: vec![tde_tui::keys::Key::Char(':')],
         },
         yielded,
     ))
@@ -1593,6 +1619,36 @@ mod tests {
     use tde_tui::Keymap;
 
     use super::{Cli, Live, bindfiles, read_live};
+
+    /// Every command-line verb maps to a CLI verb (decision 22): its subcommands
+    /// are in the clap tree, and its flags are that command's.
+    #[test]
+    fn every_command_line_verb_is_a_cli_verb() {
+        use tde_core::cmdline::{Cli as Maps, VERBS};
+        let root = Cli::command();
+        for v in VERBS {
+            let Maps::Tde(words) = v.cli else {
+                assert_eq!(v.name, "tmux", "only :tmux maps outside tde");
+                continue;
+            };
+            let mut at = &root;
+            for w in words.iter().copied() {
+                if let Some(flag) = w.strip_prefix("--") {
+                    assert!(
+                        at.get_arguments().any(|a| a.get_long() == Some(flag)),
+                        ":{} maps to `{}`, but `{}` has no --{flag}",
+                        v.name,
+                        v.cli.shown(),
+                        at.get_name()
+                    );
+                } else {
+                    at = at.find_subcommand(w).unwrap_or_else(|| {
+                        panic!(":{} maps to `{}`, which tde has not", v.name, v.cli.shown())
+                    });
+                }
+            }
+        }
+    }
 
     /// vim-tmux-navigator's root bindings, as `tmux list-keys -T root` prints them.
     const ROOT: &str = concat!(

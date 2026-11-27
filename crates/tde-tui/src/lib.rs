@@ -19,11 +19,16 @@
 //! - [`card`]: the inline card of a blocked agent and its send guard, shared by the
 //!   nav and the portal.
 //! - [`nav`] and [`nav_view`]: the nav sidebar (surface P1, decisions 38, 42).
+//! - [`cmdline`] and [`cmdline_view`]: the command line, its completion, history and
+//!   `:send`'s send guard (decision 22, P4), for `tde cmd` and the `:` of the portal
+//!   and the nav.
 //! - [`worker`]: a read on a worker thread with a deadline, for the nav's snapshots.
 //! - [`run()`]: the terminal loop, mouse included (decision 37).
 
 pub mod bindfiles;
 pub mod card;
+pub mod cmdline;
+pub mod cmdline_view;
 pub mod context;
 pub mod context_view;
 pub mod cycle;
@@ -60,7 +65,7 @@ pub use preview::{Previews, SamplePreviews, Want};
 pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
 pub use renderer::{Ansi, Renderer};
 pub use run::{
-    Exit, Feed, NavDriver, Options, follow_line, run, run_context, run_date_picker, run_nav,
-    terminal_cols, terminal_size,
+    Exit, Feed, NavDriver, Options, follow_line, run, run_cmd, run_context, run_date_picker,
+    run_nav, terminal_cols, terminal_size,
 };
 pub use view::{Look, render};

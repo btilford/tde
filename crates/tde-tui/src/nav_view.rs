@@ -95,7 +95,12 @@ pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
     let hints: Vec<String> = match (nav.input(), nav.overlay()) {
         (Some(Input::Reply { .. }), _) => vec!["esc cancel".into(), "⏎ send".into()],
         (Some(Input::Filter(_)), _) => vec!["esc cancel".into(), "⏎ keep".into()],
-        (Some(Input::Command(_)), _) => vec!["esc cancel".into(), "⏎ run".into()],
+        (Some(Input::Command(_)), _) => vec![
+            "esc cancel".into(),
+            "tab complete".into(),
+            "⏎ run".into(),
+            "↑ history".into(),
+        ],
         (None, Some(_)) => vec!["esc close".into()],
         // `r reply` only where `r` would reply: never on a permission card.
         (None, None) if nav.phone() => [

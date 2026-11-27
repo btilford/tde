@@ -1,0 +1,957 @@
+//! The command line (decision 22, P4): the line being typed, its completion and
+//! history, the targets a command acts on, and `:send`'s send guard. The portal's
+//! `:`, the nav's `:` and `tde cmd` all use it, with the one verb table of
+//! [`tde_core::cmdline`].
+//!
+//! - `Tab` completes the word under the cursor: a verb, then its arguments (a mode, a
+//!   lens, a target). Again moves to the next candidate.
+//! - `↑` and `↓` walk the history, kept in tde's state directory ([`History`]).
+//! - Completion shows at most [`max_rows`] rows: 6, or 3 in a narrow window.
+//!
+//! `:send` sends to each target in turn, and right before each send it reads every
+//! agent target again ([`crate::card::Expect`], the check the cards make): one that
+//! was blocked when the line was typed is sent to only while it is still blocked on
+//! the same message, since the same time; one that was not is sent to only while it
+//! is still not blocked. One that changed is skipped and named in the result;
+//! nothing is sent to it.
+
+use std::collections::HashSet;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use tde_core::cmdline::{self as table, GROUP_SPECS};
+pub use tde_core::cmdline::{Arg, Line, ParseError, Surface, TargetSpec, VERBS, Verb, parse};
+use tde_core::{Grouping, ItemId, MuxActions, Sort, State, Target};
+
+use crate::card::{BlockedOn, Expect, Guard, Verdict};
+use crate::entry::{Entry, RowKind};
+use crate::keys::Key;
+
+/// The history file under tde's state directory.
+pub const HISTORY_FILE: &str = "cmd-history";
+
+/// How many lines the history keeps: the oldest go first.
+pub const HISTORY_CAP: usize = 500;
+
+/// The most completion rows above the line in a window `width` columns wide: 6,
+/// or 3 at 60 columns and narrower (the 50-column board).
+pub const fn max_rows(width: usize) -> usize {
+    if width <= 60 { 3 } else { 6 }
+}
+
+/// Something a command can act on: a session or agent row, or a pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetRow {
+    /// What a send or switch goes to: the row (an agent's row types into its pane).
+    pub target: Target,
+    /// The session the row belongs to: what kill and rename act on.
+    pub session: Option<Target>,
+    /// The agent program, if it runs one.
+    pub program: Option<String>,
+    /// The host it is on.
+    pub host: String,
+    /// Its state.
+    pub state: Option<State>,
+    /// What its agent is asking, or its last message.
+    pub message: Option<String>,
+    /// When its state began, seconds since the Unix epoch.
+    pub since: Option<i64>,
+    /// The ask a send to it answers, while it is blocked: checked again right before
+    /// the send.
+    pub guard: Option<Guard>,
+    /// Its agent, if it runs one tde knows of: read again right before a send.
+    pub agent_id: Option<ItemId>,
+}
+
+impl TargetRow {
+    /// The row of a session or agent entry; `None` for any other row, or a row from
+    /// a host that is down.
+    pub fn of(e: &Entry) -> Option<Self> {
+        if e.cached() || !matches!(e.row, RowKind::Session | RowKind::Agent) {
+            return None;
+        }
+        let guard = match (&e.agent, e.state) {
+            (Some(a), Some(State::Blocked)) => Some(Guard {
+                agent: a.clone(),
+                message: e.message.clone(),
+                since: e.agent_since,
+            }),
+            _ => None,
+        };
+        Some(Self {
+            target: Target {
+                id: e.id.clone(),
+                name: e.name.clone(),
+                path: e.path.clone(),
+            },
+            session: e.session.as_ref().map(|id| Target {
+                id: id.clone(),
+                name: e.name.clone(),
+                path: e.path.clone(),
+            }),
+            program: e.agent.as_ref().and(e.program.clone()),
+            host: e.host.to_string(),
+            state: e.state,
+            message: e.message.clone(),
+            since: e.agent_since.or(e.changed_at),
+            guard,
+            agent_id: e.agent.clone(),
+        })
+    }
+
+    /// A pane that runs no agent tde knows of, by its id.
+    pub fn pane(id: ItemId, name: &str, host: &str) -> Self {
+        Self {
+            target: Target {
+                id,
+                name: name.to_owned(),
+                path: None,
+            },
+            session: None,
+            program: None,
+            host: host.to_owned(),
+            state: None,
+            message: None,
+            since: None,
+            guard: None,
+            agent_id: None,
+        }
+    }
+
+    /// Its name.
+    pub fn name(&self) -> &str {
+        &self.target.name
+    }
+
+    /// Whether it runs an agent.
+    pub const fn agent(&self) -> bool {
+        self.program.is_some()
+    }
+
+    /// What a send to it expects of its agent, checked again right before the send:
+    /// still blocked on the same ask, or still not blocked. `None` for a row that
+    /// runs no agent: it is sent to as typed.
+    pub fn expect(&self) -> Option<Expect> {
+        self.guard
+            .clone()
+            .map(Expect::Blocked)
+            .or_else(|| self.agent_id.clone().map(Expect::Free))
+    }
+}
+
+/// The targets of every session and agent row, each once: an agent's session row
+/// and its own row (the Agents tab's) are the one target.
+pub fn rows_of(entries: &[Entry]) -> Vec<TargetRow> {
+    let mut seen: HashSet<&ItemId> = HashSet::new();
+    let mut out: Vec<TargetRow> = Vec::new();
+    for e in entries {
+        let Some(r) = TargetRow::of(e) else {
+            continue;
+        };
+        let key = e.agent.as_ref().or(e.session.as_ref()).unwrap_or(&e.id);
+        if seen.insert(key) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// What a command's targets are drawn from.
+#[derive(Debug, Clone, Default)]
+pub struct Scope {
+    /// Every session and agent.
+    pub rows: Vec<TargetRow>,
+    /// The selection, else the cursor's row (the portal's).
+    pub selection: Vec<TargetRow>,
+    /// The pane that had focus (`tde cmd`'s).
+    pub focused: Option<TargetRow>,
+}
+
+impl Scope {
+    /// The rows `spec` names.
+    pub fn of(&self, spec: &TargetSpec) -> Vec<TargetRow> {
+        match spec {
+            TargetSpec::Selection => self.selection.clone(),
+            TargetSpec::Focused => self.focused.iter().cloned().collect(),
+            TargetSpec::Agents(st) => self
+                .rows
+                .iter()
+                .filter(|r| r.agent() && st.is_none_or(|s| r.state == Some(s)))
+                .cloned()
+                .collect(),
+            TargetSpec::Sessions(None) => self
+                .rows
+                .iter()
+                .filter(|r| r.session.is_some())
+                .cloned()
+                .collect(),
+            TargetSpec::Sessions(Some(n)) | TargetSpec::Named(n) => self
+                .rows
+                .iter()
+                .filter(|r| r.name() == n)
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// The rows `specs` name together, each once; with no spec, the surface's own:
+    /// the selection, else the focused pane.
+    ///
+    /// # Errors
+    /// A spec that names nothing, said as the line shows it.
+    pub fn resolve(&self, specs: &[TargetSpec]) -> Result<Vec<TargetRow>, String> {
+        let defaults;
+        let specs = if specs.is_empty() {
+            defaults = [if self.selection.is_empty() {
+                TargetSpec::Focused
+            } else {
+                TargetSpec::Selection
+            }];
+            &defaults[..]
+        } else {
+            specs
+        };
+        let mut out: Vec<TargetRow> = Vec::new();
+        for s in specs {
+            let found = self.of(s);
+            if found.is_empty() {
+                return Err(match s {
+                    TargetSpec::Focused => "no target: no pane had focus".to_owned(),
+                    TargetSpec::Selection => "no target: nothing selected".to_owned(),
+                    other => format!("{} names nothing here", other.shown()),
+                });
+            }
+            for r in found {
+                if !out.iter().any(|o| o.target.id == r.target.id) {
+                    out.push(r);
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// How a `:send` went: who it was sent to, who the send guard skipped and why, and
+/// who the multiplexer refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sent {
+    /// The targets it was sent to.
+    pub sent: Vec<String>,
+    /// The targets skipped, each with why: nothing was sent to them.
+    pub skipped: Vec<(String, String)>,
+    /// The targets the multiplexer refused, each with its error.
+    pub failed: Vec<(String, String)>,
+}
+
+impl Sent {
+    /// Whether every target was sent to.
+    pub fn all_sent(&self) -> bool {
+        self.skipped.is_empty() && self.failed.is_empty()
+    }
+
+    /// The result line: `sent to a, b · skipped c: it is asking something else now`.
+    pub fn line(&self) -> String {
+        let mut parts = Vec::new();
+        if self.sent.is_empty() {
+            parts.push("nothing sent".to_owned());
+        } else {
+            parts.push(format!("sent to {}", self.sent.join(", ")));
+        }
+        for (who, why) in &self.skipped {
+            parts.push(format!("skipped {who}: {why}"));
+        }
+        for (who, e) in &self.failed {
+            parts.push(format!("not sent to {who}: {e}"));
+        }
+        parts.join(" · ")
+    }
+}
+
+/// Why the send guard skipped a target, short: what the result line says after
+/// its name.
+fn skip_reason(v: &Verdict) -> String {
+    match v {
+        Verdict::Same => String::new(),
+        Verdict::Moved(_) => "it is asking something else now".to_owned(),
+        Verdict::Gone => "it is no longer blocked".to_owned(),
+        Verdict::Failed(e) => e.clone(),
+        Verdict::Late => "it did not read in time".to_owned(),
+        Verdict::Asking(_) => "it is asking something now".to_owned(),
+    }
+}
+
+/// Send `text` then Enter to each target, in order. Right before each send, every
+/// agent target is read again through `read`: one that was blocked is sent to only
+/// while it is still blocked on the same message, since the same time, and one that
+/// was not only while it is still not blocked. A row that fails the check is
+/// skipped, and nothing is sent to it. Without `read`, no agent target is sent to.
+pub fn send_each<'a>(
+    rows: impl IntoIterator<Item = (&'a Target, Option<Expect>)>,
+    text: &str,
+    read: Option<&BlockedOn>,
+    mux: &mut dyn MuxActions,
+) -> Sent {
+    let mut out = Sent::default();
+    for (target, expect) in rows {
+        if let Some(x) = expect {
+            let v = match read {
+                Some(read) => x.verdict(read(x.agent())),
+                None => Verdict::Failed("its state cannot be read again".to_owned()),
+            };
+            if v != Verdict::Same {
+                out.skipped.push((target.name.clone(), skip_reason(&v)));
+                continue;
+            }
+        }
+        match mux.send(target, text) {
+            Ok(()) => out.sent.push(target.name.clone()),
+            Err(e) => out.failed.push((target.name.clone(), e.to_string())),
+        }
+    }
+    out
+}
+
+/// [`send_each`] over target rows, each with what it expects of its agent.
+pub fn send_rows(
+    rows: &[TargetRow],
+    text: &str,
+    read: Option<&BlockedOn>,
+    mux: &mut dyn MuxActions,
+) -> Sent {
+    send_each(
+        rows.iter().map(|r| (&r.target, r.expect())),
+        text,
+        read,
+        mux,
+    )
+}
+
+/// The lines typed before, oldest first, shared by every surface and saved in
+/// tde's state directory. A file that does not read is an empty history, never an
+/// error that stops the line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct History {
+    path: Option<PathBuf>,
+    lines: Vec<String>,
+}
+
+impl History {
+    /// The history in `path`, or an empty one.
+    pub fn load(path: &Path) -> Self {
+        let lines = std::fs::read_to_string(path)
+            .map(|t| {
+                t.lines()
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            path: Some(path.to_owned()),
+            lines,
+        }
+    }
+
+    /// A history that is never saved (the sample data, tests).
+    pub fn in_memory(lines: &[&str]) -> Self {
+        Self {
+            path: None,
+            lines: lines.iter().map(|&l| l.to_owned()).collect(),
+        }
+    }
+
+    /// The lines, oldest first.
+    pub fn lines(&self) -> &[String] {
+        &self.lines
+    }
+
+    /// Add `line` as the newest and save: what another surface added since this one
+    /// read the file is kept, the same line twice in a row is kept once, and only the
+    /// newest [`HISTORY_CAP`] stay. A line is kept with its `:`, typed or not (the
+    /// portal's and the nav's `:` opens the line, so it is never in their text): every
+    /// surface reads the same line back.
+    ///
+    /// # Errors
+    /// The file could not be written. The line is in this history either way.
+    pub fn push(&mut self, line: &str) -> io::Result<()> {
+        let body = line.trim().trim_start_matches(':').trim_start();
+        if body.is_empty() || body.contains('\n') {
+            return Ok(());
+        }
+        let line = format!(":{body}");
+        let line = line.as_str();
+        if let Some(p) = &self.path {
+            self.lines = Self::load(p).lines;
+        }
+        if self.lines.last().map(String::as_str) != Some(line) {
+            self.lines.push(line.to_owned());
+        }
+        let over = self.lines.len().saturating_sub(HISTORY_CAP);
+        self.lines.drain(..over);
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+        let mut text = self.lines.join("\n");
+        text.push('\n');
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, path)
+    }
+}
+
+/// What completion knows of the surface: its verbs, the words their arguments
+/// take, and the targets.
+#[derive(Debug, Clone)]
+pub struct Ctx {
+    /// The surface the line is typed on.
+    pub surface: Surface,
+    /// The portal's modes, as `:mode` takes them, with what each shows.
+    pub modes: Vec<(String, String)>,
+    /// The nav's lenses, with what each groups by.
+    pub lenses: Vec<(String, String)>,
+    /// The targets.
+    pub scope: Scope,
+    /// Now, in seconds since the Unix epoch, for ages.
+    pub now: i64,
+}
+
+impl Ctx {
+    /// A context with no targets and no lenses, on `surface`.
+    pub fn new(surface: Surface, now: i64) -> Self {
+        Self {
+            surface,
+            modes: crate::mode::Mode::ALL
+                .iter()
+                .map(|m| {
+                    (
+                        m.label().to_ascii_lowercase(),
+                        format!("show {} rows", m.label().to_ascii_lowercase()),
+                    )
+                })
+                .collect(),
+            lenses: Vec::new(),
+            scope: Scope::default(),
+            now,
+        }
+    }
+}
+
+/// One completion row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cand {
+    /// A verb.
+    Verb(&'static Verb),
+    /// A word an argument takes (a mode, a lens, a target group), with what it is.
+    Word {
+        /// The word.
+        text: String,
+        /// What it is.
+        about: String,
+    },
+    /// A target the line acts on, or one `@name` completes to.
+    Target(Box<TargetRow>),
+}
+
+impl Cand {
+    /// What `Tab` puts in the line for it.
+    fn text(&self) -> String {
+        match self {
+            Self::Verb(v) => v.name.to_owned(),
+            Self::Word { text, .. } => text.clone(),
+            Self::Target(r) => format!("@{}", r.name()),
+        }
+    }
+}
+
+/// What completion shows over the line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Completion {
+    /// The line over the rows: `@agents:blocked · the agents this sends to`.
+    pub header: Option<String>,
+    /// The rows, all of them; the view shows [`max_rows`].
+    pub cands: Vec<Cand>,
+    /// Whether the rows are what the line acts on (targets) rather than words `Tab`
+    /// completes.
+    pub acts_on: bool,
+    /// The line under the rows: what `⏎` does.
+    pub preview: Option<String>,
+    /// The count at the right of the line: `2 targets`.
+    pub count: Option<String>,
+    /// An error to show instead: the verb is unknown, a target names nothing.
+    pub problem: Option<String>,
+    /// Where the word `Tab` replaces starts, in bytes of the line.
+    from: usize,
+}
+
+impl Completion {
+    /// Whether there is anything to draw over the line.
+    pub fn is_empty(&self) -> bool {
+        self.header.is_none()
+            && self.cands.is_empty()
+            && self.preview.is_none()
+            && self.problem.is_none()
+    }
+}
+
+/// `n` targets, said as the preview does: the name of one, `both`, `all 3`.
+fn whom(rows: &[TargetRow]) -> String {
+    match rows {
+        [one] => one.name().to_owned(),
+        [_, _] => "both".to_owned(),
+        many => format!("all {}", many.len()),
+    }
+}
+
+/// What `⏎` does for a line that names its targets.
+fn preview(verb: &Verb, rows: &[TargetRow], text: &str) -> Option<String> {
+    let guarded = rows.iter().any(|r| r.guard.is_some());
+    Some(match verb.name {
+        "send" if text.is_empty() => return None,
+        "send" if guarded && rows.len() > 1 => format!(
+            "send \"{text}\" to {}? ⏎ sends to each after the send guard checks it is still blocked",
+            whom(rows)
+        ),
+        "send" if guarded => format!(
+            "send \"{text}\" to {}? ⏎ sends it after the send guard checks it is still blocked",
+            whom(rows)
+        ),
+        "send" => format!("send \"{text}\" to {}? ⏎ sends it", whom(rows)),
+        "kill" => format!("kill {}? ⏎ kills, and cannot be undone", whom(rows)),
+        "rename" if text.is_empty() => return None,
+        "rename" => format!("rename {} to {text}? ⏎ renames it", whom(rows)),
+        "switch" => format!("switch to {}? ⏎ switches", whom(rows)),
+        "yank" => format!("copy the path of {}? ⏎ copies", whom(rows)),
+        _ => return None,
+    })
+}
+
+/// The header over the target rows: the spec typed, and what it names.
+fn header(verb: &Verb, specs: &[TargetSpec], surface: Surface) -> String {
+    let spec = match specs {
+        [] if surface == Surface::Cmd => TargetSpec::Focused.shown(),
+        [] => TargetSpec::Selection.shown(),
+        [one] => one.shown(),
+        many => many
+            .iter()
+            .map(TargetSpec::shown)
+            .collect::<Vec<_>>()
+            .join(" "),
+    };
+    let what = match verb.name {
+        "send" => "the agents this target sends to",
+        "kill" => "the sessions this kills",
+        "rename" => "the session this renames",
+        "switch" => "where this switches to",
+        "yank" => "the paths this copies",
+        _ => "what this acts on",
+    };
+    format!("{spec} · {what}")
+}
+
+/// Where the last word of `text` starts: just past its last whitespace, which may be
+/// more than one byte (a no-break space is two, an ideographic space three).
+fn after_last_space(text: &str) -> Option<usize> {
+    text.char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map(|(i, c)| i + c.len_utf8())
+}
+
+/// What to show over `text`, the line typed (with or without its `:`).
+pub fn complete(text: &str, ctx: &Ctx) -> Completion {
+    let lead = text.len() - text.trim_start().len();
+    let body = &text[lead..];
+    let colon = usize::from(body.starts_with(':'));
+    let body = &body[colon..];
+    let at = lead + colon;
+    // The verb is still being typed.
+    // Nothing typed yet: the one-line input alone. `Tab` lists the verbs.
+    if text.trim().is_empty() {
+        return Completion::default();
+    }
+    if !body.contains(char::is_whitespace) {
+        let cands: Vec<Cand> = table::matching(ctx.surface, body)
+            .into_iter()
+            .map(Cand::Verb)
+            .collect();
+        let problem =
+            (cands.is_empty() && !body.is_empty()).then(|| format!("unknown command :{body}"));
+        // The verb replaces what is typed after the `:`, if one was typed.
+        return Completion {
+            cands,
+            problem,
+            from: at,
+            ..Completion::default()
+        };
+    }
+    let line = match parse(ctx.surface, text) {
+        Ok(Some(l)) => l,
+        Ok(None) => return Completion::default(),
+        // A quote still open is the text being typed: complete what reads so far.
+        Err(ParseError::Quote(_)) => match parse(ctx.surface, &format!("{text}\"")) {
+            Ok(Some(l)) => l,
+            _ => return Completion::default(),
+        },
+        Err(e) => {
+            return Completion {
+                problem: Some(e.to_string()),
+                ..Completion::default()
+            };
+        }
+    };
+    // The word under the cursor: after the last space, unless the line ends in one.
+    let word_from = after_last_space(text).unwrap_or(at);
+    let word = &text[word_from..];
+    let pick = |words: Vec<(String, String)>| -> Vec<Cand> {
+        words
+            .into_iter()
+            .filter(|(w, _)| w.starts_with(word))
+            .map(|(text, about)| Cand::Word { text, about })
+            .collect()
+    };
+    let simple = |cands: Vec<Cand>| Completion {
+        cands,
+        from: word_from,
+        ..Completion::default()
+    };
+    match line.verb.arg {
+        Arg::Mode => simple(pick(ctx.modes.clone())),
+        Arg::Lens => simple(pick(ctx.lenses.clone())),
+        Arg::Group => simple(pick(
+            Grouping::ALL
+                .iter()
+                .map(|g| (g.label().to_owned(), "group History".to_owned()))
+                .collect(),
+        )),
+        Arg::Sort => simple(pick(
+            Sort::ALL
+                .iter()
+                .map(|s| (s.label().to_owned(), "sort History".to_owned()))
+                .collect(),
+        )),
+        a if a.takes_targets() => targets(&line, word, word_from, ctx),
+        _ => Completion::default(),
+    }
+}
+
+/// Completion for a verb that takes targets: the `@…` word being typed, or, once a
+/// space ends the targets, the rows they name with what `⏎` would do.
+fn targets(line: &Line, word: &str, from: usize, ctx: &Ctx) -> Completion {
+    let (specs, text) = line.targets_and_text();
+    if word.starts_with('@') && text.is_empty() {
+        let mut cands: Vec<Cand> = GROUP_SPECS
+            .iter()
+            .filter(|g| g.starts_with(word))
+            .filter_map(|g| {
+                let s = TargetSpec::parse(g)?;
+                let n = ctx.scope.of(&s).len();
+                (n > 0).then(|| Cand::Word {
+                    text: (*g).to_owned(),
+                    about: format!("{} · {}", s.about(), plural(n, "target")),
+                })
+            })
+            .collect();
+        let named = &word[1..];
+        cands.extend(
+            ctx.scope
+                .rows
+                .iter()
+                .filter(|r| r.name().starts_with(named))
+                .cloned()
+                .map(|r| Cand::Target(Box::new(r))),
+        );
+        return Completion {
+            cands,
+            from,
+            ..Completion::default()
+        };
+    }
+    match ctx.scope.resolve(&specs) {
+        Ok(rows) => Completion {
+            header: Some(header(line.verb, &specs, ctx.surface)),
+            preview: preview(line.verb, &rows, &text),
+            count: Some(plural(rows.len(), "target")),
+            cands: rows
+                .into_iter()
+                .map(|r| Cand::Target(Box::new(r)))
+                .collect(),
+            acts_on: true,
+            ..Completion::default()
+        },
+        Err(e) => Completion {
+            problem: Some(e),
+            ..Completion::default()
+        },
+    }
+}
+
+fn plural(n: usize, one: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {one}s")
+    }
+}
+
+/// What a key did to the line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Edit {
+    /// Still typing.
+    Continue,
+    /// `⏎`: run this line.
+    Submit(String),
+    /// `Esc`: cancelled.
+    Cancel,
+}
+
+/// The line being typed, with its place in the history and in the completion rows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LineEdit {
+    text: String,
+    /// The history line shown, counted from the newest (0).
+    back: Option<usize>,
+    /// The line typed before `↑` went into the history.
+    draft: String,
+    /// The completion row `Tab` last put in the line.
+    pick: Option<usize>,
+}
+
+impl LineEdit {
+    /// An empty line.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A line that starts with `text`.
+    pub fn with(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// The line as typed.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The completion row `Tab` picked, if any.
+    pub const fn picked(&self) -> Option<usize> {
+        self.pick
+    }
+
+    /// Add pasted text, on one line.
+    pub fn paste(&mut self, text: &str) {
+        let (clean, _) = crate::card::clean_paste(text);
+        self.text.push_str(&clean);
+        self.pick = None;
+        self.back = None;
+    }
+
+    /// Take a key: edit the line, complete, walk the history, run or cancel.
+    pub fn key(&mut self, key: Key, history: &History, ctx: &Ctx) -> Edit {
+        match key {
+            Key::Esc | Key::Ctrl('c') => return Edit::Cancel,
+            Key::Enter => return Edit::Submit(self.text.trim().to_owned()),
+            Key::Tab => self.tab(ctx, true),
+            Key::BackTab => self.tab(ctx, false),
+            Key::Up | Key::Ctrl('p') => self.walk(history, true, ctx.surface),
+            Key::Down | Key::Ctrl('n') => self.walk(history, false, ctx.surface),
+            Key::Backspace => {
+                self.text.pop();
+                self.typed();
+            }
+            Key::Ctrl('u') => {
+                self.text.clear();
+                self.typed();
+            }
+            Key::Ctrl('w') => {
+                let t = self.text.trim_end();
+                let cut = after_last_space(t).unwrap_or(0);
+                self.text.truncate(cut);
+                self.typed();
+            }
+            Key::Char(c) => {
+                self.text.push(c);
+                self.typed();
+            }
+            _ => {}
+        }
+        Edit::Continue
+    }
+
+    fn typed(&mut self) {
+        self.pick = None;
+        self.back = None;
+    }
+
+    /// `Tab`: put the next (or previous) completion row's word in the line. The rows
+    /// are worked out from the line as it was before the first `Tab`, so pressing it
+    /// again cycles rather than narrowing to the word just put in.
+    fn tab(&mut self, ctx: &Ctx, forward: bool) {
+        let base = match self.pick {
+            Some(_) => self.draft.clone(),
+            None if self.text.trim().is_empty() => ":".to_owned(),
+            None => self.text.clone(),
+        };
+        let c = complete(&base, ctx);
+        if c.acts_on || c.cands.is_empty() {
+            return;
+        }
+        let n = c.cands.len();
+        let next = match (self.pick, forward) {
+            (None, true) => 0,
+            (None, false) => n - 1,
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+        };
+        let mut word = c.cands[next].text();
+        // A single candidate, or a verb, is done: a space to type what comes next.
+        if n == 1 || matches!(c.cands[next], Cand::Verb(_)) {
+            word.push(' ');
+        }
+        let from = c.from.min(base.len());
+        self.draft = base.clone();
+        self.text = format!("{}{word}", &base[..from]);
+        self.pick = (n > 1).then_some(next);
+        if self.pick.is_none() {
+            self.draft.clear();
+        }
+        self.back = None;
+    }
+
+    /// `↑` (older) and `↓` (newer) through the history; past the newest is the line
+    /// that was being typed.
+    /// A line comes back as `surface` types it: the portal's and the nav's prompt
+    /// opened with `:` already, so the line's own `:` is left off there.
+    fn walk(&mut self, history: &History, older: bool, surface: Surface) {
+        let lines = history.lines();
+        if lines.is_empty() {
+            return;
+        }
+        let next = match (self.back, older) {
+            (None, true) => {
+                self.draft = self.text.clone();
+                Some(0)
+            }
+            (None, false) => None,
+            (Some(i), true) => Some((i + 1).min(lines.len() - 1)),
+            (Some(0), false) => None,
+            (Some(i), false) => Some(i - 1),
+        };
+        self.back = next;
+        self.pick = None;
+        self.text = match next {
+            Some(i) => {
+                let line = lines[lines.len() - 1 - i].as_str();
+                match surface {
+                    Surface::Cmd => line.to_owned(),
+                    _ => line.trim_start_matches(':').to_owned(),
+                }
+            }
+            None => std::mem::take(&mut self.draft),
+        };
+    }
+}
+
+/// What a command run from the line came to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ran {
+    /// Its output, short: the caller has opened a pane for anything long.
+    pub output: Vec<String>,
+    /// It failed, or skipped a target.
+    pub problem: bool,
+    /// The line closes after it (`:q`, a switch, a popup that takes over).
+    pub close: bool,
+}
+
+impl Ran {
+    /// One line of output.
+    pub fn said(line: impl Into<String>, problem: bool) -> Self {
+        Self {
+            output: vec![line.into()],
+            problem,
+            close: false,
+        }
+    }
+}
+
+/// Carries out a line: `tde cmd`'s verbs, through the multiplexer.
+pub trait Exec {
+    /// Run `line` against `scope`.
+    fn run_line(&mut self, line: &Line, scope: &Scope) -> Ran;
+}
+
+/// `tde cmd`'s state: the line, its history and completion, and what the last
+/// command said.
+#[derive(Debug, Clone)]
+pub struct CmdLine {
+    /// The line being typed.
+    pub edit: LineEdit,
+    /// The history.
+    pub history: History,
+    /// What completion knows.
+    pub ctx: Ctx,
+    /// What the last command said, until the next key types.
+    pub said: crate::cmdline_view::Said,
+}
+
+impl CmdLine {
+    /// An empty line on `ctx`, with `history`.
+    pub fn new(ctx: Ctx, history: History) -> Self {
+        Self {
+            edit: LineEdit::new(),
+            history,
+            ctx,
+            said: crate::cmdline_view::Said::default(),
+        }
+    }
+
+    /// What completion shows for the line as it stands.
+    pub fn completion(&self) -> Completion {
+        complete(self.edit.text(), &self.ctx)
+    }
+
+    /// Take a key. `false` when the line closes: `Esc`, `⏎` on an empty line, or a
+    /// command that closes it.
+    pub fn key(&mut self, key: Key, exec: &mut dyn Exec) -> bool {
+        if matches!(key, Key::Char(_) | Key::Backspace | Key::Ctrl('u')) {
+            self.said = crate::cmdline_view::Said::default();
+        }
+        match self.edit.key(key, &self.history, &self.ctx) {
+            Edit::Continue => true,
+            Edit::Cancel => false,
+            Edit::Submit(line) if line.trim_start_matches(':').trim().is_empty() => false,
+            Edit::Submit(text) => {
+                let parsed = parse(self.ctx.surface, &text);
+                // A line that reads goes into the history, run or not: `↑` brings it
+                // back to fix.
+                if !matches!(parsed, Err(ParseError::Unknown(_))) {
+                    let _ = self.history.push(&text);
+                }
+                let ran = match parsed {
+                    Ok(Some(line)) => exec.run_line(&line, &self.ctx.scope),
+                    Ok(None) => return false,
+                    Err(e) => Ran::said(e.to_string(), true),
+                };
+                self.edit = LineEdit::new();
+                self.said = crate::cmdline_view::Said {
+                    output: ran.output,
+                    problem: ran.problem,
+                };
+                !ran.close
+            }
+        }
+    }
+
+    /// A paste, into the line.
+    pub fn paste(&mut self, text: &str) {
+        self.edit.paste(text);
+    }
+}
+
+#[cfg(test)]
+mod tests;

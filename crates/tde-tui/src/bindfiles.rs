@@ -181,7 +181,7 @@ fn tmux_sig(cmd: &str) -> Option<String> {
         return Some(format!("table {table}"));
     }
     // The popup's title (`'tde · portal'`) comes before the command it runs.
-    let at = ["tde portal", "tde jump", "tde nav"]
+    let at = ["tde portal", "tde jump", "tde nav", "tde cmd"]
         .iter()
         .filter_map(|t| cmd.find(t))
         .min()?;
@@ -1190,6 +1190,30 @@ pub struct Exports {
     pub nav_toggle: Vec<Key>,
     /// `keys.attention`.
     pub attention: Vec<Key>,
+    /// The command line's key, `:` (decision 22): `prefix :` in Rex and tmux alike.
+    /// In tmux, tmux's own prompt moves to `prefix M-:`.
+    pub command: Vec<Key>,
+}
+
+/// The key tmux's own command prompt moves to when tde takes `prefix :`.
+pub const TMUX_PROMPT: Key = Key::Alt(':');
+
+/// Whether `t` is tmux's own command prompt on `:`, which the export moves to
+/// `prefix M-:`, or that prompt on `M-:` where the export puts it: tde's to take
+/// or its own, never a collision. Any other binding on either key is.
+fn moved_prompt(command: &[Key], t: &PrefixBind) -> bool {
+    let plain = || {
+        let w = words(&t.text);
+        w.last().is_some_and(|c| c == "command-prompt")
+            && !w
+                .iter()
+                .any(|x| x.starts_with('-') && x != "-T" && x != "-N")
+    };
+    match t.keys.as_slice() {
+        [k] if command == [*k] => t.source == BindSource::Default || plain(),
+        [k] if *k == TMUX_PROMPT && !command.is_empty() => plain(),
+        _ => false,
+    }
 }
 
 impl Exports {
@@ -1222,6 +1246,10 @@ impl Exports {
                 .iter()
                 .map(|k| ("keys.jump".to_owned(), k.clone())),
         );
+        all.push(("tde cmd".to_owned(), self.command.clone()));
+        if mux == "tmux" && !self.command.is_empty() {
+            all.push(("tmux prompt".to_owned(), vec![TMUX_PROMPT]));
+        }
         all.into_iter()
             .filter(|(_, k)| !k.is_empty())
             .map(|(by, k)| {
@@ -1245,7 +1273,8 @@ impl Exports {
                 .map_err(|e| ("keys.attention", e))?
             + note
             + &export_tmux_views(&self.views).map_err(|e| ("views.<name>.key", e))?
-            + &export_tmux_jump(&self.jump).map_err(|e| ("keys.jump", e))?)
+            + &export_tmux_jump(&self.jump).map_err(|e| ("keys.jump", e))?
+            + &export_tmux_cmd(&self.command).map_err(|e| ("tde cmd", e))?)
     }
 
     /// The `keys.lua` lines `tde keys export rex` prints after `prefix`, with `note`
@@ -1257,6 +1286,7 @@ impl Exports {
             + note
             + &export_rex_views(prefix, &self.views)
             + &export_rex_jump(prefix, &self.jump)
+            + &export_rex_cmd(prefix, &self.command)
     }
 
     /// What the current export binds in the prefix table: each bind's keys and
@@ -1315,10 +1345,19 @@ pub fn prefix_collisions(
     binds: &MuxBinds,
 ) -> Vec<PrefixCollision> {
     let mut out = Vec::new();
+    // The command line's key, which in tmux moves tmux's own prompt to `M-:`.
+    let command: Vec<Key> = exports
+        .iter()
+        .find(|(by, _)| by == "tde cmd")
+        .map(|(_, k)| k.clone())
+        .unwrap_or_default();
     for (by, keys) in exports {
         for t in &binds.table {
             let n = keys.len().min(t.keys.len());
             if keys[..n] != t.keys[..n] {
+                continue;
+            }
+            if binds.mux == "tmux" && moved_prompt(&command, t) {
                 continue;
             }
             let stale = match &t.tde {
@@ -1758,6 +1797,47 @@ pub fn export_rex_attention(prefix: &[Key], keys: &[Key]) -> String {
     )
 }
 
+/// The `.tmux.conf` lines for the command line (decision 22): `prefix <keys>` runs
+/// `tde cmd --open` for the client that pressed it, and tmux's own command prompt
+/// moves to `prefix M-:`. Empty `keys` prints nothing.
+pub fn export_tmux_cmd(keys: &[Key]) -> Result<String, KeyError> {
+    let mut out = String::new();
+    match keys {
+        [] => {}
+        [one] => {
+            let _ = writeln!(
+                out,
+                "# tde command line: prefix {} opens it along the bottom (`tde cmd --open`); \
+                 tmux's own prompt moves to prefix M-:.",
+                format_keys(keys)
+            );
+            let _ = writeln!(
+                out,
+                "bind-key {} run-shell -b \"tde cmd --open --client '#{{client_name}}'\"",
+                tmux_key_arg(*one)
+            );
+            let _ = writeln!(out, "bind-key {} command-prompt", to_tmux(TMUX_PROMPT));
+        }
+        _ => return Err(KeyError::Sequence(format_keys(keys))),
+    }
+    Ok(out)
+}
+
+/// The `keys.lua` line for the command line: `prefix <keys>` runs the action
+/// `tde_cmd`, which dotfiles defines as a one-line split along the bottom running
+/// `tde cmd`. Rex has no command prompt of its own to move.
+pub fn export_rex_cmd(prefix: &[Key], keys: &[Key]) -> String {
+    if keys.is_empty() {
+        return String::new();
+    }
+    let mut seq: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
+    seq.extend(keys.iter().map(|k| to_rex(*k)));
+    format!(
+        "rex.bind(\"{}\", \"tde_cmd\") -- tde cmd: the command line\n",
+        seq.join(">")
+    )
+}
+
 /// The collisions as `tde keys --check` prints them: one line per tde key and
 /// multiplexer binding, naming every context the key is bound in.
 pub fn describe(found: &[Collision<'_>], file: &str) -> Vec<String> {
@@ -1999,6 +2079,7 @@ mod prefix_tests {
             jump: vec![keys("'")],
             nav_toggle: keys("a n"),
             attention: keys("a a"),
+            command: vec![Key::Char(':')],
         }
     }
 
@@ -2029,6 +2110,8 @@ mod prefix_tests {
             ("keys.nav_toggle", "a"),
             ("views.sessions.key", "S"),
             ("keys.jump", "'"),
+            ("tde cmd", ":"),
+            ("tmux prompt", "M-:"),
         ]
         .iter()
         .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
@@ -2062,6 +2145,44 @@ mod prefix_tests {
         let b = parse_tmux("unbind -n \"'\"\nunbind -T copy-mode c\n");
         assert_eq!(b.table.len(), TMUX_DEFAULT_PREFIX.len());
         assert!(parse_tmux("unbind -a\n").table.is_empty());
+    }
+
+    #[test]
+    fn tde_takes_tmux_s_colon_and_moves_its_prompt_but_a_user_s_own_binding_collides() {
+        let ex = defaults().prefix_keys("tmux", &keys("C-b"));
+        let own = defaults().own("tmux", &keys("C-b"));
+        let on_colon = |b: &MuxBinds| -> Vec<String> {
+            prefix_collisions(&ex, &own, b)
+                .into_iter()
+                .filter(|c| c.by == "tde cmd" || c.by == "tmux prompt")
+                .map(|c| format!("{} {}", c.by, c.what))
+                .collect()
+        };
+        // tmux's own prompt on `:`, as a default or written out, is tde's to move.
+        assert!(on_colon(&parse_tmux("")).is_empty());
+        assert!(on_colon(&parse_tmux("bind-key : command-prompt\n")).is_empty());
+        // The export's own lines: `:` runs `tde cmd`, `M-:` is tmux's prompt.
+        let text = defaults().tmux_text("").expect("export");
+        assert!(
+            text.contains("bind-key : run-shell -b \"tde cmd --open"),
+            "{text}"
+        );
+        assert!(text.contains("bind-key M-: command-prompt\n"), "{text}");
+        assert!(prefix_collisions(&ex, &own, &parse_tmux(&text)).is_empty());
+        // Anything else a user binds on either key collides.
+        let user = parse_tmux(
+            "bind : display hi\nbind M-: choose-tree\nbind-key : command-prompt -p go\n",
+        );
+        assert_eq!(
+            on_colon(&user),
+            [
+                "tde cmd bind-key : command-prompt -p go",
+                "tmux prompt bind M-: choose-tree",
+            ]
+        );
+        // Rex has no prompt of its own: its `:` is the action tde_cmd.
+        let rex = defaults().rex_text(&keys("C-b"), "");
+        assert!(rex.contains("rex.bind(\"ctrl+b>:\", \"tde_cmd\")"), "{rex}");
     }
 
     #[test]
@@ -2146,6 +2267,7 @@ mod followup_tests {
             jump: vec![keys("'")],
             nav_toggle: keys("a n"),
             attention: keys("a a"),
+            command: vec![Key::Char(':')],
         }
     }
 

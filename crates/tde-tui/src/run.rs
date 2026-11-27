@@ -162,7 +162,12 @@ fn edit(path: &str, opts: Options) -> Result<String, String> {
     }
 }
 
-fn carry_out(req: &Request, mux: &mut dyn MuxActions, opts: Options) -> Done {
+fn carry_out(
+    req: &Request,
+    mux: &mut dyn MuxActions,
+    opts: Options,
+    read: Option<&crate::card::BlockedOn>,
+) -> Done {
     match req {
         Request::Switch(t) => match mux.switch(t) {
             Ok(()) => Done {
@@ -202,10 +207,26 @@ fn carry_out(req: &Request, mux: &mut dyn MuxActions, opts: Options) -> Done {
             each(targets, |t| mux.kill(t))
                 .map(|()| format!("killed {}", Portal::describe(targets))),
         ),
-        Request::Send { targets, text } => Done::msg(
-            each(targets, |t| mux.send(t, text))
-                .map(|()| format!("sent to {}", Portal::describe(targets))),
-        ),
+        Request::Send {
+            targets,
+            text,
+            guards,
+        } => {
+            let sent = crate::cmdline::send_each(
+                targets
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (t, guards.get(i).cloned().flatten())),
+                text,
+                read,
+                mux,
+            );
+            Done::msg(if sent.all_sent() {
+                Ok(format!("sent to {}", Portal::describe(targets)))
+            } else {
+                Err(sent.line())
+            })
+        }
         Request::Answer {
             target,
             text,
@@ -312,7 +333,7 @@ pub fn run(
             // An answer whose fresh read came back still blocked on the same message
             // goes out now; a refusal has already said why.
             if let Some(req) = portal.checked() {
-                let done = carry_out(&req, mux, opts);
+                let done = carry_out(&req, mux, opts, None);
                 portal.finish(&req, done.result);
             }
             terminal.draw(|f| {
@@ -380,7 +401,8 @@ pub fn run(
                         // The editor gets the terminal as it was before tde.
                         let _ = execute!(io::stdout(), DisableBracketedPaste);
                     }
-                    let done = carry_out(&req, mux, opts);
+                    let read = portal.blocked_reader();
+                    let done = carry_out(&req, mux, opts, read.as_ref());
                     if matches!(req, Request::Edit(_)) && !opts.fake {
                         // The editor had the terminal; take it back.
                         resume(opts.mouse)?;
@@ -1128,6 +1150,62 @@ pub fn run_nav(
     result
 }
 
+/// Run `tde cmd`'s line in this terminal until it closes: `Esc`, `⏎` on an empty
+/// line, or a command that closes it. `resize` is told the lines the command line
+/// wants whenever that changes (its pane grows for completion and shrinks after);
+/// the terminal's own size is what is drawn.
+pub fn run_cmd(
+    cmd: &mut crate::cmdline::CmdLine,
+    look: &Look,
+    exec: &mut dyn crate::cmdline::Exec,
+    resize: &mut dyn FnMut(usize),
+) -> io::Result<()> {
+    let restore = Restore {
+        out: io::stdout(),
+        mouse: false,
+        stop: true,
+        done: false,
+    };
+    let mut terminal = start(false)?;
+    execute!(io::stdout(), EnableBracketedPaste)?;
+    let mut wanted = 0;
+    let result = (|| -> io::Result<()> {
+        loop {
+            let comp = cmd.completion();
+            let w = usize::from(terminal.size()?.width);
+            let h = crate::cmdline_view::height(&cmd.edit, &comp, &cmd.said, look, w);
+            if h != wanted {
+                wanted = h;
+                resize(h);
+            }
+            terminal.draw(|f| {
+                let area = f.area();
+                let (x, y) = crate::cmdline_view::render(
+                    &cmd.edit,
+                    &comp,
+                    &cmd.said,
+                    look,
+                    area,
+                    f.buffer_mut(),
+                    cmd.ctx.now,
+                );
+                f.set_cursor_position(Position::new(x, y));
+            })?;
+            match event::read()? {
+                Event::Key(k) if k.kind == KeyEventKind::Press => {
+                    if !cmd.key(decode(k), exec) {
+                        return Ok(());
+                    }
+                }
+                Event::Paste(text) => cmd.paste(&text),
+                _ => {}
+            }
+        }
+    })();
+    restore.finish()?;
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1239,6 +1317,48 @@ mod tests {
         }
     }
 
+    /// The portal's `:send` goes through the send guard: a blocked target that has
+    /// moved on is skipped, the rest are sent to, and the result names the skip.
+    #[test]
+    fn a_portal_send_skips_a_target_that_moved_on() {
+        let guard = |agent: &str| crate::card::Guard {
+            agent: tde_core::ItemId::new(agent),
+            message: Some("approval: Bash".to_owned()),
+            since: Some(100),
+        };
+        let req = Request::Send {
+            targets: vec![t("a"), t("b"), t("c")],
+            text: "yes".to_owned(),
+            guards: vec![
+                Some(crate::card::Expect::Blocked(guard("agent:a"))),
+                Some(crate::card::Expect::Blocked(guard("agent:b"))),
+                None,
+            ],
+        };
+        let read: crate::card::BlockedOn = std::sync::Arc::new(|a: &tde_core::ItemId| {
+            Ok((a.as_str() == "agent:a").then(|| crate::card::Blocked {
+                message: Some("approval: Bash".to_owned()),
+                since: Some(100),
+            }))
+        });
+        let mut mux = RecordingMux::sample();
+        let opts = Options {
+            mouse: false,
+            fake: true,
+        };
+        let d = carry_out(&req, &mut mux, opts, Some(&read));
+        assert_eq!(mux.calls, ["send a yes", "send c yes"]);
+        assert_eq!(
+            d.result,
+            Err("sent to a, c · skipped b: it is no longer blocked".to_owned())
+        );
+        // With no fresh read, nothing guarded goes out.
+        let mut mux = RecordingMux::sample();
+        let d = carry_out(&req, &mut mux, opts, None);
+        assert_eq!(mux.calls, ["send c yes"]);
+        assert!(d.result.is_err());
+    }
+
     #[test]
     fn requests_go_through_the_mux_trait() {
         let mut mux = RecordingMux::sample();
@@ -1246,9 +1366,9 @@ mod tests {
             mouse: false,
             fake: true,
         };
-        let d = carry_out(&Request::Switch(t("api")), &mut mux, opts);
+        let d = carry_out(&Request::Switch(t("api")), &mut mux, opts, None);
         assert!(d.close);
-        let d = carry_out(&Request::Kill(vec![t("a"), t("b")]), &mut mux, opts);
+        let d = carry_out(&Request::Kill(vec![t("a"), t("b")]), &mut mux, opts, None);
         assert_eq!(d.result, Ok("killed 2 sessions".to_owned()));
         assert!(!d.close);
         carry_out(
@@ -1258,21 +1378,24 @@ mod tests {
             },
             &mut mux,
             opts,
+            None,
         );
         carry_out(
             &Request::Send {
                 targets: vec![t("a")],
                 text: "go on".to_owned(),
+                guards: Vec::new(),
             },
             &mut mux,
             opts,
+            None,
         );
-        let d = carry_out(&Request::Edit(t("a")), &mut mux, opts);
+        let d = carry_out(&Request::Edit(t("a")), &mut mux, opts, None);
         assert!(
             d.result.is_ok_and(|m| m.contains("/path/to/project")),
             "fake never starts an editor"
         );
-        let d = carry_out(&Request::Accept(vec![t("a")]), &mut mux, opts);
+        let d = carry_out(&Request::Accept(vec![t("a")]), &mut mux, opts, None);
         assert_eq!(d.accepted, Some(vec![t("a")]));
         assert_eq!(
             mux.calls,
@@ -1298,7 +1421,7 @@ mod tests {
             name: "api".to_owned(),
             path: Some("/path/to/api".to_owned()),
         };
-        let d = carry_out(&Request::OpenProject(project), &mut mux, opts);
+        let d = carry_out(&Request::OpenProject(project), &mut mux, opts, None);
         assert!(d.close && d.result.is_ok());
         assert_eq!(mux.calls, vec!["switch api"]);
     }
@@ -1454,16 +1577,16 @@ mod tests {
             mouse: false,
             fake: true,
         };
-        let done = carry_out(&answer("2", false), &mut mux, opts);
+        let done = carry_out(&answer("2", false), &mut mux, opts, None);
         assert_eq!(done.result, Ok("sent to claude in api".to_owned()));
         assert!(!done.close, "the portal stays open");
-        carry_out(&answer("keep dist", true), &mut mux, opts);
+        carry_out(&answer("keep dist", true), &mut mux, opts, None);
         assert_eq!(
             mux.calls,
             ["type claude in api 2", "send claude in api keep dist"]
         );
         // No multiplexer: nothing typed, and it says so.
-        let done = carry_out(&answer("1", false), &mut NoMux, opts);
+        let done = carry_out(&answer("1", false), &mut NoMux, opts, None);
         assert!(done.result.is_err());
     }
 
