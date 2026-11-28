@@ -238,6 +238,26 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![portal-cmd-complete at 50 columns](portal-cmd-complete-50.png)
 
+## portal-cmd-edit
+
+**120 columns**
+
+![portal-cmd-edit at 120 columns](portal-cmd-edit-120.png)
+
+**50 columns**
+
+![portal-cmd-edit at 50 columns](portal-cmd-edit-50.png)
+
+## portal-cmd-edit-fuzzy
+
+**120 columns**
+
+![portal-cmd-edit-fuzzy at 120 columns](portal-cmd-edit-fuzzy-120.png)
+
+**50 columns**
+
+![portal-cmd-edit-fuzzy at 50 columns](portal-cmd-edit-fuzzy-50.png)
+
 ## context-ticket
 
 **42 columns**

@@ -63,8 +63,15 @@ pub enum Request {
     },
     /// Kill these sessions. The user has confirmed.
     Kill(Vec<Target>),
-    /// Open `$EDITOR` in the target's directory.
-    Edit(Target),
+    /// Open `$EDITOR` in the target's directory: on `file` when there is one (`:e
+    /// <path>`), else on the directory itself. `file` may not exist yet: the editor
+    /// opens it as a new file.
+    Edit {
+        /// The row, whose directory the editor runs in.
+        target: Target,
+        /// The file to open, resolved (`:e <path>`).
+        file: Option<PathBuf>,
+    },
     /// Copy these paths, one per line.
     CopyPath(Vec<Target>),
     /// Send text to these agents. Each agent target is read again right before its
@@ -382,6 +389,10 @@ pub struct Portal {
     cmd: cmdline::LineEdit,
     /// The command line's history, shared with the nav and `tde cmd`.
     cmd_history: cmdline::History,
+    /// Where `:e` completes paths from: the disk, or the sample's tree (`--fake`).
+    cmd_files: cmdline::files::Files,
+    /// The last directory `:e` listed, kept across the frames of one `:` line.
+    cmd_listings: cmdline::files::Listings,
     now: i64,
     live_window: i64,
     clock: Option<Clock>,
@@ -543,6 +554,8 @@ impl Portal {
             frecency: Box::new(MemoryFrecency::new()),
             cmd: cmdline::LineEdit::new(),
             cmd_history: cmdline::History::default(),
+            cmd_files: cmdline::files::Files::Disk,
+            cmd_listings: cmdline::files::Listings::default(),
             now,
             live_window: tde_core::agents::LiveWindow::DEFAULT_SECS.cast_signed(),
             clock: None,
@@ -1326,7 +1339,10 @@ impl Portal {
             }
             Action::Edit => {
                 return match self.cursor_entry() {
-                    Some(e) if e.path.is_some() => Outcome::Run(Request::Edit(target(e))),
+                    Some(e) if e.path.is_some() => Outcome::Run(Request::Edit {
+                        target: target(e),
+                        file: None,
+                    }),
                     Some(e) => {
                         self.flash = Some(format!("{} has no directory", e.name));
                         Outcome::Continue
@@ -1358,6 +1374,8 @@ impl Portal {
             Action::Command => {
                 let t = self.targets();
                 self.cmd = cmdline::LineEdit::new();
+                // A new line reads the disk afresh: what changed since the last is seen.
+                self.cmd_listings = cmdline::files::Listings::default();
                 return self.prompt(PromptKind::Command, String::new(), t);
             }
             Action::MarkAs | Action::Jump => self.arg_for = Some(action),
@@ -1879,6 +1897,7 @@ impl Portal {
             "switch" | "kill" | "yank" if !parsed.words.is_empty() => self.on_targets(&parsed),
             "switch" => self.act(Action::Switch),
             "kill" => self.act(Action::Kill),
+            "edit" if !rest.is_empty() => self.edit_path(&parsed.path()),
             "edit" => self.act(Action::Edit),
             "yank" => self.act(Action::CopyPath),
             "bookmark" => self.act(Action::Mark),
@@ -1961,6 +1980,39 @@ impl Portal {
         }
     }
 
+    /// `:e <path>`: open `typed` in `$EDITOR`, resolved against the cursor's row's
+    /// directory (with several rows marked, still the cursor's). A row with no
+    /// directory says so and opens nothing.
+    fn edit_path(&mut self, typed: &str) -> Outcome {
+        let Some(e) = self.cursor_entry() else {
+            self.flash = Some(format!("no {} here", self.mode.noun()));
+            return Outcome::Continue;
+        };
+        let Some(dir) = e.path.as_deref() else {
+            self.flash = Some(format!("{} has no directory", e.name));
+            return Outcome::Continue;
+        };
+        let home = cmdline::files::home();
+        match cmdline::files::resolve(typed, std::path::Path::new(dir), home.as_deref()) {
+            Ok(file) => Outcome::Run(Request::Edit {
+                target: target(e),
+                file: Some(file),
+            }),
+            Err(msg) => {
+                self.flash = Some(msg);
+                Outcome::Continue
+            }
+        }
+    }
+
+    /// Complete `:e` paths from the sample's invented tree, never the disk
+    /// (`--fake`).
+    #[must_use]
+    pub fn with_sample_files(mut self) -> Self {
+        self.cmd_files = cmdline::files::Files::Sample;
+        self
+    }
+
     /// Keep the command line's history in this file (tde's state directory), shared
     /// with the nav and `tde cmd`.
     #[must_use]
@@ -1994,6 +2046,12 @@ impl Portal {
                 .collect(),
             focused: None,
         };
+        ctx.edit = self.cursor_entry().map(|e| cmdline::EditRow {
+            name: e.name.clone(),
+            dir: e.path.as_deref().map(PathBuf::from),
+        });
+        ctx.files = self.cmd_files;
+        ctx.listings = self.cmd_listings.clone();
         ctx
     }
 

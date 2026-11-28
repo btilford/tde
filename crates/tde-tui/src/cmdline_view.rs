@@ -125,6 +125,9 @@ fn cand_row(c: &Cand, look: &Look, w: usize, now: i64, selected: bool) -> Vec<Sp
             w,
         ),
         Cand::Target(r) => target_row(r, look, w, now),
+        // A directory in the accent, ending in `/`; a file plain.
+        Cand::Path(p) if p.dir => vec![Span::styled(p.text.clone(), look.accent())],
+        Cand::Path(p) => vec![Span::raw(p.text.clone())],
     };
     if selected {
         spans
@@ -418,6 +421,31 @@ mod tests {
             bottom.trim_end().ends_with("2 targets · esc cancel"),
             "{bottom}"
         );
+    }
+
+    #[test]
+    fn path_completion_keeps_the_row_cap_directories_first() {
+        let look = Look::new(Theme::default(), IconSet::Unicode);
+        let mut c = Ctx::new(Surface::Portal, 1000);
+        c.edit = Some(crate::cmdline::EditRow {
+            name: "api".to_owned(),
+            dir: Some("/path/to/src/api".into()),
+        });
+        c.files = crate::cmdline::files::Files::Sample;
+        for (w, rows) in [(120, 6), (50, 3)] {
+            let e = LineEdit::with("e ");
+            let comp = complete("e ", &c);
+            let got: Vec<String> = lines(&e, &comp, &Said::default(), &look, w, 1000)
+                .0
+                .iter()
+                .map(|l| text(l))
+                .collect();
+            // A rule, the rows, `N more`, a rule, the input.
+            assert_eq!(got.len(), rows + 4, "{got:#?}");
+            assert_eq!(got[1].trim(), "benches/");
+            assert!(got[rows + 1].contains("more · tab"), "{got:#?}");
+            assert!(got.last().is_some_and(|l| l.contains("matches")));
+        }
     }
 
     #[test]

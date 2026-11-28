@@ -418,3 +418,69 @@ fn completion_shows_six_rows_or_three_when_narrow() {
     assert_eq!(max_rows(80), 6);
     assert_eq!(max_rows(50), 3);
 }
+
+/// The portal's line, on a row whose directory holds the sample's invented tree.
+fn edit_ctx() -> Ctx {
+    let mut c = Ctx::new(Surface::Portal, 1000);
+    c.edit = Some(EditRow {
+        name: "api".to_owned(),
+        dir: Some(PathBuf::from("/path/to/src/api")),
+    });
+    c.files = files::Files::Sample;
+    c
+}
+
+#[test]
+fn colon_e_completes_paths_with_tab_directories_going_on() {
+    let ctx = edit_ctx();
+    let h = History::in_memory(&[]);
+    let c = complete("e ", &ctx);
+    assert_eq!(c.count.as_deref(), Some("10 matches"));
+    assert!(!c.acts_on, "rows Tab completes, not targets");
+    let first: Vec<String> = c.cands.iter().take(2).map(Cand::text).collect();
+    assert_eq!(first, ["benches/", "docs/"], "directories first");
+    let mut e = LineEdit::with("e sr");
+    e.key(Key::Tab, &h, &ctx);
+    // A directory: no space after it, so the next Tab lists inside it.
+    assert_eq!(e.text(), "e src/");
+    e.key(Key::Tab, &h, &ctx);
+    assert_eq!(e.text(), "e src/parse/");
+    e.key(Key::Tab, &h, &ctx);
+    assert_eq!(e.text(), "e src/config.rs", "Tab again goes to the next");
+    e.key(Key::BackTab, &h, &ctx);
+    assert_eq!(e.text(), "e src/parse/");
+    // `%/` is kept as typed.
+    let mut e = LineEdit::with("e %/Cargo.t");
+    e.key(Key::Tab, &h, &ctx);
+    assert_eq!(e.text(), "e %/Cargo.toml");
+}
+
+#[test]
+fn colon_e_completion_splits_multibyte_input_on_char_boundaries() {
+    let ctx = edit_ctx();
+    let h = History::in_memory(&[]);
+    // A no-break space (two bytes) and an ideographic space (three) end a word.
+    for sp in ['\u{a0}', '\u{3000}'] {
+        let mut e = LineEdit::with(&format!("e notes{sp}sr"));
+        e.key(Key::Tab, &h, &ctx);
+        assert_eq!(e.text(), format!("e notes{sp}src/"));
+    }
+    // A multibyte name being typed lists nothing and does not panic.
+    let c = complete("e données/é", &ctx);
+    assert!(c.cands.is_empty() && c.problem.is_none(), "{c:?}");
+}
+
+#[test]
+fn colon_e_with_no_row_or_no_directory_says_so() {
+    let mut ctx = edit_ctx();
+    ctx.edit = Some(EditRow {
+        name: "host-a".to_owned(),
+        dir: None,
+    });
+    assert_eq!(
+        complete("e Car", &ctx).problem.as_deref(),
+        Some("host-a has no directory")
+    );
+    ctx.edit = None;
+    assert!(complete("e Car", &ctx).problem.is_some());
+}

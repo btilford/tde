@@ -2,6 +2,7 @@
 //! carry out what it asks for.
 
 use std::io::{self, Write as _};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -140,21 +141,44 @@ fn each(
     }
 }
 
-fn edit(path: &str, opts: Options) -> Result<String, String> {
-    let editor = std::env::var("VISUAL")
-        .or_else(|_| std::env::var("EDITOR"))
-        .unwrap_or_else(|_| "vi".to_owned());
-    if opts.fake {
-        return Ok(format!("{editor} would open {path} (sample data)"));
-    }
+/// The editor: `$VISUAL`, else `$EDITOR`, else `vi`.
+fn editor() -> String {
+    pick_editor(std::env::var("VISUAL").ok(), std::env::var("EDITOR").ok())
+}
+
+/// The first of `visual` and `editor` that names a program, else `vi`: one set to
+/// nothing (`VISUAL=`) or to spaces counts as unset, as it does for git.
+fn pick_editor(visual: Option<String>, editor: Option<String>) -> String {
+    [visual, editor]
+        .into_iter()
+        .flatten()
+        .find(|e| !e.trim().is_empty())
+        .unwrap_or_else(|| "vi".to_owned())
+}
+
+/// The command that runs `editor` (a program and its words, split on spaces) in
+/// `dir`, on `file`, else on `.`: the file is one argument of argv, never handed to
+/// a shell.
+fn editor_command(editor: &str, dir: &str, file: Option<&Path>) -> Command {
     let mut words = editor.split_whitespace();
-    let program = words.next().unwrap_or("vi");
+    let mut cmd = Command::new(words.next().unwrap_or("vi"));
+    cmd.args(words);
+    match file {
+        Some(f) => cmd.arg(f),
+        None => cmd.arg("."),
+    };
+    cmd.current_dir(dir);
+    cmd
+}
+
+fn edit(dir: &str, file: Option<&Path>, opts: Options) -> Result<String, String> {
+    let editor = editor();
+    if opts.fake {
+        let what = file.map_or_else(|| dir.to_owned(), |f| f.display().to_string());
+        return Ok(format!("{editor} would open {what} (sample data)"));
+    }
     stop(opts.mouse).map_err(|e| e.to_string())?;
-    let status = Command::new(program)
-        .args(words)
-        .arg(".")
-        .current_dir(path)
-        .status();
+    let status = editor_command(&editor, dir, file).status();
     match status {
         Ok(s) if s.success() => Ok(String::new()),
         Ok(s) => Err(format!("{editor} exited with {s}")),
@@ -244,7 +268,11 @@ fn carry_out(
             .map(|()| format!("sent to {what}"))
             .map_err(|e| format!("send to {}: {e}", target.name)),
         ),
-        Request::Edit(t) => Done::msg(edit(t.path.as_deref().unwrap_or("."), opts)),
+        Request::Edit { target, file } => Done::msg(edit(
+            target.path.as_deref().unwrap_or("."),
+            file.as_deref(),
+            opts,
+        )),
         Request::CopyPath(targets) => {
             let text: Vec<&str> = targets.iter().filter_map(|t| t.path.as_deref()).collect();
             Done::msg(
@@ -397,13 +425,13 @@ pub fn run(
                 Outcome::Continue => {}
                 Outcome::Quit => return Ok(Exit::default()),
                 Outcome::Run(req) => {
-                    if matches!(req, Request::Edit(_)) && !opts.fake {
+                    if matches!(req, Request::Edit { .. }) && !opts.fake {
                         // The editor gets the terminal as it was before tde.
                         let _ = execute!(io::stdout(), DisableBracketedPaste);
                     }
                     let read = portal.blocked_reader();
                     let done = carry_out(&req, mux, opts, read.as_ref());
-                    if matches!(req, Request::Edit(_)) && !opts.fake {
+                    if matches!(req, Request::Edit { .. }) && !opts.fake {
                         // The editor had the terminal; take it back.
                         resume(opts.mouse)?;
                         execute!(io::stdout(), EnableBracketedPaste)?;
@@ -1221,6 +1249,79 @@ mod tests {
         }
     }
 
+    /// A stub editor under the workspace's `target/` that records the directory it
+    /// ran in, then each argument on a line of its own: never a real `$EDITOR`.
+    #[cfg(unix)]
+    fn stub_editor(test: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/test-editor"
+        ))
+        .join(format!("{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("row")).expect("a row's directory");
+        let out = dir.join("argv");
+        let stub = dir.join("editor.sh");
+        std::fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\npwd > '{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\n",
+                out.display(),
+                out.display()
+            ),
+        )
+        .expect("the stub");
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("exec");
+        (stub, dir)
+    }
+
+    #[test]
+    fn the_editor_is_visual_then_editor_then_vi_and_empty_is_unset() {
+        let s = |v: &str| Some(v.to_owned());
+        assert_eq!(pick_editor(s("hx"), s("nano")), "hx");
+        assert_eq!(pick_editor(None, s("nano -w")), "nano -w");
+        assert_eq!(pick_editor(s(""), s("nano")), "nano");
+        assert_eq!(pick_editor(s("  "), s("")), "vi");
+        assert_eq!(pick_editor(None, None), "vi");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_editor_gets_the_file_as_one_argument_never_through_a_shell() {
+        let (stub, dir) = stub_editor("argv");
+        let row = dir.join("row");
+        let row_s = row.to_str().expect("utf-8");
+        // A name a shell would split and run; and one that does not exist yet.
+        let file = row.join("new notes; touch pwned $(id).md");
+        let editor = format!("{} --wait", stub.display());
+        let status = editor_command(&editor, row_s, Some(&file))
+            .status()
+            .expect("the stub runs");
+        assert!(status.success());
+        let got = std::fs::read_to_string(dir.join("argv")).expect("recorded");
+        let lines: Vec<&str> = got.lines().collect();
+        let canon = std::fs::canonicalize(&row).expect("the row");
+        assert_eq!(
+            lines[0],
+            canon.to_str().expect("utf-8"),
+            "runs in the row's directory"
+        );
+        assert_eq!(lines[1..], ["--wait", file.to_str().expect("utf-8")]);
+        assert!(
+            !file.exists(),
+            "the editor creates a new file, tde does not"
+        );
+        assert!(!row.join("pwned").exists(), "nothing went through a shell");
+        // With no file, on the directory, as `tde:edit` always did.
+        std::fs::remove_file(dir.join("argv")).expect("reset");
+        editor_command(&editor, row_s, None)
+            .status()
+            .expect("the stub runs");
+        let got = std::fs::read_to_string(dir.join("argv")).expect("recorded");
+        assert_eq!(got.lines().skip(1).collect::<Vec<_>>(), ["--wait", "."]);
+    }
+
     #[test]
     fn the_restore_guard_turns_bracketed_paste_off_when_dropped() {
         let mut out: Vec<u8> = Vec::new();
@@ -1390,10 +1491,32 @@ mod tests {
             opts,
             None,
         );
-        let d = carry_out(&Request::Edit(t("a")), &mut mux, opts, None);
+        let d = carry_out(
+            &Request::Edit {
+                target: t("a"),
+                file: None,
+            },
+            &mut mux,
+            opts,
+            None,
+        );
         assert!(
             d.result.is_ok_and(|m| m.contains("/path/to/project")),
             "fake never starts an editor"
+        );
+        let d = carry_out(
+            &Request::Edit {
+                target: t("a"),
+                file: Some("/path/to/project/src/main.rs".into()),
+            },
+            &mut mux,
+            opts,
+            None,
+        );
+        assert!(
+            d.result
+                .is_ok_and(|m| m.contains("would open /path/to/project/src/main.rs")),
+            "fake names the file, and starts no editor"
         );
         let d = carry_out(&Request::Accept(vec![t("a")]), &mut mux, opts, None);
         assert_eq!(d.accepted, Some(vec![t("a")]));

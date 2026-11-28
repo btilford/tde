@@ -856,6 +856,8 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
                 &config.history,
             )
             .with_export_label("$TMPDIR/tde-fake-exports")
+            // `:e` completes from the sample's invented tree: nothing on disk.
+            .with_sample_files()
     } else {
         portal.with_history(local_zone(), config.ui.week_start, &config.history)
     };
