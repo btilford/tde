@@ -424,6 +424,8 @@ pub struct Ctx {
     pub home: Option<PathBuf>,
     /// Where path completion reads directories from.
     pub files: files::Files,
+    /// The last directory path completion read, shared by the frames of one line.
+    pub listings: files::Listings,
 }
 
 /// The row `:e` opens a file in, by its name and directory.
@@ -455,6 +457,7 @@ impl Ctx {
             edit: None,
             home: files::home(),
             files: files::Files::Disk,
+            listings: files::Listings::default(),
         }
     }
 }
@@ -674,7 +677,7 @@ fn paths(word: &str, from: usize, ctx: &Ctx) -> Completion {
     let Some(dir) = &row.dir else {
         return problem(format!("{} has no directory", row.name));
     };
-    let l = files::complete(word, dir, ctx.home.as_deref(), ctx.files);
+    let l = files::complete(word, dir, ctx.home.as_deref(), ctx.files, &ctx.listings);
     if let Some(p) = l.problem {
         return problem(p);
     }

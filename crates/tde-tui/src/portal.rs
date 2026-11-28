@@ -391,6 +391,8 @@ pub struct Portal {
     cmd_history: cmdline::History,
     /// Where `:e` completes paths from: the disk, or the sample's tree (`--fake`).
     cmd_files: cmdline::files::Files,
+    /// The last directory `:e` listed, kept across the frames of one `:` line.
+    cmd_listings: cmdline::files::Listings,
     now: i64,
     live_window: i64,
     clock: Option<Clock>,
@@ -553,6 +555,7 @@ impl Portal {
             cmd: cmdline::LineEdit::new(),
             cmd_history: cmdline::History::default(),
             cmd_files: cmdline::files::Files::Disk,
+            cmd_listings: cmdline::files::Listings::default(),
             now,
             live_window: tde_core::agents::LiveWindow::DEFAULT_SECS.cast_signed(),
             clock: None,
@@ -1371,6 +1374,8 @@ impl Portal {
             Action::Command => {
                 let t = self.targets();
                 self.cmd = cmdline::LineEdit::new();
+                // A new line reads the disk afresh: what changed since the last is seen.
+                self.cmd_listings = cmdline::files::Listings::default();
                 return self.prompt(PromptKind::Command, String::new(), t);
             }
             Action::MarkAs | Action::Jump => self.arg_for = Some(action),
@@ -2046,6 +2051,7 @@ impl Portal {
             dir: e.path.as_deref().map(PathBuf::from),
         });
         ctx.files = self.cmd_files;
+        ctx.listings = self.cmd_listings.clone();
         ctx
     }
 

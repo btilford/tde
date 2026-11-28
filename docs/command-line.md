@@ -184,8 +184,9 @@ After `:e `, the rows over the line are the entries of the row's directory.
   directory the path so far names: `:e src/mn` offers `src/main.rs`.
 - Directories come first, and end in `/`. `Tab` on a directory puts no space after
   it, so the next `Tab` lists what is inside.
-- Entries that git ignores are left out: `.gitignore` files, `.git/info/exclude` and
-  your global excludes.
+- Entries that git ignores are left out: `.gitignore` files from the directory up to
+  the repository's root, `.git/info/exclude` and your global excludes. Outside a git
+  repository nothing is left out, as for git.
 - Dotfiles are hidden until the part being typed starts with `.`.
 - `%/`, `~/` and `/` complete the same way, from the row's directory, `$HOME` and
   the root.
@@ -193,8 +194,12 @@ After `:e `, the rows over the line are the entries of the row's directory.
 Completion only reads, and only one directory at a time:
 
 - It reads at most 2000 entries of a directory, so a huge one cannot stall the line.
-  In such a directory, an entry past the first 2000 read is not offered: type its
-  path.
+  Every entry read counts, including ones git ignores, so a directory of ignored
+  build output stops at 2000 too. In such a directory, an entry past the first 2000
+  read is not offered: type its path.
+- It reads each directory once per line. Typing more of a name filters what was
+  read; only a change to the directory part of the path reads the disk again. A
+  file created while the line is open shows on the next `:`.
 - It never goes through a symlink that leads out of the tree the path started in.
   Such a link is offered by its name, but `Tab` into it says
   `<path>/ is a link out of this tree: not listed`.

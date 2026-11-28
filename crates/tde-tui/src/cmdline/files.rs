@@ -8,17 +8,24 @@
 //!
 //! Completion lists one directory, the one the path typed so far names, and matches
 //! its last part fuzzily against the entries there. It only reads, at most
-//! [`READ_CAP`] entries of one directory; it honours `.gitignore` (and the rest of
-//! git's excludes), hides dotfiles until the part typed starts with `.`, and never
-//! goes through a symlink that leads out of the tree the path started in to list
-//! what is behind it.
+//! [`READ_CAP`] entries of one directory, once: [`Listings`] keeps the last
+//! directory read, so the line is drawn from memory until the directory part of the
+//! path changes. It honours `.gitignore` (and git's `info/exclude` and global
+//! excludes), hides dotfiles until the part typed starts with `.`, and never goes
+//! through a symlink that leads out of the tree the path started in to list what is
+//! behind it.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use ignore::Match;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use crate::rank::Search;
 
 /// The most entries completion reads from one directory: a huge one cannot stall
-/// the line.
+/// the line. Every entry read counts, whether it is then shown, ignored, unreadable
+/// or not UTF-8.
 pub const READ_CAP: usize = 2000;
 
 /// Where completion reads directories from.
@@ -147,7 +154,13 @@ pub struct Listing {
 
 /// The entries for `word`, the path typed so far after `:e`, in the row whose
 /// directory is `dir`.
-pub fn complete(word: &str, dir: &Path, home: Option<&Path>, files: Files) -> Listing {
+pub fn complete(
+    word: &str,
+    dir: &Path,
+    home: Option<&Path>,
+    files: Files,
+    cache: &Listings,
+) -> Listing {
     // What is typed up to and including its last `/` names the directory; the rest
     // is matched against the entries in it. `/` is one byte: the split is on a char
     // boundary whatever comes before it.
@@ -178,9 +191,8 @@ pub fn complete(word: &str, dir: &Path, home: Option<&Path>, files: Files) -> Li
                     return out;
                 }
             };
-            match inside(&top, rest) {
-                Ok(at) => {
-                    let (entries, capped) = read(&at);
+            match cache.get(&top, rest) {
+                Ok((entries, capped)) => {
                     out.capped = capped;
                     entries
                 }
@@ -278,42 +290,131 @@ fn inside(top: &Path, rest: &str) -> Result<PathBuf, String> {
     Ok(at)
 }
 
-/// The entries of `dir`, by name with whether each is a directory, at most
-/// [`READ_CAP`] of them, without the ones git ignores, and whether the cap was
-/// hit. A directory that does not exist (a new file's, or one still being typed)
-/// or does not read has nothing to offer.
-fn read(dir: &Path) -> (Vec<(String, bool)>, bool) {
-    if !dir.is_dir() {
-        return (Vec::new(), false);
+/// A directory's entries, by name with whether each is a directory, and whether
+/// [`READ_CAP`] was hit.
+type Raw = (Vec<(String, bool)>, bool);
+
+/// The last directory completion read, kept so the line is not read again on every
+/// frame: only a change to the directory part of the path reads the disk. Clones
+/// share it. A new `:` line starts with an empty one, so it never goes stale for
+/// longer than one line.
+#[derive(Clone, Default)]
+pub struct Listings(Arc<Mutex<Cache>>);
+
+/// A directory: the anchor's directory and the rest of the path as typed.
+type Key = (PathBuf, String);
+
+#[derive(Default)]
+struct Cache {
+    /// The last directory read, and its listing or why there is none.
+    last: Option<(Key, Result<Raw, String>)>,
+    /// How many times the disk was read, for tests.
+    reads: usize,
+}
+
+impl std::fmt::Debug for Listings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Listings")
+            .field("reads", &self.reads())
+            .finish_non_exhaustive()
     }
-    let walk = ignore::WalkBuilder::new(dir)
-        .max_depth(Some(1))
-        // Dotfiles are hidden by the line, until a `.` is typed.
-        .hidden(false)
-        .follow_links(false)
-        .build();
+}
+
+impl Listings {
+    /// How many directories this cache has read from disk.
+    pub fn reads(&self) -> usize {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).reads
+    }
+
+    /// The entries of `top` joined with `rest`, from memory when that was the last
+    /// directory asked for, else read now.
+    fn get(&self, top: &Path, rest: &str) -> Result<Raw, String> {
+        let mut c = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let key: Key = (top.to_owned(), rest.to_owned());
+        if let Some((k, listing)) = &c.last
+            && *k == key
+        {
+            return listing.clone();
+        }
+        let listing = inside(top, rest).map(|at| read(&at));
+        c.last = Some((key, listing.clone()));
+        c.reads += 1;
+        listing
+    }
+}
+
+/// The ignore files that apply in `dir`, the one that wins first: each
+/// `.gitignore` from `dir` up to its repository's root, then the repository's
+/// `info/exclude`, then git's global excludes. Outside a git repository, none, as
+/// for git.
+fn ignores(dir: &Path) -> Vec<Gitignore> {
+    let Some(repo) = dir.ancestors().find(|a| a.join(".git").exists()) else {
+        return Vec::new();
+    };
+    let one = |root: &Path, file: Option<PathBuf>| -> Option<Gitignore> {
+        let mut b = GitignoreBuilder::new(root);
+        // A file that does not exist, or a line that does not read, adds nothing.
+        let _ = b.add(file?);
+        b.build().ok().filter(|g| !g.is_empty())
+    };
+    let mut out: Vec<Gitignore> = Vec::new();
+    for a in dir.ancestors() {
+        out.extend(one(a, Some(a.join(".gitignore"))));
+        if a == repo {
+            break;
+        }
+    }
+    out.extend(one(repo, Some(repo.join(".git/info/exclude"))));
+    out.extend(one(repo, ignore::gitignore::gitconfig_excludes_path()));
+    out
+}
+
+/// Whether the ignore files `m` leave `path` out: the first that has a rule for it,
+/// or for a directory above it, decides.
+fn ignored(m: &[Gitignore], path: &Path, is_dir: bool) -> bool {
+    for g in m {
+        match g.matched_path_or_any_parents(path, is_dir) {
+            Match::Ignore(_) => return true,
+            Match::Whitelist(_) => return false,
+            Match::None => {}
+        }
+    }
+    false
+}
+
+/// The entries of `dir`, by name with whether each is a directory, without the
+/// ones git ignores, and whether [`READ_CAP`] was hit. At most [`READ_CAP`] raw
+/// entries are read, whatever becomes of them, so the cap bounds the disk work. A
+/// directory that does not exist (a new file's, or one still being typed) or does
+/// not read has nothing to offer.
+fn read(dir: &Path) -> Raw {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return (Vec::new(), false);
+    };
+    let rules = ignores(dir);
     let mut out = Vec::new();
     let mut capped = false;
-    for e in walk {
-        let Ok(e) = e else { continue };
-        if e.depth() == 0 {
-            continue;
-        }
-        if out.len() == READ_CAP {
+    for (n, e) in entries.enumerate() {
+        if n == READ_CAP {
             capped = true;
             break;
         }
-        let Some(name) = e.file_name().to_str() else {
+        let Ok(e) = e else { continue };
+        let name = e.file_name();
+        let Some(name) = name.to_str() else {
             continue;
         };
         // A symlink is offered by its name; whether it is a directory is its
         // target's, read without listing it.
+        let path = e.path();
         let is_dir = match e.file_type() {
-            Some(t) if t.is_symlink() => e.path().is_dir(),
-            Some(t) => t.is_dir(),
-            None => false,
+            Ok(t) if t.is_symlink() => path.is_dir(),
+            Ok(t) => t.is_dir(),
+            Err(_) => false,
         };
-        out.push((name.to_owned(), is_dir));
+        if !ignored(&rules, &path, is_dir) {
+            out.push((name.to_owned(), is_dir));
+        }
     }
     (out, capped)
 }

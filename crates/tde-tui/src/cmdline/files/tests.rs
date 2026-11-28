@@ -69,20 +69,20 @@ fn completion_is_fuzzy_with_directories_first_ending_in_a_slash() {
             "mod.rs",
         ],
     );
-    let l = complete("", &root, None, Files::Disk);
+    let l = complete("", &root, None, Files::Disk, &Listings::default());
     assert_eq!(
         texts(&l),
         ["docs/", "src/", "Makefile", "README.md", "mod.rs"]
     );
-    let l = complete("src/mn", &root, None, Files::Disk);
+    let l = complete("src/mn", &root, None, Files::Disk, &Listings::default());
     assert_eq!(texts(&l), ["src/main.rs"], "fuzzy: m…n");
-    let l = complete("%/src/m", &root, None, Files::Disk);
+    let l = complete("%/src/m", &root, None, Files::Disk, &Listings::default());
     assert_eq!(texts(&l), ["%/src/main.rs", "%/src/model.rs"]);
     // A bare `%` lists the row's directory, as `%/`.
-    let l = complete("%", &root, None, Files::Disk);
+    let l = complete("%", &root, None, Files::Disk, &Listings::default());
     assert_eq!(texts(&l)[0], "%/docs/");
     // A directory that does not exist yet has nothing to offer, and nothing wrong.
-    let l = complete("new/", &root, None, Files::Disk);
+    let l = complete("new/", &root, None, Files::Disk, &Listings::default());
     assert!(l.entries.is_empty() && l.problem.is_none());
 }
 
@@ -90,12 +90,24 @@ fn completion_is_fuzzy_with_directories_first_ending_in_a_slash() {
 fn completion_lists_home_and_absolute_paths() {
     let root = tree("anchors", &["home/notes.md", "home/.profile", "row/"]);
     let home = root.join("home");
-    let l = complete("~/", &root.join("row"), Some(&home), Files::Disk);
+    let l = complete(
+        "~/",
+        &root.join("row"),
+        Some(&home),
+        Files::Disk,
+        &Listings::default(),
+    );
     assert_eq!(texts(&l), ["~/notes.md"]);
     let abs = format!("{}/", home.display());
-    let l = complete(&abs, &root.join("row"), None, Files::Disk);
+    let l = complete(
+        &abs,
+        &root.join("row"),
+        None,
+        Files::Disk,
+        &Listings::default(),
+    );
     assert_eq!(texts(&l), [format!("{abs}notes.md")]);
-    let l = complete("~/", &root, None, Files::Disk);
+    let l = complete("~/", &root, None, Files::Disk, &Listings::default());
     assert!(l.problem.is_some(), "~ with no $HOME says so");
 }
 
@@ -113,19 +125,19 @@ fn completion_hides_gitignored_entries() {
         ],
     );
     fs::write(root.join(".gitignore"), "target/\n*.log\n").expect("gitignore");
-    let l = complete("", &root, None, Files::Disk);
+    let l = complete("", &root, None, Files::Disk, &Listings::default());
     assert_eq!(texts(&l), ["src/", "sub/", "keep.md"]);
     // A parent's .gitignore applies below it.
-    let l = complete("sub/", &root, None, Files::Disk);
+    let l = complete("sub/", &root, None, Files::Disk, &Listings::default());
     assert_eq!(texts(&l), ["sub/y.md"]);
 }
 
 #[test]
 fn dotfiles_are_hidden_until_a_dot_is_typed() {
     let root = tree("dots", &[".env.example", ".config/", "app.rs"]);
-    let l = complete("", &root, None, Files::Disk);
+    let l = complete("", &root, None, Files::Disk, &Listings::default());
     assert_eq!(texts(&l), ["app.rs"]);
-    let l = complete(".", &root, None, Files::Disk);
+    let l = complete(".", &root, None, Files::Disk, &Listings::default());
     let got = texts(&l);
     assert!(
         got.contains(&".config/") && got.contains(&".env.example"),
@@ -143,20 +155,26 @@ fn a_symlink_out_of_the_tree_is_not_listed_into() {
     std::os::unix::fs::symlink(&outside, root.join("out")).expect("a link out");
     std::os::unix::fs::symlink(root.join("docs"), root.join("in")).expect("a link in");
     // Offered by its name, as a directory.
-    let l = complete("", &root, None, Files::Disk);
+    let l = complete("", &root, None, Files::Disk, &Listings::default());
     assert!(texts(&l).contains(&"out/"), "{:?}", texts(&l));
     // Never listed through.
-    let l = complete("out/", &root, None, Files::Disk);
+    let l = complete("out/", &root, None, Files::Disk, &Listings::default());
     assert!(l.entries.is_empty());
     assert_eq!(
         l.problem.as_deref(),
         Some("out/ is a link out of this tree: not listed")
     );
-    let l = complete("%/out/deep/", &root, None, Files::Disk);
+    let l = complete(
+        "%/out/deep/",
+        &root,
+        None,
+        Files::Disk,
+        &Listings::default(),
+    );
     assert!(l.entries.is_empty() && l.problem.is_some());
     // A link that stays in the tree lists.
     fs::write(root.join("docs/guide.md"), "").expect("a doc");
-    let l = complete("in/", &root, None, Files::Disk);
+    let l = complete("in/", &root, None, Files::Disk, &Listings::default());
     assert_eq!(texts(&l), ["in/guide.md"]);
 }
 
@@ -166,7 +184,7 @@ fn a_huge_directory_is_read_only_up_to_the_cap() {
     for i in 0..READ_CAP + 5 {
         fs::write(root.join(format!("f{i:05}")), "").expect("a file");
     }
-    let l = complete("", &root, None, Files::Disk);
+    let l = complete("", &root, None, Files::Disk, &Listings::default());
     assert!(l.capped);
     // The cap counts what was read: `.git` among them, then hidden.
     assert!(l.entries.len() <= READ_CAP && l.entries.len() >= READ_CAP - 1);
@@ -175,16 +193,22 @@ fn a_huge_directory_is_read_only_up_to_the_cap() {
 #[test]
 fn multibyte_names_split_on_char_boundaries() {
     let root = tree("utf8", &["données/été.md", "naïve.rs"]);
-    let l = complete("donn\u{e9}es/\u{e9}", &root, None, Files::Disk);
+    let l = complete(
+        "donn\u{e9}es/\u{e9}",
+        &root,
+        None,
+        Files::Disk,
+        &Listings::default(),
+    );
     assert_eq!(texts(&l), ["données/été.md"]);
-    let l = complete("na\u{ef}", &root, None, Files::Disk);
+    let l = complete("na\u{ef}", &root, None, Files::Disk, &Listings::default());
     assert_eq!(texts(&l), ["naïve.rs"]);
 }
 
 #[test]
 fn the_sample_tree_is_invented_and_reads_nothing_of_this_machine() {
     let dir = Path::new("/path/to/does-not-exist");
-    let l = complete("", dir, None, Files::Sample);
+    let l = complete("", dir, None, Files::Sample, &Listings::default());
     assert_eq!(
         texts(&l)[0..6],
         [
@@ -196,17 +220,103 @@ fn the_sample_tree_is_invented_and_reads_nothing_of_this_machine() {
             "CHANGELOG.md"
         ]
     );
-    let l = complete("src/", dir, None, Files::Sample);
+    let l = complete("src/", dir, None, Files::Sample, &Listings::default());
     assert_eq!(
         texts(&l),
         ["src/parse/", "src/config.rs", "src/lib.rs", "src/main.rs"]
     );
-    let l = complete(".", dir, None, Files::Sample);
+    let l = complete(".", dir, None, Files::Sample, &Listings::default());
     assert_eq!(texts(&l), [".editorconfig", ".gitignore"]);
     assert!(
-        complete("~/", dir, Some(dir), Files::Sample)
+        complete("~/", dir, Some(dir), Files::Sample, &Listings::default())
             .entries
             .is_empty()
     );
-    assert!(complete("/", dir, None, Files::Sample).entries.is_empty());
+    assert!(
+        complete("/", dir, None, Files::Sample, &Listings::default())
+            .entries
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_cap_counts_every_entry_read_ignored_ones_too() {
+    let root = tree("ignored-huge", &["keep.md"]);
+    fs::write(root.join(".gitignore"), "*.o\n").expect("gitignore");
+    for i in 0..READ_CAP + 50 {
+        fs::write(root.join(format!("f{i:05}.o")), "").expect("an object file");
+    }
+    let l = complete("", &root, None, Files::Disk, &Listings::default());
+    assert!(
+        l.capped,
+        "the read stopped at the cap, though nearly all were ignored"
+    );
+    // Only the real file can survive the rules, if it was among those read.
+    assert!(texts(&l).iter().all(|t| *t == "keep.md"), "{:?}", texts(&l));
+    // Under the cap, nothing is lost: the one real file is offered.
+    let small = tree("ignored-small", &["keep.md"]);
+    fs::write(small.join(".gitignore"), "*.o\n").expect("gitignore");
+    for i in 0..50 {
+        fs::write(small.join(format!("f{i:02}.o")), "").expect("an object file");
+    }
+    let l = complete("", &small, None, Files::Disk, &Listings::default());
+    assert!(!l.capped);
+    assert_eq!(texts(&l), ["keep.md"]);
+}
+
+#[test]
+fn info_exclude_is_honoured_and_a_negation_wins_over_a_parents_rule() {
+    let root = tree("exclude", &["a.tmp", "b.md", "sub/c.log", "sub/d.log"]);
+    fs::create_dir_all(root.join(".git/info")).expect("info");
+    fs::write(root.join(".git/info/exclude"), "*.tmp\n").expect("exclude");
+    fs::write(root.join(".gitignore"), "*.log\n").expect("gitignore");
+    fs::write(root.join("sub/.gitignore"), "!d.log\n").expect("negation");
+    let l = complete("", &root, None, Files::Disk, &Listings::default());
+    assert_eq!(texts(&l), ["sub/", "b.md"]);
+    let l = complete("sub/", &root, None, Files::Disk, &Listings::default());
+    assert_eq!(texts(&l), ["sub/d.log"]);
+}
+
+#[test]
+fn the_same_directory_is_read_from_disk_once() {
+    let root = tree("cached", &["src/main.rs", "src/model.rs", "docs/guide.md"]);
+    let cache = Listings::default();
+    // The frames of one line: the same directory, the name part changing.
+    for word in ["src/", "src/m", "src/ma", "src/m", "%/src/"] {
+        let _ = complete(word, &root, None, Files::Disk, &cache);
+    }
+    assert_eq!(
+        cache.reads(),
+        1,
+        "src/ and %/src/ are the one directory, read once"
+    );
+    let l = complete("%/src/mo", &root, None, Files::Disk, &cache);
+    assert_eq!(texts(&l), ["%/src/model.rs"], "filtered from memory");
+    assert_eq!(cache.reads(), 1);
+    // Another directory reads the disk again; the cache holds only the last one.
+    let _ = complete("docs/", &root, None, Files::Disk, &cache);
+    let _ = complete("docs/g", &root, None, Files::Disk, &cache);
+    assert_eq!(cache.reads(), 2);
+    let _ = complete("src/", &root, None, Files::Disk, &cache);
+    assert_eq!(cache.reads(), 3);
+    let _ = complete("docs/", &root, None, Files::Disk, &cache);
+    // A file added meanwhile is seen by the next line's fresh cache, not this one.
+    fs::write(root.join("docs/new.md"), "").expect("a new doc");
+    assert_eq!(
+        complete("docs/", &root, None, Files::Disk, &cache)
+            .entries
+            .len(),
+        1
+    );
+    let fresh = Listings::default();
+    assert_eq!(
+        complete("docs/", &root, None, Files::Disk, &fresh)
+            .entries
+            .len(),
+        2
+    );
+    // A clone shares the cache: the portal hands one to each frame's context.
+    let shared = fresh.clone();
+    let _ = complete("docs/", &root, None, Files::Disk, &shared);
+    assert_eq!(fresh.reads(), 1);
 }
