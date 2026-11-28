@@ -48,7 +48,7 @@ pub struct Config {
     pub mouse: Mouse,
     /// The multiplexer to use outside tmux, Rex and zellij (decision 12), or `none`.
     pub default_mux: DefaultMux,
-    /// Your own lenses, added to the five built-in ones (a built-in's name replaces
+    /// Your own lenses, added to the six built-in ones (a built-in's name replaces
     /// it). A lens is a `group_by` path, a `filter` and a `layout`.
     pub lenses: Vec<Lens>,
     /// Your own groups, shown by the `group` level of a lens: matched by `path`,
@@ -485,13 +485,13 @@ mod tests {
         )
         .expect("valid");
         let set = config.resolved_lenses().expect("resolves");
-        assert_eq!(set.all().len(), 6, "five built-ins and one more");
+        assert_eq!(set.all().len(), 7, "six built-ins and one more");
         assert_eq!(set.by_key('m').map(|l| l.name.as_str()), Some("mine"));
         assert_eq!(set.groups().len(), 1);
 
         assert_eq!(
             Config::default().resolved_lenses().expect("ok").all().len(),
-            5
+            6
         );
         let (line, _, message) =
             parse_err("lenses:\n  - name: x\n    group_by: [host]\n    sort: age\n");

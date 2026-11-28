@@ -366,6 +366,25 @@ listed. Fix it, and run the check again.
 Outside a multiplexer, or if the live read fails, it says so and checks the files
 alone. It exits 1 on a collision.
 
+## Lenses
+
+A lens is a `group_by` path (headers, then the kind of row), a `filter` and a
+`layout`. The nav, the dashboard and `:lens` share one set. Six are built in:
+
+| Lens | Picker key | Shows |
+| --- | --- | --- |
+| `host-project` | `1` | host headers over projects (the nav's default) |
+| `status-agent` | `2` | attention headers over agents |
+| `work-item-session` | `3` | work-item headers over sessions |
+| `repo-worktree` | `4` | project headers over worktrees |
+| `group-session` | `5` | your `groups:` over sessions |
+| `work-item` | none | one card per work item, layout `cards` (`tde dash`'s default, [dash.md](dash.md#the-lens)) |
+
+`--lens` and `:lens` take a name or, when only one lens starts with it, its first
+word (`status`, `repo`). `work-item` is a name of its own, so `work-item-session` is
+named in full. An entry in `lenses:` with a built-in's name replaces it; any other
+name adds a lens. `work-item` has no picker key, so a lens of yours can use `6`.
+
 ## Projects
 
 Where projects come from: roots to scan, zoxide, the sesh config and named

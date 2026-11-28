@@ -474,7 +474,7 @@ fn shorten(text: &str, w: usize, ellipsis: &str) -> String {
 }
 
 /// The quota bar's tone: muted well under the limit, warning from 75%, red from 90%.
-const fn quota_tone(percent: u8) -> Tone {
+pub(crate) const fn quota_tone(percent: u8) -> Tone {
     match percent {
         0..75 => Tone::Muted,
         75..90 => Tone::Warn,

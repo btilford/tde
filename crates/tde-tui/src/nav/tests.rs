@@ -152,14 +152,21 @@ fn an_unknown_lens_names_the_known_ones() {
         e.contains("host-project") && e.contains("status-agent"),
         "{e}"
     );
+    // `work-item` is a lens of its own (tde dash's cards): an exact name wins over
+    // a first word, and the longer lens is still found by its full name.
+    let found = |n: &str| find_lens(&Lenses::default(), n).map(|l| l.name.clone());
+    assert_eq!(found("work-item").as_deref(), Ok("work-item"));
+    assert_eq!(found("work_item").as_deref(), Ok("work-item"));
     assert_eq!(
-        find_lens(&Lenses::default(), "work-item").map(|l| l.name.as_str()),
+        found("work-item-session").as_deref(),
         Ok("work-item-session")
     );
     assert_eq!(
-        find_lens(&Lenses::default(), "work_item").map(|l| l.name.as_str()),
+        found("work_item_session").as_deref(),
         Ok("work-item-session")
     );
+    // `work` starts both, so it names neither.
+    assert!(found("work").is_err());
 }
 
 #[test]

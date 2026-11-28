@@ -1,0 +1,461 @@
+use std::collections::{BTreeMap, HashSet};
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use tde_adapters::fake::{FAKE_NOW, FakeWork};
+use tde_adapters::{Adapter, Fake};
+use tde_core::{
+    Check, CheckSource, IconSet, NoWork, Plan, Profile, ProfileFilter, Theme, WorkItem,
+};
+use unicode_width::UnicodeWidthStr;
+
+use super::*;
+use crate::dash_view::render_dash;
+use crate::view::Look;
+
+fn sample() -> NavData {
+    let items = Fake::sample().snapshot().expect("snapshot");
+    NavData {
+        graph: Graph::build(items).expect("graph"),
+        viewed: HashSet::new(),
+        attention: BTreeMap::new(),
+        problem: None,
+    }
+}
+
+fn model_of(data: &NavData, quota: Option<Quota>) -> DashModel {
+    DashModel::build(
+        data,
+        &Lenses::default(),
+        "work-item",
+        &FakeWork::new(&data.graph),
+        quota,
+    )
+}
+
+fn dash_of(data: &NavData) -> Dash {
+    let mut d = Dash::new(Lenses::default(), "work-item", FAKE_NOW);
+    let quota = Some(Quota {
+        percent: 62,
+        resets_in: Some(4 * 3600 + 12 * 60),
+    });
+    d.set_data(data, &FakeWork::new(&data.graph), quota, FAKE_NOW);
+    d
+}
+
+fn draw(d: &mut Dash, w: u16, h: u16) -> String {
+    let area = Rect::new(0, 0, w, h);
+    let mut buf = Buffer::empty(area);
+    let look = Look::new(Theme::default(), IconSet::Unicode);
+    render_dash(d, &look, area, &mut buf);
+    (0..h)
+        .map(|y| {
+            // A wide character's second cell is part of it, not a column of its own.
+            let mut row = String::new();
+            let mut x = 0;
+            while x < w {
+                let sym = buf[(x, y)].symbol();
+                row.push_str(sym);
+                x += u16::try_from(sym.width().max(1)).unwrap_or(1);
+            }
+            row.trim_end().to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn names(m: &DashModel) -> Vec<&str> {
+    m.cards.iter().map(|c| c.name.as_str()).collect()
+}
+
+fn card<'a>(m: &'a DashModel, name: &str) -> &'a DashCard {
+    m.cards
+        .iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no card {name}: {:?}", names(m)))
+}
+
+#[test]
+fn cards_sort_by_the_worst_of_their_own_state_and_their_agents() {
+    let m = model_of(&sample(), None);
+    assert_eq!(
+        names(&m),
+        [
+            "api v2 routes",
+            "api: iOS build",
+            "cli: UI parity",
+            "api: docs sync",
+            "invoice rounding",
+            "api: gateway tests",
+            "api rate limits",
+        ]
+    );
+    // cli's own state is working; its pi agent is stalled, and the card says so.
+    let cli = card(&m, "cli: UI parity");
+    assert_eq!(cli.attention, Attention::Stalled);
+    assert_eq!(cli.agents.len(), 2);
+    assert_eq!(cli.agents[0].program, "pi", "the stalled agent leads");
+    // The refactor agent is blocked: the story needs you through it.
+    let api = card(&m, "api v2 routes");
+    assert_eq!(api.attention, Attention::NeedsYou);
+    assert_eq!(api.agents[0].host.as_str(), "host-b");
+    assert!(!api.agents[0].local);
+}
+
+#[test]
+fn the_status_machine_reaches_a_card_through_its_agents() {
+    let mut data = sample();
+    // The docs agent went silent: the store says stalled, whatever it reported.
+    data.attention.insert(
+        ItemId::on_host(EntityKind::Agent, &HostId::new("host-a"), "%3"),
+        Attention::Stalled,
+    );
+    let m = model_of(&data, None);
+    assert_eq!(card(&m, "api: docs sync").attention, Attention::Stalled);
+    // An agent on a host still loading is the cache: its card goes by its own state.
+    let gateway = card(&m, "api: gateway tests");
+    assert_eq!(gateway.agents[0].attention, Attention::Cached);
+    assert_eq!(gateway.attention, Attention::Working);
+}
+
+#[test]
+fn counts_are_per_level_over_the_cards() {
+    let m = model_of(&sample(), None);
+    assert_eq!(m.counts.get(Attention::NeedsYou), 1);
+    assert_eq!(m.counts.get(Attention::Error), 1);
+    assert_eq!(m.counts.get(Attention::Stalled), 1);
+    assert_eq!(m.counts.get(Attention::DoneUnseen), 1);
+    assert_eq!(m.counts.get(Attention::Working), 2);
+    assert_eq!(m.counts.get(Attention::Idle), 1);
+    let total: usize = Attention::ALL.iter().map(|a| m.counts.get(*a)).sum();
+    assert_eq!(total, m.cards.len());
+}
+
+#[test]
+fn a_card_with_no_plan_tasks_has_no_progress_and_no_next_step() {
+    let m = model_of(&sample(), None);
+    let ready = card(&m, "api rate limits");
+    assert_eq!(ready.progress, None);
+    assert_eq!(ready.next, None);
+    assert!(ready.agents.is_empty() && ready.sessions.is_empty());
+    assert_eq!(ready.meta, ["story", "ready", "size S"]);
+    // With tasks: the first that is not done, active or open, and done/total.
+    let api = card(&m, "api v2 routes");
+    assert_eq!(api.progress, Some((3, 5)));
+    assert_eq!(api.next.as_deref(), Some("update the docs site"));
+    let cli = card(&m, "cli: UI parity");
+    assert_eq!(cli.next.as_deref(), Some("check on the pi review pane"));
+    // All done: progress, and still no step made up.
+    let docs = card(&m, "api: docs sync");
+    assert_eq!(docs.progress, Some((2, 2)));
+    assert_eq!(docs.next, None);
+}
+
+#[test]
+fn a_source_with_no_work_items_still_gives_a_card_per_row() {
+    let data = sample();
+    let m = DashModel::build(&data, &Lenses::default(), "work-item", &NoWork, None);
+    assert_eq!(m.cards.len(), 7);
+    let api = card(&m, "api v2 routes");
+    assert_eq!(api.meta, ["vault"], "the source's name, nothing invented");
+    assert_eq!((api.next.as_ref(), api.progress), (None, None));
+}
+
+#[test]
+fn no_quota_hides_the_quota_segment() {
+    let data = sample();
+    let look = Look::new(Theme::default(), IconSet::Unicode);
+    let mut d = Dash::new(Lenses::default(), "work-item", FAKE_NOW);
+    d.set_data(&data, &FakeWork::new(&data.graph), None, FAKE_NOW);
+    let text: String = crate::dash_view::summary(&d, &look, 400)
+        .iter()
+        .map(|s| s.content.to_string())
+        .collect();
+    assert!(!text.contains("quota"), "{text}");
+    assert!(text.contains("hosts"), "{text}");
+    let with = dash_of(&data);
+    let text: String = crate::dash_view::summary(&with, &look, 400)
+        .iter()
+        .map(|s| s.content.to_string())
+        .collect();
+    assert!(text.contains("quota") && text.contains("62%"), "{text}");
+    assert!(text.contains("↻4h12m"), "{text}");
+}
+
+#[test]
+fn hosts_are_one_dot_each_the_local_one_first() {
+    let m = model_of(&sample(), None);
+    let got: Vec<_> = m
+        .hosts
+        .iter()
+        .map(|h| (h.host.as_str(), h.status))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("host-a", HostStatus::Local),
+            ("host-b", HostStatus::Up),
+            ("host-c", HostStatus::Loading),
+            ("host-d", HostStatus::Down),
+        ]
+    );
+}
+
+#[test]
+fn decisions_are_what_waits_on_you_then_errors() {
+    let m = model_of(&sample(), None);
+    let ids: Vec<&str> = m.decisions.iter().map(ItemId::as_str).collect();
+    // Blocked agents, most recent first, then the failed build.
+    assert_eq!(
+        ids,
+        [
+            "agent:host-b:1",
+            "agent:host-a:%10",
+            "agent:host-a:%14",
+            "work_item:host-a:vault/Roadmap/Stories/api-ios-build",
+        ]
+    );
+    assert_eq!(m.decision_counts.get(Attention::NeedsYou), 3);
+    assert_eq!(m.decision_counts.get(Attention::Error), 1);
+}
+
+#[test]
+fn the_width_rule_switches_at_180_and_120() {
+    assert_eq!(columns(180), Columns::Cards(3));
+    assert_eq!(columns(179), Columns::Cards(2));
+    assert_eq!(columns(120), Columns::Cards(2));
+    assert_eq!(columns(119), Columns::List);
+    assert_eq!(columns(50), Columns::List);
+}
+
+#[test]
+fn keys_move_by_card_and_by_row_and_switch_tabs() {
+    let mut d = dash_of(&sample());
+    d.set_across(3);
+    assert_eq!(d.focused(), Some(0));
+    d.key(Key::Char('l'));
+    assert_eq!(d.focused(), Some(1));
+    d.key(Key::Char('j'));
+    assert_eq!(d.focused(), Some(4), "a row down is three cards on");
+    d.key(Key::Down);
+    assert_eq!(d.focused(), Some(6), "the last card, not past it");
+    d.key(Key::Char('k'));
+    assert_eq!(d.focused(), Some(3));
+    d.key(Key::Left);
+    assert_eq!(d.focused(), Some(2));
+    // In the list, h and l do nothing and j is the next card.
+    d.set_across(1);
+    d.key(Key::Char('l'));
+    assert_eq!(d.focused(), Some(2));
+    d.key(Key::Char('j'));
+    assert_eq!(d.focused(), Some(3));
+    d.key(Key::Char(']'));
+    assert_eq!(d.tab(), DashTab::Review);
+    d.key(Key::Char('['));
+    d.key(Key::Char('['));
+    assert_eq!(d.tab(), DashTab::Metrics, "wraps round");
+    assert_eq!(d.key(Key::Char('q')), DashOutcome::Quit);
+    assert_eq!(d.key(Key::Esc), DashOutcome::Quit);
+}
+
+#[test]
+fn enter_opens_the_most_urgent_agents_pane_or_says_there_is_no_session() {
+    let mut d = dash_of(&sample());
+    match d.key(Key::Enter) {
+        DashOutcome::Open(t) => assert_eq!(t.id.as_str(), "pane:host-b:1"),
+        other => panic!("{other:?}"),
+    }
+    let last = d.model().cards.len() - 1;
+    d.set_across(1);
+    for _ in 0..last {
+        d.key(Key::Char('j'));
+    }
+    assert_eq!(d.key(Key::Enter), DashOutcome::Continue);
+    assert_eq!(d.status(), Some("api rate limits: no session yet"));
+}
+
+#[test]
+fn a_new_snapshot_keeps_the_focused_card() {
+    let data = sample();
+    let mut d = dash_of(&data);
+    d.set_across(1);
+    d.key(Key::Char('j'));
+    let focused = d.model().cards[1].id.clone();
+    d.set_data(&data, &FakeWork::new(&data.graph), None, FAKE_NOW + 60);
+    assert_eq!(d.focused().map(|i| &d.model().cards[i].id), Some(&focused));
+}
+
+fn assert_fits(text: &str, w: usize) {
+    for (y, row) in text.lines().enumerate() {
+        assert!(row.width() <= w, "row {y} is {} wide:\n{text}", row.width());
+    }
+}
+
+#[test]
+fn three_cards_across_at_180_with_the_decision_column() {
+    let mut d = dash_of(&sample());
+    let text = draw(&mut d, 180, 48);
+    assert_fits(&text, 180);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines[0].contains("lens work-item · sorted by attention"),
+        "{text}"
+    );
+    assert!(lines[1].contains("[Overview]  Review  Dispatch"), "{text}");
+    assert!(lines[2].contains("? 1 need you"), "{text}");
+    assert!(lines[2].contains("updated now"), "{text}");
+    let first = lines[4];
+    assert!(
+        first.contains("api v2 routes") && first.contains("? needs you"),
+        "{text}"
+    );
+    assert!(
+        first.contains("api: iOS build") && first.contains("cli: UI parity"),
+        "{text}"
+    );
+    assert!(first.contains("NEEDS A DECISION"), "{text}");
+    assert!(
+        lines[5].starts_with("│▌story · in-progress · size M"),
+        "{text}"
+    );
+    assert!(lines[6].contains("? ◆ claude host-b"), "{text}");
+    assert!(lines[7].contains("next: update the docs site"), "{text}");
+    assert!(lines[8].contains("2m  ████░░░░ 3/5 │"), "{text}");
+    // Only the focused card has the marker.
+    assert_eq!(text.matches('▌').count(), 4, "{text}");
+    assert!(
+        text.contains("NEEDS YOU") && text.contains("REVIEW"),
+        "{text}"
+    );
+    assert!(
+        lines[47].contains("⏎ open  hjkl move  ] [ tab  q quit"),
+        "{text}"
+    );
+}
+
+#[test]
+fn two_cards_across_at_120() {
+    let mut d = dash_of(&sample());
+    let text = draw(&mut d, 120, 40);
+    assert_fits(&text, 120);
+    let first = text.lines().nth(4).unwrap_or_default();
+    assert!(
+        first.contains("api v2 routes") && first.contains("api: iOS build"),
+        "{text}"
+    );
+    assert!(!first.contains("cli: UI parity"), "{text}");
+    assert!(first.contains("NEEDS A DECISION"), "{text}");
+}
+
+#[test]
+fn the_list_at_50_columns() {
+    let mut d = dash_of(&sample());
+    let text = draw(&mut d, 50, 40);
+    assert_fits(&text, 50);
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].starts_with("╭─ tde · dashboard ─"), "{text}");
+    assert!(lines[1].contains("[Overview] Review Dispatch"), "{text}");
+    assert!(lines[2].contains("? 1 need you"), "{text}");
+    assert!(lines[4].starts_with("│▌? api v2 routes"), "{text}");
+    assert!(
+        lines[4].contains("claude · host-b") && lines[4].ends_with("2m │"),
+        "{text}"
+    );
+    assert!(
+        text.contains("○ api rate limits") && text.contains("no session"),
+        "{text}"
+    );
+    assert!(!text.contains("NEEDS A DECISION"), "{text}");
+    assert!(lines[38].contains("⏎ open  jk move"), "{text}");
+    assert!(lines[39].starts_with('╰'), "{text}");
+}
+
+#[test]
+fn the_empty_state_matches_surf_empty() {
+    let mut data = sample();
+    let items = data
+        .graph
+        .clone()
+        .into_items()
+        .into_iter()
+        .filter(|i| i.kind() != EntityKind::WorkItem);
+    data.graph = Graph::build(items).expect("graph");
+    let mut d = dash_of(&data);
+    for (w, h) in [(50_u16, 20_u16), (180, 30)] {
+        let text = draw(&mut d, w, h);
+        assert_fits(&text, usize::from(w));
+        assert!(text.contains("No work items yet"), "{text}");
+        assert!(
+            text.contains("Nothing is running, and nothing is ready."),
+            "{text}"
+        );
+        assert!(text.contains("tde portal open the portal"), "{text}");
+        assert!(!text.contains("⏎ open"), "no card to open:\n{text}");
+        assert!(text.contains("] [ tab"), "{text}");
+    }
+}
+
+#[test]
+fn another_tab_names_the_story_that_adds_it() {
+    let mut d = dash_of(&sample()).with_tab(DashTab::Dispatch);
+    let text = draw(&mut d, 120, 30);
+    assert!(text.contains("[Dispatch]"), "{text}");
+    assert!(
+        text.contains("Dispatch is not built yet: story tde-dashboard-dispatch adds it."),
+        "{text}"
+    );
+    assert!(!text.contains("api v2 routes"), "{text}");
+}
+
+#[test]
+fn wide_and_odd_names_are_cut_by_width_never_by_bytes() {
+    let mut data = sample();
+    let wide = "日本語\u{a0}の\u{a0}作業項目の名前はとても長いのでカードに入りきらない";
+    let id = ItemId::new("work_item:host-a:vault/Roadmap/Stories/api-rate-limits");
+    let items = data.graph.clone().into_items().into_iter().map(|mut i| {
+        if i.id == id {
+            i.name = wide.to_owned();
+        }
+        i
+    });
+    data.graph = Graph::build(items).expect("graph");
+    let mut d = dash_of(&data);
+    for (w, h) in [(180_u16, 48_u16), (120, 40), (80, 24), (50, 40)] {
+        let text = draw(&mut d, w, h);
+        assert_fits(&text, usize::from(w));
+        assert!(text.contains("日本語\u{a0}の"), "{w}:\n{text}");
+    }
+}
+
+#[test]
+fn a_profile_view_keeps_the_other_profiles_work_items_out() {
+    let mut data = sample();
+    data.graph = data.graph.view(ProfileFilter::only(Profile::Personal));
+    let m = model_of(&data, None);
+    assert!(!names(&m).contains(&"invoice rounding"), "{:?}", names(&m));
+}
+
+#[test]
+fn a_work_item_found_through_its_session_must_be_this_one() {
+    struct Other;
+    impl WorkItemSource for Other {
+        fn lookup(&self, _: &Anchor) -> Option<WorkItem> {
+            Some(WorkItem {
+                item: Some(ItemId::new("work_item:elsewhere")),
+                title: "someone else's".into(),
+                meta: vec!["wrong".into()],
+                plans: vec![Plan {
+                    name: "p".into(),
+                    kind: "plan".into(),
+                    tasks: vec![Check::new("not this", CheckSource::Plan)],
+                }],
+                ..WorkItem::default()
+            })
+        }
+    }
+    let data = sample();
+    let m = DashModel::build(&data, &Lenses::default(), "work-item", &Other, None);
+    let cli = card(&m, "cli: UI parity");
+    assert_eq!(cli.meta, ["vault"]);
+    assert_eq!(cli.next, None);
+}

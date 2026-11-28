@@ -116,6 +116,7 @@ impl Adapter for Fake {
         }
         if self.card {
             card(&mut b);
+            dash(&mut b);
         }
         for i in 0..self.extra_agents {
             let wt = b.worktree_id("host-c", "/path/to/src/api");
@@ -188,18 +189,22 @@ pub fn mockup_visits() -> Vec<(ItemId, u32, i64)> {
 #[derive(Debug, Clone, Default)]
 pub struct FakeWork {
     by_anchor: HashMap<ItemId, WorkItem>,
+    by_item: HashMap<ItemId, WorkItem>,
 }
 
 impl FakeWork {
-    /// The work items of `graph`, by what they track.
+    /// The work items of `graph`, by what they track and by their own id.
     pub fn new(graph: &Graph) -> Self {
         let mut by_anchor = HashMap::new();
+        let mut by_item = HashMap::new();
         for item in graph.items().filter(|i| i.kind() == EntityKind::WorkItem) {
             let Detail::WorkItem { source, reference } = &item.detail else {
                 continue;
             };
             let mut work = if reference == "Roadmap/Stories/api-v2" {
                 api_v2()
+            } else if let Some(w) = dash_work(reference) {
+                w
             } else {
                 WorkItem {
                     title: item.name.clone(),
@@ -211,8 +216,9 @@ impl FakeWork {
             for l in item.links.iter().filter(|l| l.kind == LinkKind::Tracks) {
                 by_anchor.insert(l.to.clone(), work.clone());
             }
+            by_item.insert(item.id.clone(), work);
         }
-        Self { by_anchor }
+        Self { by_anchor, by_item }
     }
 }
 
@@ -220,6 +226,85 @@ impl WorkItemSource for FakeWork {
     fn lookup(&self, anchor: &Anchor) -> Option<WorkItem> {
         self.by_anchor.get(anchor.id()).cloned()
     }
+
+    fn by_item(&self, item: &ItemId) -> Option<WorkItem> {
+        self.by_item.get(item).cloned()
+    }
+}
+
+/// The work items the dashboard sample adds ([`dash`]): a kind, a status and a size
+/// each, and plan tasks on all but the one that has not started. Invented.
+fn dash_work(reference: &str) -> Option<WorkItem> {
+    let task = |t: &str| Check::new(t, CheckSource::Plan);
+    let done = |t: &str| Check::new(t, CheckSource::Plan).ticked("claude", FAKE_NOW - HOUR);
+    let plan = |kind: &str, name: &str, tasks: Vec<Check>| Plan {
+        name: name.to_owned(),
+        kind: kind.to_owned(),
+        tasks,
+    };
+    let item = |title: &str, meta: &[&str], plans: Vec<Plan>| WorkItem {
+        title: title.to_owned(),
+        meta: meta.iter().map(|m| (*m).to_owned()).collect(),
+        plans,
+        ..WorkItem::default()
+    };
+    Some(match reference {
+        "Roadmap/Stories/cli-ui-parity" => item(
+            "cli: UI parity",
+            &["story", "in-progress", "size L"],
+            vec![plan(
+                "plan",
+                "Plans/cli-ui-parity.md",
+                vec![
+                    done("list every portal key"),
+                    done("port the key table"),
+                    task("check on the pi review pane").with_state(CheckState::Active),
+                    task("match the empty states"),
+                    task("screenshots at four widths"),
+                ],
+            )],
+        ),
+        "Roadmap/Stories/api-gateway-tests" => item(
+            "api: gateway tests",
+            &["story", "in-progress", "size M"],
+            vec![plan(
+                "plan",
+                "Plans/api-gateway-tests.md",
+                vec![
+                    done("stub the upstream"),
+                    task("cover the auth paths"),
+                    task("run against stage"),
+                    task("wire into CI"),
+                ],
+            )],
+        ),
+        "Handoffs/api-docs-sync" => item(
+            "api: docs sync",
+            &["handoff", "chore"],
+            vec![plan(
+                "handoff",
+                "Handoffs/api-docs-sync.md",
+                vec![done("regenerate the reference"), done("fix the dead links")],
+            )],
+        ),
+        "Roadmap/Stories/api-ios-build" => item(
+            "api: iOS build",
+            &["story", "in-progress", "size S"],
+            vec![plan(
+                "plan",
+                "Plans/api-ios-build.md",
+                vec![
+                    done("bump the SDK"),
+                    task("fix the signing step"),
+                    task("archive in CI"),
+                ],
+            )],
+        ),
+        "Roadmap/Stories/api-rate-limits" => {
+            item("api rate limits", &["story", "ready", "size S"], Vec::new())
+        }
+        _ => return None,
+    })
 }
 
 /// The SurfContextTabs story: three repos, ticket and plan checks, links in every
@@ -631,6 +716,25 @@ impl Builder {
         tracks: &ItemId,
         state: State,
     ) -> ItemId {
+        let id = self.untracked_work_item(source, reference, name, project, state);
+        if let Some(item) = self.items.iter_mut().find(|i| i.id == id) {
+            item.links.push(tde_core::Link {
+                kind: LinkKind::Tracks,
+                to: tracks.clone(),
+            });
+        }
+        id
+    }
+
+    /// A work item that tracks nothing yet: no session has started on it.
+    fn untracked_work_item(
+        &mut self,
+        source: &str,
+        reference: &str,
+        name: &str,
+        project: &ItemId,
+        state: State,
+    ) -> ItemId {
         let h = HostId::new("host-a");
         self.push(
             Item::new(
@@ -644,8 +748,7 @@ impl Builder {
                 },
             )
             .with_state(state)
-            .child_of(project)
-            .link(LinkKind::Tracks, tracks),
+            .child_of(project),
         )
     }
 }
@@ -862,6 +965,61 @@ fn card(b: &mut Builder) {
             state: State::Blocked,
             changed_at: FAKE_NOW - 8 * MINUTE,
         },
+    );
+}
+
+/// What the dashboard adds (SurfDashboard): a work item on each of the sample's
+/// sessions that has none, so its cards cover every attention level, and one with
+/// no session yet. They add no session, pane or agent, so the portal, the nav's
+/// first lens and the status bar count the same as before. Invented, like the rest.
+fn dash(b: &mut Builder) {
+    let at = |id: &str| ItemId::new(id);
+    let api = ItemId::project("git@example.com:team/api.git").unwrap_or_else(|| at("api"));
+    let cli = ItemId::project("git@example.com:team/cli.git").unwrap_or_else(|| at("cli"));
+    for (reference, name, project, session, state) in [
+        (
+            "Roadmap/Stories/cli-ui-parity",
+            "cli: UI parity",
+            &cli,
+            "session:host-a:tmux/cli",
+            State::Working,
+        ),
+        (
+            "Roadmap/Stories/api-gateway-tests",
+            "api: gateway tests",
+            &api,
+            "session:host-c:tmux/api-gateway-tests",
+            State::Working,
+        ),
+        (
+            "Handoffs/api-docs-sync",
+            "api: docs sync",
+            &api,
+            "session:host-a:tmux/api-docs-sync",
+            State::Done,
+        ),
+        // The CI build failed: the work item's own state, on a host that is down.
+        (
+            "Roadmap/Stories/api-ios-build",
+            "api: iOS build",
+            &api,
+            "session:host-d:tmux/api-ios-build",
+            State::Error,
+        ),
+    ] {
+        b.work_item("vault", reference, name, project, &at(session), state);
+    }
+    // The build failed three minutes ago.
+    let ios = at("work_item:host-a:vault/Roadmap/Stories/api-ios-build");
+    if let Some(i) = b.items.iter_mut().find(|i| i.id == ios) {
+        i.changed_at = Some(FAKE_NOW - 3 * MINUTE);
+    }
+    b.untracked_work_item(
+        "vault",
+        "Roadmap/Stories/api-rate-limits",
+        "api rate limits",
+        &api,
+        State::Idle,
     );
 }
 

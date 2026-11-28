@@ -582,3 +582,22 @@ Sleep 500ms
 Type "clear"
 Enter
 Sleep 300ms
+
+## Dashboard: a card per work item, sorted by what needs you (tde-dashboard-overview)
+Type "tde dash --fake"
+Sleep 500ms
+Enter
+Sleep 2.5s
+Type "l"
+Sleep 800ms
+Type "j"
+Sleep 800ms
+Type "]"
+Sleep 1.2s
+Type "["
+Sleep 800ms
+Type "q"
+Sleep 500ms
+Type "clear"
+Enter
+Sleep 300ms

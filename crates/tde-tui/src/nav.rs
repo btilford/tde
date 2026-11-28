@@ -217,13 +217,13 @@ pub fn lens_label(lens: &Lens) -> String {
         .join(" › ")
 }
 
-/// The lens `--lens` or `:lens` names: its name, or the first word of one
-/// (`status` for `status-agent`) when only one lens starts with it.
+/// The lens `--lens` or `:lens` names: its name (with `_` or `-`), or the first word
+/// of one (`status` for `status-agent`) when only one lens starts with it.
 pub fn find_lens<'a>(lenses: &'a Lenses, name: &str) -> Result<&'a Lens, String> {
-    if let Some(l) = lenses.get(name) {
+    let want = name.replace('_', "-");
+    if let Some(l) = lenses.get(name).or_else(|| lenses.get(&want)) {
         return Ok(l);
     }
-    let want = name.replace('_', "-");
     let starts: Vec<&Lens> = lenses
         .all()
         .iter()
@@ -242,7 +242,7 @@ pub fn find_lens<'a>(lenses: &'a Lenses, name: &str) -> Result<&'a Lens, String>
 /// The attention the engine is told, over what states imply: a done agent the user
 /// has seen is no longer "done, unseen", and an agent on a host that is down or
 /// still loading is cached, whatever it last reported.
-fn inputs(graph: &Graph, data: &NavData) -> Inputs {
+pub(crate) fn inputs(graph: &Graph, data: &NavData) -> Inputs {
     let mut attention = data.attention.clone();
     let cached: HashSet<&HostId> = graph
         .items()

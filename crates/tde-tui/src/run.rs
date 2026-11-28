@@ -1178,6 +1178,92 @@ pub fn run_nav(
     result
 }
 
+/// Makes the work-item source for a snapshot's graph.
+pub type WorkFor = Box<dyn Fn(&Graph) -> Box<dyn WorkItemSource>>;
+
+/// Where the dashboard's snapshots come from: the nav's source (read on a worker,
+/// never the UI thread), the work items behind its cards, and the quota.
+pub struct DashFeed {
+    /// The snapshot: the nav's, so the two agree on every agent's state.
+    pub source: std::sync::Arc<dyn crate::nav::NavSource>,
+    /// The work items behind the cards. Read on the UI thread when a snapshot
+    /// arrives, so it must not block.
+    pub work: WorkFor,
+    /// The agent quota, when a source reports one.
+    pub quota: Option<crate::status_bar::Quota>,
+}
+
+/// How often the dashboard reads a new snapshot.
+const DASH_RELOAD: Duration = Duration::from_secs(5);
+
+/// Run the dashboard full screen until it closes. `⏎` on a card switches the client
+/// through `mux`, the nav's jump path.
+pub fn run_dash(
+    mut dash: crate::dash::Dash,
+    feed: &DashFeed,
+    look: &Look,
+    mux: &mut dyn MuxActions,
+) -> io::Result<()> {
+    use crate::dash::DashOutcome;
+    let restore = Restore {
+        out: io::stdout(),
+        mouse: false,
+        stop: true,
+        done: false,
+    };
+    let mut terminal = start(false)?;
+    let src = std::sync::Arc::clone(&feed.source);
+    let mut snap = crate::worker::Fetch::new(move || src.snapshot(), NAV_DEADLINE);
+    let mut snapped: Option<Instant> = None;
+    let result = (|| -> io::Result<()> {
+        loop {
+            let now = feed.source.now();
+            dash.set_now(now);
+            if let Some(r) = snap.poll() {
+                match r {
+                    Ok(d) => {
+                        let work = (feed.work)(&d.graph);
+                        dash.set_data(&d, work.as_ref(), feed.quota, now);
+                        if let Some(p) = d.problem {
+                            dash.set_status(Some(p));
+                        }
+                    }
+                    Err(e) => dash.set_status(Some(e)),
+                }
+            }
+            if snapped.is_none_or(|t| t.elapsed() >= DASH_RELOAD) && snap.start() {
+                snapped = Some(Instant::now());
+            }
+            terminal.draw(|f| {
+                let area = f.area();
+                crate::dash_view::render_dash(&mut dash, look, area, f.buffer_mut());
+            })?;
+            let wait = if snap.busy() {
+                Duration::from_millis(60)
+            } else {
+                TICK
+            };
+            if !event::poll(wait)? {
+                continue;
+            }
+            if let Event::Key(k) = event::read()?
+                && k.kind == KeyEventKind::Press
+            {
+                match dash.key(decode(k)) {
+                    DashOutcome::Continue => {}
+                    DashOutcome::Quit => return Ok(()),
+                    DashOutcome::Open(t) => {
+                        let r = mux.switch(&t).map_err(|e| format!("open {}: {e}", t.name));
+                        dash.opened(&t, r);
+                    }
+                }
+            }
+        }
+    })();
+    restore.finish()?;
+    result
+}
+
 /// Run `tde cmd`'s line in this terminal until it closes: `Esc`, `⏎` on an empty
 /// line, or a command that closes it. `resize` is told the lines the command line
 /// wants whenever that changes (its pane grows for completion and shrinks after);
