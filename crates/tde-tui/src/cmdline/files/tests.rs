@@ -320,3 +320,52 @@ fn the_same_directory_is_read_from_disk_once() {
     let _ = complete("docs/", &root, None, Files::Disk, &shared);
     assert_eq!(fresh.reads(), 1);
 }
+
+#[test]
+fn a_doubled_slash_in_the_rows_directory_neither_panics_nor_loses_the_rules() {
+    // `ignore` asserts that a path is under its ignore file's root, by byte
+    // prefix; `//` in the row's directory used to break that and panic the
+    // portal's frame loop.
+    let root = tree("double-slash", &["sub/x.o", "sub/y.md"]);
+    fs::write(root.join(".gitignore"), "*.o\n").expect("gitignore");
+    let row = PathBuf::from(format!("{}//sub", root.display()));
+    assert!(
+        row.to_string_lossy().contains("//"),
+        "the premise: a `//` row"
+    );
+    let l = complete("", &row, None, Files::Disk, &Listings::default());
+    assert_eq!(texts(&l), ["y.md"], "listed, and x.o still ignored");
+    // `%/` and a `.` part rebuild the same way.
+    let row = PathBuf::from(format!("{}/./sub", root.display()));
+    let l = complete("%/", &row, None, Files::Disk, &Listings::default());
+    assert_eq!(texts(&l), ["%/y.md"]);
+}
+
+#[test]
+fn info_exclude_is_found_through_a_linked_worktrees_or_submodules_git_file() {
+    // A linked worktree: `.git` is a file naming its gitdir, whose `commondir`
+    // names the shared directory that holds `info/exclude`.
+    let root = tree("worktree-git-file", &["a.tmp", "b.md"]);
+    let common = root.with_extension("common");
+    let _ = fs::remove_dir_all(&common);
+    let gitdir = common.join("worktrees/wt");
+    fs::create_dir_all(&gitdir).expect("gitdir");
+    fs::create_dir_all(common.join("info")).expect("info");
+    fs::write(common.join("info/exclude"), "*.tmp\n").expect("exclude");
+    fs::write(gitdir.join("commondir"), "../..\n").expect("commondir");
+    fs::remove_dir_all(root.join(".git")).expect("no .git directory");
+    fs::write(root.join(".git"), format!("gitdir: {}\n", gitdir.display())).expect(".git");
+    assert!(root.join(".git").is_file(), "the premise: `.git` is a file");
+    let l = complete("", &root, None, Files::Disk, &Listings::default());
+    assert_eq!(texts(&l), ["b.md"], "the common info/exclude applies");
+
+    // A submodule: a relative gitdir with no `commondir`; `info/exclude` is in it.
+    let root = tree("submodule-git-file", &["a.tmp", "b.md", "mods/m/"]);
+    fs::create_dir_all(root.join("mods/m/info")).expect("info");
+    fs::write(root.join("mods/m/info/exclude"), "*.tmp\n").expect("exclude");
+    fs::remove_dir_all(root.join(".git")).expect("no .git directory");
+    fs::write(root.join(".git"), "gitdir: mods/m\n").expect(".git");
+    let l = complete("", &root, None, Files::Disk, &Listings::default());
+    assert_eq!(texts(&l), ["mods/", "b.md"]);
+    let _ = fs::remove_dir_all(&common);
+}

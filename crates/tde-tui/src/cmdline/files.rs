@@ -10,8 +10,8 @@
 //! its last part fuzzily against the entries there. It only reads, at most
 //! [`READ_CAP`] entries of one directory, once: [`Listings`] keeps the last
 //! directory read, so the line is drawn from memory until the directory part of the
-//! path changes. It honours `.gitignore` (and git's `info/exclude` and global
-//! excludes), hides dotfiles until the part typed starts with `.`, and never goes
+//! path changes. It honours `.gitignore` (and git's `info/exclude`, a linked
+//! worktree's or submodule's too, and global excludes), hides dotfiles until the part typed starts with `.`, and never goes
 //! through a symlink that leads out of the tree the path started in to list what is
 //! behind it.
 
@@ -364,15 +364,38 @@ fn ignores(dir: &Path) -> Vec<Gitignore> {
             break;
         }
     }
-    out.extend(one(repo, Some(repo.join(".git/info/exclude"))));
+    out.extend(one(repo, git_dir(repo).map(|g| g.join("info/exclude"))));
     out.extend(one(repo, ignore::gitignore::gitconfig_excludes_path()));
     out
 }
 
+/// The directory that holds `repo`'s `info/exclude`. `.git` is that directory in a
+/// plain clone. In a linked worktree or a submodule `.git` is a file,
+/// `gitdir: <path>`, and the directory it names may hold a `commondir` file naming
+/// the shared one (a worktree's): `info/exclude` lives there. Paths in both files
+/// are relative to the file that names them. Read only; `None` when it does not
+/// read.
+fn git_dir(repo: &Path) -> Option<PathBuf> {
+    let dot_git = repo.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let gitdir = repo.join(text.trim().strip_prefix("gitdir:")?.trim());
+    match std::fs::read_to_string(gitdir.join("commondir")) {
+        Ok(common) => Some(gitdir.join(common.trim())),
+        Err(_) => Some(gitdir),
+    }
+}
+
 /// Whether the ignore files `m` leave `path` out: the first that has a rule for it,
-/// or for a directory above it, decides.
+/// or for a directory above it, decides. A file whose root is not a prefix of
+/// `path` has no say: `ignore` asserts that it is, and would panic.
 fn ignored(m: &[Gitignore], path: &Path, is_dir: bool) -> bool {
     for g in m {
+        if path.strip_prefix(g.path()).is_err() {
+            continue;
+        }
         match g.matched_path_or_any_parents(path, is_dir) {
             Match::Ignore(_) => return true,
             Match::Whitelist(_) => return false,
@@ -388,10 +411,14 @@ fn ignored(m: &[Gitignore], path: &Path, is_dir: bool) -> bool {
 /// directory that does not exist (a new file's, or one still being typed) or does
 /// not read has nothing to offer.
 fn read(dir: &Path) -> Raw {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    // Rebuilt from its parts: a `//` or a `.` in a row's directory or `$HOME` is
+    // gone, so the ignore files' roots (its ancestors) are byte prefixes of every
+    // entry's path, as `ignore` requires.
+    let dir: PathBuf = dir.components().collect();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
         return (Vec::new(), false);
     };
-    let rules = ignores(dir);
+    let rules = ignores(&dir);
     let mut out = Vec::new();
     let mut capped = false;
     for (n, e) in entries.enumerate() {
@@ -406,7 +433,7 @@ fn read(dir: &Path) -> Raw {
         };
         // A symlink is offered by its name; whether it is a directory is its
         // target's, read without listing it.
-        let path = e.path();
+        let path = dir.join(name);
         let is_dir = match e.file_type() {
             Ok(t) if t.is_symlink() => path.is_dir(),
             Ok(t) => t.is_dir(),

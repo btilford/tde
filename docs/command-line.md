@@ -185,8 +185,9 @@ After `:e `, the rows over the line are the entries of the row's directory.
 - Directories come first, and end in `/`. `Tab` on a directory puts no space after
   it, so the next `Tab` lists what is inside.
 - Entries that git ignores are left out: `.gitignore` files from the directory up to
-  the repository's root, `.git/info/exclude` and your global excludes. Outside a git
-  repository nothing is left out, as for git.
+  the repository's root, the repository's `info/exclude` (in a linked worktree or a
+  submodule, the one its `.git` file leads to) and your global excludes. Outside a
+  git repository nothing is left out, as for git.
 - Dotfiles are hidden until the part being typed starts with `.`.
 - `%/`, `~/` and `/` complete the same way, from the row's directory, `$HOME` and
   the root.
