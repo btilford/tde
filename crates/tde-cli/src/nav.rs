@@ -83,7 +83,7 @@ pub struct NavArgs {
 
 /// One [`PreviewSource`] behind every pane's preview state.
 #[derive(Debug, Clone)]
-struct Shared(Arc<PreviewSource>);
+pub(crate) struct Shared(pub(crate) Arc<PreviewSource>);
 
 impl tde_tui::Previews for Shared {
     fn project(&self, path: &str) -> tde_core::ProjectPreview {

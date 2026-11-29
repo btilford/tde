@@ -78,6 +78,10 @@ keys:
   # `a`, `a`, sharing the `a` table with `nav_toggle`. `]a` and `[a` then step
   # through the rest. One or two keys; empty prints no lines.
   attention: ["a a"]
+  # Keys after the prefix that open the dashboard (`tde dash`) in a float, for
+  # `tde keys export`. Default `a d`: the prefix, `a`, `d`, sharing the `a` table
+  # with `nav_toggle` and `attention`. One or two keys; empty prints no lines.
+  dash: ["a d"]
 #   # History's keys added over the preset, in the same form: `h`, `l`, `g`, `s`,
 #   # `d`, `F`, `X` and the rest. Normal-mode keys History does not bind still work
 #   # there.

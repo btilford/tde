@@ -556,6 +556,16 @@
           },
           "type": "array"
         },
+        "dash": {
+          "default": [
+            "a d"
+          ],
+          "description": "Keys after the prefix that open the dashboard (`tde dash`) in a float, for\n`tde keys export`. Default `a d`: the prefix, `a`, `d`, sharing the `a` table\nwith `nav_toggle` and `attention`. One or two keys; empty prints no lines.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "history": {
           "additionalProperties": {
             "type": "string"
@@ -1629,6 +1639,9 @@
       "default": {
         "attention": [
           "a a"
+        ],
+        "dash": [
+          "a d"
         ],
         "insert": {},
         "jump": [

@@ -362,6 +362,44 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![dash-empty at 50 columns](dash-empty-50.png)
 
+## dash-answer
+
+**180 columns**
+
+![dash-answer at 180 columns](dash-answer-180.png)
+
+**120 columns**
+
+![dash-answer at 120 columns](dash-answer-120.png)
+
+## dash-answer-armed
+
+**180 columns**
+
+![dash-answer-armed at 180 columns](dash-answer-armed-180.png)
+
+**120 columns**
+
+![dash-answer-armed at 120 columns](dash-answer-armed-120.png)
+
+## dash-grid
+
+**180 columns**
+
+![dash-grid at 180 columns](dash-grid-180.png)
+
+## dash-list
+
+**120 columns**
+
+![dash-list at 120 columns](dash-list-120.png)
+
+## dash-phone
+
+**50 columns**
+
+![dash-phone at 50 columns](dash-phone-50.png)
+
 ## date-presets
 
 **80 columns**

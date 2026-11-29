@@ -17,15 +17,17 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use clap::Args;
 use tde_adapters::fake::{FAKE_NOW, FakeWork};
-use tde_adapters::mux::MuxBridge;
+use tde_adapters::mux::{self, Env, MuxBridge};
 use tde_adapters::{LocalHost, SystemRunner};
 use tde_core::{
-    Config, EntityKind, Graph, MuxActions, NoWork, Profile, ProfileFilter, WorkItemSource,
+    Config, EntityKind, Graph, HostId, MuxActions, NoWork, Profile, ProfileFilter, WorkItemSource,
 };
 use tde_tui::nav::{NavData, NavSource, find_lens};
-use tde_tui::{Dash, DashFeed, DashTab, Look, NoMux, RecordingMux};
+use tde_tui::preview::PreviewState;
+use tde_tui::{Dash, DashDriver, DashFeed, DashTab, Look, NoMux, RecordingMux};
 
-use crate::nav::{FakeSource, LiveSource};
+use crate::nav::{FakeSource, LiveSource, Shared};
+use crate::project::PreviewSource;
 use crate::{ProfileArg, local_with};
 
 #[derive(Debug, Args)]
@@ -38,8 +40,8 @@ pub struct DashArgs {
     /// `work-item`, one card per work item.
     #[arg(long, value_name = "NAME")]
     lens: Option<String>,
-    /// The phone's layout. Accepted for now and drawn the same as without it; the
-    /// phone layout is a later story.
+    /// The phone's layout: full screen, two-line rows to tap, what needs you
+    /// first.
     #[arg(long)]
     full: bool,
     /// Show the built-in sample data instead of this machine.
@@ -83,6 +85,13 @@ impl NavSource for EmptySource {
         Ok(data)
     }
 
+    fn blocked_on(&self, agent: &tde_core::ItemId) -> tde_tui::card::Read {
+        FakeSource {
+            filter: self.filter,
+        }
+        .blocked_on(agent)
+    }
+
     fn now(&self) -> i64 {
         FAKE_NOW
     }
@@ -120,6 +129,8 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
     let dash = Dash::new(lenses, &lens, now)
         .with_tab(args.tab)
         .with_full(args.full);
+    // A tap is how the phone answers: `--full` always takes the mouse.
+    let mouse = args.full || config.mouse.on();
     if args.fake {
         let source: Arc<dyn NavSource> = if args.empty {
             Arc::new(EmptySource { filter })
@@ -131,8 +142,10 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
             work: Box::new(|g: &Graph| Box::new(FakeWork::new(g)) as Box<dyn WorkItemSource>),
             quota: Some(crate::status::FAKE_QUOTA),
         };
+        let screens = || PreviewState::with(PreviewSource::Sample);
+        let driver = DashDriver::new(dash, feed, screens);
         let mut mux = RecordingMux::sample();
-        tde_tui::run_dash(dash, &feed, &look, &mut mux).context("dash")?;
+        tde_tui::run_dash(driver, &look, &mut mux, mouse).context("dash")?;
         return Ok(ExitCode::SUCCESS);
     }
     let host = LocalHost::new(SystemRunner, Profile::Personal)
@@ -143,6 +156,19 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
     let cwd =
         std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
     let mut bridge = found.mux.map(|m| MuxBridge::new(m, &found.items, cwd));
+    let kind = mux::detect(
+        &Env::from_process(),
+        config.default_mux.kind(),
+        &SystemRunner,
+    );
+    // One capture source for every pane's screen: the choices an entry offers.
+    let shared = Shared(Arc::new(PreviewSource::of(
+        false,
+        kind,
+        host.clone().unwrap_or_else(|| HostId::new("local")),
+    )));
+    let screens =
+        move || PreviewState::with(shared.clone()).with_ttl(std::time::Duration::from_secs(10));
     let feed = DashFeed {
         source: Arc::new(LiveSource {
             config,
@@ -158,7 +184,8 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
         Some(b) => b,
         None => &mut no_mux,
     };
-    tde_tui::run_dash(dash, &feed, &look, mux).context("dash")?;
+    let driver = DashDriver::new(dash, feed, screens);
+    tde_tui::run_dash(driver, &look, mux, mouse).context("dash")?;
     Ok(ExitCode::SUCCESS)
 }
 

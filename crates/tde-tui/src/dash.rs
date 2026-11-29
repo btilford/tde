@@ -18,7 +18,7 @@
 //! talks to a multiplexer or reads a file.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use tde_core::lens::{Row, Section};
 use tde_core::{
@@ -26,8 +26,9 @@ use tde_core::{
     LinkKind, State, Target, WorkItem, WorkItemSource,
 };
 
+use crate::card::{Answers, Card, CardKind, Choice, Guard, Phase, Press, Reach, card};
 use crate::entry::HostStatus;
-use crate::keys::Key;
+use crate::keys::{Action, Context, Key, Keymap, Lookup};
 use crate::nav::NavData;
 use crate::status_bar::Quota;
 
@@ -177,6 +178,67 @@ pub struct HostDot {
     pub status: HostStatus,
 }
 
+/// What an entry of the "needs a decision" column is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionKind {
+    /// An agent waiting on you: an approval, a question, a password.
+    NeedsYou,
+    /// An agent, or a work item's own state, in error.
+    Error,
+}
+
+/// One entry of the "needs a decision" column: an agent waiting on you, or
+/// something in error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decision {
+    /// The agent, or the work item in error.
+    pub id: ItemId,
+    /// Which section it is in.
+    pub kind: DecisionKind,
+    /// The agent's program (`claude`), or the work item's name.
+    pub who: String,
+    /// The host it is on.
+    pub host: HostId,
+    /// Whether that host is this one: an entry names only other hosts.
+    pub local: bool,
+    /// The session it runs in, when it is an agent in one.
+    pub session: Option<String>,
+    /// The pane it runs in: where `⏎` goes and where an answer is typed.
+    pub pane: Option<ItemId>,
+    /// Its state as reported: a digit answers only an agent that is blocked.
+    pub state: Option<State>,
+    /// The status message: what it is blocked on (`approval: Bash: ...`), or what
+    /// failed.
+    pub message: Option<String>,
+    /// Its last change: when the block began, which a send guard checks too.
+    pub changed_at: Option<i64>,
+}
+
+impl Decision {
+    /// Where `⏎` goes: the agent's pane, else the item itself.
+    pub fn target(&self) -> Target {
+        Target {
+            id: self.pane.clone().unwrap_or_else(|| self.id.clone()),
+            name: self.name(),
+            path: None,
+        }
+    }
+
+    /// How the status line names it: `claude in api-refactor`, `claude on host-b`.
+    pub fn name(&self) -> String {
+        match (&self.session, self.local) {
+            (Some(s), _) => format!("{} in {s}", self.who),
+            (None, false) => format!("{} on {}", self.who, self.host.as_str()),
+            (None, true) => self.who.clone(),
+        }
+    }
+
+    /// Whether it waits on you now: a digit or `⏎` answers it.
+    pub const fn needs_you(&self) -> bool {
+        matches!(self.kind, DecisionKind::NeedsYou)
+    }
+}
+
 /// What the dashboard shows, built from one snapshot.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DashModel {
@@ -192,10 +254,11 @@ pub struct DashModel {
     /// The agent quota, only when a source reports one: the sample does, a real
     /// machine has no quota source yet.
     pub quota: Option<Quota>,
-    /// What needs a decision, for the "needs a decision" column (lane B): agents
-    /// waiting on you, then whatever is in error (agents, or a work item's own
-    /// state), each most recent first. Review items join when a source has them.
-    pub decisions: Vec<ItemId>,
+    /// What needs a decision, for the "needs a decision" column: agents waiting on
+    /// you, then whatever is in error (agents, or a work item's own state), each most
+    /// recent first. Review items join when a source has them (story
+    /// tde-dashboard-review-cleanup).
+    pub decisions: Vec<Decision>,
     /// [`DashModel::decisions`] per attention level: the column's section counts.
     pub decision_counts: Counts,
 }
@@ -254,6 +317,25 @@ fn under<'a>(
         }
     }
     out
+}
+
+/// The name of the session `id` is in, through its parents.
+fn session_of(graph: &Graph, id: &ItemId) -> Option<String> {
+    let mut seen: BTreeSet<&ItemId> = BTreeSet::new();
+    let mut stack = vec![graph.get(id)?];
+    while let Some(item) = stack.pop() {
+        if item.kind() == EntityKind::Session {
+            return Some(item.name.clone());
+        }
+        for p in &item.parents {
+            if seen.insert(p)
+                && let Some(parent) = graph.get(p)
+            {
+                stack.push(parent);
+            }
+        }
+    }
+    None
 }
 
 /// What a work item is found by: what it tracks, as anchors.
@@ -451,13 +533,40 @@ impl DashModel {
         for (a, _, _) in &wanted {
             *decision_counts.entry(*a).or_insert(0) += 1;
         }
+        let decisions = wanted
+            .into_iter()
+            .filter_map(|(a, _, id)| {
+                let item = graph.get(id)?;
+                let pane = pane_of.get(id).map(|p| (*p).clone());
+                let (who, message) = match &item.detail {
+                    Detail::Agent { program, message } => (program.clone(), message.clone()),
+                    _ => (item.name.clone(), None),
+                };
+                Some(Decision {
+                    id: id.clone(),
+                    kind: if a == Attention::NeedsYou {
+                        DecisionKind::NeedsYou
+                    } else {
+                        DecisionKind::Error
+                    },
+                    who,
+                    host: item.host.clone(),
+                    local: local.contains(&item.host),
+                    session: session_of(graph, pane.as_ref().unwrap_or(id)),
+                    pane,
+                    state: item.state,
+                    message,
+                    changed_at: item.changed_at,
+                })
+            })
+            .collect();
         Self {
             lens: lens.to_owned(),
             cards,
             counts: Counts(counts),
             hosts,
             quota,
-            decisions: wanted.into_iter().map(|(_, _, id)| id.clone()).collect(),
+            decisions,
             decision_counts: Counts(decision_counts),
         }
     }
@@ -481,6 +590,57 @@ pub const fn columns(width: usize) -> Columns {
     }
 }
 
+/// How the Overview lays out its cards: `v` cycles them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum DashView {
+    /// Cards with their full anatomy, the "needs a decision" column on the right.
+    /// Below 120 columns this is the list.
+    #[default]
+    Cards,
+    /// One line per card, the entries that need a decision first (SurfNarrow).
+    List,
+    /// One-line cards, as many across as fit, the entries that need a decision
+    /// first.
+    Grid,
+}
+
+/// Which part of the Overview has focus.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Side {
+    /// The cards.
+    #[default]
+    Cards,
+    /// The "needs a decision" entries.
+    Decisions,
+}
+
+/// What a click or a tap lands on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DashHit {
+    /// A card.
+    Card(ItemId),
+    /// An entry of the "needs a decision" column.
+    Decision(ItemId),
+    /// A choice on an entry: the agent and the digit.
+    Choice(ItemId, char),
+    /// A tab of the tab bar.
+    Tab(DashTab),
+}
+
+/// A choice to send: typed into `target` once the agent is read again and still
+/// asks what `guard` says ([`crate::card::Recheck`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DashSend {
+    /// The agent's pane.
+    pub target: Target,
+    /// The digit, typed with no Enter.
+    pub key: char,
+    /// What is sent, for the status line: `claude in api-refactor: yes`.
+    pub what: String,
+    /// What the agent was asked when the digit was pressed.
+    pub guard: Guard,
+}
+
 /// What a key came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DashOutcome {
@@ -490,9 +650,11 @@ pub enum DashOutcome {
     Quit,
     /// Switch the client to this pane or session, the nav's `⏎`.
     Open(Target),
+    /// Send a choice, after its fresh read.
+    Send(DashSend),
 }
 
-/// The dashboard's state: the model, the tab, the focused card.
+/// The dashboard's state: the model, the tab, what has focus, and the answers.
 #[derive(Debug, Clone)]
 pub struct Dash {
     lenses: Lenses,
@@ -501,14 +663,40 @@ pub struct Dash {
     tab: DashTab,
     /// The focused card, by id so a new snapshot keeps it.
     focus: Option<ItemId>,
+    /// The focused entry of the "needs a decision" column, by id.
+    pick: Option<ItemId>,
+    side: Side,
+    view: DashView,
     /// Cards across, as last drawn: what `j` and `k` step by.
     across: usize,
+    /// Whether the last frame put the decision entries above the cards (the list
+    /// and the grid), rather than in a column on the right.
+    stacked: bool,
+    /// Whether the last frame was 120 columns or more.
+    wide: bool,
     full: bool,
     now: i64,
     /// When the shown snapshot was read.
     updated: Option<i64>,
     loaded: bool,
     status: Option<String>,
+    /// The dashboard's chords (`]t`, `gt`, `]a`), from the shared keymap.
+    keymap: Keymap,
+    /// The keys of a chord pressed so far: `]` waiting for its second key.
+    pending: Vec<Key>,
+    /// The choices read for each agent, the choice waiting for its second press and
+    /// the quiet spell after a send: the nav's and the portal's ([`Answers`]).
+    answers: Answers,
+    /// The agents whose screen could not be read for what they ask now.
+    unread: HashSet<ItemId>,
+    reach: Reach,
+    /// The answer out for its fresh read: the agent and what it sends.
+    checking: Option<(ItemId, String)>,
+    /// Agents answered from here, with what they were asked and what was sent:
+    /// shown as sent until a snapshot says they moved on.
+    sent: HashMap<ItemId, (Option<String>, Option<i64>, String)>,
+    /// What the last frame drew where: `(y, x0, x1, hit)`.
+    hits: Vec<(usize, usize, usize, DashHit)>,
 }
 
 impl Dash {
@@ -520,12 +708,25 @@ impl Dash {
             model: DashModel::default(),
             tab: DashTab::Overview,
             focus: None,
+            pick: None,
+            side: Side::Cards,
+            view: DashView::Cards,
             across: 1,
+            stacked: false,
+            wide: true,
             full: false,
             now,
             updated: None,
             loaded: false,
             status: None,
+            keymap: Keymap::dash(),
+            pending: Vec::new(),
+            answers: Answers::default(),
+            unread: HashSet::new(),
+            reach: Reach::default(),
+            checking: None,
+            sent: HashMap::new(),
+            hits: Vec::new(),
         }
     }
 
@@ -536,8 +737,8 @@ impl Dash {
         self
     }
 
-    /// `--full`: accepted and kept for the phone layout (lane B); drawn the same
-    /// for now.
+    /// `--full`: the phone's layout (boards SurfPhone, SurfPhoneMore), full screen,
+    /// two-line rows to tap.
     #[must_use]
     pub const fn with_full(mut self, full: bool) -> Self {
         self.full = full;
@@ -547,6 +748,11 @@ impl Dash {
     /// Whether `--full` was asked for.
     pub const fn full(&self) -> bool {
         self.full
+    }
+
+    /// What the multiplexer can type: without keys, digits do not answer.
+    pub const fn set_reach(&mut self, reach: Reach) {
+        self.reach = reach;
     }
 
     /// Show a snapshot read at `at`.
@@ -567,6 +773,26 @@ impl Dash {
         if !kept {
             self.focus = self.model.cards.first().map(|c| c.id.clone());
         }
+        let picked = self
+            .pick
+            .as_ref()
+            .is_some_and(|p| self.model.decisions.iter().any(|d| &d.id == p));
+        if !picked {
+            self.pick = self.model.decisions.first().map(|d| d.id.clone());
+        }
+        if self.pick.is_none() {
+            self.side = Side::Cards;
+        }
+        // An agent answered from here shows as sent only while it still asks the
+        // same thing: the send guard's own test, on the snapshot.
+        let decisions = &self.model.decisions;
+        self.sent.retain(|id, (message, since, _)| {
+            decisions
+                .iter()
+                .any(|d| &d.id == id && &d.message == message && &d.changed_at == since)
+        });
+        let blocked: HashSet<&ItemId> = decisions.iter().map(|d| &d.id).collect();
+        self.unread.retain(|id| blocked.contains(id));
     }
 
     /// Move the clock.
@@ -614,16 +840,95 @@ impl Dash {
         self.tab
     }
 
+    /// The view as asked for with `v`. [`Dash::view`] is the one drawn.
+    pub const fn asked_view(&self) -> DashView {
+        self.view
+    }
+
+    /// The view drawn: below 120 columns the cards are the list.
+    pub const fn view(&self) -> DashView {
+        match self.view {
+            DashView::Cards if !self.wide => DashView::List,
+            v => v,
+        }
+    }
+
+    /// Whether the last frame was 120 columns or more.
+    pub const fn wide(&self) -> bool {
+        self.wide
+    }
+
+    /// Which part has focus.
+    pub const fn side(&self) -> Side {
+        self.side
+    }
+
+    /// The keys of a chord waiting for its next key (`]`), for the footer.
+    pub fn pending(&self) -> &[Key] {
+        &self.pending
+    }
+
+    /// The chords that go on from the keys pressed so far: each one's keys and what
+    /// it does, for the footer.
+    pub fn continuations(&self) -> Vec<(Vec<Key>, Action)> {
+        match self.keymap.lookup(Context::Dash, &self.pending) {
+            Lookup::Pending(b) => b.iter().map(|b| (b.keys.clone(), b.action)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The focused card's place in [`DashModel::cards`].
     pub fn focused(&self) -> Option<usize> {
         let f = self.focus.as_ref()?;
         self.model.cards.iter().position(|c| &c.id == f)
     }
 
+    /// The focused entry's place in [`DashModel::decisions`], whether or not the
+    /// column has focus.
+    pub fn picked(&self) -> Option<usize> {
+        let p = self.pick.as_ref()?;
+        self.model.decisions.iter().position(|d| &d.id == p)
+    }
+
+    /// The entry with focus, when the column has it.
+    pub fn picked_entry(&self) -> Option<&Decision> {
+        (self.side == Side::Decisions)
+            .then(|| self.picked().map(|i| &self.model.decisions[i]))
+            .flatten()
+    }
+
     /// Tell the state how many cards the screen draws across (1 for the list), so
     /// `j`/`k` move a row.
     pub fn set_across(&mut self, across: usize) {
         self.across = across.max(1);
+    }
+
+    /// Tell the state how the last frame was laid out: cards across, whether the
+    /// decision entries were above the cards, and whether it was 120 columns or more.
+    pub fn set_layout(&mut self, across: usize, stacked: bool, wide: bool) {
+        self.set_across(across);
+        self.stacked = stacked;
+        self.wide = wide;
+    }
+
+    /// Forget what the last frame drew where.
+    pub fn clear_hits(&mut self) {
+        self.hits.clear();
+    }
+
+    /// Say what `x0..x1` on row `y` is, for a click.
+    pub fn hit(&mut self, y: usize, x0: usize, x1: usize, hit: DashHit) {
+        self.hits.push((y, x0, x1, hit));
+    }
+
+    /// What the last frame drew at `(x, y)`.
+    pub fn hit_at(&self, x: usize, y: usize) -> Option<&DashHit> {
+        // The last one drawn there wins: a choice is drawn over its entry.
+        self.hits
+            .iter()
+            .rev()
+            .find(|(hy, x0, x1, _)| *hy == y && (*x0..*x1).contains(&x))
+            .map(|(.., h)| h)
     }
 
     fn move_by(&mut self, by: isize) {
@@ -636,32 +941,272 @@ impl Dash {
         self.focus = Some(self.model.cards[to].id.clone());
     }
 
-    /// Answer a key.
+    fn pick_by(&mut self, by: isize) -> bool {
+        let n = self.model.decisions.len();
+        if n == 0 {
+            return false;
+        }
+        let at = self.picked().unwrap_or(0).cast_signed() + by;
+        if at < 0 || at >= n.cast_signed() {
+            return false;
+        }
+        self.pick = Some(self.model.decisions[at.cast_unsigned()].id.clone());
+        true
+    }
+
+    /// Focus the column, on its focused entry, when it has any.
+    fn focus_decisions(&mut self, last: bool) {
+        if self.model.decisions.is_empty() {
+            return;
+        }
+        if last {
+            self.pick = self.model.decisions.last().map(|d| d.id.clone());
+        } else if self.picked().is_none() {
+            self.pick = self.model.decisions.first().map(|d| d.id.clone());
+        }
+        self.side = Side::Decisions;
+    }
+
+    /// `]a` and `[a`: the next or the previous entry that needs a decision, across
+    /// the column, wrapping round.
+    fn step_decision(&mut self, by: isize) {
+        let n = self.model.decisions.len();
+        if n == 0 {
+            self.status = Some("nothing needs a decision".to_owned());
+            return;
+        }
+        self.tab = DashTab::Overview;
+        let n = n.cast_signed();
+        let next = match (self.side, self.picked()) {
+            (Side::Decisions, Some(i)) => (i.cast_signed() + by).rem_euclid(n),
+            _ if by > 0 => 0,
+            _ => n - 1,
+        };
+        self.pick = Some(self.model.decisions[next.cast_unsigned()].id.clone());
+        self.side = Side::Decisions;
+    }
+
+    /// Answer a key. `]`, `[` and `g` only start a chord of the shared keymap
+    /// ([`Keymap::dash`]): `]t` `[t` `gt` `gT` switch the tab, `]a` `[a` step through
+    /// what needs a decision. A chord's next key that binds nothing is dropped, and
+    /// nothing waits on a clock.
     pub fn key(&mut self, key: Key) -> DashOutcome {
         self.status = None;
-        let across = self.across.cast_signed();
+        if key == Key::Ctrl('c') {
+            return DashOutcome::Quit;
+        }
+        if !self.pending.is_empty() || matches!(key, Key::Char(']' | '[' | 'g')) {
+            let mut keys = std::mem::take(&mut self.pending);
+            keys.push(key);
+            match self.keymap.lookup(Context::Dash, &keys) {
+                Lookup::Run(action) => self.act(action),
+                Lookup::Pending(_) => self.pending = keys,
+                Lookup::None => {}
+            }
+            return DashOutcome::Continue;
+        }
+        if let Key::Char(d @ '1'..='9') = key
+            && self.tab == DashTab::Overview
+        {
+            return self.digit(d, false);
+        }
+        if key == Key::Esc && self.answers.disarm() {
+            self.status = Some("cancelled: nothing sent".to_owned());
+            return DashOutcome::Continue;
+        }
+        self.answers.disarm();
         match key {
-            Key::Char('q') | Key::Esc | Key::Ctrl('c') => return DashOutcome::Quit,
-            Key::Char(']') => self.tab = self.tab.step(1),
-            Key::Char('[') => self.tab = self.tab.step(-1),
+            Key::Char('q') | Key::Esc => return DashOutcome::Quit,
             _ if self.tab != DashTab::Overview => {}
+            Key::Char('v') => self.cycle_view(),
+            Key::Tab | Key::BackTab => match self.side {
+                Side::Cards => self.focus_decisions(false),
+                Side::Decisions => self.side = Side::Cards,
+            },
+            Key::Enter => return self.enter(),
+            _ if self.side == Side::Decisions => self.decision_key(key),
+            _ => self.card_key(key),
+        }
+        DashOutcome::Continue
+    }
+
+    /// What a chord of the dashboard's keymap does.
+    fn act(&mut self, action: Action) {
+        self.answers.disarm();
+        match action {
+            Action::NextMode => self.tab = self.tab.step(1),
+            Action::PrevMode => self.tab = self.tab.step(-1),
+            Action::AttentionNext => self.step_decision(1),
+            Action::AttentionPrev => self.step_decision(-1),
+            _ => {}
+        }
+    }
+
+    /// `v`: cards, list, grid at 120 columns and up; list and grid below.
+    fn cycle_view(&mut self) {
+        self.view = match (self.view(), self.wide) {
+            (DashView::Cards, _) => DashView::List,
+            (DashView::List, _) => DashView::Grid,
+            (DashView::Grid, true) => DashView::Cards,
+            (DashView::Grid, false) => DashView::List,
+        };
+    }
+
+    fn card_key(&mut self, key: Key) {
+        let across = self.across.cast_signed();
+        let at = self.focused().unwrap_or(0);
+        let n = self.model.cards.len();
+        let last_col = n == 0 || at % self.across == self.across - 1 || at + 1 == n;
+        match key {
+            // Above the cards when they are stacked: k from the top row goes up.
+            Key::Char('k') | Key::Up if self.stacked && at < self.across => {
+                self.focus_decisions(true);
+            }
             Key::Char('j') | Key::Down => self.move_by(across),
             Key::Char('k') | Key::Up => self.move_by(-across),
+            // Beside the cards: l from the row's last card goes into the column.
+            Key::Char('l') | Key::Right if !self.stacked && last_col => self.focus_decisions(false),
             Key::Char('l') | Key::Right if across > 1 => self.move_by(1),
             Key::Char('h') | Key::Left if across > 1 => self.move_by(-1),
-            Key::Enter => {
-                let Some(card) = self.focused().map(|i| &self.model.cards[i]) else {
-                    return DashOutcome::Continue;
-                };
-                return match card.target() {
-                    Some(t) => DashOutcome::Open(t),
-                    None => {
-                        self.status = Some(format!("{}: no session yet", card.name));
-                        DashOutcome::Continue
-                    }
-                };
-            }
             _ => {}
+        }
+    }
+
+    fn decision_key(&mut self, key: Key) {
+        match key {
+            Key::Char('j') | Key::Down => {
+                if !self.pick_by(1) && self.stacked && !self.model.cards.is_empty() {
+                    self.side = Side::Cards;
+                    self.focus = self.model.cards.first().map(|c| c.id.clone());
+                }
+            }
+            Key::Char('k') | Key::Up => {
+                self.pick_by(-1);
+            }
+            Key::Char('h') | Key::Left if !self.stacked => self.side = Side::Cards,
+            _ => {}
+        }
+    }
+
+    fn enter(&mut self) -> DashOutcome {
+        if let Some(e) = self.picked_entry() {
+            if e.pane.is_none() && e.kind == DecisionKind::NeedsYou {
+                self.status = Some(format!("{}: no pane to jump to", e.name()));
+                return DashOutcome::Continue;
+            }
+            return DashOutcome::Open(e.target());
+        }
+        let Some(card) = self.focused().map(|i| &self.model.cards[i]) else {
+            return DashOutcome::Continue;
+        };
+        match card.target() {
+            Some(t) => DashOutcome::Open(t),
+            None => {
+                self.status = Some(format!("{}: no session yet", card.name));
+                DashOutcome::Continue
+            }
+        }
+    }
+
+    /// A digit on the focused entry answers it, the nav's way: a choice that lasts,
+    /// and any choice by tap, takes a second press ([`Answers::press`]); the send
+    /// waits for a fresh read of the agent ([`DashOutcome::Send`]).
+    fn digit(&mut self, d: char, clicked: bool) -> DashOutcome {
+        let Some(e) = self.picked_entry().cloned() else {
+            if !self.model.decisions.is_empty() {
+                self.status = Some("a digit answers the focused entry: Tab or ]a first".to_owned());
+            }
+            return DashOutcome::Continue;
+        };
+        let say = |s: &mut Self, why: &str| {
+            s.status = Some(why.to_owned());
+            DashOutcome::Continue
+        };
+        if !e.needs_you() || e.state != Some(State::Blocked) {
+            return say(self, "nothing to answer: ⏎ jumps to it");
+        }
+        let kind = card(e.message.as_deref()).kind;
+        if kind == CardKind::Secret {
+            return say(
+                self,
+                "answer a password or login in the pane: ⏎ jumps there",
+            );
+        }
+        if !self.reach.keys {
+            return say(
+                self,
+                "answer in the pane: this multiplexer cannot type a key",
+            );
+        }
+        let Some(pane) = e.pane.clone() else {
+            return say(self, "answer in the pane: it has no pane to type in");
+        };
+        if self.checking.is_some() {
+            return say(self, "still checking the last answer: nothing sent");
+        }
+        if self.unread.contains(&e.id) && !self.answers.read(&e.id, e.message.as_deref()) {
+            return say(self, "its screen did not read: answer in the pane");
+        }
+        let choice = match self.answers.press(&e.id, e.message.as_deref(), d, clicked) {
+            Press::NotACard => {
+                return say(self, "a question: answer it in the pane (⏎ jumps there)");
+            }
+            Press::NoSuch => return say(self, &format!("no choice {d} here")),
+            Press::Quiet => return say(self, "a key right after a send: not taken as an answer"),
+            Press::Unknown => return say(self, "answer in the pane: its choices are not read"),
+            Press::Armed(_) => return DashOutcome::Continue,
+            Press::TooSoon(_) => return say(self, "too soon after the first press: still waiting"),
+            Press::Send(c) => c,
+        };
+        let name = e.name();
+        self.checking = Some((e.id.clone(), format!("{d} {}", choice.short())));
+        DashOutcome::Send(DashSend {
+            target: Target {
+                id: pane,
+                name: name.clone(),
+                path: None,
+            },
+            key: d,
+            what: format!("{name}: {}", choice.said()),
+            guard: Guard {
+                agent: e.id,
+                message: e.message,
+                since: e.changed_at,
+            },
+        })
+    }
+
+    /// A click or a tap at `(x, y)` of the last frame: on a card or an entry it
+    /// focuses it, and on the focused one opens it; on a choice it presses its
+    /// digit, which a tap always takes twice; on a tab it shows it.
+    pub fn click(&mut self, x: u16, y: u16) -> DashOutcome {
+        self.status = None;
+        let Some(hit) = self.hit_at(usize::from(x), usize::from(y)).cloned() else {
+            return DashOutcome::Continue;
+        };
+        match hit {
+            DashHit::Tab(t) => self.tab = t,
+            DashHit::Card(id) => {
+                let again = self.side == Side::Cards && self.focus.as_ref() == Some(&id);
+                self.focus = Some(id);
+                self.side = Side::Cards;
+                if again {
+                    return self.enter();
+                }
+            }
+            DashHit::Decision(id) => {
+                let again = self.side == Side::Decisions && self.pick.as_ref() == Some(&id);
+                self.pick = Some(id);
+                self.side = Side::Decisions;
+                if again {
+                    return self.enter();
+                }
+            }
+            DashHit::Choice(id, d) => {
+                self.pick = Some(id);
+                self.side = Side::Decisions;
+                return self.digit(d, true);
+            }
         }
         DashOutcome::Continue
     }
@@ -672,6 +1217,94 @@ impl Dash {
             Ok(()) => format!("opened {}", target.name),
             Err(e) => e,
         });
+    }
+
+    /// How a send's fresh read and send went: sent, or why nothing was (the agent
+    /// moved on, stopped being blocked, did not read in time), naming it.
+    pub fn checked(&mut self, send: &DashSend, result: Result<(), String>) {
+        self.checking = None;
+        match result {
+            Ok(()) => {
+                let agent = &send.guard.agent;
+                self.answers.sent(agent);
+                let said = send.what.rsplit(": ").next().unwrap_or("").to_owned();
+                self.sent.insert(
+                    agent.clone(),
+                    (send.guard.message.clone(), send.guard.since, said),
+                );
+                self.status = Some(format!("sent {}", send.what));
+            }
+            Err(e) => {
+                self.answers.disarm();
+                self.status = Some(e);
+            }
+        }
+    }
+
+    /// The agents waiting on a numbered answer, with their panes: the loop reads
+    /// their screens for the choices. A password or login is never read for one.
+    pub fn wants_choices(&self) -> Vec<(ItemId, ItemId)> {
+        self.model
+            .decisions
+            .iter()
+            .filter(|d| d.needs_you() && d.state == Some(State::Blocked))
+            .filter(|d| card(d.message.as_deref()).kind != CardKind::Secret)
+            .filter(|d| !self.answers.read(&d.id, d.message.as_deref()))
+            .filter_map(|d| Some((d.id.clone(), d.pane.clone()?)))
+            .collect()
+    }
+
+    /// The numbered choices read off `agent`'s pane, for what it asks now.
+    pub fn set_choices(&mut self, agent: &ItemId, choices: Vec<Choice>) {
+        if let Some(d) = self.model.decisions.iter().find(|d| &d.id == agent) {
+            self.unread.remove(agent);
+            self.answers.set_choices(agent, d.message.clone(), choices);
+        }
+    }
+
+    /// `agent`'s screen could not be read: it takes no digit until it is.
+    pub fn set_unread(&mut self, agent: &ItemId) {
+        self.unread.insert(agent.clone());
+    }
+
+    /// The card of an entry: its question, and the choices read for it, none where
+    /// the multiplexer cannot type a key.
+    pub fn card_of(&self, d: &Decision) -> Card {
+        let mut c = self.answers.card_of(&d.id, d.message.as_deref());
+        if !self.reach.keys {
+            c.choices.clear();
+        }
+        c
+    }
+
+    /// The digit armed on an entry, waiting for its second press.
+    pub fn armed_on(&self, d: &Decision) -> Option<char> {
+        self.answers.armed_on(&d.id, d.message.as_deref())
+    }
+
+    /// What an entry can do now, for its hint.
+    pub fn phase(&self, d: &Decision) -> Phase {
+        if let Some((id, what)) = &self.checking
+            && id == &d.id
+        {
+            return Phase::Checking(what.clone());
+        }
+        if let Some((_, _, said)) = self.sent.get(&d.id) {
+            return Phase::Answered(said.clone());
+        }
+        let read = self.answers.read(&d.id, d.message.as_deref());
+        if !read && self.unread.contains(&d.id) {
+            return Phase::Unread;
+        }
+        let asks = d.state == Some(State::Blocked)
+            && card(d.message.as_deref()).kind != CardKind::Secret
+            && d.pane.is_some()
+            && self.reach.keys;
+        if asks && !read {
+            Phase::Reading
+        } else {
+            Phase::Open
+        }
     }
 }
 

@@ -592,10 +592,33 @@ Type "l"
 Sleep 800ms
 Type "j"
 Sleep 800ms
-Type "]"
+Type "]t"
 Sleep 1.2s
-Type "["
+Type "[t"
 Sleep 800ms
+Type "q"
+Sleep 500ms
+Type "clear"
+Enter
+Sleep 300ms
+
+## Dashboard: answer what needs you from the decision column (tde-dashboard-overview)
+Type "tde dash --fake"
+Sleep 500ms
+Enter
+Sleep 2s
+Tab
+Sleep 1.2s
+Type "2"
+Sleep 1.5s
+Type "2"
+Sleep 1.5s
+Type "]a"
+Sleep 1s
+Type "v"
+Sleep 1.2s
+Type "v"
+Sleep 1.2s
 Type "q"
 Sleep 500ms
 Type "clear"

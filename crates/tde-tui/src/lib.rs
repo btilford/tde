@@ -58,7 +58,7 @@ pub mod worker;
 
 pub use context::{Follow, Sidebar, Tab};
 pub use context_view::render_context;
-pub use dash::{Dash, DashModel, DashOutcome, DashTab};
+pub use dash::{Dash, DashModel, DashOutcome, DashTab, DashView};
 pub use dash_view::render_dash;
 pub use datepicker::{DatePicker, Outcome as PickOutcome};
 pub use datepicker_view::render_date_picker;
@@ -71,7 +71,7 @@ pub use preview::{Previews, SamplePreviews, Want};
 pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
 pub use renderer::{Ansi, Renderer};
 pub use run::{
-    DashFeed, Exit, Feed, NavDriver, Options, follow_line, run, run_cmd, run_context, run_dash,
-    run_date_picker, run_nav, terminal_cols, terminal_size,
+    DashDriver, DashFeed, Exit, Feed, NavDriver, Options, follow_line, run, run_cmd, run_context,
+    run_dash, run_date_picker, run_nav, terminal_cols, terminal_size,
 };
 pub use view::{Look, render};

@@ -10,11 +10,39 @@ Shot dash
 Type "lj"
 Shot dash-focus
 
-# ] opens the next tab: Review is another story's, and says which.
+# ]t opens the next tab: Review is another story's, and says which.
 @scene dash-tab sizes=120 cmd=dash
-Type "]"
+Type "]t"
 Shot dash-review-tab
 
 # No work items: the empty state (board SurfEmpty).
 @scene dash-empty sizes=120,50 cmd=dash args=--empty
 Shot dash-empty
+
+# The decision column focused (Tab): the approver's ask with its choices as
+# digits, then 2 (Always) armed, waiting for its second press.
+@scene dash-answer sizes=180,120 cmd=dash
+Tab
+Sleep 800ms
+Shot dash-answer
+Type "2"
+Sleep 300ms
+Shot dash-answer-armed
+
+# v cycles the views: cards, then the list, then the grid of one-line cards.
+@scene dash-grid sizes=180 cmd=dash
+Type "vv"
+Sleep 300ms
+Shot dash-grid
+
+# The list at 120 columns: what needs a decision first, then a line per card.
+@scene dash-list sizes=120 cmd=dash
+Type "v"
+Sleep 300ms
+Shot dash-list
+
+# --full, the phone (boards SurfPhone, SurfPhoneMore): what needs you first, its
+# choices as buttons to tap, then the cards as two-line rows.
+@scene dash-phone sizes=50 cmd=dash args=--full
+Sleep 800ms
+Shot dash-phone
