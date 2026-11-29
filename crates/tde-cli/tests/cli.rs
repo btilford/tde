@@ -7830,7 +7830,8 @@ fn dash_fake_draws_cards_and_answers_its_keys() {
     let Some(t) = PrivateTmux::start_sized("dashl", &dash_cmd(&dir, "--fake"), 80) else {
         return;
     };
-    let screen = t.wait_for("%0", "jk move");
+    let screen = t.wait_for("%0", "api v2 routes");
+    assert!(screen.contains("jk move"), "{screen}");
     assert!(screen.contains("╭─ tde · dashboard"), "{screen}");
     assert!(
         screen.contains("api v2 routes") && screen.contains("│▌"),
@@ -7876,7 +7877,9 @@ fn dash_fake_answers_from_the_decision_column() {
     let Some(t) = PrivateTmux::start_sized("dashp", &dash_cmd(&dir, "--fake --full"), 50) else {
         return;
     };
-    let screen = t.wait_for("%0", "tap");
+    // Not the footer (`tap` is there while the hosts are still being read): the
+    // entries, which come with the sample's first frame.
+    let screen = t.wait_for("%0", "api v2 routes");
     let at = |n: &str| {
         screen
             .lines()
