@@ -1471,11 +1471,24 @@ pub fn to_rex(k: Key) -> String {
     }
 }
 
-/// The popups the bind lines run. tmux does not expand formats in `-w` and `-h`, so
-/// the bind line picks the size with `if-shell`: the whole window below 60 columns,
-/// else 80% x 70% (decision 27).
-const POPUP_FULL: &str = "display-popup -E -w 100% -h 100% -T 'tde · portal' 'tde portal'";
-const POPUP_NORMAL: &str = "display-popup -E -w 80% -h 70% -T 'tde · portal' 'tde portal'";
+/// The tmux condition every exported popup sizes by: the client is narrower than 60
+/// columns. It must be numeric (`#{e|<|:...}`): tmux's plain `#{<:...}` compares
+/// strings, so `100` sorts before `60` and a 100-column client would get the phone
+/// size. Every bind builds its popup through [`sized_popup`], so no site can drift
+/// back to the string form.
+pub const NARROW_CLIENT: &str = "#{e|<|:#{client_width},60}";
+
+/// The popup a bind line runs. tmux does not expand formats in `-w` and `-h`, so the
+/// bind line picks the size with `if-shell` on [`NARROW_CLIENT`]: the whole window
+/// running `narrow` below 60 columns, else 80% x 70% running `wide` (decision 27).
+/// `narrow` and `wide` are tmux-quoted commands (`'tde portal'`).
+fn sized_popup(title: &str, narrow: &str, wide: &str) -> String {
+    format!(
+        "if-shell -F \"{NARROW_CLIENT}\" \
+         \"display-popup -E -w 100% -h 100% -T '{title}' {narrow}\" \
+         \"display-popup -E -w 80% -h 70% -T '{title}' {wide}\""
+    )
+}
 
 /// The `.tmux.conf` lines that open the portal on `prefix <launch>`. tmux binds
 /// one key after the prefix, so a sequence (`g g`) is refused.
@@ -1489,11 +1502,8 @@ pub fn export_tmux(launch: &[Vec<Key>]) -> Result<String, KeyError> {
     );
     for keys in launch {
         let seq: Vec<String> = keys.iter().map(|k| to_tmux(*k)).collect();
-        let _ = writeln!(
-            out,
-            "bind-key {} if-shell -F \"#{{<:#{{client_width}},60}}\" \"{POPUP_FULL}\" \"{POPUP_NORMAL}\"",
-            seq.join(" "),
-        );
+        let popup = sized_popup("tde · portal", "'tde portal'", "'tde portal'");
+        let _ = writeln!(out, "bind-key {} {popup}", seq.join(" "));
     }
     Ok(out)
 }
@@ -1579,13 +1589,8 @@ pub fn export_tmux_views(views: &[(String, Vec<Key>)]) -> Result<String, KeyErro
             continue;
         }
         let cmd = format!("'tde portal --view {name}'");
-        let _ = writeln!(
-            out,
-            "bind-key {} if-shell -F \"#{{<:#{{client_width}},60}}\" \
-             \"display-popup -E -w 100% -h 100% -T 'tde · portal' {cmd}\" \
-             \"display-popup -E -w 80% -h 70% -T 'tde · portal' {cmd}\"",
-            to_tmux(keys[0]),
-        );
+        let popup = sized_popup("tde · portal", &cmd, &cmd);
+        let _ = writeln!(out, "bind-key {} {popup}", to_tmux(keys[0]));
     }
     Ok(out)
 }
@@ -1746,9 +1751,10 @@ pub fn export_rex_nav(prefix: &[Key], keys: &[Key]) -> String {
 
 /// The command that opens the portal on the first item that needs you: the launch
 /// bind's popup, running `tde portal --attention`.
-const ATTENTION_POPUP: &str = "if-shell -F \"#{<:#{client_width},60}\" \
-     \"display-popup -E -w 100% -h 100% -T 'tde · attention' 'tde portal --attention'\" \
-     \"display-popup -E -w 80% -h 70% -T 'tde · attention' 'tde portal --attention'\"";
+fn attention_popup() -> String {
+    let cmd = "'tde portal --attention'";
+    sized_popup("tde · attention", cmd, cmd)
+}
 
 /// The `.tmux.conf` lines that open the portal on the first item that needs you, on
 /// `prefix <keys>` (story tde-attention-cycle): one key binds it in the prefix table.
@@ -1756,6 +1762,7 @@ const ATTENTION_POPUP: &str = "if-shell -F \"#{<:#{client_width},60}\" \
 /// toggle's (the default `a a` beside `a n`: one key table, never two binds of `a`),
 /// else in a `tde-attention` table of its own. Empty `keys` prints nothing.
 pub fn export_tmux_attention(nav: &[Key], keys: &[Key]) -> Result<String, KeyError> {
+    let popup = attention_popup();
     let note = format!(
         "# tde attention: prefix {} opens the portal on the first item that needs you \
          (`tde portal --attention`); ]a and [a step through the rest.",
@@ -1766,7 +1773,7 @@ pub fn export_tmux_attention(nav: &[Key], keys: &[Key]) -> Result<String, KeyErr
         [] => {}
         [one] => {
             let _ = writeln!(out, "{note}");
-            let _ = writeln!(out, "bind-key {} {ATTENTION_POPUP}", tmux_key_arg(*one));
+            let _ = writeln!(out, "bind-key {} {popup}", tmux_key_arg(*one));
         }
         [first, second] => {
             let _ = writeln!(out, "{note}");
@@ -1780,11 +1787,7 @@ pub fn export_tmux_attention(nav: &[Key], keys: &[Key]) -> Result<String, KeyErr
                 );
                 "tde-attention"
             };
-            let _ = writeln!(
-                out,
-                "bind-key -T {table} {} {ATTENTION_POPUP}",
-                tmux_key_arg(*second)
-            );
+            let _ = writeln!(out, "bind-key -T {table} {} {popup}", tmux_key_arg(*second));
         }
         _ => return Err(KeyError::Sequence(format_keys(keys))),
     }
@@ -1809,12 +1812,9 @@ pub fn export_rex_attention(prefix: &[Key], keys: &[Key]) -> String {
 /// The command that opens the dashboard: a popup the size the float placement
 /// gives a surface (80% x 70%, the whole window below 60 columns),
 /// running `tde dash`, or `tde dash --full`, the phone's layout, when it is narrow.
-/// The width test is numeric (`#{e|<|:...}`): tmux's plain `#{<:...}` compares
-/// strings, so `100` would sort before `60` and a 100-column client would get the
-/// phone layout.
-const DASH_POPUP: &str = "if-shell -F \"#{e|<|:#{client_width},60}\" \
-     \"display-popup -E -w 100% -h 100% -T 'tde · dash' 'tde dash --full'\" \
-     \"display-popup -E -w 80% -h 70% -T 'tde · dash' 'tde dash'\"";
+fn dash_popup() -> String {
+    sized_popup("tde · dash", "'tde dash --full'", "'tde dash'")
+}
 
 /// The key table a two-key dashboard bind goes in when another bind already opened
 /// its first key: `tde-nav` beside the nav toggle (`a d` beside `a n`), else
@@ -1839,6 +1839,7 @@ fn dash_table(nav: &[Key], attention: &[Key], keys: &[Key]) -> Option<&'static s
 /// beside `a n` and `a a`: one `a` table), else in a `tde-dash` table of its own.
 /// Empty `keys` prints nothing.
 pub fn export_tmux_dash(nav: &[Key], attention: &[Key], keys: &[Key]) -> Result<String, KeyError> {
+    let popup = dash_popup();
     let note = format!(
         "# tde dash: prefix {} opens the dashboard in a popup (`tde dash`; \
          `tde dash --full` below 60 columns).",
@@ -1849,7 +1850,7 @@ pub fn export_tmux_dash(nav: &[Key], attention: &[Key], keys: &[Key]) -> Result<
         [] => {}
         [one] => {
             let _ = writeln!(out, "{note}");
-            let _ = writeln!(out, "bind-key {} {DASH_POPUP}", tmux_key_arg(*one));
+            let _ = writeln!(out, "bind-key {} {popup}", tmux_key_arg(*one));
         }
         [first, second] => {
             let _ = writeln!(out, "{note}");
@@ -1861,11 +1862,7 @@ pub fn export_tmux_dash(nav: &[Key], attention: &[Key], keys: &[Key]) -> Result<
                 );
                 "tde-dash"
             });
-            let _ = writeln!(
-                out,
-                "bind-key -T {table} {} {DASH_POPUP}",
-                tmux_key_arg(*second)
-            );
+            let _ = writeln!(out, "bind-key -T {table} {} {popup}", tmux_key_arg(*second));
         }
         _ => return Err(KeyError::Sequence(format_keys(keys))),
     }
@@ -2072,7 +2069,7 @@ for _, k in ipairs({ "h", "l" }) do rex.bind("ctrl+" .. k, "focus") end
         );
         assert!(
             t.contains(
-                "bind-key C-s if-shell -F \"#{<:#{client_width},60}\" \
+                "bind-key C-s if-shell -F \"#{e|<|:#{client_width},60}\" \
                  \"display-popup -E -w 100% -h 100% -T 'tde · portal' 'tde portal'\" \
                  \"display-popup -E -w 80% -h 70% -T 'tde · portal' 'tde portal'\"\n"
             ),
@@ -2364,8 +2361,28 @@ mod followup_tests {
     }
 
     #[test]
+    fn every_exported_width_test_is_numeric() {
+        let t = defaults().tmux_text("").expect("tmux");
+        // tmux's string compares (`#{<:100,60}` is 1) on any number, in any form.
+        for op in ["<", ">", "<=", ">=", "==", "!="] {
+            assert!(!t.contains(&format!("#{{{op}:")), "{op}: {t}");
+        }
+        // One popup per launch key, view, attention and dash: each sizes by the
+        // one numeric condition.
+        let popups = t.matches("if-shell -F").count();
+        assert_eq!(popups, 4, "{t}");
+        assert_eq!(
+            t.matches(&format!("if-shell -F \"{NARROW_CLIENT}\""))
+                .count(),
+            popups,
+            "{t}"
+        );
+        assert_eq!(NARROW_CLIENT, "#{e|<|:#{client_width},60}");
+    }
+
+    #[test]
     fn a_tde_command_reads_the_same_from_the_rc_file_and_from_list_keys() {
-        let popup = "if-shell -F \"#{<:#{client_width},60}\" \
+        let popup = "if-shell -F \"#{e|<|:#{client_width},60}\" \
              \"display-popup -E -w 100% -h 100% -T 'tde · portal' 'tde portal --view repos'\" \
              \"display-popup -E -w 80% -h 70% -T 'tde · portal' 'tde portal --view repos'\"";
         assert_eq!(tmux_sig(popup).as_deref(), Some("portal --view repos"));
