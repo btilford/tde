@@ -492,11 +492,15 @@ pressed the key (`tde jump a --client '#{client_name}'`), so the switch goes to 
 client when several are attached.
 
 The tmux lines pick the popup size with `if-shell` on `client_width`, because tmux does
-not expand formats in `display-popup -w` and `-h`. The Rex lines name an action,
-`tde_portal` for `keys.launch` and `tde_portal_<name>` for each view key. tde does not
-define them: you define each in `keys.lua` as an action that runs
-`tde portal --float` (with `--view <name>` for a view), by whatever means your setup
-runs a command. For a view `agents` with `key: A`:
+not expand formats in `display-popup -w` and `-h`. The test is numeric,
+`if-shell -F "#{e|<|:#{client_width},60}"`: tmux's plain `#{<:...}` compares strings, so
+`#{<:100,60}` is true and a 100-column client would get the whole-window popup. Copy the
+`e|<|` form if you write such a line by hand.
+
+The Rex lines name an action, `tde_portal` for `keys.launch` and `tde_portal_<name>`
+for each view key. tde does not define them: you define each in `keys.lua` as an
+action that runs `tde portal --float` (with `--view <name>` for a view), by whatever
+means your setup runs a command. For a view `agents` with `key: A`:
 
 ```lua
 -- printed by `tde keys export rex`

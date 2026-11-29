@@ -2764,9 +2764,89 @@ fn keys_export_tmux_picks_the_popup_size_by_client_width() {
             .lines()
             .find(|l| l.starts_with(&format!("bind-key {key} ")))
             .unwrap_or_else(|| panic!("no bind for {key}: {out}"));
-        assert!(line.contains("#{<:#{client_width},60}"), "{line}");
+        assert!(line.contains("#{e|<|:#{client_width},60}"), "{line}");
         assert!(line.contains("-w 100% -h 100%"), "{line}");
         assert!(line.contains("-w 80% -h 70%"), "{line}");
+    }
+    // tmux's `#{<:...}` compares strings (`100` < `60`): none may remain.
+    assert!(!out.contains("#{<:"), "{out}");
+}
+
+/// Every `if-shell -F` condition `tde keys export tmux` prints, as tmux itself
+/// expands it for a real client 50, 59, 60, 99, 100 and 180 columns wide: the
+/// phone popup below 60 columns, the 80% x 70% one from 60 up. The client is a
+/// second private server's pane attached to the first, so `#{client_width}` is a
+/// real client's width; resizing that pane's window resizes the client. The export
+/// is text: nothing is bound on either server.
+#[cfg(unix)]
+#[test]
+fn exported_popup_conditions_pick_the_size_in_real_tmux() {
+    let dir = scratch("keys-export-width-tmux");
+    let out = stdout(&tde_with(
+        &dir.join("config.yaml"),
+        &["keys", "export", "tmux"],
+    ));
+    let mut conds: Vec<&str> = out
+        .match_indices("if-shell -F \"")
+        .map(|(at, m)| {
+            let rest = &out[at + m.len()..];
+            &rest[..rest.find('"').expect("closing quote")]
+        })
+        .collect();
+    assert!(conds.len() >= 4, "launch, view, attention, dash: {conds:?}");
+    conds.sort_unstable();
+    conds.dedup();
+
+    let Some(inner) = PrivateTmux::start_sized("width-inner", "sleep 60", 80) else {
+        return;
+    };
+    // Attach by the recorded socket path, checked by `start_sized` to be absolute
+    // and this server's own: never a default socket.
+    let socket = inner.path.to_str().expect("utf-8 socket");
+    assert!(
+        !socket.is_empty()
+            && inner.path.is_absolute()
+            && socket.ends_with(&format!("/{}", inner.name)),
+        "{socket:?}"
+    );
+    let attach = format!("env -u TMUX -u TMUX_PANE TERM=xterm-256color tmux -S {socket} attach");
+    let Some(outer) = PrivateTmux::start_sized("width-outer", &attach, 180) else {
+        return;
+    };
+    let mut client = String::new();
+    for _ in 0..100 {
+        client = inner.tmux(&["list-clients", "-F", "#{client_name}"]);
+        if !client.trim().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let client = client
+        .lines()
+        .next()
+        .expect("an attached client")
+        .to_owned();
+    let show = |fmt: &str| inner.tmux(&["display-message", "-p", "-c", &client, fmt]);
+
+    for width in [50u16, 59, 60, 99, 100, 180] {
+        outer.tmux(&["resize-window", "-t", "%0", "-x", &width.to_string()]);
+        let mut now = String::new();
+        for _ in 0..100 {
+            now = show("#{client_width}");
+            if now.trim() == width.to_string() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(now.trim(), width.to_string(), "client never resized");
+        let narrow = if width < 60 { "1" } else { "0" };
+        for cond in &conds {
+            assert_eq!(show(cond).trim(), narrow, "{cond} at {width} columns");
+        }
+        // The check can tell the forms apart: the string compare is wrong here.
+        if width == 100 || width == 180 {
+            assert_eq!(show("#{<:#{client_width},60}").trim(), "1", "string form");
+        }
     }
     let rex = stdout(&tde_with(
         &dir.join("config.yaml"),
