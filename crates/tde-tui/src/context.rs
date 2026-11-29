@@ -167,15 +167,17 @@ pub fn anchors(graph: &Graph, id: &ItemId) -> Vec<Anchor> {
 }
 
 /// The pane or session `target` names: an item id, else a session's or pane's name.
+/// A workmux name (`<icon> api-lint`) finds the session tde shows as `api-lint`.
 pub fn resolve_target(graph: &Graph, target: &str) -> Option<ItemId> {
     let id = ItemId::new(target);
     if graph.get(&id).is_some() {
         return Some(id);
     }
+    let bare = tde_core::marks::without_icon(target);
     let named = |kind: EntityKind| {
         graph
             .items()
-            .find(|i| i.kind() == kind && i.name == target)
+            .find(|i| i.kind() == kind && (i.name == target || i.name == bare))
             .map(|i| i.id.clone())
     };
     named(EntityKind::Session).or_else(|| named(EntityKind::Pane))

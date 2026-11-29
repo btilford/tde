@@ -6020,7 +6020,8 @@ fn nav_fake_starts_full_and_z_switches_to_condensed_and_back() {
     assert!(screen.contains("lens host › project"), "{screen}");
     // Full: the deploy agent's permission card, inline, its command wrapped.
     assert!(
-        screen.contains("Allow Bash:") && screen.contains("./scripts/deploy.sh --env"),
+        // Under the site project's heading, two columns in.
+        screen.contains("Allow Bash:") && screen.contains("./scripts/deploy.sh"),
         "full: {screen}"
     );
     assert!(screen.contains("? keys"), "{screen}");

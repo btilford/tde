@@ -302,9 +302,9 @@ pub enum Detail {
         /// The foreground command.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
-        /// The tde surface that marked this pane as its own (see [`crate::marks`]):
-        /// `<layout>/<surface>` for a layout's pane, `nav` or `cmd` for one opened on
-        /// its own. tde's chrome, never work: [`Item::is_chrome`].
+        /// The tde surface that marked this pane as its own: `<layout>/<surface>`
+        /// for a layout's pane, `nav` or `cmd` for one opened on its own. Such a
+        /// pane is tde's chrome, never the user's work, and lists leave it out.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chrome: Option<String>,
     },

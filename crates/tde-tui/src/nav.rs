@@ -133,6 +133,13 @@ pub struct Block {
     pub changed_at: Option<i64>,
     /// Its directory, for a row the jump opens a session in.
     pub path: Option<String>,
+    /// Under the project lens, a session of the project's that is not the one named
+    /// like it: a worktree or the work in one. It is drawn indented, with the
+    /// worktree glyph, right under the project's own block.
+    pub child: bool,
+    /// The project's own line, leading its children when no session is named like
+    /// it: the project glyph and its name.
+    pub heading: bool,
 }
 
 impl Block {
@@ -399,6 +406,8 @@ impl Parts<'_> {
             attention,
             changed_at,
             path: row.and_then(|r| r.path.clone()),
+            child: false,
+            heading: false,
         })
     }
 
@@ -448,7 +457,11 @@ impl Parts<'_> {
                         &b.name,
                     ))
                 });
-                out
+                if row.kind == EntityKind::Project {
+                    self.nested(row, out)
+                } else {
+                    out
+                }
             }
         }
     }
@@ -481,7 +494,32 @@ impl Parts<'_> {
             },
             changed_at: row.changed_at,
             path,
+            child: false,
+            heading: false,
         }
+    }
+
+    /// A project row's session blocks as the project lens draws them: the session
+    /// named like the project first, then the project's other sessions (its
+    /// worktrees, and the work in them) as its children, in their own order. With
+    /// no session of the project's own name, the project's own line leads them, so
+    /// a worktree never reads as a project of its own.
+    fn nested(&self, row: &Row, blocks: Vec<Block>) -> Vec<Block> {
+        let (mut out, mut rest): (Vec<Block>, Vec<Block>) =
+            blocks.into_iter().partition(|b| b.name == row.name);
+        if rest.is_empty() {
+            return out;
+        }
+        if out.is_empty() {
+            let mut head = self.lone(row, Vec::new());
+            head.heading = true;
+            out.push(head);
+        }
+        for b in &mut rest {
+            b.child = true;
+        }
+        out.extend(rest);
+        out
     }
 
     fn group(&self, s: &Section) -> Group {
@@ -659,24 +697,36 @@ pub fn build(data: &NavData, lenses: &Lenses, lens: &Lens) -> Model {
     Model { groups, need_you }
 }
 
+/// The vim modes an editor-style input box names on its status line.
+const VIM_MODES: [&str; 6] = [
+    "INSERT",
+    "NORMAL",
+    "VISUAL",
+    "VISUAL LINE",
+    "VISUAL BLOCK",
+    "REPLACE",
+];
+
 /// Whether a screen line is drawn by an agent's own UI around its input box, never
 /// what the agent said: Claude Code's footer and the like. A small list of known
 /// forms, each tested; anything else is kept.
 ///
-/// - a vim mode marker: `-- INSERT --`, `-- NORMAL --`, and whatever follows it on
-///   the line (Claude Code puts its permission mode there);
+/// - a vim mode marker ([`VIM_MODES`]: `-- INSERT --`, `-- NORMAL --`...), and
+///   whatever follows it on the line (Claude Code puts its permission mode there);
 /// - Claude Code's permission mode (`⏵⏵ auto mode on`, `⏸ plan mode on`), its
 ///   `? for shortcuts` hint and its `auto-compact` meter;
-/// - a status line that starts with `user@host`, which also puts the user and host
-///   names on screen.
+/// - a status line that starts with `user@host` and names a path (`/…` or `~…`)
+///   after it, which also puts the user and host names on screen.
 fn harness_chrome(t: &str) -> bool {
     let mode = t
         .strip_prefix("-- ")
         .and_then(|r| r.split_once(" --"))
-        .is_some_and(|(w, _)| {
-            !w.is_empty() && w.chars().all(|c| c.is_ascii_uppercase() || c == ' ')
-        });
-    let user_at_host = t.split_whitespace().next().is_some_and(|w| {
+        .is_some_and(|(w, _)| VIM_MODES.contains(&w));
+    // `user@host … /path`: the address alone could be the agent's text
+    // (`react@18.2.0 is installed`, `alice@example.com bounced`); a path after it
+    // makes it a status line.
+    let mut words = t.split_whitespace();
+    let user_at_host = words.next().is_some_and(|w| {
         w.split_once('@').is_some_and(|(user, host)| {
             let part = |s: &str| {
                 !s.is_empty()
@@ -685,7 +735,7 @@ fn harness_chrome(t: &str) -> bool {
             };
             part(user) && part(host)
         })
-    });
+    }) && words.any(|w| w.starts_with('/') || w.starts_with('~'));
     mode || user_at_host
         || t.contains("⏵⏵")
         || t.starts_with("⏸ plan mode")
@@ -1431,7 +1481,8 @@ impl Nav {
     /// The rows the cursor can rest on, in order.
     fn keys_in_order(&self) -> Vec<LineKey> {
         let mut out = Vec::new();
-        for b in self.blocks() {
+        // A project's heading is a label: the cursor steps over it.
+        for b in self.blocks().into_iter().filter(|b| !b.heading) {
             out.push(LineKey::Block(b.id.clone()));
             if self.dense || !self.open(b) {
                 continue;
@@ -2611,7 +2662,52 @@ const fn attention_state(a: Attention) -> State {
     }
 }
 
+/// A block's lines. A child block ([`Block::child`]) is drawn two columns in, its
+/// click targets moved with it.
 fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>) {
+    if !b.child {
+        block_body(nav, g, b, w, out);
+        return;
+    }
+    let mut lines = Vec::new();
+    block_body(nav, g, b, w.saturating_sub(2), &mut lines);
+    for mut l in lines {
+        if !(l.left.is_empty() && l.right.is_empty()) {
+            l.left.insert(0, seg("  ", Tone::Plain));
+            for spot in &mut l.spots {
+                spot.0 += 2;
+                spot.1 += 2;
+            }
+        }
+        out.push(l);
+    }
+}
+
+/// The name a block's head shows: a child's after the worktree glyph.
+fn head_name(g: IconSet, b: &Block) -> String {
+    if b.child {
+        format!("{} {}", g.kind(EntityKind::Worktree), b.name)
+    } else {
+        b.name.clone()
+    }
+}
+
+fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>) {
+    if b.heading {
+        // Says which project its children are of; their rows say the state. A
+        // label: no cursor stop and no click target.
+        out.push(NavLine {
+            left: vec![
+                seg(format!("{} ", g.kind(EntityKind::Project)), Tone::Muted),
+                seg(
+                    b.name.clone(),
+                    if b.cached() { Tone::Muted } else { Tone::Plain },
+                ),
+            ],
+            ..NavLine::default()
+        });
+        return;
+    }
     let now = nav.now();
     let key = LineKey::Block(b.id.clone());
     let state = b.shown_state();
@@ -2645,7 +2741,7 @@ fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine
             left: vec![
                 seg(format!("{} ", glyph(state)), tone(state)),
                 seg(
-                    b.name.clone(),
+                    head_name(g, b),
                     if b.cached() { Tone::Muted } else { Tone::Plain },
                 ),
             ],
@@ -2671,7 +2767,7 @@ fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine
             left: vec![
                 seg(format!("{} ", glyph(state)), tone(state)),
                 seg(
-                    b.name.clone(),
+                    head_name(g, b),
                     if b.cached() { Tone::Muted } else { Tone::Plain },
                 ),
             ],
@@ -2704,7 +2800,7 @@ fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine
     let fold = if open { "▾" } else { "▸" };
     let mut left = vec![
         seg(format!("{fold} "), Tone::Muted),
-        seg(b.name.clone(), Tone::Plain),
+        seg(head_name(g, b), Tone::Plain),
     ];
     let mut right = Vec::new();
     if nav.here(b) {

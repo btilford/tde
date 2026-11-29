@@ -148,7 +148,14 @@ fn sample_screen(id: &str) -> String {
             String::new(),
             format!("{D}Wrote docs/api.md (212 lines){R}"),
             String::new(),
-            format!("{C}>{R} "),
+            // The input box and footer an agent's UI draws under its answer, as
+            // Claude Code does (user and host invented). The nav's last lines skip
+            // them and show the answer.
+            format!("{D}{}{R}", "─".repeat(40)),
+            format!("{C}❯{R} "),
+            format!("{D}{}{R}", "─".repeat(40)),
+            format!("  {D}user@my-host  ~/src/api  (main){R}"),
+            format!("  {B}-- INSERT --{R} {D}⏵⏵ auto mode on (shift+tab to cycle){R}"),
         ]
     } else if matches!(key, "%1" | "api-gateway-tests") {
         vec![
@@ -950,5 +957,36 @@ mod tests {
         let p = SamplePreviews.project("/path/to/src/api");
         assert_eq!(p.readme[0], "# api");
         assert_eq!(p.vcs.expect("summary").line(), "main · ↑2 ↓0 · 3 changed");
+    }
+
+    /// The sample's done agent has an agent UI footer under its answer; the nav's
+    /// last lines show the answer only, as its screenshot does.
+    #[test]
+    fn the_sample_footer_is_skipped_by_the_last_lines() {
+        let screen = sample_screen("pane:host-a:%3");
+        assert!(screen.contains("-- INSERT --") && screen.contains("user@my-host"));
+        let plain: Vec<String> = screen
+            .lines()
+            .map(|l| {
+                let mut out = String::new();
+                let mut it = l.chars();
+                while let Some(c) = it.next() {
+                    if c == '\u{1b}' {
+                        it.by_ref().find(|&c| c == 'm');
+                    } else {
+                        out.push(c);
+                    }
+                }
+                out
+            })
+            .collect();
+        assert_eq!(
+            crate::nav::last_lines(&plain, 3),
+            [
+                "✓ 14 endpoints, 3 changed",
+                "✓ examples regenerated",
+                "Wrote docs/api.md (212 lines)",
+            ]
+        );
     }
 }

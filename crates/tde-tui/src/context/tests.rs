@@ -235,6 +235,8 @@ fn targets_resolve_by_id_or_name_and_panes_key_by_host_and_event_log_key() {
     assert_eq!(resolve_target(&g, "infra"), Some(infra()));
     assert_eq!(resolve_target(&g, infra().as_str()), Some(infra()));
     assert_eq!(resolve_target(&g, "nope"), None);
+    // workmux's name for a session tde shows without its icon.
+    assert_eq!(resolve_target(&g, "\u{f418} infra"), Some(infra()));
     let pane = |id: &str, host: &str| {
         tde_core::Item::new(
             ItemId::new(id),
