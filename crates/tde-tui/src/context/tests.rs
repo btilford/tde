@@ -615,6 +615,21 @@ fn an_unknown_group_is_a_warning_line_and_the_field_stays_in_the_list() {
 }
 
 #[test]
+fn a_skipped_activity_entry_marks_the_ticket_and_is_listed() {
+    let s = over(
+        r#"{"title": "Paint the shed", "activity": [
+          {"time": "2026-02-03", "actor": "note", "text": "sanded"},
+          {"time": "2026-13-45", "actor": "note", "text": "x"}]}"#,
+    );
+    let text = draw(&s, 50, 40);
+    assert!(text.contains("Paint the shed"), "{text}");
+    assert!(text.contains("sanded"), "{text}");
+    assert!(text.contains("1 warning listed at the end"), "{text}");
+    assert!(text.contains("activity entry is skipped"), "{text}");
+    assert!(text.contains("`2026-13-45`"), "{text}");
+}
+
+#[test]
 fn a_hidden_group_is_gone_with_its_fields() {
     use tde_core::ticket::{GroupChange, LayoutConfig};
     let s = grouped_with(LayoutConfig {

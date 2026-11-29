@@ -954,3 +954,41 @@ fn change_labels_come_from_the_url_path_only() {
     assert_eq!(change_label("https://github.com/o/r/pull/abc"), None);
     assert_eq!(change_label("https://example.com/"), None);
 }
+
+#[test]
+fn a_bad_activity_entry_is_skipped_with_a_warning() {
+    let t = read(
+        r#"{"activity": [
+          {"time": "2026-01-01", "actor": "sam", "text": "opened"},
+          {"time": "2026-13-45", "actor": "note", "text": "x"},
+          {"time": "2026-01-02T09:30Z", "actor": "note", "text": "primed"},
+          {"time": "2026-01-03:", "actor": "note", "text": "stray colon"}
+        ]}"#,
+    )
+    .expect("the ticket still loads");
+    let times: Vec<&str> = t.activity.iter().map(|a| a.time.as_str()).collect();
+    assert_eq!(times, ["2026-01-01", "2026-01-02T09:30Z"]);
+    assert_eq!(t.warnings.len(), 2, "{:?}", t.warnings);
+    assert!(t.warnings[0].contains("`2026-13-45`"), "{:?}", t.warnings);
+    assert!(t.warnings[1].contains("`2026-01-03:`"), "{:?}", t.warnings);
+    // The sidebar and `tde ticket show` read them from the layout.
+    assert_eq!(t.layout().warnings, t.warnings);
+}
+
+#[test]
+fn a_ticket_with_only_bad_activity_still_loads() {
+    let t = read(r#"{"title": "t", "activity": [{"time": "soon", "actor": "a", "text": "b"}]}"#)
+        .expect("loads");
+    assert!(t.activity.is_empty());
+    assert_eq!(t.warnings.len(), 1);
+}
+
+#[test]
+fn only_activity_is_lenient() {
+    // A comment's time, a date field and a non-list activity are still refused.
+    let e = err(r#"{"comments": [{"author": "a", "time": "2026-13-45", "body": "b"}]}"#);
+    assert!(e.contains("not an ISO 8601"), "{e}");
+    let e = err(r#"{"activity": "2026-01-01 opened"}"#);
+    assert!(e.contains("not a valid ticket"), "{e}");
+    assert!(read(r#"{"activity": []}"#).expect("ok").warnings.is_empty());
+}

@@ -530,7 +530,9 @@ fn mode_line(s: &Sidebar, look: &Look, w: usize) -> Spans {
     out
 }
 
-/// The ticket id, where it came from, and a stale marker when the copy is old.
+/// The ticket id, where it came from, a stale marker when the copy is old, and a
+/// mark when the source's output lost something to load (the warnings are listed at
+/// the end of the Ticket tab).
 fn ticket_origin(work: &tde_core::WorkItem, look: &Look, w: usize) -> Vec<Spans> {
     let mut out = Vec::new();
     if let Some(id) = &work.id {
@@ -548,6 +550,20 @@ fn ticket_origin(work: &tde_core::WorkItem, look: &Look, w: usize) -> Vec<Spans>
                     look.state(State::Blocked),
                 ),
                 Span::styled(why.clone(), look.muted()),
+            ],
+            w,
+        ));
+    }
+    let skipped = work.ticket.as_deref().map_or(0, |t| t.warnings.len());
+    if skipped > 0 {
+        let what = if skipped == 1 { "warning" } else { "warnings" };
+        out.push(fit(
+            vec![
+                Span::styled(
+                    format!("{} {skipped} {what} ", look.icons.state(State::Blocked)),
+                    look.state(State::Blocked),
+                ),
+                Span::styled("listed at the end".to_owned(), look.muted()),
             ],
             w,
         ));

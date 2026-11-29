@@ -3460,6 +3460,47 @@ fn the_vault_example_reads_stories_operon_tasks_and_wiki_pages() {
     let v = show("sheds");
     assert_eq!(v["type"], "wiki");
     assert_eq!(v["relationships"]["related"][0]["id"], "garden-shed");
+    // Every activity form: `·`, `:`, ` — `, ` - `, date-times. The one bad date is
+    // skipped with a warning, and the rest of the task loads.
+    let o = t.tde(&["ticket", "show", "paint-shed", "--json"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("JSON");
+    let entries = v["activity"].as_array().expect("activity");
+    let got: Vec<(&str, &str, &str)> = entries
+        .iter()
+        .map(|a| {
+            let s = |k: &str| a[k].as_str().expect("string");
+            (s("time"), s("actor"), s("text"))
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "2026-02-02",
+                "sam",
+                "Project.todo → Project.doing · bought the paint"
+            ),
+            ("2026-02-03", "note", "sanded the walls"),
+            ("2026-02-04", "note", "primer on the north wall"),
+            ("2026-02-05", "note", "primer on the door"),
+            ("2026-02-06T14:30", "note", "first coat · walls"),
+            ("2026-02-07T09:15:00Z", "kai", "second coat"),
+            ("2026-02-08", "note", "door done"),
+        ]
+    );
+    let err = stderr(&o);
+    assert_eq!(err.matches("warning:").count(), 1, "{err}");
+    assert!(
+        err.contains("activity entry is skipped") && err.contains("`2026-13-45`"),
+        "{err}"
+    );
+    // Only a bad entry: the ticket loads, with no activity and the warning.
+    let o = t.tde(&["ticket", "show", "oil-hinges"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("Oil the shed hinges"), "{}", stdout(&o));
+    assert!(!stdout(&o).contains("Activity"), "{}", stdout(&o));
+    assert!(stderr(&o).contains("`2026-00-12`"), "{}", stderr(&o));
     let o = t.tde(&["ticket", "show", "no-such-note"]);
     assert!(
         stderr(&o).contains("no note for no-such-note"),

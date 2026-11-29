@@ -264,7 +264,7 @@ impl LayoutConfig {
             match why {
                 Some(_) if hidden => {}
                 Some(why) => t
-                    .layout_warnings
+                    .warnings
                     .push(format!("group `{}` is ignored: {why}", printable(&g.name))),
                 None => kept.push(g),
             }
@@ -387,7 +387,7 @@ impl Ticket {
     /// Resolve the ticket's groups into what the sidebar draws.
     pub fn layout<'a>(&'a self) -> Layout<'a> {
         let mut out = Layout {
-            warnings: self.layout_warnings.clone(),
+            warnings: self.warnings.clone(),
             ..Layout::default()
         };
         let by_name: BTreeMap<&str, &Group> =

@@ -107,7 +107,11 @@ a file named `<id>.md`. A note outside `Archive/` wins, and dot directories
 - the title, status (without Operon's `Project.` pipeline prefix), type, priority
   and assignee (`assignee:` or `assigned_to:`);
 - the description, acceptance criteria (an `## Acceptance` section, or every
-  checkbox, for Operon subtasks) and an `## Activity Log`;
+  checkbox, for Operon subtasks) and an `## Activity Log`. An activity line starts
+  with a date or a date-time (`2026-01-31`, `2026-01-31T09:30`, optionally with
+  seconds, `Z` or `+01:00`), then either `· actor · text` or one of `: `, ` — `,
+  ` - ` and the text, with `note` as the actor. A line whose date is not a real one
+  (`2026-13-45: x`) is skipped by tde with a warning; the rest of the note loads;
 - `mr:` and `url:` links, and `[[wiki links]]` in `epic:`, `depends_on:`,
   `sources:` and the other relationship keys;
 - points, estimate, area, due, updated and tags.
