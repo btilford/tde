@@ -122,7 +122,7 @@ pub struct DashCard {
     /// The kind of row.
     pub kind: EntityKind,
     /// The most urgent of the row's own attention and its agents'. What the cards
-    /// sort by and the summary counts.
+    /// sort by.
     pub attention: Attention,
     /// Kind, status and size, for example `story`, `in-progress`, `size M`.
     pub meta: Vec<String>,
@@ -184,7 +184,8 @@ pub struct DashModel {
     pub lens: String,
     /// The cards, most urgent first.
     pub cards: Vec<DashCard>,
-    /// Cards per attention level, for the summary line.
+    /// Reporters per attention level, for the summary line: every agent, and each
+    /// work item whose own state is an error. Not cards: a card holds several agents.
     pub counts: Counts,
     /// Every host, the local one first.
     pub hosts: Vec<HostDot>,
@@ -410,9 +411,16 @@ impl DashModel {
                 &b.id,
             ))
         });
+        // The summary counts reporters, not cards: every agent at its level, and a
+        // work item whose own state is an error. The same population as
+        // `decisions`, so "need you" and "error" on the summary equal the column's.
         let mut counts = BTreeMap::new();
-        for c in &cards {
-            *counts.entry(c.attention).or_insert(0) += 1;
+        for a in graph.items().filter_map(|i| match i.kind() {
+            EntityKind::Agent => attention_of(i),
+            EntityKind::WorkItem if i.state == Some(State::Error) => attention_of(i),
+            _ => None,
+        }) {
+            *counts.entry(a).or_insert(0) += 1;
         }
         let mut hosts: Vec<HostDot> = graph
             .items()

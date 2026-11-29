@@ -4,11 +4,11 @@
 //! ```text
 //!  tde · dashboard  lens work-item · sorted by attention
 //!  [Overview]  Review  Dispatch  Cleanup  Metrics
-//!  ? 1 need you  ◔ 2 working  ◑ 1 stalled  ✓ 1 done  ✗ 1 error │ quota ████░░░░ 62% ↻4h12m │ hosts ● ● ◔ ✗ │ updated now
+//!  ? 3 need you  ◔ 2 working  ◑ 1 stalled  ✓ 1 done  ✗ 1 error │ quota ████░░░░ 62% ↻4h12m │ hosts ● ● ◔ ✗ │ updated now
 //!
 //! ╭─ api v2 routes ── ? needs you ─╮╭─ ... ─╮╭─ NEEDS A DECISION ─╮
 //! │▌story · in-progress · size M   ││       ││ NEEDS YOU        3 │
-//! │▌? ◆ claude host-b              ││       ││                    │
+//! │▌? λ claude host-b              ││       ││                    │
 //! │▌next: update the docs site     ││       ││ ERRORS           1 │
 //! │▌             2m  ██████░░ 3/5  ││       ││                    │
 //! │                                ││       ││ REVIEW           0 │
@@ -27,7 +27,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use tde_core::ticket::printable;
-use tde_core::{Attention, EntityKind, IconSet, State};
+use tde_core::{Attention, IconSet, State};
 
 use crate::dash::{Columns, Dash, DashCard, DashTab, columns};
 use crate::entry::HostStatus;
@@ -318,7 +318,7 @@ fn agent_spans(a: &crate::dash::DashAgent, look: &Look) -> Spans {
     let mut out = vec![
         glyph(a.attention, look),
         Span::raw(" "),
-        Span::styled(look.icons.kind(EntityKind::Agent), look.muted()),
+        Span::styled(look.icons.agent(), look.muted()),
         Span::raw(format!(" {}", printable(&a.program))),
     ];
     if !a.local {
@@ -467,23 +467,31 @@ fn decisions(dash: &Dash, look: &Look, w: usize, h: usize) -> Vec<Spans> {
 }
 
 /// SurfEmpty: nothing to show, and where to start.
-fn empty(look: &Look) -> Vec<Spans> {
-    let hint = |k: &str, what: &str| {
-        vec![
-            Span::raw("   "),
-            Span::styled(k.to_owned(), look.accent()),
-            Span::raw(format!(" {what}")),
-        ]
-    };
-    vec![
+/// The empty state (SurfEmpty), for a body `w` columns wide: the commands in one
+/// column, their descriptions in the next, and every line at least one column short
+/// of `w`, so nothing touches the frame.
+fn empty(look: &Look, w: usize) -> Vec<Spans> {
+    const HINTS: [(&str, &str); 2] = [
+        ("tde portal", "start a session"),
+        ("tde new --story", "start from a story"),
+    ];
+    let key_w = HINTS.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+    let room = w.saturating_sub(1);
+    let mut out = vec![
         Vec::new(),
         vec![Span::styled("   No work items yet", bold())],
         Vec::new(),
         vec![Span::raw("   Nothing is running, and nothing is ready.")],
         Vec::new(),
-        hint("tde portal", "open the portal to start a session"),
-        hint("tde new --story", "start from a story"),
-    ]
+    ];
+    out.extend(HINTS.iter().map(|(k, what)| {
+        vec![
+            Span::raw("   "),
+            Span::styled(format!("{k:<key_w$}"), look.accent()),
+            Span::raw(format!("  {what}")),
+        ]
+    }));
+    out.into_iter().map(|l| fit(l, room)).collect()
 }
 
 /// A tab that another story delivers: one line that says which.
@@ -503,7 +511,7 @@ fn placeholder(tab: DashTab, look: &Look) -> Vec<Spans> {
 }
 
 /// What the body shows when there are no cards to lay out.
-fn no_cards(dash: &Dash, look: &Look) -> Option<Vec<Spans>> {
+fn no_cards(dash: &Dash, look: &Look, w: usize) -> Option<Vec<Spans>> {
     if dash.tab() != DashTab::Overview {
         return Some(placeholder(dash.tab(), look));
     }
@@ -513,7 +521,7 @@ fn no_cards(dash: &Dash, look: &Look) -> Option<Vec<Spans>> {
             vec![Span::styled("   ⋯ reading the hosts", look.muted())],
         ]);
     }
-    dash.model().cards.is_empty().then(|| empty(look))
+    dash.model().cards.is_empty().then(|| empty(look, w))
 }
 
 /// One list row (SurfNarrow): mark, state, name, then who is on it, progress and age.
@@ -597,6 +605,17 @@ pub fn render_dash(dash: &mut Dash, look: &Look, area: Rect, buf: &mut Buffer) {
     }
 }
 
+/// The one height rule for the decision column: as tall as the card grid, every row
+/// of it that fits, whatever the focus scrolled to; one card's height with none.
+pub const fn decision_height(cards: usize, across: usize, body_h: usize) -> usize {
+    let rows = cards.div_ceil(across);
+    let fit = body_h / CARD_HEIGHT;
+    let rows = if rows < fit { rows } else { fit };
+    let rows = if rows == 0 { 1 } else { rows };
+    let h = rows * CARD_HEIGHT;
+    if h < body_h { h } else { body_h }
+}
+
 fn render_wide(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer, across: usize) {
     let w = usize::from(area.width);
     let h = usize::from(area.height);
@@ -625,7 +644,7 @@ fn render_wide(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer, across: u
     );
     let top_y = 4;
     let body_h = h.saturating_sub(top_y + 2);
-    if let Some(lines) = no_cards(dash, look) {
+    if let Some(lines) = no_cards(dash, look, w) {
         for (i, l) in lines.into_iter().take(body_h).enumerate() {
             put(buf, area, 0, top_y + i, l, w);
         }
@@ -656,13 +675,7 @@ fn render_wide(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer, across: u
             );
         }
     }
-    // As tall as the cards drawn, never the whole screen.
-    let drawn = cards
-        .len()
-        .div_ceil(across)
-        .saturating_sub(first)
-        .min(fit_rows);
-    let col_h = (drawn.max(1) * CARD_HEIGHT).min(body_h);
+    let col_h = decision_height(cards.len(), across, body_h);
     for (j, l) in decisions(dash, look, dec_w, col_h).into_iter().enumerate() {
         put(buf, area, across * card_w, top_y + j, l, dec_w);
     }
@@ -699,7 +712,7 @@ fn render_list(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer) {
     body.push(Vec::new());
     // Rows between the head and the footer, the frame's edges not counted.
     let room = h.saturating_sub(2 + body.len() + 2);
-    if let Some(lines) = no_cards(dash, look) {
+    if let Some(lines) = no_cards(dash, look, inner) {
         body.extend(lines);
     } else {
         let focus = dash.focused();

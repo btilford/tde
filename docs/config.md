@@ -384,6 +384,8 @@ A lens is a `group_by` path (headers, then the kind of row), a `filter` and a
 word (`status`, `repo`). `work-item` is a name of its own, so `work-item-session` is
 named in full. An entry in `lenses:` with a built-in's name replaces it; any other
 name adds a lens. `work-item` has no picker key, so a lens of yours can use `6`.
+The nav's lens picker leaves out lenses laid out as `cards`, `work-item` and any of
+yours: they are the dashboard's. `tde nav --lens` and `:lens` still name them.
 
 ## Projects
 

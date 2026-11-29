@@ -100,6 +100,17 @@ impl IconSet {
         }
     }
 
+    /// The dashboard's agent mark beside an agent's state (story
+    /// tde-dashboard-overview): `λ` in the plain set, as the boards draw it. The
+    /// Nerd and ASCII marks are [`IconSet::kind`]'s for an agent. Only the dashboard
+    /// uses it; the other surfaces keep `kind`'s `◆`.
+    pub const fn agent(self) -> &'static str {
+        match self {
+            Self::Unicode => "λ",
+            other => other.kind(EntityKind::Agent),
+        }
+    }
+
     /// The glyph for a state.
     pub const fn state(self, state: State) -> &'static str {
         use State as S;
@@ -268,6 +279,21 @@ mod tests {
                 "{set:?} state glyphs collide"
             );
             assert!(kinds.iter().chain(&states).all(|g| !g.is_empty()));
+        }
+    }
+
+    #[test]
+    fn the_dashboards_agent_mark_is_lambda_in_the_plain_set_and_stands_apart() {
+        assert_eq!(IconSet::Unicode.agent(), "λ");
+        assert_eq!(IconSet::Nerd.agent(), IconSet::Nerd.kind(EntityKind::Agent));
+        assert!(IconSet::Ascii.agent().is_ascii());
+        // The other surfaces keep the kind glyph.
+        assert_eq!(IconSet::Unicode.kind(EntityKind::Agent), "◆");
+        for set in IconSet::ALL {
+            assert!(
+                State::ALL.iter().all(|s| set.state(*s) != set.agent()),
+                "{set:?}: the agent mark reads as a state"
+            );
         }
     }
 

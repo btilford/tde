@@ -44,9 +44,13 @@ fn dash_of(data: &NavData) -> Dash {
 }
 
 fn draw(d: &mut Dash, w: u16, h: u16) -> String {
+    draw_in(d, IconSet::Unicode, w, h)
+}
+
+fn draw_in(d: &mut Dash, icons: IconSet, w: u16, h: u16) -> String {
     let area = Rect::new(0, 0, w, h);
     let mut buf = Buffer::empty(area);
-    let look = Look::new(Theme::default(), IconSet::Unicode);
+    let look = Look::new(Theme::default(), icons);
     render_dash(d, &look, area, &mut buf);
     (0..h)
         .map(|y| {
@@ -119,16 +123,44 @@ fn the_status_machine_reaches_a_card_through_its_agents() {
 }
 
 #[test]
-fn counts_are_per_level_over_the_cards() {
+fn counts_are_per_level_over_the_reporters_not_the_cards() {
     let m = model_of(&sample(), None);
-    assert_eq!(m.counts.get(Attention::NeedsYou), 1);
+    // Every agent at its level, wherever it is: three wait on you, though only one
+    // card does.
+    assert_eq!(m.counts.get(Attention::NeedsYou), 3);
+    assert_eq!(card(&m, "api v2 routes").attention, Attention::NeedsYou);
+    // The work item in error reports it itself; it has no agent.
     assert_eq!(m.counts.get(Attention::Error), 1);
     assert_eq!(m.counts.get(Attention::Stalled), 1);
     assert_eq!(m.counts.get(Attention::DoneUnseen), 1);
     assert_eq!(m.counts.get(Attention::Working), 2);
-    assert_eq!(m.counts.get(Attention::Idle), 1);
-    let total: usize = Attention::ALL.iter().map(|a| m.counts.get(*a)).sum();
-    assert_eq!(total, m.cards.len());
+    // A work item reports only an error; an idle one is a card, not a count.
+    assert_eq!(m.counts.get(Attention::Idle), 0);
+}
+
+#[test]
+fn the_summary_need_you_and_error_equal_the_decision_column() {
+    let m = model_of(&sample(), None);
+    for a in [Attention::NeedsYou, Attention::Error] {
+        assert_eq!(m.counts.get(a), m.decision_counts.get(a), "{a:?}");
+    }
+    let mut d = dash_of(&sample());
+    let text = draw(&mut d, 180, 48);
+    let summary = text.lines().nth(2).unwrap_or_default();
+    assert!(
+        summary.contains("? 3 need you") && summary.contains("✗ 1 error"),
+        "{text}"
+    );
+    let row = |title: &str| {
+        text.lines()
+            .find(|l| l.contains(title))
+            .and_then(|l| l.rsplit('│').nth(1))
+            .map(str::trim)
+            .and_then(|l| l.rsplit(' ').next())
+            .map(str::to_owned)
+    };
+    assert_eq!(row("NEEDS YOU").as_deref(), Some("3"), "{text}");
+    assert_eq!(row("ERRORS").as_deref(), Some("1"), "{text}");
 }
 
 #[test]
@@ -302,7 +334,7 @@ fn three_cards_across_at_180_with_the_decision_column() {
         "{text}"
     );
     assert!(lines[1].contains("[Overview]  Review  Dispatch"), "{text}");
-    assert!(lines[2].contains("? 1 need you"), "{text}");
+    assert!(lines[2].contains("? 3 need you"), "{text}");
     assert!(lines[2].contains("updated now"), "{text}");
     let first = lines[4];
     assert!(
@@ -318,7 +350,7 @@ fn three_cards_across_at_180_with_the_decision_column() {
         lines[5].starts_with("│▌story · in-progress · size M"),
         "{text}"
     );
-    assert!(lines[6].contains("? ◆ claude host-b"), "{text}");
+    assert!(lines[6].contains("? λ claude host-b"), "{text}");
     assert!(lines[7].contains("next: update the docs site"), "{text}");
     assert!(lines[8].contains("2m  ████░░░░ 3/5 │"), "{text}");
     // Only the focused card has the marker.
@@ -355,7 +387,7 @@ fn the_list_at_50_columns() {
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines[0].starts_with("╭─ tde · dashboard ─"), "{text}");
     assert!(lines[1].contains("[Overview] Review Dispatch"), "{text}");
-    assert!(lines[2].contains("? 1 need you"), "{text}");
+    assert!(lines[2].contains("? 3 need you"), "{text}");
     assert!(lines[4].starts_with("│▌? api v2 routes"), "{text}");
     assert!(
         lines[4].contains("claude · host-b") && lines[4].ends_with("2m │"),
@@ -389,9 +421,32 @@ fn the_empty_state_matches_surf_empty() {
             text.contains("Nothing is running, and nothing is ready."),
             "{text}"
         );
-        assert!(text.contains("tde portal open the portal"), "{text}");
         assert!(!text.contains("⏎ open"), "no card to open:\n{text}");
         assert!(text.contains("] [ tab"), "{text}");
+        // The descriptions start in one column.
+        let at = |k: &str, what: &str| {
+            let l = text.lines().find(|l| l.contains(k)).unwrap_or_default();
+            assert!(l.contains(what), "{what} cut at {w}:\n{text}");
+            l.find(what)
+        };
+        let portal = at("tde portal", "start a session");
+        assert!(portal.is_some(), "{text}");
+        assert_eq!(
+            portal,
+            at("tde new --story", "start from a story"),
+            "{text}"
+        );
+    }
+    // At 50 the list's frame has a column of air before its right edge.
+    let text = draw(&mut d, 50, 20);
+    for l in text.lines().filter(|l| l.starts_with('│')) {
+        let inner: Vec<char> = l.chars().collect();
+        assert_eq!(inner.last(), Some(&'│'), "{l}");
+        assert_eq!(
+            inner.get(inner.len() - 2),
+            Some(&' '),
+            "touches the edge: {l}"
+        );
     }
 }
 
@@ -458,4 +513,67 @@ fn a_work_item_found_through_its_session_must_be_this_one() {
     let cli = card(&m, "cli: UI parity");
     assert_eq!(cli.meta, ["vault"]);
     assert_eq!(cli.next, None);
+}
+
+/// The row of the decision column's bottom corner, the last `╯` at the right edge.
+fn decision_bottom(text: &str) -> Option<usize> {
+    text.lines()
+        .collect::<Vec<_>>()
+        .iter()
+        .rposition(|l| l.trim_end().ends_with('╯'))
+}
+
+#[test]
+fn the_decision_column_is_as_tall_as_the_card_grid_wherever_the_focus_is() {
+    // Tall: every row fits, three rows of cards, so the column is 3 cards high.
+    let mut d = dash_of(&sample());
+    let rest = decision_bottom(&draw(&mut d, 180, 48));
+    assert_eq!(rest, Some(4 + 3 * crate::dash_view::CARD_HEIGHT - 1));
+    for k in ['l', 'j', 'j', 'l'] {
+        d.key(Key::Char(k));
+        assert_eq!(decision_bottom(&draw(&mut d, 180, 48)), rest, "after {k}");
+    }
+    // Short: two rows fit, and moving down scrolls the grid, not the column.
+    let mut d = dash_of(&sample());
+    let short = decision_bottom(&draw(&mut d, 120, 22));
+    assert_eq!(short, Some(4 + 2 * crate::dash_view::CARD_HEIGHT - 1));
+    for _ in 0..3 {
+        d.key(Key::Char('j'));
+        assert_eq!(decision_bottom(&draw(&mut d, 120, 22)), short);
+    }
+    assert_eq!(crate::dash_view::decision_height(0, 3, 40), 7);
+    assert_eq!(crate::dash_view::decision_height(7, 3, 5), 5);
+    assert_eq!(crate::dash_view::decision_height(7, 3, 10), 7);
+}
+
+/// A Nerd Font glyph: the private use areas Nerd Fonts put them in.
+fn nerd(c: char) -> bool {
+    matches!(u32::from(c), 0xe000..=0xf8ff | 0xf0000..=0x10_ffff)
+}
+
+#[test]
+fn the_dash_follows_the_configured_icon_set() {
+    // The plain set: `?` needs you and `λ` an agent, as the mockup draws them, and no
+    // Nerd glyph anywhere, at every width.
+    for (w, h) in [(180, 48), (120, 40), (80, 30), (50, 30)] {
+        let mut d = dash_of(&sample());
+        let text = draw(&mut d, w, h);
+        assert!(!text.chars().any(nerd), "a Nerd glyph at {w}:\n{text}");
+        assert!(text.contains("? 3"), "{text}");
+    }
+    let mut d = dash_of(&sample());
+    assert!(draw(&mut d, 180, 48).contains("? λ claude host-b"));
+    // Nerd: the configured set's own glyphs, through the same lookup.
+    let mut d = dash_of(&sample());
+    let text = draw_in(&mut d, IconSet::Nerd, 180, 48);
+    let want = format!(
+        "{} {} claude host-b",
+        IconSet::Nerd.state(State::Blocked),
+        IconSet::Nerd.agent()
+    );
+    assert!(text.contains(&want), "{text}");
+    // ASCII stays ASCII.
+    let mut d = dash_of(&sample());
+    let ascii = draw_in(&mut d, IconSet::Ascii, 180, 48);
+    assert!(ascii.contains("? A claude host-b"), "{ascii}");
 }

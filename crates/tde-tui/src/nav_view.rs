@@ -240,7 +240,7 @@ pub fn picker_lines(nav: &Nav, w: usize) -> Vec<NavLine> {
     // The name as `lenses:` and `--lens` write it, then its path, for every row when
     // every row fits; else the path alone (a config lens by its name), so the rows
     // read alike. The lens shown now is marked apart from the cursor.
-    let full = |i: usize, l: &tde_core::Lens| {
+    let full = |i: usize, l: &&tde_core::Lens| {
         let config = if nav.from_config(i) { " (config)" } else { "" };
         format!("{}{config} · {}", l.name, lens_label(l))
     };

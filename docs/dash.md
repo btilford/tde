@@ -28,11 +28,24 @@ tde-dashboard-dispatch, Metrics: tde-dashboard-metrics).
 ## The summary line
 
 ```text
-? 1 need you  ◔ 2 working  ◑ 1 stalled  ✓ 1 done  ✗ 1 error │ quota ████░░░░ 62% ↻4h12m │ hosts ● ● ◔ ✗ │ updated now
+? 3 need you  ◔ 2 working  ◑ 1 stalled  ✓ 1 done  ✗ 1 error │ quota ████░░░░ 62% ↻4h12m │ hosts ● ● ◔ ✗ │ updated now
 ```
 
-- **Counts** are cards per attention level, by each card's attention (below). Idle
-  and cached cards are on screen but not counted.
+- **Counts** are reporters per attention level, not cards: every agent at its
+  level, and each work item whose own state is an error. A card with two agents
+  waiting on you counts two.
+
+  tde has three counts of what needs you, and they agree. The status bar's
+  `? N need you` (decision P10, the nav's footer too) counts agents at four levels:
+  waiting on you, in error, stalled, and done but not seen. The dashboard's summary
+  splits that same population by level, so its need you, stalled, done and error
+  add up to the status bar's number (its error also counts a work item that is in
+  error itself, which has no agent and is not in the status bar's). The "needs a
+  decision" column counts agents waiting on you and anything in error: its NEEDS
+  YOU and ERRORS equal the summary's need you and error on the same screen. Only
+  programs that report their own state are counted: agents through their hooks, and
+  programs that send OSC 7501 on Rex. A shell, or a process waiting on stdin in
+  tmux, is not detected (story tde-detect-silent-input-wait).
 - **Quota** shows only when a source reports one. The sample has one; a real
   machine has no quota source yet (story tde-status-quota-source), so the segment
   is left out rather than shown empty.
@@ -46,12 +59,14 @@ then `updated`, the quota's bar, the quota, and the hosts. The counts always sta
 
 ## Cards
 
-Every card has the same anatomy:
+Every card has the same anatomy (drawn here with `icons: unicode`, the plain set:
+`?` needs you, `λ` an agent; the dashboard draws whichever set `icons:` picks, Nerd
+Font glyphs by default):
 
 ```text
 ╭─ api v2 routes ───────────── ? needs you ─╮
 │▌story · in-progress · size M              │   kind · status · size
-│▌? ◆ claude host-b                         │   the agents, each with its state
+│▌? λ claude host-b                         │   the agents, each with its state
 │▌next: update the docs site                │   the first plan task not done
 │▌                         2m  ████░░░░ 3/5 │   time since the last change, progress
 │                                           │
@@ -111,7 +126,9 @@ never rests on color alone. The footer lists only these keys.
 The cards come from the **`work-item`** lens: one row per work item, no headers,
 layout `cards`. It is a built-in, with no picker key (keys 1 to 5 stay where they
 were, and a config lens on `6` still loads). `--lens` picks another; its rows become
-the cards, and their agents are the ones under each row.
+the cards, and their agents are the ones under each row. The nav's lens picker
+does not list a `cards` lens, where it read like a copy of `work-item-session`;
+`tde nav --lens work-item` and `:lens work-item` still name it.
 
 Adding `work-item` changed one thing for `--lens`: `work-item` now names this lens
 exactly, where it used to be the first word of `work-item-session`. Name that one in

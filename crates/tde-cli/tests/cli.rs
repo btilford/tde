@@ -7700,7 +7700,7 @@ fn dash_fake_draws_cards_and_answers_its_keys() {
     let screen = t.wait_for("%0", "NEEDS A DECISION");
     // Nerd glyphs by default: the words and counts, not the marks.
     assert!(
-        screen.contains("1 need you") && screen.contains("1 stalled"),
+        screen.contains("3 need you") && screen.contains("1 stalled"),
         "{screen}"
     );
     assert!(
