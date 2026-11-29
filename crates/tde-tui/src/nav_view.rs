@@ -260,6 +260,7 @@ pub fn picker_lines(nav: &Nav, w: usize) -> Vec<NavLine> {
         };
         let key = crate::nav::LineKey::Block(tde_core::ItemId::new(format!("lens:{i}")));
         out.push(NavLine {
+            gutter: false,
             left: vec![seg(label, Tone::Plain)],
             right: vec![seg(
                 l.key.map(|k| k.to_string()).unwrap_or_default(),
@@ -391,7 +392,14 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
         if framed {
             out.push(Span::raw("│ "));
         }
-        let mut body = if l.key.is_some() {
+        let mut body = if l.gutter {
+            // The fold glyph in the cursor's column, in its color on the cursor's row.
+            let mut b = spans(l, look, bw);
+            if cursor && let Some(first) = b.first_mut() {
+                first.style = look.accent();
+            }
+            b
+        } else if l.key.is_some() {
             let bar = if cursor {
                 Span::styled("▌", look.accent())
             } else {
@@ -521,8 +529,13 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
     };
     let below: Vec<&NavLine> = lines.iter().skip(skip + shown_rows).collect();
     let more = {
-        let mut keys: Vec<&crate::nav::LineKey> =
-            below.iter().filter_map(|l| l.key.as_ref()).collect();
+        // The rows under the fold: a root group's header is not one, as it was not
+        // before headers took the cursor.
+        let mut keys: Vec<&crate::nav::LineKey> = below
+            .iter()
+            .filter_map(|l| l.key.as_ref())
+            .filter(|k| !matches!(k, crate::nav::LineKey::Group(_)))
+            .collect();
         keys.dedup();
         keys.len()
     };
@@ -540,7 +553,7 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
         put(y + i, l, cursor, buf);
         let ly = usize::from(row(y + i));
         let x0 = usize::from(col(bx));
-        let slot = usize::from(l.key.is_some());
+        let slot = usize::from(l.key.is_some() && !l.gutter);
         for (a, b, hit) in &l.spots {
             hits.push((ly, x0 + slot + a, x0 + slot + b, hit.clone()));
         }

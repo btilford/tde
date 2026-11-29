@@ -11,13 +11,15 @@
 //!    conversation is by definition the wrong one.
 //! 2. **By directory.** With no id, the newest conversation of the agent's program
 //!    whose directory is the agent's pane's, and only one that changed after the
-//!    agent started. Two such conversations, or one that two agents would both take,
-//!    is [`Link::Ambiguous`]: the nav shows nothing rather than the wrong text.
+//!    agent started. A conversation whose session the status log knows for any
+//!    agent, running or not, is never a candidate: it is that agent's. Two such
+//!    conversations, or one that two agents would both take, is
+//!    [`Link::Ambiguous`]: the nav shows nothing rather than the wrong text.
 //!
 //! An agent with no conversation keeps the pane scrape ([`crate::nav::last_lines`]).
 //! Pure: the sources hand in [`Run`]s and [`Talk`]s, read on their worker.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use tde_core::ItemId;
 
@@ -79,7 +81,8 @@ fn dir(d: &str) -> &str {
 }
 
 /// The candidates for `run` by directory: its program's conversations in its pane's
-/// directory that changed after it started, not taken by id by another agent.
+/// directory that changed after it started (strictly: a conversation last active in
+/// the second it started may be the one before it), not another agent's by id.
 fn by_dir(run: &Run, talks: &[Talk], taken: &[usize]) -> Vec<usize> {
     let (Some(cwd), Some(started)) = (run.cwd.as_deref(), run.started) else {
         return Vec::new();
@@ -92,16 +95,27 @@ fn by_dir(run: &Run, talks: &[Talk], taken: &[usize]) -> Vec<usize> {
             t.program == run.program
                 && !taken.contains(i)
                 && t.dirs.iter().any(|d| dir(d) == cwd)
-                && t.last_active.is_some_and(|at| at >= started)
+                && t.last_active.is_some_and(|at| at > started)
         })
         .map(|(i, _)| i)
         .collect()
 }
 
-/// Each agent's link to its conversation in `talks` ([`Link`]).
-pub fn links(runs: &BTreeMap<ItemId, Run>, talks: &[Talk]) -> BTreeMap<ItemId, Link> {
+/// Each agent's link to its conversation in `talks` ([`Link`]). `known` is every
+/// `(program, session id)` the status log holds, in any phase and with or without a
+/// pane: those conversations are their own agents', never guessed for another.
+pub fn links(
+    runs: &BTreeMap<ItemId, Run>,
+    talks: &[Talk],
+    known: &BTreeSet<(String, String)>,
+) -> BTreeMap<ItemId, Link> {
     let mut out = BTreeMap::new();
-    let mut taken = Vec::new();
+    let mut taken: Vec<usize> = talks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| known.contains(&(t.program.clone(), t.session.clone())))
+        .map(|(i, _)| i)
+        .collect();
     for (id, run) in runs {
         let Some(session) = &run.session else {
             continue;
@@ -138,8 +152,13 @@ pub fn links(runs: &BTreeMap<ItemId, Run>, talks: &[Talk]) -> BTreeMap<ItemId, L
 }
 
 /// What each linked agent's row shows ([`Said`]); an agent left out is unlinked.
-pub fn said(runs: &BTreeMap<ItemId, Run>, talks: &[Talk]) -> HashMap<ItemId, Said> {
-    links(runs, talks)
+/// `known` as for [`links`].
+pub fn said(
+    runs: &BTreeMap<ItemId, Run>,
+    talks: &[Talk],
+    known: &BTreeSet<(String, String)>,
+) -> HashMap<ItemId, Said> {
+    links(runs, talks, known)
         .into_iter()
         .filter_map(|(id, link)| {
             let s = match link {
@@ -230,7 +249,7 @@ mod tests {
     }
 
     fn link_of(r: Run, talks: &[Talk]) -> Link {
-        links(&one(r), talks)
+        links(&one(r), talks, &BTreeSet::new())
             .remove(&ItemId::new("agent:my-host:%1"))
             .expect("a link for the agent")
     }
@@ -272,7 +291,11 @@ mod tests {
         ];
         let r = run("claude", None, "/path/to/project", 100);
         assert_eq!(link_of(r, &talks), Link::Ambiguous);
-        let s = said(&one(run("claude", None, "/path/to/project", 100)), &talks);
+        let s = said(
+            &one(run("claude", None, "/path/to/project", 100)),
+            &talks,
+            &BTreeSet::new(),
+        );
         assert_eq!(
             s.get(&ItemId::new("agent:my-host:%1")),
             Some(&Said::Nothing),
@@ -293,7 +316,7 @@ mod tests {
                 run("claude", None, "/path/to/project", 120),
             ),
         ]);
-        let l = links(&runs, &talks);
+        let l = links(&runs, &talks, &BTreeSet::new());
         assert!(l.values().all(|l| *l == Link::Ambiguous), "{l:?}");
     }
 
@@ -313,7 +336,7 @@ mod tests {
                 run("claude", None, "/path/to/project", 120),
             ),
         ]);
-        let l = links(&runs, &talks);
+        let l = links(&runs, &talks, &BTreeSet::new());
         assert_eq!(l[&ItemId::new("agent:my-host:%1")], Link::Exact(0));
         assert_eq!(l[&ItemId::new("agent:my-host:%2")], Link::Newest(1));
     }
@@ -326,7 +349,7 @@ mod tests {
         let mut r = run("claude", None, "/path/to/project", 100);
         r.started = None;
         assert_eq!(link_of(r, &talks), Link::Unlinked);
-        assert!(said(&one(run("claude", None, "/x", 1)), &talks).is_empty());
+        assert!(said(&one(run("claude", None, "/x", 1)), &talks, &BTreeSet::new()).is_empty());
     }
 
     #[test]
@@ -340,14 +363,52 @@ mod tests {
         )];
         let runs = one(run("claude", Some("a"), "/path/to/project", 100));
         assert_eq!(
-            said(&runs, &talks)[&ItemId::new("agent:my-host:%1")],
+            said(&runs, &talks, &BTreeSet::new())[&ItemId::new("agent:my-host:%1")],
             Said::Text("Result fn main() {} col val Done ok".to_owned())
         );
         talks[0].said = None;
         assert_eq!(
-            said(&runs, &talks)[&ItemId::new("agent:my-host:%1")],
+            said(&runs, &talks, &BTreeSet::new())[&ItemId::new("agent:my-host:%1")],
             Said::Nothing
         );
+    }
+
+    #[test]
+    fn a_conversation_last_active_in_the_second_the_agent_started_is_not_its() {
+        let talks = [talk(
+            "claude",
+            "a",
+            "/path/to/project",
+            100,
+            "the one before",
+        )];
+        let r = run("claude", None, "/path/to/project", 100);
+        assert_eq!(link_of(r, &talks), Link::Unlinked);
+        let talks = [talk("claude", "a", "/path/to/project", 101, "its own")];
+        let r = run("claude", None, "/path/to/project", 100);
+        assert_eq!(link_of(r, &talks), Link::Newest(0));
+    }
+
+    /// A session the status log knows (an ended agent, one with no pane) is that
+    /// agent's: an agent with no id never takes its conversation.
+    #[test]
+    fn a_conversation_the_status_log_knows_is_never_guessed() {
+        let talks = [talk(
+            "claude",
+            "ended-1",
+            "/path/to/project",
+            150,
+            "not mine",
+        )];
+        let r = run("claude", None, "/path/to/project", 100);
+        let known = BTreeSet::from([("claude".to_owned(), "ended-1".to_owned())]);
+        let l = links(&one(r), &talks, &known);
+        assert_eq!(l[&ItemId::new("agent:my-host:%1")], Link::Unlinked);
+        // Another program's session of the same id takes nothing.
+        let known = BTreeSet::from([("pi".to_owned(), "ended-1".to_owned())]);
+        let r = run("claude", None, "/path/to/project", 100);
+        let l = links(&one(r), &talks, &known);
+        assert_eq!(l[&ItemId::new("agent:my-host:%1")], Link::Newest(0));
     }
 
     #[test]

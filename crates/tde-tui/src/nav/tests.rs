@@ -397,8 +397,8 @@ fn a_done_unseen_agent_shows_its_last_lines_and_a_seen_one_does_not() {
 fn cached_rows_show_their_age_loading_and_down_hosts_say_so() {
     let mut n = nav();
     let text = screen(&mut n, 34, 60);
-    assert!(text.contains("▾ HOST-C            ⋯ loading"), "{text}");
-    assert!(text.contains("▾ HOST-D               ✗ down"), "{text}");
+    assert!(text.contains("▾ HOST-C             ⋯ loading"), "{text}");
+    assert!(text.contains("▾ HOST-D                ✗ down"), "{text}");
     assert!(text.contains("· ⑂ api-ios-build cached 2h"), "{text}");
     let down = n
         .model()
@@ -1010,9 +1010,8 @@ fn a_root_group_folds_and_unfolds_with_the_key() {
     let text = screen(&mut n, 34, 60);
     assert!(text.contains("▸ HOST-A"), "{text}");
     assert!(
-        text.lines()
-            .any(|l| l.contains("▸ HOST-A") && l.trim_end_matches(['│', ' ']).ends_with('6')),
-        "a folded header counts what it hides: {text}"
+        text.contains("▸ HOST-A · 4 sessions"),
+        "a folded header says what it hides: {text}"
     );
     assert!(!text.contains("web"), "folded away: {text}");
     assert!(text.contains("▾ HOST-B"), "{text}");
@@ -1035,6 +1034,39 @@ fn a_root_group_folds_and_unfolds_with_the_key() {
     assert!(n.model().groups.iter().all(|g| n.group_open(g)));
     n.set_lens("host-project").expect("lens");
     assert!(screen(&mut n, 34, 60).contains("▸ HOST-A"));
+}
+
+/// Only a root folds: a nested header that keys like a folded root (the same host
+/// under another root) still shows its rows, and has no glyph.
+#[test]
+fn a_nested_header_never_folds_with_a_root_of_the_same_key() {
+    let mut n = nav();
+    let host_a = n.model.groups[0].clone();
+    assert_eq!(host_a.label, "HOST-A");
+    n.model.groups.push(Group {
+        key: SectionKey::Group("wrap".to_owned()),
+        label: "WRAP".to_owned(),
+        attention: host_a.attention,
+        host_status: None,
+        groups: vec![host_a],
+        blocks: Vec::new(),
+    });
+    n.folds.insert(root(&n, "HOST-A"), false);
+    let text = screen(&mut n, 40, 80);
+    assert!(text.contains("▸ HOST-A"), "{text}");
+    let nested = text
+        .lines()
+        .skip_while(|l| !l.contains("WRAP"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        nested.contains("HOST-A") && !nested.contains("▸ HOST-A"),
+        "{nested}"
+    );
+    assert!(
+        nested.contains("web"),
+        "the nested copy's rows show: {nested}"
+    );
 }
 
 #[test]
@@ -1375,9 +1407,11 @@ fn a_long_list_says_how_much_is_below() {
     // N is the rows below the last one shown, counted from the layout.
     let lines = layout(&n, IconSet::Unicode, 46);
     let body = 30 - 2 - 1 - 1 - 1; // frame, lens line, mode line, the cue row
+    // A root group's header is not a row the count counts.
     let mut below: Vec<&LineKey> = lines[body..]
         .iter()
         .filter_map(|l| l.key.as_ref())
+        .filter(|k| !matches!(k, LineKey::Group(_)))
         .collect();
     below.dedup();
     assert!(text.contains(&format!("↓ {} more", below.len())), "{text}");

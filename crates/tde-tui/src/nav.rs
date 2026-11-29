@@ -20,7 +20,7 @@
 //! Nothing here talks to a multiplexer or reads a file: the loop
 //! ([`crate::run::run_nav`]) hands in snapshots, focus and screens from its workers.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use tde_core::lens::{Layout, Level, Row, Section, SectionKey, View};
 use tde_core::{
@@ -52,6 +52,10 @@ pub struct NavData {
     /// The saved conversations of the agents that may need one: what a done or
     /// stalled agent last said.
     pub talks: Vec<crate::talk::Talk>,
+    /// Every `(program, session id)` in the status log, in any phase, with or
+    /// without a pane: conversations that are those agents' own, never guessed for
+    /// another ([`crate::talk::links`]).
+    pub sessions: BTreeSet<(String, String)>,
 }
 
 /// Where the nav's snapshots come from. Called on a worker thread, never the UI
@@ -1332,7 +1336,7 @@ impl Nav {
 
     /// Take a snapshot.
     pub fn set_data(&mut self, data: NavData) {
-        self.said = crate::talk::said(&data.runs, &data.talks);
+        self.said = crate::talk::said(&data.runs, &data.talks, &data.sessions);
         self.data = data;
         self.loading = false;
         self.rebuild();
@@ -2566,6 +2570,9 @@ pub struct NavLine {
     pub hit: Option<Hit>,
     /// Click targets inside the line: `(x0, x1, hit)`.
     pub spots: Vec<(usize, usize, Hit)>,
+    /// The line's first piece goes in the cursor's column instead of the bar: a
+    /// root group's fold glyph, drawn in the cursor's color when it is on the row.
+    pub gutter: bool,
 }
 
 impl NavLine {
@@ -2587,7 +2594,7 @@ impl NavLine {
     /// The line as the body draws it in `w` columns: a row of the cursor's kind
     /// gives its first column to the cursor's bar (a space here).
     pub fn body(&self, w: usize) -> String {
-        if self.key.is_some() {
+        if self.key.is_some() && !self.gutter {
             format!(" {}", self.text(w.saturating_sub(1)))
         } else {
             self.text(w)
@@ -2758,6 +2765,10 @@ fn group_lines(
     if blocks.is_empty() && !shown_below && !(needle.is_empty() && group.host_status.is_some()) {
         return;
     }
+    // A root group folds like a block: its glyph, a cursor stop, a click. Only a
+    // root's: a nested header never folds, whatever its key.
+    let fold = (depth == 0).then(|| nav.group_id(group)).flatten();
+    let open = fold.is_none() || nav.group_open(group);
     if !group.label.is_empty() {
         // A blank line between groups, in the full form only.
         if !nav.dense && !out.is_empty() && depth == 0 {
@@ -2775,15 +2786,22 @@ fn group_lines(
             (SectionKey::Host(_), _) => Vec::new(),
             _ => vec![seg(group.count().to_string(), Tone::Muted)],
         };
-        // A root group folds like a block: its glyph, a cursor stop, a click.
-        let fold = (depth == 0).then(|| nav.group_id(group)).flatten();
-        let open = nav.group_open(group);
-        // Folded, a host's header counts what it hides, as other headers always do.
-        if !open && right.is_empty() {
-            right.push(seg(group.count().to_string(), Tone::Muted));
+        // Folded, the header says what it hides in words, as a folded block does
+        // (`infra · 1 pane`); the count column is left to the host's state.
+        if !open
+            && !matches!(
+                group.host_status,
+                Some(HostStatus::Loading | HostStatus::Down)
+            )
+        {
+            right.clear();
         }
+        // The glyph sits in the cursor's column ([`NavLine::gutter`]), so the root's
+        // label stays left of its rows' glyphs and names and reads as their parent,
+        // at no cost in width.
         if fold.is_some() {
-            left.push(seg(if open { "▾ " } else { "▸ " }, Tone::Muted));
+            left.push(seg(if open { "▾" } else { "▸" }, Tone::Muted));
+            left.push(seg(" ", Tone::Plain));
         }
         if let SectionKey::Status(a) = group.key {
             let st = attention_state(a);
@@ -2792,8 +2810,22 @@ fn group_lines(
         } else {
             left.push(seg(format!("{indent}{}", group.label), Tone::Header));
         }
+        if !open {
+            let mut sessions = 0;
+            visit(std::slice::from_ref(group), &mut |b| {
+                sessions += usize::from(!b.heading);
+            });
+            left.push(seg(
+                format!(
+                    " · {}",
+                    crate::view::plural(sessions, "session", "sessions")
+                ),
+                Tone::Muted,
+            ));
+        }
         let key = fold.clone().map(LineKey::Group);
         out.push(NavLine {
+            gutter: key.is_some(),
             left,
             right,
             hit: key.clone().map(Hit::Line),
@@ -2813,6 +2845,27 @@ fn group_lines(
     for c in &group.groups {
         group_lines(nav, g, c, depth + 1, needle, w, out);
     }
+}
+
+/// `lines` moved `by` columns right, their click targets with them; blank lines
+/// stay blank.
+fn indented(lines: Vec<NavLine>, by: usize) -> Vec<NavLine> {
+    if by == 0 {
+        return lines;
+    }
+    lines
+        .into_iter()
+        .map(|mut l| {
+            if !(l.left.is_empty() && l.right.is_empty()) {
+                l.left.insert(0, seg(" ".repeat(by), Tone::Plain));
+                for spot in &mut l.spots {
+                    spot.0 += by;
+                    spot.1 += by;
+                }
+            }
+            l
+        })
+        .collect()
 }
 
 /// A blank line, unless the last one is blank already.
@@ -2852,16 +2905,7 @@ fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine
     }
     let mut lines = Vec::new();
     block_body(nav, g, b, w.saturating_sub(2), &mut lines);
-    for mut l in lines {
-        if !(l.left.is_empty() && l.right.is_empty()) {
-            l.left.insert(0, seg("  ", Tone::Plain));
-            for spot in &mut l.spots {
-                spot.0 += 2;
-                spot.1 += 2;
-            }
-        }
-        out.push(l);
-    }
+    out.extend(indented(lines, 2));
 }
 
 /// The name a block's head shows: a child's after the worktree glyph.
@@ -2919,6 +2963,7 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
             right.push(seg(format!(" {age:>3}"), Tone::Plain));
         }
         out.push(NavLine {
+            gutter: false,
             left: vec![
                 seg(format!("{} ", glyph(state)), tone(state)),
                 seg(
@@ -2945,6 +2990,7 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
             ""
         };
         out.push(NavLine {
+            gutter: false,
             left: vec![
                 seg(format!("{} ", glyph(state)), tone(state)),
                 seg(
@@ -3009,6 +3055,7 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
         ));
     }
     out.push(NavLine {
+        gutter: false,
         left,
         right,
         key: Some(key.clone()),
@@ -3055,6 +3102,7 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
     for p in &b.panes {
         let key = LineKey::Pane(b.id.clone(), p.id.clone());
         out.push(NavLine {
+            gutter: false,
             left: vec![
                 seg(format!("  {} ", g.kind(EntityKind::Pane)), Tone::Muted),
                 seg(
@@ -3102,6 +3150,7 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
         Tone::Plain,
     ));
     out.push(NavLine {
+        gutter: false,
         left: vec![
             seg(format!("  {} ", st.map_or(" ", |s| g.state(s))), tone),
             seg(format!("{} ", g.kind(EntityKind::Agent)), Tone::Muted),

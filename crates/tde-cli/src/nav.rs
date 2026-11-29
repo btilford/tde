@@ -135,6 +135,7 @@ pub(crate) fn fake_data(filter: ProfileFilter) -> Result<NavData, String> {
         problem: None,
         runs,
         talks,
+        ..NavData::default()
     })
 }
 
@@ -145,6 +146,64 @@ pub(crate) struct LiveSource {
     pub(crate) host: Option<HostId>,
     /// A multiplexer handle of the worker's own, for focus.
     pub(crate) focus: Option<Arc<dyn mux::Mux + Send + Sync>>,
+    /// The conversations last read, and for which agents. None where nothing shows
+    /// what an agent last said (the dashboard): no store is read.
+    pub(crate) talks: Option<TalkCache>,
+}
+
+/// An agent whose row shows what it last said: its status key, program, and the
+/// times that change when it has something new to say.
+type Want = (String, String, i64, i64);
+
+/// The conversations the nav read last, and the agents they were read for: they are
+/// read again only when those agents change (another one finishes, one is seen, one
+/// starts a new turn), never on every tick.
+#[derive(Debug, Default)]
+pub(crate) struct TalkCache(std::sync::Mutex<Option<(Vec<Want>, Vec<tde_tui::talk::Talk>)>>);
+
+impl TalkCache {
+    /// The conversations for `wants`: the last read when it was for the same agents,
+    /// else `read` of their programs. None, and no read, when nothing wants one.
+    pub(crate) fn get(
+        &self,
+        wants: Vec<Want>,
+        read: impl FnOnce(&std::collections::BTreeSet<String>) -> Vec<tde_tui::talk::Talk>,
+    ) -> Vec<tde_tui::talk::Talk> {
+        let mut last = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if wants.is_empty() {
+            *last = None;
+            return Vec::new();
+        }
+        if let Some((w, talks)) = last.as_ref()
+            && *w == wants
+        {
+            return talks.clone();
+        }
+        let programs = wants.iter().map(|w| w.1.clone()).collect();
+        let talks = read(&programs);
+        *last = Some((wants, talks.clone()));
+        talks
+    }
+}
+
+/// The agents whose rows show what they last said, as the rows render them: done
+/// and not seen, or stalled. A done agent the user has seen shows nothing, so it
+/// asks for no read.
+pub(crate) fn talk_wants(statuses: &Statuses, now: i64, t: Timeouts) -> Vec<Want> {
+    statuses
+        .iter()
+        .filter(|(_, s)| s.phase != tde_store::Phase::Ended)
+        .filter(|(_, s)| {
+            matches!(
+                s.attention(now, t),
+                tde_core::Attention::DoneUnseen | tde_core::Attention::Stalled
+            )
+        })
+        .map(|(key, s)| (key.to_owned(), s.agent.clone(), s.since, s.started))
+        .collect()
 }
 
 impl NavSource for LiveSource {
@@ -163,6 +222,7 @@ impl NavSource for LiveSource {
             self.host.as_ref(),
             items,
             problems,
+            self.talks.as_ref(),
         )
     }
 
@@ -187,38 +247,36 @@ impl NavSource for LiveSource {
 /// This machine's nav data from the items the multiplexer and host reported: the
 /// agents of the status log added in their panes, with the status machine's
 /// attention and what the user has seen. What the nav shows, and what the status
-/// bar counts `? N need you` from, so the two never disagree.
+/// bar counts `? N need you` from, so the two never disagree. With `talks`, the
+/// conversations of the agents whose rows show what they last said are read
+/// through it ([`TalkCache`]); the status bar passes none and reads no store.
 pub(crate) fn live_data(
     config: &Config,
     filter: ProfileFilter,
     host: Option<&HostId>,
     mut items: Vec<Item>,
     mut problems: Vec<String>,
+    talk_cache: Option<&TalkCache>,
 ) -> Result<NavData, String> {
     let mut viewed = HashSet::new();
     let mut attention = BTreeMap::new();
     let mut runs = BTreeMap::new();
     let mut talks = Vec::new();
+    let mut sessions = std::collections::BTreeSet::new();
     if let Some(host) = host {
         match statuses() {
             Ok(s) => {
                 let (now, t) = (unix_now(), timeouts(config));
                 runs = runs_of(&items, host, &s);
-                // Only a done or stalled agent shows what it last said: the stores
-                // of those agents' programs are read, and none when there is none.
-                let programs: std::collections::BTreeSet<String> = s
+                // Every session the log knows is its own agent's: never guessed for
+                // an agent with no id ([`tde_tui::talk::links`]).
+                sessions = s
                     .iter()
-                    .filter(|(_, st)| {
-                        matches!(
-                            st.state(now, t),
-                            tde_core::State::Done | tde_core::State::Stalled
-                        )
-                    })
-                    .map(|(_, st)| st.agent.clone())
+                    .filter_map(|(_, st)| Some((st.agent.clone(), st.session.clone()?)))
                     .collect();
-                if !programs.is_empty() {
-                    talks = crate::conversation::talks(host, &programs, &mut |w| {
-                        problems.push(w);
+                if let Some(cache) = talk_cache {
+                    talks = cache.get(talk_wants(&s, now, t), |programs| {
+                        crate::conversation::talks(host, programs, &mut |w| problems.push(w))
                     });
                 }
                 add_agents(&mut items, host, &s, now, t);
@@ -238,6 +296,7 @@ pub(crate) fn live_data(
         problem: problems.into_iter().next(),
         runs,
         talks,
+        sessions,
     })
 }
 
@@ -477,6 +536,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         filter,
         host: host.clone(),
         focus,
+        talks: Some(TalkCache::default()),
     });
     // One capture source for every pane's preview state.
     let shared = Shared(Arc::new(PreviewSource::of(
@@ -681,6 +741,40 @@ mod tests {
             Some("/path/to/other"),
             "the hooks' directory"
         );
+    }
+
+    /// The store is read only for agents whose rows show what they said: a done agent
+    /// the user has seen asks for no read, and the same agents are read once.
+    #[test]
+    fn a_viewed_done_agent_reads_no_conversation_store() {
+        let t = Timeouts::default();
+        let done = Statuses::fold(&[ev(10, "%3", Signal::Working), ev(20, "%3", Signal::Done)]);
+        let seen = Statuses::fold(&[
+            ev(10, "%3", Signal::Working),
+            ev(20, "%3", Signal::Done),
+            ev(25, "%3", Signal::Viewed),
+        ]);
+        assert!(talk_wants(&seen, 30, t).is_empty());
+        let cache = TalkCache::default();
+        let reads = std::cell::Cell::new(0);
+        let read = |p: &std::collections::BTreeSet<String>| {
+            reads.set(reads.get() + 1);
+            assert!(p.contains("claude"), "{p:?}");
+            Vec::new()
+        };
+        assert!(cache.get(talk_wants(&seen, 30, t), read).is_empty());
+        assert_eq!(reads.get(), 0, "a seen agent reads nothing");
+        cache.get(talk_wants(&done, 30, t), read);
+        cache.get(talk_wants(&done, 35, t), read);
+        assert_eq!(reads.get(), 1, "the same unseen agent is read once");
+        let again = Statuses::fold(&[
+            ev(10, "%3", Signal::Working),
+            ev(20, "%3", Signal::Done),
+            ev(40, "%3", Signal::Working),
+            ev(50, "%3", Signal::Done),
+        ]);
+        cache.get(talk_wants(&again, 55, t), read);
+        assert_eq!(reads.get(), 2, "a new turn is read again");
     }
 
     #[test]

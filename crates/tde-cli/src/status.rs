@@ -223,7 +223,7 @@ fn live_bar(
         Some(last) => followed(focus, bridge.as_ref().and_then(MuxBridge::own_pane), last),
         None => focus,
     };
-    let data = crate::nav::live_data(config, filter, host.as_ref(), found.items, problems)
+    let data = crate::nav::live_data(config, filter, host.as_ref(), found.items, problems, None)
         .map_err(anyhow::Error::msg)?;
     let problem = data.problem.clone();
     let source: Box<dyn WorkItemSource> = if config.tickets.sources.is_empty() {
