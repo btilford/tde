@@ -1809,7 +1809,10 @@ pub fn export_rex_attention(prefix: &[Key], keys: &[Key]) -> String {
 /// The command that opens the dashboard: a popup the size the float placement
 /// gives a surface (80% x 70%, the whole window below 60 columns),
 /// running `tde dash`, or `tde dash --full`, the phone's layout, when it is narrow.
-const DASH_POPUP: &str = "if-shell -F \"#{<:#{client_width},60}\" \
+/// The width test is numeric (`#{e|<|:...}`): tmux's plain `#{<:...}` compares
+/// strings, so `100` would sort before `60` and a 100-column client would get the
+/// phone layout.
+const DASH_POPUP: &str = "if-shell -F \"#{e|<|:#{client_width},60}\" \
      \"display-popup -E -w 100% -h 100% -T 'tde · dash' 'tde dash --full'\" \
      \"display-popup -E -w 80% -h 70% -T 'tde · dash' 'tde dash'\"";
 
@@ -2666,6 +2669,9 @@ mod jump_tests {
         // The nav's `a` table: no second bind of `a`.
         assert!(!t.contains("switch-client"), "{t}");
         assert!(t.contains("bind-key -T tde-nav d if-shell -F"), "{t}");
+        // A numeric width test: the string form `#{<:...}` says 100 < 60.
+        assert!(t.contains("\"#{e|<|:#{client_width},60}\""), "{t}");
+        assert!(!t.contains("#{<:"), "{t}");
         assert!(t.contains("display-popup -E -w 80% -h 70%"), "{t}");
         assert!(
             t.contains("'tde dash'") && t.contains("'tde dash --full'"),

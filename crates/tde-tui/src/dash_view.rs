@@ -323,6 +323,8 @@ fn hints(dash: &Dash, short: bool) -> Vec<(String, &'static str)> {
         if has_decisions {
             pairs.push(("Tab".to_owned(), pick("decisions", "column")));
         }
+    } else if has_decisions {
+        pairs.push(("Tab".to_owned(), pick("decisions", "entries")));
     }
     if has_decisions {
         let k = if short { "]a" } else { "]a [a" };
@@ -561,6 +563,9 @@ fn entry_hint(d: &Decision, c: &Card, phase: &Phase) -> Option<String> {
     })
 }
 
+/// A choice on a line being laid out: `(x0, x1, digit, (plain width, armed extra))`.
+type Placed = (usize, usize, char, (usize, usize));
+
 /// A line of choices, and where each digit is on it: `(x0, x1, digit)`.
 type ChoiceRow = (Spans, Vec<(usize, usize, char)>);
 
@@ -575,16 +580,22 @@ fn choice_rows(
     phone: bool,
 ) -> Vec<ChoiceRow> {
     let gap = if phone { 2 } else { 3 };
-    let mut rows: Vec<ChoiceRow> = Vec::new();
+    let mut rows: Vec<(Spans, Vec<Placed>)> = Vec::new();
     let mut line: Spans = Vec::new();
-    let mut at: Vec<(usize, usize, char)> = Vec::new();
+    // Each choice drawn so far on the line: where it is, its digit, its plain width
+    // and what arming it adds.
+    let mut at: Vec<Placed> = Vec::new();
+    let pad = if phone { 2 } else { 0 };
     for ch in &c.choices {
         let on = armed == Some(ch.key);
-        let text = if on {
-            press_again(ch)
-        } else {
-            format!("{} {}", ch.key, ch.short())
-        };
+        let plain = format!("{} {}", ch.key, ch.short());
+        let again = press_again(ch);
+        // Wrap as if the widest armed label on the line were armed: only one is at a
+        // time, so arming a choice never moves the others to another line, nor the
+        // entries below. `room_for` is its plain width, `extra` what arming adds.
+        let room_for = plain.width() + pad;
+        let extra = again.width().saturating_sub(plain.width());
+        let text = if on { again } else { plain };
         let text = if phone { format!(" {text} ") } else { text };
         let style = if on {
             look.accent()
@@ -595,8 +606,14 @@ fn choice_rows(
             Style::new()
         };
         let tw = text.width();
-        let used = width(&line);
-        if !line.is_empty() && used + gap + tw > w {
+        let used: usize = at.iter().map(|(_, _, _, (r, _))| r + gap).sum();
+        let most = at
+            .iter()
+            .map(|(_, _, _, (_, e))| *e)
+            .max()
+            .unwrap_or(0)
+            .max(extra);
+        if !line.is_empty() && used + room_for + most > w {
             rows.push((std::mem::take(&mut line), std::mem::take(&mut at)));
         }
         if !line.is_empty() {
@@ -604,12 +621,17 @@ fn choice_rows(
         }
         let x = width(&line);
         line.push(Span::styled(text, style));
-        at.push((x, x + tw, ch.key));
+        at.push((x, x + tw, ch.key, (room_for, extra)));
     }
     if !line.is_empty() {
         rows.push((line, at));
     }
-    rows.into_iter().map(|(l, a)| (fit(l, w), a)).collect()
+    rows.into_iter()
+        .map(|(l, a)| {
+            let a = a.into_iter().map(|(x0, x1, k, _)| (x0, x1, k)).collect();
+            (fit(l, w), a)
+        })
+        .collect()
 }
 
 /// One entry of the "needs a decision" column, `w` columns wide: who and where,
@@ -927,18 +949,45 @@ fn placeholder(tab: DashTab, look: &Look) -> Vec<Spans> {
     ]
 }
 
-/// What the body shows when there are no cards to lay out.
-fn no_cards(dash: &Dash, look: &Look, w: usize) -> Option<Vec<Spans>> {
+/// What the body shows when there are no cards to lay out, in `room` lines `w`
+/// wide. With no work item, agents may still wait on you: their entries come first,
+/// above the empty state, so what `]a` steps to is on screen.
+fn no_cards(dash: &Dash, look: &Look, w: usize, room: usize, phone: bool) -> Option<Drawn> {
+    let lines = |l: Vec<Spans>| Drawn {
+        lines: l,
+        hits: Vec::new(),
+    };
     if dash.tab() != DashTab::Overview {
-        return Some(placeholder(dash.tab(), look));
+        return Some(lines(placeholder(dash.tab(), look)));
     }
     if !dash.loaded() {
-        return Some(vec![
+        return Some(lines(vec![
             Vec::new(),
             vec![Span::styled("   ⋯ reading the hosts", look.muted())],
-        ]);
+        ]));
     }
-    dash.model().cards.is_empty().then(|| empty(dash, look, w))
+    if !dash.model().cards.is_empty() {
+        return None;
+    }
+    let empty = empty(dash, look, w);
+    let mut out = Drawn::default();
+    if !dash.model().decisions.is_empty() {
+        let budget = room.saturating_sub(empty.len());
+        let entries = decision_lines(dash, look, w.saturating_sub(2), budget, true, phone);
+        out.hits.extend(
+            entries
+                .hits
+                .into_iter()
+                .map(|(y, x0, x1, h)| (y, x0 + 1, x1 + 1, h)),
+        );
+        for l in entries.lines {
+            let mut row = vec![Span::raw(" ")];
+            row.extend(l);
+            out.push(row);
+        }
+    }
+    out.lines.extend(empty);
+    Some(out)
 }
 
 /// One list row (SurfNarrow): mark, state, name, then who is on it, progress and age.
@@ -1175,8 +1224,14 @@ fn render_wide(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer, across: u
     put(buf, area, 0, h.saturating_sub(1), footer(dash, look, w), w);
     let top_y = 4;
     let body_h = h.saturating_sub(top_y + 2);
-    if let Some(lines) = no_cards(dash, look, w) {
-        for (i, l) in lines.into_iter().take(body_h).enumerate() {
+    if let Some(body) = no_cards(dash, look, w, body_h, false) {
+        hits.extend(
+            body.hits
+                .into_iter()
+                .filter(|(y, ..)| *y < body_h)
+                .map(|(y, x0, x1, h)| (y + top_y, x0, x1, h)),
+        );
+        for (i, l) in body.lines.into_iter().take(body_h).enumerate() {
             put(buf, area, 0, top_y + i, l, w);
         }
         return hits;
@@ -1224,26 +1279,29 @@ fn card_rows(dash: &Dash, look: &Look, w: usize, room: usize, phone: bool) -> Dr
     let cards = &dash.model().cards;
     let focus = dash.focused().filter(|_| dash.side() == Side::Cards);
     let now = dash.now();
-    if phone {
-        let fit_rows = room / 2;
-        let first = first_row(dash.focused().unwrap_or(0), fit_rows);
-        for (i, c) in cards.iter().enumerate().skip(first).take(fit_rows) {
-            for l in phone_row(c, focus == Some(i), now, look, w) {
-                let y = out.lines.len();
-                out.hits.push((y, 0, w, DashHit::Card(c.id.clone())));
-                out.push(l);
-            }
-        }
-        return out;
-    }
-    let across = if dash.view() == DashView::Grid {
+    let across = if !phone && dash.view() == DashView::Grid {
         grid_across(w)
     } else {
         1
     };
     let cell = w / across;
-    let first = first_row(dash.focused().unwrap_or(0) / across, room);
-    for (r, row) in cards.chunks(across).enumerate().skip(first).take(room) {
+    // A row of cards is one line, two on the phone. The rows on screen keep the
+    // focused one among them, and the cards left out are `+N more`, the column's
+    // way: a card is never dropped without saying so.
+    let rows: Vec<&[DashCard]> = cards.chunks(across).collect();
+    let hs = vec![if phone { 2 } else { 1 }; rows.len()];
+    let at = dash.focused().unwrap_or(0) / across;
+    let (from, to) = window(&hs, at, room);
+    for (r, row) in rows.iter().enumerate().take(to).skip(from) {
+        if phone {
+            let c = &row[0];
+            for l in phone_row(c, focus == Some(r), now, look, w) {
+                let y = out.lines.len();
+                out.hits.push((y, 0, w, DashHit::Card(c.id.clone())));
+                out.push(l);
+            }
+            continue;
+        }
         let mut line = Vec::new();
         let y = out.lines.len();
         for (j, c) in row.iter().enumerate() {
@@ -1257,6 +1315,14 @@ fn card_rows(dash: &Dash, look: &Look, w: usize, room: usize, phone: bool) -> Dr
             }
         }
         out.push(line);
+    }
+    let shown: usize = rows[from..to].iter().map(|r| r.len()).sum();
+    let hidden = cards.len() - shown;
+    if hidden > 0 && out.lines.len() < room {
+        out.push(vec![Span::styled(
+            format!("  +{hidden} more · jk scroll"),
+            look.muted(),
+        )]);
     }
     out
 }
@@ -1316,8 +1382,8 @@ fn render_stacked(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer) -> Hit
     body.push(Vec::new());
     // Rows between the head and the footer, the frame's edges not counted.
     let room = h.saturating_sub(2 + body.lines.len() + 2);
-    if let Some(lines) = no_cards(dash, look, inner) {
-        body.lines.extend(lines);
+    if let Some(empty) = no_cards(dash, look, inner, room, false) {
+        body.extend(empty, 0);
     } else {
         body.extend(stacked_body(dash, look, inner, room, false), 0);
     }
@@ -1447,8 +1513,8 @@ fn render_phone(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer) -> Hits 
     body.push(sum);
     body.push(Vec::new());
     let room = h.saturating_sub(2 + body.lines.len() + 2);
-    if let Some(lines) = no_cards(dash, look, inner) {
-        body.lines.extend(lines);
+    if let Some(empty) = no_cards(dash, look, inner, room, true) {
+        body.extend(empty, 0);
     } else {
         body.extend(stacked_body(dash, look, inner, room, true), 0);
     }

@@ -717,7 +717,10 @@ fn the_column_lists_needs_you_then_errors_with_each_ask_and_its_choices() {
     );
     let head = at("host-b · api-ref");
     assert_eq!(col[head + 1], "Allow Bash: rm -rf dist/");
-    assert_eq!(col[head + 2], "1 Yes   2 Always (2×)   3 No");
+    // The line is wrapped as if the widest armed label were on it: `3 No` goes
+    // under, armed or not, so arming moves nothing.
+    assert_eq!(col[head + 2], "1 Yes   2 Always (2×)");
+    assert_eq!(col[head + 3], "3 No");
     assert!(col[at("· web")].contains("clarify"), "{text}");
     // No review source yet: no REVIEW section, and never a made-up 0.
     assert!(!text.contains("REVIEW"), "{text}");
@@ -1094,8 +1097,211 @@ fn a_tap_on_a_card_focuses_it_and_a_second_opens_it() {
     let (x, y) = (50, 5);
     assert_eq!(d.click(x, y), DashOutcome::Continue);
     assert_eq!(d.focused(), Some(1));
-    assert!(matches!(
-        d.click(x, y),
-        DashOutcome::Open(_) | DashOutcome::Continue
-    ));
+    // `api: iOS build` has a session and no agent: the second tap opens the session.
+    let c = &d.model().cards[1];
+    assert_eq!(c.name, "api: iOS build");
+    assert!(c.agents.is_empty());
+    let (session, _) = c.sessions.first().cloned().expect("a session");
+    match d.click(x, y) {
+        DashOutcome::Open(t) => assert_eq!(t.id, session),
+        other => panic!("{other:?}"),
+    }
+    // A card with nothing to open says so on the second tap.
+    let last = d.model().cards.len() - 1;
+    let mut d = dash_of(&sample());
+    d.set_layout(1, true, false);
+    for _ in 0..last {
+        d.key(Key::Char('j'));
+    }
+    let text = draw(&mut d, 80, 60);
+    let y = text
+        .lines()
+        .position(|l| l.contains("api rate limits"))
+        .expect("the card's row");
+    let y = u16::try_from(y).expect("y");
+    assert_eq!(d.click(10, y), DashOutcome::Continue, "focused already");
+    assert_eq!(d.status(), Some("api rate limits: no session yet"));
+}
+
+#[test]
+fn a_digit_right_after_a_send_is_not_an_answer() {
+    let mut d = dash_of(&sample());
+    d.set_choices(&approver(), choices());
+    d.key(Key::Tab);
+    let DashOutcome::Send(s) = d.key(Key::Char('1')) else {
+        panic!("no send");
+    };
+    d.checked(&s, Ok(()));
+    // The choices come back at once (a fast screen read), and a digit follows.
+    d.set_choices(&approver(), choices());
+    assert_eq!(d.key(Key::Char('1')), DashOutcome::Continue);
+    assert_eq!(
+        d.status(),
+        Some("a key right after a send: not taken as an answer")
+    );
+    // Past the quiet spell, the send forgot the choices: the digit needs a fresh
+    // read of the screen, not the one from before the answer.
+    std::thread::sleep(Duration::from_millis(600));
+    let mut fresh = dash_of(&sample());
+    fresh.set_choices(&approver(), choices());
+    fresh.key(Key::Tab);
+    let DashOutcome::Send(s) = fresh.key(Key::Char('1')) else {
+        panic!("no send");
+    };
+    fresh.checked(&s, Ok(()));
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(fresh.key(Key::Char('1')), DashOutcome::Continue);
+    assert_eq!(
+        fresh.status(),
+        Some("answer in the pane: its choices are not read")
+    );
+    assert!(
+        fresh.wants_choices().iter().any(|(a, _)| a == &approver()),
+        "the screen is read again"
+    );
+    fresh.set_choices(&approver(), choices());
+    assert!(matches!(fresh.key(Key::Char('1')), DashOutcome::Send(_)));
+}
+
+/// The `N` of a `+N more · jk scroll` line under the cards, if there is one.
+fn cards_more(text: &str) -> Option<usize> {
+    text.lines().find_map(|l| {
+        let at = l.find("more · jk scroll")?;
+        let head = l[..at].trim_end();
+        head.rsplit('+').next()?.trim().parse().ok()
+    })
+}
+
+#[test]
+fn cards_that_do_not_fit_below_the_entries_are_more_and_scroll_with_focus() {
+    let names: Vec<String> = model_of(&sample(), None)
+        .cards
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
+    for (full, w, h) in [(false, 80_u16, 24_u16), (true, 50, 40), (false, 80, 60)] {
+        let mut d = dash_of(&sample()).with_full(full);
+        let text = draw(&mut d, w, h);
+        assert_fits(&text, usize::from(w));
+        let missing: Vec<&String> = names
+            .iter()
+            .filter(|n| !text.contains(n.as_str()))
+            .collect();
+        match cards_more(&text) {
+            None => assert!(missing.is_empty(), "{missing:?} dropped silently:\n{text}"),
+            Some(n) => assert!(n >= missing.len() && n > 0, "{n} vs {missing:?}:\n{text}"),
+        }
+        // Focus on the last card scrolls it on screen.
+        d.set_layout(1, true, false);
+        for _ in 0..names.len() {
+            d.key(Key::Char('j'));
+        }
+        let text = draw(&mut d, w, h);
+        let last = names.last().expect("cards");
+        assert!(
+            text.contains(last.as_str()),
+            "{last} not on screen:\n{text}"
+        );
+    }
+    // Short enough to cut: the list says how many are left out.
+    let mut d = dash_of(&sample());
+    let text = draw(&mut d, 80, 24);
+    assert!(cards_more(&text).is_some(), "{text}");
+    // The phone with both approvals' buttons read, as its shot has them.
+    let mut d = dash_of(&sample()).with_full(true);
+    d.set_choices(&approver(), choices());
+    d.set_choices(&ItemId::new("agent:host-a:%14"), choices());
+    let text = draw(&mut d, 50, 40);
+    assert_fits(&text, 50);
+    assert!(cards_more(&text).is_some(), "{text}");
+}
+
+/// The sample with every work item taken out.
+fn no_work_items(keep_blocked: bool) -> NavData {
+    let items: Vec<tde_core::Item> = Fake::sample()
+        .snapshot()
+        .expect("snapshot")
+        .into_iter()
+        .filter(|i| i.kind() != EntityKind::WorkItem)
+        .map(|mut i| {
+            if !keep_blocked && matches!(i.state, Some(State::Blocked | State::Error)) {
+                i.state = Some(State::Working);
+            }
+            i
+        })
+        .collect();
+    NavData {
+        graph: Graph::build(items).expect("graph"),
+        viewed: HashSet::new(),
+        attention: BTreeMap::new(),
+        problem: None,
+    }
+}
+
+#[test]
+fn the_empty_state_shows_what_needs_a_decision_above_it() {
+    let data = no_work_items(true);
+    for (full, w, h) in [(false, 180_u16, 48_u16), (false, 80, 40), (true, 50, 40)] {
+        let mut d = dash_of(&data).with_full(full);
+        let text = draw(&mut d, w, h);
+        assert_fits(&text, usize::from(w));
+        let at = |n: &str| {
+            text.lines()
+                .position(|l| l.contains(n))
+                .unwrap_or_else(|| panic!("no {n} at {w}:\n{text}"))
+        };
+        assert!(at("NEEDS YOU") < at("No work items yet"), "{text}");
+        assert!(at("api-ref") < at("No work items yet"), "{text}");
+        assert!(text.contains("]a"), "{text}");
+    }
+    // `]a` lands on an entry that is on screen, and Tab gets there too.
+    let mut d = dash_of(&data);
+    draw(&mut d, 180, 48);
+    d.key(Key::Char(']'));
+    d.key(Key::Char('a'));
+    assert_eq!(d.side(), Side::Decisions);
+    assert!(draw(&mut d, 180, 48).contains("▌? λ claude host-b"));
+    // Nothing to decide: no entries, and no `]a` to offer.
+    let quiet = no_work_items(false);
+    let mut d = dash_of(&quiet);
+    assert!(d.model().decisions.is_empty());
+    for w in [180_u16, 80] {
+        let text = draw(&mut d, w, 40);
+        assert!(text.contains("No work items yet"), "{text}");
+        assert!(!text.contains("]a"), "{text}");
+        assert!(!text.contains("NEEDS YOU"), "{text}");
+    }
+}
+
+#[test]
+fn arming_a_choice_keeps_the_entry_the_same_height() {
+    // Wide labels, so the armed one is what would wrap.
+    let wide = || {
+        crate::card::parse_choices(&[
+            "❯ 1. Yes".to_owned(),
+            "  2. Yes, and don't ask again for this command".to_owned(),
+            "  3. Yes, allow all edits during this session".to_owned(),
+            "  4. No, and tell Claude what to do differently".to_owned(),
+        ])
+    };
+    for w in [120_u16, 180, 80] {
+        let mut d = dash_of(&sample());
+        d.set_choices(&approver(), wide());
+        d.key(Key::Tab);
+        let before = draw(&mut d, w, 48);
+        let errors = |t: &str| {
+            t.lines()
+                .position(|l| l.contains("ERRORS") || l.contains("in error"))
+        };
+        assert_eq!(d.key(Key::Char('2')), DashOutcome::Continue);
+        let after = draw(&mut d, w, 48);
+        assert!(after.contains("press again"), "{after}");
+        assert_eq!(
+            errors(&before),
+            errors(&after),
+            "at {w}:\n{before}\n{after}"
+        );
+        let rows = |t: &str| t.lines().filter(|l| l.contains("1 Yes")).count();
+        assert_eq!(rows(&before), rows(&after), "at {w}");
+    }
 }
