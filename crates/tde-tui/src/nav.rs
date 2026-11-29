@@ -2609,6 +2609,10 @@ pub struct NavLine {
     pub hit: Option<Hit>,
     /// Click targets inside the line: `(x0, x1, hit)`.
     pub spots: Vec<(usize, usize, Hit)>,
+    /// A row's own line (not a card's or a preview's): which piece of `left` is its
+    /// label, and how deep the row is (a root header 0, each level under it one
+    /// more). The indent rule puts that label at column `3 + 2 × depth`.
+    pub label: Option<(usize, usize)>,
 }
 
 impl NavLine {
@@ -2817,7 +2821,7 @@ fn group_lines(
         // keeps the bar's and the glyph's columns blank.
         let mut left = Vec::new();
         if fold.is_none() {
-            left.push(seg("   ", Tone::Plain));
+            left.push(seg(" ", Tone::Plain));
         }
         let mut right = match (&group.key, group.host_status) {
             (_, Some(HostStatus::Loading)) => vec![seg("⋯ loading", Tone::Muted)],
@@ -2841,21 +2845,27 @@ fn group_lines(
         }
         // The glyph after the cursor's column, which every root row keeps, so the
         // header never moves when the cursor lands on it.
-        if fold.is_some() {
-            left.push(seg(if open { "▾ " } else { "▸ " }, Tone::Muted));
-        }
+        // A status header's state glyph is its glyph: it takes the fold glyph's
+        // column, and the header says it is folded in words (`· 3 agents`).
         if let SectionKey::Status(a) = group.key {
             let st = attention_state(a);
             left.push(seg(format!("{} ", g.state(st)), Tone::State(st)));
-            left.push(seg(group.label.clone(), Tone::Header));
+        } else if fold.is_some() {
+            left.push(seg(if open { "▾ " } else { "▸ " }, Tone::Muted));
         } else {
-            left.push(seg(group.label.clone(), Tone::Header));
+            left.push(seg("  ", Tone::Plain));
         }
+        left.push(seg(group.label.clone(), Tone::Header));
         if !open {
             left.push(seg(format!(" · {}", folded_count(group)), Tone::Muted));
         }
         let key = fold.clone().map(LineKey::Group);
+        let label = left
+            .iter()
+            .position(|s| s.tone == Tone::Header)
+            .map(|at| (at, 0));
         out.push(NavLine {
+            label,
             left,
             right,
             hit: key.clone().map(Hit::Line),
@@ -2903,6 +2913,11 @@ fn indented(lines: Vec<NavLine>, by: usize) -> Vec<NavLine> {
                 for spot in &mut l.spots {
                     spot.0 += by;
                     spot.1 += by;
+                }
+                // One piece more before the label, and one level deeper.
+                if let Some((at, depth)) = &mut l.label {
+                    *at += 1;
+                    *depth += 1;
                 }
             }
             l
@@ -3002,6 +3017,7 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
                     if b.cached() { Tone::Muted } else { Tone::Plain },
                 ),
             ],
+            label: Some((2, 0)),
             ..NavLine::default()
         });
         return;
@@ -3035,6 +3051,13 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
         if !age.is_empty() {
             right.push(seg(format!(" {age:>3}"), Tone::Plain));
         }
+        // Too narrow for both: the session's name before the agent's. The program
+        // (and its `+N`) goes first; the state, its word and the age stay.
+        let name_w = 2 + head_name(g, b).width();
+        let right_w = |r: &[Seg]| r.iter().map(|s| s.text.width()).sum::<usize>();
+        if lead.is_some() && name_w + 1 + right_w(&right) > w.saturating_sub(1) {
+            right.remove(0);
+        }
         out.push(NavLine {
             left: vec![
                 seg(format!("{} ", glyph(state)), tone(state)),
@@ -3047,6 +3070,7 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
             key: Some(key.clone()),
             hit: Some(Hit::Line(key)),
             spots: Vec::new(),
+            label: Some((1, 0)),
         });
         return;
     }
@@ -3080,6 +3104,7 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
             key: Some(key.clone()),
             hit: Some(Hit::Line(key.clone())),
             spots: Vec::new(),
+            label: Some((1, 0)),
         });
         if phone {
             let what = b
@@ -3131,6 +3156,7 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
         key: Some(key.clone()),
         hit: Some(Hit::Line(key.clone())),
         spots: vec![(0, 2, Hit::Fold(b.id.clone()))],
+        label: Some((1, 0)),
     });
     if phone {
         // The second line of the tap target: who is in it and how it is.
@@ -3183,6 +3209,7 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
             key: Some(key.clone()),
             hit: Some(Hit::Line(key.clone())),
             spots: Vec::new(),
+            label: Some((1, 1)),
         });
         // The cursor's pane shows its last lines, as an agent's row does.
         if nav.cursor() == Some(&key) && !b.cached() {
@@ -3238,6 +3265,7 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
         key: Some(key.clone()),
         hit: Some(Hit::Line(key.clone())),
         spots: Vec::new(),
+        label: Some((1, 1)),
     });
     // The card is indented four columns past the cursor's bar.
     let inner = w.saturating_sub(5);

@@ -216,6 +216,38 @@ fn below_28_columns_names_cut_with_an_ellipsis_and_nothing_overlaps() {
     assert!(at36.contains("api-gateway-tests"), "whole at 36:\n{at36}");
 }
 
+/// In a narrow nav (a layout's ~32-column pane), a condensed row keeps its
+/// session's name whole and drops the agent's program instead; where both fit,
+/// both show.
+#[test]
+fn a_narrow_condensed_row_drops_the_agents_name_before_its_own() {
+    let mut n = nav().with_dense(true);
+    let text = screen(&mut n, 32, 40);
+    for name in [
+        "api-docs-sync",
+        "api-refactor",
+        "api-ios-build",
+        "tools-lint",
+    ] {
+        let row = text
+            .lines()
+            .find(|l| l.contains(name))
+            .unwrap_or_else(|| panic!("`{name}` cut:\n{text}"));
+        assert!(!row.contains('…'), "{row}");
+    }
+    let docs = text
+        .lines()
+        .find(|l| l.contains("api-docs-sync"))
+        .expect("row");
+    assert!(!docs.contains("opencode") && docs.contains("9m"), "{docs}");
+    let wide = screen(&mut nav().with_dense(true), 50, 40);
+    let docs = wide
+        .lines()
+        .find(|l| l.contains("api-docs-sync"))
+        .expect("row");
+    assert!(docs.contains("opencode"), "{docs}");
+}
+
 #[test]
 fn condensed_is_one_row_per_session_with_no_cards_last_lines_or_blank_rows() {
     let mut n = nav().with_dense(true);
@@ -1268,104 +1300,97 @@ fn a_folded_roots_words_add_up_to_its_open_count() {
     assert_eq!(counted(vec![heading]).count(), 0);
 }
 
-/// Every row's label column, as `(depth, parent, column)`: a row's glyph is the
-/// first thing after the bar's column, its label two after. Depth 0 is a root
-/// header, 1 a project heading or session under it, 2 a worktree's session under
-/// its project, and an agent or pane one more than its session.
-fn label_columns(n: &Nav, w: usize) -> Vec<(usize, String, usize, String)> {
-    let mut out = Vec::new();
-    let mut seen: HashSet<LineKey> = HashSet::new();
-    let (mut root, mut top) = (String::new(), String::new());
-    let mut depth_of: std::collections::HashMap<ItemId, usize> = std::collections::HashMap::new();
-    let project = IconSet::Unicode.kind(EntityKind::Project);
-    for l in layout(n, IconSet::Unicode, w) {
-        let text = l.body(w);
-        let col = |t: &str| {
-            let glyph = t.chars().skip(1).position(|c| c != ' ')? + 1;
-            Some(glyph + 2)
-        };
-        let Some(c) = col(&text) else { continue };
-        let (depth, parent) = match &l.key {
-            Some(k) if !seen.insert(k.clone()) => continue,
-            Some(LineKey::Group(g)) => {
-                root = g.to_string();
-                (0, String::new())
-            }
-            Some(LineKey::Block(b)) => {
-                let child = n.block(b).is_some_and(|b| b.child);
-                let d = 1 + usize::from(child);
-                depth_of.insert(b.clone(), d);
-                if child {
-                    (2, top.clone())
-                } else {
-                    top = b.to_string();
-                    (1, root.clone())
-                }
-            }
-            Some(LineKey::Agent(b, _) | LineKey::Pane(b, _)) => {
-                (depth_of.get(b).copied().unwrap_or(1) + 1, b.to_string())
-            }
-            None if text.contains(project) => {
-                top = format!("heading:{text}");
-                (1, root.clone())
-            }
-            None => continue,
-        };
-        out.push((depth, parent, c, text.trim_end().to_owned()));
-    }
-    out
+/// Every row's label column and depth, as `(depth, column, text)`: the column
+/// where its label piece starts (its name, its program's glyph, its command), from
+/// the piece itself, not from where its glyph is.
+fn label_columns(n: &Nav, w: usize) -> Vec<(usize, usize, String)> {
+    layout(n, IconSet::Unicode, w)
+        .iter()
+        .filter_map(|l| {
+            let (at, depth) = l.label?;
+            let before: usize = l.left[..at].iter().map(|s| s.text.width()).sum();
+            Some((depth, usize::from(l.key.is_some()) + before, l.body(w)))
+        })
+        .collect()
 }
 
-/// One indent rule, on every row: column 0 is the cursor's bar, a root's glyph is
-/// in column 1 and its label in column 3, and each level under it sits two columns
-/// further in, siblings in one column. Walked in the host and status lenses at 42
-/// and 50 columns, with the cursor off and on a root, roots open and folded, and a
-/// session folded.
+/// One indent rule, on every row: column 0 is the cursor's bar (or blank), a root's
+/// glyph is in column 1 and its label in column 3, and each level under it sits
+/// two columns further in. Walked in the host and status lenses at 42 and 50
+/// columns, with the cursor off and on a root, roots open and folded, a session
+/// folded, a pane's session open, and a header nested under another.
 #[test]
 fn every_rows_label_rises_with_its_depth_and_lines_up_with_its_siblings() {
     for lens in ["host-project", "status"] {
         for cols in [42_usize, 50] {
             let w = cols - 4;
-            let mut cases: Vec<Nav> = Vec::new();
+            let mut cases: Vec<(&str, Nav)> = Vec::new();
             let mut n = nav();
             n.set_lens(lens).expect("lens");
             screen(&mut n, 42, 80);
-            cases.push(n.clone());
+            cases.push(("plain", n.clone()));
             let first = n.group_id(&n.model().groups[0]).expect("a root");
             let mut on_root = n.clone();
             on_root.cursor = Some(LineKey::Group(first.clone()));
-            cases.push(on_root);
+            cases.push(("on a root", on_root));
             let mut folded = n.clone();
             folded.folds.insert(first.clone(), false);
             folded.cursor = Some(LineKey::Group(first));
-            cases.push(folded);
+            cases.push(("a root folded", folded));
             let mut session = n.clone();
             session.folds.insert(id(WEB), false);
             on_agent(&mut session, DOCS, DOCS_AGENT);
-            cases.push(session);
-            for case in &cases {
+            cases.push(("a session folded", session));
+            let mut panes = n.clone();
+            panes.folds.insert(id("session:host-a:tmux/infra"), true);
+            cases.push(("infra's panes", panes));
+            let mut nested = n.clone();
+            let inner = nested.model.groups[0].clone();
+            nested.model.groups.push(Group {
+                key: SectionKey::Group("wrap".to_owned()),
+                label: "WRAP".to_owned(),
+                attention: inner.attention,
+                host_status: None,
+                groups: vec![inner],
+                blocks: Vec::new(),
+            });
+            cases.push(("a nested header", nested));
+            for (what, case) in &cases {
                 let rows = label_columns(case, w);
-                assert!(!rows.is_empty());
-                let mut parent_col: std::collections::HashMap<String, usize> =
-                    std::collections::HashMap::new();
-                let mut siblings: std::collections::HashMap<(usize, String), usize> =
-                    std::collections::HashMap::new();
-                let mut last_at: Vec<usize> = Vec::new();
-                for (depth, parent, col, text) in &rows {
-                    if *depth == 0 {
-                        assert_eq!(*col, 3, "{lens} {cols}: a root's label: `{text}`");
+                assert!(
+                    rows.iter().any(|r| r.0 == 0),
+                    "{lens} {cols} {what}: no root"
+                );
+                if *what == "infra's panes" {
+                    assert!(rows.iter().any(|r| r.2.contains("zsh")), "panes walked");
+                }
+                if *what == "a nested header" {
+                    let label = &case.model().groups[0].label;
+                    assert!(
+                        rows.iter()
+                            .any(|r| r.0 == 1 && r.2.contains(label.as_str())),
+                        "{lens} {cols}: the nested header walked"
+                    );
+                }
+                for (depth, col, text) in &rows {
+                    assert_eq!(
+                        *col,
+                        3 + 2 * depth,
+                        "{lens} {cols} {what}: depth {depth} `{text}`"
+                    );
+                }
+                for l in layout(case, IconSet::Unicode, w) {
+                    let body = l.body(w);
+                    if !body.trim().is_empty() {
+                        assert!(body.starts_with(' '), "{lens} {cols} {what}: `{body}`");
                     }
-                    if let Some(above) = last_at.get(depth.wrapping_sub(1)).filter(|_| *depth > 0) {
-                        assert!(
-                            *col >= above + 2,
-                            "{lens} {cols}: `{text}` at {col}, its parent's label at {above}"
-                        );
+                }
+                let text = screen(&mut case.clone(), u16::try_from(cols).expect("w"), 80);
+                for row in text.lines().skip(2) {
+                    let c = row.chars().nth(2).unwrap_or(' ');
+                    if row.starts_with("│ ") && !row.contains("more") && !row.contains("NOR") {
+                        assert!(matches!(c, ' ' | '▌'), "{lens} {cols} {what}: `{row}`");
                     }
-                    let have = *siblings.entry((*depth, parent.clone())).or_insert(*col);
-                    assert_eq!(have, *col, "{lens} {cols}: `{text}` off its siblings");
-                    parent_col.insert(text.clone(), *col);
-                    last_at.truncate(*depth);
-                    last_at.push(*col);
                 }
             }
         }

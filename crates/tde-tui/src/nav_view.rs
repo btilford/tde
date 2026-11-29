@@ -268,6 +268,7 @@ pub fn picker_lines(nav: &Nav, w: usize) -> Vec<NavLine> {
             key: Some(key),
             hit: Some(Hit::Lens(i)),
             spots: Vec::new(),
+            label: None,
         });
     }
     out.push(NavLine::default());

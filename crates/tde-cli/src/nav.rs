@@ -147,20 +147,21 @@ pub(crate) struct LiveSource {
     pub(crate) host: Option<HostId>,
     /// A multiplexer handle of the worker's own, for focus.
     pub(crate) focus: Option<Arc<dyn mux::Mux + Send + Sync>>,
-    /// The conversations last read, and for which agents. None where nothing shows
-    /// what an agent last said (the dashboard): no store is read.
+    /// The conversations last read, the programs whose stores they came from and
+    /// when ([`TalkCache`]). None where nothing shows what an agent last said (the
+    /// dashboard): no store is read.
     pub(crate) talks: Option<TalkCache>,
     /// The agent under the nav's cursor ([`NavSource::set_cursor`]).
     pub(crate) cursor: std::sync::Mutex<Option<ItemId>>,
 }
 
-/// An agent whose row shows what it last said: its status key, program, and the
-/// times that change when it has something new to say.
+/// An agent whose conversation is read: its status key, its program, and its turn
+/// (`since`) and start, which a kept read must come after to stand for it.
 type Want = (String, String, i64, i64);
 
-/// How long a read stands for the same agents before it is read again: a done
-/// event can land before its program writes the final answer, and the previous
-/// turn's text must not stay pinned.
+/// How long a kept read stands before the stores are read again: a done event can
+/// land before its program writes the final answer, and the previous turn's text
+/// must not stay pinned.
 pub(crate) const TALK_TTL: i64 = 30;
 
 /// How long a read that reported warnings stands: a store that failed is tried
@@ -170,10 +171,11 @@ pub(crate) const WARNED_TTL: i64 = 5;
 /// What [`TalkCache::get`] reads: the conversations, and what it could not read.
 pub(crate) type TalkRead = (Vec<tde_tui::talk::Talk>, Vec<String>);
 
-/// The conversations the nav read last, the agents they were read for and when:
-/// they are read again when those agents change (another one finishes, one is seen,
-/// one starts a new turn) or after [`TALK_TTL`] ([`WARNED_TTL`] when the read
-/// warned), never on every tick.
+/// The conversations the nav read last, the programs whose stores it read and when.
+/// The stores are read again only when a wanted agent's program was not read, when
+/// a wanted agent's turn or start is not older than the read, or after [`TALK_TTL`]
+/// ([`WARNED_TTL`] when the read warned): never on every tick, and never because
+/// the cursor moved to another agent of a program already read.
 #[derive(Debug, Default)]
 pub(crate) struct TalkCache(std::sync::Mutex<Option<Kept>>);
 
@@ -217,7 +219,9 @@ impl TalkCache {
             };
             let covers = programs.is_subset(&k.programs)
                 && now - k.at < ttl
-                && wants.iter().all(|w| k.at >= w.2 && k.at >= w.3);
+                // Strictly after: in whole seconds, a read in the second of the done
+                // event may have come before the final answer was written.
+                && wants.iter().all(|w| k.at > w.2 && k.at > w.3);
             if covers {
                 return k.read.clone();
             }
@@ -925,6 +929,54 @@ mod tests {
         assert!(talk_wants(&idle, 30, t, None).is_empty());
         let w = talk_wants(&idle, 30, t, Some((&h, &on("%5"))));
         assert_eq!(w.len(), 1, "an idle agent under the cursor too");
+    }
+
+    /// A read in the very second of an agent's done event does not stand for it: the
+    /// final answer may have been written after. A read a second later does.
+    #[test]
+    fn a_read_in_the_second_of_a_done_event_does_not_stand_for_it() {
+        let t = Timeouts::default();
+        let s = Statuses::fold(&[ev(10, "%3", Signal::Working), ev(20, "%3", Signal::Done)]);
+        let cache = TalkCache::default();
+        let reads = std::cell::Cell::new(0);
+        let read = |_: &std::collections::BTreeSet<String>| {
+            reads.set(reads.get() + 1);
+            (Vec::new(), Vec::new())
+        };
+        cache.get(talk_wants(&s, 20, t, None), 20, read);
+        cache.get(talk_wants(&s, 21, t, None), 21, read);
+        assert_eq!(
+            reads.get(),
+            2,
+            "the read at 20 did not stand for the done at 20"
+        );
+        cache.get(talk_wants(&s, 22, t, None), 22, read);
+        assert_eq!(reads.get(), 2, "the read at 21 stands");
+    }
+
+    /// A wanted program the kept read did not read is read; one it did is not.
+    #[test]
+    fn a_new_program_is_read_and_a_read_one_is_not() {
+        let want = |program: &str, key: &str| (key.to_owned(), program.to_owned(), 10, 5);
+        let cache = TalkCache::default();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = |p: &std::collections::BTreeSet<String>| {
+            asked
+                .borrow_mut()
+                .push(p.iter().cloned().collect::<Vec<_>>());
+            (Vec::new(), Vec::new())
+        };
+        cache.get(vec![want("claude", "a")], 20, read);
+        cache.get(vec![want("claude", "a"), want("pi", "b")], 21, read);
+        cache.get(vec![want("pi", "b")], 22, read);
+        assert_eq!(
+            *asked.borrow(),
+            [
+                vec!["claude".to_owned()],
+                vec!["claude".to_owned(), "pi".to_owned()]
+            ],
+            "pi alone is a hit"
+        );
     }
 
     /// The cursor settling on A, on B, on a header (no agent), and on A again, with
