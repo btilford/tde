@@ -823,6 +823,14 @@ and `fields`, custom fields shown in `position` order:
 strings) or `enum` (its `value` must be one of `options`). `group` names a layout
 group (next section); a ticket may also send `groups`.
 
+Validation is strict: a field, comment or link that does not fit the format makes
+the whole answer "not a valid ticket". **Activity is the one exception.** It is a
+log, often written by hand in a note, so an entry that does not fit (a `time` that
+is not an ISO 8601 date or date-time, such as `2026-13-45`) is skipped, and the rest
+of the ticket loads. Each skipped entry is a warning: `tde ticket show` prints it on
+stderr, and the context pane marks the ticket and lists it at the end of the Ticket
+tab.
+
 ### Layout: cards and tabs
 
 A ticket with many fields reads better grouped. A **group** is `{name, kind, label,

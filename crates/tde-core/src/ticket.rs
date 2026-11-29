@@ -79,7 +79,8 @@ pub struct Ticket {
     /// Comments, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<Comment>,
-    /// Activity, oldest first.
+    /// Activity, oldest first. An entry that is not valid is skipped with a warning;
+    /// the rest of the ticket still loads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub activity: Vec<Activity>,
     /// Custom fields, shown in `position` order with their `label`.
@@ -88,10 +89,11 @@ pub struct Ticket {
     /// Layout groups, cards and tabs: what a field's `group` names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<Group>,
-    /// Source groups that were dropped, for [`Ticket::layout`] to report. Not part of
-    /// the format.
+    /// What was dropped from the source's output so the rest could load: activity
+    /// entries that are not valid, groups that are not. [`Ticket::layout`] reports
+    /// them. Not part of the format.
     #[serde(skip)]
-    pub layout_warnings: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
 /// One acceptance criterion.
@@ -614,6 +616,24 @@ pub enum TicketError {
     },
 }
 
+/// Take the activity entries that are not valid [`Activity`] out of `obj`, and say
+/// why each one went. Activity is a log, often hand-written in a note, so one odd
+/// line costs that line, not the ticket. Every other field stays strict.
+fn drop_bad_activity(obj: &mut serde_json::Map<String, Value>) -> Vec<String> {
+    let Some(Value::Array(entries)) = obj.get_mut("activity") else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    entries.retain(|e| match Activity::deserialize(e) {
+        Ok(_) => true,
+        Err(why) => {
+            warnings.push(format!("an activity entry is skipped: {why}"));
+            false
+        }
+    });
+    warnings
+}
+
 impl Ticket {
     /// The JSON Schema of the format.
     pub fn schema() -> Value {
@@ -648,8 +668,10 @@ impl Ticket {
         }
         obj.entry("id")
             .or_insert_with(|| Value::from(id.as_str().to_owned()));
+        let skipped = drop_bad_activity(obj);
         let mut t: Self =
             serde_json::from_value(v).map_err(|e| TicketError::Invalid(e.to_string()))?;
+        t.warnings = skipped;
         if &t.id != id {
             return Err(TicketError::WrongId {
                 asked: id.clone(),
