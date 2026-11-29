@@ -175,6 +175,8 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
             filter,
             host,
             focus: None,
+            talks: None,
+            cursor: std::sync::Mutex::new(None),
         }),
         work: Box::new(|_: &Graph| Box::new(NoWork) as Box<dyn WorkItemSource>),
         quota: None,

@@ -337,6 +337,65 @@ fn source(host: HostId, all: bool, warn: &mut dyn FnMut(String)) -> Option<Conve
     ))
 }
 
+/// The saved conversations of `programs` only, as the nav links them to its done
+/// and stalled agents ([`tde_tui::talk`]): no other store is read, and opencode's
+/// command runs only when an opencode agent needs it. Problems go to `warn`.
+pub(crate) fn talks(
+    host: &HostId,
+    programs: &std::collections::BTreeSet<String>,
+    warn: &mut dyn FnMut(String),
+) -> Vec<tde_tui::talk::Talk> {
+    let Some(stores) = stores() else {
+        return Vec::new();
+    };
+    let cache = match cache_path().map(|p| Cache::open(&p)) {
+        Some(Ok(c)) => c,
+        Some(Err(e)) => {
+            warn(format!("conversation cache: {e}"));
+            Cache::none()
+        }
+        None => Cache::none(),
+    };
+    let mut src = Conversations::new(host.clone(), Profile::Personal, cache);
+    let wants = |a: AgentKind| programs.contains(a.name());
+    if wants(AgentKind::Claude) {
+        src = src.with(conversations::Claude::new(&stores.claude));
+    }
+    if wants(AgentKind::Pi) {
+        src = src.with(conversations::Pi::new(&stores.pi));
+    }
+    if wants(AgentKind::Opencode) {
+        src = src.with(conversations::Opencode::new(
+            SystemRunner,
+            &stores.opencode_db,
+        ));
+    }
+    if wants(AgentKind::Hermes) {
+        src = src.with(conversations::Hermes::new(&stores.hermes_db));
+    }
+    let (found, errors) = src.list();
+    for e in errors {
+        warn(e.to_string());
+    }
+    found.iter().map(talk_of).collect()
+}
+
+/// A conversation as the nav links it: its id, directories, age and last answer.
+fn talk_of(c: &Conversation) -> tde_tui::talk::Talk {
+    tde_tui::talk::Talk {
+        program: c.agent.name().to_owned(),
+        session: c.id.clone(),
+        dirs: c.cwd.iter().chain(&c.git_root).cloned().collect(),
+        last_active: c.last_active,
+        said: c
+            .preview
+            .iter()
+            .rev()
+            .find(|m| m.role == "assistant")
+            .map(|m| m.text.clone()),
+    }
+}
+
 fn local_host() -> Result<HostId> {
     Ok(LocalHost::new(SystemRunner, Profile::Personal).host_id()?)
 }
@@ -701,6 +760,22 @@ fn cache_cmd(args: &CacheArgs) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_talk_carries_the_last_assistant_message_and_both_directories() {
+        let mut c = Conversation::new(AgentKind::Claude, "s-1");
+        c.cwd = Some("/path/to/project/sub".into());
+        c.git_root = Some("/path/to/project".into());
+        c.push("user", "Fix the test", Some(10));
+        c.push("assistant", "Fixed it.", Some(20));
+        c.push("user", "Thanks", Some(30));
+        let t = talk_of(&c);
+        assert_eq!(t.program, "claude");
+        assert_eq!(t.session, "s-1");
+        assert_eq!(t.dirs, ["/path/to/project/sub", "/path/to/project"]);
+        assert_eq!(t.last_active, Some(30));
+        assert_eq!(t.said.as_deref(), Some("Fixed it."));
+    }
 
     /// A History portal over the sample conversations, exporting with the real
     /// exporter guarding the agents' homes under `root`, files to `root/exports`.

@@ -21,6 +21,7 @@ fn sample() -> NavData {
         viewed: HashSet::new(),
         attention: BTreeMap::new(),
         problem: None,
+        ..NavData::default()
     }
 }
 
@@ -654,6 +655,7 @@ fn sample_with(edit: impl Fn(&mut tde_core::Item)) -> NavData {
         viewed: HashSet::new(),
         attention: BTreeMap::new(),
         problem: None,
+        ..NavData::default()
     }
 }
 
@@ -1235,6 +1237,7 @@ fn no_work_items(keep_blocked: bool) -> NavData {
         viewed: HashSet::new(),
         attention: BTreeMap::new(),
         problem: None,
+        ..NavData::default()
     }
 }
 

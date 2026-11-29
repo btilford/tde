@@ -268,6 +268,7 @@ pub fn picker_lines(nav: &Nav, w: usize) -> Vec<NavLine> {
             key: Some(key),
             hit: Some(Hit::Lens(i)),
             spots: Vec::new(),
+            label: None,
         });
     }
     out.push(NavLine::default());
@@ -521,8 +522,13 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
     };
     let below: Vec<&NavLine> = lines.iter().skip(skip + shown_rows).collect();
     let more = {
-        let mut keys: Vec<&crate::nav::LineKey> =
-            below.iter().filter_map(|l| l.key.as_ref()).collect();
+        // The rows under the fold: a root group's header is not one, as it was not
+        // before headers took the cursor.
+        let mut keys: Vec<&crate::nav::LineKey> = below
+            .iter()
+            .filter_map(|l| l.key.as_ref())
+            .filter(|k| !matches!(k, crate::nav::LineKey::Group(_)))
+            .collect();
         keys.dedup();
         keys.len()
     };

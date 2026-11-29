@@ -66,6 +66,10 @@ pub struct Status {
     pub cwd: Option<String>,
     /// Whether `rex events` has reported on this key: then hooks only fill gaps.
     pub from_rex: bool,
+    /// When the agent in this pane started, seconds since the Unix epoch: its first
+    /// event, moved by a new session start or a new session id. The nav takes a
+    /// conversation for this agent's only when it changed after this.
+    pub started: i64,
 }
 
 /// How long an idle agent, or an ended session, may stay silent before it shows as
@@ -109,6 +113,7 @@ impl Status {
             pane: Panes::default(),
             cwd: None,
             from_rex: false,
+            started: e.at,
         }
     }
 
@@ -121,6 +126,7 @@ impl Status {
         }
         match signal {
             Signal::SessionStart => {
+                self.started = at;
                 if self.phase == Phase::Ended {
                     self.phase = Phase::Idle;
                     self.since = at;
@@ -249,6 +255,10 @@ impl Statuses {
                 s.agent = crate::signal::agent_name(&e.agent);
             }
             if e.session.is_some() {
+                // Another session in the same pane: a new agent's lifetime.
+                if s.session.is_some() && s.session != e.session {
+                    s.started = e.at;
+                }
                 s.session.clone_from(&e.session);
             }
             if !e.pane.is_empty() {
@@ -605,6 +615,24 @@ mod tests {
             let st = Statuses::fold(&events);
             assert_eq!(st.get("rex:block:1").expect("status").agent, "claude");
         }
+    }
+
+    /// An agent's lifetime starts at its first event, and again at a new session
+    /// start or a new session id in the same pane; a turn does not move it.
+    #[test]
+    fn started_is_the_agents_first_event_and_moves_with_a_new_session() {
+        let st = Statuses::fold(&[ev(10, Signal::Working), ev(20, Signal::Done)]);
+        assert_eq!(st.get("tmux:%1").expect("status").started, 10);
+        let st = Statuses::fold(&[
+            ev(10, Signal::Working),
+            ev(30, Signal::SessionStart),
+            ev(40, Signal::Done),
+        ]);
+        assert_eq!(st.get("tmux:%1").expect("status").started, 30);
+        let mut other = ev(50, Signal::Working);
+        other.session = Some("t".into());
+        let st = Statuses::fold(&[ev(10, Signal::Working), other]);
+        assert_eq!(st.get("tmux:%1").expect("status").started, 50);
     }
 
     #[test]

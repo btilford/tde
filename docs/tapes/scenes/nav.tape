@@ -20,17 +20,44 @@ Sleep 300ms
 Shot nav-card-answering
 Escape
 Sleep 300ms
-# A done agent the user has not seen: its last lines.
+# Last lines show under the cursor's row only. A done agent the user has not seen:
+# off the cursor, its one row; on it, its last answer, read from its conversation
+# (the pane shows another text, so the shot proves the source).
 Type "/"
 Type "docs"
 Enter
 Sleep 600ms
+Shot nav-done-off-cursor
+Type "j"
+Sleep 600ms
 Shot nav-done-unseen
+Escape
+Sleep 300ms
+# A stalled agent: off the cursor, its one row; on it, what to act on.
+Type "/"
+Type "cli"
+Enter
+Sleep 300ms
+Shot nav-stalled-off-cursor
+Type "j"
+Sleep 600ms
+Shot nav-stalled-on-cursor
 Escape
 Sleep 300ms
 # Cached rows, a host still loading and one that is down.
 Type "G"
 Shot nav-hosts
+
+# A root group folds like a block (story tde-nav-last-from-conversation): `k` onto
+# its header selects it like any row, space folds it to one row that says what it
+# hides; a click on the glyph does the same.
+@scene nav-group-fold sizes=42 cmd=nav
+Type "k"
+Sleep 300ms
+Shot nav-group-selected
+Type " "
+Sleep 300ms
+Shot nav-group-folded
 
 # Condensed (`--dense`, or z): one row per session, grouped by host.
 @scene nav-condensed sizes=42 cmd=nav args=--dense

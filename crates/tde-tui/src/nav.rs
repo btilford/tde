@@ -20,7 +20,7 @@
 //! Nothing here talks to a multiplexer or reads a file: the loop
 //! ([`crate::run::run_nav`]) hands in snapshots, focus and screens from its workers.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use tde_core::lens::{Layout, Level, Row, Section, SectionKey, View};
 use tde_core::{
@@ -46,6 +46,20 @@ pub struct NavData {
     pub attention: BTreeMap<ItemId, Attention>,
     /// What the snapshot could not read, for the status line.
     pub problem: Option<String>,
+    /// The running agents, by agent item: what their conversations are found by
+    /// ([`crate::talk`]).
+    pub runs: BTreeMap<ItemId, crate::talk::Run>,
+    /// The saved conversations of the agents that may need one: what a done or
+    /// stalled agent last said.
+    pub talks: Vec<crate::talk::Talk>,
+    /// Every `(program, session id)` in the status log, in any phase, with or
+    /// without a pane: conversations that are those agents' own, never guessed for
+    /// another ([`crate::talk::links`]).
+    pub sessions: BTreeSet<(String, String)>,
+    /// The agents whose conversations `talks` was read for. An agent in `runs` but
+    /// not here has not been looked up yet: its row waits (`│ ⋯`) rather than show
+    /// a pane scrape it may not need.
+    pub talked: BTreeSet<ItemId>,
 }
 
 /// Where the nav's snapshots come from. Called on a worker thread, never the UI
@@ -68,6 +82,12 @@ pub trait NavSource: Send + Sync {
     }
     /// Now, in seconds since the Unix epoch.
     fn now(&self) -> i64;
+    /// The agent under the cursor, whose last lines show: the next snapshot reads
+    /// its conversation too, whatever its state. Called from the UI thread; a
+    /// source that reads no conversation ignores it.
+    fn set_cursor(&self, agent: Option<ItemId>) {
+        let _ = agent;
+    }
 }
 
 /// What a snapshot says of an agent: its state, message and `changed_at`.
@@ -196,11 +216,13 @@ pub struct Group {
 }
 
 impl Group {
-    /// What a header counts: the agents under it, and a session with none as one.
+    /// What a header counts: the agents under it, and a session with none as one. A
+    /// project's heading line is a label, not a session: it counts nothing, here
+    /// and in a folded root's words ([`folded_count`]).
     pub fn count(&self) -> usize {
         self.blocks
             .iter()
-            .map(|b| b.agents.len().max(1))
+            .map(|b| b.agents.len().max(usize::from(!b.heading)))
             .sum::<usize>()
             + self.groups.iter().map(Self::count).sum::<usize>()
     }
@@ -697,6 +719,10 @@ pub fn build(data: &NavData, lenses: &Lenses, lens: &Lens) -> Model {
     Model { groups, need_you }
 }
 
+/// How many lines a done agent's last words take: its pane's last lines, or its
+/// conversation's last answer wrapped.
+pub const LAST_LINES: usize = 3;
+
 /// The vim modes an editor-style input box names on its status line.
 const VIM_MODES: [&str; 6] = [
     "INSERT",
@@ -715,10 +741,15 @@ const VIM_MODES: [&str; 6] = [
 ///   whatever follows it on the line (Claude Code puts its permission mode there);
 /// - Claude Code's permission mode (`⏵⏵ auto mode on`, `⏸ plan mode on`), its
 ///   `? for shortcuts` hint and its `auto-compact` meter;
-/// - a status line that starts with `user@host` and names a path (`/…` or `~…`)
-///   after it, which also puts the user and host names on screen. By design an
-///   agent's own line of that shape (`user@host … ~/path`) is dropped too: it reads
-///   the same as the footer, and it would show the names just the same.
+/// - a status line that starts with `user@host` and names a path (`/…`, `~…`, or
+///   one shortened to `…/…`) after it, which also puts the user and host names on
+///   screen. By design an agent's own line of that shape (`user@host … ~/path`) is
+///   dropped too: it reads the same as the footer, and it would show the names just
+///   the same;
+/// - a context gauge (`▬▬ 22% context ▬▬`) and Claude Code's `/clear to save` hint;
+/// - a plugin's status line, `[>] name · …`;
+/// - a dialog's option row, `1: Learn more  2: Knew this already`;
+/// - the input box's prompt with what the user typed in it, `❯ check the tests`.
 fn harness_chrome(t: &str) -> bool {
     let mode = t
         .strip_prefix("-- ")
@@ -737,12 +768,49 @@ fn harness_chrome(t: &str) -> bool {
             };
             part(user) && part(host)
         })
-    }) && words.any(|w| w.starts_with('/') || w.starts_with('~'));
+    }) && words.any(|w| {
+        w.starts_with('/') || w.starts_with('~') || (w.starts_with('…') && w.contains('/'))
+    });
     mode || user_at_host
+        || context_gauge(t)
+        || t.contains("/clear to save")
+        || plugin_line(t)
+        || option_row(t)
+        || t.starts_with("❯ ")
         || t.contains("⏵⏵")
         || t.starts_with("⏸ plan mode")
         || t.starts_with("? for shortcuts")
         || t.contains("until auto-compact")
+}
+
+/// A word of digits and `%` followed by `context`: `22% context`.
+fn context_gauge(t: &str) -> bool {
+    let words: Vec<&str> = t.split_whitespace().collect();
+    words.windows(2).any(|w| {
+        w[1] == "context"
+            && w[0]
+                .strip_suffix('%')
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
+/// A plugin's status line: `[>] name · …`, its name one word.
+fn plugin_line(t: &str) -> bool {
+    t.strip_prefix("[>] ").is_some_and(|rest| {
+        let mut words = rest.split_whitespace();
+        words.next().is_some_and(|name| name != "·") && words.next() == Some("·")
+    })
+}
+
+/// A dialog's option row: `1: Learn more  2: Knew this already  0: …`, a digit and
+/// `:` first and again later on the line.
+fn option_row(t: &str) -> bool {
+    let opt = |w: &str| {
+        let b = w.as_bytes();
+        b.len() == 2 && b[0].is_ascii_digit() && b[1] == b':'
+    };
+    let mut words = t.split_whitespace();
+    words.next().is_some_and(opt) && words.any(opt)
 }
 
 /// The last `n` lines worth showing of a pane's screen: blank lines, rules and box
@@ -783,12 +851,15 @@ pub enum LineKey {
     Agent(ItemId, ItemId),
     /// A pane that runs no agent: the block's id and the pane's.
     Pane(ItemId, ItemId),
+    /// A root group's header, by its fold id ([`Nav::group_id`]).
+    Group(ItemId),
 }
 
 impl LineKey {
+    /// The block the row is in; a group header's own fold id.
     fn block(&self) -> &ItemId {
         match self {
-            Self::Block(b) | Self::Agent(b, _) | Self::Pane(b, _) => b,
+            Self::Block(b) | Self::Agent(b, _) | Self::Pane(b, _) | Self::Group(b) => b,
         }
     }
 }
@@ -798,7 +869,7 @@ impl LineKey {
 pub enum Hit {
     /// A row the cursor can rest on.
     Line(LineKey),
-    /// A block's fold glyph.
+    /// A block's fold glyph, or a root group's (by its fold id).
     Fold(ItemId),
     /// A card's choice: the agent and the digit.
     Choice(ItemId, char),
@@ -823,7 +894,7 @@ pub enum NavAction {
     PageUp,
     /// Switch full and condensed (decision 42).
     Toggle,
-    /// Fold or unfold the block under the cursor.
+    /// Fold or unfold the block or root group under the cursor.
     Fold,
     /// Unfold the block.
     Open,
@@ -1150,6 +1221,9 @@ pub struct Nav {
     status: Option<String>,
     keys: NavKeys,
     last: HashMap<ItemId, Vec<String>>,
+    /// What each agent linked to its conversation last said ([`crate::talk`]): it
+    /// replaces the pane scrape in `last`.
+    said: HashMap<ItemId, crate::talk::Said>,
     /// The choices read for each (agent, message), the one waiting for its second
     /// press, and the quiet spell after a send ([`crate::card`]).
     answers: Answers,
@@ -1200,6 +1274,7 @@ impl Nav {
             status: None,
             keys: NavKeys::default(),
             last: HashMap::new(),
+            said: HashMap::new(),
             answers: Answers::default(),
             unread: HashSet::new(),
             reach: Reach::default(),
@@ -1273,6 +1348,7 @@ impl Nav {
 
     /// Take a snapshot.
     pub fn set_data(&mut self, data: NavData) {
+        self.said = crate::talk::said(&data.runs, &data.talks, &data.sessions);
         self.data = data;
         self.loading = false;
         self.rebuild();
@@ -1424,24 +1500,101 @@ impl Nav {
         self.last.get(agent).map(Vec::as_slice)
     }
 
-    /// The done, unseen agents whose last lines show, with their panes: what the
-    /// loop reads screens for.
+    /// Whether `agent`'s conversation has not been looked up yet: it runs, and the
+    /// last snapshot read no store for it. Its row waits; its pane is not read.
+    pub fn talk_pending(&self, agent: &ItemId) -> bool {
+        self.data.runs.contains_key(agent)
+            && !self.data.talked.contains(agent)
+            && !self.said.contains_key(agent)
+    }
+
+    /// The agent under the cursor whose last lines show: an agent row that is not
+    /// blocked (that row shows its card), in condensed form none.
+    pub fn last_agent(&self) -> Option<ItemId> {
+        let LineKey::Agent(b, a) = self.cursor.as_ref()? else {
+            return None;
+        };
+        if self.dense {
+            return None;
+        }
+        self.block(b)?
+            .agents
+            .iter()
+            .find(|x| &x.id == a && x.state != Some(State::Blocked))
+            .map(|x| x.id.clone())
+    }
+
+    /// What `agent` last said in its conversation, when it is linked to one: then
+    /// its pane is not read for its last lines.
+    pub fn said(&self, agent: &ItemId) -> Option<&crate::talk::Said> {
+        self.said.get(agent)
+    }
+
+    /// The pane whose last lines show, as (row, pane): the cursor's agent when it
+    /// is linked to no conversation and not blocked (its card shows instead), or
+    /// the cursor's pane. What the loop reads a screen for; none in condensed form.
     pub fn wants_last(&self) -> Vec<(ItemId, ItemId)> {
         if self.dense {
             return Vec::new();
         }
-        let mut out = Vec::new();
-        visit(&self.model.groups, &mut |b| {
-            if b.cached() || !self.open(b) {
-                return;
-            }
-            for a in b.agents.iter().filter(|a| a.unseen()) {
-                if let Some(p) = &a.pane {
-                    out.push((a.id.clone(), p.clone()));
-                }
-            }
-        });
-        out
+        let shown = |b: &ItemId| self.block(b).filter(|b| !b.cached() && self.open(b));
+        match self.cursor.as_ref() {
+            Some(LineKey::Agent(b, a)) => shown(b)
+                .and_then(|b| b.agents.iter().find(|x| &x.id == a))
+                .filter(|x| {
+                    x.state != Some(State::Blocked)
+                        && !self.said.contains_key(&x.id)
+                        && !self.talk_pending(&x.id)
+                })
+                .and_then(|x| Some((x.id.clone(), x.pane.clone()?)))
+                .into_iter()
+                .collect(),
+            Some(LineKey::Pane(b, p)) => shown(b)
+                .map(|_| (p.clone(), p.clone()))
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The fold id of a root group: its header under this lens, so each lens keeps
+    /// its own folds. A group with no header (no label) has none: it cannot fold.
+    pub fn group_id(&self, group: &Group) -> Option<ItemId> {
+        if group.label.is_empty() {
+            return None;
+        }
+        let key = match &group.key {
+            SectionKey::Item(id) => id.as_str().to_owned(),
+            SectionKey::Host(h) => format!("host/{h}"),
+            SectionKey::Status(a) => format!("status/{}", a.label()),
+            SectionKey::Group(name) => format!("group/{name}"),
+            SectionKey::Ungrouped => format!("none/{}", group.label),
+        };
+        Some(ItemId::new(format!("group:{}/{key}", self.lens)))
+    }
+
+    /// Whether a root group is unfolded: unless the user folded it. While a filter
+    /// is typed every group is open, so a match is never hidden in a folded one.
+    pub fn group_open(&self, group: &Group) -> bool {
+        !self.filter().is_empty()
+            || self
+                .group_id(group)
+                .is_none_or(|id| self.folds.get(&id).copied().unwrap_or(true))
+    }
+
+    /// The root group a block is in.
+    fn root_of(&self, block: &ItemId) -> Option<&Group> {
+        fn has(g: &Group, id: &ItemId) -> bool {
+            g.blocks.iter().any(|b| &b.id == id) || g.groups.iter().any(|c| has(c, id))
+        }
+        self.model.groups.iter().find(|g| has(g, block))
+    }
+
+    /// Every block in the root groups that are unfolded.
+    fn visit_open<'a>(&'a self, f: &mut impl FnMut(&'a Block)) {
+        for g in self.model.groups.iter().filter(|g| self.group_open(g)) {
+            visit(std::slice::from_ref(g), f);
+        }
     }
 
     /// Whether `block` is unfolded: by the user, else when it has live agents.
@@ -1480,11 +1633,34 @@ impl Nav {
         self.blocks().into_iter().find(|b| &b.id == id)
     }
 
-    /// The rows the cursor can rest on, in order.
+    /// The rows the cursor can rest on, in order: each root group's header, and the
+    /// rows under it unless it is folded.
     fn keys_in_order(&self) -> Vec<LineKey> {
+        let needle = self.filter().to_lowercase();
+        let mut shown: Vec<&Block> = Vec::new();
         let mut out = Vec::new();
+        for g in &self.model.groups {
+            // The header shows as `layout` draws it.
+            let header = has_match(g, &needle) || (needle.is_empty() && g.host_status.is_some());
+            if let Some(gid) = self.group_id(g).filter(|_| header) {
+                out.push(LineKey::Group(gid));
+            }
+            if !self.group_open(g) {
+                continue;
+            }
+            visit(std::slice::from_ref(g), &mut |b| {
+                if b.matches(&needle) {
+                    shown.push(b);
+                }
+            });
+            self.block_keys(std::mem::take(&mut shown), &mut out);
+        }
+        out
+    }
+
+    fn block_keys(&self, blocks: Vec<&Block>, out: &mut Vec<LineKey>) {
         // A project's heading is a label: the cursor steps over it.
-        for b in self.blocks().into_iter().filter(|b| !b.heading) {
+        for b in blocks.into_iter().filter(|b| !b.heading) {
             out.push(LineKey::Block(b.id.clone()));
             if self.dense || !self.open(b) {
                 continue;
@@ -1496,10 +1672,10 @@ impl Nav {
                 out.push(LineKey::Pane(b.id.clone(), p.id.clone()));
             }
         }
-        out
     }
 
-    /// The cursor's row, kept on its key when it still shows, else the first row.
+    /// The cursor's row, kept on its key when it still shows, else the first row
+    /// that is not a group's header.
     fn settle(&mut self) {
         let keys = self.keys_in_order();
         let ok = self.cursor.as_ref().is_some_and(|c| keys.contains(c));
@@ -1509,9 +1685,12 @@ impl Nav {
                 .cursor
                 .as_ref()
                 .map(|c| LineKey::Block(c.block().clone()));
-            self.cursor = block
-                .filter(|b| keys.contains(b))
-                .or_else(|| keys.first().cloned());
+            self.cursor = block.filter(|b| keys.contains(b)).or_else(|| {
+                keys.iter()
+                    .find(|k| !matches!(k, LineKey::Group(_)))
+                    .or_else(|| keys.first())
+                    .cloned()
+            });
         }
     }
 
@@ -1547,7 +1726,7 @@ impl Nav {
                     None
                 }
             }
-            LineKey::Pane(..) => None,
+            LineKey::Pane(..) | LineKey::Group(_) => None,
         }
     }
 
@@ -1632,6 +1811,17 @@ impl Nav {
             NavAction::Toggle => {
                 self.dense = !self.dense;
                 self.settle();
+            }
+            NavAction::Fold | NavAction::Open | NavAction::Close
+                if let Some(LineKey::Group(gid)) = self.cursor.clone() =>
+            {
+                let open = self.folds.get(&gid).copied().unwrap_or(true);
+                let want = match action {
+                    NavAction::Open => true,
+                    NavAction::Close => false,
+                    _ => !open,
+                };
+                self.folds.insert(gid, want);
             }
             NavAction::Fold | NavAction::Open | NavAction::Close => {
                 if let Some(id) = self.cursor.as_ref().map(|c| c.block().clone())
@@ -1759,7 +1949,7 @@ impl Nav {
         match self.cursor.as_ref()? {
             LineKey::Agent(_, a) => Some(a.clone()),
             LineKey::Block(b) => self.block(b)?.lead().map(|a| a.id.clone()),
-            LineKey::Pane(..) => None,
+            LineKey::Pane(..) | LineKey::Group(_) => None,
         }
     }
 
@@ -1781,6 +1971,10 @@ impl Nav {
         // A filter that hides the block is cleared, as the portal clears its query.
         if self.block(&block).is_none() {
             self.filter.clear();
+        }
+        // A folded root group opens, as a folded block does.
+        if let Some(gid) = self.root_of(&block).and_then(|g| self.group_id(g)) {
+            self.folds.insert(gid, true);
         }
         let name = self
             .block(&block)
@@ -2037,7 +2231,7 @@ impl Nav {
             return Vec::new();
         }
         let mut out = Vec::new();
-        visit(&self.model.groups, &mut |b| {
+        self.visit_open(&mut |b| {
             if b.cached() || !self.open(b) {
                 return;
             }
@@ -2255,7 +2449,16 @@ impl Nav {
                 }
             }
             Some(Hit::Fold(b)) => {
-                self.cursor = Some(LineKey::Block(b));
+                let group = self
+                    .model
+                    .groups
+                    .iter()
+                    .any(|g| self.group_id(g).as_ref() == Some(&b));
+                self.cursor = Some(if group {
+                    LineKey::Group(b)
+                } else {
+                    LineKey::Block(b)
+                });
                 return self.act(NavAction::Fold);
             }
             Some(Hit::Choice(agent, d)) => {
@@ -2406,6 +2609,10 @@ pub struct NavLine {
     pub hit: Option<Hit>,
     /// Click targets inside the line: `(x0, x1, hit)`.
     pub spots: Vec<(usize, usize, Hit)>,
+    /// A row's own line (not a card's or a preview's): which piece of `left` is its
+    /// label, and how deep the row is (a root header 0, each level under it one
+    /// more). The indent rule puts that label at column `3 + 2 × depth`.
+    pub label: Option<(usize, usize)>,
 }
 
 impl NavLine {
@@ -2598,14 +2805,25 @@ fn group_lines(
     if blocks.is_empty() && !shown_below && !(needle.is_empty() && group.host_status.is_some()) {
         return;
     }
+    // A root group folds like a block: its glyph, a cursor stop, a click. Only a
+    // root's: a nested header never folds, whatever its key.
+    let fold = (depth == 0).then(|| nav.group_id(group)).flatten();
+    let open = fold.is_none() || nav.group_open(group);
     if !group.label.is_empty() {
         // A blank line between groups, in the full form only.
         if !nav.dense && !out.is_empty() && depth == 0 {
             blank(out);
         }
+        // One indent rule for every row (story tde-nav-last-from-conversation): the
+        // first column is the cursor's bar, on every row; a header's glyph is in
+        // the next and its label two after; each level under a header sits two
+        // columns further in ([`indented`]). A nested header, which never folds,
+        // keeps the bar's and the glyph's columns blank.
         let mut left = Vec::new();
-        let indent = " ".repeat(depth);
-        let right = match (&group.key, group.host_status) {
+        if fold.is_none() {
+            left.push(seg(" ", Tone::Plain));
+        }
+        let mut right = match (&group.key, group.host_status) {
             (_, Some(HostStatus::Loading)) => vec![seg("⋯ loading", Tone::Muted)],
             (_, Some(HostStatus::Down)) => vec![seg(
                 format!("{} down", g.state(State::Error)),
@@ -2615,24 +2833,123 @@ fn group_lines(
             (SectionKey::Host(_), _) => Vec::new(),
             _ => vec![seg(group.count().to_string(), Tone::Muted)],
         };
+        // Folded, the header says what it hides in words, as a folded block does
+        // (`infra · 1 pane`); the count column is left to the host's state.
+        if !open
+            && !matches!(
+                group.host_status,
+                Some(HostStatus::Loading | HostStatus::Down)
+            )
+        {
+            right.clear();
+        }
+        // The glyph after the cursor's column, which every root row keeps, so the
+        // header never moves when the cursor lands on it.
+        // A status header's state glyph is its glyph: it takes the fold glyph's
+        // column, and the header says it is folded in words (`· 3 agents`).
         if let SectionKey::Status(a) = group.key {
             let st = attention_state(a);
-            left.push(seg(format!("{indent}{} ", g.state(st)), Tone::State(st)));
-            left.push(seg(group.label.clone(), Tone::Header));
+            left.push(seg(format!("{} ", g.state(st)), Tone::State(st)));
+        } else if fold.is_some() {
+            left.push(seg(if open { "▾ " } else { "▸ " }, Tone::Muted));
         } else {
-            left.push(seg(format!("{indent}{}", group.label), Tone::Header));
+            left.push(seg("  ", Tone::Plain));
         }
+        left.push(seg(group.label.clone(), Tone::Header));
+        if !open {
+            left.push(seg(format!(" · {}", folded_count(group)), Tone::Muted));
+        }
+        let key = fold.clone().map(LineKey::Group);
+        let label = left
+            .iter()
+            .position(|s| s.tone == Tone::Header)
+            .map(|at| (at, 0));
         out.push(NavLine {
+            label,
             left,
             right,
-            ..NavLine::default()
+            hit: key.clone().map(Hit::Line),
+            key,
+            spots: fold
+                .iter()
+                .map(|id| (0, 2, Hit::Fold(id.clone())))
+                .collect(),
         });
+        if !open {
+            return;
+        }
     }
+    // Under a header, every row sits one level (two columns) further in.
+    let step = if group.label.is_empty() { 0 } else { 2 };
+    let mut kids = Vec::new();
     for b in blocks {
-        block_lines(nav, g, b, w, out);
+        block_lines(nav, g, b, w.saturating_sub(step), &mut kids);
     }
     for c in &group.groups {
-        group_lines(nav, g, c, depth + 1, needle, w, out);
+        group_lines(
+            nav,
+            g,
+            c,
+            depth + 1,
+            needle,
+            w.saturating_sub(step),
+            &mut kids,
+        );
+    }
+    out.extend(indented(kids, step));
+}
+
+/// `lines` moved `by` columns right, their click targets with them; blank lines
+/// stay blank.
+fn indented(lines: Vec<NavLine>, by: usize) -> Vec<NavLine> {
+    if by == 0 {
+        return lines;
+    }
+    lines
+        .into_iter()
+        .map(|mut l| {
+            if !(l.left.is_empty() && l.right.is_empty()) {
+                l.left.insert(0, seg(" ".repeat(by), Tone::Plain));
+                for spot in &mut l.spots {
+                    spot.0 += by;
+                    spot.1 += by;
+                }
+                // One piece more before the label, and one level deeper.
+                if let Some((at, depth)) = &mut l.label {
+                    *at += 1;
+                    *depth += 1;
+                }
+            }
+            l
+        })
+        .collect()
+}
+
+/// What a folded root says it hides, in the terms its open header counts in: a
+/// header that counts ([`Group::count`]) gives its agents and its sessions with no
+/// agent, `3 agents, 1 session`, the two adding up to its count; a host's header
+/// counts nothing, so its sessions. A heading line counts in neither.
+fn folded_count(group: &Group) -> String {
+    let (mut agents, mut idle, mut sessions) = (0, 0, 0);
+    visit(std::slice::from_ref(group), &mut |b| {
+        if !b.heading {
+            sessions += 1;
+            agents += b.agents.len();
+            idle += usize::from(b.agents.is_empty());
+        }
+    });
+    let plural = crate::view::plural;
+    if matches!(group.key, SectionKey::Host(_)) {
+        return plural(sessions, "session", "sessions");
+    }
+    match (agents, idle) {
+        (a, 0) => plural(a, "agent", "agents"),
+        (0, i) => plural(i, "session", "sessions"),
+        (a, i) => format!(
+            "{}, {}",
+            plural(a, "agent", "agents"),
+            plural(i, "session", "sessions")
+        ),
     }
 }
 
@@ -2673,16 +2990,7 @@ fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine
     }
     let mut lines = Vec::new();
     block_body(nav, g, b, w.saturating_sub(2), &mut lines);
-    for mut l in lines {
-        if !(l.left.is_empty() && l.right.is_empty()) {
-            l.left.insert(0, seg("  ", Tone::Plain));
-            for spot in &mut l.spots {
-                spot.0 += 2;
-                spot.1 += 2;
-            }
-        }
-        out.push(l);
-    }
+    out.extend(indented(lines, 2));
 }
 
 /// The name a block's head shows: a child's after the worktree glyph.
@@ -2698,14 +3006,18 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
     if b.heading {
         // Says which project its children are of; their rows say the state. A
         // label: no cursor stop and no click target.
+        // The project's glyph where a session's fold glyph goes, after the bar's
+        // column, so its name lines up with its sibling sessions' names.
         out.push(NavLine {
             left: vec![
+                seg(" ", Tone::Plain),
                 seg(format!("{} ", g.kind(EntityKind::Project)), Tone::Muted),
                 seg(
                     b.name.clone(),
                     if b.cached() { Tone::Muted } else { Tone::Plain },
                 ),
             ],
+            label: Some((2, 0)),
             ..NavLine::default()
         });
         return;
@@ -2739,6 +3051,13 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
         if !age.is_empty() {
             right.push(seg(format!(" {age:>3}"), Tone::Plain));
         }
+        // Too narrow for both: the session's name before the agent's. The program
+        // (and its `+N`) goes first; the state, its word and the age stay.
+        let name_w = 2 + head_name(g, b).width();
+        let right_w = |r: &[Seg]| r.iter().map(|s| s.text.width()).sum::<usize>();
+        if lead.is_some() && name_w + 1 + right_w(&right) > w.saturating_sub(1) {
+            right.remove(0);
+        }
         out.push(NavLine {
             left: vec![
                 seg(format!("{} ", glyph(state)), tone(state)),
@@ -2751,6 +3070,7 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
             key: Some(key.clone()),
             hit: Some(Hit::Line(key)),
             spots: Vec::new(),
+            label: Some((1, 0)),
         });
         return;
     }
@@ -2784,6 +3104,7 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
             key: Some(key.clone()),
             hit: Some(Hit::Line(key.clone())),
             spots: Vec::new(),
+            label: Some((1, 0)),
         });
         if phone {
             let what = b
@@ -2835,6 +3156,7 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
         key: Some(key.clone()),
         hit: Some(Hit::Line(key.clone())),
         spots: vec![(0, 2, Hit::Fold(b.id.clone()))],
+        label: Some((1, 0)),
     });
     if phone {
         // The second line of the tap target: who is in it and how it is.
@@ -2885,9 +3207,20 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
             ],
             right: Vec::new(),
             key: Some(key.clone()),
-            hit: Some(Hit::Line(key)),
+            hit: Some(Hit::Line(key.clone())),
             spots: Vec::new(),
+            label: Some((1, 1)),
         });
+        // The cursor's pane shows its last lines, as an agent's row does.
+        if nav.cursor() == Some(&key) && !b.cached() {
+            let sub = |text: String, tone: Tone| NavLine {
+                left: vec![seg("    ", Tone::Plain), seg(text, tone)],
+                key: Some(key.clone()),
+                hit: Some(Hit::Line(key.clone())),
+                ..NavLine::default()
+            };
+            last_rows(nav.last(&p.id).map(<[String]>::to_vec), &sub, out);
+        }
     }
     if phone {
         blank(out);
@@ -2932,6 +3265,7 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
         key: Some(key.clone()),
         hit: Some(Hit::Line(key.clone())),
         spots: Vec::new(),
+        label: Some((1, 1)),
     });
     // The card is indented four columns past the cursor's bar.
     let inner = w.saturating_sub(5);
@@ -2943,7 +3277,13 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
     };
     if st == Some(State::Blocked) {
         if nav.answering(a) {
-            out.push(sub("answering in the pane →".to_owned(), Tone::Accent));
+            // The arrow goes first when the row is narrow: the words stay whole.
+            let text = if "answering in the pane →".width() <= inner {
+                "answering in the pane →"
+            } else {
+                "answering in the pane"
+            };
+            out.push(sub(text.to_owned(), Tone::Accent));
             return;
         }
         let c = nav.card_of(a);
@@ -3001,34 +3341,39 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
             out.push(sub(hint, Tone::Muted));
         }
         return;
-    } else if st == Some(State::Stalled) && !b.cached() {
-        // Nothing to answer: what to act on, in one line (the portal's stalled card).
-        // The row above says the glyph, the program, `stalled` and the age; this line
-        // says only what is new, so it never reads as a second row for the agent.
-        let jump = nav.keys().hint(NavAction::Jump).unwrap_or_default();
-        let full = format!("no output · {jump} jump");
-        let room = w.saturating_sub(4);
-        let text = if full.width() <= room {
-            full
-        } else {
-            format!("no output · {jump}")
+    } else if nav.cursor() == Some(&key) && !b.cached() {
+        // Only the cursor's row shows what the agent last said: its conversation's
+        // last answer when it is linked to one, else its pane's last lines. Every
+        // other row is its one line.
+        let lines = match nav.said(&a.id) {
+            Some(crate::talk::Said::Text(t)) => Some(wrap(t, inner.saturating_sub(2), LAST_LINES)),
+            Some(crate::talk::Said::Nothing) => Some(Vec::new()),
+            // Its conversation is still to be read: wait for it, never a scrape.
+            None if nav.talk_pending(&a.id) => None,
+            None => nav.last(&a.id).map(<[String]>::to_vec),
         };
-        out.push(NavLine {
-            left: vec![seg("    ", Tone::Plain), seg(text, Tone::Muted)],
-            key: Some(key.clone()),
-            hit: Some(Hit::Line(key.clone())),
-            ..NavLine::default()
-        });
-    } else if a.unseen() {
-        let lines = nav.last(&a.id).map(<[String]>::to_vec);
-        match lines {
-            Some(l) if !l.is_empty() => {
-                for l in l.iter().take(3) {
-                    out.push(sub(format!("│ {}", l.trim()), Tone::Muted));
-                }
-            }
-            Some(_) => {}
-            None => out.push(sub("│ ⋯".to_owned(), Tone::Muted)),
+        let said = lines.as_ref().is_some_and(|l| !l.is_empty());
+        last_rows(lines, &sub, out);
+        if st == Some(State::Stalled) {
+            // Nothing to answer: what to act on, in one line (the portal's stalled
+            // card). The row above says the glyph, the program, `stalled` and the
+            // age. Under what it last said, the line goes on the same guide and says
+            // it has gone quiet: `no output` would contradict the lines.
+            let jump = nav.keys().hint(NavAction::Jump).unwrap_or_default();
+            let (lead, what) = if said {
+                // The row above says `stalled 25m`: the age is not said twice.
+                ("│ ", "quiet".to_owned())
+            } else {
+                ("", "no output".to_owned())
+            };
+            let full = format!("{lead}{what} · {jump} jump");
+            let room = w.saturating_sub(4);
+            let text = if full.width() <= room {
+                full
+            } else {
+                format!("{lead}{what} · {jump}")
+            };
+            out.push(sub(text, Tone::Muted));
         }
     }
     if nav.phone()
@@ -3044,6 +3389,23 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
             ),
             Tone::Muted,
         ));
+    }
+}
+
+/// Last lines under the cursor's row, `│ …` each: none to show draws nothing, and
+/// lines not read yet `│ ⋯`.
+fn last_rows(
+    lines: Option<Vec<String>>,
+    sub: &impl Fn(String, Tone) -> NavLine,
+    out: &mut Vec<NavLine>,
+) {
+    match lines {
+        Some(l) => {
+            for l in l.iter().take(LAST_LINES) {
+                out.push(sub(format!("│ {}", l.trim()), Tone::Muted));
+            }
+        }
+        None => out.push(sub("│ ⋯".to_owned(), Tone::Muted)),
     }
 }
 
