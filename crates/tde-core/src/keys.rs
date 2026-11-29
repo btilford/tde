@@ -66,6 +66,10 @@ pub struct KeysConfig {
     /// `a`, `a`, sharing the `a` table with `nav_toggle`. `]a` and `[a` then step
     /// through the rest. One or two keys; empty prints no lines.
     pub attention: Vec<String>,
+    /// Keys after the prefix that open the dashboard (`tde dash`) in a float, for
+    /// `tde keys export`. Default `a d`: the prefix, `a`, `d`, sharing the `a` table
+    /// with `nav_toggle` and `attention`. One or two keys; empty prints no lines.
+    pub dash: Vec<String>,
     /// Rex's `keys.lua`, for `tde keys --check`. Relative to the config file's
     /// directory; `~` is the home directory. Read only.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -88,6 +92,7 @@ impl Default for KeysConfig {
             nav: BTreeMap::new(),
             nav_toggle: vec!["a n".to_owned()],
             attention: vec!["a a".to_owned()],
+            dash: vec!["a d".to_owned()],
             rex: None,
             tmux: None,
         }

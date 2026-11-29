@@ -181,7 +181,7 @@ fn tmux_sig(cmd: &str) -> Option<String> {
         return Some(format!("table {table}"));
     }
     // The popup's title (`'tde · portal'`) comes before the command it runs.
-    let at = ["tde portal", "tde jump", "tde nav", "tde cmd"]
+    let at = ["tde portal", "tde jump", "tde nav", "tde cmd", "tde dash"]
         .iter()
         .filter_map(|t| cmd.find(t))
         .min()?;
@@ -1190,6 +1190,8 @@ pub struct Exports {
     pub nav_toggle: Vec<Key>,
     /// `keys.attention`.
     pub attention: Vec<Key>,
+    /// `keys.dash`.
+    pub dash: Vec<Key>,
     /// The command line's key, `:` (decision 22): `prefix :` in Rex and tmux alike.
     /// In tmux, tmux's own prompt moves to `prefix M-:`.
     pub command: Vec<Key>,
@@ -1236,6 +1238,10 @@ impl Exports {
         if mux == "rex" || !shares_nav {
             all.push(("keys.attention".to_owned(), self.attention.clone()));
         }
+        // The dashboard's first key opens a table another bind already opened.
+        if mux == "rex" || dash_table(&self.nav_toggle, &self.attention, &self.dash).is_none() {
+            all.push(("keys.dash".to_owned(), self.dash.clone()));
+        }
         all.extend(
             self.views
                 .iter()
@@ -1271,6 +1277,8 @@ impl Exports {
             + &export_tmux_nav(&self.nav_toggle).map_err(|e| ("keys.nav_toggle", e))?
             + &export_tmux_attention(&self.nav_toggle, &self.attention)
                 .map_err(|e| ("keys.attention", e))?
+            + &export_tmux_dash(&self.nav_toggle, &self.attention, &self.dash)
+                .map_err(|e| ("keys.dash", e))?
             + note
             + &export_tmux_views(&self.views).map_err(|e| ("views.<name>.key", e))?
             + &export_tmux_jump(&self.jump).map_err(|e| ("keys.jump", e))?
@@ -1283,6 +1291,7 @@ impl Exports {
         export_rex(prefix, &self.launch)
             + &export_rex_nav(prefix, &self.nav_toggle)
             + &export_rex_attention(prefix, &self.attention)
+            + &export_rex_dash(prefix, &self.dash)
             + note
             + &export_rex_views(prefix, &self.views)
             + &export_rex_jump(prefix, &self.jump)
@@ -1797,6 +1806,83 @@ pub fn export_rex_attention(prefix: &[Key], keys: &[Key]) -> String {
     )
 }
 
+/// The command that opens the dashboard: a popup the size the float placement
+/// gives a surface (80% x 70%, the whole window below 60 columns),
+/// running `tde dash`, or `tde dash --full`, the phone's layout, when it is narrow.
+const DASH_POPUP: &str = "if-shell -F \"#{<:#{client_width},60}\" \
+     \"display-popup -E -w 100% -h 100% -T 'tde · dash' 'tde dash --full'\" \
+     \"display-popup -E -w 80% -h 70% -T 'tde · dash' 'tde dash'\"";
+
+/// The key table a two-key dashboard bind goes in when another bind already opened
+/// its first key: `tde-nav` beside the nav toggle (`a d` beside `a n`), else
+/// `tde-attention` beside a two-key attention key that has a table of its own.
+/// `None` when the dashboard's first key needs a table, or a bind, of its own.
+fn dash_table(nav: &[Key], attention: &[Key], keys: &[Key]) -> Option<&'static str> {
+    let [first, _] = keys else {
+        return None;
+    };
+    if nav.len() == 2 && nav[0] == *first {
+        Some("tde-nav")
+    } else if attention.len() == 2 && attention[0] == *first {
+        Some("tde-attention")
+    } else {
+        None
+    }
+}
+
+/// The `.tmux.conf` lines that open the dashboard in a popup on `prefix <keys>`:
+/// one key binds it in the prefix table; two keys bind the second in the table the
+/// nav toggle or the attention key opened for the same first key (the default `a d`
+/// beside `a n` and `a a`: one `a` table), else in a `tde-dash` table of its own.
+/// Empty `keys` prints nothing.
+pub fn export_tmux_dash(nav: &[Key], attention: &[Key], keys: &[Key]) -> Result<String, KeyError> {
+    let note = format!(
+        "# tde dash: prefix {} opens the dashboard in a popup (`tde dash`; \
+         `tde dash --full` below 60 columns).",
+        format_keys(keys)
+    );
+    let mut out = String::new();
+    match keys {
+        [] => {}
+        [one] => {
+            let _ = writeln!(out, "{note}");
+            let _ = writeln!(out, "bind-key {} {DASH_POPUP}", tmux_key_arg(*one));
+        }
+        [first, second] => {
+            let _ = writeln!(out, "{note}");
+            let table = dash_table(nav, attention, keys).unwrap_or_else(|| {
+                let _ = writeln!(
+                    out,
+                    "bind-key {} switch-client -T tde-dash",
+                    tmux_key_arg(*first)
+                );
+                "tde-dash"
+            });
+            let _ = writeln!(
+                out,
+                "bind-key -T {table} {} {DASH_POPUP}",
+                tmux_key_arg(*second)
+            );
+        }
+        _ => return Err(KeyError::Sequence(format_keys(keys))),
+    }
+    Ok(out)
+}
+
+/// The `keys.lua` line that opens the dashboard on `prefix <keys>`: the action
+/// `tde_dash` runs `tde dash` in a float; dotfiles defines it beside `tde_portal`.
+pub fn export_rex_dash(prefix: &[Key], keys: &[Key]) -> String {
+    if keys.is_empty() {
+        return String::new();
+    }
+    let mut seq: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
+    seq.extend(keys.iter().map(|k| to_rex(*k)));
+    format!(
+        "rex.bind(\"{}\", \"tde_dash\") -- tde dash in a float\n",
+        seq.join(">")
+    )
+}
+
 /// The `.tmux.conf` lines for the command line (decision 22): `prefix <keys>` runs
 /// `tde cmd --open` for the client that pressed it, and tmux's own command prompt
 /// moves to `prefix M-:`. Empty `keys` prints nothing.
@@ -2071,7 +2157,8 @@ mod prefix_tests {
         parse_keys(s).expect("keys")
     }
 
-    /// The default config's exports: `C-s`, the built-in views, `'`, `a n`, `a a`.
+    /// The default config's exports: `C-s`, the built-in views, `'`, `a n`, `a a`,
+    /// `a d`.
     fn defaults() -> Exports {
         Exports {
             launch: vec![keys("C-s")],
@@ -2079,6 +2166,7 @@ mod prefix_tests {
             jump: vec![keys("'")],
             nav_toggle: keys("a n"),
             attention: keys("a a"),
+            dash: keys("a d"),
             command: vec![Key::Char(':')],
         }
     }
@@ -2216,9 +2304,9 @@ mod prefix_tests {
         );
         let own = defaults().own("rex", &keys("C-b"));
         let found = prefix_collisions(&ex, &own, &b);
-        // `ctrl+b>a` is under both `a n` and `a a`; `a x` is under neither.
+        // `ctrl+b>a` is under `a n`, `a a` and `a d`; `a x` is under none.
         let by: Vec<&str> = found.iter().map(|c| c.by.as_str()).collect();
-        assert_eq!(by, vec!["keys.nav_toggle", "keys.attention"]);
+        assert_eq!(by, vec!["keys.nav_toggle", "keys.attention", "keys.dash"]);
         assert!(found.iter().all(|c| c.source == BindSource::Line(1)));
         let b = parse_rex("rex.bind(\"ctrl+b>a\", \"mine\")\nrex.unbind(\"ctrl+b>a\")\n");
         assert!(b.table.is_empty());
@@ -2267,6 +2355,7 @@ mod followup_tests {
             jump: vec![keys("'")],
             nav_toggle: keys("a n"),
             attention: keys("a a"),
+            dash: keys("a d"),
             command: vec![Key::Char(':')],
         }
     }
@@ -2565,6 +2654,77 @@ mod jump_tests {
         assert_eq!(
             export_rex_attention(&parse_keys("C-b").expect("prefix"), &[]),
             ""
+        );
+    }
+
+    #[test]
+    fn the_dash_key_shares_the_a_table_and_opens_a_popup() {
+        let nav = parse_keys("a n").expect("keys");
+        let aa = parse_keys("a a").expect("keys");
+        let ad = parse_keys("a d").expect("keys");
+        let t = export_tmux_dash(&nav, &aa, &ad).expect("tmux");
+        // The nav's `a` table: no second bind of `a`.
+        assert!(!t.contains("switch-client"), "{t}");
+        assert!(t.contains("bind-key -T tde-nav d if-shell -F"), "{t}");
+        assert!(t.contains("display-popup -E -w 80% -h 70%"), "{t}");
+        assert!(
+            t.contains("'tde dash'") && t.contains("'tde dash --full'"),
+            "{t}"
+        );
+        // Beside an attention key with a table of its own, and on its own.
+        let g = parse_keys("g a").expect("keys");
+        let gd = parse_keys("g d").expect("keys");
+        let beside = export_tmux_dash(&nav, &g, &gd).expect("tmux");
+        assert!(beside.contains("bind-key -T tde-attention d"), "{beside}");
+        let own = export_tmux_dash(&nav, &aa, &parse_keys("x d").expect("keys")).expect("tmux");
+        assert!(
+            own.contains("bind-key x switch-client -T tde-dash\n"),
+            "{own}"
+        );
+        let one = export_tmux_dash(&nav, &aa, &parse_keys("D").expect("key")).expect("tmux");
+        assert!(one.contains("bind-key D if-shell"), "{one}");
+        assert!(export_tmux_dash(&nav, &aa, &parse_keys("a b c").expect("keys")).is_err());
+        assert_eq!(export_tmux_dash(&nav, &aa, &[]).expect("none"), "");
+        assert_eq!(
+            export_rex_dash(&parse_keys("C-b").expect("prefix"), &ad),
+            "rex.bind(\"ctrl+b>a>d\", \"tde_dash\") -- tde dash in a float\n"
+        );
+        // It reads back as the export's own, from the rc file and from list-keys.
+        let bind = t.lines().last().unwrap_or_default();
+        assert_eq!(tmux_sig(bind).as_deref(), Some("dash --full"));
+    }
+
+    #[test]
+    fn the_dash_key_is_in_the_prefix_table_only_where_it_opens_one() {
+        let e = Exports {
+            launch: Vec::new(),
+            views: Vec::new(),
+            jump: Vec::new(),
+            nav_toggle: parse_keys("a n").expect("keys"),
+            attention: parse_keys("a a").expect("keys"),
+            dash: parse_keys("a d").expect("keys"),
+            command: Vec::new(),
+        };
+        let by = |mux: &str| -> Vec<String> {
+            e.prefix_keys(mux, &parse_keys("C-b").expect("prefix"))
+                .into_iter()
+                .map(|(by, _)| by)
+                .collect()
+        };
+        // tmux: the nav's `a` holds the table; Rex binds each whole sequence.
+        assert_eq!(by("tmux"), ["keys.nav_toggle"]);
+        assert_eq!(
+            by("rex"),
+            ["keys.nav_toggle", "keys.attention", "keys.dash"]
+        );
+        let own = Exports {
+            dash: parse_keys("D").expect("key"),
+            ..e
+        };
+        assert!(
+            own.prefix_keys("tmux", &[])
+                .iter()
+                .any(|(by, k)| by == "keys.dash" && *k == parse_keys("D").expect("key"))
         );
     }
 }

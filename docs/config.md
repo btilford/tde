@@ -266,6 +266,18 @@ the walk started. `tde keys export` prints `prefix a a` for it (`keys.attention`
 default `a a`), sharing the `a` key table with the nav toggle `prefix a n`, in both tmux
 and Rex. It is a suggestion: tde never writes your bind files.
 
+### The dashboard key
+
+`tde keys export` prints `prefix a d` for the [dashboard](dash.md) (`keys.dash`,
+default `a d`). In tmux it opens `tde dash` in a popup the size the portal's float
+gets (80% x 70%), and `tde dash --full`, the phone layout, over the whole window below
+60 columns. In Rex it binds the action `tde_dash`, which your `keys.lua` defines beside
+`tde_portal`. It shares the `a` key table with `prefix a n` and `prefix a a`: in tmux
+that is one bind of `a` and a `d` in its `tde-nav` table. `keys.dash` takes one entry
+of one or two keys after the prefix; `[]` prints no dashboard lines. A key another tde
+bind starts with, or the nav toggle's or the attention key's own keys, is refused, and
+`tde keys --check` reports a bind of yours on the same keys.
+
 ### Stalled agents
 
 A working agent with no output and no tool event for `status.stalled_after` (default
@@ -299,8 +311,8 @@ things:
 - **tde's own keys** (the portal and nav keymap) against the multiplexer's prefix and
   the keys it binds with no prefix (its root table);
 - **the keys `tde keys export` binds after the prefix** (`keys.launch`, the views'
-  keys, `keys.jump`, `keys.nav_toggle`, `keys.attention`, and `prefix :` for the
-  [command line](command-line.md), with `prefix M-:` for tmux's own prompt) against
+  keys, `keys.jump`, `keys.nav_toggle`, `keys.attention`, `keys.dash`, and `prefix :`
+  for the [command line](command-line.md), with `prefix M-:` for tmux's own prompt) against
   what the prefix table already holds. tmux's prompt on `:` is not a collision: the
   export moves it to `prefix M-:`. Any other binding on either key is.
 
@@ -462,8 +474,8 @@ your own with a built-in's name replaces it, key and all.
 A key used twice (in `keys.launch` and a view, or by two views) is refused, because a
 second bind would silently replace the first. The exception is a built-in view's key:
 it is only a default, so when your config binds that key itself (in `keys.launch`,
-`keys.jump`, a view of your own, or as the first key of `keys.nav_toggle` or
-`keys.attention`), the built-in view gets no bind and yours wins. A config written
+`keys.jump`, a view of your own, or as the first key of `keys.nav_toggle`,
+`keys.attention` or `keys.dash`), the built-in view gets no bind and yours wins. A config written
 before the `sessions` view existed has `launch: [C-s, S]` and so keeps the whole
 portal on `S`; take `S` out of `launch` to get the sessions view. The export prints
 a comment for each built-in view that gave its key away, naming the key and where your

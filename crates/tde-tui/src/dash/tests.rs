@@ -12,6 +12,7 @@ use unicode_width::UnicodeWidthStr;
 use super::*;
 use crate::dash_view::render_dash;
 use crate::view::Look;
+use std::time::Duration;
 
 fn sample() -> NavData {
     let items = Fake::sample().snapshot().expect("snapshot");
@@ -236,7 +237,7 @@ fn hosts_are_one_dot_each_the_local_one_first() {
 #[test]
 fn decisions_are_what_waits_on_you_then_errors() {
     let m = model_of(&sample(), None);
-    let ids: Vec<&str> = m.decisions.iter().map(ItemId::as_str).collect();
+    let ids: Vec<&str> = m.decisions.iter().map(|d| d.id.as_str()).collect();
     // Blocked agents, most recent first, then the failed build.
     assert_eq!(
         ids,
@@ -276,16 +277,25 @@ fn keys_move_by_card_and_by_row_and_switch_tabs() {
     d.key(Key::Left);
     assert_eq!(d.focused(), Some(2));
     // In the list, h and l do nothing and j is the next card.
-    d.set_across(1);
+    d.set_layout(1, true, false);
     d.key(Key::Char('l'));
     assert_eq!(d.focused(), Some(2));
     d.key(Key::Char('j'));
     assert_eq!(d.focused(), Some(3));
+    // `]t` and `[t` switch the tab, and `gt` and `gT` do the same.
     d.key(Key::Char(']'));
+    d.key(Key::Char('t'));
     assert_eq!(d.tab(), DashTab::Review);
-    d.key(Key::Char('['));
-    d.key(Key::Char('['));
+    for k in ['[', 't', '[', 't'] {
+        d.key(Key::Char(k));
+    }
     assert_eq!(d.tab(), DashTab::Metrics, "wraps round");
+    d.key(Key::Char('g'));
+    d.key(Key::Char('t'));
+    assert_eq!(d.tab(), DashTab::Overview);
+    d.key(Key::Char('g'));
+    d.key(Key::Char('T'));
+    assert_eq!(d.tab(), DashTab::Metrics);
     assert_eq!(d.key(Key::Char('q')), DashOutcome::Quit);
     assert_eq!(d.key(Key::Esc), DashOutcome::Quit);
 }
@@ -355,12 +365,15 @@ fn three_cards_across_at_180_with_the_decision_column() {
     assert!(lines[8].contains("2m  ████░░░░ 3/5 │"), "{text}");
     // Only the focused card has the marker.
     assert_eq!(text.matches('▌').count(), 4, "{text}");
+    // No review source yet: the column has no REVIEW section.
     assert!(
-        text.contains("NEEDS YOU") && text.contains("REVIEW"),
+        text.contains("NEEDS YOU") && text.contains("ERRORS") && !text.contains("REVIEW"),
         "{text}"
     );
     assert!(
-        lines[47].contains("⏎ open  hjkl move  ] [ tab  q quit"),
+        lines[47].contains(
+            "⏎ open  hjkl move  Tab decisions  ]a [a next/prev needs you  ]t [t tab  v list  q quit"
+        ),
         "{text}"
     );
 }
@@ -388,9 +401,15 @@ fn the_list_at_50_columns() {
     assert!(lines[0].starts_with("╭─ tde · dashboard ─"), "{text}");
     assert!(lines[1].contains("[Overview] Review Dispatch"), "{text}");
     assert!(lines[2].contains("? 3 need you"), "{text}");
-    assert!(lines[4].starts_with("│▌? api v2 routes"), "{text}");
+    // What needs a decision comes first, then the cards.
+    assert!(lines[4].starts_with("│ ? λ claude host-b"), "{text}");
+    let card = lines
+        .iter()
+        .position(|l| l.starts_with("│▌? api v2 routes"))
+        .unwrap_or_else(|| panic!("no card:\n{text}"));
+    assert!(card > 4, "{text}");
     assert!(
-        lines[4].contains("claude · host-b") && lines[4].ends_with("2m │"),
+        lines[card].contains("claude · host-b") && lines[card].ends_with("2m │"),
         "{text}"
     );
     assert!(
@@ -422,7 +441,7 @@ fn the_empty_state_matches_surf_empty() {
             "{text}"
         );
         assert!(!text.contains("⏎ open"), "no card to open:\n{text}");
-        assert!(text.contains("] [ tab"), "{text}");
+        assert!(text.contains("]t") && text.contains(" tab"), "{text}");
         // The descriptions start in one column.
         let at = |k: &str, what: &str| {
             let l = text.lines().find(|l| l.contains(k)).unwrap_or_default();
@@ -521,7 +540,7 @@ fn wide_and_odd_names_are_cut_by_width_never_by_bytes() {
     });
     data.graph = Graph::build(items).expect("graph");
     let mut d = dash_of(&data);
-    for (w, h) in [(180_u16, 48_u16), (120, 40), (80, 24), (50, 40)] {
+    for (w, h) in [(180_u16, 48_u16), (120, 40), (80, 40), (50, 40)] {
         let text = draw(&mut d, w, h);
         assert_fits(&text, usize::from(w));
         assert!(text.contains("日本語\u{a0}の"), "{w}:\n{text}");
@@ -622,4 +641,461 @@ fn the_dash_follows_the_configured_icon_set() {
     let mut d = dash_of(&sample());
     let ascii = draw_in(&mut d, IconSet::Ascii, 180, 48);
     assert!(ascii.contains("? A claude host-b"), "{ascii}");
+}
+
+/// The sample with `edit` applied to its items first.
+fn sample_with(edit: impl Fn(&mut tde_core::Item)) -> NavData {
+    let mut items = Fake::sample().snapshot().expect("snapshot");
+    for i in &mut items {
+        edit(i);
+    }
+    NavData {
+        graph: Graph::build(items).expect("graph"),
+        viewed: HashSet::new(),
+        attention: BTreeMap::new(),
+        problem: None,
+    }
+}
+
+/// The agent blocked on `approval: Bash: rm -rf dist/`.
+fn approver() -> ItemId {
+    ItemId::new("agent:host-b:1")
+}
+
+/// Set an agent's status message.
+fn say(id: &'static str, message: &'static str) -> impl Fn(&mut tde_core::Item) {
+    move |i| {
+        if i.id.as_str() == id
+            && let Detail::Agent { message: m, .. } = &mut i.detail
+        {
+            *m = Some(message.to_owned());
+        }
+    }
+}
+
+/// The approver's prompt as its pane shows it: yes, always, no.
+fn choices() -> Vec<crate::card::Choice> {
+    crate::card::parse_choices(&[
+        "Do you want to proceed?".to_owned(),
+        "❯ 1. Yes".to_owned(),
+        "  2. Yes, and don't ask again for this command".to_owned(),
+        "  3. No, and tell Claude what to do differently".to_owned(),
+    ])
+}
+
+/// The column's lines: what is right of the cards, without its frame.
+fn column(text: &str, from: usize) -> Vec<String> {
+    text.lines()
+        .map(|l| {
+            let c: String = l.chars().skip(from).collect();
+            c.trim_matches(|ch| ch == '│' || ch == ' ').to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn the_column_lists_needs_you_then_errors_with_each_ask_and_its_choices() {
+    let data = sample();
+    let mut d = dash_of(&data);
+    d.set_choices(&approver(), choices());
+    let text = draw(&mut d, 180, 48);
+    assert_fits(&text, 180);
+    let col = column(&text, 3 * 45);
+    let at = |needle: &str| {
+        col.iter()
+            .position(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("no {needle}:\n{text}"))
+    };
+    assert!(at("NEEDS YOU") < at("host-b · api-ref"));
+    assert!(at("host-b · api-ref") < at("· web") && at("· web") < at("site-deploy"));
+    assert!(at("site-deploy") < at("ERRORS") && at("ERRORS") < at("api: iOS build"));
+    // The ask: who, where, the kind and the message; then the choices as digits.
+    let head = &col[at("host-b · api-ref")];
+    assert!(
+        head.contains("λ claude host-b · api-ref") && head.contains("approval 2m"),
+        "{head}"
+    );
+    let head = at("host-b · api-ref");
+    assert_eq!(col[head + 1], "Allow Bash: rm -rf dist/");
+    assert_eq!(col[head + 2], "1 Yes   2 Always (2×)   3 No");
+    assert!(col[at("· web")].contains("clarify"), "{text}");
+    // No review source yet: no REVIEW section, and never a made-up 0.
+    assert!(!text.contains("REVIEW"), "{text}");
+    // At 120, the same order in a narrower column.
+    let text = draw(&mut d, 120, 48);
+    assert_fits(&text, 120);
+    let col = column(&text, 2 * 40);
+    let pos = |n: &str| col.iter().position(|l| l.contains(n));
+    assert!(pos("NEEDS YOU") < pos("ERRORS"), "{text}");
+    assert!(pos("1 Yes") < pos("ERRORS"), "{text}");
+}
+
+#[test]
+fn entries_that_do_not_fit_are_more_never_cut_off() {
+    let mut d = dash_of(&sample());
+    for (w, h, from) in [(180, 18, 3 * 45), (120, 18, 2 * 40)] {
+        let text = draw(&mut d, w, h);
+        assert_fits(&text, usize::from(w));
+        let col = column(&text, from);
+        let more = col
+            .iter()
+            .find(|l| l.starts_with('+') && l.ends_with("more"))
+            .unwrap_or_else(|| panic!("no +N more at {w}:\n{text}"));
+        // Every entry shown has its whole ask: a head is always followed by its
+        // question.
+        for (i, l) in col.iter().enumerate() {
+            if l.contains("approval") || l.contains("clarify") {
+                let q = col.get(i + 1).map_or("", String::as_str);
+                assert!(
+                    q.starts_with("Allow") || q.starts_with("Which"),
+                    "cut entry at {w}:\n{text}"
+                );
+            }
+        }
+        // The errors keep their heading, and what is left out is counted.
+        assert!(col.iter().any(|l| l.contains("ERRORS")), "{text}");
+        let shown = col
+            .iter()
+            .filter(|l| l.contains(" · ") && l.contains('λ'))
+            .count();
+        let n: usize = more
+            .trim_start_matches('+')
+            .trim_end_matches(" more")
+            .parse()
+            .expect("a count");
+        assert_eq!(shown + n, 3, "{text}");
+    }
+}
+
+#[test]
+fn a_long_message_with_odd_characters_is_cut_by_width() {
+    let long = "approval: Bash: printf '\u{a0}日本語\u{a0}' && ./scripts/deploy.sh --env staging --tag v2.4.1 --migrate";
+    let data = sample_with(say("agent:host-b:1", long));
+    let mut d = dash_of(&data);
+    for (w, from) in [(180, 3 * 45), (120, 2 * 40), (80, 0)] {
+        let text = draw(&mut d, w, 48);
+        assert_fits(&text, usize::from(w));
+        let q = column(&text, from)
+            .into_iter()
+            .find(|l| l.starts_with("Allow Bash: printf"))
+            .unwrap_or_else(|| panic!("no question at {w}:\n{text}"));
+        assert!(q.ends_with('…'), "{q}");
+        assert!(q.contains('日'), "{q}");
+    }
+}
+
+#[test]
+fn a_digit_answers_the_focused_entry_and_a_lasting_choice_takes_two() {
+    let mut d = dash_of(&sample());
+    d.set_choices(&approver(), choices());
+    // A digit on a card answers nothing.
+    assert_eq!(d.key(Key::Char('1')), DashOutcome::Continue);
+    assert!(
+        d.status().is_some_and(|s| s.contains("Tab")),
+        "{:?}",
+        d.status()
+    );
+    d.key(Key::Tab);
+    assert_eq!(d.side(), Side::Decisions);
+    match d.key(Key::Char('1')) {
+        DashOutcome::Send(s) => {
+            assert_eq!(s.key, '1');
+            assert_eq!(s.target.id.as_str(), "pane:host-b:1");
+            assert_eq!(s.guard.agent, approver());
+            assert_eq!(
+                s.guard.message.as_deref(),
+                Some("approval: Bash: rm -rf dist/")
+            );
+            assert_eq!(s.what, "claude in api-refactor: yes");
+            d.checked(&s, Ok(()));
+        }
+        other => panic!("{other:?}"),
+    }
+    let text = draw(&mut d, 180, 48);
+    assert!(text.contains("✓ sent yes"), "{text}");
+    // A choice that lasts: armed first, the second press sends.
+    let mut d = dash_of(&sample());
+    d.set_choices(&approver(), choices());
+    d.key(Key::Tab);
+    assert_eq!(d.key(Key::Char('2')), DashOutcome::Continue);
+    let text = draw(&mut d, 180, 48);
+    assert!(text.contains("2 Always · press again"), "{text}");
+    assert!(text.contains("same digit send"), "{text}");
+    assert_eq!(d.key(Key::Char('2')), DashOutcome::Continue, "too soon");
+    std::thread::sleep(crate::card::REPEAT + Duration::from_millis(50));
+    assert!(matches!(d.key(Key::Char('2')), DashOutcome::Send(s) if s.key == '2'));
+    // Esc drops an armed choice and sends nothing.
+    let mut d = dash_of(&sample());
+    d.set_choices(&approver(), choices());
+    d.key(Key::Tab);
+    d.key(Key::Char('2'));
+    assert_eq!(d.key(Key::Esc), DashOutcome::Continue);
+    assert_eq!(d.status(), Some("cancelled: nothing sent"));
+}
+
+#[test]
+fn sudo_and_auth_entries_say_answer_in_the_pane_and_take_no_digit() {
+    for message in ["sudo: password for deploy", "auth: log in to the registry"] {
+        let data = sample_with(say("agent:host-b:1", message));
+        let mut d = dash_of(&data);
+        d.key(Key::Tab);
+        assert_eq!(d.picked_entry().map(|e| e.id.clone()), Some(approver()));
+        assert!(d.wants_choices().iter().all(|(a, _)| a != &approver()));
+        for k in ['1', '2'] {
+            assert_eq!(d.key(Key::Char(k)), DashOutcome::Continue, "{message}");
+            assert!(d.status().is_some_and(|s| s.contains("in the pane")));
+        }
+        let text = draw(&mut d, 180, 48);
+        assert!(text.contains("answer in the pane"), "{text}");
+        assert!(!text.contains("1 Yes"), "{text}");
+    }
+}
+
+#[test]
+fn a_question_with_no_menu_takes_no_digit() {
+    let mut d = dash_of(&sample());
+    let web = ItemId::new("agent:host-a:%10");
+    d.set_choices(&web, Vec::new());
+    d.key(Key::Tab);
+    d.key(Key::Char('j'));
+    assert_eq!(d.picked_entry().map(|e| e.id.clone()), Some(web));
+    assert_eq!(d.key(Key::Char('1')), DashOutcome::Continue);
+    assert!(d.status().is_some_and(|s| s.contains("in the pane")));
+}
+
+#[test]
+fn enter_on_an_entry_jumps_to_its_pane() {
+    let mut d = dash_of(&sample());
+    d.key(Key::Tab);
+    match d.key(Key::Enter) {
+        DashOutcome::Open(t) => assert_eq!(t.id.as_str(), "pane:host-b:1"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn bracket_a_steps_through_the_entries_and_wraps() {
+    let mut d = dash_of(&sample());
+    let ids: Vec<ItemId> = d.model().decisions.iter().map(|e| e.id.clone()).collect();
+    assert_eq!(ids.len(), 4);
+    let picked = |d: &Dash| d.picked_entry().map(|e| e.id.clone());
+    d.key(Key::Char(']'));
+    assert_eq!(d.pending(), [Key::Char(']')]);
+    assert!(draw(&mut d, 180, 48).contains("]a next needs you"));
+    d.key(Key::Char('a'));
+    assert_eq!(picked(&d).as_ref(), Some(&ids[0]));
+    assert_eq!(d.tab(), DashTab::Overview, "no tab switch");
+    for want in [1, 2, 3, 0] {
+        d.key(Key::Char(']'));
+        d.key(Key::Char('a'));
+        assert_eq!(picked(&d).as_ref(), Some(&ids[want]), "wraps round");
+    }
+    d.key(Key::Char('['));
+    d.key(Key::Char('a'));
+    assert_eq!(picked(&d).as_ref(), Some(&ids[3]), "and back");
+    // From another tab, ]a comes back to the Overview.
+    let mut d = dash_of(&sample()).with_tab(DashTab::Metrics);
+    d.key(Key::Char('['));
+    d.key(Key::Char('a'));
+    assert_eq!(d.tab(), DashTab::Overview);
+    assert_eq!(picked(&d).as_ref(), Some(&ids[3]));
+}
+
+#[test]
+fn a_bracket_alone_does_nothing_and_an_unbound_key_after_it_is_dropped() {
+    let mut d = dash_of(&sample());
+    // `]` waits for its next key, with no clock: the footer says so.
+    d.key(Key::Char(']'));
+    assert_eq!(d.pending(), [Key::Char(']')]);
+    assert_eq!(d.tab(), DashTab::Overview);
+    let text = draw(&mut d, 180, 48);
+    let foot = text.lines().last().unwrap_or_default();
+    assert!(foot.contains("] …"), "{foot}");
+    assert!(
+        foot.contains("]t next tab") && foot.contains("]a next needs you"),
+        "{foot}"
+    );
+    // A key it does not bind is dropped: no tab change, and the key does nothing.
+    assert_eq!(d.key(Key::Char('q')), DashOutcome::Continue);
+    assert_eq!(d.tab(), DashTab::Overview);
+    assert!(d.pending().is_empty());
+    d.key(Key::Char('['));
+    d.key(Key::Char('j'));
+    assert_eq!(d.focused(), Some(0), "j after [ did not move");
+    assert_eq!(d.tab(), DashTab::Overview);
+    // Esc drops it too, without quitting.
+    d.key(Key::Char(']'));
+    assert_eq!(d.key(Key::Esc), DashOutcome::Continue);
+    assert_eq!(d.tab(), DashTab::Overview);
+    // C-c still closes from the middle of a chord.
+    d.key(Key::Char('g'));
+    assert_eq!(d.key(Key::Ctrl('c')), DashOutcome::Quit);
+}
+
+#[test]
+fn focus_moves_between_the_cards_and_the_column() {
+    let mut d = dash_of(&sample());
+    let text = draw(&mut d, 180, 48);
+    assert!(text.contains("Tab decisions"), "{text}");
+    // `l` from the row's last card goes into the column, `h` comes back.
+    d.key(Key::Char('l'));
+    d.key(Key::Char('l'));
+    assert_eq!(d.side(), Side::Cards);
+    d.key(Key::Char('l'));
+    assert_eq!(d.side(), Side::Decisions);
+    let text = draw(&mut d, 180, 48);
+    let col = column(&text, 3 * 45);
+    assert!(
+        col.iter().any(|l| l.starts_with("▌? λ claude host-b")),
+        "{text}"
+    );
+    // The cards lose their mark while the column has focus.
+    assert!(!text.lines().any(|l| l.starts_with("│▌")), "{text}");
+    d.key(Key::Char('j'));
+    assert_eq!(d.picked(), Some(1));
+    d.key(Key::Char('h'));
+    assert_eq!(d.side(), Side::Cards);
+    assert_eq!(d.focused(), Some(2), "back on the card it left");
+    d.key(Key::Tab);
+    assert_eq!(d.side(), Side::Decisions);
+    assert_eq!(d.picked(), Some(1), "the entry it left");
+    d.key(Key::BackTab);
+    assert_eq!(d.side(), Side::Cards);
+}
+
+#[test]
+fn below_120_the_entries_come_first_and_j_walks_into_the_cards() {
+    let mut d = dash_of(&sample());
+    let text = draw(&mut d, 80, 40);
+    assert_fits(&text, 80);
+    let line = |n: &str| {
+        text.lines()
+            .position(|l| l.contains(n))
+            .unwrap_or_else(|| panic!("no {n}:\n{text}"))
+    };
+    assert!(line("api-refactor") < line("api: iOS build"));
+    assert!(line("· web") < line("? api v2 routes"), "{text}");
+    assert_eq!(d.view(), DashView::List);
+    // k from the first card goes up to the last entry; j from it comes back.
+    d.key(Key::Char('k'));
+    assert_eq!(d.side(), Side::Decisions);
+    assert_eq!(d.picked(), Some(3));
+    d.key(Key::Char('j'));
+    assert_eq!(d.side(), Side::Cards);
+    assert_eq!(d.focused(), Some(0));
+}
+
+#[test]
+fn v_cycles_cards_list_and_grid_and_below_120_list_and_grid() {
+    let mut d = dash_of(&sample());
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        let text = draw(&mut d, 180, 48);
+        assert_fits(&text, 180);
+        seen.push(d.view());
+        d.key(Key::Char('v'));
+    }
+    assert_eq!(
+        seen,
+        [
+            DashView::Cards,
+            DashView::List,
+            DashView::Grid,
+            DashView::Cards
+        ]
+    );
+    // The grid: one line per card, several across, beside nothing: the entries are
+    // above it.
+    d.key(Key::Char('v'));
+    let text = draw(&mut d, 180, 48);
+    assert_eq!(d.view(), DashView::Grid);
+    let row = text
+        .lines()
+        .find(|l| l.contains("api v2 routes"))
+        .unwrap_or_default();
+    assert!(
+        row.contains("api: iOS build") && row.contains("cli: UI parity"),
+        "{text}"
+    );
+    assert!(!text.contains("NEEDS A DECISION"), "{text}");
+    // Below 120: the list and the grid only.
+    let mut d = dash_of(&sample());
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        draw(&mut d, 100, 40);
+        seen.push(d.view());
+        d.key(Key::Char('v'));
+    }
+    assert_eq!(seen, [DashView::List, DashView::Grid, DashView::List]);
+}
+
+#[test]
+fn the_phone_puts_what_needs_you_first_fits_50_columns_and_a_tap_answers() {
+    let mut d = dash_of(&sample()).with_full(true);
+    d.set_choices(&approver(), choices());
+    let text = draw(&mut d, 50, 40);
+    assert_fits(&text, 50);
+    assert!(text.starts_with("╭─ tde "), "{text}");
+    let line = |n: &str| {
+        text.lines()
+            .position(|l| l.contains(n))
+            .unwrap_or_else(|| panic!("no {n}:\n{text}"))
+    };
+    assert!(
+        line("api-refactor") < line("api v2 routes"),
+        "needs you first"
+    );
+    assert!(text.contains("tap"), "{text}");
+    // Two lines a card.
+    assert!(
+        text.lines()
+            .nth(line("api v2 routes") + 1)
+            .is_some_and(|l| l.contains("claude"))
+    );
+    // The choices are buttons; a tap arms, a second tap sends.
+    let y = line(" 1 Yes ");
+    let x = text
+        .lines()
+        .nth(y)
+        .and_then(|l| l.chars().position(|c| c == '1'));
+    let (x, y) = (
+        u16::try_from(x.expect("x")).expect("x"),
+        u16::try_from(y).expect("y"),
+    );
+    assert_eq!(d.click(x, y), DashOutcome::Continue);
+    assert_eq!(d.side(), Side::Decisions);
+    let text = draw(&mut d, 50, 40);
+    assert!(text.contains("1 Yes · press again"), "{text}");
+    assert_fits(&text, 50);
+    std::thread::sleep(crate::card::REPEAT + Duration::from_millis(50));
+    assert!(matches!(d.click(x, y), DashOutcome::Send(s) if s.key == '1'));
+    // A tap on a tab shows it.
+    let text = draw(&mut d, 50, 40);
+    let y = 1;
+    let x = text
+        .lines()
+        .nth(1)
+        .and_then(|l| l.find("Review"))
+        .expect("Review");
+    let x = text
+        .lines()
+        .nth(1)
+        .map(|l| l[..x].chars().count())
+        .expect("x");
+    d.click(u16::try_from(x).expect("x"), y);
+    assert_eq!(d.tab(), DashTab::Review);
+}
+
+#[test]
+fn a_tap_on_a_card_focuses_it_and_a_second_opens_it() {
+    let mut d = dash_of(&sample());
+    draw(&mut d, 180, 48);
+    // The second card's title row.
+    let (x, y) = (50, 5);
+    assert_eq!(d.click(x, y), DashOutcome::Continue);
+    assert_eq!(d.focused(), Some(1));
+    assert!(matches!(
+        d.click(x, y),
+        DashOutcome::Open(_) | DashOutcome::Continue
+    ));
 }

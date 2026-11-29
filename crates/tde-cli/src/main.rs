@@ -917,7 +917,7 @@ struct Yielded {
 
 /// Drop the key of a built-in view when the config itself binds a key sequence that
 /// starts with it: in `keys.launch`, `keys.jump`, a view of its own,
-/// `keys.nav_toggle` or `keys.attention`. Built-in keys are one key, so a sequence of
+/// `keys.nav_toggle`, `keys.attention` or `keys.dash`. Built-in keys are one key, so a sequence of
 /// the config's such as Rex's `S x` would otherwise share its first key with a
 /// built-in's bind on `S`. A built-in's key is a default, so it gives
 /// way instead of failing the export. Configs written before the built-in `sessions`
@@ -946,6 +946,7 @@ fn yield_built_in_view_keys(
     taken.extend(parsed(&own_views, "a view of the config's own"));
     taken.extend(parsed(&config.keys.nav_toggle, "keys.nav_toggle"));
     taken.extend(parsed(&config.keys.attention, "keys.attention"));
+    taken.extend(parsed(&config.keys.dash, "keys.dash"));
     let mut kept = Vec::new();
     let mut yielded = Vec::new();
     for (name, k) in views {
@@ -1064,6 +1065,36 @@ fn export_keys(config_path: &Path, config: &Config) -> Result<(bindfiles::Export
             );
         }
     }
+    // The dashboard's key: one entry, one or two keys. Like the attention key it
+    // may share its first key with the nav toggle's or the attention key's (`a d`
+    // beside `a n` and `a a`: one key table), but never be either of them.
+    let dash = match config.keys.dash.as_slice() {
+        [] => Vec::new(),
+        [one] => parse_keys(one).with_context(|| format!("keys.dash: {one}"))?,
+        _ => anyhow::bail!(
+            "{}: keys.dash: one entry, the keys after the prefix",
+            config_path.display()
+        ),
+    };
+    if let Some(first) = dash.first() {
+        let taken = launch
+            .iter()
+            .chain(jump.iter())
+            .chain(views.iter().map(|(_, k)| k))
+            .any(|k| k.first() == Some(first));
+        let clash = |other: &[tde_tui::keys::Key]| match (other, dash.as_slice()) {
+            ([o], _) => o == first,
+            ([o1, o2], [d1, d2]) => o1 == d1 && o2 == d2,
+            ([o1, _], [d1]) => o1 == d1,
+            _ => false,
+        };
+        if taken || clash(&nav_toggle) || clash(&attention) {
+            anyhow::bail!(
+                "{}: keys.dash starts with {first}, which another tde bind uses",
+                config_path.display()
+            );
+        }
+    }
     Ok((
         bindfiles::Exports {
             launch,
@@ -1071,6 +1102,7 @@ fn export_keys(config_path: &Path, config: &Config) -> Result<(bindfiles::Export
             jump,
             nav_toggle,
             attention,
+            dash,
             // `prefix :` in Rex and tmux alike (decision 22): not a config key.
             command: vec![tde_tui::keys::Key::Char(':')],
         },

@@ -343,6 +343,9 @@ pub enum Context {
     /// do not shadow still works (`j`, `k`, `a`, `?`), one they shadow does not
     /// (`g g` gives way to `g`).
     History,
+    /// The dashboard's chords (`tde dash`): `]` and `[` only start one, as `g`
+    /// does, and act on nothing alone ([`Keymap::dash`]).
+    Dash,
 }
 
 impl Context {
@@ -352,6 +355,7 @@ impl Context {
             Self::Insert => "insert",
             Self::Normal => "normal",
             Self::History => "history",
+            Self::Dash => "dash",
         }
     }
 }
@@ -451,6 +455,17 @@ const CHORDS: &[Spec] = &[
     ("[ a", Action::AttentionPrev),
 ];
 
+/// The dashboard's chords. `]` and `[` are pure prefixes, strict vim: a tab is `]t`
+/// and `[t` (or `gt` and `gT`), what needs a decision `]a` and `[a`.
+const DASH: &[Spec] = &[
+    ("] t", Action::NextMode),
+    ("[ t", Action::PrevMode),
+    ("g t", Action::NextMode),
+    ("g T", Action::PrevMode),
+    ("] a", Action::AttentionNext),
+    ("[ a", Action::AttentionPrev),
+];
+
 /// History's own keys (decision 3 of the history design).
 const HISTORY: &[Spec] = &[
     ("h", Action::PrevDay),
@@ -522,6 +537,22 @@ impl Keymap {
         for (spec, action) in CHORDS {
             if let Ok(keys) = parse_keys(spec) {
                 map.bind_chord(Context::Normal, keys, *action);
+            }
+        }
+        map
+    }
+
+    /// The dashboard's keymap: its chords in [`Context::Dash`], where `]`, `[` and
+    /// `g` are only prefixes ([`Lookup::Pending`]). Its single keys (`hjkl`, digits,
+    /// `v`, `Tab`) are the dashboard's own.
+    pub fn dash() -> Self {
+        let mut map = Self {
+            bindings: Vec::new(),
+            prefix: vec![Key::Ctrl('b')],
+        };
+        for (spec, action) in DASH {
+            if let Ok(keys) = parse_keys(spec) {
+                map.bind(Context::Dash, keys, *action);
             }
         }
         map
@@ -676,6 +707,37 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    #[test]
+    fn the_dash_brackets_are_pure_prefixes() {
+        let map = Keymap::dash();
+        let k = |s: &str| parse_keys(s).expect("keys");
+        for (spec, action) in [
+            ("] t", Action::NextMode),
+            ("[ t", Action::PrevMode),
+            ("g t", Action::NextMode),
+            ("g T", Action::PrevMode),
+            ("] a", Action::AttentionNext),
+            ("[ a", Action::AttentionPrev),
+        ] {
+            assert_eq!(map.lookup(Context::Dash, &k(spec)), Lookup::Run(action));
+        }
+        // Alone, `]` acts on nothing: it waits, as `g` does.
+        for p in ["]", "[", "g"] {
+            assert!(matches!(
+                map.lookup(Context::Dash, &k(p)),
+                Lookup::Pending(_)
+            ));
+        }
+        assert_eq!(map.lookup(Context::Dash, &k("] x")), Lookup::None);
+        // The portal's keys are not the dashboard's: there `]` is still the next mode.
+        assert_eq!(map.lookup(Context::Normal, &k("]")), Lookup::None);
+        let portal = Keymap::preset(KeyPreset::Vi);
+        assert_eq!(
+            portal.lookup(Context::Normal, &k("]")),
+            Lookup::Run(Action::NextMode)
+        );
+    }
 
     #[test]
     fn c_slash_toggles_the_preview_everywhere_and_collides_with_nothing() {

@@ -28,9 +28,12 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use tde_core::ticket::printable;
 use tde_core::{Attention, IconSet, State};
+use unicode_width::UnicodeWidthStr as _;
 
-use crate::dash::{Columns, Dash, DashCard, DashTab, columns};
+use crate::card::{Card, CardKind, Phase, press_again};
+use crate::dash::{Columns, Dash, DashCard, DashHit, DashTab, DashView, Decision, Side, columns};
 use crate::entry::HostStatus;
+use crate::keys::{Action, format_keys};
 use crate::status_bar::{Tone, duration, quota_tone};
 use crate::view::{Look, age, badge, fit, spread, width};
 
@@ -242,28 +245,106 @@ fn tab_bar(dash: &Dash, look: &Look, gap: &str) -> Spans {
     out
 }
 
-/// The footer: the mode, the key hints for the keys this surface has, and the
-/// status on the right.
-fn footer(dash: &Dash, look: &Look, list: bool, w: usize) -> Spans {
-    let mut left = vec![Span::raw(" "), badge(" NOR ", look.theme.accent)];
-    let mut pairs: Vec<(&str, &str)> = Vec::new();
-    let cards = dash.tab() == DashTab::Overview && !dash.model().cards.is_empty();
-    if cards {
-        pairs.push(("⏎", "open"));
-        pairs.push((if list { "jk" } else { "hjkl" }, "move"));
-    }
-    pairs.push(("] [", "tab"));
-    pairs.push(("q", "quit"));
-    for (k, what) in pairs {
-        left.push(Span::raw("  "));
-        left.push(Span::styled(k, look.muted()));
-        left.push(Span::raw(format!(" {what}")));
-    }
+/// The footer: the mode, the key hints for the keys that apply now, and the status
+/// on the right. A `]` or `[` waiting for its second key says so. When the hints do
+/// not fit, they say less: `]a next` for `]a [a next/prev needs you`, and so on.
+fn footer(dash: &Dash, look: &Look, w: usize) -> Spans {
     let right = dash
         .status()
         .map(|s| vec![Span::styled(printable(s), look.muted()), Span::raw(" ")])
         .unwrap_or_default();
-    spread(left, right, w)
+    let room = w.saturating_sub(width(&right) + 1);
+    let mut last = Vec::new();
+    for short in [false, true] {
+        let mut left = vec![Span::raw(" "), badge(" NOR ", look.theme.accent)];
+        if !dash.pending().is_empty() {
+            left.push(Span::raw("  "));
+            left.push(Span::styled(
+                format!("{} …", format_keys(dash.pending())),
+                look.accent().add_modifier(Modifier::BOLD),
+            ));
+        }
+        for (k, what) in hints(dash, short) {
+            left.push(Span::raw("  "));
+            left.push(Span::styled(k, look.muted()));
+            left.push(Span::raw(format!(" {what}")));
+        }
+        last = left;
+        if width(&last) <= room {
+            break;
+        }
+    }
+    spread(last, right, w)
+}
+
+/// The key hints for what applies now, the short words with `short`.
+fn hints(dash: &Dash, short: bool) -> Vec<(String, &'static str)> {
+    let pick = |long: &'static str, brief: &'static str| if short { brief } else { long };
+    let mut pairs: Vec<(String, &str)> = Vec::new();
+    let overview = dash.tab() == DashTab::Overview;
+    let m = dash.model();
+    let has_decisions = overview && !m.decisions.is_empty();
+    // A chord waiting for its next key: what each key after it does.
+    if !dash.pending().is_empty() {
+        for (keys, action) in dash.continuations() {
+            let what = match action {
+                Action::NextMode => "next tab",
+                Action::PrevMode => "previous tab",
+                Action::AttentionNext => pick("next needs you", "next"),
+                Action::AttentionPrev => pick("previous needs you", "prev"),
+                _ => continue,
+            };
+            let k: String = keys.iter().map(|k| format_keys(&[*k])).collect();
+            pairs.push((k, what));
+        }
+        pairs.push(("other".to_owned(), "cancel"));
+        return pairs;
+    }
+    if let Some(d) = dash.picked_entry().filter(|_| overview) {
+        let c = dash.card_of(d);
+        if dash.armed_on(d).is_some() {
+            pairs.push(("same digit".to_owned(), "send"));
+            pairs.push(("esc".to_owned(), "cancel"));
+        } else if !c.choices.is_empty() && matches!(dash.phase(d), Phase::Open) {
+            let n = c.choices.len();
+            pairs.push((format!("1-{n}"), "answer"));
+        }
+        pairs.push(("⏎".to_owned(), "jump"));
+        pairs.push(("jk".to_owned(), "move"));
+        pairs.push(("Tab".to_owned(), "cards"));
+    } else if overview && !m.cards.is_empty() {
+        pairs.push(("⏎".to_owned(), "open"));
+        let moves = if dash.view() == DashView::List {
+            "jk"
+        } else {
+            "hjkl"
+        };
+        pairs.push((moves.to_owned(), "move"));
+        if has_decisions {
+            pairs.push(("Tab".to_owned(), pick("decisions", "column")));
+        }
+    }
+    if has_decisions {
+        let k = if short { "]a" } else { "]a [a" };
+        pairs.push((k.to_owned(), pick("next/prev needs you", "next")));
+    }
+    let k = if short { "]t" } else { "]t [t" };
+    pairs.push((k.to_owned(), "tab"));
+    if overview && !m.cards.is_empty() {
+        pairs.push(("v".to_owned(), view_word(dash)));
+    }
+    pairs.push(("q".to_owned(), "quit"));
+    pairs
+}
+
+/// What `v` switches to from the view drawn.
+const fn view_word(dash: &Dash) -> &'static str {
+    match dash.view() {
+        DashView::Cards => "list",
+        DashView::List => "grid",
+        DashView::Grid if dash.wide() => "cards",
+        DashView::Grid => "list",
+    }
 }
 
 /// A frame `w` wide with `title` (bold) in its top edge and `right` before the
@@ -418,50 +499,373 @@ pub fn card(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Vec
     out
 }
 
-/// The "needs a decision" column, `h` lines high: its frame, title and per-section
-/// counts. Lane B lists the items under each heading.
-fn decisions(dash: &Dash, look: &Look, w: usize, h: usize) -> Vec<Spans> {
+/// Hits of a block of lines, relative to its first row and column.
+type Hits = Vec<(usize, usize, usize, DashHit)>;
+
+/// Lines drawn, and what a click on each part of them hits.
+#[derive(Default)]
+struct Drawn {
+    lines: Vec<Spans>,
+    hits: Hits,
+}
+
+impl Drawn {
+    fn push(&mut self, line: Spans) {
+        self.lines.push(line);
+    }
+
+    /// Add `other` below, its hits moved down and right by `dx`.
+    fn extend(&mut self, other: Self, dx: usize) {
+        let dy = self.lines.len();
+        self.lines.extend(other.lines);
+        self.hits.extend(
+            other
+                .hits
+                .into_iter()
+                .map(|(y, x0, x1, h)| (y + dy, x0 + dx, x1 + dx, h)),
+        );
+    }
+}
+
+/// The kind of ask a blocked agent's message names, as the status machine writes it:
+/// approval, clarify, input, sudo or auth.
+fn ask_kind(message: Option<&str>) -> &'static str {
+    let head = message
+        .and_then(|m| m.split_once(':').map(|(k, _)| k).or(Some(m)))
+        .unwrap_or("")
+        .trim();
+    match head {
+        "approval" => "approval",
+        "clarify" => "clarify",
+        "sudo" => "sudo",
+        "auth" => "auth",
+        _ => "input",
+    }
+}
+
+/// What an entry's last line says when it shows no choices.
+fn entry_hint(d: &Decision, c: &Card, phase: &Phase) -> Option<String> {
+    Some(match phase {
+        Phase::Checking(what) => format!("checking {what}…"),
+        Phase::Answered(a) => format!("✓ sent {a}"),
+        Phase::Gone => "no longer blocked".to_owned(),
+        Phase::Unread => "answer in the pane · ⏎ jump".to_owned(),
+        Phase::Reading => "⋯ reading its screen".to_owned(),
+        Phase::Open => match c.kind {
+            _ if d.pane.is_none() => "no pane: answer it where it runs".to_owned(),
+            CardKind::Secret => "answer in the pane · ⏎ jump".to_owned(),
+            CardKind::Approval if c.choices.is_empty() => "answer in the pane · ⏎ jump".to_owned(),
+            CardKind::Approval => return None,
+            CardKind::Question => "⏎ answer in the pane".to_owned(),
+        },
+    })
+}
+
+/// A line of choices, and where each digit is on it: `(x0, x1, digit)`.
+type ChoiceRow = (Spans, Vec<(usize, usize, char)>);
+
+/// The choices of an entry, as many on a line as fit in `w`: `1 Yes   2 Always (2×)`.
+/// The one waiting for its second press says so in its place. On the phone they are
+/// padded buttons. Each line comes with where each digit is, for a tap.
+fn choice_rows(
+    c: &Card,
+    armed: Option<char>,
+    look: &Look,
+    w: usize,
+    phone: bool,
+) -> Vec<ChoiceRow> {
+    let gap = if phone { 2 } else { 3 };
+    let mut rows: Vec<ChoiceRow> = Vec::new();
+    let mut line: Spans = Vec::new();
+    let mut at: Vec<(usize, usize, char)> = Vec::new();
+    for ch in &c.choices {
+        let on = armed == Some(ch.key);
+        let text = if on {
+            press_again(ch)
+        } else {
+            format!("{} {}", ch.key, ch.short())
+        };
+        let text = if phone { format!(" {text} ") } else { text };
+        let style = if on {
+            look.accent()
+                .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+        } else if phone {
+            look.muted().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::new()
+        };
+        let tw = text.width();
+        let used = width(&line);
+        if !line.is_empty() && used + gap + tw > w {
+            rows.push((std::mem::take(&mut line), std::mem::take(&mut at)));
+        }
+        if !line.is_empty() {
+            line.push(Span::raw(" ".repeat(gap)));
+        }
+        let x = width(&line);
+        line.push(Span::styled(text, style));
+        at.push((x, x + tw, ch.key));
+    }
+    if !line.is_empty() {
+        rows.push((line, at));
+    }
+    rows.into_iter().map(|(l, a)| (fit(l, w), a)).collect()
+}
+
+/// One entry of the "needs a decision" column, `w` columns wide: who and where,
+/// the kind of ask and how long ago; what it asks or what failed; then its choices
+/// as digits, or what to do. The focused entry has `▌` down its left edge.
+fn entry(dash: &Dash, d: &Decision, look: &Look, w: usize, phone: bool) -> Drawn {
+    let focused = dash.picked_entry().is_some_and(|p| p.id == d.id);
+    let mark = || {
+        if focused {
+            Span::styled("▌", look.accent())
+        } else {
+            Span::raw(" ")
+        }
+    };
+    let inner = w.saturating_sub(1);
+    let attention = if d.needs_you() {
+        Attention::NeedsYou
+    } else {
+        Attention::Error
+    };
+    let mut who = vec![glyph(attention, look), Span::raw(" ")];
+    if d.pane.is_some() || d.session.is_some() || d.state.is_some() && d.needs_you() {
+        who.push(Span::styled(look.icons.agent(), look.muted()));
+        who.push(Span::raw(" "));
+    }
+    who.push(Span::styled(
+        printable(&d.who),
+        if focused { bold() } else { Style::new() },
+    ));
+    if !d.local {
+        who.push(Span::styled(
+            format!(" {}", printable(d.host.as_str())),
+            look.muted(),
+        ));
+    }
+    if let Some(s) = &d.session {
+        who.push(Span::styled(format!(" · {}", printable(s)), look.muted()));
+    }
+    let what = if d.needs_you() {
+        ask_kind(d.message.as_deref())
+    } else if d.pane.is_none() && d.session.is_none() {
+        "work item"
+    } else {
+        "error"
+    };
+    let when = d
+        .changed_at
+        .map_or_else(String::new, |t| format!(" {}", age(dash.now(), t)));
+    let right = vec![Span::styled(format!("{what}{when}"), look.muted())];
+    let mut out = Drawn::default();
+    let hit = DashHit::Decision(d.id.clone());
+    let line = |out: &mut Drawn, l: Spans| {
+        let y = out.lines.len();
+        out.hits.push((y, 0, w, hit.clone()));
+        let mut row = vec![mark()];
+        row.extend(fit(l, inner));
+        out.push(row);
+    };
+    line(&mut out, spread(who, right, inner));
+    if !d.needs_you() {
+        let msg = d.message.as_deref().map_or_else(
+            || {
+                if what == "work item" {
+                    "in error".to_owned()
+                } else {
+                    String::new()
+                }
+            },
+            printable,
+        );
+        if !msg.is_empty() {
+            line(
+                &mut out,
+                vec![Span::raw("  "), Span::styled(msg, look.muted())],
+            );
+        }
+        return out;
+    }
+    let c = dash.card_of(d);
+    line(
+        &mut out,
+        vec![Span::raw("  "), Span::raw(printable(&c.question))],
+    );
+    let phase = dash.phase(d);
+    let live = matches!(phase, Phase::Open);
+    if live && c.kind == CardKind::Approval && !c.choices.is_empty() {
+        if phone {
+            line(&mut out, Vec::new());
+        }
+        for (row, at) in choice_rows(&c, dash.armed_on(d), look, inner.saturating_sub(3), phone) {
+            let y = out.lines.len();
+            line(&mut out, {
+                let mut l = vec![Span::raw("   ")];
+                l.extend(row);
+                l
+            });
+            for (x0, x1, k) in at {
+                out.hits
+                    .push((y, 4 + x0, 4 + x1, DashHit::Choice(d.id.clone(), k)));
+            }
+        }
+        if phone {
+            line(&mut out, Vec::new());
+        }
+    } else if let Some(h) = entry_hint(d, &c, &phase) {
+        let style = if matches!(phase, Phase::Answered(_)) {
+            look.state(State::Done)
+        } else {
+            look.muted()
+        };
+        line(&mut out, vec![Span::raw("   "), Span::styled(h, style)]);
+    }
+    out
+}
+
+/// A section heading of the column: `? NEEDS YOU   3`.
+fn heading(g: Span<'static>, text: &str, n: usize, look: &Look, w: usize) -> Spans {
+    let left = vec![
+        Span::raw(" "),
+        g,
+        Span::raw(" "),
+        Span::styled(text.to_owned(), look.muted().add_modifier(Modifier::BOLD)),
+    ];
+    spread(left, vec![Span::raw(format!("{n}"))], w)
+}
+
+/// The entries that need a decision, in at most `room` lines `w` wide: needs you,
+/// then errors, each under its heading (with `headings`) and with the focused entry
+/// on screen. What does not fit is `+N more` at the bottom of its section, never an
+/// entry cut off. Room is kept for the errors' heading and a line under it.
+fn decision_lines(
+    dash: &Dash,
+    look: &Look,
+    w: usize,
+    room: usize,
+    headings: bool,
+    phone: bool,
+) -> Drawn {
+    let m = dash.model();
+    let mut out = Drawn::default();
+    if m.decisions.is_empty() {
+        if room > 0 {
+            out.push(vec![
+                glyph(Attention::DoneUnseen, look),
+                Span::styled(" nothing needs a decision", look.muted()),
+            ]);
+        }
+        return out;
+    }
+    let sections: Vec<(Attention, &str, Vec<&Decision>)> = [
+        (Attention::NeedsYou, "NEEDS YOU", true),
+        (Attention::Error, "ERRORS", false),
+    ]
+    .into_iter()
+    .map(|(a, t, needs)| {
+        (
+            a,
+            t,
+            m.decisions
+                .iter()
+                .filter(|d| d.needs_you() == needs)
+                .collect::<Vec<_>>(),
+        )
+    })
+    .filter(|(_, _, e)| !e.is_empty())
+    .collect();
+    let head = usize::from(headings);
+    let picked = dash.picked_entry().map(|d| d.id.clone());
+    for (i, (level, title, entries)) in sections.iter().enumerate() {
+        // Room for what follows: a blank line, a heading, one line.
+        let later = (sections.len() - i - 1) * (2 + head);
+        let left = room.saturating_sub(out.lines.len() + later);
+        if i > 0 && left > 0 {
+            out.push(Vec::new());
+        }
+        let left = room.saturating_sub(out.lines.len() + later);
+        if left < head + 1 {
+            continue;
+        }
+        if headings {
+            let n = m.decision_counts.get(*level);
+            out.push(heading(glyph(*level, look), title, n, look, w));
+        }
+        let drawn: Vec<Drawn> = entries
+            .iter()
+            .map(|d| entry(dash, d, look, w, phone))
+            .collect();
+        let hs: Vec<usize> = drawn.iter().map(|d| d.lines.len()).collect();
+        let at = picked
+            .as_ref()
+            .and_then(|p| entries.iter().position(|d| &d.id == p))
+            .unwrap_or(0);
+        let (from, to) = window(&hs, at, left - head);
+        let hidden = hs.len() - (to - from);
+        for d in drawn.into_iter().skip(from).take(to - from) {
+            out.extend(d, 0);
+        }
+        if hidden > 0 {
+            out.push(vec![Span::styled(
+                format!("  +{hidden} more"),
+                look.muted(),
+            )]);
+        }
+    }
+    out
+}
+
+/// The entries `from..to` to show of ones `hs` lines high, in `room` lines, with
+/// entry `at` among them and a line for `+N more` whenever any are left out.
+fn window(hs: &[usize], at: usize, room: usize) -> (usize, usize) {
+    let n = hs.len();
+    let fits = |from: usize, to: usize| {
+        let more = usize::from(to - from < n);
+        hs[from..to].iter().sum::<usize>() + more <= room
+    };
+    if fits(0, n) {
+        return (0, n);
+    }
+    let at = at.min(n.saturating_sub(1));
+    // The earliest start that still shows `at`, then as many after it as fit.
+    let Some(from) = (0..=at).find(|&f| fits(f, at + 1)) else {
+        return (at, at);
+    };
+    let mut to = at + 1;
+    while to < n && fits(from, to + 1) {
+        to += 1;
+    }
+    (from, to)
+}
+
+/// The "needs a decision" column, `h` lines high, in its frame.
+fn decisions(dash: &Dash, look: &Look, w: usize, h: usize) -> Drawn {
     let edge = look.muted();
     let inner = w.saturating_sub(2);
-    let m = dash.model();
-    let mut out = vec![top(
+    let mut out = Drawn::default();
+    out.push(top(
         vec![Span::styled("NEEDS A DECISION", bold())],
         Vec::new(),
         edge,
         w,
-    )];
-    let heading = |g: Option<Span<'static>>, text: &str, n: usize| {
-        let mut left = vec![Span::raw(" ")];
-        if let Some(g) = g {
-            left.push(g);
-            left.push(Span::raw(" "));
-        }
-        left.push(Span::styled(
-            text.to_owned(),
-            look.muted().add_modifier(Modifier::BOLD),
-        ));
-        spread(left, vec![Span::raw(format!("{n} "))], inner)
-    };
-    let rows = [
-        heading(
-            Some(glyph(Attention::NeedsYou, look)),
-            "NEEDS YOU",
-            m.decision_counts.get(Attention::NeedsYou),
-        ),
-        Vec::new(),
-        heading(
-            Some(glyph(Attention::Error, look)),
-            "ERRORS",
-            m.decision_counts.get(Attention::Error),
-        ),
-        Vec::new(),
-        heading(None, "REVIEW", 0),
-    ];
+    ));
     let body = h.saturating_sub(2);
+    // A column of air each side of the entries.
+    let lines = decision_lines(dash, look, inner.saturating_sub(2), body, true, false);
     for i in 0..body {
-        let line = rows.get(i).cloned().unwrap_or_default();
-        out.push(side(line, edge, w));
+        let mut l = vec![Span::raw(" ")];
+        l.extend(lines.lines.get(i).cloned().unwrap_or_default());
+        out.push(side(l, edge, w));
     }
+    out.hits.extend(
+        lines
+            .hits
+            .into_iter()
+            .filter(|(y, ..)| *y < body)
+            .map(|(y, x0, x1, hit)| (y + 1, x0 + 2, x1 + 2, hit)),
+    );
     out.push(bottom(edge, w));
     out
 }
@@ -552,7 +956,23 @@ fn list_row(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Spa
             if focused { bold() } else { Style::new() },
         ),
     ];
-    let who = c.agents.first().map_or_else(
+    let progress = c
+        .progress
+        .map(|(d, t)| format!("{d}/{t}"))
+        .unwrap_or_default();
+    let mut right = vec![
+        Span::styled(who(c), look.muted()),
+        Span::styled(format!("  {progress:>5}"), look.muted()),
+    ];
+    let when = c.changed_at.map_or_else(|| "—".to_owned(), |t| age(now, t));
+    right.push(Span::raw(format!("  {when:>3} ")));
+    spread(left, right, w)
+}
+
+/// Who is on a card, in a few words: its lead agent (and host when not this one),
+/// or why there is none.
+fn who(c: &DashCard) -> String {
+    c.agents.first().map_or_else(
         || {
             if c.sessions.is_empty() {
                 "no session".to_owned()
@@ -567,19 +987,89 @@ fn list_row(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Spa
                 format!("{} · {}", printable(&a.program), printable(a.host.as_str()))
             }
         },
-    );
-    let progress = c
-        .progress
-        .map(|(d, t)| format!("{d}/{t}"))
-        .unwrap_or_default();
-    let right = vec![
-        Span::styled(who, look.muted()),
-        Span::styled(format!("  {progress:>5}"), look.muted()),
+    )
+}
+
+/// The width a grid cell needs at the least.
+pub const GRID_CELL: usize = 36;
+
+/// Grid cells across in `w` columns: as many [`GRID_CELL`]-wide cells as fit, at
+/// least one.
+pub const fn grid_across(w: usize) -> usize {
+    let n = w / GRID_CELL;
+    if n == 0 { 1 } else { n }
+}
+
+/// One grid cell, `w` wide: the mark, the state, the title, then its agents (the lead
+/// one's program and how many more) and its age.
+fn grid_cell(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Spans {
+    let left = vec![
+        if focused {
+            Span::styled("▌", look.accent())
+        } else {
+            Span::raw(" ")
+        },
+        glyph(c.attention, look),
+        Span::raw(" "),
+        Span::styled(
+            printable(&c.name),
+            if focused { bold() } else { Style::new() },
+        ),
     ];
-    let mut right = right;
+    let agents = match c.agents.as_slice() {
+        [] => String::new(),
+        [a] => format!("{} {}", look.icons.agent(), printable(&a.program)),
+        [a, rest @ ..] => format!(
+            "{} {} +{}",
+            look.icons.agent(),
+            printable(&a.program),
+            rest.len()
+        ),
+    };
     let when = c.changed_at.map_or_else(|| "—".to_owned(), |t| age(now, t));
-    right.push(Span::raw(format!("  {when:>3} ")));
+    let right = vec![
+        Span::styled(agents, look.muted()),
+        Span::raw(format!(" {when:>3} ")),
+    ];
     spread(left, right, w)
+}
+
+/// One card as two lines to tap (SurfPhone): the name and its state, then who is on
+/// it and its next step.
+fn phone_row(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Vec<Spans> {
+    let mark = || {
+        if focused {
+            Span::styled("▌", look.accent())
+        } else {
+            Span::raw(" ")
+        }
+    };
+    let st = state_of(c.attention);
+    let when = c
+        .changed_at
+        .map_or_else(String::new, |t| format!(" {}", age(now, t)));
+    let mut first = vec![mark()];
+    first.extend(spread(
+        vec![Span::styled(
+            printable(&c.name),
+            if focused { bold() } else { Style::new() },
+        )],
+        vec![
+            glyph(c.attention, look),
+            Span::styled(format!(" {}{when}", word(c.attention)), look.state(st)),
+        ],
+        w.saturating_sub(1),
+    ));
+    let mut second = vec![mark(), Span::raw(" ")];
+    let next = c
+        .next
+        .as_ref()
+        .map_or_else(String::new, |n| format!(" · next: {}", printable(n)));
+    second.extend(fit(
+        vec![Span::styled(format!("{}{next}", who(c)), look.muted())],
+        w.saturating_sub(2),
+    ));
+    vec![first, second]
 }
 
 /// The first row to draw, when `fit` rows fit, so the focused row is on screen.
@@ -603,18 +1093,52 @@ fn put(buf: &mut Buffer, area: Rect, x: usize, y: usize, line: Spans, w: usize) 
     buf.set_line(area.x + x, area.y + y, &Line::from(line), w);
 }
 
-/// Draw the dashboard into `area`. Tells `dash` how many cards go across, so its
-/// keys move by rows.
+/// Where each tab of a tab bar drawn from column `x` with `gap` between them is.
+fn tab_hits(dash: &Dash, x: usize, gap: usize, y: usize) -> Hits {
+    let mut at = x;
+    let mut out = Vec::new();
+    for t in DashTab::ALL {
+        let w = if t == dash.tab() {
+            t.label().len() + 2
+        } else {
+            t.label().len()
+        };
+        out.push((y, at, at + w, DashHit::Tab(t)));
+        at += w + gap;
+    }
+    out
+}
+
+/// Draw the dashboard into `area`. Tells `dash` how it was laid out, so its keys
+/// move by rows and its clicks land.
 pub fn render_dash(dash: &mut Dash, look: &Look, area: Rect, buf: &mut Buffer) {
-    match columns(usize::from(area.width)) {
-        Columns::Cards(n) => {
-            dash.set_across(n);
-            render_wide(dash, look, area, buf, n);
+    let w = usize::from(area.width);
+    let wide = matches!(columns(w), Columns::Cards(_));
+    // The view `v` asked for, as this width draws it.
+    dash.set_layout(1, true, wide);
+    let drawn = if dash.full() {
+        dash.set_layout(1, true, wide);
+        render_phone(dash, look, area, buf)
+    } else {
+        match (dash.view(), columns(w)) {
+            (DashView::Cards, Columns::Cards(n)) => {
+                dash.set_layout(n, false, true);
+                render_wide(dash, look, area, buf, n)
+            }
+            (DashView::Grid, _) => {
+                dash.set_layout(grid_across(w.saturating_sub(2)), true, wide);
+                render_stacked(dash, look, area, buf)
+            }
+            _ => {
+                dash.set_layout(1, true, wide);
+                render_stacked(dash, look, area, buf)
+            }
         }
-        Columns::List => {
-            dash.set_across(1);
-            render_list(dash, look, area, buf);
-        }
+    };
+    dash.clear_hits();
+    let (ax, ay) = (usize::from(area.x), usize::from(area.y));
+    for (y, x0, x1, h) in drawn {
+        dash.hit(y + ay, x0 + ax, x1 + ax, h);
     }
 }
 
@@ -629,9 +1153,10 @@ pub const fn decision_height(cards: usize, across: usize, body_h: usize) -> usiz
     if h < body_h { h } else { body_h }
 }
 
-fn render_wide(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer, across: usize) {
+fn render_wide(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer, across: usize) -> Hits {
     let w = usize::from(area.width);
     let h = usize::from(area.height);
+    let mut hits = tab_hits(dash, 1, 2, 1);
     let head = vec![
         Span::raw(" "),
         Span::styled("tde · dashboard", bold()),
@@ -647,58 +1172,123 @@ fn render_wide(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer, across: u
     let mut sum = vec![Span::raw(" ")];
     sum.extend(summary(dash, look, w.saturating_sub(2)));
     put(buf, area, 0, 2, sum, w);
-    put(
-        buf,
-        area,
-        0,
-        h.saturating_sub(1),
-        footer(dash, look, false, w),
-        w,
-    );
+    put(buf, area, 0, h.saturating_sub(1), footer(dash, look, w), w);
     let top_y = 4;
     let body_h = h.saturating_sub(top_y + 2);
     if let Some(lines) = no_cards(dash, look, w) {
         for (i, l) in lines.into_iter().take(body_h).enumerate() {
             put(buf, area, 0, top_y + i, l, w);
         }
-        return;
+        return hits;
     }
     // The decision column takes a quarter at 3 across, a third at 2.
     let dec_w = w / (across + 1);
     let card_w = (w - dec_w) / across;
     let dec_w = w - card_w * across;
     let cards = &dash.model().cards;
-    let focus = dash.focused();
+    let focus = dash.focused().filter(|_| dash.side() == Side::Cards);
     let fit_rows = body_h / CARD_HEIGHT;
-    let first = first_row(focus.unwrap_or(0) / across, fit_rows);
+    let first = first_row(dash.focused().unwrap_or(0) / across, fit_rows);
     for (i, c) in cards.iter().enumerate().skip(first * across) {
         let row = i / across - first;
         if row >= fit_rows {
             break;
         }
         let lines = card(c, focus == Some(i), dash.now(), look, card_w);
+        let x = (i % across) * card_w;
         for (j, l) in lines.into_iter().enumerate() {
-            put(
-                buf,
-                area,
-                (i % across) * card_w,
-                top_y + row * CARD_HEIGHT + j,
-                l,
-                card_w,
-            );
+            let y = top_y + row * CARD_HEIGHT + j;
+            hits.push((y, x, x + card_w, DashHit::Card(c.id.clone())));
+            put(buf, area, x, y, l, card_w);
         }
     }
     let col_h = decision_height(cards.len(), across, body_h);
-    for (j, l) in decisions(dash, look, dec_w, col_h).into_iter().enumerate() {
-        put(buf, area, across * card_w, top_y + j, l, dec_w);
+    let col = decisions(dash, look, dec_w, col_h);
+    let x = across * card_w;
+    hits.extend(
+        col.hits
+            .into_iter()
+            .map(|(y, x0, x1, hit)| (y + top_y, x0 + x, x1 + x, hit)),
+    );
+    for (j, l) in col.lines.into_iter().enumerate() {
+        put(buf, area, x, top_y + j, l, dec_w);
     }
+    hits
 }
 
-fn render_list(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer) {
+/// The cards below the entries that need a decision: one line each in the list, as
+/// many cells across as fit in the grid, two lines each on the phone. `room` lines,
+/// the focused card on screen.
+fn card_rows(dash: &Dash, look: &Look, w: usize, room: usize, phone: bool) -> Drawn {
+    let mut out = Drawn::default();
+    let cards = &dash.model().cards;
+    let focus = dash.focused().filter(|_| dash.side() == Side::Cards);
+    let now = dash.now();
+    if phone {
+        let fit_rows = room / 2;
+        let first = first_row(dash.focused().unwrap_or(0), fit_rows);
+        for (i, c) in cards.iter().enumerate().skip(first).take(fit_rows) {
+            for l in phone_row(c, focus == Some(i), now, look, w) {
+                let y = out.lines.len();
+                out.hits.push((y, 0, w, DashHit::Card(c.id.clone())));
+                out.push(l);
+            }
+        }
+        return out;
+    }
+    let across = if dash.view() == DashView::Grid {
+        grid_across(w)
+    } else {
+        1
+    };
+    let cell = w / across;
+    let first = first_row(dash.focused().unwrap_or(0) / across, room);
+    for (r, row) in cards.chunks(across).enumerate().skip(first).take(room) {
+        let mut line = Vec::new();
+        let y = out.lines.len();
+        for (j, c) in row.iter().enumerate() {
+            let i = r * across + j;
+            let x = j * cell;
+            out.hits.push((y, x, x + cell, DashHit::Card(c.id.clone())));
+            if across == 1 {
+                line.extend(list_row(c, focus == Some(i), now, look, w));
+            } else {
+                line.extend(grid_cell(c, focus == Some(i), now, look, cell));
+            }
+        }
+        out.push(line);
+    }
+    out
+}
+
+/// The body of the list, the grid and the phone: the entries that need a decision
+/// first (at most two thirds of `room` when there are cards), then the cards.
+fn stacked_body(dash: &Dash, look: &Look, w: usize, room: usize, phone: bool) -> Drawn {
+    let mut out = Drawn::default();
+    let cards = !dash.model().cards.is_empty();
+    if !dash.model().decisions.is_empty() {
+        let budget = if cards { room * 2 / 3 } else { room };
+        // A column of air on the right of the entries, which end in their age.
+        out.extend(
+            decision_lines(dash, look, w.saturating_sub(1), budget, phone, phone),
+            0,
+        );
+        if cards {
+            out.push(Vec::new());
+        }
+    }
+    let left = room.saturating_sub(out.lines.len());
+    out.extend(card_rows(dash, look, w, left, phone), 0);
+    out
+}
+
+/// The list and the grid in one frame (board SurfNarrow): the tabs, the summary,
+/// the entries that need a decision, then the cards.
+fn render_stacked(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer) -> Hits {
     let w = usize::from(area.width);
     let h = usize::from(area.height);
     if h < 2 {
-        return;
+        return Vec::new();
     }
     let edge = look.muted();
     let inner = w.saturating_sub(2);
@@ -715,28 +1305,25 @@ fn render_list(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer) {
         ),
         w,
     );
-    let mut body: Vec<Spans> = Vec::new();
+    let mut body = Drawn::default();
     let mut tabs = vec![Span::raw(" ")];
     tabs.extend(tab_bar(dash, look, " "));
+    body.hits.extend(tab_hits(dash, 1, 1, 0));
     body.push(tabs);
     let mut sum = vec![Span::raw(" ")];
     sum.extend(summary(dash, look, inner.saturating_sub(2)));
     body.push(sum);
     body.push(Vec::new());
     // Rows between the head and the footer, the frame's edges not counted.
-    let room = h.saturating_sub(2 + body.len() + 2);
+    let room = h.saturating_sub(2 + body.lines.len() + 2);
     if let Some(lines) = no_cards(dash, look, inner) {
-        body.extend(lines);
+        body.lines.extend(lines);
     } else {
-        let focus = dash.focused();
-        let first = first_row(focus.unwrap_or(0), room);
-        for (i, c) in dash.model().cards.iter().enumerate().skip(first).take(room) {
-            body.push(list_row(c, focus == Some(i), dash.now(), look, inner));
-        }
+        body.extend(stacked_body(dash, look, inner, room, false), 0);
     }
     let foot_y = h.saturating_sub(2);
     for y in 1..foot_y {
-        let line = body.get(y - 1).cloned().unwrap_or_default();
+        let line = body.lines.get(y - 1).cloned().unwrap_or_default();
         put(buf, area, 0, y, side(line, edge, w), w);
     }
     put(
@@ -744,8 +1331,144 @@ fn render_list(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer) {
         area,
         0,
         foot_y,
-        side(footer(dash, look, true, inner), edge, w),
+        side(footer(dash, look, inner), edge, w),
         w,
     );
     put(buf, area, 0, h - 1, bottom(edge, w), w);
+    body.hits
+        .into_iter()
+        .filter(|(y, ..)| *y + 1 < foot_y)
+        .map(|(y, x0, x1, hit)| (y + 1, x0 + 1, x1 + 1, hit))
+        .collect()
+}
+
+/// The phone's footer: tap first, the keys after.
+fn phone_footer(dash: &Dash, look: &Look, w: usize) -> Spans {
+    let mut left = vec![Span::raw(" "), badge(" NOR ", look.theme.accent)];
+    let mut hint = vec!["tap"];
+    if dash
+        .picked_entry()
+        .is_some_and(|d| dash.armed_on(d).is_some())
+    {
+        hint.push("tap again to send");
+    }
+    if !dash.pending().is_empty() {
+        hint = vec![];
+        for (keys, _) in dash.continuations() {
+            hint.push(if keys.last() == Some(&crate::keys::Key::Char('a')) {
+                "a needs you"
+            } else {
+                "t tab"
+            });
+        }
+        hint.dedup();
+        hint.push("other cancels");
+        left.push(Span::styled(
+            format!("  {} … {}", format_keys(dash.pending()), hint.join(" · ")),
+            look.accent(),
+        ));
+        return spread(left, Vec::new(), w);
+    }
+    hint.extend(["⏎ open", "]t [t tab"]);
+    if !dash.model().decisions.is_empty() {
+        hint.push("]a next");
+    }
+    left.push(Span::styled(
+        format!("  {}", hint.join(" · ")),
+        look.muted(),
+    ));
+    let right = dash
+        .status()
+        .map(|s| vec![Span::styled(printable(s), look.muted()), Span::raw(" ")])
+        .unwrap_or_default();
+    spread(left, right, w)
+}
+
+/// `--full`, the phone (boards SurfPhone, SurfPhoneMore): full screen in one frame,
+/// the tabs as `[Overview] Review Dispatch ›  1/5`, the summary, what needs you
+/// first with its choices as buttons to tap, then the cards as two-line rows.
+fn render_phone(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer) -> Hits {
+    let w = usize::from(area.width);
+    let h = usize::from(area.height);
+    if h < 4 {
+        return Vec::new();
+    }
+    let edge = look.muted();
+    let inner = w.saturating_sub(2);
+    put(
+        buf,
+        area,
+        0,
+        0,
+        top(
+            vec![Span::styled("tde", bold())],
+            vec![Span::styled("dash", look.muted())],
+            edge,
+            w,
+        ),
+        w,
+    );
+    let mut body = Drawn::default();
+    // The tabs from the one shown, as many as fit, then where it is of all of them.
+    let at = DashTab::ALL
+        .iter()
+        .position(|t| *t == dash.tab())
+        .unwrap_or(0);
+    let count = format!("{}/{}", at + 1, DashTab::ALL.len());
+    let mut tabs = vec![Span::raw(" ")];
+    let mut x = 1;
+    for (i, t) in DashTab::ALL.into_iter().enumerate().skip(at) {
+        let label = if i == at {
+            format!("[{}]", t.label())
+        } else {
+            t.label().to_owned()
+        };
+        if x + label.len() + 3 + count.len() + 2 > inner {
+            tabs.push(Span::styled("›", look.muted()));
+            break;
+        }
+        body.hits.push((0, x, x + label.len(), DashHit::Tab(t)));
+        x += label.len() + 1;
+        tabs.push(if i == at {
+            Span::styled(label, look.accent().add_modifier(Modifier::BOLD))
+        } else {
+            Span::styled(label, look.muted())
+        });
+        tabs.push(Span::raw(" "));
+    }
+    body.push(spread(
+        tabs,
+        vec![Span::styled(format!("{count} "), look.muted())],
+        inner,
+    ));
+    body.push(Vec::new());
+    let mut sum = vec![Span::raw(" ")];
+    sum.extend(summary(dash, look, inner.saturating_sub(2)));
+    body.push(sum);
+    body.push(Vec::new());
+    let room = h.saturating_sub(2 + body.lines.len() + 2);
+    if let Some(lines) = no_cards(dash, look, inner) {
+        body.lines.extend(lines);
+    } else {
+        body.extend(stacked_body(dash, look, inner, room, true), 0);
+    }
+    let foot_y = h.saturating_sub(2);
+    for y in 1..foot_y {
+        let line = body.lines.get(y - 1).cloned().unwrap_or_default();
+        put(buf, area, 0, y, side(line, edge, w), w);
+    }
+    put(
+        buf,
+        area,
+        0,
+        foot_y,
+        side(phone_footer(dash, look, inner), edge, w),
+        w,
+    );
+    put(buf, area, 0, h - 1, bottom(edge, w), w);
+    body.hits
+        .into_iter()
+        .filter(|(y, ..)| *y + 1 < foot_y)
+        .map(|(y, x0, x1, hit)| (y + 1, x0 + 1, x1 + 1, hit))
+        .collect()
 }

@@ -5626,6 +5626,65 @@ fn keys_export_puts_the_nav_toggle_next_to_the_portal() {
 }
 
 #[test]
+fn keys_export_binds_prefix_a_d_to_the_dashboard_and_reports_a_clash() {
+    let dir = scratch("dash-export");
+    let p = dir.join("config.yaml");
+    fs::write(&p, "").expect("write");
+    let export = |mux: &str| {
+        tde(&[
+            "--config",
+            p.to_str().expect("utf-8"),
+            "keys",
+            "export",
+            mux,
+        ])
+    };
+    let o = export("tmux");
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    // `a d` shares the nav's `a` table with `a n` and `a a`: one bind of `a`.
+    assert_eq!(out.matches("bind-key a switch-client").count(), 1, "{out}");
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("bind-key -T tde-nav d "))
+        .unwrap_or_else(|| panic!("no dash bind: {out}"));
+    assert!(
+        line.contains("display-popup -E") && line.contains("'tde dash'"),
+        "{line}"
+    );
+    assert!(line.contains("'tde dash --full'"), "{line}");
+    let o = export("rex");
+    assert!(
+        stdout(&o).contains(r#"rex.bind("ctrl+b>a>d", "tde_dash")"#),
+        "{}",
+        stdout(&o)
+    );
+    // A key another tde bind holds is refused, never bound over it.
+    for clash in ["\"a n\"", "\"a a\"", "\"C-s d\"", "a"] {
+        fs::write(&p, format!("keys:\n  dash: [{clash}]\n")).expect("write");
+        let o = export("tmux");
+        assert!(!o.status.success(), "{clash}: {}", stdout(&o));
+        assert!(stderr(&o).contains("keys.dash"), "{clash}: {}", stderr(&o));
+    }
+    // A user's own bind on the same sequence is a collision `keys --check` reports.
+    let rex = dir.join("keys.lua");
+    fs::write(&rex, "rex.bind(\"ctrl+b>a>d\", \"mine\")\n").expect("write");
+    fs::write(&p, "").expect("write");
+    let o = tde_with(
+        &p,
+        &["keys", "--check", "--rex", rex.to_str().expect("utf-8")],
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
+    assert!(
+        stdout(&o)
+            .lines()
+            .any(|l| l.contains("keys.dash") && l.contains("keys.lua:1")),
+        "{}",
+        stdout(&o)
+    );
+}
+
+#[test]
 fn keys_export_built_in_view_keys_give_way_to_the_config() {
     let dir = scratch("keys-export-yield");
     let p = dir.join("config.yaml");
@@ -7721,7 +7780,7 @@ fn dash_fake_draws_cards_and_answers_its_keys() {
     );
     t.tmux(&["send-keys", "-t", "%0", "l"]);
     t.wait_for("%0", "│▌story · in-progress · size S");
-    t.tmux(&["send-keys", "-t", "%0", "]"]);
+    t.tmux(&["send-keys", "-t", "%0", "]", "t"]);
     t.wait_for("%0", "Review is not built yet");
     t.tmux(&["send-keys", "-t", "%0", "q"]);
     t.wait_for("%0", "CLOSED");
@@ -7737,6 +7796,54 @@ fn dash_fake_draws_cards_and_answers_its_keys() {
         "{screen}"
     );
     assert!(!screen.contains("NEEDS A DECISION"), "{screen}");
+    t.tmux(&["send-keys", "-t", "%0", "q"]);
+    t.wait_for("%0", "CLOSED");
+}
+
+/// The decision column in a private tmux: Tab focuses it, the approver's choices
+/// are read off its (sample) pane, `1` answers it after the fresh read, `]a` walks
+/// the entries, `v` switches the view. `--full` at 50 columns puts what needs you
+/// first.
+#[cfg(unix)]
+#[test]
+fn dash_fake_answers_from_the_decision_column() {
+    let dir = scratch("dash-answer");
+    let Some(t) = PrivateTmux::start_sized("dasha", &dash_cmd(&dir, "--fake"), 180) else {
+        return;
+    };
+    t.wait_for("%0", "NEEDS A DECISION");
+    t.tmux(&["send-keys", "-t", "%0", "Tab"]);
+    // Focused, with its choices read: the footer offers the digits.
+    let screen = t.wait_for("%0", "1-3 answer");
+    assert!(screen.contains("Allow Bash: rm -rf dist/"), "{screen}");
+    assert!(screen.contains("1 Yes"), "{screen}");
+    t.tmux(&["send-keys", "-t", "%0", "1"]);
+    t.wait_for("%0", "sent claude in api-refactor: yes");
+    // `]a` goes on to the next entry; `]` alone waits, `]t` switches the tab.
+    t.tmux(&["send-keys", "-t", "%0", "]", "a"]);
+    t.wait_for("%0", "▌  Which ADR number for this?");
+    t.tmux(&["send-keys", "-t", "%0", "v"]);
+    t.wait_for("%0", "╭─ tde · dashboard ─");
+    t.tmux(&["send-keys", "-t", "%0", "]"]);
+    t.wait_for("%0", "] …");
+    t.tmux(&["send-keys", "-t", "%0", "t"]);
+    t.wait_for("%0", "Review is not built yet");
+    t.tmux(&["send-keys", "-t", "%0", "q"]);
+    t.wait_for("%0", "CLOSED");
+    drop(t);
+
+    let Some(t) = PrivateTmux::start_sized("dashp", &dash_cmd(&dir, "--fake --full"), 50) else {
+        return;
+    };
+    let screen = t.wait_for("%0", "tap");
+    let at = |n: &str| {
+        screen
+            .lines()
+            .position(|l| l.contains(n))
+            .unwrap_or_else(|| panic!("no {n}:\n{screen}"))
+    };
+    assert!(at("NEEDS YOU") < at("api v2 routes"), "{screen}");
+    assert!(screen.lines().all(|l| l.chars().count() <= 50), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "q"]);
     t.wait_for("%0", "CLOSED");
 }

@@ -10,17 +10,20 @@ tde dash --tab review            # open on a tab
 tde dash --lens host-project     # cards from another lens
 tde dash --fake                  # the built-in sample data
 tde dash --profile work          # only the work profile's items
+tde dash --full                  # the phone layout: two-line rows to tap
 ```
 
-It runs full screen. `--full` is accepted for the phone layout, which a later lane
-of the story adds; today it draws the same as without it. `--colors` and
-`--profile` work as they do for `tde nav`.
+It runs full screen. `prefix a d` opens it in a popup (see
+[The `prefix a d` key](#the-prefix-a-d-key)). `--colors` and `--profile` work as they
+do for `tde nav`.
 
 ![the dashboard at 180 columns](screenshots/dash-180.png)
+![answering from the decision column](screenshots/dash-answer-180.png)
 
 ## Tabs
 
-`[Overview]`, Review, Dispatch, Cleanup and Metrics, switched with `]` and `[`.
+`[Overview]`, Review, Dispatch, Cleanup and Metrics, switched with `]t` and `[t` (or
+`gt` and `gT`).
 `--tab` opens on one (any case). Only Overview is built: each other tab says which
 story adds it (Review and Cleanup: tde-dashboard-review-cleanup, Dispatch:
 tde-dashboard-dispatch, Metrics: tde-dashboard-metrics).
@@ -101,25 +104,138 @@ graph knows (its name and the system that owns it) and no `next:` or progress.
 | 120 to 179 | 2 cards across, the same column |
 | below 120 | a list, one line per card, in one frame (board SurfNarrow) |
 
-The "needs a decision" column's frame, title and section counts (needs you, errors,
-review) are drawn now; the items in it, with inline answers, come in the story's
-second lane. Its counts are agents waiting on you and anything in error, over the
-whole snapshot, not only the cards.
+The views below 120 columns and `v` are under [Views](#views).
 
 ![two across at 120 columns](screenshots/dash-120.png)
 ![the list at 80 columns](screenshots/dash-80.png)
+
+## The "needs a decision" column
+
+Beside the cards, as tall as the card grid, is what needs a decision, in sections:
+
+```text
+╭─ NEEDS A DECISION ────────────────────────╮
+│  ? NEEDS YOU                            3 │
+│ ▌? λ claude host-b · api-ref… approval 2m │   who, where, the kind of ask, how long
+│ ▌  Allow Bash: rm -rf dist/               │   what it asks
+│ ▌   1 Yes   2 Always (2×)   3 No          │   its answers, as digits
+│  ? λ claude · web              clarify 6m │
+│    Which ADR number for this?             │
+│     ⏎ answer in the pane                  │
+│  +1 more                                  │
+│                                           │
+│  ✗ ERRORS                               1 │
+│  ✗ api: iOS build            work item 3m │
+│    in error                               │
+╰───────────────────────────────────────────╯
+```
+
+- **Needs you** has one entry per agent waiting on you: the agent mark (from the icon
+  set), the program, its host when it is not this one, its session, the kind of ask
+  (approval, clarify, input, sudo or auth) and its age. Under it, what it asks, cut
+  to the column's width (by display width: a wide character or an NBSP is never cut
+  in half). Then its choices as digits, read off the agent's own prompt, the nav's
+  card's way. A sudo or auth entry never shows a field or a digit: it says "answer in
+  the pane", and `⏎` takes you there. A question with no numbered menu says the same.
+- **Errors** are the agents in error and the work items whose own state is an error,
+  each with its message.
+- **Review** has no source yet, so the column has no Review section rather than a
+  made-up `0` (story tde-dashboard-review-cleanup adds it, with the Review tab).
+
+When the entries do not fit, a section ends in `+N more`: an entry is never drawn cut
+off. The focused entry is always among those shown, and room is kept for the errors'
+heading. The section counts are the summary's need you and error, on the same screen.
+With nothing to decide, the column says so.
+
+## Answering
+
+Focus an entry (`Tab`, `l` from the row's last card, or `]a`) and press a digit. It
+answers the way the nav's card does, with the same rules (story tde-blocked-card):
+
+- A plain yes or no is sent on one press. A choice that lasts ("always", "don't ask
+  again", "for this session") takes the same digit twice: the first press arms it
+  (`2 Always · press again`), and only a second press, after a short quiet and within
+  ten seconds, sends it. A held key never confirms. Esc cancels.
+- Right before sending, tde reads the agent's state again, past every cache. Nothing
+  is sent unless it is still blocked on the same message, asked at the same time. An
+  agent that stopped being blocked, or asks something else now, is skipped and named
+  on the status line (`nothing sent · claude in api-refactor is no longer blocked`).
+- A digit right after a send is not an answer (a paste or a burst), and a paste is
+  never read as keys.
+- Digits work where the multiplexer types a key (tmux, Rex). Elsewhere the entry says
+  to answer in the pane.
+
+`⏎` on an entry jumps to the agent's pane, the nav's open.
 
 ## Keys
 
 | Key | What |
 | --- | --- |
-| `h` `j` `k` `l`, arrows | move between cards (`j` `k` a row; in the list, a line) |
-| `⏎` | open the card: jump to its most urgent agent's pane, else its session (the nav's jump) |
-| `]` `[` | next and previous tab |
-| `q`, Esc | quit |
+| `h` `j` `k` `l`, arrows | move between cards (`j` `k` a row; in the list, a line) and the entries |
+| `Tab`, `Shift-Tab` | move focus between the cards and the decision column |
+| `1`-`9` | answer the focused entry |
+| `⏎` | open the card (its most urgent agent's pane, else its session), or jump to the entry's pane |
+| `]a` `[a` | the next or previous entry that needs a decision, wrapping round |
+| `]t` `[t`, `gt` `gT` | next and previous tab |
+| `v` | cards, list, grid (below 120 columns, list and grid) |
+| Esc | cancel an armed choice, else quit |
+| `q` | quit |
 
-The focused card has a `▌` down its left edge as well as an accent frame, so focus
-never rests on color alone. The footer lists only these keys.
+`l` from the last card of a row goes into the column and `h` comes back to the card
+it left. In the list and the grid the entries are above the cards: `k` from the top
+row goes up into them, `j` from the last one comes down.
+
+`]`, `[` and `g` are only prefixes, strict vim, through the shared keymap (the way
+`gg` works): alone they do nothing, and nothing waits on a clock. `]t` `[t` `gt` `gT`
+switch the tab, `]a` `[a` step through the entries (from another tab, back to the
+Overview). A prefix followed by a key it does not bind is dropped: no tab change, and
+that key does nothing. While one waits, the footer shows it and what can follow
+(`] …  ]t next tab  ]a next needs you`).
+
+The focused card or entry has a `▌` down its left edge as well as an accent frame or
+bold name, so focus never rests on color alone. The footer lists only the keys that
+apply: the digits only on an entry with choices, `Tab` and `]a` only when there is
+something in the column.
+
+## Views
+
+`v` cycles the Overview's views:
+
+| View | What |
+| --- | --- |
+| Cards | the cards with their full anatomy, the decision column on the right (120 columns and up) |
+| List | one line per card, the entries that need a decision first, in one frame (board SurfNarrow) |
+| Grid | one-line cards, as many across as fit (each at least 36 columns), the entries first |
+
+A grid cell is the card's state, its title, its lead agent (and `+N` more), and the
+time since it changed. The width rule still decides what fits: below 120 columns
+cards are the list, so `v` switches between the list and the grid only.
+
+![the grid at 180 columns](screenshots/dash-grid-180.png)
+![the list at 120 columns](screenshots/dash-list-120.png)
+
+## The phone (`--full`)
+
+`tde dash --full` is the phone layout (boards SurfPhone, SurfPhoneMore), after the
+nav's `--full` (decision 37): full screen in one frame, the tabs as
+`[Overview] Review Dispatch ›  1/5`, the summary, what needs you first with its choices
+as buttons to tap, then the errors, then the cards as two-line rows (name and state;
+who is on it and the next step). A tap works like the keys: on a card or an entry it
+focuses it, a second tap opens it; on a choice it presses its digit, and a tap always
+takes two presses to send, whatever the choice. A tap on a tab shows it. At 50
+columns nothing overflows. `--full` always takes the mouse; otherwise the dashboard
+does when `mouse:` is on.
+
+![the phone at 50 columns](screenshots/dash-phone-50.png)
+
+## The `prefix a d` key
+
+`tde keys export` binds `prefix a d` (`keys.dash`) to open the dashboard: in tmux a
+`display-popup -E` the size the portal's float gets (80% x 70%, and `tde dash --full`
+over the whole window below 60 columns), in Rex the action `tde_dash`. It shares the
+`a` key table with `prefix a a` (attention) and `prefix a n` (the nav). A clash with
+another tde key is refused, and `tde keys --check` reports a bind of yours on the same
+keys ([configuration](config.md#the-dashboard-key)). tde never writes your bind files.
 
 ## The lens
 

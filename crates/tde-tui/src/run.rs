@@ -757,6 +757,87 @@ const NAV_FOCUS: Duration = Duration::from_millis(500);
 /// How long a snapshot or focus read may take before the nav says it is slow.
 const NAV_DEADLINE: Duration = Duration::from_secs(5);
 
+/// One preview state per pane, read on workers: a state keeps only the live screen
+/// it was last asked for, and a surface reads several at once. The nav and the
+/// dashboard read blocked agents' choices through it.
+pub struct Screens {
+    map: std::collections::HashMap<ItemId, crate::preview::PreviewState>,
+    make: Box<dyn Fn() -> crate::preview::PreviewState>,
+}
+
+impl std::fmt::Debug for Screens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Screens")
+            .field("panes", &self.map.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Screens {
+    /// Screens read through the preview states `make` makes, one per pane.
+    pub fn new(make: impl Fn() -> crate::preview::PreviewState + 'static) -> Self {
+        Self {
+            map: std::collections::HashMap::new(),
+            make: Box::new(make),
+        }
+    }
+
+    /// Keep only the panes in `wanted`, and take in what their reads answered.
+    pub fn keep(&mut self, wanted: &std::collections::HashSet<ItemId>) {
+        self.map.retain(|p, _| wanted.contains(p));
+        for st in self.map.values_mut() {
+            st.tick();
+        }
+    }
+
+    /// A new snapshot: every screen is read again.
+    pub fn invalidate_all(&mut self) {
+        for st in self.map.values_mut() {
+            st.invalidate();
+        }
+    }
+
+    /// `pane` changed (an answer went to it): read it again.
+    pub fn invalidate(&mut self, pane: &ItemId) {
+        if let Some(st) = self.map.get_mut(pane) {
+            st.invalidate();
+        }
+    }
+
+    /// Whether a read is out.
+    pub fn busy(&self) -> bool {
+        self.map.values().any(crate::preview::PreviewState::busy)
+    }
+
+    /// The screen of `pane` as plain lines: `None` while it is read, `Some(None)`
+    /// when it could not be.
+    /// With `fresh`, a stale screen (read before the last snapshot) counts as not
+    /// read yet: choices must come from a read of the question asked now.
+    pub fn lines(&mut self, pane: &ItemId, fresh: bool) -> Option<Option<Vec<String>>> {
+        use crate::preview::{Preview, Shown, Want};
+        let make = &self.make;
+        let st = self.map.entry(pane.clone()).or_insert_with(make);
+        let want = Want::Screen(pane.clone());
+        // Fresh: a screen from before the last snapshot or answer is not read yet.
+        let got = if fresh {
+            st.get_fresh(&want)
+        } else {
+            st.get(&want)
+        };
+        match got {
+            // The read since the last change failed: not read, and unknown.
+            Some(Preview::Stale(_)) if fresh => Some(None),
+            Some(Preview::Ready(Shown::Lines(l)) | Preview::Stale(Shown::Lines(l))) => Some(Some(
+                l.iter()
+                    .map(|spans| spans.iter().map(|s| s.content.as_ref()).collect())
+                    .collect(),
+            )),
+            Some(Preview::Ready(_) | Preview::Stale(_) | Preview::TimedOut) => Some(None),
+            Some(Preview::Loading) | None => None,
+        }
+    }
+}
+
 /// The nav and its workers: snapshots, focus and pane screens are all read on
 /// worker threads with a deadline ([`crate::worker::Fetch`], [`PreviewState`]), so a
 /// key is answered at once whatever a host or multiplexer is doing.
@@ -764,8 +845,7 @@ pub struct NavDriver {
     nav: crate::nav::Nav,
     snap: crate::worker::Fetch<Result<crate::nav::NavData, String>>,
     focus: crate::worker::Fetch<Result<Option<ItemId>, String>>,
-    screens: std::collections::HashMap<ItemId, crate::preview::PreviewState>,
-    make_screens: Box<dyn Fn() -> crate::preview::PreviewState>,
+    screens: Screens,
     source: std::sync::Arc<dyn crate::nav::NavSource>,
     snapped: Option<Instant>,
     focused: Option<Instant>,
@@ -815,8 +895,7 @@ impl NavDriver {
             nav,
             snap,
             focus,
-            screens: std::collections::HashMap::new(),
-            make_screens: Box::new(screens),
+            screens: Screens::new(screens),
             source,
             snapped: None,
             focused: None,
@@ -854,9 +933,7 @@ impl NavDriver {
                 Ok(d) => {
                     self.problem = d.problem.clone();
                     self.nav.set_data(d);
-                    for st in self.screens.values_mut() {
-                        st.invalidate();
-                    }
+                    self.screens.invalidate_all();
                 }
                 Err(e) => self.problem = Some(e),
             }
@@ -890,12 +967,9 @@ impl NavDriver {
             .chain(&choices)
             .map(|(_, p)| p.clone())
             .collect();
-        self.screens.retain(|p, _| wanted.contains(p));
-        for st in self.screens.values_mut() {
-            st.tick();
-        }
+        self.screens.keep(&wanted);
         for (agent, pane) in last {
-            if let Some(text) = self.screen(&pane, false) {
+            if let Some(text) = self.screens.lines(&pane, false) {
                 let lines = text
                     .map(|t| crate::nav::last_lines(&t, 3))
                     .unwrap_or_default();
@@ -903,7 +977,7 @@ impl NavDriver {
             }
         }
         for (agent, pane) in choices {
-            match self.screen(&pane, true) {
+            match self.screens.lines(&pane, true) {
                 Some(Some(t)) => self.nav.set_choices(&agent, crate::nav::parse_choices(&t)),
                 // Failed or timed out: unknown, never "no menu".
                 Some(None) => self.nav.set_unread(&agent),
@@ -912,44 +986,9 @@ impl NavDriver {
         }
     }
 
-    /// The screen of `pane` as plain lines: `None` while it is read, `Some(None)`
-    /// when it could not be.
-    /// With `fresh`, a stale screen (read before the last snapshot) counts as not
-    /// read yet: choices must come from a read of the question asked now.
-    fn screen(&mut self, pane: &ItemId, fresh: bool) -> Option<Option<Vec<String>>> {
-        use crate::preview::{Preview, Shown, Want};
-        let make = &self.make_screens;
-        let st = self.screens.entry(pane.clone()).or_insert_with(make);
-        let want = Want::Screen(pane.clone());
-        // Fresh: a screen from before the last snapshot or answer is not read yet.
-        let got = if fresh {
-            st.get_fresh(&want)
-        } else {
-            st.get(&want)
-        };
-        match got {
-            // The read since the last change failed: not read, and unknown.
-            Some(Preview::Stale(_)) if fresh => Some(None),
-            Some(Preview::Ready(Shown::Lines(l)) | Preview::Stale(Shown::Lines(l))) => Some(Some(
-                l.iter()
-                    .map(|spans| spans.iter().map(|s| s.content.as_ref()).collect())
-                    .collect(),
-            )),
-            Some(Preview::Ready(_) | Preview::Stale(_) | Preview::TimedOut) => Some(None),
-            Some(Preview::Loading) | None => None,
-        }
-    }
-
     /// How long the loop may wait for an event: soon while a read is out.
     pub fn wait(&self) -> Duration {
-        if self.pending.is_some()
-            || self.snap.busy()
-            || self.focus.busy()
-            || self
-                .screens
-                .values()
-                .any(crate::preview::PreviewState::busy)
-        {
+        if self.pending.is_some() || self.snap.busy() || self.focus.busy() || self.screens.busy() {
             Duration::from_millis(60)
         } else {
             Duration::from_millis(250)
@@ -984,11 +1023,9 @@ impl NavDriver {
         };
         if result.is_ok() {
             self.nav.sent(&guard.agent);
-            if let crate::nav::NavRequest::Send { target, .. } = &req
-                && let Some(st) = self.screens.get_mut(&target.id)
-            {
+            if let crate::nav::NavRequest::Send { target, .. } = &req {
                 // The choices come from a screen read after this answer.
-                st.invalidate();
+                self.screens.invalidate(&target.id);
             }
         }
         self.focused = None;
@@ -1196,67 +1233,231 @@ pub struct DashFeed {
 /// How often the dashboard reads a new snapshot.
 const DASH_RELOAD: Duration = Duration::from_secs(5);
 
-/// Run the dashboard full screen until it closes. `⏎` on a card switches the client
-/// through `mux`, the nav's jump path.
+/// The dashboard and its workers: snapshots and the screens of agents waiting on
+/// a numbered answer are read on workers, and a choice goes out only after its
+/// agent's fresh read ([`crate::card::Recheck`]), the nav's way.
+pub struct DashDriver {
+    dash: crate::dash::Dash,
+    feed: DashFeed,
+    snap: crate::worker::Fetch<Result<crate::nav::NavData, String>>,
+    snapped: Option<Instant>,
+    screens: Screens,
+    /// A choice waiting for its fresh read.
+    pending: Option<crate::card::Recheck<crate::dash::DashSend>>,
+    /// How long that read may take.
+    recheck: Duration,
+}
+
+impl std::fmt::Debug for DashDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DashDriver")
+            .field("snap", &self.snap)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DashDriver {
+    /// A driver for `dash`, reading from `feed`, and pane screens through the
+    /// preview states `screens` makes (one per pane).
+    pub fn new(
+        dash: crate::dash::Dash,
+        feed: DashFeed,
+        screens: impl Fn() -> crate::preview::PreviewState + 'static,
+    ) -> Self {
+        let src = std::sync::Arc::clone(&feed.source);
+        let snap = crate::worker::Fetch::new(move || src.snapshot(), NAV_DEADLINE);
+        Self {
+            dash,
+            feed,
+            snap,
+            snapped: None,
+            screens: Screens::new(screens),
+            pending: None,
+            recheck: crate::card::RECHECK,
+        }
+    }
+
+    /// Give up on a fresh read after `deadline` instead of [`crate::card::RECHECK`],
+    /// for tests.
+    #[must_use]
+    pub const fn with_recheck(mut self, deadline: Duration) -> Self {
+        self.recheck = deadline;
+        self
+    }
+
+    /// The dashboard.
+    pub const fn dash(&self) -> &crate::dash::Dash {
+        &self.dash
+    }
+
+    /// The dashboard, to draw it or give it a key.
+    pub const fn dash_mut(&mut self) -> &mut crate::dash::Dash {
+        &mut self.dash
+    }
+
+    /// Take in what the workers answered and start the reads that are due. Never
+    /// waits on a read.
+    pub fn pump(&mut self) {
+        let now = self.feed.source.now();
+        self.dash.set_now(now);
+        if let Some(r) = self.snap.poll() {
+            match r {
+                Ok(d) => {
+                    let work = (self.feed.work)(&d.graph);
+                    self.dash.set_data(&d, work.as_ref(), self.feed.quota, now);
+                    self.screens.invalidate_all();
+                    if let Some(p) = d.problem {
+                        self.dash.set_status(Some(p));
+                    }
+                }
+                Err(e) => self.dash.set_status(Some(e)),
+            }
+        }
+        if self.snapped.is_none_or(|t| t.elapsed() >= DASH_RELOAD) && self.snap.start() {
+            self.snapped = Some(Instant::now());
+        }
+        let choices = self.dash.wants_choices();
+        let wanted = choices.iter().map(|(_, p)| p.clone()).collect();
+        self.screens.keep(&wanted);
+        for (agent, pane) in choices {
+            match self.screens.lines(&pane, true) {
+                Some(Some(t)) => self
+                    .dash
+                    .set_choices(&agent, crate::card::parse_choices(&t)),
+                // Failed or timed out: unknown, never "no menu".
+                Some(None) => self.dash.set_unread(&agent),
+                None => {}
+            }
+        }
+    }
+
+    /// How long the loop may wait for an event: soon while a read is out.
+    pub fn wait(&self) -> Duration {
+        if self.pending.is_some() || self.snap.busy() || self.screens.busy() {
+            Duration::from_millis(60)
+        } else {
+            TICK
+        }
+    }
+
+    /// Whether a choice is waiting for its fresh read before it is sent.
+    pub const fn checking(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Carry out what a key or a tap came to. `true` to close.
+    pub fn run(&mut self, outcome: crate::dash::DashOutcome, mux: &mut dyn MuxActions) -> bool {
+        use crate::dash::DashOutcome;
+        match outcome {
+            DashOutcome::Continue => {}
+            DashOutcome::Quit => return true,
+            DashOutcome::Open(t) => {
+                let r = mux.switch(&t).map_err(|e| format!("open {}: {e}", t.name));
+                self.dash.opened(&t, r);
+            }
+            DashOutcome::Send(send) => {
+                if self.pending.is_some() {
+                    self.dash.checked(
+                        &send,
+                        Err("still checking the last answer: nothing sent".to_owned()),
+                    );
+                    return false;
+                }
+                let source = std::sync::Arc::clone(&self.feed.source);
+                let read: crate::card::BlockedOn =
+                    std::sync::Arc::new(move |a| source.blocked_on(a));
+                self.dash
+                    .set_status(Some(format!("checking {}…", send.what)));
+                self.pending = Some(crate::card::Recheck::with_deadline(
+                    &read,
+                    send.guard.clone(),
+                    send,
+                    self.recheck,
+                ));
+            }
+        }
+        false
+    }
+
+    /// Send a choice whose fresh read has come back, if the agent still asks the
+    /// same thing, or say why not, naming it. Past its deadline with no answer,
+    /// nothing is sent. Never waits.
+    pub fn settle(&mut self, mux: &mut dyn MuxActions) {
+        let Some(p) = self.pending.take() else {
+            return;
+        };
+        let (send, _, verdict) = match p.poll() {
+            Ok(done) => done,
+            Err(p) => {
+                self.pending = Some(p);
+                return;
+            }
+        };
+        let result = match verdict.refusal(&send.target.name) {
+            Some(why) => Err(why),
+            None => mux
+                .type_keys(&send.target, &send.key.to_string())
+                .map_err(|e| format!("send to {}: {e}", send.target.name)),
+        };
+        if result.is_ok() {
+            // The choices come from a screen read after this answer.
+            self.screens.invalidate(&send.target.id);
+        }
+        self.dash.checked(&send, result);
+    }
+}
+
+/// Run the dashboard full screen until it closes. `⏎` switches the client through
+/// `mux`, the nav's jump path, and a digit answers the focused entry through it.
+/// With `mouse`, a click or a tap works like the keys.
 pub fn run_dash(
-    mut dash: crate::dash::Dash,
-    feed: &DashFeed,
+    mut driver: DashDriver,
     look: &Look,
     mux: &mut dyn MuxActions,
+    mouse: bool,
 ) -> io::Result<()> {
-    use crate::dash::DashOutcome;
     let restore = Restore {
         out: io::stdout(),
-        mouse: false,
+        mouse,
         stop: true,
         done: false,
     };
-    let mut terminal = start(false)?;
-    let src = std::sync::Arc::clone(&feed.source);
-    let mut snap = crate::worker::Fetch::new(move || src.snapshot(), NAV_DEADLINE);
-    let mut snapped: Option<Instant> = None;
+    // Digits answer an entry only where the multiplexer types a key with no Enter.
+    driver.dash_mut().set_reach(crate::card::Reach {
+        keys: mux.types_keys(),
+        reply: false,
+    });
+    let mut terminal = start(mouse)?;
+    // A paste arrives as one event, never as keys: a pasted digit must not answer.
+    execute!(io::stdout(), EnableBracketedPaste)?;
     let result = (|| -> io::Result<()> {
         loop {
-            let now = feed.source.now();
-            dash.set_now(now);
-            if let Some(r) = snap.poll() {
-                match r {
-                    Ok(d) => {
-                        let work = (feed.work)(&d.graph);
-                        dash.set_data(&d, work.as_ref(), feed.quota, now);
-                        if let Some(p) = d.problem {
-                            dash.set_status(Some(p));
-                        }
-                    }
-                    Err(e) => dash.set_status(Some(e)),
-                }
-            }
-            if snapped.is_none_or(|t| t.elapsed() >= DASH_RELOAD) && snap.start() {
-                snapped = Some(Instant::now());
-            }
+            driver.pump();
+            driver.settle(mux);
             terminal.draw(|f| {
                 let area = f.area();
-                crate::dash_view::render_dash(&mut dash, look, area, f.buffer_mut());
+                crate::dash_view::render_dash(driver.dash_mut(), look, area, f.buffer_mut());
             })?;
-            let wait = if snap.busy() {
-                Duration::from_millis(60)
-            } else {
-                TICK
-            };
-            if !event::poll(wait)? {
+            if !event::poll(driver.wait())? {
                 continue;
             }
-            if let Event::Key(k) = event::read()?
-                && k.kind == KeyEventKind::Press
-            {
-                match dash.key(decode(k)) {
-                    DashOutcome::Continue => {}
-                    DashOutcome::Quit => return Ok(()),
-                    DashOutcome::Open(t) => {
-                        let r = mux.switch(&t).map_err(|e| format!("open {}: {e}", t.name));
-                        dash.opened(&t, r);
-                    }
+            let outcome = match event::read()? {
+                Event::Key(k) if k.kind == KeyEventKind::Press => driver.dash_mut().key(decode(k)),
+                Event::Paste(_) => {
+                    driver
+                        .dash_mut()
+                        .set_status(Some("paste ignored: nothing here takes text".to_owned()));
+                    crate::dash::DashOutcome::Continue
                 }
+                Event::Mouse(m)
+                    if mouse && matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) =>
+                {
+                    driver.dash_mut().click(m.column, m.row)
+                }
+                _ => crate::dash::DashOutcome::Continue,
+            };
+            if driver.run(outcome, mux) {
+                return Ok(());
             }
         }
     })();
@@ -1916,6 +2117,92 @@ mod tests {
         d.run(&req, &mut mux);
         settled(&mut d, &mut mux);
         assert!(mux.calls.is_empty());
+    }
+
+    /// A dashboard driver over the sample, its approver's choices read, the column
+    /// focused, reading the agent again through `fresh`.
+    fn dash_driver(fresh: Option<crate::card::Blocked>) -> DashDriver {
+        use tde_adapters::Adapter as _;
+        let items = tde_adapters::Fake::sample().snapshot().expect("snapshot");
+        let data = crate::nav::NavData {
+            graph: tde_core::Graph::build(items).expect("graph"),
+            ..crate::nav::NavData::default()
+        };
+        let feed = DashFeed {
+            source: std::sync::Arc::new(Fresh(fresh)),
+            work: Box::new(|_: &tde_core::Graph| {
+                Box::new(tde_core::NoWork) as Box<dyn tde_core::WorkItemSource>
+            }),
+            quota: None,
+        };
+        let mut dash = crate::dash::Dash::new(tde_core::Lenses::default(), "work-item", 0);
+        dash.set_data(&data, &tde_core::NoWork, None, 0);
+        let agent = ItemId::new("agent:host-b:1");
+        dash.set_choices(
+            &agent,
+            crate::card::parse_choices(&["1. Yes".to_owned(), "2. No".to_owned()]),
+        );
+        dash.key(crate::keys::Key::Tab);
+        DashDriver::new(dash, feed, crate::preview::PreviewState::default)
+    }
+
+    /// Take in a dashboard choice's fresh read.
+    fn dash_settled(d: &mut DashDriver, mux: &mut RecordingMux) {
+        let t = Instant::now();
+        while d.checking() {
+            d.settle(mux);
+            assert!(t.elapsed() < Duration::from_secs(5), "never settled");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_dashboard_answer_goes_out_only_while_the_agent_still_asks_it() {
+        let asked = crate::card::Blocked {
+            message: Some("approval: Bash: rm -rf dist/".into()),
+            since: Some(tde_adapters::fake::FAKE_NOW - 120),
+        };
+        let d = dash_driver(Some(asked.clone()));
+        let since = d.dash().picked_entry().and_then(|e| e.changed_at);
+        let asked = crate::card::Blocked { since, ..asked };
+        let mut d = dash_driver(Some(asked));
+        let mut mux = RecordingMux::sample();
+        let out = d.dash_mut().key(crate::keys::Key::Char('1'));
+        assert!(matches!(out, crate::dash::DashOutcome::Send(_)), "{out:?}");
+        d.run(out, &mut mux);
+        // Nothing is typed until the fresh read answers.
+        assert!(mux.calls.is_empty() && d.checking());
+        dash_settled(&mut d, &mut mux);
+        assert_eq!(mux.calls, ["type claude in api-refactor 1"]);
+        assert_eq!(d.dash().status(), Some("sent claude in api-refactor: yes"));
+        // It stopped being blocked before the send: skipped, named, never sent to.
+        let mut d = dash_driver(None);
+        let mut mux = RecordingMux::sample();
+        let out = d.dash_mut().key(crate::keys::Key::Char('1'));
+        d.run(out, &mut mux);
+        dash_settled(&mut d, &mut mux);
+        assert!(mux.calls.is_empty(), "{:?}", mux.calls);
+        assert_eq!(
+            d.dash().status(),
+            Some("nothing sent · claude in api-refactor is no longer blocked")
+        );
+        // Asking something else now: the same.
+        let mut d = dash_driver(Some(crate::card::Blocked {
+            message: Some("approval: Bash: ls".into()),
+            since: Some(1),
+        }));
+        let mut mux = RecordingMux::sample();
+        let out = d.dash_mut().key(crate::keys::Key::Char('1'));
+        d.run(out, &mut mux);
+        dash_settled(&mut d, &mut mux);
+        assert!(mux.calls.is_empty());
+        assert!(
+            d.dash()
+                .status()
+                .is_some_and(|s| s.contains("claude in api-refactor is asking something else")),
+            "{:?}",
+            d.dash().status()
+        );
     }
 
     /// A source whose fresh read never answers.
