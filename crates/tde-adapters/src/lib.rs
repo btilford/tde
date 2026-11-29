@@ -123,7 +123,7 @@ pub enum AdapterError {
     /// The multiplexer needs a client to do this and none is connected, and it has
     /// no way to attach one from a terminal: Rex switches its app, and with no app
     /// open there is nothing to switch. `command` does it once one is.
-    #[error("{adapter}: {why}; once it is, run: {command}")]
+    #[error("{adapter}: {why}; open it, then run: {command}")]
     NoClient {
         /// The adapter.
         adapter: String,

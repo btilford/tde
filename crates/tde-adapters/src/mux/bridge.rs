@@ -618,7 +618,7 @@ fn error(e: AdapterError) -> MuxError {
 
 #[cfg(test)]
 mod tests {
-    use tde_core::{Detail, HostId, Profile};
+    use tde_core::{Attach, Detail, HostId, Profile};
 
     use super::*;
     use crate::mux::{Env, Tmux};
@@ -810,7 +810,8 @@ mod tests {
         let r = FixtureRunner::new()
             .with(&new("w1", "/path/to/api"), CommandOutput::ok("w1\n"))
             .with(&key(&["switch-client", "-t", "=w1"]), ok())
-            .with(&new("w2", "/path/to/here"), CommandOutput::ok("w2\n"));
+            .with(&new("w2", "/path/to/here"), CommandOutput::ok("w2\n"))
+            .with(&key(&["has-session", "-t", "=w2"]), ok());
         let mut b = bridge(r.clone(), inside());
         assert_eq!(
             b.new_session(
@@ -820,12 +821,15 @@ mod tests {
             .expect("new"),
             Switched::Done
         );
-        // Outside a tmux client the session is made but cannot be shown: say so.
+        // Outside a tmux client the session is made, and the answer is how to
+        // attach the terminal to it.
         let mut outside = bridge(r, Env::default());
-        let err = outside
-            .new_session(&t("session:host-a:tmux/api", "api", None), "w2")
-            .expect_err("no client");
-        assert!(err.to_string().starts_with("created w2, but"), "{err}");
+        assert_eq!(
+            outside
+                .new_session(&t("session:host-a:tmux/api", "api", None), "w2")
+                .expect("new"),
+            Switched::Attach(Attach::new(["tmux", "attach-session", "-t", "=w2"]))
+        );
     }
 
     fn startups(list: &[(&str, &str, &str)]) -> Startups {

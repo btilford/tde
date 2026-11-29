@@ -218,7 +218,7 @@ impl<R: Runner> Rex<R> {
                 argv.extend(["do".to_owned(), "session.select".to_owned(), arg]);
                 Err(AdapterError::NoClient {
                     adapter: MuxKind::Rex.name().to_owned(),
-                    why: "no Rex app is connected to switch".to_owned(),
+                    why: "no Rex app is connected".to_owned(),
                     command: tde_core::shell_line(&argv),
                 })
             }

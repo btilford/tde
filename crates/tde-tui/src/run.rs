@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use ratatui::crossterm::cursor::Show;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
     EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
@@ -1257,7 +1258,9 @@ impl<W: io::Write> Restore<W> {
     /// Restore now, reporting a failure, rather than on drop.
     fn finish(mut self) -> io::Result<()> {
         self.done = true;
-        let _ = execute!(self.out, DisableBracketedPaste);
+        // The cursor too: ratatui shows it again only when its `Terminal` drops,
+        // which an exec of an attach never lets happen.
+        let _ = execute!(self.out, DisableBracketedPaste, Show);
         if self.stop {
             stop(self.mouse)?;
         }
@@ -1270,7 +1273,7 @@ impl<W: io::Write> Drop for Restore<W> {
         if self.done {
             return;
         }
-        let _ = execute!(self.out, DisableBracketedPaste);
+        let _ = execute!(self.out, DisableBracketedPaste, Show);
         if self.stop {
             let _ = stop(self.mouse);
         }
@@ -1791,7 +1794,7 @@ mod tests {
             };
             // A panic or an early `?` unwinds through here.
         }
-        assert_eq!(String::from_utf8_lossy(&out), "\u{1b}[?2004l");
+        assert_eq!(String::from_utf8_lossy(&out), "\u{1b}[?2004l\u{1b}[?25h");
         // A panic unwinds through it too.
         let mut out: Vec<u8> = Vec::new();
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1804,7 +1807,7 @@ mod tests {
             panic!("a bug in a surface");
         }));
         assert!(caught.is_err());
-        assert_eq!(String::from_utf8_lossy(&out), "\u{1b}[?2004l");
+        assert_eq!(String::from_utf8_lossy(&out), "\u{1b}[?2004l\u{1b}[?25h");
         // And a normal finish writes it once.
         let mut out: Vec<u8> = Vec::new();
         Restore {
@@ -1815,7 +1818,7 @@ mod tests {
         }
         .finish()
         .expect("finish");
-        assert_eq!(String::from_utf8_lossy(&out), "\u{1b}[?2004l");
+        assert_eq!(String::from_utf8_lossy(&out), "\u{1b}[?2004l\u{1b}[?25h");
     }
 
     #[test]
@@ -2104,8 +2107,9 @@ mod tests {
                     "-t".to_owned(),
                     "=api".to_owned()
                 ],
-                // Bracketed paste was turned off before the attach ran.
-                "\u{1b}[?2004l".to_owned()
+                // Bracketed paste was turned off and the cursor shown before
+                // the attach ran.
+                "\u{1b}[?2004l\u{1b}[?25h".to_owned()
             )]
         );
         // With no attach, the surface just closes.
@@ -2341,7 +2345,7 @@ mod tests {
             panic!("a key handler panicked");
         }));
         assert!(r.is_err());
-        assert_eq!(*out.lock().expect("lock"), b"\x1b[?2004l");
+        assert_eq!(*out.lock().expect("lock"), b"\x1b[?2004l\x1b[?25h");
     }
 
     /// A source whose agent is blocked on `now`, or not blocked at all.

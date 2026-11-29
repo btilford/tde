@@ -888,14 +888,29 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         mouse: config.mouse.on(),
         fake: args.fake,
     };
-    let exit = tde_tui::run(portal, &look, mux, opts, &mut ProcessAttacher).context("portal")?;
-    for p in problems.iter().flat_map(project::Problems::take) {
-        eprintln!("tde: {p}");
-    }
+    let say_problems = || {
+        for p in problems.iter().flat_map(project::Problems::take) {
+            eprintln!("tde: {p}");
+        }
+    };
+    // An attach replaces this process: the problems are said before it runs.
+    let mut attacher = SayFirst(say_problems, ProcessAttacher);
+    let exit = tde_tui::run(portal, &look, mux, opts, &mut attacher).context("portal")?;
+    (attacher.0)();
     if let Some(targets) = exit.accepted {
         emit(&render_selection(&targets, args.json)?)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// An [`Attacher`](tde_tui::attach::Attacher) that runs `.0` before it attaches.
+struct SayFirst<F: FnMut(), A>(F, A);
+
+impl<F: FnMut(), A: tde_tui::attach::Attacher> tde_tui::attach::Attacher for SayFirst<F, A> {
+    fn attach(&mut self, attach: &tde_core::Attach) -> std::io::Error {
+        (self.0)();
+        self.1.attach(attach)
+    }
 }
 
 /// `--multi` output: JSON objects with `--json`, else one id per line.

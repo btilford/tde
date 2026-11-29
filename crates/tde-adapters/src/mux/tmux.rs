@@ -908,6 +908,27 @@ mod tests {
     }
 
     #[test]
+    fn switch_outside_a_client_keeps_a_name_with_a_glyph_and_a_space_whole() {
+        let name = "\u{2733} wm-my api";
+        let r = FixtureRunner::new().with(
+            &key(&["has-session", "-t", &format!("={name}")]),
+            CommandOutput::ok(""),
+        );
+        let s = tmux(r, Env::default())
+            .switch(&ItemId::new(format!("session:host-a:tmux/{name}")))
+            .expect("attach");
+        let Switched::Attach(a) = s else {
+            panic!("outside a client it attaches");
+        };
+        // One argument, never split, and quoted whole when shown.
+        assert_eq!(
+            a.argv,
+            ["tmux", "attach-session", "-t", &format!("={name}")]
+        );
+        assert_eq!(a.line(), format!("tmux attach-session -t '={name}'"));
+    }
+
+    #[test]
     fn switch_outside_a_client_says_when_the_session_is_not_there() {
         let r = FixtureRunner::new()
             .with(
