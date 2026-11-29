@@ -608,6 +608,7 @@ impl Builder {
                 Detail::Pane {
                     cwd: Some(cwd.to_owned()),
                     command: Some(program.to_owned()),
+                    chrome: None,
                 },
             )
             .with_state(state)
@@ -638,6 +639,7 @@ impl Builder {
                 Detail::Pane {
                     cwd: Some(cwd.to_owned()),
                     command: Some(command.to_owned()),
+                    chrome: None,
                 },
             )
             .changed_at(at)
@@ -1112,6 +1114,60 @@ fn nav(b: &mut Builder) {
         "/path/to/src/infra",
         "zsh",
         FAKE_NOW - 12 * MINUTE,
+    );
+    // The `dev` layout applied in infra's window: its nav, context and status line
+    // run tde and carry the layout's marks. tde's own panes, so no surface lists
+    // them: infra still reads `1 pane`.
+    for (pane, surface) in [("%20", "nav"), ("%21", "context"), ("%22", "status")] {
+        b.pane(
+            "host-a",
+            &infra_s,
+            pane,
+            "/path/to/src/infra",
+            "tde",
+            FAKE_NOW - 12 * MINUTE,
+        );
+        if let Some(p) = b.items.last_mut()
+            && let Detail::Pane { chrome, .. } = &mut p.detail
+        {
+            *chrome = Some(format!("dev/{surface}"));
+        }
+    }
+
+    // host-b: a linked worktree of tools that workmux made. tmux knows the session
+    // as `<icon> tools-lint`; tde keys it by that name and shows `tools-lint`, under
+    // the tools project.
+    let wt_lint = b.worktree(
+        "host-b",
+        "tools-lint",
+        "/path/to/worktrees/tools/tools-lint",
+        "fix/lint",
+        (1, 2),
+        &tools,
+    );
+    let h = HostId::new("host-b");
+    let lint_s = b.push(
+        Item::new(
+            ItemId::on_host(EntityKind::Session, &h, "tmux/\u{f418} tools-lint"),
+            "tools-lint",
+            h,
+            Profile::Personal,
+            Detail::Session {
+                mux: "tmux".to_owned(),
+                attached: false,
+                key: None,
+            },
+        )
+        .with_state(State::Idle)
+        .child_of(&wt_lint),
+    );
+    b.pane(
+        "host-b",
+        &lint_s,
+        "%30",
+        "/path/to/worktrees/tools/tools-lint",
+        "zsh",
+        FAKE_NOW - 3 * HOUR,
     );
 }
 

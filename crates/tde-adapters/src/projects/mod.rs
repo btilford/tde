@@ -25,6 +25,7 @@
 //! - [`sesh`]: the sesh config, read in place.
 //! - [`preview`]: a project's VCS summary and README head.
 
+pub mod link;
 pub mod preview;
 pub mod scan;
 pub mod sesh;

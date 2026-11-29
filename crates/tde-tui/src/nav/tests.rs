@@ -104,8 +104,12 @@ fn the_sample_groups_by_host_with_sessions_most_urgent_first() {
             .map(|b| b.name.as_str())
             .collect()
     };
-    assert_eq!(names(0), ["web", "cli", "api-docs-sync", "infra"]);
-    assert_eq!(names(1), ["api-refactor", "tools"]);
+    // A project's other sessions follow its own (or its heading, `api`, when none
+    // is named like it).
+    assert_eq!(names(0), ["web", "cli", "api", "api-docs-sync", "infra"]);
+    // tools-lint, the linked worktree workmux named `<icon> tools-lint`, is under
+    // the tools project by its own name.
+    assert_eq!(names(1), ["api", "api-refactor", "tools", "tools-lint"]);
     // Two blocked, one stalled (decision 50) and one done and not seen: the one
     // definition of "needs you" (P10).
     assert_eq!(n.model().need_you, 4);
@@ -199,14 +203,12 @@ fn every_line_fits_at_28_34_50_and_80_columns_in_every_form() {
 fn below_28_columns_names_cut_with_an_ellipsis_and_nothing_overlaps() {
     let mut n = nav().with_dense(true);
     let text = screen(&mut n, 24, 30);
-    assert!(
-        text.contains("api-gateway…") || text.contains("api-gatewa…"),
-        "{text}"
-    );
+    // A worktree's session is drawn under its project, two columns in.
+    assert!(text.contains("⑂ api-gat…"), "{text}");
     // The age stays on the row, after the cut name: nothing overlaps it.
     let row = rows(&text)
         .into_iter()
-        .find(|r| r.contains("api-gate"))
+        .find(|r| r.contains("api-gat"))
         .expect("row");
     assert!(row.contains("4m"), "{row}");
     let at34 = screen(&mut nav().with_dense(true), 34, 30);
@@ -258,20 +260,28 @@ fn z_toggles_full_and_condensed_and_can_be_rebound() {
 #[test]
 fn a_blocked_card_shows_its_choices_and_folds_when_its_pane_has_focus() {
     let mut n = nav();
-    let text = screen(&mut n, 34, 40);
+    let text = screen(&mut n, 36, 60);
     assert!(text.contains("Allow Bash: rm -rf dist/"), "{text}");
     assert!(!text.contains("dist/?"), "no `?` after a command: {text}");
-    // Too wide for one row at 34: one per row, as the agent's menu has them.
-    assert!(
-        text.contains("1 Yes") && text.contains("2 Always (2×)") && text.contains("3 No"),
-        "{text}"
-    );
+    // Too wide for one row at 36 (a child block, two columns in): one per row, as
+    // the agent's menu has them.
+    for choice in ["1 Yes", "2 Always (2×)", "3 No"] {
+        let row = text
+            .lines()
+            .find(|l| l.contains(choice))
+            .unwrap_or_else(|| panic!("no {choice}:\n{text}"));
+        let on_it = ["1 Yes", "2 Always", "3 No"]
+            .iter()
+            .filter(|c| row.contains(*c))
+            .count();
+        assert_eq!(on_it, 1, "one choice per row: {row}\n{text}");
+    }
     let wide = screen(&mut nav(), 50, 40);
     assert!(wide.contains("1 Yes  2 Always (2×)  3 No"), "{wide}");
     assert!(text.contains("Which ADR number for"), "{text}");
     assert!(text.contains("r reply"), "{text}");
     n.set_focus(Some(id(REFACTOR_PANE)));
-    let text = screen(&mut n, 34, 40);
+    let text = screen(&mut n, 36, 60);
     assert!(text.contains("answering in the pane →"), "{text}");
     assert!(!text.contains("Allow Bash"), "{text}");
     assert!(text.contains("◀ here"), "{text}");
@@ -292,7 +302,7 @@ fn a_done_unseen_agent_shows_its_last_lines_and_a_seen_one_does_not() {
     ]
     .map(str::to_owned);
     n.set_last(&id(DOCS_AGENT), last_lines(&screen_text, 3));
-    let text = screen(&mut n, 34, 40);
+    let text = screen(&mut n, 36, 60);
     assert!(text.contains("│ ✓ 14 endpoints, 3 chan…"), "{text}");
     assert!(text.contains("│ Wrote docs/api.md (212…"), "{text}");
     let mut d = data();
@@ -304,16 +314,16 @@ fn a_done_unseen_agent_shows_its_last_lines_and_a_seen_one_does_not() {
         3,
         "two blocked and one stalled (done is now seen)"
     );
-    assert!(!screen(&mut n, 34, 40).contains("Wrote docs"));
+    assert!(!screen(&mut n, 36, 60).contains("Wrote docs"));
 }
 
 #[test]
 fn cached_rows_show_their_age_loading_and_down_hosts_say_so() {
     let mut n = nav();
-    let text = screen(&mut n, 34, 40);
+    let text = screen(&mut n, 34, 60);
     assert!(text.contains("HOST-C               ⋯ loading"), "{text}");
     assert!(text.contains("HOST-D                  ✗ down"), "{text}");
-    assert!(text.contains("· api-ios-build     cached 2h"), "{text}");
+    assert!(text.contains("· ⑂ api-ios-build cached 2h"), "{text}");
     let down = n
         .model()
         .groups
@@ -460,7 +470,7 @@ fn slash_filters_the_blocks_and_esc_clears_the_filter() {
     for c in "cli".chars() {
         n.key(Key::Char(c));
     }
-    let text = screen(&mut n, 34, 30);
+    let text = screen(&mut n, 34, 50);
     assert!(text.contains("/ cli"), "{text}");
     // The cli block shows (a block line, not the prompt), and the others do not.
     assert!(text.lines().any(|l| l.contains("▾ cli")), "{text}");
@@ -468,10 +478,10 @@ fn slash_filters_the_blocks_and_esc_clears_the_filter() {
     assert!(text.contains("INS"), "{text}");
     n.key(Key::Enter);
     assert_eq!(n.filter(), "cli");
-    assert!(screen(&mut n, 34, 30).contains("NOR"));
+    assert!(screen(&mut n, 34, 50).contains("NOR"));
     n.key(Key::Esc);
     assert_eq!(n.filter(), "");
-    assert!(screen(&mut n, 34, 30).contains("tools"));
+    assert!(screen(&mut n, 34, 50).contains("tools"));
 }
 
 #[test]
@@ -649,6 +659,133 @@ fn last_lines_drop_prompts_rules_and_blank_lines() {
     assert!(last_lines(&[], 3).is_empty());
 }
 
+/// Gate review, story tde-nav-live-noise: a worktree's session is drawn under its
+/// project, not beside it as a project of its own. It follows the project's own
+/// block (or the project's heading when no session is named like it), two columns
+/// in, with the worktree glyph, whatever its recency.
+#[test]
+fn a_worktree_session_is_drawn_indented_under_its_project() {
+    let mut n = nav().with_dense(true);
+    let text = screen(&mut n, 42, 40);
+    let lines: Vec<&str> = text.lines().collect();
+    let at = |want: &str| {
+        lines
+            .iter()
+            .position(|l| l.contains(want))
+            .unwrap_or_else(|| panic!("no {want}:\n{text}"))
+    };
+    let col = |l: &str, word: &str| l.find(word).expect("word");
+    // tools-lint (3h) is newer than tools (1d), and still comes after it.
+    let (tools, lint) = (at(" tools "), at("tools-lint"));
+    assert_eq!(lint, tools + 1, "{text}");
+    assert!(lines[lint].contains("⑂ tools-lint"), "{}", lines[lint]);
+    // The same state glyph, two columns further in (the lines share their prefix).
+    assert_eq!(
+        col(lines[lint], "○"),
+        col(lines[tools], "○") + 2,
+        "two columns in:\n{text}"
+    );
+    // No session is named `api` on host-a: the project's heading leads its child.
+    let docs = at("api-docs-sync");
+    assert!(lines[docs - 1].contains("▣ api"), "{text}");
+    assert!(lines[docs].contains("⑂ api-docs-sync"), "{text}");
+    let b = |name: &str| {
+        n.model()
+            .groups
+            .iter()
+            .flat_map(|g| &g.blocks)
+            .find(|b| b.name == name)
+            .cloned()
+            .expect("block")
+    };
+    assert!(b("tools-lint").child && !b("tools").child);
+    assert!(!b("web").child, "a session named like its project leads");
+    // The heading is a label: the cursor steps over it.
+    let api = n
+        .model()
+        .groups
+        .iter()
+        .flat_map(|g| &g.blocks)
+        .find(|b| b.heading)
+        .expect("a heading")
+        .id
+        .clone();
+    assert!(!n.keys_in_order().contains(&LineKey::Block(api)));
+}
+
+/// Story tde-nav-live-noise: the sample's infra session has the `dev` layout's
+/// three tde panes beside its shell. The nav lists the shell only, and counts one.
+#[test]
+fn a_layouts_own_panes_are_not_rows() {
+    let n = nav();
+    let infra = n.model().groups[0]
+        .blocks
+        .iter()
+        .find(|b| b.name == "infra")
+        .expect("infra");
+    let commands: Vec<Option<&str>> = infra.panes.iter().map(|p| p.command.as_deref()).collect();
+    assert_eq!(commands, [Some("zsh")]);
+    assert_eq!(infra.all_panes.len(), 1);
+}
+
+/// Claude Code's footer under a finished answer, as `capture-pane` reads it (user and
+/// host invented): only the answer is left.
+#[test]
+fn last_lines_drop_claude_codes_footer() {
+    let s = [
+        "● Wrote docs/api.md (212 lines)",
+        "  ✓ 14 endpoints, 3 changed",
+        "  ✓ examples regenerated",
+        "",
+        "────────────────────────────────────────",
+        "❯ ",
+        "────────────────────────────────────────",
+        "  user@my-host  /path/to/project  (main)",
+        "  -- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle)",
+        "",
+    ]
+    .map(str::to_owned);
+    assert_eq!(
+        last_lines(&s, 3),
+        [
+            "● Wrote docs/api.md (212 lines)",
+            "  ✓ 14 endpoints, 3 changed",
+            "  ✓ examples regenerated",
+        ]
+    );
+    let other = [
+        "Done.",
+        "  ? for shortcuts",
+        "  ⏸ plan mode on (shift+tab to cycle)",
+        "-- NORMAL --",
+        "-- VISUAL LINE --",
+        "-- VISUAL BLOCK --",
+        "-- REPLACE --",
+        "-- VISUAL -- ⏵⏵ auto mode on",
+        "  ⏵⏵ accept edits on",
+        "Context left until auto-compact: 12%",
+    ]
+    .map(str::to_owned);
+    assert_eq!(last_lines(&other, 3), ["Done."]);
+}
+
+/// Text that only looks like a footer is the agent's: an address mid-line, a dashed
+/// list item, a word in capitals.
+#[test]
+fn last_lines_keep_what_only_resembles_a_footer() {
+    let s = [
+        "Sent the report to user@example.com.",
+        "react@18.2.0 is already installed",
+        "alice@example.com bounced",
+        "-- see the notes below --",
+        "-- TODO: rename --",
+        "-- END --",
+        "WARNING -- disk almost full",
+    ]
+    .map(str::to_owned);
+    assert_eq!(last_lines(&s, 7), s);
+}
+
 #[test]
 fn phone_rows_are_two_line_tap_targets_and_clicks_match_them() {
     let mut n = nav().with_phone(true);
@@ -790,6 +927,7 @@ fn sessions_with_no_project_still_show_under_their_host() {
         Detail::Pane {
             cwd: None,
             command: Some("zsh".into()),
+            chrome: None,
         },
     )
     .child_of(&session.id);
@@ -1605,12 +1743,36 @@ fn a_stalled_agent_has_a_one_line_card_of_what_to_act_on() {
     let mut n = nav();
     for w in [34_u16, 50, 80] {
         let text = screen(&mut n, w, 50);
-        assert!(text.contains("pi · no output 25m · ⏎"), "{w}:\n{text}");
+        assert!(text.contains("no output · ⏎"), "{w}:\n{text}");
     }
     // Nothing to answer: no choices, and the age is the stalled agent's own.
     let text = screen(&mut n, 50, 50);
     let row = text.lines().find(|l| l.contains("stalled")).expect("row");
     assert!(row.contains("25m"), "{row}");
+}
+
+/// Story tde-nav-live-noise, finding 4: a stalled agent is one row. The line under
+/// it is its action and repeats none of the row (no glyph, program or age), so it
+/// never reads as a second agent in the session.
+#[test]
+fn a_stalled_agent_is_one_row_and_its_card_repeats_none_of_it() {
+    let mut n = nav();
+    let text = screen(&mut n, 50, 50);
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.contains("pi") && l.contains("stalled"))
+        .expect("the stalled row");
+    let card = lines[at + 1];
+    assert!(card.contains("no output · ⏎ jump"), "{card}");
+    for repeated in ["pi", "25m", "⌛", "⏳", "stalled"] {
+        assert!(!card.contains(repeated), "`{repeated}` again in `{card}`");
+    }
+    let rows = lines
+        .iter()
+        .filter(|l| l.contains(" pi ") || l.trim_end().ends_with(" pi"))
+        .count();
+    assert_eq!(rows, 1, "one row for the pi agent:\n{text}");
 }
 
 /// Story tde-command-line: the nav's `:` is the one verb table's, with `Tab` and the

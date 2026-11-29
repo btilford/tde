@@ -51,10 +51,14 @@ fn bin() -> Command {
     static EMPTY_HOME: OnceLock<PathBuf> = OnceLock::new();
     let home = EMPTY_HOME.get_or_init(|| {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("empty-home");
-        fs::create_dir_all(&dir).expect("create empty home");
+        fs::create_dir_all(dir.join("tmux")).expect("create empty home");
         dir
     });
     cmd.env("HOME", home);
+    // With no `$TMUX`, tmux finds its default server under `$TMUX_TMPDIR`, else
+    // `/tmp`: the user's own. An empty directory has no server, so a test that names
+    // no private one reads nothing.
+    cmd.env("TMUX_TMPDIR", home.join("tmux"));
     cmd.env("XDG_DATA_HOME", home.join(".local").join("share"));
     // Project sources read the sesh config and zoxide's database: never the user's.
     cmd.env("XDG_CONFIG_HOME", home.join(".config"));
@@ -1252,9 +1256,15 @@ fn tde_piped(args: &[&str], stdin: &str, env: &[(&str, &str)]) -> Output {
 /// multiplexer variable, whatever the test passes on top.
 #[test]
 fn every_test_spawn_removes_every_multiplexer_variable() {
+    // Removed, or (`TMUX_TMPDIR`, by `bin`) pointed at an empty scratch directory.
+    let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let removed = |cmd: &Command| -> Vec<String> {
         cmd.get_envs()
-            .filter(|(_, v)| v.is_none())
+            .filter(|(k, v)| {
+                v.is_none_or(|v| {
+                    *k == "TMUX_TMPDIR" && std::path::Path::new(v).starts_with(&scratch)
+                })
+            })
             .map(|(k, _)| k.to_string_lossy().into_owned())
             .collect()
     };
@@ -6008,10 +6018,26 @@ fn nav_fake_starts_full_and_z_switches_to_condensed_and_back() {
     };
     let screen = t.wait_for("%0", "? 5 need you");
     assert!(screen.contains("lens host › project"), "{screen}");
-    // Full: the deploy agent's permission card, inline, its command wrapped.
+    // Full: the deploy agent's permission card, inline, its command wrapped (under
+    // the site project's heading, two columns in): the command starts on one row
+    // and its flags continue on the rows below it.
     assert!(
-        screen.contains("Allow Bash:") && screen.contains("./scripts/deploy.sh --env"),
+        screen.contains("Allow Bash:") && screen.contains("./scripts/deploy.sh"),
         "full: {screen}"
+    );
+    let lines: Vec<&str> = screen.lines().collect();
+    let cmd = lines
+        .iter()
+        .position(|l| l.contains("./scripts/deploy.sh"))
+        .expect("the command's row");
+    assert!(!lines[cmd].contains("--no-cache"), "wrapped: {screen}");
+    assert!(
+        lines[cmd + 1..].iter().any(|l| l.contains("--env")) || lines[cmd].contains("--env"),
+        "full: {screen}"
+    );
+    assert!(
+        lines[cmd + 1..].iter().any(|l| l.contains("--no-cache")),
+        "the continuation on its own row: {screen}"
     );
     assert!(screen.contains("? keys"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "z"]);
@@ -6802,7 +6828,7 @@ fn status_never_sets_the_multiplexer_status_line() {
              case \"$1 $2\" in\n\
              \"list-sessions -F\") echo '$1|~|1|~|1700000000|~|work';;\n\
              \"list-windows -a\") echo '@1|~|1|~|$1|~|main';;\n\
-             \"list-panes -a\") echo '%2|~|@1|~|zsh|~|{work}';;\n\
+             \"list-panes -a\") echo '%2|~|@1|~||~||~||~|zsh|~|{work}';;\n\
              \"list-panes -s\") echo '1|~|1|~|%2';;\n\
              \"display-message -p\") echo 'work';;\n\
              esac\n",
@@ -7970,4 +7996,113 @@ fn dash_fake_answers_from_the_decision_column() {
     assert!(screen.lines().all(|l| l.chars().count() <= 50), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "q"]);
     t.wait_for("%0", "CLOSED");
+}
+
+/// Story tde-nav-live-noise, on a private tmux server and real git: a `dev` layout's
+/// three marked panes are tde's own, an unmarked pane where tde nav ran by hand is
+/// not, and a workmux-named session in a linked worktree lands under its main
+/// checkout's project, shown without the icon.
+#[cfg(unix)]
+#[test]
+fn a_snapshot_marks_tde_panes_and_links_a_worktree_session_to_its_repo() {
+    let Some(b) = GitBox::new("link-sessions") else {
+        return;
+    };
+    b.repo("api");
+    b.worktree("api", "worktrees/api/api-lint", "fix/lint");
+    let Some(t) = PrivateTmux::start_sized("link", "sleep 600", 120) else {
+        return;
+    };
+    let main = b.path("api");
+    let lint = b.path("worktrees/api/api-lint");
+    let (main, lint) = (main.to_str().expect("utf-8"), lint.to_str().expect("utf-8"));
+    t.tmux(&["new-session", "-d", "-s", "api", "-c", main, "sleep 600"]);
+    let lint_name = "\u{f418} api-lint";
+    t.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        lint_name,
+        "-c",
+        lint,
+        "sleep 600",
+    ]);
+    let mut marked = Vec::new();
+    for surface in ["nav", "context", "status"] {
+        let id = t.tmux(&[
+            "split-window",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-t",
+            "api:",
+            "-c",
+            main,
+            "sleep 600",
+        ]);
+        let id = id.trim().to_owned();
+        t.tmux(&[
+            "set-option",
+            "-p",
+            "-t",
+            &id,
+            "@tde-layout",
+            &format!("dev/{surface}"),
+        ]);
+        marked.push(id);
+    }
+    let by_hand = t.tmux(&[
+        "split-window",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-t",
+        "api:",
+        "-c",
+        main,
+        "sleep 600",
+    ]);
+    let by_hand = by_hand.trim().to_owned();
+
+    let mut cmd = bin();
+    cmd.args(["snapshot", "--json"])
+        .env("TDE_CONFIG", b.path("config.yaml"))
+        .env("TDE_STATE_DIR", b.path("state"))
+        .env("TMUX", t.tmux_var());
+    b.env(&mut cmd);
+    let o = cmd.output().expect("run tde");
+    assert!(o.status.success(), "{}", stderr(&o));
+    let s: serde_json::Value = serde_json::from_slice(&o.stdout).expect("json");
+    let items = s["items"].as_array().expect("items");
+    let find = |id: &str| -> &serde_json::Value {
+        items
+            .iter()
+            .find(|i| i["id"].as_str().is_some_and(|i| i.ends_with(id)))
+            .unwrap_or_else(|| panic!("no {id} in {s}"))
+    };
+    for (id, surface) in marked.iter().zip(["nav", "context", "status"]) {
+        assert_eq!(
+            find(&format!("tmux/{id}"))["chrome"],
+            format!("dev/{surface}")
+        );
+    }
+    assert!(find(&format!("tmux/{by_hand}")).get("chrome").is_none());
+
+    let session = find(&format!("tmux/{lint_name}"));
+    assert_eq!(session["name"], "api-lint");
+    let wt = |path: &str| {
+        format!(
+            "worktree:{}:{path}",
+            session["host"].as_str().expect("host")
+        )
+    };
+    assert_eq!(session["parents"], serde_json::json!([wt(lint)]));
+    assert_eq!(find("tmux/api")["parents"], serde_json::json!([wt(main)]));
+    let lint_wt = find(&wt(lint));
+    let main_wt = find(&wt(main));
+    assert_eq!(lint_wt["parents"], main_wt["parents"], "one project");
+    let project = lint_wt["parents"][0].as_str().expect("project");
+    assert_eq!(find(project)["name"], "api");
 }

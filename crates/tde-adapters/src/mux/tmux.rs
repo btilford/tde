@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
+use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile, marks};
 
 use super::{Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Screen, check_name, place};
 use crate::{Adapter, AdapterError, Runner};
@@ -25,7 +25,10 @@ const SESSIONS: &str =
     "#{session_id}|~|#{session_attached}|~|#{session_activity}|~|#{session_name}";
 const WINDOWS: &str = "#{window_id}|~|#{window_index}|~|#{session_id}|~|#{window_name}";
 const FOCUS: &str = "#{window_active}|~|#{pane_active}|~|#{pane_id}";
-const PANES: &str = "#{pane_id}|~|#{window_id}|~|#{pane_current_command}|~|#{pane_current_path}";
+/// A pane, with the marks tde sets on its own panes ([`tde_core::marks`]) before the
+/// command and the path.
+const PANES: &str = "#{pane_id}|~|#{window_id}|~|#{@tde-layout}|~|#{@tde-nav}|~|#{@tde-cmd}\
+                     |~|#{pane_current_command}|~|#{pane_current_path}";
 
 /// The tmux server of this context: the one `$TMUX` names, or a private one
 /// ([`Tmux::on_socket`]).
@@ -109,10 +112,11 @@ impl<R: Runner> Tmux<R> {
                 let [id, attached, activity, name] = fields::<4>(l)
                     .ok_or_else(|| self.ids.parse_error(format!("bad session line `{l}`")))?;
                 names.insert(id.to_owned(), name.to_owned());
+                // Keyed by the name tmux knows; shown without a workmux icon.
                 let mut item = self.item(
                     EntityKind::Session,
                     name,
-                    name,
+                    marks::without_icon(name),
                     Detail::Session {
                         mux: MuxKind::Tmux.name().to_owned(),
                         attached: attached.parse::<u32>().is_ok_and(|n| n > 0),
@@ -155,7 +159,7 @@ impl<R: Runner> Tmux<R> {
         let out = self.list(&["list-panes", "-a", "-F", PANES])?;
         lines(&out)
             .filter_map(|l| {
-                let Some([id, window, command, cwd]) = fields::<4>(l) else {
+                let Some([id, window, layout, nav, cmd, command, cwd]) = fields::<7>(l) else {
                     return Some(Err(self.ids.parse_error(format!("bad pane line `{l}`"))));
                 };
                 let window = self.ids.id(EntityKind::Window, window);
@@ -168,6 +172,7 @@ impl<R: Runner> Tmux<R> {
                             Detail::Pane {
                                 cwd: non_empty(cwd),
                                 command: non_empty(command),
+                                chrome: marks::chrome(layout, nav, cmd),
                             },
                         )
                         .child_of(&window))
@@ -595,7 +600,7 @@ mod tests {
             .with(
                 &key(&["list-panes", "-a", "-F", PANES]),
                 CommandOutput::ok(
-                    "%1|~|@1|~|nvim|~|/path/to/api\n%2|~|@2|~|zsh|~|/path/to/api/src\n%3|~|@3|~|claude|~|/path/to/my notes\n%9|~|@9|~|zsh|~|/path/to/raced\n",
+                    "%1|~|@1|~||~||~||~|nvim|~|/path/to/api\n%2|~|@2|~||~||~||~|zsh|~|/path/to/api/src\n%3|~|@3|~||~||~||~|claude|~|/path/to/my notes\n%9|~|@9|~||~||~||~|zsh|~|/path/to/raced\n",
                 ),
             )
     }
@@ -648,10 +653,67 @@ mod tests {
             items[7].detail,
             Detail::Pane {
                 cwd: Some("/path/to/my notes".to_owned()),
-                command: Some("claude".to_owned())
+                command: Some("claude".to_owned()),
+                chrome: None,
             }
         );
         Graph::build(items).expect("a valid graph");
+    }
+
+    #[test]
+    fn the_pane_listing_reads_every_mark_tde_sets() {
+        for mark in [marks::LAYOUT, marks::NAV, marks::CMD] {
+            assert!(PANES.contains(&format!("#{{{mark}}}")), "{mark} in {PANES}");
+        }
+    }
+
+    /// A `dev` layout's three panes and a toggled nav are tde's own; a pane where
+    /// `tde nav` was run by hand carries no mark and is the user's.
+    #[test]
+    fn marked_panes_are_chrome_and_a_hand_run_nav_is_not() {
+        let r = FixtureRunner::new()
+            .with(
+                &key(&["list-sessions", "-F", SESSIONS]),
+                CommandOutput::ok("$1|~|1|~|1700000000|~|\u{f418} api-lint\n"),
+            )
+            .with(
+                &key(&["list-windows", "-a", "-F", WINDOWS]),
+                CommandOutput::ok("@1|~|0|~|$1|~|main\n"),
+            )
+            .with(
+                &key(&["list-panes", "-a", "-F", PANES]),
+                CommandOutput::ok(concat!(
+                    "%1|~|@1|~|dev/nav|~||~||~|tde|~|/path/to/api\n",
+                    "%2|~|@1|~|dev/context|~||~||~|tde|~|/path/to/api\n",
+                    "%3|~|@1|~|dev/status|~||~||~|tde|~|/path/to/api\n",
+                    "%4|~|@1|~||~|1|~||~|tde|~|/path/to/api\n",
+                    "%5|~|@1|~||~||~||~|tde|~|/path/to/api\n",
+                    "%6|~|@1|~||~||~||~|zsh|~|/path/to/api\n",
+                )),
+            );
+        let items = tmux(r, Env::default()).snapshot().expect("snapshot");
+        let chrome: Vec<(&str, Option<&str>)> = items
+            .iter()
+            .filter_map(|i| match &i.detail {
+                Detail::Pane { chrome, .. } => Some((i.id.as_str(), chrome.as_deref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            chrome,
+            [
+                ("pane:host-a:tmux/%1", Some("dev/nav")),
+                ("pane:host-a:tmux/%2", Some("dev/context")),
+                ("pane:host-a:tmux/%3", Some("dev/status")),
+                ("pane:host-a:tmux/%4", Some("nav")),
+                ("pane:host-a:tmux/%5", None),
+                ("pane:host-a:tmux/%6", None),
+            ]
+        );
+        // The workmux session: keyed by the name tmux knows, shown without the icon.
+        let session = &items[0];
+        assert_eq!(session.id.as_str(), "session:host-a:tmux/\u{f418} api-lint");
+        assert_eq!(session.name, "api-lint");
     }
 
     #[test]

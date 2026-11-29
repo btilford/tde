@@ -864,6 +864,7 @@ mod tests {
             Detail::Pane {
                 cwd: None,
                 command: None,
+                chrome: None,
             },
         );
         let live = |session: &str| Live {

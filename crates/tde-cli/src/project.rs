@@ -51,6 +51,8 @@ pub fn add(
     for w in found.warnings {
         warn(w);
     }
+    // A worktree or project the session links made is discovery's too: its copy wins.
+    projects::link::yield_to(items, &found.items);
     items.extend(found.items);
     Ok(Found {
         scores: found.scores,

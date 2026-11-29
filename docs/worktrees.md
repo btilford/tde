@@ -128,6 +128,16 @@ docs        site  docs/intro       clean, branch now docs/new  no upstream      
 read), `drift` (`null`, or `{"kind": "missing" | "not-a-worktree" | "branch", ...}`)
 and `error` (`null`, or why the state could not be read).
 
+## Sessions in a worktree
+
+A session belongs to the checkout its first pane's directory is in (tde's own panes
+do not count). A linked worktree's session is a worktree under the project of the
+repo's main checkout, whatever made the worktree: `git worktree add`, workmux or
+worktrunk. tde asks git (`rev-parse --git-common-dir`), so the nav's project lens
+shows `api-lint` beside `api`, not as a project of its own. workmux names its sessions
+`<icon> <worktree>`; tde shows them, and matches them to a project's session, without
+the icon.
+
 ## `tde worktree adopt [REPO...] [--feature F] [--dry-run]`
 
 Imports worktrees that already exist, so switching from workmux or worktrunk loses

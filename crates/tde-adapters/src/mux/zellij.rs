@@ -104,6 +104,7 @@ impl<R: Runner> Zellij<R> {
                     Detail::Pane {
                         cwd: json_str(&p, &["pane_cwd", "cwd"]),
                         command: json_str(&p, &["pane_command", "terminal_command"]),
+                        chrome: None,
                     },
                 )
                 .child_of(&self.ids.id(EntityKind::Window, &tab_key)),
@@ -126,7 +127,7 @@ impl<R: Runner> Adapter for Zellij<R> {
                 self.item(
                     EntityKind::Session,
                     name,
-                    name,
+                    tde_core::marks::without_icon(name),
                     Detail::Session {
                         mux: MuxKind::Zellij.name().to_owned(),
                         attached: *current,
@@ -381,7 +382,8 @@ old [Created 3days ago] (EXITED - attach to resurrect)
             items[5].detail,
             Detail::Pane {
                 cwd: Some("/path/to/api/src".to_owned()),
-                command: None
+                command: None,
+                chrome: None,
             }
         );
         Graph::build(items).expect("a valid graph");

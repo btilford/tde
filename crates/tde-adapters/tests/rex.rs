@@ -199,7 +199,10 @@ fn lists_creates_renames_and_kills_sessions_on_a_private_server() {
         .into_iter()
         .find(|p| p.parents == [window.id.clone()])
         .expect("a block in that window");
-    let Detail::Pane { cwd: got, command } = &pane.detail else {
+    let Detail::Pane {
+        cwd: got, command, ..
+    } = &pane.detail
+    else {
         panic!("not a pane: {pane:?}");
     };
     let got = PathBuf::from(got.as_deref().expect("a cwd"));

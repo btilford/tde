@@ -302,6 +302,11 @@ pub enum Detail {
         /// The foreground command.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
+        /// The tde surface that marked this pane as its own: `<layout>/<surface>`
+        /// for a layout's pane, `nav` or `cmd` for one opened on its own. Such a
+        /// pane is tde's chrome, never the user's work, and lists leave it out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chrome: Option<String>,
     },
     /// A coding agent.
     Agent {
@@ -449,6 +454,18 @@ impl Item {
     /// Its entity kind.
     pub const fn kind(&self) -> EntityKind {
         self.detail.kind()
+    }
+
+    /// Whether it is one of tde's own panes (its nav, context sidebar, status line
+    /// or command line), which a list of the user's panes leaves out.
+    pub const fn is_chrome(&self) -> bool {
+        matches!(
+            self.detail,
+            Detail::Pane {
+                chrome: Some(_),
+                ..
+            }
+        )
     }
 
     /// With a state.
@@ -970,6 +987,7 @@ mod tests {
             Detail::Pane {
                 cwd: None,
                 command: None,
+                chrome: None,
             },
         )
         .child_of(&s.id);

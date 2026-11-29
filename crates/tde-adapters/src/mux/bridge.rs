@@ -659,6 +659,7 @@ mod tests {
         let pane = |cmd: &str| Detail::Pane {
             cwd: Some("/path/to/api".to_owned()),
             command: Some(cmd.to_owned()),
+            chrome: None,
         };
         let session = || Detail::Session {
             mux: "tmux".to_owned(),
@@ -1362,6 +1363,7 @@ mod tests {
                 Detail::Pane {
                     cwd: None,
                     command: None,
+                    chrome: None,
                 },
             )
             .child_of(&ItemId::new(w))

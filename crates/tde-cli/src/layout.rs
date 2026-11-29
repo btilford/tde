@@ -28,7 +28,7 @@ use tde_core::layout::{self, Layout, Surface};
 use crate::split::{self, Panes, Split, Tmux};
 
 /// The tmux pane option that marks a pane a layout opened: `<layout>/<surface>`.
-pub(crate) const MARK: &str = "@tde-layout";
+pub(crate) const MARK: &str = tde_core::marks::LAYOUT;
 
 #[derive(Debug, Args)]
 pub struct LayoutArgs {

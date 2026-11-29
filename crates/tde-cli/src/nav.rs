@@ -100,7 +100,7 @@ impl tde_tui::Previews for Shared {
 }
 
 /// The tmux pane option that marks a pane as running the nav, for `--toggle`.
-pub(crate) const MARK: &str = "@tde-nav";
+pub(crate) const MARK: &str = tde_core::marks::NAV;
 
 /// The sample data: the nav boards' hosts, sessions and agents, at the sample clock.
 pub(crate) struct FakeSource {
@@ -548,6 +548,7 @@ mod tests {
             Detail::Pane {
                 cwd: None,
                 command: Some("claude".into()),
+                chrome: None,
             },
         );
         let mut items = vec![pane];
@@ -594,6 +595,7 @@ mod tests {
             Detail::Pane {
                 cwd: None,
                 command: Some("claude".into()),
+                chrome: None,
             },
         );
         let ask = Signal::Blocked {
@@ -628,6 +630,7 @@ mod tests {
             Detail::Pane {
                 cwd: None,
                 command: Some("claude".into()),
+                chrome: None,
             },
         );
         let s = Statuses::fold(&[ev(0, "%3", Signal::Working), ev(600, "%3", Signal::Tool)]);
