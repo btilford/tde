@@ -263,11 +263,19 @@ fn a_blocked_card_shows_its_choices_and_folds_when_its_pane_has_focus() {
     let text = screen(&mut n, 36, 60);
     assert!(text.contains("Allow Bash: rm -rf dist/"), "{text}");
     assert!(!text.contains("dist/?"), "no `?` after a command: {text}");
-    // Too wide for one row at 34: one per row, as the agent's menu has them.
-    assert!(
-        text.contains("1 Yes") && text.contains("2 Always (2×)") && text.contains("3 No"),
-        "{text}"
-    );
+    // Too wide for one row at 36 (a child block, two columns in): one per row, as
+    // the agent's menu has them.
+    for choice in ["1 Yes", "2 Always (2×)", "3 No"] {
+        let row = text
+            .lines()
+            .find(|l| l.contains(choice))
+            .unwrap_or_else(|| panic!("no {choice}:\n{text}"));
+        let on_it = ["1 Yes", "2 Always", "3 No"]
+            .iter()
+            .filter(|c| row.contains(*c))
+            .count();
+        assert_eq!(on_it, 1, "one choice per row: {row}\n{text}");
+    }
     let wide = screen(&mut nav(), 50, 40);
     assert!(wide.contains("1 Yes  2 Always (2×)  3 No"), "{wide}");
     assert!(text.contains("Which ADR number for"), "{text}");

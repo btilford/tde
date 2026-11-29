@@ -716,7 +716,9 @@ const VIM_MODES: [&str; 6] = [
 /// - Claude Code's permission mode (`⏵⏵ auto mode on`, `⏸ plan mode on`), its
 ///   `? for shortcuts` hint and its `auto-compact` meter;
 /// - a status line that starts with `user@host` and names a path (`/…` or `~…`)
-///   after it, which also puts the user and host names on screen.
+///   after it, which also puts the user and host names on screen. By design an
+///   agent's own line of that shape (`user@host … ~/path`) is dropped too: it reads
+///   the same as the footer, and it would show the names just the same.
 fn harness_chrome(t: &str) -> bool {
     let mode = t
         .strip_prefix("-- ")

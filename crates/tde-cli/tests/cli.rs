@@ -6018,11 +6018,26 @@ fn nav_fake_starts_full_and_z_switches_to_condensed_and_back() {
     };
     let screen = t.wait_for("%0", "? 5 need you");
     assert!(screen.contains("lens host › project"), "{screen}");
-    // Full: the deploy agent's permission card, inline, its command wrapped.
+    // Full: the deploy agent's permission card, inline, its command wrapped (under
+    // the site project's heading, two columns in): the command starts on one row
+    // and its flags continue on the rows below it.
     assert!(
-        // Under the site project's heading, two columns in.
         screen.contains("Allow Bash:") && screen.contains("./scripts/deploy.sh"),
         "full: {screen}"
+    );
+    let lines: Vec<&str> = screen.lines().collect();
+    let cmd = lines
+        .iter()
+        .position(|l| l.contains("./scripts/deploy.sh"))
+        .expect("the command's row");
+    assert!(!lines[cmd].contains("--no-cache"), "wrapped: {screen}");
+    assert!(
+        lines[cmd + 1..].iter().any(|l| l.contains("--env")) || lines[cmd].contains("--env"),
+        "full: {screen}"
+    );
+    assert!(
+        lines[cmd + 1..].iter().any(|l| l.contains("--no-cache")),
+        "the continuation on its own row: {screen}"
     );
     assert!(screen.contains("? keys"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "z"]);
