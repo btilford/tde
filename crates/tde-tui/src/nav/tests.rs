@@ -1069,6 +1069,71 @@ fn a_nested_header_never_folds_with_a_root_of_the_same_key() {
     );
 }
 
+/// The style of the first cell of `word` on screen.
+fn style_at(nav: &mut Nav, word: &str) -> ratatui::style::Style {
+    let area = Rect::new(0, 0, 34, 60);
+    let mut buf = Buffer::empty(area);
+    render_nav(nav, &look(), area, &mut buf);
+    for y in 0..60 {
+        let row: String = (0..34).map(|x| buf[(x, y)].symbol().to_owned()).collect();
+        if let Some(at) = row.find(word) {
+            let x = u16::try_from(row[..at].chars().count()).expect("x");
+            return buf[(x, y)].style();
+        }
+    }
+    panic!("{word} not on screen");
+}
+
+#[test]
+fn a_root_header_under_the_cursor_shows_its_label_selected() {
+    let mut n = nav();
+    screen(&mut n, 34, 60);
+    let accent = look().accent().fg;
+    assert_ne!(style_at(&mut n, "HOST-A").fg, accent, "not selected yet");
+    n.cursor = Some(LineKey::Group(root(&n, "HOST-A")));
+    let st = style_at(&mut n, "HOST-A");
+    assert_eq!(st.fg, accent, "the label takes the bar's color");
+    assert!(st.add_modifier.contains(ratatui::style::Modifier::BOLD));
+    assert_ne!(
+        style_at(&mut n, "HOST-B").fg,
+        accent,
+        "only the cursor's header"
+    );
+}
+
+/// A folded root says what it hides in what its open header counts: the status
+/// lens counts agents, so it folds to agents; a host's header counts nothing, so it
+/// folds to sessions.
+#[test]
+fn a_folded_root_counts_in_its_open_headers_terms() {
+    let mut n = nav();
+    n.set_lens("status").expect("lens");
+    let needs = n
+        .model()
+        .groups
+        .iter()
+        .find(|g| g.key == SectionKey::Status(Attention::NeedsYou))
+        .expect("needs you")
+        .clone();
+    let open = screen(&mut n, 40, 80);
+    let count = needs.count();
+    assert!(
+        open.lines().any(|l| l.contains("NEEDS YOU")
+            && l.trim_end_matches(['│', ' ']).ends_with(&count.to_string())),
+        "{open}"
+    );
+    n.folds.insert(n.group_id(&needs).expect("id"), false);
+    let text = screen(&mut n, 40, 80);
+    assert!(
+        text.contains(&format!("NEEDS YOU · {count} agents")),
+        "{text}"
+    );
+    assert_eq!(
+        folded_count(&n.model().groups[0]),
+        format!("{count} agents")
+    );
+}
+
 #[test]
 fn a_root_groups_fold_glyph_click_folds_it() {
     let mut n = nav();

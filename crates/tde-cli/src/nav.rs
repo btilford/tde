@@ -155,37 +155,53 @@ pub(crate) struct LiveSource {
 /// times that change when it has something new to say.
 type Want = (String, String, i64, i64);
 
-/// The conversations the nav read last, and the agents they were read for: they are
-/// read again only when those agents change (another one finishes, one is seen, one
-/// starts a new turn), never on every tick.
+/// How long a read stands for the same agents before it is read again: a done
+/// event can land before its program writes the final answer, and the previous
+/// turn's text must not stay pinned.
+pub(crate) const TALK_TTL: i64 = 30;
+
+/// What [`TalkCache::get`] reads: the conversations, and what it could not read.
+pub(crate) type TalkRead = (Vec<tde_tui::talk::Talk>, Vec<String>);
+
+/// The conversations the nav read last, the agents they were read for and when:
+/// they are read again when those agents change (another one finishes, one is seen,
+/// one starts a new turn) or after [`TALK_TTL`], never on every tick.
 #[derive(Debug, Default)]
-pub(crate) struct TalkCache(std::sync::Mutex<Option<(Vec<Want>, Vec<tde_tui::talk::Talk>)>>);
+pub(crate) struct TalkCache(std::sync::Mutex<Option<Kept>>);
+
+/// A kept read: the agents it was for, when, and the conversations.
+type Kept = (Vec<Want>, i64, Vec<tde_tui::talk::Talk>);
 
 impl TalkCache {
-    /// The conversations for `wants`: the last read when it was for the same agents,
-    /// else `read` of their programs. None, and no read, when nothing wants one.
+    /// The conversations for `wants` at `now`, and the warnings to show: the last
+    /// read when it was for the same agents less than [`TALK_TTL`] ago, else `read`
+    /// of their programs. None, and no read, when nothing wants one. A read that
+    /// reported warnings is never kept: the next tick reads again, so its warnings
+    /// are said on every tick while the store fails, never once and then gone.
     pub(crate) fn get(
         &self,
         wants: Vec<Want>,
-        read: impl FnOnce(&std::collections::BTreeSet<String>) -> Vec<tde_tui::talk::Talk>,
-    ) -> Vec<tde_tui::talk::Talk> {
+        now: i64,
+        read: impl FnOnce(&std::collections::BTreeSet<String>) -> TalkRead,
+    ) -> TalkRead {
         let mut last = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if wants.is_empty() {
             *last = None;
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
-        if let Some((w, talks)) = last.as_ref()
+        if let Some((w, at, talks)) = last.as_ref()
             && *w == wants
+            && now - at < TALK_TTL
         {
-            return talks.clone();
+            return (talks.clone(), Vec::new());
         }
         let programs = wants.iter().map(|w| w.1.clone()).collect();
-        let talks = read(&programs);
-        *last = Some((wants, talks.clone()));
-        talks
+        let (talks, warnings) = read(&programs);
+        *last = warnings.is_empty().then(|| (wants, now, talks.clone()));
+        (talks, warnings)
     }
 }
 
@@ -275,9 +291,14 @@ pub(crate) fn live_data(
                     .filter_map(|(_, st)| Some((st.agent.clone(), st.session.clone()?)))
                     .collect();
                 if let Some(cache) = talk_cache {
-                    talks = cache.get(talk_wants(&s, now, t), |programs| {
-                        crate::conversation::talks(host, programs, &mut |w| problems.push(w))
+                    let warnings;
+                    (talks, warnings) = cache.get(talk_wants(&s, now, t), now, |programs| {
+                        let mut warned = Vec::new();
+                        let talks =
+                            crate::conversation::talks(host, programs, &mut |w| warned.push(w));
+                        (talks, warned)
                     });
+                    problems.extend(warnings);
                 }
                 add_agents(&mut items, host, &s, now, t);
                 // The status machine's verdict, stalled and done-unseen, for
@@ -760,12 +781,12 @@ mod tests {
         let read = |p: &std::collections::BTreeSet<String>| {
             reads.set(reads.get() + 1);
             assert!(p.contains("claude"), "{p:?}");
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
-        assert!(cache.get(talk_wants(&seen, 30, t), read).is_empty());
+        assert!(cache.get(talk_wants(&seen, 30, t), 30, read).0.is_empty());
         assert_eq!(reads.get(), 0, "a seen agent reads nothing");
-        cache.get(talk_wants(&done, 30, t), read);
-        cache.get(talk_wants(&done, 35, t), read);
+        cache.get(talk_wants(&done, 30, t), 30, read);
+        cache.get(talk_wants(&done, 35, t), 35, read);
         assert_eq!(reads.get(), 1, "the same unseen agent is read once");
         let again = Statuses::fold(&[
             ev(10, "%3", Signal::Working),
@@ -773,8 +794,43 @@ mod tests {
             ev(40, "%3", Signal::Working),
             ev(50, "%3", Signal::Done),
         ]);
-        cache.get(talk_wants(&again, 55, t), read);
+        cache.get(talk_wants(&again, 55, t), 55, read);
         assert_eq!(reads.get(), 2, "a new turn is read again");
+    }
+
+    /// The same agents are read again after [`TALK_TTL`], so a final answer written
+    /// after the done event shows; a read with warnings is never kept, so its
+    /// warnings are said again on the next tick.
+    #[test]
+    fn a_talk_read_expires_and_a_warned_read_is_not_kept() {
+        let t = Timeouts::default();
+        let done = Statuses::fold(&[ev(10, "%3", Signal::Working), ev(20, "%3", Signal::Done)]);
+        let wants = |now| talk_wants(&done, now, t);
+        let talk = |said: &str| tde_tui::talk::Talk {
+            program: "claude".into(),
+            session: "s".into(),
+            said: Some(said.into()),
+            ..tde_tui::talk::Talk::default()
+        };
+        let cache = TalkCache::default();
+        let (got, _) = cache.get(wants(30), 30, |_| (vec![talk("last turn")], Vec::new()));
+        assert_eq!(got[0].said.as_deref(), Some("last turn"));
+        let (got, _) = cache.get(wants(59), 59, |_| panic!("within the TTL: no read"));
+        assert_eq!(got[0].said.as_deref(), Some("last turn"));
+        let (got, _) = cache.get(wants(60), 60, |_| (vec![talk("final")], Vec::new()));
+        assert_eq!(
+            got[0].said.as_deref(),
+            Some("final"),
+            "read again after 30s"
+        );
+        // A store that fails says so on every tick, never once and then gone.
+        let warned = TalkCache::default();
+        let fail =
+            |_: &std::collections::BTreeSet<String>| (Vec::new(), vec!["store: locked".to_owned()]);
+        for now in [30, 31, 32] {
+            let (_, w) = warned.get(wants(now), now, fail);
+            assert_eq!(w, ["store: locked"], "tick {now}");
+        }
     }
 
     #[test]

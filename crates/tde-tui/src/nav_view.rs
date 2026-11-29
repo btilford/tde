@@ -393,10 +393,18 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
             out.push(Span::raw("│ "));
         }
         let mut body = if l.gutter {
-            // The fold glyph in the cursor's column, in its color on the cursor's row.
+            // The fold glyph in the cursor's column. On the cursor's row the glyph
+            // and the label take the bar's color: the header's label is bold
+            // already, so bold alone would not say it is selected.
             let mut b = spans(l, look, bw);
-            if cursor && let Some(first) = b.first_mut() {
-                first.style = look.accent();
+            if cursor {
+                for (i, s) in b.iter_mut().enumerate() {
+                    if i == 0 {
+                        s.style = look.accent();
+                    } else if s.style.add_modifier.contains(Modifier::BOLD) {
+                        s.style = look.accent().add_modifier(Modifier::BOLD);
+                    }
+                }
             }
             b
         } else if l.key.is_some() {

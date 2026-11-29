@@ -2811,17 +2811,7 @@ fn group_lines(
             left.push(seg(format!("{indent}{}", group.label), Tone::Header));
         }
         if !open {
-            let mut sessions = 0;
-            visit(std::slice::from_ref(group), &mut |b| {
-                sessions += usize::from(!b.heading);
-            });
-            left.push(seg(
-                format!(
-                    " · {}",
-                    crate::view::plural(sessions, "session", "sessions")
-                ),
-                Tone::Muted,
-            ));
+            left.push(seg(format!(" · {}", folded_count(group)), Tone::Muted));
         }
         let key = fold.clone().map(LineKey::Group);
         out.push(NavLine {
@@ -2866,6 +2856,33 @@ fn indented(lines: Vec<NavLine>, by: usize) -> Vec<NavLine> {
             l
         })
         .collect()
+}
+
+/// What a folded root says it hides, in the terms its open header counts in: a
+/// header that counts ([`Group::count`]) gives its agents and its sessions with no
+/// agent, `3 agents, 1 session`; a host's header counts nothing, so its sessions.
+fn folded_count(group: &Group) -> String {
+    let (mut agents, mut idle, mut sessions) = (0, 0, 0);
+    visit(std::slice::from_ref(group), &mut |b| {
+        if !b.heading {
+            sessions += 1;
+            agents += b.agents.len();
+            idle += usize::from(b.agents.is_empty());
+        }
+    });
+    let plural = crate::view::plural;
+    if matches!(group.key, SectionKey::Host(_)) {
+        return plural(sessions, "session", "sessions");
+    }
+    match (agents, idle) {
+        (a, 0) => plural(a, "agent", "agents"),
+        (0, i) => plural(i, "session", "sessions"),
+        (a, i) => format!(
+            "{}, {}",
+            plural(a, "agent", "agents"),
+            plural(i, "session", "sessions")
+        ),
+    }
 }
 
 /// A blank line, unless the last one is blank already.
