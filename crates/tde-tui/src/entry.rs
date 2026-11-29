@@ -359,6 +359,10 @@ impl Entries {
                     _ => {}
                 }
             }
+            // tde's own panes (a layout's nav, context and status line, a toggled
+            // nav) are not the user's work: no surface lists or counts them, and
+            // none of them is where the session is.
+            panes.retain(|p| !p.is_chrome());
             let mut list: Vec<PaneInfo> = panes
                 .iter()
                 .map(|p| {
@@ -712,6 +716,7 @@ mod tests {
             Detail::Pane {
                 cwd: None,
                 command: None,
+                chrome: None,
             },
         )
         .child_of(&s)
@@ -728,6 +733,46 @@ mod tests {
             .filter(|r| r.row == RowKind::Agent && r.name == "api-refactor")
             .collect();
         assert_eq!(agents.len(), 2);
+    }
+
+    /// Story tde-nav-live-noise: a `dev` layout's nav, context and status panes are
+    /// tde's own and no surface lists them; a pane where `tde nav` was run by hand,
+    /// with no mark, is the user's and is listed.
+    #[test]
+    fn a_layouts_marked_panes_are_never_listed_and_a_hand_run_nav_is() {
+        let mut items = Fake::mockup().snapshot().expect("snapshot");
+        let h = HostId::new("host-a");
+        let s = ItemId::on_host(EntityKind::Session, &h, "tmux/infra");
+        let pane = |key: &str, chrome: Option<&str>| {
+            Item::new(
+                ItemId::on_host(EntityKind::Pane, &h, key),
+                key,
+                h.clone(),
+                Profile::Personal,
+                Detail::Pane {
+                    // tde's panes come first in the window: the session's directory
+                    // is still the user's pane's.
+                    cwd: Some("/path/to/elsewhere".to_owned()),
+                    command: Some("tde".to_owned()),
+                    chrome: chrome.map(str::to_owned),
+                },
+            )
+            .child_of(&s)
+        };
+        items.extend([
+            pane("tmux/%20", Some("dev/nav")),
+            pane("tmux/%21", Some("dev/context")),
+            pane("tmux/%22", Some("dev/status")),
+        ]);
+        let only_chrome = Entries::build(&Graph::build(items.clone()).expect("graph"));
+        assert_eq!(only_chrome.panes.get(&s), None, "{:?}", only_chrome.panes);
+        let r = row(&only_chrome, RowKind::Session, "infra");
+        assert_ne!(r.path.as_deref(), Some("/path/to/elsewhere"));
+
+        items.push(pane("tmux/%23", None));
+        let e = Entries::build(&Graph::build(items).expect("graph"));
+        let listed: Vec<&str> = e.panes[&s].iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(listed, ["pane:host-a:tmux/%23"]);
     }
 
     #[test]

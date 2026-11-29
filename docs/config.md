@@ -284,7 +284,9 @@ A working agent with no output and no tool event for `status.stalled_after` (def
 `20m`; `1h30m` works too, `1m30s` for ninety seconds; largest unit first) is stalled:
 `◑ stalled` in `status.stalled`, counted in `? N need you`, and a stop of the attention
 cycle. Its row shows how long it has been silent, and its card is one line of what to
-act on: `◑ pi · no output 25m · ⏎ jump`.
+act on: `◑ pi · no output 25m · ⏎ jump` in the portal. In the nav the agent's row
+already says the program and the age, so the line under it says only `no output · ⏎
+jump`.
 
 "Needs you" has one meaning everywhere: blocked, error, stalled, and done and not seen.
 `? N need you` in the nav, the portal's header and the length of the `]a` cycle are the

@@ -105,7 +105,9 @@ fn the_sample_groups_by_host_with_sessions_most_urgent_first() {
             .collect()
     };
     assert_eq!(names(0), ["web", "cli", "api-docs-sync", "infra"]);
-    assert_eq!(names(1), ["api-refactor", "tools"]);
+    // tools-lint, the linked worktree workmux named `<icon> tools-lint`, is under
+    // the tools project by its own name.
+    assert_eq!(names(1), ["api-refactor", "tools-lint", "tools"]);
     // Two blocked, one stalled (decision 50) and one done and not seen: the one
     // definition of "needs you" (P10).
     assert_eq!(n.model().need_you, 4);
@@ -649,6 +651,72 @@ fn last_lines_drop_prompts_rules_and_blank_lines() {
     assert!(last_lines(&[], 3).is_empty());
 }
 
+/// Story tde-nav-live-noise: the sample's infra session has the `dev` layout's
+/// three tde panes beside its shell. The nav lists the shell only, and counts one.
+#[test]
+fn a_layouts_own_panes_are_not_rows() {
+    let n = nav();
+    let infra = n.model().groups[0]
+        .blocks
+        .iter()
+        .find(|b| b.name == "infra")
+        .expect("infra");
+    let commands: Vec<Option<&str>> = infra.panes.iter().map(|p| p.command.as_deref()).collect();
+    assert_eq!(commands, [Some("zsh")]);
+    assert_eq!(infra.all_panes.len(), 1);
+}
+
+/// Claude Code's footer under a finished answer, as `capture-pane` reads it (user and
+/// host invented): only the answer is left.
+#[test]
+fn last_lines_drop_claude_codes_footer() {
+    let s = [
+        "● Wrote docs/api.md (212 lines)",
+        "  ✓ 14 endpoints, 3 changed",
+        "  ✓ examples regenerated",
+        "",
+        "────────────────────────────────────────",
+        "❯ ",
+        "────────────────────────────────────────",
+        "  user@my-host  /path/to/project  (main)",
+        "  -- INSERT -- ⏵⏵ auto mode on (shift+tab to cycle)",
+        "",
+    ]
+    .map(str::to_owned);
+    assert_eq!(
+        last_lines(&s, 3),
+        [
+            "● Wrote docs/api.md (212 lines)",
+            "  ✓ 14 endpoints, 3 changed",
+            "  ✓ examples regenerated",
+        ]
+    );
+    let other = [
+        "Done.",
+        "  ? for shortcuts",
+        "  ⏸ plan mode on (shift+tab to cycle)",
+        "-- NORMAL --",
+        "  ⏵⏵ accept edits on",
+        "Context left until auto-compact: 12%",
+    ]
+    .map(str::to_owned);
+    assert_eq!(last_lines(&other, 3), ["Done."]);
+}
+
+/// Text that only looks like a footer is the agent's: an address mid-line, a dashed
+/// list item, a word in capitals.
+#[test]
+fn last_lines_keep_what_only_resembles_a_footer() {
+    let s = [
+        "Sent the report to user@example.com.",
+        "-- see the notes below --",
+        "-- TODO: rename --",
+        "WARNING -- disk almost full",
+    ]
+    .map(str::to_owned);
+    assert_eq!(last_lines(&s, 4), s);
+}
+
 #[test]
 fn phone_rows_are_two_line_tap_targets_and_clicks_match_them() {
     let mut n = nav().with_phone(true);
@@ -790,6 +858,7 @@ fn sessions_with_no_project_still_show_under_their_host() {
         Detail::Pane {
             cwd: None,
             command: Some("zsh".into()),
+            chrome: None,
         },
     )
     .child_of(&session.id);
@@ -1605,12 +1674,36 @@ fn a_stalled_agent_has_a_one_line_card_of_what_to_act_on() {
     let mut n = nav();
     for w in [34_u16, 50, 80] {
         let text = screen(&mut n, w, 50);
-        assert!(text.contains("pi · no output 25m · ⏎"), "{w}:\n{text}");
+        assert!(text.contains("no output · ⏎"), "{w}:\n{text}");
     }
     // Nothing to answer: no choices, and the age is the stalled agent's own.
     let text = screen(&mut n, 50, 50);
     let row = text.lines().find(|l| l.contains("stalled")).expect("row");
     assert!(row.contains("25m"), "{row}");
+}
+
+/// Story tde-nav-live-noise, finding 4: a stalled agent is one row. The line under
+/// it is its action and repeats none of the row (no glyph, program or age), so it
+/// never reads as a second agent in the session.
+#[test]
+fn a_stalled_agent_is_one_row_and_its_card_repeats_none_of_it() {
+    let mut n = nav();
+    let text = screen(&mut n, 50, 50);
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.contains("pi") && l.contains("stalled"))
+        .expect("the stalled row");
+    let card = lines[at + 1];
+    assert!(card.contains("no output · ⏎ jump"), "{card}");
+    for repeated in ["pi", "25m", "⌛", "⏳", "stalled"] {
+        assert!(!card.contains(repeated), "`{repeated}` again in `{card}`");
+    }
+    let rows = lines
+        .iter()
+        .filter(|l| l.contains(" pi ") || l.trim_end().ends_with(" pi"))
+        .count();
+    assert_eq!(rows, 1, "one row for the pi agent:\n{text}");
 }
 
 /// Story tde-command-line: the nav's `:` is the one verb table's, with `Tab` and the

@@ -128,6 +128,7 @@ fn lists_creates_renames_and_kills_sessions_on_a_private_server() {
     let Detail::Pane {
         cwd: pane_cwd,
         command,
+        ..
     } = &pane.detail
     else {
         panic!("not a pane: {pane:?}");

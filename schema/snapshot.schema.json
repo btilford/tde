@@ -197,6 +197,13 @@
         {
           "description": "A Rex block or tmux pane.",
           "properties": {
+            "chrome": {
+              "description": "The tde surface that marked this pane as its own (see [`crate::marks`]):\n`<layout>/<surface>` for a layout's pane, `nav` or `cmd` for one opened on\nits own. tde's chrome, never work: [`Item::is_chrome`].",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "command": {
               "description": "The foreground command.",
               "type": [

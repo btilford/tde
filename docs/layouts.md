@@ -53,6 +53,13 @@ so a second `apply dev` opens nothing, and one after you closed the nav brings b
 the nav alone. `close` removes marked panes that still run the tde that opened them. A
 pane where you ran `tde nav` by hand is never one of them, even with a mark left on it.
 
+The same marks keep a layout out of what tde lists. The nav, the portal and the
+dashboard never show a marked pane (a layout's, or a nav or command line tde opened
+on its own) as one of the session's panes, and never take a session's directory from
+one. A pane where you ran `tde nav` by hand carries no mark and is listed like any
+other. Rex and zellij have no pane option to carry a mark, so a layout's panes there
+are listed.
+
 Every pane of the layout is set back to its size after `apply` opens anything, so
 bringing back a closed pane does not squeeze the others. When the pane that comes
 back is a side pane, the bar is opened again after it, so it still runs under

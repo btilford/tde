@@ -244,6 +244,7 @@ fn targets_resolve_by_id_or_name_and_panes_key_by_host_and_event_log_key() {
             tde_core::Detail::Pane {
                 cwd: None,
                 command: None,
+                chrome: None,
             },
         )
     };
@@ -354,6 +355,7 @@ fn a_plain_shell_says_so_in_the_empty_state() {
             tde_core::Detail::Pane {
                 cwd: Some("/path/to/src/scratch".into()),
                 command: Some("zsh".into()),
+                chrome: None,
             },
         )
         .child_of(&ItemId::new("session:h:tmux/scratch")),

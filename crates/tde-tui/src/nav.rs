@@ -659,8 +659,43 @@ pub fn build(data: &NavData, lenses: &Lenses, lens: &Lens) -> Model {
     Model { groups, need_you }
 }
 
+/// Whether a screen line is drawn by an agent's own UI around its input box, never
+/// what the agent said: Claude Code's footer and the like. A small list of known
+/// forms, each tested; anything else is kept.
+///
+/// - a vim mode marker: `-- INSERT --`, `-- NORMAL --`, and whatever follows it on
+///   the line (Claude Code puts its permission mode there);
+/// - Claude Code's permission mode (`⏵⏵ auto mode on`, `⏸ plan mode on`), its
+///   `? for shortcuts` hint and its `auto-compact` meter;
+/// - a status line that starts with `user@host`, which also puts the user and host
+///   names on screen.
+fn harness_chrome(t: &str) -> bool {
+    let mode = t
+        .strip_prefix("-- ")
+        .and_then(|r| r.split_once(" --"))
+        .is_some_and(|(w, _)| {
+            !w.is_empty() && w.chars().all(|c| c.is_ascii_uppercase() || c == ' ')
+        });
+    let user_at_host = t.split_whitespace().next().is_some_and(|w| {
+        w.split_once('@').is_some_and(|(user, host)| {
+            let part = |s: &str| {
+                !s.is_empty()
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            };
+            part(user) && part(host)
+        })
+    });
+    mode || user_at_host
+        || t.contains("⏵⏵")
+        || t.starts_with("⏸ plan mode")
+        || t.starts_with("? for shortcuts")
+        || t.contains("until auto-compact")
+}
+
 /// The last `n` lines worth showing of a pane's screen: blank lines, rules and box
-/// edges, and an empty prompt are dropped, so a finished agent shows what it said.
+/// edges, an empty prompt and the agent's own footer ([`harness_chrome`]) are
+/// dropped, so a finished agent shows what it said.
 pub fn last_lines(screen: &[String], n: usize) -> Vec<String> {
     let worth = |l: &&String| {
         let t = l.trim();
@@ -678,7 +713,7 @@ pub fn last_lines(screen: &[String], n: usize) -> Vec<String> {
         }
         // An empty input prompt: `>`, `❯`, `$`, `│ >`.
         let bare = t.trim_matches(|c| c == '│' || c == ' ');
-        !matches!(bare, ">" | "❯" | "$" | "%" | "#")
+        !matches!(bare, ">" | "❯" | "$" | "%" | "#") && !harness_chrome(bare)
     };
     let kept: Vec<&String> = screen.iter().filter(worth).collect();
     kept[kept.len().saturating_sub(n)..]
@@ -2870,21 +2905,18 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
         return;
     } else if st == Some(State::Stalled) && !b.cached() {
         // Nothing to answer: what to act on, in one line (the portal's stalled card).
-        let age = age_of(now, a.changed_at);
+        // The row above says the glyph, the program, `stalled` and the age; this line
+        // says only what is new, so it never reads as a second row for the agent.
         let jump = nav.keys().hint(NavAction::Jump).unwrap_or_default();
-        let full = format!(" {} · no output {age} · {jump} jump", a.program);
-        let room = w.saturating_sub(4 + 2);
+        let full = format!("no output · {jump} jump");
+        let room = w.saturating_sub(4);
         let text = if full.width() <= room {
             full
         } else {
-            format!(" {} · no output {age} · {jump}", a.program)
+            format!("no output · {jump}")
         };
         out.push(NavLine {
-            left: vec![
-                seg("    ", Tone::Plain),
-                seg(g.state(State::Stalled), Tone::State(State::Stalled)),
-                seg(text, Tone::Muted),
-            ],
+            left: vec![seg("    ", Tone::Plain), seg(text, Tone::Muted)],
             key: Some(key.clone()),
             hit: Some(Hit::Line(key.clone())),
             ..NavLine::default()

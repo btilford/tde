@@ -1443,6 +1443,15 @@ fn local_in(config: &Config, env: Env, warn: &mut dyn FnMut(String)) -> Result<L
     };
     let mux = mux::local(kind, SystemRunner, host.host_id()?, Profile::Personal, env);
     let (current, installed) = read_mux(mux.as_ref(), &mut items, warn);
+    // Each session under the checkout it runs in, a linked worktree's under its main
+    // checkout's project, so every surface groups it with its repo.
+    static REPOS: std::sync::OnceLock<tde_adapters::projects::link::RepoCache> =
+        std::sync::OnceLock::new();
+    tde_adapters::projects::link::link_sessions(
+        &SystemRunner,
+        REPOS.get_or_init(Default::default),
+        &mut items,
+    );
     Ok(Local {
         items,
         current,

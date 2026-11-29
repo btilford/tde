@@ -35,7 +35,7 @@ use tde_tui::{Entries, Look, NoMux, RecordingMux};
 use crate::{local, nav, split, unix_now};
 
 /// The tmux pane option that marks the pane `--open` made.
-pub(crate) const MARK: &str = "@tde-cmd";
+pub(crate) const MARK: &str = tde_core::marks::CMD;
 
 /// The tmux pane option that marks a pane opened for long output.
 const OUTPUT_MARK: &str = "@tde-cmd-output";

@@ -390,7 +390,7 @@ impl Sidebar {
         let item = id.and_then(|i| self.graph.get(i));
         let session = item.and_then(|i| ancestor(&self.graph, i, EntityKind::Session));
         let (command, cwd) = match item.map(|i| &i.detail) {
-            Some(Detail::Pane { cwd, command }) => (command.clone(), cwd.clone()),
+            Some(Detail::Pane { cwd, command, .. }) => (command.clone(), cwd.clone()),
             _ => (None, None),
         };
         let worktree = session.and_then(|s| {

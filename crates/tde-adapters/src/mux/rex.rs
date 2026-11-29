@@ -151,6 +151,7 @@ impl<R: Runner> Rex<R> {
                         Detail::Pane {
                             cwd: None,
                             command: None,
+                            chrome: None,
                         },
                     )
                     .child_of(&window_id),
@@ -177,7 +178,11 @@ impl<R: Runner> Rex<R> {
             });
             for (i, (cwd, command)) in found {
                 if let Some(item) = items.get_mut(i) {
-                    item.detail = Detail::Pane { cwd, command };
+                    item.detail = Detail::Pane {
+                        cwd,
+                        command,
+                        chrome: None,
+                    };
                 }
             }
         }
@@ -222,7 +227,7 @@ impl<R: Runner + Sync> Adapter for Rex<R> {
             items.push(self.item(
                 EntityKind::Session,
                 &id,
-                &name,
+                tde_core::marks::without_icon(&name),
                 Detail::Session {
                     mux: MuxKind::Rex.name().to_owned(),
                     attached: false,
@@ -598,7 +603,8 @@ mod tests {
             pane(3),
             Detail::Pane {
                 cwd: Some("/path/to/api/src".to_owned()),
-                command: Some("nvim".to_owned())
+                command: Some("nvim".to_owned()),
+                chrome: None,
             },
             "the foreground process wins"
         );
@@ -606,13 +612,15 @@ mod tests {
             pane(5),
             Detail::Pane {
                 cwd: Some("/path/to/api".to_owned()),
-                command: Some("sleep".to_owned())
+                command: Some("sleep".to_owned()),
+                chrome: None,
             },
             "no foreground falls back to the child"
         );
         let none = Detail::Pane {
             cwd: None,
             command: None,
+            chrome: None,
         };
         assert_eq!(pane(6), none, "a non-terminal block has no process");
         assert_eq!(pane(8), none, "a failed process call still lists the block");
@@ -662,7 +670,8 @@ mod tests {
             items[3].detail,
             Detail::Pane {
                 cwd: Some("/path/to/api/src".to_owned()),
-                command: Some("nvim".to_owned())
+                command: Some("nvim".to_owned()),
+                chrome: None,
             },
             "process details land on the right row after a skipped session"
         );
