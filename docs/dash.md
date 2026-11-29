@@ -165,7 +165,9 @@ answers the way the nav's card does, with the same rules (story tde-blocked-card
 - Digits work where the multiplexer types a key (tmux, Rex). Elsewhere the entry says
   to answer in the pane.
 
-`⏎` on an entry jumps to the agent's pane, the nav's open.
+`⏎` on an entry jumps to the agent's pane, the nav's open. Outside the multiplexer the
+dashboard closes and the terminal attaches there instead (see
+[switching inside or outside the multiplexer](command-line.md#switching-inside-or-outside-the-multiplexer)).
 
 ## Keys
 

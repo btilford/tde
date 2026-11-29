@@ -14,7 +14,7 @@ pub mod rex;
 pub mod tmux;
 pub mod zellij;
 
-use tde_core::{EntityKind, HostId, ItemId, MuxKind, Profile};
+use tde_core::{EntityKind, HostId, ItemId, MuxKind, Profile, Switched};
 
 use crate::{Adapter, AdapterError, Runner};
 
@@ -206,8 +206,11 @@ pub trait Mux: Adapter {
     /// `$ZELLIJ_SESSION_NAME`. `None` outside this multiplexer.
     fn current(&self) -> Result<Option<ItemId>, AdapterError>;
 
-    /// Bring the client to a session, window or pane.
-    fn switch(&self, target: &ItemId) -> Result<(), AdapterError>;
+    /// Bring the client to a session, window or pane. Outside a client of this
+    /// multiplexer (no `$TMUX`, no `$ZELLIJ`) there is none to bring, so nothing is
+    /// switched and [`Switched::Attach`] says how to attach a terminal to it instead.
+    /// Inside one the answer is always [`Switched::Done`].
+    fn switch(&self, target: &ItemId) -> Result<Switched, AdapterError>;
 
     /// The pane the user is in now, in the session tde runs in: the active pane of
     /// its active window. Read on demand, so a surface that follows focus (the

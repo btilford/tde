@@ -13,7 +13,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile, marks};
+use tde_core::{
+    Attach, Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile, Switched, marks,
+};
 
 use super::{Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Screen, check_name, place};
 use crate::{Adapter, AdapterError, Runner};
@@ -202,15 +204,39 @@ impl<R: Runner> Tmux<R> {
         }
     }
 
-    fn require_client(&self, operation: &'static str) -> Result<(), AdapterError> {
-        if self.env.tmux.is_some() {
-            Ok(())
+    /// How a terminal outside tmux attaches to `target` (tmux's target `t`): a
+    /// window or pane is made current in its session first, with commands that need
+    /// no client, and then the session is attached, on this server's socket.
+    fn attach(
+        &self,
+        target: &ItemId,
+        kind: EntityKind,
+        key: &str,
+        t: &str,
+    ) -> Result<Attach, AdapterError> {
+        let session = if kind == EntityKind::Session {
+            // Checked now, so a session that is gone says so here rather than in
+            // the terminal after tde has handed it over.
+            self.on_session(target, key, &["has-session", "-t", t])?;
+            t.to_owned()
         } else {
-            Err(AdapterError::Unsupported {
-                adapter: MuxKind::Tmux.name().to_owned(),
-                operation,
-            })
+            self.tmux(&["select-window", "-t", t])?;
+            if kind == EntityKind::Pane {
+                self.tmux(&["select-pane", "-t", t])?;
+            }
+            let out = self.tmux(&["display-message", "-p", "-t", t, "#{session_id}"])?;
+            let id = out.trim();
+            if !is_session_id(id) {
+                return Err(self.ids.parse_error(format!("no session for {t}: `{id}`")));
+            }
+            id.to_owned()
+        };
+        let mut argv = vec!["tmux".to_owned()];
+        if let Some(s) = &self.socket {
+            argv.extend(["-L".to_owned(), s.clone()]);
         }
+        argv.extend(["attach-session".to_owned(), "-t".to_owned(), session]);
+        Ok(Attach::new(argv))
     }
 }
 
@@ -263,14 +289,16 @@ impl<R: Runner> Mux for Tmux<R> {
             .map(|p| self.ids.id(EntityKind::Pane, p))
     }
 
-    fn switch(&self, target: &ItemId) -> Result<(), AdapterError> {
+    fn switch(&self, target: &ItemId) -> Result<Switched, AdapterError> {
         let (kind, key) = self.ids.parse(target)?;
         let t = if kind == EntityKind::Session {
             session_target(key)
         } else {
             key.to_owned()
         };
-        self.require_client("switch outside a tmux client")?;
+        if self.env.tmux.is_none() {
+            return self.attach(target, kind, key, &t).map(Switched::Attach);
+        }
         // Named when the caller is not a client's own pane (a key bind's run-shell):
         // with several clients attached tmux would pick one.
         let mut args = vec!["switch-client"];
@@ -278,7 +306,8 @@ impl<R: Runner> Mux for Tmux<R> {
             args.extend(["-c", c]);
         }
         args.extend(["-t", &t]);
-        self.on_session(target, key, &args).map(drop)
+        self.on_session(target, key, &args)?;
+        Ok(Switched::Done)
     }
 
     fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError> {
@@ -775,9 +804,15 @@ mod tests {
             )
             .with(&key(&["switch-client", "-t", "%2"]), CommandOutput::ok(""));
         let t = tmux(r, inside("%1"));
-        t.switch(&ItemId::new("session:host-a:tmux/api"))
-            .expect("session");
-        t.switch(&ItemId::new("pane:host-a:tmux/%2")).expect("pane");
+        assert_eq!(
+            t.switch(&ItemId::new("session:host-a:tmux/api"))
+                .expect("session"),
+            Switched::Done
+        );
+        assert_eq!(
+            t.switch(&ItemId::new("pane:host-a:tmux/%2")).expect("pane"),
+            Switched::Done
+        );
     }
 
     #[test]
@@ -790,17 +825,120 @@ mod tests {
             tmux_client: Some("/dev/pts/3".to_owned()),
             ..inside("%1")
         };
-        tmux(r, env)
-            .switch(&ItemId::new("session:host-a:tmux/api"))
-            .expect("switch");
+        assert_eq!(
+            tmux(r, env)
+                .switch(&ItemId::new("session:host-a:tmux/api"))
+                .expect("switch"),
+            Switched::Done
+        );
+    }
+
+    fn attach_argv(s: Switched) -> Vec<String> {
+        match s {
+            Switched::Attach(a) => {
+                assert_eq!(a.note, None, "tmux attaches to the very target");
+                a.argv
+            }
+            Switched::Done => panic!("outside a client nothing can be switched"),
+        }
     }
 
     #[test]
-    fn switch_outside_a_client_is_unsupported() {
-        let err = tmux(FixtureRunner::new(), Env::default())
+    fn switch_outside_a_client_attaches_to_the_session() {
+        let r =
+            FixtureRunner::new().with(&key(&["has-session", "-t", "=api"]), CommandOutput::ok(""));
+        let s = tmux(r, Env::default())
             .switch(&ItemId::new("session:host-a:tmux/api"))
-            .expect_err("no client");
-        assert!(matches!(err, AdapterError::Unsupported { .. }), "{err}");
+            .expect("attach");
+        assert_eq!(attach_argv(s), ["tmux", "attach-session", "-t", "=api"]);
+    }
+
+    #[test]
+    fn switch_outside_a_client_selects_a_window_or_pane_then_attaches_its_session() {
+        let r = FixtureRunner::new()
+            .with(&key(&["select-window", "-t", "@2"]), CommandOutput::ok(""))
+            .with(
+                &key(&["display-message", "-p", "-t", "@2", "#{session_id}"]),
+                CommandOutput::ok("$1\n"),
+            )
+            .with(&key(&["select-window", "-t", "%3"]), CommandOutput::ok(""))
+            .with(&key(&["select-pane", "-t", "%3"]), CommandOutput::ok(""))
+            .with(
+                &key(&["display-message", "-p", "-t", "%3", "#{session_id}"]),
+                CommandOutput::ok("$2\n"),
+            );
+        let t = tmux(r, Env::default());
+        let window = t
+            .switch(&ItemId::new("window:host-a:tmux/@2"))
+            .expect("window");
+        assert_eq!(attach_argv(window), ["tmux", "attach-session", "-t", "$1"]);
+        let pane = t.switch(&ItemId::new("pane:host-a:tmux/%3")).expect("pane");
+        assert_eq!(attach_argv(pane), ["tmux", "attach-session", "-t", "$2"]);
+    }
+
+    #[test]
+    fn switch_outside_a_client_attaches_on_the_items_own_socket() {
+        let r = FixtureRunner::new()
+            .with(
+                "tmux -L tde-test has-session -t =api",
+                CommandOutput::ok(""),
+            )
+            .with(
+                "tmux -L tde-test select-window -t %3",
+                CommandOutput::ok(""),
+            )
+            .with("tmux -L tde-test select-pane -t %3", CommandOutput::ok(""))
+            .with(
+                "tmux -L tde-test display-message -p -t %3 #{session_id}",
+                CommandOutput::ok("$2\n"),
+            );
+        let t = tmux(r, Env::default()).on_socket("tde-test");
+        let s = t
+            .switch(&ItemId::new("session:host-a:tmux/api"))
+            .expect("session");
+        assert_eq!(
+            attach_argv(s),
+            ["tmux", "-L", "tde-test", "attach-session", "-t", "=api"]
+        );
+        let p = t.switch(&ItemId::new("pane:host-a:tmux/%3")).expect("pane");
+        assert_eq!(
+            attach_argv(p),
+            ["tmux", "-L", "tde-test", "attach-session", "-t", "$2"]
+        );
+    }
+
+    #[test]
+    fn switch_outside_a_client_says_when_the_session_is_not_there() {
+        let r = FixtureRunner::new()
+            .with(
+                &key(&["has-session", "-t", "$7"]),
+                CommandOutput::failed(1, "can't find session: $7"),
+            )
+            .with(
+                &key(&["has-session", "-t", "=api"]),
+                CommandOutput::failed(1, "no server running on /tmp/tmux-0/default"),
+            );
+        let t = tmux(r, Env::default());
+        let err = t
+            .switch(&ItemId::new("session:host-a:tmux/$7"))
+            .expect_err("gone");
+        assert!(matches!(err, AdapterError::SessionGone { .. }), "{err}");
+        let err = t
+            .switch(&ItemId::new("session:host-a:tmux/api"))
+            .expect_err("no server");
+        assert!(matches!(err, AdapterError::Failed { .. }), "{err}");
+    }
+
+    #[test]
+    fn switch_inside_a_client_is_done() {
+        let r = FixtureRunner::new().with(
+            &key(&["switch-client", "-t", "=api"]),
+            CommandOutput::ok(""),
+        );
+        let s = tmux(r, inside("%1"))
+            .switch(&ItemId::new("session:host-a:tmux/api"))
+            .expect("switch");
+        assert_eq!(s, Switched::Done);
     }
 
     #[test]
@@ -889,7 +1027,7 @@ mod tests {
         t.kill(&ItemId::new("session:host-a:tmux/$3"))
             .expect("by id");
         let id = ItemId::new("session:host-a:tmux/$7");
-        for err in [t.kill(&id), t.switch(&id)] {
+        for err in [t.kill(&id), t.switch(&id).map(drop)] {
             let err = err.expect_err("gone");
             assert!(matches!(err, AdapterError::SessionGone { .. }), "{err}");
         }

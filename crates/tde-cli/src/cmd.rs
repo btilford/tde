@@ -27,7 +27,9 @@ use tde_adapters::fake::FAKE_NOW;
 use tde_adapters::mux::{self, Env, MuxBridge};
 use tde_adapters::{Adapter, Fake, LocalHost, SystemRunner};
 use tde_core::layout::Side;
-use tde_core::{Config, EntityKind, Graph, ItemId, MuxActions, MuxKind, Profile, Target};
+use tde_core::{
+    Attach, Config, EntityKind, Graph, ItemId, MuxActions, MuxKind, Profile, Switched, Target,
+};
 use tde_tui::card::BlockedOn;
 use tde_tui::cmdline::{self, CmdLine, Ctx, Exec, History, Line, Ran, Scope, Surface, TargetRow};
 use tde_tui::{Entries, Look, NoMux, RecordingMux};
@@ -154,6 +156,9 @@ pub fn verb(config_path: &Path, v: &Verb<'_>) -> Result<ExitCode> {
         interactive: false,
     }
     .run_line(&line, &scope);
+    if let Some(a) = world.attach.take() {
+        return crate::attach::finish(Switched::Attach(a));
+    }
     print_ran(&ran)
 }
 
@@ -181,6 +186,9 @@ struct World {
     now: i64,
     kind: Option<MuxKind>,
     lenses: Vec<(String, String)>,
+    /// A switch with no client to move: how to attach the terminal, once the line
+    /// has closed.
+    attach: Option<Attach>,
 }
 
 impl World {
@@ -224,6 +232,7 @@ impl World {
                 now: FAKE_NOW,
                 kind: None,
                 lenses,
+                attach: None,
             });
         }
         let crate::Local {
@@ -273,6 +282,7 @@ impl World {
             now: unix_now(),
             kind,
             lenses,
+            attach: None,
         })
     }
 
@@ -417,11 +427,21 @@ impl Executor<'_> {
         };
         let t = &rows[0].target;
         match self.world.mux.switch(t) {
-            Ok(()) => Ran {
+            Ok(Switched::Done) => Ran {
                 output: vec![format!("switched to {}", t.name)],
                 problem: false,
                 close: !self.world.fake,
             },
+            // No client to move: the line closes and the terminal attaches. Nothing
+            // is printed, so a script reads the attach command alone.
+            Ok(Switched::Attach(a)) => {
+                self.world.attach = Some(a);
+                Ran {
+                    output: Vec::new(),
+                    problem: false,
+                    close: true,
+                }
+            }
             Err(e) => Ran::said(format!("switch {}: {e}", t.name), true),
         }
     }
@@ -576,6 +596,9 @@ pub fn run(config_path: &Path, args: &CmdArgs) -> Result<ExitCode> {
             Ok(None) => Ran::default(),
             Err(e) => Ran::said(e.to_string(), true),
         };
+        if let Some(a) = world.attach.take() {
+            return crate::attach::finish(Switched::Attach(a));
+        }
         return print_ran(&ran);
     }
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
@@ -614,7 +637,11 @@ pub fn run(config_path: &Path, args: &CmdArgs) -> Result<ExitCode> {
         interactive: true,
     };
     tde_tui::run_cmd(&mut cmd, &look, &mut exec, &mut resize).context("tde cmd")?;
-    Ok(ExitCode::SUCCESS)
+    // The line has given the terminal back: attach it, when a switch had no client.
+    match world.attach.take() {
+        Some(a) => crate::attach::finish(Switched::Attach(a)),
+        None => Ok(ExitCode::SUCCESS),
+    }
 }
 
 /// `--open`: a one-line pane along the bottom of the user's tmux window, full width,

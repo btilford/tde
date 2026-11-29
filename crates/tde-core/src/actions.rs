@@ -33,6 +33,73 @@ pub struct MuxKey {
     pub action: String,
 }
 
+/// What a switch came to.
+///
+/// Inside a multiplexer client the client is moved and that is the end of it. Outside
+/// one (a plain terminal, no `$TMUX` or `$ZELLIJ`) there is no client to move, so the
+/// adapter says how to attach this terminal to the target instead, and the caller
+/// runs that once it has given the terminal back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "outside a client, the switch is not done until the terminal attaches"]
+pub enum Switched {
+    /// The client shows the target now.
+    Done,
+    /// No client to move: attach this terminal with [`Attach::argv`].
+    Attach(Attach),
+}
+
+/// How to attach a terminal to a switch's target, from outside the multiplexer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attach {
+    /// The program and its arguments, for example `tmux attach-session -t =api`.
+    /// Run as given, never through a shell.
+    pub argv: Vec<String>,
+    /// What the attach cannot do, to tell the user: zellij attaches to the session,
+    /// not to one of its tabs.
+    pub note: Option<String>,
+}
+
+impl Attach {
+    /// An attach running `argv`, with nothing to say about it.
+    pub fn new<S: Into<String>>(argv: impl IntoIterator<Item = S>) -> Self {
+        Self {
+            argv: argv.into_iter().map(Into::into).collect(),
+            note: None,
+        }
+    }
+
+    /// The same attach, with `note` to tell the user.
+    #[must_use]
+    pub fn with_note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
+    /// [`Attach::argv`] as one POSIX `sh` line, to show a person.
+    pub fn line(&self) -> String {
+        shell_line(&self.argv)
+    }
+}
+
+/// `argv` as one POSIX `sh` command line, for showing to a person. Never run: tde
+/// passes argv to programs as separate arguments, because a user's shell (fish) does
+/// not read POSIX quoting the same way.
+pub fn shell_line(argv: &[String]) -> String {
+    argv.iter()
+        .map(|a| {
+            let plain = !a.is_empty()
+                && a.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-./:=@%+,".contains(&b));
+            if plain {
+                a.clone()
+            } else {
+                format!("'{}'", a.replace('\'', r"'\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// A multiplexer action that failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MuxError {
@@ -51,9 +118,11 @@ pub enum MuxError {
 pub trait MuxActions {
     /// Switch the client to `target`: a live session is selected, a project or saved
     /// conversation gets a session created in its directory first (decision 20).
-    fn switch(&mut self, target: &Target) -> Result<(), MuxError>;
-    /// Start a new session in `target`'s directory, named `name`.
-    fn new_session(&mut self, target: &Target, name: &str) -> Result<(), MuxError>;
+    /// Outside a client, [`Switched::Attach`] says how to attach to it instead.
+    fn switch(&mut self, target: &Target) -> Result<Switched, MuxError>;
+    /// Start a new session in `target`'s directory, named `name`, and switch to it
+    /// as [`MuxActions::switch`] does.
+    fn new_session(&mut self, target: &Target, name: &str) -> Result<Switched, MuxError>;
     /// Rename the session `target` to `name`.
     fn rename(&mut self, target: &Target, name: &str) -> Result<(), MuxError>;
     /// Kill the session `target`. The surface has already asked.

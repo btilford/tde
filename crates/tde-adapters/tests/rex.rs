@@ -6,8 +6,10 @@
 //! user's running Rex server and app are never read or touched. Without `rex` on
 //! `PATH` the tests skip, unless `TDE_REQUIRE_REX=1`.
 //!
-//! Not covered: `switch`, because `session.select` is a client action and a private
-//! server has no Rex app connected.
+//! `switch` is covered only for what a private server can show: `session.select` is
+//! an app client's action, no Rex app connects to a private server, and Rex has no
+//! terminal client to attach instead, so the switch says to open the app and what to
+//! run then.
 
 #![cfg(unix)]
 
@@ -17,7 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use tde_adapters::mux::{Env, Mux, NewSession, Rex};
-use tde_adapters::{Adapter, CommandOutput, Runner};
+use tde_adapters::{Adapter, AdapterError, CommandOutput, Runner};
 use tde_core::{Detail, EntityKind, Graph, HostId, Item, Profile};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -343,4 +345,32 @@ fn capture_reads_a_blocks_screen_with_its_colors() {
     assert!(text.contains('\u{1b}'), "colors kept: {text:?}");
     let by_session = rex.capture(&id).expect("capture the session").text;
     assert!(by_session.contains("red-marker"), "{by_session:?}");
+}
+
+#[test]
+fn switch_with_no_rex_app_connected_says_what_to_run() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let rex = server.adapter();
+    let cwd = std::env::temp_dir().canonicalize().expect("temp dir");
+    let id = rex
+        .create(&NewSession {
+            name: "tde-switch".to_owned(),
+            cwd: cwd.display().to_string(),
+            command: Some(vec!["sleep".to_owned(), "600".to_owned()]),
+        })
+        .expect("create");
+    let err = rex.switch(&id).expect_err("no app to switch");
+    let AdapterError::NoClient { command, .. } = &err else {
+        panic!("{err}");
+    };
+    let session = id.as_str().rsplit_once("rex/").expect("a rex id").1;
+    assert_eq!(
+        command,
+        &format!(
+            "rex -S {} do session.select session={session}",
+            server.address
+        )
+    );
 }

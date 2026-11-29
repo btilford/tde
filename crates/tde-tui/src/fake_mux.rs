@@ -2,7 +2,7 @@
 //! tests, and one for when there is none. The real ones are the mux adapters (Rex,
 //! tmux, zellij) behind `tde_adapters::mux::MuxBridge`.
 
-use tde_core::{MuxActions, MuxError, MuxKey, Target};
+use tde_core::{Attach, MuxActions, MuxError, MuxKey, Switched, Target};
 
 /// Records each call as a line, `kill api-refactor`, and binds a few sample keys.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -11,6 +11,9 @@ pub struct RecordingMux {
     pub calls: Vec<String>,
     /// What [`MuxActions::keys`] returns.
     pub keys: Vec<MuxKey>,
+    /// Stand outside the multiplexer: a switch answers this attach, with the
+    /// target's name in place of `{}`, rather than [`Switched::Done`].
+    pub outside: Option<Attach>,
 }
 
 impl RecordingMux {
@@ -23,6 +26,7 @@ impl RecordingMux {
         };
         Self {
             calls: Vec::new(),
+            outside: None,
             keys: vec![
                 k("C-b c", "new-window"),
                 k("C-b n", "next-window"),
@@ -38,19 +42,39 @@ impl RecordingMux {
         }
     }
 
+    /// The same recorder, outside the multiplexer: a switch answers `attach`, each
+    /// `{}` in its argv the target's name.
+    #[must_use]
+    pub fn outside(mut self, attach: Attach) -> Self {
+        self.outside = Some(attach);
+        self
+    }
+
     fn record(&mut self, s: String) -> Result<(), MuxError> {
         self.calls.push(s);
         Ok(())
     }
+
+    fn switched(&self, name: &str) -> Switched {
+        self.outside.as_ref().map_or(Switched::Done, |a| {
+            let mut a = a.clone();
+            for arg in &mut a.argv {
+                *arg = arg.replace("{}", name);
+            }
+            Switched::Attach(a)
+        })
+    }
 }
 
 impl MuxActions for RecordingMux {
-    fn switch(&mut self, t: &Target) -> Result<(), MuxError> {
-        self.record(format!("switch {}", t.name))
+    fn switch(&mut self, t: &Target) -> Result<Switched, MuxError> {
+        self.record(format!("switch {}", t.name))?;
+        Ok(self.switched(&t.name))
     }
 
-    fn new_session(&mut self, t: &Target, name: &str) -> Result<(), MuxError> {
-        self.record(format!("new {name} in {}", t.name))
+    fn new_session(&mut self, t: &Target, name: &str) -> Result<Switched, MuxError> {
+        self.record(format!("new {name} in {}", t.name))?;
+        Ok(self.switched(name))
     }
 
     fn rename(&mut self, t: &Target, name: &str) -> Result<(), MuxError> {
@@ -88,11 +112,11 @@ impl MuxActions for RecordingMux {
 pub struct NoMux;
 
 impl MuxActions for NoMux {
-    fn switch(&mut self, _: &Target) -> Result<(), MuxError> {
+    fn switch(&mut self, _: &Target) -> Result<Switched, MuxError> {
         Err(MuxError::NoMux)
     }
 
-    fn new_session(&mut self, _: &Target, _: &str) -> Result<(), MuxError> {
+    fn new_session(&mut self, _: &Target, _: &str) -> Result<Switched, MuxError> {
         Err(MuxError::NoMux)
     }
 

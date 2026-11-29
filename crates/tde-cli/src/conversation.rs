@@ -734,10 +734,10 @@ fn resume(args: &ResumeArgs, config_path: &std::path::Path) -> Result<ExitCode> 
         .with_home(home())
         .with_current(current)
         .on_launch(record_launch);
-    bridge
+    let switched = bridge
         .switch(&target)
         .with_context(|| format!("resuming {}", c.name()))?;
-    Ok(ExitCode::SUCCESS)
+    crate::attach::finish(switched)
 }
 
 fn cache_cmd(args: &CacheArgs) -> Result<ExitCode> {

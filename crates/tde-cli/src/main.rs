@@ -3,6 +3,7 @@
 //! The subcommand tree is fixed here so later stories fill commands in rather than
 //! reshaping the CLI. Commands that have no story yet say so and exit non-zero.
 
+mod attach;
 mod bookmark;
 mod cmd;
 mod config_init;
@@ -46,6 +47,7 @@ use tde_core::{
     ProfileFilter, State, Target, Theme, ViewLayout, ViewMode, ViewStart,
 };
 use tde_proto::Snapshot;
+use tde_tui::attach::ProcessAttacher;
 use tde_tui::bindfiles::MuxBinds;
 use tde_tui::keys::{Context as KeyContext, parse_keys};
 use tde_tui::{
@@ -886,7 +888,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         mouse: config.mouse.on(),
         fake: args.fake,
     };
-    let exit = tde_tui::run(portal, &look, mux, opts).context("portal")?;
+    let exit = tde_tui::run(portal, &look, mux, opts, &mut ProcessAttacher).context("portal")?;
     for p in problems.iter().flat_map(project::Problems::take) {
         eprintln!("tde: {p}");
     }

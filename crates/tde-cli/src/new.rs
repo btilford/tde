@@ -126,12 +126,17 @@ pub fn run(args: &NewArgs, config_path: &Path) -> Result<ExitCode> {
         cwd.display()
     );
     emit(&out)?;
-    // Inside a multiplexer, go to it. A client that cannot be switched (none
-    // attached) leaves the session running: say so, it is not a failure.
-    if inside.is_some()
-        && let Err(e) = m.switch(&id)
-    {
-        eprintln!("tde new: session {name} started, but switching to it failed: {e}");
+    // Inside a multiplexer, go to it; from a terminal outside one, attach to it. A
+    // script outside one gets the session started and nothing more, as it did
+    // before, so `tde new` stays usable to start a detached session. A client that
+    // cannot be switched leaves the session running: say so, it is not a failure.
+    if inside.is_some() || tde_tui::attach::has_terminal() {
+        match m.switch(&id) {
+            Ok(switched) => return crate::attach::finish(switched),
+            Err(e) => {
+                eprintln!("tde new: session {name} started, but switching to it failed: {e}");
+            }
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

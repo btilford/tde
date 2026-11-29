@@ -158,10 +158,14 @@ fn the_guard_reads_each_target_right_before_its_own_send() {
     });
     struct Logged(Arc<std::sync::Mutex<Vec<String>>>, RecordingMux);
     impl MuxActions for Logged {
-        fn switch(&mut self, t: &Target) -> Result<(), tde_core::MuxError> {
+        fn switch(&mut self, t: &Target) -> Result<tde_core::Switched, tde_core::MuxError> {
             self.1.switch(t)
         }
-        fn new_session(&mut self, t: &Target, n: &str) -> Result<(), tde_core::MuxError> {
+        fn new_session(
+            &mut self,
+            t: &Target,
+            n: &str,
+        ) -> Result<tde_core::Switched, tde_core::MuxError> {
             self.1.new_session(t, n)
         }
         fn rename(&mut self, t: &Target, n: &str) -> Result<(), tde_core::MuxError> {

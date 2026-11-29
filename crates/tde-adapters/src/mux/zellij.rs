@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
+use tde_core::{Attach, Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile, Switched};
 
 use super::{
     Env, Float, Ids, Mux, NewSession, Warnings, check_name, json_bool, json_list, json_str,
@@ -181,7 +181,7 @@ impl<R: Runner> Mux for Zellij<R> {
             .map(|s| self.ids.id(EntityKind::Session, s)))
     }
 
-    fn switch(&self, target: &ItemId) -> Result<(), AdapterError> {
+    fn switch(&self, target: &ItemId) -> Result<Switched, AdapterError> {
         let (kind, key) = self.ids.parse(target)?;
         let mut args = vec!["action", "switch-session"];
         let session = match kind {
@@ -199,15 +199,29 @@ impl<R: Runner> Mux for Zellij<R> {
                 session
             }
         };
+        if self.env.zellij.is_none() && self.env.zellij_session.is_none() {
+            // Outside zellij: attach to the session. Focus is a client's in zellij,
+            // and a terminal outside has none yet, so a tab or pane cannot be picked
+            // before attaching; the user is told.
+            check_name(MuxKind::Zellij, session)?;
+            let attach = Attach::new(["zellij", "attach", session]);
+            return Ok(Switched::Attach(if kind == EntityKind::Session {
+                attach
+            } else {
+                let what = if kind == EntityKind::Window {
+                    "tab"
+                } else {
+                    "pane"
+                };
+                attach.with_note(format!(
+                    "zellij attaches to session {session} as a whole: pick the {what} there"
+                ))
+            }));
+        }
         // After `--`, a session name is never read as a flag.
         args.extend(["--", session]);
-        if self.env.zellij.is_none() && self.env.zellij_session.is_none() {
-            return Err(AdapterError::Unsupported {
-                adapter: MuxKind::Zellij.name().to_owned(),
-                operation: "switch outside a zellij client",
-            });
-        }
-        self.zellij(&args).map(drop)
+        self.zellij(&args)?;
+        Ok(Switched::Done)
     }
 
     fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError> {
@@ -484,20 +498,51 @@ old [Created 3days ago] (EXITED - attach to resurrect)
                 CommandOutput::ok(""),
             );
         let z = zellij(r, inside("api"));
-        z.switch(&ItemId::new("session:host-a:zellij/notes"))
-            .expect("session");
-        z.switch(&ItemId::new("window:host-a:zellij/api/1"))
-            .expect("tab");
-        z.switch(&ItemId::new("pane:host-a:zellij/api/terminal_2"))
-            .expect("pane");
+        assert_eq!(
+            z.switch(&ItemId::new("session:host-a:zellij/notes"))
+                .expect("session"),
+            Switched::Done
+        );
+        assert_eq!(
+            z.switch(&ItemId::new("window:host-a:zellij/api/1"))
+                .expect("tab"),
+            Switched::Done
+        );
+        assert_eq!(
+            z.switch(&ItemId::new("pane:host-a:zellij/api/terminal_2"))
+                .expect("pane"),
+            Switched::Done
+        );
     }
 
     #[test]
-    fn switch_outside_zellij_is_unsupported() {
-        let err = zellij(FixtureRunner::new(), Env::default())
+    fn switch_outside_zellij_attaches_to_the_session() {
+        // Nothing runs: no fixture, so any command would fail the switch.
+        let z = zellij(FixtureRunner::new(), Env::default());
+        let s = z
             .switch(&ItemId::new("session:host-a:zellij/api"))
-            .expect_err("outside");
-        assert!(matches!(err, AdapterError::Unsupported { .. }), "{err}");
+            .expect("attach");
+        assert_eq!(
+            s,
+            Switched::Attach(Attach::new(["zellij", "attach", "api"]))
+        );
+        // A tab or pane cannot be focused before a client is attached: the session
+        // is, and the user is told so.
+        for (id, what) in [
+            ("window:host-a:zellij/api/1", "tab"),
+            ("pane:host-a:zellij/api/terminal_2", "pane"),
+        ] {
+            let Switched::Attach(a) = z.switch(&ItemId::new(id)).expect(id) else {
+                panic!("{id}: outside zellij it attaches");
+            };
+            assert_eq!(a.argv, ["zellij", "attach", "api"]);
+            let note = a.note.expect("says what it could not do");
+            assert!(note.contains(what) && note.contains("api"), "{note}");
+        }
+        let err = z
+            .switch(&ItemId::new("session:host-a:zellij/-x"))
+            .expect_err("flag-like");
+        assert!(matches!(err, AdapterError::BadName { .. }), "{err}");
     }
 
     #[test]

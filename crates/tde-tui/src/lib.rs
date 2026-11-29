@@ -26,7 +26,10 @@
 //!   and the nav.
 //! - [`worker`]: a read on a worker thread with a deadline, for the nav's snapshots.
 //! - [`run()`]: the terminal loop, mouse included (decision 37).
+//! - [`attach`]: attaching the terminal when a switch outside the multiplexer has no
+//!   client to move.
 
+pub mod attach;
 pub mod bindfiles;
 pub mod card;
 pub mod cmdline;
