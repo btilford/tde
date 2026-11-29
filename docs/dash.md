@@ -211,6 +211,10 @@ A grid cell is the card's state, its title, its lead agent (and `+N` more), and 
 time since it changed. The width rule still decides what fits: below 120 columns
 cards are the list, so `v` switches between the list and the grid only.
 
+In the list, the grid and the phone, the entries take up to two thirds of the height
+and the cards the rest. Cards that do not fit end in `+N more · jk scroll`, and the
+focused card is always on screen: a card is never left out without saying so.
+
 ![the grid at 180 columns](screenshots/dash-grid-180.png)
 ![the list at 120 columns](screenshots/dash-list-120.png)
 
@@ -255,6 +259,8 @@ full (`--lens work-item-session`). `work` alone now starts both and names neithe
 With no work items, the dashboard says so and where to start (board SurfEmpty).
 Agents can still run with no work item: the line under the title counts them (the
 summary's working and need you, "5 agents are running outside any work item."), and
-says "Nothing is running." only when there are none.
+says "Nothing is running." only when there are none. Agents waiting on you are drawn
+above it, as the entries the column would show, so `]a` lands on something on screen;
+with nothing to decide, the footer does not offer `]a`.
 
 ![the empty state](screenshots/dash-empty-50.png)
