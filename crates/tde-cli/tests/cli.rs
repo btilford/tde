@@ -2770,6 +2770,12 @@ fn keys_export_tmux_picks_the_popup_size_by_client_width() {
     }
     // tmux's `#{<:...}` compares strings (`100` < `60`): none may remain.
     assert!(!out.contains("#{<:"), "{out}");
+    let rex = stdout(&tde_with(
+        &dir.join("config.yaml"),
+        &["keys", "export", "rex"],
+    ));
+    assert!(rex.contains("ctrl+b>shift+s"), "{rex}");
+    assert!(rex.contains("tde portal --float"), "{rex}");
 }
 
 /// Every `if-shell -F` condition `tde keys export tmux` prints, as tmux itself
@@ -2848,12 +2854,6 @@ fn exported_popup_conditions_pick_the_size_in_real_tmux() {
             assert_eq!(show("#{<:#{client_width},60}").trim(), "1", "string form");
         }
     }
-    let rex = stdout(&tde_with(
-        &dir.join("config.yaml"),
-        &["keys", "export", "rex"],
-    ));
-    assert!(rex.contains("ctrl+b>shift+s"), "{rex}");
-    assert!(rex.contains("tde portal --float"), "{rex}");
 }
 
 /// A throwaway Rex server on a private socket, stopped and removed on drop. A user's
