@@ -289,6 +289,14 @@ pub trait WorkItemSource {
         anchors.iter().find_map(|a| self.lookup(a))
     }
 
+    /// The work item that is `item` in the entity graph, found by the item itself
+    /// rather than by what it tracks: how the dashboard reads a work item with no
+    /// session yet. The default knows none.
+    fn by_item(&self, item: &ItemId) -> Option<WorkItem> {
+        let _ = item;
+        None
+    }
+
     /// The work item for a pane with `anchors` at `locus`. The default ignores
     /// `locus`; a ticket source infers an id from it.
     fn locate(&self, anchors: &[Anchor], _locus: &Locus) -> Option<WorkItem> {

@@ -8,6 +8,7 @@ mod cmd;
 mod config_init;
 mod context;
 mod conversation;
+mod dash;
 mod date;
 mod hook;
 mod install_check;
@@ -107,6 +108,9 @@ enum Command {
     /// Open the context sidebar: the ticket, checks, plan, links and agents of
     /// the focused pane. Runs in a 42-column pane (`--full` at 50).
     Context(context::ContextArgs),
+    /// Open the dashboard: a card for each work item, sorted by what needs you,
+    /// with counts, quota and hosts on one summary line. Full screen.
+    Dash(dash::DashArgs),
     /// Print the status bar: one line with the focused work item, its MR and stack,
     /// and how many things need you. Never sets the tmux or Rex status line.
     Status(status::StatusArgs),
@@ -570,6 +574,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Status(ref args) => status::run(&config_path()?, args),
         Command::Layout(ref args) => layout::run(&config_path()?, args),
         Command::Nav(ref args) => nav::run(&config_path()?, args),
+        Command::Dash(ref args) => dash::run(&config_path()?, args),
         Command::Date(ref args) => date::run(&config_path()?, args),
         Command::Conversation(ref cmd) => conversation::run(cmd, &config_path()?),
         Command::Ticket(ticket::TicketCommand::Schema) => {

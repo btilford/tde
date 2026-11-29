@@ -19,6 +19,8 @@
 //! - [`card`]: the inline card of a blocked agent and its send guard, shared by the
 //!   nav and the portal.
 //! - [`nav`] and [`nav_view`]: the nav sidebar (surface P1, decisions 38, 42).
+//! - [`dash`] and [`dash_view`]: the dashboard (story tde-dashboard-overview): cards
+//!   of the `work-item` lens, the summary line and the tabs.
 //! - [`cmdline`] and [`cmdline_view`]: the command line, its completion, history and
 //!   `:send`'s send guard (decision 22, P4), for `tde cmd` and the `:` of the portal
 //!   and the nav.
@@ -32,6 +34,8 @@ pub mod cmdline_view;
 pub mod context;
 pub mod context_view;
 pub mod cycle;
+pub mod dash;
+pub mod dash_view;
 pub mod datepicker;
 pub mod datepicker_view;
 pub mod entry;
@@ -54,6 +58,8 @@ pub mod worker;
 
 pub use context::{Follow, Sidebar, Tab};
 pub use context_view::render_context;
+pub use dash::{Dash, DashModel, DashOutcome, DashTab};
+pub use dash_view::render_dash;
 pub use datepicker::{DatePicker, Outcome as PickOutcome};
 pub use datepicker_view::render_date_picker;
 pub use entry::{ConvMeta, Entries, Entry, HostStatus, PaneInfo, RowKind};
@@ -65,7 +71,7 @@ pub use preview::{Previews, SamplePreviews, Want};
 pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
 pub use renderer::{Ansi, Renderer};
 pub use run::{
-    Exit, Feed, NavDriver, Options, follow_line, run, run_cmd, run_context, run_date_picker,
-    run_nav, terminal_cols, terminal_size,
+    DashFeed, Exit, Feed, NavDriver, Options, follow_line, run, run_cmd, run_context, run_dash,
+    run_date_picker, run_nav, terminal_cols, terminal_size,
 };
 pub use view::{Look, render};

@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use tde_core::lens::{Level, Row, Section, SectionKey, View};
+use tde_core::lens::{Layout, Level, Row, Section, SectionKey, View};
 use tde_core::{
     Attention, EntityKind, Graph, HostId, IconSet, Inputs, Item, ItemId, KeysConfig, Lens, Lenses,
     LinkKind, State, Target,
@@ -217,13 +217,13 @@ pub fn lens_label(lens: &Lens) -> String {
         .join(" › ")
 }
 
-/// The lens `--lens` or `:lens` names: its name, or the first word of one
-/// (`status` for `status-agent`) when only one lens starts with it.
+/// The lens `--lens` or `:lens` names: its name (with `_` or `-`), or the first word
+/// of one (`status` for `status-agent`) when only one lens starts with it.
 pub fn find_lens<'a>(lenses: &'a Lenses, name: &str) -> Result<&'a Lens, String> {
-    if let Some(l) = lenses.get(name) {
+    let want = name.replace('_', "-");
+    if let Some(l) = lenses.get(name).or_else(|| lenses.get(&want)) {
         return Ok(l);
     }
-    let want = name.replace('_', "-");
     let starts: Vec<&Lens> = lenses
         .all()
         .iter()
@@ -242,7 +242,7 @@ pub fn find_lens<'a>(lenses: &'a Lenses, name: &str) -> Result<&'a Lens, String>
 /// The attention the engine is told, over what states imply: a done agent the user
 /// has seen is no longer "done, unseen", and an agent on a host that is down or
 /// still loading is cached, whatever it last reported.
-fn inputs(graph: &Graph, data: &NavData) -> Inputs {
+pub(crate) fn inputs(graph: &Graph, data: &NavData) -> Inputs {
     let mut attention = data.attention.clone();
     let cached: HashSet<&HostId> = graph
         .items()
@@ -1236,18 +1236,23 @@ impl Nav {
             .unwrap_or_else(|| self.lenses.default_lens())
     }
 
-    /// Every lens, for the picker.
-    pub fn lenses(&self) -> &[Lens] {
-        self.lenses.all()
-    }
-
-    /// Whether the lens at `i` came from the config, not the built-ins.
-    pub fn from_config(&self, i: usize) -> bool {
-        let builtins = Lens::builtins();
+    /// The lenses the picker lists: every lens but those laid out as cards. A cards
+    /// lens (the built-in `work-item`) is the dashboard's; in the nav's rows it reads
+    /// like a copy of the lens it groups like. `--lens` and `:lens` still name it.
+    pub fn lenses(&self) -> Vec<&Lens> {
         self.lenses
             .all()
+            .iter()
+            .filter(|l| l.layout != Layout::Cards)
+            .collect()
+    }
+
+    /// Whether the picker's lens at `i` came from the config, not the built-ins.
+    pub fn from_config(&self, i: usize) -> bool {
+        let builtins = Lens::builtins();
+        self.lenses()
             .get(i)
-            .is_some_and(|l| !builtins.iter().any(|b| b == l))
+            .is_some_and(|l| !builtins.iter().any(|b| b == *l))
     }
 
     /// Show `name`.
@@ -1558,8 +1563,7 @@ impl Nav {
             }
             NavAction::Lens => {
                 let at = self
-                    .lenses
-                    .all()
+                    .lenses()
                     .iter()
                     .position(|l| l.name == self.lens)
                     .unwrap_or(0);
@@ -2101,9 +2105,9 @@ impl Nav {
                 }
             }
             Overlay::Lenses(at) => {
-                let n = self.lenses.all().len();
+                let n = self.lenses().len();
                 let pick = |nav: &mut Self, i: usize| {
-                    if let Some(name) = nav.lenses.all().get(i).map(|l| l.name.clone()) {
+                    if let Some(name) = nav.lenses().get(i).map(|l| l.name.clone()) {
                         let _ = nav.set_lens(&name);
                     }
                     nav.overlay = None;
@@ -2119,7 +2123,7 @@ impl Nav {
                     }
                     Key::Enter => pick(self, at),
                     Key::Char(c) => {
-                        if let Some(i) = self.lenses.all().iter().position(|l| l.key == Some(c)) {
+                        if let Some(i) = self.lenses().iter().position(|l| l.key == Some(c)) {
                             pick(self, i);
                         }
                     }

@@ -48,8 +48,9 @@ pub enum Side {
 
 #[derive(Debug, Args)]
 pub struct NavArgs {
-    /// The lens: its name, or its first word (`host`, `status`, `work-item`, `repo`,
-    /// `group`). `L` or `:lens` switches. Defaults to the first lens.
+    /// The lens: its name, or its first word (`host`, `status`, `repo`, `group`).
+    /// `work-item` is the dashboard's lens of its own; `work-item-session` is named
+    /// in full. `L` or `:lens` switches. Defaults to the first lens.
     #[arg(long, value_name = "NAME")]
     lens: Option<String>,
     /// Start condensed: one row per session, grouped by host. `z` switches.
@@ -102,8 +103,8 @@ impl tde_tui::Previews for Shared {
 pub(crate) const MARK: &str = "@tde-nav";
 
 /// The sample data: the nav boards' hosts, sessions and agents, at the sample clock.
-struct FakeSource {
-    filter: ProfileFilter,
+pub(crate) struct FakeSource {
+    pub(crate) filter: ProfileFilter,
 }
 
 impl NavSource for FakeSource {
@@ -134,12 +135,12 @@ pub(crate) fn fake_data(filter: ProfileFilter) -> Result<NavData, String> {
 }
 
 /// This machine.
-struct LiveSource {
-    config: Config,
-    filter: ProfileFilter,
-    host: Option<HostId>,
+pub(crate) struct LiveSource {
+    pub(crate) config: Config,
+    pub(crate) filter: ProfileFilter,
+    pub(crate) host: Option<HostId>,
     /// A multiplexer handle of the worker's own, for focus.
-    focus: Option<Arc<dyn mux::Mux + Send + Sync>>,
+    pub(crate) focus: Option<Arc<dyn mux::Mux + Send + Sync>>,
 }
 
 impl NavSource for LiveSource {

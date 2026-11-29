@@ -31,7 +31,7 @@
 //! # Config
 //!
 //! `lenses:` and `groups:` in `config.yaml` are lists of named entries, so `config.d/`
-//! drop-ins merge them by name. The five built-in lenses are always there; an entry in
+//! drop-ins merge them by name. The six built-in lenses are always there; an entry in
 //! `lenses:` with a built-in's name replaces it, and any other name adds a lens.
 //! [`Lenses::resolve`] is the checked, merged set.
 
@@ -389,7 +389,9 @@ impl Lens {
         }
     }
 
-    /// The five lenses tde ships, in picker order.
+    /// The six lenses tde ships, in picker order. `work-item` (one card per work
+    /// item, no headers) is what `tde dash` shows. It is last and has no picker key,
+    /// so the other five keep theirs and a config lens on `6` still loads.
     pub fn builtins() -> Vec<Self> {
         use Level as L;
         vec![
@@ -398,6 +400,13 @@ impl Lens {
             Self::new("work-item-session", '3', &[L::WorkItem, L::Session]),
             Self::new("repo-worktree", '4', &[L::Project, L::Worktree]),
             Self::new("group-session", '5', &[L::Group, L::Session]),
+            Self {
+                name: "work-item".to_owned(),
+                key: None,
+                group_by: vec![L::WorkItem],
+                filter: Filter::default(),
+                layout: Layout::Cards,
+            },
         ]
     }
 
@@ -503,7 +512,7 @@ impl Lenses {
 
     /// The default lens: the first, `host-project` unless config replaced it.
     pub fn default_lens(&self) -> &Lens {
-        // `resolve` and `default` always start from the five built-ins.
+        // `resolve` and `default` always start from the built-ins.
         &self.lenses[0]
     }
 
@@ -1138,8 +1147,10 @@ mod tests {
     #[test]
     fn builtins_are_valid_and_have_distinct_keys() {
         let set = Lenses::resolve(&[], &[]).expect("builtins");
-        assert_eq!(set.all().len(), 5);
+        assert_eq!(set.all().len(), 6);
         assert_eq!(set.default_lens().name, "host-project");
+        assert_eq!(set.get("work-item").map(|l| l.layout), Some(Layout::Cards));
+        assert_eq!(set.get("work-item").and_then(|l| l.key), None);
         for (i, key) in ['1', '2', '3', '4', '5'].into_iter().enumerate() {
             assert_eq!(set.by_key(key), set.all().get(i));
         }
@@ -1207,7 +1218,7 @@ mod tests {
         mine.group_by = vec![Level::Project];
         mine.key = None;
         let set = Lenses::resolve(&[mine.clone()], &[]).expect("ok");
-        assert_eq!(set.all().len(), 5);
+        assert_eq!(set.all().len(), 6);
         assert_eq!(set.get("host-project"), Some(&mine));
         assert!(set.by_key('1').is_none());
     }

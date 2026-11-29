@@ -164,6 +164,13 @@ fn need_you(config: &Config, data: NavData, now: i64) -> Result<usize> {
     Ok(nav.need_you())
 }
 
+/// The sample's agent quota: 62% used, resetting in 4h12m. `tde dash --fake` shows
+/// the same one.
+pub(crate) const FAKE_QUOTA: Quota = Quota {
+    percent: 62,
+    resets_in: Some(4 * 3600 + 12 * 60),
+};
+
 /// The sample: the mockup's focused `api-refactor` pane and its story, with a
 /// healthy check and a 62% quota that resets in 4h12m, and the fake nav's count.
 fn fake_bar(config: &Config, filter: ProfileFilter) -> Result<Bar> {
@@ -178,10 +185,7 @@ fn fake_bar(config: &Config, filter: ProfileFilter) -> Result<Bar> {
         ok: true,
         label: "health".to_owned(),
     });
-    bar.quota = Some(Quota {
-        percent: 62,
-        resets_in: Some(4 * 3600 + 12 * 60),
-    });
+    bar.quota = Some(FAKE_QUOTA);
     // The count is the fake nav's own, over its own sample, so the two agree.
     let data = crate::nav::fake_data(filter).map_err(anyhow::Error::msg)?;
     bar.need_you = need_you(config, data, FAKE_NOW)?;

@@ -152,14 +152,21 @@ fn an_unknown_lens_names_the_known_ones() {
         e.contains("host-project") && e.contains("status-agent"),
         "{e}"
     );
+    // `work-item` is a lens of its own (tde dash's cards): an exact name wins over
+    // a first word, and the longer lens is still found by its full name.
+    let found = |n: &str| find_lens(&Lenses::default(), n).map(|l| l.name.clone());
+    assert_eq!(found("work-item").as_deref(), Ok("work-item"));
+    assert_eq!(found("work_item").as_deref(), Ok("work-item"));
     assert_eq!(
-        find_lens(&Lenses::default(), "work-item").map(|l| l.name.as_str()),
+        found("work-item-session").as_deref(),
         Ok("work-item-session")
     );
     assert_eq!(
-        find_lens(&Lenses::default(), "work_item").map(|l| l.name.as_str()),
+        found("work_item_session").as_deref(),
         Ok("work-item-session")
     );
+    // `work` starts both, so it names neither.
+    assert!(found("work").is_err());
 }
 
 #[test]
@@ -388,6 +395,34 @@ fn the_lens_picker_lists_config_lenses_and_picks_by_key_or_enter() {
     }
     n.key(Key::Enter);
     assert!(n.status().is_some_and(|s| s.contains("unknown lens")));
+}
+
+#[test]
+fn the_lens_picker_leaves_out_the_dashboards_cards_lens() {
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    n.set_data(data());
+    assert!(n.lenses().iter().all(|l| l.name != "work-item"));
+    assert_eq!(n.lenses().len(), Lenses::default().all().len() - 1);
+    n.key(Key::Char('L'));
+    let text = screen(&mut n, 60, 30);
+    assert!(text.contains("work-item-session"), "{text}");
+    assert!(!text.contains("work-item ·"), "{text}");
+    assert!(text.contains("1-5 pick"), "{text}");
+    // The cursor walks only the rows shown, and the last one is a list lens.
+    for _ in 0..10 {
+        n.key(Key::Char('j'));
+    }
+    n.key(Key::Enter);
+    assert_ne!(n.lens().name, "work-item");
+    // It is still a lens: `:lens work-item` names it.
+    for k in ":lens work-item".chars() {
+        n.key(Key::Char(k));
+    }
+    n.key(Key::Enter);
+    assert_eq!(n.lens().name, "work-item");
+    // Opened on it, the picker's cursor starts on the first row.
+    n.key(Key::Char('L'));
+    assert_eq!(n.overlay(), Some(Overlay::Lenses(0)));
 }
 
 #[test]

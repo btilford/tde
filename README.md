@@ -15,7 +15,8 @@ you on one line: [docs/status.md](docs/status.md). `tde layout apply dev` opens 
 nav, the context sidebar and the status bar around your panes in one go:
 [docs/layouts.md](docs/layouts.md). `prefix :` opens the command line: any verb,
 any target, with completion, history and a send guard
-([docs/command-line.md](docs/command-line.md)).
+([docs/command-line.md](docs/command-line.md)). `tde dash` is the dashboard: a card
+per work item, sorted by what needs you ([docs/dash.md](docs/dash.md)).
 
 More: [screenshots of every surface](docs/screenshots/README.md) ·
 [how they are made](docs/media.md) · [config](docs/config.md) ·

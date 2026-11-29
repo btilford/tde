@@ -7641,3 +7641,102 @@ fn keys_check_takes_the_colon_from_tmux_but_reports_a_users_own() {
     let o = keys_check_rc(&dir, &rc);
     assert!(stdout(&o).contains("no collisions"), "{}", stdout(&o));
 }
+
+/// `tde dash` resolves its lens and tab before it looks for a terminal: an unknown
+/// one is an error that names the known ones, `work-item` is its own lens, and the
+/// older `work-item-session` is still found by its full name.
+#[test]
+fn dash_checks_its_lens_and_tab_before_the_terminal() {
+    let dir = scratch("dash-lens");
+    let p = dir.join("config.yaml");
+    fs::write(&p, "").expect("write");
+    let cfg = p.to_str().expect("utf-8");
+    let o = tde(&["--config", cfg, "dash", "--lens", "nope"]);
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(err.starts_with("tde dash: unknown lens `nope`"), "{err}");
+    for name in ["work-item", "work-item-session", "host-project"] {
+        assert!(err.contains(name), "{err}");
+    }
+    for lens in ["work-item", "work-item-session", "work_item"] {
+        let o = tde(&["--config", cfg, "dash", "--lens", lens, "--fake"]);
+        assert!(!o.status.success());
+        assert!(
+            stderr(&o).contains("needs a terminal"),
+            "{lens}: {}",
+            stderr(&o)
+        );
+    }
+    let o = tde(&["--config", cfg, "dash", "--tab", "nope"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("one of overview, review"),
+        "{}",
+        stderr(&o)
+    );
+    let o = tde(&["dash", "--help"]);
+    assert!(stdout(&o).contains("--full"), "{}", stdout(&o));
+    assert!(
+        !stdout(&o).contains("--empty"),
+        "a capture aid, not in --help"
+    );
+}
+
+#[cfg(unix)]
+fn dash_cmd(dir: &std::path::Path, args: &str) -> String {
+    nav_cmd(dir, "").replace(" nav ", &format!(" dash {args} "))
+}
+
+/// The sample dashboard in a private tmux: three cards across at 180 columns with
+/// the decision column, the focus moves with `l`, `]` opens the next tab, and `q`
+/// closes it. At 80 columns it is the list.
+#[cfg(unix)]
+#[test]
+fn dash_fake_draws_cards_and_answers_its_keys() {
+    let dir = scratch("dash-fake");
+    let Some(t) = PrivateTmux::start_sized("dash", &dash_cmd(&dir, "--fake"), 180) else {
+        return;
+    };
+    let screen = t.wait_for("%0", "NEEDS A DECISION");
+    // Nerd glyphs by default: the words and counts, not the marks.
+    assert!(
+        screen.contains("3 need you") && screen.contains("1 stalled"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("quota") && screen.contains("62%"),
+        "{screen}"
+    );
+    let first = screen
+        .lines()
+        .find(|l| l.contains("NEEDS A DECISION"))
+        .unwrap_or_default();
+    assert!(
+        first.contains("api v2 routes") && first.contains("api: iOS build"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("│▌story · in-progress · size M"),
+        "{screen}"
+    );
+    t.tmux(&["send-keys", "-t", "%0", "l"]);
+    t.wait_for("%0", "│▌story · in-progress · size S");
+    t.tmux(&["send-keys", "-t", "%0", "]"]);
+    t.wait_for("%0", "Review is not built yet");
+    t.tmux(&["send-keys", "-t", "%0", "q"]);
+    t.wait_for("%0", "CLOSED");
+    drop(t);
+
+    let Some(t) = PrivateTmux::start_sized("dashl", &dash_cmd(&dir, "--fake"), 80) else {
+        return;
+    };
+    let screen = t.wait_for("%0", "jk move");
+    assert!(screen.contains("╭─ tde · dashboard"), "{screen}");
+    assert!(
+        screen.contains("api v2 routes") && screen.contains("│▌"),
+        "{screen}"
+    );
+    assert!(!screen.contains("NEEDS A DECISION"), "{screen}");
+    t.tmux(&["send-keys", "-t", "%0", "q"]);
+    t.wait_for("%0", "CLOSED");
+}

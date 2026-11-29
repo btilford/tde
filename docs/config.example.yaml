@@ -121,7 +121,7 @@ keys:
 # or `status`) on a `side` of the window at a `size`.
 layouts: {}
 
-# Your own lenses, added to the five built-in ones (a built-in's name replaces
+# Your own lenses, added to the six built-in ones (a built-in's name replaces
 # it). A lens is a `group_by` path, a `filter` and a `layout`.
 lenses: []
 
