@@ -177,18 +177,22 @@ pub(crate) type TalkRead = (Vec<tde_tui::talk::Talk>, Vec<String>);
 #[derive(Debug, Default)]
 pub(crate) struct TalkCache(std::sync::Mutex<Option<Kept>>);
 
-/// A kept read: the agents it was for, when, the conversations and the warnings.
+/// A kept read: the programs whose stores it read, when, the conversations and the
+/// warnings.
 #[derive(Debug)]
 struct Kept {
-    wants: Vec<Want>,
+    programs: std::collections::BTreeSet<String>,
     at: i64,
     read: TalkRead,
 }
 
 impl TalkCache {
-    /// The conversations for `wants` at `now`, and the warnings to show: the last
-    /// read when it was for the same agents and is still fresh, else `read` of
-    /// their programs. None, and no read, when nothing wants one. A kept read's
+    /// The conversations for `wants` at `now`, and the warnings to show. The last
+    /// read stands when it read every wanted program's store, is younger than its
+    /// time to live, and came after each wanted agent's turn and start: then a
+    /// cursor moving between agents, or off them, reads nothing, unless it brings a
+    /// program not read yet or an agent with a newer turn. Else `read` of the wanted
+    /// programs. Nothing wanted reads nothing and keeps the last read. A kept read's
     /// warnings are said again on every hit, so they last as long as the read.
     pub(crate) fn get(
         &self,
@@ -201,23 +205,26 @@ impl TalkCache {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if wants.is_empty() {
-            *last = None;
             return (Vec::new(), Vec::new());
         }
+        let programs: std::collections::BTreeSet<String> =
+            wants.iter().map(|w| w.1.clone()).collect();
         if let Some(k) = last.as_ref() {
             let ttl = if k.read.1.is_empty() {
                 TALK_TTL
             } else {
                 WARNED_TTL
             };
-            if k.wants == wants && now - k.at < ttl {
+            let covers = programs.is_subset(&k.programs)
+                && now - k.at < ttl
+                && wants.iter().all(|w| k.at >= w.2 && k.at >= w.3);
+            if covers {
                 return k.read.clone();
             }
         }
-        let programs = wants.iter().map(|w| w.1.clone()).collect();
         let got = read(&programs);
         *last = Some(Kept {
-            wants,
+            programs,
             at: now,
             read: got.clone(),
         });
@@ -914,6 +921,42 @@ mod tests {
         assert_eq!(w[0].0, "tmux:%3");
         let w = talk_wants(&seen, 30, t, Some((&h, &on("%4"))));
         assert_eq!(w[0].0, "tmux:%4", "a working agent under the cursor too");
+        let idle = Statuses::fold(&[ev(10, "%5", Signal::Working), ev(12, "%5", Signal::Idle)]);
+        assert!(talk_wants(&idle, 30, t, None).is_empty());
+        let w = talk_wants(&idle, 30, t, Some((&h, &on("%5"))));
+        assert_eq!(w.len(), 1, "an idle agent under the cursor too");
+    }
+
+    /// The cursor settling on A, on B, on a header (no agent), and on A again, with
+    /// the same programs and no newer turn, reads the stores once.
+    #[test]
+    fn cursor_moves_between_agents_read_the_stores_once() {
+        let t = Timeouts::default();
+        let h = HostId::new("host-a");
+        let s = Statuses::fold(&[
+            ev(10, "%3", Signal::Working),
+            ev(20, "%3", Signal::Done),
+            ev(21, "%3", Signal::Viewed),
+            ev(10, "%4", Signal::Working),
+            ev(15, "%4", Signal::Idle),
+        ]);
+        let on = |key: &str| ItemId::new(format!("agent:host-a:tmux:{key}"));
+        let (a, b) = (on("%3"), on("%4"));
+        let cache = TalkCache::default();
+        let reads = std::cell::Cell::new(0);
+        let read = |_: &std::collections::BTreeSet<String>| {
+            reads.set(reads.get() + 1);
+            (Vec::new(), Vec::new())
+        };
+        for (now, cursor) in [(30, Some(&a)), (31, Some(&b)), (32, None), (33, Some(&a))] {
+            let wants = talk_wants(&s, now, t, cursor.map(|c| (&h, c)));
+            cache.get(wants, now, read);
+        }
+        assert_eq!(reads.get(), 1, "one read covers them all");
+        // A newer turn of the cursor's agent is read again.
+        let newer = Statuses::fold(&[ev(10, "%4", Signal::Working), ev(40, "%4", Signal::Done)]);
+        cache.get(talk_wants(&newer, 41, t, Some((&h, &b))), 41, read);
+        assert_eq!(reads.get(), 2);
     }
 
     #[test]

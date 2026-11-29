@@ -2810,8 +2810,15 @@ fn group_lines(
         if !nav.dense && !out.is_empty() && depth == 0 {
             blank(out);
         }
+        // One indent rule for every row (story tde-nav-last-from-conversation): the
+        // first column is the cursor's bar, on every row; a header's glyph is in
+        // the next and its label two after; each level under a header sits two
+        // columns further in ([`indented`]). A nested header, which never folds,
+        // keeps the bar's and the glyph's columns blank.
         let mut left = Vec::new();
-        let indent = " ".repeat(depth);
+        if fold.is_none() {
+            left.push(seg("   ", Tone::Plain));
+        }
         let mut right = match (&group.key, group.host_status) {
             (_, Some(HostStatus::Loading)) => vec![seg("⋯ loading", Tone::Muted)],
             (_, Some(HostStatus::Down)) => vec![seg(
@@ -2839,10 +2846,10 @@ fn group_lines(
         }
         if let SectionKey::Status(a) = group.key {
             let st = attention_state(a);
-            left.push(seg(format!("{indent}{} ", g.state(st)), Tone::State(st)));
+            left.push(seg(format!("{} ", g.state(st)), Tone::State(st)));
             left.push(seg(group.label.clone(), Tone::Header));
         } else {
-            left.push(seg(format!("{indent}{}", group.label), Tone::Header));
+            left.push(seg(group.label.clone(), Tone::Header));
         }
         if !open {
             left.push(seg(format!(" · {}", folded_count(group)), Tone::Muted));
@@ -2862,12 +2869,24 @@ fn group_lines(
             return;
         }
     }
+    // Under a header, every row sits one level (two columns) further in.
+    let step = if group.label.is_empty() { 0 } else { 2 };
+    let mut kids = Vec::new();
     for b in blocks {
-        block_lines(nav, g, b, w, out);
+        block_lines(nav, g, b, w.saturating_sub(step), &mut kids);
     }
     for c in &group.groups {
-        group_lines(nav, g, c, depth + 1, needle, w, out);
+        group_lines(
+            nav,
+            g,
+            c,
+            depth + 1,
+            needle,
+            w.saturating_sub(step),
+            &mut kids,
+        );
     }
+    out.extend(indented(kids, step));
 }
 
 /// `lines` moved `by` columns right, their click targets with them; blank lines
@@ -2972,8 +2991,11 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
     if b.heading {
         // Says which project its children are of; their rows say the state. A
         // label: no cursor stop and no click target.
+        // The project's glyph where a session's fold glyph goes, after the bar's
+        // column, so its name lines up with its sibling sessions' names.
         out.push(NavLine {
             left: vec![
+                seg(" ", Tone::Plain),
                 seg(format!("{} ", g.kind(EntityKind::Project)), Tone::Muted),
                 seg(
                     b.name.clone(),
@@ -3227,7 +3249,13 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
     };
     if st == Some(State::Blocked) {
         if nav.answering(a) {
-            out.push(sub("answering in the pane →".to_owned(), Tone::Accent));
+            // The arrow goes first when the row is narrow: the words stay whole.
+            let text = if "answering in the pane →".width() <= inner {
+                "answering in the pane →"
+            } else {
+                "answering in the pane"
+            };
+            out.push(sub(text.to_owned(), Tone::Accent));
             return;
         }
         let c = nav.card_of(a);
@@ -3302,10 +3330,11 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
             // Nothing to answer: what to act on, in one line (the portal's stalled
             // card). The row above says the glyph, the program, `stalled` and the
             // age. Under what it last said, the line goes on the same guide and says
-            // how long it has been quiet: `no output` would contradict the lines.
+            // it has gone quiet: `no output` would contradict the lines.
             let jump = nav.keys().hint(NavAction::Jump).unwrap_or_default();
             let (lead, what) = if said {
-                ("│ ", format!("quiet {}", age_of(nav.now(), a.changed_at)))
+                // The row above says `stalled 25m`: the age is not said twice.
+                ("│ ", "quiet".to_owned())
             } else {
                 ("", "no output".to_owned())
             };

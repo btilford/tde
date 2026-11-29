@@ -21,7 +21,7 @@ row has the bar (`▌`) in the first column and is drawn bold.
 
 With the cursor on an agent's row (not a blocked one: that row has its card), the
 nav shows the last thing the agent said, up to three lines, whatever its state. A
-stalled agent also says what to act on: `quiet 25m · ⏎ jump` under what it said, on
+stalled agent also says what to act on: `quiet · ⏎ jump` under what it said, on
 the same guide, or `no output · ⏎ jump` when there is nothing to show. With the
 cursor on a pane that runs no agent, the nav shows the last lines of its screen.
 

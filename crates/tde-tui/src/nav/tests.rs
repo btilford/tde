@@ -205,15 +205,15 @@ fn below_28_columns_names_cut_with_an_ellipsis_and_nothing_overlaps() {
     let mut n = nav().with_dense(true);
     let text = screen(&mut n, 24, 30);
     // A worktree's session is drawn under its project, two columns in.
-    assert!(text.contains("⑂ api-gat…"), "{text}");
+    assert!(text.contains("⑂ api-g…"), "{text}");
     // The age stays on the row, after the cut name: nothing overlaps it.
     let row = rows(&text)
         .into_iter()
-        .find(|r| r.contains("api-gat"))
+        .find(|r| r.contains("api-g"))
         .expect("row");
     assert!(row.contains("4m"), "{row}");
-    let at34 = screen(&mut nav().with_dense(true), 34, 30);
-    assert!(at34.contains("api-gateway-tests"), "whole at 34:\n{at34}");
+    let at36 = screen(&mut nav().with_dense(true), 36, 30);
+    assert!(at36.contains("api-gateway-tests"), "whole at 36:\n{at36}");
 }
 
 #[test]
@@ -261,10 +261,10 @@ fn z_toggles_full_and_condensed_and_can_be_rebound() {
 #[test]
 fn a_blocked_card_shows_its_choices_and_folds_when_its_pane_has_focus() {
     let mut n = nav();
-    let text = screen(&mut n, 36, 60);
+    let text = screen(&mut n, 38, 60);
     assert!(text.contains("Allow Bash: rm -rf dist/"), "{text}");
     assert!(!text.contains("dist/?"), "no `?` after a command: {text}");
-    // Too wide for one row at 36 (a child block, two columns in): one per row, as
+    // Too wide for one row at 38 (a child block, four columns in): one per row, as
     // the agent's menu has them.
     for choice in ["1 Yes", "2 Always (2×)", "3 No"] {
         let row = text
@@ -309,7 +309,7 @@ fn a_done_agent_with_a_conversation_shows_its_answer_not_its_pane() {
     );
     // Even a scrape that arrived earlier is not shown.
     n.set_last(&id(DOCS_AGENT), last_lines(&docs_pane(), 3));
-    let text = screen(&mut n, 36, 60);
+    let text = screen(&mut n, 38, 60);
     assert!(text.contains("│ Docs are synced. Three"), "{text}");
     assert!(!text.contains("14 endpoints"), "{text}");
     assert!(!text.contains("**"), "markdown cleaned: {text}");
@@ -335,7 +335,7 @@ fn a_seen_done_agent_under_the_cursor_shows_its_conversation_text() {
     d.talked.insert(id(DOCS_AGENT));
     n.set_data(d);
     on_agent(&mut n, DOCS, DOCS_AGENT);
-    let text = screen(&mut n, 36, 60);
+    let text = screen(&mut n, 38, 60);
     assert!(text.contains("│ Docs are synced. Three"), "{text}");
 }
 
@@ -403,7 +403,7 @@ fn a_stalled_agent_with_a_conversation_shows_what_it_last_said() {
         .iter()
         .find(|l| l.contains("quiet"))
         .expect("the footer");
-    assert!(foot.contains("│ quiet 25m · ⏎"), "{foot}");
+    assert!(foot.contains("│ quiet · ⏎"), "{foot}");
     let guide = |l: &str| l.chars().skip(2).position(|c| c == '│');
     assert_eq!(guide(foot), guide(rows[at]), "on the preview's guide");
 }
@@ -427,7 +427,7 @@ fn a_done_agent_shows_its_last_lines_only_under_the_cursor() {
     ]
     .map(str::to_owned);
     n.set_last(&id(DOCS_AGENT), last_lines(&screen_text, 3));
-    let text = screen(&mut n, 36, 60);
+    let text = screen(&mut n, 38, 60);
     assert!(text.contains("│ ✓ 14 endpoints, 3 chan…"), "{text}");
     assert!(text.contains("│ Wrote docs/api.md (212…"), "{text}");
     // Off the row: its one line, nothing under it, and its pane is not read.
@@ -454,7 +454,7 @@ fn cached_rows_show_their_age_loading_and_down_hosts_say_so() {
     let text = screen(&mut n, 34, 60);
     assert!(text.contains("▾ HOST-C            ⋯ loading"), "{text}");
     assert!(text.contains("▾ HOST-D               ✗ down"), "{text}");
-    assert!(text.contains("· ⑂ api-ios-build cached 2h"), "{text}");
+    assert!(text.contains("· ⑂ api-ios-bu… cached 2h"), "{text}");
     let down = n
         .model()
         .groups
@@ -719,7 +719,7 @@ fn a_choice_digit_answers_and_always_needs_a_second_press() {
         NavOutcome::Continue,
         "always: armed only"
     );
-    assert!(screen(&mut n, 34, 40).contains("2 Always · press again"));
+    assert!(screen(&mut n, 36, 60).contains("2 Always · press again"));
     // A held key's repeat does not confirm.
     assert_eq!(n.key(Key::Char('2')), NavOutcome::Continue);
     gap();
@@ -1268,6 +1268,110 @@ fn a_folded_roots_words_add_up_to_its_open_count() {
     assert_eq!(counted(vec![heading]).count(), 0);
 }
 
+/// Every row's label column, as `(depth, parent, column)`: a row's glyph is the
+/// first thing after the bar's column, its label two after. Depth 0 is a root
+/// header, 1 a project heading or session under it, 2 a worktree's session under
+/// its project, and an agent or pane one more than its session.
+fn label_columns(n: &Nav, w: usize) -> Vec<(usize, String, usize, String)> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<LineKey> = HashSet::new();
+    let (mut root, mut top) = (String::new(), String::new());
+    let mut depth_of: std::collections::HashMap<ItemId, usize> = std::collections::HashMap::new();
+    let project = IconSet::Unicode.kind(EntityKind::Project);
+    for l in layout(n, IconSet::Unicode, w) {
+        let text = l.body(w);
+        let col = |t: &str| {
+            let glyph = t.chars().skip(1).position(|c| c != ' ')? + 1;
+            Some(glyph + 2)
+        };
+        let Some(c) = col(&text) else { continue };
+        let (depth, parent) = match &l.key {
+            Some(k) if !seen.insert(k.clone()) => continue,
+            Some(LineKey::Group(g)) => {
+                root = g.to_string();
+                (0, String::new())
+            }
+            Some(LineKey::Block(b)) => {
+                let child = n.block(b).is_some_and(|b| b.child);
+                let d = 1 + usize::from(child);
+                depth_of.insert(b.clone(), d);
+                if child {
+                    (2, top.clone())
+                } else {
+                    top = b.to_string();
+                    (1, root.clone())
+                }
+            }
+            Some(LineKey::Agent(b, _) | LineKey::Pane(b, _)) => {
+                (depth_of.get(b).copied().unwrap_or(1) + 1, b.to_string())
+            }
+            None if text.contains(project) => {
+                top = format!("heading:{text}");
+                (1, root.clone())
+            }
+            None => continue,
+        };
+        out.push((depth, parent, c, text.trim_end().to_owned()));
+    }
+    out
+}
+
+/// One indent rule, on every row: column 0 is the cursor's bar, a root's glyph is
+/// in column 1 and its label in column 3, and each level under it sits two columns
+/// further in, siblings in one column. Walked in the host and status lenses at 42
+/// and 50 columns, with the cursor off and on a root, roots open and folded, and a
+/// session folded.
+#[test]
+fn every_rows_label_rises_with_its_depth_and_lines_up_with_its_siblings() {
+    for lens in ["host-project", "status"] {
+        for cols in [42_usize, 50] {
+            let w = cols - 4;
+            let mut cases: Vec<Nav> = Vec::new();
+            let mut n = nav();
+            n.set_lens(lens).expect("lens");
+            screen(&mut n, 42, 80);
+            cases.push(n.clone());
+            let first = n.group_id(&n.model().groups[0]).expect("a root");
+            let mut on_root = n.clone();
+            on_root.cursor = Some(LineKey::Group(first.clone()));
+            cases.push(on_root);
+            let mut folded = n.clone();
+            folded.folds.insert(first.clone(), false);
+            folded.cursor = Some(LineKey::Group(first));
+            cases.push(folded);
+            let mut session = n.clone();
+            session.folds.insert(id(WEB), false);
+            on_agent(&mut session, DOCS, DOCS_AGENT);
+            cases.push(session);
+            for case in &cases {
+                let rows = label_columns(case, w);
+                assert!(!rows.is_empty());
+                let mut parent_col: std::collections::HashMap<String, usize> =
+                    std::collections::HashMap::new();
+                let mut siblings: std::collections::HashMap<(usize, String), usize> =
+                    std::collections::HashMap::new();
+                let mut last_at: Vec<usize> = Vec::new();
+                for (depth, parent, col, text) in &rows {
+                    if *depth == 0 {
+                        assert_eq!(*col, 3, "{lens} {cols}: a root's label: `{text}`");
+                    }
+                    if let Some(above) = last_at.get(depth.wrapping_sub(1)).filter(|_| *depth > 0) {
+                        assert!(
+                            *col >= above + 2,
+                            "{lens} {cols}: `{text}` at {col}, its parent's label at {above}"
+                        );
+                    }
+                    let have = *siblings.entry((*depth, parent.clone())).or_insert(*col);
+                    assert_eq!(have, *col, "{lens} {cols}: `{text}` off its siblings");
+                    parent_col.insert(text.clone(), *col);
+                    last_at.truncate(*depth);
+                    last_at.push(*col);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_root_groups_fold_glyph_click_folds_it() {
     let mut n = nav();
@@ -1330,7 +1434,7 @@ fn space_folds_and_unfolds_and_the_cursor_moves_over_rows() {
     );
     // A short pane scrolls to keep the cursor in view.
     let text = screen(&mut n, 34, 12);
-    assert!(text.contains("api-ios-build"), "{text}");
+    assert!(text.contains("api-ios-bu"), "{text}");
 }
 
 #[test]
@@ -1507,7 +1611,7 @@ fn the_footer_counts_what_the_needs_you_header_counts() {
         .sum();
     assert!(needs.count() < counted);
     assert_eq!(counted, n.model().need_you);
-    let text = screen(&mut n, 34, 46);
+    let text = screen(&mut n, 36, 60);
     assert!(text.contains("? 4 need you"), "{text}");
     // Cached rows sit under CACHED, with their host's state said.
     assert!(text.contains("CACHED"), "{text}");

@@ -869,6 +869,8 @@ pub struct NavDriver {
     resting: Option<(ItemId, Instant)>,
     /// The agent last told to the source ([`crate::nav::NavSource::set_cursor`]).
     told: Option<ItemId>,
+    /// The clock the cursor settles by ([`LAST_SETTLE`]); tests set their own.
+    clock: std::sync::Arc<dyn Fn() -> Instant + Send + Sync>,
     source: std::sync::Arc<dyn crate::nav::NavSource>,
     snapped: Option<Instant>,
     focused: Option<Instant>,
@@ -922,6 +924,7 @@ impl NavDriver {
             last,
             resting: None,
             told: None,
+            clock: std::sync::Arc::new(Instant::now),
             screens: Screens::new(screens),
             source,
             snapped: None,
@@ -938,6 +941,13 @@ impl NavDriver {
     #[must_use]
     pub const fn with_recheck(mut self, deadline: Duration) -> Self {
         self.recheck = deadline;
+        self
+    }
+
+    /// Settle the cursor by `clock` instead of the system's, for tests.
+    #[must_use]
+    pub fn with_clock(mut self, clock: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
+        self.clock = std::sync::Arc::new(clock);
         self
     }
 
@@ -1021,11 +1031,11 @@ impl NavDriver {
         let since = match &self.resting {
             Some((r, at)) if *r == row => *at,
             _ => {
-                self.resting = Some((row.clone(), Instant::now()));
+                self.resting = Some((row.clone(), (self.clock)()));
                 return;
             }
         };
-        if since.elapsed() < LAST_SETTLE {
+        if (self.clock)().saturating_duration_since(since) < LAST_SETTLE {
             return;
         }
         self.tell_cursor();
@@ -1042,9 +1052,11 @@ impl NavDriver {
     fn tell_cursor(&mut self) {
         let agent = self.nav.last_agent();
         let settled = match (&agent, &self.resting) {
-            (Some(a), Some((r, at))) if r == a => at.elapsed() >= LAST_SETTLE,
+            (Some(a), Some((r, at))) if r == a => {
+                (self.clock)().saturating_duration_since(*at) >= LAST_SETTLE
+            }
             (Some(a), _) => {
-                self.resting = Some((a.clone(), Instant::now()));
+                self.resting = Some((a.clone(), (self.clock)()));
                 false
             }
             (None, _) => true,
@@ -1065,7 +1077,7 @@ impl NavDriver {
         let settling = self
             .resting
             .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() < LAST_SETTLE * 2);
+            .is_some_and(|(_, at)| (self.clock)().saturating_duration_since(*at) < LAST_SETTLE * 2);
         if self.pending.is_some()
             || self.snap.busy()
             || self.focus.busy()
@@ -2390,18 +2402,24 @@ mod tests {
 
     /// Holding `j` reads no screen on the way: the cursor's pane is captured once
     /// it has rested on its row, through one state, so many moves in one interval
-    /// start at most one capture.
+    /// start at most one capture. The settle clock is the test's: it stands still
+    /// while the keys go in, then moves past [`LAST_SETTLE`].
     #[test]
     fn many_cursor_moves_in_one_interval_start_at_most_one_capture() {
         use crate::nav::Nav;
         let seen = Counted::default();
         let made = seen.clone();
+        let t0 = Instant::now();
+        let at = std::sync::Arc::new(std::sync::Mutex::new(t0));
+        let clock = std::sync::Arc::clone(&at);
         let mut d = NavDriver::new(
             Nav::new(tde_core::Lenses::default(), "host-project", 0),
             std::sync::Arc::new(Sample),
             move || crate::preview::PreviewState::with(made.clone()),
             true,
-        );
+        )
+        .with_clock(move || *clock.lock().expect("clock"));
+        let advance = |by: Duration| *at.lock().expect("clock") += by;
         let t = Instant::now();
         while d.nav().loading() {
             d.pump();
@@ -2423,7 +2441,6 @@ mod tests {
                 .filter(|p| !choices.contains(*p))
                 .count()
         };
-        let start = Instant::now();
         let mut keys: Vec<Key> = std::iter::repeat_n(Key::Char('j'), 12).collect();
         keys.extend([Key::Char('k'); 5]);
         keys.extend("/docs".chars().map(Key::Char));
@@ -2431,12 +2448,13 @@ mod tests {
         for k in keys {
             d.nav_mut().key(k);
             d.pump();
+            advance(Duration::from_millis(5));
         }
-        assert!(
-            start.elapsed() < LAST_SETTLE,
-            "the moves fit in one interval"
-        );
+        // Real time for any capture that was started to show up: none was.
+        std::thread::sleep(Duration::from_millis(50));
+        d.pump();
         assert_eq!(captured(&seen), 0, "none while the cursor moves");
+        advance(LAST_SETTLE);
         let docs = ItemId::new("agent:host-a:%3");
         let t = Instant::now();
         while d.nav().last(&docs).is_none_or(<[String]>::is_empty) {
