@@ -971,7 +971,7 @@ impl NavDriver {
         for (agent, pane) in last {
             if let Some(text) = self.screens.lines(&pane, false) {
                 let lines = text
-                    .map(|t| crate::nav::last_lines(&t, 3))
+                    .map(|t| crate::nav::last_lines(&t, crate::nav::LAST_LINES))
                     .unwrap_or_default();
                 self.nav.set_last(&agent, lines);
             }

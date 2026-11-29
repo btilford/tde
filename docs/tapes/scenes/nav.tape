@@ -20,7 +20,8 @@ Sleep 300ms
 Shot nav-card-answering
 Escape
 Sleep 300ms
-# A done agent the user has not seen: its last lines.
+# A done agent the user has not seen: its last answer, read from its conversation
+# (the pane shows another text, so the shot proves the source).
 Type "/"
 Type "docs"
 Enter
@@ -31,6 +32,15 @@ Sleep 300ms
 # Cached rows, a host still loading and one that is down.
 Type "G"
 Shot nav-hosts
+
+# A root group folds like a block (story tde-nav-last-from-conversation): `k` onto
+# its header, space folds it to one row with its count; a click on the glyph does
+# the same.
+@scene nav-group-fold sizes=42 cmd=nav
+Type "k"
+Type " "
+Sleep 300ms
+Shot nav-group-folded
 
 # Condensed (`--dense`, or z): one row per session, grouped by host.
 @scene nav-condensed sizes=42 cmd=nav args=--dense

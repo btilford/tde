@@ -53,6 +53,7 @@ pub mod rank;
 pub mod renderer;
 pub mod run;
 pub mod status_bar;
+pub mod talk;
 pub mod view;
 pub mod worker;
 

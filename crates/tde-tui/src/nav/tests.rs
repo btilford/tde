@@ -20,6 +20,7 @@ fn data() -> NavData {
         viewed: HashSet::new(),
         attention: BTreeMap::new(),
         problem: None,
+        ..NavData::default()
     }
 }
 
@@ -287,6 +288,81 @@ fn a_blocked_card_shows_its_choices_and_folds_when_its_pane_has_focus() {
     assert!(text.contains("◀ here"), "{text}");
 }
 
+/// The fake pane's footer the conversation replaces: if the nav read the pane, this
+/// would show.
+fn docs_pane() -> Vec<String> {
+    ["Synced the API docs", "✓ 14 endpoints, 3 changed", "> "]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+#[test]
+fn a_done_agent_with_a_conversation_shows_its_answer_not_its_pane() {
+    let mut n = nav();
+    let mut d = data();
+    (d.runs, d.talks) = crate::talk::sample(FAKE_NOW);
+    n.set_data(d);
+    assert!(
+        n.wants_last().is_empty(),
+        "a linked agent's pane is not read"
+    );
+    // Even a scrape that arrived earlier is not shown.
+    n.set_last(&id(DOCS_AGENT), last_lines(&docs_pane(), 3));
+    let text = screen(&mut n, 36, 60);
+    assert!(text.contains("│ Docs are synced. Three"), "{text}");
+    assert!(!text.contains("14 endpoints"), "{text}");
+    assert!(!text.contains("**"), "markdown cleaned: {text}");
+}
+
+#[test]
+fn an_ambiguous_conversation_shows_nothing_rather_than_the_wrong_text() {
+    let mut n = nav();
+    let mut d = data();
+    let (mut runs, mut talks) = crate::talk::sample(FAKE_NOW);
+    for r in runs.values_mut() {
+        r.session = None;
+    }
+    let mut other = talks[0].clone();
+    other.session = "ses_another".to_owned();
+    other.said = Some("Another agent's answer".to_owned());
+    talks.push(other);
+    (d.runs, d.talks) = (runs, talks);
+    n.set_data(d);
+    assert_eq!(n.said(&id(DOCS_AGENT)), Some(&crate::talk::Said::Nothing));
+    assert!(n.wants_last().is_empty());
+    n.set_last(&id(DOCS_AGENT), last_lines(&docs_pane(), 3));
+    let text = screen(&mut n, 36, 60);
+    assert!(!text.contains("Docs are synced"), "{text}");
+    assert!(!text.contains("Another agent"), "{text}");
+    assert!(!text.contains("14 endpoints"), "{text}");
+    assert!(!text.contains("│ ⋯"), "nothing, not loading: {text}");
+}
+
+#[test]
+fn a_stalled_agent_with_a_conversation_shows_what_it_last_said() {
+    let mut n = nav();
+    let mut d = data();
+    let stalled = id(FAKE_STALLED_AGENT);
+    d.runs.insert(
+        stalled.clone(),
+        crate::talk::Run {
+            program: "pi".to_owned(),
+            session: Some("pi-1".to_owned()),
+            ..crate::talk::Run::default()
+        },
+    );
+    d.talks.push(crate::talk::Talk {
+        program: "pi".to_owned(),
+        session: "pi-1".to_owned(),
+        said: Some("Running the layout tests next.".to_owned()),
+        ..crate::talk::Talk::default()
+    });
+    n.set_data(d);
+    let text = screen(&mut n, 36, 60);
+    assert!(text.contains("│ Running the layout"), "{text}");
+    assert!(text.contains("no output"), "{text}");
+}
+
 #[test]
 fn a_done_unseen_agent_shows_its_last_lines_and_a_seen_one_does_not() {
     let mut n = nav();
@@ -321,8 +397,8 @@ fn a_done_unseen_agent_shows_its_last_lines_and_a_seen_one_does_not() {
 fn cached_rows_show_their_age_loading_and_down_hosts_say_so() {
     let mut n = nav();
     let text = screen(&mut n, 34, 60);
-    assert!(text.contains("HOST-C               ⋯ loading"), "{text}");
-    assert!(text.contains("HOST-D                  ✗ down"), "{text}");
+    assert!(text.contains("▾ HOST-C            ⋯ loading"), "{text}");
+    assert!(text.contains("▾ HOST-D               ✗ down"), "{text}");
     assert!(text.contains("· ⑂ api-ios-build cached 2h"), "{text}");
     let down = n
         .model()
@@ -786,6 +862,54 @@ fn last_lines_keep_what_only_resembles_a_footer() {
     assert_eq!(last_lines(&s, 7), s);
 }
 
+/// The harness chrome a live Claude Code pane drew under a done agent's answer
+/// (user, host and plugin invented): each shape is dropped, and a line of the
+/// agent's that only resembles it is kept.
+#[test]
+fn last_lines_drop_status_gauges_hints_dialogs_and_the_typed_prompt() {
+    let chrome = [
+        // A status line whose path is shortened.
+        "user@my-host …/user/Documents…",
+        "  user@my-host  …/src/api  (main)",
+        // A context gauge.
+        "▬▬▬▬ 22% context ▬▬▬ 77…",
+        // A hint.
+        "new task? /clear to save 224.1k tokens",
+        // A plugin's status line.
+        "[>] tea-timer · warm · steeping 2h58m left…",
+        // A dialog's options.
+        "1: Learn more   2: Knew this already   0: Dismiss",
+        // The prompt, with what the user typed.
+        "❯ check the second tent too",
+        "│ ❯ and the stove │",
+    ];
+    for c in chrome {
+        let s = ["Answer.".to_owned(), c.to_owned()];
+        assert_eq!(last_lines(&s, 3), ["Answer."], "kept chrome: {c}");
+    }
+    let keep = [
+        // An address and an ellipsis, but no path after it.
+        "alice@example.com said … and left",
+        // A percentage, not a gauge.
+        "Raised coverage to 22% overall",
+        "the context is 22% smaller",
+        // Another slash command.
+        "Run /clear to reset the view",
+        // A checkbox, and a `[>]` with no plugin name and dot.
+        "[x] tea-timer · warm",
+        "[>] step one is done",
+        // One numbered item, not a row of options.
+        "1: the build passed",
+        "Step 1: run 2 tests",
+        // A prompt marker inside the agent's text.
+        "Ran ❯ cargo test in the pane",
+    ];
+    for k in keep {
+        let s = [k.to_owned()];
+        assert_eq!(last_lines(&s, 3), [k], "dropped the agent's text: {k}");
+    }
+}
+
 #[test]
 fn phone_rows_are_two_line_tap_targets_and_clicks_match_them() {
     let mut n = nav().with_phone(true);
@@ -856,6 +980,100 @@ fn a_fold_glyph_click_folds_the_block() {
         false,
     );
     assert!(screen(&mut n, 34, 40).contains("▸ web"));
+}
+
+/// The fold id of the root group labelled `label`.
+fn root(n: &Nav, label: &str) -> ItemId {
+    let g = n
+        .model()
+        .groups
+        .iter()
+        .find(|g| g.label == label)
+        .expect("root group");
+    n.group_id(g).expect("a header folds")
+}
+
+#[test]
+fn a_root_group_folds_and_unfolds_with_the_key() {
+    let mut n = nav();
+    let text = screen(&mut n, 34, 60);
+    assert!(text.contains("▾ HOST-A"), "{text}");
+    assert_eq!(
+        n.cursor(),
+        Some(&LineKey::Block(id(WEB))),
+        "the cursor starts on a row, not a header"
+    );
+    n.key(Key::Char('k'));
+    let host_a = root(&n, "HOST-A");
+    assert_eq!(n.cursor(), Some(&LineKey::Group(host_a.clone())));
+    n.key(Key::Char(' '));
+    let text = screen(&mut n, 34, 60);
+    assert!(text.contains("▸ HOST-A"), "{text}");
+    assert!(
+        text.lines()
+            .any(|l| l.contains("▸ HOST-A") && l.trim_end_matches(['│', ' ']).ends_with('6')),
+        "a folded header counts what it hides: {text}"
+    );
+    assert!(!text.contains("web"), "folded away: {text}");
+    assert!(text.contains("▾ HOST-B"), "{text}");
+    assert_eq!(n.folds.get(&host_a), Some(&false), "kept in the folds");
+    assert!(
+        !n.wants_last().iter().any(|(a, _)| a == &id(DOCS_AGENT)),
+        "a folded group's panes are not read"
+    );
+    // The next row is the next group's header.
+    n.key(Key::Char('j'));
+    assert_eq!(n.cursor(), Some(&LineKey::Group(root(&n, "HOST-B"))));
+    n.key(Key::Char('k'));
+    n.key(Key::Char('l'));
+    let text = screen(&mut n, 34, 60);
+    assert!(text.contains("▾ HOST-A") && text.contains("web"), "{text}");
+    n.key(Key::Char('h'));
+    assert!(screen(&mut n, 34, 60).contains("▸ HOST-A"));
+    // Each lens keeps its own folds.
+    n.set_lens("status").expect("lens");
+    assert!(n.model().groups.iter().all(|g| n.group_open(g)));
+    n.set_lens("host-project").expect("lens");
+    assert!(screen(&mut n, 34, 60).contains("▸ HOST-A"));
+}
+
+#[test]
+fn a_root_groups_fold_glyph_click_folds_it() {
+    let mut n = nav();
+    screen(&mut n, 34, 60);
+    let host_b = root(&n, "HOST-B");
+    let (y, x0, ..) = n
+        .hits
+        .iter()
+        .find(|(.., h)| *h == Hit::Fold(host_b.clone()))
+        .cloned()
+        .expect("the header's fold glyph");
+    let (x, y) = (u16::try_from(x0).expect("x"), u16::try_from(y).expect("y"));
+    n.click(x, y, false);
+    assert_eq!(n.cursor(), Some(&LineKey::Group(host_b.clone())));
+    let text = screen(&mut n, 34, 60);
+    assert!(text.contains("▸ HOST-B"), "{text}");
+    assert!(!text.contains("api-refactor"), "{text}");
+    n.click(x, y, false);
+    assert!(screen(&mut n, 34, 60).contains("▾ HOST-B"));
+}
+
+#[test]
+fn the_cycle_unfolds_a_folded_root_group_to_reach_its_agent() {
+    let mut n = nav();
+    screen(&mut n, 34, 60);
+    let host_a = root(&n, "HOST-A");
+    n.folds.insert(host_a.clone(), false);
+    assert!(!screen(&mut n, 34, 60).contains("Which ADR"));
+    n.key(Key::Char(']'));
+    n.key(Key::Char('a'));
+    assert_eq!(n.cursor(), Some(&LineKey::Agent(id(WEB), id(WEB_AGENT))));
+    assert_eq!(n.folds.get(&host_a), Some(&true));
+    let text = screen(&mut n, 34, 60);
+    assert!(
+        text.contains("▾ HOST-A") && text.contains("Which ADR"),
+        "{text}"
+    );
 }
 
 #[test]

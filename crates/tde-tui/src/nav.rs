@@ -46,6 +46,12 @@ pub struct NavData {
     pub attention: BTreeMap<ItemId, Attention>,
     /// What the snapshot could not read, for the status line.
     pub problem: Option<String>,
+    /// The running agents, by agent item: what their conversations are found by
+    /// ([`crate::talk`]).
+    pub runs: BTreeMap<ItemId, crate::talk::Run>,
+    /// The saved conversations of the agents that may need one: what a done or
+    /// stalled agent last said.
+    pub talks: Vec<crate::talk::Talk>,
 }
 
 /// Where the nav's snapshots come from. Called on a worker thread, never the UI
@@ -697,6 +703,10 @@ pub fn build(data: &NavData, lenses: &Lenses, lens: &Lens) -> Model {
     Model { groups, need_you }
 }
 
+/// How many lines a done agent's last words take: its pane's last lines, or its
+/// conversation's last answer wrapped.
+pub const LAST_LINES: usize = 3;
+
 /// The vim modes an editor-style input box names on its status line.
 const VIM_MODES: [&str; 6] = [
     "INSERT",
@@ -715,10 +725,15 @@ const VIM_MODES: [&str; 6] = [
 ///   whatever follows it on the line (Claude Code puts its permission mode there);
 /// - Claude Code's permission mode (`⏵⏵ auto mode on`, `⏸ plan mode on`), its
 ///   `? for shortcuts` hint and its `auto-compact` meter;
-/// - a status line that starts with `user@host` and names a path (`/…` or `~…`)
-///   after it, which also puts the user and host names on screen. By design an
-///   agent's own line of that shape (`user@host … ~/path`) is dropped too: it reads
-///   the same as the footer, and it would show the names just the same.
+/// - a status line that starts with `user@host` and names a path (`/…`, `~…`, or
+///   one shortened to `…/…`) after it, which also puts the user and host names on
+///   screen. By design an agent's own line of that shape (`user@host … ~/path`) is
+///   dropped too: it reads the same as the footer, and it would show the names just
+///   the same;
+/// - a context gauge (`▬▬ 22% context ▬▬`) and Claude Code's `/clear to save` hint;
+/// - a plugin's status line, `[>] name · …`;
+/// - a dialog's option row, `1: Learn more  2: Knew this already`;
+/// - the input box's prompt with what the user typed in it, `❯ check the tests`.
 fn harness_chrome(t: &str) -> bool {
     let mode = t
         .strip_prefix("-- ")
@@ -737,12 +752,49 @@ fn harness_chrome(t: &str) -> bool {
             };
             part(user) && part(host)
         })
-    }) && words.any(|w| w.starts_with('/') || w.starts_with('~'));
+    }) && words.any(|w| {
+        w.starts_with('/') || w.starts_with('~') || (w.starts_with('…') && w.contains('/'))
+    });
     mode || user_at_host
+        || context_gauge(t)
+        || t.contains("/clear to save")
+        || plugin_line(t)
+        || option_row(t)
+        || t.starts_with("❯ ")
         || t.contains("⏵⏵")
         || t.starts_with("⏸ plan mode")
         || t.starts_with("? for shortcuts")
         || t.contains("until auto-compact")
+}
+
+/// A word of digits and `%` followed by `context`: `22% context`.
+fn context_gauge(t: &str) -> bool {
+    let words: Vec<&str> = t.split_whitespace().collect();
+    words.windows(2).any(|w| {
+        w[1] == "context"
+            && w[0]
+                .strip_suffix('%')
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
+/// A plugin's status line: `[>] name · …`, its name one word.
+fn plugin_line(t: &str) -> bool {
+    t.strip_prefix("[>] ").is_some_and(|rest| {
+        let mut words = rest.split_whitespace();
+        words.next().is_some_and(|name| name != "·") && words.next() == Some("·")
+    })
+}
+
+/// A dialog's option row: `1: Learn more  2: Knew this already  0: …`, a digit and
+/// `:` first and again later on the line.
+fn option_row(t: &str) -> bool {
+    let opt = |w: &str| {
+        let b = w.as_bytes();
+        b.len() == 2 && b[0].is_ascii_digit() && b[1] == b':'
+    };
+    let mut words = t.split_whitespace();
+    words.next().is_some_and(opt) && words.any(opt)
 }
 
 /// The last `n` lines worth showing of a pane's screen: blank lines, rules and box
@@ -783,12 +835,15 @@ pub enum LineKey {
     Agent(ItemId, ItemId),
     /// A pane that runs no agent: the block's id and the pane's.
     Pane(ItemId, ItemId),
+    /// A root group's header, by its fold id ([`Nav::group_id`]).
+    Group(ItemId),
 }
 
 impl LineKey {
+    /// The block the row is in; a group header's own fold id.
     fn block(&self) -> &ItemId {
         match self {
-            Self::Block(b) | Self::Agent(b, _) | Self::Pane(b, _) => b,
+            Self::Block(b) | Self::Agent(b, _) | Self::Pane(b, _) | Self::Group(b) => b,
         }
     }
 }
@@ -798,7 +853,7 @@ impl LineKey {
 pub enum Hit {
     /// A row the cursor can rest on.
     Line(LineKey),
-    /// A block's fold glyph.
+    /// A block's fold glyph, or a root group's (by its fold id).
     Fold(ItemId),
     /// A card's choice: the agent and the digit.
     Choice(ItemId, char),
@@ -823,7 +878,7 @@ pub enum NavAction {
     PageUp,
     /// Switch full and condensed (decision 42).
     Toggle,
-    /// Fold or unfold the block under the cursor.
+    /// Fold or unfold the block or root group under the cursor.
     Fold,
     /// Unfold the block.
     Open,
@@ -1150,6 +1205,9 @@ pub struct Nav {
     status: Option<String>,
     keys: NavKeys,
     last: HashMap<ItemId, Vec<String>>,
+    /// What each agent linked to its conversation last said ([`crate::talk`]): it
+    /// replaces the pane scrape in `last`.
+    said: HashMap<ItemId, crate::talk::Said>,
     /// The choices read for each (agent, message), the one waiting for its second
     /// press, and the quiet spell after a send ([`crate::card`]).
     answers: Answers,
@@ -1200,6 +1258,7 @@ impl Nav {
             status: None,
             keys: NavKeys::default(),
             last: HashMap::new(),
+            said: HashMap::new(),
             answers: Answers::default(),
             unread: HashSet::new(),
             reach: Reach::default(),
@@ -1273,6 +1332,7 @@ impl Nav {
 
     /// Take a snapshot.
     pub fn set_data(&mut self, data: NavData) {
+        self.said = crate::talk::said(&data.runs, &data.talks);
         self.data = data;
         self.loading = false;
         self.rebuild();
@@ -1424,24 +1484,74 @@ impl Nav {
         self.last.get(agent).map(Vec::as_slice)
     }
 
-    /// The done, unseen agents whose last lines show, with their panes: what the
-    /// loop reads screens for.
+    /// What `agent` last said in its conversation, when it is linked to one: then
+    /// its pane is not read for its last lines.
+    pub fn said(&self, agent: &ItemId) -> Option<&crate::talk::Said> {
+        self.said.get(agent)
+    }
+
+    /// The done, unseen agents whose last lines show and come from no conversation,
+    /// with their panes: what the loop reads screens for.
     pub fn wants_last(&self) -> Vec<(ItemId, ItemId)> {
         if self.dense {
             return Vec::new();
         }
         let mut out = Vec::new();
-        visit(&self.model.groups, &mut |b| {
+        self.visit_open(&mut |b| {
             if b.cached() || !self.open(b) {
                 return;
             }
-            for a in b.agents.iter().filter(|a| a.unseen()) {
+            for a in b
+                .agents
+                .iter()
+                .filter(|a| a.unseen() && !self.said.contains_key(&a.id))
+            {
                 if let Some(p) = &a.pane {
                     out.push((a.id.clone(), p.clone()));
                 }
             }
         });
         out
+    }
+
+    /// The fold id of a root group: its header under this lens, so each lens keeps
+    /// its own folds. A group with no header (no label) has none: it cannot fold.
+    pub fn group_id(&self, group: &Group) -> Option<ItemId> {
+        if group.label.is_empty() {
+            return None;
+        }
+        let key = match &group.key {
+            SectionKey::Item(id) => id.as_str().to_owned(),
+            SectionKey::Host(h) => format!("host/{h}"),
+            SectionKey::Status(a) => format!("status/{}", a.label()),
+            SectionKey::Group(name) => format!("group/{name}"),
+            SectionKey::Ungrouped => format!("none/{}", group.label),
+        };
+        Some(ItemId::new(format!("group:{}/{key}", self.lens)))
+    }
+
+    /// Whether a root group is unfolded: unless the user folded it. While a filter
+    /// is typed every group is open, so a match is never hidden in a folded one.
+    pub fn group_open(&self, group: &Group) -> bool {
+        !self.filter().is_empty()
+            || self
+                .group_id(group)
+                .is_none_or(|id| self.folds.get(&id).copied().unwrap_or(true))
+    }
+
+    /// The root group a block is in.
+    fn root_of(&self, block: &ItemId) -> Option<&Group> {
+        fn has(g: &Group, id: &ItemId) -> bool {
+            g.blocks.iter().any(|b| &b.id == id) || g.groups.iter().any(|c| has(c, id))
+        }
+        self.model.groups.iter().find(|g| has(g, block))
+    }
+
+    /// Every block in the root groups that are unfolded.
+    fn visit_open<'a>(&'a self, f: &mut impl FnMut(&'a Block)) {
+        for g in self.model.groups.iter().filter(|g| self.group_open(g)) {
+            visit(std::slice::from_ref(g), f);
+        }
     }
 
     /// Whether `block` is unfolded: by the user, else when it has live agents.
@@ -1480,11 +1590,34 @@ impl Nav {
         self.blocks().into_iter().find(|b| &b.id == id)
     }
 
-    /// The rows the cursor can rest on, in order.
+    /// The rows the cursor can rest on, in order: each root group's header, and the
+    /// rows under it unless it is folded.
     fn keys_in_order(&self) -> Vec<LineKey> {
+        let needle = self.filter().to_lowercase();
+        let mut shown: Vec<&Block> = Vec::new();
         let mut out = Vec::new();
+        for g in &self.model.groups {
+            // The header shows as `layout` draws it.
+            let header = has_match(g, &needle) || (needle.is_empty() && g.host_status.is_some());
+            if let Some(gid) = self.group_id(g).filter(|_| header) {
+                out.push(LineKey::Group(gid));
+            }
+            if !self.group_open(g) {
+                continue;
+            }
+            visit(std::slice::from_ref(g), &mut |b| {
+                if b.matches(&needle) {
+                    shown.push(b);
+                }
+            });
+            self.block_keys(std::mem::take(&mut shown), &mut out);
+        }
+        out
+    }
+
+    fn block_keys(&self, blocks: Vec<&Block>, out: &mut Vec<LineKey>) {
         // A project's heading is a label: the cursor steps over it.
-        for b in self.blocks().into_iter().filter(|b| !b.heading) {
+        for b in blocks.into_iter().filter(|b| !b.heading) {
             out.push(LineKey::Block(b.id.clone()));
             if self.dense || !self.open(b) {
                 continue;
@@ -1496,10 +1629,10 @@ impl Nav {
                 out.push(LineKey::Pane(b.id.clone(), p.id.clone()));
             }
         }
-        out
     }
 
-    /// The cursor's row, kept on its key when it still shows, else the first row.
+    /// The cursor's row, kept on its key when it still shows, else the first row
+    /// that is not a group's header.
     fn settle(&mut self) {
         let keys = self.keys_in_order();
         let ok = self.cursor.as_ref().is_some_and(|c| keys.contains(c));
@@ -1509,9 +1642,12 @@ impl Nav {
                 .cursor
                 .as_ref()
                 .map(|c| LineKey::Block(c.block().clone()));
-            self.cursor = block
-                .filter(|b| keys.contains(b))
-                .or_else(|| keys.first().cloned());
+            self.cursor = block.filter(|b| keys.contains(b)).or_else(|| {
+                keys.iter()
+                    .find(|k| !matches!(k, LineKey::Group(_)))
+                    .or_else(|| keys.first())
+                    .cloned()
+            });
         }
     }
 
@@ -1547,7 +1683,7 @@ impl Nav {
                     None
                 }
             }
-            LineKey::Pane(..) => None,
+            LineKey::Pane(..) | LineKey::Group(_) => None,
         }
     }
 
@@ -1632,6 +1768,17 @@ impl Nav {
             NavAction::Toggle => {
                 self.dense = !self.dense;
                 self.settle();
+            }
+            NavAction::Fold | NavAction::Open | NavAction::Close
+                if let Some(LineKey::Group(gid)) = self.cursor.clone() =>
+            {
+                let open = self.folds.get(&gid).copied().unwrap_or(true);
+                let want = match action {
+                    NavAction::Open => true,
+                    NavAction::Close => false,
+                    _ => !open,
+                };
+                self.folds.insert(gid, want);
             }
             NavAction::Fold | NavAction::Open | NavAction::Close => {
                 if let Some(id) = self.cursor.as_ref().map(|c| c.block().clone())
@@ -1759,7 +1906,7 @@ impl Nav {
         match self.cursor.as_ref()? {
             LineKey::Agent(_, a) => Some(a.clone()),
             LineKey::Block(b) => self.block(b)?.lead().map(|a| a.id.clone()),
-            LineKey::Pane(..) => None,
+            LineKey::Pane(..) | LineKey::Group(_) => None,
         }
     }
 
@@ -1781,6 +1928,10 @@ impl Nav {
         // A filter that hides the block is cleared, as the portal clears its query.
         if self.block(&block).is_none() {
             self.filter.clear();
+        }
+        // A folded root group opens, as a folded block does.
+        if let Some(gid) = self.root_of(&block).and_then(|g| self.group_id(g)) {
+            self.folds.insert(gid, true);
         }
         let name = self
             .block(&block)
@@ -2037,7 +2188,7 @@ impl Nav {
             return Vec::new();
         }
         let mut out = Vec::new();
-        visit(&self.model.groups, &mut |b| {
+        self.visit_open(&mut |b| {
             if b.cached() || !self.open(b) {
                 return;
             }
@@ -2255,7 +2406,16 @@ impl Nav {
                 }
             }
             Some(Hit::Fold(b)) => {
-                self.cursor = Some(LineKey::Block(b));
+                let group = self
+                    .model
+                    .groups
+                    .iter()
+                    .any(|g| self.group_id(g).as_ref() == Some(&b));
+                self.cursor = Some(if group {
+                    LineKey::Group(b)
+                } else {
+                    LineKey::Block(b)
+                });
                 return self.act(NavAction::Fold);
             }
             Some(Hit::Choice(agent, d)) => {
@@ -2605,7 +2765,7 @@ fn group_lines(
         }
         let mut left = Vec::new();
         let indent = " ".repeat(depth);
-        let right = match (&group.key, group.host_status) {
+        let mut right = match (&group.key, group.host_status) {
             (_, Some(HostStatus::Loading)) => vec![seg("⋯ loading", Tone::Muted)],
             (_, Some(HostStatus::Down)) => vec![seg(
                 format!("{} down", g.state(State::Error)),
@@ -2615,6 +2775,16 @@ fn group_lines(
             (SectionKey::Host(_), _) => Vec::new(),
             _ => vec![seg(group.count().to_string(), Tone::Muted)],
         };
+        // A root group folds like a block: its glyph, a cursor stop, a click.
+        let fold = (depth == 0).then(|| nav.group_id(group)).flatten();
+        let open = nav.group_open(group);
+        // Folded, a host's header counts what it hides, as other headers always do.
+        if !open && right.is_empty() {
+            right.push(seg(group.count().to_string(), Tone::Muted));
+        }
+        if fold.is_some() {
+            left.push(seg(if open { "▾ " } else { "▸ " }, Tone::Muted));
+        }
         if let SectionKey::Status(a) = group.key {
             let st = attention_state(a);
             left.push(seg(format!("{indent}{} ", g.state(st)), Tone::State(st)));
@@ -2622,11 +2792,20 @@ fn group_lines(
         } else {
             left.push(seg(format!("{indent}{}", group.label), Tone::Header));
         }
+        let key = fold.clone().map(LineKey::Group);
         out.push(NavLine {
             left,
             right,
-            ..NavLine::default()
+            hit: key.clone().map(Hit::Line),
+            key,
+            spots: fold
+                .iter()
+                .map(|id| (0, 2, Hit::Fold(id.clone())))
+                .collect(),
         });
+        if !open {
+            return;
+        }
     }
     for b in blocks {
         block_lines(nav, g, b, w, out);
@@ -3002,6 +3181,12 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
         }
         return;
     } else if st == Some(State::Stalled) && !b.cached() {
+        // What it said last, from its conversation, then what to act on.
+        if let Some(crate::talk::Said::Text(t)) = nav.said(&a.id) {
+            for l in wrap(t, inner.saturating_sub(2), LAST_LINES) {
+                out.push(sub(format!("│ {l}"), Tone::Muted));
+            }
+        }
         // Nothing to answer: what to act on, in one line (the portal's stalled card).
         // The row above says the glyph, the program, `stalled` and the age; this line
         // says only what is new, so it never reads as a second row for the agent.
@@ -3020,10 +3205,16 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
             ..NavLine::default()
         });
     } else if a.unseen() {
-        let lines = nav.last(&a.id).map(<[String]>::to_vec);
+        // Its conversation's last answer, when it is linked to one; else its pane's
+        // last lines.
+        let lines = match nav.said(&a.id) {
+            Some(crate::talk::Said::Text(t)) => Some(wrap(t, inner.saturating_sub(2), LAST_LINES)),
+            Some(crate::talk::Said::Nothing) => Some(Vec::new()),
+            None => nav.last(&a.id).map(<[String]>::to_vec),
+        };
         match lines {
             Some(l) if !l.is_empty() => {
-                for l in l.iter().take(3) {
+                for l in l.iter().take(LAST_LINES) {
                     out.push(sub(format!("│ {}", l.trim()), Tone::Muted));
                 }
             }

@@ -126,11 +126,15 @@ impl NavSource for FakeSource {
 pub(crate) fn fake_data(filter: ProfileFilter) -> Result<NavData, String> {
     let items = Fake::sample().snapshot().map_err(|e| e.to_string())?;
     let graph = Graph::build(items).map_err(|e| e.to_string())?.view(filter);
+    // The done agent's conversation, whose answer differs from its pane's.
+    let (runs, talks) = tde_tui::talk::sample(FAKE_NOW);
     Ok(NavData {
         graph,
         viewed: HashSet::new(),
         attention: BTreeMap::new(),
         problem: None,
+        runs,
+        talks,
     })
 }
 
@@ -193,10 +197,30 @@ pub(crate) fn live_data(
 ) -> Result<NavData, String> {
     let mut viewed = HashSet::new();
     let mut attention = BTreeMap::new();
+    let mut runs = BTreeMap::new();
+    let mut talks = Vec::new();
     if let Some(host) = host {
         match statuses() {
             Ok(s) => {
                 let (now, t) = (unix_now(), timeouts(config));
+                runs = runs_of(&items, host, &s);
+                // Only a done or stalled agent shows what it last said: the stores
+                // of those agents' programs are read, and none when there is none.
+                let programs: std::collections::BTreeSet<String> = s
+                    .iter()
+                    .filter(|(_, st)| {
+                        matches!(
+                            st.state(now, t),
+                            tde_core::State::Done | tde_core::State::Stalled
+                        )
+                    })
+                    .map(|(_, st)| st.agent.clone())
+                    .collect();
+                if !programs.is_empty() {
+                    talks = crate::conversation::talks(host, &programs, &mut |w| {
+                        problems.push(w);
+                    });
+                }
                 add_agents(&mut items, host, &s, now, t);
                 // The status machine's verdict, stalled and done-unseen, for
                 // every row; the lens engine takes it as it is.
@@ -212,7 +236,39 @@ pub(crate) fn live_data(
         viewed,
         attention,
         problem: problems.into_iter().next(),
+        runs,
+        talks,
     })
+}
+
+/// The running agents of `statuses` whose pane the multiplexer reported, with what
+/// their conversation is found by: the session id from their hooks, the pane's
+/// directory (else the one the hooks reported) and when they started.
+pub(crate) fn runs_of(
+    items: &[Item],
+    host: &HostId,
+    statuses: &Statuses,
+) -> BTreeMap<ItemId, tde_tui::talk::Run> {
+    statuses
+        .iter()
+        .filter(|(_, s)| s.phase != tde_store::Phase::Ended)
+        .filter_map(|(key, s)| {
+            let pane_key = s.pane.key()?;
+            let pane = ItemId::on_host(EntityKind::Pane, host, &pane_key.replacen(':', "/", 1));
+            // An agent the multiplexer shows no pane for is not in the nav.
+            let pane_cwd = match &items.iter().find(|i| i.id == pane)?.detail {
+                Detail::Pane { cwd, .. } => cwd.clone(),
+                _ => None,
+            };
+            let run = tde_tui::talk::Run {
+                program: s.agent.clone(),
+                session: s.session.clone(),
+                cwd: pane_cwd.or_else(|| s.cwd.clone()),
+                started: Some(s.started),
+            };
+            Some((Statuses::agent_id(host, key, s), run))
+        })
+        .collect()
 }
 
 /// What `agent` is blocked on now, from the event log itself, never a snapshot: the
@@ -582,6 +638,49 @@ mod tests {
         // Idempotent.
         add_agents(&mut items, &h, &s, 20, Timeouts::default());
         assert_eq!(items.len(), 2);
+    }
+
+    /// What a running agent's conversation is found by: its session id, its pane's
+    /// directory before the one its hooks reported, and its first event.
+    #[test]
+    fn runs_carry_the_session_the_panes_directory_and_the_start() {
+        let h = HostId::new("host-a");
+        let pane = |key: &str, cwd: Option<&str>| {
+            Item::new(
+                ItemId::on_host(EntityKind::Pane, &h, &format!("tmux/{key}")),
+                key,
+                h.clone(),
+                Profile::Personal,
+                Detail::Pane {
+                    cwd: cwd.map(str::to_owned),
+                    command: Some("claude".into()),
+                    chrome: None,
+                },
+            )
+        };
+        let items = vec![pane("%3", Some("/path/to/project")), pane("%4", None)];
+        let mut hooked = ev(12, "%4", Signal::Done);
+        hooked.cwd = Some("/path/to/other".into());
+        let s = Statuses::fold(&[
+            ev(10, "%3", Signal::Working),
+            ev(15, "%3", Signal::Done),
+            ev(11, "%4", Signal::Working),
+            hooked,
+            // A pane the multiplexer did not report: no run.
+            ev(10, "%9", Signal::Done),
+        ]);
+        let runs = runs_of(&items, &h, &s);
+        assert_eq!(runs.len(), 2, "{runs:#?}");
+        let r3 = &runs[&ItemId::new("agent:host-a:tmux:%3")];
+        assert_eq!(r3.session.as_deref(), Some("s"));
+        assert_eq!(r3.cwd.as_deref(), Some("/path/to/project"));
+        assert_eq!(r3.started, Some(10));
+        let r4 = &runs[&ItemId::new("agent:host-a:tmux:%4")];
+        assert_eq!(
+            r4.cwd.as_deref(),
+            Some("/path/to/other"),
+            "the hooks' directory"
+        );
     }
 
     #[test]
