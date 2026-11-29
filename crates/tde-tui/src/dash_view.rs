@@ -467,12 +467,25 @@ fn decisions(dash: &Dash, look: &Look, w: usize, h: usize) -> Vec<Spans> {
 }
 
 /// SurfEmpty: nothing to show, and where to start.
+/// What the empty state says is running: the agents the summary counts as working
+/// or waiting on you, outside any work item since there is none.
+fn running(dash: &Dash) -> String {
+    let c = &dash.model().counts;
+    match c.get(Attention::Working) + c.get(Attention::NeedsYou) {
+        0 => "Nothing is running.".to_owned(),
+        1 => "1 agent is running outside any work item.".to_owned(),
+        n => format!("{n} agents are running outside any work item."),
+    }
+}
+
 /// The empty state (SurfEmpty), for a body `w` columns wide: the commands in one
 /// column, their descriptions in the next, and every line at least one column short
-/// of `w`, so nothing touches the frame.
-fn empty(look: &Look, w: usize) -> Vec<Spans> {
+/// of `w`, so nothing touches the frame. With no work item, agents can still be
+/// running or waiting: the line under the title says how many, from the summary's
+/// counts, and "Nothing is running." only when there are none.
+fn empty(dash: &Dash, look: &Look, w: usize) -> Vec<Spans> {
     const HINTS: [(&str, &str); 2] = [
-        ("tde portal", "start a session"),
+        ("tde portal", "open the portal"),
         ("tde new --story", "start from a story"),
     ];
     let key_w = HINTS.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
@@ -481,7 +494,7 @@ fn empty(look: &Look, w: usize) -> Vec<Spans> {
         Vec::new(),
         vec![Span::styled("   No work items yet", bold())],
         Vec::new(),
-        vec![Span::raw("   Nothing is running, and nothing is ready.")],
+        vec![Span::raw(format!("   {}", running(dash)))],
         Vec::new(),
     ];
     out.extend(HINTS.iter().map(|(k, what)| {
@@ -521,7 +534,7 @@ fn no_cards(dash: &Dash, look: &Look, w: usize) -> Option<Vec<Spans>> {
             vec![Span::styled("   ⋯ reading the hosts", look.muted())],
         ]);
     }
-    dash.model().cards.is_empty().then(|| empty(look, w))
+    dash.model().cards.is_empty().then(|| empty(dash, look, w))
 }
 
 /// One list row (SurfNarrow): mark, state, name, then who is on it, progress and age.

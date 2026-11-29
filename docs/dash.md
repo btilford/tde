@@ -136,6 +136,9 @@ full (`--lens work-item-session`). `work` alone now starts both and names neithe
 
 ## Empty state
 
-With no work items, the dashboard says so and where to start (board SurfEmpty):
+With no work items, the dashboard says so and where to start (board SurfEmpty).
+Agents can still run with no work item: the line under the title counts them (the
+summary's working and need you, "5 agents are running outside any work item."), and
+says "Nothing is running." only when there are none.
 
 ![the empty state](screenshots/dash-empty-50.png)

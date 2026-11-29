@@ -418,7 +418,7 @@ fn the_empty_state_matches_surf_empty() {
         assert_fits(&text, usize::from(w));
         assert!(text.contains("No work items yet"), "{text}");
         assert!(
-            text.contains("Nothing is running, and nothing is ready."),
+            text.contains("5 agents are running outside any work item."),
             "{text}"
         );
         assert!(!text.contains("⏎ open"), "no card to open:\n{text}");
@@ -429,7 +429,7 @@ fn the_empty_state_matches_surf_empty() {
             assert!(l.contains(what), "{what} cut at {w}:\n{text}");
             l.find(what)
         };
-        let portal = at("tde portal", "start a session");
+        let portal = at("tde portal", "open the portal");
         assert!(portal.is_some(), "{text}");
         assert_eq!(
             portal,
@@ -447,6 +447,52 @@ fn the_empty_state_matches_surf_empty() {
             Some(&' '),
             "touches the edge: {l}"
         );
+    }
+}
+
+#[test]
+fn the_empty_state_says_nothing_is_running_only_when_nothing_is() {
+    let without = |kinds: &[EntityKind]| {
+        let mut data = sample();
+        let all = data.graph.clone().into_items();
+        let gone: HashSet<ItemId> = all
+            .iter()
+            .filter(|i| kinds.contains(&i.kind()))
+            .map(|i| i.id.clone())
+            .collect();
+        // What is left keeps no link to what was taken out.
+        let items = all
+            .into_iter()
+            .filter(|i| !gone.contains(&i.id))
+            .map(|mut i| {
+                i.links.retain(|l| !gone.contains(&l.to));
+                i
+            });
+        data.graph = Graph::build(items).expect("graph");
+        data
+    };
+    // No work item and no agent: nothing runs, and the summary says 0.
+    let mut d = dash_of(&without(&[EntityKind::WorkItem, EntityKind::Agent]));
+    for (w, h) in [(50_u16, 20_u16), (180, 30)] {
+        let text = draw(&mut d, w, h);
+        assert_fits(&text, usize::from(w));
+        assert!(text.contains("No work items yet"), "{text}");
+        assert!(text.contains("   Nothing is running."), "{text}");
+        assert!(!text.contains("outside any work item"), "{text}");
+        assert!(text.contains("? 0"), "{text}");
+    }
+    // Agents but no work item: the count is the summary's working and need you.
+    let mut d = dash_of(&without(&[EntityKind::WorkItem]));
+    let m = d.model();
+    let n = m.counts.get(Attention::Working) + m.counts.get(Attention::NeedsYou);
+    assert_eq!(n, 5);
+    for (w, h) in [(50_u16, 20_u16), (180, 30)] {
+        let text = draw(&mut d, w, h);
+        assert!(
+            text.contains(&format!("{n} agents are running outside any work item.")),
+            "{text}"
+        );
+        assert!(!text.contains("Nothing is running"), "{text}");
     }
 }
 
