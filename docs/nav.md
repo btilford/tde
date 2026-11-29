@@ -20,9 +20,13 @@ row has the bar (`▌`) in the first column and is drawn bold.
 ## Last lines, under the cursor
 
 With the cursor on an agent's row (not a blocked one: that row has its card), the
-nav shows the last thing the agent said, up to three lines. A stalled agent also
-says what to act on (`no output · ⏎ jump`). With the cursor on a pane that runs no
-agent, the nav shows the last lines of its screen.
+nav shows the last thing the agent said, up to three lines, whatever its state. A
+stalled agent also says what to act on: `quiet 25m · ⏎ jump` under what it said, on
+the same guide, or `no output · ⏎ jump` when there is nothing to show. With the
+cursor on a pane that runs no agent, the nav shows the last lines of its screen.
+
+The pane is read once the cursor has rested on the row for 150 ms, so holding `j`
+reads no screen on the way, and a pane never has two reads out at once.
 
 | Off the cursor | On the cursor |
 |---|---|
@@ -45,8 +49,10 @@ rules, status lines (`user@host …/path`), context gauges, hints such as
 `/clear to save`, plugin status lines, dialog option rows and the prompt you typed.
 
 The live nav reads the conversation stores only for agents that are done and unseen
-or stalled, again when those agents change, and at most every 30 seconds otherwise
-(5 when a store reported a problem).
+or stalled and for the agent under the cursor, again when those agents change, and
+at most every 30 seconds otherwise (5 when a store reported a problem, whose
+warning shows meanwhile). An agent whose conversation has not been looked up yet
+shows `│ ⋯` until it is, never a pane scrape it may not need.
 
 ## Folds
 
@@ -54,8 +60,9 @@ or stalled, again when those agents change, and at most every 30 seconds otherwi
 folds; a click on a fold glyph (`▾`, `▸`) does the same. A session folds to one row.
 
 A lens's **root groups** (the bold headers: hosts, statuses, projects) fold the same
-way. Their glyph sits in the cursor's column, so the header reads as the parent of
-its rows. Folded, a header says what it hides in what it counts open: agents and
+way. Every root row keeps the cursor's column, so a header never moves when the
+cursor lands on it, and a selected header has the bar and a bold label like any
+selected row. Folded, a header says what it hides in what it counts open: agents and
 sessions with no agent (`· 3 agents, 1 session`), or a host's sessions
 (`· 6 sessions`). Each lens keeps its own folds. `]a` unfolds a folded group to reach
 an agent that needs you, and while a filter is typed every group is open.

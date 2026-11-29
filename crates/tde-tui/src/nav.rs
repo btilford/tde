@@ -56,6 +56,10 @@ pub struct NavData {
     /// without a pane: conversations that are those agents' own, never guessed for
     /// another ([`crate::talk::links`]).
     pub sessions: BTreeSet<(String, String)>,
+    /// The agents whose conversations `talks` was read for. An agent in `runs` but
+    /// not here has not been looked up yet: its row waits (`│ ⋯`) rather than show
+    /// a pane scrape it may not need.
+    pub talked: BTreeSet<ItemId>,
 }
 
 /// Where the nav's snapshots come from. Called on a worker thread, never the UI
@@ -78,6 +82,12 @@ pub trait NavSource: Send + Sync {
     }
     /// Now, in seconds since the Unix epoch.
     fn now(&self) -> i64;
+    /// The agent under the cursor, whose last lines show: the next snapshot reads
+    /// its conversation too, whatever its state. Called from the UI thread; a
+    /// source that reads no conversation ignores it.
+    fn set_cursor(&self, agent: Option<ItemId>) {
+        let _ = agent;
+    }
 }
 
 /// What a snapshot says of an agent: its state, message and `changed_at`.
@@ -1490,6 +1500,30 @@ impl Nav {
         self.last.get(agent).map(Vec::as_slice)
     }
 
+    /// Whether `agent`'s conversation has not been looked up yet: it runs, and the
+    /// last snapshot read no store for it. Its row waits; its pane is not read.
+    pub fn talk_pending(&self, agent: &ItemId) -> bool {
+        self.data.runs.contains_key(agent)
+            && !self.data.talked.contains(agent)
+            && !self.said.contains_key(agent)
+    }
+
+    /// The agent under the cursor whose last lines show: an agent row that is not
+    /// blocked (that row shows its card), in condensed form none.
+    pub fn last_agent(&self) -> Option<ItemId> {
+        let LineKey::Agent(b, a) = self.cursor.as_ref()? else {
+            return None;
+        };
+        if self.dense {
+            return None;
+        }
+        self.block(b)?
+            .agents
+            .iter()
+            .find(|x| &x.id == a && x.state != Some(State::Blocked))
+            .map(|x| x.id.clone())
+    }
+
     /// What `agent` last said in its conversation, when it is linked to one: then
     /// its pane is not read for its last lines.
     pub fn said(&self, agent: &ItemId) -> Option<&crate::talk::Said> {
@@ -1507,7 +1541,11 @@ impl Nav {
         match self.cursor.as_ref() {
             Some(LineKey::Agent(b, a)) => shown(b)
                 .and_then(|b| b.agents.iter().find(|x| &x.id == a))
-                .filter(|x| x.state != Some(State::Blocked) && !self.said.contains_key(&x.id))
+                .filter(|x| {
+                    x.state != Some(State::Blocked)
+                        && !self.said.contains_key(&x.id)
+                        && !self.talk_pending(&x.id)
+                })
                 .and_then(|x| Some((x.id.clone(), x.pane.clone()?)))
                 .into_iter()
                 .collect(),
@@ -2571,9 +2609,6 @@ pub struct NavLine {
     pub hit: Option<Hit>,
     /// Click targets inside the line: `(x0, x1, hit)`.
     pub spots: Vec<(usize, usize, Hit)>,
-    /// The line's first piece goes in the cursor's column instead of the bar: a
-    /// root group's fold glyph, drawn in the cursor's color when it is on the row.
-    pub gutter: bool,
 }
 
 impl NavLine {
@@ -2595,7 +2630,7 @@ impl NavLine {
     /// The line as the body draws it in `w` columns: a row of the cursor's kind
     /// gives its first column to the cursor's bar (a space here).
     pub fn body(&self, w: usize) -> String {
-        if self.key.is_some() && !self.gutter {
+        if self.key.is_some() {
             format!(" {}", self.text(w.saturating_sub(1)))
         } else {
             self.text(w)
@@ -2797,12 +2832,10 @@ fn group_lines(
         {
             right.clear();
         }
-        // The glyph sits in the cursor's column ([`NavLine::gutter`]), so the root's
-        // label stays left of its rows' glyphs and names and reads as their parent,
-        // at no cost in width.
+        // The glyph after the cursor's column, which every root row keeps, so the
+        // header never moves when the cursor lands on it.
         if fold.is_some() {
-            left.push(seg(if open { "▾" } else { "▸" }, Tone::Muted));
-            left.push(seg(" ", Tone::Plain));
+            left.push(seg(if open { "▾ " } else { "▸ " }, Tone::Muted));
         }
         if let SectionKey::Status(a) = group.key {
             let st = attention_state(a);
@@ -2816,7 +2849,6 @@ fn group_lines(
         }
         let key = fold.clone().map(LineKey::Group);
         out.push(NavLine {
-            gutter: key.is_some(),
             left,
             right,
             hit: key.clone().map(Hit::Line),
@@ -2982,7 +3014,6 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
             right.push(seg(format!(" {age:>3}"), Tone::Plain));
         }
         out.push(NavLine {
-            gutter: false,
             left: vec![
                 seg(format!("{} ", glyph(state)), tone(state)),
                 seg(
@@ -3009,7 +3040,6 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
             ""
         };
         out.push(NavLine {
-            gutter: false,
             left: vec![
                 seg(format!("{} ", glyph(state)), tone(state)),
                 seg(
@@ -3074,7 +3104,6 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
         ));
     }
     out.push(NavLine {
-        gutter: false,
         left,
         right,
         key: Some(key.clone()),
@@ -3121,7 +3150,6 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
     for p in &b.panes {
         let key = LineKey::Pane(b.id.clone(), p.id.clone());
         out.push(NavLine {
-            gutter: false,
             left: vec![
                 seg(format!("  {} ", g.kind(EntityKind::Pane)), Tone::Muted),
                 seg(
@@ -3179,7 +3207,6 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
         Tone::Plain,
     ));
     out.push(NavLine {
-        gutter: false,
         left: vec![
             seg(format!("  {} ", st.map_or(" ", |s| g.state(s))), tone),
             seg(format!("{} ", g.kind(EntityKind::Agent)), Tone::Muted),
@@ -3265,20 +3292,29 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
         let lines = match nav.said(&a.id) {
             Some(crate::talk::Said::Text(t)) => Some(wrap(t, inner.saturating_sub(2), LAST_LINES)),
             Some(crate::talk::Said::Nothing) => Some(Vec::new()),
+            // Its conversation is still to be read: wait for it, never a scrape.
+            None if nav.talk_pending(&a.id) => None,
             None => nav.last(&a.id).map(<[String]>::to_vec),
         };
+        let said = lines.as_ref().is_some_and(|l| !l.is_empty());
         last_rows(lines, &sub, out);
         if st == Some(State::Stalled) {
             // Nothing to answer: what to act on, in one line (the portal's stalled
             // card). The row above says the glyph, the program, `stalled` and the
-            // age; this line says only what is new.
+            // age. Under what it last said, the line goes on the same guide and says
+            // how long it has been quiet: `no output` would contradict the lines.
             let jump = nav.keys().hint(NavAction::Jump).unwrap_or_default();
-            let full = format!("no output · {jump} jump");
+            let (lead, what) = if said {
+                ("│ ", format!("quiet {}", age_of(nav.now(), a.changed_at)))
+            } else {
+                ("", "no output".to_owned())
+            };
+            let full = format!("{lead}{what} · {jump} jump");
             let room = w.saturating_sub(4);
             let text = if full.width() <= room {
                 full
             } else {
-                format!("no output · {jump}")
+                format!("{lead}{what} · {jump}")
             };
             out.push(sub(text, Tone::Muted));
         }

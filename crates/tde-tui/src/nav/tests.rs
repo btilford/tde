@@ -315,6 +315,30 @@ fn a_done_agent_with_a_conversation_shows_its_answer_not_its_pane() {
     assert!(!text.contains("**"), "markdown cleaned: {text}");
 }
 
+/// A seen done agent under the cursor shows its conversation's text, as an unseen
+/// one does; before its conversation is looked up it waits, and its pane is not
+/// read meanwhile.
+#[test]
+fn a_seen_done_agent_under_the_cursor_shows_its_conversation_text() {
+    let mut n = nav();
+    let mut d = data();
+    d.viewed.insert(id(DOCS_AGENT));
+    let (runs, talks) = crate::talk::sample(FAKE_NOW);
+    d.runs = runs;
+    n.set_data(d.clone());
+    on_agent(&mut n, DOCS, DOCS_AGENT);
+    assert!(n.talk_pending(&id(DOCS_AGENT)));
+    assert!(n.wants_last().is_empty(), "no scrape while it is looked up");
+    assert!(screen(&mut n, 36, 60).contains("│ ⋯"));
+    assert_eq!(n.last_agent(), Some(id(DOCS_AGENT)));
+    d.talks = talks;
+    d.talked.insert(id(DOCS_AGENT));
+    n.set_data(d);
+    on_agent(&mut n, DOCS, DOCS_AGENT);
+    let text = screen(&mut n, 36, 60);
+    assert!(text.contains("│ Docs are synced. Three"), "{text}");
+}
+
 #[test]
 fn an_ambiguous_conversation_shows_nothing_rather_than_the_wrong_text() {
     let mut n = nav();
@@ -367,7 +391,21 @@ fn a_stalled_agent_with_a_conversation_shows_what_it_last_said() {
     on_agent(&mut n, "session:host-a:tmux/cli", &stalled.to_string());
     let text = screen(&mut n, 36, 60);
     assert!(text.contains("│ Running the layout"), "{text}");
-    assert!(text.contains("no output"), "{text}");
+    // Under what it said, its footer says how long it has been quiet, on the same
+    // guide, never `no output`.
+    assert!(!text.contains("no output"), "{text}");
+    let rows: Vec<&str> = text.lines().collect();
+    let at = rows
+        .iter()
+        .position(|l| l.contains("│ Running the layout"))
+        .expect("the last line");
+    let foot = rows[at + 1..]
+        .iter()
+        .find(|l| l.contains("quiet"))
+        .expect("the footer");
+    assert!(foot.contains("│ quiet 25m · ⏎"), "{foot}");
+    let guide = |l: &str| l.chars().skip(2).position(|c| c == '│');
+    assert_eq!(guide(foot), guide(rows[at]), "on the preview's guide");
 }
 
 /// Only the cursor's row shows an agent's last lines: every other row is its one
@@ -414,8 +452,8 @@ fn a_done_agent_shows_its_last_lines_only_under_the_cursor() {
 fn cached_rows_show_their_age_loading_and_down_hosts_say_so() {
     let mut n = nav();
     let text = screen(&mut n, 34, 60);
-    assert!(text.contains("▾ HOST-C             ⋯ loading"), "{text}");
-    assert!(text.contains("▾ HOST-D                ✗ down"), "{text}");
+    assert!(text.contains("▾ HOST-C            ⋯ loading"), "{text}");
+    assert!(text.contains("▾ HOST-D               ✗ down"), "{text}");
     assert!(text.contains("· ⑂ api-ios-build cached 2h"), "{text}");
     let down = n
         .model()
@@ -1111,8 +1149,9 @@ fn row_with(nav: &mut Nav, word: &str) -> String {
 }
 
 /// A root header under the cursor, open or folded, reads like any selected row: the
-/// bar in the first column, its glyph one over, its label bold in the text color,
-/// never the accent (which says something needs you).
+/// bar in the first column, its label bold in the text color, never the accent
+/// (which says something needs you). Every root row keeps the bar's column, so the
+/// glyph and label sit where they did before the cursor came.
 #[test]
 fn a_root_header_under_the_cursor_shows_its_label_selected() {
     let mut n = nav();
@@ -1122,23 +1161,30 @@ fn a_root_header_under_the_cursor_shows_its_label_selected() {
         n.cursor = Some(LineKey::Block(id(WEB)));
         style_at(&mut n, "web")
     };
-    assert!(
-        row_with(&mut n, "HOST-A").starts_with("│ ▾ HOST-A"),
-        "not selected"
-    );
+    let col = |row: &str, word: &str| row[..row.find(word).expect("on the row")].chars().count();
+    let off = row_with(&mut n, "HOST-A");
+    assert!(off.starts_with("│  ▾ HOST-A"), "not selected: {off}");
     let host_a = root(&n, "HOST-A");
     for (open, glyph) in [(true, "▾"), (false, "▸")] {
         n.folds.insert(host_a.clone(), open);
+        n.cursor = Some(LineKey::Block(id(WEB)));
+        let before = row_with(&mut n, "HOST-A");
         n.cursor = Some(LineKey::Group(host_a.clone()));
         let row = row_with(&mut n, "HOST-A");
         assert!(row.starts_with(&format!("│ ▌{glyph} HOST-A")), "{row}");
+        assert_eq!(
+            col(&row, "HOST-A"),
+            col(&before, "HOST-A"),
+            "the label stays"
+        );
+        assert_eq!(col(&row, glyph), col(&before, glyph), "the glyph stays");
         let st = style_at(&mut n, "HOST-A");
         assert_ne!(st.fg, accent, "no accent on the label");
         assert_eq!(st.fg, web.fg, "the selected rows' text color");
         assert!(st.add_modifier.contains(ratatui::style::Modifier::BOLD));
         let other = row_with(&mut n, "HOST-B");
         assert!(
-            other.starts_with("│ ▾ HOST-B"),
+            other.starts_with("│  ▾ HOST-B"),
             "only the cursor's header: {other}"
         );
     }

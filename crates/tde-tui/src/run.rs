@@ -814,9 +814,20 @@ impl Screens {
     /// With `fresh`, a stale screen (read before the last snapshot) counts as not
     /// read yet: choices must come from a read of the question asked now.
     pub fn lines(&mut self, pane: &ItemId, fresh: bool) -> Option<Option<Vec<String>>> {
-        use crate::preview::{Preview, Shown, Want};
         let make = &self.make;
         let st = self.map.entry(pane.clone()).or_insert_with(make);
+        screen_lines(st, pane, fresh)
+    }
+}
+
+/// [`Screens::lines`] through one preview state.
+fn screen_lines(
+    st: &mut crate::preview::PreviewState,
+    pane: &ItemId,
+    fresh: bool,
+) -> Option<Option<Vec<String>>> {
+    {
+        use crate::preview::{Preview, Shown, Want};
         let want = Want::Screen(pane.clone());
         // Fresh: a screen from before the last snapshot or answer is not read yet.
         let got = if fresh {
@@ -838,6 +849,10 @@ impl Screens {
     }
 }
 
+/// How long the cursor must rest on a row before its pane is read for its last
+/// lines: holding `j` reads no screen on the way.
+pub const LAST_SETTLE: Duration = Duration::from_millis(150);
+
 /// The nav and its workers: snapshots, focus and pane screens are all read on
 /// worker threads with a deadline ([`crate::worker::Fetch`], [`PreviewState`]), so a
 /// key is answered at once whatever a host or multiplexer is doing.
@@ -846,6 +861,14 @@ pub struct NavDriver {
     snap: crate::worker::Fetch<Result<crate::nav::NavData, String>>,
     focus: crate::worker::Fetch<Result<Option<ItemId>, String>>,
     screens: Screens,
+    /// The one preview state the cursor's last lines are read through, kept for the
+    /// driver's life as the portal keeps its preview's: its guard holds a pane that
+    /// is still being read, so no pane ever has two captures out.
+    last: crate::preview::PreviewState,
+    /// The row the last lines are for and since when the cursor rests on it.
+    resting: Option<(ItemId, Instant)>,
+    /// The agent last told to the source ([`crate::nav::NavSource::set_cursor`]).
+    told: Option<ItemId>,
     source: std::sync::Arc<dyn crate::nav::NavSource>,
     snapped: Option<Instant>,
     focused: Option<Instant>,
@@ -891,10 +914,14 @@ impl NavDriver {
         let snap = crate::worker::Fetch::new(move || s.snapshot(), deadline);
         let s = std::sync::Arc::clone(&source);
         let focus = crate::worker::Fetch::new(move || s.focus(), deadline);
+        let last = screens();
         Self {
             nav,
             snap,
             focus,
+            last,
+            resting: None,
+            told: None,
             screens: Screens::new(screens),
             source,
             snapped: None,
@@ -934,6 +961,7 @@ impl NavDriver {
                     self.problem = d.problem.clone();
                     self.nav.set_data(d);
                     self.screens.invalidate_all();
+                    self.last.invalidate();
                 }
                 Err(e) => self.problem = Some(e),
             }
@@ -960,22 +988,11 @@ impl NavDriver {
         }
         // One preview state per pane: a state keeps only the live screen it was
         // last asked for, and the nav reads several at once.
-        let last = self.nav.wants_last();
+        self.last_lines();
         let choices = self.nav.wants_choices();
-        let wanted: std::collections::HashSet<ItemId> = last
-            .iter()
-            .chain(&choices)
-            .map(|(_, p)| p.clone())
-            .collect();
+        let wanted: std::collections::HashSet<ItemId> =
+            choices.iter().map(|(_, p)| p.clone()).collect();
         self.screens.keep(&wanted);
-        for (agent, pane) in last {
-            if let Some(text) = self.screens.lines(&pane, false) {
-                let lines = text
-                    .map(|t| crate::nav::last_lines(&t, crate::nav::LAST_LINES))
-                    .unwrap_or_default();
-                self.nav.set_last(&agent, lines);
-            }
-        }
         for (agent, pane) in choices {
             match self.screens.lines(&pane, true) {
                 Some(Some(t)) => self.nav.set_choices(&agent, crate::nav::parse_choices(&t)),
@@ -986,9 +1003,76 @@ impl NavDriver {
         }
     }
 
-    /// How long the loop may wait for an event: soon while a read is out.
+    /// The cursor's last lines, once it has rested on its row for [`LAST_SETTLE`]:
+    /// read through [`NavDriver::last`], one capture at a time per pane. The source
+    /// is told the cursor's agent, so its conversation is read with the next
+    /// snapshot, which comes at once when that agent's was never looked up.
+    fn last_lines(&mut self) {
+        self.last.tick();
+        let Some((row, pane)) = self.nav.wants_last().into_iter().next() else {
+            // An agent whose conversation is being looked up has no pane read; it
+            // still counts as resting, for the source.
+            if self.nav.last_agent().is_none() {
+                self.resting = None;
+            }
+            self.tell_cursor();
+            return;
+        };
+        let since = match &self.resting {
+            Some((r, at)) if *r == row => *at,
+            _ => {
+                self.resting = Some((row.clone(), Instant::now()));
+                return;
+            }
+        };
+        if since.elapsed() < LAST_SETTLE {
+            return;
+        }
+        self.tell_cursor();
+        if let Some(text) = screen_lines(&mut self.last, &pane, false) {
+            let lines = text
+                .map(|t| crate::nav::last_lines(&t, crate::nav::LAST_LINES))
+                .unwrap_or_default();
+            self.nav.set_last(&row, lines);
+        }
+    }
+
+    /// Tell the source the agent under the cursor once the cursor has settled on it,
+    /// and snapshot soon when its conversation was never looked up.
+    fn tell_cursor(&mut self) {
+        let agent = self.nav.last_agent();
+        let settled = match (&agent, &self.resting) {
+            (Some(a), Some((r, at))) if r == a => at.elapsed() >= LAST_SETTLE,
+            (Some(a), _) => {
+                self.resting = Some((a.clone(), Instant::now()));
+                false
+            }
+            (None, _) => true,
+        };
+        if !settled || agent == self.told {
+            return;
+        }
+        self.source.set_cursor(agent.clone());
+        if agent.as_ref().is_some_and(|a| self.nav.talk_pending(a)) {
+            self.snapped = None;
+        }
+        self.told = agent;
+    }
+
+    /// How long the loop may wait for an event: soon while a read is out, or while
+    /// the cursor settles.
     pub fn wait(&self) -> Duration {
-        if self.pending.is_some() || self.snap.busy() || self.focus.busy() || self.screens.busy() {
+        let settling = self
+            .resting
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() < LAST_SETTLE * 2);
+        if self.pending.is_some()
+            || self.snap.busy()
+            || self.focus.busy()
+            || self.screens.busy()
+            || self.last.busy()
+            || settling
+        {
             Duration::from_millis(60)
         } else {
             Duration::from_millis(250)
@@ -2285,6 +2369,85 @@ mod tests {
         fn now(&self) -> i64 {
             tde_adapters::fake::FAKE_NOW
         }
+    }
+
+    /// Sample screens that record every capture.
+    #[derive(Debug, Clone, Default)]
+    struct Counted(std::sync::Arc<std::sync::Mutex<Vec<ItemId>>>);
+
+    impl crate::preview::Previews for Counted {
+        fn project(&self, _: &str) -> tde_core::ProjectPreview {
+            tde_core::ProjectPreview::default()
+        }
+        fn screen(&self, target: &ItemId) -> Result<String, String> {
+            self.0.lock().expect("lock").push(target.clone());
+            crate::preview::SamplePreviews.screen(target)
+        }
+        fn command(&self, _: &[String]) -> Result<String, String> {
+            Err("none".to_owned())
+        }
+    }
+
+    /// Holding `j` reads no screen on the way: the cursor's pane is captured once
+    /// it has rested on its row, through one state, so many moves in one interval
+    /// start at most one capture.
+    #[test]
+    fn many_cursor_moves_in_one_interval_start_at_most_one_capture() {
+        use crate::nav::Nav;
+        let seen = Counted::default();
+        let made = seen.clone();
+        let mut d = NavDriver::new(
+            Nav::new(tde_core::Lenses::default(), "host-project", 0),
+            std::sync::Arc::new(Sample),
+            move || crate::preview::PreviewState::with(made.clone()),
+            true,
+        );
+        let t = Instant::now();
+        while d.nav().loading() {
+            d.pump();
+            assert!(t.elapsed() < Duration::from_secs(5), "no snapshot");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The blocked agents' panes are read for their choices: not last lines.
+        let choices: std::collections::HashSet<ItemId> = d
+            .nav()
+            .wants_choices()
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
+        let captured = |seen: &Counted| {
+            seen.0
+                .lock()
+                .expect("lock")
+                .iter()
+                .filter(|p| !choices.contains(*p))
+                .count()
+        };
+        let start = Instant::now();
+        let mut keys: Vec<Key> = std::iter::repeat_n(Key::Char('j'), 12).collect();
+        keys.extend([Key::Char('k'); 5]);
+        keys.extend("/docs".chars().map(Key::Char));
+        keys.extend([Key::Enter, Key::Char('j')]);
+        for k in keys {
+            d.nav_mut().key(k);
+            d.pump();
+        }
+        assert!(
+            start.elapsed() < LAST_SETTLE,
+            "the moves fit in one interval"
+        );
+        assert_eq!(captured(&seen), 0, "none while the cursor moves");
+        let docs = ItemId::new("agent:host-a:%3");
+        let t = Instant::now();
+        while d.nav().last(&docs).is_none_or(<[String]>::is_empty) {
+            d.pump();
+            assert!(t.elapsed() < Duration::from_secs(5), "never read");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for _ in 0..10 {
+            d.pump();
+        }
+        assert_eq!(captured(&seen), 1, "one capture, for the row it rests on");
     }
 
     #[test]

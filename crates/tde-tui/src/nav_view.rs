@@ -260,7 +260,6 @@ pub fn picker_lines(nav: &Nav, w: usize) -> Vec<NavLine> {
         };
         let key = crate::nav::LineKey::Block(tde_core::ItemId::new(format!("lens:{i}")));
         out.push(NavLine {
-            gutter: false,
             left: vec![seg(label, Tone::Plain)],
             right: vec![seg(
                 l.key.map(|k| k.to_string()).unwrap_or_default(),
@@ -392,18 +391,7 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
         if framed {
             out.push(Span::raw("│ "));
         }
-        let mut body = if l.gutter && cursor {
-            // A root header under the cursor reads like any selected row: the bar in
-            // its column, the fold glyph one column over, the label bold in the text
-            // color (the bold the cursor gives every row, below). Never the accent
-            // on the label: in the nav that color means something needs you.
-            let mut b = vec![Span::styled("▌", look.accent())];
-            b.extend(spans(l, look, bw.saturating_sub(1)));
-            b
-        } else if l.gutter {
-            // The fold glyph in the cursor's column.
-            spans(l, look, bw)
-        } else if l.key.is_some() {
+        let mut body = if l.key.is_some() {
             let bar = if cursor {
                 Span::styled("▌", look.accent())
             } else {
@@ -557,14 +545,9 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
         put(y + i, l, cursor, buf);
         let ly = usize::from(row(y + i));
         let x0 = usize::from(col(bx));
-        // The cursor's bar takes the first column: the line's click targets move
-        // with it (a root header's glyph moves only on the cursor's row).
-        let slot = usize::from(l.key.is_some() && (!l.gutter || cursor));
+        let slot = usize::from(l.key.is_some());
         for (a, b, hit) in &l.spots {
-            // A root's glyph answers where it was too, so a second click on the same
-            // cell, now the bar's, folds it back.
-            let from = if l.gutter { x0 + a } else { x0 + slot + a };
-            hits.push((ly, from, x0 + slot + b, hit.clone()));
+            hits.push((ly, x0 + slot + a, x0 + slot + b, hit.clone()));
         }
         if let Some(hit) = &l.hit {
             hits.push((
