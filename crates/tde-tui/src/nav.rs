@@ -206,11 +206,13 @@ pub struct Group {
 }
 
 impl Group {
-    /// What a header counts: the agents under it, and a session with none as one.
+    /// What a header counts: the agents under it, and a session with none as one. A
+    /// project's heading line is a label, not a session: it counts nothing, here
+    /// and in a folded root's words ([`folded_count`]).
     pub fn count(&self) -> usize {
         self.blocks
             .iter()
-            .map(|b| b.agents.len().max(1))
+            .map(|b| b.agents.len().max(usize::from(!b.heading)))
             .sum::<usize>()
             + self.groups.iter().map(Self::count).sum::<usize>()
     }
@@ -1494,28 +1496,27 @@ impl Nav {
         self.said.get(agent)
     }
 
-    /// The done, unseen agents whose last lines show and come from no conversation,
-    /// with their panes: what the loop reads screens for.
+    /// The pane whose last lines show, as (row, pane): the cursor's agent when it
+    /// is linked to no conversation and not blocked (its card shows instead), or
+    /// the cursor's pane. What the loop reads a screen for; none in condensed form.
     pub fn wants_last(&self) -> Vec<(ItemId, ItemId)> {
         if self.dense {
             return Vec::new();
         }
-        let mut out = Vec::new();
-        self.visit_open(&mut |b| {
-            if b.cached() || !self.open(b) {
-                return;
-            }
-            for a in b
-                .agents
-                .iter()
-                .filter(|a| a.unseen() && !self.said.contains_key(&a.id))
-            {
-                if let Some(p) = &a.pane {
-                    out.push((a.id.clone(), p.clone()));
-                }
-            }
-        });
-        out
+        let shown = |b: &ItemId| self.block(b).filter(|b| !b.cached() && self.open(b));
+        match self.cursor.as_ref() {
+            Some(LineKey::Agent(b, a)) => shown(b)
+                .and_then(|b| b.agents.iter().find(|x| &x.id == a))
+                .filter(|x| x.state != Some(State::Blocked) && !self.said.contains_key(&x.id))
+                .and_then(|x| Some((x.id.clone(), x.pane.clone()?)))
+                .into_iter()
+                .collect(),
+            Some(LineKey::Pane(b, p)) => shown(b)
+                .map(|_| (p.clone(), p.clone()))
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// The fold id of a root group: its header under this lens, so each lens keeps
@@ -2860,7 +2861,8 @@ fn indented(lines: Vec<NavLine>, by: usize) -> Vec<NavLine> {
 
 /// What a folded root says it hides, in the terms its open header counts in: a
 /// header that counts ([`Group::count`]) gives its agents and its sessions with no
-/// agent, `3 agents, 1 session`; a host's header counts nothing, so its sessions.
+/// agent, `3 agents, 1 session`, the two adding up to its count; a host's header
+/// counts nothing, so its sessions. A heading line counts in neither.
 fn folded_count(group: &Group) -> String {
     let (mut agents, mut idle, mut sessions) = (0, 0, 0);
     visit(std::slice::from_ref(group), &mut |b| {
@@ -3129,9 +3131,19 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
             ],
             right: Vec::new(),
             key: Some(key.clone()),
-            hit: Some(Hit::Line(key)),
+            hit: Some(Hit::Line(key.clone())),
             spots: Vec::new(),
         });
+        // The cursor's pane shows its last lines, as an agent's row does.
+        if nav.cursor() == Some(&key) && !b.cached() {
+            let sub = |text: String, tone: Tone| NavLine {
+                left: vec![seg("    ", Tone::Plain), seg(text, tone)],
+                key: Some(key.clone()),
+                hit: Some(Hit::Line(key.clone())),
+                ..NavLine::default()
+            };
+            last_rows(nav.last(&p.id).map(<[String]>::to_vec), &sub, out);
+        }
     }
     if phone {
         blank(out);
@@ -3246,46 +3258,29 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
             out.push(sub(hint, Tone::Muted));
         }
         return;
-    } else if st == Some(State::Stalled) && !b.cached() {
-        // What it said last, from its conversation, then what to act on.
-        if let Some(crate::talk::Said::Text(t)) = nav.said(&a.id) {
-            for l in wrap(t, inner.saturating_sub(2), LAST_LINES) {
-                out.push(sub(format!("│ {l}"), Tone::Muted));
-            }
-        }
-        // Nothing to answer: what to act on, in one line (the portal's stalled card).
-        // The row above says the glyph, the program, `stalled` and the age; this line
-        // says only what is new, so it never reads as a second row for the agent.
-        let jump = nav.keys().hint(NavAction::Jump).unwrap_or_default();
-        let full = format!("no output · {jump} jump");
-        let room = w.saturating_sub(4);
-        let text = if full.width() <= room {
-            full
-        } else {
-            format!("no output · {jump}")
-        };
-        out.push(NavLine {
-            left: vec![seg("    ", Tone::Plain), seg(text, Tone::Muted)],
-            key: Some(key.clone()),
-            hit: Some(Hit::Line(key.clone())),
-            ..NavLine::default()
-        });
-    } else if a.unseen() {
-        // Its conversation's last answer, when it is linked to one; else its pane's
-        // last lines.
+    } else if nav.cursor() == Some(&key) && !b.cached() {
+        // Only the cursor's row shows what the agent last said: its conversation's
+        // last answer when it is linked to one, else its pane's last lines. Every
+        // other row is its one line.
         let lines = match nav.said(&a.id) {
             Some(crate::talk::Said::Text(t)) => Some(wrap(t, inner.saturating_sub(2), LAST_LINES)),
             Some(crate::talk::Said::Nothing) => Some(Vec::new()),
             None => nav.last(&a.id).map(<[String]>::to_vec),
         };
-        match lines {
-            Some(l) if !l.is_empty() => {
-                for l in l.iter().take(LAST_LINES) {
-                    out.push(sub(format!("│ {}", l.trim()), Tone::Muted));
-                }
-            }
-            Some(_) => {}
-            None => out.push(sub("│ ⋯".to_owned(), Tone::Muted)),
+        last_rows(lines, &sub, out);
+        if st == Some(State::Stalled) {
+            // Nothing to answer: what to act on, in one line (the portal's stalled
+            // card). The row above says the glyph, the program, `stalled` and the
+            // age; this line says only what is new.
+            let jump = nav.keys().hint(NavAction::Jump).unwrap_or_default();
+            let full = format!("no output · {jump} jump");
+            let room = w.saturating_sub(4);
+            let text = if full.width() <= room {
+                full
+            } else {
+                format!("no output · {jump}")
+            };
+            out.push(sub(text, Tone::Muted));
         }
     }
     if nav.phone()
@@ -3301,6 +3296,23 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
             ),
             Tone::Muted,
         ));
+    }
+}
+
+/// Last lines under the cursor's row, `│ …` each: none to show draws nothing, and
+/// lines not read yet `│ ⋯`.
+fn last_rows(
+    lines: Option<Vec<String>>,
+    sub: &impl Fn(String, Tone) -> NavLine,
+    out: &mut Vec<NavLine>,
+) {
+    match lines {
+        Some(l) => {
+            for l in l.iter().take(LAST_LINES) {
+                out.push(sub(format!("│ {}", l.trim()), Tone::Muted));
+            }
+        }
+        None => out.push(sub("│ ⋯".to_owned(), Tone::Muted)),
     }
 }
 

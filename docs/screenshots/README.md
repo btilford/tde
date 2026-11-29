@@ -808,17 +808,41 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![nav-card-answering at 42 columns](nav-card-answering-42.png)
 
+## nav-done-off-cursor
+
+**42 columns**
+
+![nav-done-off-cursor at 42 columns](nav-done-off-cursor-42.png)
+
 ## nav-done-unseen
 
 **42 columns**
 
 ![nav-done-unseen at 42 columns](nav-done-unseen-42.png)
 
+## nav-stalled-off-cursor
+
+**42 columns**
+
+![nav-stalled-off-cursor at 42 columns](nav-stalled-off-cursor-42.png)
+
+## nav-stalled-on-cursor
+
+**42 columns**
+
+![nav-stalled-on-cursor at 42 columns](nav-stalled-on-cursor-42.png)
+
 ## nav-hosts
 
 **42 columns**
 
 ![nav-hosts at 42 columns](nav-hosts-42.png)
+
+## nav-group-selected
+
+**42 columns**
+
+![nav-group-selected at 42 columns](nav-group-selected-42.png)
 
 ## nav-group-folded
 

@@ -392,21 +392,17 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
         if framed {
             out.push(Span::raw("│ "));
         }
-        let mut body = if l.gutter {
-            // The fold glyph in the cursor's column. On the cursor's row the glyph
-            // and the label take the bar's color: the header's label is bold
-            // already, so bold alone would not say it is selected.
-            let mut b = spans(l, look, bw);
-            if cursor {
-                for (i, s) in b.iter_mut().enumerate() {
-                    if i == 0 {
-                        s.style = look.accent();
-                    } else if s.style.add_modifier.contains(Modifier::BOLD) {
-                        s.style = look.accent().add_modifier(Modifier::BOLD);
-                    }
-                }
-            }
+        let mut body = if l.gutter && cursor {
+            // A root header under the cursor reads like any selected row: the bar in
+            // its column, the fold glyph one column over, the label bold in the text
+            // color (the bold the cursor gives every row, below). Never the accent
+            // on the label: in the nav that color means something needs you.
+            let mut b = vec![Span::styled("▌", look.accent())];
+            b.extend(spans(l, look, bw.saturating_sub(1)));
             b
+        } else if l.gutter {
+            // The fold glyph in the cursor's column.
+            spans(l, look, bw)
         } else if l.key.is_some() {
             let bar = if cursor {
                 Span::styled("▌", look.accent())
@@ -561,9 +557,14 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
         put(y + i, l, cursor, buf);
         let ly = usize::from(row(y + i));
         let x0 = usize::from(col(bx));
-        let slot = usize::from(l.key.is_some() && !l.gutter);
+        // The cursor's bar takes the first column: the line's click targets move
+        // with it (a root header's glyph moves only on the cursor's row).
+        let slot = usize::from(l.key.is_some() && (!l.gutter || cursor));
         for (a, b, hit) in &l.spots {
-            hits.push((ly, x0 + slot + a, x0 + slot + b, hit.clone()));
+            // A root's glyph answers where it was too, so a second click on the same
+            // cell, now the bar's, folds it back.
+            let from = if l.gutter { x0 + a } else { x0 + slot + a };
+            hits.push((ly, from, x0 + slot + b, hit.clone()));
         }
         if let Some(hit) = &l.hit {
             hits.push((

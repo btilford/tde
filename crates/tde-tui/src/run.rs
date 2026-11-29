@@ -2299,8 +2299,19 @@ mod tests {
         let docs = ItemId::new("agent:host-a:%3");
         let refactor = ItemId::new("agent:host-b:1");
         let t = Instant::now();
+        let mut moved = false;
         loop {
             d.pump();
+            // Only the cursor's agent shows its last lines: put it on docs' agent,
+            // once the rows are in.
+            if !moved && !d.nav().loading() {
+                for k in ['/', 'd', 'o', 'c', 's'] {
+                    d.nav_mut().key(Key::Char(k));
+                }
+                d.nav_mut().key(Key::Enter);
+                d.nav_mut().key(Key::Char('j'));
+                moved = true;
+            }
             let lines = d.nav().last(&docs).is_some_and(|l| !l.is_empty());
             let agent = d
                 .nav()

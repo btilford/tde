@@ -302,6 +302,7 @@ fn a_done_agent_with_a_conversation_shows_its_answer_not_its_pane() {
     let mut d = data();
     (d.runs, d.talks) = crate::talk::sample(FAKE_NOW);
     n.set_data(d);
+    on_agent(&mut n, DOCS, DOCS_AGENT);
     assert!(
         n.wants_last().is_empty(),
         "a linked agent's pane is not read"
@@ -329,6 +330,7 @@ fn an_ambiguous_conversation_shows_nothing_rather_than_the_wrong_text() {
     (d.runs, d.talks) = (runs, talks);
     n.set_data(d);
     assert_eq!(n.said(&id(DOCS_AGENT)), Some(&crate::talk::Said::Nothing));
+    on_agent(&mut n, DOCS, DOCS_AGENT);
     assert!(n.wants_last().is_empty());
     n.set_last(&id(DOCS_AGENT), last_lines(&docs_pane(), 3));
     let text = screen(&mut n, 36, 60);
@@ -358,14 +360,23 @@ fn a_stalled_agent_with_a_conversation_shows_what_it_last_said() {
         ..crate::talk::Talk::default()
     });
     n.set_data(d);
+    assert!(
+        !screen(&mut n, 36, 60).contains("│ Running"),
+        "off the cursor"
+    );
+    on_agent(&mut n, "session:host-a:tmux/cli", &stalled.to_string());
     let text = screen(&mut n, 36, 60);
     assert!(text.contains("│ Running the layout"), "{text}");
     assert!(text.contains("no output"), "{text}");
 }
 
+/// Only the cursor's row shows an agent's last lines: every other row is its one
+/// line, done and unseen or not.
 #[test]
-fn a_done_unseen_agent_shows_its_last_lines_and_a_seen_one_does_not() {
+fn a_done_agent_shows_its_last_lines_only_under_the_cursor() {
     let mut n = nav();
+    assert!(n.wants_last().is_empty(), "the cursor is on web's head");
+    on_agent(&mut n, DOCS, DOCS_AGENT);
     assert_eq!(n.wants_last(), vec![(id(DOCS_AGENT), id("pane:host-a:%3"))]);
     let screen_text = [
         "Synced the API docs",
@@ -381,16 +392,22 @@ fn a_done_unseen_agent_shows_its_last_lines_and_a_seen_one_does_not() {
     let text = screen(&mut n, 36, 60);
     assert!(text.contains("│ ✓ 14 endpoints, 3 chan…"), "{text}");
     assert!(text.contains("│ Wrote docs/api.md (212…"), "{text}");
+    // Off the row: its one line, nothing under it, and its pane is not read.
+    on_agent(&mut n, WEB, WEB_AGENT);
+    let text = screen(&mut n, 36, 60);
+    assert!(
+        !text.contains("Wrote docs") && !text.contains("│ ⋯"),
+        "{text}"
+    );
+    assert!(n.wants_last().is_empty());
     let mut d = data();
     d.viewed.insert(id(DOCS_AGENT));
     n.set_data(d);
-    assert!(n.wants_last().is_empty());
     assert_eq!(
         n.model().need_you,
         3,
         "two blocked and one stalled (done is now seen)"
     );
-    assert!(!screen(&mut n, 36, 60).contains("Wrote docs"));
 }
 
 #[test]
@@ -1084,26 +1101,49 @@ fn style_at(nav: &mut Nav, word: &str) -> ratatui::style::Style {
     panic!("{word} not on screen");
 }
 
+/// The row of the screen that holds `word`, as text.
+fn row_with(nav: &mut Nav, word: &str) -> String {
+    screen(nav, 34, 60)
+        .lines()
+        .find(|l| l.contains(word))
+        .unwrap_or_else(|| panic!("{word} not on screen"))
+        .to_owned()
+}
+
+/// A root header under the cursor, open or folded, reads like any selected row: the
+/// bar in the first column, its glyph one over, its label bold in the text color,
+/// never the accent (which says something needs you).
 #[test]
 fn a_root_header_under_the_cursor_shows_its_label_selected() {
     let mut n = nav();
     screen(&mut n, 34, 60);
     let accent = look().accent().fg;
-    assert_ne!(style_at(&mut n, "HOST-A").fg, accent, "not selected yet");
-    n.cursor = Some(LineKey::Group(root(&n, "HOST-A")));
-    let st = style_at(&mut n, "HOST-A");
-    assert_eq!(st.fg, accent, "the label takes the bar's color");
-    assert!(st.add_modifier.contains(ratatui::style::Modifier::BOLD));
-    assert_ne!(
-        style_at(&mut n, "HOST-B").fg,
-        accent,
-        "only the cursor's header"
+    let web = {
+        n.cursor = Some(LineKey::Block(id(WEB)));
+        style_at(&mut n, "web")
+    };
+    assert!(
+        row_with(&mut n, "HOST-A").starts_with("│ ▾ HOST-A"),
+        "not selected"
     );
+    let host_a = root(&n, "HOST-A");
+    for (open, glyph) in [(true, "▾"), (false, "▸")] {
+        n.folds.insert(host_a.clone(), open);
+        n.cursor = Some(LineKey::Group(host_a.clone()));
+        let row = row_with(&mut n, "HOST-A");
+        assert!(row.starts_with(&format!("│ ▌{glyph} HOST-A")), "{row}");
+        let st = style_at(&mut n, "HOST-A");
+        assert_ne!(st.fg, accent, "no accent on the label");
+        assert_eq!(st.fg, web.fg, "the selected rows' text color");
+        assert!(st.add_modifier.contains(ratatui::style::Modifier::BOLD));
+        let other = row_with(&mut n, "HOST-B");
+        assert!(
+            other.starts_with("│ ▾ HOST-B"),
+            "only the cursor's header: {other}"
+        );
+    }
 }
 
-/// A folded root says what it hides in what its open header counts: the status
-/// lens counts agents, so it folds to agents; a host's header counts nothing, so it
-/// folds to sessions.
 #[test]
 fn a_folded_root_counts_in_its_open_headers_terms() {
     let mut n = nav();
@@ -1132,6 +1172,54 @@ fn a_folded_root_counts_in_its_open_headers_terms() {
         folded_count(&n.model().groups[0]),
         format!("{count} agents")
     );
+}
+
+/// A root of `blocks` under a header that counts.
+fn counted(blocks: Vec<Block>) -> Group {
+    Group {
+        key: SectionKey::Group("g".to_owned()),
+        label: "G".to_owned(),
+        attention: Attention::Idle,
+        host_status: None,
+        groups: Vec::new(),
+        blocks,
+    }
+}
+
+/// The open count and the folded words agree: agents plus the sessions with no
+/// agent, and a project's heading line in neither.
+#[test]
+fn a_folded_roots_words_add_up_to_its_open_count() {
+    let n = nav();
+    let mut all = Vec::new();
+    visit(&n.model().groups, &mut |b| all.push(b.clone()));
+    let with_agent = all
+        .iter()
+        .find(|b| b.agents.len() == 1)
+        .expect("a session with an agent")
+        .clone();
+    let idle: Vec<Block> = all
+        .iter()
+        .filter(|b| b.agents.is_empty() && !b.heading)
+        .take(2)
+        .cloned()
+        .collect();
+    let heading = all.iter().find(|b| b.heading).expect("a heading").clone();
+    // Mixed.
+    let g = counted(vec![
+        heading.clone(),
+        with_agent,
+        idle[0].clone(),
+        idle[1].clone(),
+    ]);
+    assert_eq!(g.count(), 3);
+    assert_eq!(folded_count(&g), "1 agent, 2 sessions");
+    // No agent at all.
+    let g = counted(vec![heading.clone(), idle[0].clone(), idle[1].clone()]);
+    assert_eq!(g.count(), 2);
+    assert_eq!(folded_count(&g), "2 sessions");
+    // Only a heading: nothing.
+    assert_eq!(counted(vec![heading]).count(), 0);
 }
 
 #[test]
@@ -1444,6 +1532,7 @@ fn the_footer_and_last_lines_fit_34_columns() {
     assert!(f.contains("? 4 need you") && f.contains("esc ⏎"), "{f}");
     // The last lines cut with an ellipsis, inside the frame.
     let mut n = nav();
+    on_agent(&mut n, DOCS, DOCS_AGENT);
     n.set_last(
         &id(DOCS_AGENT),
         vec!["Wrote docs/api.md (212 lines)".to_owned()],
@@ -1582,9 +1671,9 @@ fn the_phone_reserves_no_hint_rows_and_its_headers_take_the_worst_agents_age() {
         .iter()
         .filter(|l| l.left.iter().any(|s| s.text.contains("⏎ jump")))
         .count();
-    // The two blocked cards and the stalled agent's line carry their own; no other row
-    // has a hint line (the cursor is on a block head).
-    assert_eq!(hints, 3, "{lines:#?}");
+    // The two blocked cards carry their own; no other row has a hint line (the
+    // cursor is on a block head, so the stalled agent is its row alone).
+    assert_eq!(hints, 2, "{lines:#?}");
     // No two blank rows in a row.
     let blank = |l: &NavLine| l.left.iter().all(|s| s.text.trim().is_empty()) && l.right.is_empty();
     assert!(
@@ -2055,9 +2144,32 @@ fn a_repeated_approval_with_no_working_between_is_a_stop_again() {
     assert_eq!(at(&n), WEB_AGENT);
 }
 
+/// A pane that runs no agent shows its last lines under the cursor too, read from
+/// its screen; off the cursor it is its one line.
+#[test]
+fn a_plain_pane_shows_its_last_lines_only_under_the_cursor() {
+    let mut n = nav();
+    let infra = id("session:host-a:tmux/infra");
+    let pane = id("pane:host-a:%4");
+    n.folds.insert(infra.clone(), true);
+    n.cursor = Some(LineKey::Pane(infra.clone(), pane.clone()));
+    assert_eq!(n.wants_last(), vec![(pane.clone(), pane.clone())]);
+    assert!(screen(&mut n, 40, 60).contains("│ ⋯"), "not read yet");
+    n.set_last(&pane, vec!["$ git status --short".to_owned()]);
+    assert!(screen(&mut n, 40, 60).contains("│ $ git status --short"));
+    n.cursor = Some(LineKey::Block(infra));
+    assert!(n.wants_last().is_empty());
+    assert!(!screen(&mut n, 40, 60).contains("git status"));
+}
+
 #[test]
 fn a_stalled_agent_has_a_one_line_card_of_what_to_act_on() {
     let mut n = nav();
+    assert!(
+        !screen(&mut n, 50, 50).contains("no output"),
+        "off the cursor, the row alone"
+    );
+    on_agent(&mut n, "session:host-a:tmux/cli", FAKE_STALLED_AGENT);
     for w in [34_u16, 50, 80] {
         let text = screen(&mut n, w, 50);
         assert!(text.contains("no output · ⏎"), "{w}:\n{text}");
@@ -2074,6 +2186,8 @@ fn a_stalled_agent_has_a_one_line_card_of_what_to_act_on() {
 #[test]
 fn a_stalled_agent_is_one_row_and_its_card_repeats_none_of_it() {
     let mut n = nav();
+    on_agent(&mut n, "session:host-a:tmux/cli", FAKE_STALLED_AGENT);
+    n.set_last(&id(FAKE_STALLED_AGENT), Vec::new());
     let text = screen(&mut n, 50, 50);
     let lines: Vec<&str> = text.lines().collect();
     let at = lines
