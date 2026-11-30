@@ -150,35 +150,38 @@ pub fn choice_row(line: &str) -> bool {
     listed || inline_choices(t)
 }
 
-/// Choices on one row: it starts with a bare number of one or two digits and a
-/// space, and holds two or more number-and-label pairs whose numbers count up by
-/// one (`1 yes  2 always  3 no`), so `1 of 5 need you` is not one.
+/// Choices on one row, as a dialog lays them out: it starts with `1` and a label,
+/// and each later choice is a number of one or two digits and its label, set off
+/// from the one before by a gap of two or more spaces (`1 yes  2 always  3 no`). A
+/// line of prose has single spaces between its words, so `1 file changed,
+/// 2 insertions(+)` and `1 of 2 done` are not choices.
 fn inline_choices(t: &str) -> bool {
-    let words: Vec<&str> = t.split_whitespace().collect();
-    let num = |w: &str| -> Option<u32> {
-        ((1..=2).contains(&w.len()) && w.chars().all(|c| c.is_ascii_digit()))
-            .then(|| w.parse().ok())
-            .flatten()
-    };
-    if words.first().and_then(|w| num(w)).is_none() {
+    // A label: what follows a number and one space, never a space or a digit.
+    let label = |r: &str| r.starts_with(|c: char| !c.is_whitespace() && !c.is_ascii_digit());
+    let Some(first) = t.strip_prefix("1 ").filter(|r| label(r)) else {
         return false;
-    }
-    let mut pairs = 0;
-    let mut next = None;
-    for (i, w) in words.iter().enumerate() {
-        let Some(n) = num(w) else { continue };
-        let labelled = words.get(i + 1).is_some_and(|l| num(l).is_none());
-        if !labelled {
-            continue;
+    };
+    let b = first.as_bytes();
+    let mut later = 0;
+    let mut i = 0;
+    while i + 1 < b.len() {
+        if b[i] == b' ' && b[i + 1] == b' ' {
+            let mut j = i;
+            while j < b.len() && b[j] == b' ' {
+                j += 1;
+            }
+            let digits = b[j..].iter().take_while(|c| c.is_ascii_digit()).count();
+            // Spaces and digits are ASCII, so `j + digits` is a char boundary.
+            if (1..=2).contains(&digits) && first[j + digits..].strip_prefix(' ').is_some_and(label)
+            {
+                later += 1;
+            }
+            i = j;
+        } else {
+            i += 1;
         }
-        match next {
-            Some(want) if n != want => return false,
-            _ => {}
-        }
-        pairs += 1;
-        next = Some(n + 1);
     }
-    pairs >= 2
+    later >= 1
 }
 
 /// Tells the float which pane to show, once the cursor has rested on a row for

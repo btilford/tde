@@ -105,11 +105,18 @@ pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
         // The float open beside the nav: how to close it and go, kept while the
         // cursor moves and the status line above it says other things.
         // `esc` closes it too, so it shares the label; `? keys` last, where it fits.
-        (None, None) if nav.peek_open() && !nav.phone() => vec![
-            format!("{}/esc close", k(NavAction::Peek)),
-            format!("{} go", k(NavAction::Go)),
-            format!("{} keys", k(NavAction::Help)),
-        ],
+        // A key bound to nothing (`keys.nav`) gives no hint.
+        (None, None) if nav.peek_open() && !nav.phone() => [
+            Some(
+                keys.hint(NavAction::Peek)
+                    .map_or_else(|| "esc close".to_owned(), |p| format!("{p}/esc close")),
+            ),
+            keys.hint(NavAction::Go).map(|g| format!("{g} go")),
+            keys.hint(NavAction::Help).map(|h| format!("{h} keys")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         // `r reply` only where `r` would reply: never on a permission card.
         // The phone keeps jump, reply and peek before the lens key goes.
         (None, None) if nav.phone() => [

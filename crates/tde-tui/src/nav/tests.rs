@@ -2427,3 +2427,16 @@ fn a_closed_float_is_offered_in_the_row_hint_and_the_phone_footer() {
     let f = mode_line(&n, 46).text(46);
     assert!(f.contains("p peek"), "{f}");
 }
+
+/// A float key bound to nothing (`keys.nav`) gives no hint in the footer.
+#[test]
+fn an_unbound_float_key_gives_no_hint() {
+    let mut cfg = KeysConfig::default();
+    cfg.nav.insert("o".into(), "none".into());
+    cfg.nav.insert("p".into(), "none".into());
+    let mut n = nav().with_keys(NavKeys::from_config(&cfg).expect("keys"));
+    n.set_peek_open(true);
+    let f = mode_line(&n, 50).text(50);
+    assert!(f.ends_with("esc close  ? keys"), "{f}");
+    assert!(!f.contains(" go"), "{f}");
+}

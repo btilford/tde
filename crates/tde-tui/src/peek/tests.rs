@@ -162,10 +162,15 @@ fn the_header_leaves_out_every_choice_of_a_dialog() {
     assert!(choice_row("10) Ten") && choice_row("› 2. Two") && choice_row("1. Yes"));
     assert!(choice_row("1 yes   2 yes, and do not ask again   3 no"));
     assert!(choice_row("  1 Yes  2 Always  3 No"));
+    assert!(!choice_row("1 of 5 need you"));
     assert!(
-        !choice_row("1 of 5 need you"),
-        "numbers that do not count up"
+        !choice_row("1 file changed, 2 insertions(+)"),
+        "prose, single spaces"
     );
+    assert!(!choice_row("1 of 2 done"));
+    assert!(!choice_row("1 hour 2 minutes ago"));
+    assert!(!choice_row("3 apples  4 pears"), "choices start at 1");
+    assert!(!choice_row("1  2  3"), "numbers with no labels");
     assert!(
         !choice_row("12 files changed"),
         "one number is no list of choices"
