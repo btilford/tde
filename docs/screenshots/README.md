@@ -808,18 +808,6 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![nav-card-answering at 42 columns](nav-card-answering-42.png)
 
-## nav-done-off-cursor
-
-**42 columns**
-
-![nav-done-off-cursor at 42 columns](nav-done-off-cursor-42.png)
-
-## nav-done-unseen
-
-**42 columns**
-
-![nav-done-unseen at 42 columns](nav-done-unseen-42.png)
-
 ## nav-stalled-off-cursor
 
 **42 columns**
@@ -927,6 +915,30 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 **42 columns**
 
 ![nav-stalled-16-colors at 42 columns](nav-stalled-16-colors-42.png)
+
+## nav-float-open
+
+**120 columns**
+
+![nav-float-open at 120 columns](nav-float-open-120.png)
+
+## nav-float-blocked
+
+**120 columns**
+
+![nav-float-blocked at 120 columns](nav-float-blocked-120.png)
+
+## nav-float-following
+
+**120 columns**
+
+![nav-float-following at 120 columns](nav-float-following-120.png)
+
+## nav-phone-preview
+
+**50 columns**
+
+![nav-phone-preview at 50 columns](nav-phone-preview-50.png)
 
 ## portal-all
 

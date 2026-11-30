@@ -4,7 +4,8 @@
 # phone (`--full`). Every Escape is followed by a Sleep, so it never reads as Alt
 # with the next key.
 
-# Full (decision 42): session blocks, inline cards, last lines, host states.
+# Full (decision 42): session blocks, inline cards, host states. Rows carry no
+# output: what an agent said is in the preview float (scene nav-float).
 @scene nav-full sizes=42 cmd=nav
 Shot nav-full
 # A blocked agent's inline card, then the card folded once its pane has focus
@@ -18,19 +19,6 @@ Type "j"
 Enter
 Sleep 300ms
 Shot nav-card-answering
-Escape
-Sleep 300ms
-# Last lines show under the cursor's row only. A done agent the user has not seen:
-# off the cursor, its one row; on it, its last answer, read from its conversation
-# (the pane shows another text, so the shot proves the source).
-Type "/"
-Type "docs"
-Enter
-Sleep 600ms
-Shot nav-done-off-cursor
-Type "j"
-Sleep 600ms
-Shot nav-done-unseen
 Escape
 Sleep 300ms
 # A stalled agent: off the cursor, its one row; on it, what to act on.
@@ -122,3 +110,44 @@ Shot nav-stalled-condensed
 Type "]a]a]a"
 Sleep 300ms
 Shot nav-stalled-16-colors
+
+# The preview float (story tde-nav-float-preview): p opens it beside the nav. In
+# --fake the nav draws it itself; on tmux it is a pane the nav owns, on Rex a
+# floating layer, the same picture. Its header is the row and its last answer (the
+# docs agent's conversation, not its pane), the live mirror under it.
+@scene nav-float sizes=120 cmd=nav
+Type "/"
+Type "docs"
+Enter
+Sleep 300ms
+Type "j"
+Sleep 300ms
+Type "p"
+Sleep 900ms
+Shot nav-float-open
+# A blocked agent answers from its card with the float open, through the same
+# fresh read before anything is typed: ]a walks to it, and the float follows.
+Type "/"
+Backspace 4
+Enter
+Sleep 300ms
+Type "]a"
+Sleep 900ms
+Shot nav-float-blocked
+# It follows the cursor: two steps on, another agent that needs you shows its own
+# pane.
+Type "]a]a"
+Sleep 900ms
+Shot nav-float-following
+
+# The phone (--full): the preview replaces the rows, and esc goes back to them.
+@scene nav-phone-preview sizes=50 cmd=nav args=--full
+Type "/"
+Type "docs"
+Enter
+Sleep 300ms
+Type "j"
+Sleep 300ms
+Type "p"
+Sleep 900ms
+Shot nav-phone-preview

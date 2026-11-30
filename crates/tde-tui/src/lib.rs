@@ -50,6 +50,7 @@ pub mod keys;
 pub mod mode;
 pub mod nav;
 pub mod nav_view;
+pub mod peek;
 pub mod portal;
 pub mod preview;
 pub mod rank;
@@ -75,7 +76,7 @@ pub use preview::{Previews, SamplePreviews, Want};
 pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
 pub use renderer::{Ansi, Renderer};
 pub use run::{
-    DashDriver, DashFeed, Exit, Feed, NavDriver, Options, follow_line, run, run_cmd, run_context,
-    run_dash, run_date_picker, run_nav, terminal_cols, terminal_size,
+    DashDriver, DashFeed, Exit, Feed, NavDriver, Options, Order, follow_line, run, run_cmd,
+    run_context, run_dash, run_date_picker, run_follow, run_nav, terminal_cols, terminal_size,
 };
 pub use view::{Look, render};

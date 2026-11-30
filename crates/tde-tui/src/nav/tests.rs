@@ -320,38 +320,48 @@ fn a_blocked_card_shows_its_choices_and_folds_when_its_pane_has_focus() {
     assert!(text.contains("◀ here"), "{text}");
 }
 
-/// The fake pane's footer the conversation replaces: if the nav read the pane, this
-/// would show.
-fn docs_pane() -> Vec<String> {
-    ["Synced the API docs", "✓ 14 endpoints, 3 changed", "> "]
-        .map(str::to_owned)
-        .to_vec()
+/// The line under the docs agent's row: the next row, never text of its own.
+fn under_docs(text: &str) -> String {
+    let rows: Vec<&str> = text.lines().collect();
+    let at = rows
+        .iter()
+        .position(|l| l.contains("opencode") && l.contains("done"))
+        .expect("the docs row");
+    rows[at + 1].to_owned()
+}
+
+/// The answer the float's header shows for the cursor's row.
+fn answer(n: &Nav) -> Option<crate::peek::Answer> {
+    n.peek_spot().map(|s| s.head.answer)
 }
 
 #[test]
-fn a_done_agent_with_a_conversation_shows_its_answer_not_its_pane() {
+fn a_done_agent_with_a_conversation_gives_the_float_its_answer_and_no_row_text() {
     let mut n = nav();
     let mut d = data();
     (d.runs, d.talks) = crate::talk::sample(FAKE_NOW);
     n.set_data(d);
     on_agent(&mut n, DOCS, DOCS_AGENT);
-    assert!(
-        n.wants_last().is_empty(),
-        "a linked agent's pane is not read"
-    );
-    // Even a scrape that arrived earlier is not shown.
-    n.set_last(&id(DOCS_AGENT), last_lines(&docs_pane(), 3));
+    match answer(&n) {
+        Some(crate::peek::Answer::Said(t)) => {
+            assert!(t.starts_with("Docs are synced. Three"), "{t}");
+            assert!(!t.contains("**"), "markdown cleaned: {t}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let spot = n.peek_spot().expect("spot");
+    assert_eq!(spot.pane, id("pane:host-a:%3"), "the agent's own pane");
+    assert_eq!(spot.head.name, "api-docs-sync/opencode");
+    // The row is its one line: no answer under it (story tde-nav-float-preview).
     let text = screen(&mut n, 38, 60);
-    assert!(text.contains("│ Docs are synced. Three"), "{text}");
-    assert!(!text.contains("14 endpoints"), "{text}");
-    assert!(!text.contains("**"), "markdown cleaned: {text}");
+    assert!(!text.contains("Docs are synced"), "{text}");
+    assert!(under_docs(&text).contains("infra"), "{text}");
 }
 
-/// A seen done agent under the cursor shows its conversation's text, as an unseen
-/// one does; before its conversation is looked up it waits, and its pane is not
-/// read meanwhile.
+/// A seen done agent under the cursor gives the float its conversation's text, as
+/// an unseen one does; before its conversation is looked up the header waits.
 #[test]
-fn a_seen_done_agent_under_the_cursor_shows_its_conversation_text() {
+fn a_seen_done_agent_under_the_cursor_gives_the_float_its_conversation_text() {
     let mut n = nav();
     let mut d = data();
     d.viewed.insert(id(DOCS_AGENT));
@@ -360,19 +370,23 @@ fn a_seen_done_agent_under_the_cursor_shows_its_conversation_text() {
     n.set_data(d.clone());
     on_agent(&mut n, DOCS, DOCS_AGENT);
     assert!(n.talk_pending(&id(DOCS_AGENT)));
-    assert!(n.wants_last().is_empty(), "no scrape while it is looked up");
-    assert!(screen(&mut n, 36, 60).contains("│ ⋯"));
+    assert_eq!(answer(&n), Some(crate::peek::Answer::Pending));
+    assert!(
+        !screen(&mut n, 36, 60).contains("│ ⋯"),
+        "no wait in the row"
+    );
     assert_eq!(n.last_agent(), Some(id(DOCS_AGENT)));
     d.talks = talks;
     d.talked.insert(id(DOCS_AGENT));
     n.set_data(d);
     on_agent(&mut n, DOCS, DOCS_AGENT);
-    let text = screen(&mut n, 38, 60);
-    assert!(text.contains("│ Docs are synced. Three"), "{text}");
+    assert!(
+        matches!(answer(&n), Some(crate::peek::Answer::Said(t)) if t.starts_with("Docs are synced"))
+    );
 }
 
 #[test]
-fn an_ambiguous_conversation_shows_nothing_rather_than_the_wrong_text() {
+fn an_ambiguous_conversation_says_nothing_rather_than_the_wrong_text() {
     let mut n = nav();
     let mut d = data();
     let (mut runs, mut talks) = crate::talk::sample(FAKE_NOW);
@@ -387,17 +401,11 @@ fn an_ambiguous_conversation_shows_nothing_rather_than_the_wrong_text() {
     n.set_data(d);
     assert_eq!(n.said(&id(DOCS_AGENT)), Some(&crate::talk::Said::Nothing));
     on_agent(&mut n, DOCS, DOCS_AGENT);
-    assert!(n.wants_last().is_empty());
-    n.set_last(&id(DOCS_AGENT), last_lines(&docs_pane(), 3));
-    let text = screen(&mut n, 36, 60);
-    assert!(!text.contains("Docs are synced"), "{text}");
-    assert!(!text.contains("Another agent"), "{text}");
-    assert!(!text.contains("14 endpoints"), "{text}");
-    assert!(!text.contains("│ ⋯"), "nothing, not loading: {text}");
+    assert_eq!(answer(&n), Some(crate::peek::Answer::Nothing));
 }
 
 #[test]
-fn a_stalled_agent_with_a_conversation_shows_what_it_last_said() {
+fn a_stalled_agent_gives_the_float_what_it_last_said_and_its_row_what_to_do() {
     let mut n = nav();
     let mut d = data();
     let stalled = id(FAKE_STALLED_AGENT);
@@ -416,60 +424,30 @@ fn a_stalled_agent_with_a_conversation_shows_what_it_last_said() {
         ..crate::talk::Talk::default()
     });
     n.set_data(d);
-    assert!(
-        !screen(&mut n, 36, 60).contains("│ Running"),
-        "off the cursor"
-    );
     on_agent(&mut n, "session:host-a:tmux/cli", &stalled.to_string());
+    assert_eq!(
+        answer(&n),
+        Some(crate::peek::Answer::Said(
+            "Running the layout tests next.".to_owned()
+        ))
+    );
     let text = screen(&mut n, 36, 60);
-    assert!(text.contains("│ Running the layout"), "{text}");
-    // Under what it said, its footer says how long it has been quiet, on the same
-    // guide, never `no output`.
-    assert!(!text.contains("no output"), "{text}");
-    let rows: Vec<&str> = text.lines().collect();
-    let at = rows
-        .iter()
-        .position(|l| l.contains("│ Running the layout"))
-        .expect("the last line");
-    let foot = rows[at + 1..]
-        .iter()
-        .find(|l| l.contains("quiet"))
-        .expect("the footer");
-    assert!(foot.contains("│ quiet · ⏎"), "{foot}");
-    let guide = |l: &str| l.chars().skip(2).position(|c| c == '│');
-    assert_eq!(guide(foot), guide(rows[at]), "on the preview's guide");
+    assert!(!text.contains("Running"), "{text}");
+    assert!(text.contains("quiet · ⏎ jump"), "{text}");
 }
 
-/// Only the cursor's row shows an agent's last lines: every other row is its one
-/// line, done and unseen or not.
+/// No row shows an agent's last lines, under the cursor or not; an agent linked to
+/// no conversation gives the float its pane's last lines, from the mirror's read.
 #[test]
-fn a_done_agent_shows_its_last_lines_only_under_the_cursor() {
+fn no_row_shows_last_lines_and_an_unlinked_agent_gives_the_float_its_screen() {
     let mut n = nav();
-    assert!(n.wants_last().is_empty(), "the cursor is on web's head");
     on_agent(&mut n, DOCS, DOCS_AGENT);
-    assert_eq!(n.wants_last(), vec![(id(DOCS_AGENT), id("pane:host-a:%3"))]);
-    let screen_text = [
-        "Synced the API docs",
-        "✓ 14 endpoints, 3 changed",
-        "✓ examples regenerated",
-        "",
-        "Wrote docs/api.md (212 lines)",
-        "",
-        "> ",
-    ]
-    .map(str::to_owned);
-    n.set_last(&id(DOCS_AGENT), last_lines(&screen_text, 3));
+    let spot = n.peek_spot().expect("spot");
+    assert_eq!(spot.pane, id("pane:host-a:%3"));
+    assert_eq!(spot.head.answer, crate::peek::Answer::Screen);
+    assert_eq!(spot.head.state, Some(State::Done));
     let text = screen(&mut n, 38, 60);
-    assert!(text.contains("│ ✓ 14 endpoints, 3 chan…"), "{text}");
-    assert!(text.contains("│ Wrote docs/api.md (212…"), "{text}");
-    // Off the row: its one line, nothing under it, and its pane is not read.
-    on_agent(&mut n, WEB, WEB_AGENT);
-    let text = screen(&mut n, 36, 60);
-    assert!(
-        !text.contains("Wrote docs") && !text.contains("│ ⋯"),
-        "{text}"
-    );
-    assert!(n.wants_last().is_empty());
+    assert!(under_docs(&text).contains("infra"), "{text}");
     let mut d = data();
     d.viewed.insert(id(DOCS_AGENT));
     n.set_data(d);
@@ -1104,8 +1082,8 @@ fn a_root_group_folds_and_unfolds_with_the_key() {
     assert!(text.contains("▾ HOST-B"), "{text}");
     assert_eq!(n.folds.get(&host_a), Some(&false), "kept in the folds");
     assert!(
-        !n.wants_last().iter().any(|(a, _)| a == &id(DOCS_AGENT)),
-        "a folded group's panes are not read"
+        n.peek_spot().is_none(),
+        "a root header has nothing to preview"
     );
     // The next row is the next group's header.
     n.key(Key::Char('j'));
@@ -1687,7 +1665,7 @@ fn the_footer_counts_what_the_needs_you_header_counts() {
 }
 
 #[test]
-fn the_footer_and_last_lines_fit_34_columns() {
+fn the_footer_fits_34_columns() {
     // 34 columns is 30 inside the frame.
     let mut n = nav();
     n.key(Key::Char('/'));
@@ -1705,19 +1683,6 @@ fn the_footer_and_last_lines_fit_34_columns() {
     // Narrower: the hints go to keys before the count goes short.
     let f = mode_line(&n, 26).text(26);
     assert!(f.contains("? 4 need you") && f.contains("esc ⏎"), "{f}");
-    // The last lines cut with an ellipsis, inside the frame.
-    let mut n = nav();
-    on_agent(&mut n, DOCS, DOCS_AGENT);
-    n.set_last(
-        &id(DOCS_AGENT),
-        vec!["Wrote docs/api.md (212 lines)".to_owned()],
-    );
-    let text = screen(&mut n, 34, 40);
-    let row = text
-        .lines()
-        .find(|l| l.contains("Wrote docs"))
-        .expect("row");
-    assert!(row.contains('…') && row.ends_with('│'), "{row}");
 }
 
 #[test]
@@ -2319,22 +2284,23 @@ fn a_repeated_approval_with_no_working_between_is_a_stop_again() {
     assert_eq!(at(&n), WEB_AGENT);
 }
 
-/// A pane that runs no agent shows its last lines under the cursor too, read from
-/// its screen; off the cursor it is its one line.
+/// A pane that runs no agent shows nothing under its row; the float mirrors it,
+/// and its header's last lines come from that mirror. A session's head mirrors its
+/// active pane.
 #[test]
-fn a_plain_pane_shows_its_last_lines_only_under_the_cursor() {
+fn a_plain_pane_gives_the_float_its_own_screen() {
     let mut n = nav();
     let infra = id("session:host-a:tmux/infra");
     let pane = id("pane:host-a:%4");
     n.folds.insert(infra.clone(), true);
     n.cursor = Some(LineKey::Pane(infra.clone(), pane.clone()));
-    assert_eq!(n.wants_last(), vec![(pane.clone(), pane.clone())]);
-    assert!(screen(&mut n, 40, 60).contains("│ ⋯"), "not read yet");
-    n.set_last(&pane, vec!["$ git status --short".to_owned()]);
-    assert!(screen(&mut n, 40, 60).contains("│ $ git status --short"));
-    n.cursor = Some(LineKey::Block(infra));
-    assert!(n.wants_last().is_empty());
-    assert!(!screen(&mut n, 40, 60).contains("git status"));
+    let spot = n.peek_spot().expect("spot");
+    assert_eq!(spot.pane, pane);
+    assert_eq!(spot.head.kind, EntityKind::Pane);
+    assert_eq!(spot.head.answer, crate::peek::Answer::Screen);
+    assert!(!screen(&mut n, 40, 60).contains("│ ⋯"));
+    n.cursor = Some(LineKey::Block(infra.clone()));
+    assert_eq!(n.peek_spot().expect("session").pane, infra);
 }
 
 #[test]
@@ -2347,7 +2313,7 @@ fn a_stalled_agent_has_a_one_line_card_of_what_to_act_on() {
     on_agent(&mut n, "session:host-a:tmux/cli", FAKE_STALLED_AGENT);
     for w in [34_u16, 50, 80] {
         let text = screen(&mut n, w, 50);
-        assert!(text.contains("no output · ⏎"), "{w}:\n{text}");
+        assert!(text.contains("quiet · ⏎"), "{w}:\n{text}");
     }
     // Nothing to answer: no choices, and the age is the stalled agent's own.
     let text = screen(&mut n, 50, 50);
@@ -2362,7 +2328,6 @@ fn a_stalled_agent_has_a_one_line_card_of_what_to_act_on() {
 fn a_stalled_agent_is_one_row_and_its_card_repeats_none_of_it() {
     let mut n = nav();
     on_agent(&mut n, "session:host-a:tmux/cli", FAKE_STALLED_AGENT);
-    n.set_last(&id(FAKE_STALLED_AGENT), Vec::new());
     let text = screen(&mut n, 50, 50);
     let lines: Vec<&str> = text.lines().collect();
     let at = lines
@@ -2370,7 +2335,7 @@ fn a_stalled_agent_is_one_row_and_its_card_repeats_none_of_it() {
         .position(|l| l.contains("pi") && l.contains("stalled"))
         .expect("the stalled row");
     let card = lines[at + 1];
-    assert!(card.contains("no output · ⏎ jump"), "{card}");
+    assert!(card.contains("quiet · ⏎ jump"), "{card}");
     for repeated in ["pi", "25m", "⌛", "⏳", "stalled"] {
         assert!(!card.contains(repeated), "`{repeated}` again in `{card}`");
     }

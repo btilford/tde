@@ -884,10 +884,6 @@ fn screen_lines(
     }
 }
 
-/// How long the cursor must rest on a row before its pane is read for its last
-/// lines: holding `j` reads no screen on the way.
-pub const LAST_SETTLE: Duration = Duration::from_millis(150);
-
 /// The nav and its workers: snapshots, focus and pane screens are all read on
 /// worker threads with a deadline ([`crate::worker::Fetch`], [`PreviewState`]), so a
 /// key is answered at once whatever a host or multiplexer is doing.
@@ -896,15 +892,24 @@ pub struct NavDriver {
     snap: crate::worker::Fetch<Result<crate::nav::NavData, String>>,
     focus: crate::worker::Fetch<Result<Option<ItemId>, String>>,
     screens: Screens,
-    /// The one preview state the cursor's last lines are read through, kept for the
-    /// driver's life as the portal keeps its preview's: its guard holds a pane that
-    /// is still being read, so no pane ever has two captures out.
+    /// The one preview state the float the nav draws itself reads its pane through,
+    /// kept for the driver's life as the portal keeps its preview's: its guard holds
+    /// a pane that is still being read, so no pane ever has two captures out. Asked
+    /// only while that float is open, and again every [`crate::peek::REFRESH`].
     last: crate::preview::PreviewState,
-    /// The row the last lines are for and since when the cursor rests on it.
-    resting: Option<(ItemId, Instant)>,
+    /// How the float is drawn here ([`crate::peek::PeekMode`]).
+    peek: crate::peek::PeekMode,
+    /// Which pane the float is told to show, once the cursor settles.
+    debounce: crate::peek::Debounce,
+    /// Remembers where the user is before a go ([`crate::nav::NavRequest::Go`]), for
+    /// `tde nav --back`.
+    origin: Option<Box<dyn FnMut() -> Result<(), String>>>,
+    /// The nav's own pane: focus anywhere else closes the float.
+    own_pane: Option<ItemId>,
     /// The agent last told to the source ([`crate::nav::NavSource::set_cursor`]).
     told: Option<ItemId>,
-    /// The clock the cursor settles by ([`LAST_SETTLE`]); tests set their own.
+    /// The clock the cursor settles by ([`crate::peek::SETTLE`]); tests set their
+    /// own.
     clock: std::sync::Arc<dyn Fn() -> Instant + Send + Sync>,
     source: std::sync::Arc<dyn crate::nav::NavSource>,
     snapped: Option<Instant>,
@@ -953,13 +958,18 @@ impl NavDriver {
         let snap = crate::worker::Fetch::new(move || s.snapshot(), deadline);
         let s = std::sync::Arc::clone(&source);
         let focus = crate::worker::Fetch::new(move || s.focus(), deadline);
-        let last = screens();
+        let last = screens().with_ttl(crate::peek::REFRESH);
         Self {
             nav,
             snap,
             focus,
             last,
-            resting: None,
+            peek: crate::peek::PeekMode::Unavailable(
+                "the preview needs tmux or Rex: it opens beside the nav there".to_owned(),
+            ),
+            debounce: crate::peek::Debounce::default(),
+            origin: None,
+            own_pane: None,
             told: None,
             clock: std::sync::Arc::new(Instant::now),
             screens: Screens::new(screens),
@@ -980,6 +990,71 @@ impl NavDriver {
     pub const fn with_recheck(mut self, deadline: Duration) -> Self {
         self.recheck = deadline;
         self
+    }
+
+    /// Draw the float this way ([`crate::peek::PeekMode`]); by default the toggle
+    /// says it cannot.
+    #[must_use]
+    pub fn with_peek(mut self, peek: crate::peek::PeekMode) -> Self {
+        self.nav
+            .set_peek_inline(matches!(peek, crate::peek::PeekMode::Inline));
+        self.peek = peek;
+        self
+    }
+
+    /// The nav's own pane: focus on any other pane closes the float.
+    #[must_use]
+    pub fn with_own_pane(mut self, pane: Option<ItemId>) -> Self {
+        self.own_pane = pane;
+        self
+    }
+
+    /// Remember where the user is before a go, for `tde nav --back`.
+    #[must_use]
+    pub fn with_origin(mut self, origin: impl FnMut() -> Result<(), String> + 'static) -> Self {
+        self.origin = Some(Box::new(origin));
+        self
+    }
+
+    /// The nav's terminal lost focus (a focus report): the float closes, and opens
+    /// again only on its key.
+    pub fn focus_lost(&mut self) {
+        if self.nav.peek_open() {
+            self.close_peek();
+            self.nav
+                .set_status(Some("preview closed: the nav lost focus".to_owned()));
+        }
+    }
+
+    /// Open the float, or close it.
+    fn toggle_peek(&mut self) -> Result<(), String> {
+        use crate::peek::PeekMode;
+        if self.nav.peek_open() {
+            self.close_peek();
+            return Ok(());
+        }
+        match &mut self.peek {
+            PeekMode::Unavailable(why) => return Err(format!("no preview: {why}")),
+            PeekMode::Host(h) => h.open().map_err(|e| format!("preview: {e}"))?,
+            PeekMode::Inline => {}
+        }
+        self.debounce.reset();
+        self.nav.set_peek_open(true);
+        Ok(())
+    }
+
+    /// Close the float if it is open: no capture and no conversation read for it
+    /// after this.
+    fn close_peek(&mut self) {
+        if !self.nav.peek_open() {
+            return;
+        }
+        if let crate::peek::PeekMode::Host(h) = &mut self.peek {
+            h.close();
+        }
+        self.nav.set_peek_open(false);
+        self.debounce.reset();
+        self.tell_cursor(None);
     }
 
     /// Settle the cursor by `clock` instead of the system's, for tests.
@@ -1021,6 +1096,11 @@ impl NavDriver {
             }
         }
         if let Some(Ok(Some(f))) = self.focus.poll() {
+            // Focus moved off the nav (another pane or window of its session): the
+            // float closes, as on a focus report, for a tmux with focus-events off.
+            if self.own_pane.as_ref().is_some_and(|own| own != &f) {
+                self.focus_lost();
+            }
             self.nav.set_focus(Some(f));
         }
         if self.snapped.is_none_or(|t| t.elapsed() >= NAV_RELOAD) && self.snap.start() {
@@ -1042,7 +1122,7 @@ impl NavDriver {
         }
         // One preview state per pane: a state keeps only the live screen it was
         // last asked for, and the nav reads several at once.
-        self.last_lines();
+        self.follow();
         let choices = self.nav.wants_choices();
         let wanted: std::collections::HashSet<ItemId> =
             choices.iter().map(|(_, p)| p.clone()).collect();
@@ -1057,55 +1137,57 @@ impl NavDriver {
         }
     }
 
-    /// The cursor's last lines, once it has rested on its row for [`LAST_SETTLE`]:
-    /// read through [`NavDriver::last`], one capture at a time per pane. The source
-    /// is told the cursor's agent, so its conversation is read with the next
-    /// snapshot, which comes at once when that agent's was never looked up.
-    fn last_lines(&mut self) {
+    /// The float follows the cursor: the row it rests on is told to it once it has
+    /// rested for [`crate::peek::SETTLE`] ([`crate::peek::Debounce`]), and the source
+    /// is told that row's agent, so its conversation is read with the next snapshot
+    /// (at once when it was never looked up). With the float closed nothing is read
+    /// for it: no capture and no conversation.
+    fn follow(&mut self) {
+        use crate::peek::PeekMode;
         self.last.tick();
-        let Some((row, pane)) = self.nav.wants_last().into_iter().next() else {
-            // An agent whose conversation is being looked up has no pane read; it
-            // still counts as resting, for the source.
-            if self.nav.last_agent().is_none() {
-                self.resting = None;
-            }
-            self.tell_cursor();
-            return;
-        };
-        let since = match &self.resting {
-            Some((r, at)) if *r == row => *at,
-            _ => {
-                self.resting = Some((row.clone(), (self.clock)()));
-                return;
-            }
-        };
-        if (self.clock)().saturating_duration_since(since) < LAST_SETTLE {
+        if !self.nav.peek_open() {
             return;
         }
-        self.tell_cursor();
-        if let Some(text) = screen_lines(&mut self.last, &pane, false) {
-            let lines = text
-                .map(|t| crate::nav::last_lines(&t, crate::nav::LAST_LINES))
-                .unwrap_or_default();
-            self.nav.set_last(&row, lines);
+        if let Some(spot) = self.debounce.next(self.nav.peek_spot(), (self.clock)())
+            && let PeekMode::Host(h) = &mut self.peek
+            && let Err(e) = h.show(&spot)
+        {
+            self.nav.set_status(Some(format!("preview: {e}")));
+        }
+        if !self.debounce.settling() && self.debounce.told().is_some() {
+            self.tell_cursor(self.nav.last_agent());
+        }
+        if matches!(self.peek, PeekMode::Inline) {
+            self.inline_view();
         }
     }
 
-    /// Tell the source the agent under the cursor once the cursor has settled on it,
-    /// and snapshot soon when its conversation was never looked up.
-    fn tell_cursor(&mut self) {
-        let agent = self.nav.last_agent();
-        let settled = match (&agent, &self.resting) {
-            (Some(a), Some((r, at))) if r == a => {
-                (self.clock)().saturating_duration_since(*at) >= LAST_SETTLE
-            }
-            (Some(a), _) => {
-                self.resting = Some((a.clone(), (self.clock)()));
-                false
-            }
-            (None, _) => true,
+    /// The float the nav draws itself: the told row's pane, read through
+    /// [`NavDriver::last`], one capture at a time, again every
+    /// [`crate::peek::REFRESH`].
+    fn inline_view(&mut self) {
+        use crate::preview::{Preview, Shown, Want};
+        let Some(spot) = self.debounce.told().cloned() else {
+            self.nav.set_peek_view(None, None, None);
+            return;
         };
-        if !settled || agent == self.told {
+        let (screen, note) = match self.last.get(&Want::Screen(spot.pane.clone())) {
+            Some(Preview::Ready(Shown::Lines(l)) | Preview::Stale(Shown::Lines(l))) => {
+                (Some(l.clone()), None)
+            }
+            Some(Preview::Ready(Shown::Failed(e)) | Preview::Stale(Shown::Failed(e))) => {
+                (None, Some(e.clone()))
+            }
+            Some(Preview::TimedOut) => (None, Some("the pane did not answer in time".to_owned())),
+            _ => (None, None),
+        };
+        self.nav.set_peek_view(Some(spot), screen, note);
+    }
+
+    /// Tell the source the agent whose conversation the float's header reads, and
+    /// snapshot soon when its conversation was never looked up.
+    fn tell_cursor(&mut self, agent: Option<ItemId>) {
+        if agent == self.told {
             return;
         }
         self.source.set_cursor(agent.clone());
@@ -1118,10 +1200,7 @@ impl NavDriver {
     /// How long the loop may wait for an event: soon while a read is out, or while
     /// the cursor settles.
     pub fn wait(&self) -> Duration {
-        let settling = self
-            .resting
-            .as_ref()
-            .is_some_and(|(_, at)| (self.clock)().saturating_duration_since(*at) < LAST_SETTLE * 2);
+        let settling = self.debounce.settling();
         if self.pending.is_some()
             || self.snap.busy()
             || self.focus.busy()
@@ -1155,7 +1234,8 @@ impl NavDriver {
         };
         let who = match &req {
             crate::nav::NavRequest::Send { target, .. } => target.name.clone(),
-            crate::nav::NavRequest::Jump(t) => t.name.clone(),
+            crate::nav::NavRequest::Jump(t) | crate::nav::NavRequest::Go(t) => t.name.clone(),
+            crate::nav::NavRequest::Peek => String::new(),
         };
         let result = match verdict.refusal(&who) {
             Some(why) => Err(why),
@@ -1184,6 +1264,18 @@ impl NavDriver {
                 self.attach = attach_of(s);
                 Ok(())
             }
+            NavRequest::Go(t) => {
+                // The float is peek; going is the real pane. It closes first, and
+                // where the user was is kept for `tde nav --back`.
+                self.close_peek();
+                let kept = self.origin.as_mut().map_or(Ok(()), |o| o());
+                let s = mux
+                    .switch(t)
+                    .map_err(|e| format!("go to {}: {e}", t.name))?;
+                self.attach = attach_of(s);
+                kept.map_err(|e| format!("went to {}, but back will not return: {e}", t.name))
+            }
+            NavRequest::Peek => self.toggle_peek(),
             NavRequest::Send {
                 target,
                 text,
@@ -1233,13 +1325,21 @@ impl NavDriver {
         let result = self.deliver(req, mux);
         if self.fake
             && result.is_ok()
-            && let NavRequest::Jump(t) = req
+            && let NavRequest::Jump(t) | NavRequest::Go(t) = req
         {
             self.nav.set_focus(Some(t.id.clone()));
         }
         // Look again soon: a jump moves focus, an answer unblocks an agent.
         self.focused = None;
         self.nav.finish(req, result);
+    }
+}
+
+impl Drop for NavDriver {
+    /// The nav is closing: its float closes with it (on `q`, an error or a panic;
+    /// a nav killed outright leaves a follower that sees it gone and exits).
+    fn drop(&mut self) {
+        self.close_peek();
     }
 }
 
@@ -1304,6 +1404,10 @@ pub fn run_nav(
     // A paste arrives as one event, never as keys: a pasted Enter must not send a
     // reply and a digit after it must not answer a card.
     execute!(io::stdout(), EnableBracketedPaste)?;
+    // Focus reports close the float when the nav loses focus. tmux sends them only
+    // with `focus-events on`; with it off, the focus poll still sees a move to
+    // another pane or window of the nav's session.
+    let _ = execute!(io::stdout(), EnableFocusChange);
     let mut active = logos(look);
     let logo_look = active.look.take();
     let look = logo_look.as_ref().unwrap_or(look);
@@ -1318,7 +1422,7 @@ pub fn run_nav(
             terminal.draw(|f| {
                 let area = f.area();
                 if let Some((x, y)) =
-                    crate::nav_view::render_nav(driver.nav_mut(), look, area, f.buffer_mut())
+                    crate::nav_view::render_nav_peek(driver.nav_mut(), look, area, f.buffer_mut())
                 {
                     f.set_cursor_position(Position::new(x, y));
                 }
@@ -1335,6 +1439,10 @@ pub fn run_nav(
                 Event::Key(k) if k.kind == KeyEventKind::Press => driver.nav_mut().key(decode(k)),
                 Event::Paste(text) => {
                     driver.paste(&text);
+                    NavOutcome::Continue
+                }
+                Event::FocusLost => {
+                    driver.focus_lost();
                     NavOutcome::Continue
                 }
                 Event::Mouse(m) if opts.mouse => match m.kind {
@@ -1371,6 +1479,79 @@ pub fn run_nav(
         }
     })();
     close_then_attach(restore, result, attacher)
+}
+
+/// What the follower is told, each time it looks ([`run_follow`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Order {
+    /// Show this row.
+    Show(crate::peek::Spot),
+    /// Nothing new: keep showing what it shows.
+    Keep,
+    /// The nav is gone, or closed the float: exit.
+    Gone,
+}
+
+/// How often the follower looks for a new order and redraws.
+pub const FOLLOW_TICK: Duration = Duration::from_millis(100);
+
+/// The preview float's follower (on tmux, the pane the nav owns; on Rex, its
+/// floating layer): draw the row `order` names, its pane mirrored through `screens`
+/// (one capture at a time, again every [`crate::peek::REFRESH`]), until `order`
+/// says the nav is gone. It is never focused and reads no key: a key that reaches
+/// it anyway is dropped.
+pub fn run_follow(
+    look: &Look,
+    mut order: impl FnMut() -> Order,
+    mut screens: crate::preview::PreviewState,
+) -> io::Result<()> {
+    use crate::preview::{Preview, Shown, Want};
+    let restore = Restore {
+        out: io::stdout(),
+        mouse: false,
+        stop: true,
+        done: false,
+    };
+    let mut terminal = start(false)?;
+    let mut spot: Option<crate::peek::Spot> = None;
+    let result = (|| -> io::Result<()> {
+        loop {
+            match order() {
+                Order::Gone => return Ok(()),
+                Order::Show(s) => spot = Some(s),
+                Order::Keep => {}
+            }
+            screens.tick();
+            let (screen, note) = match &spot {
+                Some(s) => match screens.get(&Want::Screen(s.pane.clone())) {
+                    Some(Preview::Ready(Shown::Lines(l)) | Preview::Stale(Shown::Lines(l))) => {
+                        (Some(l.clone()), None)
+                    }
+                    Some(Preview::Ready(Shown::Failed(e)) | Preview::Stale(Shown::Failed(e))) => {
+                        (None, Some(e.clone()))
+                    }
+                    Some(Preview::TimedOut) => {
+                        (None, Some("the pane did not answer in time".to_owned()))
+                    }
+                    _ => (None, None),
+                },
+                None => (None, None),
+            };
+            terminal.draw(|f| {
+                let view = crate::nav_view::PeekView {
+                    spot: spot.as_ref(),
+                    screen: screen.as_deref(),
+                    note: note.as_deref(),
+                };
+                crate::nav_view::render_peek(view, look, f.area(), f.buffer_mut());
+            })?;
+            if event::poll(FOLLOW_TICK)? {
+                let _ = event::read()?;
+            }
+        }
+    })();
+    restore.finish()?;
+    result
 }
 
 /// Makes the work-item source for a snapshot's graph.
@@ -2641,17 +2822,40 @@ mod tests {
         }
     }
 
-    /// Holding `j` reads no screen on the way: the cursor's pane is captured once
-    /// it has rested on its row, through one state, so many moves in one interval
-    /// start at most one capture. The settle clock is the test's: it stands still
-    /// while the keys go in, then moves past [`LAST_SETTLE`].
-    #[test]
-    fn many_cursor_moves_in_one_interval_start_at_most_one_capture() {
+    /// A float host that records what the nav tells it.
+    #[derive(Debug, Clone, Default)]
+    struct Host(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl Host {
+        fn calls(&self) -> Vec<String> {
+            self.0.lock().expect("lock").clone()
+        }
+    }
+
+    impl crate::peek::PeekHost for Host {
+        fn open(&mut self) -> Result<(), String> {
+            self.0.lock().expect("lock").push("open".to_owned());
+            Ok(())
+        }
+        fn show(&mut self, spot: &crate::peek::Spot) -> Result<(), String> {
+            self.0
+                .lock()
+                .expect("lock")
+                .push(format!("show {}", spot.pane));
+            Ok(())
+        }
+        fn close(&mut self) {
+            self.0.lock().expect("lock").push("close".to_owned());
+        }
+    }
+
+    /// A driver on the nav sample, its screens counted and its clock the test's,
+    /// once its first snapshot is in. `advance` moves the clock.
+    fn peek_driver(peek: crate::peek::PeekMode) -> (NavDriver, Counted, impl Fn(Duration)) {
         use crate::nav::Nav;
         let seen = Counted::default();
         let made = seen.clone();
-        let t0 = Instant::now();
-        let at = std::sync::Arc::new(std::sync::Mutex::new(t0));
+        let at = std::sync::Arc::new(std::sync::Mutex::new(Instant::now()));
         let clock = std::sync::Arc::clone(&at);
         let mut d = NavDriver::new(
             Nav::new(tde_core::Lenses::default(), "host-project", 0),
@@ -2659,46 +2863,76 @@ mod tests {
             move || crate::preview::PreviewState::with(made.clone()),
             true,
         )
-        .with_clock(move || *clock.lock().expect("clock"));
-        let advance = |by: Duration| *at.lock().expect("clock") += by;
+        .with_clock(move || *clock.lock().expect("clock"))
+        .with_peek(peek);
         let t = Instant::now();
         while d.nav().loading() {
             d.pump();
             assert!(t.elapsed() < Duration::from_secs(5), "no snapshot");
             std::thread::sleep(Duration::from_millis(10));
         }
-        // The blocked agents' panes are read for their choices: not last lines.
+        (d, seen, move |by| *at.lock().expect("clock") += by)
+    }
+
+    /// The panes read for something other than the float: blocked agents' choices.
+    fn captured(d: &NavDriver, seen: &Counted) -> Vec<ItemId> {
         let choices: std::collections::HashSet<ItemId> = d
             .nav()
             .wants_choices()
             .into_iter()
             .map(|(_, p)| p)
             .collect();
-        let captured = |seen: &Counted| {
-            seen.0
-                .lock()
-                .expect("lock")
-                .iter()
-                .filter(|p| !choices.contains(*p))
-                .count()
-        };
-        let mut keys: Vec<Key> = std::iter::repeat_n(Key::Char('j'), 12).collect();
-        keys.extend([Key::Char('k'); 5]);
-        keys.extend("/docs".chars().map(Key::Char));
-        keys.extend([Key::Enter, Key::Char('j')]);
-        for k in keys {
-            d.nav_mut().key(k);
+        seen.0
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|p| !choices.contains(*p))
+            .cloned()
+            .collect()
+    }
+
+    /// Press `keys` in the nav and carry out what they ask, as the loop does.
+    fn press(d: &mut NavDriver, keys: &str, mux: &mut RecordingMux) {
+        for c in keys.chars() {
+            let k = match c {
+                '\n' => Key::Enter,
+                '\x1b' => Key::Esc,
+                c => Key::Char(c),
+            };
+            if let crate::nav::NavOutcome::Run(req) = d.nav_mut().key(k) {
+                d.run(&req, mux);
+            }
             d.pump();
+        }
+    }
+
+    /// Holding `j` with the float open reads no screen on the way: the cursor's
+    /// pane is captured once it has rested on its row, through one state, so many
+    /// moves in one interval start at most one capture, for the last row. The settle
+    /// clock is the test's: it stands still while the keys go in, then moves past
+    /// [`crate::peek::SETTLE`].
+    #[test]
+    fn many_cursor_moves_with_the_float_open_start_one_capture_for_the_last_row() {
+        let (mut d, seen, advance) = peek_driver(crate::peek::PeekMode::Inline);
+        let mut mux = RecordingMux::sample();
+        press(&mut d, "p", &mut mux);
+        assert!(d.nav().peek_open());
+        let mut keys = "j".repeat(12);
+        keys.push_str("kkkkk/docs\nj");
+        for c in keys.chars() {
+            press(&mut d, &c.to_string(), &mut mux);
             advance(Duration::from_millis(5));
         }
         // Real time for any capture that was started to show up: none was.
         std::thread::sleep(Duration::from_millis(50));
         d.pump();
-        assert_eq!(captured(&seen), 0, "none while the cursor moves");
-        advance(LAST_SETTLE);
-        let docs = ItemId::new("agent:host-a:%3");
+        assert!(
+            captured(&d, &seen).is_empty(),
+            "none while the cursor moves"
+        );
+        advance(crate::peek::SETTLE);
         let t = Instant::now();
-        while d.nav().last(&docs).is_none_or(<[String]>::is_empty) {
+        while d.nav().peek_view().is_none_or(|v| v.screen.is_none()) {
             d.pump();
             assert!(t.elapsed() < Duration::from_secs(5), "never read");
             std::thread::sleep(Duration::from_millis(10));
@@ -2706,36 +2940,168 @@ mod tests {
         for _ in 0..10 {
             d.pump();
         }
-        assert_eq!(captured(&seen), 1, "one capture, for the row it rests on");
+        assert_eq!(
+            captured(&d, &seen),
+            [ItemId::new("pane:host-a:%3")],
+            "one capture, for the row it rests on"
+        );
+        let v = d.nav().peek_view().expect("open");
+        assert_eq!(
+            v.spot.map(|s| s.head.name.as_str()),
+            Some("api-docs-sync/opencode")
+        );
     }
 
+    /// With the float closed nothing is read for it: no capture however long the
+    /// cursor rests, and the source is never told an agent to read.
     #[test]
-    fn last_lines_and_card_choices_are_read_from_their_own_panes_together() {
-        use crate::nav::Nav;
-        let mut d = NavDriver::new(
-            Nav::new(tde_core::Lenses::default(), "host-project", 0),
-            std::sync::Arc::new(Sample),
-            || crate::preview::PreviewState::with(crate::preview::SamplePreviews),
-            true,
+    fn no_capture_while_the_float_is_closed() {
+        let (mut d, seen, advance) = peek_driver(crate::peek::PeekMode::Inline);
+        let mut mux = RecordingMux::sample();
+        press(&mut d, "/docs\nj", &mut mux);
+        for _ in 0..20 {
+            advance(crate::peek::SETTLE);
+            d.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(captured(&d, &seen).is_empty(), "{:?}", captured(&d, &seen));
+        assert_eq!(d.told, None);
+        // Opened and closed again: the reads stop with it.
+        press(&mut d, "p", &mut mux);
+        advance(crate::peek::SETTLE);
+        let t = Instant::now();
+        while captured(&d, &seen).is_empty() {
+            d.pump();
+            assert!(t.elapsed() < Duration::from_secs(5), "never read");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(d.told, Some(ItemId::new("agent:host-a:%3")));
+        press(&mut d, "\x1b", &mut mux);
+        assert!(!d.nav().peek_open(), "esc closes it");
+        assert_eq!(d.told, None, "the source reads no conversation for it");
+        let n = captured(&d, &seen).len();
+        for _ in 0..5 {
+            advance(crate::peek::REFRESH * 2);
+            d.pump();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(captured(&d, &seen).len(), n);
+    }
+
+    /// A float drawn by the multiplexer is told the settled row once, the last one,
+    /// is closed on its key, on focus loss and when the driver goes, and a go closes
+    /// it before the switch and remembers where the user was.
+    #[test]
+    fn a_float_host_follows_the_settled_row_and_closes_every_way_out() {
+        let host = Host::default();
+        let (d, _, advance) = peek_driver(crate::peek::PeekMode::Host(Box::new(host.clone())));
+        let kept = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let k = std::sync::Arc::clone(&kept);
+        let mut d = d.with_origin(move || {
+            *k.lock().expect("lock") += 1;
+            Ok(())
+        });
+        let mut mux = RecordingMux::sample();
+        press(&mut d, "p", &mut mux);
+        assert_eq!(host.calls(), ["open"]);
+        press(&mut d, "jjjjj/docs\nj", &mut mux);
+        assert_eq!(host.calls(), ["open"], "nothing told while it moves");
+        advance(crate::peek::SETTLE);
+        d.pump();
+        d.pump();
+        assert_eq!(host.calls(), ["open", "show pane:host-a:%3"]);
+        // The same key closes it; a focus report then has nothing to close.
+        press(&mut d, "p", &mut mux);
+        assert_eq!(host.calls().last().map(String::as_str), Some("close"));
+        d.focus_lost();
+        assert_eq!(host.calls().iter().filter(|c| *c == "close").count(), 1);
+        // Open again: losing focus closes it, and it stays closed.
+        press(&mut d, "p", &mut mux);
+        d.focus_lost();
+        assert!(!d.nav().peek_open());
+        assert_eq!(d.nav().status(), Some("preview closed: the nav lost focus"));
+        for _ in 0..3 {
+            advance(crate::peek::SETTLE);
+            d.pump();
+        }
+        assert!(!d.nav().peek_open(), "focus back does not reopen it");
+        // Go: closed first, the origin kept, then the switch.
+        press(&mut d, "p", &mut mux);
+        let before = host.calls().len();
+        press(&mut d, "o", &mut mux);
+        assert_eq!(host.calls()[before..], ["close".to_owned()]);
+        assert_eq!(*kept.lock().expect("lock"), 1);
+        assert_eq!(
+            mux.calls.last().map(String::as_str),
+            Some("switch opencode in api-docs-sync")
         );
-        let docs = ItemId::new("agent:host-a:%3");
+        // Open, then the nav goes: the float goes with it.
+        press(&mut d, "p", &mut mux);
+        drop(d);
+        assert_eq!(host.calls().last().map(String::as_str), Some("close"));
+    }
+
+    /// A focus poll that finds another pane focused closes the float: a tmux with
+    /// focus-events off sends no report, but a move inside the nav's session shows.
+    #[test]
+    fn focus_on_another_pane_closes_the_float() {
+        struct Elsewhere;
+        impl crate::nav::NavSource for Elsewhere {
+            fn snapshot(&self) -> Result<crate::nav::NavData, String> {
+                Sample.snapshot()
+            }
+            fn focus(&self) -> Result<Option<ItemId>, String> {
+                Ok(Some(ItemId::new("pane:host-a:%10")))
+            }
+            fn now(&self) -> i64 {
+                tde_adapters::fake::FAKE_NOW
+            }
+        }
+        let host = Host::default();
+        let mut d = NavDriver::new(
+            crate::nav::Nav::new(tde_core::Lenses::default(), "host-project", 0),
+            std::sync::Arc::new(Elsewhere),
+            crate::preview::PreviewState::default,
+            true,
+        )
+        .with_peek(crate::peek::PeekMode::Host(Box::new(host.clone())))
+        .with_own_pane(Some(ItemId::new("pane:host-a:%99")));
+        let mut mux = RecordingMux::sample();
+        press(&mut d, "p", &mut mux);
+        let t = Instant::now();
+        while d.nav().peek_open() {
+            d.pump();
+            assert!(t.elapsed() < Duration::from_secs(5), "never closed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(host.calls(), ["open", "close"]);
+    }
+
+    /// Off a multiplexer the toggle says why there is no float, and opens nothing.
+    #[test]
+    fn the_toggle_says_why_there_is_no_float() {
+        let (mut d, _, _) = peek_driver(crate::peek::PeekMode::Unavailable(
+            "not inside tmux or Rex".to_owned(),
+        ));
+        press(&mut d, "p", &mut RecordingMux::sample());
+        assert!(!d.nav().peek_open());
+        assert_eq!(d.nav().status(), Some("no preview: not inside tmux or Rex"));
+    }
+
+    /// A blocked agent's card answers with the float open, through its fresh read
+    /// ([`crate::card::Recheck`]): nothing is typed before it.
+    #[test]
+    fn a_card_answers_through_its_fresh_read_with_the_float_open() {
+        let host = Host::default();
+        let (mut d, _, advance) = peek_driver(crate::peek::PeekMode::Host(Box::new(host.clone())));
+        let mut mux = RecordingMux::sample();
+        press(&mut d, "p/refactor\n", &mut mux);
+        advance(crate::peek::SETTLE);
         let refactor = ItemId::new("agent:host-b:1");
         let t = Instant::now();
-        let mut moved = false;
         loop {
             d.pump();
-            // Only the cursor's agent shows its last lines: put it on docs' agent,
-            // once the rows are in.
-            if !moved && !d.nav().loading() {
-                for k in ['/', 'd', 'o', 'c', 's'] {
-                    d.nav_mut().key(Key::Char(k));
-                }
-                d.nav_mut().key(Key::Enter);
-                d.nav_mut().key(Key::Char('j'));
-                moved = true;
-            }
-            let lines = d.nav().last(&docs).is_some_and(|l| !l.is_empty());
-            let agent = d
+            let a = d
                 .nav()
                 .model()
                 .groups
@@ -2744,16 +3110,20 @@ mod tests {
                 .flat_map(|b| &b.agents)
                 .find(|a| a.id == refactor)
                 .cloned();
-            let choices = agent.is_some_and(|a| d.nav().card_of(&a).choices.len() == 3);
-            if lines && choices {
+            if a.is_some_and(|a| d.nav().card_of(&a).choices.len() == 3) {
                 break;
             }
-            assert!(
-                t.elapsed() < Duration::from_secs(5),
-                "lines {lines}, choices {choices}"
-            );
-            std::thread::sleep(Duration::from_millis(20));
+            assert!(t.elapsed() < Duration::from_secs(5), "no choices");
+            std::thread::sleep(Duration::from_millis(10));
         }
+        assert!(d.nav().peek_open());
+        press(&mut d, "1", &mut mux);
+        assert!(d.checking(), "the answer waits for its fresh read");
+        assert!(mux.calls.is_empty(), "{:?}", mux.calls);
+        settled(&mut d, &mut mux);
+        // The sample cannot read the agent again: nothing is sent, and says so.
+        assert!(mux.calls.is_empty(), "{:?}", mux.calls);
+        assert!(d.nav().peek_open(), "the float stays open");
     }
 
     /// Screens that never read.

@@ -30,6 +30,7 @@ use tde_store::{EventLog, Statuses, Timeouts};
 use tde_tui::attach::ProcessAttacher;
 use tde_tui::card::Blocked;
 use tde_tui::nav::{Nav, NavData, NavKeys, NavSource, find_lens};
+use tde_tui::peek::PeekMode;
 use tde_tui::preview::PreviewState;
 use tde_tui::{Look, NavDriver, NoMux, Options, RecordingMux};
 
@@ -67,9 +68,17 @@ pub struct NavArgs {
     /// `prefix a n` bind from `tde keys export` runs.
     #[arg(long, conflicts_with_all = ["fake", "full", "dense"])]
     toggle: bool,
-    /// With --toggle: the tmux client that pressed the key (`#{client_name}`).
-    #[arg(long, requires = "toggle", value_name = "NAME")]
+    /// With --toggle or --back: the tmux client that pressed the key
+    /// (`#{client_name}`).
+    #[arg(long, value_name = "NAME")]
     client: Option<String>,
+    /// Go back to the nav the last go (`o`) left: switch the client to its pane.
+    #[arg(long, conflicts_with_all = ["toggle", "fake", "full", "dense", "follow"])]
+    back: bool,
+    /// Run the preview float's follower, driven through this order file by the nav
+    /// that opened it. Internal: the nav starts it.
+    #[arg(long, hide = true, value_name = "PATH", conflicts_with_all = ["toggle", "fake"])]
+    follow: Option<std::path::PathBuf>,
     /// Show the built-in sample data instead of this machine.
     #[arg(long)]
     fake: bool,
@@ -239,8 +248,9 @@ impl TalkCache {
 
 /// The agents whose conversations are read: those done and not seen or stalled
 /// (what needs you, which `]a` lands on), and the agent under the cursor, `cursor`
-/// on `host`, whatever its state, since its row shows what it last said. Any other
-/// agent asks for no read.
+/// on `host`, whatever its state, since the preview float shows what it last
+/// said. Any other agent asks for no read. With no cursor (the float is closed)
+/// [`live_data`] reads no store at all.
 pub(crate) fn talk_wants(
     statuses: &Statuses,
     now: i64,
@@ -341,7 +351,9 @@ pub(crate) fn live_data(
                     .iter()
                     .filter_map(|(_, st)| Some((st.agent.clone(), st.session.clone()?)))
                     .collect();
-                if let Some(cache) = talk_cache {
+                // Only the preview float shows what an agent said, and the nav tells
+                // the cursor's agent only while it is open: closed, no store is read.
+                if let Some(cache) = talk_cache.filter(|_| cursor.is_some()) {
                     let wants = talk_wants(&s, now, t, cursor.as_ref().map(|a| (host, a)));
                     talked = wants
                         .iter()
@@ -551,6 +563,16 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     };
     let keys = NavKeys::from_config(&config.keys)
         .with_context(|| format!("{}: keys.nav", config_path.display()))?;
+    if let Some(order) = &args.follow {
+        return follow(&config, args, order);
+    }
+    if args.back {
+        return back(&config, args);
+    }
+    if args.client.is_some() && !args.toggle {
+        eprintln!("tde nav: --client goes with --toggle or --back");
+        return Ok(ExitCode::FAILURE);
+    }
     if args.toggle {
         return toggle(args, &config, config_path);
     }
@@ -579,7 +601,8 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     if args.fake {
         let source = Arc::new(FakeSource { filter });
         let screens = || PreviewState::with(PreviewSource::Sample);
-        let driver = NavDriver::new(nav, source, screens, true);
+        // The sample has no panes to split: the nav draws the float itself.
+        let driver = NavDriver::new(nav, source, screens, true).with_peek(PeekMode::Inline);
         let mut mux = RecordingMux::sample();
         tde_tui::run_nav(driver, &look, &mut mux, opts, &mut ProcessAttacher).context("nav")?;
         return Ok(ExitCode::SUCCESS);
@@ -613,7 +636,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         config,
         filter,
         host: host.clone(),
-        focus,
+        focus: focus.clone(),
         talks: Some(TalkCache::default()),
         cursor: std::sync::Mutex::new(None),
     });
@@ -625,7 +648,14 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     )));
     let screens =
         move || PreviewState::with(shared.clone()).with_ttl(std::time::Duration::from_secs(10));
-    let driver = NavDriver::new(nav, source, screens, false);
+    let own = focus.as_ref().and_then(|m| m.own_pane());
+    let peek = peek_mode(kind, args, config_path);
+    let mut driver = NavDriver::new(nav, source, screens, false)
+        .with_peek(peek)
+        .with_own_pane(own.clone());
+    if let Some(own) = own {
+        driver = driver.with_origin(move || keep_origin(&own).map_err(|e| format!("{e:#}")));
+    }
     let mut no_mux = NoMux;
     let mux: &mut dyn MuxActions = match bridge.as_mut() {
         Some(b) => b,
@@ -637,6 +667,99 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     }
     ran?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// How the nav's preview float is drawn here: the phone layout draws it over the
+/// rows; tmux splits a pane off beside the nav, Rex opens a floating layer, both with
+/// no focus change, running the follower ([`crate::peek`]). zellij and no
+/// multiplexer at all say why there is none.
+fn peek_mode(kind: Option<MuxKind>, args: &NavArgs, config_path: &Path) -> PeekMode {
+    if args.full {
+        return PeekMode::Inline;
+    }
+    let env = Env::from_process();
+    let made = || -> Result<(std::path::PathBuf, Vec<String>)> {
+        let file = crate::peek::order_path(std::process::id())?;
+        let order = file.display().to_string();
+        let argv = split::tde_argv(config_path, &["nav", "--follow", &order])?;
+        Ok((file, argv))
+    };
+    let host = |m: Box<dyn tde_tui::peek::PeekHost>| PeekMode::Host(m);
+    match (kind, made()) {
+        (Some(MuxKind::Zellij), _) => PeekMode::Unavailable(crate::peek::ZELLIJ_WHY.to_owned()),
+        (Some(_), Err(e)) => PeekMode::Unavailable(format!("{e:#}")),
+        (Some(MuxKind::Tmux), Ok((file, argv))) => match env.tmux_pane {
+            Some(pane) => host(Box::new(crate::peek::TmuxPeek::new(
+                split::Tmux::current(),
+                pane,
+                argv,
+                file,
+            ))),
+            None => {
+                PeekMode::Unavailable("tmux did not say the nav's pane ($TMUX_PANE)".to_owned())
+            }
+        },
+        (Some(MuxKind::Rex), Ok((file, argv))) => match env.rex_session {
+            Some(session) => host(Box::new(crate::peek::RexPeek::new(session, argv, file))),
+            None => PeekMode::Unavailable(
+                "a Rex floating layer needs the nav inside a Rex session ($REX_SESSION)".to_owned(),
+            ),
+        },
+        (None, _) => PeekMode::Unavailable(crate::peek::NO_MUX_WHY.to_owned()),
+    }
+}
+
+/// Before a go: remember the nav's own pane, for `tde nav --back`.
+fn keep_origin(own: &ItemId) -> Result<()> {
+    crate::peek::write_whole(&crate::peek::back_path()?, own.as_str())
+}
+
+/// `--follow`: the preview float's follower, until its nav is gone.
+fn follow(config: &Config, args: &NavArgs, order: &Path) -> Result<ExitCode> {
+    let look = Look::new(crate::terminal_theme(config, args.colors), config.icons.set);
+    let env = Env::from_process();
+    let kind = mux::detect(&env, config.default_mux.kind(), &SystemRunner);
+    let host = LocalHost::new(SystemRunner, Profile::Personal)
+        .host_id()
+        .unwrap_or_else(|_| HostId::new("local"));
+    let shared = Shared(Arc::new(PreviewSource::of(false, kind, host)));
+    let screens = PreviewState::with(shared).with_ttl(tde_tui::peek::REFRESH);
+    let mut orders = crate::peek::Orders::new(order.to_path_buf());
+    tde_tui::run_follow(&look, || orders.next(), screens).context("nav --follow")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `--back`: switch the client to the nav the last go left, through the same
+/// multiplexer adapter a jump uses.
+fn back(config: &Config, args: &NavArgs) -> Result<ExitCode> {
+    const WHAT: &str = "tde nav --back";
+    let path = crate::peek::back_path()?;
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        eprintln!("{WHAT}: no go to come back from (press o in the nav to go)");
+        return Ok(ExitCode::FAILURE);
+    };
+    let origin = ItemId::new(text.trim());
+    let mut env = Env::from_process();
+    env.tmux_client.clone_from(&args.client);
+    let Some(kind) = mux::detect(&env, config.default_mux.kind(), &SystemRunner) else {
+        eprintln!("{WHAT}: not inside tmux, Rex or zellij");
+        return Ok(ExitCode::FAILURE);
+    };
+    let host = LocalHost::new(SystemRunner, Profile::Personal)
+        .host_id()
+        .unwrap_or_else(|_| HostId::new("local"));
+    let m = mux::local_shared(kind, SystemRunner, host, Profile::Personal, env);
+    match m.switch(&origin) {
+        Ok(tde_core::Switched::Done) => Ok(ExitCode::SUCCESS),
+        Ok(tde_core::Switched::Attach(_)) => {
+            eprintln!("{WHAT}: no client to switch: run it from a key bind or a pane");
+            Ok(ExitCode::FAILURE)
+        }
+        Err(e) => {
+            eprintln!("{WHAT}: {e}");
+            Ok(ExitCode::FAILURE)
+        }
+    }
 }
 
 /// `--toggle`: close the nav in the user's tmux window, or open one. The window is

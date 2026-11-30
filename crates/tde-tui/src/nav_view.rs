@@ -567,3 +567,150 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
     nav.set_frame(hits, body_rows);
     cursor_at
 }
+
+/// What the float draws: the row it shows, the pane's screen as read, and a note
+/// when there is something to say instead (the read failed, nothing to show).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PeekView<'a> {
+    /// The row: its pane and header.
+    pub spot: Option<&'a crate::peek::Spot>,
+    /// The pane's screen, styled, once read.
+    pub screen: Option<&'a [crate::renderer::Styled]>,
+    /// A note under the header instead of the screen.
+    pub note: Option<&'a str>,
+}
+
+/// Draw the preview float into `area`: a frame, the header
+/// ([`crate::peek::head_lines`]) and the live mirror of the pane under it, its last
+/// lines, so an agent's prompt stays in view.
+pub fn render_peek(view: PeekView<'_>, look: &Look, area: Rect, buf: &mut Buffer) {
+    let w = usize::from(area.width);
+    let h = usize::from(area.height);
+    if w < 8 || h < 3 {
+        return;
+    }
+    let row = |y: usize| area.y + u16::try_from(y).unwrap_or(u16::MAX);
+    let bw = w.saturating_sub(4);
+    let clear = Line::raw(" ".repeat(w));
+    for y in 0..h {
+        buf.set_line(area.x, row(y), &clear, area.width);
+    }
+    let left = "╭─ tde · preview ";
+    let top = Line::from(vec![
+        Span::raw(left),
+        Span::raw("─".repeat(w.saturating_sub(left.width() + 1))),
+        Span::raw("╮"),
+    ]);
+    buf.set_line(area.x, area.y, &top, area.width);
+    let bottom = format!("╰{}╯", "─".repeat(w.saturating_sub(2)));
+    buf.set_line(area.x, row(h - 1), &Line::raw(bottom), area.width);
+    let put = |y: usize, body: Vec<Span<'static>>, buf: &mut Buffer| {
+        let mut out = vec![Span::raw("│ ")];
+        let body = crate::view::fit(body, bw);
+        let pad = bw.saturating_sub(crate::view::width(&body));
+        out.extend(body);
+        out.push(Span::raw(" ".repeat(pad)));
+        out.push(Span::raw(" │"));
+        buf.set_line(area.x, row(y), &Line::from(out), area.width);
+    };
+    let inner = h - 2;
+    let mut y = 1;
+    for y in 1..=inner {
+        put(y, Vec::new(), buf);
+    }
+    let Some(spot) = view.spot else {
+        put(
+            y,
+            vec![Span::styled(
+                "move to an agent or a pane to see it here".to_owned(),
+                look.muted(),
+            )],
+            buf,
+        );
+        return;
+    };
+    let text = view.screen.map(crate::peek::plain);
+    for l in crate::peek::head_lines(&spot.head, look.icons, text.as_deref(), bw) {
+        if y > inner {
+            return;
+        }
+        put(y, spans(&l, look, bw), buf);
+        y += 1;
+    }
+    let rows = (inner + 1).saturating_sub(y);
+    if let Some(note) = view.note {
+        if rows > 0 {
+            put(y, vec![Span::styled(note.to_owned(), look.muted())], buf);
+        }
+        return;
+    }
+    let Some(screen) = view.screen else {
+        if rows > 0 {
+            put(y, vec![Span::styled("⋯".to_owned(), look.muted())], buf);
+        }
+        return;
+    };
+    for l in crate::peek::mirror_rows(screen, rows) {
+        put(y, l.clone(), buf);
+        y += 1;
+    }
+}
+
+/// Draw the nav, and the float when the nav draws it itself
+/// ([`crate::peek::PeekMode::Inline`]): beside the rows where there is room
+/// ([`crate::peek::fits_beside`]), else over them, as on the phone, with what goes
+/// back to them. A line being typed or an overlay shows the nav itself.
+pub fn render_nav_peek(
+    nav: &mut Nav,
+    look: &Look,
+    area: Rect,
+    buf: &mut Buffer,
+) -> Option<(u16, u16)> {
+    if nav.peek_view().is_none() || nav.input().is_some() || nav.overlay().is_some() {
+        return render_nav(nav, look, area, buf);
+    }
+    if !nav.phone() && crate::peek::fits_beside(area.width) {
+        let nav_w = crate::peek::NAV_COLS.min(area.width);
+        let left = Rect {
+            width: nav_w,
+            ..area
+        };
+        let right = Rect {
+            x: area.x + nav_w,
+            width: area.width - nav_w,
+            ..area
+        };
+        let at = render_nav(nav, look, left, buf);
+        if let Some(view) = nav.peek_view() {
+            render_peek(view, look, right, buf);
+        }
+        return at;
+    }
+    // Over the rows: the keys still move the cursor, and the float follows it.
+    let body = Rect {
+        height: area.height.saturating_sub(1),
+        ..area
+    };
+    if let Some(view) = nav.peek_view() {
+        render_peek(view, look, body, buf);
+    }
+    let k = |a: NavAction| nav.keys().hint(a).unwrap_or_default();
+    let hint = format!(
+        " esc back · {} jump · {} go · j/k follow",
+        k(NavAction::Jump),
+        k(NavAction::Go)
+    );
+    let y = area.y + area.height.saturating_sub(1);
+    buf.set_line(
+        area.x,
+        y,
+        &Line::from(crate::view::fit(
+            vec![Span::styled(hint, look.muted())],
+            usize::from(area.width),
+        )),
+        area.width,
+    );
+    // No row is drawn, so no row takes a tap.
+    nav.set_frame(Vec::new(), usize::from(body.height));
+    None
+}

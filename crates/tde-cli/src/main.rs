@@ -17,6 +17,7 @@ mod layout;
 mod logos;
 mod nav;
 mod new;
+mod peek;
 mod project;
 mod setup;
 mod shell;
