@@ -133,3 +133,35 @@ fn the_mirror_keeps_the_screens_last_lines_without_its_blank_tail() {
     assert_eq!(got, ["b", "c"]);
     assert!(mirror_rows(&[], 5).is_empty());
 }
+
+#[test]
+fn the_header_leaves_out_every_choice_of_a_dialog() {
+    let screen = [
+        "Bash command",
+        "  ./scripts/deploy.sh --env staging",
+        "Do you want to proceed?",
+        "❯ 1. Yes",
+        "  2. Yes, and allow Bash commands during this session",
+        "  3. No, and tell Claude what to do differently",
+        "",
+    ]
+    .map(str::to_owned);
+    let t = text(
+        &head_lines(
+            &head("site-deploy/claude", Answer::Screen),
+            IconSet::Unicode,
+            Some(&screen),
+            60,
+        ),
+        60,
+    );
+    assert!(t[3].starts_with("│ Do you want to proceed?"), "{t:?}");
+    for l in &t {
+        assert!(
+            !l.contains("Yes") && !l.contains("No,"),
+            "a choice in the header: {t:?}"
+        );
+    }
+    assert!(choice_row("10) Ten") && choice_row("› 2. Two") && choice_row("1. Yes"));
+    assert!(!choice_row("2026. a year") && !choice_row("1.5 seconds") && !choice_row("v1. x"));
+}

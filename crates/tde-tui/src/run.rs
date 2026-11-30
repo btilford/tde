@@ -901,6 +901,8 @@ pub struct NavDriver {
     peek: crate::peek::PeekMode,
     /// Which pane the float is told to show, once the cursor settles.
     debounce: crate::peek::Debounce,
+    /// The row the float showed went away, and no row has settled since.
+    peek_gone: bool,
     /// Remembers where the user is before a go ([`crate::nav::NavRequest::Go`]), for
     /// `tde nav --back`.
     origin: Option<Box<dyn FnMut() -> Result<(), String>>>,
@@ -968,6 +970,7 @@ impl NavDriver {
                 "the preview needs tmux or Rex: it opens beside the nav there".to_owned(),
             ),
             debounce: crate::peek::Debounce::default(),
+            peek_gone: false,
             origin: None,
             own_pane: None,
             told: None,
@@ -1054,6 +1057,7 @@ impl NavDriver {
         }
         self.nav.set_peek_open(false);
         self.debounce.reset();
+        self.peek_gone = false;
         self.tell_cursor(None);
     }
 
@@ -1148,11 +1152,28 @@ impl NavDriver {
         if !self.nav.peek_open() {
             return;
         }
-        if let Some(spot) = self.debounce.next(self.nav.peek_spot(), (self.clock)())
-            && let PeekMode::Host(h) = &mut self.peek
-            && let Err(e) = h.show(&spot)
+        // The row shown went away (its session closed, its host went down): the
+        // float stops reading its pane and says so, until the cursor settles again.
+        if self
+            .debounce
+            .told()
+            .is_some_and(|t| !self.nav.shows(&t.pane))
         {
-            self.nav.set_status(Some(format!("preview: {e}")));
+            self.debounce.gone();
+            self.peek_gone = true;
+            if let PeekMode::Host(h) = &mut self.peek
+                && let Err(e) = h.show(None)
+            {
+                self.nav.set_status(Some(format!("preview: {e}")));
+            }
+        }
+        if let Some(spot) = self.debounce.next(self.nav.peek_spot(), (self.clock)()) {
+            self.peek_gone = false;
+            if let PeekMode::Host(h) = &mut self.peek
+                && let Err(e) = h.show(Some(&spot))
+            {
+                self.nav.set_status(Some(format!("preview: {e}")));
+            }
         }
         if !self.debounce.settling() && self.debounce.told().is_some() {
             self.tell_cursor(self.nav.last_agent());
@@ -1168,7 +1189,8 @@ impl NavDriver {
     fn inline_view(&mut self) {
         use crate::preview::{Preview, Shown, Want};
         let Some(spot) = self.debounce.told().cloned() else {
-            self.nav.set_peek_view(None, None, None);
+            let note = self.peek_gone.then(|| crate::peek::GONE.to_owned());
+            self.nav.set_peek_view(None, None, note);
             return;
         };
         let (screen, note) = match self.last.get(&Want::Screen(spot.pane.clone())) {
@@ -1331,7 +1353,16 @@ impl NavDriver {
         }
         // Look again soon: a jump moves focus, an answer unblocks an agent.
         self.focused = None;
+        let went = result.is_ok();
         self.nav.finish(req, result);
+        // Nothing was kept for `tde nav --back` (no pane of its own, `--fake`): the
+        // status does not promise a way back.
+        if went
+            && self.origin.is_none()
+            && let NavRequest::Go(t) = req
+        {
+            self.nav.set_status(Some(format!("went to {}", t.name)));
+        }
     }
 }
 
@@ -1486,6 +1517,8 @@ pub fn run_nav(
 pub enum Order {
     /// Show this row.
     Show(crate::peek::Spot),
+    /// The row shown is gone: stop reading its pane, and say so.
+    Clear,
     /// Nothing new: keep showing what it shows.
     Keep,
     /// The nav is gone, or closed the float: exit.
@@ -1514,15 +1547,24 @@ pub fn run_follow(
     };
     let mut terminal = start(false)?;
     let mut spot: Option<crate::peek::Spot> = None;
+    let mut cleared = false;
     let result = (|| -> io::Result<()> {
         loop {
             match order() {
                 Order::Gone => return Ok(()),
-                Order::Show(s) => spot = Some(s),
+                Order::Show(s) => {
+                    spot = Some(s);
+                    cleared = false;
+                }
+                Order::Clear => {
+                    spot = None;
+                    cleared = true;
+                }
                 Order::Keep => {}
             }
             screens.tick();
             let (screen, note) = match &spot {
+                None if cleared => (None, Some(crate::peek::GONE.to_owned())),
                 Some(s) => match screens.get(&Want::Screen(s.pane.clone())) {
                     Some(Preview::Ready(Shown::Lines(l)) | Preview::Stale(Shown::Lines(l))) => {
                         (Some(l.clone()), None)
@@ -2837,11 +2879,11 @@ mod tests {
             self.0.lock().expect("lock").push("open".to_owned());
             Ok(())
         }
-        fn show(&mut self, spot: &crate::peek::Spot) -> Result<(), String> {
+        fn show(&mut self, spot: Option<&crate::peek::Spot>) -> Result<(), String> {
             self.0
                 .lock()
                 .expect("lock")
-                .push(format!("show {}", spot.pane));
+                .push(spot.map_or_else(|| "gone".to_owned(), |s| format!("show {}", s.pane)));
             Ok(())
         }
         fn close(&mut self) {
@@ -3031,6 +3073,13 @@ mod tests {
         press(&mut d, "o", &mut mux);
         assert_eq!(host.calls()[before..], ["close".to_owned()]);
         assert_eq!(*kept.lock().expect("lock"), 1);
+        assert!(
+            d.nav()
+                .status()
+                .is_some_and(|s| s.ends_with("tde nav --back returns")),
+            "{:?}",
+            d.nav().status()
+        );
         assert_eq!(
             mux.calls.last().map(String::as_str),
             Some("switch opencode in api-docs-sync")
@@ -3039,6 +3088,67 @@ mod tests {
         press(&mut d, "p", &mut mux);
         drop(d);
         assert_eq!(host.calls().last().map(String::as_str), Some("close"));
+    }
+
+    /// The sample with the docs session gone: its session, window, pane and agent.
+    fn without_docs() -> crate::nav::NavData {
+        use tde_adapters::Adapter as _;
+        let items: Vec<_> = tde_adapters::Fake::nav()
+            .snapshot()
+            .expect("sample")
+            .into_iter()
+            .filter(|i| {
+                let id = i.id.as_str();
+                !id.contains("api-docs-sync") && !id.ends_with(":%3")
+            })
+            .collect();
+        crate::nav::NavData {
+            graph: tde_core::Graph::build(items).expect("graph"),
+            ..crate::nav::NavData::default()
+        }
+    }
+
+    /// The row the float shows goes away: the float is told so (it stops reading
+    /// that pane and says the row is gone), and the next settled row is shown.
+    #[test]
+    fn a_row_that_goes_away_clears_the_float_and_its_reads_stop() {
+        let host = Host::default();
+        let (mut d, _, advance) = peek_driver(crate::peek::PeekMode::Host(Box::new(host.clone())));
+        let mut mux = RecordingMux::sample();
+        press(&mut d, "p/docs\nj", &mut mux);
+        advance(crate::peek::SETTLE);
+        d.pump();
+        assert_eq!(host.calls(), ["open", "show pane:host-a:%3"]);
+        d.nav_mut().set_data(without_docs());
+        d.pump();
+        assert_eq!(host.calls()[2], "gone", "{:?}", host.calls());
+        // The nav drew it itself: no screen, the note, and no more reads of it.
+        let (mut d, seen, advance) = peek_driver(crate::peek::PeekMode::Inline);
+        press(&mut d, "p/docs\nj", &mut mux);
+        advance(crate::peek::SETTLE);
+        let t = Instant::now();
+        while captured(&d, &seen).is_empty() {
+            d.pump();
+            assert!(t.elapsed() < Duration::from_secs(5), "never read");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        d.nav_mut().set_data(without_docs());
+        d.pump();
+        let v = d.nav().peek_view().expect("open");
+        assert!(v.spot.is_none() && v.screen.is_none());
+        assert_eq!(v.note, Some(crate::peek::GONE));
+        let n = captured(&d, &seen).len();
+        for _ in 0..5 {
+            advance(crate::peek::REFRESH * 2);
+            d.pump();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let docs = ItemId::new("pane:host-a:%3");
+        assert_eq!(
+            captured(&d, &seen).iter().filter(|p| **p == docs).count(),
+            n,
+            "the gone pane is read no more"
+        );
     }
 
     /// A focus poll that finds another pane focused closes the float: a tmux with
@@ -3075,6 +3185,15 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(host.calls(), ["open", "close"]);
+    }
+
+    /// A go with nothing kept for `tde nav --back` (`--fake`, no pane of its own)
+    /// promises no way back.
+    #[test]
+    fn a_go_with_no_origin_kept_promises_no_way_back() {
+        let (mut d, _, _) = peek_driver(crate::peek::PeekMode::Inline);
+        press(&mut d, "/docs\njo", &mut RecordingMux::sample());
+        assert_eq!(d.nav().status(), Some("went to opencode in api-docs-sync"));
     }
 
     /// Off a multiplexer the toggle says why there is no float, and opens nothing.

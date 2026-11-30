@@ -397,7 +397,9 @@ fn apply(
         && let Some(m) = tmux
             .marked(window, crate::nav::MARK, "nav")?
             .into_iter()
-            .next()
+            // A nav's preview float carries the nav mark too (`float:<nav>`): it is
+            // never the nav.
+            .find(|m| !m.value.starts_with("float:"))
     {
         if tmux.spans(&m.id, layout.panes[i].side)? {
             adopt = Some(i);
@@ -865,6 +867,26 @@ mod tests {
             }
         );
         assert!(f.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_navs_preview_float_is_never_taken_for_the_nav() {
+        let f = FakePanes::with(&[]);
+        f.panes.borrow_mut().push((
+            crate::nav::MARK,
+            Marked {
+                id: "%4".to_owned(),
+                value: "float:%5".to_owned(),
+            },
+        ));
+        let f = f.toggled("%5");
+        apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        let calls = f.calls.borrow();
+        assert_eq!(calls[0], "mark %5 @tde-layout=dev/nav", "{calls:?}");
+        assert!(
+            !calls.iter().any(|c| c.starts_with("mark %4")),
+            "the float was adopted: {calls:?}"
+        );
     }
 
     #[test]

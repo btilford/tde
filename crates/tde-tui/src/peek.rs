@@ -108,7 +108,9 @@ pub fn head_lines(head: &Head, g: IconSet, screen: Option<&[String]>, w: usize) 
         Answer::Screen => screen.map_or_else(
             || vec!["⋯".to_owned()],
             |s| {
-                crate::nav::last_lines(s, ANSWER_LINES)
+                // A dialog's choices are the card's, not what the pane said.
+                let said: Vec<String> = s.iter().filter(|l| !choice_row(l)).cloned().collect();
+                crate::nav::last_lines(&said, ANSWER_LINES)
                     .into_iter()
                     .map(|l| crate::nav::cut(l.trim(), room))
                     .collect()
@@ -123,6 +125,20 @@ pub fn head_lines(head: &Head, g: IconSet, screen: Option<&[String]>, w: usize) 
         ..NavLine::default()
     });
     out
+}
+
+/// A dialog's numbered choice row, with or without its cursor glyph: `1. Yes`,
+/// `❯ 2. Yes, and don't ask again`, `3) No`. The header leaves every one out.
+pub fn choice_row(line: &str) -> bool {
+    let t = line
+        .trim_start()
+        .trim_start_matches(['❯', '›', '>', '●', '│'])
+        .trim_start();
+    let digits = t.chars().take_while(char::is_ascii_digit).count();
+    (1..=2).contains(&digits)
+        && t[digits..]
+            .strip_prefix(['.', ')'])
+            .is_some_and(|rest| rest.starts_with(' '))
 }
 
 /// Tells the float which pane to show, once the cursor has rested on a row for
@@ -172,6 +188,12 @@ impl Debounce {
         self.resting.is_some()
     }
 
+    /// The row the float shows is gone: it is told nothing until the cursor
+    /// settles on a row again.
+    pub fn gone(&mut self) {
+        *self = Self::default();
+    }
+
     /// What the float was told last.
     pub const fn told(&self) -> Option<&Spot> {
         self.told.as_ref()
@@ -189,8 +211,9 @@ impl Debounce {
 pub trait PeekHost {
     /// Open the float beside the nav, without moving focus. `Err` says why not.
     fn open(&mut self) -> Result<(), String>;
-    /// Show `spot` in the open float.
-    fn show(&mut self, spot: &Spot) -> Result<(), String>;
+    /// Show `spot` in the open float; `None` when the row it shows is gone: the
+    /// float stops reading that pane and says so.
+    fn show(&mut self, spot: Option<&Spot>) -> Result<(), String>;
     /// Close the float, if it is open. Never fails: what is left closes itself once
     /// it finds the nav gone.
     fn close(&mut self);
@@ -234,6 +257,9 @@ pub fn mirror_rows(screen: &[crate::renderer::Styled], rows: usize) -> &[crate::
         .map_or(0, |i| i + 1);
     &screen[end.saturating_sub(rows)..end]
 }
+
+/// What the float says when the row it showed is gone.
+pub const GONE: &str = "that row is gone: move to another to see it here";
 
 /// Whether `w` columns are enough for the nav and the float side by side in one
 /// terminal (`--fake`): else the float replaces the rows, as on the phone.

@@ -2743,7 +2743,7 @@ fn nav_float_follows_the_cursor_and_never_outlives_the_nav_on_a_private_tmux() {
     let left: Vec<_> = fs::read_dir(&orders)
         .map(|d| d.filter_map(Result::ok).map(|e| e.file_name()).collect())
         .unwrap_or_default();
-    assert!(left.len() <= 1, "order files: {left:?}");
+    assert!(left.is_empty(), "order files: {left:?}");
 }
 
 #[test]

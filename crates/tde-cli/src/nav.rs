@@ -681,8 +681,7 @@ fn peek_mode(kind: Option<MuxKind>, args: &NavArgs, config_path: &Path) -> PeekM
     let made = || -> Result<(std::path::PathBuf, Vec<String>)> {
         let file = crate::peek::order_path(std::process::id())?;
         let order = file.display().to_string();
-        let argv = split::tde_argv(config_path, &["nav", "--follow", &order])?;
-        Ok((file, argv))
+        Ok((file, follower_argv(config_path, &order, args.colors)?))
     };
     let host = |m: Box<dyn tde_tui::peek::PeekHost>| PeekMode::Host(m);
     match (kind, made()) {
@@ -709,6 +708,20 @@ fn peek_mode(kind: Option<MuxKind>, args: &NavArgs, config_path: &Path) -> PeekM
     }
 }
 
+/// The follower's command: this binary on the nav's config, its order file, and
+/// the nav's `--colors`, so it draws the same theme at the same depth.
+fn follower_argv(
+    config_path: &Path,
+    order: &str,
+    colors: Option<crate::ColorsArg>,
+) -> Result<Vec<String>> {
+    let mut argv = split::tde_argv(config_path, &["nav", "--follow", order])?;
+    if let Some(v) = colors.and_then(|c| clap::ValueEnum::to_possible_value(&c)) {
+        argv.extend(["--colors".to_owned(), v.get_name().to_owned()]);
+    }
+    Ok(argv)
+}
+
 /// Before a go: remember the nav's own pane, for `tde nav --back`.
 fn keep_origin(own: &ItemId) -> Result<()> {
     crate::peek::write_whole(&crate::peek::back_path()?, own.as_str())
@@ -729,16 +742,53 @@ fn follow(config: &Config, args: &NavArgs, order: &Path) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Whether `origin` is still a nav to go back to: a pane in `items` marked as a
+/// nav (`--toggle`'s or a layout's), or one that runs tde. A pane since closed, or
+/// reused for something else, is not.
+pub(crate) fn still_a_nav(items: &[Item], origin: &ItemId) -> bool {
+    items.iter().any(|i| {
+        i.id == *origin
+            && matches!(&i.detail, Detail::Pane { command, chrome, .. }
+                if chrome.as_deref().is_some_and(|c| c == "nav" || c.ends_with("/nav"))
+                    || command.as_deref() == Some("tde"))
+    })
+}
+
+/// How a `--back` went.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Back {
+    /// Switched to the nav.
+    Done,
+    /// No go was recorded.
+    Nothing,
+    /// The recorded pane is no longer a nav: the record is removed, nothing switched.
+    Stale,
+}
+
+/// `--back` on a recorded `path`: switch to its pane with `switch` only while it is
+/// still a nav in `items` ([`still_a_nav`]); a stale record is removed.
+pub(crate) fn back_to(
+    path: &Path,
+    items: impl FnOnce() -> Result<Vec<Item>>,
+    switch: impl FnOnce(&ItemId) -> Result<()>,
+) -> Result<Back> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Ok(Back::Nothing);
+    };
+    let origin = ItemId::new(text.trim());
+    if !still_a_nav(&items()?, &origin) {
+        let _ = std::fs::remove_file(path);
+        return Ok(Back::Stale);
+    }
+    switch(&origin)?;
+    Ok(Back::Done)
+}
+
 /// `--back`: switch the client to the nav the last go left, through the same
-/// multiplexer adapter a jump uses.
+/// multiplexer adapter a jump uses, and only while that pane is still a nav.
 fn back(config: &Config, args: &NavArgs) -> Result<ExitCode> {
     const WHAT: &str = "tde nav --back";
     let path = crate::peek::back_path()?;
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        eprintln!("{WHAT}: no go to come back from (press o in the nav to go)");
-        return Ok(ExitCode::FAILURE);
-    };
-    let origin = ItemId::new(text.trim());
     let mut env = Env::from_process();
     env.tmux_client.clone_from(&args.client);
     let Some(kind) = mux::detect(&env, config.default_mux.kind(), &SystemRunner) else {
@@ -749,17 +799,24 @@ fn back(config: &Config, args: &NavArgs) -> Result<ExitCode> {
         .host_id()
         .unwrap_or_else(|_| HostId::new("local"));
     let m = mux::local_shared(kind, SystemRunner, host, Profile::Personal, env);
-    match m.switch(&origin) {
-        Ok(tde_core::Switched::Done) => Ok(ExitCode::SUCCESS),
-        Ok(tde_core::Switched::Attach(_)) => {
-            eprintln!("{WHAT}: no client to switch: run it from a key bind or a pane");
-            Ok(ExitCode::FAILURE)
-        }
-        Err(e) => {
-            eprintln!("{WHAT}: {e}");
-            Ok(ExitCode::FAILURE)
-        }
-    }
+    let went = back_to(
+        &path,
+        || m.snapshot().map_err(anyhow::Error::from),
+        |origin| match m.switch(origin)? {
+            tde_core::Switched::Done => Ok(()),
+            tde_core::Switched::Attach(_) => {
+                anyhow::bail!("no client to switch: run it from a key bind or a pane")
+            }
+        },
+    );
+    let why = match went {
+        Ok(Back::Done) => return Ok(ExitCode::SUCCESS),
+        Ok(Back::Nothing) => "no go to come back from (press o in the nav to go)".to_owned(),
+        Ok(Back::Stale) => "the nav the last go left is gone: nothing to go back to".to_owned(),
+        Err(e) => format!("{e:#}"),
+    };
+    eprintln!("{WHAT}: {why}");
+    Ok(ExitCode::FAILURE)
 }
 
 /// `--toggle`: close the nav in the user's tmux window, or open one. The window is
@@ -853,6 +910,87 @@ mod tests {
             signal,
             source: Source::Hook,
         }
+    }
+
+    fn pane(id: &str, command: Option<&str>, chrome: Option<&str>) -> Item {
+        let h = HostId::new("host-a");
+        Item::new(
+            ItemId::new(id),
+            id,
+            h,
+            Profile::Personal,
+            Detail::Pane {
+                cwd: None,
+                command: command.map(str::to_owned),
+                chrome: chrome.map(str::to_owned),
+            },
+        )
+    }
+
+    #[test]
+    fn the_follower_draws_at_the_navs_colors() {
+        let p = Path::new("/path/to/config.yaml");
+        let a =
+            follower_argv(p, "/path/to/order.json", Some(crate::ColorsArg::Ansi16)).expect("argv");
+        assert!(
+            a.ends_with(&[
+                "nav".to_owned(),
+                "--follow".to_owned(),
+                "/path/to/order.json".to_owned(),
+                "--colors".to_owned(),
+                "16".to_owned(),
+            ]),
+            "{a:?}"
+        );
+        let a = follower_argv(p, "/path/to/order.json", None).expect("argv");
+        assert!(!a.contains(&"--colors".to_owned()), "{a:?}");
+    }
+
+    #[test]
+    fn back_goes_only_to_a_pane_that_is_still_a_nav() {
+        let items = vec![
+            pane("pane:host-a:tmux/%1", Some("tde"), None),
+            pane("pane:host-a:tmux/%2", Some("tde"), Some("nav")),
+            pane("pane:host-a:tmux/%3", Some("tde"), Some("dev/nav")),
+            pane("pane:host-a:tmux/%4", Some("zsh"), None),
+            pane("pane:host-a:tmux/%5", Some("vim"), Some("dev/context")),
+        ];
+        let at = |p: &str| still_a_nav(&items, &ItemId::new(format!("pane:host-a:tmux/{p}")));
+        assert!(at("%1") && at("%2") && at("%3"));
+        assert!(!at("%4"), "a shell now: never switched to");
+        assert!(!at("%5"));
+        assert!(!at("%9"), "closed");
+    }
+
+    #[test]
+    fn back_switches_to_a_live_nav_and_drops_a_stale_record() {
+        let dir = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/nav-back-test"
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("nav-back");
+        let items = || {
+            Ok(vec![
+                pane("pane:host-a:tmux/%1", Some("tde"), Some("nav")),
+                pane("pane:host-a:tmux/%4", Some("zsh"), None),
+            ])
+        };
+        let never = |_: &ItemId| -> Result<()> { panic!("switched") };
+        assert_eq!(back_to(&path, items, never).expect("back"), Back::Nothing);
+        std::fs::write(&path, "pane:host-a:tmux/%1").expect("write");
+        let mut to = None;
+        let went = back_to(&path, items, |o| {
+            to = Some(o.clone());
+            Ok(())
+        });
+        assert_eq!(went.expect("back"), Back::Done);
+        assert_eq!(to, Some(ItemId::new("pane:host-a:tmux/%1")));
+        assert!(path.exists(), "kept for the next go back");
+        std::fs::write(&path, "pane:host-a:tmux/%4").expect("write");
+        assert_eq!(back_to(&path, items, never).expect("back"), Back::Stale);
+        assert!(!path.exists(), "a stale record is removed");
     }
 
     #[test]

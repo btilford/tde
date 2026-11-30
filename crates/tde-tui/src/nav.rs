@@ -1595,6 +1595,22 @@ impl Nav {
         })
     }
 
+    /// Whether `id` (a pane, or a session for its active pane) is still a live row
+    /// of the model: the float keeps reading it only while it is.
+    pub fn shows(&self, id: &ItemId) -> bool {
+        let mut found = false;
+        visit(&self.model.groups, &mut |b| {
+            if !b.cached()
+                && (b.id == *id
+                    || b.all_panes.contains(id)
+                    || b.agents.iter().any(|a| a.pane.as_ref() == Some(id)))
+            {
+                found = true;
+            }
+        });
+        found
+    }
+
     /// Whether the preview float is open.
     pub const fn peek_open(&self) -> bool {
         self.peek.open
@@ -3434,12 +3450,17 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
         // card). The row above says the glyph, the program, `stalled` and the age;
         // what it last said is in the preview float.
         let jump = nav.keys().hint(NavAction::Jump).unwrap_or_default();
-        let full = format!("quiet · {jump} jump");
-        let text = if full.width() <= w.saturating_sub(4) {
-            full
-        } else {
-            format!("quiet · {jump}")
-        };
+        let peek = nav.keys().hint(NavAction::Peek).unwrap_or_default();
+        let room = w.saturating_sub(4);
+        let mut tries = Vec::new();
+        if !nav.peek_open() {
+            tries.push(format!("quiet · {jump} jump · {peek} peek"));
+        }
+        tries.push(format!("quiet · {jump} jump"));
+        let text = tries
+            .into_iter()
+            .find(|t| t.width() <= room)
+            .unwrap_or_else(|| format!("quiet · {jump}"));
         out.push(sub(text, Tone::Muted));
     }
     if nav.phone()
@@ -3449,7 +3470,7 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
         // The cursor's row only: its hints. Other rows reserve no line for them.
         out.push(sub(
             format!(
-                "{} jump · {} reply · {} preview",
+                "{} jump · {} reply · {} peek",
                 nav.keys().hint(NavAction::Jump).unwrap_or_default(),
                 nav.keys().hint(NavAction::Reply).unwrap_or_default(),
                 nav.keys().hint(NavAction::Peek).unwrap_or_default()

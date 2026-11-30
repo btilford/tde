@@ -2389,3 +2389,38 @@ fn the_nav_line_completes_lenses_and_refuses_other_verbs() {
     n.key(Key::Char('q'));
     assert_eq!(n.key(Key::Enter), NavOutcome::Quit);
 }
+
+/// The float open on the desktop: the footer says how to close it and go, and
+/// keeps saying it while the cursor walks what needs you.
+#[test]
+fn with_the_float_open_the_footer_says_close_and_go() {
+    let mut n = nav();
+    n.set_peek_open(true);
+    let f = mode_line(&n, 38).text(38);
+    assert!(f.ends_with("p close  o go  esc"), "{f}");
+    n.key(Key::Char(']'));
+    n.key(Key::Char('a'));
+    assert!(n.status().is_some_and(|s| s.contains("need you")));
+    let f = mode_line(&n, 38).text(38);
+    assert!(f.ends_with("p close  o go  esc"), "{f}");
+    n.set_peek_open(false);
+    assert!(!mode_line(&n, 38).text(38).contains("close"));
+}
+
+/// With the float closed the stalled row's hint offers it; the phone's footer too.
+#[test]
+fn a_closed_float_is_offered_in_the_row_hint_and_the_phone_footer() {
+    let mut n = nav();
+    on_agent(&mut n, "session:host-a:tmux/cli", FAKE_STALLED_AGENT);
+    let text = screen(&mut n, 42, 50);
+    assert!(text.contains("quiet · ⏎ jump · p peek"), "{text}");
+    n.set_peek_open(true);
+    let text = screen(&mut n, 42, 50);
+    assert!(
+        text.contains("quiet · ⏎ jump") && !text.contains("p peek"),
+        "{text}"
+    );
+    let n = nav().with_phone(true);
+    let f = mode_line(&n, 46).text(46);
+    assert!(f.contains("p peek"), "{f}");
+}

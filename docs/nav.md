@@ -16,7 +16,8 @@ row has the bar (`▌`) in the first column and is drawn bold.
   walks the agents that need you and opens each one's card.
 - **Every other row is its one line**: its state, what it is blocked on and its
   age. No row shows an agent's output; that is the preview float's job. A stalled
-  agent under the cursor adds what to act on: `quiet · ⏎ jump`.
+  agent under the cursor adds what to act on: `quiet · ⏎ jump · p peek` (without
+  `p peek` while the float is open).
 
 | Off the cursor | On the cursor |
 |---|---|
@@ -25,7 +26,8 @@ row has the bar (`▌`) in the first column and is drawn bold.
 ## The preview float
 
 `p` opens a preview beside the nav, and `p` or `esc` closes it. It never takes focus:
-the keys stay in the nav, and the float follows the cursor.
+the keys stay in the nav, and the float follows the cursor. While it is open the
+footer says `p close  o go  esc`, whatever the status line above it says.
 
 ![The float open](screenshots/nav-float-open-120.png)
 
@@ -38,7 +40,8 @@ It has two parts:
    An agent with no conversation, and a pane that runs no agent, show the last lines
    of the pane instead, without the harness drawing around them (input boxes and
    rules, status lines, context gauges, hints, dialog option rows, the prompt you
-   typed).
+   typed), and every numbered choice of a dialog (`1. Yes`, `❯ 2. …`): those are
+   the card's.
 2. **The live mirror**: the pane's screen, with its colors, read again every second
    while the float is open. A session's row mirrors its active pane.
 
@@ -50,6 +53,10 @@ It has two parts:
 the last row winning, so holding `j` reads no screen on the way. A pane never has
 two reads out at once. With the float closed nothing is read for it: no capture and
 no conversation store.
+
+**A row that goes away** (its session closed, its host went down) is not mirrored
+from its last read: the float stops reading that pane and says the row is gone
+until the cursor settles on another.
 
 **Answering.** A blocked agent answers from its card in the nav with the float
 open: a digit, or `r` for a reply. The answer goes out only after a fresh read
@@ -84,14 +91,18 @@ itself when focus comes back. The nav knows about the move two ways:
 
 `⏎` jumps to the row's pane, as before. `o` ("go") does the same after closing the
 float and remembering the nav's pane. `tde nav --back` returns to it, through the
-same switch a jump uses. Bind it once:
+same switch a jump uses, and only while that pane is still a nav (marked as one, or
+running tde): a pane since closed or reused is never switched to, and the stale
+record is dropped. `tde keys export tmux` binds it beside the nav toggle, in the
+same key table:
 
 ```tmux
 bind-key -T tde-nav b run-shell -b "tde nav --back --client '#{client_name}'"
 ```
 
-With the default `prefix a n` nav toggle that is `prefix a b`. On Rex, bind
-`tde nav --back` to a key in `keys.lua` the same way. The float is peek and go is
+With the default `prefix a n` nav toggle that is `prefix a b` (no bind when the
+toggle's own second key is `b`). On Rex, bind `tde nav --back` to a key in
+`keys.lua`. In `--fake`, which keeps no record, a go says nothing about back. The float is peek and go is
 the real pane: tde never moves or swaps a pane, and never nests an attach in a
 popup.
 
@@ -103,14 +114,15 @@ popup.
 | Rex | A floating layer opened with `focus: false`, closed with `session.close_layer`. |
 | zellij | None: zellij's floating panes take focus when they open. The toggle says so. |
 | No multiplexer | None. The toggle says why. |
-| `--full` (the phone) | Over the rows, in the nav itself. `esc` goes back to them, and `j`/`k` still move the cursor it follows. |
+| `--full` (the phone) | Over the rows, in the nav itself. `esc` goes back to them, and `j`/`k` move to the next row, which it follows. The footer offers `p peek`. |
 | `--fake` | Beside the rows, in the nav itself (the screenshots). |
 
 ![The phone's preview](screenshots/nav-phone-preview-50.png)
 
 The pane or layer runs a follower, `tde nav --follow <order file>`, which the nav
 drives through that file (in tde's state directory) and which exits once the file
-or the nav's process is gone. So the float closes on `p`, `esc`, focus loss, a go,
+or the nav's process is gone, removing the file in the second case. It draws at the
+nav's `--colors`. So the float closes on `p`, `esc`, focus loss, a go,
 `q`, and with a nav that is killed outright.
 
 ## Folds

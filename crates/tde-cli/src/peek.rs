@@ -15,7 +15,8 @@
 //!   go and when it exits (the driver's `Drop`): `kill-pane` or `session.close_layer`,
 //!   then the file goes. A nav that is killed outright cannot do that, so the
 //!   follower exits by itself as soon as the order file is gone or the nav's process
-//!   (its pid, in the file) is: the pane or layer closes with it.
+//!   (its pid, in the file) is, removing the file in the second case: the pane or
+//!   layer closes with it.
 //! - **Go and back.** A go records the nav's own pane in `<state dir>/nav-back`;
 //!   `tde nav --back` switches the client to it, through the same multiplexer
 //!   adapter a jump uses.
@@ -108,7 +109,8 @@ pub(crate) fn write_whole(path: &Path, text: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    let tmp = path.with_extension("json.tmp");
+    // This process's own temp file: two writers never share one.
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
 }
@@ -156,6 +158,8 @@ impl Orders {
             return Order::Keep;
         };
         if !alive(pid) {
+            // Its nav was killed and cannot clean up: the follower does.
+            let _ = std::fs::remove_file(&self.path);
             return Order::Gone;
         }
         match spot {
@@ -163,16 +167,20 @@ impl Orders {
                 self.shown = Some(s.clone());
                 Order::Show(s)
             }
+            // The nav took the row back: its pane is not read any more.
+            None if self.shown.take().is_some() => Order::Clear,
             _ => Order::Keep,
         }
     }
 }
 
-/// The variables the follower gets from the nav, so it reads what the nav reads
-/// (the same home and state directory): `split-window -e`, since a new pane gets
+/// The variables the follower gets from the nav, so it reads and draws what the
+/// nav does (the same home, state directory and colors): `split-window -e`, since a new pane gets
 /// the tmux server's environment, not the nav's.
-const PASSED_ON: [&str; 7] = [
+const PASSED_ON: [&str; 8] = [
     "HOME",
+    // The color depth the nav guessed from, when no --colors says it.
+    "COLORTERM",
     "XDG_CONFIG_HOME",
     "XDG_STATE_HOME",
     "XDG_DATA_HOME",
@@ -338,9 +346,8 @@ impl PeekHost for TmuxPeek {
         })
     }
 
-    fn show(&mut self, spot: &Spot) -> Result<(), String> {
-        write_whole(&self.file, &order_json(std::process::id(), Some(spot)))
-            .map_err(|e| format!("{e:#}"))
+    fn show(&mut self, spot: Option<&Spot>) -> Result<(), String> {
+        write_whole(&self.file, &order_json(std::process::id(), spot)).map_err(|e| format!("{e:#}"))
     }
 
     fn close(&mut self) {
@@ -422,9 +429,8 @@ impl PeekHost for RexPeek {
         })
     }
 
-    fn show(&mut self, spot: &Spot) -> Result<(), String> {
-        write_whole(&self.file, &order_json(std::process::id(), Some(spot)))
-            .map_err(|e| format!("{e:#}"))
+    fn show(&mut self, spot: Option<&Spot>) -> Result<(), String> {
+        write_whole(&self.file, &order_json(std::process::id(), spot)).map_err(|e| format!("{e:#}"))
     }
 
     fn close(&mut self) {
@@ -547,10 +553,16 @@ mod tests {
         write_whole(&path, &order_json(std::process::id(), Some(&s))).expect("write");
         assert_eq!(o.next(), Order::Show(s));
         assert_eq!(o.next(), Order::Keep, "shown once");
+        // The row went away: the follower clears it once, and reads its pane no more.
+        write_whole(&path, &order_json(std::process::id(), None)).expect("write");
+        assert_eq!(o.next(), Order::Clear);
+        assert_eq!(o.next(), Order::Keep);
         // A nav that no longer runs: the largest pid is never a live process.
         write_whole(&path, &order_json(u32::MAX, None)).expect("write");
         assert_eq!(o.next(), Order::Gone);
-        std::fs::remove_file(&path).expect("rm");
+        assert!(!path.exists(), "the follower removes a dead nav's order");
         assert_eq!(o.next(), Order::Gone);
+        let left: Vec<_> = std::fs::read_dir(&dir).expect("dir").collect();
+        assert!(left.is_empty(), "no temp file left: {left:?}");
     }
 }

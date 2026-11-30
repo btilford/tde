@@ -102,12 +102,21 @@ pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
             "↑ history".into(),
         ],
         (None, Some(_)) => vec!["esc close".into()],
+        // The float open beside the nav: how to close it and go, kept while the
+        // cursor moves and the status line above it says other things.
+        (None, None) if nav.peek_open() && !nav.phone() => vec![
+            format!("{} close", k(NavAction::Peek)),
+            format!("{} go", k(NavAction::Go)),
+            "esc".into(),
+        ],
         // `r reply` only where `r` would reply: never on a permission card.
+        // The phone keeps jump, reply and peek before the lens key goes.
         (None, None) if nav.phone() => [
-            Some(format!("{} lens", k(NavAction::Lens))),
             Some(format!("{} jump", k(NavAction::Jump))),
             nav.cursor_replies()
                 .then(|| format!("{} reply", k(NavAction::Reply))),
+            Some(format!("{} peek", k(NavAction::Peek))),
+            Some(format!("{} lens", k(NavAction::Lens))),
             Some("tap".into()),
         ]
         .into_iter()
@@ -619,14 +628,10 @@ pub fn render_peek(view: PeekView<'_>, look: &Look, area: Rect, buf: &mut Buffer
         put(y, Vec::new(), buf);
     }
     let Some(spot) = view.spot else {
-        put(
-            y,
-            vec![Span::styled(
-                "move to an agent or a pane to see it here".to_owned(),
-                look.muted(),
-            )],
-            buf,
-        );
+        let say = view
+            .note
+            .unwrap_or("move to an agent or a pane to see it here");
+        put(y, vec![Span::styled(say.to_owned(), look.muted())], buf);
         return;
     };
     let text = view.screen.map(crate::peek::plain);
@@ -696,7 +701,7 @@ pub fn render_nav_peek(
     }
     let k = |a: NavAction| nav.keys().hint(a).unwrap_or_default();
     let hint = format!(
-        " esc back · {} jump · {} go · j/k follow",
+        " esc back · {} jump · {} go · j/k next",
         k(NavAction::Jump),
         k(NavAction::Go)
     );
