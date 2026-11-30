@@ -8106,3 +8106,108 @@ fn a_snapshot_marks_tde_panes_and_links_a_worktree_session_to_its_repo() {
     let project = lint_wt["parents"][0].as_str().expect("project");
     assert_eq!(find(project)["name"], "api");
 }
+
+/// A tmux server of its own for a tde that runs outside tmux: with no `$TMUX`,
+/// tmux and tde find the server through `$TMUX_TMPDIR`, so that is pointed at a
+/// scratch directory and the server's socket is checked to be inside it. The
+/// user's own server, under the real `$TMUX_TMPDIR`, is never reached. Killed on
+/// drop.
+#[cfg(unix)]
+struct ScratchTmux {
+    tmpdir: PathBuf,
+}
+
+#[cfg(unix)]
+impl ScratchTmux {
+    fn start(name: &str, session: &str) -> Option<Self> {
+        if spawn("tmux").arg("-V").output().is_err() {
+            assert!(
+                std::env::var_os("TDE_REQUIRE_TMUX").is_none(),
+                "TDE_REQUIRE_TMUX is set but tmux is not on PATH"
+            );
+            eprintln!("skipping: tmux is not on PATH");
+            return None;
+        }
+        // Short: a Unix socket path is limited to about 100 bytes.
+        let tmpdir = scratch(name);
+        let server = Self { tmpdir };
+        let ok = server
+            .tmux()
+            .args(["-f", "/dev/null", "new-session", "-d", "-s", session])
+            .arg("sleep 600")
+            .status()
+            .expect("tmux")
+            .success();
+        assert!(ok, "scratch tmux server");
+        let o = server
+            .tmux()
+            .args(["display-message", "-p", "#{socket_path}"])
+            .output()
+            .expect("tmux");
+        let socket = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
+        assert!(
+            o.status.success() && socket.is_absolute() && socket.starts_with(&server.tmpdir),
+            "refusing: the scratch tmux server's socket {socket:?} is not under {:?}",
+            server.tmpdir
+        );
+        Some(server)
+    }
+
+    /// tmux on this server only.
+    fn tmux(&self) -> Command {
+        let mut c = spawn("tmux");
+        c.env("TMUX_TMPDIR", &self.tmpdir);
+        c
+    }
+
+    /// tde outside tmux, on this server only, with `config`, and no terminal: its
+    /// standard input, output and error are not a tty.
+    fn tde(&self, config: &std::path::Path, args: &[&str]) -> Output {
+        let mut cmd = bin();
+        cmd.arg("--config")
+            .arg(config)
+            .args(args)
+            .env("TMUX_TMPDIR", &self.tmpdir)
+            .env("TDE_STATE_DIR", self.tmpdir.join("state"))
+            .env_remove("TDE_CONFIG")
+            .stdin(std::process::Stdio::null());
+        cmd.output().expect("run tde")
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ScratchTmux {
+    fn drop(&mut self) {
+        let _ = self.tmux().arg("kill-server").status();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn switch_outside_tmux_from_a_script_prints_the_attach_command_and_fails() {
+    let Some(server) = ScratchTmux::start("sw-out", "api") else {
+        return;
+    };
+    let config = server.tmpdir.join("config.yaml");
+    fs::write(&config, "default_mux: tmux\n").expect("write config");
+    let o = server.tde(&config, &["switch", "@sessions:api"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    // The command alone on standard output, for the script; why on standard error.
+    // The session is aimed at by tmux's own `$N` id, which a rename cannot move.
+    let id = server
+        .tmux()
+        .args(["display-message", "-p", "-t", "=api:", "#{session_id}"])
+        .output()
+        .expect("tmux");
+    let id = String::from_utf8_lossy(&id.stdout).trim().to_owned();
+    assert!(id.starts_with('$'), "{id}");
+    assert_eq!(stdout(&o), format!("tmux attach-session -t '{id}'\n"));
+    assert!(stderr(&o).contains("to attach, run"), "{}", stderr(&o));
+    // Nothing attached: the server still has no client.
+    let clients = server
+        .tmux()
+        .args(["list-clients", "-F", "#{client_name}"])
+        .output()
+        .expect("tmux");
+    assert!(clients.stdout.is_empty(), "{clients:?}");
+}

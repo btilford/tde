@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tde_adapters::mux::{Env, KeyTable, Mux, MuxBridge, NewSession, Tmux};
 use tde_adapters::{Adapter, SystemRunner};
-use tde_core::{Detail, EntityKind, Graph, HostId, Item, ItemId, MuxActions, Profile, Target};
+use tde_core::{
+    Attach, Detail, EntityKind, Graph, HostId, Item, ItemId, MuxActions, Profile, Switched, Target,
+};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -66,6 +68,14 @@ impl Server {
             .filter(|p| p.contains(&socket))
             .map(PathBuf::from);
         Some(Self { socket, path })
+    }
+
+    /// What a switch outside a client answers for tmux target `session` here: an
+    /// attach on this private socket, never the default server.
+    fn attach(&self, session: &str) -> Switched {
+        let a = Attach::new(["tmux", "-L", &self.socket, "attach-session", "-t", session]);
+        assert!(a.argv[2].starts_with("tde-test-"), "a private socket");
+        Switched::Attach(a)
     }
 
     fn adapter(&self, env: Env) -> Tmux<SystemRunner> {
@@ -265,9 +275,10 @@ fn the_bridge_carries_out_portal_actions() {
         name: "web".to_owned(),
         path: Some(cwd.display().to_string()),
     };
-    // Not inside a tmux client, so the session is made but cannot be switched to.
-    let err = bridge.switch(&project).expect_err("no client to switch");
-    assert!(err.to_string().starts_with("created web, but"), "{err}");
+    // Not inside a tmux client, so the session is made and the answer is how to
+    // attach to it, on this private server.
+    let s = bridge.switch(&project).expect("created");
+    assert_eq!(s, server.attach("=web"));
     let sessions = server.tmux(&["list-sessions", "-F", "#{session_name}"]);
     assert_eq!(sessions.lines().collect::<Vec<_>>(), ["seed", "web"]);
 
@@ -521,17 +532,17 @@ fn a_saved_conversation_resumes_in_a_new_pane_in_its_directory() {
     let mut bridge = MuxBridge::new(Box::new(server.adapter(Env::default())), &items, "/")
         .with_current(Some(ItemId::new("session:host-a:tmux/seed")))
         .on_launch(move |l| seen.borrow_mut().push(l.pane.clone()));
-    let err = bridge
+    // No tmux client here: the pane is opened and made current in seed, and the
+    // answer is to attach to seed.
+    let s = bridge
         .switch(&Target {
             id: ItemId::new("conversation:host-a:claude/u-1"),
             name: "auth middleware".to_owned(),
             path: Some(dir.display().to_string()),
         })
-        .expect_err("no client to switch here");
-    assert!(
-        err.to_string().contains("opened auth middleware, but"),
-        "{err}"
-    );
+        .expect("opened");
+    let seed = server.tmux(&["display-message", "-p", "-t", "=seed:", "#{session_id}"]);
+    assert_eq!(s, server.attach(seed.trim()));
 
     let panes = launched.borrow();
     let pane = panes.first().expect("a pane was opened").as_str();
@@ -645,9 +656,10 @@ fn a_project_startup_command_runs_once_when_its_session_is_created() {
         name: "web".to_owned(),
         path: Some(dir.display().to_string()),
     };
-    // No tmux client here, so the switch fails; the session is made and typed into.
-    let err = bridge.switch(&project).expect_err("no client to switch");
-    assert!(err.to_string().starts_with("created web, but"), "{err}");
+    // No tmux client here, so the session is made and typed into, and the answer
+    // is how to attach to it.
+    let s = bridge.switch(&project).expect("created");
+    assert_eq!(s, server.attach("=web"));
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let ran = || std::fs::read_to_string(&marker).unwrap_or_default();
@@ -727,12 +739,9 @@ fn two_sesh_sessions_on_one_directory_each_start_their_own_session_and_command()
     let items = tmux.snapshot().expect("snapshot");
     let mut bridge = MuxBridge::new(Box::new(tmux), &items, "/").with_startups(found.startups);
     for name in ["notes", "reviews"] {
-        // No tmux client here, so the switch fails after the session is made.
-        let err = bridge.switch(&target(name)).expect_err("no client");
-        assert!(
-            err.to_string().starts_with(&format!("created {name}, but")),
-            "{err}"
-        );
+        // No tmux client here, so the session is made and the answer is to attach.
+        let s = bridge.switch(&target(name)).expect("created");
+        assert_eq!(s, server.attach(&format!("={name}")));
     }
     // Both sessions start in the shared directory: the markers are absolute paths,
     // so they alone would not catch a session started somewhere else. A `|`, not
@@ -804,4 +813,37 @@ fn capture_reads_a_panes_screen_with_its_colors_on_a_private_server() {
         .expect("the session's pane");
     let by_pane = tmux.capture(&pane.id).expect("capture the pane").text;
     assert!(by_pane.contains("red-marker"), "{by_pane:?}");
+}
+
+#[test]
+fn outside_a_client_a_pane_is_made_current_and_its_session_attached_on_the_private_socket() {
+    let cwd = scratch();
+    let Some(server) = Server::start(&cwd) else {
+        return;
+    };
+    // seed gets a second window, which becomes current; the target is the pane of
+    // the first.
+    let first = server.tmux(&["display-message", "-p", "-t", "=seed:", "#{pane_id}"]);
+    let first = first.trim().to_owned();
+    server.tmux(&["new-window", "-t", "=seed:", "sleep", "600"]);
+    let active = || server.tmux(&["display-message", "-p", "-t", "=seed:", "#{pane_id}"]);
+    assert_ne!(active().trim(), first, "the new window is current");
+
+    // No $TMUX: this process is not a tmux client.
+    let tmux = server.adapter(Env::default());
+    let s = tmux
+        .switch(&ItemId::new(format!("pane:host-a:tmux/{first}")))
+        .expect("attach");
+    let seed = server.tmux(&["display-message", "-p", "-t", "=seed:", "#{session_id}"]);
+    assert_eq!(s, server.attach(seed.trim()));
+    assert_eq!(active().trim(), first, "the pane's window is current now");
+
+    let s = tmux
+        .switch(&ItemId::new("session:host-a:tmux/seed"))
+        .expect("attach");
+    assert_eq!(s, server.attach("=seed"));
+    let err = tmux
+        .switch(&ItemId::new("session:host-a:tmux/nope"))
+        .expect_err("no such session");
+    assert!(err.to_string().contains("can't find session"), "{err}");
 }

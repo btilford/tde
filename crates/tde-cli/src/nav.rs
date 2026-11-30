@@ -27,6 +27,7 @@ use tde_core::{
     Profile, ProfileFilter,
 };
 use tde_store::{EventLog, Statuses, Timeouts};
+use tde_tui::attach::ProcessAttacher;
 use tde_tui::card::Blocked;
 use tde_tui::nav::{Nav, NavData, NavKeys, NavSource, find_lens};
 use tde_tui::preview::PreviewState;
@@ -580,7 +581,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         let screens = || PreviewState::with(PreviewSource::Sample);
         let driver = NavDriver::new(nav, source, screens, true);
         let mut mux = RecordingMux::sample();
-        tde_tui::run_nav(driver, &look, &mut mux, opts).context("nav")?;
+        tde_tui::run_nav(driver, &look, &mut mux, opts, &mut ProcessAttacher).context("nav")?;
         return Ok(ExitCode::SUCCESS);
     }
     let host = LocalHost::new(SystemRunner, Profile::Personal)
@@ -630,7 +631,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         Some(b) => b,
         None => &mut no_mux,
     };
-    let ran = tde_tui::run_nav(driver, &look, mux, opts).context("nav");
+    let ran = tde_tui::run_nav(driver, &look, mux, opts, &mut ProcessAttacher).context("nav");
     if let Some(pane) = own_tmux_pane {
         let _ = SystemRunner.stdout("tmux", &["set-option", "-p", "-u", "-t", &pane, MARK]);
     }

@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use ratatui::crossterm::cursor::Show;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
     EnableFocusChange, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
@@ -14,8 +15,9 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 use ratatui::layout::Position;
-use tde_core::{Check, Graph, ItemId, MuxActions, Target, WorkItemSource};
+use tde_core::{Attach, Check, Graph, ItemId, MuxActions, Switched, Target, WorkItemSource};
 
+use crate::attach::Attacher;
 use crate::context::{PaneKey, Sidebar};
 use crate::context_view::render_context;
 use crate::graphics::LateReply;
@@ -114,6 +116,8 @@ struct Done {
     result: Result<String, String>,
     close: bool,
     accepted: Option<Vec<Target>>,
+    /// A switch with no client to move: close, then attach the terminal.
+    attach: Option<Attach>,
 }
 
 impl Done {
@@ -122,7 +126,52 @@ impl Done {
             result,
             close: false,
             accepted: None,
+            attach: None,
         }
+    }
+
+    /// The surface closes: the client is where the user asked, or `attach` takes
+    /// the terminal there once tde has given it back.
+    fn closed(attach: Option<Attach>) -> Self {
+        Self {
+            result: Ok(String::new()),
+            close: true,
+            accepted: None,
+            attach,
+        }
+    }
+
+    /// What a switch came to.
+    fn switched(s: Switched) -> Self {
+        Self::closed(match s {
+            Switched::Done => None,
+            Switched::Attach(a) => Some(a),
+        })
+    }
+}
+
+/// The attach a switch answered, if it had no client to move.
+fn attach_of(s: Switched) -> Option<Attach> {
+    match s {
+        Switched::Done => None,
+        Switched::Attach(a) => Some(a),
+    }
+}
+
+/// Give the terminal back, then, when the surface closed on a switch that had no
+/// client to move, attach the terminal through `attacher`: the TUI is gone by then,
+/// so nothing of tde is left underneath. Returns only when there is no attach, or it
+/// failed.
+fn close_then_attach<W: io::Write, T>(
+    restore: Restore<W>,
+    result: io::Result<(T, Option<Attach>)>,
+    attacher: &mut dyn Attacher,
+) -> io::Result<T> {
+    restore.finish()?;
+    let (value, attach) = result?;
+    match attach {
+        Some(a) => Err(attacher.attach(&a)),
+        None => Ok(value),
     }
 }
 
@@ -194,19 +243,11 @@ fn carry_out(
 ) -> Done {
     match req {
         Request::Switch(t) => match mux.switch(t) {
-            Ok(()) => Done {
-                result: Ok(String::new()),
-                close: true,
-                accepted: None,
-            },
+            Ok(s) => Done::switched(s),
             Err(e) => Done::msg(Err(format!("switch {}: {e}", t.name))),
         },
         Request::OpenProject(t) => match mux.switch(t) {
-            Ok(()) => Done {
-                result: Ok(String::new()),
-                close: true,
-                accepted: None,
-            },
+            Ok(s) => Done::switched(s),
             Err(e) => Done::msg(Err(format!("open {}: {e}", t.name))),
         },
         Request::Copy { text, what } => Done::msg(
@@ -215,11 +256,7 @@ fn carry_out(
                 .map_err(|e| e.to_string()),
         ),
         Request::New { target, name } => match mux.new_session(target, name) {
-            Ok(()) => Done {
-                result: Ok(String::new()),
-                close: true,
-                accepted: None,
-            },
+            Ok(s) => Done::switched(s),
             Err(e) => Done::msg(Err(format!("new {name}: {e}"))),
         },
         Request::Rename { target, name } => Done::msg(
@@ -285,17 +322,12 @@ fn carry_out(
             )
         }
         Request::MuxKey(k) => match mux.run_key(k) {
-            Ok(()) => Done {
-                result: Ok(String::new()),
-                close: true,
-                accepted: None,
-            },
+            Ok(()) => Done::closed(None),
             Err(e) => Done::msg(Err(format!("{}: {e}", k.keys))),
         },
         Request::Accept(t) => Done {
-            result: Ok(String::new()),
-            close: true,
             accepted: Some(t.clone()),
+            ..Done::closed(None)
         },
     }
 }
@@ -335,6 +367,7 @@ pub fn run(
     look: &Look,
     mux: &mut dyn MuxActions,
     opts: Options,
+    attacher: &mut dyn Attacher,
 ) -> io::Result<Exit> {
     // A card's digits answer only where the multiplexer types a key with no Enter.
     portal.set_reach(crate::card::Reach {
@@ -356,7 +389,7 @@ pub fn run(
     let look = logo_look.as_ref().unwrap_or(look);
     let mut last_click: Option<(u16, u16, Instant)> = None;
     let mut last_tick = Instant::now();
-    let result = (|| -> io::Result<Exit> {
+    let result = (|| -> io::Result<(Exit, Option<Attach>)> {
         loop {
             // An answer whose fresh read came back still blocked on the same message
             // goes out now; a refusal has already said why.
@@ -423,7 +456,7 @@ pub fn run(
             };
             match outcome {
                 Outcome::Continue => {}
-                Outcome::Quit => return Ok(Exit::default()),
+                Outcome::Quit => return Ok((Exit::default(), None)),
                 Outcome::Run(req) => {
                     if matches!(req, Request::Edit { .. }) && !opts.fake {
                         // The editor gets the terminal as it was before tde.
@@ -442,17 +475,19 @@ pub fn run(
                     }
                     if done.close && done.result.is_ok() {
                         portal.record_visits(&req, unix_now());
-                        return Ok(Exit {
-                            accepted: done.accepted,
-                        });
+                        return Ok((
+                            Exit {
+                                accepted: done.accepted,
+                            },
+                            done.attach,
+                        ));
                     }
                     portal.finish(&req, done.result);
                 }
             }
         }
     })();
-    restore.finish()?;
-    result
+    close_then_attach(restore, result, attacher)
 }
 
 /// How long the loop may wait for an event before it should draw again: 60 ms while
@@ -881,6 +916,8 @@ pub struct NavDriver {
     pending: Option<crate::card::Recheck<crate::nav::NavRequest>>,
     /// How long that read may take.
     recheck: Duration,
+    /// A jump with no client to move: the nav closes and the terminal attaches.
+    attach: Option<Attach>,
 }
 
 impl std::fmt::Debug for NavDriver {
@@ -933,6 +970,7 @@ impl NavDriver {
             problem: None,
             pending: None,
             recheck: crate::card::RECHECK,
+            attach: None,
         }
     }
 
@@ -949,6 +987,12 @@ impl NavDriver {
     pub fn with_clock(mut self, clock: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
         self.clock = std::sync::Arc::new(clock);
         self
+    }
+
+    /// The attach a jump answered outside the multiplexer: the nav then closes, and
+    /// the terminal is attached once it is given back.
+    pub const fn take_attach(&mut self) -> Option<Attach> {
+        self.attach.take()
     }
 
     /// The nav.
@@ -1115,7 +1159,7 @@ impl NavDriver {
         };
         let result = match verdict.refusal(&who) {
             Some(why) => Err(why),
-            None => Self::deliver(&req, mux),
+            None => self.deliver(&req, mux),
         };
         if result.is_ok() {
             self.nav.sent(&guard.agent);
@@ -1128,10 +1172,18 @@ impl NavDriver {
         self.nav.finish(&req, result);
     }
 
-    fn deliver(req: &crate::nav::NavRequest, mux: &mut dyn MuxActions) -> Result<(), String> {
+    fn deliver(
+        &mut self,
+        req: &crate::nav::NavRequest,
+        mux: &mut dyn MuxActions,
+    ) -> Result<(), String> {
         use crate::nav::NavRequest;
         match req {
-            NavRequest::Jump(t) => mux.switch(t).map_err(|e| format!("jump {}: {e}", t.name)),
+            NavRequest::Jump(t) => {
+                let s = mux.switch(t).map_err(|e| format!("jump {}: {e}", t.name))?;
+                self.attach = attach_of(s);
+                Ok(())
+            }
             NavRequest::Send {
                 target,
                 text,
@@ -1178,7 +1230,7 @@ impl NavDriver {
             self.nav.set_status(Some(format!("checking {what}…")));
             return;
         }
-        let result = Self::deliver(req, mux);
+        let result = self.deliver(req, mux);
         if self.fake
             && result.is_ok()
             && let NavRequest::Jump(t) = req
@@ -1206,7 +1258,9 @@ impl<W: io::Write> Restore<W> {
     /// Restore now, reporting a failure, rather than on drop.
     fn finish(mut self) -> io::Result<()> {
         self.done = true;
-        let _ = execute!(self.out, DisableBracketedPaste);
+        // The cursor too: ratatui shows it again only when its `Terminal` drops,
+        // which an exec of an attach never lets happen.
+        let _ = execute!(self.out, DisableBracketedPaste, Show);
         if self.stop {
             stop(self.mouse)?;
         }
@@ -1219,7 +1273,7 @@ impl<W: io::Write> Drop for Restore<W> {
         if self.done {
             return;
         }
-        let _ = execute!(self.out, DisableBracketedPaste);
+        let _ = execute!(self.out, DisableBracketedPaste, Show);
         if self.stop {
             let _ = stop(self.mouse);
         }
@@ -1232,6 +1286,7 @@ pub fn run_nav(
     look: &Look,
     mux: &mut dyn MuxActions,
     opts: Options,
+    attacher: &mut dyn Attacher,
 ) -> io::Result<()> {
     use crate::nav::NavOutcome;
     let restore = Restore {
@@ -1253,10 +1308,13 @@ pub fn run_nav(
     let logo_look = active.look.take();
     let look = logo_look.as_ref().unwrap_or(look);
     let mut last_click: Option<(u16, u16, Instant)> = None;
-    let result = (|| -> io::Result<()> {
+    let result = (|| -> io::Result<((), Option<Attach>)> {
         loop {
             driver.pump();
             driver.settle(mux);
+            if let Some(a) = driver.take_attach() {
+                return Ok(((), Some(a)));
+            }
             terminal.draw(|f| {
                 let area = f.area();
                 if let Some((x, y)) =
@@ -1302,13 +1360,17 @@ pub fn run_nav(
             };
             match outcome {
                 NavOutcome::Continue => {}
-                NavOutcome::Quit => return Ok(()),
-                NavOutcome::Run(req) => driver.run(&req, mux),
+                NavOutcome::Quit => return Ok(((), None)),
+                NavOutcome::Run(req) => {
+                    driver.run(&req, mux);
+                    if let Some(a) = driver.take_attach() {
+                        return Ok(((), Some(a)));
+                    }
+                }
             }
         }
     })();
-    restore.finish()?;
-    result
+    close_then_attach(restore, result, attacher)
 }
 
 /// Makes the work-item source for a snapshot's graph.
@@ -1342,6 +1404,9 @@ pub struct DashDriver {
     pending: Option<crate::card::Recheck<crate::dash::DashSend>>,
     /// How long that read may take.
     recheck: Duration,
+    /// An open with no client to move: the dashboard closes and the terminal
+    /// attaches.
+    attach: Option<Attach>,
 }
 
 impl std::fmt::Debug for DashDriver {
@@ -1370,7 +1435,14 @@ impl DashDriver {
             screens: Screens::new(screens),
             pending: None,
             recheck: crate::card::RECHECK,
+            attach: None,
         }
+    }
+
+    /// The attach an open answered outside the multiplexer, once [`DashDriver::run`]
+    /// has said to close.
+    pub const fn take_attach(&mut self) -> Option<Attach> {
+        self.attach.take()
     }
 
     /// Give up on a fresh read after `deadline` instead of [`crate::card::RECHECK`],
@@ -1449,7 +1521,12 @@ impl DashDriver {
             DashOutcome::Quit => return true,
             DashOutcome::Open(t) => {
                 let r = mux.switch(&t).map_err(|e| format!("open {}: {e}", t.name));
-                self.dash.opened(&t, r);
+                if let Ok(Switched::Attach(a)) = r {
+                    // Outside the multiplexer: close, then attach the terminal.
+                    self.attach = Some(a);
+                    return true;
+                }
+                self.dash.opened(&t, r.map(drop));
             }
             DashOutcome::Send(send) => {
                 if self.pending.is_some() {
@@ -1511,6 +1588,7 @@ pub fn run_dash(
     look: &Look,
     mux: &mut dyn MuxActions,
     mouse: bool,
+    attacher: &mut dyn Attacher,
 ) -> io::Result<()> {
     let restore = Restore {
         out: io::stdout(),
@@ -1526,7 +1604,7 @@ pub fn run_dash(
     let mut terminal = start(mouse)?;
     // A paste arrives as one event, never as keys: a pasted digit must not answer.
     execute!(io::stdout(), EnableBracketedPaste)?;
-    let result = (|| -> io::Result<()> {
+    let result = (|| -> io::Result<((), Option<Attach>)> {
         loop {
             driver.pump();
             driver.settle(mux);
@@ -1553,12 +1631,11 @@ pub fn run_dash(
                 _ => crate::dash::DashOutcome::Continue,
             };
             if driver.run(outcome, mux) {
-                return Ok(());
+                return Ok(((), driver.take_attach()));
             }
         }
     })();
-    restore.finish()?;
-    result
+    close_then_attach(restore, result, attacher)
 }
 
 /// Run `tde cmd`'s line in this terminal until it closes: `Esc`, `⏎` on an empty
@@ -1717,7 +1794,7 @@ mod tests {
             };
             // A panic or an early `?` unwinds through here.
         }
-        assert_eq!(String::from_utf8_lossy(&out), "\u{1b}[?2004l");
+        assert_eq!(String::from_utf8_lossy(&out), "\u{1b}[?2004l\u{1b}[?25h");
         // A panic unwinds through it too.
         let mut out: Vec<u8> = Vec::new();
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1730,7 +1807,7 @@ mod tests {
             panic!("a bug in a surface");
         }));
         assert!(caught.is_err());
-        assert_eq!(String::from_utf8_lossy(&out), "\u{1b}[?2004l");
+        assert_eq!(String::from_utf8_lossy(&out), "\u{1b}[?2004l\u{1b}[?25h");
         // And a normal finish writes it once.
         let mut out: Vec<u8> = Vec::new();
         Restore {
@@ -1741,7 +1818,7 @@ mod tests {
         }
         .finish()
         .expect("finish");
-        assert_eq!(String::from_utf8_lossy(&out), "\u{1b}[?2004l");
+        assert_eq!(String::from_utf8_lossy(&out), "\u{1b}[?2004l\u{1b}[?25h");
     }
 
     #[test]
@@ -1930,6 +2007,152 @@ mod tests {
         let d = carry_out(&Request::OpenProject(project), &mut mux, opts, None);
         assert!(d.close && d.result.is_ok());
         assert_eq!(mux.calls, vec!["switch api"]);
+    }
+
+    fn tmux_attach() -> Attach {
+        Attach::new(["tmux", "-L", "tde-test", "attach-session", "-t", "={}"])
+    }
+
+    fn row(name: &str) -> Target {
+        Target {
+            id: ItemId::new(format!("session:host-a:tmux/{name}")),
+            name: name.to_owned(),
+            path: Some("/path/to/api".to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_switch_outside_the_multiplexer_closes_with_its_attach() {
+        let mut mux = RecordingMux::sample().outside(tmux_attach());
+        let opts = Options::default();
+        let attach = |name: &str| {
+            Some(Attach::new([
+                "tmux",
+                "-L",
+                "tde-test",
+                "attach-session",
+                "-t",
+                &format!("={name}"),
+            ]))
+        };
+        for req in [
+            Request::Switch(row("api")),
+            Request::OpenProject(row("api")),
+        ] {
+            let d = carry_out(&req, &mut mux, opts, None);
+            assert!(d.close && d.result.is_ok(), "{:?}", d.result);
+            assert_eq!(d.attach, attach("api"));
+        }
+        let new = Request::New {
+            target: row("api"),
+            name: "web".to_owned(),
+        };
+        let d = carry_out(&new, &mut mux, opts, None);
+        assert!(d.close);
+        assert_eq!(d.attach, attach("web"));
+        // Inside a client nothing is left to do once it has switched.
+        let d = carry_out(
+            &Request::Switch(row("api")),
+            &mut RecordingMux::sample(),
+            opts,
+            None,
+        );
+        assert!(d.close && d.attach.is_none());
+    }
+
+    /// Shared output, so the attacher can see what was written before it ran.
+    #[derive(Clone, Default)]
+    struct Shared(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+    impl io::Write for Shared {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Records each attach with what the terminal had been sent by then.
+    struct Seen(Shared, Vec<(Vec<String>, String)>);
+
+    impl Attacher for Seen {
+        fn attach(&mut self, a: &Attach) -> io::Error {
+            let written = String::from_utf8_lossy(&self.0.0.borrow()).into_owned();
+            self.1.push((a.argv.clone(), written));
+            io::Error::other("recorded, not run")
+        }
+    }
+
+    #[test]
+    fn the_terminal_is_given_back_before_the_attach_runs() {
+        let out = Shared::default();
+        let restore = |out: &Shared| Restore {
+            out: out.clone(),
+            mouse: false,
+            stop: false,
+            done: false,
+        };
+        let mut seen = Seen(out.clone(), Vec::new());
+        let a = Attach::new(["tmux", "attach-session", "-t", "=api"]);
+        let r = close_then_attach(restore(&out), Ok(((), Some(a))), &mut seen);
+        assert!(r.is_err(), "returns only when the attach did not take over");
+        assert_eq!(
+            seen.1,
+            [(
+                vec![
+                    "tmux".to_owned(),
+                    "attach-session".to_owned(),
+                    "-t".to_owned(),
+                    "=api".to_owned()
+                ],
+                // Bracketed paste was turned off and the cursor shown before
+                // the attach ran.
+                "\u{1b}[?2004l\u{1b}[?25h".to_owned()
+            )]
+        );
+        // With no attach, the surface just closes.
+        let out = Shared::default();
+        let mut seen = Seen(out.clone(), Vec::new());
+        close_then_attach(restore(&out), Ok((7, None)), &mut seen).expect("closed");
+        assert!(seen.1.is_empty());
+        // A surface that failed never attaches.
+        let out = Shared::default();
+        let mut seen = Seen(out.clone(), Vec::new());
+        let failed: io::Result<((), Option<Attach>)> = Err(io::Error::other("a bug"));
+        assert!(close_then_attach(restore(&out), failed, &mut seen).is_err());
+        assert!(seen.1.is_empty());
+    }
+
+    #[test]
+    fn a_nav_jump_outside_the_multiplexer_hands_back_its_attach() {
+        use crate::nav::{Nav, NavRequest};
+        struct Empty;
+        impl crate::nav::NavSource for Empty {
+            fn snapshot(&self) -> Result<crate::nav::NavData, String> {
+                Ok(crate::nav::NavData::default())
+            }
+            fn now(&self) -> i64 {
+                0
+            }
+        }
+        let nav = Nav::new(tde_core::Lenses::default(), "host-project", 0);
+        let mut d = NavDriver::new(
+            nav,
+            std::sync::Arc::new(Empty),
+            crate::preview::PreviewState::default,
+            false,
+        );
+        let mut mux = RecordingMux::sample().outside(tmux_attach());
+        d.run(&NavRequest::Jump(row("api")), &mut mux);
+        assert_eq!(mux.calls, ["switch api"]);
+        let a = d.take_attach().expect("an attach");
+        assert_eq!(a.argv.last().map(String::as_str), Some("=api"));
+        assert_eq!(d.take_attach(), None, "taken once");
+        // Inside a client a jump leaves nothing to attach.
+        d.run(&NavRequest::Jump(row("api")), &mut RecordingMux::sample());
+        assert_eq!(d.take_attach(), None);
     }
 
     /// A source whose reads hang until the test lets them go: a wedged host.
@@ -2122,7 +2345,7 @@ mod tests {
             panic!("a key handler panicked");
         }));
         assert!(r.is_err());
-        assert_eq!(*out.lock().expect("lock"), b"\x1b[?2004l");
+        assert_eq!(*out.lock().expect("lock"), b"\x1b[?2004l\x1b[?25h");
     }
 
     /// A source whose agent is blocked on `now`, or not blocked at all.
@@ -2240,6 +2463,24 @@ mod tests {
         );
         dash.key(crate::keys::Key::Tab);
         DashDriver::new(dash, feed, crate::preview::PreviewState::default)
+    }
+
+    #[test]
+    fn a_dashboard_open_outside_the_multiplexer_closes_with_its_attach() {
+        let mut d = dash_driver(None);
+        let mut mux = RecordingMux::sample().outside(tmux_attach());
+        let close = d.run(crate::dash::DashOutcome::Open(row("api")), &mut mux);
+        assert!(close, "the dashboard closes to attach");
+        let a = d.take_attach().expect("an attach");
+        assert_eq!(a.argv.last().map(String::as_str), Some("=api"));
+        // Inside a client it stays open.
+        let mut d = dash_driver(None);
+        let close = d.run(
+            crate::dash::DashOutcome::Open(row("api")),
+            &mut RecordingMux::sample(),
+        );
+        assert!(!close);
+        assert_eq!(d.take_attach(), None);
     }
 
     /// Take in a dashboard choice's fresh read.

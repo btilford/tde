@@ -107,6 +107,36 @@ The portal's History verbs (`:hide`, `:pin`, `:tag`, `:export`, `:filter`, `:gro
 `:sort`), `:edit` and `:q` act on the portal itself, so the CLI verb they map to is
 `tde portal`.
 
+## Switching inside or outside the multiplexer
+
+A switch works from inside the multiplexer or from a plain terminal outside it. That
+holds for every surface that switches: `⏎` in the portal, a jump in the nav, opening
+an entry on the dashboard, `:switch` and `tde switch`, `tde jump`, `tde conversation
+resume` and `tde new`.
+
+- **Inside** a tmux or zellij client, the client moves to the target, as it always
+  has (tmux `switch-client`, with `-c` when a key bind's `run-shell` names the client).
+- **Outside** one (no `$TMUX`, no `$ZELLIJ`), there is no client to move, so the
+  terminal attaches instead. A TUI closes first and gives the terminal back, then tde
+  replaces itself with the attach, so nothing of tde stays underneath:
+
+  | Multiplexer | Target | What runs |
+  | --- | --- | --- |
+  | tmux | session | `tmux attach-session -t <session>`, by its `$N` id or as `=<name>` |
+  | tmux | window, pane | `select-window` (and `select-pane`) first, then `tmux attach-session -t <session>` |
+  | zellij | session, tab, pane | `zellij attach <session>`: zellij cannot pick a tab or pane before a client is attached, so tde says so |
+
+  A tmux target on a server of its own (`-L <name>`) is attached on that server.
+- **Rex** switches its app (`session.select`), from inside a Rex block or outside it.
+  Rex has no terminal client to attach, so with no Rex app connected to the server
+  the switch fails, says to open the app, and gives the command to run then.
+
+From a script, with no terminal to attach (standard input or output is not a tty),
+`tde switch`, `tde cmd ':switch …'`, `tde jump` and `tde conversation resume` never
+attach and never wait: they print the attach command alone on standard output, say
+why on standard error, and exit non-zero. `tde new` from a script still only starts
+the session, detached, as before.
+
 ## Targets
 
 | Target | Names |

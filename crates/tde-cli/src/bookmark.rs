@@ -139,7 +139,8 @@ fn switch(marks: &Marks, items: &[Item], c: char, mux: &mut dyn MuxActions) -> R
         name: row.name.clone(),
         path: row.path.clone(),
     };
-    mux.switch(&target)
+    let switched = mux
+        .switch(&target)
         .with_context(|| format!("switch to {}", target.name))?;
-    Ok(ExitCode::SUCCESS)
+    crate::attach::finish(switched)
 }

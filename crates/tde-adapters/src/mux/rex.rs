@@ -15,7 +15,7 @@
 //! block key so a switch can select the session first, then focus inside it.
 
 use serde_json::Value;
-use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
+use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile, Switched};
 
 use super::{
     Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Screen, Warnings, check_name, json_list,
@@ -203,9 +203,27 @@ impl<R: Runner> Rex<R> {
         })
     }
 
+    /// Select `session` in the Rex app. `session.select` is an app client's action:
+    /// with no app connected to the server Rex refuses it (`no app client is
+    /// connected`), and Rex has no terminal client to attach instead, so the error
+    /// says to open the app and gives the command to run then.
     fn select(&self, session: &str) -> Result<(), AdapterError> {
-        self.rex(&["do", "session.select", &format!("session={session}")])
-            .map(drop)
+        let arg = format!("session={session}");
+        match self.rex(&["do", "session.select", &arg]) {
+            Err(AdapterError::Failed { stderr, .. }) if stderr.contains("no app client") => {
+                let mut argv = vec!["rex".to_owned()];
+                if let Some(s) = &self.server {
+                    argv.extend(["-S".to_owned(), s.clone()]);
+                }
+                argv.extend(["do".to_owned(), "session.select".to_owned(), arg]);
+                Err(AdapterError::NoClient {
+                    adapter: MuxKind::Rex.name().to_owned(),
+                    why: "no Rex app is connected".to_owned(),
+                    command: tde_core::shell_line(&argv),
+                })
+            }
+            other => other.map(drop),
+        }
     }
 }
 
@@ -299,9 +317,9 @@ impl<R: Runner + Sync> Mux for Rex<R> {
         Some(self.ids.id(EntityKind::Pane, &format!("{session}/{block}")))
     }
 
-    fn switch(&self, target: &ItemId) -> Result<(), AdapterError> {
+    fn switch(&self, target: &ItemId) -> Result<Switched, AdapterError> {
         match self.ids.parse(target)? {
-            (EntityKind::Session, session) => self.select(session),
+            (EntityKind::Session, session) => self.select(session)?,
             (kind, key) => {
                 let (session, inner) = key
                     .split_once('/')
@@ -312,9 +330,11 @@ impl<R: Runner + Sync> Mux for Rex<R> {
                 } else {
                     "block"
                 };
-                self.rex(&[noun, "focus", inner]).map(drop)
+                self.rex(&[noun, "focus", inner])?;
             }
         }
+        // Rex moves its app, whether or not tde runs inside it.
+        Ok(Switched::Done)
     }
 
     fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError> {
@@ -758,9 +778,12 @@ mod tests {
         assert_eq!(remote.current().expect("current"), None);
         let items = remote.snapshot().expect("snapshot");
         assert!(items.iter().all(|i| i.host.as_str() == "host-b"));
-        remote
-            .switch(&ItemId::new(format!("session:host-b:rex/{S1}")))
-            .expect("switch");
+        assert_eq!(
+            remote
+                .switch(&ItemId::new(format!("session:host-b:rex/{S1}")))
+                .expect("switch"),
+            Switched::Done
+        );
     }
 
     #[test]
@@ -773,14 +796,55 @@ mod tests {
             .with("rex block focus block:01a2-0121", CommandOutput::ok(""))
             .with("rex window focus window:01a2-0012", CommandOutput::ok(""));
         let x = rex(r, Env::default());
-        x.switch(&ItemId::new(format!(
-            "pane:host-a:rex/{S1}/block:01a2-0121"
-        )))
-        .expect("block");
-        x.switch(&ItemId::new(format!(
-            "window:host-a:rex/{S1}/window:01a2-0012"
-        )))
-        .expect("window");
+        assert_eq!(
+            x.switch(&ItemId::new(format!(
+                "pane:host-a:rex/{S1}/block:01a2-0121"
+            )))
+            .expect("block"),
+            Switched::Done
+        );
+        assert_eq!(
+            x.switch(&ItemId::new(format!(
+                "window:host-a:rex/{S1}/window:01a2-0012"
+            )))
+            .expect("window"),
+            Switched::Done
+        );
+    }
+
+    #[test]
+    fn switching_with_no_rex_app_says_to_open_it_and_what_to_run() {
+        // What `rex do session.select` prints on a server no app is connected to.
+        let none = || {
+            CommandOutput::failed(
+                3,
+                "Error: client target default not found: no app client is connected",
+            )
+        };
+        let r = FixtureRunner::new()
+            .with(&format!("rex do session.select session={S1}"), none())
+            .with(
+                &format!("rex -S my-host do session.select session={S1}"),
+                none(),
+            );
+        let id = ItemId::new(format!("session:host-a:rex/{S1}"));
+        let err = rex(r.clone(), Env::default())
+            .switch(&id)
+            .expect_err("no app");
+        let AdapterError::NoClient { command, .. } = &err else {
+            panic!("{err}");
+        };
+        assert_eq!(command, &format!("rex do session.select session={S1}"));
+        assert!(err.to_string().contains("no Rex app"), "{err}");
+        let err = rex(r, Env::default())
+            .on_server("my-host")
+            .switch(&id)
+            .expect_err("no app");
+        assert!(
+            err.to_string()
+                .ends_with(&format!("rex -S my-host do session.select session={S1}")),
+            "{err}"
+        );
     }
 
     #[test]

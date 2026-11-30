@@ -22,6 +22,7 @@ use tde_adapters::{LocalHost, SystemRunner};
 use tde_core::{
     Config, EntityKind, Graph, HostId, MuxActions, NoWork, Profile, ProfileFilter, WorkItemSource,
 };
+use tde_tui::attach::ProcessAttacher;
 use tde_tui::nav::{NavData, NavSource, find_lens};
 use tde_tui::preview::PreviewState;
 use tde_tui::{Dash, DashDriver, DashFeed, DashTab, Look, NoMux, RecordingMux};
@@ -145,7 +146,7 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
         let screens = || PreviewState::with(PreviewSource::Sample);
         let driver = DashDriver::new(dash, feed, screens);
         let mut mux = RecordingMux::sample();
-        tde_tui::run_dash(driver, &look, &mut mux, mouse).context("dash")?;
+        tde_tui::run_dash(driver, &look, &mut mux, mouse, &mut ProcessAttacher).context("dash")?;
         return Ok(ExitCode::SUCCESS);
     }
     let host = LocalHost::new(SystemRunner, Profile::Personal)
@@ -187,7 +188,7 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
         None => &mut no_mux,
     };
     let driver = DashDriver::new(dash, feed, screens);
-    tde_tui::run_dash(driver, &look, mux, mouse).context("dash")?;
+    tde_tui::run_dash(driver, &look, mux, mouse, &mut ProcessAttacher).context("dash")?;
     Ok(ExitCode::SUCCESS)
 }
 

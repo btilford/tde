@@ -120,6 +120,18 @@ pub enum AdapterError {
         /// The id of the session that is gone.
         id: ItemId,
     },
+    /// The multiplexer needs a client to do this and none is connected, and it has
+    /// no way to attach one from a terminal: Rex switches its app, and with no app
+    /// open there is nothing to switch. `command` does it once one is.
+    #[error("{adapter}: {why}; open it, then run: {command}")]
+    NoClient {
+        /// The adapter.
+        adapter: String,
+        /// What is missing, for example `no Rex app is connected`.
+        why: String,
+        /// The command line that does the action then.
+        command: String,
+    },
     /// The adapter does not do this yet.
     #[error("{adapter}: {operation} is not implemented")]
     Unsupported {

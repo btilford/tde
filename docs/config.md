@@ -408,6 +408,10 @@ directories. See [projects](projects.md).
 
 ## Portal views and placement
 
+`⏎` in the portal, and a jump in the nav, switch the multiplexer client, or, from a
+plain terminal outside the multiplexer, close and attach the terminal there: see
+[switching inside or outside the multiplexer](command-line.md#switching-inside-or-outside-the-multiplexer).
+
 `tde portal` opens a **view**: a named preset of the mode to open in, the layout, where
 the cursor starts and whether the bookmarks pane shows. Six are built in:
 

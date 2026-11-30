@@ -3,6 +3,7 @@
 //! The subcommand tree is fixed here so later stories fill commands in rather than
 //! reshaping the CLI. Commands that have no story yet say so and exit non-zero.
 
+mod attach;
 mod bookmark;
 mod cmd;
 mod config_init;
@@ -46,6 +47,7 @@ use tde_core::{
     ProfileFilter, State, Target, Theme, ViewLayout, ViewMode, ViewStart,
 };
 use tde_proto::Snapshot;
+use tde_tui::attach::ProcessAttacher;
 use tde_tui::bindfiles::MuxBinds;
 use tde_tui::keys::{Context as KeyContext, parse_keys};
 use tde_tui::{
@@ -886,14 +888,29 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         mouse: config.mouse.on(),
         fake: args.fake,
     };
-    let exit = tde_tui::run(portal, &look, mux, opts).context("portal")?;
-    for p in problems.iter().flat_map(project::Problems::take) {
-        eprintln!("tde: {p}");
-    }
+    let say_problems = || {
+        for p in problems.iter().flat_map(project::Problems::take) {
+            eprintln!("tde: {p}");
+        }
+    };
+    // An attach replaces this process: the problems are said before it runs.
+    let mut attacher = SayFirst(say_problems, ProcessAttacher);
+    let exit = tde_tui::run(portal, &look, mux, opts, &mut attacher).context("portal")?;
+    (attacher.0)();
     if let Some(targets) = exit.accepted {
         emit(&render_selection(&targets, args.json)?)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// An [`Attacher`](tde_tui::attach::Attacher) that runs `.0` before it attaches.
+struct SayFirst<F: FnMut(), A>(F, A);
+
+impl<F: FnMut(), A: tde_tui::attach::Attacher> tde_tui::attach::Attacher for SayFirst<F, A> {
+    fn attach(&mut self, attach: &tde_core::Attach) -> std::io::Error {
+        (self.0)();
+        self.1.attach(attach)
+    }
 }
 
 /// `--multi` output: JSON objects with `--json`, else one id per line.

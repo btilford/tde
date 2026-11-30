@@ -51,7 +51,7 @@ pub mod tz;
 pub mod work;
 pub mod worktree;
 
-pub use actions::{MuxActions, MuxError, MuxKey, Target};
+pub use actions::{Attach, MuxActions, MuxError, MuxKey, Switched, Target, shell_line};
 pub use agents::{AgentConfig, AgentsConfig};
 pub use bookmarks::{Assigned, BookmarkDef, Mark, MarkError, Marks, StateMark};
 pub use config::{Config, ConfigError, UiConfig};

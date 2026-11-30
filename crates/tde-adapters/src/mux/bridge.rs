@@ -15,7 +15,8 @@
 use std::collections::{HashMap, HashSet};
 
 use tde_core::{
-    Detail, EntityKind, Item, ItemId, LinkKind, MuxActions, MuxError, MuxKey, MuxKind, Target,
+    Detail, EntityKind, Item, ItemId, LinkKind, MuxActions, MuxError, MuxKey, MuxKind, Switched,
+    Target,
 };
 
 use super::tmux::tmux_name;
@@ -255,7 +256,7 @@ impl MuxBridge {
     /// ([`resume_session_name`])
     /// running the command, or is switched to that session when it already
     /// exists, so resuming twice never starts a second copy.
-    fn resume(&mut self, name: &str, r: Resume) -> Result<(), MuxError> {
+    fn resume(&mut self, name: &str, r: Resume) -> Result<Switched, MuxError> {
         if let Some(pane) = r.pane.as_ref().filter(|p| self.own.contains(*p)) {
             return self.mux.switch(pane).map_err(error);
         }
@@ -365,7 +366,7 @@ impl MuxBridge {
 
     /// Create a session `name` in `cwd`, remember it, type its startup command into
     /// it and switch to it.
-    fn create_and_switch(&mut self, name: &str, cwd: &str) -> Result<(), MuxError> {
+    fn create_and_switch(&mut self, name: &str, cwd: &str) -> Result<Switched, MuxError> {
         let id = self
             .mux
             .create(&NewSession {
@@ -392,7 +393,7 @@ impl MuxBridge {
 }
 
 impl MuxActions for MuxBridge {
-    fn switch(&mut self, target: &Target) -> Result<(), MuxError> {
+    fn switch(&mut self, target: &Target) -> Result<Switched, MuxError> {
         let id = self.resolve(target)?;
         if let Some(r) = self.resumes.get(&id).cloned() {
             return self.resume(&target.name, r);
@@ -427,7 +428,7 @@ impl MuxActions for MuxBridge {
         self.create_and_switch(&target.name.clone(), &path)
     }
 
-    fn new_session(&mut self, target: &Target, name: &str) -> Result<(), MuxError> {
+    fn new_session(&mut self, target: &Target, name: &str) -> Result<Switched, MuxError> {
         let cwd = target.path.clone().unwrap_or_else(|| self.cwd.clone());
         self.create_and_switch(name, &cwd)
     }
@@ -586,19 +587,7 @@ pub fn resume_session_name(program: &str, id: &str) -> String {
 /// multiplexer as separate arguments, because a user's shell (fish) does not read
 /// POSIX quoting the same way.
 pub fn shell_line(argv: &[String]) -> String {
-    argv.iter()
-        .map(|a| {
-            let plain = !a.is_empty()
-                && a.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_-./:=@%+,".contains(&b));
-            if plain {
-                a.clone()
-            } else {
-                format!("'{}'", a.replace('\'', r"'\''"))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    tde_core::shell_line(argv)
 }
 
 /// Whether `id` names an item of `kind`'s multiplexer (`<entity>:<host>:<mux>/...`).
@@ -621,6 +610,7 @@ fn error(e: AdapterError) -> MuxError {
     match e {
         AdapterError::Foreign { .. }
         | AdapterError::BadName { .. }
+        | AdapterError::NoClient { .. }
         | AdapterError::Unsupported { .. } => MuxError::Unsupported(e.to_string()),
         _ => MuxError::Failed(e.to_string()),
     }
@@ -628,7 +618,7 @@ fn error(e: AdapterError) -> MuxError {
 
 #[cfg(test)]
 mod tests {
-    use tde_core::{Detail, HostId, Profile};
+    use tde_core::{Attach, Detail, HostId, Profile};
 
     use super::*;
     use crate::mux::{Env, Tmux};
@@ -738,9 +728,15 @@ mod tests {
             .with(&key(&["switch-client", "-t", "=api"]), ok())
             .with(&key(&["switch-client", "-t", "%2"]), ok());
         let mut b = bridge(r, inside());
-        b.switch(&t("session:host-a:tmux/api", "api", None))
-            .expect("session");
-        b.switch(&t(AGENT, "api", None)).expect("agent");
+        assert_eq!(
+            b.switch(&t("session:host-a:tmux/api", "api", None))
+                .expect("session"),
+            Switched::Done
+        );
+        assert_eq!(
+            b.switch(&t(AGENT, "api", None)).expect("agent"),
+            Switched::Done
+        );
     }
 
     #[test]
@@ -762,25 +758,34 @@ mod tests {
             .with(&key(&["switch-client", "-t", "=web"]), ok());
         let mut b = bridge(r, inside());
         // `notes.daily` is the name tmux keeps as `notes_daily`.
-        b.switch(&t(
-            "project:example.com/team/notes",
-            "notes.daily",
-            Some("/path/to/notes"),
-        ))
-        .expect("existing session");
-        b.switch(&t(
-            "project:example.com/team/web",
-            "web",
-            Some("/path/to/web"),
-        ))
-        .expect("new session");
+        assert_eq!(
+            b.switch(&t(
+                "project:example.com/team/notes",
+                "notes.daily",
+                Some("/path/to/notes"),
+            ))
+            .expect("existing session"),
+            Switched::Done
+        );
+        assert_eq!(
+            b.switch(&t(
+                "project:example.com/team/web",
+                "web",
+                Some("/path/to/web"),
+            ))
+            .expect("new session"),
+            Switched::Done
+        );
         // The second time, the session made the first time.
-        b.switch(&t(
-            "project:example.com/team/web",
-            "web",
-            Some("/path/to/web"),
-        ))
-        .expect("its session");
+        assert_eq!(
+            b.switch(&t(
+                "project:example.com/team/web",
+                "web",
+                Some("/path/to/web"),
+            ))
+            .expect("its session"),
+            Switched::Done
+        );
         let err = b
             .switch(&t("conversation:host-a:claude/x", "lost", None))
             .expect_err("nowhere to start");
@@ -805,19 +810,26 @@ mod tests {
         let r = FixtureRunner::new()
             .with(&new("w1", "/path/to/api"), CommandOutput::ok("w1\n"))
             .with(&key(&["switch-client", "-t", "=w1"]), ok())
-            .with(&new("w2", "/path/to/here"), CommandOutput::ok("w2\n"));
+            .with(&new("w2", "/path/to/here"), CommandOutput::ok("w2\n"))
+            .with(&key(&["has-session", "-t", "=w2"]), ok());
         let mut b = bridge(r.clone(), inside());
-        b.new_session(
-            &t("session:host-a:tmux/api", "api", Some("/path/to/api")),
-            "w1",
-        )
-        .expect("new");
-        // Outside a tmux client the session is made but cannot be shown: say so.
+        assert_eq!(
+            b.new_session(
+                &t("session:host-a:tmux/api", "api", Some("/path/to/api")),
+                "w1",
+            )
+            .expect("new"),
+            Switched::Done
+        );
+        // Outside a tmux client the session is made, and the answer is how to
+        // attach the terminal to it.
         let mut outside = bridge(r, Env::default());
-        let err = outside
-            .new_session(&t("session:host-a:tmux/api", "api", None), "w2")
-            .expect_err("no client");
-        assert!(err.to_string().starts_with("created w2, but"), "{err}");
+        assert_eq!(
+            outside
+                .new_session(&t("session:host-a:tmux/api", "api", None), "w2")
+                .expect("new"),
+            Switched::Attach(Attach::new(["tmux", "attach-session", "-t", "=w2"]))
+        );
     }
 
     fn startups(list: &[(&str, &str, &str)]) -> Startups {
@@ -878,10 +890,10 @@ mod tests {
     fn a_created_session_gets_its_startup_command_and_an_existing_one_does_not() {
         let (mut b, log) = startup_bridge("web", "/path/to/web", &[WEB]);
         let web = t("project:example.com/team/web", "web", Some("/path/to/web"));
-        b.switch(&web).expect("created");
+        assert_eq!(b.switch(&web).expect("created"), Switched::Done);
         assert_eq!(typed(&log), 1, "typed once, on create");
-        b.switch(&web).expect("switched");
-        b.switch(&web).expect("switched again");
+        assert_eq!(b.switch(&web).expect("switched"), Switched::Done);
+        assert_eq!(b.switch(&web).expect("switched again"), Switched::Done);
         assert_eq!(typed(&log), 1, "switching to it runs nothing");
     }
 
@@ -892,23 +904,29 @@ mod tests {
             "/path/to/web",
             &[("other", "/path/to/other", "make")],
         );
-        b.switch(&t(
-            "project:example.com/team/web",
-            "web",
-            Some("/path/to/web"),
-        ))
-        .expect("created");
+        assert_eq!(
+            b.switch(&t(
+                "project:example.com/team/web",
+                "web",
+                Some("/path/to/web"),
+            ))
+            .expect("created"),
+            Switched::Done
+        );
         assert_eq!(typed(&log), 0);
     }
 
     #[test]
     fn another_name_in_the_same_directory_does_not_run_it() {
         let (mut b, log) = startup_bridge("scratch", "/path/to/web", &[WEB]);
-        b.new_session(
-            &t("project:example.com/team/web", "web", Some("/path/to/web")),
-            "scratch",
-        )
-        .expect("new");
+        assert_eq!(
+            b.new_session(
+                &t("project:example.com/team/web", "web", Some("/path/to/web")),
+                "scratch",
+            )
+            .expect("new"),
+            Switched::Done
+        );
         assert_eq!(typed(&log), 0);
     }
 
@@ -916,34 +934,43 @@ mod tests {
     fn the_same_name_in_another_directory_does_not_run_it() {
         // `n` on another project, typing `web`; or a scanned repo also called web.
         let (mut b, log) = startup_bridge("web", "/path/to/other", &[WEB]);
-        b.new_session(
-            &t(
-                "project:host-a:/path/to/other",
-                "other",
-                Some("/path/to/other"),
-            ),
-            "web",
-        )
-        .expect("new");
+        assert_eq!(
+            b.new_session(
+                &t(
+                    "project:host-a:/path/to/other",
+                    "other",
+                    Some("/path/to/other"),
+                ),
+                "web",
+            )
+            .expect("new"),
+            Switched::Done
+        );
         assert_eq!(typed(&log), 0, "nvim . would run in the wrong place");
         let (mut b, log) = startup_bridge("web", "/path/to/other", &[WEB]);
-        b.switch(&t(
-            "project:host-a:/path/to/other",
-            "web",
-            Some("/path/to/other"),
-        ))
-        .expect("created");
+        assert_eq!(
+            b.switch(&t(
+                "project:host-a:/path/to/other",
+                "web",
+                Some("/path/to/other"),
+            ))
+            .expect("created"),
+            Switched::Done
+        );
         assert_eq!(typed(&log), 0);
     }
 
     #[test]
     fn new_session_under_the_same_name_and_directory_types_it() {
         let (mut b, log) = startup_bridge("web", "/path/to/web", &[WEB]);
-        b.new_session(
-            &t("project:example.com/team/web", "web", Some("/path/to/web")),
-            "web",
-        )
-        .expect("new");
+        assert_eq!(
+            b.new_session(
+                &t("project:example.com/team/web", "web", Some("/path/to/web")),
+                "web",
+            )
+            .expect("new"),
+            Switched::Done
+        );
         assert_eq!(typed(&log), 1);
     }
 
@@ -996,8 +1023,11 @@ mod tests {
         b.rename(&t("session:host-a:tmux/api", "api", None), "site")
             .expect("rename");
         // A project named like the new name finds the renamed session.
-        b.switch(&t("project:example.com/team/site", "site", None))
-            .expect("renamed session");
+        assert_eq!(
+            b.switch(&t("project:example.com/team/site", "site", None))
+                .expect("renamed session"),
+            Switched::Done
+        );
         b.kill(&t("session:host-a:tmux/site", "site", None))
             .expect("kill");
     }
@@ -1138,12 +1168,15 @@ mod tests {
         let row = t("session:host-a:tmux/notes_daily", "notes_daily", None);
         b.rename(&row, "log").expect("first rename");
         // A new session takes the old name. The stale row must never reach it.
-        b.new_session(&t("host:host-a", "host-a", None), "notes_daily")
-            .expect("a new session with the old name");
+        assert_eq!(
+            b.new_session(&t("host:host-a", "host-a", None), "notes_daily")
+                .expect("a new session with the old name"),
+            Switched::Done
+        );
         // The same row, renamed again, typed into, switched to and killed.
         b.rename(&row, "journal").expect("second rename, same row");
         b.send(&row, "ls").expect("send");
-        b.switch(&row).expect("switch");
+        assert_eq!(b.switch(&row).expect("switch"), Switched::Done);
         b.kill(&row).expect("kill");
     }
 
@@ -1225,7 +1258,7 @@ mod tests {
         let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, inside());
         let mut b = MuxBridge::new(Box::new(tmux), &keyed_items(), "/");
         let row = t("session:host-a:tmux/api", "api", None);
-        b.switch(&row).expect("by id");
+        assert_eq!(b.switch(&row).expect("by id"), Switched::Done);
         b.kill(&row).expect("by id");
     }
 
@@ -1250,7 +1283,7 @@ mod tests {
             let err = r.expect_err("gone");
             assert!(err.to_string().contains("session gone"), "{err}");
         };
-        session_gone(b.switch(&row));
+        session_gone(b.switch(&row).map(drop));
         session_gone(b.send(&row, "hi"));
         session_gone(b.rename(&row, "x"));
         session_gone(b.kill(&row));
@@ -1288,7 +1321,7 @@ mod tests {
         b.rename(&row_x, "b").expect("X takes the free b");
         b.rename(&row_a, "c").expect("a to c");
         b.kill(&row_a).expect("kill A");
-        b.switch(&row_x).expect("X lives on");
+        assert_eq!(b.switch(&row_x).expect("X lives on"), Switched::Done);
         let calls = calls.lock().expect("lock");
         assert_eq!(
             calls.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -1330,7 +1363,7 @@ mod tests {
         b.rename(&row_x, "z").expect("X to z");
         b.kill(&row_a).expect("kill A");
         // Killing A leaves X, now `z`, usable through its row.
-        b.switch(&row_x).expect("switch X");
+        assert_eq!(b.switch(&row_x).expect("switch X"), Switched::Done);
         b.send(&row_x, "ls").expect("send X");
         let err = b.send(&row_a, "ls").expect_err("A is dead");
         assert!(matches!(err, MuxError::Unsupported(_)), "{err}");
@@ -1441,8 +1474,11 @@ mod tests {
             .answer(&key(&["kill-session", "-t", "$1"]), "");
         let tmux = Tmux::new(script, HostId::new("host-a"), Profile::Personal, inside());
         let mut b = MuxBridge::new(Box::new(tmux), &[keyed("api", "$1")], "/");
-        b.new_session(&t("host:host-a", "host-a", None), "web")
-            .expect("web");
+        assert_eq!(
+            b.new_session(&t("host:host-a", "host-a", None), "web")
+                .expect("web"),
+            Switched::Done
+        );
         let web = t("session:host-a:tmux/web", "web", None);
         b.rename(&web, "api").expect("web to api");
         b.kill(&web).expect("kill web");
@@ -1604,8 +1640,11 @@ mod tests {
         let mut b = bridge(r, inside());
         let row = t("session:host-a:tmux/notes_daily", "notes_daily", None);
         b.kill(&row).expect("kill");
-        b.new_session(&t("host:host-a", "host-a", None), "notes_daily")
-            .expect("a new session with the same name");
+        assert_eq!(
+            b.new_session(&t("host:host-a", "host-a", None), "notes_daily")
+                .expect("a new session with the same name"),
+            Switched::Done
+        );
         // Every action below would succeed against the new session: each must
         // be refused instead.
         let refused = |r: Result<(), MuxError>| {
@@ -1616,7 +1655,7 @@ mod tests {
             );
         };
         refused(b.kill(&row));
-        refused(b.switch(&row));
+        refused(b.switch(&row).map(drop));
         refused(b.send(&row, "ls"));
         refused(b.rename(&row, "other"));
     }
@@ -1718,22 +1757,31 @@ mod tests {
             .with_current(Some(ItemId::new("session:host-a:tmux/api")))
             .on_launch(move |l| seen.borrow_mut().push(l.clone()));
 
-        b.switch(&t(
-            "conversation:host-a:claude/u-1",
-            "saved",
-            Some("/path/to/my api"),
-        ))
-        .expect("resume claude");
+        assert_eq!(
+            b.switch(&t(
+                "conversation:host-a:claude/u-1",
+                "saved",
+                Some("/path/to/my api"),
+            ))
+            .expect("resume claude"),
+            Switched::Done
+        );
         // No directory (a Telegram session): $HOME.
-        b.switch(&t("conversation:host-a:hermes/tg-1", "saved", None))
-            .expect("resume hermes");
+        assert_eq!(
+            b.switch(&t("conversation:host-a:hermes/tg-1", "saved", None))
+                .expect("resume hermes"),
+            Switched::Done
+        );
         // Running now: switch to its pane, start nothing.
-        b.switch(&t(
-            "conversation:host-a:claude/live",
-            "saved",
-            Some("/path/to/api"),
-        ))
-        .expect("live");
+        assert_eq!(
+            b.switch(&t(
+                "conversation:host-a:claude/live",
+                "saved",
+                Some("/path/to/api"),
+            ))
+            .expect("live"),
+            Switched::Done
+        );
         let l = launched.borrow();
         assert_eq!(l.len(), 2);
         assert_eq!(l[1].program, "hermes");
@@ -1774,12 +1822,18 @@ mod tests {
             None,
         ));
         let mut b = MuxBridge::new(Box::new(mux), &all, "/path/to/here");
-        b.switch(&t("conversation:host-a:opencode/ses_1", "saved", None))
-            .expect("session fallback");
+        assert_eq!(
+            b.switch(&t("conversation:host-a:opencode/ses_1", "saved", None))
+                .expect("session fallback"),
+            Switched::Done
+        );
         // Resuming it again switches to that session: no second `new-session`,
         // which would fail on tmux and replace the agent's pane on zellij.
-        b.switch(&t("conversation:host-a:opencode/ses_1", "saved", None))
-            .expect("the same session");
+        assert_eq!(
+            b.switch(&t("conversation:host-a:opencode/ses_1", "saved", None))
+                .expect("the same session"),
+            Switched::Done
+        );
         // Also across portal runs: a later bridge finds the session by name.
         all.push(item(
             "session:host-a:tmux/opencode-ses_1",
@@ -1798,8 +1852,11 @@ mod tests {
             inside(),
         ));
         let mut b = MuxBridge::new(Box::new(mux), &all, "/path/to/here");
-        b.switch(&t("conversation:host-a:opencode/ses_1", "saved", None))
-            .expect("existing session, nothing created");
+        assert_eq!(
+            b.switch(&t("conversation:host-a:opencode/ses_1", "saved", None))
+                .expect("existing session, nothing created"),
+            Switched::Done
+        );
     }
 
     #[test]
@@ -1832,7 +1889,7 @@ mod tests {
         fn current(&self) -> Result<Option<ItemId>, AdapterError> {
             Ok(None)
         }
-        fn switch(&self, t: &ItemId) -> Result<(), AdapterError> {
+        fn switch(&self, t: &ItemId) -> Result<Switched, AdapterError> {
             self.0.switch(t)
         }
         fn create(&self, n: &NewSession) -> Result<ItemId, AdapterError> {
@@ -1947,12 +2004,15 @@ mod tests {
             "ses_2b8f0c1a9ffeQx2",
             "ses_2b8f0c1a9ffeQx1",
         ] {
-            b.switch(&t(
-                &format!("conversation:host-a:opencode/{id}"),
-                "saved",
-                None,
-            ))
-            .expect("resume");
+            assert_eq!(
+                b.switch(&t(
+                    &format!("conversation:host-a:opencode/{id}"),
+                    "saved",
+                    None,
+                ))
+                .expect("resume"),
+                Switched::Done
+            );
         }
         // Two conversations, two sessions; the first again, no third.
         let log = log.lock().map(|l| l.clone()).unwrap_or_default();
