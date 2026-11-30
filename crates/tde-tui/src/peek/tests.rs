@@ -146,13 +146,10 @@ fn the_header_leaves_out_every_choice_of_a_dialog() {
         "",
     ]
     .map(str::to_owned);
+    let mut blocked = head("site-deploy/claude", Answer::Screen);
+    blocked.state = Some(State::Blocked);
     let t = text(
-        &head_lines(
-            &head("site-deploy/claude", Answer::Screen),
-            IconSet::Unicode,
-            Some(&screen),
-            60,
-        ),
+        &head_lines(&blocked, IconSet::Unicode, Some(&screen), 60),
         60,
     );
     assert!(t[3].starts_with("│ Do you want to proceed?"), "{t:?}");
@@ -163,5 +160,34 @@ fn the_header_leaves_out_every_choice_of_a_dialog() {
         );
     }
     assert!(choice_row("10) Ten") && choice_row("› 2. Two") && choice_row("1. Yes"));
+    assert!(choice_row("1 yes   2 yes, and do not ask again   3 no"));
+    assert!(choice_row("  1 Yes  2 Always  3 No"));
+    assert!(
+        !choice_row("1 of 5 need you"),
+        "numbers that do not count up"
+    );
+    assert!(
+        !choice_row("12 files changed"),
+        "one number is no list of choices"
+    );
     assert!(!choice_row("2026. a year") && !choice_row("1.5 seconds") && !choice_row("v1. x"));
+}
+
+/// Only a blocked agent's header leaves numbered rows out: a shell's numbered list
+/// is what it said.
+#[test]
+fn a_pane_that_is_not_blocked_keeps_its_numbered_lines() {
+    let screen = ["Steps:", "1. foo", "2. bar", "1 yes  2 no"].map(str::to_owned);
+    let mut h = head("api/zsh", Answer::Screen);
+    h.state = None;
+    let t = text(&head_lines(&h, IconSet::Unicode, Some(&screen), 40), 40);
+    assert!(t[1].starts_with("│ 1. foo"), "{t:?}");
+    assert!(t[2].starts_with("│ 2. bar"), "{t:?}");
+    h.state = Some(State::Blocked);
+    let t = text(&head_lines(&h, IconSet::Unicode, Some(&screen), 40), 40);
+    assert!(t[1].starts_with("│ Steps:"), "{t:?}");
+    assert!(
+        !t.iter().any(|l| l.contains("foo") || l.contains("yes")),
+        "{t:?}"
+    );
 }

@@ -25,9 +25,10 @@ row has the bar (`▌`) in the first column and is drawn bold.
 
 ## The preview float
 
-`p` opens a preview beside the nav, and `p` or `esc` closes it. It never takes focus:
-the keys stay in the nav, and the float follows the cursor. While it is open the
-footer says `p close  o go  esc`, whatever the status line above it says.
+`p` opens a preview beside the nav, and `p` or `esc` closes it. It never takes
+focus: the keys stay in the nav, and the float follows the cursor. While it is open
+the footer says `p/esc close  o go`, and `? keys` where the nav is wide enough,
+whatever the status line above it says.
 
 ![The float open](screenshots/nav-float-open-120.png)
 
@@ -40,8 +41,9 @@ It has two parts:
    An agent with no conversation, and a pane that runs no agent, show the last lines
    of the pane instead, without the harness drawing around them (input boxes and
    rules, status lines, context gauges, hints, dialog option rows, the prompt you
-   typed), and every numbered choice of a dialog (`1. Yes`, `❯ 2. …`): those are
-   the card's.
+   typed). A blocked agent's header also leaves out its dialog's choices
+   (`1. Yes`, `❯ 2. …`, or `1 yes  2 no` on one row): those are the card's. Any
+   other pane keeps its numbered lines.
 2. **The live mirror**: the pane's screen, with its colors, read again every second
    while the float is open. A session's row mirrors its active pane.
 
@@ -102,9 +104,10 @@ bind-key -T tde-nav b run-shell -b "tde nav --back --client '#{client_name}'"
 
 With the default `prefix a n` nav toggle that is `prefix a b` (no bind when the
 toggle's own second key is `b`). On Rex, bind `tde nav --back` to a key in
-`keys.lua`. In `--fake`, which keeps no record, a go says nothing about back. The float is peek and go is
-the real pane: tde never moves or swaps a pane, and never nests an attach in a
-popup.
+`keys.lua`. In `--fake`, which keeps no record, a go says nothing about back.
+
+The float is peek and go is the real pane: tde never moves or swaps a pane, and
+never nests an attach in a popup.
 
 ### Where the float draws
 

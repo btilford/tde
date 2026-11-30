@@ -108,8 +108,14 @@ pub fn head_lines(head: &Head, g: IconSet, screen: Option<&[String]>, w: usize) 
         Answer::Screen => screen.map_or_else(
             || vec!["⋯".to_owned()],
             |s| {
-                // A dialog's choices are the card's, not what the pane said.
-                let said: Vec<String> = s.iter().filter(|l| !choice_row(l)).cloned().collect();
+                // A blocked agent's dialog choices are its card's, not what it
+                // said; any other pane keeps its numbered lines.
+                let blocked = head.state == Some(State::Blocked);
+                let said: Vec<String> = s
+                    .iter()
+                    .filter(|l| !(blocked && choice_row(l)))
+                    .cloned()
+                    .collect();
                 crate::nav::last_lines(&said, ANSWER_LINES)
                     .into_iter()
                     .map(|l| crate::nav::cut(l.trim(), room))
@@ -127,18 +133,52 @@ pub fn head_lines(head: &Head, g: IconSet, screen: Option<&[String]>, w: usize) 
     out
 }
 
-/// A dialog's numbered choice row, with or without its cursor glyph: `1. Yes`,
-/// `❯ 2. Yes, and don't ask again`, `3) No`. The header leaves every one out.
+/// A dialog's choice row, which a blocked agent's header leaves out: one numbered
+/// choice a row, with or without its cursor glyph (`1. Yes`,
+/// `❯ 2. Yes, and don't ask again`, `3) No`), or the choices on one row, a bare
+/// number before each (`1 yes   2 yes, and do not ask again   3 no`).
 pub fn choice_row(line: &str) -> bool {
     let t = line
         .trim_start()
         .trim_start_matches(['❯', '›', '>', '●', '│'])
         .trim_start();
     let digits = t.chars().take_while(char::is_ascii_digit).count();
-    (1..=2).contains(&digits)
+    let listed = (1..=2).contains(&digits)
         && t[digits..]
             .strip_prefix(['.', ')'])
-            .is_some_and(|rest| rest.starts_with(' '))
+            .is_some_and(|rest| rest.starts_with(' '));
+    listed || inline_choices(t)
+}
+
+/// Choices on one row: it starts with a bare number of one or two digits and a
+/// space, and holds two or more number-and-label pairs whose numbers count up by
+/// one (`1 yes  2 always  3 no`), so `1 of 5 need you` is not one.
+fn inline_choices(t: &str) -> bool {
+    let words: Vec<&str> = t.split_whitespace().collect();
+    let num = |w: &str| -> Option<u32> {
+        ((1..=2).contains(&w.len()) && w.chars().all(|c| c.is_ascii_digit()))
+            .then(|| w.parse().ok())
+            .flatten()
+    };
+    if words.first().and_then(|w| num(w)).is_none() {
+        return false;
+    }
+    let mut pairs = 0;
+    let mut next = None;
+    for (i, w) in words.iter().enumerate() {
+        let Some(n) = num(w) else { continue };
+        let labelled = words.get(i + 1).is_some_and(|l| num(l).is_none());
+        if !labelled {
+            continue;
+        }
+        match next {
+            Some(want) if n != want => return false,
+            _ => {}
+        }
+        pairs += 1;
+        next = Some(n + 1);
+    }
+    pairs >= 2
 }
 
 /// Tells the float which pane to show, once the cursor has rested on a row for

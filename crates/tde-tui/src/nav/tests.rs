@@ -2397,12 +2397,15 @@ fn with_the_float_open_the_footer_says_close_and_go() {
     let mut n = nav();
     n.set_peek_open(true);
     let f = mode_line(&n, 38).text(38);
-    assert!(f.ends_with("p close  o go  esc"), "{f}");
+    assert!(f.ends_with("p/esc close  o go"), "{f}");
     n.key(Key::Char(']'));
     n.key(Key::Char('a'));
     assert!(n.status().is_some_and(|s| s.contains("need you")));
     let f = mode_line(&n, 38).text(38);
-    assert!(f.ends_with("p close  o go  esc"), "{f}");
+    assert!(f.ends_with("p/esc close  o go"), "{f}");
+    // `? keys` too where there is room.
+    let f = mode_line(&n, 50).text(50);
+    assert!(f.ends_with("p/esc close  o go  ? keys"), "{f}");
     n.set_peek_open(false);
     assert!(!mode_line(&n, 38).text(38).contains("close"));
 }

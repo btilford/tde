@@ -104,10 +104,11 @@ pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
         (None, Some(_)) => vec!["esc close".into()],
         // The float open beside the nav: how to close it and go, kept while the
         // cursor moves and the status line above it says other things.
+        // `esc` closes it too, so it shares the label; `? keys` last, where it fits.
         (None, None) if nav.peek_open() && !nav.phone() => vec![
-            format!("{} close", k(NavAction::Peek)),
+            format!("{}/esc close", k(NavAction::Peek)),
             format!("{} go", k(NavAction::Go)),
-            "esc".into(),
+            format!("{} keys", k(NavAction::Help)),
         ],
         // `r reply` only where `r` would reply: never on a permission card.
         // The phone keeps jump, reply and peek before the lens key goes.
