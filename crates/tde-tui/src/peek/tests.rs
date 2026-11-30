@@ -252,6 +252,15 @@ fn a_long_answer_shows_its_first_line_and_its_outcome() {
     for w in [8, 20, 40, 77] {
         fits(&h, w);
     }
+    // The ending opens on a sentence, never the last word of one it leaves out.
+    let a = answer_lines(&h, 46);
+    assert!(a[1].starts_with("…Outcome:"), "{a:?}");
+    for w in 12..=120 {
+        let a = answer_lines(&h, w);
+        let first = a[1].trim_start_matches('…');
+        let word = first.split_whitespace().next().unwrap_or_default();
+        assert!(!word.ends_with(['.', '!', '?']), "{w}: {a:?}");
+    }
     // No tail (a store that kept it whole): the same shape from the head alone.
     let whole = format!("{head} {tail}").replace('…', "");
     let a = answer_lines(&said(&whole, None), 40);
@@ -394,6 +403,25 @@ fn a_blocked_question_with_a_newline_is_still_one_line() {
         t[1].starts_with("│ Allow ./scripts/deploy.sh --env staging"),
         "{t:?}"
     );
+}
+
+/// A bare blocked header skips a boxed dialog's frame and the status line under
+/// it, as the pane's own last lines do.
+#[test]
+fn a_bare_blocked_header_skips_the_harness_chrome() {
+    let mut h = head("site-deploy/claude", Answer::Asks(None));
+    h.state = Some(State::Blocked);
+    let screen = [
+        "│ Do you want to proceed? │",
+        "│ ❯ 1. Yes │",
+        "│   2. No │",
+        "╰────╯",
+        "-- INSERT -- ⏵⏵ auto mode on",
+    ]
+    .map(str::to_owned);
+    let t = text(&head_lines(&h, IconSet::Unicode, Some(&screen), 60), 60);
+    assert_eq!(t.len(), 3, "{t:?}");
+    assert!(t[1].contains("Do you want to proceed?"), "{t:?}");
 }
 
 /// With no question named, the header is the pane's last line that is not a

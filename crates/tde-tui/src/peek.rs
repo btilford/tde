@@ -131,17 +131,22 @@ pub fn head_lines(head: &Head, g: IconSet, screen: Option<&[String]>, w: usize) 
         Answer::Said(t) => said_lines(t, room),
         // One line whatever it holds: a newline in a message never makes two.
         Answer::Asks(Some(q)) => vec![crate::nav::cut(&one_line(q), room)],
-        Answer::Asks(None) => vec![screen.map_or_else(
-            || "⋯".to_owned(),
-            |s| {
-                s.iter()
-                    .rev()
-                    .filter(|l| !choice_row(l))
-                    .map(|l| one_line(l))
-                    .find(|l| !l.is_empty())
-                    .map_or_else(|| "⋯".to_owned(), |l| crate::nav::cut(&l, room))
-            },
-        )],
+        // No question named: the pane's last line that is neither a dialog choice
+        // nor the harness's chrome (box rules, status and mode lines).
+        Answer::Asks(None) => vec![
+            screen
+                .and_then(|s| {
+                    let said: Vec<String> = s.iter().filter(|l| !choice_row(l)).cloned().collect();
+                    crate::nav::last_lines(&said, 1).pop()
+                })
+                .map_or_else(
+                    || "⋯".to_owned(),
+                    |l| {
+                        let l = l.trim_matches(|c: char| c == '│' || c.is_whitespace());
+                        crate::nav::cut(&one_line(l), room)
+                    },
+                ),
+        ],
         Answer::Screen => screen.map_or_else(
             || vec!["⋯".to_owned()],
             |s| {
@@ -202,7 +207,15 @@ fn said_lines(t: &Words, room: usize) -> Vec<String> {
             out.extend(q);
             out
         }
-        None => all(ending, r),
+        // The earliest sentence whose rest fits: the ending never opens on the
+        // last word of a sentence it leaves out. None fits: its last lines.
+        None => sentence_starts(ending)
+            .into_iter()
+            // With no tail the head is all of it: never repeat its first line.
+            .filter(|&i| t.tail.is_some() || i >= first_len(&t.head, r))
+            .map(|i| all(ending[i..].trim_start(), r))
+            .find(|l| l.len() <= k)
+            .unwrap_or_else(|| all(ending, r)),
     };
     let end = end.split_off(end.len().saturating_sub(k));
     // The first line ends at a word, marked: the rest of the head is left out.
@@ -218,6 +231,28 @@ fn said_lines(t: &Words, room: usize) -> Vec<String> {
             .map(|(i, l)| if i == 0 { format!("…{l}") } else { l }),
     );
     out
+}
+
+/// Where each sentence after the first starts in `t`, in bytes, first to last:
+/// after `.`, `!` or `?` and a space, or after a full-width `。`, `！` or `？`, the
+/// same ends as [`question`].
+fn sentence_starts(t: &str) -> Vec<usize> {
+    t.char_indices()
+        .filter(|&(i, c)| {
+            let after = &t[i + c.len_utf8()..];
+            !after.trim().is_empty()
+                && (matches!(c, '。' | '！' | '？')
+                    || (matches!(c, '.' | '!' | '?') && after.starts_with(' ')))
+        })
+        .map(|(i, c)| i + c.len_utf8())
+        .collect()
+}
+
+/// How many bytes of `head` its first line at `r` columns shows.
+fn first_len(head: &str, r: usize) -> usize {
+    crate::nav::wrap(head, r, usize::MAX)
+        .first()
+        .map_or(0, String::len)
 }
 
 /// A message that ends in a question, split before that last sentence: what comes

@@ -528,8 +528,16 @@ fn the_samples_long_answer_shows_its_outcome_in_the_header() {
         .iter()
         .map(|l| l.text(78))
         .collect();
-    let said = t.join(" ");
+    let said = t
+        .iter()
+        .map(|l| l.trim_start_matches("│ ").trim_end())
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(t[1].contains("Docs are synced."), "{t:?}");
+    assert!(
+        t[2].starts_with("│ …Outcome:"),
+        "a sentence, not a fragment: {t:?}"
+    );
     assert!(said.contains("nothing is left to do."), "{t:?}");
 }
 
