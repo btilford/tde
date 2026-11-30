@@ -53,7 +53,7 @@ pub(crate) fn order_json(nav_pid: u32, spot: Option<&Spot>) -> String {
     let spot = spot.map(|s| {
         let (answer, text, tail) = match &s.head.answer {
             Answer::Said(t) => ("said", Some(t.head.as_str()), t.tail.as_deref()),
-            Answer::Asks(q) => ("asks", Some(q.as_str()), None),
+            Answer::Asks(q) => ("asks", q.as_deref(), None),
             Answer::Screen => ("screen", None, None),
             Answer::Pending => ("pending", None, None),
             Answer::Nothing => ("nothing", None, None),
@@ -89,7 +89,7 @@ pub(crate) fn parse_order(text: &str) -> Option<(u32, Option<Spot>)> {
             head: str_of("said")?,
             tail: str_of("said_tail"),
         }),
-        "asks" => Answer::Asks(str_of("said")?),
+        "asks" => Answer::Asks(str_of("said")),
         "screen" => Answer::Screen,
         "pending" => Answer::Pending,
         "nothing" => Answer::Nothing,
@@ -491,7 +491,8 @@ mod tests {
                 tail: Some("All 42 pass. Push it?".to_owned()),
             }),
             Answer::Said("short".into()),
-            Answer::Asks("Allow ./scripts/deploy.sh".to_owned()),
+            Answer::Asks(Some("Allow ./scripts/deploy.sh".to_owned())),
+            Answer::Asks(None),
             Answer::Screen,
             Answer::Pending,
             Answer::Nothing,

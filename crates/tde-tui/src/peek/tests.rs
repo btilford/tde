@@ -359,7 +359,7 @@ fn multibyte_head_and_tail_fit_the_width() {
 fn a_blocked_header_is_one_line_of_its_question() {
     let mut h = head(
         "site-deploy/claude",
-        Answer::Asks("Allow ./scripts/deploy.sh --env staging".to_owned()),
+        Answer::Asks(Some("Allow ./scripts/deploy.sh --env staging".to_owned())),
     );
     h.state = Some(State::Blocked);
     let screen = ["Do you want to proceed?", "❯ 1. Yes", "  2. No"].map(str::to_owned);
@@ -375,4 +375,51 @@ fn a_blocked_header_is_one_line_of_its_question() {
         t[1].ends_with('…') || t[1].trim_end().ends_with('…'),
         "{t:?}"
     );
+}
+
+/// A question that holds a newline still makes one header line: whitespace runs
+/// collapse to one space before the cut.
+#[test]
+fn a_blocked_question_with_a_newline_is_still_one_line() {
+    let mut h = head(
+        "site-deploy/claude",
+        Answer::Asks(Some(
+            "Allow ./scripts/deploy.sh\n  --env   staging".to_owned(),
+        )),
+    );
+    h.state = Some(State::Blocked);
+    let t = text(&head_lines(&h, IconSet::Unicode, None, 60), 60);
+    assert_eq!(t.len(), 3, "name, one line, rule: {t:?}");
+    assert!(
+        t[1].starts_with("│ Allow ./scripts/deploy.sh --env staging"),
+        "{t:?}"
+    );
+}
+
+/// With no question named, the header is the pane's last line that is not a
+/// dialog choice, and `⋯` before the mirror has read anything.
+#[test]
+fn a_bare_blocked_header_is_its_panes_last_said_line() {
+    let mut h = head("site-deploy/claude", Answer::Asks(None));
+    h.state = Some(State::Blocked);
+    let screen = [
+        "Edit src/main.rs",
+        "Do you want to make this edit?",
+        "❯ 1. Yes",
+        "  2. Yes, and don't ask again",
+        "  3. No",
+        "",
+    ]
+    .map(str::to_owned);
+    let t = text(&head_lines(&h, IconSet::Unicode, Some(&screen), 60), 60);
+    assert_eq!(t.len(), 3, "{t:?}");
+    assert!(
+        t[1].starts_with("│ Do you want to make this edit?"),
+        "{t:?}"
+    );
+    let t = text(&head_lines(&h, IconSet::Unicode, None, 60), 60);
+    assert!(t[1].starts_with("│ ⋯"), "{t:?}");
+    let inline = ["Proceed?  ", "1 yes  2 always  3 no"].map(str::to_owned);
+    let t = text(&head_lines(&h, IconSet::Unicode, Some(&inline), 20), 20);
+    assert!(t[1].starts_with("│ Proceed?"), "{t:?}");
 }

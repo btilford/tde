@@ -59,8 +59,10 @@ pub enum Answer {
     /// Its conversation's last assistant message, as plain text.
     Said(Words),
     /// A blocked agent: the question it waits on, from its card, on one line. Its
-    /// dialog's choices are the card's to answer, not the header's.
-    Asks(String),
+    /// dialog's choices are the card's to answer, not the header's. `None` when its
+    /// status message names no question (the card says only `Waiting on you`): then
+    /// the pane's last line that is not a dialog choice, from the mirror's own read.
+    Asks(Option<String>),
     /// Its pane's last lines: taken from the mirror's own read, never a read of
     /// their own.
     Screen,
@@ -127,7 +129,19 @@ pub fn head_lines(head: &Head, g: IconSet, screen: Option<&[String]>, w: usize) 
     let room = w.saturating_sub(2);
     let lines: Vec<String> = match &head.answer {
         Answer::Said(t) => said_lines(t, room),
-        Answer::Asks(q) => vec![crate::nav::cut(q, room)],
+        // One line whatever it holds: a newline in a message never makes two.
+        Answer::Asks(Some(q)) => vec![crate::nav::cut(&one_line(q), room)],
+        Answer::Asks(None) => vec![screen.map_or_else(
+            || "⋯".to_owned(),
+            |s| {
+                s.iter()
+                    .rev()
+                    .filter(|l| !choice_row(l))
+                    .map(|l| one_line(l))
+                    .find(|l| !l.is_empty())
+                    .map_or_else(|| "⋯".to_owned(), |l| crate::nav::cut(&l, room))
+            },
+        )],
         Answer::Screen => screen.map_or_else(
             || vec!["⋯".to_owned()],
             |s| {
@@ -221,6 +235,11 @@ fn question(t: &str) -> Option<(&str, &str)> {
         })
         .map_or(0, |(i, c)| i + c.len_utf8());
     Some((t[..start].trim_end(), t[start..].trim_start()))
+}
+
+/// `s` on one line: whitespace runs, newlines included, as one space.
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A dialog's choice row, which a blocked agent's header leaves out: one numbered

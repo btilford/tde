@@ -45,7 +45,9 @@ It has two parts:
    the first and the last 280 characters of each message for this, never more.
    A **blocked** agent's header is one line: the question it waits on, as its card
    asks it (`Allow ./scripts/deploy.sh …`). Its dialog's choices are the card's to
-   answer, not the header's.
+   answer, not the header's. When its status names no question (the card says only
+   `Waiting on you`, `Wants approval` or `Wants a password`), the header is the
+   pane's last line that is not one of those choices.
    An agent with no conversation, and a pane that runs no agent, show the last lines
    of the pane instead, without the harness drawing around them (input boxes and
    rules, status lines, context gauges, hints, dialog option rows, the prompt you

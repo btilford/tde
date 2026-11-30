@@ -463,10 +463,55 @@ fn a_blocked_agent_gives_the_float_its_question_on_one_line() {
     on_agent(&mut n, WEB, WEB_AGENT);
     assert_eq!(
         answer(&n),
-        Some(crate::peek::Answer::Asks(
+        Some(crate::peek::Answer::Asks(Some(
             "Which ADR number for this?".to_owned()
-        ))
+        )))
     );
+}
+
+/// A blocked agent whose status message names no question (its card says only
+/// `Waiting on you`, `Wants approval` or `Wants a password`) gives the float no
+/// question: its header falls back to the pane's last line that is not a choice.
+#[test]
+fn a_blocked_agent_with_a_bare_message_falls_back_to_its_pane() {
+    for (bare, placeholder) in [
+        ("clarify:", "Waiting on you"),
+        ("", "Waiting on you"),
+        ("approval", "Wants approval"),
+        ("sudo", "Wants a password"),
+    ] {
+        let mut d = data();
+        let mut items: Vec<_> = d.graph.items().cloned().collect();
+        for i in &mut items {
+            if i.id == id(WEB_AGENT)
+                && let tde_core::Detail::Agent { message, .. } = &mut i.detail
+            {
+                *message = Some(bare.into());
+            }
+        }
+        d.graph = Graph::build(items).expect("graph");
+        let mut n = nav();
+        n.set_data(d);
+        on_agent(&mut n, WEB, WEB_AGENT);
+        let agent = n.agent_at_cursor().expect("agent").1.clone();
+        assert_eq!(n.card_of(&agent).question, placeholder);
+        let spot = n.peek_spot().expect("spot");
+        assert_eq!(spot.head.answer, crate::peek::Answer::Asks(None), "{bare}");
+        let screen = [
+            "Run the migration on staging first",
+            "",
+            "❯ 1. Yes",
+            "  2. No",
+        ]
+        .map(str::to_owned);
+        let t: Vec<String> =
+            crate::peek::head_lines(&spot.head, IconSet::Unicode, Some(&screen), 60)
+                .iter()
+                .map(|l| l.left.iter().map(|s| s.text.as_str()).collect())
+                .collect();
+        assert_eq!(t.len(), 3, "name, one line, rule: {t:?}");
+        assert_eq!(t[1], "│ Run the migration on staging first", "{bare}");
+    }
 }
 
 /// The sample's done agent's answer is long and its outcome is at its end: the
