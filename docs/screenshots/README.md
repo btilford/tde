@@ -934,6 +934,12 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![nav-float-following at 120 columns](nav-float-following-120.png)
 
+## nav-float-question
+
+**120 columns**
+
+![nav-float-question at 120 columns](nav-float-question-120.png)
+
 ## nav-phone-preview
 
 **50 columns**

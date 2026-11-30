@@ -35,21 +35,31 @@ whatever the status line above it says.
 It has two parts:
 
 1. **The header**: the row (`api-docs-sync/opencode`), its state and age, and what
-   it last said, up to three lines. That is the agent's **saved conversation** when
-   tde knows it (claude, opencode, pi and Hermes stores): its last assistant
+   it last said, in up to three lines. That is the agent's **saved conversation**
+   when tde knows it (claude, opencode, pi and Hermes stores): its last assistant
    message, with markdown fences, table pipes, heading marks and emphasis removed.
+   An answer that fits three lines shows whole. A longer one shows **how it starts
+   and how it ends**: its first line, then `…` and its last lines, where the
+   outcome usually is. When it ends in a question, the ending is that question, the
+   last sentence, so what you are asked is never cut off by the preamble. tde keeps
+   the first and the last 280 characters of each message for this, never more.
+   A **blocked** agent's header is one line: the question it waits on, as its card
+   asks it (`Allow ./scripts/deploy.sh …`). Its dialog's choices are the card's to
+   answer, not the header's.
    An agent with no conversation, and a pane that runs no agent, show the last lines
    of the pane instead, without the harness drawing around them (input boxes and
    rules, status lines, context gauges, hints, dialog option rows, the prompt you
-   typed). A blocked agent's header also leaves out its dialog's choices
-   (`1. Yes`, `❯ 2. …`, or `1 yes  2 no` on one row): those are the card's. Any
-   other pane keeps its numbered lines.
+   typed). A blocked session's header leaves out its dialog's choices too
+   (`1. Yes`, `❯ 2. …`, or `1 yes  2 no` on one row). Any other pane keeps its
+   numbered lines.
 2. **The live mirror**: the pane's screen, with its colors, read again every second
    while the float is open. A session's row mirrors its active pane.
 
 | Following the cursor | A blocked agent, with its card |
 |---|---|
 | ![Following](screenshots/nav-float-following-120.png) | ![Blocked](screenshots/nav-float-blocked-120.png) |
+
+![An answer that ends in a question](screenshots/nav-float-question-120.png)
 
 **Following.** The float is told a row once the cursor has rested on it for 150 ms,
 the last row winning, so holding `j` reads no screen on the way. A pane never has

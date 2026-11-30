@@ -114,7 +114,8 @@ Shot nav-stalled-16-colors
 # The preview float (story tde-nav-float-preview): p opens it beside the nav. In
 # --fake the nav draws it itself; on tmux it is a pane the nav owns, on Rex a
 # floating layer, the same picture. Its header is the row and its last answer (the
-# docs agent's conversation, not its pane), the live mirror under it.
+# docs agent's conversation, not its pane): a long one, so its first line and then
+# its outcome at the end. The live mirror is under it.
 @scene nav-float sizes=120 cmd=nav
 Type "/"
 Type "docs"
@@ -126,7 +127,8 @@ Type "p"
 Sleep 900ms
 Shot nav-float-open
 # A blocked agent answers from its card with the float open, through the same
-# fresh read before anything is typed: ]a walks to it, and the float follows.
+# fresh read before anything is typed: ]a walks to it, and the float follows. Its
+# header is one line, the question it waits on.
 Type "/"
 Backspace 4
 Enter
@@ -139,6 +141,15 @@ Shot nav-float-blocked
 Type "]a]a"
 Sleep 900ms
 Shot nav-float-following
+# The stalled agent's last answer ends in a question: the header shows its first
+# line, then that question whole (story tde-nav-last-answer-tail).
+Type "/"
+Type "cli"
+Enter
+Sleep 300ms
+Type "j"
+Sleep 900ms
+Shot nav-float-question
 
 # The phone (--full): the preview replaces the rows, and esc goes back to them.
 @scene nav-phone-preview sizes=50 cmd=nav args=--full

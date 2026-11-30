@@ -26,7 +26,7 @@ fn text(lines: &[NavLine], w: usize) -> Vec<String> {
 fn the_header_says_the_row_its_state_and_its_last_answer() {
     let h = head(
         "web/claude",
-        Answer::Said("Docs are synced. Three endpoints changed their shape.".to_owned()),
+        Answer::Said("Docs are synced. Three endpoints changed their shape.".into()),
     );
     let t = text(&head_lines(&h, IconSet::Unicode, None, 30), 30);
     assert!(
@@ -73,7 +73,7 @@ fn the_header_takes_a_panes_last_lines_from_the_mirror_and_waits_for_it() {
 fn a_multibyte_name_and_answer_are_cut_by_columns_never_inside_a_char() {
     let h = head(
         "ドキュメント同期/クロード",
-        Answer::Said("日本語の回答はここに長く続きますので折り返します".to_owned()),
+        Answer::Said("日本語の回答はここに長く続きますので折り返します".into()),
     );
     for w in [12, 20, 31] {
         for l in text(&head_lines(&h, IconSet::Unicode, None, w), w) {
@@ -193,6 +193,186 @@ fn a_pane_that_is_not_blocked_keeps_its_numbered_lines() {
     assert!(t[1].starts_with("│ Steps:"), "{t:?}");
     assert!(
         !t.iter().any(|l| l.contains("foo") || l.contains("yes")),
+        "{t:?}"
+    );
+}
+
+fn said(first: &str, tail: Option<&str>) -> Head {
+    head(
+        "api-docs-sync/opencode",
+        Answer::Said(Words {
+            head: first.to_owned(),
+            tail: tail.map(str::to_owned),
+        }),
+    )
+}
+
+/// The answer's lines, without the guide.
+fn answer_lines(h: &Head, w: usize) -> Vec<String> {
+    let t = text(&head_lines(h, IconSet::Unicode, None, w), w);
+    t[1..t.len() - 1]
+        .iter()
+        .map(|l| {
+            assert!(l.starts_with("│ "), "{t:?}");
+            l["│ ".len()..].trim_end().to_owned()
+        })
+        .collect()
+}
+
+fn fits(h: &Head, w: usize) {
+    let t = text(&head_lines(h, IconSet::Unicode, None, w), w);
+    assert!(t.len() <= ANSWER_LINES + 2, "{t:?}");
+    for l in &t {
+        assert!(
+            unicode_width::UnicodeWidthStr::width(l.as_str()) <= w,
+            "{w}: {l}"
+        );
+    }
+}
+
+/// A long answer: its first line, then its outcome, never the preamble between.
+#[test]
+fn a_long_answer_shows_its_first_line_and_its_outcome() {
+    let head = "Docs are synced. I started by listing every route the v2 router \
+        registers and compared each one with the examples in the API guide, then \
+        rewrote three of them and ran each against a local server to be sure that \
+        they all still pass the way the guide says they do, with the cursor paging…";
+    let tail = "examples, ran each against a local server and fixed two typos on the \
+        way. Outcome: all 42 examples pass against the v2 routes, and nothing is left.";
+    let h = said(head, Some(tail));
+    let a = answer_lines(&h, 40);
+    assert_eq!(a.len(), ANSWER_LINES, "{a:?}");
+    assert!(
+        a[0].starts_with("Docs are synced.") && a[0].ends_with('…'),
+        "{a:?}"
+    );
+    assert!(a[1].starts_with('…'), "the gap is marked: {a:?}");
+    assert!(a[1..].join(" ").ends_with("and nothing is left."), "{a:?}");
+    assert!(!a.join(" ").contains("rewrote"), "{a:?}");
+    for w in [8, 20, 40, 77] {
+        fits(&h, w);
+    }
+    // No tail (a store that kept it whole): the same shape from the head alone.
+    let whole = format!("{head} {tail}").replace('…', "");
+    let a = answer_lines(&said(&whole, None), 40);
+    assert_eq!(a.len(), ANSWER_LINES, "{a:?}");
+    assert!(
+        a[0].starts_with("Docs are synced.") && a[2].ends_with("left."),
+        "{a:?}"
+    );
+    assert!(a[0].ends_with('…'), "{a:?}");
+}
+
+/// A trailing question shows whole, its last sentence, with the line before it
+/// when the question takes one line.
+#[test]
+fn a_trailing_question_shows_its_last_sentence() {
+    let head = "The flag parser now reads the profile before the subcommand, so both \
+        orders agree. The old spelling still works and prints a warning once, and the \
+        tests cover both orders and that warning as well as the help text, which…";
+    let tail = "The changelog entry is written but not committed. Should I bump the \
+        version to 0.4.0 and commit the changelog with it?";
+    let a = answer_lines(&said(head, Some(tail)), 40);
+    assert_eq!(a.len(), ANSWER_LINES, "{a:?}");
+    assert!(a[0].starts_with("The flag parser"), "{a:?}");
+    assert_eq!(
+        a[1..].join(" "),
+        "…Should I bump the version to 0.4.0 and commit the changelog with it?"
+    );
+    // A short question: the line before it too.
+    let a = answer_lines(
+        &said(head, Some("Tests pass and the docs are updated. Push it?")),
+        40,
+    );
+    assert_eq!(a.len(), ANSWER_LINES, "{a:?}");
+    assert_eq!(a[2], "Push it?", "{a:?}");
+    assert!(a[1].starts_with('…') && a[1].ends_with("updated."), "{a:?}");
+    // A question too long for two lines: its end, which is what to answer.
+    let long = "Should I also rewrite every example in the guide that still uses the \
+        old spelling of the flag, or leave them for the next release notes?";
+    let a = answer_lines(&said(head, Some(long)), 30);
+    assert!(a[2].ends_with("release notes?"), "{a:?}");
+    // A full-width question mark ends a sentence too.
+    let a = answer_lines(
+        &said(head, Some("変更は完了しました。プッシュしますか？")),
+        40,
+    );
+    assert_eq!(
+        a.last().map(String::as_str),
+        Some("プッシュしますか？"),
+        "{a:?}"
+    );
+}
+
+/// A short answer shows once: nothing of it twice.
+#[test]
+fn a_short_answer_shows_whole_with_no_repeat() {
+    let a = answer_lines(&said("All 42 examples pass. Push it?", None), 40);
+    assert_eq!(a, ["All 42 examples pass. Push it?"]);
+    let a = answer_lines(
+        &said(
+            "Docs are synced. Three endpoints changed. All 42 examples pass. Push?",
+            None,
+        ),
+        30,
+    );
+    assert_eq!(
+        a.join(" "),
+        "Docs are synced. Three endpoints changed. All 42 examples pass. Push?"
+    );
+    // Four lines with no tail: line one, then the last two, line two left out.
+    let four = "one one one one two two two two three three three four four four?";
+    let a = answer_lines(&said(four, None), 20);
+    assert_eq!(
+        a,
+        ["one one one one…", "…three three three", "four four four?"],
+        "the first line once"
+    );
+}
+
+/// Multibyte text at the head/tail boundary and at the cut width: every line fits,
+/// and nothing is cut inside a char (a `String` could not hold that).
+#[test]
+fn multibyte_head_and_tail_fit_the_width() {
+    let h = said(
+        "日本語の回答はここに長く続きますので折り返します。それから🎉絵文字🎉も入ります…",
+        Some("🎉🎉 結論は最後にあります。全部で四十二件の例が通りました 🎉"),
+    );
+    for w in [6, 9, 10, 11, 16, 21, 40] {
+        fits(&h, w);
+    }
+    let a = answer_lines(&h, 21);
+    assert!(a[0].starts_with("日本語"), "{a:?}");
+    assert!(
+        a.last()
+            .is_some_and(|l| l.ends_with('🎉') || l.ends_with('…')),
+        "{a:?}"
+    );
+    let q = said("絵文字🎉".repeat(30).as_str(), Some("🎉 どうしますか？"));
+    for w in [5, 12, 13, 30] {
+        fits(&q, w);
+    }
+}
+
+/// A blocked agent's header is one line: the question it waits on, from its card.
+#[test]
+fn a_blocked_header_is_one_line_of_its_question() {
+    let mut h = head(
+        "site-deploy/claude",
+        Answer::Asks("Allow ./scripts/deploy.sh --env staging".to_owned()),
+    );
+    h.state = Some(State::Blocked);
+    let screen = ["Do you want to proceed?", "❯ 1. Yes", "  2. No"].map(str::to_owned);
+    let t = text(&head_lines(&h, IconSet::Unicode, Some(&screen), 60), 60);
+    assert_eq!(t.len(), 3, "name, one line, rule: {t:?}");
+    assert!(
+        t[1].starts_with("│ Allow ./scripts/deploy.sh --env staging"),
+        "{t:?}"
+    );
+    let t = text(&head_lines(&h, IconSet::Unicode, None, 20), 20);
+    assert_eq!(t.len(), 3, "{t:?}");
+    assert!(
+        t[1].ends_with('…') || t[1].trim_end().ends_with('…'),
         "{t:?}"
     );
 }

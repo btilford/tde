@@ -29,7 +29,7 @@ use tde_adapters::mux::place;
 use tde_adapters::{Runner, SystemRunner};
 use tde_core::{EntityKind, ItemId, State};
 use tde_tui::Order;
-use tde_tui::peek::{Answer, Head, PeekHost, Spot};
+use tde_tui::peek::{Answer, Head, PeekHost, Spot, Words};
 
 use crate::split;
 
@@ -51,11 +51,12 @@ pub(crate) fn back_path() -> Result<PathBuf> {
 /// The order: the nav's process id, and the row to show, if any.
 pub(crate) fn order_json(nav_pid: u32, spot: Option<&Spot>) -> String {
     let spot = spot.map(|s| {
-        let (answer, text) = match &s.head.answer {
-            Answer::Said(t) => ("said", Some(t.as_str())),
-            Answer::Screen => ("screen", None),
-            Answer::Pending => ("pending", None),
-            Answer::Nothing => ("nothing", None),
+        let (answer, text, tail) = match &s.head.answer {
+            Answer::Said(t) => ("said", Some(t.head.as_str()), t.tail.as_deref()),
+            Answer::Asks(q) => ("asks", Some(q.as_str()), None),
+            Answer::Screen => ("screen", None, None),
+            Answer::Pending => ("pending", None, None),
+            Answer::Nothing => ("nothing", None, None),
         };
         json!({
             "pane": s.pane.as_str(),
@@ -65,6 +66,7 @@ pub(crate) fn order_json(nav_pid: u32, spot: Option<&Spot>) -> String {
             "age": s.head.age,
             "answer": answer,
             "said": text,
+            "said_tail": tail,
         })
     });
     json!({ "nav_pid": nav_pid, "spot": spot }).to_string()
@@ -83,7 +85,11 @@ pub(crate) fn parse_order(text: &str) -> Option<(u32, Option<Spot>)> {
     let kind: EntityKind = serde_json::from_value(s.get("kind")?.clone()).ok()?;
     let state: Option<State> = serde_json::from_value(s.get("state")?.clone()).ok()?;
     let answer = match s.get("answer")?.as_str()? {
-        "said" => Answer::Said(str_of("said")?),
+        "said" => Answer::Said(Words {
+            head: str_of("said")?,
+            tail: str_of("said_tail"),
+        }),
+        "asks" => Answer::Asks(str_of("said")?),
         "screen" => Answer::Screen,
         "pending" => Answer::Pending,
         "nothing" => Answer::Nothing,
@@ -480,7 +486,12 @@ mod tests {
     #[test]
     fn an_order_reads_back_as_it_was_written() {
         for a in [
-            Answer::Said("Docs are synced. \"Three\" changed.".to_owned()),
+            Answer::Said(Words {
+                head: "Docs are synced. \"Three\" changed.".to_owned(),
+                tail: Some("All 42 pass. Push it?".to_owned()),
+            }),
+            Answer::Said("short".into()),
+            Answer::Asks("Allow ./scripts/deploy.sh".to_owned()),
             Answer::Screen,
             Answer::Pending,
             Answer::Nothing,

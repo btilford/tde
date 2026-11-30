@@ -380,19 +380,30 @@ pub(crate) fn talks(
     found.iter().map(talk_of).collect()
 }
 
+/// `t` with its answer kept as a store's read keeps it: its head, and its ending
+/// when the head is not all of it. For the sample, whose answers are whole.
+pub(crate) fn as_stored(mut t: tde_tui::talk::Talk) -> tde_tui::talk::Talk {
+    let Some(said) = t.said.take() else {
+        return t;
+    };
+    let mut c = Conversation::new(AgentKind::Claude, "");
+    c.push("assistant", &said, None);
+    let m = c.preview.pop();
+    t.said = m.as_ref().map(|m| m.text.clone());
+    t.said_tail = m.and_then(|m| m.tail);
+    t
+}
+
 /// A conversation as the nav links it: its id, directories, age and last answer.
 fn talk_of(c: &Conversation) -> tde_tui::talk::Talk {
+    let last = c.preview.iter().rev().find(|m| m.role == "assistant");
     tde_tui::talk::Talk {
         program: c.agent.name().to_owned(),
         session: c.id.clone(),
         dirs: c.cwd.iter().chain(&c.git_root).cloned().collect(),
         last_active: c.last_active,
-        said: c
-            .preview
-            .iter()
-            .rev()
-            .find(|m| m.role == "assistant")
-            .map(|m| m.text.clone()),
+        said: last.map(|m| m.text.clone()),
+        said_tail: last.and_then(|m| m.tail.clone()),
     }
 }
 
@@ -775,6 +786,46 @@ mod tests {
         assert_eq!(t.dirs, ["/path/to/project/sub", "/path/to/project"]);
         assert_eq!(t.last_active, Some(30));
         assert_eq!(t.said.as_deref(), Some("Fixed it."));
+        assert_eq!(t.said_tail, None, "short: no tail");
+    }
+
+    /// A long answer reaches the nav with its ending, and the sample's answers are
+    /// cut as a store's read would cut them.
+    #[test]
+    fn a_talk_carries_a_long_answers_ending() {
+        let mut c = Conversation::new(AgentKind::Opencode, "s-2");
+        c.push(
+            "assistant",
+            &format!("{}Should I push?", "Step done. ".repeat(40)),
+            None,
+        );
+        let t = talk_of(&c);
+        assert!(t.said.as_deref().is_some_and(|s| s.ends_with('…')));
+        assert!(
+            t.said_tail
+                .as_deref()
+                .is_some_and(|s| s.ends_with("Should I push?"))
+        );
+        let (_, talks) = tde_tui::talk::sample(0);
+        let stored: Vec<_> = talks.into_iter().map(as_stored).collect();
+        for t in &stored {
+            assert!(
+                t.said_tail.is_some(),
+                "the sample's answers are long: {t:?}"
+            );
+        }
+        assert!(
+            stored[0]
+                .said_tail
+                .as_deref()
+                .is_some_and(|s| s.contains("Outcome"))
+        );
+        assert!(
+            stored[1]
+                .said_tail
+                .as_deref()
+                .is_some_and(|s| s.ends_with('?'))
+        );
     }
 
     /// A History portal over the sample conversations, exporting with the real

@@ -21,6 +21,32 @@ pub(crate) fn one_line(s: &str, max: usize) -> String {
     out
 }
 
+/// How `s` ends, when [`one_line`] at `head` characters does not keep all of it:
+/// its last `max` characters on one line, never any [`one_line`] already keeps, and
+/// starting at a word where one starts within them. `None` when the head is the
+/// whole of `s`. Cuts on `char` boundaries only.
+pub(crate) fn tail_line(s: &str, head: usize, max: usize) -> Option<String> {
+    let joined = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = joined.chars().collect();
+    if chars.len() <= head || max == 0 {
+        return None;
+    }
+    // The head keeps `head - 1` characters before its ellipsis.
+    let from = chars.len().saturating_sub(max).max(head.saturating_sub(1));
+    // Mid-word: start at the next word, if one starts before the end.
+    let from = if from > 0 && chars[from - 1] != ' ' {
+        chars[from..]
+            .iter()
+            .position(|&c| c == ' ')
+            .map_or(from, |i| from + i + 1)
+    } else {
+        from
+    };
+    let tail: String = chars[from..].iter().collect();
+    let tail = tail.trim();
+    (!tail.is_empty()).then(|| tail.to_owned())
+}
+
 /// The text of a message `content`: a string, or the `text` of each text block of
 /// an array, joined. Tool calls, tool results and images have no text.
 pub(crate) fn content_text(content: &Value) -> String {
@@ -101,6 +127,48 @@ mod tests {
         assert_eq!(one_line("hello world again", 11), "hello worl…");
         assert_eq!(one_line("abcdefgh", 4), "abc…");
         assert_eq!(one_line("", 4), "");
+    }
+
+    #[test]
+    fn tail_line_keeps_the_ending_and_nothing_the_head_keeps() {
+        assert_eq!(tail_line("short", 10, 10), None, "the head is all of it");
+        assert_eq!(tail_line("exactly10!", 10, 10), None);
+        // The head of "one two three four five six" at 10 is "one two…".
+        assert_eq!(
+            tail_line("one two three four five six", 10, 9).as_deref(),
+            Some("five six"),
+            "starts at a word"
+        );
+        assert_eq!(
+            tail_line("one two three four", 10, 50).as_deref(),
+            Some("four"),
+            "never before the head's cut, whole words"
+        );
+        assert_eq!(
+            tail_line("a\n\nb   c d e f g h i j k l", 6, 4).as_deref(),
+            Some("k l")
+        );
+        // One long word: cut on a char boundary, not a word.
+        assert_eq!(tail_line("abcdefghij", 4, 3).as_deref(), Some("hij"));
+    }
+
+    #[test]
+    fn tail_line_cuts_multibyte_text_on_char_boundaries() {
+        let cjk = "日本語の回答はここに長く続きます。結論は最後にあります";
+        let t = tail_line(cjk, 8, 6).expect("a tail");
+        assert_eq!(t, "は最後にあります".chars().skip(2).collect::<String>());
+        let emoji = "🎉 party 🎉🎉 done 🎉🎉🎉 ok?";
+        for max in 1..20 {
+            if let Some(t) = tail_line(emoji, 5, max) {
+                assert!(emoji.ends_with(&t), "{max}: {t}");
+            }
+        }
+        // Head and tail together never repeat a character.
+        let s = "αβγ δεζ ηθι κλμ";
+        let head = one_line(s, 9);
+        let tail = tail_line(s, 9, 100).expect("a tail");
+        assert_eq!(head, "αβγ δεζ…");
+        assert_eq!(tail, "ηθι κλμ");
     }
 
     #[test]
