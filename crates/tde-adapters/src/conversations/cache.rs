@@ -20,7 +20,7 @@ use thiserror::Error;
 use super::{AgentKind, Conversation};
 
 /// The schema version, in `PRAGMA user_version`. Bump it to rebuild old caches.
-const VERSION: i32 = 1;
+const VERSION: i32 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS files (

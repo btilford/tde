@@ -160,20 +160,7 @@ pub struct Card {
 /// The choices are not in the message: [`parse_choices`] reads them off the pane.
 /// A question is answered with `r`; a sudo or auth prompt only in the pane.
 pub fn card(message: Option<&str>) -> Card {
-    let text = message.unwrap_or("").trim();
-    let (kind, rest) = match text.split_once(':') {
-        Some((k, rest)) => match k.trim() {
-            "approval" => (CardKind::Approval, rest.trim()),
-            "clarify" | "input" => (CardKind::Question, rest.trim()),
-            "sudo" | "auth" => (CardKind::Secret, rest.trim()),
-            _ => (CardKind::Question, text),
-        },
-        None => match text {
-            "approval" => (CardKind::Approval, ""),
-            "sudo" | "auth" => (CardKind::Secret, ""),
-            _ => (CardKind::Question, text),
-        },
-    };
+    let (kind, rest) = kind_and_text(message);
     // No `?` after a command: it would read as part of it, and it is a glob.
     let question = match (kind, rest.is_empty()) {
         (CardKind::Approval, false) => format!("Allow {rest}"),
@@ -186,6 +173,31 @@ pub fn card(message: Option<&str>) -> Card {
         kind,
         question,
         choices: Vec::new(),
+    }
+}
+
+/// Whether a status message says what it asks: with no text after its kind, its
+/// card's question is a placeholder (`Waiting on you`, `Wants approval`, `Wants a
+/// password`).
+pub fn says_what(message: Option<&str>) -> bool {
+    !kind_and_text(message).1.is_empty()
+}
+
+/// A status message's kind and its text.
+fn kind_and_text(message: Option<&str>) -> (CardKind, &str) {
+    let text = message.unwrap_or("").trim();
+    match text.split_once(':') {
+        Some((k, rest)) => match k.trim() {
+            "approval" => (CardKind::Approval, rest.trim()),
+            "clarify" | "input" => (CardKind::Question, rest.trim()),
+            "sudo" | "auth" => (CardKind::Secret, rest.trim()),
+            _ => (CardKind::Question, text),
+        },
+        None => match text {
+            "approval" => (CardKind::Approval, ""),
+            "sudo" | "auth" => (CardKind::Secret, ""),
+            _ => (CardKind::Question, text),
+        },
     }
 }
 

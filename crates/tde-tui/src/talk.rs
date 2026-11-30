@@ -47,8 +47,10 @@ pub struct Talk {
     pub dirs: Vec<String>,
     /// Its last activity, seconds since the Unix epoch.
     pub last_active: Option<i64>,
-    /// Its last assistant message, on one line.
+    /// Its last assistant message, on one line: its head, or all of it.
     pub said: Option<String>,
+    /// How that message ends, when [`Talk::said`] is only its head.
+    pub said_tail: Option<String>,
 }
 
 /// How an agent was linked to its conversation.
@@ -67,8 +69,9 @@ pub enum Link {
 /// What a row shows of an agent's conversation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Said {
-    /// Its last assistant message, cleaned ([`clean`]).
-    Text(String),
+    /// Its last assistant message, cleaned ([`clean`]): its head, and its ending
+    /// when the head is not all of it.
+    Text(crate::peek::Words),
     /// Its conversation is known but says nothing to show, or which one is not
     /// certain: the row shows nothing, never a pane scrape.
     Nothing,
@@ -167,7 +170,16 @@ pub fn said(
                     .as_deref()
                     .map(clean)
                     .filter(|t| !t.is_empty())
-                    .map_or(Said::Nothing, Said::Text),
+                    .map_or(Said::Nothing, |head| {
+                        Said::Text(crate::peek::Words {
+                            head,
+                            tail: talks[i]
+                                .said_tail
+                                .as_deref()
+                                .map(clean)
+                                .filter(|t| !t.is_empty()),
+                        })
+                    }),
                 Link::Ambiguous => Said::Nothing,
                 Link::Unlinked => return None,
             };
@@ -192,32 +204,54 @@ pub fn clean(text: &str) -> String {
         .join(" ")
 }
 
-/// The invented conversation of the sample's done agent (`--fake`): its last answer
-/// differs from its pane's, so the nav's pictures show which one it reads. Its
-/// session id links it exactly. `now` is the sample's clock.
+/// The invented conversations of the sample (`--fake`), linked by their session
+/// ids: the done docs agent's last answer differs from its pane's, so the nav's
+/// pictures show which one it reads, and is long, its outcome at the end; the
+/// stalled pi agent's ends in a question. Each answer is whole, as its agent wrote
+/// it: `tde nav --fake` cuts it as a store's would be. `now` is the sample's clock.
 pub fn sample(now: i64) -> (BTreeMap<ItemId, Run>, Vec<Talk>) {
-    const SESSION: &str = "ses_3c9d0e1fdocsQx2";
+    const DOCS: &str = "ses_3c9d0e1fdocsQx2";
+    const CLI: &str = "pi-7a41c2e9-cli";
+    let docs = "**Docs are synced.** I started by listing every route the v2 router \
+        registers and compared each one with the examples in the API guide. Three \
+        endpoints had changed shape since the last sync: the invoice list now pages \
+        with a cursor, the refund call takes an amount in minor units, and the webhook \
+        test sends a signed body. I rewrote their examples, ran each against a local \
+        server and fixed two typos on the way. Outcome: all 42 examples pass against \
+        the v2 routes, and nothing is left to do.";
+    let cli = "The flag parser now reads `--profile` before the subcommand, so `tde \
+        --profile work nav` and `tde nav --profile work` agree. The old spelling \
+        `--prof` still works and prints a warning once. Tests cover both orders and \
+        the warning. The changelog entry is written but not committed, since it \
+        names the next version and that is still open. Should I bump the version \
+        to 0.4.0 and commit the changelog with it?";
     let mut runs = BTreeMap::new();
-    runs.insert(
-        ItemId::new("agent:host-a:%3"),
-        Run {
-            program: "opencode".to_owned(),
-            session: Some(SESSION.to_owned()),
-            cwd: Some("/path/to/src/api".to_owned()),
-            started: Some(now - 3600),
-        },
-    );
-    let talks = vec![Talk {
-        program: "opencode".to_owned(),
-        session: SESSION.to_owned(),
-        dirs: vec!["/path/to/src/api".to_owned()],
-        last_active: Some(now - 9 * 60),
-        said: Some(
-            "**Docs are synced.** Three endpoints changed; their examples run against \
-             the v2 routes now."
-                .to_owned(),
-        ),
-    }];
+    for (agent, program, session, cwd) in [
+        ("agent:host-a:%3", "opencode", DOCS, "/path/to/src/api"),
+        ("agent:host-a:%12", "pi", CLI, "/path/to/src/cli"),
+    ] {
+        runs.insert(
+            ItemId::new(agent),
+            Run {
+                program: program.to_owned(),
+                session: Some(session.to_owned()),
+                cwd: Some(cwd.to_owned()),
+                started: Some(now - 3600),
+            },
+        );
+    }
+    let talk = |program: &str, session: &str, cwd: &str, ago: i64, said: &str| Talk {
+        program: program.to_owned(),
+        session: session.to_owned(),
+        dirs: vec![cwd.to_owned()],
+        last_active: Some(now - ago),
+        said: Some(said.to_owned()),
+        said_tail: None,
+    };
+    let talks = vec![
+        talk("opencode", DOCS, "/path/to/src/api", 9 * 60, docs),
+        talk("pi", CLI, "/path/to/src/cli", 25 * 60, cli),
+    ];
     (runs, talks)
 }
 
@@ -241,6 +275,7 @@ mod tests {
             dirs: vec![cwd.to_owned()],
             last_active: Some(at),
             said: Some(said.to_owned()),
+            said_tail: None,
         }
     }
 
@@ -364,7 +399,7 @@ mod tests {
         let runs = one(run("claude", Some("a"), "/path/to/project", 100));
         assert_eq!(
             said(&runs, &talks, &BTreeSet::new())[&ItemId::new("agent:my-host:%1")],
-            Said::Text("Result fn main() {} col val Done ok".to_owned())
+            Said::Text("Result fn main() {} col val Done ok".into())
         );
         talks[0].said = None;
         assert_eq!(

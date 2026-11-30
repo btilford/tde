@@ -97,8 +97,12 @@ impl AgentKind {
 pub struct Message {
     /// `user` or `assistant`.
     pub role: String,
-    /// The text, on one line and shortened.
+    /// The text, on one line and shortened: its head.
     pub text: String,
+    /// How a message too long for [`Message::text`] ends: its last
+    /// characters, on one line, none that `text` already holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<String>,
     /// When, seconds since the Unix epoch, if the store says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
@@ -178,6 +182,7 @@ impl Conversation {
     /// Add a message: count it, remember it as the first prompt if it is the first
     /// thing the user said, and keep it in the preview.
     pub fn push(&mut self, role: &str, text: &str, at: Option<i64>) {
+        let tail = text::tail_line(text, text::PREVIEW_CHARS, text::PREVIEW_CHARS);
         let text = text::one_line(text, text::PREVIEW_CHARS);
         if text.is_empty() {
             return;
@@ -192,6 +197,7 @@ impl Conversation {
         self.preview.push(Message {
             role: role.to_owned(),
             text,
+            tail,
             at,
         });
         if self.preview.len() > PREVIEW {
@@ -785,6 +791,35 @@ mod tests {
         let texts: Vec<&str> = c.preview.iter().map(|m| m.text.as_str()).collect();
         assert_eq!(texts, ["m2", "m3", "m4", "m5", "m6"]);
         assert_eq!((c.started_at, c.last_active), (Some(0), Some(6)));
+    }
+
+    /// A long message keeps its head and how it ends; a short one only itself. A
+    /// cached row from before tails existed reads back with none, which is why the
+    /// cache's version went up: such a row is dropped, never served as complete.
+    #[test]
+    fn push_keeps_a_long_messages_head_and_tail() {
+        let mut c = Conversation::new(AgentKind::Claude, "u");
+        let long = format!(
+            "{} Outcome: all 42 pass. Push it?",
+            "preamble word ".repeat(40)
+        );
+        c.push("assistant", &long, None);
+        c.push("assistant", "short", None);
+        let [m, short] = &c.preview[..] else {
+            panic!("{:?}", c.preview);
+        };
+        assert!(m.text.starts_with("preamble") && m.text.ends_with('…'));
+        assert_eq!(m.text.chars().count(), text::PREVIEW_CHARS);
+        let tail = m.tail.as_deref().expect("a tail");
+        assert!(tail.ends_with("Outcome: all 42 pass. Push it?"), "{tail}");
+        assert!(tail.chars().count() <= text::PREVIEW_CHARS);
+        assert_eq!(short.tail, None);
+        let old: Message =
+            serde_json::from_str(r#"{"role":"assistant","text":"x"}"#).expect("an old row");
+        assert_eq!(old.tail, None);
+        let back: Message =
+            serde_json::from_str(&serde_json::to_string(m).expect("json")).expect("row");
+        assert_eq!(&back, m);
     }
 
     #[test]

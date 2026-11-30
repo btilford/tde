@@ -1565,6 +1565,11 @@ impl Nav {
         }
         if let Some((_, a)) = self.agent_at_cursor() {
             let answer = match self.said(&a.id) {
+                // Blocked: the question it waits on, as its card asks it, on one line;
+                // the pane's last line when its message names none.
+                _ if a.state == Some(State::Blocked) => Answer::Asks(
+                    crate::card::says_what(a.message.as_deref()).then(|| self.card_of(a).question),
+                ),
                 Some(crate::talk::Said::Text(t)) => Answer::Said(t.clone()),
                 Some(crate::talk::Said::Nothing) => Answer::Nothing,
                 // Its conversation is still to be read: wait for it, never a scrape.

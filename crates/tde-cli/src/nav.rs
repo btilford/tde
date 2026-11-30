@@ -136,8 +136,12 @@ impl NavSource for FakeSource {
 pub(crate) fn fake_data(filter: ProfileFilter) -> Result<NavData, String> {
     let items = Fake::sample().snapshot().map_err(|e| e.to_string())?;
     let graph = Graph::build(items).map_err(|e| e.to_string())?.view(filter);
-    // The done agent's conversation, whose answer differs from its pane's.
+    // The sample's conversations, their answers cut as a store's read cuts them.
     let (runs, talks) = tde_tui::talk::sample(FAKE_NOW);
+    let talks = talks
+        .into_iter()
+        .map(crate::conversation::as_stored)
+        .collect();
     Ok(NavData {
         graph,
         viewed: HashSet::new(),

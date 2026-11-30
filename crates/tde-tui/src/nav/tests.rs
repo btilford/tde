@@ -344,8 +344,9 @@ fn a_done_agent_with_a_conversation_gives_the_float_its_answer_and_no_row_text()
     on_agent(&mut n, DOCS, DOCS_AGENT);
     match answer(&n) {
         Some(crate::peek::Answer::Said(t)) => {
-            assert!(t.starts_with("Docs are synced. Three"), "{t}");
-            assert!(!t.contains("**"), "markdown cleaned: {t}");
+            assert!(t.head.starts_with("Docs are synced. I started"), "{t:?}");
+            assert!(t.head.ends_with("nothing is left to do."), "{t:?}");
+            assert!(!t.head.contains("**"), "markdown cleaned: {t:?}");
         }
         other => panic!("{other:?}"),
     }
@@ -381,7 +382,7 @@ fn a_seen_done_agent_under_the_cursor_gives_the_float_its_conversation_text() {
     n.set_data(d);
     on_agent(&mut n, DOCS, DOCS_AGENT);
     assert!(
-        matches!(answer(&n), Some(crate::peek::Answer::Said(t)) if t.starts_with("Docs are synced"))
+        matches!(answer(&n), Some(crate::peek::Answer::Said(t)) if t.head.starts_with("Docs are synced"))
     );
 }
 
@@ -428,12 +429,116 @@ fn a_stalled_agent_gives_the_float_what_it_last_said_and_its_row_what_to_do() {
     assert_eq!(
         answer(&n),
         Some(crate::peek::Answer::Said(
-            "Running the layout tests next.".to_owned()
+            "Running the layout tests next.".into()
         ))
     );
     let text = screen(&mut n, 36, 60);
     assert!(!text.contains("Running"), "{text}");
     assert!(text.contains("quiet · ⏎ jump"), "{text}");
+}
+
+/// A blocked agent's header is the question it waits on, from its card, even when
+/// its conversation is linked: what it said before it asked is not what to answer.
+/// It reads nothing: the card's question is already in the snapshot.
+#[test]
+fn a_blocked_agent_gives_the_float_its_question_on_one_line() {
+    let mut n = nav();
+    let mut d = data();
+    let web = id(WEB_AGENT);
+    d.runs.insert(
+        web.clone(),
+        crate::talk::Run {
+            program: "claude".to_owned(),
+            session: Some("c-1".to_owned()),
+            ..crate::talk::Run::default()
+        },
+    );
+    d.talks.push(crate::talk::Talk {
+        program: "claude".to_owned(),
+        session: "c-1".to_owned(),
+        said: Some("I read the ADR index first.".to_owned()),
+        ..crate::talk::Talk::default()
+    });
+    n.set_data(d);
+    on_agent(&mut n, WEB, WEB_AGENT);
+    assert_eq!(
+        answer(&n),
+        Some(crate::peek::Answer::Asks(Some(
+            "Which ADR number for this?".to_owned()
+        )))
+    );
+}
+
+/// A blocked agent whose status message names no question (its card says only
+/// `Waiting on you`, `Wants approval` or `Wants a password`) gives the float no
+/// question: its header falls back to the pane's last line that is not a choice.
+#[test]
+fn a_blocked_agent_with_a_bare_message_falls_back_to_its_pane() {
+    for (bare, placeholder) in [
+        ("clarify:", "Waiting on you"),
+        ("", "Waiting on you"),
+        ("approval", "Wants approval"),
+        ("sudo", "Wants a password"),
+    ] {
+        let mut d = data();
+        let mut items: Vec<_> = d.graph.items().cloned().collect();
+        for i in &mut items {
+            if i.id == id(WEB_AGENT)
+                && let tde_core::Detail::Agent { message, .. } = &mut i.detail
+            {
+                *message = Some(bare.into());
+            }
+        }
+        d.graph = Graph::build(items).expect("graph");
+        let mut n = nav();
+        n.set_data(d);
+        on_agent(&mut n, WEB, WEB_AGENT);
+        let agent = n.agent_at_cursor().expect("agent").1.clone();
+        assert_eq!(n.card_of(&agent).question, placeholder);
+        let spot = n.peek_spot().expect("spot");
+        assert_eq!(spot.head.answer, crate::peek::Answer::Asks(None), "{bare}");
+        let screen = [
+            "Run the migration on staging first",
+            "",
+            "❯ 1. Yes",
+            "  2. No",
+        ]
+        .map(str::to_owned);
+        let t: Vec<String> =
+            crate::peek::head_lines(&spot.head, IconSet::Unicode, Some(&screen), 60)
+                .iter()
+                .map(|l| l.left.iter().map(|s| s.text.as_str()).collect())
+                .collect();
+        assert_eq!(t.len(), 3, "name, one line, rule: {t:?}");
+        assert_eq!(t[1], "│ Run the migration on staging first", "{bare}");
+    }
+}
+
+/// The sample's done agent's answer is long and its outcome is at its end: the
+/// float's header shows the outcome, not only the start.
+#[test]
+fn the_samples_long_answer_shows_its_outcome_in_the_header() {
+    let mut n = nav();
+    let mut d = data();
+    (d.runs, d.talks) = crate::talk::sample(FAKE_NOW);
+    n.set_data(d);
+    on_agent(&mut n, DOCS, DOCS_AGENT);
+    let spot = n.peek_spot().expect("spot");
+    let t: Vec<String> = crate::peek::head_lines(&spot.head, IconSet::Unicode, None, 78)
+        .iter()
+        .map(|l| l.text(78))
+        .collect();
+    let said = t
+        .iter()
+        .map(|l| l.trim_start_matches("│ ").trim_end())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(t[1].contains("Docs are synced."), "{t:?}");
+    assert!(
+        t[2].starts_with("│ …Outcome:"),
+        "a sentence, not a fragment: {t:?}"
+    );
+    assert!(said.contains("nothing is left to do."), "{t:?}");
 }
 
 /// No row shows an agent's last lines, under the cursor or not; an agent linked to

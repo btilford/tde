@@ -34,11 +34,35 @@ pub const REFRESH: Duration = Duration::from_secs(1);
 /// How many lines of the last answer the header shows.
 pub const ANSWER_LINES: usize = 3;
 
+/// A message as the header reads it: its head, and how it ends when the head is
+/// not all of it (story tde-nav-last-answer-tail).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Words {
+    /// Its start, or all of it when [`Words::tail`] is `None`.
+    pub head: String,
+    /// Its last characters, none the head holds, when it is too long to keep whole.
+    pub tail: Option<String>,
+}
+
+impl From<&str> for Words {
+    fn from(head: &str) -> Self {
+        Self {
+            head: head.to_owned(),
+            tail: None,
+        }
+    }
+}
+
 /// What the header says the row last said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
     /// Its conversation's last assistant message, as plain text.
-    Said(String),
+    Said(Words),
+    /// A blocked agent: the question it waits on, from its card, on one line. Its
+    /// dialog's choices are the card's to answer, not the header's. `None` when its
+    /// status message names no question (the card says only `Waiting on you`): then
+    /// the pane's last line that is not a dialog choice, from the mirror's own read.
+    Asks(Option<String>),
     /// Its pane's last lines: taken from the mirror's own read, never a read of
     /// their own.
     Screen,
@@ -77,8 +101,8 @@ pub struct Spot {
 /// answer under a guide (`│ …`), then a rule. `screen` is the mirror's plain text,
 /// for [`Answer::Screen`]. Every line fits `w` columns, multibyte names included.
 ///
-/// This is the seam for what the header says: the float draws whatever this returns
-/// above the mirror, so a richer answer (its head and its ending) changes only this.
+/// A said answer that fits [`ANSWER_LINES`] shows whole; a longer one shows its
+/// first line, then how it ends ([`said_lines`]).
 pub fn head_lines(head: &Head, g: IconSet, screen: Option<&[String]>, w: usize) -> Vec<NavLine> {
     let seg = |text: String, tone: Tone| Seg { text, tone };
     let tone = head.state.map_or(Tone::Muted, Tone::State);
@@ -104,7 +128,25 @@ pub fn head_lines(head: &Head, g: IconSet, screen: Option<&[String]>, w: usize) 
     };
     let room = w.saturating_sub(2);
     let lines: Vec<String> = match &head.answer {
-        Answer::Said(t) => crate::nav::wrap(t, room, ANSWER_LINES),
+        Answer::Said(t) => said_lines(t, room),
+        // One line whatever it holds: a newline in a message never makes two.
+        Answer::Asks(Some(q)) => vec![crate::nav::cut(&one_line(q), room)],
+        // No question named: the pane's last line that is neither a dialog choice
+        // nor the harness's chrome (box rules, status and mode lines).
+        Answer::Asks(None) => vec![
+            screen
+                .and_then(|s| {
+                    let said: Vec<String> = s.iter().filter(|l| !choice_row(l)).cloned().collect();
+                    crate::nav::last_lines(&said, 1).pop()
+                })
+                .map_or_else(
+                    || "⋯".to_owned(),
+                    |l| {
+                        let l = l.trim_matches(|c: char| c == '│' || c.is_whitespace());
+                        crate::nav::cut(&one_line(l), room)
+                    },
+                ),
+        ],
         Answer::Screen => screen.map_or_else(
             || vec!["⋯".to_owned()],
             |s| {
@@ -131,6 +173,108 @@ pub fn head_lines(head: &Head, g: IconSet, screen: Option<&[String]>, w: usize) 
         ..NavLine::default()
     });
     out
+}
+
+/// A said answer in at most [`ANSWER_LINES`] lines of `room` columns. One that fits
+/// shows whole. A longer one shows its first line, then its ending, marked `…`: the
+/// last lines, or, when it ends in a question, that question (with the line before
+/// it when the question takes one line). The ending never repeats the first line.
+fn said_lines(t: &Words, room: usize) -> Vec<String> {
+    use crate::nav::wrap;
+    let all = |s: &str, r: usize| wrap(s, r, usize::MAX);
+    if t.tail.is_none() {
+        let whole = all(&t.head, room);
+        if whole.len() <= ANSWER_LINES {
+            return whole;
+        }
+    }
+    let ending = t.tail.as_deref().unwrap_or(&t.head);
+    let k = ANSWER_LINES - 1;
+    // One column for the `…` that marks what is left out.
+    let r = room.saturating_sub(1).max(1);
+    let mut end = match question(ending) {
+        Some((before, q)) => {
+            let q = all(q, r);
+            let before = all(before, r);
+            // With no tail the head is all of it: its first line is shown already.
+            let spare = if t.tail.is_none() {
+                before.len().saturating_sub(1)
+            } else {
+                before.len()
+            };
+            let ctx = k.saturating_sub(q.len()).min(spare);
+            let mut out = before[before.len() - ctx..].to_vec();
+            out.extend(q);
+            out
+        }
+        // The earliest sentence whose rest fits: the ending never opens on the
+        // last word of a sentence it leaves out. None fits: its last lines.
+        None => sentence_starts(ending)
+            .into_iter()
+            // With no tail the head is all of it: never repeat its first line.
+            .filter(|&i| t.tail.is_some() || i >= first_len(&t.head, r))
+            .map(|i| all(ending[i..].trim_start(), r))
+            .find(|l| l.len() <= k)
+            .unwrap_or_else(|| all(ending, r)),
+    };
+    let end = end.split_off(end.len().saturating_sub(k));
+    // The first line ends at a word, marked: the rest of the head is left out.
+    let mut first = all(&t.head, r);
+    first.truncate(1);
+    if let Some(l) = first.first_mut().filter(|l| !l.ends_with('…')) {
+        l.push('…');
+    }
+    let mut out = first;
+    out.extend(
+        end.into_iter()
+            .enumerate()
+            .map(|(i, l)| if i == 0 { format!("…{l}") } else { l }),
+    );
+    out
+}
+
+/// Where each sentence after the first starts in `t`, in bytes, first to last:
+/// after `.`, `!` or `?` and a space, or after a full-width `。`, `！` or `？`, the
+/// same ends as [`question`].
+fn sentence_starts(t: &str) -> Vec<usize> {
+    t.char_indices()
+        .filter(|&(i, c)| {
+            let after = &t[i + c.len_utf8()..];
+            !after.trim().is_empty()
+                && (matches!(c, '。' | '！' | '？')
+                    || (matches!(c, '.' | '!' | '?') && after.starts_with(' ')))
+        })
+        .map(|(i, c)| i + c.len_utf8())
+        .collect()
+}
+
+/// How many bytes of `head` its first line at `r` columns shows.
+fn first_len(head: &str, r: usize) -> usize {
+    crate::nav::wrap(head, r, usize::MAX)
+        .first()
+        .map_or(0, String::len)
+}
+
+/// A message that ends in a question, split before that last sentence: what comes
+/// before it, and the question. A sentence ends at `.`, `!` or `?` and a space, or
+/// at a full-width `。`, `！` or `？`.
+fn question(t: &str) -> Option<(&str, &str)> {
+    let t = t.trim_end();
+    let body = t.strip_suffix('?').or_else(|| t.strip_suffix('？'))?;
+    let start = body
+        .char_indices()
+        .rev()
+        .find(|&(i, c)| {
+            matches!(c, '。' | '！' | '？')
+                || (matches!(c, '.' | '!' | '?') && body[i + c.len_utf8()..].starts_with(' '))
+        })
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    Some((t[..start].trim_end(), t[start..].trim_start()))
+}
+
+/// `s` on one line: whitespace runs, newlines included, as one space.
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A dialog's choice row, which a blocked agent's header leaves out: one numbered
