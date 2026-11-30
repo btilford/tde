@@ -214,6 +214,37 @@ Type "clear"
 Enter
 Sleep 300ms
 
+## Preview float: p peeks beside the nav and follows the cursor, the card still answers (tde-nav-float-preview)
+Type "tde nav --fake"
+Sleep 500ms
+Enter
+Sleep 2s
+Type "/"
+Type "docs"
+Enter
+Sleep 500ms
+Type "j"
+Sleep 800ms
+Type "p"
+Sleep 2.5s
+Type "/"
+Backspace 4
+Enter
+Sleep 500ms
+Type "]a"
+Sleep 2s
+Type "]a"
+Sleep 1.5s
+Type "]a"
+Sleep 2s
+Escape
+Sleep 1.2s
+Type "q"
+Sleep 300ms
+Type "clear"
+Enter
+Sleep 300ms
+
 ## Status bar: one line, segments drop as it narrows, the need-you count stays (tde-status-bar)
 Type "tde status --line --fake"
 Sleep 500ms

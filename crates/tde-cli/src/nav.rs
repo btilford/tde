@@ -30,6 +30,7 @@ use tde_store::{EventLog, Statuses, Timeouts};
 use tde_tui::attach::ProcessAttacher;
 use tde_tui::card::Blocked;
 use tde_tui::nav::{Nav, NavData, NavKeys, NavSource, find_lens};
+use tde_tui::peek::PeekMode;
 use tde_tui::preview::PreviewState;
 use tde_tui::{Look, NavDriver, NoMux, Options, RecordingMux};
 
@@ -67,9 +68,17 @@ pub struct NavArgs {
     /// `prefix a n` bind from `tde keys export` runs.
     #[arg(long, conflicts_with_all = ["fake", "full", "dense"])]
     toggle: bool,
-    /// With --toggle: the tmux client that pressed the key (`#{client_name}`).
-    #[arg(long, requires = "toggle", value_name = "NAME")]
+    /// With --toggle or --back: the tmux client that pressed the key
+    /// (`#{client_name}`).
+    #[arg(long, value_name = "NAME")]
     client: Option<String>,
+    /// Go back to the nav the last go (`o`) left: switch the client to its pane.
+    #[arg(long, conflicts_with_all = ["toggle", "fake", "full", "dense", "follow"])]
+    back: bool,
+    /// Run the preview float's follower, driven through this order file by the nav
+    /// that opened it. Internal: the nav starts it.
+    #[arg(long, hide = true, value_name = "PATH", conflicts_with_all = ["toggle", "fake"])]
+    follow: Option<std::path::PathBuf>,
     /// Show the built-in sample data instead of this machine.
     #[arg(long)]
     fake: bool,
@@ -239,8 +248,9 @@ impl TalkCache {
 
 /// The agents whose conversations are read: those done and not seen or stalled
 /// (what needs you, which `]a` lands on), and the agent under the cursor, `cursor`
-/// on `host`, whatever its state, since its row shows what it last said. Any other
-/// agent asks for no read.
+/// on `host`, whatever its state, since the preview float shows what it last
+/// said. Any other agent asks for no read. With no cursor (the float is closed)
+/// [`live_data`] reads no store at all.
 pub(crate) fn talk_wants(
     statuses: &Statuses,
     now: i64,
@@ -341,7 +351,9 @@ pub(crate) fn live_data(
                     .iter()
                     .filter_map(|(_, st)| Some((st.agent.clone(), st.session.clone()?)))
                     .collect();
-                if let Some(cache) = talk_cache {
+                // Only the preview float shows what an agent said, and the nav tells
+                // the cursor's agent only while it is open: closed, no store is read.
+                if let Some(cache) = talk_cache.filter(|_| cursor.is_some()) {
                     let wants = talk_wants(&s, now, t, cursor.as_ref().map(|a| (host, a)));
                     talked = wants
                         .iter()
@@ -551,6 +563,16 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     };
     let keys = NavKeys::from_config(&config.keys)
         .with_context(|| format!("{}: keys.nav", config_path.display()))?;
+    if let Some(order) = &args.follow {
+        return follow(&config, args, order);
+    }
+    if args.back {
+        return back(&config, args);
+    }
+    if args.client.is_some() && !args.toggle {
+        eprintln!("tde nav: --client goes with --toggle or --back");
+        return Ok(ExitCode::FAILURE);
+    }
     if args.toggle {
         return toggle(args, &config, config_path);
     }
@@ -579,7 +601,8 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     if args.fake {
         let source = Arc::new(FakeSource { filter });
         let screens = || PreviewState::with(PreviewSource::Sample);
-        let driver = NavDriver::new(nav, source, screens, true);
+        // The sample has no panes to split: the nav draws the float itself.
+        let driver = NavDriver::new(nav, source, screens, true).with_peek(PeekMode::Inline);
         let mut mux = RecordingMux::sample();
         tde_tui::run_nav(driver, &look, &mut mux, opts, &mut ProcessAttacher).context("nav")?;
         return Ok(ExitCode::SUCCESS);
@@ -613,7 +636,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         config,
         filter,
         host: host.clone(),
-        focus,
+        focus: focus.clone(),
         talks: Some(TalkCache::default()),
         cursor: std::sync::Mutex::new(None),
     });
@@ -625,7 +648,14 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     )));
     let screens =
         move || PreviewState::with(shared.clone()).with_ttl(std::time::Duration::from_secs(10));
-    let driver = NavDriver::new(nav, source, screens, false);
+    let own = focus.as_ref().and_then(|m| m.own_pane());
+    let peek = peek_mode(kind, args, config_path);
+    let mut driver = NavDriver::new(nav, source, screens, false)
+        .with_peek(peek)
+        .with_own_pane(own.clone());
+    if let Some(own) = own {
+        driver = driver.with_origin(move || keep_origin(&own).map_err(|e| format!("{e:#}")));
+    }
     let mut no_mux = NoMux;
     let mux: &mut dyn MuxActions = match bridge.as_mut() {
         Some(b) => b,
@@ -637,6 +667,156 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     }
     ran?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// How the nav's preview float is drawn here: the phone layout draws it over the
+/// rows; tmux splits a pane off beside the nav, Rex opens a floating layer, both with
+/// no focus change, running the follower ([`crate::peek`]). zellij and no
+/// multiplexer at all say why there is none.
+fn peek_mode(kind: Option<MuxKind>, args: &NavArgs, config_path: &Path) -> PeekMode {
+    if args.full {
+        return PeekMode::Inline;
+    }
+    let env = Env::from_process();
+    let made = || -> Result<(std::path::PathBuf, Vec<String>)> {
+        let file = crate::peek::order_path(std::process::id())?;
+        let order = file.display().to_string();
+        Ok((file, follower_argv(config_path, &order, args.colors)?))
+    };
+    let host = |m: Box<dyn tde_tui::peek::PeekHost>| PeekMode::Host(m);
+    match (kind, made()) {
+        (Some(MuxKind::Zellij), _) => PeekMode::Unavailable(crate::peek::ZELLIJ_WHY.to_owned()),
+        (Some(_), Err(e)) => PeekMode::Unavailable(format!("{e:#}")),
+        (Some(MuxKind::Tmux), Ok((file, argv))) => match env.tmux_pane {
+            Some(pane) => host(Box::new(crate::peek::TmuxPeek::new(
+                split::Tmux::current(),
+                pane,
+                argv,
+                file,
+            ))),
+            None => {
+                PeekMode::Unavailable("tmux did not say the nav's pane ($TMUX_PANE)".to_owned())
+            }
+        },
+        (Some(MuxKind::Rex), Ok((file, argv))) => match env.rex_session {
+            Some(session) => host(Box::new(crate::peek::RexPeek::new(session, argv, file))),
+            None => PeekMode::Unavailable(
+                "a Rex floating layer needs the nav inside a Rex session ($REX_SESSION)".to_owned(),
+            ),
+        },
+        (None, _) => PeekMode::Unavailable(crate::peek::NO_MUX_WHY.to_owned()),
+    }
+}
+
+/// The follower's command: this binary on the nav's config, its order file, and
+/// the nav's `--colors`, so it draws the same theme at the same depth.
+fn follower_argv(
+    config_path: &Path,
+    order: &str,
+    colors: Option<crate::ColorsArg>,
+) -> Result<Vec<String>> {
+    let mut argv = split::tde_argv(config_path, &["nav", "--follow", order])?;
+    if let Some(v) = colors.and_then(|c| clap::ValueEnum::to_possible_value(&c)) {
+        argv.extend(["--colors".to_owned(), v.get_name().to_owned()]);
+    }
+    Ok(argv)
+}
+
+/// Before a go: remember the nav's own pane, for `tde nav --back`.
+fn keep_origin(own: &ItemId) -> Result<()> {
+    crate::peek::write_whole(&crate::peek::back_path()?, own.as_str())
+}
+
+/// `--follow`: the preview float's follower, until its nav is gone.
+fn follow(config: &Config, args: &NavArgs, order: &Path) -> Result<ExitCode> {
+    let look = Look::new(crate::terminal_theme(config, args.colors), config.icons.set);
+    let env = Env::from_process();
+    let kind = mux::detect(&env, config.default_mux.kind(), &SystemRunner);
+    let host = LocalHost::new(SystemRunner, Profile::Personal)
+        .host_id()
+        .unwrap_or_else(|_| HostId::new("local"));
+    let shared = Shared(Arc::new(PreviewSource::of(false, kind, host)));
+    let screens = PreviewState::with(shared).with_ttl(tde_tui::peek::REFRESH);
+    let mut orders = crate::peek::Orders::new(order.to_path_buf());
+    tde_tui::run_follow(&look, || orders.next(), screens).context("nav --follow")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Whether `origin` is still a nav to go back to: a pane in `items` marked as a
+/// nav (`--toggle`'s or a layout's), or one that runs tde. A pane since closed, or
+/// reused for something else, is not.
+pub(crate) fn still_a_nav(items: &[Item], origin: &ItemId) -> bool {
+    items.iter().any(|i| {
+        i.id == *origin
+            && matches!(&i.detail, Detail::Pane { command, chrome, .. }
+                if chrome.as_deref().is_some_and(|c| c == "nav" || c.ends_with("/nav"))
+                    || command.as_deref() == Some("tde"))
+    })
+}
+
+/// How a `--back` went.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Back {
+    /// Switched to the nav.
+    Done,
+    /// No go was recorded.
+    Nothing,
+    /// The recorded pane is no longer a nav: the record is removed, nothing switched.
+    Stale,
+}
+
+/// `--back` on a recorded `path`: switch to its pane with `switch` only while it is
+/// still a nav in `items` ([`still_a_nav`]); a stale record is removed.
+pub(crate) fn back_to(
+    path: &Path,
+    items: impl FnOnce() -> Result<Vec<Item>>,
+    switch: impl FnOnce(&ItemId) -> Result<()>,
+) -> Result<Back> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Ok(Back::Nothing);
+    };
+    let origin = ItemId::new(text.trim());
+    if !still_a_nav(&items()?, &origin) {
+        let _ = std::fs::remove_file(path);
+        return Ok(Back::Stale);
+    }
+    switch(&origin)?;
+    Ok(Back::Done)
+}
+
+/// `--back`: switch the client to the nav the last go left, through the same
+/// multiplexer adapter a jump uses, and only while that pane is still a nav.
+fn back(config: &Config, args: &NavArgs) -> Result<ExitCode> {
+    const WHAT: &str = "tde nav --back";
+    let path = crate::peek::back_path()?;
+    let mut env = Env::from_process();
+    env.tmux_client.clone_from(&args.client);
+    let Some(kind) = mux::detect(&env, config.default_mux.kind(), &SystemRunner) else {
+        eprintln!("{WHAT}: not inside tmux, Rex or zellij");
+        return Ok(ExitCode::FAILURE);
+    };
+    let host = LocalHost::new(SystemRunner, Profile::Personal)
+        .host_id()
+        .unwrap_or_else(|_| HostId::new("local"));
+    let m = mux::local_shared(kind, SystemRunner, host, Profile::Personal, env);
+    let went = back_to(
+        &path,
+        || m.snapshot().map_err(anyhow::Error::from),
+        |origin| match m.switch(origin)? {
+            tde_core::Switched::Done => Ok(()),
+            tde_core::Switched::Attach(_) => {
+                anyhow::bail!("no client to switch: run it from a key bind or a pane")
+            }
+        },
+    );
+    let why = match went {
+        Ok(Back::Done) => return Ok(ExitCode::SUCCESS),
+        Ok(Back::Nothing) => "no go to come back from (press o in the nav to go)".to_owned(),
+        Ok(Back::Stale) => "the nav the last go left is gone: nothing to go back to".to_owned(),
+        Err(e) => format!("{e:#}"),
+    };
+    eprintln!("{WHAT}: {why}");
+    Ok(ExitCode::FAILURE)
 }
 
 /// `--toggle`: close the nav in the user's tmux window, or open one. The window is
@@ -730,6 +910,87 @@ mod tests {
             signal,
             source: Source::Hook,
         }
+    }
+
+    fn pane(id: &str, command: Option<&str>, chrome: Option<&str>) -> Item {
+        let h = HostId::new("host-a");
+        Item::new(
+            ItemId::new(id),
+            id,
+            h,
+            Profile::Personal,
+            Detail::Pane {
+                cwd: None,
+                command: command.map(str::to_owned),
+                chrome: chrome.map(str::to_owned),
+            },
+        )
+    }
+
+    #[test]
+    fn the_follower_draws_at_the_navs_colors() {
+        let p = Path::new("/path/to/config.yaml");
+        let a =
+            follower_argv(p, "/path/to/order.json", Some(crate::ColorsArg::Ansi16)).expect("argv");
+        assert!(
+            a.ends_with(&[
+                "nav".to_owned(),
+                "--follow".to_owned(),
+                "/path/to/order.json".to_owned(),
+                "--colors".to_owned(),
+                "16".to_owned(),
+            ]),
+            "{a:?}"
+        );
+        let a = follower_argv(p, "/path/to/order.json", None).expect("argv");
+        assert!(!a.contains(&"--colors".to_owned()), "{a:?}");
+    }
+
+    #[test]
+    fn back_goes_only_to_a_pane_that_is_still_a_nav() {
+        let items = vec![
+            pane("pane:host-a:tmux/%1", Some("tde"), None),
+            pane("pane:host-a:tmux/%2", Some("tde"), Some("nav")),
+            pane("pane:host-a:tmux/%3", Some("tde"), Some("dev/nav")),
+            pane("pane:host-a:tmux/%4", Some("zsh"), None),
+            pane("pane:host-a:tmux/%5", Some("vim"), Some("dev/context")),
+        ];
+        let at = |p: &str| still_a_nav(&items, &ItemId::new(format!("pane:host-a:tmux/{p}")));
+        assert!(at("%1") && at("%2") && at("%3"));
+        assert!(!at("%4"), "a shell now: never switched to");
+        assert!(!at("%5"));
+        assert!(!at("%9"), "closed");
+    }
+
+    #[test]
+    fn back_switches_to_a_live_nav_and_drops_a_stale_record() {
+        let dir = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/nav-back-test"
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("nav-back");
+        let items = || {
+            Ok(vec![
+                pane("pane:host-a:tmux/%1", Some("tde"), Some("nav")),
+                pane("pane:host-a:tmux/%4", Some("zsh"), None),
+            ])
+        };
+        let never = |_: &ItemId| -> Result<()> { panic!("switched") };
+        assert_eq!(back_to(&path, items, never).expect("back"), Back::Nothing);
+        std::fs::write(&path, "pane:host-a:tmux/%1").expect("write");
+        let mut to = None;
+        let went = back_to(&path, items, |o| {
+            to = Some(o.clone());
+            Ok(())
+        });
+        assert_eq!(went.expect("back"), Back::Done);
+        assert_eq!(to, Some(ItemId::new("pane:host-a:tmux/%1")));
+        assert!(path.exists(), "kept for the next go back");
+        std::fs::write(&path, "pane:host-a:tmux/%4").expect("write");
+        assert_eq!(back_to(&path, items, never).expect("back"), Back::Stale);
+        assert!(!path.exists(), "a stale record is removed");
     }
 
     #[test]

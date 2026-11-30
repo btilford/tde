@@ -14,45 +14,119 @@ row has the bar (`▌`) in the first column and is drawn bold.
 - **Blocked** agents show their answer card under the row, selected or not: the
   question, the choices (a digit answers the cursor's card) and the hints. `]a`
   walks the agents that need you and opens each one's card.
-- **Every other row is its one line**, done and stalled ones included. Only the
-  cursor's row shows more: its last lines.
-
-## Last lines, under the cursor
-
-With the cursor on an agent's row (not a blocked one: that row has its card), the
-nav shows the last thing the agent said, up to three lines, whatever its state. A
-stalled agent also says what to act on: `quiet · ⏎ jump` under what it said, on
-the same guide, or `no output · ⏎ jump` when there is nothing to show. With the
-cursor on a pane that runs no agent, the nav shows the last lines of its screen.
-
-The pane is read once the cursor has rested on the row for 150 ms, so holding `j`
-reads no screen on the way, and a pane never has two reads out at once.
+- **Every other row is its one line**: its state, what it is blocked on and its
+  age. No row shows an agent's output; that is the preview float's job. A stalled
+  agent under the cursor adds what to act on: `quiet · ⏎ jump · p peek` (without
+  `p peek` while the float is open).
 
 | Off the cursor | On the cursor |
 |---|---|
-| ![Done, off](screenshots/nav-done-off-cursor-42.png) | ![Done, on](screenshots/nav-done-unseen-42.png) |
 | ![Stalled, off](screenshots/nav-stalled-off-cursor-42.png) | ![Stalled, on](screenshots/nav-stalled-on-cursor-42.png) |
 
-An agent's last lines come from its **saved conversation** when tde knows it (claude,
-opencode, pi and Hermes stores): its last assistant message, with markdown fences,
-table pipes, heading marks and emphasis removed. The pane is not read for it.
-The agent is linked to its conversation:
+## The preview float
+
+`p` opens a preview beside the nav, and `p` or `esc` closes it. It never takes
+focus: the keys stay in the nav, and the float follows the cursor. While it is open
+the footer says `p/esc close  o go`, and `? keys` where the nav is wide enough,
+whatever the status line above it says.
+
+![The float open](screenshots/nav-float-open-120.png)
+
+It has two parts:
+
+1. **The header**: the row (`api-docs-sync/opencode`), its state and age, and what
+   it last said, up to three lines. That is the agent's **saved conversation** when
+   tde knows it (claude, opencode, pi and Hermes stores): its last assistant
+   message, with markdown fences, table pipes, heading marks and emphasis removed.
+   An agent with no conversation, and a pane that runs no agent, show the last lines
+   of the pane instead, without the harness drawing around them (input boxes and
+   rules, status lines, context gauges, hints, dialog option rows, the prompt you
+   typed). A blocked agent's header also leaves out its dialog's choices
+   (`1. Yes`, `❯ 2. …`, or `1 yes  2 no` on one row): those are the card's. Any
+   other pane keeps its numbered lines.
+2. **The live mirror**: the pane's screen, with its colors, read again every second
+   while the float is open. A session's row mirrors its active pane.
+
+| Following the cursor | A blocked agent, with its card |
+|---|---|
+| ![Following](screenshots/nav-float-following-120.png) | ![Blocked](screenshots/nav-float-blocked-120.png) |
+
+**Following.** The float is told a row once the cursor has rested on it for 150 ms,
+the last row winning, so holding `j` reads no screen on the way. A pane never has
+two reads out at once. With the float closed nothing is read for it: no capture and
+no conversation store.
+
+**A row that goes away** (its session closed, its host went down) is not mirrored
+from its last read: the float stops reading that pane and says the row is gone
+until the cursor settles on another.
+
+**Answering.** A blocked agent answers from its card in the nav with the float
+open: a digit, or `r` for a reply. The answer goes out only after a fresh read
+still says the agent is asking the same thing, as without the float.
+
+An agent is linked to its conversation:
 
 1. by the session id its hooks report, when a conversation of that program has it;
 2. else by its pane's directory: the one conversation of its program there that
    changed after the agent started, and that no other agent's session id names.
 
-When two conversations could be the agent's, or two agents could share one, the row
-shows nothing rather than the wrong text. An agent with no conversation shows its
-pane's last lines instead, without the harness drawing around them: input boxes and
-rules, status lines (`user@host …/path`), context gauges, hints such as
-`/clear to save`, plugin status lines, dialog option rows and the prompt you typed.
+When two conversations could be the agent's, or two agents could share one, the
+header says `nothing said yet` rather than the wrong text. While an agent's
+conversation is being looked up, the header shows `│ ⋯`. The stores are read for
+the agent the float shows, again when it changes, and at most every 30 seconds
+otherwise (5 when a store reported a problem, whose warning shows meanwhile).
 
-The live nav reads the conversation stores only for agents that are done and unseen
-or stalled and for the agent under the cursor, again when those agents change, and
-at most every 30 seconds otherwise (5 when a store reported a problem, whose
-warning shows meanwhile). An agent whose conversation has not been looked up yet
-shows `│ ⋯` until it is, never a pane scrape it may not need.
+### Focus
+
+The float closes when the nav loses focus: you move to another pane or window, the
+client switches session, or a go (`o`) leaves. It opens again only on `p`, never by
+itself when focus comes back. The nav knows about the move two ways:
+
+- **Focus reports** from the terminal: immediate, for every kind of move, the
+  client switching session included. tmux sends them only with
+  `set -g focus-events on`.
+- **The focus poll** (every half second): a move to another pane or window of the
+  nav's own session. With `focus-events off` this is what closes the float; a
+  client that switches to another session leaves it open until you come back.
+
+### Go and back
+
+`⏎` jumps to the row's pane, as before. `o` ("go") does the same after closing the
+float and remembering the nav's pane. `tde nav --back` returns to it, through the
+same switch a jump uses, and only while that pane is still a nav (marked as one, or
+running tde): a pane since closed or reused is never switched to, and the stale
+record is dropped. `tde keys export tmux` binds it beside the nav toggle, in the
+same key table:
+
+```tmux
+bind-key -T tde-nav b run-shell -b "tde nav --back --client '#{client_name}'"
+```
+
+With the default `prefix a n` nav toggle that is `prefix a b` (no bind when the
+toggle's own second key is `b`). On Rex, bind `tde nav --back` to a key in
+`keys.lua`. In `--fake`, which keeps no record, a go says nothing about back.
+
+The float is peek and go is the real pane: tde never moves or swaps a pane, and
+never nests an attach in a popup.
+
+### Where the float draws
+
+| Where the nav runs | The float |
+|---|---|
+| tmux | A pane split off beside the nav with no focus change (`split-window -d`). It halves the pane next to the nav, or takes all but the nav's 34 columns when the nav is alone in its window. Marked as tde's own, so it is never a row. |
+| Rex | A floating layer opened with `focus: false`, closed with `session.close_layer`. |
+| zellij | None: zellij's floating panes take focus when they open. The toggle says so. |
+| No multiplexer | None. The toggle says why. |
+| `--full` (the phone) | Over the rows, in the nav itself. `esc` goes back to them, and `j`/`k` move to the next row, which it follows. The footer offers `p peek`. |
+| `--fake` | Beside the rows, in the nav itself (the screenshots). |
+
+![The phone's preview](screenshots/nav-phone-preview-50.png)
+
+The pane or layer runs a follower, `tde nav --follow <order file>`, which the nav
+drives through that file (in tde's state directory) and which exits once the file
+or the nav's process is gone, removing the file in the second case. It draws at the
+nav's `--colors`. So the float closes on `p`, `esc`, focus loss, a go,
+`q`, and with a nav that is killed outright.
 
 ## Folds
 

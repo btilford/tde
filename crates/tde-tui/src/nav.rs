@@ -13,8 +13,8 @@
 //!   them).
 //!
 //! Two forms: full (decision 42's default) shows the session blocks with their
-//! agents, the inline card of a blocked agent and the last lines of a done one the
-//! user has not seen. Condensed (`--dense`, `z`) keeps the 34 columns but shows one
+//! agents and the inline card of a blocked agent. What an agent last said and its
+//! live screen show in the preview float, beside the nav ([`crate::peek`]). Condensed (`--dense`, `z`) keeps the 34 columns but shows one
 //! row per session. `--full` is the phone's (decision 37): two-line tap targets.
 //!
 //! Nothing here talks to a multiplexer or reads a file: the loop
@@ -719,10 +719,6 @@ pub fn build(data: &NavData, lenses: &Lenses, lens: &Lens) -> Model {
     Model { groups, need_you }
 }
 
-/// How many lines a done agent's last words take: its pane's last lines, or its
-/// conversation's last answer wrapped.
-pub const LAST_LINES: usize = 3;
-
 /// The vim modes an editor-style input box names on its status line.
 const VIM_MODES: [&str; 6] = [
     "INSERT",
@@ -908,6 +904,10 @@ pub enum NavAction {
     Filter,
     /// Jump to the pane.
     Jump,
+    /// Open or close the preview float beside the nav ([`crate::peek`]).
+    Peek,
+    /// Go to the pane, remembering where you were: `tde nav --back` returns.
+    Go,
     /// Reply to the agent.
     Reply,
     /// The next agent that needs you (`]a`): blocked, error, stalled, done-unseen.
@@ -922,7 +922,7 @@ pub enum NavAction {
 
 impl NavAction {
     /// Every action, in `tde keys` order.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::Down,
         Self::Up,
         Self::Top,
@@ -937,6 +937,8 @@ impl NavAction {
         Self::Command,
         Self::Filter,
         Self::Jump,
+        Self::Peek,
+        Self::Go,
         Self::Reply,
         Self::AttentionNext,
         Self::AttentionPrev,
@@ -961,6 +963,8 @@ impl NavAction {
             Self::Command => "nav:command",
             Self::Filter => "nav:filter",
             Self::Jump => "nav:jump",
+            Self::Peek => "nav:peek",
+            Self::Go => "nav:go",
             Self::Reply => "nav:reply",
             Self::AttentionNext => "nav:attention-next",
             Self::AttentionPrev => "nav:attention-prev",
@@ -986,6 +990,8 @@ impl NavAction {
             Self::Command => "command line (:lens)",
             Self::Filter => "filter",
             Self::Jump => "jump to the pane",
+            Self::Peek => "preview beside the nav",
+            Self::Go => "go to the pane (back: tde nav --back)",
             Self::Reply => "reply to the agent",
             Self::AttentionNext => "next agent that needs you",
             Self::AttentionPrev => "previous agent that needs you",
@@ -1039,6 +1045,8 @@ impl Default for NavKeys {
                 (c(':'), A::Command),
                 (c('/'), A::Filter),
                 (Key::Enter, A::Jump),
+                (c('p'), A::Peek),
+                (c('o'), A::Go),
                 (c('r'), A::Reply),
                 (c('?'), A::Help),
                 (c('q'), A::Quit),
@@ -1163,6 +1171,11 @@ pub enum Input {
 pub enum NavRequest {
     /// Switch the client to a pane or session, through the portal's jump path.
     Jump(Target),
+    /// Switch to a pane like [`NavRequest::Jump`], after remembering where the user
+    /// was, for `tde nav --back`. The float closes first.
+    Go(Target),
+    /// Open the preview float, or close it.
+    Peek,
     /// Type `text` into a pane, then Enter when `enter` is set.
     Send {
         /// The pane or session.
@@ -1201,6 +1214,21 @@ pub enum Overlay {
     Help,
 }
 
+/// The preview float as the nav knows it.
+#[derive(Debug, Clone, Default)]
+struct PeekState {
+    /// Open: the loop opened it.
+    open: bool,
+    /// Drawn by the nav itself, beside or over its rows; else by the multiplexer.
+    inline: bool,
+    /// The row it shows, when the nav draws it itself.
+    shown: Option<crate::peek::Spot>,
+    /// That row's pane's screen, as read.
+    screen: Option<Vec<crate::renderer::Styled>>,
+    /// A note instead of the screen.
+    note: Option<String>,
+}
+
 /// The nav's state.
 #[derive(Debug, Clone)]
 pub struct Nav {
@@ -1220,9 +1248,10 @@ pub struct Nav {
     overlay: Option<Overlay>,
     status: Option<String>,
     keys: NavKeys,
-    last: HashMap<ItemId, Vec<String>>,
-    /// What each agent linked to its conversation last said ([`crate::talk`]): it
-    /// replaces the pane scrape in `last`.
+    /// The preview float: whether it is open, and what the nav draws of it itself.
+    peek: PeekState,
+    /// What each agent linked to its conversation last said ([`crate::talk`]): the
+    /// float's header shows it in place of the pane's last lines.
     said: HashMap<ItemId, crate::talk::Said>,
     /// The choices read for each (agent, message), the one waiting for its second
     /// press, and the quiet spell after a send ([`crate::card`]).
@@ -1273,7 +1302,7 @@ impl Nav {
             overlay: None,
             status: None,
             keys: NavKeys::default(),
-            last: HashMap::new(),
+            peek: PeekState::default(),
             said: HashMap::new(),
             answers: Answers::default(),
             unread: HashSet::new(),
@@ -1371,11 +1400,6 @@ impl Nav {
     /// A problem for the status line, or none.
     pub fn set_status(&mut self, status: Option<String>) {
         self.status = status;
-    }
-
-    /// The last lines of a done agent's pane, read on the preview worker.
-    pub fn set_last(&mut self, agent: &ItemId, lines: Vec<String>) {
-        self.last.insert(agent.clone(), lines);
     }
 
     fn rebuild(&mut self) {
@@ -1495,11 +1519,6 @@ impl Nav {
         self.focus.as_ref()
     }
 
-    /// The last lines read for a done agent.
-    pub fn last(&self, agent: &ItemId) -> Option<&[String]> {
-        self.last.get(agent).map(Vec::as_slice)
-    }
-
     /// Whether `agent`'s conversation has not been looked up yet: it runs, and the
     /// last snapshot read no store for it. Its row waits; its pane is not read.
     pub fn talk_pending(&self, agent: &ItemId) -> bool {
@@ -1508,53 +1527,130 @@ impl Nav {
             && !self.said.contains_key(agent)
     }
 
-    /// The agent under the cursor whose last lines show: an agent row that is not
-    /// blocked (that row shows its card), in condensed form none.
+    /// The agent under the cursor, whose conversation the float's header reads: an
+    /// agent row, or a block's lead in condensed form or on a folded block.
     pub fn last_agent(&self) -> Option<ItemId> {
-        let LineKey::Agent(b, a) = self.cursor.as_ref()? else {
-            return None;
-        };
-        if self.dense {
-            return None;
-        }
-        self.block(b)?
-            .agents
-            .iter()
-            .find(|x| &x.id == a && x.state != Some(State::Blocked))
-            .map(|x| x.id.clone())
+        self.agent_at_cursor().map(|(_, a)| a.id.clone())
     }
 
     /// What `agent` last said in its conversation, when it is linked to one: then
-    /// its pane is not read for its last lines.
+    /// the float's header shows it, not the pane's last lines.
     pub fn said(&self, agent: &ItemId) -> Option<&crate::talk::Said> {
         self.said.get(agent)
     }
 
-    /// The pane whose last lines show, as (row, pane): the cursor's agent when it
-    /// is linked to no conversation and not blocked (its card shows instead), or
-    /// the cursor's pane. What the loop reads a screen for; none in condensed form.
-    pub fn wants_last(&self) -> Vec<(ItemId, ItemId)> {
-        if self.dense {
-            return Vec::new();
+    /// What the float shows for the cursor's row: an agent's pane, a pane, or a
+    /// session's active pane, with its header. `None` on a root header, on a row
+    /// with no pane, and on a host that is down or still loading (no live screen).
+    pub fn peek_spot(&self) -> Option<crate::peek::Spot> {
+        use crate::peek::{Answer, Head, Spot};
+        let c = self.cursor.as_ref()?;
+        let block = self.block(c.block())?;
+        if block.cached() {
+            return None;
         }
-        let shown = |b: &ItemId| self.block(b).filter(|b| !b.cached() && self.open(b));
-        match self.cursor.as_ref() {
-            Some(LineKey::Agent(b, a)) => shown(b)
-                .and_then(|b| b.agents.iter().find(|x| &x.id == a))
-                .filter(|x| {
-                    x.state != Some(State::Blocked)
-                        && !self.said.contains_key(&x.id)
-                        && !self.talk_pending(&x.id)
-                })
-                .and_then(|x| Some((x.id.clone(), x.pane.clone()?)))
-                .into_iter()
-                .collect(),
-            Some(LineKey::Pane(b, p)) => shown(b)
-                .map(|_| (p.clone(), p.clone()))
-                .into_iter()
-                .collect(),
-            _ => Vec::new(),
+        if let LineKey::Pane(_, p) = c {
+            let info = block.panes.iter().find(|x| &x.id == p)?;
+            let command = info.command.clone().unwrap_or_else(|| "pane".to_owned());
+            return Some(Spot {
+                pane: p.clone(),
+                head: Head {
+                    kind: EntityKind::Pane,
+                    name: format!("{}/{command}", block.name),
+                    state: None,
+                    age: String::new(),
+                    answer: Answer::Screen,
+                },
+            });
         }
+        if let Some((_, a)) = self.agent_at_cursor() {
+            let answer = match self.said(&a.id) {
+                Some(crate::talk::Said::Text(t)) => Answer::Said(t.clone()),
+                Some(crate::talk::Said::Nothing) => Answer::Nothing,
+                // Its conversation is still to be read: wait for it, never a scrape.
+                None if self.talk_pending(&a.id) => Answer::Pending,
+                None => Answer::Screen,
+            };
+            return Some(Spot {
+                pane: a.pane.clone()?,
+                head: Head {
+                    kind: EntityKind::Agent,
+                    name: format!("{}/{}", block.name, a.program),
+                    state: a.state,
+                    age: age_of(self.now, a.changed_at),
+                    answer,
+                },
+            });
+        }
+        // A session's row: its active pane, which is what a session's capture reads.
+        block.session.then(|| Spot {
+            pane: block.id.clone(),
+            head: Head {
+                kind: EntityKind::Session,
+                name: block.name.clone(),
+                state: block.shown_state(),
+                age: age_of(self.now, block.changed_at),
+                answer: Answer::Screen,
+            },
+        })
+    }
+
+    /// Whether `id` (a pane, or a session for its active pane) is still a live row
+    /// of the model: the float keeps reading it only while it is.
+    pub fn shows(&self, id: &ItemId) -> bool {
+        let mut found = false;
+        visit(&self.model.groups, &mut |b| {
+            if !b.cached()
+                && (b.id == *id
+                    || b.all_panes.contains(id)
+                    || b.agents.iter().any(|a| a.pane.as_ref() == Some(id)))
+            {
+                found = true;
+            }
+        });
+        found
+    }
+
+    /// Whether the preview float is open.
+    pub const fn peek_open(&self) -> bool {
+        self.peek.open
+    }
+
+    /// The float opened or closed: the loop says, once it has opened or closed it.
+    pub fn set_peek_open(&mut self, open: bool) {
+        self.peek.open = open;
+        if !open {
+            self.peek.shown = None;
+            self.peek.screen = None;
+            self.peek.note = None;
+        }
+    }
+
+    /// What the nav draws of the float itself ([`crate::peek::PeekMode::Inline`]):
+    /// the row told last, the pane's screen as read, and a note instead of it.
+    pub fn set_peek_view(
+        &mut self,
+        shown: Option<crate::peek::Spot>,
+        screen: Option<Vec<crate::renderer::Styled>>,
+        note: Option<String>,
+    ) {
+        self.peek.shown = shown;
+        self.peek.screen = screen;
+        self.peek.note = note;
+    }
+
+    /// The nav draws the float itself ([`crate::peek::PeekMode::Inline`]).
+    pub const fn set_peek_inline(&mut self, inline: bool) {
+        self.peek.inline = inline;
+    }
+
+    /// The float the nav draws itself, while it is open.
+    pub fn peek_view(&self) -> Option<crate::nav_view::PeekView<'_>> {
+        (self.peek.open && self.peek.inline).then_some(crate::nav_view::PeekView {
+            spot: self.peek.shown.as_ref(),
+            screen: self.peek.screen.as_deref(),
+            note: self.peek.note.as_deref(),
+        })
     }
 
     /// The fold id of a root group: its header under this lens, so each lens keeps
@@ -1777,6 +1873,9 @@ impl Nav {
                 self.status = Some("cancelled: nothing sent".to_owned());
                 return NavOutcome::Continue;
             }
+            if self.peek.open {
+                return NavOutcome::Run(NavRequest::Peek);
+            }
             if !self.filter.is_empty() {
                 self.filter.clear();
                 self.settle();
@@ -1855,6 +1954,13 @@ impl Nav {
             NavAction::Jump => {
                 return match self.jump_target() {
                     Some(t) => NavOutcome::Run(NavRequest::Jump(t)),
+                    None => NavOutcome::Continue,
+                };
+            }
+            NavAction::Peek => return NavOutcome::Run(NavRequest::Peek),
+            NavAction::Go => {
+                return match self.jump_target() {
+                    Some(t) => NavOutcome::Run(NavRequest::Go(t)),
                     None => NavOutcome::Continue,
                 };
             }
@@ -2507,6 +2613,14 @@ impl Nav {
         );
         self.status = Some(match (req, result) {
             (NavRequest::Jump(t), Ok(())) => format!("jumped to {}", t.name),
+            (NavRequest::Go(t), Ok(())) => format!("went to {}: tde nav --back returns", t.name),
+            (NavRequest::Peek, Ok(())) => {
+                if self.peek.open {
+                    "preview open: it follows the cursor".to_owned()
+                } else {
+                    "preview closed".to_owned()
+                }
+            }
             (NavRequest::Send { what, .. }, Ok(())) => format!("sent to {what}"),
             (_, Err(e)) => e,
         });
@@ -3211,16 +3325,6 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
             spots: Vec::new(),
             label: Some((1, 1)),
         });
-        // The cursor's pane shows its last lines, as an agent's row does.
-        if nav.cursor() == Some(&key) && !b.cached() {
-            let sub = |text: String, tone: Tone| NavLine {
-                left: vec![seg("    ", Tone::Plain), seg(text, tone)],
-                key: Some(key.clone()),
-                hit: Some(Hit::Line(key.clone())),
-                ..NavLine::default()
-            };
-            last_rows(nav.last(&p.id).map(<[String]>::to_vec), &sub, out);
-        }
     }
     if phone {
         blank(out);
@@ -3341,40 +3445,23 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
             out.push(sub(hint, Tone::Muted));
         }
         return;
-    } else if nav.cursor() == Some(&key) && !b.cached() {
-        // Only the cursor's row shows what the agent last said: its conversation's
-        // last answer when it is linked to one, else its pane's last lines. Every
-        // other row is its one line.
-        let lines = match nav.said(&a.id) {
-            Some(crate::talk::Said::Text(t)) => Some(wrap(t, inner.saturating_sub(2), LAST_LINES)),
-            Some(crate::talk::Said::Nothing) => Some(Vec::new()),
-            // Its conversation is still to be read: wait for it, never a scrape.
-            None if nav.talk_pending(&a.id) => None,
-            None => nav.last(&a.id).map(<[String]>::to_vec),
-        };
-        let said = lines.as_ref().is_some_and(|l| !l.is_empty());
-        last_rows(lines, &sub, out);
-        if st == Some(State::Stalled) {
-            // Nothing to answer: what to act on, in one line (the portal's stalled
-            // card). The row above says the glyph, the program, `stalled` and the
-            // age. Under what it last said, the line goes on the same guide and says
-            // it has gone quiet: `no output` would contradict the lines.
-            let jump = nav.keys().hint(NavAction::Jump).unwrap_or_default();
-            let (lead, what) = if said {
-                // The row above says `stalled 25m`: the age is not said twice.
-                ("│ ", "quiet".to_owned())
-            } else {
-                ("", "no output".to_owned())
-            };
-            let full = format!("{lead}{what} · {jump} jump");
-            let room = w.saturating_sub(4);
-            let text = if full.width() <= room {
-                full
-            } else {
-                format!("{lead}{what} · {jump}")
-            };
-            out.push(sub(text, Tone::Muted));
+    } else if nav.cursor() == Some(&key) && !b.cached() && st == Some(State::Stalled) {
+        // Nothing to answer: what to act on, in one line (the portal's stalled
+        // card). The row above says the glyph, the program, `stalled` and the age;
+        // what it last said is in the preview float.
+        let jump = nav.keys().hint(NavAction::Jump).unwrap_or_default();
+        let peek = nav.keys().hint(NavAction::Peek).unwrap_or_default();
+        let room = w.saturating_sub(4);
+        let mut tries = Vec::new();
+        if !nav.peek_open() {
+            tries.push(format!("quiet · {jump} jump · {peek} peek"));
         }
+        tries.push(format!("quiet · {jump} jump"));
+        let text = tries
+            .into_iter()
+            .find(|t| t.width() <= room)
+            .unwrap_or_else(|| format!("quiet · {jump}"));
+        out.push(sub(text, Tone::Muted));
     }
     if nav.phone()
         && nav.cursor() == Some(&key)
@@ -3383,29 +3470,13 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
         // The cursor's row only: its hints. Other rows reserve no line for them.
         out.push(sub(
             format!(
-                "{} jump · {} reply",
+                "{} jump · {} reply · {} peek",
                 nav.keys().hint(NavAction::Jump).unwrap_or_default(),
-                nav.keys().hint(NavAction::Reply).unwrap_or_default()
+                nav.keys().hint(NavAction::Reply).unwrap_or_default(),
+                nav.keys().hint(NavAction::Peek).unwrap_or_default()
             ),
             Tone::Muted,
         ));
-    }
-}
-
-/// Last lines under the cursor's row, `│ …` each: none to show draws nothing, and
-/// lines not read yet `│ ⋯`.
-fn last_rows(
-    lines: Option<Vec<String>>,
-    sub: &impl Fn(String, Tone) -> NavLine,
-    out: &mut Vec<NavLine>,
-) {
-    match lines {
-        Some(l) => {
-            for l in l.iter().take(LAST_LINES) {
-                out.push(sub(format!("│ {}", l.trim()), Tone::Muted));
-            }
-        }
-        None => out.push(sub("│ ⋯".to_owned(), Tone::Muted)),
     }
 }
 

@@ -1700,10 +1700,14 @@ pub fn export_rex_jump(prefix: &[Key], jump: &[Vec<Key>]) -> String {
     out
 }
 
+/// The tmux command `prefix a b` runs: back to the nav the last go left.
+const BACK_RUN: &str = "run-shell -b \"tde nav --back --client '#{client_name}'\"";
+
 /// The `.tmux.conf` lines that show or hide the nav on `prefix <keys>` (decision
 /// 42): one key binds it in the prefix table; two keys bind the first to a
 /// `tde-nav` table and the second in it. They run `tde nav --toggle` for the client
-/// that pressed the key. Empty `keys` prints nothing.
+/// that pressed the key, and `b` in that table runs `tde nav --back` (unless the
+/// toggle's own second key is `b`). Empty `keys` prints nothing.
 pub fn export_tmux_nav(keys: &[Key]) -> Result<String, KeyError> {
     let run = "run-shell -b \"tde nav --toggle --client '#{client_name}'\"";
     let mut out = String::new();
@@ -1729,6 +1733,15 @@ pub fn export_tmux_nav(keys: &[Key]) -> Result<String, KeyError> {
                 tmux_key_arg(*first)
             );
             let _ = writeln!(out, "bind-key -T tde-nav {} {run}", tmux_key_arg(*second));
+            // `b` beside it goes back to the nav a go (`o`) left (`tde nav --back`).
+            if *second != Key::Char('b') {
+                let _ = writeln!(
+                    out,
+                    "# tde nav: prefix {} b goes back to the nav after a go (`tde nav --back`).",
+                    format_keys(&keys[..1])
+                );
+                let _ = writeln!(out, "bind-key -T tde-nav b {BACK_RUN}");
+            }
         }
         _ => return Err(KeyError::Sequence(format_keys(keys))),
     }
@@ -2394,6 +2407,7 @@ mod followup_tests {
             tmux_sig("run-shell -b \"tde nav --toggle --client '#{client_name}'\"").as_deref(),
             Some("nav --toggle")
         );
+        assert_eq!(tmux_sig(BACK_RUN.trim_end()).as_deref(), Some("nav --back"));
         assert_eq!(
             tmux_sig("switch-client -T tde-jump").as_deref(),
             Some("table tde-jump")
@@ -2632,8 +2646,17 @@ mod jump_tests {
             ),
             "{t}"
         );
+        assert!(
+            t.contains(
+                "bind-key -T tde-nav b run-shell -b \"tde nav --back --client '#{client_name}'\"\n"
+            ),
+            "{t}"
+        );
+        let nb = export_tmux_nav(&parse_keys("a b").expect("keys")).expect("tmux");
+        assert!(!nb.contains("--back"), "b is the toggle there: {nb}");
         let one = export_tmux_nav(&parse_keys("N").expect("key")).expect("tmux");
         assert!(one.contains("bind-key N run-shell"), "{one}");
+        assert!(!one.contains("--back"), "no table to put it in: {one}");
         assert!(export_tmux_nav(&parse_keys("a b c").expect("keys")).is_err());
         assert_eq!(export_tmux_nav(&[]).expect("none"), "");
         let r = export_rex_nav(&parse_keys("C-b").expect("prefix"), &keys);

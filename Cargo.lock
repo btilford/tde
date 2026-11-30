@@ -2042,6 +2042,7 @@ dependencies = [
  "anyhow",
  "clap",
  "dirs",
+ "nix 0.31.4",
  "rusqlite",
  "serde_json",
  "tde-adapters",

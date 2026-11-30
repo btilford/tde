@@ -2577,6 +2577,175 @@ fn context_follows_the_focused_pane_of_a_private_tmux() {
     assert!(screen.contains("This pane runs sleep"), "{screen}");
 }
 
+#[cfg(unix)]
+impl PrivateTmux {
+    /// The preview floats on this server: `(pane, nav it belongs to)`.
+    fn floats(&self) -> Vec<(String, String)> {
+        self.tmux(&["list-panes", "-a", "-F", "#{pane_id} #{@tde-nav}"])
+            .lines()
+            .filter_map(|l| {
+                let (id, mark) = l.split_once(' ')?;
+                Some((id.to_owned(), mark.strip_prefix("float:")?.to_owned()))
+            })
+            .collect()
+    }
+
+    /// Wait until `ok` holds of [`PrivateTmux::floats`].
+    fn wait_floats(
+        &self,
+        what: &str,
+        ok: impl Fn(&[(String, String)]) -> bool,
+    ) -> Vec<(String, String)> {
+        for _ in 0..100 {
+            let f = self.floats();
+            if ok(&f) {
+                return f;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("{what}: {:?}", self.floats());
+    }
+
+    /// Type `keys` into `pane` one key at a time, each its own tmux call.
+    fn keys(&self, pane: &str, keys: &[&str]) {
+        for k in keys {
+            self.tmux(&["send-keys", "-t", pane, k]);
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
+    }
+}
+
+/// The preview float on a private tmux (story tde-nav-float-preview): `p` splits a
+/// pane off beside the nav with no focus change; it mirrors the pane of the row the
+/// cursor rests on, following it; focus on another pane closes it, and it does not
+/// come back by itself; `q` closes it with the nav, and a nav killed outright leaves
+/// no pane behind.
+#[cfg(unix)]
+#[test]
+fn nav_float_follows_the_cursor_and_never_outlives_the_nav_on_a_private_tmux() {
+    let dir = scratch("nav-float");
+    let Some(t) = PrivateTmux::start_sized("navfloat", &nav_cmd(&dir, ""), 130) else {
+        return;
+    };
+    t.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        "other",
+        "-x",
+        "80",
+        "-y",
+        "24",
+        "printf 'MIRROR-TWO\\n'; sleep 600",
+    ]);
+    t.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        "third",
+        "-x",
+        "80",
+        "-y",
+        "24",
+        "printf 'MIRROR-THREE\\n'; sleep 600",
+    ]);
+    t.wait_for("%0", "third");
+    assert!(t.floats().is_empty());
+
+    // Open: a pane beside the nav, focus still on the nav.
+    t.keys("%0", &["p"]);
+    let f = t.wait_floats("the float never opened", |f| f.len() == 1);
+    let (float, nav) = f[0].clone();
+    assert_eq!(nav, "%0");
+    assert_eq!(
+        t.tmux(&["display-message", "-p", "-t", "%0", "#{pane_active}"])
+            .trim(),
+        "1"
+    );
+    assert_eq!(
+        t.tmux(&["display-message", "-p", "-t", &float, "#{pane_active}"])
+            .trim(),
+        "0"
+    );
+    assert_eq!(
+        t.tmux(&["display-message", "-p", "-t", &float, "#{window_id}"]),
+        t.tmux(&["display-message", "-p", "-t", "%0", "#{window_id}"]),
+        "beside the nav, in its window"
+    );
+    t.wait_for(&float, "tde · preview");
+
+    // It follows the cursor: onto one session, then another.
+    t.keys("%0", &["/", "o", "t", "h", "e", "r", "Enter"]);
+    let screen = t.wait_for(&float, "MIRROR-TWO");
+    assert!(
+        screen.contains("other"),
+        "the header names the row: {screen}"
+    );
+    t.keys(
+        "%0",
+        &[
+            "/", "BSpace", "BSpace", "BSpace", "BSpace", "BSpace", "t", "h", "i", "r", "d", "Enter",
+        ],
+    );
+    let screen = t.wait_for(&float, "MIRROR-THREE");
+    assert!(!screen.contains("MIRROR-TWO"), "{screen}");
+    assert_eq!(
+        t.tmux(&["display-message", "-p", "-t", "%0", "#{pane_active}"])
+            .trim(),
+        "1"
+    );
+
+    // Focus on another pane closes it; focus back does not reopen it.
+    let work = t
+        .tmux(&[
+            "split-window",
+            "-d",
+            "-v",
+            "-t",
+            "%0",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "sleep 600",
+        ])
+        .trim()
+        .to_owned();
+    t.tmux(&["select-pane", "-t", &work]);
+    t.wait_floats("focus moved, the float stayed", <[_]>::is_empty);
+    t.tmux(&["select-pane", "-t", "%0"]);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(
+        t.floats().is_empty(),
+        "reopened by itself: {:?}",
+        t.floats()
+    );
+
+    // The key opens it again; `q` closes it with the nav.
+    t.keys("%0", &["p"]);
+    t.wait_floats("the float never reopened", |f| f.len() == 1);
+    t.keys("%0", &["q"]);
+    t.wait_for("%0", "CLOSED");
+    t.wait_floats("the float outlived its nav", <[_]>::is_empty);
+
+    // A nav killed outright: its follower sees it gone and closes.
+    let nav2 = t
+        .tmux(&["new-window", "-P", "-F", "#{pane_id}", &nav_cmd(&dir, "")])
+        .trim()
+        .to_owned();
+    t.wait_for(&nav2, "third");
+    t.keys(&nav2, &["p"]);
+    let f = t.wait_floats("no float for the second nav", |f| f.len() == 1);
+    assert_eq!(f[0].1, nav2);
+    t.tmux(&["kill-pane", "-t", &nav2]);
+    t.wait_floats("an orphan float after the nav was killed", <[_]>::is_empty);
+    // Nothing left in the state directory either.
+    let orders = dir.join("state/nav-float");
+    let left: Vec<_> = fs::read_dir(&orders)
+        .map(|d| d.filter_map(Result::ok).map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "order files: {left:?}");
+}
+
 #[test]
 fn worktree_record_made_under_the_old_rule_still_loads_and_lists() {
     let Some(b) = GitBox::new("wt-oldrule") else {
