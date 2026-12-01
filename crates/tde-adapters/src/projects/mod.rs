@@ -132,7 +132,7 @@ pub fn discover(runner: &dyn Runner, s: &Sources) -> Discovered {
 
     // The scan.
     for raw in &s.config.roots {
-        let root = PathBuf::from(key(&resolve(raw, s.config_path)));
+        let root = PathBuf::from(real(runner, &resolve(raw, s.config_path)));
         if roots.contains(&root) {
             continue;
         }
@@ -171,6 +171,14 @@ fn plural(n: usize) -> String {
     format!("{n} {}", if n == 1 { "session" } else { "sessions" })
 }
 
+/// A configured directory's key: its real path, symbolic links resolved as git
+/// resolves a checkout's, so a session in it links to the same project. A path
+/// that cannot be resolved (it does not exist yet) is kept as written.
+fn real(runner: &dyn Runner, path: &Path) -> String {
+    let k = key(path);
+    runner.real_path(&k).map_or(k, |r| key(Path::new(&r)))
+}
+
 /// A candidate's key: its path without a trailing slash.
 fn key(path: &Path) -> String {
     let s = path.to_string_lossy();
@@ -193,8 +201,7 @@ fn named(
     e: &ProjectEntry,
     base: &Path,
 ) {
-    let path = resolve(&e.path, base);
-    let k = key(&path);
+    let k = real(runner, &resolve(&e.path, base));
     if let Some(c) = found.get_mut(&k) {
         // The first source to give a directory a name keeps that name, its
         // command and the directory's ids. Another name is a session of its own;
@@ -230,13 +237,19 @@ fn fold_zoxide(
     list: Vec<(String, f64)>,
     s: &Sources,
 ) {
-    let home = s.home.map(key);
+    // Real, as zoxide's paths are made below: a home behind a link (`/home` →
+    // `/var/home`) must still be the home, not a system directory.
+    let home = s.home.map(|h| real(runner, h));
+    let typed_home = s.home.map(key);
     // Shallowest first, so a repo is known before the subdirectories zoxide
     // ranks above it are folded into it.
     let mut list = list;
     list.sort_by_key(|(p, _)| p.trim_end_matches('/').matches('/').count());
     for (path, score) in list {
-        let path = path.trim_end_matches('/').to_owned();
+        // zoxide keeps the path as it was typed; a symbolic link in it would make
+        // a second project of a configured or scanned one.
+        let typed = key(Path::new(&path));
+        let path = real(runner, Path::new(&typed));
         if path.is_empty() || Some(&path) == home.as_ref() {
             continue;
         }
@@ -274,7 +287,11 @@ fn fold_zoxide(
             }
             continue;
         }
-        if never_from_zoxide(&path, home.as_deref(), &s.config.ignore) {
+        // Never, as typed and as real: `~/src` linked to `/opt/src` is still a
+        // home directory, and `~/code` linked into `~/.cache` is still a cache.
+        if never_from_zoxide(&path, home.as_deref(), &s.config.ignore)
+            && never_from_zoxide(&typed, typed_home.as_deref(), &s.config.ignore)
+        {
             continue;
         }
         if !all {
@@ -295,13 +312,18 @@ fn fold_zoxide(
     }
 }
 
-/// The git remote a repo is keyed by: `origin`'s url from its config, or from
-/// `git config` for a linked worktree, whose `.git` is a file.
+/// The git remote a repo is keyed by: `origin`'s url from its config, which a
+/// linked worktree (whose `.git` is a file) shares with its main checkout. Read as
+/// [`link::repo_of`] reads it, so a session in the checkout links to the same
+/// project. `git config` answers only when the shared config cannot be found.
 fn remote(runner: &dyn Runner, path: &str, d: Detected) -> Option<String> {
     if d.git_dir {
         return origin_url(&runner.read(&format!("{path}/.git/config")).ok()?);
     }
     if d.vcs == Vcs::Git {
+        if let Some(common) = common_dir(runner, path) {
+            return origin_url(&runner.read(&format!("{common}/config")).ok()?);
+        }
         let out = runner
             .stdout("git", &["-C", path, "config", "--get", "remote.origin.url"])
             .ok()?;
@@ -311,22 +333,75 @@ fn remote(runner: &dyn Runner, path: &str, d: Detected) -> Option<String> {
     None
 }
 
-/// The url of `[remote "origin"]` in a git config.
-fn origin_url(config: &str) -> Option<String> {
+/// A linked worktree's shared git directory: its `.git` file names its own git
+/// directory (`gitdir: …`), whose `commondir` names the shared one. Relative paths
+/// are against the directory that names them.
+fn common_dir(runner: &dyn Runner, path: &str) -> Option<String> {
+    // Joined and `..` taken out by hand: git writes `commondir` as `../..` from
+    // inside its own directory, where no part is a link.
+    let against = |base: &str, p: &str| {
+        let p = Path::new(p.trim());
+        let joined = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            Path::new(base).join(p)
+        };
+        let mut out = PathBuf::new();
+        for c in joined.components() {
+            match c {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                c => out.push(c),
+            }
+        }
+        out
+    };
+    let file = runner.read(&format!("{path}/.git")).ok()?;
+    let own = against(path, file.trim().strip_prefix("gitdir:")?);
+    let own = own.to_string_lossy();
+    let common = runner.read(&format!("{own}/commondir")).ok()?;
+    Some(against(&own, &common).to_string_lossy().into_owned())
+}
+
+/// The url of `[remote "origin"]` in a git config, as `git config --get` gives it:
+/// the last one, the key in any case, quotes and a trailing comment taken off.
+pub(crate) fn origin_url(config: &str) -> Option<String> {
     let mut in_origin = false;
+    let mut url = None;
     for line in config.lines() {
         let line = line.trim();
         if line.starts_with('[') {
             in_origin = line.replace(' ', "") == "[remote\"origin\"]";
         } else if in_origin
             && let Some((k, v)) = line.split_once('=')
-            && k.trim() == "url"
+            && k.trim().eq_ignore_ascii_case("url")
         {
-            let v = v.trim();
-            return (!v.is_empty()).then(|| v.to_owned());
+            url = Some(config_value(v));
         }
     }
-    None
+    url.filter(|u| !u.is_empty())
+}
+
+/// A git config value: unquoted, a `#` or `;` comment outside quotes dropped.
+fn config_value(raw: &str) -> String {
+    let mut out = String::new();
+    let mut quoted = false;
+    let mut chars = raw.trim().chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => quoted = !quoted,
+            '\\' => {
+                if let Some(n) = chars.next() {
+                    out.push(n);
+                }
+            }
+            '#' | ';' if !quoted => break,
+            _ => out.push(c),
+        }
+    }
+    out.trim().to_owned()
 }
 
 fn emit(
@@ -539,6 +614,90 @@ mod tests {
         assert_eq!(d.warnings.len(), 1, "{:?}", d.warnings);
         assert!(d.warnings[0].contains("/path/to/gone"));
         assert_eq!(project_count(&d), 2);
+    }
+
+    #[test]
+    fn a_root_behind_a_symbolic_link_is_keyed_by_its_real_path_as_git_keys_it() {
+        // `/path/to/code` → `/path/to/src`: the projects are where git says they
+        // are, and the link and the real path are one root.
+        let r = fixture().with_link("/path/to/code", "/path/to/src");
+        let d = run(
+            &r,
+            &cfg(|c| c.roots = vec!["/path/to/code".into(), "/path/to/src".into()]),
+        );
+        assert_eq!(project_count(&d), 2, "{:?}", d.items);
+        let web = project(&d, "web");
+        assert_eq!(web.id.as_str(), "project:host-a:/path/to/src/web");
+        let roots = d
+            .items
+            .iter()
+            .filter(|i| i.kind() == EntityKind::Root)
+            .count();
+        assert_eq!(roots, 1);
+        tde_core::Graph::build(d.items).expect("graph");
+    }
+
+    #[test]
+    fn named_and_zoxide_paths_through_a_link_land_on_the_real_directory() {
+        let r = fixture().with_link("/path/to/code", "/path/to/src").with(
+            "zoxide query --list --score",
+            CommandOutput::ok("  10.0 /path/to/code/web\n   2.0 /path/to/code/docs\n"),
+        );
+        let d = run(
+            &r,
+            &cfg(|c| {
+                c.roots = vec!["/path/to/src".into()];
+                c.entries = vec![ProjectEntry {
+                    name: "docs".into(),
+                    path: "/path/to/code/docs".into(),
+                    startup_command: None,
+                }];
+            }),
+        );
+        assert_eq!(project_count(&d), 3, "{:?}", d.items);
+        let web = project(&d, "web");
+        assert!(d.scores.contains(&(web.id.clone(), 10.0)), "{:?}", d.scores);
+        let docs = project(&d, "docs");
+        assert_eq!(docs.id.as_str(), "project:host-a:/path/to/src/docs");
+        assert!(d.scores.contains(&(docs.id.clone(), 2.0)), "{:?}", d.scores);
+    }
+
+    #[test]
+    fn a_home_directory_linked_into_a_system_one_still_counts_for_zoxide() {
+        // `~/src` → `/opt/src`: the repo is the user's, wherever it really is.
+        let r = FixtureRunner::new()
+            .with_link("/path/to/user/src", "/opt/src")
+            .with_dir("/opt/src/api", &[".git/"])
+            .with(
+                "zoxide query --list --score",
+                CommandOutput::ok("  10.0 /path/to/user/src/api\n"),
+            );
+        let d = run(&r, &cfg(|_| {}));
+        assert_eq!(
+            project(&d, "api").id.as_str(),
+            "project:host-a:/opt/src/api"
+        );
+    }
+
+    #[test]
+    fn a_home_behind_a_link_is_still_the_home_for_zoxide() {
+        // `/path/to/user` → `/var/user`, as `/home` → `/var/home` on some systems.
+        let r = FixtureRunner::new()
+            .with_link("/path/to/user", "/var/user")
+            .with_dir("/var/user/src/api", &[".git/"])
+            .with(
+                "zoxide query --list --score",
+                CommandOutput::ok("  10.0 /path/to/user/src/api\n   5.0 /var/user\n"),
+            );
+        let d = run(&r, &cfg(|_| {}));
+        let api = project(&d, "api");
+        assert_eq!(api.id.as_str(), "project:host-a:/var/user/src/api");
+        assert_eq!(
+            project_count(&d),
+            1,
+            "the home is no project: {:?}",
+            d.items
+        );
     }
 
     #[test]
@@ -1072,5 +1231,37 @@ mod tests {
         let text = "[remote \"upstream\"]\n\turl = https://example.com/x/y\n[remote \"origin\"]\n\tfetch = +refs/heads/*\n\turl = https://example.com/a/b\n";
         assert_eq!(origin_url(text).as_deref(), Some("https://example.com/a/b"));
         assert_eq!(origin_url("[remote \"upstream\"]\nurl = u\n"), None);
+        // As `git config --get` reads it.
+        let odd = "[remote \"origin\"]\n\tURL = \"git@example.com:a/b.git\" # old\n\turl = git@example.com:c/d.git ; new\n";
+        assert_eq!(origin_url(odd).as_deref(), Some("git@example.com:c/d.git"));
+    }
+
+    #[test]
+    fn a_linked_worktree_reads_origin_from_the_shared_config() {
+        let r = FixtureRunner::new()
+            .with_dir("/path/to/wt/lint", &[".git"])
+            .with_file(
+                "/path/to/wt/lint/.git",
+                "gitdir: /path/to/api/.git/worktrees/lint\n",
+            )
+            .with_file("/path/to/api/.git/worktrees/lint/commondir", "../..\n")
+            .with_file(
+                "/path/to/api/.git/config",
+                "[remote \"origin\"]\n\turl = git@example.com:team/api.git\n",
+            );
+        let d = run(
+            &r,
+            &cfg(|c| {
+                c.entries = vec![ProjectEntry {
+                    name: "lint".into(),
+                    path: "/path/to/wt/lint".into(),
+                    startup_command: None,
+                }];
+            }),
+        );
+        assert_eq!(
+            project(&d, "lint").id.as_str(),
+            "project:example.com/team/api"
+        );
     }
 }
