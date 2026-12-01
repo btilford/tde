@@ -2696,6 +2696,24 @@ fn lasting_answers_are_named_by_one_rule_across_agents() {
         // Words other than yes and no may last: two presses, as before.
         ["Allow (2×)", "Allow, project (2×)", "Deny (2×)"]
     );
+    // No first word, or one that only starts the name: never a stray comma.
+    assert_eq!(
+        short(&["Yes", "→ Always allow", "No"]),
+        ["Yes", "Always (2×)", "No"]
+    );
+    assert_eq!(
+        short(&["Yes", "S for this session", "No"]),
+        ["Yes", "S, session (2×)", "No"]
+    );
+    // The status line says the yes the short form leaves out.
+    let c = parse_choices(&[
+        "Proceed?".to_owned(),
+        "  1. Yes".to_owned(),
+        "  2. Yes, allow for this session".to_owned(),
+        "  3. No".to_owned(),
+    ]);
+    assert_eq!(c[1].said(), "yes, session");
+    assert_eq!(c[2].said(), "no");
     // A lasting answer tde has no name for says its first words.
     assert_eq!(
         short(&["Yes", "Yes, and remember it", "No"]),
@@ -2717,8 +2735,22 @@ fn a_kept_filter_says_how_many_that_need_you_it_hides() {
     let hidden = n.need_you_hidden();
     assert!(hidden > 0 && hidden < all, "{hidden} of {all}");
     let text = screen(&mut n, 42, 30);
-    assert!(text.contains(&format!("/cli · {hidden} hidden")), "{text}");
+    assert!(
+        text.contains(&format!("/cli · ? {hidden} hidden")),
+        "{text}"
+    );
     assert!(text.contains(&format!("? {all} need you")), "{text}");
+    // A long filter is cut, never the lens or the count.
+    let mut n = nav();
+    for k in "/refactor-the-api-client-and-its-tests".chars() {
+        let _ = n.key(Key::Char(k));
+    }
+    let _ = n.key(Key::Enter);
+    let line = crate::nav_view::lens_line(&n, 38).text(38);
+    assert!(line.starts_with("lens host › project"), "{line}");
+    assert!(line.contains('…'), "{line}");
+    assert!(line.trim_end().ends_with(" hidden"), "{line}");
+    assert!(line.width() <= 38, "{line}");
     // No filter: nothing hidden, the lens key as before.
     let mut n = nav();
     assert_eq!(n.need_you_hidden(), 0);

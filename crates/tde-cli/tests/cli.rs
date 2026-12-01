@@ -6517,8 +6517,8 @@ fn portal_fake_card_takes_two_presses_to_persist_and_refuses_a_stale_reply() {
     // Past the least gap: a held key's repeat never confirms.
     std::thread::sleep(std::time::Duration::from_millis(1000));
     t.tmux(&["send-keys", "-t", "%0", "2"]);
-    t.wait_for("%0", "sent to claude in api-refactor: always");
-    t.wait_for("%0", "✓ sent always");
+    t.wait_for("%0", "sent to claude in api-refactor: yes, always");
+    t.wait_for("%0", "✓ sent yes, always");
     // web's question has moved on by the time it is read again: nothing is sent.
     t.tmux(&["send-keys", "-t", "%0", "i"]);
     t.tmux(&["send-keys", "-t", "%0", "-l", "web"]);

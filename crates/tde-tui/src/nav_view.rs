@@ -43,18 +43,26 @@ fn line(left: Vec<Seg>, right: Vec<Seg>) -> NavLine {
     }
 }
 
-/// The lens line: the lens, and `L` (full), `condensed`, or the count on the phone.
-pub fn lens_line(nav: &Nav) -> NavLine {
+/// The lens line in `w` columns: the lens, and `L` (full), `condensed`, or, with a
+/// filter kept, the filter and how many that need you it hides.
+pub fn lens_line(nav: &Nav, w: usize) -> NavLine {
+    let left = vec![seg(format!("lens {}", lens_label(nav.lens())), Tone::Plain)];
     // A filter kept after ⏎ narrows the rows but not the footer's count, which is
     // of everything: the line says what narrows them and how many that need you
-    // it hides, so the two never seem to disagree.
-    let hidden = nav.need_you_hidden();
+    // it hides (`/cli · ? 4 hidden`, the footer's `?`), so the two never seem to
+    // disagree. On the phone too, where the right side is otherwise empty.
     let right = if !nav.filter().is_empty() && nav.input().is_none() {
-        let mut r = vec![seg(format!("/{}", nav.filter()), Tone::Muted)];
-        if hidden > 0 {
+        let hidden = nav.need_you_hidden();
+        let count = (hidden > 0).then(|| format!(" · ? {hidden} hidden"));
+        // The lens and the count stay whole; the filter's text is cut to fit.
+        let lw: usize = left.iter().map(|s| s.text.width()).sum();
+        let cw = count.as_deref().map_or(0, UnicodeWidthStr::width);
+        let room = w.saturating_sub(lw + cw + 2);
+        let mut r = vec![seg(cut(&format!("/{}", nav.filter()), room), Tone::Muted)];
+        if let Some(c) = count {
             r.push(seg(" · ".to_owned(), Tone::Muted));
             r.push(seg(
-                format!("{hidden} hidden"),
+                c.trim_start_matches(" · ").to_owned(),
                 Tone::State(tde_core::State::Blocked),
             ));
         }
@@ -70,10 +78,7 @@ pub fn lens_line(nav: &Nav) -> NavLine {
             Tone::Muted,
         )]
     };
-    line(
-        vec![seg(format!("lens {}", lens_label(nav.lens())), Tone::Plain)],
-        right,
-    )
+    line(left, right)
 }
 
 fn need_you(nav: &Nav, long: bool) -> Vec<Seg> {
@@ -513,7 +518,7 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
     }
     let mut y = top;
     if free > 0 {
-        put(y, &lens_line(nav), false, buf);
+        put(y, &lens_line(nav, bw), false, buf);
         y += 1;
         free -= 1;
     }

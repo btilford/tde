@@ -56,9 +56,16 @@ impl Choice {
     }
 
     /// What was sent, for the status line: the short form, lower case, without the
-    /// two-press mark (`always`, `yes, session`).
+    /// two-press mark, and the yes a lasting short form leaves out said again
+    /// (`yes, always`, `yes, session`, `no`).
     pub fn said(&self) -> String {
-        self.short.trim_end_matches(" (2×)").to_lowercase()
+        let s = self.short.trim_end_matches(" (2×)").to_lowercase();
+        if self.persists && !s.contains(',') && first_word(&self.label).eq_ignore_ascii_case("yes")
+        {
+            format!("yes, {s}")
+        } else {
+            s
+        }
     }
 }
 
@@ -132,11 +139,14 @@ fn shorts(labels: &[(String, bool)]) -> Vec<String> {
                 None
             };
             let first = first_word(label);
-            // A yes, or a first word that is already how it lasts (`Always`).
             let word = first.to_lowercase();
             let word = word.trim_end_matches([',', '.']);
+            // No word (`→ Always allow`), a yes, or a first word that is how it
+            // lasts, the whole word (`Always`; never `S` for `session`).
             let bare = |how: &str| {
-                first.eq_ignore_ascii_case("yes") || (!word.is_empty() && how.starts_with(word))
+                word.is_empty()
+                    || first.eq_ignore_ascii_case("yes")
+                    || how.split(' ').next() == Some(word)
             };
             match how {
                 Some(how) if bare(how) => format!("{} (2×)", capitalized(how)),
