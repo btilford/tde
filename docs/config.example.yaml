@@ -209,9 +209,11 @@ projects:
   sesh: true
 #   # The sesh config to read. Default: `sesh/sesh.toml` in the XDG config directory.
 #   sesh_path:
-  # Import directories and scores from zoxide (`zoxide query --list --score`).
-  # The scores feed frecency (decision 26). Skipped when zoxide is not installed.
-  zoxide: true
+  # What zoxide (`zoxide query --list --score`) adds: `repos` (the default, also
+  # `true`) makes a project of each repo it knows; `all` of any directory it
+  # knows; `false` asks it nothing. Its scores feed frecency (decision 26) either
+  # way. Skipped when zoxide is not installed.
+  zoxide: "repos"
 
 # What the status machine decides from the event log: `status.stalled_after`.
 status:

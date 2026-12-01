@@ -1086,9 +1086,9 @@
           ]
         },
         "zoxide": {
-          "default": true,
-          "description": "Import directories and scores from zoxide (`zoxide query --list --score`).\nThe scores feed frecency (decision 26). Skipped when zoxide is not installed.",
-          "type": "boolean"
+          "$ref": "#/$defs/ZoxideMode",
+          "default": "repos",
+          "description": "What zoxide (`zoxide query --list --score`) adds: `repos` (the default, also\n`true`) makes a project of each repo it knows; `all` of any directory it\nknows; `false` asks it nothing. Its scores feed frecency (decision 26) either\nway. Skipped when zoxide is not installed."
         }
       },
       "type": "object"
@@ -1589,6 +1589,25 @@
         }
       },
       "type": "object"
+    },
+    "ZoxideMode": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "enum": [
+            "repos",
+            "all",
+            "true",
+            "on",
+            "false",
+            "off"
+          ],
+          "type": "string"
+        }
+      ],
+      "description": "repos (the default; true and on are the same), all, or false (off)."
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1703,7 +1722,7 @@
         "ignore": [],
         "roots": [],
         "sesh": true,
-        "zoxide": true
+        "zoxide": "repos"
       },
       "description": "Where projects come from: roots to scan for repos, zoxide, the sesh config,\nand named directories."
     },

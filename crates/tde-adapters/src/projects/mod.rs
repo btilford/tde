@@ -34,9 +34,10 @@ pub mod zoxide;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use tde_core::projects::{default_sesh_path, resolve};
+use tde_core::projects::{default_sesh_path, never_from_zoxide, resolve};
 use tde_core::{
     Detail, EntityKind, HostId, Item, ItemId, Profile, ProjectEntry, ProjectsConfig, Vcs,
+    ZoxideMode,
 };
 
 pub use preview::preview;
@@ -155,9 +156,9 @@ pub fn discover(runner: &dyn Runner, s: &Sources) -> Discovered {
     }
 
     // zoxide: scores for what is known, and new directories for what is not.
-    if s.config.zoxide {
+    if s.config.zoxide.on() {
         match zoxide::query(runner) {
-            Ok(list) => fold_zoxide(runner, &mut found, list, s.home),
+            Ok(list) => fold_zoxide(runner, &mut found, list, s),
             Err(e) => out.warnings.push(format!("zoxide: {e}")),
         }
     }
@@ -221,14 +222,15 @@ fn detect_dir(runner: &dyn Runner, path: &str) -> Option<Detected> {
 }
 
 /// Add zoxide's directories: a score for a known one, or for the known directory it
-/// is inside, and a new project for any other (a repo, or a plain directory).
+/// is inside, and a new project for a repo it knows. With `zoxide: all` any other
+/// directory is one too, unless [`never_from_zoxide`] says no.
 fn fold_zoxide(
     runner: &dyn Runner,
     found: &mut BTreeMap<String, Candidate>,
     list: Vec<(String, f64)>,
-    home: Option<&Path>,
+    s: &Sources,
 ) {
-    let home = home.map(key);
+    let home = s.home.map(key);
     // Shallowest first, so a repo is known before the subdirectories zoxide
     // ranks above it are folded into it.
     let mut list = list;
@@ -242,28 +244,50 @@ fn fold_zoxide(
             c.score += score;
             continue;
         }
-        // The deepest project it is inside: `/a/b` before `/a`. A directory only
-        // zoxide knew is not one: a repo under it is a project of its own.
-        let parent = found
-            .iter()
-            .filter(|(k, c)| {
-                (c.named || c.root.is_some() || c.detected.is_some())
-                    && path.starts_with(&format!("{k}/"))
-            })
-            .map(|(k, _)| k)
-            .max_by_key(|k| k.len())
-            .cloned();
-        if let Some(p) = parent {
+        // The deepest project it is inside: `/a/b` before `/a`. A plain directory
+        // only zoxide knew takes in the plain directories under it (no
+        // `nodejs` → `24.1.0` → `bin` chain), never a repo: that is a project of
+        // its own.
+        let inside = |c: &Candidate| c.named || c.root.is_some() || c.detected.is_some();
+        let parent = |repo: bool| {
+            found
+                .iter()
+                .filter(|(k, c)| (!repo || inside(c)) && path.starts_with(&format!("{k}/")))
+                .map(|(k, _)| k)
+                .max_by_key(|k| k.len())
+                .cloned()
+        };
+        let all = s.config.zoxide == ZoxideMode::All;
+        // A plain directory folds into a plain one only zoxide knew, also when it
+        // is one it would never add (`notes/.obsidian` counts for `notes`).
+        let mut detected = None;
+        let mut into = parent(true);
+        if into.is_none() && all {
+            detected = detect_dir(runner, &path);
+            if detected.is_none() {
+                into = parent(false);
+            }
+        }
+        if let Some(p) = into {
             if let Some(c) = found.get_mut(&p) {
                 c.score += score;
             }
+            continue;
+        }
+        if never_from_zoxide(&path, home.as_deref(), &s.config.ignore) {
+            continue;
+        }
+        if !all {
+            detected = detect_dir(runner, &path);
+        }
+        if detected.is_none() && !all {
             continue;
         }
         found.insert(
             path.clone(),
             Candidate {
                 name: dir_name(Path::new(&path)),
-                detected: detect_dir(runner, &path),
+                detected,
                 score,
                 ..Candidate::default()
             },
@@ -443,7 +467,7 @@ mod tests {
                 profile: Profile::Personal,
                 config: c,
                 config_path: Path::new("/path/to/config.yaml"),
-                home: Some(Path::new("/path/to/home")),
+                home: Some(Path::new("/path/to/user")),
             },
         )
     }
@@ -536,21 +560,27 @@ mod tests {
     fn zoxide_scores_land_on_the_project_and_its_subdirectories_count_for_it() {
         let r = fixture()
             .with_dir("/path/to/notes", &["a.md"])
-            .with_dir("/path/to/home", &[".git/"])
+            .with_dir("/path/to/user", &[".git/"])
             .with(
                 "zoxide query --list --score",
                 CommandOutput::ok(
-                    "  10.0 /path/to/src/api\n   4.0 /path/to/src/api/src\n  50.0 /path/to/notes\n  99.0 /path/to/home\n",
+                    "  10.0 /path/to/src/api\n   4.0 /path/to/src/api/src\n  50.0 /path/to/notes\n  99.0 /path/to/user\n",
                 ),
             );
-        let d = run(&r, &cfg(|c| c.roots = vec!["/path/to/src".into()]));
+        let d = run(
+            &r,
+            &cfg(|c| {
+                c.roots = vec!["/path/to/src".into()];
+                c.zoxide = ZoxideMode::All;
+            }),
+        );
         let api = project(&d, "api").id.clone();
         assert!(d.scores.contains(&(api, 14.0)), "{:?}", d.scores);
         let notes = project(&d, "notes");
         assert_eq!(notes.id.as_str(), "project:host-a:/path/to/notes");
         assert!(d.scores.contains(&(notes.id.clone(), 50.0)));
         assert!(
-            d.items.iter().all(|i| i.name != "home"),
+            d.items.iter().all(|i| i.name != "user"),
             "home is no project"
         );
         assert!(
@@ -568,7 +598,8 @@ mod tests {
                 "zoxide query --list --score",
                 CommandOutput::ok("  50.0 /path/to/src\n  10.0 /path/to/src/api\n"),
             );
-        let d = run(&r, &cfg(|_| {}));
+        let all = cfg(|c| c.zoxide = ZoxideMode::All);
+        let d = run(&r, &all);
         let api = project(&d, "api");
         assert!(d.scores.contains(&(api.id.clone(), 10.0)), "{:?}", d.scores);
         project(&d, "src");
@@ -581,7 +612,133 @@ mod tests {
                 "zoxide query --list --score",
                 CommandOutput::ok("  10.0 /path/to/src/api\n  50.0 /path/to/src\n"),
             );
-        assert_eq!(project_count(&run(&r, &cfg(|_| {}))), 2);
+        assert_eq!(project_count(&run(&r, &all)), 2);
+    }
+
+    /// zoxide's list as a machine has it: repos, plain directories nested three
+    /// deep, system directories, tool caches and an AUR build clone (a repo).
+    fn visited() -> FixtureRunner {
+        FixtureRunner::new()
+            .with_dir("/path/to/user/src/api", &[".git/", "src/"])
+            .with_dir("/path/to/user/src/api/src", &["main.rs"])
+            .with_dir("/path/to/user/wt/api-fix", &[".git"])
+            .with_dir("/path/to/user/notes", &["a.md", "drafts/"])
+            .with_dir("/path/to/user/notes/drafts", &["b.md"])
+            .with_dir("/path/to/user/notes/drafts/old", &["c.md"])
+            .with_dir("/path/to/user/notes/repo", &[".git/"])
+            .with_dir("/path/to/user/notes/.obsidian", &["app.json"])
+            .with_dir("/path/to/user/.cache/paru/clone/pkg", &[".git/"])
+            .with_dir("/path/to/user/.asdf/installs/nodejs/24.1.0/bin", &["node"])
+            .with_dir("/etc/ssh", &["sshd_config"])
+            .with_dir("/etc", &[".git/", "ssh/"])
+            .with(
+                "zoxide query --list --score",
+                CommandOutput::ok(concat!(
+                    "  20.0 /path/to/user/src/api\n",
+                    "   5.0 /path/to/user/src/api/src\n",
+                    "   3.0 /path/to/user/wt/api-fix\n",
+                    "  30.0 /path/to/user/notes\n",
+                    "   6.0 /path/to/user/notes/drafts\n",
+                    "   2.0 /path/to/user/notes/drafts/old\n",
+                    "   1.0 /path/to/user/notes/repo\n",
+                    "   0.5 /path/to/user/notes/.obsidian\n",
+                    "   9.0 /path/to/user/.cache/paru/clone/pkg\n",
+                    "   8.0 /path/to/user/.asdf/installs/nodejs/24.1.0/bin\n",
+                    "   7.0 /etc/ssh\n",
+                    "   4.0 /etc\n",
+                )),
+            )
+    }
+
+    fn project_names(d: &Discovered) -> Vec<&str> {
+        let mut names: Vec<&str> = d
+            .items
+            .iter()
+            .filter(|i| i.kind() == EntityKind::Project)
+            .map(|i| i.name.as_str())
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    #[test]
+    fn by_default_zoxide_adds_only_the_repos_it_knows() {
+        let d = run(&visited(), &cfg(|_| {}));
+        assert_eq!(
+            project_names(&d),
+            ["api", "api-fix", "repo"],
+            "{:?}",
+            d.items
+        );
+        let api = project(&d, "api");
+        assert!(d.scores.contains(&(api.id.clone(), 25.0)), "{:?}", d.scores);
+        // A plain directory zoxide knows still counts for a project it is in, and
+        // so does a repo inside a named one.
+        let d = run(
+            &visited(),
+            &cfg(|c| {
+                c.entries = vec![ProjectEntry {
+                    name: "notes".into(),
+                    path: "/path/to/user/notes".into(),
+                    startup_command: None,
+                }];
+            }),
+        );
+        let notes = project(&d, "notes");
+        assert!(
+            d.scores.contains(&(notes.id.clone(), 39.5)),
+            "{:?}",
+            d.scores
+        );
+    }
+
+    #[test]
+    fn zoxide_all_adds_plain_directories_once_and_never_system_or_hidden_ones() {
+        let d = run(&visited(), &cfg(|c| c.zoxide = ZoxideMode::All));
+        assert_eq!(
+            project_names(&d),
+            ["api", "api-fix", "notes", "repo"],
+            "{:?}",
+            d.items
+        );
+        // drafts, drafts/old and .obsidian fold into notes; the repo under it stays
+        // its own.
+        let notes = project(&d, "notes");
+        assert!(
+            d.scores.contains(&(notes.id.clone(), 38.5)),
+            "{:?}",
+            d.scores
+        );
+        let repo = project(&d, "repo");
+        assert!(d.scores.contains(&(repo.id.clone(), 1.0)), "{:?}", d.scores);
+    }
+
+    #[test]
+    fn projects_ignore_keeps_a_directory_from_zoxide() {
+        let d = run(
+            &visited(),
+            &cfg(|c| {
+                c.zoxide = ZoxideMode::All;
+                c.ignore = vec!["notes".into()];
+            }),
+        );
+        assert_eq!(project_names(&d), ["api", "api-fix"], "{:?}", d.items);
+    }
+
+    #[test]
+    fn a_named_directory_in_a_hidden_place_still_gets_its_score() {
+        let d = run(
+            &visited(),
+            &cfg(|c| {
+                c.entries = vec![ProjectEntry {
+                    name: "pkg".into(),
+                    path: "/path/to/user/.cache/paru/clone/pkg".into(),
+                    startup_command: None,
+                }];
+            }),
+        );
+        let pkg = project(&d, "pkg");
+        assert!(d.scores.contains(&(pkg.id.clone(), 9.0)), "{:?}", d.scores);
     }
 
     #[test]
@@ -622,7 +779,7 @@ mod tests {
             &fixture(),
             &cfg(|c| {
                 c.roots = vec!["/path/to/src".into()];
-                c.zoxide = false;
+                c.zoxide = ZoxideMode::Off;
             }),
         );
         assert!(d.scores.is_empty() && d.warnings.is_empty());

@@ -703,7 +703,7 @@ fn two_sesh_sessions_on_one_directory_each_start_their_own_session_and_command()
     .expect("sesh");
     let config = tde_core::ProjectsConfig {
         sesh_path: Some(sesh.display().to_string()),
-        zoxide: false,
+        zoxide: tde_core::ZoxideMode::Off,
         ..tde_core::ProjectsConfig::default()
     };
     let found = tde_adapters::projects::discover(
