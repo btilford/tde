@@ -132,7 +132,7 @@ pub fn discover(runner: &dyn Runner, s: &Sources) -> Discovered {
 
     // The scan.
     for raw in &s.config.roots {
-        let root = PathBuf::from(key(&resolve(raw, s.config_path)));
+        let root = PathBuf::from(real(runner, &resolve(raw, s.config_path)));
         if roots.contains(&root) {
             continue;
         }
@@ -171,6 +171,14 @@ fn plural(n: usize) -> String {
     format!("{n} {}", if n == 1 { "session" } else { "sessions" })
 }
 
+/// A configured directory's key: its real path, symbolic links resolved as git
+/// resolves a checkout's, so a session in it links to the same project. A path
+/// that cannot be resolved (it does not exist yet) is kept as written.
+fn real(runner: &dyn Runner, path: &Path) -> String {
+    let k = key(path);
+    runner.real_path(&k).map_or(k, |r| key(Path::new(&r)))
+}
+
 /// A candidate's key: its path without a trailing slash.
 fn key(path: &Path) -> String {
     let s = path.to_string_lossy();
@@ -193,8 +201,7 @@ fn named(
     e: &ProjectEntry,
     base: &Path,
 ) {
-    let path = resolve(&e.path, base);
-    let k = key(&path);
+    let k = real(runner, &resolve(&e.path, base));
     if let Some(c) = found.get_mut(&k) {
         // The first source to give a directory a name keeps that name, its
         // command and the directory's ids. Another name is a session of its own;
@@ -230,13 +237,17 @@ fn fold_zoxide(
     list: Vec<(String, f64)>,
     s: &Sources,
 ) {
-    let home = s.home.map(key);
+    // Real, as zoxide's paths are made below: a home behind a link (`/home` →
+    // `/var/home`) must still be the home, not a system directory.
+    let home = s.home.map(|h| real(runner, h));
     // Shallowest first, so a repo is known before the subdirectories zoxide
     // ranks above it are folded into it.
     let mut list = list;
     list.sort_by_key(|(p, _)| p.trim_end_matches('/').matches('/').count());
     for (path, score) in list {
-        let path = path.trim_end_matches('/').to_owned();
+        // zoxide keeps the path as it was typed; a symbolic link in it would make
+        // a second project of a configured or scanned one.
+        let path = real(runner, Path::new(path.trim_end_matches('/')));
         if path.is_empty() || Some(&path) == home.as_ref() {
             continue;
         }
@@ -312,7 +323,7 @@ fn remote(runner: &dyn Runner, path: &str, d: Detected) -> Option<String> {
 }
 
 /// The url of `[remote "origin"]` in a git config.
-fn origin_url(config: &str) -> Option<String> {
+pub(crate) fn origin_url(config: &str) -> Option<String> {
     let mut in_origin = false;
     for line in config.lines() {
         let line = line.trim();
@@ -539,6 +550,73 @@ mod tests {
         assert_eq!(d.warnings.len(), 1, "{:?}", d.warnings);
         assert!(d.warnings[0].contains("/path/to/gone"));
         assert_eq!(project_count(&d), 2);
+    }
+
+    #[test]
+    fn a_root_behind_a_symbolic_link_is_keyed_by_its_real_path_as_git_keys_it() {
+        // `/path/to/code` → `/path/to/src`: the projects are where git says they
+        // are, and the link and the real path are one root.
+        let r = fixture().with_link("/path/to/code", "/path/to/src");
+        let d = run(
+            &r,
+            &cfg(|c| c.roots = vec!["/path/to/code".into(), "/path/to/src".into()]),
+        );
+        assert_eq!(project_count(&d), 2, "{:?}", d.items);
+        let web = project(&d, "web");
+        assert_eq!(web.id.as_str(), "project:host-a:/path/to/src/web");
+        let roots = d
+            .items
+            .iter()
+            .filter(|i| i.kind() == EntityKind::Root)
+            .count();
+        assert_eq!(roots, 1);
+        tde_core::Graph::build(d.items).expect("graph");
+    }
+
+    #[test]
+    fn named_and_zoxide_paths_through_a_link_land_on_the_real_directory() {
+        let r = fixture().with_link("/path/to/code", "/path/to/src").with(
+            "zoxide query --list --score",
+            CommandOutput::ok("  10.0 /path/to/code/web\n   2.0 /path/to/code/docs\n"),
+        );
+        let d = run(
+            &r,
+            &cfg(|c| {
+                c.roots = vec!["/path/to/src".into()];
+                c.entries = vec![ProjectEntry {
+                    name: "docs".into(),
+                    path: "/path/to/code/docs".into(),
+                    startup_command: None,
+                }];
+            }),
+        );
+        assert_eq!(project_count(&d), 3, "{:?}", d.items);
+        let web = project(&d, "web");
+        assert!(d.scores.contains(&(web.id.clone(), 10.0)), "{:?}", d.scores);
+        let docs = project(&d, "docs");
+        assert_eq!(docs.id.as_str(), "project:host-a:/path/to/src/docs");
+        assert!(d.scores.contains(&(docs.id.clone(), 2.0)), "{:?}", d.scores);
+    }
+
+    #[test]
+    fn a_home_behind_a_link_is_still_the_home_for_zoxide() {
+        // `/path/to/user` → `/var/user`, as `/home` → `/var/home` on some systems.
+        let r = FixtureRunner::new()
+            .with_link("/path/to/user", "/var/user")
+            .with_dir("/var/user/src/api", &[".git/"])
+            .with(
+                "zoxide query --list --score",
+                CommandOutput::ok("  10.0 /path/to/user/src/api\n   5.0 /var/user\n"),
+            );
+        let d = run(&r, &cfg(|_| {}));
+        let api = project(&d, "api");
+        assert_eq!(api.id.as_str(), "project:host-a:/var/user/src/api");
+        assert_eq!(
+            project_count(&d),
+            1,
+            "the home is no project: {:?}",
+            d.items
+        );
     }
 
     #[test]

@@ -11,8 +11,10 @@
 //! A session's directory is its first pane's that tde did not open for itself
 //! ([`Item::is_chrome`]); a pane whose directory was deleted says nothing.
 //!
-//! Each directory costs two `git` calls, so answers are kept for [`RepoCache::TTL`]:
-//! the nav, the status line and the context sidebar re-read every few seconds.
+//! Each directory costs one `git` call (the remote is read from the repo's config
+//! file), the directories of one snapshot are asked in parallel, and answers are
+//! kept for [`RepoCache::TTL`]: the nav, the status line and the context sidebar
+//! re-read every few seconds.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -43,21 +45,56 @@ impl RepoCache {
     /// How long an answer is kept.
     pub const TTL: Duration = Duration::from_secs(60);
 
-    fn get(&self, runner: &dyn Runner, dir: &str) -> Option<Repo> {
-        let mut map = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((at, repo)) = map.get(dir)
-            && at.elapsed() < Self::TTL
+    /// The answers for `dirs`: kept ones as they are, the rest asked of git at once,
+    /// [`PARALLEL`] at a time, so a snapshot with many sessions waits for the
+    /// slowest few, not for all of them in a row.
+    fn get_all<'a>(
+        &self,
+        runner: &(dyn Runner + Sync),
+        dirs: impl Iterator<Item = &'a str>,
+    ) -> HashMap<&'a str, Option<Repo>> {
+        let mut out: HashMap<&str, Option<Repo>> = HashMap::new();
+        let mut ask: Vec<&str> = Vec::new();
         {
-            return repo.clone();
+            let map = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for dir in dirs {
+                if out.contains_key(dir) || ask.contains(&dir) {
+                    continue;
+                }
+                match map.get(dir) {
+                    Some((at, repo)) if at.elapsed() < Self::TTL => {
+                        out.insert(dir, repo.clone());
+                    }
+                    _ => ask.push(dir),
+                }
+            }
         }
-        let repo = repo_of(runner, dir);
-        map.insert(dir.to_owned(), (Instant::now(), repo.clone()));
-        repo
+        for chunk in ask.chunks(PARALLEL) {
+            let answers: Vec<(&str, Option<Repo>)> = std::thread::scope(|s| {
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|dir| s.spawn(move || (*dir, repo_of(runner, dir))))
+                    .collect();
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            });
+            let mut map = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (dir, repo) in answers {
+                map.insert(dir.to_owned(), (Instant::now(), repo.clone()));
+                out.insert(dir, repo);
+            }
+        }
+        out
     }
 }
+
+/// How many `git` processes [`RepoCache`] runs at once.
+const PARALLEL: usize = 8;
 
 /// Where `dir` is in git, or `None` when it is in no checkout (or git cannot say).
 pub fn repo_of(runner: &dyn Runner, dir: &str) -> Option<Repo> {
@@ -86,21 +123,12 @@ pub fn repo_of(runner: &dyn Runner, dir: &str) -> Option<Repo> {
     }
     .to_string_lossy()
     .into_owned();
+    // `origin` from the shared config, read rather than asked of `git config`: one
+    // process per directory instead of two.
     let remote = runner
-        .stdout(
-            "git",
-            &[
-                "-C",
-                worktree,
-                "--no-optional-locks",
-                "config",
-                "--get",
-                "remote.origin.url",
-            ],
-        )
+        .read(&common.join("config").to_string_lossy())
         .ok()
-        .map(|u| u.trim().to_owned())
-        .filter(|u| !u.is_empty());
+        .and_then(|c| super::origin_url(&c));
     Some(Repo {
         worktree: worktree.to_owned(),
         main,
@@ -139,7 +167,7 @@ fn dir_of<'a>(session: &ItemId, kids: &HashMap<&ItemId, Vec<&'a Item>>) -> Optio
 /// the worktree and its project when `items` lacks them. A project already in
 /// `items` keeps its name; one of another profile than the session's is left alone,
 /// and so is the session.
-pub fn link_sessions(runner: &dyn Runner, cache: &RepoCache, items: &mut Vec<Item>) {
+pub fn link_sessions(runner: &(dyn Runner + Sync), cache: &RepoCache, items: &mut Vec<Item>) {
     let found: Vec<(usize, Repo)> = {
         let mut kids: HashMap<&ItemId, Vec<&Item>> = HashMap::new();
         for item in items.iter() {
@@ -147,11 +175,15 @@ pub fn link_sessions(runner: &dyn Runner, cache: &RepoCache, items: &mut Vec<Ite
                 kids.entry(p).or_default().push(item);
             }
         }
-        items
+        let dirs: Vec<(usize, &str)> = items
             .iter()
             .enumerate()
             .filter(|(_, i)| i.kind() == EntityKind::Session && i.parents.is_empty())
-            .filter_map(|(n, s)| Some((n, cache.get(runner, dir_of(&s.id, &kids)?)?)))
+            .filter_map(|(n, s)| Some((n, dir_of(&s.id, &kids)?)))
+            .collect();
+        let repos = cache.get_all(runner, dirs.iter().map(|(_, d)| *d));
+        dirs.into_iter()
+            .filter_map(|(n, d)| Some((n, repos.get(d)?.clone()?)))
             .collect()
     };
     let mut have: HashMap<ItemId, tde_core::Profile> =
@@ -237,7 +269,6 @@ mod tests {
 
     const REV: &str =
         "--no-optional-locks rev-parse --path-format=absolute --show-toplevel --git-common-dir";
-    const ORIGIN: &str = "--no-optional-locks config --get remote.origin.url";
 
     fn h() -> HostId {
         HostId::new("host-a")
@@ -290,13 +321,9 @@ mod tests {
                 &format!("git -C {lint} {REV}"),
                 CommandOutput::ok(format!("{lint}\n{main}/.git\n")),
             )
-            .with(
-                &format!("git -C {main} {ORIGIN}"),
-                CommandOutput::ok("git@example.com:team/api.git\n"),
-            )
-            .with(
-                &format!("git -C {lint} {ORIGIN}"),
-                CommandOutput::ok("git@example.com:team/api.git\n"),
+            .with_file(
+                &format!("{main}/.git/config"),
+                "[remote \"origin\"]\n\turl = git@example.com:team/api.git\n",
             )
             .with(
                 "git -C /path/to/scratch --no-optional-locks rev-parse \
@@ -443,18 +470,30 @@ mod tests {
     }
 
     #[test]
-    fn answers_are_kept_so_git_runs_once_per_directory() {
+    fn a_snapshot_asks_git_once_per_directory_however_many_sessions_share_it() {
         let r = Counting(runner(), std::sync::atomic::AtomicUsize::new(0));
         let cache = RepoCache::default();
-        let a = cache.get(&r, "/path/to/src/api");
-        assert!(a.is_some());
-        let calls = r.1.load(std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(calls, 2, "rev-parse and the remote");
-        assert_eq!(cache.get(&r, "/path/to/src/api"), a);
+        let dirs = [
+            "/path/to/src/api",
+            "/path/to/worktrees/api/api-lint",
+            "/path/to/src/api",
+            "/path/to/scratch",
+        ];
+        let got = cache.get_all(&r, dirs.into_iter());
+        assert_eq!(got.len(), 3);
+        assert_eq!(r.1.load(std::sync::atomic::Ordering::Relaxed), 3);
+        assert_eq!(got["/path/to/scratch"], None);
+        assert_eq!(
+            got["/path/to/worktrees/api/api-lint"]
+                .as_ref()
+                .and_then(|r| r.remote.as_deref()),
+            Some("git@example.com:team/api.git")
+        );
+        cache.get_all(&r, dirs.into_iter());
         assert_eq!(
             r.1.load(std::sync::atomic::Ordering::Relaxed),
-            calls,
-            "the second answer is the kept one"
+            3,
+            "kept answers are not asked again"
         );
     }
 }

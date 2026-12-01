@@ -30,8 +30,13 @@ pub struct MuxBridge {
     pane_of: HashMap<ItemId, ItemId>,
     /// Session → the panes in it that run an agent, in snapshot order.
     agent_panes: HashMap<ItemId, Vec<ItemId>>,
-    /// The sessions by name, for "switch to the project's session".
+    /// The sessions by name, for "switch to the project's session": the name the
+    /// multiplexer keeps, or the shown one when it is the same.
     sessions: HashMap<String, ItemId>,
+    /// Sessions shown under a shorter name than the one the multiplexer keeps
+    /// (workmux's `<glyph> api` is shown as `api`), by the shown name. Matched only
+    /// when no session has the name itself and only one is shown under it.
+    shown_as: Vec<(String, ItemId)>,
     /// Ids the multiplexer reported, sessions, windows and panes.
     own: HashSet<ItemId>,
     /// Where a new session starts when its target has no directory.
@@ -171,13 +176,18 @@ impl MuxBridge {
         let mut pane_of = HashMap::new();
         let mut agent_panes: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
         let mut sessions = HashMap::new();
+        let mut shown_as = Vec::new();
         let mut own: HashSet<ItemId> = pinned.values().cloned().collect();
         for item in items.iter().filter(mux_item) {
             own.insert(item.id.clone());
             match item.kind() {
                 EntityKind::Session => {
                     let id = pinned.get(&item.id).unwrap_or(&item.id);
-                    sessions.insert(item.name.clone(), id.clone());
+                    if keyed_by_name(item) {
+                        sessions.insert(item.name.clone(), id.clone());
+                    } else {
+                        shown_as.push((item.name.clone(), id.clone()));
+                    }
                 }
                 EntityKind::Pane => {
                     let runs: Vec<&ItemId> = item
@@ -204,6 +214,7 @@ impl MuxBridge {
             pane_of,
             agent_panes,
             sessions,
+            shown_as,
             own,
             cwd: cwd.into(),
             bindings: Vec::new(),
@@ -353,15 +364,33 @@ impl MuxBridge {
         Ok(id.clone())
     }
 
-    /// The session already named like `name`, as tmux would keep it.
+    /// The session already named like `name`, as tmux would keep it: one with that
+    /// very name first, else the only one shown under it.
     fn session_named(&self, name: &str) -> Option<&ItemId> {
-        self.sessions.get(name).or_else(|| {
-            let kept = tmux_name(name);
+        let kept = tmux_name(name);
+        if let Some(id) = self.sessions.get(name).or_else(|| {
             self.sessions
                 .iter()
                 .find(|(n, _)| tmux_name(n) == kept)
                 .map(|(_, id)| id)
-        })
+        }) {
+            return Some(id);
+        }
+        let mut shown = self
+            .shown_as
+            .iter()
+            .filter(|(n, _)| n == name || tmux_name(n) == kept)
+            .map(|(_, id)| id);
+        match (shown.next(), shown.next()) {
+            (Some(id), None) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Drop every name `id` answers to.
+    fn forget_session(&mut self, id: &ItemId) {
+        self.sessions.retain(|_, s| s != id);
+        self.shown_as.retain(|(_, s)| s != id);
     }
 
     /// Create a session `name` in `cwd`, remember it, type its startup command into
@@ -439,7 +468,7 @@ impl MuxActions for MuxBridge {
         if self.pinned.contains_key(&target.id) {
             // Everything about the session is keyed by its pin, which a rename
             // does not change: only the name it answers to moves.
-            self.sessions.retain(|_, s| *s != old);
+            self.forget_session(&old);
             self.sessions.insert(name.to_owned(), old);
             return Ok(());
         }
@@ -458,7 +487,7 @@ impl MuxActions for MuxBridge {
                 self.agent_panes.insert(new.clone(), panes);
             }
         }
-        self.sessions.retain(|_, s| *s != old);
+        self.forget_session(&old);
         self.own.insert(new.clone());
         self.sessions.insert(name.to_owned(), new);
         Ok(())
@@ -467,7 +496,7 @@ impl MuxActions for MuxBridge {
     fn kill(&mut self, target: &Target) -> Result<(), MuxError> {
         let id = self.resolve(target)?;
         self.mux.kill(&id).map_err(error)?;
-        self.sessions.retain(|_, s| *s != id);
+        self.forget_session(&id);
         if self.pinned.contains_key(&target.id) {
             // The pin is the session: every row pinned to it is dead, no other.
             self.killed.insert(id);
@@ -552,6 +581,15 @@ impl MuxActions for MuxBridge {
             .ok_or_else(|| MuxError::Unsupported(format!("{} is not bound", key.keys)))?;
         self.mux.run_binding(binding).map_err(error)
     }
+}
+
+/// Whether a session is shown under the name its multiplexer keys it by: its id
+/// ends in that name. workmux's `<glyph> api`, shown as `api`, is not, and neither
+/// is a Rex session, keyed by its id.
+fn keyed_by_name(session: &Item) -> bool {
+    let id = session.id.as_str();
+    id.strip_suffix(session.name.as_str())
+        .is_some_and(|rest| rest.ends_with('/') || rest.ends_with(':'))
 }
 
 /// The session a multiplexer with no `open_pane` resumes `program`'s
@@ -737,6 +775,77 @@ mod tests {
             b.switch(&t(AGENT, "api", None)).expect("agent"),
             Switched::Done
         );
+    }
+
+    /// A bridge over `sessions`, each `(tmux name, shown name)`.
+    fn bridge_over(r: FixtureRunner, sessions: &[(&str, &str)]) -> MuxBridge {
+        let items: Vec<Item> = sessions
+            .iter()
+            .map(|(real, shown)| {
+                item(
+                    &format!("session:host-a:tmux/{real}"),
+                    shown,
+                    Detail::Session {
+                        mux: "tmux".to_owned(),
+                        attached: false,
+                        key: None,
+                    },
+                )
+            })
+            .collect();
+        let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, inside());
+        MuxBridge::new(Box::new(tmux), &items, "/path/to/here")
+    }
+
+    fn project(name: &str) -> Target {
+        t(
+            &format!("project:example.com/team/{name}"),
+            name,
+            Some("/path/to/api"),
+        )
+    }
+
+    #[test]
+    fn a_project_picks_the_session_with_its_very_name_over_a_workmux_one() {
+        let glyph = "\u{f418} api";
+        // Either order of the snapshot: the plain `api` wins.
+        for sessions in [
+            [(glyph, "api"), ("api", "api")],
+            [("api", "api"), (glyph, "api")],
+        ] {
+            let r = FixtureRunner::new().with(&key(&["switch-client", "-t", "=api"]), ok());
+            let mut b = bridge_over(r, &sessions);
+            assert_eq!(b.switch(&project("api")).expect("api"), Switched::Done);
+        }
+    }
+
+    #[test]
+    fn a_workmux_session_alone_under_the_name_is_the_projects() {
+        let glyph = "\u{f418} api";
+        let r =
+            FixtureRunner::new().with(&key(&["switch-client", "-t", &format!("={glyph}")]), ok());
+        let mut b = bridge_over(r, &[(glyph, "api")]);
+        assert_eq!(b.switch(&project("api")).expect("api"), Switched::Done);
+    }
+
+    #[test]
+    fn two_sessions_shown_under_the_name_are_never_guessed_between() {
+        let new = [
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{session_name}",
+            "-s",
+            "api",
+            "-c",
+            "/path/to/api",
+        ];
+        let r = FixtureRunner::new()
+            .with(&key(&new), CommandOutput::ok("api\n"))
+            .with(&key(&["switch-client", "-t", "=api"]), ok());
+        let mut b = bridge_over(r, &[("\u{f418} api", "api"), ("\u{f0645} api", "api")]);
+        assert_eq!(b.switch(&project("api")).expect("created"), Switched::Done);
     }
 
     #[test]

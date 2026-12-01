@@ -73,6 +73,12 @@ pub trait Runner {
         ))
     }
 
+    /// `path` with every symbolic link in it resolved, as git reports a checkout's
+    /// directory. A runner that cannot tell gives `path` back as it is.
+    fn real_path(&self, path: &str) -> io::Result<String> {
+        Ok(path.to_owned())
+    }
+
     /// [`Runner::run`] with these environment variables added, and standard input
     /// closed. A runner that has no environment of its own (fixtures) ignores them.
     fn run_env(
@@ -147,6 +153,10 @@ impl Runner for SystemRunner {
 
     fn read(&self, path: &str) -> io::Result<String> {
         std::fs::read_to_string(path)
+    }
+
+    fn real_path(&self, path: &str) -> io::Result<String> {
+        real_path(path)
     }
 
     fn list_dir(&self, path: &str) -> io::Result<Vec<DirEntry>> {
@@ -287,6 +297,23 @@ impl Runner for BoundedRunner {
     fn list_dir(&self, path: &str) -> io::Result<Vec<DirEntry>> {
         SystemRunner.list_dir(path)
     }
+
+    fn real_path(&self, path: &str) -> io::Result<String> {
+        real_path(path)
+    }
+}
+
+/// [`Runner::real_path`] on this machine. Only on Unix: Windows' canonical form
+/// (`\\?\C:\…`) is not the one git or a user writes, so the path stays as it is.
+fn real_path(path: &str) -> io::Result<String> {
+    #[cfg(unix)]
+    {
+        std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned())
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(path.to_owned())
+    }
 }
 
 /// Answers from tables of canned outputs, keyed by the command line joined with
@@ -297,6 +324,7 @@ pub struct FixtureRunner {
     outputs: HashMap<String, CommandOutput>,
     files: HashMap<String, String>,
     dirs: HashMap<String, Vec<DirEntry>>,
+    links: HashMap<String, String>,
 }
 
 impl FixtureRunner {
@@ -335,6 +363,14 @@ impl FixtureRunner {
         self.dirs.insert(path.to_owned(), list);
         self
     }
+
+    /// Make `path` a symbolic link to `real`: [`Runner::real_path`] of it, or of
+    /// anything under it, is under `real`.
+    #[must_use]
+    pub fn with_link(mut self, path: &str, real: &str) -> Self {
+        self.links.insert(path.to_owned(), real.to_owned());
+        self
+    }
 }
 
 impl Runner for FixtureRunner {
@@ -358,6 +394,20 @@ impl Runner for FixtureRunner {
         self.dirs.get(path).cloned().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, format!("no fixture dir `{path}`"))
         })
+    }
+
+    fn real_path(&self, path: &str) -> io::Result<String> {
+        for (link, real) in &self.links {
+            if path == link {
+                return Ok(real.clone());
+            }
+            if let Some(rest) = path.strip_prefix(link.as_str())
+                && rest.starts_with('/')
+            {
+                return Ok(format!("{real}{rest}"));
+            }
+        }
+        Ok(path.to_owned())
     }
 }
 

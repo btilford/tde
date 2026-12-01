@@ -8221,10 +8221,31 @@ fn a_snapshot_marks_tde_panes_and_links_a_worktree_session_to_its_repo() {
         lint,
         "sleep 600",
     ]);
+    // A pane counts as tde's while it runs tde: `sleep` under that name stands in.
+    let fake_tde = b.path("bin/tde");
+    std::fs::create_dir_all(b.path("bin")).expect("bin");
+    let sleep = Command::new("sh")
+        .args(["-c", "command -v sleep"])
+        .output()
+        .expect("sh");
+    let sleep = String::from_utf8_lossy(&sleep.stdout).trim().to_owned();
+    std::os::unix::fs::symlink(&sleep, &fake_tde).expect("link sleep as tde");
+    let tde_cmd = format!("{} 600", fake_tde.display());
     let mut marked = Vec::new();
-    for surface in ["nav", "context", "status"] {
+    for surface in ["nav", "context", "status", "respawned"] {
+        let cmd = if surface == "respawned" {
+            "sleep 600"
+        } else {
+            tde_cmd.as_str()
+        };
+        // The window has room for four panes: the respawned one gets its own.
+        let how = if surface == "respawned" {
+            "new-window"
+        } else {
+            "split-window"
+        };
         let id = t.tmux(&[
-            "split-window",
+            how,
             "-d",
             "-P",
             "-F",
@@ -8233,7 +8254,7 @@ fn a_snapshot_marks_tde_panes_and_links_a_worktree_session_to_its_repo() {
             "api:",
             "-c",
             main,
-            "sleep 600",
+            cmd,
         ]);
         let id = id.trim().to_owned();
         t.tmux(&[
@@ -8260,6 +8281,23 @@ fn a_snapshot_marks_tde_panes_and_links_a_worktree_session_to_its_repo() {
     ]);
     let by_hand = by_hand.trim().to_owned();
 
+    // A pane tmux just forked reports `tmux` until its program execs, and counts as
+    // tde's until then: wait for each to run what it was given.
+    for (id, want) in marked.iter().zip(["tde", "tde", "tde", "sleep"]) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while t
+            .tmux(&["display-message", "-p", "-t", id, "#{pane_current_command}"])
+            .trim()
+            != want
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{id} never ran {want}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     let mut cmd = bin();
     cmd.args(["snapshot", "--json"])
         .env("TDE_CONFIG", b.path("config.yaml"))
@@ -8282,6 +8320,8 @@ fn a_snapshot_marks_tde_panes_and_links_a_worktree_session_to_its_repo() {
             format!("dev/{surface}")
         );
     }
+    // Marked, but running something else: the user's pane.
+    assert!(find(&format!("tmux/{}", marked[3])).get("chrome").is_none());
     assert!(find(&format!("tmux/{by_hand}")).get("chrome").is_none());
 
     let session = find(&format!("tmux/{lint_name}"));

@@ -269,3 +269,32 @@ fn a_readme_linked_to_a_device_or_a_huge_file_is_bounded() {
     );
     let _ = std::fs::remove_dir_all(dir.parent().expect("parent"));
 }
+
+/// A projects root reached through a symbolic link: discovery keys the repo by the
+/// path git reports, so a session in it links to the same project.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_root_and_git_agree_on_the_project() {
+    let dir = scratch();
+    let real = dir.join("real");
+    repo(&real.join("api"));
+    let link = dir.join("code");
+    std::os::unix::fs::symlink(&real, &link).expect("symlink");
+
+    let d = run(&link);
+    let api = d
+        .items
+        .iter()
+        .find(|i| i.kind() == EntityKind::Project && i.name == "api")
+        .expect("api");
+    let git = tde_adapters::projects::link::repo_of(
+        &SystemRunner,
+        &link.join("api").display().to_string(),
+    )
+    .expect("a checkout");
+    assert_eq!(
+        api.id,
+        tde_core::ItemId::local_project(&HostId::new("host-a"), &git.main)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

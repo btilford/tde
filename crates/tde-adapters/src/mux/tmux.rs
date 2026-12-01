@@ -174,7 +174,11 @@ impl<R: Runner> Tmux<R> {
                             Detail::Pane {
                                 cwd: non_empty(cwd),
                                 command: non_empty(command),
-                                chrome: marks::chrome(layout, nav, cmd),
+                                // A mark outlives what set it: a pane
+                                // `respawn-pane`d into a shell keeps it, and is
+                                // the user's again.
+                                chrome: marks::chrome(layout, nav, cmd)
+                                    .filter(|_| runs_tde(command)),
                             },
                         )
                         .child_of(&window))
@@ -511,6 +515,12 @@ fn check_not_id(name: &str) -> Result<(), AdapterError> {
 }
 
 /// A session name as tmux keeps it: tmux rewrites `.` and `:` to `_`.
+/// Whether a pane's current command is tde, or tmux in the moment before a pane it
+/// just forked execs it.
+fn runs_tde(command: &str) -> bool {
+    matches!(command, "tde" | "tmux")
+}
+
 pub(super) fn tmux_name(name: &str) -> String {
     name.replace(['.', ':'], "_")
 }
@@ -699,7 +709,7 @@ mod tests {
     /// A `dev` layout's three panes and a toggled nav are tde's own; a pane where
     /// `tde nav` was run by hand carries no mark and is the user's.
     #[test]
-    fn marked_panes_are_chrome_and_a_hand_run_nav_is_not() {
+    fn marked_panes_running_tde_are_chrome_and_a_hand_run_nav_or_respawned_shell_is_not() {
         let r = FixtureRunner::new()
             .with(
                 &key(&["list-sessions", "-F", SESSIONS]),
@@ -718,6 +728,11 @@ mod tests {
                     "%4|~|@1|~||~|1|~||~|tde|~|/path/to/api\n",
                     "%5|~|@1|~||~||~||~|tde|~|/path/to/api\n",
                     "%6|~|@1|~||~||~||~|zsh|~|/path/to/api\n",
+                    // Marked, then respawned into a shell: the user's again.
+                    "%7|~|@1|~|dev/nav|~||~||~|zsh|~|/path/to/api\n",
+                    "%8|~|@1|~||~|1|~||~|fish|~|/path/to/api\n",
+                    // Just forked, before tde execs.
+                    "%9|~|@1|~|dev/nav|~||~||~|tmux|~|/path/to/api\n",
                 )),
             );
         let items = tmux(r, Env::default()).snapshot().expect("snapshot");
@@ -737,6 +752,9 @@ mod tests {
                 ("pane:host-a:tmux/%4", Some("nav")),
                 ("pane:host-a:tmux/%5", None),
                 ("pane:host-a:tmux/%6", None),
+                ("pane:host-a:tmux/%7", None),
+                ("pane:host-a:tmux/%8", None),
+                ("pane:host-a:tmux/%9", Some("dev/nav")),
             ]
         );
         // The workmux session: keyed by the name tmux knows, shown without the icon.

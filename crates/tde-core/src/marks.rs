@@ -3,8 +3,9 @@
 //! A pane carrying one of these runs a tde surface: the nav, the context sidebar,
 //! the status line or the command line. The tmux adapter reads them with every pane
 //! ([`crate::Detail::Pane::chrome`]), so tde's own panes are never listed as the
-//! user's work. A pane where someone ran `tde nav` by hand carries no mark and is
-//! listed like any other.
+//! user's work. A mark counts only while the pane still runs tde: one
+//! `respawn-pane`d into a shell keeps the option and is the user's again. A pane
+//! where someone ran `tde nav` by hand carries no mark and is listed like any other.
 //!
 //! Rex and zellij have no per-pane option to carry one, so their panes are never
 //! marked.
