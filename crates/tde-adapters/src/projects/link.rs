@@ -154,11 +154,9 @@ fn dir_of<'a>(session: &ItemId, kids: &HashMap<&ItemId, Vec<&'a Item>>) -> Optio
     }
     panes
         .into_iter()
-        .filter(|p| !p.is_chrome())
+        .filter(|p| !p.is_chrome() && !p.cwd_gone())
         .find_map(|p| match &p.detail {
-            Detail::Pane { cwd: Some(cwd), .. } if !cwd.ends_with(" (deleted)") => {
-                Some(cwd.as_str())
-            }
+            Detail::Pane { cwd: Some(cwd), .. } => Some(cwd.as_str()),
             _ => None,
         })
 }
@@ -298,6 +296,7 @@ mod tests {
                 cwd: Some(cwd.to_owned()),
                 command: Some("zsh".to_owned()),
                 chrome: chrome.map(str::to_owned),
+                title: None,
             },
         )
         .child_of(&session.id)
@@ -381,6 +380,7 @@ mod tests {
         let mut items = vec![
             pane("%1", &s, "/path/to/scratch", Some("dev/nav")),
             pane("%2", &s, "/path/to/gone (deleted)", None),
+            pane("%4", &s, "/path/to/.workmux_trash_api-old/api", None),
             pane("%3", &s, "/path/to/worktrees/api/api-lint", None),
             s,
         ];

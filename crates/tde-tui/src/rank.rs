@@ -277,6 +277,8 @@ mod tests {
             target: None,
             agent_since: None,
             note: None,
+            title: None,
+            gone: false,
         }
     }
 

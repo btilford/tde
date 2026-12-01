@@ -307,6 +307,10 @@ pub enum Detail {
         /// pane is tde's chrome, never the user's work, and lists leave it out.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chrome: Option<String>,
+        /// The title the program in it set, when it says more than the host or the
+        /// directory: Claude Code titles its pane with the conversation's title.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
     },
     /// A coding agent.
     Agent {
@@ -466,6 +470,13 @@ impl Item {
                 ..
             }
         )
+    }
+
+    /// Whether it is a pane whose directory is gone: deleted (`… (deleted)`), or
+    /// moved to workmux's trash when its worktree was removed. What still runs in
+    /// it is a leftover to close.
+    pub fn cwd_gone(&self) -> bool {
+        matches!(&self.detail, Detail::Pane { cwd: Some(cwd), .. } if dir_gone(cwd))
     }
 
     /// With a state.
@@ -821,6 +832,16 @@ impl Graph {
     }
 }
 
+/// Whether a pane's directory `cwd` is gone: the kernel reports a deleted one as
+/// `<path> (deleted)`, and workmux moves a removed worktree into a
+/// `.workmux_trash_…` directory before it deletes it.
+pub fn dir_gone(cwd: &str) -> bool {
+    cwd.ends_with(" (deleted)")
+        || cwd
+            .split(['/', '\\'])
+            .any(|part| part.starts_with(".workmux_trash_"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -988,6 +1009,7 @@ mod tests {
                 cwd: None,
                 command: None,
                 chrome: None,
+                title: None,
             },
         )
         .child_of(&s.id);
@@ -1062,5 +1084,30 @@ mod tests {
         assert_eq!(json["host"], "host-a");
         let back: Item = serde_json::from_value(json).expect("de");
         assert_eq!(back, item);
+    }
+
+    #[test]
+    fn a_deleted_or_trashed_directory_is_gone() {
+        assert!(dir_gone("/path/to/wt (deleted)"));
+        assert!(dir_gone("/path/to/.workmux_trash_api-fix/src"));
+        assert!(!dir_gone("/path/to/api"));
+        assert!(!dir_gone("/path/to/deleted"));
+        assert!(!dir_gone("/path/to/my.workmux_trash_notes"));
+        let pane = |cwd: &str| {
+            Item::new(
+                ItemId::new("pane:h/%1"),
+                "%1",
+                HostId::new("h"),
+                Profile::Personal,
+                Detail::Pane {
+                    cwd: Some(cwd.to_owned()),
+                    command: None,
+                    chrome: None,
+                    title: None,
+                },
+            )
+        };
+        assert!(pane("/path/to/wt (deleted)").cwd_gone());
+        assert!(!pane("/path/to/wt").cwd_gone());
     }
 }

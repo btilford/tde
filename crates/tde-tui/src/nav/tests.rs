@@ -107,7 +107,11 @@ fn the_sample_groups_by_host_with_sessions_most_urgent_first() {
     };
     // A project's other sessions follow its own (or its heading, `api`, when none
     // is named like it).
-    assert_eq!(names(0), ["web", "cli", "api", "api-docs-sync", "infra"]);
+    // old-flags, left in a removed worktree, is under no project: last.
+    assert_eq!(
+        names(0),
+        ["web", "cli", "api", "api-docs-sync", "infra", "old-flags"]
+    );
     // tools-lint, the linked worktree workmux named `<icon> tools-lint`, is under
     // the tools project by its own name.
     assert_eq!(names(1), ["api", "api-refactor", "tools", "tools-lint"]);
@@ -1224,7 +1228,7 @@ fn a_root_group_folds_and_unfolds_with_the_key() {
     let text = screen(&mut n, 34, 60);
     assert!(text.contains("▸ HOST-A"), "{text}");
     assert!(
-        text.contains("▸ HOST-A · 4 sessions"),
+        text.contains("▸ HOST-A · 5 sessions"),
         "a folded header says what it hides: {text}"
     );
     assert!(!text.contains("web"), "folded away: {text}");
@@ -1633,6 +1637,7 @@ fn sessions_with_no_project_still_show_under_their_host() {
             cwd: None,
             command: Some("zsh".into()),
             chrome: None,
+            title: None,
         },
     )
     .child_of(&session.id);
@@ -2755,4 +2760,128 @@ fn a_kept_filter_says_how_many_that_need_you_it_hides() {
     let mut n = nav();
     assert_eq!(n.need_you_hidden(), 0);
     assert!(!screen(&mut n, 42, 30).contains("hidden"));
+}
+
+const OLD: &str = "session:host-a:tmux/old-flags";
+
+/// The line of `key` in the layout at `w` columns, as text.
+fn line_of(n: &Nav, key: &LineKey, w: usize) -> NavLine {
+    layout(n, IconSet::Unicode, w)
+        .into_iter()
+        .find(|l| l.key.as_ref() == Some(key) && l.label.is_some())
+        .unwrap_or_else(|| panic!("no line {key:?}"))
+}
+
+fn text_of(l: &NavLine) -> String {
+    l.left
+        .iter()
+        .chain(&l.right)
+        .map(|s| s.text.as_str())
+        .collect()
+}
+
+/// Claude Code's pane title says what the agent works on, after the program: with
+/// many sessions, every row reading `claude` says nothing.
+#[test]
+fn an_agent_row_carries_its_pane_title_when_it_fits() {
+    let n = nav();
+    let key = LineKey::Agent(id(WEB), id(WEB_AGENT));
+    let wide = text_of(&line_of(&n, &key, 60));
+    assert!(wide.contains("claude · Routing ADR"), "{wide}");
+    // Cut to the room there is.
+    let mid = text_of(&line_of(&n, &key, 40));
+    assert!(mid.contains("claude · Rout"), "{mid}");
+    assert!(mid.contains('…'), "{mid}");
+    // Too narrow for a useful piece of it: none, and the program stays whole.
+    let narrow = text_of(&line_of(&n, &key, 26));
+    assert!(
+        !narrow.contains('·') && !narrow.contains("claude…"),
+        "{narrow}"
+    );
+    assert!(narrow.contains("claude"), "{narrow}");
+    // An agent whose pane has no title of its own shows only the program.
+    let docs = text_of(&line_of(&n, &LineKey::Agent(id(DOCS), id(DOCS_AGENT)), 60));
+    assert!(!docs.contains('·'), "{docs}");
+}
+
+/// A session left in a removed worktree reads as a leftover: dim, `worktree gone`
+/// where its state would be, and the same on each of its rows.
+#[test]
+fn a_session_in_a_removed_worktree_reads_as_gone() {
+    let mut n = nav();
+    let head = line_of(&n, &LineKey::Block(id(OLD)), 60);
+    assert!(
+        text_of(&head).contains("worktree gone"),
+        "{}",
+        text_of(&head)
+    );
+    let name = head
+        .left
+        .iter()
+        .find(|s| s.text.contains("old-flags"))
+        .expect("name");
+    assert_eq!(name.tone, Tone::Muted, "the name is dim");
+    let text = screen(&mut n, 60, 80);
+    let agent = text
+        .lines()
+        .find(|l| l.contains("Old flag parser"))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(agent.contains("worktree gone"), "{agent}");
+    let shell = text
+        .lines()
+        .find(|l| l.contains("zsh") && l.contains("worktree gone"));
+    assert!(shell.is_some(), "{text}");
+    // A live session says its state as before.
+    let web = text_of(&line_of(&n, &LineKey::Block(id(WEB)), 60));
+    assert!(!web.contains("gone"), "{web}");
+}
+
+/// A title is cut at a word, never inside one, and left out when what would show
+/// is too short to say anything.
+#[test]
+fn a_title_is_cut_at_a_word_or_left_out() {
+    let left = [seg("12345678", Tone::Plain)];
+    // 1 bar + 8 left + 3 ` · ` + room.
+    let at = |room: usize, t: &str| title_in(t, &left, &[], 12 + room);
+    assert_eq!(at(20, "Routing ADR").as_deref(), Some(" · Routing ADR"));
+    assert_eq!(at(10, "Routing ADR").as_deref(), Some(" · Routing…"));
+    assert_eq!(at(10, "Staging deploy").as_deref(), Some(" · Staging…"));
+    assert_eq!(at(7, "Staging deploy"), None, "`Stagi…` is no word");
+    assert_eq!(at(10, "Move v1 handlers").as_deref(), Some(" · Move v1…"));
+    assert_eq!(
+        at(6, "Port list view"),
+        None,
+        "`Port…` is too short to say it"
+    );
+}
+
+/// A gone session's head keeps its name whole: `worktree gone` where it fits,
+/// else `gone`. Its agent has no state glyph, and the condensed row never reads
+/// `claude gone`.
+#[test]
+fn a_gone_heads_name_stays_whole_and_its_rows_agree() {
+    let n = nav();
+    let wide = text_of(&line_of(&n, &LineKey::Block(id(OLD)), 34));
+    assert!(wide.contains("old-flagsworktree gone"), "{wide}");
+    let narrow = text_of(&line_of(&n, &LineKey::Block(id(OLD)), 28));
+    assert!(
+        narrow.contains("old-flags") && !narrow.contains('…'),
+        "{narrow}"
+    );
+    assert!(
+        narrow.ends_with("gone 2h") && !narrow.contains("worktree"),
+        "{narrow}"
+    );
+    let agent = layout(&n, IconSet::Unicode, 60)
+        .into_iter()
+        .find(|l| matches!(&l.key, Some(LineKey::Agent(b, _)) if b == &id(OLD)))
+        .expect("agent row");
+    assert_eq!(agent.left[0].text.trim(), "", "no state glyph: {agent:?}");
+    let dense = text_of(&line_of(
+        &nav().with_dense(true),
+        &LineKey::Block(id(OLD)),
+        42,
+    ));
+    assert!(dense.contains("worktree gone"), "{dense}");
+    assert!(!dense.contains("claude"), "{dense}");
 }

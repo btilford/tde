@@ -688,6 +688,7 @@ mod tests {
             cwd: Some("/path/to/api".to_owned()),
             command: Some(cmd.to_owned()),
             chrome: None,
+            title: None,
         };
         let session = || Detail::Session {
             mux: "tmux".to_owned(),
@@ -1506,6 +1507,7 @@ mod tests {
                     cwd: None,
                     command: None,
                     chrome: None,
+                    title: None,
                 },
             )
             .child_of(&ItemId::new(w))

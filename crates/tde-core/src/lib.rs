@@ -64,7 +64,7 @@ pub use layout::{Layout, LayoutPane};
 pub use lens::{Attention, GroupDef, Inputs, Lens, LensError, Lenses, View};
 pub use model::{
     Detail, Edge, EdgeKind, Graph, HostId, Item, ItemId, Link, LinkKind, ModelError, Profile,
-    ProfileFilter, Said,
+    ProfileFilter, Said, dir_gone,
 };
 pub use mux::{DefaultMux, MuxKind};
 pub use names::{BranchError, TicketId, TicketIdError, branch_name, sanitize_branch};

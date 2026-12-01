@@ -105,6 +105,7 @@ impl<R: Runner> Zellij<R> {
                         cwd: json_str(&p, &["pane_cwd", "cwd"]),
                         command: json_str(&p, &["pane_command", "terminal_command"]),
                         chrome: None,
+                        title: None,
                     },
                 )
                 .child_of(&self.ids.id(EntityKind::Window, &tab_key)),
@@ -398,6 +399,7 @@ old [Created 3days ago] (EXITED - attach to resurrect)
                 cwd: Some("/path/to/api/src".to_owned()),
                 command: None,
                 chrome: None,
+                title: None,
             }
         );
         Graph::build(items).expect("a valid graph");

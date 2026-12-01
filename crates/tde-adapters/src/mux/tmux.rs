@@ -28,9 +28,12 @@ const SESSIONS: &str =
 const WINDOWS: &str = "#{window_id}|~|#{window_index}|~|#{session_id}|~|#{window_name}";
 const FOCUS: &str = "#{window_active}|~|#{pane_active}|~|#{pane_id}";
 /// A pane, with the marks tde sets on its own panes ([`tde_core::marks`]) before the
-/// command and the path.
+/// command and the path, last since a path may hold anything.
 const PANES: &str = "#{pane_id}|~|#{window_id}|~|#{@tde-layout}|~|#{@tde-nav}|~|#{@tde-cmd}\
                      |~|#{pane_current_command}|~|#{pane_current_path}";
+/// A pane's title, with the host (its title until a program sets one). A listing of
+/// its own: a title may hold anything too, and only one field can be last.
+const TITLES: &str = "#{pane_id}|~|#{host}|~|#{pane_title}";
 
 /// The tmux server of this context: the one `$TMUX` names, or a private one
 /// ([`Tmux::on_socket`]).
@@ -159,11 +162,22 @@ impl<R: Runner> Tmux<R> {
     /// The panes of the listed windows, by the same rule as [`Tmux::windows`].
     fn panes(&self, windows: &HashSet<ItemId>) -> Result<Vec<Item>, AdapterError> {
         let out = self.list(&["list-panes", "-a", "-F", PANES])?;
+        // Titles are extra: without them the panes are still listed.
+        let titles = self
+            .list(&["list-panes", "-a", "-F", TITLES])
+            .unwrap_or_default();
+        let titles: HashMap<&str, (&str, &str)> = lines(&titles)
+            .filter_map(|l| {
+                let [id, host, title] = fields::<3>(l)?;
+                Some((id, (host, title)))
+            })
+            .collect();
         lines(&out)
             .filter_map(|l| {
                 let Some([id, window, layout, nav, cmd, command, cwd]) = fields::<7>(l) else {
                     return Some(Err(self.ids.parse_error(format!("bad pane line `{l}`"))));
                 };
+                let (host, title) = titles.get(id).copied().unwrap_or_default();
                 let window = self.ids.id(EntityKind::Window, window);
                 windows.contains(&window).then(|| {
                     Ok(self
@@ -179,6 +193,7 @@ impl<R: Runner> Tmux<R> {
                                 // the user's again.
                                 chrome: marks::chrome(layout, nav, cmd)
                                     .filter(|_| runs_tde(command)),
+                                title: pane_title(title, host, command),
                             },
                         )
                         .child_of(&window))
@@ -531,6 +546,49 @@ fn runs_tde(command: &str) -> bool {
         })
 }
 
+/// A pane's title, when it says more than where the pane is: not the host, in full or
+/// short (tmux's default), not the command, not Claude Code's own name before a
+/// conversation has a title, and not a shell's (`~/src: zsh`, `user@host: ~`,
+/// `cargo test ~/src`). A
+/// program's spinner before it (Claude Code's `✳`, a braille frame) is dropped, and
+/// so is anything that would move or hide text on the terminal.
+fn pane_title(title: &str, host: &str, command: &str) -> Option<String> {
+    let clean: String = title.chars().filter(|&c| !hidden(c)).collect();
+    let t = clean
+        .trim_start_matches(|c: char| spinner(c) || c.is_whitespace())
+        .trim();
+    let short = host.split('.').next().unwrap_or(host);
+    let shell = t.starts_with(['/', '~'])
+        || t.contains(": ~")
+        || t.contains(": /")
+        || t.contains(" ~/")
+        || t.ends_with(" ~")
+        || (!short.is_empty() && t.contains(&format!("@{short}")));
+    let plain =
+        t.is_empty() || t == host || t == short || t == command || t == "Claude Code" || shell;
+    (!plain).then(|| t.to_owned())
+}
+
+/// A program's spinner frame: a braille pattern or a dingbat (`✳`, `✻`).
+fn spinner(c: char) -> bool {
+    matches!(c, '\u{2800}'..='\u{28ff}' | '\u{2700}'..='\u{27bf}' | '·' | '*')
+}
+
+/// A character that is not drawn as itself: a control character, or one that
+/// reorders or hides text (bidi controls, zero-width marks, line and paragraph
+/// separators, the soft hyphen).
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{feff}'
+        )
+}
+
 pub(super) fn tmux_name(name: &str) -> String {
     name.replace(['.', ':'], "_")
 }
@@ -647,9 +705,15 @@ mod tests {
                 ),
             )
             .with(
+                &key(&["list-panes", "-a", "-F", TITLES]),
+                CommandOutput::ok(
+                    "%1|~|my-host.example.com|~|my-host.example.com\n%3|~|my-host.example.com|~|✳ Fix the |~| notes\n",
+                ),
+            )
+            .with(
                 &key(&["list-panes", "-a", "-F", PANES]),
                 CommandOutput::ok(
-                    "%1|~|@1|~||~||~||~|nvim|~|/path/to/api\n%2|~|@2|~||~||~||~|zsh|~|/path/to/api/src\n%3|~|@3|~||~||~||~|claude|~|/path/to/my notes\n%9|~|@9|~||~||~||~|zsh|~|/path/to/raced\n",
+                    "%1|~|@1|~||~||~||~|nvim|~|/path/to/api\n%2|~|@2|~||~||~||~|zsh|~|/path/to/api/src\n%3|~|@3|~||~||~||~|claude|~|/path/to/my |~| notes\n%9|~|@9|~||~||~||~|zsh|~|/path/to/raced\n",
                 ),
             )
     }
@@ -701,12 +765,53 @@ mod tests {
         assert_eq!(
             items[7].detail,
             Detail::Pane {
-                cwd: Some("/path/to/my notes".to_owned()),
+                cwd: Some("/path/to/my |~| notes".to_owned()),
                 command: Some("claude".to_owned()),
                 chrome: None,
+                title: Some("Fix the |~| notes".to_owned()),
             }
         );
+        assert!(
+            matches!(&items[5].detail, Detail::Pane { title: None, .. }),
+            "titled with the host: no title"
+        );
         Graph::build(items).expect("a valid graph");
+    }
+
+    /// Only a title a program set shows: never tmux's default (the host), the command
+    /// or a shell's `<directory>: <command>`.
+    #[test]
+    fn a_pane_title_shows_only_when_a_program_set_one() {
+        let t = |title| pane_title(title, "my-host.example.com", "claude");
+        assert_eq!(t("✳ Handoff lookup").as_deref(), Some("Handoff lookup"));
+        assert_eq!(t("⠂ Handoff lookup").as_deref(), Some("Handoff lookup"));
+        assert_eq!(t("[wip] notes").as_deref(), Some("[wip] notes"));
+        assert_eq!(
+            t("“Fix” it").as_deref(),
+            Some("“Fix” it"),
+            "punctuation stays"
+        );
+        assert_eq!(t("bell\u{7} and\u{1b}[2J").as_deref(), Some("bell and[2J"));
+        assert_eq!(t("a\u{202e}bc\u{200b}").as_deref(), Some("abc"));
+        for plain in [
+            "",
+            "✳",
+            "my-host.example.com",
+            "my-host",
+            "claude",
+            "~/notes: claude - claude",
+            "/path/to/api: zsh",
+            "Claude Code",
+            "✳ Claude Code",
+            "user@my-host: ~/src",
+            "[my-host] ~",
+            "zsh: ~/src",
+            "cargo test ~/src/tde",
+            "\u{7}",
+            "\u{202e}",
+        ] {
+            assert_eq!(t(plain), None, "{plain:?}");
+        }
     }
 
     #[test]

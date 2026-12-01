@@ -118,6 +118,9 @@ impl Adapter for Fake {
             card(&mut b);
             dash(&mut b);
         }
+        if self.nav {
+            titles(&mut b);
+        }
         for i in 0..self.extra_agents {
             let wt = b.worktree_id("host-c", "/path/to/src/api");
             let name = format!("api-task-{i:03}");
@@ -609,6 +612,7 @@ impl Builder {
                     cwd: Some(cwd.to_owned()),
                     command: Some(program.to_owned()),
                     chrome: None,
+                    title: None,
                 },
             )
             .with_state(state)
@@ -640,6 +644,7 @@ impl Builder {
                     cwd: Some(cwd.to_owned()),
                     command: Some(command.to_owned()),
                     chrome: None,
+                    title: None,
                 },
             )
             .changed_at(at)
@@ -1169,6 +1174,72 @@ fn nav(b: &mut Builder) {
         "zsh",
         FAKE_NOW - 3 * HOUR,
     );
+
+    // laptop: a session whose worktree was removed under it. Its agent and shell
+    // still run in the deleted directory, so nothing places it under a project, and
+    // its agent reports no state (`add_agents` drops it): leftovers, drawn as gone.
+    let h = HostId::new("host-a");
+    let old_s = b.push(
+        Item::new(
+            ItemId::on_host(EntityKind::Session, &h, "tmux/old-flags"),
+            "old-flags",
+            h,
+            Profile::Personal,
+            Detail::Session {
+                mux: "tmux".to_owned(),
+                attached: false,
+                key: None,
+            },
+        )
+        .changed_at(FAKE_NOW - 2 * HOUR),
+    );
+    b.agent_in(
+        "host-a",
+        &old_s,
+        "%40",
+        "/path/to/src/old-flags (deleted)",
+        AgentRow {
+            program: "claude",
+            message: None,
+            state: State::Idle,
+            changed_at: FAKE_NOW - 2 * HOUR,
+        },
+    );
+    for id in ["agent:host-a:%40", "pane:host-a:%40"] {
+        if let Some(i) = b.items.iter_mut().find(|i| i.id.as_str() == id) {
+            i.state = None;
+        }
+    }
+    b.pane(
+        "host-a",
+        &old_s,
+        "%41",
+        "/path/to/src/old-flags (deleted)",
+        "zsh",
+        FAKE_NOW - 2 * HOUR,
+    );
+}
+
+/// The titles Claude Code gives its panes: the conversation's title, beside the
+/// program in the nav. Other agents leave the title alone.
+fn titles(b: &mut Builder) {
+    for (pane, title) in [
+        ("pane:host-b:1", "Move v1 handlers to v2 routes"),
+        ("pane:host-a:%10", "Routing ADR"),
+        ("pane:host-a:%11", "Port list view to the new UI"),
+        ("pane:host-a:%7", "Invoice rounding fix"),
+        ("pane:host-a:%14", "Staging deploy"),
+        ("pane:host-a:%40", "Old flag parser"),
+    ] {
+        if let Some(Detail::Pane { title: t, .. }) = b
+            .items
+            .iter_mut()
+            .find(|i| i.id.as_str() == pane)
+            .map(|i| &mut i.detail)
+        {
+            *t = Some(title.to_owned());
+        }
+    }
 }
 
 #[cfg(test)]

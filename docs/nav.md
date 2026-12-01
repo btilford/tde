@@ -23,6 +23,24 @@ row has the bar (`▌`) in the first column and is drawn bold.
 |---|---|
 | ![Stalled, off](screenshots/nav-stalled-off-cursor-42.png) | ![Stalled, on](screenshots/nav-stalled-on-cursor-42.png) |
 
+- **An agent's title** follows its program, dimmed: `claude · Routing ADR`. It is
+  the title the program gave its tmux pane (Claude Code sets the conversation's
+  title there). Where it does not fit whole it is cut after a word (`Routing…`),
+  and left out when its first word does not fit or less than eight columns of it
+  would show. A pane titled with only the host, the command,
+  `Claude Code` (before a conversation has a title) or a shell's title (`~/src: zsh`,
+  `user@host: ~`, `cargo test ~/src`) has no title. Rex and zellij panes have none yet.
+- **A removed worktree's leftovers** are dimmed and say `worktree gone` where the
+  state would be: an agent or a pane whose directory was deleted (`… (deleted)`) or
+  moved into workmux's `.workmux_trash_…`. Its agent has no state: what it last
+  reported is not what it is now, so it shows no state glyph, offers no card and
+  never counts as needing you. A session whose every pane is gone says it
+  on its head too, `gone` where `worktree gone` would cut its name, and so does its
+  condensed row, without the program. Close them; the directory is not where the
+  session is, and nothing places the session under a project.
+
+![A session in a removed worktree](screenshots/nav-worktree-gone-42.png)
+
 ## The preview float
 
 `p` opens a preview beside the nav, and `p` or `esc` closes it. It never takes

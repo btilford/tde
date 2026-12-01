@@ -531,25 +531,26 @@ pub(crate) fn add_agents(
             to: agent.clone(),
         });
         let profile = p.profile;
-        items.push(
-            Item::new(
-                agent.clone(),
-                &s.agent,
-                host.clone(),
-                profile,
-                Detail::Agent {
-                    program: s.agent.clone(),
-                    message: s.message(),
-                },
-            )
-            .with_state(state)
-            .changed_at(match state {
-                // A stalled agent's age is its silence; any other, the phase's age (the
-                // block's own time is what the card's send guard compares).
-                tde_core::State::Stalled => s.last,
-                _ => s.since,
-            }),
-        );
+        // In a removed worktree it is a leftover: whatever it last reported, it
+        // waits on no one, and no surface counts it or offers its card.
+        let gone = p.cwd_gone();
+        let item = Item::new(
+            agent.clone(),
+            &s.agent,
+            host.clone(),
+            profile,
+            Detail::Agent {
+                program: s.agent.clone(),
+                message: s.message().filter(|_| !gone),
+            },
+        )
+        .changed_at(match state {
+            // A stalled agent's age is its silence; any other, the phase's age (the
+            // block's own time is what the card's send guard compares).
+            tde_core::State::Stalled => s.last,
+            _ => s.since,
+        });
+        items.push(if gone { item } else { item.with_state(state) });
         have.insert(agent);
     }
 }
@@ -932,6 +933,7 @@ mod tests {
                 cwd: None,
                 command: command.map(str::to_owned),
                 chrome: chrome.map(str::to_owned),
+                title: None,
             },
         )
     }
@@ -1014,6 +1016,7 @@ mod tests {
                 cwd: None,
                 command: Some("claude".into()),
                 chrome: None,
+                title: None,
             },
         );
         let mut items = vec![pane];
@@ -1049,6 +1052,42 @@ mod tests {
         assert_eq!(items.len(), 2);
     }
 
+    /// An agent left in a removed worktree waits on no one: it keeps its row, with
+    /// no state and no message, so no card is offered and nothing counts it.
+    #[test]
+    fn an_agent_in_a_removed_worktree_has_no_state() {
+        let h = HostId::new("host-a");
+        let pane = Item::new(
+            ItemId::on_host(EntityKind::Pane, &h, "tmux/%3"),
+            "%3",
+            h.clone(),
+            Profile::Personal,
+            Detail::Pane {
+                cwd: Some("/path/to/wt (deleted)".into()),
+                command: Some("claude".into()),
+                chrome: None,
+                title: None,
+            },
+        );
+        let mut items = vec![pane];
+        let s = Statuses::fold(&[ev(
+            10,
+            "%3",
+            Signal::Blocked {
+                kind: tde_store::signal::BlockKind::Clarify,
+                message: Some("Which one?".into()),
+            },
+        )]);
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
+        let agent = &items[1];
+        assert_eq!(agent.state, None);
+        assert!(matches!(&agent.detail, Detail::Agent { message: None, .. }));
+        assert!(
+            items[0].links.iter().any(|l| l.to == agent.id),
+            "still a row"
+        );
+    }
+
     /// What a running agent's conversation is found by: its session id, its pane's
     /// directory before the one its hooks reported, and its first event.
     #[test]
@@ -1064,6 +1103,7 @@ mod tests {
                     cwd: cwd.map(str::to_owned),
                     command: Some("claude".into()),
                     chrome: None,
+                    title: None,
                 },
             )
         };
@@ -1294,6 +1334,7 @@ mod tests {
                 cwd: None,
                 command: Some("claude".into()),
                 chrome: None,
+                title: None,
             },
         );
         let ask = Signal::Blocked {
@@ -1329,6 +1370,7 @@ mod tests {
                 cwd: None,
                 command: Some("claude".into()),
                 chrome: None,
+                title: None,
             },
         );
         let s = Statuses::fold(&[ev(0, "%3", Signal::Working), ev(600, "%3", Signal::Tool)]);

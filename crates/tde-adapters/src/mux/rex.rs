@@ -152,6 +152,7 @@ impl<R: Runner> Rex<R> {
                             cwd: None,
                             command: None,
                             chrome: None,
+                            title: None,
                         },
                     )
                     .child_of(&window_id),
@@ -182,6 +183,7 @@ impl<R: Runner> Rex<R> {
                         cwd,
                         command,
                         chrome: None,
+                        title: None,
                     };
                 }
             }
@@ -625,6 +627,7 @@ mod tests {
                 cwd: Some("/path/to/api/src".to_owned()),
                 command: Some("nvim".to_owned()),
                 chrome: None,
+                title: None,
             },
             "the foreground process wins"
         );
@@ -634,6 +637,7 @@ mod tests {
                 cwd: Some("/path/to/api".to_owned()),
                 command: Some("sleep".to_owned()),
                 chrome: None,
+                title: None,
             },
             "no foreground falls back to the child"
         );
@@ -641,6 +645,7 @@ mod tests {
             cwd: None,
             command: None,
             chrome: None,
+            title: None,
         };
         assert_eq!(pane(6), none, "a non-terminal block has no process");
         assert_eq!(pane(8), none, "a failed process call still lists the block");
@@ -692,6 +697,7 @@ mod tests {
                 cwd: Some("/path/to/api/src".to_owned()),
                 command: Some("nvim".to_owned()),
                 chrome: None,
+                title: None,
             },
             "process details land on the right row after a skipped session"
         );

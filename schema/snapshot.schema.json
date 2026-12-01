@@ -221,6 +221,13 @@
             "kind": {
               "const": "pane",
               "type": "string"
+            },
+            "title": {
+              "description": "The title the program in it set, when it says more than the host or the\ndirectory: Claude Code titles its pane with the conversation's title.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
