@@ -45,8 +45,22 @@ fn line(left: Vec<Seg>, right: Vec<Seg>) -> NavLine {
 
 /// The lens line: the lens, and `L` (full), `condensed`, or the count on the phone.
 pub fn lens_line(nav: &Nav) -> NavLine {
+    // A filter kept after ⏎ narrows the rows but not the footer's count, which is
+    // of everything: the line says what narrows them and how many that need you
+    // it hides, so the two never seem to disagree.
+    let hidden = nav.need_you_hidden();
+    let right = if !nav.filter().is_empty() && nav.input().is_none() {
+        let mut r = vec![seg(format!("/{}", nav.filter()), Tone::Muted)];
+        if hidden > 0 {
+            r.push(seg(" · ".to_owned(), Tone::Muted));
+            r.push(seg(
+                format!("{hidden} hidden"),
+                Tone::State(tde_core::State::Blocked),
+            ));
+        }
+        r
     // The phone's count is in its footer: said once.
-    let right = if nav.phone() {
+    } else if nav.phone() {
         Vec::new()
     } else if nav.dense() {
         vec![seg("condensed", Tone::Muted)]

@@ -2084,6 +2084,19 @@ impl Nav {
         self.attention_list().len()
     }
 
+    /// How many of those the filter hides: the count is of everything, so the
+    /// footer says how much of it is not in the rows shown.
+    pub fn need_you_hidden(&self) -> usize {
+        if self.filter().is_empty() {
+            return 0;
+        }
+        let shown: Vec<&ItemId> = self.blocks().into_iter().map(|b| &b.id).collect();
+        self.attention_list()
+            .iter()
+            .filter(|(_, block)| !shown.contains(&block))
+            .count()
+    }
+
     /// The agent the cursor is on, for the cycle: an agent row, or a block's lead.
     fn cursor_agent(&self) -> Option<ItemId> {
         match self.cursor.as_ref()? {

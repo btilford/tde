@@ -45,7 +45,7 @@ pub struct Choice {
     /// again", "allow all edits during this session". It needs a second press.
     pub persists: bool,
     /// What the card shows, never the same as another choice's: `Yes`,
-    /// `Yes, session (2×)`, `Always (2×)`, `No`.
+    /// `Session (2×)`, `Always (2×)`, `No`.
     pub short: String,
 }
 
@@ -106,8 +106,11 @@ fn plain(label: &str) -> bool {
         || l.starts_with("no ")
 }
 
-/// The short forms of a prompt's choices, made distinct: a plain answer is its first
-/// word; a lasting one says how it lasts, `Always (2×)` or `Yes, session (2×)`.
+/// The short forms of a prompt's choices, made distinct. One rule for every agent:
+/// a plain answer is its first word (`Yes`, `No`); a lasting one is named by how it
+/// lasts, `Always (2×)`, `Session (2×)`, `Project (2×)`, `All edits (2×)`, with its
+/// first word before it only when that is not a yes (`No, always (2×)`). A lasting
+/// answer tde has no name for says its first words (`Yes, trust it (2×)`).
 fn shorts(labels: &[(String, bool)]) -> Vec<String> {
     let mut out: Vec<String> = labels
         .iter()
@@ -118,17 +121,31 @@ fn shorts(labels: &[(String, bool)]) -> Vec<String> {
             let l = label.to_lowercase();
             let how = if l.contains("always") || l.contains("don't ask") || l.contains("do not ask")
             {
-                return "Always (2×)".to_owned();
+                Some("always")
             } else if l.contains("session") {
-                "session"
+                Some("session")
             } else if l.contains("project") {
-                "project"
+                Some("project")
             } else if l.contains("all edits") || l.contains("allow all") {
-                "all"
+                Some("all edits")
             } else {
-                "more"
+                None
             };
-            format!("{}, {how} (2×)", first_word(label))
+            let first = first_word(label);
+            // A yes, or a first word that is already how it lasts (`Always`).
+            let word = first.to_lowercase();
+            let word = word.trim_end_matches([',', '.']);
+            let bare = |how: &str| {
+                first.eq_ignore_ascii_case("yes") || (!word.is_empty() && how.starts_with(word))
+            };
+            match how {
+                Some(how) if bare(how) => format!("{} (2×)", capitalized(how)),
+                Some(how) => format!("{first}, {how} (2×)"),
+                None => {
+                    let words: Vec<&str> = label.split_whitespace().take(3).collect();
+                    format!("{} (2×)", words.join(" ").trim_end_matches([',', '.']))
+                }
+            }
         })
         .collect();
     // Two the same: say more of the label until they differ.
@@ -142,6 +159,14 @@ fn shorts(labels: &[(String, bool)]) -> Vec<String> {
         }
     }
     out
+}
+
+/// `s` with its first letter upper case.
+fn capitalized(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 /// A blocked agent's inline card: the question and its choices.
