@@ -1893,7 +1893,7 @@ fn any_choice_but_a_plain_yes_or_no_takes_two_presses_and_labels_stay_distinct()
         got,
         [
             ("Yes".to_owned(), false),
-            ("Yes, session (2×)".to_owned(), true),
+            ("Session (2×)".to_owned(), true),
             ("No".to_owned(), false)
         ]
     );
@@ -1916,7 +1916,7 @@ fn any_choice_but_a_plain_yes_or_no_takes_two_presses_and_labels_stay_distinct()
     n.set_choices(&id(REFACTOR_AGENT), parse_choices(&edit));
     on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
     assert_eq!(n.key(Key::Char('2')), NavOutcome::Continue);
-    assert!(screen(&mut n, 50, 40).contains("2 Yes, session · press again"));
+    assert!(screen(&mut n, 50, 40).contains("2 Session · press again"));
     gap();
     assert!(matches!(
         n.key(Key::Char('2')),
@@ -2662,4 +2662,97 @@ fn the_phone_float_wears_the_phone_navs_frame() {
         "{foot}"
     );
     assert!(row(29).starts_with('╰'), "{}", row(29));
+}
+
+/// One rule names a lasting answer, whatever the agent calls it: how it lasts,
+/// with the answer word before it only when that is not a yes.
+#[test]
+fn lasting_answers_are_named_by_one_rule_across_agents() {
+    let short = |labels: &[&str]| -> Vec<String> {
+        let mut screen = vec!["Do you want to proceed?".to_owned()];
+        screen.extend(
+            labels
+                .iter()
+                .enumerate()
+                .map(|(i, l)| format!("  {}. {l}", i + 1)),
+        );
+        parse_choices(&screen).iter().map(|c| c.short()).collect()
+    };
+    // Claude Code, opencode and pi word "always" differently; tde does not.
+    assert_eq!(
+        short(&["Yes", "Yes, and don't ask again for this command", "No"]),
+        ["Yes", "Always (2×)", "No"]
+    );
+    assert_eq!(
+        short(&["Yes", "Always", "No"]),
+        ["Yes", "Always (2×)", "No"]
+    );
+    assert_eq!(
+        short(&["Yes", "Yes, allow for this session", "No"]),
+        ["Yes", "Session (2×)", "No"]
+    );
+    assert_eq!(
+        short(&["Allow", "Allow for this project", "Deny"]),
+        // Words other than yes and no may last: two presses, as before.
+        ["Allow (2×)", "Allow, project (2×)", "Deny (2×)"]
+    );
+    // No first word, or one that only starts the name: never a stray comma.
+    assert_eq!(
+        short(&["Yes", "→ Always allow", "No"]),
+        ["Yes", "Always (2×)", "No"]
+    );
+    assert_eq!(
+        short(&["Yes", "S for this session", "No"]),
+        ["Yes", "S, session (2×)", "No"]
+    );
+    // The status line says the yes the short form leaves out.
+    let c = parse_choices(&[
+        "Proceed?".to_owned(),
+        "  1. Yes".to_owned(),
+        "  2. Yes, allow for this session".to_owned(),
+        "  3. No".to_owned(),
+    ]);
+    assert_eq!(c[1].said(), "yes, session");
+    assert_eq!(c[2].said(), "no");
+    // A lasting answer tde has no name for says its first words.
+    assert_eq!(
+        short(&["Yes", "Yes, and remember it", "No"]),
+        ["Yes", "Yes, and remember (2×)", "No"]
+    );
+}
+
+/// A filter kept after ⏎ shows on the lens line, with how many that need you it
+/// hides: the footer's count is of everything.
+#[test]
+fn a_kept_filter_says_how_many_that_need_you_it_hides() {
+    let mut n = nav();
+    let all = n.need_you();
+    assert!(all > 1, "{all}");
+    for k in "/cli".chars() {
+        let _ = n.key(Key::Char(k));
+    }
+    let _ = n.key(Key::Enter);
+    let hidden = n.need_you_hidden();
+    assert!(hidden > 0 && hidden < all, "{hidden} of {all}");
+    let text = screen(&mut n, 42, 30);
+    assert!(
+        text.contains(&format!("/cli · ? {hidden} hidden")),
+        "{text}"
+    );
+    assert!(text.contains(&format!("? {all} need you")), "{text}");
+    // A long filter is cut, never the lens or the count.
+    let mut n = nav();
+    for k in "/refactor-the-api-client-and-its-tests".chars() {
+        let _ = n.key(Key::Char(k));
+    }
+    let _ = n.key(Key::Enter);
+    let line = crate::nav_view::lens_line(&n, 38).text(38);
+    assert!(line.starts_with("lens host › project"), "{line}");
+    assert!(line.contains('…'), "{line}");
+    assert!(line.trim_end().ends_with(" hidden"), "{line}");
+    assert!(line.width() <= 38, "{line}");
+    // No filter: nothing hidden, the lens key as before.
+    let mut n = nav();
+    assert_eq!(n.need_you_hidden(), 0);
+    assert!(!screen(&mut n, 42, 30).contains("hidden"));
 }

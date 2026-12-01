@@ -25,7 +25,7 @@ Escape
 Sleep 300ms
 
 # A long command: the question wraps to two rows rather than cut it. "Yes, and allow
-# Bash commands during this session" takes two presses: `Yes, session (2×)`.
+# Bash commands during this session" takes two presses: `Session (2×)`.
 @scene card-long sizes=120,50
 Escape
 Sleep 300ms
