@@ -207,16 +207,21 @@ fn said(first: &str, tail: Option<&str>) -> Head {
     )
 }
 
-/// The answer's lines, without the guide.
+/// The answer's lines, without the guide or the blank lines under a short one.
 fn answer_lines(h: &Head, w: usize) -> Vec<String> {
     let t = text(&head_lines(h, IconSet::Unicode, None, w), w);
-    t[1..t.len() - 1]
+    assert_eq!(t.len(), ANSWER_LINES + 2, "a fixed height: {t:?}");
+    let mut a: Vec<String> = t[1..t.len() - 1]
         .iter()
         .map(|l| {
-            assert!(l.starts_with("│ "), "{t:?}");
-            l["│ ".len()..].trim_end().to_owned()
+            assert!(l.starts_with('│'), "{t:?}");
+            l.trim_start_matches('│').trim().to_owned()
         })
-        .collect()
+        .collect();
+    while a.last().is_some_and(String::is_empty) {
+        a.pop();
+    }
+    a
 }
 
 fn fits(h: &Head, w: usize) {
@@ -242,10 +247,8 @@ fn a_long_answer_shows_its_first_line_and_its_outcome() {
     let h = said(head, Some(tail));
     let a = answer_lines(&h, 40);
     assert_eq!(a.len(), ANSWER_LINES, "{a:?}");
-    assert!(
-        a[0].starts_with("Docs are synced.") && a[0].ends_with('…'),
-        "{a:?}"
-    );
+    assert!(a[0].starts_with("Docs are synced."), "{a:?}");
+    assert!(!a[0].ends_with('…'), "one mark for one gap: {a:?}");
     assert!(a[1].starts_with('…'), "the gap is marked: {a:?}");
     assert!(a[1..].join(" ").ends_with("and nothing is left."), "{a:?}");
     assert!(!a.join(" ").contains("rewrote"), "{a:?}");
@@ -269,7 +272,7 @@ fn a_long_answer_shows_its_first_line_and_its_outcome() {
         a[0].starts_with("Docs are synced.") && a[2].ends_with("left."),
         "{a:?}"
     );
-    assert!(a[0].ends_with('…'), "{a:?}");
+    assert!(!a[0].ends_with('…') && a[1].starts_with('…'), "{a:?}");
 }
 
 /// A trailing question shows whole, its last sentence, with the line before it
@@ -296,10 +299,13 @@ fn a_trailing_question_shows_its_last_sentence() {
     assert_eq!(a.len(), ANSWER_LINES, "{a:?}");
     assert_eq!(a[2], "Push it?", "{a:?}");
     assert!(a[1].starts_with('…') && a[1].ends_with("updated."), "{a:?}");
-    // A question too long for two lines: its end, which is what to answer.
+    // A question too long for two lines: its start, what is asked, and its end,
+    // what to answer, the middle cut.
     let long = "Should I also rewrite every example in the guide that still uses the \
         old spelling of the flag, or leave them for the next release notes?";
     let a = answer_lines(&said(head, Some(long)), 30);
+    assert!(a[1].starts_with("…Should I"), "{a:?}");
+    assert!(a[1].ends_with('…'), "{a:?}");
     assert!(a[2].ends_with("release notes?"), "{a:?}");
     // A full-width question mark ends a sentence too.
     let a = answer_lines(
@@ -334,7 +340,7 @@ fn a_short_answer_shows_whole_with_no_repeat() {
     let a = answer_lines(&said(four, None), 20);
     assert_eq!(
         a,
-        ["one one one one…", "…three three three", "four four four?"],
+        ["one one one one", "…three three three", "four four four?"],
         "the first line once"
     );
 }
@@ -363,9 +369,10 @@ fn multibyte_head_and_tail_fit_the_width() {
     }
 }
 
-/// A blocked agent's header is one line: the question it waits on, from its card.
+/// A blocked agent's header is the question it waits on, from its card: one line
+/// when it fits, else its start and its end.
 #[test]
-fn a_blocked_header_is_one_line_of_its_question() {
+fn a_blocked_header_is_its_question() {
     let mut h = head(
         "site-deploy/claude",
         Answer::Asks(Some("Allow ./scripts/deploy.sh --env staging".to_owned())),
@@ -373,17 +380,16 @@ fn a_blocked_header_is_one_line_of_its_question() {
     h.state = Some(State::Blocked);
     let screen = ["Do you want to proceed?", "❯ 1. Yes", "  2. No"].map(str::to_owned);
     let t = text(&head_lines(&h, IconSet::Unicode, Some(&screen), 60), 60);
-    assert_eq!(t.len(), 3, "name, one line, rule: {t:?}");
+    assert_eq!(t.len(), ANSWER_LINES + 2, "name, answer, rule: {t:?}");
     assert!(
         t[1].starts_with("│ Allow ./scripts/deploy.sh --env staging"),
         "{t:?}"
     );
+    assert_eq!(t[2].trim_end(), "│", "{t:?}");
     let t = text(&head_lines(&h, IconSet::Unicode, None, 20), 20);
-    assert_eq!(t.len(), 3, "{t:?}");
-    assert!(
-        t[1].ends_with('…') || t[1].trim_end().ends_with('…'),
-        "{t:?}"
-    );
+    assert_eq!(t.len(), ANSWER_LINES + 2, "{t:?}");
+    assert!(t[1].starts_with("│ Allow"), "{t:?}");
+    assert!(t[2].trim_end().ends_with("--env staging"), "{t:?}");
 }
 
 /// A question that holds a newline still makes one header line: whitespace runs
@@ -398,7 +404,7 @@ fn a_blocked_question_with_a_newline_is_still_one_line() {
     );
     h.state = Some(State::Blocked);
     let t = text(&head_lines(&h, IconSet::Unicode, None, 60), 60);
-    assert_eq!(t.len(), 3, "name, one line, rule: {t:?}");
+    assert_eq!(t.len(), ANSWER_LINES + 2, "name, answer, rule: {t:?}");
     assert!(
         t[1].starts_with("│ Allow ./scripts/deploy.sh --env staging"),
         "{t:?}"
@@ -420,7 +426,7 @@ fn a_bare_blocked_header_skips_the_harness_chrome() {
     ]
     .map(str::to_owned);
     let t = text(&head_lines(&h, IconSet::Unicode, Some(&screen), 60), 60);
-    assert_eq!(t.len(), 3, "{t:?}");
+    assert_eq!(t.len(), ANSWER_LINES + 2, "{t:?}");
     assert!(t[1].contains("Do you want to proceed?"), "{t:?}");
 }
 
@@ -440,7 +446,7 @@ fn a_bare_blocked_header_is_its_panes_last_said_line() {
     ]
     .map(str::to_owned);
     let t = text(&head_lines(&h, IconSet::Unicode, Some(&screen), 60), 60);
-    assert_eq!(t.len(), 3, "{t:?}");
+    assert_eq!(t.len(), ANSWER_LINES + 2, "{t:?}");
     assert!(
         t[1].starts_with("│ Do you want to make this edit?"),
         "{t:?}"
@@ -450,4 +456,154 @@ fn a_bare_blocked_header_is_its_panes_last_said_line() {
     let inline = ["Proceed?  ", "1 yes  2 always  3 no"].map(str::to_owned);
     let t = text(&head_lines(&h, IconSet::Unicode, Some(&inline), 20), 20);
     assert!(t[1].starts_with("│ Proceed?"), "{t:?}");
+}
+
+/// A question may trail a closing bracket, a quote or an emoji after its `?`.
+#[test]
+fn a_question_may_trail_a_bracket_a_quote_or_an_emoji() {
+    for t in [
+        "Tests pass. Push it (or wait for review?)",
+        "Tests pass. The reviewer asked \"push it?\"",
+        "Tests pass. Push it? 🚀",
+        "Tests pass. Push it?🙂",
+        "Tests pass. Push it? 👍🏽",
+    ] {
+        let (before, q) = question(t).unwrap_or_else(|| panic!("{t}"));
+        assert_eq!(before, "Tests pass.", "{t}");
+        assert!(q.contains("?"), "{t}: {q}");
+        assert!(asks(&Words::from(t)), "{t}");
+    }
+    for t in [
+        "Tests pass :)",
+        "Done (see the log).",
+        "All set! 🎉",
+        "Pushed.",
+    ] {
+        assert!(question(t).is_none(), "{t}");
+    }
+    // A `?)` ends a sentence inside a message too.
+    assert_eq!(
+        question("It ran (twice?) and passed. Push it?"),
+        Some(("It ran (twice?) and passed.", "Push it?"))
+    );
+}
+
+/// `e.g. `, `i.e. ` and a `.` after a digit end no sentence.
+#[test]
+fn abbreviations_and_digit_dots_end_no_sentence() {
+    let t = "Bump it, e.g. to v2. Then tag it. Push?";
+    let starts: Vec<&str> = sentence_starts(t).iter().map(|&i| &t[i..]).collect();
+    // `v2. ` is no end, so `Then` opens no sentence of its own: the cost of a
+    // version number never splitting one.
+    assert_eq!(starts, [" Push?"]);
+    let t = "Bump it to v3 now. Then tag it. Push?";
+    let starts: Vec<&str> = sentence_starts(t).iter().map(|&i| &t[i..]).collect();
+    assert_eq!(starts, [" Then tag it. Push?", " Push?"]);
+    assert_eq!(
+        question("Use one, i.e. the v2. form. Is that right?"),
+        Some(("Use one, i.e. the v2. form.", "Is that right?"))
+    );
+    assert_eq!(
+        question("Pick one, e.g. step 3. Which?"),
+        Some(("", "Pick one, e.g. step 3. Which?"))
+    );
+}
+
+/// One `…` marks one gap, and none marks no gap.
+#[test]
+fn one_mark_for_one_gap_and_none_for_none() {
+    let marks = |a: &[String]| a.iter().map(|l| l.matches('…').count()).sum::<usize>();
+    // Four lines, the second left out: one mark.
+    let four = "one one one one two two two two three three three four four four?";
+    let a = answer_lines(&said(four, None), 20);
+    assert_eq!(marks(&a), 1, "{a:?}");
+    // A tail: one mark, at the ending's start.
+    let a = answer_lines(
+        &said(
+            "The flag parser now reads the profile before the subcommand, so…",
+            Some("The changelog entry is written. Push it?"),
+        ),
+        30,
+    );
+    assert_eq!(marks(&a), 1, "{a:?}");
+    assert!(a[1].starts_with('…'), "{a:?}");
+    // Nothing left out: an answer that fits shows whole, unmarked, at any width.
+    let t = "Alpha beta gamma. Delta epsilon zeta. Push it?";
+    for w in [20, 30, 60] {
+        let a = answer_lines(&said(t, None), w);
+        assert_eq!(marks(&a), 0, "{w}: {a:?}");
+    }
+}
+
+/// `first_len` is in the head's own bytes: runs of spaces and newlines in the head
+/// count, though the wrapped line has one space between words.
+#[test]
+fn first_len_is_in_raw_head_bytes() {
+    let head = "one  two\n\nthree   four five six seven";
+    let n = first_len(head, 14);
+    assert_eq!(&head[..n], "one  two\n\nthree");
+    assert_eq!(first_len("", 10), 0);
+    // An answer with wide gaps never repeats its first line.
+    let t = "Alpha  beta  gamma.   Delta   one two three four five six. Seven eight nine \
+        ten. Eleven twelve thirteen. Done?";
+    let a = answer_lines(&said(t, None), 22);
+    assert!(a[0].starts_with("Alpha"), "{a:?}");
+    assert!(!a[1..].join(" ").contains("Alpha"), "{a:?}");
+}
+
+/// A blocked question too long for two lines keeps its start and its end: a
+/// command's trailing flags survive.
+#[test]
+fn a_long_blocked_question_keeps_its_trailing_flags() {
+    let mut h = head(
+        "site-build/claude",
+        Answer::Asks(Some(
+            "Allow docker build --file deploy/Dockerfile --tag registry.example.com/site:dev \
+             --platform linux/amd64 --no-cache"
+                .to_owned(),
+        )),
+    );
+    h.state = Some(State::Blocked);
+    for w in [30, 40, 60] {
+        let t = text(&head_lines(&h, IconSet::Unicode, None, w), w);
+        assert_eq!(t.len(), ANSWER_LINES + 2, "{t:?}");
+        assert!(t[1].starts_with("│ Allow docker build"), "{w}: {t:?}");
+        assert!(t[2].trim_end().ends_with("--no-cache"), "{w}: {t:?}");
+        assert!(t[2].starts_with("│ …"), "{w}: {t:?}");
+        for l in &t {
+            assert!(
+                unicode_width::UnicodeWidthStr::width(l.as_str()) <= w,
+                "{w}: {l}"
+            );
+        }
+    }
+    // One that fits two lines wraps, nothing cut.
+    let t = text(&head_lines(&h, IconSet::Unicode, None, 120), 120);
+    assert!(t[1].trim_end().ends_with("--no-cache"), "{t:?}");
+    assert_eq!(t[2].trim_end(), "│", "{t:?}");
+}
+
+/// The header is the same height whatever the answer, so the mirror under it never
+/// moves as the cursor goes from a blocked row to a done one.
+#[test]
+fn the_header_is_one_height_for_every_answer() {
+    let mut blocked = head(
+        "site-deploy/claude",
+        Answer::Asks(Some("Allow ls".to_owned())),
+    );
+    blocked.state = Some(State::Blocked);
+    let long = said(&"word ".repeat(80), None);
+    for h in [
+        blocked,
+        long,
+        said("Done.", None),
+        head("api/zsh", Answer::Pending),
+        head("api/zsh", Answer::Nothing),
+        head("api/zsh", Answer::Screen),
+    ] {
+        for w in [20, 60] {
+            let t = text(&head_lines(&h, IconSet::Unicode, None, w), w);
+            assert_eq!(t.len(), ANSWER_LINES + 2, "{w}: {t:?}");
+        }
+    }
 }

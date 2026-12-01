@@ -946,6 +946,18 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![nav-phone-preview at 50 columns](nav-phone-preview-50.png)
 
+## nav-phone-asked-card
+
+**50 columns**
+
+![nav-phone-asked-card at 50 columns](nav-phone-asked-card-50.png)
+
+## nav-phone-question
+
+**50 columns**
+
+![nav-phone-question at 50 columns](nav-phone-question-50.png)
+
 ## portal-all
 
 **180 columns**

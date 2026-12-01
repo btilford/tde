@@ -3453,19 +3453,29 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
     } else if nav.cursor() == Some(&key) && !b.cached() && st == Some(State::Stalled) {
         // Nothing to answer: what to act on, in one line (the portal's stalled
         // card). The row above says the glyph, the program, `stalled` and the age;
-        // what it last said is in the preview float.
+        // what it last said is in the preview float. When that ends in a question
+        // the card says so, never the question itself: answer text stays out of
+        // the rows.
         let jump = nav.keys().hint(NavAction::Jump).unwrap_or_default();
         let peek = nav.keys().hint(NavAction::Peek).unwrap_or_default();
         let room = w.saturating_sub(4);
+        let asked = matches!(
+            nav.said(&a.id),
+            Some(crate::talk::Said::Text(t)) if crate::peek::asks(t)
+        );
+        let word = if asked { "asked a question" } else { "quiet" };
         let mut tries = Vec::new();
         if !nav.peek_open() {
-            tries.push(format!("quiet · {jump} jump · {peek} peek"));
+            tries.push(format!("{word} · {jump} jump · {peek} peek"));
         }
-        tries.push(format!("quiet · {jump} jump"));
+        tries.push(format!("{word} · {jump} jump"));
+        if asked {
+            tries.push(format!("asked · {jump} jump"));
+        }
         let text = tries
             .into_iter()
             .find(|t| t.width() <= room)
-            .unwrap_or_else(|| format!("quiet · {jump}"));
+            .unwrap_or_else(|| format!("{word} · {jump}"));
         out.push(sub(text, Tone::Muted));
     }
     if nav.phone()
