@@ -2878,9 +2878,7 @@ fn gone_word(name_w: usize, rest_w: usize, w: usize) -> &'static str {
 const TITLE_MIN: usize = 8;
 
 /// ` · <title>` in the room a row of `w` columns leaves after `left` and `right`:
-/// whole, else its first words and `…`. `None` when its first word does not fit
-/// whole, or fewer than [`TITLE_MIN`] columns of it would show: `Stagi…` says
-/// nothing.
+/// see [`cut_title`].
 fn title_in(title: &str, left: &[Seg], right: &[Seg], w: usize) -> Option<String> {
     let used = |segs: &[Seg]| segs.iter().map(|s| s.text.width()).sum::<usize>();
     // The cursor's bar takes a column, and a space keeps the two sides apart.
@@ -2888,8 +2886,16 @@ fn title_in(title: &str, left: &[Seg], right: &[Seg], w: usize) -> Option<String
     let room = w
         .saturating_sub(1 + used(left) + gap + used(right))
         .saturating_sub(" · ".width());
+    cut_title(title, room).map(|t| format!(" · {t}"))
+}
+
+/// A pane title in `room` columns: whole, else its first words and `…`. `None`
+/// when its first word does not fit whole, or fewer than [`TITLE_MIN`] columns of
+/// it would show: `Stagi…` says nothing. The nav, the preview and the context
+/// sidebar cut titles the same way.
+pub(crate) fn cut_title(title: &str, room: usize) -> Option<String> {
     if title.width() <= room {
-        return Some(format!(" · {title}"));
+        return Some(title.to_owned());
     }
     let mut t = String::new();
     for word in title.split_whitespace() {
@@ -2904,7 +2910,7 @@ fn title_in(title: &str, left: &[Seg], right: &[Seg], w: usize) -> Option<String
         }
         t = next;
     }
-    (!t.is_empty() && t.width() + 1 >= TITLE_MIN).then(|| format!(" · {t}…"))
+    (!t.is_empty() && t.width() + 1 >= TITLE_MIN).then(|| format!("{t}…"))
 }
 
 /// The word an agent row shows: its state's name, `stalled` among them, so color is

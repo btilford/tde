@@ -1777,6 +1777,13 @@ fn a_preview_in_a_removed_worktree_says_so_on_the_head_and_the_pane() {
     let screen = draw_until_wh(&mut p, "AGENT · api-refactor", 120, 32);
     let (_, head) = line_with(&screen, "AGENT · api-refactor · claude");
     assert!(head.contains("· worktree gone"), "{head}");
+    // What it last asked is not a question to answer: no card.
+    assert!(
+        screen.iter().all(|l| !l.contains("Allow Bash")),
+        "{}",
+        screen.join("\n")
+    );
+    assert!(p.card_shown().is_none());
 
     // The session's pane list: the gone pane has no glyph and the same words.
     let mut p = previewing_pane(gone);
@@ -1786,4 +1793,24 @@ fn a_preview_in_a_removed_worktree_says_so_on_the_head_and_the_pane() {
     // Its only pane is gone, so the session is too.
     let (_, head) = line_with(&screen, "SESSION · api-refactor");
     assert!(head.contains("· worktree gone"), "{head}");
+}
+
+#[test]
+fn a_long_title_is_cut_after_a_word_and_never_pushes_out_the_gone_mark() {
+    let long =
+        "Replace the hand-written flag parser with clap derive and keep every old alias working";
+    let mut p = previewing_pane(|i| {
+        set_pane(i, Some(long), Some("/path/to/src/api-refactor (deleted)"));
+    })
+    .with_mode(Mode::Agents);
+    let screen = draw_until_wh(&mut p, "AGENT · api-refactor", 120, 32);
+    let (_, head) = line_with(&screen, "AGENT · api-refactor · claude");
+    assert!(head.contains("claude · worktree gone · Replace"), "{head}");
+    assert!(head.contains("…") && !head.contains("alias"), "{head}");
+    // Cut after a whole word.
+    let cut = head.split('…').next().unwrap_or_default();
+    assert!(
+        long.contains(cut.rsplit(" · ").next().unwrap_or_default()),
+        "{head}"
+    );
 }

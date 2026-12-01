@@ -1226,6 +1226,12 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![portal-preview-gone at 120 columns](portal-preview-gone-120.png)
 
+## portal-preview-gone-session
+
+**120 columns**
+
+![portal-preview-gone-session at 120 columns](portal-preview-gone-session-120.png)
+
 ## status-line
 
 **180 columns**

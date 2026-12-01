@@ -1534,13 +1534,6 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
     {
         head.push(Span::styled(format!(" · {prog}"), look.muted()));
     }
-    // The title its program set (the conversation's, for Claude Code), and what
-    // the row says of a removed worktree, in the same words.
-    if kind == PreviewKind::Agent
-        && let Some(t) = &e.title
-    {
-        head.push(Span::styled(format!(" · {t}"), look.muted()));
-    }
     let panes = portal
         .entries()
         .panes
@@ -1552,11 +1545,24 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
         PreviewKind::Session => !panes.is_empty() && panes.iter().all(|p| p.gone),
         _ => false,
     };
+    // What the row says of a removed worktree, in the same words, then the title
+    // its program set (the conversation's, for Claude Code), cut after a word to
+    // the room left: the title goes first, never the gone mark or `stale`.
     if gone {
         head.push(Span::styled(
             format!(" · {}", crate::nav::GONE),
             look.muted(),
         ));
+    }
+    if kind == PreviewKind::Agent
+        && let Some(t) = &e.title
+    {
+        let room = w
+            .saturating_sub(width(&head))
+            .saturating_sub(" · ".width() + " · stale".width());
+        if let Some(t) = crate::nav::cut_title(t, room) {
+            head.push(Span::styled(format!(" · {t}"), look.muted()));
+        }
     }
     p.lines.push(head);
     // A blocked agent, or a session carrying one, shows its card: an agent's under

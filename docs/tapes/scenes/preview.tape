@@ -50,3 +50,9 @@ Shot portal-preview-shared-path
 Type "old"
 Sleep 300ms
 Shot portal-preview-gone
+
+# The same session's preview: its panes, each `worktree gone` with no glyph.
+@scene preview-gone-session sizes=120
+Type "old-flags"
+Sleep 300ms
+Shot portal-preview-gone-session

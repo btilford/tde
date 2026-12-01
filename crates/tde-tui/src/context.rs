@@ -434,7 +434,11 @@ impl Sidebar {
             gone: item.is_some_and(|i| match i.kind() {
                 // A session is gone when every pane it has is.
                 EntityKind::Session => {
-                    let panes = panes_of(&self.graph, &i.id);
+                    // tde's own panes do not count, as in the nav and the portal.
+                    let panes: Vec<_> = panes_of(&self.graph, &i.id)
+                        .into_iter()
+                        .filter(|p| !p.is_chrome())
+                        .collect();
                     !panes.is_empty() && panes.iter().all(|p| p.cwd_gone())
                 }
                 _ => i.cwd_gone(),

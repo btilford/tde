@@ -932,7 +932,8 @@ fn the_empty_state_of_a_pane_in_a_removed_worktree_says_to_close_it() {
     let mut s = Sidebar::new(Graph::build(items).expect("graph"), FAKE_NOW);
     s.show(Some(&refactor_pane()), &NoWork, &todos);
     let out = draw(&s, 42, 16);
-    assert!(out.contains("Its worktree was removed"), "{out}");
+    assert!(out.contains("Worktree gone"), "{out}");
+    assert!(out.contains("close it"), "{out}");
     assert!(!out.contains(":link"), "no way to start work here: {out}");
 }
 
@@ -945,8 +946,25 @@ fn a_session_whose_every_pane_is_gone_is_gone_and_a_live_one_is_not() {
     let mut s = Sidebar::new(g.clone(), FAKE_NOW);
     s.show(Some(&old), &NoWork, &todos);
     assert!(s.place().gone);
-    assert!(draw(&s, 42, 16).contains("Its worktree was removed"));
+    assert!(draw(&s, 42, 16).contains("Worktree gone"));
     let mut s = Sidebar::new(g, FAKE_NOW);
     s.show(Some(&infra()), &NoWork, &todos);
     assert!(!s.place().gone);
+}
+
+#[test]
+fn a_title_that_repeats_the_work_items_is_left_out_and_a_gone_row_keeps_its_age() {
+    // The mockup's ticket is "Move v1 handlers to v2 routes".
+    let s = sidebar_with_pane(|i| set_pane(i, Some("move v1 handlers to v2 routes"), None))
+        .with_tab(Tab::Agents);
+    let text = draw(&s, 42, 20);
+    assert_eq!(
+        text.matches("andlers to v2 routes").count(),
+        1,
+        "only the heading: {text}"
+    );
+    let s = sidebar_with_pane(|i| set_pane(i, None, Some("/path/to/src/api-refactor (deleted)")))
+        .with_tab(Tab::Agents);
+    let text = draw(&s, 42, 20);
+    assert!(text.contains("worktree gone 2m"), "{text}");
 }

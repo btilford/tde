@@ -57,8 +57,9 @@ hidden. `--tab` names the built-in tabs.
 Agents lists each agent on the work with its state, the title its pane carries
 (Claude Code's is the conversation's) and where it runs. An agent in a removed
 worktree has no state and says `worktree gone`, as in the nav
-([nav.md](nav.md#rows)); on such a pane the empty state says to close it instead of
-offering to start work there.
+([nav.md](nav.md#rows)), with its age. A title that only repeats the work item's is
+left out. On a pane in a removed worktree, or a session whose every pane is, the
+sidebar says `Worktree gone` and to close it, instead of offering to start work there.
 
 ![A pane in a removed worktree](screenshots/context-gone-42.png)
 
