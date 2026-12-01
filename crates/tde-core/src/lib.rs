@@ -73,7 +73,7 @@ pub use portal_view::{BookmarksPane, PortalView, ViewLayout, ViewMode, ViewStart
 pub use preview::{
     Arrangement, KindPreview, Placement, PreviewConfig, PreviewLayout, PreviewPosition, Space,
 };
-pub use projects::{ProjectEntry, ProjectPreview, ProjectsConfig, Vcs, VcsSummary};
+pub use projects::{ProjectEntry, ProjectPreview, ProjectsConfig, Vcs, VcsSummary, ZoxideMode};
 pub use status::{StalledAfter, StatusConfig};
 pub use theme::{Color, ColorDepth, Palette, PaletteError, Similar, Theme};
 pub use work::{

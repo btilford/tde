@@ -4381,7 +4381,7 @@ fn snapshot_finds_repos_under_roots_and_directories_from_zoxide_and_sesh() {
     fs::write(
         &cfg,
         format!(
-            "projects:\n  roots: [\"{}\"]\n  sesh_path: \"{}\"\n",
+            "projects:\n  roots: [\"{}\"]\n  zoxide: all\n  sesh_path: \"{}\"\n",
             src.display(),
             dir.join("sesh.toml").display()
         ),
@@ -4411,6 +4411,31 @@ fn snapshot_finds_repos_under_roots_and_directories_from_zoxide_and_sesh() {
         fs::read_to_string(dir.join("sesh.toml"))
             .expect("sesh")
             .contains("scratchpad")
+    );
+    // By default zoxide adds repos only: notes, a plain directory, is left out.
+    fs::write(
+        &cfg,
+        format!(
+            "projects:\n  roots: [\"{}\"]\n  sesh_path: \"{}\"\n",
+            src.display(),
+            dir.join("sesh.toml").display()
+        ),
+    )
+    .expect("config");
+    let o = bin()
+        .env("TDE_CONFIG", &cfg)
+        .env("PATH", fake_zoxide(&dir, &[(40.0, &dir.join("notes"))]))
+        .env("TDE_STATE_DIR", dir.join("state"))
+        .args(["snapshot"])
+        .output()
+        .expect("run tde");
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(!out.contains(" notes "), "{out}");
+    assert_eq!(
+        out.lines().filter(|l| l.starts_with("project ")).count(),
+        3,
+        "{out}"
     );
 }
 

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tde_adapters::projects::{Sources, discover, preview};
 use tde_adapters::{BoundedRunner, SystemRunner};
-use tde_core::{Detail, EntityKind, HostId, Profile, ProjectsConfig, Vcs};
+use tde_core::{Detail, EntityKind, HostId, Profile, ProjectsConfig, Vcs, ZoxideMode};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -55,10 +55,10 @@ fn repo(dir: &Path) {
     git(dir, &["init", "-q", "-b", "main"]);
 }
 
-fn run(root: &Path, zoxide: bool) -> tde_adapters::projects::Discovered {
+fn run(root: &Path) -> tde_adapters::projects::Discovered {
     let config = ProjectsConfig {
         roots: vec![root.display().to_string()],
-        zoxide,
+        zoxide: ZoxideMode::Off,
         sesh: false,
         ..ProjectsConfig::default()
     };
@@ -88,7 +88,7 @@ fn scans_real_repos_with_depth_and_ignore_and_reads_the_remote() {
     repo(&root.join("too/far/away/g"));
     std::fs::create_dir_all(root.join("plain")).expect("plain");
 
-    let d = run(&root, false);
+    let d = run(&root);
     assert!(d.warnings.is_empty(), "{:?}", d.warnings);
     let mut names: Vec<&str> = d
         .items
@@ -114,7 +114,7 @@ fn a_symbolic_link_is_not_followed() {
     let outside = scratch();
     repo(&outside.join("secret"));
     std::os::unix::fs::symlink(&outside, root.join("link")).expect("symlink");
-    let d = run(&root, false);
+    let d = run(&root);
     assert!(
         d.items.iter().all(|i| i.kind() != EntityKind::Project),
         "{:?}",
@@ -216,7 +216,7 @@ fn a_jj_repo_is_found_and_previewed_with_its_bookmark() {
     // Any jj command snapshots the working copy; the preview itself never does.
     jj(&dir, &["status"]);
 
-    let d = run(&root, false);
+    let d = run(&root);
     let web = d
         .items
         .iter()

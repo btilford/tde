@@ -34,9 +34,11 @@ pub struct ProjectsConfig {
     /// and `target`. A name matches whole, or with a `*` at the start or end
     /// (`*-old`, `scratch-*`).
     pub ignore: Vec<String>,
-    /// Import directories and scores from zoxide (`zoxide query --list --score`).
-    /// The scores feed frecency (decision 26). Skipped when zoxide is not installed.
-    pub zoxide: bool,
+    /// What zoxide (`zoxide query --list --score`) adds: `repos` (the default, also
+    /// `true`) makes a project of each repo it knows; `all` of any directory it
+    /// knows; `false` asks it nothing. Its scores feed frecency (decision 26) either
+    /// way. Skipped when zoxide is not installed.
+    pub zoxide: ZoxideMode,
     /// Read the sesh config in place. tde never writes it.
     pub sesh: bool,
     /// The sesh config to read. Default: `sesh/sesh.toml` in the XDG config directory.
@@ -55,12 +57,112 @@ impl Default for ProjectsConfig {
             roots: Vec::new(),
             depth: 3,
             ignore: Vec::new(),
-            zoxide: true,
+            zoxide: ZoxideMode::Repos,
             sesh: true,
             sesh_path: None,
             entries: Vec::new(),
         }
     }
+}
+
+/// What zoxide adds to the projects: `projects.zoxide`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ZoxideMode {
+    /// zoxide is not asked.
+    Off,
+    /// A repo zoxide knows is a project; any other directory only adds its score
+    /// to the project it is inside.
+    #[default]
+    Repos,
+    /// Any directory zoxide knows is a project, outside [`never_from_zoxide`].
+    All,
+}
+
+impl ZoxideMode {
+    /// Whether zoxide is asked at all.
+    pub fn on(self) -> bool {
+        self != Self::Off
+    }
+}
+
+/// `projects.zoxide` as written: a switch, or a mode's name.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawZoxide {
+    Switch(bool),
+    Word(String),
+}
+
+impl<'de> Deserialize<'de> for ZoxideMode {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        match RawZoxide::deserialize(d)? {
+            RawZoxide::Switch(false) => Ok(Self::Off),
+            RawZoxide::Switch(true) => Ok(Self::Repos),
+            RawZoxide::Word(w) => match w.as_str() {
+                "repos" => Ok(Self::Repos),
+                "all" => Ok(Self::All),
+                "false" | "off" => Ok(Self::Off),
+                _ => Err(D::Error::custom(format!(
+                    "zoxide: {w:?} is not repos, all or false"
+                ))),
+            },
+        }
+    }
+}
+
+impl Serialize for ZoxideMode {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Off => s.serialize_bool(false),
+            Self::Repos => s.serialize_str("repos"),
+            Self::All => s.serialize_str("all"),
+        }
+    }
+}
+
+impl JsonSchema for ZoxideMode {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ZoxideMode".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "repos (the default; true is the same), all, or false.",
+            "anyOf": [
+                { "type": "boolean" },
+                { "type": "string", "enum": ["repos", "all", "false", "off"] }
+            ]
+        })
+    }
+}
+
+/// Top directories a zoxide directory is never a project under: the system's, not
+/// a user's. A config entry or sesh session there is still one.
+pub const SYSTEM_DIRS: [&str; 20] = [
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/nix", "/opt", "/proc", "/root",
+    "/run", "/sbin", "/snap", "/sys", "/tmp", "/usr", "/var", "/Library", "/System",
+];
+
+/// Whether a directory only zoxide knows is never a project: under a system
+/// directory ([`SYSTEM_DIRS`]), or, below `home`, with any part of its path hidden
+/// (`.cache`, `.local/share`, `.cargo`, an AUR build clone under `.cache`),
+/// `node_modules`, `target`, or matched by `ignore`. Only the parts below `home`
+/// are checked, so a home under a hidden or ignored name does not hide everything.
+/// Its score still counts for a project it is inside.
+pub fn never_from_zoxide(path: &str, home: Option<&str>, ignore: &[String]) -> bool {
+    let system = SYSTEM_DIRS
+        .iter()
+        .any(|d| path == *d || path.starts_with(&format!("{d}/")));
+    let below = home
+        .map(|h| h.trim_end_matches('/'))
+        .and_then(|h| path.strip_prefix(h)?.strip_prefix('/'));
+    system
+        || below.is_some_and(|rest| {
+            rest.split('/')
+                .filter(|part| !part.is_empty())
+                .any(|part| ignored(part, ignore))
+        })
 }
 
 /// A named directory: a project that is not found by scanning, or one that needs a
@@ -277,9 +379,64 @@ mod tests {
     #[test]
     fn defaults_scan_three_levels_and_use_zoxide_and_sesh() {
         let c = ProjectsConfig::default();
-        assert_eq!((c.depth, c.zoxide, c.sesh), (3, true, true));
+        assert_eq!((c.depth, c.zoxide, c.sesh), (3, ZoxideMode::Repos, true));
         assert!(c.roots.is_empty() && c.entries.is_empty());
         assert_eq!(c.validate(), Ok(()));
+    }
+
+    #[test]
+    fn zoxide_reads_a_switch_or_a_mode() {
+        let read = |v: &str| -> Result<ZoxideMode, String> {
+            crate::config::parse_strict::<ProjectsConfig>(
+                &format!("zoxide: {v}\n"),
+                Path::new("test"),
+            )
+            .map(|c| c.zoxide)
+            .map_err(|e| e.to_string())
+        };
+        assert_eq!(read("true"), Ok(ZoxideMode::Repos));
+        assert_eq!(read("false"), Ok(ZoxideMode::Off));
+        assert_eq!(read("repos"), Ok(ZoxideMode::Repos));
+        assert_eq!(read("all"), Ok(ZoxideMode::All));
+        assert!(read("some").is_err());
+        let c = cfg(|c| c.zoxide = ZoxideMode::All);
+        let yaml = serde_saphyr::to_string(&c).expect("yaml");
+        assert!(yaml.contains("zoxide: all"), "{yaml}");
+    }
+
+    #[test]
+    fn system_hidden_and_ignored_directories_never_come_from_zoxide() {
+        let home = Some("/path/to/user");
+        let never = |p: &str| never_from_zoxide(p, home, &["archive".into()]);
+        for p in [
+            "/etc/ssh",
+            "/etc",
+            "/usr/share/doc",
+            "/opt/tool",
+            "/path/to/user/.cache/paru/clone/pkg",
+            "/path/to/user/.asdf/installs/nodejs/24.1.0/bin",
+            "/path/to/user/.local/share/app",
+            "/path/to/user/src/web/node_modules/x",
+            "/path/to/user/src/api/target/debug",
+            "/path/to/user/archive/old",
+        ] {
+            assert!(never(p), "{p}");
+        }
+        for p in [
+            "/path/to/user/src/api",
+            "/path/to/user/notes",
+            "/path/to/elsewhere/src",
+            "/etcetera",
+        ] {
+            assert!(!never(p), "{p}");
+        }
+        // Only the parts below the home count.
+        assert!(!never_from_zoxide(
+            "/path/.hidden/user/src",
+            Some("/path/.hidden/user"),
+            &[]
+        ));
+        assert!(!never_from_zoxide("/path/to/user/notes", None, &[]));
     }
 
     #[test]

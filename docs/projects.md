@@ -53,7 +53,7 @@ projects:
   roots: [~/src, ~/work]
   depth: 3                 # levels below a root; 1 is its children (default 3, at most 8)
   ignore: [archive, "*-old"]   # names; a leading or trailing * matches the other end
-  zoxide: true             # default
+  zoxide: repos            # repos (default), all, or false
   sesh: true               # default
   entries:
     - name: notes
@@ -77,11 +77,29 @@ this host.
 
 `zoxide query --list --score` supplies directories and scores. The top 100 are used,
 shallowest first. A directory inside a project counts for that project, where a project
-is a repo, a config entry, a sesh session or a repo the roots scan found. A directory
-only zoxide knows is a project of its own, but it never takes in what is under it: a repo
-below it is still a project. `$HOME` itself is skipped. zoxide's scores seed frecency
-(below) and are never written anywhere. Without zoxide installed the source is skipped
-quietly.
+is a repo, a config entry, a sesh session or a repo the roots scan found. `$HOME` itself
+is skipped. zoxide's scores seed frecency (below) and are never written anywhere. Without
+zoxide installed the source is skipped quietly.
+
+What else zoxide adds depends on `projects.zoxide`:
+
+| Value | A directory only zoxide knows |
+| --- | --- |
+| `repos` (default; `true` is the same) | is a project when it is a repo (git, jj, or a linked worktree). Any other directory only adds its score to the project it is inside. |
+| `all` | is a project, repo or not. A plain directory takes in the plain directories under it (one project, not a `nodejs` → `24.1.0` → `bin` chain), never a repo: a repo below it is still a project. |
+| `false` | zoxide is not asked. |
+
+In both modes zoxide never adds a directory:
+
+- under a system directory: `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib32`, `/lib64`,
+  `/nix`, `/opt`, `/proc`, `/root`, `/run`, `/sbin`, `/snap`, `/sys`, `/tmp`, `/usr`,
+  `/var`, `/Library`, `/System`;
+- whose path below `$HOME` has a hidden part (`.cache`, `.local/share`, `.asdf`,
+  `.cargo`, `.rustup`, `.npm`, and so build caches such as AUR clones under `.cache`),
+  `node_modules`, `target`, or a name `projects.ignore` matches.
+
+A config entry or sesh session in such a place is still a project, and zoxide's score
+still counts for it.
 
 ## sesh
 
