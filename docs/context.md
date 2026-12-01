@@ -54,6 +54,15 @@ something is in them. When the tabs do not fit on one row they wrap onto the nex
 each label whole, so at the default 42 columns every tab is readable and none is
 hidden. `--tab` names the built-in tabs.
 
+Agents lists each agent on the work with its state, the title its pane carries
+(Claude Code's is the conversation's) and where it runs. An agent in a removed
+worktree has no state and says `worktree gone`, as in the nav
+([nav.md](nav.md#rows)), with its age. A title that only repeats the work item's is
+left out. On a pane in a removed worktree, or a session whose every pane is, the
+sidebar says `Worktree gone` and to close it, instead of offering to start work there.
+
+![A pane in a removed worktree](screenshots/context-gone-42.png)
+
 The key hints along the bottom drop whole when the pane is narrow, least needed first:
 `r refresh`, then `c hide`, then `A all repos`. A hint is never cut in half.
 

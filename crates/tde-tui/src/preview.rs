@@ -108,6 +108,16 @@ fn sample_screen(id: &str) -> String {
             String::new(),
             format!("  {B}1{R} yes   {B}2{R} yes, and do not ask again   {B}3{R} no"),
         ]
+    } else if matches!(key, "%40" | "%41" | "old-flags") {
+        // Left in a worktree that was removed: what it said last, long ago.
+        vec![
+            format!("{G}✓{R} replaced the flag parser with {C}clap{R}"),
+            format!("{G}✓{R} merged, 31 tests pass"),
+            String::new(),
+            format!("{D}Worktree removed by workmux.{R}"),
+            String::new(),
+            format!("{C}>{R} "),
+        ]
     } else if matches!(key, "%10" | "web") {
         vec![
             format!("{B}Draft{R} the routing ADR"),

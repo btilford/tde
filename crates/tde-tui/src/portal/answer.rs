@@ -195,7 +195,9 @@ impl Portal {
     /// when it has no card. A row whose fresh read said "not blocked" keeps its
     /// card, which says so.
     fn card_of_row(&self, e: &Entry) -> Option<Row> {
-        if e.cached() || !matches!(e.row, RowKind::Session | RowKind::Agent) {
+        // An agent in a removed worktree is a leftover to close: what it last
+        // asked is not a question to answer (the nav offers no card either).
+        if e.cached() || e.gone || !matches!(e.row, RowKind::Session | RowKind::Agent) {
             return None;
         }
         let agent = e.agent.clone()?;

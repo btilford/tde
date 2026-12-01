@@ -365,6 +365,24 @@ fn links(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
 }
 
 fn agent_row(a: &crate::context::AgentRow, now: i64, look: &Look, w: usize) -> Spans {
+    // A leftover in a removed worktree: no glyph, muted, the nav's words for it.
+    if a.gone {
+        let when = a
+            .changed_at
+            .map(|t| format!(" {}", age(now, t)))
+            .unwrap_or_default();
+        return spread(
+            vec![
+                Span::raw("  "),
+                Span::styled(a.program.clone(), look.muted()),
+            ],
+            vec![Span::styled(
+                format!("{}{when}", crate::nav::GONE),
+                look.muted(),
+            )],
+            w,
+        );
+    }
     let st = a.state.unwrap_or(State::Quiet);
     let left = vec![
         Span::styled(look.icons.state(st).to_owned(), look.state(st)),
@@ -393,6 +411,21 @@ fn agents(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
     ));
     for a in s.agents() {
         out.push(agent_row(a, s.now(), look, w));
+        // What it is working on, by its title, above where it runs: in italics,
+        // so it does not read as a second heading, and left out when it only
+        // repeats the work item's title.
+        let work = s.work().map(|w| w.title.to_lowercase());
+        if let Some(t) = a
+            .title
+            .as_ref()
+            .filter(|t| work.as_deref() != Some(t.to_lowercase().as_str()))
+            .and_then(|t| crate::nav::cut_title(t, w.saturating_sub(2)))
+        {
+            out.push(vec![
+                Span::raw("  "),
+                Span::styled(t, Style::new().add_modifier(Modifier::ITALIC)),
+            ]);
+        }
         out.push(vec![Span::styled(format!("  {}", a.place), look.muted())]);
     }
     out
@@ -411,6 +444,27 @@ fn is_shell(command: &str) -> bool {
 /// SurfEmpty: no work item for this pane.
 fn empty(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
     let p = s.place();
+    // Its directory went with a removed worktree: a leftover to close, not a place
+    // to start work. That is the message, in the nav's words.
+    if p.gone {
+        let mut out = vec![
+            Vec::new(),
+            vec![Span::styled(
+                format!("  {}", capitalize(crate::nav::GONE)),
+                Style::new().add_modifier(Modifier::BOLD),
+            )],
+        ];
+        let what = match &p.session {
+            Some(s) => format!("This pane's directory was removed: close it, or its session {s}."),
+            None => "This pane's directory was removed: close it.".to_owned(),
+        };
+        out.extend(
+            wrap(&what, w.saturating_sub(2))
+                .into_iter()
+                .map(|l| vec![Span::raw(format!("  {l}"))]),
+        );
+        return out;
+    }
     let mut out = vec![
         Vec::new(),
         vec![Span::styled(
@@ -897,4 +951,12 @@ pub fn render_context(s: &Sidebar, look: &Look, area: Rect, buf: &mut Buffer) {
 #[cfg(test)]
 pub(crate) fn card_for_tests(label: &str, look: &Look, w: usize) -> Vec<Spans> {
     card(label, vec![vec![Span::raw("row")]], look, w)
+}
+
+/// `text` with its first letter upper-case.
+fn capitalize(text: &str) -> String {
+    let mut c = text.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }

@@ -1728,3 +1728,89 @@ fn the_bookmark_message_leads_with_its_letter_and_fits_at_50() {
     let (_, bar) = line_with(&s, "'b bookmarked api-ios-build");
     assert!(bar.contains("NORMAL"), "{bar}");
 }
+
+/// [`previewing`] on the mockup with the refactor pane (`host-b`, pane `1`, where
+/// claude runs) changed by `f`.
+fn previewing_pane(f: impl Fn(&mut Item)) -> Portal {
+    let pane = ItemId::on_host(
+        tde_core::EntityKind::Pane,
+        &tde_core::HostId::new("host-b"),
+        "1",
+    );
+    let mut items = Fake::mockup().snapshot().expect("snapshot");
+    items.iter_mut().filter(|i| i.id == pane).for_each(f);
+    let g = Graph::build(items).expect("graph");
+    Portal::new(
+        Entries::build(&g.view(ProfileFilter::only(Profile::Personal))),
+        FAKE_NOW,
+    )
+    .with_frecency(MemoryFrecency::from_visits(mockup_visits()))
+    .with_previews(crate::preview::SamplePreviews)
+    .with_preview_config(tde_core::PreviewConfig::default())
+}
+
+fn set_pane(i: &mut Item, new_title: Option<&str>, new_cwd: Option<&str>) {
+    if let tde_core::Detail::Pane { title, cwd, .. } = &mut i.detail {
+        if let Some(t) = new_title {
+            *title = Some(t.to_owned());
+        }
+        if let Some(c) = new_cwd {
+            *cwd = Some(c.to_owned());
+        }
+    }
+}
+
+#[test]
+fn an_agent_preview_names_its_pane_title() {
+    let mut p =
+        previewing_pane(|i| set_pane(i, Some("Fix the flag parser"), None)).with_mode(Mode::Agents);
+    let screen = draw_until_wh(&mut p, "Allow this command?", 120, 32);
+    let (_, head) = line_with(&screen, "AGENT · api-refactor · claude");
+    assert!(head.contains("claude · Fix the flag parser"), "{head}");
+    assert!(!head.contains("worktree gone"), "{head}");
+}
+
+#[test]
+fn a_preview_in_a_removed_worktree_says_so_on_the_head_and_the_pane() {
+    let gone = |i: &mut Item| set_pane(i, None, Some("/path/to/src/api-refactor (deleted)"));
+    let mut p = previewing_pane(gone).with_mode(Mode::Agents);
+    let screen = draw_until_wh(&mut p, "AGENT · api-refactor", 120, 32);
+    let (_, head) = line_with(&screen, "AGENT · api-refactor · claude");
+    assert!(head.contains("· worktree gone"), "{head}");
+    // What it last asked is not a question to answer: no card.
+    assert!(
+        screen.iter().all(|l| !l.contains("Allow Bash")),
+        "{}",
+        screen.join("\n")
+    );
+    assert!(p.card_shown().is_none());
+
+    // The session's pane list: the gone pane has no glyph and the same words.
+    let mut p = previewing_pane(gone);
+    let screen = draw_until_wh(&mut p, "SESSION · api-refactor", 120, 32);
+    let (_, pane) = line_with(&screen, "claude · worktree gone");
+    assert!(!pane.contains('?'), "no state glyph: {pane}");
+    // Its only pane is gone, so the session is too.
+    let (_, head) = line_with(&screen, "SESSION · api-refactor");
+    assert!(head.contains("· worktree gone"), "{head}");
+}
+
+#[test]
+fn a_long_title_is_cut_after_a_word_and_never_pushes_out_the_gone_mark() {
+    let long =
+        "Replace the hand-written flag parser with clap derive and keep every old alias working";
+    let mut p = previewing_pane(|i| {
+        set_pane(i, Some(long), Some("/path/to/src/api-refactor (deleted)"));
+    })
+    .with_mode(Mode::Agents);
+    let screen = draw_until_wh(&mut p, "AGENT · api-refactor", 120, 32);
+    let (_, head) = line_with(&screen, "AGENT · api-refactor · claude");
+    assert!(head.contains("claude · worktree gone · Replace"), "{head}");
+    assert!(head.contains("…") && !head.contains("alias"), "{head}");
+    // Cut after a whole word.
+    let cut = head.split('…').next().unwrap_or_default();
+    assert!(
+        long.contains(cut.rsplit(" · ").next().unwrap_or_default()),
+        "{head}"
+    );
+}

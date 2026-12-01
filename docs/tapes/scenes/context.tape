@@ -27,3 +27,7 @@ Shot context-full-review
 # A pane with no work item: the empty state.
 @scene context-empty sizes=42,50 cmd=context args=--follow infra
 Shot context-empty
+
+# A pane in a removed worktree: no work item, and the empty state says to close it.
+@scene context-gone sizes=42 cmd=context args=--follow old-flags
+Shot context-gone

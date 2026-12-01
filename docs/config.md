@@ -536,11 +536,17 @@ with a deadline so a key never waits for it:
 | Row | Preview |
 |---|---|
 | live session | its focused pane's screen, under its windows and panes with their state glyphs |
-| live agent | its pane's screen, under its full name and last `msg` (its state, host and time in state are on the row beside it) |
+| live agent | its pane's screen, under its full name, its pane's title and last `msg` (its state, host and time in state are on the row beside it) |
 | bookmarked pane or window | its screen |
 | saved conversation | History's preview: title, times, model, last messages |
 | project | its VCS summary, then the head of its README |
 | bookmarked directory | the project preview of that directory |
+
+A pane title is the one the nav shows ([nav.md](nav.md#rows)): Claude Code's is
+the conversation's. A pane in a removed worktree says `worktree gone` in the session's
+pane list, with no state glyph, and so does the header of its agent and of a session
+whose every pane is gone, before the title, which is cut after a word to fit. It
+offers no card: what it last asked is not a question to answer.
 
 A screen is captured through the multiplexer tde runs in (tmux `capture-pane -p -e`,
 Rex `capture --format=vt`, never starting a server); zellij has no capture of one pane

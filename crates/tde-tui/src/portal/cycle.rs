@@ -131,12 +131,14 @@ impl Portal {
     /// The stalled agent on the cursor's row, for its one-line card: what to act on.
     pub fn stalled_shown(&self) -> Option<StalledShown> {
         let e = self.cursor_entry()?;
-        (!e.cached() && e.row == RowKind::Session && e.shown_state() == Some(State::Stalled)).then(
-            || StalledShown {
-                program: e.program.clone().unwrap_or_else(|| "agent".to_owned()),
-                since: e.shown_age_at(),
-            },
-        )
+        (!e.cached()
+            && !e.gone
+            && e.row == RowKind::Session
+            && e.shown_state() == Some(State::Stalled))
+        .then(|| StalledShown {
+            program: e.program.clone().unwrap_or_else(|| "agent".to_owned()),
+            since: e.shown_age_at(),
+        })
     }
 
     /// Say something about the rows of `agent` over their state: `checking`, `sent`.
