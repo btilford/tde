@@ -244,7 +244,6 @@ fn fold_zoxide(
             c.score += score;
             continue;
         }
-        let detected = || detect_dir(runner, &path);
         // The deepest project it is inside: `/a/b` before `/a`. A plain directory
         // only zoxide knew takes in the plain directories under it (no
         // `nodejs` → `24.1.0` → `bin` chain), never a repo: that is a project of
@@ -258,7 +257,18 @@ fn fold_zoxide(
                 .max_by_key(|k| k.len())
                 .cloned()
         };
-        if let Some(p) = parent(true) {
+        let all = s.config.zoxide == ZoxideMode::All;
+        // A plain directory folds into a plain one only zoxide knew, also when it
+        // is one it would never add (`notes/.obsidian` counts for `notes`).
+        let mut detected = None;
+        let mut into = parent(true);
+        if into.is_none() && all {
+            detected = detect_dir(runner, &path);
+            if detected.is_none() {
+                into = parent(false);
+            }
+        }
+        if let Some(p) = into {
             if let Some(c) = found.get_mut(&p) {
                 c.score += score;
             }
@@ -267,17 +277,11 @@ fn fold_zoxide(
         if never_from_zoxide(&path, home.as_deref(), &s.config.ignore) {
             continue;
         }
-        let detected = detected();
-        if detected.is_none() {
-            if s.config.zoxide != ZoxideMode::All {
-                continue;
-            }
-            if let Some(p) = parent(false) {
-                if let Some(c) = found.get_mut(&p) {
-                    c.score += score;
-                }
-                continue;
-            }
+        if !all {
+            detected = detect_dir(runner, &path);
+        }
+        if detected.is_none() && !all {
+            continue;
         }
         found.insert(
             path.clone(),
@@ -622,6 +626,7 @@ mod tests {
             .with_dir("/path/to/user/notes/drafts", &["b.md"])
             .with_dir("/path/to/user/notes/drafts/old", &["c.md"])
             .with_dir("/path/to/user/notes/repo", &[".git/"])
+            .with_dir("/path/to/user/notes/.obsidian", &["app.json"])
             .with_dir("/path/to/user/.cache/paru/clone/pkg", &[".git/"])
             .with_dir("/path/to/user/.asdf/installs/nodejs/24.1.0/bin", &["node"])
             .with_dir("/etc/ssh", &["sshd_config"])
@@ -636,6 +641,7 @@ mod tests {
                     "   6.0 /path/to/user/notes/drafts\n",
                     "   2.0 /path/to/user/notes/drafts/old\n",
                     "   1.0 /path/to/user/notes/repo\n",
+                    "   0.5 /path/to/user/notes/.obsidian\n",
                     "   9.0 /path/to/user/.cache/paru/clone/pkg\n",
                     "   8.0 /path/to/user/.asdf/installs/nodejs/24.1.0/bin\n",
                     "   7.0 /etc/ssh\n",
@@ -680,7 +686,7 @@ mod tests {
         );
         let notes = project(&d, "notes");
         assert!(
-            d.scores.contains(&(notes.id.clone(), 39.0)),
+            d.scores.contains(&(notes.id.clone(), 39.5)),
             "{:?}",
             d.scores
         );
@@ -695,10 +701,11 @@ mod tests {
             "{:?}",
             d.items
         );
-        // drafts and drafts/old fold into notes; the repo under it stays its own.
+        // drafts, drafts/old and .obsidian fold into notes; the repo under it stays
+        // its own.
         let notes = project(&d, "notes");
         assert!(
-            d.scores.contains(&(notes.id.clone(), 38.0)),
+            d.scores.contains(&(notes.id.clone(), 38.5)),
             "{:?}",
             d.scores
         );

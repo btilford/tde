@@ -1599,13 +1599,15 @@
           "enum": [
             "repos",
             "all",
+            "true",
+            "on",
             "false",
             "off"
           ],
           "type": "string"
         }
       ],
-      "description": "repos (the default; true is the same), all, or false."
+      "description": "repos (the default; true and on are the same), all, or false (off)."
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

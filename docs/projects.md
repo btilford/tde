@@ -85,21 +85,24 @@ What else zoxide adds depends on `projects.zoxide`:
 
 | Value | A directory only zoxide knows |
 | --- | --- |
-| `repos` (default; `true` is the same) | is a project when it is a repo (git, jj, or a linked worktree). Any other directory only adds its score to the project it is inside. |
+| `repos` (default; `true` and `on` are the same) | is a project when it is a repo (git, jj, or a linked worktree). Any other directory only adds its score to the project it is inside. |
 | `all` | is a project, repo or not. A plain directory takes in the plain directories under it (one project, not a `nodejs` → `24.1.0` → `bin` chain), never a repo: a repo below it is still a project. |
-| `false` | zoxide is not asked. |
+| `false` (or `off`) | zoxide is not asked. |
 
-In both modes zoxide never adds a directory:
+In both modes zoxide never adds a directory, repo or not:
 
-- under a system directory: `/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib32`, `/lib64`,
-  `/nix`, `/opt`, `/proc`, `/root`, `/run`, `/sbin`, `/snap`, `/sys`, `/tmp`, `/usr`,
-  `/var`, `/Library`, `/System`;
+- under a system directory, unless it is under your home: `/bin`, `/boot`, `/dev`,
+  `/etc`, `/lib`, `/lib32`, `/lib64`, `/nix`, `/opt`, `/private`, `/proc`, `/root`,
+  `/run`, `/sbin`, `/snap`, `/sys`, `/tmp`, `/usr`, `/var`, `/Library`, `/System`;
+- under `~/Library` (macOS caches and app data);
 - whose path below `$HOME` has a hidden part (`.cache`, `.local/share`, `.asdf`,
   `.cargo`, `.rustup`, `.npm`, and so build caches such as AUR clones under `.cache`),
   `node_modules`, `target`, or a name `projects.ignore` matches.
 
-A config entry or sesh session in such a place is still a project, and zoxide's score
-still counts for it.
+zoxide's score for such a directory still counts for the project it is inside, a
+zoxide-only one included (`notes/.obsidian` counts for `notes`). To keep a repo from one
+of these places, a `~/.dotfiles` for example, name it in `entries`, list it in sesh, or
+put its parent in `roots`.
 
 ## sesh
 

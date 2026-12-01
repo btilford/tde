@@ -85,29 +85,34 @@ impl ZoxideMode {
     }
 }
 
-/// `projects.zoxide` as written: a switch, or a mode's name.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RawZoxide {
-    Switch(bool),
-    Word(String),
-}
-
 impl<'de> Deserialize<'de> for ZoxideMode {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        use serde::de::Error;
-        match RawZoxide::deserialize(d)? {
-            RawZoxide::Switch(false) => Ok(Self::Off),
-            RawZoxide::Switch(true) => Ok(Self::Repos),
-            RawZoxide::Word(w) => match w.as_str() {
-                "repos" => Ok(Self::Repos),
-                "all" => Ok(Self::All),
-                "false" | "off" => Ok(Self::Off),
-                _ => Err(D::Error::custom(format!(
-                    "zoxide: {w:?} is not repos, all or false"
-                ))),
-            },
+        struct Mode;
+        impl serde::de::Visitor<'_> for Mode {
+            type Value = ZoxideMode;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("repos, all, true (= repos) or false")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<ZoxideMode, E> {
+                Ok(if v {
+                    ZoxideMode::Repos
+                } else {
+                    ZoxideMode::Off
+                })
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<ZoxideMode, E> {
+                match v {
+                    "repos" | "true" | "on" => Ok(ZoxideMode::Repos),
+                    "all" => Ok(ZoxideMode::All),
+                    "false" | "off" => Ok(ZoxideMode::Off),
+                    _ => Err(E::invalid_value(serde::de::Unexpected::Str(v), &self)),
+                }
+            }
         }
+        d.deserialize_any(Mode)
     }
 }
 
@@ -128,41 +133,48 @@ impl JsonSchema for ZoxideMode {
 
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
-            "description": "repos (the default; true is the same), all, or false.",
+            "description": "repos (the default; true and on are the same), all, or false (off).",
             "anyOf": [
                 { "type": "boolean" },
-                { "type": "string", "enum": ["repos", "all", "false", "off"] }
+                { "type": "string", "enum": ["repos", "all", "true", "on", "false", "off"] }
             ]
         })
     }
 }
 
 /// Top directories a zoxide directory is never a project under: the system's, not
-/// a user's. A config entry or sesh session there is still one.
-pub const SYSTEM_DIRS: [&str; 20] = [
-    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/nix", "/opt", "/proc", "/root",
-    "/run", "/sbin", "/snap", "/sys", "/tmp", "/usr", "/var", "/Library", "/System",
+/// a user's. A config entry or sesh session there is still one, and so is anything
+/// under the home (root's home is `/root`).
+pub const SYSTEM_DIRS: [&str; 21] = [
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/nix", "/opt", "/private",
+    "/proc", "/root", "/run", "/sbin", "/snap", "/sys", "/tmp", "/usr", "/var", "/Library",
+    "/System",
 ];
 
+/// Directories right below the home a zoxide directory is never a project under:
+/// macOS keeps its caches and app data in `~/Library`, not in a hidden directory.
+pub const HOME_TOOL_DIRS: [&str; 1] = ["Library"];
+
 /// Whether a directory only zoxide knows is never a project: under a system
-/// directory ([`SYSTEM_DIRS`]), or, below `home`, with any part of its path hidden
-/// (`.cache`, `.local/share`, `.cargo`, an AUR build clone under `.cache`),
-/// `node_modules`, `target`, or matched by `ignore`. Only the parts below `home`
-/// are checked, so a home under a hidden or ignored name does not hide everything.
-/// Its score still counts for a project it is inside.
+/// directory ([`SYSTEM_DIRS`]) and not under `home`, or, below `home`, under one
+/// of [`HOME_TOOL_DIRS`] or with any part of its path hidden (`.cache`,
+/// `.local/share`, `.cargo`, an AUR build clone under `.cache`), `node_modules`,
+/// `target`, or matched by `ignore`. Only the parts below `home` are checked, so a
+/// home under a hidden or ignored name does not hide everything.
 pub fn never_from_zoxide(path: &str, home: Option<&str>, ignore: &[String]) -> bool {
-    let system = SYSTEM_DIRS
-        .iter()
-        .any(|d| path == *d || path.starts_with(&format!("{d}/")));
     let below = home
         .map(|h| h.trim_end_matches('/'))
         .and_then(|h| path.strip_prefix(h)?.strip_prefix('/'));
-    system
-        || below.is_some_and(|rest| {
-            rest.split('/')
-                .filter(|part| !part.is_empty())
-                .any(|part| ignored(part, ignore))
-        })
+    let Some(rest) = below else {
+        return SYSTEM_DIRS
+            .iter()
+            .any(|d| path == *d || path.starts_with(&format!("{d}/")));
+    };
+    let mut parts = rest.split('/').filter(|part| !part.is_empty()).peekable();
+    parts
+        .peek()
+        .is_some_and(|first| HOME_TOOL_DIRS.contains(first))
+        || parts.any(|part| ignored(part, ignore))
 }
 
 /// A named directory: a project that is not found by scanning, or one that needs a
@@ -398,7 +410,13 @@ mod tests {
         assert_eq!(read("false"), Ok(ZoxideMode::Off));
         assert_eq!(read("repos"), Ok(ZoxideMode::Repos));
         assert_eq!(read("all"), Ok(ZoxideMode::All));
-        assert!(read("some").is_err());
+        assert_eq!(read("\"true\""), Ok(ZoxideMode::Repos));
+        assert_eq!(read("on"), Ok(ZoxideMode::Repos));
+        assert_eq!(read("off"), Ok(ZoxideMode::Off));
+        for bad in ["some", "1", "[repos]"] {
+            let e = read(bad).expect_err(bad);
+            assert!(e.contains("repos, all"), "{bad}: {e}");
+        }
         let c = cfg(|c| c.zoxide = ZoxideMode::All);
         let yaml = serde_saphyr::to_string(&c).expect("yaml");
         assert!(yaml.contains("zoxide: all"), "{yaml}");
@@ -419,6 +437,8 @@ mod tests {
             "/path/to/user/src/web/node_modules/x",
             "/path/to/user/src/api/target/debug",
             "/path/to/user/archive/old",
+            "/path/to/user/Library/Caches/Homebrew",
+            "/private/var/folders/x",
         ] {
             assert!(never(p), "{p}");
         }
@@ -427,6 +447,7 @@ mod tests {
             "/path/to/user/notes",
             "/path/to/elsewhere/src",
             "/etcetera",
+            "/path/to/user/src/Library",
         ] {
             assert!(!never(p), "{p}");
         }
@@ -437,6 +458,13 @@ mod tests {
             &[]
         ));
         assert!(!never_from_zoxide("/path/to/user/notes", None, &[]));
+        // Root's home is under a system directory; its repos still count.
+        assert!(!never_from_zoxide("/root/src/api", Some("/root"), &[]));
+        assert!(never_from_zoxide(
+            "/root/src/api",
+            Some("/path/to/user"),
+            &[]
+        ));
     }
 
     #[test]
