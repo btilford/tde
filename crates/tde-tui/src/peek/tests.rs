@@ -176,6 +176,15 @@ fn the_header_leaves_out_every_choice_of_a_dialog() {
         "one number is no list of choices"
     );
     assert!(!choice_row("2026. a year") && !choice_row("1.5 seconds") && !choice_row("v1. x"));
+    // A label that holds another numbered word, and a table whose columns do not
+    // count from 1 in turn, are no dialog's choices.
+    assert!(!choice_row("1 yes  2 no 3 x"));
+    assert!(!choice_row("1 alice      20 dev      3 ops"));
+    assert!(!choice_row("1 build    3 test"), "numbered in turn");
+    assert!(!choice_row("1 yes"), "one choice is no row of them");
+    assert!(choice_row(
+        "1 Yes  2 Yes, and do not ask again  3 No, tell it why"
+    ));
 }
 
 /// Only a blocked agent's header leaves numbered rows out: a shell's numbered list

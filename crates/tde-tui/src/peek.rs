@@ -458,38 +458,33 @@ pub fn choice_row(line: &str) -> bool {
     listed || inline_choices(t)
 }
 
-/// Choices on one row, as a dialog lays them out: it starts with `1` and a label,
-/// and each later choice is a number of one or two digits and its label, set off
-/// from the one before by a gap of two or more spaces (`1 yes  2 always  3 no`). A
-/// line of prose has single spaces between its words, so `1 file changed,
-/// 2 insertions(+)` and `1 of 2 done` are not choices.
+/// Choices on one row, as a dialog lays them out: the row splits at its gaps (two
+/// or more spaces) into two or more choices, each a number and one space and its
+/// label, numbered `1`, `2`, `3` … in turn (`1 yes  2 always  3 no`). A label never
+/// holds another number and word (`1 yes  2 no 3 x` is no dialog's). A line of
+/// prose has single spaces between its words, so `1 file changed, 2 insertions(+)`
+/// and `1 of 2 done` are not choices, and a table's numbered columns
+/// (`1 alice    20 dev`) do not count from 1 in turn.
 fn inline_choices(t: &str) -> bool {
     // A label: what follows a number and one space, never a space or a digit.
     let label = |r: &str| r.starts_with(|c: char| !c.is_whitespace() && !c.is_ascii_digit());
-    let Some(first) = t.strip_prefix("1 ").filter(|r| label(r)) else {
-        return false;
+    // A number of one or two digits, then a space and a word, inside a label.
+    let numbered = |r: &str| {
+        r.split(' ').collect::<Vec<_>>().windows(2).any(|w| {
+            (1..=2).contains(&w[0].len()) && w[0].bytes().all(|b| b.is_ascii_digit()) && label(w[1])
+        })
     };
-    let b = first.as_bytes();
-    let mut later = 0;
-    let mut i = 0;
-    while i + 1 < b.len() {
-        if b[i] == b' ' && b[i + 1] == b' ' {
-            let mut j = i;
-            while j < b.len() && b[j] == b' ' {
-                j += 1;
-            }
-            let digits = b[j..].iter().take_while(|c| c.is_ascii_digit()).count();
-            // Spaces and digits are ASCII, so `j + digits` is a char boundary.
-            if (1..=2).contains(&digits) && first[j + digits..].strip_prefix(' ').is_some_and(label)
-            {
-                later += 1;
-            }
-            i = j;
-        } else {
-            i += 1;
-        }
-    }
-    later >= 1
+    let parts: Vec<&str> = t
+        .trim_end()
+        .split("  ")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    parts.len() >= 2
+        && parts.iter().enumerate().all(|(i, p)| {
+            p.strip_prefix(&format!("{} ", i + 1))
+                .is_some_and(|rest| label(rest) && !numbered(rest))
+        })
 }
 
 /// Tells the float which pane to show, once the cursor has rested on a row for

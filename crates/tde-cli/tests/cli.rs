@@ -8380,3 +8380,24 @@ fn switch_outside_tmux_from_a_script_prints_the_attach_command_and_fails() {
         .expect("tmux");
     assert!(clients.stdout.is_empty(), "{clients:?}");
 }
+
+/// The float's follower takes no client: `--client` is for `--toggle` and `--back`,
+/// and given with `--follow` it is refused, never ignored.
+#[test]
+fn nav_follow_refuses_a_client() {
+    let dir = scratch("nav-follow-client");
+    let cfg = dir.join("config.yaml");
+    let c = cfg.to_str().expect("utf-8 path");
+    fs::write(&cfg, "default_mux: none\n").expect("write");
+    let o = tde(&[
+        "--config",
+        c,
+        "nav",
+        "--follow",
+        "/path/to/order.json",
+        "--client",
+        "my-client",
+    ]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("cannot be used with"), "{}", stderr(&o));
+}

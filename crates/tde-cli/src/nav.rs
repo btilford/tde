@@ -77,7 +77,12 @@ pub struct NavArgs {
     back: bool,
     /// Run the preview float's follower, driven through this order file by the nav
     /// that opened it. Internal: the nav starts it.
-    #[arg(long, hide = true, value_name = "PATH", conflicts_with_all = ["toggle", "fake"])]
+    #[arg(
+        long,
+        hide = true,
+        value_name = "PATH",
+        conflicts_with_all = ["toggle", "fake", "client"]
+    )]
     follow: Option<std::path::PathBuf>,
     /// Show the built-in sample data instead of this machine.
     #[arg(long)]
