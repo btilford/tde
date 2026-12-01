@@ -397,17 +397,19 @@ impl Runner for FixtureRunner {
     }
 
     fn real_path(&self, path: &str) -> io::Result<String> {
-        for (link, real) in &self.links {
-            if path == link {
-                return Ok(real.clone());
-            }
-            if let Some(rest) = path.strip_prefix(link.as_str())
-                && rest.starts_with('/')
-            {
-                return Ok(format!("{real}{rest}"));
-            }
-        }
-        Ok(path.to_owned())
+        // The deepest link the path is in, so nested links resolve one way.
+        let hit = self
+            .links
+            .iter()
+            .filter_map(|(link, real)| {
+                let rest = path.strip_prefix(link.as_str())?;
+                (rest.is_empty() || rest.starts_with('/')).then_some((link.len(), real, rest))
+            })
+            .max_by_key(|(len, ..)| *len);
+        Ok(hit.map_or_else(
+            || path.to_owned(),
+            |(_, real, rest)| format!("{real}{rest}"),
+        ))
     }
 }
 

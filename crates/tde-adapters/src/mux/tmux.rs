@@ -516,9 +516,19 @@ fn check_not_id(name: &str) -> Result<(), AdapterError> {
 
 /// A session name as tmux keeps it: tmux rewrites `.` and `:` to `_`.
 /// Whether a pane's current command is tde, or tmux in the moment before a pane it
-/// just forked execs it.
+/// just forked execs it. tde is this binary under whatever name it was installed
+/// as (`.tde-wrapped` under a Nix wrapper), and `tde` itself.
 fn runs_tde(command: &str) -> bool {
+    static OWN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let own = OWN.get_or_init(|| {
+        let exe = std::env::current_exe().ok()?;
+        Some(exe.file_name()?.to_string_lossy().into_owned())
+    });
     matches!(command, "tde" | "tmux")
+        || own.as_deref().is_some_and(|own| {
+            // tmux shows the kernel's name for the process, cut to 15 bytes.
+            own == command || (command.len() == 15 && own.starts_with(command))
+        })
 }
 
 pub(super) fn tmux_name(name: &str) -> String {

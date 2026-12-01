@@ -75,7 +75,9 @@ this host.
 
 Paths are keyed as git reports them, with symbolic links resolved: a root, an entry or a
 zoxide directory reached through a link is the same project as a session running in the
-real directory, not a second one of the same name.
+real directory, not a second one of the same name. A project with no remote is keyed by
+that real path, so a bookmark made before tde resolved links, on a project reached
+through one, points at the old id: bookmark it again.
 
 ## zoxide
 
