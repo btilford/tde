@@ -214,8 +214,10 @@ fn said_lines(t: &Words, room: usize) -> Vec<String> {
         Some((before, q)) => {
             let mut q = all(q, r);
             if q.len() > k {
-                // Its start, then its end: the middle is what is left out.
+                // Its start, then its end: the middle is what is left out. Its
+                // first line may carry a `…` at each end: one column less.
                 let last = q.pop().unwrap_or_default();
+                q = all(q.join(" ").as_str(), r.saturating_sub(1).max(1));
                 q.truncate(k.saturating_sub(1));
                 if let Some(l) = q.last_mut().filter(|l| !l.ends_with('…')) {
                     l.push('…');
@@ -269,8 +271,9 @@ fn said_lines(t: &Words, room: usize) -> Vec<String> {
 
 /// Whether `c`, at byte `i` of `t`, ends a sentence: `.`, `!` or `?` and a space,
 /// with closing quotes or brackets between (`?) `, `?" `), or a full-width `。`,
-/// `！` or `？`. A `.` after a digit (`v2. `, `step 3. `) or a common abbreviation
-/// (`e.g. `, `i.e. `, `vs. `) ends nothing.
+/// `！` or `？`. A `.` after a version (`v2. `), a bare
+/// number (`step 3. `) or a common abbreviation (`e.g. `, `i.e. `, `vs. `) ends
+/// nothing; after a hash that ends in a digit (`abc123. `) it does.
 fn ends_sentence(t: &str, i: usize, c: char) -> bool {
     if matches!(c, '。' | '！' | '？') {
         return true;
@@ -285,22 +288,23 @@ fn ends_sentence(t: &str, i: usize, c: char) -> bool {
     if c != '.' {
         return true;
     }
-    let before = &t[..i];
-    if before.ends_with(|b: char| b.is_ascii_digit()) {
-        return false;
-    }
-    let word = before
+    let word = t[..i]
         .rsplit(char::is_whitespace)
         .next()
         .unwrap_or_default()
         .trim_start_matches(['(', '"', '\'', '“', '‘'])
         .to_ascii_lowercase();
-    !ABBREVIATIONS.contains(&word.as_str())
+    // A version (`v2`) or a list number (`3`), never a hash that ends in a digit.
+    let numbered = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());
+    let version = word
+        .strip_prefix('v')
+        .is_some_and(|n| numbered(n.split('.').next().unwrap_or_default()));
+    !(numbered(&word) || version || ABBREVIATIONS.contains(&word.as_str()))
 }
 
 /// Words that end in a `.` that ends no sentence: [`ends_sentence`].
 const ABBREVIATIONS: &[&str] = &[
-    "e.g", "i.e", "vs", "cf", "etc", "approx", "mr", "mrs", "ms", "dr", "fig",
+    "e.g", "i.e", "vs", "cf", "approx", "mr", "mrs", "ms", "dr", "fig",
 ];
 
 /// What may follow the mark that ends a sentence: a closing quote or bracket.
@@ -316,7 +320,13 @@ const fn closer(c: char) -> bool {
 fn trails_question(c: char) -> bool {
     closer(c)
         || c.is_whitespace()
-        || (!c.is_ascii() && !c.is_alphanumeric() && !matches!(c, '。' | '！' | '？' | '…'))
+        // Emoji: pictographs, the symbol blocks, joiners and variation selectors.
+        // A dash, a rule or an arrow (the dingbat arrows from U+2794 on) is not an
+        // emoji: `Why? —` asks nothing.
+        || matches!(
+            u32::from(c),
+            0x1F000..=0x1FAFF | 0x2600..=0x2793 | 0x2B50 | 0x2B55 | 0x200D | 0xFE0E | 0xFE0F
+        )
 }
 
 /// Where each sentence after the first starts in `t`, in bytes, first to last
@@ -381,13 +391,22 @@ fn question(t: &str) -> Option<(&str, &str)> {
 /// flags survive (`… --no-cache`).
 fn asks_lines(q: &str, room: usize) -> Vec<String> {
     let q = one_line(q);
+    if room < 2 {
+        return vec![crate::nav::cut(&q, room)];
+    }
     let lines = crate::nav::wrap(&q, room, usize::MAX);
     if lines.len() <= 2 {
         return lines;
     }
     let first = lines[0].clone();
-    // The end: as many of its last words as fit after the `…`, else its last chars.
-    let words: Vec<&str> = q.split_whitespace().collect();
+    // The end: as many of its last words as fit after the `…`, else its last chars,
+    // never a word the first line holds.
+    let shown = first
+        .trim_end_matches('…')
+        .split_whitespace()
+        .count()
+        .max(1);
+    let words: Vec<&str> = q.split_whitespace().skip(shown).collect();
     let mut end = String::new();
     for w in words.iter().rev() {
         let next = if end.is_empty() {
@@ -412,7 +431,9 @@ fn asks_lines(q: &str, room: usize) -> Vec<String> {
         }
         end = q[at..].to_owned();
     }
-    vec![first, format!("…{end}")]
+    // A first line cut inside its word already marks the gap.
+    let mark = if first.ends_with('…') { "" } else { "…" };
+    vec![first, format!("{mark}{end}")]
 }
 
 /// `s` on one line: whitespace runs, newlines included, as one space.

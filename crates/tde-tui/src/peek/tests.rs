@@ -225,6 +225,20 @@ fn answer_lines(h: &Head, w: usize) -> Vec<String> {
 }
 
 fn fits(h: &Head, w: usize) {
+    // The answer's own lines against the room the guide leaves, before any cut a
+    // drawn line would hide an overflow behind.
+    let room = w.saturating_sub(2);
+    let own = match &h.answer {
+        Answer::Said(t) => said_lines(t, room),
+        Answer::Asks(Some(q)) => asks_lines(q, room),
+        _ => Vec::new(),
+    };
+    for l in &own {
+        assert!(
+            unicode_width::UnicodeWidthStr::width(l.as_str()) <= room,
+            "{w}: {l:?} in {own:?}"
+        );
+    }
     let t = text(&head_lines(h, IconSet::Unicode, None, w), w);
     assert!(t.len() <= ANSWER_LINES + 2, "{t:?}");
     for l in &t {
@@ -570,12 +584,7 @@ fn a_long_blocked_question_keeps_its_trailing_flags() {
         assert!(t[1].starts_with("│ Allow docker build"), "{w}: {t:?}");
         assert!(t[2].trim_end().ends_with("--no-cache"), "{w}: {t:?}");
         assert!(t[2].starts_with("│ …"), "{w}: {t:?}");
-        for l in &t {
-            assert!(
-                unicode_width::UnicodeWidthStr::width(l.as_str()) <= w,
-                "{w}: {l}"
-            );
-        }
+        fits(&h, w);
     }
     // One that fits two lines wraps, nothing cut.
     let t = text(&head_lines(&h, IconSet::Unicode, None, 120), 120);
@@ -604,6 +613,73 @@ fn the_header_is_one_height_for_every_answer() {
         for w in [20, 60] {
             let t = text(&head_lines(&h, IconSet::Unicode, None, w), w);
             assert_eq!(t.len(), ANSWER_LINES + 2, "{w}: {t:?}");
+        }
+    }
+}
+
+/// A long question's start, marked at both ends, still fits its room: the review's
+/// probe for a line one column too wide.
+#[test]
+fn a_long_questions_start_fits_its_room() {
+    let head = "The flag parser now reads the profile before the subcommand, so both \
+        orders agree. The old spelling still works and prints a warning once, and…";
+    let long = "Should I also rewrite every example in the guide that still uses the \
+        old spelling of the flag, or leave them for the next release notes?";
+    let h = said(head, Some(long));
+    for w in 6..=80 {
+        fits(&h, w);
+    }
+    let q = said(
+        head,
+        Some(&format!("{} done?", "averyveryverylongword ".repeat(9))),
+    );
+    for w in 6..=80 {
+        fits(&q, w);
+    }
+}
+
+/// A hash that ends in a digit and a final `etc.` end their sentence; a version and
+/// a list number do not; a dash, an arrow or a rule after `?` asks nothing.
+#[test]
+fn hashes_end_sentences_and_symbols_ask_nothing() {
+    assert_eq!(
+        question("Fixed in commit abc123. Push it?"),
+        Some(("Fixed in commit abc123.", "Push it?"))
+    );
+    assert_eq!(
+        question("Cleaned lint, tests, etc. Push it?"),
+        Some(("Cleaned lint, tests, etc.", "Push it?"))
+    );
+    assert_eq!(
+        question("Ships in v2.4. Then tag? "),
+        Some(("", "Ships in v2.4. Then tag?"))
+    );
+    for t in ["Why? —", "Is it? ───", "Ready? → next"] {
+        assert!(question(t).is_none(), "{t}");
+    }
+    assert!(question("Done? ✨").is_some());
+}
+
+/// The blocked summary's end never repeats a word its first line holds, and a tiny
+/// room still fits.
+#[test]
+fn a_blocked_summarys_end_repeats_nothing() {
+    let q = "Allow /path/to/a/very/long/project/directory/that/wraps build --fast";
+    for room in 0..=30 {
+        let a = asks_lines(q, room);
+        for l in &a {
+            assert!(
+                unicode_width::UnicodeWidthStr::width(l.as_str()) <= room,
+                "{room}: {a:?}"
+            );
+        }
+        if a.len() == 2 {
+            let first: Vec<&str> = a[0].trim_end_matches('…').split_whitespace().collect();
+            for w in a[1].trim_start_matches('…').split_whitespace() {
+                assert!(!first.contains(&w), "{room}: {a:?}");
+            }
+            let marks: usize = a.iter().map(|l| l.matches('…').count()).sum();
+            assert_eq!(marks, 1, "{room}: {a:?}");
         }
     }
 }

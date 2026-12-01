@@ -460,10 +460,21 @@ fn a_stalled_agent_that_asked_says_so_on_its_card() {
     });
     n.set_data(d);
     on_agent(&mut n, "session:host-a:tmux/cli", &stalled.to_string());
-    let text = screen(&mut n, 36, 60);
+    // Wide: it asked, and what answers it: reply, jump, and peek to read it.
+    let text = screen(&mut n, 60, 60);
     assert!(!text.contains("slow ones"), "{text}");
-    assert!(text.contains("asked a question · ⏎ jump"), "{text}");
+    assert!(
+        text.contains("asked a question · r reply · ⏎ jump · p peek"),
+        "{text}"
+    );
     assert!(!text.contains("quiet ·"), "{text}");
+    // Narrow: the short word goes first, and peek, the only way to read the
+    // question, outlasts reply.
+    for w in [36, 42] {
+        let text = screen(&mut n, w, 60);
+        assert!(text.contains("p peek"), "{w}: {text}");
+        assert!(text.contains("asked"), "{w}: {text}");
+    }
 }
 
 /// A blocked agent's header is the question it waits on, from its card, even when
