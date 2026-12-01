@@ -102,18 +102,22 @@ pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
             "↑ history".into(),
         ],
         (None, Some(_)) => vec!["esc close".into()],
+        // The phone's float over the rows: back to them, that it follows j/k (the
+        // rows are hidden, so nothing else says so), then what the cursor's row
+        // can do. A key bound to nothing gives no hint.
+        (None, None) if nav.peek_open() && nav.phone() && nav.peek_view().is_some() => [
+            Some("esc back".to_owned()),
+            Some("j/k next".to_owned()),
+            keys.hint(NavAction::Jump).map(|j| format!("{j} jump")),
+            keys.hint(NavAction::Go).map(|g| format!("{g} go")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         // The float open beside the nav: how to close it and go, kept while the
         // cursor moves and the status line above it says other things.
         // `esc` closes it too, so it shares the label; `? keys` last, where it fits.
         // A key bound to nothing (`keys.nav`) gives no hint.
-        // The phone's float over the rows: back to them, and what the cursor's
-        // row can do.
-        (None, None) if nav.peek_open() && nav.phone() && nav.peek_view().is_some() => vec![
-            "esc back".into(),
-            format!("{} jump", k(NavAction::Jump)),
-            format!("{} go", k(NavAction::Go)),
-            "j/k next".into(),
-        ],
         (None, None) if nav.peek_open() && !nav.phone() => [
             Some(
                 keys.hint(NavAction::Peek)
@@ -630,11 +634,17 @@ pub fn render_peek(view: PeekView<'_>, look: &Look, area: Rect, buf: &mut Buffer
         .map(|(at, of)| format!(" {at}/{of}"))
         .unwrap_or_default();
     // The phone nav's frame on the phone, the desk's beside the nav.
-    let (left, right) = if view.footer.is_some() {
-        ("╭─ tde ".to_owned(), format!(" preview{place} ─╮"))
-    } else {
-        (format!("╭─ tde · preview{place} "), "╮".to_owned())
+    let title = |place: &str| {
+        if view.footer.is_some() {
+            ("╭─ tde ".to_owned(), format!(" preview{place} ─╮"))
+        } else {
+            (format!("╭─ tde · preview{place} "), "╮".to_owned())
+        }
     };
+    // Too narrow for the place: the title without it, so the corner stays.
+    let (left, right) = Some(title(&place))
+        .filter(|(l, r)| l.width() + r.width() <= w)
+        .unwrap_or_else(|| title(""));
     let top = Line::from(vec![
         Span::raw(left.clone()),
         Span::raw("─".repeat(w.saturating_sub(left.width() + right.width()))),
@@ -666,7 +676,10 @@ pub fn render_peek(view: PeekView<'_>, look: &Look, area: Rect, buf: &mut Buffer
         let say = view
             .note
             .unwrap_or("move to an agent or a pane to see it here");
-        put(y, vec![Span::styled(say.to_owned(), look.muted())], buf);
+        // A float only tall enough for its footer keeps the footer.
+        if y <= inner {
+            put(y, vec![Span::styled(say.to_owned(), look.muted())], buf);
+        }
         return;
     };
     let text = view.screen.map(crate::peek::plain);

@@ -911,6 +911,9 @@ pub struct NavDriver {
     /// When the float last opened: a focus read asked before then says where focus
     /// was before the user pressed the key, and closes nothing.
     peek_opened: Option<Instant>,
+    /// When the focus read in flight was asked. Unlike `focused`, which a jump
+    /// clears to force the next read, it always names the read that will answer.
+    focus_asked: Option<Instant>,
     /// The agent last told to the source ([`crate::nav::NavSource::set_cursor`]).
     told: Option<ItemId>,
     /// The clock the cursor settles by ([`crate::peek::SETTLE`]); tests set their
@@ -977,6 +980,7 @@ impl NavDriver {
             origin: None,
             own_pane: None,
             peek_opened: None,
+            focus_asked: None,
             told: None,
             clock: std::sync::Arc::new(Instant::now),
             screens: Screens::new(screens),
@@ -1110,7 +1114,7 @@ impl NavDriver {
             // Only a read asked once the float was open: one asked before says where
             // focus was then, and would close a float the user just opened.
             let fresh = self
-                .focused
+                .focus_asked
                 .is_some_and(|asked| self.peek_opened.is_none_or(|open| asked >= open));
             if fresh && self.own_pane.as_ref().is_some_and(|own| own != &f) {
                 self.focus_lost();
@@ -1122,6 +1126,7 @@ impl NavDriver {
         }
         if self.focused.is_none_or(|t| t.elapsed() >= NAV_FOCUS) && self.focus.start() {
             self.focused = Some(Instant::now());
+            self.focus_asked = self.focused;
         }
         let slow = self.snap.stalled().then(|| {
             if self.nav.loading() {
