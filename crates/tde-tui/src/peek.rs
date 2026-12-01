@@ -124,8 +124,12 @@ pub fn head_lines(head: &Head, g: IconSet, screen: Option<&[String]>, w: usize) 
         right,
         ..NavLine::default()
     }];
+    // The guide is muted; what was said is plain text, as legible as the mirror
+    // under it. A placeholder (`⋯`, nothing said yet) stays muted.
+    let quiet = matches!(head.answer, Answer::Pending | Answer::Nothing);
+    let said_tone = if quiet { Tone::Muted } else { Tone::Plain };
     let guide = |text: String| NavLine {
-        left: vec![seg(format!("│ {text}"), Tone::Muted)],
+        left: vec![seg("│ ".to_owned(), Tone::Muted), seg(text, said_tone)],
         ..NavLine::default()
     };
     let room = w.saturating_sub(2);

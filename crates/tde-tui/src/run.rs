@@ -1594,6 +1594,9 @@ pub fn run_follow(
                     spot: spot.as_ref(),
                     screen: screen.as_deref(),
                     note: note.as_deref(),
+                    // The follower is told the row, not where it sits.
+                    place: None,
+                    footer: None,
                 };
                 crate::nav_view::render_peek(view, look, f.area(), f.buffer_mut());
             })?;

@@ -1655,7 +1655,17 @@ impl Nav {
             spot: self.peek.shown.as_ref(),
             screen: self.peek.screen.as_deref(),
             note: self.peek.note.as_deref(),
+            place: self.cursor_place(),
+            footer: None,
         })
+    }
+
+    /// Where the cursor is among the rows it can stop on: `(3, 12)` for the third
+    /// of twelve. `None` with no cursor.
+    pub fn cursor_place(&self) -> Option<(usize, usize)> {
+        let keys = self.keys_in_order();
+        let at = keys.iter().position(|k| Some(k) == self.cursor.as_ref())?;
+        Some((at + 1, keys.len()))
     }
 
     /// The fold id of a root group: its header under this lens, so each lens keeps

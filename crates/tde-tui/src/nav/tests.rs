@@ -2589,3 +2589,77 @@ fn an_unbound_float_key_gives_no_hint() {
     assert!(f.ends_with("esc close  ? keys"), "{f}");
     assert!(!f.contains(" go"), "{f}");
 }
+
+/// The stalled card's hint on the cursor is drawn as its row is, bold, whichever
+/// way the cursor came to it: a filter and `j`, or `]a` (story
+/// tde-nav-float-polish: it was bold in one shot and dim in another).
+#[test]
+fn a_stalled_hint_is_bold_on_the_cursor_however_it_got_there() {
+    let bold_hint = |n: &mut Nav| -> Option<bool> {
+        let area = Rect::new(0, 0, 42, 40);
+        let mut buf = Buffer::empty(area);
+        render_nav(n, &look(), area, &mut buf);
+        (0..40).find_map(|y| {
+            let line: String = (0..42u16).map(|x| buf[(x, y)].symbol()).collect();
+            (line.contains("quiet ·") || line.contains("asked ·")).then(|| {
+                // The `j` of `jump`, the only `j` on the hint's row.
+                (0..42).any(|x| {
+                    buf[(x, y)].symbol() == "j"
+                        && buf[(x, y)]
+                            .modifier
+                            .contains(ratatui::style::Modifier::BOLD)
+                })
+            })
+        })
+    };
+    let mut n = nav();
+    for k in "/cli".chars() {
+        let _ = n.key(Key::Char(k));
+    }
+    let _ = n.key(Key::Enter);
+    let _ = n.key(Key::Char('j'));
+    assert_eq!(bold_hint(&mut n), Some(true), "filter and j");
+    let mut n = nav();
+    let stalled = id(FAKE_STALLED_AGENT).to_string();
+    for _ in 0..12 {
+        if at(&n) == stalled {
+            break;
+        }
+        press(&mut n, "]a");
+    }
+    assert_eq!(at(&n), stalled);
+    assert_eq!(bold_hint(&mut n), Some(true), "]a");
+}
+
+/// The phone's float wears the phone nav's frame: its title says which row of
+/// how many it shows, and the mode line, its `NOR` badge first, is inside the frame
+/// at its foot.
+#[test]
+fn the_phone_float_wears_the_phone_navs_frame() {
+    let mut n = nav().with_phone(true);
+    n.set_peek_inline(true);
+    on_agent(&mut n, "session:host-a:tmux/cli", FAKE_STALLED_AGENT);
+    n.set_peek_open(true);
+    let (at, of) = n.cursor_place().expect("a place");
+    assert!(at >= 1 && at <= of, "{at}/{of}");
+    let area = Rect::new(0, 0, 50, 30);
+    let mut buf = Buffer::empty(area);
+    crate::nav_view::render_nav_peek(&mut n, &look(), area, &mut buf);
+    let row = |y: u16| -> String { (0..50).map(|x| buf[(x, y)].symbol()).collect() };
+    let top = row(0);
+    assert!(top.starts_with("╭─ tde "), "{top}");
+    assert!(
+        top.trim_end().ends_with(&format!(" preview {at}/{of} ─╮")),
+        "{top}"
+    );
+    let foot = row(28);
+    assert!(
+        foot.starts_with("│ ") && foot.trim_end().ends_with('│'),
+        "{foot}"
+    );
+    assert!(
+        foot.contains(" NOR ") && foot.contains("esc back"),
+        "{foot}"
+    );
+    assert!(row(29).starts_with('╰'), "{}", row(29));
+}

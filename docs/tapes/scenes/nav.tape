@@ -112,11 +112,13 @@ Sleep 300ms
 Shot nav-stalled-16-colors
 
 # The preview float (story tde-nav-float-preview): p opens it beside the nav. In
-# --fake the nav draws it itself; on tmux it is a pane the nav owns, on Rex a
-# floating layer, the same picture. Its header is the row and its last answer (the
-# docs agent's conversation, not its pane): a long one, so its first line and then
-# its outcome at the end. The live mirror is under it.
-@scene nav-float sizes=120 cmd=nav
+# --fake the nav draws it itself, a framed box; on tmux it is a pane the nav owns,
+# split off beside it, and on Rex a floating layer, with the same header and mirror.
+# Its header is the row and its last answer (the docs agent's conversation, not its
+# pane): a long one, so its first line and then its outcome at the end. The live
+# mirror is under it. At 80 columns the float is narrower than the pane it mirrors:
+# the pane's lines are cut at its edge, never wrapped.
+@scene nav-float sizes=120,80 cmd=nav
 Type "/"
 Type "docs"
 Enter
@@ -177,3 +179,42 @@ Shot nav-phone-asked-card
 Type "p"
 Sleep 900ms
 Shot nav-phone-question
+
+# The float on rows that are not agents (story tde-nav-float-polish): a session
+# row mirrors its active pane, and a pane row its own screen; neither has a
+# conversation, so the header is the pane's last lines.
+@scene nav-float-rows sizes=120 cmd=nav
+Type "/"
+Type "infra"
+Enter
+Sleep 300ms
+Type "p"
+Sleep 900ms
+Shot nav-float-session
+Type "l"
+Sleep 300ms
+Type "j"
+Sleep 900ms
+Shot nav-float-pane
+# An agent whose conversation has said nothing yet: the header says so, muted.
+Type "/"
+Backspace 5
+Type "billing"
+Enter
+Sleep 300ms
+Type "j"
+Sleep 900ms
+Shot nav-float-nothing-said
+
+# A 16-color terminal: the header's answer is plain text, the guide and the rule
+# muted, as legible as the mirror under them.
+@scene nav-float-16-colors sizes=120 cmd=nav args=--colors 16
+Type "/"
+Type "docs"
+Enter
+Sleep 300ms
+Type "j"
+Sleep 300ms
+Type "p"
+Sleep 900ms
+Shot nav-float-16-colors

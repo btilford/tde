@@ -692,3 +692,19 @@ fn a_blocked_summarys_end_repeats_nothing() {
         }
     }
 }
+
+/// What was said is plain text under a muted guide, as legible as the mirror; a
+/// placeholder stays muted.
+#[test]
+fn the_answer_is_plain_text_and_a_placeholder_muted() {
+    let t = head_lines(&said("Docs are synced.", None), IconSet::Unicode, None, 40);
+    assert_eq!(t[1].left[0].tone, Tone::Muted, "the guide");
+    assert_eq!(t[1].left[1].tone, Tone::Plain, "what was said");
+    let t = head_lines(
+        &head("api/zsh", Answer::Nothing),
+        IconSet::Unicode,
+        None,
+        40,
+    );
+    assert_eq!(t[1].left[1].tone, Tone::Muted);
+}
