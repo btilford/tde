@@ -247,6 +247,7 @@ fn targets_resolve_by_id_or_name_and_panes_key_by_host_and_event_log_key() {
                 cwd: None,
                 command: None,
                 chrome: None,
+                title: None,
             },
         )
     };
@@ -358,6 +359,7 @@ fn a_plain_shell_says_so_in_the_empty_state() {
                 cwd: Some("/path/to/src/scratch".into()),
                 command: Some("zsh".into()),
                 chrome: None,
+                title: None,
             },
         )
         .child_of(&ItemId::new("session:h:tmux/scratch")),

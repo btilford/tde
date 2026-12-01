@@ -900,6 +900,7 @@ mod tests {
                 cwd: None,
                 command: None,
                 chrome: None,
+                title: None,
             },
         );
         let live = |session: &str| Live {

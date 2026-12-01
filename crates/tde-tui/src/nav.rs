@@ -112,6 +112,11 @@ pub struct Agent {
     pub changed_at: Option<i64>,
     /// Whether the user has seen its result.
     pub viewed: bool,
+    /// What it works on, as its pane's title says, when the pane has one.
+    pub title: Option<String>,
+    /// Whether its pane's directory is gone (a removed worktree): a leftover to
+    /// close, drawn dim with `worktree gone`.
+    pub gone: bool,
 }
 
 impl Agent {
@@ -160,6 +165,9 @@ pub struct Block {
     /// The project's own line, leading its children when no session is named like
     /// it: the project glyph and its name.
     pub heading: bool,
+    /// Whether every pane in it is in a directory that is gone: the whole session
+    /// is a leftover of a removed worktree.
+    pub gone: bool,
 }
 
 impl Block {
@@ -371,6 +379,8 @@ impl Parts<'_> {
             message: e.message.clone(),
             changed_at: e.changed_at,
             viewed,
+            title: e.title.clone(),
+            gone: e.gone,
         }
     }
 
@@ -390,6 +400,7 @@ impl Parts<'_> {
         let item = self.graph.get(session)?;
         let panes = self.entries.panes.get(session).cloned().unwrap_or_default();
         let all_panes = panes.iter().map(|p| p.id.clone()).collect();
+        let gone = !panes.is_empty() && panes.iter().all(|p| p.gone);
         let plain: Vec<PaneInfo> = panes.into_iter().filter(|p| p.agent.is_none()).collect();
         let host_status = self.status(&item.host);
         let row = self
@@ -430,6 +441,7 @@ impl Parts<'_> {
             path: row.and_then(|r| r.path.clone()),
             child: false,
             heading: false,
+            gone,
         })
     }
 
@@ -518,6 +530,7 @@ impl Parts<'_> {
             path,
             child: false,
             heading: false,
+            gone: false,
         }
     }
 
@@ -2847,6 +2860,32 @@ fn age_of(now: i64, t: Option<i64>) -> String {
 
 /// The word an agent row shows: its state's name, `stalled` among them, so color is
 /// never the only cue.
+/// What a row in a removed worktree says instead of its state.
+const GONE: &str = "worktree gone";
+
+/// The fewest columns of a title worth showing: less reads as noise.
+const TITLE_MIN: usize = 6;
+
+/// ` · <title>` cut to the room a row of `w` columns leaves after `left` and
+/// `right`, or `None` when fewer than [`TITLE_MIN`] columns of it would show.
+fn title_in(title: &str, left: &[Seg], right: &[Seg], w: usize) -> Option<String> {
+    let used = |segs: &[Seg]| segs.iter().map(|s| s.text.width()).sum::<usize>();
+    // The cursor's bar takes a column, and a space keeps the two sides apart.
+    let gap = usize::from(!right.is_empty());
+    let room = w
+        .saturating_sub(1 + used(left) + gap + used(right))
+        .saturating_sub(" · ".width());
+    if room < TITLE_MIN.min(title.width()) {
+        return None;
+    }
+    let mut t = cut(title, room);
+    // `Move …` reads as a word cut off: the ellipsis goes right after the last word.
+    if let Some(head) = t.strip_suffix('…') {
+        t = format!("{}…", head.trim_end());
+    }
+    Some(format!(" · {t}"))
+}
+
 fn agent_word(a: &Agent) -> String {
     a.state.map(|s| s.name().to_owned()).unwrap_or_default()
 }
@@ -3208,6 +3247,9 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
         if let Some(m) = host_mark(nav, g, b) {
             right.push(seg(format!(" {m}"), Tone::Muted));
         }
+        if b.gone {
+            right.push(seg(" gone", Tone::Muted));
+        }
         let age = age_of(now, lead.map_or(b.changed_at, |a| a.changed_at));
         if !age.is_empty() {
             right.push(seg(format!(" {age:>3}"), Tone::Plain));
@@ -3224,7 +3266,11 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
                 seg(format!("{} ", glyph(state)), tone(state)),
                 seg(
                     head_name(g, b),
-                    if b.cached() { Tone::Muted } else { Tone::Plain },
+                    if b.cached() || b.gone {
+                        Tone::Muted
+                    } else {
+                        Tone::Plain
+                    },
                 ),
             ],
             right,
@@ -3284,11 +3330,19 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
     let fold = if open { "▾" } else { "▸" };
     let mut left = vec![
         seg(format!("{fold} "), Tone::Muted),
-        seg(head_name(g, b), Tone::Plain),
+        seg(
+            head_name(g, b),
+            if b.gone { Tone::Muted } else { Tone::Plain },
+        ),
     ];
     let mut right = Vec::new();
     if nav.here(b) {
         right.push(seg("◀ here", Tone::Accent));
+    } else if b.gone {
+        // Every pane in it is in a removed worktree: a leftover to close, whatever
+        // its agents last said.
+        right.push(seg(format!("{GONE} "), Tone::Muted));
+        right.push(seg(age_of(now, b.changed_at), Tone::Muted));
     } else if phone {
         // Under a host header the host is said once, by the header.
         if !nav.lens().group_by.contains(&Level::Host) {
@@ -3358,15 +3412,28 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
     }
     for p in &b.panes {
         let key = LineKey::Pane(b.id.clone(), p.id.clone());
+        let mut left = vec![
+            seg(format!("  {} ", g.kind(EntityKind::Pane)), Tone::Muted),
+            seg(
+                p.command.clone().unwrap_or_else(|| "pane".to_owned()),
+                Tone::Muted,
+            ),
+        ];
+        let right = if p.gone {
+            vec![seg(GONE, Tone::Muted)]
+        } else {
+            Vec::new()
+        };
+        if let Some(t) = p
+            .title
+            .as_deref()
+            .and_then(|t| title_in(t, &left, &right, w))
+        {
+            left.push(seg(t, Tone::Muted));
+        }
         out.push(NavLine {
-            left: vec![
-                seg(format!("  {} ", g.kind(EntityKind::Pane)), Tone::Muted),
-                seg(
-                    p.command.clone().unwrap_or_else(|| "pane".to_owned()),
-                    Tone::Muted,
-                ),
-            ],
-            right: Vec::new(),
+            left,
+            right,
             key: Some(key.clone()),
             hit: Some(Hit::Line(key.clone())),
             spots: Vec::new(),
@@ -3396,22 +3463,44 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
     let now = nav.now();
     let key = LineKey::Agent(b.id.clone(), a.id.clone());
     let st = a.state;
-    let word = agent_word(a);
-    let tone = st.map_or(Tone::Muted, Tone::State);
+    // An agent in a removed worktree is a leftover: dim, and said in words.
+    let word = if a.gone {
+        GONE.to_owned()
+    } else {
+        agent_word(a)
+    };
+    let tone = if a.gone {
+        Tone::Muted
+    } else {
+        st.map_or(Tone::Muted, Tone::State)
+    };
     let mut right = Vec::new();
     if !word.is_empty() {
         right.push(seg(format!("{word} "), tone));
     }
     right.push(seg(
         format!("{:>3}", age_of(now, a.changed_at)),
-        Tone::Plain,
+        if a.gone { Tone::Muted } else { Tone::Plain },
     ));
+    let mut left = vec![
+        seg(format!("  {} ", st.map_or(" ", |s| g.state(s))), tone),
+        seg(format!("{} ", g.kind(EntityKind::Agent)), Tone::Muted),
+        seg(
+            a.program.clone(),
+            if a.gone { Tone::Muted } else { Tone::Plain },
+        ),
+    ];
+    // What it works on, after the program. Cut to the room the row has, and left
+    // out when too little of it would show: `claude…` would read as a cut program.
+    if let Some(t) = a
+        .title
+        .as_deref()
+        .and_then(|t| title_in(t, &left, &right, w))
+    {
+        left.push(seg(t, Tone::Muted));
+    }
     out.push(NavLine {
-        left: vec![
-            seg(format!("  {} ", st.map_or(" ", |s| g.state(s))), tone),
-            seg(format!("{} ", g.kind(EntityKind::Agent)), Tone::Muted),
-            seg(a.program.clone(), Tone::Plain),
-        ],
+        left,
         right,
         key: Some(key.clone()),
         hit: Some(Hit::Line(key.clone())),

@@ -36,6 +36,16 @@ Sleep 300ms
 Type "G"
 Shot nav-hosts
 
+# A session left in a removed worktree (story tde-nav-stale-panes-and-titles): dim,
+# `worktree gone` on its head, its agent and its shell. The agents above carry their
+# pane's title after the program.
+@scene nav-worktree-gone sizes=42 cmd=nav
+Type "/"
+Type "old"
+Enter
+Sleep 300ms
+Shot nav-worktree-gone
+
 # A root group folds like a block (story tde-nav-last-from-conversation): `k` onto
 # its header selects it like any row, space folds it to one row that says what it
 # hides; a click on the glyph does the same.

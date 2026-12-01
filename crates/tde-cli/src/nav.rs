@@ -932,6 +932,7 @@ mod tests {
                 cwd: None,
                 command: command.map(str::to_owned),
                 chrome: chrome.map(str::to_owned),
+                title: None,
             },
         )
     }
@@ -1014,6 +1015,7 @@ mod tests {
                 cwd: None,
                 command: Some("claude".into()),
                 chrome: None,
+                title: None,
             },
         );
         let mut items = vec![pane];
@@ -1064,6 +1066,7 @@ mod tests {
                     cwd: cwd.map(str::to_owned),
                     command: Some("claude".into()),
                     chrome: None,
+                    title: None,
                 },
             )
         };
@@ -1294,6 +1297,7 @@ mod tests {
                 cwd: None,
                 command: Some("claude".into()),
                 chrome: None,
+                title: None,
             },
         );
         let ask = Signal::Blocked {
@@ -1329,6 +1333,7 @@ mod tests {
                 cwd: None,
                 command: Some("claude".into()),
                 chrome: None,
+                title: None,
             },
         );
         let s = Statuses::fold(&[ev(0, "%3", Signal::Working), ev(600, "%3", Signal::Tool)]);

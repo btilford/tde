@@ -106,6 +106,12 @@ pub struct Entry {
     /// while an answer waits for its fresh read, `sent` once it went out. Such a row
     /// no longer counts as needing you.
     pub note: Option<&'static str>,
+    /// What the row's agent is working on, as its pane's title says: Claude Code's
+    /// conversation title. `None` when the pane has no title of its own.
+    pub title: Option<String>,
+    /// Whether the row's agent runs in a pane whose directory is gone (a removed
+    /// worktree): a leftover to close.
+    pub gone: bool,
 }
 
 impl Entry {
@@ -275,6 +281,10 @@ pub struct PaneInfo {
     pub state: Option<State>,
     /// The agent program it runs, if any.
     pub agent: Option<String>,
+    /// Its title, when the program in it set one ([`Detail::Pane`]'s `title`).
+    pub title: Option<String>,
+    /// Whether its directory is gone ([`Item::cwd_gone`]).
+    pub gone: bool,
 }
 
 /// The rows of one graph, plus what the header and the first-run block need.
@@ -338,6 +348,7 @@ impl Entries {
         let mut cwd_of: HashMap<&ItemId, String> = HashMap::new();
         let mut session_of: HashMap<&ItemId, &Item> = HashMap::new();
         let mut pane_of: HashMap<&ItemId, ItemId> = HashMap::new();
+        let mut pane_item_of: HashMap<&ItemId, &Item> = HashMap::new();
         let mut pane_lists: HashMap<ItemId, Vec<PaneInfo>> = HashMap::new();
         for session in graph.items().filter(|i| i.kind() == EntityKind::Session) {
             let mut panes: Vec<&Item> = Vec::new();
@@ -380,6 +391,8 @@ impl Entries {
                         },
                         state: agent.and_then(|a| a.state).or(p.state),
                         agent: agent.map(|a| a.name.clone()),
+                        title: pane_title(p),
+                        gone: p.cwd_gone(),
                     }
                 })
                 .collect();
@@ -387,10 +400,16 @@ impl Entries {
             if !list.is_empty() {
                 pane_lists.insert(session.id.clone(), list);
             }
-            if let Some(cwd) = panes.iter().find_map(|p| match &p.detail {
-                Detail::Pane { cwd, .. } => cwd.clone(),
-                _ => None,
-            }) {
+            // A pane whose directory is gone is not where the session is.
+            if let Some(cwd) =
+                panes
+                    .iter()
+                    .filter(|p| !p.cwd_gone())
+                    .find_map(|p| match &p.detail {
+                        Detail::Pane { cwd, .. } => cwd.clone(),
+                        _ => None,
+                    })
+            {
                 cwd_of.insert(&session.id, cwd);
             }
             for pane in panes {
@@ -399,6 +418,7 @@ impl Entries {
                         agents_of.entry(&session.id).or_default().push(agent);
                         session_of.insert(&agent.id, session);
                         pane_of.insert(&agent.id, pane.id.clone());
+                        pane_item_of.insert(&agent.id, pane);
                     }
                 }
             }
@@ -428,6 +448,8 @@ impl Entries {
                 target: None,
                 agent_since: None,
                 note: None,
+                title: None,
+                gone: false,
             };
             match &item.detail {
                 Detail::Session { .. } => {
@@ -444,6 +466,10 @@ impl Entries {
                         e.state = lead.state.or(item.state);
                         e.message = agent_message(lead);
                         e.agent_since = lead.changed_at;
+                        if let Some(p) = pane_item_of.get(&lead.id) {
+                            e.title = pane_title(p);
+                            e.gone = p.cwd_gone();
+                        }
                         e.more_agents = agents.len() - 1;
                         e.changed_at = agents
                             .iter()
@@ -460,6 +486,10 @@ impl Entries {
                     e.program = Some(item.name.clone());
                     e.message = agent_message(item);
                     e.agent_since = item.changed_at;
+                    if let Some(p) = pane_item_of.get(&item.id) {
+                        e.title = pane_title(p);
+                        e.gone = p.cwd_gone();
+                    }
                     if let Some(s) = session_of.get(&item.id) {
                         e.name = s.name.clone();
                         e.session = Some(s.id.clone());
@@ -589,6 +619,8 @@ impl Entries {
                         path,
                         agent_since: None,
                         note: None,
+                        title: None,
+                        gone: false,
                         agent: None,
                         pane: None,
                         target: to.map(|t| (t.id.clone(), t.kind())),
@@ -632,6 +664,13 @@ impl Entries {
     /// The hosts with this status.
     pub fn hosts_with(&self, status: HostStatus) -> impl Iterator<Item = &HostInfo> {
         self.hosts.iter().filter(move |h| h.status == status)
+    }
+}
+
+fn pane_title(pane: &Item) -> Option<String> {
+    match &pane.detail {
+        Detail::Pane { title, .. } => title.clone(),
+        _ => None,
     }
 }
 
@@ -717,6 +756,7 @@ mod tests {
                 cwd: None,
                 command: None,
                 chrome: None,
+                title: None,
             },
         )
         .child_of(&s)
@@ -755,6 +795,7 @@ mod tests {
                     cwd: Some("/path/to/elsewhere".to_owned()),
                     command: Some("tde".to_owned()),
                     chrome: chrome.map(str::to_owned),
+                    title: None,
                 },
             )
             .child_of(&s)

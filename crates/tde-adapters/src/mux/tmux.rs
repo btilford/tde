@@ -28,9 +28,11 @@ const SESSIONS: &str =
 const WINDOWS: &str = "#{window_id}|~|#{window_index}|~|#{session_id}|~|#{window_name}";
 const FOCUS: &str = "#{window_active}|~|#{pane_active}|~|#{pane_id}";
 /// A pane, with the marks tde sets on its own panes ([`tde_core::marks`]) before the
-/// command and the path.
+/// command and the path, then the host (a pane's title until a program sets one) and
+/// the title, last since a title may hold anything.
 const PANES: &str = "#{pane_id}|~|#{window_id}|~|#{@tde-layout}|~|#{@tde-nav}|~|#{@tde-cmd}\
-                     |~|#{pane_current_command}|~|#{pane_current_path}";
+                     |~|#{pane_current_command}|~|#{pane_current_path}|~|#{host}\
+                     |~|#{pane_title}";
 
 /// The tmux server of this context: the one `$TMUX` names, or a private one
 /// ([`Tmux::on_socket`]).
@@ -161,7 +163,13 @@ impl<R: Runner> Tmux<R> {
         let out = self.list(&["list-panes", "-a", "-F", PANES])?;
         lines(&out)
             .filter_map(|l| {
-                let Some([id, window, layout, nav, cmd, command, cwd]) = fields::<7>(l) else {
+                // A line without the host and the title has no title.
+                let Some([id, window, layout, nav, cmd, command, cwd, host, title]) =
+                    fields::<9>(l).or_else(|| {
+                        let [a, b, c, d, e, f, g] = fields::<7>(l)?;
+                        Some([a, b, c, d, e, f, g, "", ""])
+                    })
+                else {
                     return Some(Err(self.ids.parse_error(format!("bad pane line `{l}`"))));
                 };
                 let window = self.ids.id(EntityKind::Window, window);
@@ -179,6 +187,7 @@ impl<R: Runner> Tmux<R> {
                                 // the user's again.
                                 chrome: marks::chrome(layout, nav, cmd)
                                     .filter(|_| runs_tde(command)),
+                                title: pane_title(title, host, command),
                             },
                         )
                         .child_of(&window))
@@ -531,6 +540,19 @@ fn runs_tde(command: &str) -> bool {
         })
 }
 
+/// A pane's title, when it says more than where the pane is: not the host, in full or
+/// short (tmux's default), not the command, and not a shell's `<directory>: <command>` title. A
+/// program's spinner or mark before it (Claude Code's `✳`) is dropped.
+fn pane_title(title: &str, host: &str, command: &str) -> Option<String> {
+    let t = title
+        .trim_start_matches(|c: char| !c.is_ascii() && !c.is_alphanumeric())
+        .trim();
+    let shell = t.starts_with(['/', '~']);
+    let short = host.split('.').next().unwrap_or(host);
+    let plain = t.is_empty() || t == host || t == short || t == command || shell;
+    (!plain).then(|| t.chars().filter(|c| !c.is_control()).collect())
+}
+
 pub(super) fn tmux_name(name: &str) -> String {
     name.replace(['.', ':'], "_")
 }
@@ -649,7 +671,7 @@ mod tests {
             .with(
                 &key(&["list-panes", "-a", "-F", PANES]),
                 CommandOutput::ok(
-                    "%1|~|@1|~||~||~||~|nvim|~|/path/to/api\n%2|~|@2|~||~||~||~|zsh|~|/path/to/api/src\n%3|~|@3|~||~||~||~|claude|~|/path/to/my notes\n%9|~|@9|~||~||~||~|zsh|~|/path/to/raced\n",
+                    "%1|~|@1|~||~||~||~|nvim|~|/path/to/api\n%2|~|@2|~||~||~||~|zsh|~|/path/to/api/src\n%3|~|@3|~||~||~||~|claude|~|/path/to/my notes|~|my-host.example.com|~|✳ Fix the |~| notes\n%9|~|@9|~||~||~||~|zsh|~|/path/to/raced\n",
                 ),
             )
     }
@@ -704,9 +726,36 @@ mod tests {
                 cwd: Some("/path/to/my notes".to_owned()),
                 command: Some("claude".to_owned()),
                 chrome: None,
+                title: Some("Fix the |~| notes".to_owned()),
             }
         );
+        assert!(
+            matches!(&items[5].detail, Detail::Pane { title: None, .. }),
+            "a line without a title"
+        );
         Graph::build(items).expect("a valid graph");
+    }
+
+    /// Only a title a program set shows: never tmux's default (the host), the command
+    /// or a shell's `<directory>: <command>`.
+    #[test]
+    fn a_pane_title_shows_only_when_a_program_set_one() {
+        let t = |title| pane_title(title, "my-host.example.com", "claude");
+        assert_eq!(t("✳ Handoff lookup").as_deref(), Some("Handoff lookup"));
+        assert_eq!(t("⠂ Handoff lookup").as_deref(), Some("Handoff lookup"));
+        assert_eq!(t("[wip] notes").as_deref(), Some("[wip] notes"));
+        assert_eq!(t("bell\u{7} and\u{1b}[2J").as_deref(), Some("bell and[2J"));
+        for plain in [
+            "",
+            "✳",
+            "my-host.example.com",
+            "my-host",
+            "claude",
+            "~/notes: claude - claude",
+            "/path/to/api: zsh",
+        ] {
+            assert_eq!(t(plain), None, "{plain:?}");
+        }
     }
 
     #[test]
