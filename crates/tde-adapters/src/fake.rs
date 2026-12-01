@@ -1175,22 +1175,29 @@ fn nav(b: &mut Builder) {
         FAKE_NOW - 3 * HOUR,
     );
 
-    // laptop: a worktree of cli that was removed under its session. Its agent and
-    // shell still run in the deleted directory: leftovers, drawn as gone.
-    let wt_old = b.worktree(
-        "host-a",
-        "cli-old-flags",
-        "/path/to/src/cli-old-flags",
-        "fix/old-flags",
-        (0, 0),
-        &cli,
+    // laptop: a session whose worktree was removed under it. Its agent and shell
+    // still run in the deleted directory, so nothing places it under a project, and
+    // its agent reports no state (`add_agents` drops it): leftovers, drawn as gone.
+    let h = HostId::new("host-a");
+    let old_s = b.push(
+        Item::new(
+            ItemId::on_host(EntityKind::Session, &h, "tmux/old-flags"),
+            "old-flags",
+            h,
+            Profile::Personal,
+            Detail::Session {
+                mux: "tmux".to_owned(),
+                attached: false,
+                key: None,
+            },
+        )
+        .changed_at(FAKE_NOW - 2 * HOUR),
     );
-    let old_s = b.session("host-a", "tmux", "cli-old-flags", &wt_old, State::Idle);
     b.agent_in(
         "host-a",
         &old_s,
         "%40",
-        "/path/to/src/cli-old-flags (deleted)",
+        "/path/to/src/old-flags (deleted)",
         AgentRow {
             program: "claude",
             message: None,
@@ -1198,11 +1205,16 @@ fn nav(b: &mut Builder) {
             changed_at: FAKE_NOW - 2 * HOUR,
         },
     );
+    for id in ["agent:host-a:%40", "pane:host-a:%40"] {
+        if let Some(i) = b.items.iter_mut().find(|i| i.id.as_str() == id) {
+            i.state = None;
+        }
+    }
     b.pane(
         "host-a",
         &old_s,
         "%41",
-        "/path/to/src/cli-old-flags (deleted)",
+        "/path/to/src/old-flags (deleted)",
         "zsh",
         FAKE_NOW - 2 * HOUR,
     );

@@ -107,17 +107,10 @@ fn the_sample_groups_by_host_with_sessions_most_urgent_first() {
     };
     // A project's other sessions follow its own (or its heading, `api`, when none
     // is named like it).
-    // cli-old-flags, a worktree removed under its session, is cli's child.
+    // old-flags, left in a removed worktree, is under no project: last.
     assert_eq!(
         names(0),
-        [
-            "web",
-            "cli",
-            "cli-old-flags",
-            "api",
-            "api-docs-sync",
-            "infra"
-        ]
+        ["web", "cli", "api", "api-docs-sync", "infra", "old-flags"]
     );
     // tools-lint, the linked worktree workmux named `<icon> tools-lint`, is under
     // the tools project by its own name.
@@ -2769,7 +2762,7 @@ fn a_kept_filter_says_how_many_that_need_you_it_hides() {
     assert!(!screen(&mut n, 42, 30).contains("hidden"));
 }
 
-const OLD: &str = "session:host-a:tmux/cli-old-flags";
+const OLD: &str = "session:host-a:tmux/old-flags";
 
 /// The line of `key` in the layout at `w` columns, as text.
 fn line_of(n: &Nav, key: &LineKey, w: usize) -> NavLine {
@@ -2825,7 +2818,7 @@ fn a_session_in_a_removed_worktree_reads_as_gone() {
     let name = head
         .left
         .iter()
-        .find(|s| s.text.contains("cli-old-flags"))
+        .find(|s| s.text.contains("old-flags"))
         .expect("name");
     assert_eq!(name.tone, Tone::Muted, "the name is dim");
     let text = screen(&mut n, 60, 80);
@@ -2841,4 +2834,54 @@ fn a_session_in_a_removed_worktree_reads_as_gone() {
     // A live session says its state as before.
     let web = text_of(&line_of(&n, &LineKey::Block(id(WEB)), 60));
     assert!(!web.contains("gone"), "{web}");
+}
+
+/// A title is cut at a word, never inside one, and left out when what would show
+/// is too short to say anything.
+#[test]
+fn a_title_is_cut_at_a_word_or_left_out() {
+    let left = [seg("12345678", Tone::Plain)];
+    // 1 bar + 8 left + 3 ` · ` + room.
+    let at = |room: usize, t: &str| title_in(t, &left, &[], 12 + room);
+    assert_eq!(at(20, "Routing ADR").as_deref(), Some(" · Routing ADR"));
+    assert_eq!(at(10, "Routing ADR").as_deref(), Some(" · Routing…"));
+    assert_eq!(at(10, "Staging deploy").as_deref(), Some(" · Staging…"));
+    assert_eq!(at(7, "Staging deploy"), None, "`Stagi…` is no word");
+    assert_eq!(at(10, "Move v1 handlers").as_deref(), Some(" · Move v1…"));
+    assert_eq!(
+        at(6, "Port list view"),
+        None,
+        "`Port…` is too short to say it"
+    );
+}
+
+/// A gone session's head keeps its name whole: `worktree gone` where it fits,
+/// else `gone`. Its agent has no state glyph, and the condensed row never reads
+/// `claude gone`.
+#[test]
+fn a_gone_heads_name_stays_whole_and_its_rows_agree() {
+    let n = nav();
+    let wide = text_of(&line_of(&n, &LineKey::Block(id(OLD)), 34));
+    assert!(wide.contains("old-flagsworktree gone"), "{wide}");
+    let narrow = text_of(&line_of(&n, &LineKey::Block(id(OLD)), 28));
+    assert!(
+        narrow.contains("old-flags") && !narrow.contains('…'),
+        "{narrow}"
+    );
+    assert!(
+        narrow.ends_with("gone 2h") && !narrow.contains("worktree"),
+        "{narrow}"
+    );
+    let agent = layout(&n, IconSet::Unicode, 60)
+        .into_iter()
+        .find(|l| matches!(&l.key, Some(LineKey::Agent(b, _)) if b == &id(OLD)))
+        .expect("agent row");
+    assert_eq!(agent.left[0].text.trim(), "", "no state glyph: {agent:?}");
+    let dense = text_of(&line_of(
+        &nav().with_dense(true),
+        &LineKey::Block(id(OLD)),
+        42,
+    ));
+    assert!(dense.contains("worktree gone"), "{dense}");
+    assert!(!dense.contains("claude"), "{dense}");
 }

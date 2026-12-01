@@ -136,9 +136,8 @@ fn counts_are_per_level_over_the_reporters_not_the_cards() {
     assert_eq!(m.counts.get(Attention::Stalled), 1);
     assert_eq!(m.counts.get(Attention::DoneUnseen), 1);
     assert_eq!(m.counts.get(Attention::Working), 2);
-    // A work item reports only an error; an idle one is a card, not a count. The
-    // one idle count is the agent left in the removed cli-old-flags worktree.
-    assert_eq!(m.counts.get(Attention::Idle), 1);
+    // A work item reports only an error; an idle one is a card, not a count.
+    assert_eq!(m.counts.get(Attention::Idle), 0);
 }
 
 #[test]

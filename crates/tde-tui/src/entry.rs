@@ -281,8 +281,6 @@ pub struct PaneInfo {
     pub state: Option<State>,
     /// The agent program it runs, if any.
     pub agent: Option<String>,
-    /// Its title, when the program in it set one ([`Detail::Pane`]'s `title`).
-    pub title: Option<String>,
     /// Whether its directory is gone ([`Item::cwd_gone`]).
     pub gone: bool,
 }
@@ -391,7 +389,6 @@ impl Entries {
                         },
                         state: agent.and_then(|a| a.state).or(p.state),
                         agent: agent.map(|a| a.name.clone()),
-                        title: pane_title(p),
                         gone: p.cwd_gone(),
                     }
                 })
@@ -890,5 +887,45 @@ mod tests {
         );
         assert_eq!(personal.count(Mode::Projects), 4);
         assert_eq!(personal.hosts.len(), 4, "hosts show in every view");
+    }
+
+    /// A pane in a removed worktree is not where its session is, and marks the
+    /// agent in it gone. One live pane keeps the session's directory, and the
+    /// session itself is not gone.
+    #[test]
+    fn a_gone_pane_neither_places_its_session_nor_hides_a_live_one() {
+        let mut items = Fake::nav().snapshot().expect("snapshot");
+        let h = HostId::new("host-a");
+        let old = ItemId::on_host(EntityKind::Session, &h, "tmux/old-flags");
+        let build = |items: &[Item]| {
+            let g = Graph::build(items.to_vec()).expect("graph");
+            Entries::build(&g.view(ProfileFilter::ALL))
+        };
+        let e = build(&items);
+        let s = row(&e, RowKind::Session, "old-flags");
+        assert_eq!(s.path, None, "no live pane, no directory");
+        assert!(s.gone, "its lead agent is in the removed worktree");
+        assert!(e.panes[&old].iter().all(|p| p.gone));
+        // A live shell opened after the removal, listed after the gone ones.
+        items.push(
+            Item::new(
+                ItemId::on_host(EntityKind::Pane, &h, "%42"),
+                "%42",
+                h.clone(),
+                Profile::Personal,
+                Detail::Pane {
+                    cwd: Some("/path/to/src/cli".to_owned()),
+                    command: Some("zsh".to_owned()),
+                    chrome: None,
+                    title: None,
+                },
+            )
+            .child_of(&old),
+        );
+        let e = build(&items);
+        let s = row(&e, RowKind::Session, "old-flags");
+        assert_eq!(s.path.as_deref(), Some("/path/to/src/cli"));
+        let gone: Vec<bool> = e.panes[&old].iter().map(|p| p.gone).collect();
+        assert!(gone.contains(&true) && gone.contains(&false), "{gone:?}");
     }
 }

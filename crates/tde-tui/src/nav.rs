@@ -2858,16 +2858,29 @@ fn age_of(now: i64, t: Option<i64>) -> String {
     t.map(|t| crate::view::age(now, t)).unwrap_or_default()
 }
 
-/// The word an agent row shows: its state's name, `stalled` among them, so color is
-/// never the only cue.
 /// What a row in a removed worktree says instead of its state.
 const GONE: &str = "worktree gone";
 
-/// The fewest columns of a title worth showing: less reads as noise.
-const TITLE_MIN: usize = 6;
+/// What a gone session's head says: [`GONE`] when its name (`name_w` columns, with
+/// what comes before it) stays whole beside it and the `rest_w` columns after it,
+/// else `gone`, the children's rows saying the rest.
+fn gone_word(name_w: usize, rest_w: usize, w: usize) -> &'static str {
+    // The cursor's bar and the gap between the two sides.
+    if 1 + name_w + 1 + GONE.width() + rest_w <= w {
+        GONE
+    } else {
+        "gone"
+    }
+}
 
-/// ` · <title>` cut to the room a row of `w` columns leaves after `left` and
-/// `right`, or `None` when fewer than [`TITLE_MIN`] columns of it would show.
+/// The fewest columns of a title worth showing, its `…` included: less reads as
+/// noise.
+const TITLE_MIN: usize = 8;
+
+/// ` · <title>` in the room a row of `w` columns leaves after `left` and `right`:
+/// whole, else its first words and `…`. `None` when its first word does not fit
+/// whole, or fewer than [`TITLE_MIN`] columns of it would show: `Stagi…` says
+/// nothing.
 fn title_in(title: &str, left: &[Seg], right: &[Seg], w: usize) -> Option<String> {
     let used = |segs: &[Seg]| segs.iter().map(|s| s.text.width()).sum::<usize>();
     // The cursor's bar takes a column, and a space keeps the two sides apart.
@@ -2875,18 +2888,31 @@ fn title_in(title: &str, left: &[Seg], right: &[Seg], w: usize) -> Option<String
     let room = w
         .saturating_sub(1 + used(left) + gap + used(right))
         .saturating_sub(" · ".width());
-    if room < TITLE_MIN.min(title.width()) {
-        return None;
+    if title.width() <= room {
+        return Some(format!(" · {title}"));
     }
-    let mut t = cut(title, room);
-    // `Move …` reads as a word cut off: the ellipsis goes right after the last word.
-    if let Some(head) = t.strip_suffix('…') {
-        t = format!("{}…", head.trim_end());
+    let mut t = String::new();
+    for word in title.split_whitespace() {
+        let next = if t.is_empty() {
+            word.to_owned()
+        } else {
+            format!("{t} {word}")
+        };
+        // The `…` takes a column.
+        if next.width() + 1 > room {
+            break;
+        }
+        t = next;
     }
-    Some(format!(" · {t}"))
+    (!t.is_empty() && t.width() + 1 >= TITLE_MIN).then(|| format!(" · {t}…"))
 }
 
+/// The word an agent row shows: its state's name, `stalled` among them, so color is
+/// never the only cue; [`GONE`] in a removed worktree, whatever it last reported.
 fn agent_word(a: &Agent) -> String {
+    if a.gone {
+        return GONE.to_owned();
+    }
     a.state.map(|s| s.name().to_owned()).unwrap_or_default()
 }
 
@@ -3233,6 +3259,20 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
         // The lead is the agent that most needs you (blocked, stalled, done...): its
         // state, its age, and `stalled` said in words, not by color alone.
         let lead = b.lead().filter(|_| !b.cached());
+        if b.gone {
+            // A leftover: what to do with it, not who ran in it. Never `claude gone`.
+            let age = age_of(now, b.changed_at);
+            let word = gone_word(2 + head_name(g, b).width(), age.width() + 1, w);
+            out.push(NavLine {
+                left: vec![seg("  ", Tone::Muted), seg(head_name(g, b), Tone::Muted)],
+                right: vec![seg(format!("{word} {age:>3}"), Tone::Muted)],
+                key: Some(key.clone()),
+                hit: Some(Hit::Line(key)),
+                spots: Vec::new(),
+                label: Some((1, 0)),
+            });
+            return;
+        }
         if let Some(a) = lead {
             let more = if b.agents.len() > 1 {
                 format!(" +{}", b.agents.len() - 1)
@@ -3246,9 +3286,6 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
         }
         if let Some(m) = host_mark(nav, g, b) {
             right.push(seg(format!(" {m}"), Tone::Muted));
-        }
-        if b.gone {
-            right.push(seg(" gone", Tone::Muted));
         }
         let age = age_of(now, lead.map_or(b.changed_at, |a| a.changed_at));
         if !age.is_empty() {
@@ -3266,11 +3303,7 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
                 seg(format!("{} ", glyph(state)), tone(state)),
                 seg(
                     head_name(g, b),
-                    if b.cached() || b.gone {
-                        Tone::Muted
-                    } else {
-                        Tone::Plain
-                    },
+                    if b.cached() { Tone::Muted } else { Tone::Plain },
                 ),
             ],
             right,
@@ -3340,9 +3373,10 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
         right.push(seg("◀ here", Tone::Accent));
     } else if b.gone {
         // Every pane in it is in a removed worktree: a leftover to close, whatever
-        // its agents last said.
-        right.push(seg(format!("{GONE} "), Tone::Muted));
-        right.push(seg(age_of(now, b.changed_at), Tone::Muted));
+        // its agents last said. The name says which, so it stays whole.
+        let age = age_of(now, b.changed_at);
+        let word = gone_word(2 + head_name(g, b).width(), age.width() + 1, w);
+        right.push(seg(format!("{word} {age}"), Tone::Muted));
     } else if phone {
         // Under a host header the host is said once, by the header.
         if !nav.lens().group_by.contains(&Level::Host) {
@@ -3412,25 +3446,19 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
     }
     for p in &b.panes {
         let key = LineKey::Pane(b.id.clone(), p.id.clone());
-        let mut left = vec![
+        let left = vec![
             seg(format!("  {} ", g.kind(EntityKind::Pane)), Tone::Muted),
             seg(
                 p.command.clone().unwrap_or_else(|| "pane".to_owned()),
                 Tone::Muted,
             ),
         ];
+        // Padded by an agent row's age slot, so the words line up with theirs.
         let right = if p.gone {
-            vec![seg(GONE, Tone::Muted)]
+            vec![seg(format!("{GONE}    "), Tone::Muted)]
         } else {
             Vec::new()
         };
-        if let Some(t) = p
-            .title
-            .as_deref()
-            .and_then(|t| title_in(t, &left, &right, w))
-        {
-            left.push(seg(t, Tone::Muted));
-        }
         out.push(NavLine {
             left,
             right,
@@ -3464,11 +3492,7 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
     let key = LineKey::Agent(b.id.clone(), a.id.clone());
     let st = a.state;
     // An agent in a removed worktree is a leftover: dim, and said in words.
-    let word = if a.gone {
-        GONE.to_owned()
-    } else {
-        agent_word(a)
-    };
+    let word = agent_word(a);
     let tone = if a.gone {
         Tone::Muted
     } else {
@@ -3483,7 +3507,11 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
         if a.gone { Tone::Muted } else { Tone::Plain },
     ));
     let mut left = vec![
-        seg(format!("  {} ", st.map_or(" ", |s| g.state(s))), tone),
+        // No state glyph: its last state is not what it is now.
+        seg(
+            format!("  {} ", st.filter(|_| !a.gone).map_or(" ", |s| g.state(s))),
+            tone,
+        ),
         seg(format!("{} ", g.kind(EntityKind::Agent)), Tone::Muted),
         seg(
             a.program.clone(),
