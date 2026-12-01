@@ -2859,7 +2859,7 @@ fn age_of(now: i64, t: Option<i64>) -> String {
 }
 
 /// What a row in a removed worktree says instead of its state.
-const GONE: &str = "worktree gone";
+pub(crate) const GONE: &str = "worktree gone";
 
 /// What a gone session's head says: [`GONE`] when its name (`name_w` columns, with
 /// what comes before it) stays whole beside it and the `rest_w` columns after it,

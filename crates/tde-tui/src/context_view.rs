@@ -365,6 +365,17 @@ fn links(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
 }
 
 fn agent_row(a: &crate::context::AgentRow, now: i64, look: &Look, w: usize) -> Spans {
+    // A leftover in a removed worktree: no glyph, muted, the nav's words for it.
+    if a.gone {
+        return spread(
+            vec![
+                Span::raw("  "),
+                Span::styled(a.program.clone(), look.muted()),
+            ],
+            vec![Span::styled(crate::nav::GONE, look.muted())],
+            w,
+        );
+    }
     let st = a.state.unwrap_or(State::Quiet);
     let left = vec![
         Span::styled(look.icons.state(st).to_owned(), look.state(st)),
@@ -393,6 +404,10 @@ fn agents(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
     ));
     for a in s.agents() {
         out.push(agent_row(a, s.now(), look, w));
+        // What it is working on, by its title, above where it runs.
+        if let Some(t) = &a.title {
+            out.push(crate::view::fit(vec![Span::raw(format!("  {t}"))], w));
+        }
         out.push(vec![Span::styled(format!("  {}", a.place), look.muted())]);
     }
     out
@@ -440,6 +455,19 @@ fn empty(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
             .into_iter()
             .map(|l| vec![Span::raw(format!("  {l}"))]),
     );
+    // Its directory went with a removed worktree: a leftover to close, not a place
+    // to start work.
+    if p.gone {
+        out.extend(
+            wrap(
+                "Its worktree was removed: close this pane.",
+                w.saturating_sub(2),
+            )
+            .into_iter()
+            .map(|l| vec![Span::styled(format!("  {l}"), look.muted())]),
+        );
+        return out;
+    }
     out.push(Vec::new());
     for (k, what) in [
         (":link", "link it to a story or handoff"),

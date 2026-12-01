@@ -83,6 +83,11 @@ pub struct AgentRow {
     pub changed_at: Option<i64>,
     /// Where it runs: `host-b · api-refactor · pane 1`.
     pub place: String,
+    /// The title its program set on its pane: Claude Code's is the conversation's.
+    pub title: Option<String>,
+    /// Whether its pane's directory is gone (a removed worktree): a leftover with
+    /// no state, whatever it last reported.
+    pub gone: bool,
 }
 
 /// Where focus is, for the header and the empty state.
@@ -96,6 +101,8 @@ pub struct Place {
     pub cwd: Option<String>,
     /// Its session's name.
     pub session: Option<String>,
+    /// Whether its directory is gone (a removed worktree).
+    pub gone: bool,
 }
 
 impl Place {
@@ -282,11 +289,18 @@ fn agents_in(graph: &Graph, sessions: &[ItemId]) -> Vec<AgentRow> {
                     Detail::Agent { program, .. } => program.clone(),
                     _ => agent.name.clone(),
                 };
+                let gone = pane.cwd_gone();
+                let title = match &pane.detail {
+                    Detail::Pane { title, .. } => title.clone(),
+                    _ => None,
+                };
                 out.push(AgentRow {
                     program,
-                    state: agent.state,
+                    state: agent.state.filter(|_| !gone),
                     changed_at: agent.changed_at,
                     place: format!("{} · {} · pane {}", session.host, session.name, pane.name),
+                    title,
+                    gone,
                 });
             }
         }
@@ -417,6 +431,14 @@ impl Sidebar {
             command,
             cwd,
             session: session.map(|s| s.name.clone()),
+            gone: item.is_some_and(|i| match i.kind() {
+                // A session is gone when every pane it has is.
+                EntityKind::Session => {
+                    let panes = panes_of(&self.graph, &i.id);
+                    !panes.is_empty() && panes.iter().all(|p| p.cwd_gone())
+                }
+                _ => i.cwd_gone(),
+            }),
         };
         let anchors = id.map(|i| anchors(&self.graph, i)).unwrap_or_default();
         // A ticket id can come from the worktree's branch or directory: the

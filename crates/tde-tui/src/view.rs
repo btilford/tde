@@ -1534,6 +1534,30 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
     {
         head.push(Span::styled(format!(" · {prog}"), look.muted()));
     }
+    // The title its program set (the conversation's, for Claude Code), and what
+    // the row says of a removed worktree, in the same words.
+    if kind == PreviewKind::Agent
+        && let Some(t) = &e.title
+    {
+        head.push(Span::styled(format!(" · {t}"), look.muted()));
+    }
+    let panes = portal
+        .entries()
+        .panes
+        .get(&e.id)
+        .cloned()
+        .unwrap_or_default();
+    let gone = match kind {
+        PreviewKind::Agent => e.gone,
+        PreviewKind::Session => !panes.is_empty() && panes.iter().all(|p| p.gone),
+        _ => false,
+    };
+    if gone {
+        head.push(Span::styled(
+            format!(" · {}", crate::nav::GONE),
+            look.muted(),
+        ));
+    }
     p.lines.push(head);
     // A blocked agent, or a session carrying one, shows its card: an agent's under
     // its title, a session's after its directory and panes.
@@ -1554,12 +1578,6 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
             if !compact && let Some(path) = &e.path {
                 p.lines.push(vec![Span::styled(path.clone(), look.muted())]);
             }
-            let panes = portal
-                .entries()
-                .panes
-                .get(&e.id)
-                .cloned()
-                .unwrap_or_default();
             // A few panes, so the screen keeps most of the room.
             let room = if compact { 1 } else { (h / 3).max(1) };
             for (i, pane) in panes.iter().enumerate() {
@@ -1898,15 +1916,23 @@ pub(crate) fn card_lines(
 /// multiplexer's own id (`%3`) shows only when there is nothing else to name it by.
 fn pane_line(pane: &crate::entry::PaneInfo, look: &Look) -> Vec<Span<'static>> {
     let mut l = vec![Span::raw("  ")];
+    // A pane in a removed worktree is a leftover: no state glyph, muted, and the
+    // nav's words for it.
     l.push(match pane.state {
-        Some(st) => Span::styled(look.icons.state(st), look.state(st)),
-        None => Span::raw(" "),
+        Some(st) if !pane.gone => Span::styled(look.icons.state(st), look.state(st)),
+        _ => Span::raw(" "),
     });
     l.push(Span::raw(" "));
     if let Some((index, name)) = &pane.window {
-        l.push(Span::styled(format!("{index}:{name} "), look.accent()));
+        let tone = if pane.gone {
+            look.muted()
+        } else {
+            look.accent()
+        };
+        l.push(Span::styled(format!("{index}:{name} "), tone));
     }
     match pane.agent.as_ref().or(pane.command.as_ref()) {
+        Some(what) if pane.gone => l.push(Span::styled(what.clone(), look.muted())),
         Some(what) => l.push(Span::raw(what.clone())),
         None => {
             let tail = pane
@@ -1917,6 +1943,12 @@ fn pane_line(pane: &crate::entry::PaneInfo, look: &Look) -> Vec<Span<'static>> {
                 .unwrap_or_default();
             l.push(Span::styled(tail.to_owned(), look.muted()));
         }
+    }
+    if pane.gone {
+        l.push(Span::styled(
+            format!(" · {}", crate::nav::GONE),
+            look.muted(),
+        ));
     }
     // The state is the glyph: its word is on the row beside the preview.
     l

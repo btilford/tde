@@ -862,3 +862,91 @@ fn a_card_has_no_label_where_there_is_no_room_for_one() {
         }
     }
 }
+
+/// [`sidebar_on`] the refactor pane, with that pane changed by `f` first.
+fn sidebar_with_pane(f: impl Fn(&mut tde_core::Item)) -> Sidebar {
+    let mut items = Fake::mockup().snapshot().expect("snapshot");
+    items
+        .iter_mut()
+        .filter(|i| i.id == refactor_pane())
+        .for_each(f);
+    let g = Graph::build(items)
+        .expect("graph")
+        .view(ProfileFilter::only(Profile::Personal));
+    let work = FakeWork::new(&g);
+    let mut s = Sidebar::new(g, FAKE_NOW);
+    s.show(Some(&refactor_pane()), &work, &todos);
+    s
+}
+
+fn set_pane(i: &mut tde_core::Item, new_title: Option<&str>, new_cwd: Option<&str>) {
+    if let Detail::Pane { title, cwd, .. } = &mut i.detail {
+        if let Some(t) = new_title {
+            *title = Some(t.to_owned());
+        }
+        if let Some(c) = new_cwd {
+            *cwd = Some(c.to_owned());
+        }
+    }
+}
+
+#[test]
+fn an_agent_shows_its_pane_title_above_where_it_runs() {
+    let s =
+        sidebar_with_pane(|i| set_pane(i, Some("Fix the flag parser"), None)).with_tab(Tab::Agents);
+    assert_eq!(s.agents()[0].title.as_deref(), Some("Fix the flag parser"));
+    let text = draw(&s, 42, 20);
+    let title = at(&text, "  Fix the flag parser");
+    let place = at(&text, "host-b · ");
+    assert!(title < place, "{text}");
+}
+
+#[test]
+fn an_agent_in_a_removed_worktree_has_no_state_and_says_so() {
+    let gone = |i: &mut tde_core::Item| {
+        set_pane(i, None, Some("/path/to/src/api-refactor (deleted)"));
+    };
+    let s = sidebar_with_pane(gone).with_tab(Tab::Agents);
+    let a = &s.agents()[0];
+    assert!(a.gone && a.state.is_none(), "{a:?}");
+    let text = draw(&s, 42, 20);
+    let line = text
+        .lines()
+        .find(|l| l.contains("worktree gone"))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(!line.contains("blocked") && !line.contains('?'), "{line}");
+    // The ticket's summary counts it, with no state glyph.
+    let s = sidebar_with_pane(gone).with_tab(Tab::Ticket);
+    let text = draw(&s, 42, 24);
+    assert!(!text.contains("? 1"), "a gone agent is not blocked: {text}");
+}
+
+#[test]
+fn the_empty_state_of_a_pane_in_a_removed_worktree_says_to_close_it() {
+    let g = graph();
+    let mut items: Vec<tde_core::Item> = g.items().cloned().collect();
+    items
+        .iter_mut()
+        .filter(|i| i.id == refactor_pane())
+        .for_each(|i| set_pane(i, None, Some("/path/to/src/api-refactor (deleted)")));
+    let mut s = Sidebar::new(Graph::build(items).expect("graph"), FAKE_NOW);
+    s.show(Some(&refactor_pane()), &NoWork, &todos);
+    let out = draw(&s, 42, 16);
+    assert!(out.contains("Its worktree was removed"), "{out}");
+    assert!(!out.contains(":link"), "no way to start work here: {out}");
+}
+
+#[test]
+fn a_session_whose_every_pane_is_gone_is_gone_and_a_live_one_is_not() {
+    let g = Graph::build(Fake::sample().snapshot().expect("snapshot"))
+        .expect("graph")
+        .view(ProfileFilter::only(Profile::Personal));
+    let old = resolve_target(&g, "old-flags").expect("the sample's gone session");
+    let mut s = Sidebar::new(g.clone(), FAKE_NOW);
+    s.show(Some(&old), &NoWork, &todos);
+    assert!(s.place().gone);
+    assert!(draw(&s, 42, 16).contains("Its worktree was removed"));
+    let mut s = Sidebar::new(g, FAKE_NOW);
+    s.show(Some(&infra()), &NoWork, &todos);
+    assert!(!s.place().gone);
+}

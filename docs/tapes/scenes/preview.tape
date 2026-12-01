@@ -43,3 +43,10 @@ Shot portal-preview-hidden
 Type "reviews"
 Sleep 300ms
 Shot portal-preview-shared-path
+
+# An agent left in a removed worktree (story tde-preview-sidebar-gone-titles): its
+# header and its session's pane say `worktree gone`, with no state glyph.
+@scene preview-gone sizes=120 args=--mode agents
+Type "old"
+Sleep 300ms
+Shot portal-preview-gone

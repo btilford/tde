@@ -322,6 +322,12 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![context-empty at 42 columns](context-empty-42.png)
 
+## context-gone
+
+**42 columns**
+
+![context-gone at 42 columns](context-gone-42.png)
+
 ## dash
 
 **180 columns**
@@ -1213,6 +1219,12 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 **80 columns**
 
 ![portal-preview-shared-path at 80 columns](portal-preview-shared-path-80.png)
+
+## portal-preview-gone
+
+**120 columns**
+
+![portal-preview-gone at 120 columns](portal-preview-gone-120.png)
 
 ## status-line
 
