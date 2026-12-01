@@ -176,6 +176,21 @@ fn the_header_leaves_out_every_choice_of_a_dialog() {
         "one number is no list of choices"
     );
     assert!(!choice_row("2026. a year") && !choice_row("1.5 seconds") && !choice_row("v1. x"));
+    // A label that holds another numbered word, and a table whose columns do not
+    // count from 1 in turn, are no dialog's choices.
+    assert!(!choice_row("1 yes  2 no 3 x"));
+    assert!(!choice_row("1 alice      20 dev      3 ops"));
+    assert!(!choice_row("1 build    3 test"), "numbered in turn");
+    assert!(!choice_row("1 yes"), "one choice is no row of them");
+    assert!(choice_row(
+        "1 Yes  2 Yes, and do not ask again  3 No, tell it why"
+    )); // A box's edge, a hint after the choices, a cursor on a later one, and a
+    // number inside an earlier label are still a dialog's row.
+    assert!(choice_row("│ 1 Yes  2 No  │"));
+    assert!(choice_row("1 Yes  2 No  (esc to cancel)"));
+    assert!(choice_row("1 Yes  ❯ 2 No  3 Skip"));
+    assert!(choice_row("1 Retry 2 times  2 Skip"));
+    assert!(!choice_row("(esc)  1 Yes  2 No"), "choices open the row");
 }
 
 /// Only a blocked agent's header leaves numbered rows out: a shell's numbered list
@@ -682,4 +697,41 @@ fn a_blocked_summarys_end_repeats_nothing() {
             assert_eq!(marks, 1, "{room}: {a:?}");
         }
     }
+}
+
+/// What was said is plain text under a muted guide, as legible as the mirror; a
+/// placeholder stays muted.
+#[test]
+fn the_answer_is_plain_text_and_a_placeholder_muted() {
+    let t = head_lines(&said("Docs are synced.", None), IconSet::Unicode, None, 40);
+    assert_eq!(t[1].left[0].tone, Tone::Muted, "the guide");
+    assert_eq!(t[1].left[1].tone, Tone::Plain, "what was said");
+    let t = head_lines(
+        &head("api/zsh", Answer::Nothing),
+        IconSet::Unicode,
+        None,
+        40,
+    );
+    assert_eq!(t[1].left[1].tone, Tone::Muted);
+}
+
+/// A shell's last lines in the header are muted: the mirror under it shows them
+/// again, at full weight. An agent's are plain.
+#[test]
+fn a_shells_header_lines_are_muted() {
+    let screen = ["$ git status --short".to_owned()];
+    let mut shell = head("infra/zsh", Answer::Screen);
+    shell.kind = EntityKind::Pane;
+    shell.state = None;
+    let t = head_lines(&shell, IconSet::Unicode, Some(&screen), 40);
+    assert_eq!(t[1].left[1].tone, Tone::Muted);
+    // No state: the row starts at its kind's glyph.
+    assert!(!t[0].left[0].text.starts_with(' '), "{:?}", t[0].left);
+    let t = head_lines(
+        &head("web/claude", Answer::Screen),
+        IconSet::Unicode,
+        Some(&screen),
+        40,
+    );
+    assert_eq!(t[1].left[1].tone, Tone::Plain);
 }

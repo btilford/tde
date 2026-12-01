@@ -115,17 +115,27 @@ pub fn head_lines(head: &Head, g: IconSet, screen: Option<&[String]>, w: usize) 
     if !head.age.is_empty() {
         right.push(seg(head.age.clone(), Tone::Plain));
     }
+    // A row with no state starts at its kind's glyph, flush with the rest.
+    let glyph = head.state.map(|s| seg(format!("{} ", g.state(s)), tone));
     let mut out = vec![NavLine {
-        left: vec![
-            seg(format!("{} ", head.state.map_or(" ", |s| g.state(s))), tone),
-            seg(format!("{} ", g.kind(head.kind)), Tone::Muted),
-            seg(head.name.clone(), Tone::Header),
-        ],
+        left: glyph
+            .into_iter()
+            .chain([
+                seg(format!("{} ", g.kind(head.kind)), Tone::Muted),
+                seg(head.name.clone(), Tone::Header),
+            ])
+            .collect(),
         right,
         ..NavLine::default()
     }];
+    // The guide is muted; what an agent said is plain text, as legible as the
+    // mirror under it. A placeholder (`⋯`, nothing said yet) stays muted, and so
+    // does a shell's last lines: the mirror right under it shows them again.
+    let quiet = matches!(head.answer, Answer::Pending | Answer::Nothing)
+        || (head.kind != EntityKind::Agent && head.answer == Answer::Screen);
+    let said_tone = if quiet { Tone::Muted } else { Tone::Plain };
     let guide = |text: String| NavLine {
-        left: vec![seg(format!("│ {text}"), Tone::Muted)],
+        left: vec![seg("│ ".to_owned(), Tone::Muted), seg(text, said_tone)],
         ..NavLine::default()
     };
     let room = w.saturating_sub(2);
@@ -458,38 +468,44 @@ pub fn choice_row(line: &str) -> bool {
     listed || inline_choices(t)
 }
 
-/// Choices on one row, as a dialog lays them out: it starts with `1` and a label,
-/// and each later choice is a number of one or two digits and its label, set off
-/// from the one before by a gap of two or more spaces (`1 yes  2 always  3 no`). A
-/// line of prose has single spaces between its words, so `1 file changed,
-/// 2 insertions(+)` and `1 of 2 done` are not choices.
+/// Choices on one row, as a dialog lays them out: the row splits at its gaps (two
+/// or more spaces) into parts, and two or more of them in a row, from the first,
+/// are a number and one space and its label, numbered `1`, `2`, `3` … in turn
+/// (`1 yes  2 always  3 no`). A cursor glyph may stand before any of them
+/// (`❯ 2 No`), a box's edge after the row (`│`), and a hint after the last choice
+/// (`(esc to cancel)`). The last choice's label never holds the next number and a
+/// word (`1 yes  2 no 3 x` is no dialog's), though an earlier one may
+/// (`1 Retry 2 times  2 Skip`). A line of prose has single spaces between its
+/// words, so `1 file changed, 2 insertions(+)` and `1 of 2 done` are not choices,
+/// and a table's numbered columns (`1 alice    20 dev`) do not count from 1 in
+/// turn.
 fn inline_choices(t: &str) -> bool {
     // A label: what follows a number and one space, never a space or a digit.
     let label = |r: &str| r.starts_with(|c: char| !c.is_whitespace() && !c.is_ascii_digit());
-    let Some(first) = t.strip_prefix("1 ").filter(|r| label(r)) else {
-        return false;
-    };
-    let b = first.as_bytes();
-    let mut later = 0;
-    let mut i = 0;
-    while i + 1 < b.len() {
-        if b[i] == b' ' && b[i + 1] == b' ' {
-            let mut j = i;
-            while j < b.len() && b[j] == b' ' {
-                j += 1;
-            }
-            let digits = b[j..].iter().take_while(|c| c.is_ascii_digit()).count();
-            // Spaces and digits are ASCII, so `j + digits` is a char boundary.
-            if (1..=2).contains(&digits) && first[j + digits..].strip_prefix(' ').is_some_and(label)
-            {
-                later += 1;
-            }
-            i = j;
-        } else {
-            i += 1;
+    let parts: Vec<&str> = t
+        .trim_end()
+        .trim_end_matches('│')
+        .split("  ")
+        .map(|p| p.trim().trim_start_matches(['❯', '›', '>', '●']).trim())
+        .filter(|p| !p.is_empty())
+        .collect();
+    let mut n = 0;
+    for p in &parts {
+        match p.strip_prefix(&format!("{} ", n + 1)) {
+            Some(rest) if label(rest) => n += 1,
+            // A hint after the choices ends them; anything before them is no row.
+            _ => break,
         }
     }
-    later >= 1
+    if n < 2 {
+        return false;
+    }
+    // The last choice's label running on into the next number: `2 no 3 x`.
+    let last = parts[n - 1];
+    let next = format!(" {} ", n + 1);
+    !last
+        .match_indices(&next)
+        .any(|(i, m)| label(&last[i + m.len()..]))
 }
 
 /// Tells the float which pane to show, once the cursor has rested on a row for

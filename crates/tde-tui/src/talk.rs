@@ -207,11 +207,13 @@ pub fn clean(text: &str) -> String {
 /// The invented conversations of the sample (`--fake`), linked by their session
 /// ids: the done docs agent's last answer differs from its pane's, so the nav's
 /// pictures show which one it reads, and is long, its outcome at the end; the
-/// stalled pi agent's ends in a question. Each answer is whole, as its agent wrote
+/// stalled pi agent's ends in a question; the billing agent's conversation has said
+/// nothing yet, so its header says so. Each answer is whole, as its agent wrote
 /// it: `tde nav --fake` cuts it as a store's would be. `now` is the sample's clock.
 pub fn sample(now: i64) -> (BTreeMap<ItemId, Run>, Vec<Talk>) {
     const DOCS: &str = "ses_3c9d0e1fdocsQx2";
     const CLI: &str = "pi-7a41c2e9-cli";
+    const BILLING: &str = "ses_5e2b7a90billQx4";
     let docs = "**Docs are synced.** I started by listing every route the v2 router \
         registers and compared each one with the examples in the API guide. Three \
         endpoints had changed shape since the last sync: the invoice list now pages \
@@ -229,6 +231,12 @@ pub fn sample(now: i64) -> (BTreeMap<ItemId, Run>, Vec<Talk>) {
     for (agent, program, session, cwd) in [
         ("agent:host-a:%3", "opencode", DOCS, "/path/to/src/api"),
         ("agent:host-a:%12", "pi", CLI, "/path/to/src/cli"),
+        (
+            "agent:host-a:%7",
+            "claude",
+            BILLING,
+            "/path/to/work/billing",
+        ),
     ] {
         runs.insert(
             ItemId::new(agent),
@@ -251,6 +259,10 @@ pub fn sample(now: i64) -> (BTreeMap<ItemId, Run>, Vec<Talk>) {
     let talks = vec![
         talk("opencode", DOCS, "/path/to/src/api", 9 * 60, docs),
         talk("pi", CLI, "/path/to/src/cli", 25 * 60, cli),
+        Talk {
+            said: None,
+            ..talk("claude", BILLING, "/path/to/work/billing", 60, "")
+        },
     ];
     (runs, talks)
 }

@@ -569,12 +569,38 @@ mod tests {
         write_whole(&path, &order_json(std::process::id(), None)).expect("write");
         assert_eq!(o.next(), Order::Clear);
         assert_eq!(o.next(), Order::Keep);
-        // A nav that no longer runs: the largest pid is never a live process.
-        write_whole(&path, &order_json(u32::MAX, None)).expect("write");
+        // A nav that no longer runs: a child that has exited and been reaped.
+        write_whole(&path, &order_json(gone_pid(), None)).expect("write");
         assert_eq!(o.next(), Order::Gone);
         assert!(!path.exists(), "the follower removes a dead nav's order");
         assert_eq!(o.next(), Order::Gone);
         let left: Vec<_> = std::fs::read_dir(&dir).expect("dir").collect();
         assert!(left.is_empty(), "no temp file left: {left:?}");
+    }
+
+    /// The pid of a child that has exited and been reaped: `kill(pid, 0)` answers
+    /// `ESRCH` for it, the case `alive` is for. A pid the kernel reuses within the
+    /// test is the only way it could run again.
+    fn gone_pid() -> u32 {
+        let mut child = std::process::Command::new(std::env::current_exe().expect("exe"))
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn");
+        let pid = child.id();
+        child.wait().expect("wait");
+        pid
+    }
+
+    /// `alive` asks the kernel: this process runs, a reaped child does not, and a
+    /// pid past `i32` is no process at all.
+    #[test]
+    fn alive_tells_a_running_process_from_a_gone_one() {
+        assert!(alive(std::process::id()));
+        #[cfg(unix)]
+        {
+            assert!(!alive(gone_pid()), "a reaped child answers ESRCH");
+            assert!(!alive(u32::MAX), "past i32: no process");
+        }
     }
 }

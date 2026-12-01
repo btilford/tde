@@ -922,11 +922,19 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![nav-float-open at 120 columns](nav-float-open-120.png)
 
+**80 columns**
+
+![nav-float-open at 80 columns](nav-float-open-80.png)
+
 ## nav-float-blocked
 
 **120 columns**
 
 ![nav-float-blocked at 120 columns](nav-float-blocked-120.png)
+
+**80 columns**
+
+![nav-float-blocked at 80 columns](nav-float-blocked-80.png)
 
 ## nav-float-following
 
@@ -934,11 +942,19 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![nav-float-following at 120 columns](nav-float-following-120.png)
 
+**80 columns**
+
+![nav-float-following at 80 columns](nav-float-following-80.png)
+
 ## nav-float-question
 
 **120 columns**
 
 ![nav-float-question at 120 columns](nav-float-question-120.png)
+
+**80 columns**
+
+![nav-float-question at 80 columns](nav-float-question-80.png)
 
 ## nav-phone-preview
 
@@ -957,6 +973,30 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 **50 columns**
 
 ![nav-phone-question at 50 columns](nav-phone-question-50.png)
+
+## nav-float-session
+
+**120 columns**
+
+![nav-float-session at 120 columns](nav-float-session-120.png)
+
+## nav-float-pane
+
+**120 columns**
+
+![nav-float-pane at 120 columns](nav-float-pane-120.png)
+
+## nav-float-nothing-said
+
+**120 columns**
+
+![nav-float-nothing-said at 120 columns](nav-float-nothing-said-120.png)
+
+## nav-float-16-colors
+
+**120 columns**
+
+![nav-float-16-colors at 120 columns](nav-float-16-colors-120.png)
 
 ## portal-all
 

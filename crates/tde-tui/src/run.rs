@@ -908,6 +908,12 @@ pub struct NavDriver {
     origin: Option<Box<dyn FnMut() -> Result<(), String>>>,
     /// The nav's own pane: focus anywhere else closes the float.
     own_pane: Option<ItemId>,
+    /// When the float last opened: a focus read asked before then says where focus
+    /// was before the user pressed the key, and closes nothing.
+    peek_opened: Option<Instant>,
+    /// When the focus read in flight was asked. Unlike `focused`, which a jump
+    /// clears to force the next read, it always names the read that will answer.
+    focus_asked: Option<Instant>,
     /// The agent last told to the source ([`crate::nav::NavSource::set_cursor`]).
     told: Option<ItemId>,
     /// The clock the cursor settles by ([`crate::peek::SETTLE`]); tests set their
@@ -973,6 +979,8 @@ impl NavDriver {
             peek_gone: false,
             origin: None,
             own_pane: None,
+            peek_opened: None,
+            focus_asked: None,
             told: None,
             clock: std::sync::Arc::new(Instant::now),
             screens: Screens::new(screens),
@@ -1043,6 +1051,7 @@ impl NavDriver {
         }
         self.debounce.reset();
         self.nav.set_peek_open(true);
+        self.peek_opened = Some(Instant::now());
         Ok(())
     }
 
@@ -1102,7 +1111,12 @@ impl NavDriver {
         if let Some(Ok(Some(f))) = self.focus.poll() {
             // Focus moved off the nav (another pane or window of its session): the
             // float closes, as on a focus report, for a tmux with focus-events off.
-            if self.own_pane.as_ref().is_some_and(|own| own != &f) {
+            // Only a read asked once the float was open: one asked before says where
+            // focus was then, and would close a float the user just opened.
+            let fresh = self
+                .focus_asked
+                .is_some_and(|asked| self.peek_opened.is_none_or(|open| asked >= open));
+            if fresh && self.own_pane.as_ref().is_some_and(|own| own != &f) {
                 self.focus_lost();
             }
             self.nav.set_focus(Some(f));
@@ -1112,6 +1126,7 @@ impl NavDriver {
         }
         if self.focused.is_none_or(|t| t.elapsed() >= NAV_FOCUS) && self.focus.start() {
             self.focused = Some(Instant::now());
+            self.focus_asked = self.focused;
         }
         let slow = self.snap.stalled().then(|| {
             if self.nav.loading() {
@@ -1584,6 +1599,9 @@ pub fn run_follow(
                     spot: spot.as_ref(),
                     screen: screen.as_deref(),
                     note: note.as_deref(),
+                    // The follower is told the row, not where it sits.
+                    place: None,
+                    footer: None,
                 };
                 crate::nav_view::render_peek(view, look, f.area(), f.buffer_mut());
             })?;
@@ -3178,6 +3196,68 @@ mod tests {
         .with_own_pane(Some(ItemId::new("pane:host-a:%99")));
         let mut mux = RecordingMux::sample();
         press(&mut d, "p", &mut mux);
+        let t = Instant::now();
+        while d.nav().peek_open() {
+            d.pump();
+            assert!(t.elapsed() < Duration::from_secs(5), "never closed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(host.calls(), ["open", "close"]);
+    }
+
+    /// A focus read asked before `p` answers after it: it says where focus was
+    /// before the float opened, and leaves the float open. A read asked after closes
+    /// it, as before.
+    #[test]
+    fn a_focus_read_from_before_the_float_opened_closes_nothing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // Its first read waits until the test lets it go: it is asked before `p`
+        // and answers after.
+        struct Elsewhere(std::sync::Arc<AtomicBool>);
+        impl crate::nav::NavSource for Elsewhere {
+            fn snapshot(&self) -> Result<crate::nav::NavData, String> {
+                Sample.snapshot()
+            }
+            fn focus(&self) -> Result<Option<ItemId>, String> {
+                while !self.0.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(Some(ItemId::new("pane:host-a:%10")))
+            }
+            fn now(&self) -> i64 {
+                tde_adapters::fake::FAKE_NOW
+            }
+        }
+        let go = std::sync::Arc::new(AtomicBool::new(false));
+        let host = Host::default();
+        let mut d = NavDriver::new(
+            crate::nav::Nav::new(tde_core::Lenses::default(), "host-project", 0),
+            std::sync::Arc::new(Elsewhere(go.clone())),
+            crate::preview::PreviewState::default,
+            true,
+        )
+        .with_peek(crate::peek::PeekMode::Host(Box::new(host.clone())))
+        .with_own_pane(Some(ItemId::new("pane:host-a:%99")));
+        let mut mux = RecordingMux::sample();
+        // A focus read is asked with the float closed.
+        d.pump();
+        press(&mut d, "p", &mut mux);
+        assert!(d.nav().peek_open());
+        // It answers now: the pump that takes it in leaves the float open.
+        go.store(true, Ordering::SeqCst);
+        let t = Instant::now();
+        while d.nav().focus().is_none() {
+            d.pump();
+            assert!(t.elapsed() < Duration::from_secs(5), "never answered");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            d.nav().peek_open(),
+            "a read from before p closed the float: {:?}",
+            host.calls()
+        );
+        assert_eq!(host.calls(), ["open"]);
+        // A read asked with the float open closes it.
         let t = Instant::now();
         while d.nav().peek_open() {
             d.pump();

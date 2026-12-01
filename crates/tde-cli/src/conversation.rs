@@ -808,7 +808,8 @@ mod tests {
         );
         let (_, talks) = tde_tui::talk::sample(0);
         let stored: Vec<_> = talks.into_iter().map(as_stored).collect();
-        for t in &stored {
+        // Every answer the sample has is long; one conversation has said nothing.
+        for t in stored.iter().filter(|t| t.said.is_some()) {
             assert!(
                 t.said_tail.is_some(),
                 "the sample's answers are long: {t:?}"

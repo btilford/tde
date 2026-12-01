@@ -102,6 +102,18 @@ pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
             "↑ history".into(),
         ],
         (None, Some(_)) => vec!["esc close".into()],
+        // The phone's float over the rows: back to them, that it follows j/k (the
+        // rows are hidden, so nothing else says so), then what the cursor's row
+        // can do. A key bound to nothing gives no hint.
+        (None, None) if nav.peek_open() && nav.phone() && nav.peek_view().is_some() => [
+            Some("esc back".to_owned()),
+            Some("j/k next".to_owned()),
+            keys.hint(NavAction::Jump).map(|j| format!("{j} jump")),
+            keys.hint(NavAction::Go).map(|g| format!("{g} go")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         // The float open beside the nav: how to close it and go, kept while the
         // cursor moves and the status line above it says other things.
         // `esc` closes it too, so it shares the label; `? keys` last, where it fits.
@@ -587,7 +599,7 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
 
 /// What the float draws: the row it shows, the pane's screen as read, and a note
 /// when there is something to say instead (the read failed, nothing to show).
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct PeekView<'a> {
     /// The row: its pane and header.
     pub spot: Option<&'a crate::peek::Spot>,
@@ -595,6 +607,11 @@ pub struct PeekView<'a> {
     pub screen: Option<&'a [crate::renderer::Styled]>,
     /// A note under the header instead of the screen.
     pub note: Option<&'a str>,
+    /// Which row of how many the float shows, `3/12`, in its title.
+    pub place: Option<(usize, usize)>,
+    /// The phone's mode line, drawn inside the frame at its foot: the float then
+    /// wears the phone nav's frame (`╭─ tde ─── preview 3/12 ─╮`).
+    pub footer: Option<NavLine>,
 }
 
 /// Draw the preview float into `area`: a frame, the header
@@ -612,11 +629,26 @@ pub fn render_peek(view: PeekView<'_>, look: &Look, area: Rect, buf: &mut Buffer
     for y in 0..h {
         buf.set_line(area.x, row(y), &clear, area.width);
     }
-    let left = "╭─ tde · preview ";
+    let place = view
+        .place
+        .map(|(at, of)| format!(" {at}/{of}"))
+        .unwrap_or_default();
+    // The phone nav's frame on the phone, the desk's beside the nav.
+    let title = |place: &str| {
+        if view.footer.is_some() {
+            ("╭─ tde ".to_owned(), format!(" preview{place} ─╮"))
+        } else {
+            (format!("╭─ tde · preview{place} "), "╮".to_owned())
+        }
+    };
+    // Too narrow for the place: the title without it, so the corner stays.
+    let (left, right) = Some(title(&place))
+        .filter(|(l, r)| l.width() + r.width() <= w)
+        .unwrap_or_else(|| title(""));
     let top = Line::from(vec![
-        Span::raw(left),
-        Span::raw("─".repeat(w.saturating_sub(left.width() + 1))),
-        Span::raw("╮"),
+        Span::raw(left.clone()),
+        Span::raw("─".repeat(w.saturating_sub(left.width() + right.width()))),
+        Span::styled(right, look.muted()),
     ]);
     buf.set_line(area.x, area.y, &top, area.width);
     let bottom = format!("╰{}╯", "─".repeat(w.saturating_sub(2)));
@@ -630,16 +662,24 @@ pub fn render_peek(view: PeekView<'_>, look: &Look, area: Rect, buf: &mut Buffer
         out.push(Span::raw(" │"));
         buf.set_line(area.x, row(y), &Line::from(out), area.width);
     };
-    let inner = h - 2;
+    let mut inner = h - 2;
     let mut y = 1;
     for y in 1..=inner {
         put(y, Vec::new(), buf);
+    }
+    // The phone's mode line at the foot, inside the frame, as on the phone nav.
+    if let Some(f) = &view.footer {
+        put(inner, spans(f, look, bw), buf);
+        inner -= 1;
     }
     let Some(spot) = view.spot else {
         let say = view
             .note
             .unwrap_or("move to an agent or a pane to see it here");
-        put(y, vec![Span::styled(say.to_owned(), look.muted())], buf);
+        // A float only tall enough for its footer keeps the footer.
+        if y <= inner {
+            put(y, vec![Span::styled(say.to_owned(), look.muted())], buf);
+        }
         return;
     };
     let text = view.screen.map(crate::peek::plain);
@@ -699,31 +739,14 @@ pub fn render_nav_peek(
         }
         return at;
     }
-    // Over the rows: the keys still move the cursor, and the float follows it.
-    let body = Rect {
-        height: area.height.saturating_sub(1),
-        ..area
-    };
-    if let Some(view) = nav.peek_view() {
-        render_peek(view, look, body, buf);
+    // Over the rows: the keys still move the cursor, and the float follows it. It
+    // wears the phone nav's frame, its mode line inside at the foot.
+    let footer = mode_line(nav, usize::from(area.width).saturating_sub(4));
+    if let Some(mut view) = nav.peek_view() {
+        view.footer = Some(footer);
+        render_peek(view, look, area, buf);
     }
-    let k = |a: NavAction| nav.keys().hint(a).unwrap_or_default();
-    let hint = format!(
-        " esc back · {} jump · {} go · j/k next",
-        k(NavAction::Jump),
-        k(NavAction::Go)
-    );
-    let y = area.y + area.height.saturating_sub(1);
-    buf.set_line(
-        area.x,
-        y,
-        &Line::from(crate::view::fit(
-            vec![Span::styled(hint, look.muted())],
-            usize::from(area.width),
-        )),
-        area.width,
-    );
     // No row is drawn, so no row takes a tap.
-    nav.set_frame(Vec::new(), usize::from(body.height));
+    nav.set_frame(Vec::new(), usize::from(area.height));
     None
 }

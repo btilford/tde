@@ -1655,7 +1655,36 @@ impl Nav {
             spot: self.peek.shown.as_ref(),
             screen: self.peek.screen.as_deref(),
             note: self.peek.note.as_deref(),
+            // On the phone only, where the rows it counts are hidden.
+            place: self.phone.then(|| self.cursor_place()).flatten(),
+            footer: None,
         })
+    }
+
+    /// Where the cursor is among the rows the float can show (an agent, a pane, a
+    /// session, a block standing for its one agent): `(3, 12)` for the third of
+    /// twelve. Host and project headers are not counted. `None` off such a row.
+    pub fn cursor_place(&self) -> Option<(usize, usize)> {
+        let keys: Vec<LineKey> = self
+            .keys_in_order()
+            .into_iter()
+            .filter(|k| self.previewable(k))
+            .collect();
+        let at = keys.iter().position(|k| Some(k) == self.cursor.as_ref())?;
+        Some((at + 1, keys.len()))
+    }
+
+    /// Whether the float has something to show for `k`, as [`Self::peek_spot`]
+    /// would find it there.
+    fn previewable(&self, k: &LineKey) -> bool {
+        match k {
+            LineKey::Agent(..) | LineKey::Pane(..) => true,
+            LineKey::Block(b) => self.block(b).is_some_and(|b| {
+                b.session
+                    || ((self.dense || !self.open(b) || b.agents.len() == 1) && b.lead().is_some())
+            }),
+            LineKey::Group(_) => false,
+        }
     }
 
     /// The fold id of a root group: its header under this lens, so each lens keeps
