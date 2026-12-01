@@ -3453,19 +3453,41 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
     } else if nav.cursor() == Some(&key) && !b.cached() && st == Some(State::Stalled) {
         // Nothing to answer: what to act on, in one line (the portal's stalled
         // card). The row above says the glyph, the program, `stalled` and the age;
-        // what it last said is in the preview float.
+        // what it last said is in the preview float. When that ends in a question
+        // the card says so, never the question itself: answer text stays out of
+        // the rows.
         let jump = nav.keys().hint(NavAction::Jump).unwrap_or_default();
         let peek = nav.keys().hint(NavAction::Peek).unwrap_or_default();
         let room = w.saturating_sub(4);
+        let asked = matches!(
+            nav.said(&a.id),
+            Some(crate::talk::Said::Text(t)) if crate::peek::asks(t)
+        );
+        // Asked: a reply answers it, and the float is the only place its question
+        // shows, so `peek` outlasts the long word.
+        let reply = nav.keys().hint(NavAction::Reply).unwrap_or_default();
+        let (long, short, act) = if asked {
+            ("asked a question", "asked", format!(" · {reply} reply"))
+        } else {
+            ("quiet", "quiet", String::new())
+        };
         let mut tries = Vec::new();
         if !nav.peek_open() {
-            tries.push(format!("quiet · {jump} jump · {peek} peek"));
+            for word in [long, short] {
+                tries.push(format!("{word}{act} · {jump} jump · {peek} peek"));
+            }
+            for word in [long, short] {
+                tries.push(format!("{word} · {jump} jump · {peek} peek"));
+            }
         }
-        tries.push(format!("quiet · {jump} jump"));
+        for word in [long, short] {
+            tries.push(format!("{word}{act} · {jump} jump"));
+        }
+        tries.push(format!("{short} · {jump} jump"));
         let text = tries
             .into_iter()
             .find(|t| t.width() <= room)
-            .unwrap_or_else(|| format!("quiet · {jump}"));
+            .unwrap_or_else(|| format!("{short} · {jump}"));
         out.push(sub(text, Tone::Muted));
     }
     if nav.phone()

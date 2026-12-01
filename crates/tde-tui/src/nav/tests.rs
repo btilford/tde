@@ -437,6 +437,46 @@ fn a_stalled_agent_gives_the_float_what_it_last_said_and_its_row_what_to_do() {
     assert!(text.contains("quiet · ⏎ jump"), "{text}");
 }
 
+/// A stalled agent whose last answer ends in a question: its card says it asked,
+/// never the question itself, which is the float's.
+#[test]
+fn a_stalled_agent_that_asked_says_so_on_its_card() {
+    let mut n = nav();
+    let mut d = data();
+    let stalled = id(FAKE_STALLED_AGENT);
+    d.runs.insert(
+        stalled.clone(),
+        crate::talk::Run {
+            program: "pi".to_owned(),
+            session: Some("pi-1".to_owned()),
+            ..crate::talk::Run::default()
+        },
+    );
+    d.talks.push(crate::talk::Talk {
+        program: "pi".to_owned(),
+        session: "pi-1".to_owned(),
+        said: Some("The layout tests pass. Shall I run the slow ones too?".to_owned()),
+        ..crate::talk::Talk::default()
+    });
+    n.set_data(d);
+    on_agent(&mut n, "session:host-a:tmux/cli", &stalled.to_string());
+    // Wide: it asked, and what answers it: reply, jump, and peek to read it.
+    let text = screen(&mut n, 60, 60);
+    assert!(!text.contains("slow ones"), "{text}");
+    assert!(
+        text.contains("asked a question · r reply · ⏎ jump · p peek"),
+        "{text}"
+    );
+    assert!(!text.contains("quiet ·"), "{text}");
+    // Narrow: the short word goes first, and peek, the only way to read the
+    // question, outlasts reply.
+    for w in [36, 42] {
+        let text = screen(&mut n, w, 60);
+        assert!(text.contains("p peek"), "{w}: {text}");
+        assert!(text.contains("asked"), "{w}: {text}");
+    }
+}
+
 /// A blocked agent's header is the question it waits on, from its card, even when
 /// its conversation is linked: what it said before it asked is not what to answer.
 /// It reads nothing: the card's question is already in the snapshot.
@@ -509,7 +549,11 @@ fn a_blocked_agent_with_a_bare_message_falls_back_to_its_pane() {
                 .iter()
                 .map(|l| l.left.iter().map(|s| s.text.as_str()).collect())
                 .collect();
-        assert_eq!(t.len(), 3, "name, one line, rule: {t:?}");
+        assert_eq!(
+            t.len(),
+            crate::peek::ANSWER_LINES + 2,
+            "name, answer, rule: {t:?}"
+        );
         assert_eq!(t[1], "│ Run the migration on staging first", "{bare}");
     }
 }

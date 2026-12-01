@@ -128,7 +128,7 @@ Sleep 900ms
 Shot nav-float-open
 # A blocked agent answers from its card with the float open, through the same
 # fresh read before anything is typed: ]a walks to it, and the float follows. Its
-# header is one line, the question it waits on.
+# header is the question it waits on: two lines at most, its end kept.
 Type "/"
 Backspace 4
 Enter
@@ -162,3 +162,18 @@ Sleep 300ms
 Type "p"
 Sleep 900ms
 Shot nav-phone-preview
+
+# The stalled agent's question at 50 columns (story tde-nav-answer-tail-polish):
+# its card says it asked, and the preview shows the answer's first line, then the
+# question with its start and its end.
+@scene nav-phone-question sizes=50 cmd=nav args=--full
+Type "/"
+Type "cli"
+Enter
+Sleep 300ms
+Type "j"
+Sleep 300ms
+Shot nav-phone-asked-card
+Type "p"
+Sleep 900ms
+Shot nav-phone-question
