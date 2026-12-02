@@ -2537,7 +2537,7 @@ fn the_nav_line_completes_lenses_and_refuses_other_verbs() {
     n.key(Key::Enter);
     assert!(
         n.status()
-            .is_some_and(|s| s.starts_with(":send is not a nav command (:lens, :keys, :q)")),
+            .is_some_and(|s| s.starts_with(":send is not a nav command (:lens, :keys, :prune, :q)")),
         "{:?}",
         n.status()
     );
@@ -2886,4 +2886,257 @@ fn a_gone_heads_name_stays_whole_and_its_rows_agree() {
     ));
     assert!(dense.contains("worktree gone"), "{dense}");
     assert!(!dense.contains("claude"), "{dense}");
+}
+
+fn typed(n: &mut Nav, line: &str) -> NavOutcome {
+    n.key(Key::Char(':'));
+    for k in line.chars() {
+        n.key(Key::Char(k));
+    }
+    n.key(Key::Enter)
+}
+
+fn closing(out: &NavOutcome) -> Vec<(String, bool)> {
+    match out {
+        NavOutcome::Run(NavRequest::Close(c)) => c
+            .iter()
+            .map(|c| (c.target.id.as_str().to_owned(), c.session))
+            .collect(),
+        other => panic!("not a close: {other:?}"),
+    }
+}
+
+/// `x` on an agent closes its pane after `y`; any other key keeps it. `X` asks
+/// nothing. The cli session runs two agents, each in its own pane.
+#[test]
+fn x_closes_the_agents_pane_after_asking_and_capital_x_does_not_ask() {
+    let mut n = nav();
+    let cli = n.block(&id(STALLED_BLOCK)).expect("cli").clone();
+    let agent = cli
+        .agents
+        .iter()
+        .find(|a| a.pane.is_some())
+        .expect("an agent with a pane")
+        .clone();
+    let pane = agent.pane.clone().expect("pane");
+    assert!(cli.all_panes.len() > 1, "{:?}", cli.all_panes);
+    on_agent(&mut n, STALLED_BLOCK, agent.id.as_str());
+    assert_eq!(n.key(Key::Char('x')), NavOutcome::Continue);
+    assert_eq!(
+        n.confirm(),
+        Some(format!("close {} in cli?", agent.program).as_str())
+    );
+    assert_eq!(n.key(Key::Char('n')), NavOutcome::Continue);
+    assert_eq!(n.confirm(), None);
+    assert_eq!(n.status(), Some("nothing closed"));
+    n.key(Key::Char('x'));
+    let out = n.key(Key::Char('y'));
+    assert_eq!(closing(&out), [(pane.as_str().to_owned(), false)]);
+    on_agent(&mut n, STALLED_BLOCK, agent.id.as_str());
+    let out = n.key(Key::Char('X'));
+    assert_eq!(closing(&out), [(pane.as_str().to_owned(), false)]);
+    // A click while it waits keeps it, and does nothing else.
+    on_agent(&mut n, STALLED_BLOCK, agent.id.as_str());
+    n.key(Key::Char('x'));
+    assert_eq!(n.click(0, 0, true), NavOutcome::Continue);
+    assert_eq!(n.confirm(), None);
+}
+
+/// An agent alone in its session's only pane: closing the pane closes the
+/// session, so `x` says it closes the session.
+#[test]
+fn x_on_an_agent_alone_in_its_session_closes_the_session() {
+    let mut n = nav();
+    on_agent(&mut n, WEB, WEB_AGENT);
+    n.key(Key::Char('x'));
+    assert_eq!(n.confirm(), Some("close session web?"));
+    let out = n.key(Key::Char('y'));
+    assert_eq!(closing(&out), [(WEB.to_owned(), true)]);
+}
+
+/// A row on another host, or on a host that is down, closes nothing: it says so
+/// before asking.
+#[test]
+fn x_on_another_hosts_row_refuses_before_asking() {
+    let mut n = nav();
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    assert_eq!(n.key(Key::Char('x')), NavOutcome::Continue);
+    assert_eq!(n.confirm(), None);
+    assert!(
+        n.status().is_some_and(|s| s.contains("x closes only here")),
+        "{:?}",
+        n.status()
+    );
+}
+
+/// Only `:prune` takes `!`, and exactly one.
+#[test]
+fn only_prune_takes_a_bang() {
+    let mut n = nav();
+    assert_eq!(typed(&mut n, "lens!"), NavOutcome::Continue);
+    assert!(
+        n.status()
+            .is_some_and(|s| s.contains("only :prune takes !")),
+        "{:?}",
+        n.status()
+    );
+    assert_eq!(typed(&mut n, "prune!!"), NavOutcome::Continue);
+    assert_eq!(n.confirm(), None, "not a close");
+}
+
+/// On a session's head, `x` closes the session; one that holds tde's own panes
+/// asks even with `X`, and says so.
+#[test]
+fn x_on_a_session_head_closes_the_session() {
+    let mut n = nav();
+    n.cursor = Some(LineKey::Block(id(WEB)));
+    n.key(Key::Char('x'));
+    assert_eq!(n.confirm(), Some("close session web?"));
+    let out = n.key(Key::Char('y'));
+    assert_eq!(closing(&out), [(WEB.to_owned(), true)]);
+}
+
+/// `:prune` closes every leftover of a removed worktree: the sample's old-flags
+/// session goes whole. `:prune!` asks nothing.
+#[test]
+fn prune_closes_every_gone_leftover_and_the_bang_skips_asking() {
+    let mut n = nav();
+    assert_eq!(typed(&mut n, "prune"), NavOutcome::Continue);
+    assert_eq!(n.confirm(), Some("close session old-flags?"));
+    let out = n.key(Key::Char('y'));
+    assert_eq!(closing(&out), [(OLD.to_owned(), true)]);
+    let out = typed(&mut n, "prune!");
+    assert_eq!(closing(&out), [(OLD.to_owned(), true)]);
+}
+
+/// With nothing gone, `:prune` says so and closes nothing.
+#[test]
+fn prune_with_nothing_gone_closes_nothing() {
+    let mut d = data();
+    let items: Vec<tde_core::Item> = Fake::nav()
+        .snapshot()
+        .expect("snapshot")
+        .into_iter()
+        .filter(|i| !i.id.as_str().contains("old-flags") && !i.id.as_str().contains("%4"))
+        .collect();
+    d.graph = Graph::build(items)
+        .expect("valid model")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    let mut n = nav();
+    n.set_data(d);
+    assert_eq!(typed(&mut n, "prune"), NavOutcome::Continue);
+    assert_eq!(n.status(), Some("nothing to prune: no worktree gone"));
+}
+
+/// A session that holds tde's own panes (this nav, a layout's sidebar) closes them
+/// too: `X` asks anyway, and says so.
+#[test]
+fn closing_a_session_with_tdes_panes_always_asks() {
+    let mut d = data();
+    let mut items: Vec<tde_core::Item> = Fake::nav().snapshot().expect("snapshot");
+    let web_pane = items
+        .iter()
+        .find(|p| {
+            p.kind() == tde_core::EntityKind::Pane
+                && (p.parents.contains(&id(WEB))
+                    || items
+                        .iter()
+                        .any(|w| p.parents.contains(&w.id) && w.parents.contains(&id(WEB))))
+        })
+        .map(|p| p.id.clone())
+        .expect("a pane in web");
+    for i in items.iter_mut().filter(|i| i.id == web_pane) {
+        if let tde_core::Detail::Pane { chrome, .. } = &mut i.detail {
+            *chrome = Some("nav".to_owned());
+        }
+    }
+    d.graph = Graph::build(items)
+        .expect("valid model")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    let mut n = nav();
+    n.set_data(d);
+    n.cursor = Some(LineKey::Block(id(WEB)));
+    assert_eq!(n.key(Key::Char('X')), NavOutcome::Continue);
+    assert_eq!(n.confirm(), Some("close session web + tde's panes?"));
+}
+
+/// As a live nav sees its own session: the agent's pane, and the nav's own pane
+/// beside it, kept as tde's own. Closing the agent closes its pane alone (tmux
+/// keeps the session for the nav); the session's head always asks, `X` too, and
+/// says tde's panes go with it.
+#[test]
+fn beside_the_navs_own_pane_x_closes_the_pane_and_the_session_always_asks() {
+    let mut d = data();
+    let mut items: Vec<tde_core::Item> = Fake::nav().snapshot().expect("snapshot");
+    let agent_pane = items
+        .iter()
+        .find(|p| p.id.as_str() == "pane:host-a:%10")
+        .cloned()
+        .expect("web's agent pane");
+    let mut own = agent_pane.clone();
+    own.id = ItemId::new("pane:host-a:%99");
+    own.name = "%99".to_owned();
+    own.links.clear();
+    if let tde_core::Detail::Pane {
+        chrome, command, ..
+    } = &mut own.detail
+    {
+        *chrome = Some("nav".to_owned());
+        *command = Some("tde".to_owned());
+    }
+    items.push(own);
+    // tmux gives each session its own id, as a live snapshot has it.
+    for i in items.iter_mut().filter(|i| i.id == id(WEB)) {
+        if let tde_core::Detail::Session { key, .. } = &mut i.detail {
+            *key = Some("$1".to_owned());
+        }
+    }
+    d.graph = Graph::build(items)
+        .expect("valid model")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    let mut n = nav();
+    n.set_data(d);
+    on_agent(&mut n, WEB, WEB_AGENT);
+    let out = n.key(Key::Char('X'));
+    assert_eq!(closing(&out), [(agent_pane.id.as_str().to_owned(), false)]);
+    n.cursor = Some(LineKey::Block(id(WEB)));
+    assert_eq!(n.key(Key::Char('X')), NavOutcome::Continue);
+    assert_eq!(n.confirm(), Some("close session web + tde's panes?"));
+    // `y` closes it by the id tmux gave it when asked.
+    let out = n.key(Key::Char('y'));
+    assert_eq!(closing(&out), [("session:host-a:tmux/$1".to_owned(), true)]);
+}
+
+/// A session with some panes in a removed worktree and some not: `:prune` closes
+/// the gone panes and leaves the session.
+#[test]
+fn prune_closes_only_the_gone_panes_of_a_session_that_still_has_live_ones() {
+    let mut n = nav();
+    let cli = n.block(&id(STALLED_BLOCK)).expect("cli").clone();
+    let gone = cli
+        .agents
+        .iter()
+        .find_map(|a| a.pane.clone())
+        .expect("an agent pane");
+    let mut d = data();
+    let mut items: Vec<tde_core::Item> = Fake::nav().snapshot().expect("snapshot");
+    for i in items.iter_mut().filter(|i| i.id == gone) {
+        if let tde_core::Detail::Pane { cwd, .. } = &mut i.detail {
+            *cwd = Some("/path/to/src/cli (deleted)".to_owned());
+        }
+    }
+    d.graph = Graph::build(items)
+        .expect("valid model")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    n.set_data(d);
+    let out = typed(&mut n, "prune!");
+    let closed = closing(&out);
+    assert!(
+        closed.contains(&(gone.as_str().to_owned(), false)),
+        "{closed:?}"
+    );
+    assert!(
+        !closed.iter().any(|(i, _)| i == STALLED_BLOCK),
+        "the session stays: {closed:?}"
+    );
 }

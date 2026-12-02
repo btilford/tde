@@ -285,9 +285,17 @@ impl NavSource for LiveSource {
         let found =
             local_with(&self.config, &mut |w| problems.push(w)).map_err(|e| format!("{e:#}"))?;
         let mut items = found.items;
-        // The nav's own pane is where you are reading this: not a row.
+        // The nav's own pane is where you are reading this: not a row. It stays in
+        // the snapshot as tde's own (chrome), which no row shows, so a close knows
+        // that its session holds this nav and that tmux keeps the session for it.
         if let Some(own) = self.focus.as_ref().and_then(|m| m.own_pane()) {
-            items.retain(|i| i.id != own);
+            for i in items.iter_mut().filter(|i| i.id == own) {
+                if let Detail::Pane { chrome, .. } = &mut i.detail
+                    && chrome.is_none()
+                {
+                    *chrome = Some("nav".to_owned());
+                }
+            }
         }
         live_data(
             &self.config,
@@ -416,7 +424,7 @@ pub(crate) fn runs_of(
             // An agent the multiplexer shows no pane for is not in the nav, nor one
             // whose pane is no longer running it.
             let pane = items.iter().find(|i| i.id == pane)?;
-            if outlived(items, pane, s) {
+            if pane.is_chrome() || outlived(items, pane, s) {
                 return None;
             }
             let pane_cwd = match &pane.detail {
@@ -565,7 +573,7 @@ pub(crate) fn add_agents(
         if items
             .iter()
             .find(|i| i.id == pane)
-            .is_none_or(|p| outlived(items, p, s))
+            .is_none_or(|p| p.is_chrome() || outlived(items, p, s))
         {
             continue;
         }
@@ -1218,6 +1226,21 @@ mod tests {
         let mut items = tmux_pane(Some(5), false, "zsh");
         add_agents(&mut items, &h, &s, 20, Timeouts::default());
         assert_eq!(agents_in(&items), 1, "a shell in front, but not idle");
+    }
+
+    /// tde's own pane (the nav, a sidebar) runs no agent, whatever an old status
+    /// left open under its id says.
+    #[test]
+    fn no_agent_is_put_in_tdes_own_pane() {
+        let h = HostId::new("host-a");
+        let s = Statuses::fold(&[ev(10, "%3", Signal::Working)]);
+        let mut items = tmux_pane(Some(5), false, "tde");
+        if let Detail::Pane { chrome, .. } = &mut items[2].detail {
+            *chrome = Some("nav".into());
+        }
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
+        assert_eq!(agents_in(&items), 0);
+        assert!(runs_of(&items, &h, &s).is_empty());
     }
 
     /// Rex and zellij panes are never judged idle: the rule needs tmux's answer.

@@ -941,3 +941,96 @@ fn a_pane_is_idle_only_when_its_own_shell_holds_the_terminal_on_a_private_server
     let want = [("quoted", false)];
     assert_eq!(idle_by_session(&quoted, &want), want);
 }
+
+/// `kill_pane` closes one pane and leaves the session and its other panes.
+#[test]
+fn a_pane_is_closed_and_its_session_stays_on_a_private_server() {
+    let Some(server) = Server::start(&scratch()) else {
+        return;
+    };
+    tmux_on(&server, &["split-window", "-d", "-t", "seed"]);
+    let tmux = server.adapter(Env::default());
+    let panes = |items: &[Item]| -> Vec<ItemId> {
+        by_kind(items, EntityKind::Pane)
+            .iter()
+            .map(|p| p.id.clone())
+            .collect()
+    };
+    let before = panes(&tmux.snapshot().expect("snapshot"));
+    assert_eq!(before.len(), 2, "{before:?}");
+    tmux.kill_pane(&before[1]).expect("closed");
+    let items = tmux.snapshot().expect("snapshot");
+    assert_eq!(panes(&items), [before[0].clone()]);
+    assert_eq!(by_kind(&items, EntityKind::Session).len(), 1);
+    // A session is not a pane.
+    let session = by_kind(&items, EntityKind::Session)[0].id.clone();
+    assert!(tmux.kill_pane(&session).is_err());
+}
+
+/// A long-lived surface takes in each snapshot: once a session is renamed outside
+/// tde and another made under its old name, killing the row by that name kills the
+/// new one, never the renamed one its startup pin pointed at. And a name the
+/// bridge killed is usable again once a session has it.
+#[test]
+fn a_refreshed_bridge_kills_the_session_that_has_the_name_now_on_a_private_server() {
+    let Some(server) = Server::start(&scratch()) else {
+        return;
+    };
+    let items = server.adapter(Env::default()).snapshot().expect("snapshot");
+    let row = by_kind(&items, EntityKind::Session)[0].id.clone();
+    let mut bridge = MuxBridge::new(Box::new(server.adapter(Env::default())), &items, "/");
+    tmux_on(&server, &["rename-session", "-t", "seed", "old"]);
+    tmux_on(&server, &["new-session", "-d", "-s", "seed"]);
+    let now = server.adapter(Env::default()).snapshot().expect("snapshot");
+    bridge.refresh(&now);
+    let seed = Target {
+        id: row,
+        name: "seed".to_owned(),
+        path: None,
+    };
+    bridge.kill(&seed).expect("killed");
+    let names = |items: &[Item]| -> Vec<String> {
+        by_kind(items, EntityKind::Session)
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    };
+    let left = server.adapter(Env::default()).snapshot().expect("snapshot");
+    assert_eq!(names(&left), ["old"]);
+    // Made again under the name it killed: usable after the next snapshot.
+    tmux_on(&server, &["new-session", "-d", "-s", "seed"]);
+    bridge.refresh(&server.adapter(Env::default()).snapshot().expect("snapshot"));
+    bridge.kill(&seed).expect("the new seed is not refused");
+}
+
+/// A close the nav asked about carries the session's `$N`, taken when it asked:
+/// it kills that session, even once another has its name.
+#[test]
+fn killing_by_the_sessions_own_id_kills_that_one_on_a_private_server() {
+    let Some(server) = Server::start(&scratch()) else {
+        return;
+    };
+    let items = server.adapter(Env::default()).snapshot().expect("snapshot");
+    let seed = by_kind(&items, EntityKind::Session)[0];
+    let Detail::Session { key: Some(key), .. } = &seed.detail else {
+        panic!("tmux gives its id: {:?}", seed.detail);
+    };
+    let pin = ItemId::on_host(EntityKind::Session, &seed.host, &format!("tmux/{key}"));
+    let mut bridge = MuxBridge::new(Box::new(server.adapter(Env::default())), &items, "/");
+    tmux_on(&server, &["rename-session", "-t", "seed", "old"]);
+    tmux_on(&server, &["new-session", "-d", "-s", "seed"]);
+    bridge.refresh(&server.adapter(Env::default()).snapshot().expect("snapshot"));
+    bridge
+        .kill(&Target {
+            id: pin,
+            name: "seed".to_owned(),
+            path: None,
+        })
+        .expect("killed");
+    let left = server.adapter(Env::default()).snapshot().expect("snapshot");
+    let names: Vec<&str> = by_kind(&left, EntityKind::Session)
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(names, ["seed"], "the one asked about (now `old`) is gone");
+}

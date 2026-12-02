@@ -923,6 +923,10 @@ pub enum NavAction {
     Go,
     /// Reply to the agent.
     Reply,
+    /// Close the pane or session under the cursor, after asking.
+    Kill,
+    /// Close it without asking (still asks for a session holding tde's own panes).
+    KillNow,
     /// The next agent that needs you (`]a`): blocked, error, stalled, done-unseen.
     AttentionNext,
     /// The one before (`[a`).
@@ -935,7 +939,7 @@ pub enum NavAction {
 
 impl NavAction {
     /// Every action, in `tde keys` order.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 23] = [
         Self::Down,
         Self::Up,
         Self::Top,
@@ -953,6 +957,8 @@ impl NavAction {
         Self::Peek,
         Self::Go,
         Self::Reply,
+        Self::Kill,
+        Self::KillNow,
         Self::AttentionNext,
         Self::AttentionPrev,
         Self::Help,
@@ -979,6 +985,8 @@ impl NavAction {
             Self::Peek => "nav:peek",
             Self::Go => "nav:go",
             Self::Reply => "nav:reply",
+            Self::Kill => "nav:close",
+            Self::KillNow => "nav:close-now",
             Self::AttentionNext => "nav:attention-next",
             Self::AttentionPrev => "nav:attention-prev",
             Self::Help => "nav:help",
@@ -1006,6 +1014,8 @@ impl NavAction {
             Self::Peek => "preview beside the nav",
             Self::Go => "go to the pane (back: tde nav --back)",
             Self::Reply => "reply to the agent",
+            Self::Kill => "close the pane or session, after asking",
+            Self::KillNow => "close it now (asks for tde's own panes)",
             Self::AttentionNext => "next agent that needs you",
             Self::AttentionPrev => "previous agent that needs you",
             Self::Help => "these keys",
@@ -1061,6 +1071,8 @@ impl Default for NavKeys {
                 (c('p'), A::Peek),
                 (c('o'), A::Go),
                 (c('r'), A::Reply),
+                (c('x'), A::Kill),
+                (c('X'), A::KillNow),
                 (c('?'), A::Help),
                 (c('q'), A::Quit),
                 (Key::Ctrl('c'), A::Quit),
@@ -1182,6 +1194,8 @@ pub enum Input {
 /// What the loop carries out for the nav.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavRequest {
+    /// Close these panes and sessions, in order. The nav has asked already.
+    Close(Vec<Closing>),
     /// Switch the client to a pane or session, through the portal's jump path.
     Jump(Target),
     /// Switch to a pane like [`NavRequest::Jump`], after remembering where the user
@@ -1205,6 +1219,19 @@ pub enum NavRequest {
         /// sending ([`NavSource::blocked_on`]).
         guard: Option<Guard>,
     },
+}
+
+/// A pane or a session to close.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Closing {
+    /// The pane or session.
+    pub target: Target,
+    /// A whole session (`kill-session`), else one pane.
+    pub session: bool,
+    /// A session that holds tde's own panes (this nav, a layout's sidebar), which
+    /// close with it: always asked about. Judged from the row when the close is
+    /// made, not from `target`, which may name the session by the multiplexer's id.
+    pub ours: bool,
 }
 
 /// What a key or click came to.
@@ -1259,6 +1286,9 @@ pub struct Nav {
     input: Option<Input>,
     filter: String,
     overlay: Option<Overlay>,
+    /// A close waiting for `y`: the question, and what it closes. Drawn from here,
+    /// not the status line, so nothing the loop says hides it.
+    confirm: Option<(String, NavRequest)>,
     status: Option<String>,
     keys: NavKeys,
     /// The preview float: whether it is open, and what the nav draws of it itself.
@@ -1302,6 +1332,7 @@ impl Nav {
             lenses,
             lens,
             data: NavData::default(),
+            confirm: None,
             model: Model::default(),
             now,
             focus: None,
@@ -1873,6 +1904,202 @@ impl Nav {
         }
     }
 
+    /// What `x` closes: the pane of the agent or pane row under the cursor, or the
+    /// session of a session's head. An agent's pane that is its session's only one
+    /// closes the session with it, so that is what it says. Nothing on a host that
+    /// is down or not this one, and nothing for a group header.
+    fn close_target(&self) -> Result<Vec<Closing>, String> {
+        let c = self.cursor.as_ref().ok_or("nothing under the cursor")?;
+        if let LineKey::Group(_) = c {
+            return Err("x closes a session or a pane, not a group".to_owned());
+        }
+        let block = self.block(c.block()).ok_or("nothing under the cursor")?;
+        if block.cached() {
+            return Err(format!("{} is not reachable: nothing closed", block.host));
+        }
+        if block.host_status != crate::entry::HostStatus::Local {
+            return Err(format!(
+                "{} is another host: x closes only here",
+                block.host
+            ));
+        }
+        let session = || self.session_closing(block);
+        let pane = |id: &ItemId, name: String| Closing {
+            target: Target {
+                id: id.clone(),
+                name,
+                path: block.path.clone(),
+            },
+            session: false,
+            ours: false,
+        };
+        // tmux closes a session with its last pane, tde's own counted: the nav in
+        // it keeps it open, so a pane next to the nav is closed alone.
+        let only = |id: &ItemId| {
+            block.session
+                && block.all_panes.as_slice() == std::slice::from_ref(id)
+                && self.panes_in(&block.id) == 1
+        };
+        match c {
+            LineKey::Agent(_, a) => {
+                let agent = block
+                    .agents
+                    .iter()
+                    .find(|x| &x.id == a)
+                    .ok_or("no such agent")?;
+                let p = agent.pane.as_ref().ok_or("its pane is not known")?;
+                if only(p) {
+                    return Ok(vec![session()]);
+                }
+                Ok(vec![pane(
+                    p,
+                    format!("{} in {}", agent.program, block.name),
+                )])
+            }
+            LineKey::Pane(_, p) => {
+                if only(p) {
+                    return Ok(vec![session()]);
+                }
+                let what = block
+                    .panes
+                    .iter()
+                    .find(|x| &x.id == p)
+                    .and_then(|x| x.agent.clone().or_else(|| x.command.clone()))
+                    .unwrap_or_else(|| "a pane".to_owned());
+                Ok(vec![pane(p, format!("{what} in {}", block.name))])
+            }
+            LineKey::Block(_) if block.session => Ok(vec![session()]),
+            _ => Err(format!("{} is not a session or a pane", block.name)),
+        }
+    }
+
+    /// What `:prune` closes: every leftover of a removed worktree. A session whose
+    /// every pane is gone goes whole; in any other, its gone panes. A host that is
+    /// down shows only its cache: nothing there is closed.
+    fn prune_targets(&self) -> Result<Vec<Closing>, String> {
+        let mut out: Vec<Closing> = Vec::new();
+        visit(&self.model.groups, &mut |b| {
+            if b.cached() || b.host_status != crate::entry::HostStatus::Local {
+                return;
+            }
+            if b.gone && b.session {
+                out.push(self.session_closing(b));
+                return;
+            }
+            let gone = b
+                .agents
+                .iter()
+                .filter(|a| a.gone)
+                .filter_map(|a| {
+                    a.pane
+                        .clone()
+                        .map(|p| (p, format!("{} in {}", a.program, b.name)))
+                })
+                .chain(b.panes.iter().filter(|p| p.gone).map(|p| {
+                    let what = p
+                        .agent
+                        .clone()
+                        .or_else(|| p.command.clone())
+                        .unwrap_or_else(|| "a pane".to_owned());
+                    (p.id.clone(), format!("{what} in {}", b.name))
+                }));
+            for (id, name) in gone {
+                out.push(Closing {
+                    target: Target {
+                        id,
+                        name,
+                        path: b.path.clone(),
+                    },
+                    session: false,
+                    ours: false,
+                });
+            }
+        });
+        let mut seen = HashSet::new();
+        out.retain(|c| seen.insert(c.target.id.clone()));
+        if out.is_empty() {
+            return Err("nothing to prune: no worktree gone".to_owned());
+        }
+        Ok(out)
+    }
+
+    /// Close `what`: asked first when `ask`, and always for a session that holds
+    /// tde's own panes (this nav, a layout's sidebar), which close with it.
+    fn close(&mut self, what: Result<Vec<Closing>, String>, ask: bool) -> NavOutcome {
+        let what = match what {
+            Ok(w) => w,
+            Err(why) => {
+                self.status = Some(why);
+                return NavOutcome::Continue;
+            }
+        };
+        let ours = what.iter().any(|c| c.ours);
+        if !ask && !ours {
+            return NavOutcome::Run(NavRequest::Close(what));
+        }
+        let with = if ours { " + tde's panes" } else { "" };
+        let question = format!("close {}{with}?", what_closes(&what));
+        self.confirm = Some((question, NavRequest::Close(what)));
+        NavOutcome::Continue
+    }
+
+    /// The question of a close waiting for `y`, without its `y/n`.
+    pub fn confirm(&self) -> Option<&str> {
+        self.confirm.as_ref().map(|(q, _)| q.as_str())
+    }
+
+    /// Closing the session of `b`, by the multiplexer's own id for it when it has
+    /// one (tmux's `$N`), taken now: the session the question names is the one that
+    /// closes, even if another takes its name before `y`.
+    fn session_closing(&self, b: &Block) -> Closing {
+        let id = match self.data.graph.get(&b.id).map(|i| &i.detail) {
+            Some(tde_core::Detail::Session {
+                key: Some(key),
+                mux,
+                ..
+            }) => ItemId::on_host(
+                tde_core::EntityKind::Session,
+                &b.host,
+                &format!("{mux}/{key}"),
+            ),
+            _ => b.id.clone(),
+        };
+        Closing {
+            target: Target {
+                id,
+                name: b.name.clone(),
+                path: b.path.clone(),
+            },
+            session: true,
+            ours: self.holds_chrome(&b.id),
+        }
+    }
+
+    /// How many panes the session `id` has, tde's own included.
+    fn panes_in(&self, id: &ItemId) -> usize {
+        let g = &self.data.graph;
+        g.children(id)
+            .into_iter()
+            .map(|c| match c.kind() {
+                tde_core::EntityKind::Pane => 1,
+                tde_core::EntityKind::Window => g
+                    .children(&c.id)
+                    .into_iter()
+                    .filter(|p| p.kind() == tde_core::EntityKind::Pane)
+                    .count(),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// Whether the session `id` holds one of tde's own panes.
+    fn holds_chrome(&self, id: &ItemId) -> bool {
+        let g = &self.data.graph;
+        g.children(id)
+            .into_iter()
+            .any(|c| c.is_chrome() || g.children(&c.id).into_iter().any(Item::is_chrome))
+    }
+
     /// Where `⏎` goes from the cursor: the agent's pane, a pane, or the session.
     fn jump_target(&self) -> Option<Target> {
         let c = self.cursor.as_ref()?;
@@ -1902,6 +2129,14 @@ impl Nav {
         // C-c closes from anywhere: a line being typed is dropped, nothing is sent.
         if key == Key::Ctrl('c') {
             return NavOutcome::Quit;
+        }
+        // A close waits for its answer: `y` closes, any other key keeps.
+        if let Some((_, req)) = self.confirm.take() {
+            if matches!(key, Key::Char('y' | 'Y')) {
+                return NavOutcome::Run(req);
+            }
+            self.status = Some("nothing closed".to_owned());
+            return NavOutcome::Continue;
         }
         if let Some(input) = self.input.take() {
             return self.typed(input, key);
@@ -2012,6 +2247,8 @@ impl Nav {
                 };
             }
             NavAction::Reply => self.reply(),
+            NavAction::Kill => return self.close(self.close_target(), true),
+            NavAction::KillNow => return self.close(self.close_target(), false),
             NavAction::AttentionNext => {
                 self.attention(Dir::Next);
             }
@@ -2519,6 +2756,18 @@ impl Nav {
     /// ([`tde_core::cmdline::VERBS`]), read by its parser.
     fn command(&mut self, line: &str) -> NavOutcome {
         use crate::cmdline::{Surface, parse};
+        // vim's `!`: `:prune!` closes without asking.
+        let line = line.trim_start();
+        let (verb, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let (line, bang) = match verb.strip_suffix('!') {
+            Some(v) if v == "prune" => (format!("{v} {rest}"), true),
+            Some(v) => {
+                self.status = Some(format!(":{v}! is not a nav command: only :prune takes !"));
+                return NavOutcome::Continue;
+            }
+            None => (line.to_owned(), false),
+        };
+        let line = line.as_str();
         let parsed = match parse(Surface::Nav, line) {
             Ok(Some(l)) => l,
             Ok(None) => return NavOutcome::Continue,
@@ -2528,6 +2777,7 @@ impl Nav {
             }
         };
         match (parsed.verb.name, parsed.words.first()) {
+            ("prune", _) => return self.close(self.prune_targets(), !bang),
             ("lens", None) => self.act_lens_picker(),
             ("lens", Some(name)) => {
                 if let Err(e) = self.set_lens(name) {
@@ -2593,6 +2843,11 @@ impl Nav {
             .find(|(hy, x0, x1, _)| *hy == y && (*x0..*x1).contains(&x))
             .map(|(.., h)| h.clone());
         if self.input.is_some() {
+            return NavOutcome::Continue;
+        }
+        // A click while a close waits keeps it: the question goes, nothing acts.
+        if self.confirm.take().is_some() {
+            self.status = Some("nothing closed".to_owned());
             return NavOutcome::Continue;
         }
         if let Some(Overlay::Lenses(_)) = self.overlay {
@@ -2682,6 +2937,7 @@ impl Nav {
                 }
             }
             (NavRequest::Send { what, .. }, Ok(())) => format!("sent to {what}"),
+            (NavRequest::Close(c), Ok(())) => format!("closed {}", what_closes(c)),
             (_, Err(e)) => e,
         });
         // In the middle of a cycle, an answer to the agent the cursor is on moves to
@@ -2721,6 +2977,25 @@ impl Nav {
     /// The scroll offset, clamped to `len` lines in `rows`.
     pub(crate) fn clamp_scroll(&mut self, len: usize, rows: usize) {
         self.scroll = self.scroll.min(len.saturating_sub(rows));
+    }
+}
+
+/// What a close names: one by its name (`session web`, `claude in web`), up to two
+/// by name with how many more (`old-flags, docs-x +3`), so the question and the
+/// result say what goes.
+fn what_closes(c: &[Closing]) -> String {
+    let name = |c: &Closing| {
+        if c.session {
+            format!("session {}", c.target.name)
+        } else {
+            c.target.name.clone()
+        }
+    };
+    match c {
+        [one] => name(one),
+        [a, b] => format!("{}, {}", name(a), name(b)),
+        [a, b, rest @ ..] => format!("{}, {} +{}", name(a), name(b), rest.len()),
+        [] => "nothing".to_owned(),
     }
 }
 

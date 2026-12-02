@@ -1337,6 +1337,15 @@ impl Portal {
                     self.overlay = Some(Overlay::Confirm(t));
                 }
             }
+            Action::KillNow => {
+                let t = self.kill_targets();
+                match t.len() {
+                    0 => self.flash = Some("kill: select a session".to_owned()),
+                    // One slip on a selection must not kill them all: several ask.
+                    1 => return Outcome::Run(Request::Kill(t)),
+                    _ => self.overlay = Some(Overlay::Confirm(t)),
+                }
+            }
             Action::Edit => {
                 return match self.cursor_entry() {
                     Some(e) if e.path.is_some() => Outcome::Run(Request::Edit {

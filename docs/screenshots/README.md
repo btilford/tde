@@ -838,6 +838,18 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![nav-worktree-gone at 42 columns](nav-worktree-gone-42.png)
 
+## nav-close
+
+**42 columns**
+
+![nav-close at 42 columns](nav-close-42.png)
+
+## nav-prune
+
+**42 columns**
+
+![nav-prune at 42 columns](nav-prune-42.png)
+
 ## nav-group-selected
 
 **42 columns**

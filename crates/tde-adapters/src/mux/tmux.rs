@@ -500,6 +500,13 @@ impl<R: Runner> Mux for Tmux<R> {
             .map(drop)
     }
 
+    fn kill_pane(&self, pane: &ItemId) -> Result<(), AdapterError> {
+        match self.ids.parse(pane)? {
+            (EntityKind::Pane, key) => self.tmux(&["kill-pane", "-t", key]).map(drop),
+            _ => Err(self.ids.foreign(pane)),
+        }
+    }
+
     fn send(&self, target: &ItemId, text: &str) -> Result<(), AdapterError> {
         let (kind, key) = self.ids.parse(target)?;
         let t = match kind {

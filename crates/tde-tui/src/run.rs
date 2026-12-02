@@ -889,6 +889,9 @@ fn screen_lines(
 /// key is answered at once whatever a host or multiplexer is doing.
 pub struct NavDriver {
     nav: crate::nav::Nav,
+    /// The items of a snapshot that just came in, for the loop to hand to the
+    /// multiplexer bridge ([`MuxActions::refresh`]).
+    fresh: Option<Vec<tde_core::Item>>,
     snap: crate::worker::Fetch<Result<crate::nav::NavData, String>>,
     focus: crate::worker::Fetch<Result<Option<ItemId>, String>>,
     screens: Screens,
@@ -969,6 +972,7 @@ impl NavDriver {
         let last = screens().with_ttl(crate::peek::REFRESH);
         Self {
             nav,
+            fresh: None,
             snap,
             focus,
             last,
@@ -1101,6 +1105,7 @@ impl NavDriver {
             match r {
                 Ok(d) => {
                     self.problem = d.problem.clone();
+                    self.fresh = Some(d.graph.items().cloned().collect());
                     self.nav.set_data(d);
                     self.screens.invalidate_all();
                     self.last.invalidate();
@@ -1272,7 +1277,7 @@ impl NavDriver {
         let who = match &req {
             crate::nav::NavRequest::Send { target, .. } => target.name.clone(),
             crate::nav::NavRequest::Jump(t) | crate::nav::NavRequest::Go(t) => t.name.clone(),
-            crate::nav::NavRequest::Peek => String::new(),
+            crate::nav::NavRequest::Peek | crate::nav::NavRequest::Close(_) => String::new(),
         };
         let result = match verdict.refusal(&who) {
             Some(why) => Err(why),
@@ -1313,6 +1318,30 @@ impl NavDriver {
                 kept.map_err(|e| format!("went to {}, but back will not return: {e}", t.name))
             }
             NavRequest::Peek => self.toggle_peek(),
+            NavRequest::Close(list) => {
+                // Each one in turn; one that fails does not stop the rest.
+                let mut failed = Vec::new();
+                for c in list {
+                    let done = if c.session {
+                        mux.kill(&c.target)
+                    } else {
+                        mux.close_pane(&c.target)
+                    };
+                    if let Err(e) = done {
+                        failed.push(format!("{}: {e}", c.target.name));
+                    }
+                }
+                match failed.as_slice() {
+                    [] => Ok(()),
+                    [one] if list.len() == 1 => Err(format!("close {one}")),
+                    _ => Err(format!(
+                        "closed {} of {}; not {}",
+                        list.len() - failed.len(),
+                        list.len(),
+                        failed.join(", ")
+                    )),
+                }
+            }
             NavRequest::Send {
                 target,
                 text,
@@ -1461,6 +1490,11 @@ pub fn run_nav(
     let result = (|| -> io::Result<((), Option<Attach>)> {
         loop {
             driver.pump();
+            // Actions go to what this snapshot shows, never a session that once had
+            // a row's name.
+            if let Some(items) = driver.fresh.take() {
+                mux.refresh(&items);
+            }
             driver.settle(mux);
             if let Some(a) = driver.take_attach() {
                 return Ok(((), Some(a)));
@@ -1637,6 +1671,9 @@ const DASH_RELOAD: Duration = Duration::from_secs(5);
 /// agent's fresh read ([`crate::card::Recheck`]), the nav's way.
 pub struct DashDriver {
     dash: crate::dash::Dash,
+    /// The items of a snapshot that just came in, for the loop to hand to the
+    /// multiplexer bridge ([`MuxActions::refresh`]), as the nav does.
+    fresh: Option<Vec<tde_core::Item>>,
     feed: DashFeed,
     snap: crate::worker::Fetch<Result<crate::nav::NavData, String>>,
     snapped: Option<Instant>,
@@ -1670,6 +1707,7 @@ impl DashDriver {
         let snap = crate::worker::Fetch::new(move || src.snapshot(), NAV_DEADLINE);
         Self {
             dash,
+            fresh: None,
             feed,
             snap,
             snapped: None,
@@ -1712,6 +1750,7 @@ impl DashDriver {
         if let Some(r) = self.snap.poll() {
             match r {
                 Ok(d) => {
+                    self.fresh = Some(d.graph.items().cloned().collect());
                     let work = (self.feed.work)(&d.graph);
                     self.dash.set_data(&d, work.as_ref(), self.feed.quota, now);
                     self.screens.invalidate_all();
@@ -1848,6 +1887,11 @@ pub fn run_dash(
     let result = (|| -> io::Result<((), Option<Attach>)> {
         loop {
             driver.pump();
+            // Actions go to what this snapshot shows, never a session that once had
+            // a row's name.
+            if let Some(items) = driver.fresh.take() {
+                mux.refresh(&items);
+            }
             driver.settle(mux);
             terminal.draw(|f| {
                 let area = f.area();
@@ -2364,6 +2408,55 @@ mod tests {
         let failed: io::Result<((), Option<Attach>)> = Err(io::Error::other("a bug"));
         assert!(close_then_attach(restore(&out), failed, &mut seen).is_err());
         assert!(seen.1.is_empty());
+    }
+
+    /// A close goes to the multiplexer one by one: a session killed, a pane closed;
+    /// one that fails does not stop the rest, and the status says which.
+    #[test]
+    fn a_nav_close_kills_sessions_and_closes_panes() {
+        use crate::nav::{Closing, Nav, NavRequest};
+        struct Empty;
+        impl crate::nav::NavSource for Empty {
+            fn snapshot(&self) -> Result<crate::nav::NavData, String> {
+                Ok(crate::nav::NavData::default())
+            }
+            fn now(&self) -> i64 {
+                0
+            }
+        }
+        let nav = Nav::new(tde_core::Lenses::default(), "host-project", 0);
+        let mut d = NavDriver::new(
+            nav,
+            std::sync::Arc::new(Empty),
+            crate::preview::PreviewState::default,
+            false,
+        );
+        let close = NavRequest::Close(vec![
+            Closing {
+                target: row("old"),
+                session: true,
+                ours: false,
+            },
+            Closing {
+                target: row("%4"),
+                session: false,
+                ours: false,
+            },
+        ]);
+        let mut mux = RecordingMux::sample();
+        d.run(&close, &mut mux);
+        assert_eq!(mux.calls, ["kill old", "close-pane %4"]);
+        assert_eq!(d.nav.status(), Some("closed session old, %4"));
+        // A multiplexer that cannot close a pane: the session still goes.
+        let mut none = crate::fake_mux::NoMux;
+        d.run(&close, &mut none);
+        assert!(
+            d.nav
+                .status()
+                .is_some_and(|s| s.starts_with("closed 0 of 2")),
+            "{:?}",
+            d.nav.status()
+        );
     }
 
     #[test]

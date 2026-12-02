@@ -255,6 +255,15 @@ pub trait Mux: Adapter {
     /// Kill a session.
     fn kill(&self, session: &ItemId) -> Result<(), AdapterError>;
 
+    /// Close a pane and what runs in it.
+    fn kill_pane(&self, pane: &ItemId) -> Result<(), AdapterError> {
+        let _ = pane;
+        Err(AdapterError::Unsupported {
+            adapter: self.kind().name().to_owned(),
+            operation: "closing a pane",
+        })
+    }
+
     /// Type `text` into a pane, or into a session's active pane, then press Enter.
     /// The text goes as one argument and is never read by a shell or as keys.
     fn send(&self, target: &ItemId, text: &str) -> Result<(), AdapterError>;
