@@ -73,10 +73,10 @@ impl RepoCache {
             }
         }
         for chunk in ask.chunks(PARALLEL) {
-            let answers: Vec<(&str, Option<Repo>)> = std::thread::scope(|s| {
+            let answers: Vec<(&str, Option<Option<Repo>>)> = std::thread::scope(|s| {
                 let handles: Vec<_> = chunk
                     .iter()
-                    .map(|dir| s.spawn(move || (*dir, repo_of(runner, dir))))
+                    .map(|dir| s.spawn(move || (*dir, answer(runner, dir))))
                     .collect();
                 handles.into_iter().filter_map(|h| h.join().ok()).collect()
             });
@@ -85,6 +85,12 @@ impl RepoCache {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (dir, repo) in answers {
+                // A git that took too long has said nothing: ask again next time
+                // rather than keep "no checkout" for a minute.
+                let Some(repo) = repo else {
+                    out.insert(dir, None);
+                    continue;
+                };
                 map.insert(dir.to_owned(), (Instant::now(), repo.clone()));
                 out.insert(dir, repo);
             }
@@ -98,20 +104,35 @@ const PARALLEL: usize = 8;
 
 /// Where `dir` is in git, or `None` when it is in no checkout (or git cannot say).
 pub fn repo_of(runner: &dyn Runner, dir: &str) -> Option<Repo> {
-    let out = runner
-        .stdout(
-            "git",
-            &[
-                "-C",
-                dir,
-                "--no-optional-locks",
-                "rev-parse",
-                "--path-format=absolute",
-                "--show-toplevel",
-                "--git-common-dir",
-            ],
-        )
-        .ok()?;
+    answer(runner, dir).flatten()
+}
+
+/// [`repo_of`], or `None` when git took too long to say: no answer, to be asked
+/// again.
+fn answer(runner: &dyn Runner, dir: &str) -> Option<Option<Repo>> {
+    match runner.stdout(
+        "git",
+        &[
+            "-C",
+            dir,
+            "--no-optional-locks",
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+        ],
+    ) {
+        Err(crate::AdapterError::Spawn { source, .. })
+            if source.kind() == std::io::ErrorKind::TimedOut =>
+        {
+            None
+        }
+        out => Some(out.ok().and_then(|out| repo_in(runner, &out))),
+    }
+}
+
+/// The checkout `rev-parse` printed in `out`, with its `origin`.
+fn repo_in(runner: &dyn Runner, out: &str) -> Option<Repo> {
     let mut lines = out.lines().map(str::trim).filter(|l| !l.is_empty());
     let (worktree, common) = (lines.next()?, lines.next()?);
     // A checkout's common directory is its `.git`; a bare repository's is itself.
@@ -282,7 +303,7 @@ mod tests {
                 mux: "tmux".to_owned(),
                 attached: false,
                 key: None,
-                created: None,
+                server_started: None,
             },
         )
     }
@@ -298,7 +319,7 @@ mod tests {
                 command: Some("zsh".to_owned()),
                 chrome: chrome.map(str::to_owned),
                 title: None,
-                launched: false,
+                idle: false,
             },
         )
         .child_of(&session.id)
@@ -496,6 +517,35 @@ mod tests {
             r.1.load(std::sync::atomic::Ordering::Relaxed),
             3,
             "kept answers are not asked again"
+        );
+    }
+
+    /// A git that times out once, then answers.
+    struct SlowOnce(FixtureRunner, std::sync::atomic::AtomicBool);
+    impl Runner for SlowOnce {
+        fn run(&self, program: &str, args: &[&str]) -> std::io::Result<CommandOutput> {
+            if !self.1.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "git took too long",
+                ));
+            }
+            self.0.run(program, args)
+        }
+        fn read(&self, path: &str) -> std::io::Result<String> {
+            self.0.read(path)
+        }
+    }
+
+    #[test]
+    fn a_git_that_took_too_long_is_asked_again_not_kept_as_no_checkout() {
+        let r = SlowOnce(runner(), std::sync::atomic::AtomicBool::new(false));
+        let cache = RepoCache::default();
+        let dir = ["/path/to/src/api"];
+        assert_eq!(cache.get_all(&r, dir.into_iter())["/path/to/src/api"], None);
+        assert!(
+            cache.get_all(&r, dir.into_iter())["/path/to/src/api"].is_some(),
+            "asked again and placed"
         );
     }
 }

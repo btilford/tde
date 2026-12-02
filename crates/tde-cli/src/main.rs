@@ -1448,17 +1448,19 @@ fn local_with(config: &Config, warn: &mut dyn FnMut(String)) -> Result<Local> {
     local_in(config, Env::from_process(), warn)
 }
 
-/// The longest one read of a snapshot may take: a multiplexer, git or host
-/// command. A wedged tmux server, or git on a hung mount, then fails the snapshot,
-/// which the next one tries again, instead of freezing every surface on its last.
-const SNAPSHOT_READ: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long all the reads of one snapshot may take together: the host, the
+/// multiplexer and git. A wedged tmux server then fails the snapshot, which the
+/// next one tries again, instead of freezing every surface on its last; a git
+/// that runs out of time leaves its session unplaced for that snapshot. Under the
+/// nav's own 5-second deadline for a snapshot.
+const SNAPSHOT_BUDGET: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// [`local_with`] in a given environment: `tde jump --client` adds the tmux client.
 fn local_in(config: &Config, env: Env, warn: &mut dyn FnMut(String)) -> Result<Local> {
-    let read = tde_adapters::BoundedRunner::new(SNAPSHOT_READ);
+    let read = tde_adapters::BoundedRunner::within(SNAPSHOT_BUDGET);
     let host = LocalHost::new(read, Profile::Personal);
     let mut items = host.snapshot()?;
-    let Some(kind) = mux::detect(&env, config.default_mux.kind(), &SystemRunner) else {
+    let Some(kind) = mux::detect(&env, config.default_mux.kind(), &read) else {
         return Ok(Local {
             items,
             current: None,
@@ -1514,6 +1516,11 @@ fn read_mux(
         }
     }
     for e in mux.warnings() {
+        // Part of the snapshot unread (zellij reads each session's panes on its
+        // own): the same as all of it.
+        if timed_out(&e) {
+            anyhow::bail!("{kind}: {e}");
+        }
         report(&e);
     }
     let current = mux.current().unwrap_or_else(|e| {
@@ -1826,7 +1833,7 @@ mod tests {
     fn a_multiplexer_that_cannot_be_read_warns_through_the_sink_not_stderr() {
         // tmux is installed but its server fails, as one that just went away.
         let runner = FixtureRunner::new().with(
-            "tmux list-sessions -F #{session_id}|~|#{session_attached}|~|#{session_activity}|~|#{session_created}|~|#{session_name}",
+            "tmux list-sessions -F #{session_id}|~|#{session_attached}|~|#{session_activity}|~|#{start_time}|~|#{session_name}",
             CommandOutput::failed(1, "lost server"),
         );
         let mut items = Vec::new();

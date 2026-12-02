@@ -42,17 +42,23 @@ row has the bar (`▌`) in the first column and is drawn bold.
 ![A session in a removed worktree](screenshots/nav-worktree-gone-42.png)
 
 - **A killed agent has no row.** An agent's state comes from its hooks, and one
-  that was killed or crashed sends no `SessionEnd`, so tde also checks the pane:
-  - a status older than the pane's tmux session is of an earlier pane with the same
-    id (tmux numbers panes from `%0` again after its server restarts);
-  - in a pane started as a plain shell, a shell back in the foreground means the
-    agent typed into it has exited. A pane started with a command of its own
-    (`sh -c 'claude; zsh'`) can show its shell while the agent runs, so it is not
-    judged that way.
+  that was killed or crashed sends no `SessionEnd`, so tde also checks its tmux
+  pane:
+  - a status from before the tmux server started is of an earlier pane with the
+    same id (tmux numbers panes from `%0` again after a restart);
+  - a pane where only its own shell runs is idle: it was started as a plain shell
+    (or with tmux's `default-command`), a shell is in its foreground, and no job
+    holds the terminal. The agent typed into it has exited.
 
-  The nav reads tmux and git again every 5 seconds, each read with a 5-second
-  deadline. A read that takes longer keeps the last rows on screen and says why;
-  the next refresh tries again.
+  A pane started with a command of its own (`sh -c 'claude; zsh'`) can show its
+  shell while the agent runs, and an agent run by a wrapper script is a job of its
+  own, so neither is judged idle. An agent suspended with Ctrl-Z leaves its pane
+  idle, so it has no row until `fg`.
+
+  The nav reads tmux and git again every 5 seconds, all within 4 seconds. A tmux
+  read that takes longer keeps the last rows on screen and says why, and the next
+  refresh tries again; a git that takes longer leaves its session unplaced until
+  it answers.
 
 ## The preview float
 

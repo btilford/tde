@@ -288,11 +288,12 @@ pub enum Detail {
         /// since taken the name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
-        /// When it was created, seconds since the Unix epoch, when the multiplexer
-        /// says. A status from before it cannot be of a pane in it: tmux numbers
-        /// panes from `%0` again after its server restarts.
+        /// When its multiplexer server started, seconds since the Unix epoch, when
+        /// it says. A status from before then cannot be of a pane in it: tmux
+        /// numbers panes from `%0` again after its server restarts. (Not the
+        /// session's own creation: a pane moved into a newer session keeps its id.)
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        created: Option<i64>,
+        server_started: Option<i64>,
     },
     /// A multiplexer window or tab.
     Window {
@@ -316,11 +317,12 @@ pub enum Detail {
         /// directory: Claude Code titles its pane with the conversation's title.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
-        /// Whether it was started with a command of its own rather than the
-        /// default shell. In a pane that was not, a shell in the foreground means
-        /// whatever ran in it has exited.
+        /// Whether nothing runs in it but its own shell: it was started as a plain
+        /// shell (no command of its own, or the multiplexer's default command),
+        /// that shell is in the foreground, and no job holds the terminal. An
+        /// agent typed into it has exited, whatever it last reported.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        launched: bool,
+        idle: bool,
     },
     /// A coding agent.
     Agent {
@@ -1018,7 +1020,7 @@ mod tests {
                 mux: "tmux".to_owned(),
                 attached: false,
                 key: None,
-                created: None,
+                server_started: None,
             },
         );
         let b = host("host-b");
@@ -1032,7 +1034,7 @@ mod tests {
                 command: None,
                 chrome: None,
                 title: None,
-                launched: false,
+                idle: false,
             },
         )
         .child_of(&s.id);
@@ -1127,7 +1129,7 @@ mod tests {
                     command: None,
                     chrome: None,
                     title: None,
-                    launched: false,
+                    idle: false,
                 },
             )
         };

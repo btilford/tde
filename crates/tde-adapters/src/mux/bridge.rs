@@ -689,13 +689,13 @@ mod tests {
             command: Some(cmd.to_owned()),
             chrome: None,
             title: None,
-            launched: false,
+            idle: false,
         };
         let session = || Detail::Session {
             mux: "tmux".to_owned(),
             attached: false,
             key: None,
-            created: None,
+            server_started: None,
         };
         vec![
             item("session:host-a:tmux/api", "api", session()),
@@ -792,7 +792,7 @@ mod tests {
                         mux: "tmux".to_owned(),
                         attached: false,
                         key: None,
-                        created: None,
+                        server_started: None,
                     },
                 )
             })
@@ -1344,7 +1344,7 @@ mod tests {
                 mux: "tmux".to_owned(),
                 attached: false,
                 key: Some(key.to_owned()),
-                created: None,
+                server_started: None,
             },
         )
     }
@@ -1512,7 +1512,7 @@ mod tests {
                     command: None,
                     chrome: None,
                     title: None,
-                    launched: false,
+                    idle: false,
                 },
             )
             .child_of(&ItemId::new(w))
@@ -1701,7 +1701,7 @@ mod tests {
                     mux: "tmux".to_owned(),
                     attached: false,
                     key: None,
-                    created: None,
+                    server_started: None,
                 },
             )
         };
@@ -1959,7 +1959,7 @@ mod tests {
                 mux: "tmux".to_owned(),
                 attached: false,
                 key: None,
-                created: None,
+                server_started: None,
             },
         ));
         let r = FixtureRunner::new().with(&key(&["switch-client", "-t", "=opencode-ses_1"]), ok());

@@ -754,7 +754,7 @@ mod tests {
                 command: None,
                 chrome: None,
                 title: None,
-                launched: false,
+                idle: false,
             },
         )
         .child_of(&s)
@@ -794,7 +794,7 @@ mod tests {
                     command: Some("tde".to_owned()),
                     chrome: chrome.map(str::to_owned),
                     title: None,
-                    launched: false,
+                    idle: false,
                 },
             )
             .child_of(&s)
@@ -920,7 +920,7 @@ mod tests {
                     command: Some("zsh".to_owned()),
                     chrome: None,
                     title: None,
-                    launched: false,
+                    idle: false,
                 },
             )
             .child_of(&old),

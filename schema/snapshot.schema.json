@@ -152,14 +152,6 @@
               "description": "Whether a client is attached.",
               "type": "boolean"
             },
-            "created": {
-              "description": "When it was created, seconds since the Unix epoch, when the multiplexer\nsays. A status from before it cannot be of a pane in it: tmux numbers\npanes from `%0` again after its server restarts.",
-              "format": "int64",
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
             "key": {
               "description": "The multiplexer's own id for the session, when it has one that survives a\nrename (tmux's `$N`). Ids are keyed by name, so a surface that acts on a\nsession later targets this instead and never a different session that has\nsince taken the name.",
               "type": [
@@ -174,6 +166,14 @@
             "mux": {
               "description": "The multiplexer: `rex`, `tmux` or `zellij`.",
               "type": "string"
+            },
+            "server_started": {
+              "description": "When its multiplexer server started, seconds since the Unix epoch, when\nit says. A status from before then cannot be of a pane in it: tmux\nnumbers panes from `%0` again after its server restarts. (Not the\nsession's own creation: a pane moved into a newer session keeps its id.)",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
             }
           },
           "required": [
@@ -226,13 +226,13 @@
                 "null"
               ]
             },
+            "idle": {
+              "description": "Whether nothing runs in it but its own shell: it was started as a plain\nshell (no command of its own, or the multiplexer's default command),\nthat shell is in the foreground, and no job holds the terminal. An\nagent typed into it has exited, whatever it last reported.",
+              "type": "boolean"
+            },
             "kind": {
               "const": "pane",
               "type": "string"
-            },
-            "launched": {
-              "description": "Whether it was started with a command of its own rather than the\ndefault shell. In a pane that was not, a shell in the foreground means\nwhatever ran in it has exited.",
-              "type": "boolean"
             },
             "title": {
               "description": "The title the program in it set, when it says more than the host or the\ndirectory: Claude Code titles its pane with the conversation's title.",
