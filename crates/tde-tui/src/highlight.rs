@@ -5,6 +5,9 @@
 //! fenced blocks, each block by its info string. It is not a parser: it colors the
 //! lines a preview shows, and a construct it does not know stays plain.
 //!
+//! A string or a comment ends with its line (a block comment excepted): a
+//! Python docstring or a multi-line template literal is colored line by line.
+//!
 //! It runs on the preview worker, never the UI thread, and its work is bounded by
 //! what is shown: lines are cut at [`MAX_LINE`] characters, and input with a NUL or
 //! over [`MAX_INPUT`] bytes is left plain. The output names a [`Class`], not a color:
@@ -533,11 +536,19 @@ pub fn markdown(lines: &[String]) -> Vec<Line> {
     out
 }
 
-/// A fence's marker at the start of `t`: three or more backticks or tildes.
+/// A fence's marker at the start of `t`: three or more backticks or tildes. A
+/// backtick fence's info string has no backtick (CommonMark), so ```` ```x``` ````
+/// on one line is inline code, not a fence.
 fn fence_marker(t: &str) -> Option<&str> {
     let c = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
     let n = t.chars().take_while(|x| *x == c).count();
-    (n >= 3).then(|| &t[..n])
+    (n >= 3 && !(c == '`' && t[n..].contains('`'))).then(|| &t[..n])
+}
+
+/// One line of prose (a conversation's message, wrapped): its inline code and
+/// `**strong**`, the rest plain.
+pub fn prose(l: &str) -> Line {
+    inline(l)
 }
 
 /// One Markdown text line: a quote or list marker, then inline code and strong.
@@ -766,6 +777,11 @@ fn lex(l: &str, lang: &Lang, in_block: &mut bool) -> Line {
         i += 1;
     }
     flush(&mut out, &mut text);
+    // A comment opened in the part highlighted may close in the part cut off: the
+    // next line starts fresh rather than all being comment.
+    if l.chars().nth(MAX_LINE).is_some() {
+        *in_block = false;
+    }
     tail(&mut out, l);
     out
 }

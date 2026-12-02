@@ -128,3 +128,21 @@ fn fence_info_strings_and_file_names_name_languages() {
     assert_eq!(by_file("dir/.zshrc").map(|l| l.name), Some("shell"));
     assert!(is_markdown("README.MD"));
 }
+
+#[test]
+fn inline_triple_backticks_are_code_and_a_cut_comment_closes() {
+    let out = markdown(&lines("```x``` then text\n# heading"));
+    assert_eq!(of(&out[0], Class::String), ["```x```"]);
+    assert_eq!(out[1], vec![(Some(Class::Heading), "# heading".to_owned())]);
+    let long = format!("/* {} */", "a".repeat(MAX_LINE));
+    let out = code(&[long, "x".to_owned()], by_fence("c"));
+    assert_eq!(out[1], vec![(None, "x".to_owned())]);
+}
+
+#[test]
+fn prose_colors_inline_code_and_strong_only() {
+    let l = prose("- ran `cargo test` and **all** passed # ok");
+    assert_eq!(of(&l, Class::String), ["`cargo test`"]);
+    assert_eq!(of(&l, Class::Strong), ["**all**"]);
+    assert_eq!(text(&l), "- ran `cargo test` and **all** passed # ok");
+}

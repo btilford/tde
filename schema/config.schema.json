@@ -1382,7 +1382,7 @@
               "type": "null"
             }
           ],
-          "description": "Function names. Default blue (ANSI 4)."
+          "description": "Function names. Default magenta (ANSI 5)."
         },
         "keyword": {
           "anyOf": [
@@ -1393,7 +1393,7 @@
               "type": "null"
             }
           ],
-          "description": "Keywords and storage (`fn`, `let`, `if`). Default magenta (ANSI 5)."
+          "description": "Keywords and storage (`fn`, `let`, `if`). Default blue (ANSI 4)."
         },
         "number": {
           "anyOf": [
@@ -1404,7 +1404,7 @@
               "type": "null"
             }
           ],
-          "description": "Numbers and constants (`true`, `None`). Default yellow (ANSI 3)."
+          "description": "Numbers and constants (`true`, `None`). Default cyan (ANSI 6)."
         },
         "string": {
           "anyOf": [

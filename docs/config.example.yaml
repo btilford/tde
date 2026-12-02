@@ -270,11 +270,11 @@ status:
 #   syntax:
 #     # Comments. Default `color247`, the muted grey (`dim` on a 16-color terminal).
 #     comment:
-#     # Function names. Default blue (ANSI 4).
+#     # Function names. Default magenta (ANSI 5).
 #     function:
-#     # Keywords and storage (`fn`, `let`, `if`). Default magenta (ANSI 5).
+#     # Keywords and storage (`fn`, `let`, `if`). Default blue (ANSI 4).
 #     keyword:
-#     # Numbers and constants (`true`, `None`). Default yellow (ANSI 3).
+#     # Numbers and constants (`true`, `None`). Default cyan (ANSI 6).
 #     number:
 #     # Strings and inline code. Default green (ANSI 2).
 #     string:

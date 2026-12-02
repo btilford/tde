@@ -520,7 +520,10 @@ pub(crate) fn preview(portal: &Portal, look: &Look, w: usize, rows: usize) -> Pa
             .enumerate()
         {
             let lead = if i == 0 { mark } else { "  " };
-            said.push(vec![Span::styled(lead, style), Span::raw(l)]);
+            // Inline code and strong text, colored as in a README.
+            let mut line = vec![Span::styled(lead, style)];
+            line.extend(look.highlighted(&crate::highlight::prose(&l)));
+            said.push(line);
         }
     }
     if said.is_empty() {

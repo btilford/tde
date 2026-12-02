@@ -543,13 +543,13 @@ pub struct Theme {
     pub text_selected: Color,
     /// `syntax.comment`: Comments. Default `color247`, the muted grey (`dim` on a 16-color terminal).
     pub syntax_comment: Color,
-    /// `syntax.keyword`: Keywords and storage (`fn`, `let`, `if`). Default magenta (ANSI 5).
+    /// `syntax.keyword`: Keywords and storage (`fn`, `let`, `if`). Default blue (ANSI 4).
     pub syntax_keyword: Color,
     /// `syntax.string`: Strings and inline code. Default green (ANSI 2).
     pub syntax_string: Color,
-    /// `syntax.number`: Numbers and constants (`true`, `None`). Default yellow (ANSI 3).
+    /// `syntax.number`: Numbers and constants (`true`, `None`). Default cyan (ANSI 6).
     pub syntax_number: Color,
-    /// `syntax.function`: Function names. Default blue (ANSI 4).
+    /// `syntax.function`: Function names. Default magenta (ANSI 5).
     pub syntax_function: Color,
     /// `syntax.type`: Type names. Default cyan (ANSI 6).
     pub syntax_type: Color,
@@ -593,10 +593,13 @@ impl Default for Theme {
             // Syntax colors in previews: the palette's own, so they follow the
             // terminal's light or dark scheme; comments in the muted grey.
             syntax_comment: DEFAULT_MUTED,
-            syntax_keyword: Color::Ansi(5),
+            // Off the colors that mean something else here: magenta is the accent
+            // (a Markdown heading), yellow is working and dirty. Numbers share cyan
+            // with types; functions take magenta, never on a heading's line.
+            syntax_keyword: Color::Ansi(4),
             syntax_string: Color::Ansi(2),
-            syntax_number: Color::Ansi(3),
-            syntax_function: Color::Ansi(4),
+            syntax_number: Color::Ansi(6),
+            syntax_function: Color::Ansi(5),
             syntax_type: Color::Ansi(6),
         }
     }
@@ -767,8 +770,8 @@ impl Theme {
     ///   dim.
     /// - `bg.selected` stands out from the terminal background by
     ///   [`MIN_SELECTED_FILL_CONTRAST`], so the selected row is visible.
-    /// - A `status.*` token set to a 256-color slot is legible on the terminal
-    ///   background ([`MIN_DIM_CONTRAST`], the floor for glyphs and UI parts: the word
+    /// - A `status.*` or `syntax.*` token set to a 256-color slot is legible on the
+    ///   terminal background ([`MIN_DIM_CONTRAST`], the floor for glyphs and UI parts: the word
     ///   says the state too). Its RGB is fixed, so it can be measured on any palette;
     ///   the ANSI status colors are the palette's own and are not.
     pub fn check(&self, palette: &Palette) -> Vec<Finding> {
@@ -1085,16 +1088,16 @@ pub struct SyntaxColors {
     /// Comments. Default `color247`, the muted grey (`dim` on a 16-color terminal).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<Color>,
-    /// Keywords and storage (`fn`, `let`, `if`). Default magenta (ANSI 5).
+    /// Keywords and storage (`fn`, `let`, `if`). Default blue (ANSI 4).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keyword: Option<Color>,
     /// Strings and inline code. Default green (ANSI 2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub string: Option<Color>,
-    /// Numbers and constants (`true`, `None`). Default yellow (ANSI 3).
+    /// Numbers and constants (`true`, `None`). Default cyan (ANSI 6).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub number: Option<Color>,
-    /// Function names. Default blue (ANSI 4).
+    /// Function names. Default magenta (ANSI 5).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub function: Option<Color>,
     /// Type names. Default cyan (ANSI 6).
