@@ -92,14 +92,18 @@ impl Attention {
         }
     }
 
-    /// Whether it needs you: the one definition (decision P10) behind `? N need you`,
-    /// the portal's header and the length of the `]a` cycle. Blocked, error, stalled,
-    /// and done and not seen.
+    /// Whether it needs you: the one definition behind `? N need you` on every
+    /// surface. Waiting on you, or in error: what only you can move on. A stalled
+    /// agent and a finished one not seen are counted on their own
+    /// ([`Attention::wants_a_look`]), never in this.
     pub const fn needs_you(self) -> bool {
-        matches!(
-            self,
-            Self::NeedsYou | Self::Error | Self::Stalled | Self::DoneUnseen
-        )
+        matches!(self, Self::NeedsYou | Self::Error)
+    }
+
+    /// Whether it is worth a look though it waits on no one: stalled, or done and
+    /// not seen. Counted beside need you, and on the `]a` walk after it.
+    pub const fn wants_a_look(self) -> bool {
+        matches!(self, Self::Stalled | Self::DoneUnseen)
     }
 
     /// The name tde shows, for example `needs you`.

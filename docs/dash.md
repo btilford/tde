@@ -39,11 +39,11 @@ tde-dashboard-dispatch, Metrics: tde-dashboard-metrics).
   waiting on you counts two.
 
   tde has three counts of what needs you, and they agree. The status bar's
-  `? N need you` (decision P10, the nav's footer too) counts agents at four levels:
-  waiting on you, in error, stalled, and done but not seen. The dashboard's summary
-  splits that same population by level, so its need you, stalled, done and error
-  add up to the status bar's number (its error also counts a work item that is in
-  error itself, which has no agent and is not in the status bar's). The "needs a
+  `? N need you` (the nav's footer and the portal's header too) counts agents
+  waiting on you or in error. The dashboard's summary shows each level on its own,
+  so its need you plus error is the status bar's number (its error also counts a
+  work item that is in error itself, which has no agent and is not in the status
+  bar's); stalled and done are counted beside it, never in it. The "needs a
   decision" column counts agents waiting on you and anything in error: its NEEDS
   YOU and ERRORS equal the summary's need you and error on the same screen. Only
   programs that report their own state are counted: agents through their hooks, and

@@ -51,7 +51,7 @@ From the left:
 | environment links | `local :3000 · stage ↗` | the work item's environment links that are not down |
 | health | `✓ health` | no live source yet: shown by `--fake` only |
 | quota | `quota █████░░░ 62% ↻4h12m` | no live source yet: shown by `--fake` only; `↻4h12m` is when the quota resets |
-| need you | ` ? 5 need you ` | the nav's count: blocked, error, stalled and done-unseen agents |
+| need you | ` ? 3 need you ` | the nav's count: agents waiting on you (blocked) or in error |
 
 `quota` and `? N need you` sit at the far right. A segment with no data takes no
 space and leaves no separator. With nothing focused the bar still prints the count.

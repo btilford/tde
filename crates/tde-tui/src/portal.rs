@@ -3001,14 +3001,18 @@ impl Portal {
             .collect()
     }
 
-    /// Rows that need the user, for the header: the rows the `]a` cycle visits, so the
-    /// count and the cycle agree ([`tde_core::Attention::needs_you`]). A row answered
-    /// from here stops counting at once.
+    /// Rows that need the user, for the header: waiting on them or in error
+    /// ([`tde_core::Attention::needs_you`]). The `]a` cycle also visits what wants a
+    /// look (stalled, done and not seen), after these. A row answered from here
+    /// stops counting at once.
     pub fn need_you(&self) -> usize {
         self.entries
             .rows
             .iter()
-            .filter(|r| self.attention_of(r).is_some())
+            .filter(|r| {
+                self.attention_of(r)
+                    .is_some_and(tde_core::Attention::needs_you)
+            })
             .count()
     }
 

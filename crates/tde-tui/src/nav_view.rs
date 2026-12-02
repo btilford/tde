@@ -96,6 +96,26 @@ fn need_you(nav: &Nav, long: bool) -> Vec<Seg> {
     vec![seg(text, tone)]
 }
 
+/// `· 1 stalled · 3 new`: the agents worth a look that wait on no one, each in its
+/// state's color; nothing when there are none.
+fn wants_a_look(nav: &Nav) -> Vec<Seg> {
+    let (stalled, new) = nav.wants_a_look();
+    let mut out = Vec::new();
+    if stalled > 0 {
+        out.push(seg(
+            format!(" · {stalled} stalled"),
+            Tone::State(tde_core::State::Stalled),
+        ));
+    }
+    if new > 0 {
+        out.push(seg(
+            format!(" · {new} new"),
+            Tone::State(tde_core::State::Done),
+        ));
+    }
+    out
+}
+
 /// `]a next`, while something needs you: the key that steps to it.
 fn cycle_hint(nav: &Nav) -> Option<String> {
     let key = nav.keys().hint(NavAction::AttentionNext)?;
@@ -187,32 +207,42 @@ pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
         .collect(),
     };
     let sep = if nav.phone() { " · " } else { "  " };
-    let left = |long: bool| {
+    // `long`: `? N need you`, else `? N`; `more`: then what wants a look, beside it
+    // and never in it (`· 1 stalled · 3 new`).
+    let left = |long: bool, more: bool| {
         let mut l = vec![badge.clone(), seg(" ", Tone::Plain)];
         l.extend(need_you(nav, long));
+        if more {
+            l.extend(wants_a_look(nav));
+        }
         l
     };
+    let more = !typing && !wants_a_look(nav).is_empty();
     // Candidates, richest first: the count long then short, with as many hints as
     // fit. While typing, a cancel hint beats the long count.
-    let mut tries: Vec<(bool, Vec<String>)> = Vec::new();
+    let mut tries: Vec<(bool, bool, Vec<String>)> = Vec::new();
+    // The extra counts only where every hint still fits: a key beats a count.
+    if more {
+        tries.push((true, true, hints.clone()));
+    }
     for long in [true, false] {
         for n in (1..=hints.len()).rev() {
-            tries.push((long, hints[..n].to_vec()));
+            tries.push((long, false, hints[..n].to_vec()));
         }
         if !typing {
-            tries.push((long, Vec::new()));
+            tries.push((long, false, Vec::new()));
         }
     }
     if typing {
         // The badge and the count never drop: the hints collapse first, to keys.
         let keys = if hints.len() > 1 { "esc ⏎" } else { "esc" };
-        tries.insert(hints.len(), (true, vec![keys.to_owned()]));
-        tries.push((false, vec![keys.to_owned()]));
-        tries.push((false, vec!["esc".to_owned()]));
-        tries.push((false, Vec::new()));
+        tries.insert(hints.len(), (true, false, vec![keys.to_owned()]));
+        tries.push((false, false, vec![keys.to_owned()]));
+        tries.push((false, false, vec!["esc".to_owned()]));
+        tries.push((false, false, Vec::new()));
     }
-    for (long, hs) in tries {
-        let l = left(long);
+    for (long, more, hs) in tries {
+        let l = left(long, more);
         let lw: usize = l.iter().map(|s| s.text.width()).sum();
         let text = hs.join(sep);
         let need = if hs.is_empty() {
@@ -229,7 +259,7 @@ pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
             return line(l, right);
         }
     }
-    line(left(false), Vec::new())
+    line(left(false, false), Vec::new())
 }
 
 /// The line being typed, `/ api▏` or `reply claude › …`, and where the cursor goes

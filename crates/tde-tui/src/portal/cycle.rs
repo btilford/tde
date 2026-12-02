@@ -104,12 +104,9 @@ impl Portal {
             return None;
         }
         let said = if landed.wrapped {
-            format!(
-                "wrapped to {} of {} need you · {name}",
-                landed.place, landed.of
-            )
+            format!("wrapped to {} of {} · {name}", landed.place, landed.of)
         } else {
-            format!("{} of {} need you · {name}", landed.place, landed.of)
+            format!("{} of {} · {name}", landed.place, landed.of)
         };
         self.flash = Some(said.clone());
         self.flash_quiet = false;

@@ -198,13 +198,23 @@ fn nothing_needing_you_says_so_and_opens_as_usual() {
 }
 
 #[test]
-fn the_header_count_is_the_length_of_the_cycle() {
+fn the_header_counts_what_needs_you_and_the_cycle_walks_more() {
     let mut p = sample();
     let all = p.need_you();
-    assert_eq!(all, p.attention_rows().len());
-    // The sample's own count, said out loud, so the header cannot drift back to a
-    // narrower one (blocked and done only) and still agree with the cycle.
-    assert_eq!(all, ALL_NEEDING_YOU, "the sample's rows that need you");
+    // The header: waiting on you or in error. The cycle: those, then what wants
+    // a look (stalled, done and not seen).
+    let waiting = p
+        .attention_rows()
+        .iter()
+        .filter(|e| matches!(e.state, Some(State::Blocked | State::Error)))
+        .count();
+    assert_eq!(all, waiting);
+    assert!(all < p.attention_rows().len());
+    assert_eq!(
+        p.attention_rows().len(),
+        ALL_NEEDING_YOU,
+        "the sample's rows the cycle walks"
+    );
     // Blocked, stalled and done-unseen, each at least once, and nothing else.
     let states: std::collections::HashSet<_> =
         p.attention_rows().iter().filter_map(|e| e.state).collect();
@@ -265,6 +275,7 @@ fn an_answer_moves_to_the_next_row_and_the_answered_one_drops_out() {
     }
     let (answered, _) = here(&p);
     let total = p.attention_rows().len();
+    let before = p.need_you();
     std::thread::sleep(REPEAT + Duration::from_millis(30));
     press(&mut p, "1");
     let mut req = None;
@@ -279,7 +290,7 @@ fn an_answer_moves_to_the_next_row_and_the_answered_one_drops_out() {
     assert!(matches!(req, Request::Answer { .. }));
     p.finish(&req, Ok("sent".to_owned()));
     assert_ne!(here(&p).0, answered, "on to the next row");
-    assert_eq!(p.need_you(), total - 1, "the header drops it at once");
+    assert_eq!(p.need_you(), before - 1, "the header drops it at once");
     assert!(
         p.visible()
             .any(|e| e.name == answered && e.word() == Some("sent")),
@@ -287,10 +298,7 @@ fn an_answer_moves_to_the_next_row_and_the_answered_one_drops_out() {
     );
     let said = p.flash().expect("flash").to_owned();
     assert!(said.starts_with("sent · "), "{said}");
-    assert!(
-        said.contains(&format!("of {} need you", total - 1)),
-        "{said}"
-    );
+    assert!(said.contains(&format!("of {} · ", total - 1)), "{said}");
     // The answered row is out of the walk: a whole round never lands on it again.
     for _ in 0..total {
         press(&mut p, "]a");

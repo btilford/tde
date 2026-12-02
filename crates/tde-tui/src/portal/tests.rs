@@ -113,7 +113,7 @@ fn empty_query_puts_bookmarks_then_the_blocked_agent_first() {
     // agent's session.
     assert!(first[..4].iter().all(|(_, pinned)| *pinned), "{first:?}");
     assert_eq!(first[4].0, "api-docs-sync");
-    assert_eq!(p.need_you(), 2);
+    assert_eq!(p.need_you(), 1);
 }
 
 #[test]

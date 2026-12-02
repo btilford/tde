@@ -6213,7 +6213,7 @@ fn nav_fake_starts_full_and_z_switches_to_condensed_and_back() {
     else {
         return;
     };
-    let screen = t.wait_for("%0", "? 5 need you");
+    let screen = t.wait_for("%0", "? 3 need you");
     assert!(screen.contains("lens host › project"), "{screen}");
     // Full: the deploy agent's permission card, inline, its command wrapped (under
     // the site project's heading, two columns in): the command starts on one row
@@ -6255,9 +6255,9 @@ fn nav_fake_lens_picker_and_filter_answer_their_keys() {
     let Some(t) = PrivateTmux::start_sized("navl", &nav_cmd(&dir, "--fake"), 34) else {
         return;
     };
-    t.wait_for("%0", "? 5 need you");
+    t.wait_for("%0", "? 3 need you");
     t.tmux(&["send-keys", "-t", "%0", "L"]);
-    let screen = t.wait_for("%0", "NOR  ? 5 need you   esc close");
+    let screen = t.wait_for("%0", "NOR  ? 3 need you   esc close");
     assert!(screen.contains("LENSES"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "2"]);
     t.wait_for("%0", "? keys");
@@ -6288,7 +6288,7 @@ fn nav_fake_reply_sends_nothing_until_enter() {
         return;
     };
     // `NOR` is on the first frame too, before the snapshot: wait for the count.
-    t.wait_for("%0", "? 5 need you");
+    t.wait_for("%0", "? 3 need you");
     // The first row is web's block, with one agent: r replies to it, once its
     // screen is read and shows no numbered menu.
     t.wait_for("%0", "r reply");
@@ -6485,7 +6485,7 @@ fn nav_fake_paste_stays_in_the_reply_line() {
     else {
         return;
     };
-    t.wait_for("%0", "? 5 need you");
+    t.wait_for("%0", "? 3 need you");
     t.tmux(&["set-buffer", "-b", "navp", "looks fine\r1"]);
     // A paste with no line open is dropped whole.
     t.tmux(&["paste-buffer", "-p", "-b", "navp", "-t", "%0"]);
@@ -6805,19 +6805,19 @@ fn nav_fake_bracket_a_steps_through_what_needs_you() {
     let Some(t) = PrivateTmux::start_sized("navc", &nav_cmd(&dir, "--fake"), 60) else {
         return;
     };
-    t.wait_for("%0", "? 5 need you");
+    t.wait_for("%0", "? 3 need you");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    t.wait_for("%0", "1 of 5 need you · site-deploy");
+    t.wait_for("%0", "1 of 5 · site-deploy");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    t.wait_for("%0", "2 of 5 need you · web");
+    t.wait_for("%0", "2 of 5 · web");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    t.wait_for("%0", "3 of 5 need you · api-refactor");
+    t.wait_for("%0", "3 of 5 · api-refactor");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    let screen = t.wait_for("%0", "4 of 5 need you · cli");
+    let screen = t.wait_for("%0", "4 of 5 · cli");
     assert!(screen.contains("stalled"), "{screen}");
     // `[a` goes back.
     t.tmux(&["send-keys", "-t", "%0", "-l", "[a"]);
-    t.wait_for("%0", "3 of 5 need you · api-refactor");
+    t.wait_for("%0", "3 of 5 · api-refactor");
 }
 
 /// `tde portal --attention` (what `prefix a a` runs) on a private tmux server: it
@@ -6829,13 +6829,13 @@ fn portal_fake_attention_opens_on_the_first_item_and_bracket_a_goes_on() {
     let Some(t) = PrivateTmux::start_sized("pattn", &portal_cmd(&dir, "--attention"), 130) else {
         return;
     };
-    t.wait_for("%0", "1 of 5 need you · site-deploy");
+    t.wait_for("%0", "1 of 5 · site-deploy");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    let screen = t.wait_for("%0", "2 of 5 need you · web");
+    let screen = t.wait_for("%0", "2 of 5 · web");
     // The mode did not change: `]` alone would have gone to Sessions.
     assert!(screen.contains("[All"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    t.wait_for("%0", "3 of 5 need you · api-refactor");
+    t.wait_for("%0", "3 of 5 · api-refactor");
     t.wait_for("%0", "Allow Bash: rm -rf dist/");
 }
 
@@ -6980,8 +6980,8 @@ fn status_line_drops_segments_as_the_width_shrinks() {
         (30, &at("30")),
         (16, &at("16")),
     ] {
-        // The fake nav's count: `tde nav --fake` shows `? 5 need you` too.
-        assert!(l.ends_with("? 5 need you  "), "{l}");
+        // The fake nav's count: `tde nav --fake` shows `? 3 need you` too.
+        assert!(l.ends_with("? 3 need you  "), "{l}");
         assert_eq!(l.width(), w, "{l}");
     }
     assert_eq!(at("5000").width(), 1000, "clamped");
@@ -7123,7 +7123,7 @@ fn status_json_has_every_fake_segment() {
     ]);
     assert!(o.status.success(), "{}", stderr(&o));
     let v: serde_json::Value = serde_json::from_str(&stdout(&o)).expect("json");
-    assert_eq!(v["need_you"], 5, "the fake nav's count");
+    assert_eq!(v["need_you"], 3, "the fake nav's count");
     assert_eq!(v["stack"]["at"], 2);
     assert_eq!(v["code"]["id"], "!42");
     assert_eq!(v["quota"]["percent"], 62);

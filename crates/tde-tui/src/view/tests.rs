@@ -129,7 +129,7 @@ fn header_counts_hosts_and_only_shows_alerts_that_exist() {
     let s = draw(&mut p, 80, 24);
     assert!(s[0].starts_with("╭─ tde · portal "), "{}", s[0]);
     assert!(
-        s[0].contains("4 hosts · 1 down · 1 loading · 2 need you ─╮"),
+        s[0].contains("4 hosts · 1 down · 1 loading · 1 need you ─╮"),
         "{}",
         s[0]
     );
@@ -137,7 +137,7 @@ fn header_counts_hosts_and_only_shows_alerts_that_exist() {
     let s = draw(&mut p, 50, 30);
     assert!(s[0].starts_with("╭─ tde ─"), "{}", s[0]);
     assert!(
-        s[0].contains("1 down · 1 loading · 2 need you ─╮"),
+        s[0].contains("1 down · 1 loading · 1 need you ─╮"),
         "{}",
         s[0]
     );
@@ -1623,12 +1623,17 @@ fn the_mode_line_names_the_next_stop_and_keeps_the_cycle_key_pinned() {
 #[test]
 fn the_cycle_says_when_it_wraps() {
     let mut p = card_portal();
-    let n = p.need_you();
-    for _ in 0..n {
+    // Once round the whole walk (what needs you, then what wants a look), then
+    // the step that wraps.
+    let mut steps = 0;
+    loop {
         step(&mut p, "]a");
+        steps += 1;
+        if p.flash().unwrap_or("").starts_with("wrapped") || steps > 20 {
+            break;
+        }
     }
-    assert!(!p.flash().unwrap_or("").starts_with("wrapped"));
-    step(&mut p, "]a");
+    assert!(steps > 1, "{:?}", p.flash());
     assert!(
         p.flash().unwrap_or("").starts_with("wrapped to 1 of"),
         "{:?}",
