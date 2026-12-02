@@ -545,10 +545,52 @@ fn fence_marker(t: &str) -> Option<&str> {
     (n >= 3 && !(c == '`' && t[n..].contains('`'))).then(|| &t[..n])
 }
 
-/// One line of prose (a conversation's message, wrapped): its inline code and
-/// `**strong**`, the rest plain.
-pub fn prose(l: &str) -> Line {
-    inline(l)
+/// The wrapped lines of one message (a conversation's): its inline code and
+/// `**strong**`, the rest plain. No list or quote markers: a wrapped line starts
+/// mid-sentence. Inline code carries across lines, so a span the wrap split stays
+/// one span.
+pub fn prose(lines: &[String]) -> Vec<Line> {
+    let mut in_code = false;
+    lines
+        .iter()
+        .map(|l| {
+            let mut out = Line::new();
+            let mut text = String::new();
+            let chars: Vec<char> = l.chars().take(MAX_LINE).collect();
+            let mut i = 0;
+            while i < chars.len() {
+                let c = chars[i];
+                if c == '`' {
+                    if in_code {
+                        text.push(c);
+                        push(&mut out, Some(Class::String), &std::mem::take(&mut text));
+                    } else {
+                        push(&mut out, None, &std::mem::take(&mut text));
+                        text.push(c);
+                    }
+                    in_code = !in_code;
+                    i += 1;
+                    continue;
+                }
+                if !in_code
+                    && c == '*'
+                    && chars.get(i + 1) == Some(&'*')
+                    && let Some(end) = find(&chars[i + 2..], &['*', '*'])
+                {
+                    push(&mut out, None, &std::mem::take(&mut text));
+                    let strong: String = chars[i..i + 4 + end].iter().collect();
+                    push(&mut out, Some(Class::Strong), &strong);
+                    i += end + 4;
+                    continue;
+                }
+                text.push(c);
+                i += 1;
+            }
+            push(&mut out, in_code.then_some(Class::String), &text);
+            tail(&mut out, l);
+            out
+        })
+        .collect()
 }
 
 /// One Markdown text line: a quote or list marker, then inline code and strong.

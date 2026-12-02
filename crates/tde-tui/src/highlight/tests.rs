@@ -141,8 +141,24 @@ fn inline_triple_backticks_are_code_and_a_cut_comment_closes() {
 
 #[test]
 fn prose_colors_inline_code_and_strong_only() {
-    let l = prose("- ran `cargo test` and **all** passed # ok");
-    assert_eq!(of(&l, Class::String), ["`cargo test`"]);
-    assert_eq!(of(&l, Class::Strong), ["**all**"]);
-    assert_eq!(text(&l), "- ran `cargo test` and **all** passed # ok");
+    let src = lines("- ran `cargo test` and **all** passed # ok\n> 90% of 2. runs");
+    let out = prose(&src);
+    assert_eq!(of(&out[0], Class::String), ["`cargo test`"]);
+    assert_eq!(of(&out[0], Class::Strong), ["**all**"]);
+    // A wrapped line starts mid-sentence: no list or quote markers.
+    assert_eq!(out[1], vec![(None, src[1].clone())]);
+    for (l, o) in src.iter().zip(&out) {
+        assert_eq!(&text(o), l);
+        assert!(
+            o.iter()
+                .all(|(c, _)| matches!(c, None | Some(Class::String | Class::Strong)))
+        );
+    }
+}
+
+#[test]
+fn prose_keeps_a_code_span_the_wrap_split() {
+    let out = prose(&lines("run `cargo\ntest --workspace` now and `x` too"));
+    assert_eq!(of(&out[0], Class::String), ["`cargo"]);
+    assert_eq!(of(&out[1], Class::String), ["test --workspace`", "`x`"]);
 }

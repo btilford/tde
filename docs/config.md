@@ -174,9 +174,10 @@ config error naming the key, never masked into one of the 16.
   input over 64 KiB or with a NUL byte stays plain. Strings and comments end with their
   line (a block comment excepted), so a docstring is colored line by line. The highlighter is tde's own
   small lexer, not a parser: it colors a README on the preview worker and only the
-  lines shown, and leaves what it does not recognise plain. A pane's screen (the
-  nav's float, a session or agent preview) is drawn in the colors the program in it
-  chose, so it is not highlighted again.
+  lines shown, and leaves what it does not recognise plain; History's few message
+  lines are colored as they are drawn. A pane's screen (the nav's float, a session
+  or agent preview) is drawn in the colors the program in it chose, so it is not
+  highlighted again. The float's header, the agent's last message, is plain for now.
 
 `tde theme --check` lints the colors the terminal will actually show. The palette is,
 in order: `--palette`, `theme.palette`, a wallust palette found in
