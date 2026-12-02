@@ -12,6 +12,7 @@ tde context --fake               # the built-in sample data
 tde context --ticket DEMO-7      # pin one ticket, whatever has focus
 tde context --branch feat/DEMO-7 # pin the ticket a branch points at
 tde context --worktree /path/to/wt  # pin a worktree's ticket
+tde context --toggle             # open or close the sidebar in this tmux window
 ```
 
 `--ticket`, `--branch` and `--worktree` each pin the sidebar like `--follow TARGET`:
@@ -96,11 +97,18 @@ reason; a ticket still being fetched shows `loading`.
 `tde ticket show [ID] [--branch NAME] [--worktree PATH] [--source NAME] [--json]`
 prints the same ticket for scripts.
 
-## In a layout
+## Opening and closing it
 
-There is no layout command yet. Until there is, open the sidebar as a 42-column pane
-on the right of the window:
+`prefix a c` shows or hides the sidebar: `tde keys export` binds it
+(`keys.context_toggle`, default `a c`, beside the nav's `prefix a n`) to
+`tde context --toggle`. In tmux that opens the sidebar as a full-height pane 42
+columns wide on the right of the window, or closes the one there.
 
-```sh
-tmux split-window -h -l 42 'tde context'
-```
+It agrees with a layout on one sidebar, the way `tde nav --toggle` does
+([layouts.md](layouts.md#the-nav-toggle-and-a-layout)): with a layout's sidebar open it
+closes that one; with a layout applied and its sidebar closed it opens it in the
+layout's slot; and `tde layout apply` takes a sidebar the toggle opened for its own.
+`tde layout apply dev` opens it with the nav and the status bar.
+
+`--toggle` is tmux only for now. In Rex the export binds the action `tde_context`,
+which your `keys.lua` defines beside `tde_nav`.

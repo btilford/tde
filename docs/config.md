@@ -297,6 +297,16 @@ of one or two keys after the prefix; `[]` prints no dashboard lines. A key anoth
 bind starts with, or the nav toggle's or the attention key's own keys, is refused, and
 `tde keys --check` reports a bind of yours on the same keys.
 
+### The sidebar key
+
+`tde keys export` prints `prefix a c` to show or hide the [context sidebar](context.md)
+(`keys.context_toggle`, default `a c`): it runs `tde context --toggle`, which opens
+the sidebar 42 columns wide on the right of the window, or closes it. In Rex it binds
+the action `tde_context`. It shares the `a` key table with the other `prefix a` keys:
+in tmux a `c` in the `tde-nav` table. One entry of one or two keys; `[]` prints no
+sidebar lines. A key another tde bind starts with, or the keys of the nav toggle, the
+attention key or the dashboard key, is refused.
+
 ### Stalled agents
 
 A working agent with no output and no tool event for `status.stalled_after` (default
@@ -340,7 +350,8 @@ things:
 - **tde's own keys** (the portal and nav keymap) against the multiplexer's prefix and
   the keys it binds with no prefix (its root table);
 - **the keys `tde keys export` binds after the prefix** (`keys.launch`, the views'
-  keys, `keys.jump`, `keys.nav_toggle`, `keys.attention`, `keys.dash`, and `prefix :`
+  keys, `keys.jump`, `keys.nav_toggle`, `keys.attention`, `keys.dash`,
+  `keys.context_toggle`, and `prefix :`
   for the [command line](command-line.md), with `prefix M-:` for tmux's own prompt) against
   what the prefix table already holds. tmux's prompt on `:` is not a collision: the
   export moves it to `prefix M-:`. Any other binding on either key is.
@@ -513,7 +524,7 @@ A key used twice (in `keys.launch` and a view, or by two views) is refused, beca
 second bind would silently replace the first. The exception is a built-in view's key:
 it is only a default, so when your config binds that key itself (in `keys.launch`,
 `keys.jump`, a view of your own, or as the first key of `keys.nav_toggle`,
-`keys.attention` or `keys.dash`), the built-in view gets no bind and yours wins. A config written
+`keys.attention`, `keys.dash` or `keys.context_toggle`), the built-in view gets no bind and yours wins. A config written
 before the `sessions` view existed has `launch: [C-s, S]` and so keeps the whole
 portal on `S`; take `S` out of `launch` to get the sessions view. The export prints
 a comment for each built-in view that gave its key away, naming the key and where your

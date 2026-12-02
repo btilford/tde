@@ -93,6 +93,10 @@ must be, and leaves the panes there as they were.
   and sets it to the layout's size, and opens the bar again so it runs under the nav. On the other edge it opens the layout's nav and
   closes the toggled one once every split is up.
 
+`tde context --toggle` (`prefix a c`) does the same for the sidebar, on the right:
+it closes a layout's sidebar, opens a closed one in the layout's slot, and `apply`
+takes a sidebar it opened for the layout's own.
+
 `--toggle` acts in the window of the pane it runs in (`$TMUX_PANE`), so a `run-shell`
 aimed at another window acts there. `--client`, as the `tde keys export` bind passes
 it, names the window of the client that pressed the key instead.
