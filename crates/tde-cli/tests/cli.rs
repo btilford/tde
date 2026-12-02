@@ -7673,6 +7673,35 @@ fn layout_apply_takes_a_toggled_nav_for_its_own() {
     }
 }
 
+/// Story tde-context-toggle, review: a sidebar key on another tde bind's keys, or
+/// on the nav's `prefix a b` back key, is refused.
+#[test]
+fn keys_export_refuses_a_sidebar_key_another_bind_holds() {
+    let dir = scratch("ctx-export-clash");
+    for (keys, why) in [
+        ("a n", "another tde bind"),
+        ("a d", "another tde bind"),
+        ("a b", "back key"),
+        ("C-s", "another tde bind"),
+    ] {
+        let p = dir.join("config.yaml");
+        fs::write(&p, format!("keys:\n  context_toggle: [\"{keys}\"]\n")).expect("write");
+        let o = tde(&[
+            "--config",
+            p.to_str().expect("utf-8"),
+            "keys",
+            "export",
+            "tmux",
+        ]);
+        assert!(!o.status.success(), "{keys}: {}", stdout(&o));
+        let err = stderr(&o);
+        assert!(
+            err.contains("keys.context_toggle") && err.contains(why),
+            "{keys}: {err}"
+        );
+    }
+}
+
 /// What tmux says of `pane`'s `@tde-context` mark: empty when it is unset.
 #[cfg(unix)]
 fn context_mark(t: &PrivateTmux, pane: &str) -> String {

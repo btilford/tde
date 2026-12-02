@@ -241,6 +241,13 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     let config = Config::load_from(config_path)?;
+    // `--toggle` marks the pane it opens; on the way out the mark goes with the
+    // sidebar, so the pane, if it outlives it, is never taken for one.
+    let env = Env::from_process();
+    let own_tmux_pane = (mux::detect(&env, config.default_mux.kind(), &SystemRunner)
+        == Some(MuxKind::Tmux))
+    .then_some(env.tmux_pane)
+    .flatten();
     let look = Look::new(
         crate::terminal_theme(&config, args.colors),
         config.icons.set,
@@ -321,12 +328,6 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         sidebar = sidebar.with_tab(t);
     }
     let live = matches!(follow, Follow::Focus) && !args.fake && pin.is_none();
-    // `--toggle` marks the pane it opens; on the way out the mark goes with the
-    // sidebar, so the pane, if it outlives it, is never taken for one.
-    let env = Env::from_process();
-    let own_tmux_pane = (mux::detect(&env, None, &SystemRunner) == Some(MuxKind::Tmux))
-        .then_some(env.tmux_pane)
-        .flatten();
     let ran = tde_tui::run_context(sidebar, &look, &mut feed, first, live).context("context");
     if let Some(pane) = own_tmux_pane {
         let _ = SystemRunner.stdout("tmux", &["set-option", "-p", "-u", "-t", &pane, MARK]);
@@ -346,7 +347,8 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
 /// With no sidebar open, a layout applied in the window that has one opens it in
 /// its own slot, as `tde layout apply` would, unless the window is now too small for
 /// that layout. Otherwise the sidebar opens as a full-height pane on the right, 42
-/// columns wide, and the layouts there get their panes' sizes back after the split.
+/// columns wide, focus left where it was, and the layouts there get their panes'
+/// sizes back after the split.
 /// tmux only for now, like `tde nav --toggle`.
 fn toggle(args: &ContextArgs, config: &Config, config_path: &Path) -> Result<ExitCode> {
     const WHAT: &str = "tde context --toggle";
@@ -386,7 +388,9 @@ fn toggle(args: &ContextArgs, config: &Config, config_path: &Path) -> Result<Exi
     let at = split::Split {
         side: tde_core::layout::Side::Right,
         size: tde_core::layout::Surface::Context.default_size(),
-        detached: false,
+        // The sidebar follows focus: it opens beside the pane you are in and
+        // leaves focus there, as a layout opens it.
+        detached: true,
     };
     tmux.open(&window, at, &argv, MARK, "1")?;
     for w in crate::layout::restore_sizes(&tmux, &window, &here, &config.layouts)? {

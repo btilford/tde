@@ -304,8 +304,9 @@ bind starts with, or the nav toggle's or the attention key's own keys, is refuse
 the sidebar 42 columns wide on the right of the window, or closes it. In Rex it binds
 the action `tde_context`. It shares the `a` key table with the other `prefix a` keys:
 in tmux a `c` in the `tde-nav` table. One entry of one or two keys; `[]` prints no
-sidebar lines. A key another tde bind starts with, or the keys of the nav toggle, the
-attention key or the dashboard key, is refused.
+sidebar lines. A key another tde bind starts with, the keys of the nav toggle, the
+attention key or the dashboard key, or the nav's `prefix a b` (`tde nav --back`), is
+refused. It opens without moving focus, so the sidebar shows the pane you were in.
 
 ### Stalled agents
 

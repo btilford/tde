@@ -106,8 +106,9 @@ columns wide on the right of the window, or closes the one there.
 
 It agrees with a layout on one sidebar, the way `tde nav --toggle` does
 ([layouts.md](layouts.md#the-nav-toggle-and-a-layout)): with a layout's sidebar open it
-closes that one; with a layout applied and its sidebar closed it opens it in the
-layout's slot; and `tde layout apply` takes a sidebar the toggle opened for its own.
+closes that one; with a layout applied and its sidebar closed it runs the whole of
+`tde layout apply`, so the sidebar opens in the layout's slot and any other pane of
+the layout you closed (the nav, say) comes back too; and `tde layout apply` takes a sidebar the toggle opened for its own.
 `tde layout apply dev` opens it with the nav and the status bar.
 
 `--toggle` is tmux only for now. In Rex the export binds the action `tde_context`,

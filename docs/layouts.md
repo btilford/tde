@@ -94,7 +94,8 @@ must be, and leaves the panes there as they were.
   closes the toggled one once every split is up.
 
 `tde context --toggle` (`prefix a c`) does the same for the sidebar, on the right:
-it closes a layout's sidebar, opens a closed one in the layout's slot, and `apply`
+it closes a layout's sidebar, opens a closed one in the layout's slot (bringing back
+any other pane of the layout you closed, as the nav toggle does), and `apply`
 takes a sidebar it opened for the layout's own.
 
 `--toggle` acts in the window of the pane it runs in (`$TMUX_PANE`), so a `run-shell`

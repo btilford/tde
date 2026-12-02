@@ -1138,6 +1138,19 @@ fn export_keys(config_path: &Path, config: &Config) -> Result<(bindfiles::Export
             ([o1, _], [c1]) => o1 == c1,
             _ => false,
         };
+        // In the nav's two-key table, `b` is the export's own `tde nav --back`.
+        let back = matches!(
+            (nav_toggle.as_slice(), context_toggle.as_slice()),
+            ([n1, n2], [c1, tde_tui::keys::Key::Char('b')])
+                if n1 == c1 && *n2 != tde_tui::keys::Key::Char('b')
+        );
+        if back {
+            anyhow::bail!(
+                "{}: keys.context_toggle: {} is the nav's back key (`tde nav --back`)",
+                config_path.display(),
+                tde_tui::keys::format_keys(&context_toggle)
+            );
+        }
         if taken || clash(&nav_toggle) || clash(&attention) || clash(&dash) {
             anyhow::bail!(
                 "{}: keys.context_toggle starts with {first}, which another tde bind uses",
