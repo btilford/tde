@@ -285,9 +285,17 @@ impl NavSource for LiveSource {
         let found =
             local_with(&self.config, &mut |w| problems.push(w)).map_err(|e| format!("{e:#}"))?;
         let mut items = found.items;
-        // The nav's own pane is where you are reading this: not a row.
+        // The nav's own pane is where you are reading this: not a row. It stays in
+        // the snapshot as tde's own (chrome), which no row shows, so a close knows
+        // that its session holds this nav and that tmux keeps the session for it.
         if let Some(own) = self.focus.as_ref().and_then(|m| m.own_pane()) {
-            items.retain(|i| i.id != own);
+            for i in items.iter_mut().filter(|i| i.id == own) {
+                if let Detail::Pane { chrome, .. } = &mut i.detail
+                    && chrome.is_none()
+                {
+                    *chrome = Some("nav".to_owned());
+                }
+            }
         }
         live_data(
             &self.config,

@@ -1919,14 +1919,7 @@ impl Nav {
                 block.host
             ));
         }
-        let session = || Closing {
-            target: Target {
-                id: block.id.clone(),
-                name: block.name.clone(),
-                path: block.path.clone(),
-            },
-            session: true,
-        };
+        let session = || self.session_closing(block);
         let pane = |id: &ItemId, name: String| Closing {
             target: Target {
                 id: id.clone(),
@@ -1935,8 +1928,13 @@ impl Nav {
             },
             session: false,
         };
-        let only =
-            |id: &ItemId| block.session && block.all_panes.len() == 1 && block.all_panes[0] == *id;
+        // tmux closes a session with its last pane, tde's own counted: the nav in
+        // it keeps it open, so a pane next to the nav is closed alone.
+        let only = |id: &ItemId| {
+            block.session
+                && block.all_panes.as_slice() == std::slice::from_ref(id)
+                && self.panes_in(&block.id) == 1
+        };
         match c {
             LineKey::Agent(_, a) => {
                 let agent = block
@@ -1980,14 +1978,7 @@ impl Nav {
                 return;
             }
             if b.gone && b.session {
-                out.push(Closing {
-                    target: Target {
-                        id: b.id.clone(),
-                        name: b.name.clone(),
-                        path: b.path.clone(),
-                    },
-                    session: true,
-                });
+                out.push(self.session_closing(b));
                 return;
             }
             let gone = b
@@ -2051,6 +2042,49 @@ impl Nav {
     /// The question of a close waiting for `y`, without its `y/n`.
     pub fn confirm(&self) -> Option<&str> {
         self.confirm.as_ref().map(|(q, _)| q.as_str())
+    }
+
+    /// Closing the session of `b`, by the multiplexer's own id for it when it has
+    /// one (tmux's `$N`), taken now: the session the question names is the one that
+    /// closes, even if another takes its name before `y`.
+    fn session_closing(&self, b: &Block) -> Closing {
+        let id = match self.data.graph.get(&b.id).map(|i| &i.detail) {
+            Some(tde_core::Detail::Session {
+                key: Some(key),
+                mux,
+                ..
+            }) => ItemId::on_host(
+                tde_core::EntityKind::Session,
+                &b.host,
+                &format!("{mux}/{key}"),
+            ),
+            _ => b.id.clone(),
+        };
+        Closing {
+            target: Target {
+                id,
+                name: b.name.clone(),
+                path: b.path.clone(),
+            },
+            session: true,
+        }
+    }
+
+    /// How many panes the session `id` has, tde's own included.
+    fn panes_in(&self, id: &ItemId) -> usize {
+        let g = &self.data.graph;
+        g.children(id)
+            .into_iter()
+            .map(|c| match c.kind() {
+                tde_core::EntityKind::Pane => 1,
+                tde_core::EntityKind::Window => g
+                    .children(&c.id)
+                    .into_iter()
+                    .filter(|p| p.kind() == tde_core::EntityKind::Pane)
+                    .count(),
+                _ => 0,
+            })
+            .sum()
     }
 
     /// Whether the session `id` holds one of tde's own panes.

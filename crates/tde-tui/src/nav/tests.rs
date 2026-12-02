@@ -3059,3 +3059,41 @@ fn closing_a_session_with_tdes_panes_always_asks() {
     assert_eq!(n.key(Key::Char('X')), NavOutcome::Continue);
     assert_eq!(n.confirm(), Some("close session web + tde's panes?"));
 }
+
+/// As a live nav sees its own session: the agent's pane, and the nav's own pane
+/// beside it, kept as tde's own. Closing the agent closes its pane alone (tmux
+/// keeps the session for the nav); the session's head always asks, `X` too, and
+/// says tde's panes go with it.
+#[test]
+fn beside_the_navs_own_pane_x_closes_the_pane_and_the_session_always_asks() {
+    let mut d = data();
+    let mut items: Vec<tde_core::Item> = Fake::nav().snapshot().expect("snapshot");
+    let agent_pane = items
+        .iter()
+        .find(|p| p.id.as_str() == "pane:host-a:%10")
+        .cloned()
+        .expect("web's agent pane");
+    let mut own = agent_pane.clone();
+    own.id = ItemId::new("pane:host-a:%99");
+    own.name = "%99".to_owned();
+    own.links.clear();
+    if let tde_core::Detail::Pane {
+        chrome, command, ..
+    } = &mut own.detail
+    {
+        *chrome = Some("nav".to_owned());
+        *command = Some("tde".to_owned());
+    }
+    items.push(own);
+    d.graph = Graph::build(items)
+        .expect("valid model")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    let mut n = nav();
+    n.set_data(d);
+    on_agent(&mut n, WEB, WEB_AGENT);
+    let out = n.key(Key::Char('X'));
+    assert_eq!(closing(&out), [(agent_pane.id.as_str().to_owned(), false)]);
+    n.cursor = Some(LineKey::Block(id(WEB)));
+    assert_eq!(n.key(Key::Char('X')), NavOutcome::Continue);
+    assert_eq!(n.confirm(), Some("close session web + tde's panes?"));
+}

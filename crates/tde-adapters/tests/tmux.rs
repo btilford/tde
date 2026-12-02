@@ -1002,3 +1002,35 @@ fn a_refreshed_bridge_kills_the_session_that_has_the_name_now_on_a_private_serve
     bridge.refresh(&server.adapter(Env::default()).snapshot().expect("snapshot"));
     bridge.kill(&seed).expect("the new seed is not refused");
 }
+
+/// A close the nav asked about carries the session's `$N`, taken when it asked:
+/// it kills that session, even once another has its name.
+#[test]
+fn killing_by_the_sessions_own_id_kills_that_one_on_a_private_server() {
+    let Some(server) = Server::start(&scratch()) else {
+        return;
+    };
+    let items = server.adapter(Env::default()).snapshot().expect("snapshot");
+    let seed = by_kind(&items, EntityKind::Session)[0];
+    let Detail::Session { key: Some(key), .. } = &seed.detail else {
+        panic!("tmux gives its id: {:?}", seed.detail);
+    };
+    let pin = ItemId::on_host(EntityKind::Session, &seed.host, &format!("tmux/{key}"));
+    let mut bridge = MuxBridge::new(Box::new(server.adapter(Env::default())), &items, "/");
+    tmux_on(&server, &["rename-session", "-t", "seed", "old"]);
+    tmux_on(&server, &["new-session", "-d", "-s", "seed"]);
+    bridge.refresh(&server.adapter(Env::default()).snapshot().expect("snapshot"));
+    bridge
+        .kill(&Target {
+            id: pin,
+            name: "seed".to_owned(),
+            path: None,
+        })
+        .expect("killed");
+    let left = server.adapter(Env::default()).snapshot().expect("snapshot");
+    let names: Vec<&str> = by_kind(&left, EntityKind::Session)
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(names, ["seed"], "the one asked about (now `old`) is gone");
+}
