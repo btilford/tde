@@ -101,7 +101,7 @@ impl Tier {
     pub fn of(entry: &Entry, viewed: bool) -> Self {
         if entry.pinned {
             Self::Pinned
-        } else if entry.needs_you(viewed) {
+        } else if entry.wants_attention(viewed) {
             if entry.shown_state() == Some(tde_core::State::Blocked) {
                 Self::Blocked
             } else if entry.shown_state() == Some(tde_core::State::Error) {

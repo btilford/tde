@@ -32,6 +32,25 @@ pub struct Landed {
     pub wrapped: bool,
 }
 
+impl Landed {
+    /// What the status line says of it, `name` being its row's: the walk is of the
+    /// `need` items that need you first, then those that want a look, and each part
+    /// is counted on its own so every number matches one the user sees beside it:
+    /// `2 of 3 need you · web`, then `1 of 2 to look at · cli`.
+    pub fn said(&self, need: usize, name: &str) -> String {
+        let wrapped = if self.wrapped { "wrapped to " } else { "" };
+        if self.place <= need {
+            format!("{wrapped}{} of {need} need you · {name}", self.place)
+        } else {
+            format!(
+                "{wrapped}{} of {} to look at · {name}",
+                self.place - need,
+                self.of - need
+            )
+        }
+    }
+}
+
 /// A walk through the items that need you.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Cycle {

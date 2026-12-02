@@ -36,8 +36,12 @@ fn press(p: &mut Portal, keys: &str) {
     }
 }
 
-/// How many rows of the card sample need you (P10).
-const ALL_NEEDING_YOU: usize = 5;
+/// How many rows of the card sample the `]a` walk visits: what needs you, then
+/// what wants a look.
+const WALK_LEN: usize = 5;
+
+/// How many of them need you: the header's count (blocked or error).
+const NEED_YOU: usize = 3;
 
 fn here(p: &Portal) -> (String, Option<State>) {
     let e = p.cursor_entry().expect("a row");
@@ -209,10 +213,11 @@ fn the_header_counts_what_needs_you_and_the_cycle_walks_more() {
         .filter(|e| matches!(e.state, Some(State::Blocked | State::Error)))
         .count();
     assert_eq!(all, waiting);
+    assert_eq!(all, NEED_YOU, "the sample's header count, said out loud");
     assert!(all < p.attention_rows().len());
     assert_eq!(
         p.attention_rows().len(),
-        ALL_NEEDING_YOU,
+        WALK_LEN,
         "the sample's rows the cycle walks"
     );
     // Blocked, stalled and done-unseen, each at least once, and nothing else.
@@ -298,7 +303,10 @@ fn an_answer_moves_to_the_next_row_and_the_answered_one_drops_out() {
     );
     let said = p.flash().expect("flash").to_owned();
     assert!(said.starts_with("sent · "), "{said}");
-    assert!(said.contains(&format!("of {} · ", total - 1)), "{said}");
+    assert!(
+        said.contains(" need you · ") || said.contains(" to look at · "),
+        "{said}"
+    );
     // The answered row is out of the walk: a whole round never lands on it again.
     for _ in 0..total {
         press(&mut p, "]a");

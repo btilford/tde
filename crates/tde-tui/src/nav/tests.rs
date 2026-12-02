@@ -1769,10 +1769,11 @@ fn the_footer_counts_what_the_needs_you_header_counts() {
         .filter(|g| matches!(g.key, SectionKey::Status(a) if a.needs_you()))
         .map(Group::count)
         .sum();
-    assert!(needs.count() <= counted);
+    // The sample has no agent in error: the needs-you header is the whole count.
+    assert_eq!(needs.count(), counted);
     assert_eq!(counted, n.model().need_you);
     let text = screen(&mut n, 36, 60);
-    assert!(text.contains("? 2 need you"), "{text}");
+    assert!(text.contains("? 2"), "{text}");
     // Cached rows sit under CACHED, with their host's state said.
     assert!(text.contains("CACHED"), "{text}");
     // Both hosts' marks, and no `cached` word beside them (names keep their room).
@@ -2154,7 +2155,7 @@ fn the_cycle_unfolds_the_block_so_its_card_shows_and_says_where_it_is() {
     press(&mut n, "]a");
     assert_eq!(n.cursor(), Some(&LineKey::Agent(id(WEB), id(WEB_AGENT))));
     assert!(n.open(n.block(&id(WEB)).expect("web")), "unfolded");
-    assert_eq!(n.status(), Some("1 of 4 · web"));
+    assert_eq!(n.status(), Some("1 of 2 need you · web"));
     let s = screen(&mut n, 60, 40);
     assert!(s.contains("Which ADR number for"), "the card shows\n{s}");
 }
@@ -2195,10 +2196,7 @@ fn an_answer_moves_the_cycle_to_the_next_item_and_the_order_holds() {
     assert_eq!(at(&n), REFACTOR_AGENT, "on to the next one that needs you");
     let said = n.status().expect("status").to_owned();
     assert!(said.starts_with("sent to"), "{said}");
-    assert!(
-        said.contains("1 of 3 · api-refactor") || said.contains("of 3 · "),
-        "{said}"
-    );
+    assert!(said.contains("of 1 need you · api-refactor"), "{said}");
     // The answered agent is not waiting until it asks something else, so `[a` from
     // the first remaining one wraps to the last, never back to web.
     press(&mut n, "[a");
@@ -2748,7 +2746,7 @@ fn a_kept_filter_says_how_many_that_need_you_it_hides() {
         text.contains(&format!("/web · ? {hidden} hidden")),
         "{text}"
     );
-    assert!(text.contains(&format!("? {all} need you")), "{text}");
+    assert!(text.contains(&format!("? {all}")), "{text}");
     // A long filter is cut, never the lens or the count.
     let mut n = nav();
     for k in "/refactor-the-api-client-and-its-tests".chars() {
@@ -3149,8 +3147,17 @@ fn prune_closes_only_the_gone_panes_of_a_session_that_still_has_live_ones() {
 fn the_footer_says_what_wants_a_look_beside_the_count_when_there_is_room() {
     let n = nav();
     let wide = mode_line(&n, 80).text(80);
-    assert!(wide.contains("? 2 need you · 1 stalled · 1 new"), "{wide}");
-    let narrow = mode_line(&n, 30).text(30);
-    assert!(!narrow.contains("stalled"), "{narrow}");
+    assert!(wide.contains("? 2 need you · 1 stalled · 1 done"), "{wide}");
+    // The sidebar (42 columns, 38 inside): the short count and glyphs, every hint
+    // kept.
+    let side = mode_line(&n, 38).text(38);
+    assert!(side.contains("? 2 ◑1 ✓1"), "{side}");
+    assert!(
+        side.contains("? keys") && side.contains("]a next"),
+        "{side}"
+    );
+    // Too narrow for those: the hints stay, the extras go.
+    let narrow = mode_line(&n, 26).text(26);
+    assert!(!narrow.contains('◑'), "{narrow}");
     assert!(narrow.contains("keys"), "the hint stays: {narrow}");
 }

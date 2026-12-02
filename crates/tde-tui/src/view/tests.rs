@@ -1633,7 +1633,8 @@ fn the_cycle_says_when_it_wraps() {
             break;
         }
     }
-    assert!(steps > 1, "{:?}", p.flash());
+    // Five stops (three that need you, two to look at), then the wrap.
+    assert_eq!(steps, 6, "{:?}", p.flash());
     assert!(
         p.flash().unwrap_or("").starts_with("wrapped to 1 of"),
         "{:?}",

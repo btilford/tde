@@ -712,9 +712,8 @@ pub fn build(data: &NavData, lenses: &Lenses, lens: &Lens) -> Model {
     if lens.filter == tde_core::lens::Filter::default() {
         place_orphans(&parts, lens, &mut groups);
     }
-    // One predicate for the footer, the cycle and the portal's header
-    // ([`Attention::needs_you`]): blocked, error, stalled, or done and not seen, on a
-    // host that answers.
+    // One predicate for the footer, the status line and the portal's header
+    // ([`Attention::needs_you`]): blocked or error, on a host that answers.
     let need_you = parts
         .entries
         .rows
@@ -2340,7 +2339,7 @@ impl Nav {
         });
     }
 
-    /// Whether `]a` has anywhere to go: something needs you.
+    /// Whether `]a` has anywhere to go: something needs you or wants a look.
     pub fn can_cycle(&self) -> bool {
         !self.attention_list().is_empty()
     }
@@ -2403,15 +2402,14 @@ impl Nav {
             .block(&block)
             .map(|b| b.name.clone())
             .unwrap_or_default();
+        let said = landed.said(self.need_you(), &name);
         if self.dense {
             self.cursor = Some(LineKey::Block(block));
         } else {
             self.folds.insert(block.clone(), true);
             self.cursor = Some(LineKey::Agent(block, landed.id));
         }
-        // The walk is of what needs you and then what wants a look: `1 of 5`, not
-        // "of 5 need you", since the count beside it is only of the first.
-        let said = format!("{} of {} · {name}", landed.place, landed.of);
+
         self.status = Some(said.clone());
         Some(said)
     }

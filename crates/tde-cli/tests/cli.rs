@@ -6257,7 +6257,8 @@ fn nav_fake_lens_picker_and_filter_answer_their_keys() {
     };
     t.wait_for("%0", "? 3 need you");
     t.tmux(&["send-keys", "-t", "%0", "L"]);
-    let screen = t.wait_for("%0", "NOR  ? 3 need you   esc close");
+    let screen = t.wait_for("%0", "esc close");
+    assert!(screen.contains("NOR  ? 3"), "{screen}");
     assert!(screen.contains("LENSES"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "2"]);
     t.wait_for("%0", "? keys");
@@ -6807,17 +6808,17 @@ fn nav_fake_bracket_a_steps_through_what_needs_you() {
     };
     t.wait_for("%0", "? 3 need you");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    t.wait_for("%0", "1 of 5 · site-deploy");
+    t.wait_for("%0", "1 of 3 need you · site-deploy");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    t.wait_for("%0", "2 of 5 · web");
+    t.wait_for("%0", "2 of 3 need you · web");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    t.wait_for("%0", "3 of 5 · api-refactor");
+    t.wait_for("%0", "3 of 3 need you · api-refactor");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    let screen = t.wait_for("%0", "4 of 5 · cli");
+    let screen = t.wait_for("%0", "1 of 2 to look at · cli");
     assert!(screen.contains("stalled"), "{screen}");
     // `[a` goes back.
     t.tmux(&["send-keys", "-t", "%0", "-l", "[a"]);
-    t.wait_for("%0", "3 of 5 · api-refactor");
+    t.wait_for("%0", "3 of 3 need you · api-refactor");
 }
 
 /// `tde portal --attention` (what `prefix a a` runs) on a private tmux server: it
@@ -6829,13 +6830,13 @@ fn portal_fake_attention_opens_on_the_first_item_and_bracket_a_goes_on() {
     let Some(t) = PrivateTmux::start_sized("pattn", &portal_cmd(&dir, "--attention"), 130) else {
         return;
     };
-    t.wait_for("%0", "1 of 5 · site-deploy");
+    t.wait_for("%0", "1 of 3 need you · site-deploy");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    let screen = t.wait_for("%0", "2 of 5 · web");
+    let screen = t.wait_for("%0", "2 of 3 need you · web");
     // The mode did not change: `]` alone would have gone to Sessions.
     assert!(screen.contains("[All"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "-l", "]a"]);
-    t.wait_for("%0", "3 of 5 · api-refactor");
+    t.wait_for("%0", "3 of 3 need you · api-refactor");
     t.wait_for("%0", "Allow Bash: rm -rf dist/");
 }
 

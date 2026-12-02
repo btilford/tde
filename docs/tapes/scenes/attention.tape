@@ -1,13 +1,14 @@
 # The attention cycle and the stalled signal (story tde-attention-cycle). `]a` and
-# `[a` step through everything that needs you: blocked first, then error, stalled,
-# and done-unseen, across every host. The `--fake` sample has three agents asking a
+# `[a` step through what needs you (blocked first, then error), then what wants a
+# look (stalled, done-unseen), across every host. The `--fake` sample has three agents asking a
 # question or a permission on two hosts, one stalled agent
 # (`pi`, working but silent for 25 minutes) and one finished agent not looked at.
 # Every Escape is followed by a Sleep, so it never reads as Alt with the next key.
 
 # `tde portal --attention` (what `prefix a a` runs) opens on the first item, in
-# normal mode: the most urgent, with its inline answer. The header counts all of
-# them, `5 need you`, the same count the nav and the status bar show for the sample.
+# normal mode: the most urgent, with its inline answer. The header counts what
+# needs you, `3 need you`, the same count the nav and the status bar show for the
+# sample; the walk goes on to the two that want a look.
 @scene attention-start sizes=180,120,80,50 args=--attention
 Sleep 600ms
 Shot portal-attention-start

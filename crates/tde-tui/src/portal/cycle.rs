@@ -103,11 +103,7 @@ impl Portal {
         if !self.show_row(&landed.id) {
             return None;
         }
-        let said = if landed.wrapped {
-            format!("wrapped to {} of {} · {name}", landed.place, landed.of)
-        } else {
-            format!("{} of {} · {name}", landed.place, landed.of)
-        };
+        let said = landed.said(self.need_you(), &name);
         self.flash = Some(said.clone());
         self.flash_quiet = false;
         Some(said)

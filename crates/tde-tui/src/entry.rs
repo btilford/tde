@@ -206,10 +206,11 @@ impl Entry {
         self.row == RowKind::Conversation && self.state.is_none()
     }
 
-    /// Whether the row needs the user (decision 26): a blocked agent, a stalled one
-    /// (decision 50), or one that is done and not viewed. Cached rows never do: their
-    /// state is old.
-    pub fn needs_you(&self, viewed: bool) -> bool {
+    /// Whether the row wants the user's attention, for the portal's ranking: what
+    /// needs them (blocked, error) and what wants a look (stalled, done and not
+    /// viewed). Broader than [`tde_core::Attention::needs_you`], the count. Cached
+    /// rows never do: their state is old.
+    pub fn wants_attention(&self, viewed: bool) -> bool {
         match self.shown_state() {
             Some(State::Blocked | State::Stalled | State::Error) => true,
             Some(State::Done) => !viewed,
