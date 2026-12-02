@@ -41,6 +41,19 @@ row has the bar (`▌`) in the first column and is drawn bold.
 
 ![A session in a removed worktree](screenshots/nav-worktree-gone-42.png)
 
+- **A killed agent has no row.** An agent's state comes from its hooks, and one
+  that was killed or crashed sends no `SessionEnd`, so tde also checks the pane:
+  - a status older than the pane's tmux session is of an earlier pane with the same
+    id (tmux numbers panes from `%0` again after its server restarts);
+  - in a pane started as a plain shell, a shell back in the foreground means the
+    agent typed into it has exited. A pane started with a command of its own
+    (`sh -c 'claude; zsh'`) can show its shell while the agent runs, so it is not
+    judged that way.
+
+  The nav reads tmux and git again every 5 seconds, each read with a 5-second
+  deadline. A read that takes longer keeps the last rows on screen and says why;
+  the next refresh tries again.
+
 ## The preview float
 
 `p` opens a preview beside the nav, and `p` or `esc` closes it. It never takes

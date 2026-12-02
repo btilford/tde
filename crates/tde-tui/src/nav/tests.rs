@@ -1626,6 +1626,7 @@ fn sessions_with_no_project_still_show_under_their_host() {
             mux: "tmux".into(),
             attached: true,
             key: None,
+            created: None,
         },
     );
     let pane = Item::new(
@@ -1638,6 +1639,7 @@ fn sessions_with_no_project_still_show_under_their_host() {
             command: Some("zsh".into()),
             chrome: None,
             title: None,
+            launched: false,
         },
     )
     .child_of(&session.id);

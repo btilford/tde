@@ -413,8 +413,13 @@ pub(crate) fn runs_of(
         .filter_map(|(key, s)| {
             let pane_key = s.pane.key()?;
             let pane = ItemId::on_host(EntityKind::Pane, host, &pane_key.replacen(':', "/", 1));
-            // An agent the multiplexer shows no pane for is not in the nav.
-            let pane_cwd = match &items.iter().find(|i| i.id == pane)?.detail {
+            // An agent the multiplexer shows no pane for is not in the nav, nor one
+            // whose pane is no longer running it.
+            let pane = items.iter().find(|i| i.id == pane)?;
+            if outlived(items, pane, s) {
+                return None;
+            }
+            let pane_cwd = match &pane.detail {
                 Detail::Pane { cwd, .. } => cwd.clone(),
                 _ => None,
             };
@@ -427,6 +432,44 @@ pub(crate) fn runs_of(
             Some((Statuses::agent_id(host, key, s), run))
         })
         .collect()
+}
+
+/// Whether status `s` cannot be of what runs in `pane` now, though it names that
+/// pane. A killed agent or pane sends no `SessionEnd`, so its status stays open:
+///
+/// - its last event is older than the pane's session, so it is of an earlier pane
+///   with the same id (tmux numbers panes from `%0` again after its server
+///   restarts);
+/// - or the pane was started as a plain shell and a shell is in its foreground
+///   again: the agent typed into it has exited. A pane started with a command of
+///   its own (`sh -c 'claude; zsh'`) can show its shell while the agent runs, so it
+///   is not judged this way.
+fn outlived(items: &[Item], pane: &Item, s: &tde_store::Status) -> bool {
+    let created = session_of(items, pane).and_then(|x| match &x.detail {
+        Detail::Session { created, .. } => *created,
+        _ => None,
+    });
+    if created.is_some_and(|c| s.last < c) {
+        return true;
+    }
+    let tmux = s.pane.key().is_some_and(|k| k.starts_with("tmux:"));
+    tmux && matches!(
+        &pane.detail,
+        Detail::Pane { launched: false, command: Some(c), .. } if tde_core::is_shell(c)
+    )
+}
+
+/// The session `item` is in, through its window.
+fn session_of<'a>(items: &'a [Item], item: &Item) -> Option<&'a Item> {
+    let mut up = item.parents.first()?;
+    for _ in 0..4 {
+        let it = items.iter().find(|i| &i.id == up)?;
+        if it.kind() == EntityKind::Session {
+            return Some(it);
+        }
+        up = it.parents.first()?;
+    }
+    None
 }
 
 /// What `agent` is blocked on now, from the event log itself, never a snapshot: the
@@ -521,6 +564,13 @@ pub(crate) fn add_agents(
         let agent = Statuses::agent_id(host, key, s);
         let state = s.state(now, t);
         if have.contains(&agent) {
+            continue;
+        }
+        if items
+            .iter()
+            .find(|i| i.id == pane)
+            .is_none_or(|p| outlived(items, p, s))
+        {
             continue;
         }
         let Some(p) = items.iter_mut().find(|i| i.id == pane) else {
@@ -934,6 +984,7 @@ mod tests {
                 command: command.map(str::to_owned),
                 chrome: chrome.map(str::to_owned),
                 title: None,
+                launched: false,
             },
         )
     }
@@ -1017,6 +1068,7 @@ mod tests {
                 command: Some("claude".into()),
                 chrome: None,
                 title: None,
+                launched: false,
             },
         );
         let mut items = vec![pane];
@@ -1067,6 +1119,7 @@ mod tests {
                 command: Some("claude".into()),
                 chrome: None,
                 title: None,
+                launched: false,
             },
         );
         let mut items = vec![pane];
@@ -1088,6 +1141,92 @@ mod tests {
         );
     }
 
+    /// A session, window and pane on tmux: the session created at `created`, the
+    /// pane `%3` started as a plain shell unless `launched`, running `command`.
+    fn tmux_pane(created: Option<i64>, launched: bool, command: &str) -> Vec<Item> {
+        let h = HostId::new("host-a");
+        let session = Item::new(
+            ItemId::on_host(EntityKind::Session, &h, "tmux/api"),
+            "api",
+            h.clone(),
+            Profile::Personal,
+            Detail::Session {
+                mux: "tmux".into(),
+                attached: true,
+                key: Some("$1".into()),
+                created,
+            },
+        );
+        let window = Item::new(
+            ItemId::on_host(EntityKind::Window, &h, "tmux/@1"),
+            "@1",
+            h.clone(),
+            Profile::Personal,
+            Detail::Window { index: 0 },
+        )
+        .child_of(&session.id);
+        let pane = Item::new(
+            ItemId::on_host(EntityKind::Pane, &h, "tmux/%3"),
+            "%3",
+            h,
+            Profile::Personal,
+            Detail::Pane {
+                cwd: Some("/path/to/api".into()),
+                command: Some(command.into()),
+                chrome: None,
+                title: None,
+                launched,
+            },
+        )
+        .child_of(&window.id);
+        vec![session, window, pane]
+    }
+
+    fn agents_in(items: &[Item]) -> usize {
+        items
+            .iter()
+            .filter(|i| i.kind() == EntityKind::Agent)
+            .count()
+    }
+
+    /// tmux numbers panes from `%0` again after its server restarts: a status from
+    /// before the pane's session is of an earlier pane with that id.
+    #[test]
+    fn a_status_older_than_its_panes_session_is_of_an_earlier_pane() {
+        let h = HostId::new("host-a");
+        let s = Statuses::fold(&[ev(10, "%3", Signal::Working)]);
+        let mut items = tmux_pane(Some(15), false, "claude");
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
+        assert_eq!(agents_in(&items), 0, "the session is newer than the status");
+        assert!(runs_of(&items, &h, &s).is_empty());
+        let mut items = tmux_pane(Some(5), false, "claude");
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
+        assert_eq!(agents_in(&items), 1, "the session was there first");
+        // No creation time read: the status stands.
+        let mut items = tmux_pane(None, false, "claude");
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
+        assert_eq!(agents_in(&items), 1);
+    }
+
+    /// An agent typed into a shell pane that exited without `SessionEnd` (killed,
+    /// crashed) leaves the shell in the foreground: no agent. A pane started with a
+    /// command of its own can show its shell while the agent runs, so it keeps it.
+    #[test]
+    fn a_shell_back_in_the_foreground_of_a_shell_pane_ends_its_agent() {
+        let h = HostId::new("host-a");
+        let s = Statuses::fold(&[ev(10, "%3", Signal::Working)]);
+        let mut items = tmux_pane(Some(5), false, "zsh");
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
+        assert_eq!(agents_in(&items), 0);
+        assert!(runs_of(&items, &h, &s).is_empty());
+        let mut items = tmux_pane(Some(5), false, "-bash");
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
+        assert_eq!(agents_in(&items), 0, "a login shell too");
+        let mut items = tmux_pane(Some(5), true, "zsh");
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
+        assert_eq!(agents_in(&items), 1, "`sh -c 'claude; zsh'` shows zsh");
+    }
+
     /// What a running agent's conversation is found by: its session id, its pane's
     /// directory before the one its hooks reported, and its first event.
     #[test]
@@ -1104,6 +1243,7 @@ mod tests {
                     command: Some("claude".into()),
                     chrome: None,
                     title: None,
+                    launched: false,
                 },
             )
         };
@@ -1335,6 +1475,7 @@ mod tests {
                 command: Some("claude".into()),
                 chrome: None,
                 title: None,
+                launched: false,
             },
         );
         let ask = Signal::Blocked {
@@ -1371,6 +1512,7 @@ mod tests {
                 command: Some("claude".into()),
                 chrome: None,
                 title: None,
+                launched: false,
             },
         );
         let s = Statuses::fold(&[ev(0, "%3", Signal::Working), ev(600, "%3", Signal::Tool)]);

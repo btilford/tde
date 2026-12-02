@@ -7020,9 +7020,9 @@ fn status_never_sets_the_multiplexer_status_line() {
              for a in \"$@\"; do printf '%s\\n' \"$a\" >> '{log}'; done\n\
              echo -- >> '{log}'\n\
              case \"$1 $2\" in\n\
-             \"list-sessions -F\") echo '$1|~|1|~|1700000000|~|work';;\n\
+             \"list-sessions -F\") echo '$1|~|1|~|1700000000|~|1699990000|~|work';;\n\
              \"list-windows -a\") echo '@1|~|1|~|$1|~|main';;\n\
-             \"list-panes -a\") echo '%2|~|@1|~||~||~||~|zsh|~|{work}';;\n\
+             \"list-panes -a\") echo '%2|~|@1|~||~||~||~|0|~|zsh|~|{work}';;\n\
              \"list-panes -s\") echo '1|~|1|~|%2';;\n\
              \"display-message -p\") echo 'work';;\n\
              esac\n",

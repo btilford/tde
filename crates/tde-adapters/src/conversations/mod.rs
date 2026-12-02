@@ -901,6 +901,7 @@ mod tests {
                 command: None,
                 chrome: None,
                 title: None,
+                launched: false,
             },
         );
         let live = |session: &str| Live {

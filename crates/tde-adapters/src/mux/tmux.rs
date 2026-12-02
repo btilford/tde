@@ -23,13 +23,15 @@ use crate::{Adapter, AdapterError, Runner};
 /// Between fields. Printable on purpose: tmux rewrites a tab or any other control
 /// character in format output to `_` unless the locale is UTF-8, as in CI.
 const SEP: &str = "|~|";
-const SESSIONS: &str =
-    "#{session_id}|~|#{session_attached}|~|#{session_activity}|~|#{session_name}";
+const SESSIONS: &str = "#{session_id}|~|#{session_attached}|~|#{session_activity}\
+                        |~|#{session_created}|~|#{session_name}";
 const WINDOWS: &str = "#{window_id}|~|#{window_index}|~|#{session_id}|~|#{window_name}";
 const FOCUS: &str = "#{window_active}|~|#{pane_active}|~|#{pane_id}";
-/// A pane, with the marks tde sets on its own panes ([`tde_core::marks`]) before the
-/// command and the path, last since a path may hold anything.
+/// A pane, with the marks tde sets on its own panes ([`tde_core::marks`]) and
+/// whether it was started with a command of its own (`1`) before the command and
+/// the path, last since a path may hold anything.
 const PANES: &str = "#{pane_id}|~|#{window_id}|~|#{@tde-layout}|~|#{@tde-nav}|~|#{@tde-cmd}\
+                     |~|#{?pane_start_command,1,0}\
                      |~|#{pane_current_command}|~|#{pane_current_path}";
 /// A pane's title, with the host (its title until a program sets one). A listing of
 /// its own: a title may hold anything too, and only one field can be last.
@@ -114,7 +116,7 @@ impl<R: Runner> Tmux<R> {
         let mut names = HashMap::new();
         let items = lines(&out)
             .map(|l| {
-                let [id, attached, activity, name] = fields::<4>(l)
+                let [id, attached, activity, created, name] = fields::<5>(l)
                     .ok_or_else(|| self.ids.parse_error(format!("bad session line `{l}`")))?;
                 names.insert(id.to_owned(), name.to_owned());
                 // Keyed by the name tmux knows; shown without a workmux icon.
@@ -126,6 +128,7 @@ impl<R: Runner> Tmux<R> {
                         mux: MuxKind::Tmux.name().to_owned(),
                         attached: attached.parse::<u32>().is_ok_and(|n| n > 0),
                         key: Some(id.to_owned()),
+                        created: created.parse::<i64>().ok(),
                     },
                 );
                 if let Ok(t) = activity.parse::<i64>() {
@@ -174,7 +177,8 @@ impl<R: Runner> Tmux<R> {
             .collect();
         lines(&out)
             .filter_map(|l| {
-                let Some([id, window, layout, nav, cmd, command, cwd]) = fields::<7>(l) else {
+                let Some([id, window, layout, nav, cmd, launched, command, cwd]) = fields::<8>(l)
+                else {
                     return Some(Err(self.ids.parse_error(format!("bad pane line `{l}`"))));
                 };
                 let (host, title) = titles.get(id).copied().unwrap_or_default();
@@ -194,6 +198,7 @@ impl<R: Runner> Tmux<R> {
                                 chrome: marks::chrome(layout, nav, cmd)
                                     .filter(|_| runs_tde(command)),
                                 title: pane_title(title, host, command),
+                                launched: launched == "1",
                             },
                         )
                         .child_of(&window))
@@ -695,7 +700,7 @@ mod tests {
             .with(
                 &key(&["list-sessions", "-F", SESSIONS]),
                 CommandOutput::ok(
-                    "$1|~|1|~|1700000000|~|api\n$2|~|0|~|1700000100|~|notes daily\n",
+                    "$1|~|1|~|1700000000|~|1699990000|~|api\n$2|~|0|~|1700000100|~||~|notes daily\n",
                 ),
             )
             .with(
@@ -713,7 +718,7 @@ mod tests {
             .with(
                 &key(&["list-panes", "-a", "-F", PANES]),
                 CommandOutput::ok(
-                    "%1|~|@1|~||~||~||~|nvim|~|/path/to/api\n%2|~|@2|~||~||~||~|zsh|~|/path/to/api/src\n%3|~|@3|~||~||~||~|claude|~|/path/to/my |~| notes\n%9|~|@9|~||~||~||~|zsh|~|/path/to/raced\n",
+                    "%1|~|@1|~||~||~||~|1|~|nvim|~|/path/to/api\n%2|~|@2|~||~||~||~|0|~|zsh|~|/path/to/api/src\n%3|~|@3|~||~||~||~|0|~|claude|~|/path/to/my |~| notes\n%9|~|@9|~||~||~||~|0|~|zsh|~|/path/to/raced\n",
                 ),
             )
     }
@@ -754,10 +759,19 @@ mod tests {
             Detail::Session {
                 mux: "tmux".to_owned(),
                 attached: true,
-                key: Some("$1".to_owned())
+                key: Some("$1".to_owned()),
+                created: Some(1_699_990_000),
             }
         );
         assert_eq!(items[0].changed_at, Some(1_700_000_000));
+        assert!(
+            matches!(&items[1].detail, Detail::Session { created: None, .. }),
+            "no creation time read: none"
+        );
+        assert!(
+            matches!(&items[5].detail, Detail::Pane { launched: true, .. }),
+            "started with a command of its own"
+        );
         assert_eq!(
             items[4].parents,
             [ItemId::new("session:host-a:tmux/notes daily")]
@@ -769,6 +783,7 @@ mod tests {
                 command: Some("claude".to_owned()),
                 chrome: None,
                 title: Some("Fix the |~| notes".to_owned()),
+                launched: false,
             }
         );
         assert!(
@@ -828,7 +843,7 @@ mod tests {
         let r = FixtureRunner::new()
             .with(
                 &key(&["list-sessions", "-F", SESSIONS]),
-                CommandOutput::ok("$1|~|1|~|1700000000|~|\u{f418} api-lint\n"),
+                CommandOutput::ok("$1|~|1|~|1700000000|~|1699990000|~|\u{f418} api-lint\n"),
             )
             .with(
                 &key(&["list-windows", "-a", "-F", WINDOWS]),
@@ -837,17 +852,17 @@ mod tests {
             .with(
                 &key(&["list-panes", "-a", "-F", PANES]),
                 CommandOutput::ok(concat!(
-                    "%1|~|@1|~|dev/nav|~||~||~|tde|~|/path/to/api\n",
-                    "%2|~|@1|~|dev/context|~||~||~|tde|~|/path/to/api\n",
-                    "%3|~|@1|~|dev/status|~||~||~|tde|~|/path/to/api\n",
-                    "%4|~|@1|~||~|1|~||~|tde|~|/path/to/api\n",
-                    "%5|~|@1|~||~||~||~|tde|~|/path/to/api\n",
-                    "%6|~|@1|~||~||~||~|zsh|~|/path/to/api\n",
+                    "%1|~|@1|~|dev/nav|~||~||~|0|~|tde|~|/path/to/api\n",
+                    "%2|~|@1|~|dev/context|~||~||~|0|~|tde|~|/path/to/api\n",
+                    "%3|~|@1|~|dev/status|~||~||~|0|~|tde|~|/path/to/api\n",
+                    "%4|~|@1|~||~|1|~||~|0|~|tde|~|/path/to/api\n",
+                    "%5|~|@1|~||~||~||~|0|~|tde|~|/path/to/api\n",
+                    "%6|~|@1|~||~||~||~|0|~|zsh|~|/path/to/api\n",
                     // Marked, then respawned into a shell: the user's again.
-                    "%7|~|@1|~|dev/nav|~||~||~|zsh|~|/path/to/api\n",
-                    "%8|~|@1|~||~|1|~||~|fish|~|/path/to/api\n",
+                    "%7|~|@1|~|dev/nav|~||~||~|0|~|zsh|~|/path/to/api\n",
+                    "%8|~|@1|~||~|1|~||~|0|~|fish|~|/path/to/api\n",
                     // Just forked, before tde execs.
-                    "%9|~|@1|~|dev/nav|~||~||~|tmux|~|/path/to/api\n",
+                    "%9|~|@1|~|dev/nav|~||~||~|0|~|tmux|~|/path/to/api\n",
                 )),
             );
         let items = tmux(r, Env::default()).snapshot().expect("snapshot");

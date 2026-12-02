@@ -282,6 +282,7 @@ mod tests {
                 mux: "tmux".to_owned(),
                 attached: false,
                 key: None,
+                created: None,
             },
         )
     }
@@ -297,6 +298,7 @@ mod tests {
                 command: Some("zsh".to_owned()),
                 chrome: chrome.map(str::to_owned),
                 title: None,
+                launched: false,
             },
         )
         .child_of(&session.id)
