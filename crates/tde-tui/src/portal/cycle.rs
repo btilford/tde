@@ -84,8 +84,15 @@ impl Portal {
 
     /// `]a` and `[a`. Returns where it landed, as the mode line says it.
     pub(super) fn attention(&mut self, dir: Dir) -> Option<String> {
-        let rows: Vec<(ItemId, String)> = self
-            .attention_rows()
+        let walk = self.attention_rows();
+        let group = |f: fn(Attention) -> bool| -> Vec<ItemId> {
+            walk.iter()
+                .filter(|e| self.attention_of(e).is_some_and(f))
+                .map(|e| e.id.clone())
+                .collect()
+        };
+        let (need, look) = (group(Attention::needs_you), group(Attention::wants_a_look));
+        let rows: Vec<(ItemId, String)> = walk
             .into_iter()
             .map(|e| (e.id.clone(), e.name.clone()))
             .collect();
@@ -103,14 +110,7 @@ impl Portal {
         if !self.show_row(&landed.id) {
             return None;
         }
-        let said = if landed.wrapped {
-            format!(
-                "wrapped to {} of {} need you · {name}",
-                landed.place, landed.of
-            )
-        } else {
-            format!("{} of {} need you · {name}", landed.place, landed.of)
-        };
+        let said = landed.said(&need, &look, &name);
         self.flash = Some(said.clone());
         self.flash_quiet = false;
         Some(said)

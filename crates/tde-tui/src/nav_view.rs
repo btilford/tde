@@ -21,6 +21,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use tde_core::IconSet;
 use unicode_width::UnicodeWidthStr;
 
 use crate::nav::{
@@ -96,7 +97,30 @@ fn need_you(nav: &Nav, long: bool) -> Vec<Seg> {
     vec![seg(text, tone)]
 }
 
-/// `]a next`, while something needs you: the key that steps to it.
+/// `· 1 stalled · 3 done` (`words`), else ` ⌛1 ✓3` in the icon set's state glyphs:
+/// the agents worth a look that wait on no one, each in its state's color; nothing
+/// when there are none.
+fn wants_a_look(nav: &Nav, icons: IconSet, words: bool) -> Vec<Seg> {
+    let (stalled, done) = nav.wants_a_look();
+    let mut out = Vec::new();
+    for (n, state, word) in [
+        (stalled, tde_core::State::Stalled, "stalled"),
+        (done, tde_core::State::Done, "done"),
+    ] {
+        if n == 0 {
+            continue;
+        }
+        let text = if words {
+            format!(" · {n} {word}")
+        } else {
+            format!(" {}{n}", icons.state(state))
+        };
+        out.push(seg(text, Tone::State(state)));
+    }
+    out
+}
+
+/// `]a next`, while something needs you or wants a look: the key that steps to it.
 fn cycle_hint(nav: &Nav) -> Option<String> {
     let key = nav.keys().hint(NavAction::AttentionNext)?;
     nav.can_cycle().then(|| format!("{key} next"))
@@ -106,6 +130,12 @@ fn cycle_hint(nav: &Nav) -> Option<String> {
 /// The mode and the count always fit (the count shortens to `? N`), and with a line
 /// being typed `esc cancel` is kept before any other hint.
 pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
+    mode_line_with(nav, IconSet::Unicode, w)
+}
+
+/// [`mode_line`] with the state glyphs of `icons`, for the compact form of what
+/// wants a look (`? 3 ⌛1 ✓1`).
+pub fn mode_line_with(nav: &Nav, icons: IconSet, w: usize) -> NavLine {
     // A close waiting for its answer owns the line: what each key does, in the
     // error tone, so `]a` or `? keys` never read as keys that still work.
     if nav.confirm().is_some() {
@@ -187,32 +217,55 @@ pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
         .collect(),
     };
     let sep = if nav.phone() { " · " } else { "  " };
-    let left = |long: bool| {
+    // `long`: `? N need you`, else `? N`; then what wants a look, beside it and
+    // never in it: in words (`· 1 stalled · 3 done`), in glyphs (` ⌛1 ✓3`), or not.
+    let left = |long: bool, more: More| {
         let mut l = vec![badge.clone(), seg(" ", Tone::Plain)];
         l.extend(need_you(nav, long));
+        match more {
+            More::Words => l.extend(wants_a_look(nav, icons, true)),
+            More::Glyphs => l.extend(wants_a_look(nav, icons, false)),
+            More::No => {}
+        }
         l
     };
+    let more = !typing && nav.wants_a_look() != (0, 0);
     // Candidates, richest first: the count long then short, with as many hints as
     // fit. While typing, a cancel hint beats the long count.
-    let mut tries: Vec<(bool, Vec<String>)> = Vec::new();
+    let mut tries: Vec<(bool, More, Vec<String>)> = Vec::new();
+    // The extra counts only where every hint still fits (a key beats a count):
+    // in words, else in glyphs beside the long count. The long count alone beats
+    // the glyphs beside the short one: `need you` is the number that matters.
+    if more {
+        tries.push((true, More::Words, hints.clone()));
+        tries.push((true, More::Glyphs, hints.clone()));
+        tries.push((true, More::No, hints.clone()));
+        tries.push((false, More::Glyphs, hints.clone()));
+    }
     for long in [true, false] {
-        for n in (1..=hints.len()).rev() {
-            tries.push((long, hints[..n].to_vec()));
+        // With extras, the long count with every hint was tried above.
+        let top = if more && long {
+            hints.len().saturating_sub(1)
+        } else {
+            hints.len()
+        };
+        for n in (1..=top).rev() {
+            tries.push((long, More::No, hints[..n].to_vec()));
         }
         if !typing {
-            tries.push((long, Vec::new()));
+            tries.push((long, More::No, Vec::new()));
         }
     }
     if typing {
         // The badge and the count never drop: the hints collapse first, to keys.
         let keys = if hints.len() > 1 { "esc ⏎" } else { "esc" };
-        tries.insert(hints.len(), (true, vec![keys.to_owned()]));
-        tries.push((false, vec![keys.to_owned()]));
-        tries.push((false, vec!["esc".to_owned()]));
-        tries.push((false, Vec::new()));
+        tries.insert(hints.len(), (true, More::No, vec![keys.to_owned()]));
+        tries.push((false, More::No, vec![keys.to_owned()]));
+        tries.push((false, More::No, vec!["esc".to_owned()]));
+        tries.push((false, More::No, Vec::new()));
     }
-    for (long, hs) in tries {
-        let l = left(long);
+    for (long, more, hs) in tries {
+        let l = left(long, more);
         let lw: usize = l.iter().map(|s| s.text.width()).sum();
         let text = hs.join(sep);
         let need = if hs.is_empty() {
@@ -229,7 +282,15 @@ pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
             return line(l, right);
         }
     }
-    line(left(false), Vec::new())
+    line(left(false, More::No), Vec::new())
+}
+
+/// How [`mode_line_with`] says what wants a look.
+#[derive(Clone, Copy)]
+enum More {
+    Words,
+    Glyphs,
+    No,
 }
 
 /// The line being typed, `/ api▏` or `reply claude › …`, and where the cursor goes
@@ -506,7 +567,7 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
     // Bottom up: the mode line always, then the input or the status line, then the
     // lens line and the body with what is left.
     let mode_y = top + inner - 1;
-    put(mode_y, &mode_line(nav, bw), false, buf);
+    put(mode_y, &mode_line_with(nav, look.icons, bw), false, buf);
     let mut free = inner - 1;
     let mut cursor_at = None;
     let input = input_line(nav, bw);
@@ -780,7 +841,7 @@ pub fn render_nav_peek(
     }
     // Over the rows: the keys still move the cursor, and the float follows it. It
     // wears the phone nav's frame, its mode line inside at the foot.
-    let footer = mode_line(nav, usize::from(area.width).saturating_sub(4));
+    let footer = mode_line_with(nav, look.icons, usize::from(area.width).saturating_sub(4));
     if let Some(mut view) = nav.peek_view() {
         view.footer = Some(footer);
         render_peek(view, look, area, buf);

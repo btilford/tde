@@ -13,7 +13,8 @@ row has the bar (`▌`) in the first column and is drawn bold.
 
 - **Blocked** agents show their answer card under the row, selected or not: the
   question, the choices (a digit answers the cursor's card) and the hints. `]a`
-  walks the agents that need you and opens each one's card.
+  walks the agents that need you (waiting on you or in error), then those that
+  want a look (stalled, done and not seen), and opens each one's card.
 - **Every other row is its one line**: its state, what it is blocked on and its
   age. No row shows an agent's output; that is the preview float's job. A stalled
   agent under the cursor adds what to act on: `quiet · ⏎ jump · p peek` (without

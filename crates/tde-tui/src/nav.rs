@@ -712,9 +712,8 @@ pub fn build(data: &NavData, lenses: &Lenses, lens: &Lens) -> Model {
     if lens.filter == tde_core::lens::Filter::default() {
         place_orphans(&parts, lens, &mut groups);
     }
-    // One predicate for the footer, the cycle and the portal's header
-    // ([`Attention::needs_you`]): blocked, error, stalled, or done and not seen, on a
-    // host that answers.
+    // One predicate for the footer, the status line and the portal's header
+    // ([`Attention::needs_you`]): blocked or error, on a host that answers.
     let need_you = parts
         .entries
         .rows
@@ -2266,7 +2265,7 @@ impl Nav {
     /// by age, so the list does not reorder as time passes. A host that does not
     /// answer shows only its cache, which needs no one. An agent answered from here
     /// is not waiting until it asks something else.
-    fn attention_list(&self) -> Vec<(ItemId, ItemId)> {
+    fn attention_walk(&self) -> Vec<(Attention, ItemId, ItemId)> {
         let mut found: Vec<(Attention, &HostId, &str, &ItemId, &ItemId)> = Vec::new();
         // Everything in the lens, whatever the filter hides: what needs you is not a
         // matter of what is typed in the filter (landing clears it).
@@ -2280,7 +2279,8 @@ impl Nav {
                         .answered
                         .get(&a.id)
                         .is_some_and(|(m, at)| m == &a.message && at == &a.changed_at);
-                if a.attention.needs_you() && !again && !found.iter().any(|f| f.3 == &a.id) {
+                let walked = a.attention.needs_you() || a.attention.wants_a_look();
+                if walked && !again && !found.iter().any(|f| f.3 == &a.id) {
                     found.push((a.attention, &b.host, &b.name, &a.id, &b.id));
                 }
             }
@@ -2288,8 +2288,24 @@ impl Nav {
         found.sort();
         found
             .into_iter()
-            .map(|f| (f.3.clone(), f.4.clone()))
+            .map(|f| (f.0, f.3.clone(), f.4.clone()))
             .collect()
+    }
+
+    /// The `]a` walk as (agent, block): what needs you, then what wants a look.
+    fn attention_list(&self) -> Vec<(ItemId, ItemId)> {
+        self.attention_walk()
+            .into_iter()
+            .map(|(_, a, b)| (a, b))
+            .collect()
+    }
+
+    /// How many agents are stalled, and how many finished and not seen: counted
+    /// beside need you, never in it.
+    pub fn wants_a_look(&self) -> (usize, usize) {
+        let walk = self.attention_walk();
+        let n = |l: Attention| walk.iter().filter(|(a, ..)| *a == l).count();
+        (n(Attention::Stalled), n(Attention::DoneUnseen))
     }
 
     /// An answered agent is skipped by the cycle only while it is still blocked on the
@@ -2323,15 +2339,18 @@ impl Nav {
         });
     }
 
-    /// Whether `]a` has anywhere to go: something needs you.
+    /// Whether `]a` has anywhere to go: something needs you or wants a look.
     pub fn can_cycle(&self) -> bool {
         !self.attention_list().is_empty()
     }
 
-    /// How many agents need you now: `? N need you`, and the length of the `]a` walk.
+    /// How many agents need you now (`? N need you`): waiting on you or in error.
     /// An agent answered from here stops counting at once.
     pub fn need_you(&self) -> usize {
-        self.attention_list().len()
+        self.attention_walk()
+            .iter()
+            .filter(|(a, ..)| a.needs_you())
+            .count()
     }
 
     /// How many of those the filter hides: the count is of everything, so the
@@ -2341,9 +2360,9 @@ impl Nav {
             return 0;
         }
         let shown: Vec<&ItemId> = self.blocks().into_iter().map(|b| &b.id).collect();
-        self.attention_list()
+        self.attention_walk()
             .iter()
-            .filter(|(_, block)| !shown.contains(&block))
+            .filter(|(a, _, block)| a.needs_you() && !shown.contains(&block))
             .count()
     }
 
@@ -2360,7 +2379,15 @@ impl Nav {
     /// unfolded so its card shows (the answer is the card's, [`Nav::digit`]).
     /// Returns where it landed, as the status line says it.
     fn attention(&mut self, dir: Dir) -> Option<String> {
-        let list = self.attention_list();
+        let walk = self.attention_walk();
+        let group = |f: fn(Attention) -> bool| -> Vec<ItemId> {
+            walk.iter()
+                .filter(|(l, ..)| f(*l))
+                .map(|(_, a, _)| a.clone())
+                .collect()
+        };
+        let (need, look) = (group(Attention::needs_you), group(Attention::wants_a_look));
+        let list: Vec<(ItemId, ItemId)> = walk.into_iter().map(|(_, a, b)| (a, b)).collect();
         let now: Vec<ItemId> = list.iter().map(|(a, _)| a.clone()).collect();
         let here = self.cursor_agent();
         let Some(landed) = self.cycle.step(&now, here.as_ref(), dir) else {
@@ -2383,13 +2410,13 @@ impl Nav {
             .block(&block)
             .map(|b| b.name.clone())
             .unwrap_or_default();
+        let said = landed.said(&need, &look, &name);
         if self.dense {
             self.cursor = Some(LineKey::Block(block));
         } else {
             self.folds.insert(block.clone(), true);
             self.cursor = Some(LineKey::Agent(block, landed.id));
         }
-        let said = format!("{} of {} need you · {name}", landed.place, landed.of);
         self.status = Some(said.clone());
         Some(said)
     }

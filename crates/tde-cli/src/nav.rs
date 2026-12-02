@@ -257,7 +257,7 @@ impl TalkCache {
 }
 
 /// The agents whose conversations are read: those done and not seen or stalled
-/// (what needs you, which `]a` lands on), and the agent under the cursor, `cursor`
+/// (what wants a look, which `]a` lands on), and the agent under the cursor, `cursor`
 /// on `host`, whatever its state, since the preview float shows what it last
 /// said. Any other agent asks for no read. With no cursor (the float is closed)
 /// [`live_data`] reads no store at all.

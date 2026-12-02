@@ -22,7 +22,7 @@ the tapes. All captures use `--fake`, the built-in sample data with a fixed cloc
 the same code gives the same pictures and nothing from this machine can appear in
 them. Every `--fake` surface (portal, nav, status bar, context sidebar, layouts) draws
 from one sample (`Fake::sample` in `crates/tde-adapters/src/fake.rs`), so a count such
-as `5 need you` is the same in every shot. Its names are generic (`api`, `web`,
+as `3 need you` is the same in every shot. Its names are generic (`api`, `web`,
 `infra`, `notes`, `reviews`, ...): never use a name that reads as a real repo, and
 select a row in a tape by searching for its name, not by its place in the list, so a
 change to the sample cannot move the selection.

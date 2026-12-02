@@ -8,7 +8,7 @@ use tde_core::{EntityKind, Graph, IconSet, ItemId, KeysConfig, ProfileFilter, St
 use unicode_width::UnicodeWidthStr;
 
 use super::*;
-use crate::nav_view::{mode_line, render_nav};
+use crate::nav_view::{mode_line, mode_line_with, render_nav};
 use crate::view::Look;
 
 fn data() -> NavData {
@@ -115,10 +115,11 @@ fn the_sample_groups_by_host_with_sessions_most_urgent_first() {
     // tools-lint, the linked worktree workmux named `<icon> tools-lint`, is under
     // the tools project by its own name.
     assert_eq!(names(1), ["api", "api-refactor", "tools", "tools-lint"]);
-    // Two blocked, one stalled (decision 50) and one done and not seen: the one
-    // definition of "needs you" (P10).
-    assert_eq!(n.model().need_you, 4);
-    assert_eq!(n.need_you(), 4);
+    // Two blocked need you; one stalled (decision 50) and one done and not seen
+    // want a look, counted beside it.
+    assert_eq!(n.model().need_you, 2);
+    assert_eq!(n.need_you(), 2);
+    assert_eq!(n.wants_a_look(), (1, 1));
     let cli_block = &n.model().groups[0].blocks[1];
     assert_eq!(
         cli_block.agents.len(),
@@ -606,8 +607,8 @@ fn no_row_shows_last_lines_and_an_unlinked_agent_gives_the_float_its_screen() {
     n.set_data(d);
     assert_eq!(
         n.model().need_you,
-        3,
-        "two blocked and one stalled (done is now seen)"
+        2,
+        "two blocked need you (stalled and done want a look)"
     );
 }
 
@@ -642,7 +643,7 @@ fn the_mode_line_and_count_show_at_every_height_and_width() {
             let mut n = nav();
             let text = screen(&mut n, w, h);
             assert!(text.contains("NOR"), "{w}x{h}:\n{text}");
-            assert!(text.contains("? 4"), "{w}x{h}:\n{text}");
+            assert!(text.contains("? 2"), "{w}x{h}:\n{text}");
         }
     }
     // Typing: INS and esc cancel at every width down to 28.
@@ -651,7 +652,7 @@ fn the_mode_line_and_count_show_at_every_height_and_width() {
         n.key(Key::Char('/'));
         let l = mode_line(&n, w - 4).text(w - 4);
         assert!(
-            l.contains("INS") && l.contains("esc cancel") && l.contains("? 4"),
+            l.contains("INS") && l.contains("esc cancel") && l.contains("? 2"),
             "{w}: {l}"
         );
     }
@@ -1133,7 +1134,7 @@ fn phone_rows_are_two_line_tap_targets_and_clicks_match_them() {
     let mut n = nav().with_phone(true);
     let text = screen(&mut n, 50, 60);
     assert!(text.starts_with("╭─ tde ─"), "{text}");
-    assert!(text.contains("? 4 need you"), "{text}");
+    assert!(text.contains("? 2 need you"), "{text}");
     // Each block head has a second line with the same key: both rows hit it.
     let lines = layout(&n, IconSet::Unicode, 46);
     let key = LineKey::Block(id(WEB));
@@ -1759,8 +1760,8 @@ fn the_footer_counts_what_the_needs_you_header_counts() {
         .iter()
         .find(|g| g.key == SectionKey::Status(Attention::NeedsYou))
         .expect("needs you");
-    // Blocked, error, stalled and done-unseen agents all need you (P10): the status
-    // lens gives each its header, and the footer counts them all.
+    // Blocked and error agents need you: the status lens gives each its header, and
+    // the footer counts them; stalled and done-unseen have headers of their own.
     let counted: usize = n
         .model()
         .groups
@@ -1768,10 +1769,11 @@ fn the_footer_counts_what_the_needs_you_header_counts() {
         .filter(|g| matches!(g.key, SectionKey::Status(a) if a.needs_you()))
         .map(Group::count)
         .sum();
-    assert!(needs.count() < counted);
+    // The sample has no agent in error: the needs-you header is the whole count.
+    assert_eq!(needs.count(), counted);
     assert_eq!(counted, n.model().need_you);
     let text = screen(&mut n, 36, 60);
-    assert!(text.contains("? 4 need you"), "{text}");
+    assert!(text.contains("? 2"), "{text}");
     // Cached rows sit under CACHED, with their host's state said.
     assert!(text.contains("CACHED"), "{text}");
     // Both hosts' marks, and no `cached` word beside them (names keep their room).
@@ -1826,19 +1828,19 @@ fn the_footer_fits_34_columns() {
     let mut n = nav();
     n.key(Key::Char('/'));
     let f = mode_line(&n, 30).text(30);
-    assert_eq!(f.trim_end(), " INS  ? 4 need you  esc cancel");
+    assert_eq!(f.trim_end(), " INS  ? 2 need you  esc cancel");
     let mut n = nav();
     on_agent(&mut n, WEB, WEB_AGENT);
     n.key(Key::Char('r'));
     let f = mode_line(&n, 30).text(30);
     assert!(
-        f.starts_with(" INS  ? 4 need you") && f.contains("esc"),
+        f.starts_with(" INS  ? 2 need you") && f.contains("esc"),
         "{f}"
     );
     assert!(f.width() <= 30, "{f}");
     // Narrower: the hints go to keys before the count goes short.
     let f = mode_line(&n, 26).text(26);
-    assert!(f.contains("? 4 need you") && f.contains("esc ⏎"), "{f}");
+    assert!(f.contains("? 2 need you") && f.contains("esc ⏎"), "{f}");
 }
 
 #[test]
@@ -2153,7 +2155,7 @@ fn the_cycle_unfolds_the_block_so_its_card_shows_and_says_where_it_is() {
     press(&mut n, "]a");
     assert_eq!(n.cursor(), Some(&LineKey::Agent(id(WEB), id(WEB_AGENT))));
     assert!(n.open(n.block(&id(WEB)).expect("web")), "unfolded");
-    assert_eq!(n.status(), Some("1 of 4 need you · web"));
+    assert_eq!(n.status(), Some("1 of 2 need you · web"));
     let s = screen(&mut n, 60, 40);
     assert!(s.contains("Which ADR number for"), "the card shows\n{s}");
 }
@@ -2194,10 +2196,7 @@ fn an_answer_moves_the_cycle_to_the_next_item_and_the_order_holds() {
     assert_eq!(at(&n), REFACTOR_AGENT, "on to the next one that needs you");
     let said = n.status().expect("status").to_owned();
     assert!(said.starts_with("sent to"), "{said}");
-    assert!(
-        said.contains("1 of 3 need you · api-refactor") || said.contains("of 3 need you"),
-        "{said}"
-    );
+    assert!(said.contains("of 1 need you · api-refactor"), "{said}");
     // The answered agent is not waiting until it asks something else, so `[a` from
     // the first remaining one wraps to the last, never back to web.
     press(&mut n, "[a");
@@ -2368,6 +2367,7 @@ fn an_approval_that_asks_the_same_thing_again_is_a_stop_again() {
 fn an_agent_in_error_counts_in_the_footer_the_header_and_the_cycle() {
     let mut n = nav();
     let base = n.need_you();
+    let walk = n.attention_list().len();
     let mut flipped = false;
     let items: Vec<_> = Fake::nav()
         .snapshot()
@@ -2393,7 +2393,7 @@ fn an_agent_in_error_counts_in_the_footer_the_header_and_the_cycle() {
     assert_eq!(n.model().need_you, base + 1, "the header counts it too");
     assert_eq!(
         n.attention_list().len(),
-        base + 1,
+        walk + 1,
         "and the cycle visits it"
     );
     let text = screen(&mut n, 60, 40);
@@ -2556,7 +2556,7 @@ fn with_the_float_open_the_footer_says_close_and_go() {
     assert!(f.ends_with("p/esc close  o go"), "{f}");
     n.key(Key::Char(']'));
     n.key(Key::Char('a'));
-    assert!(n.status().is_some_and(|s| s.contains("need you")));
+    assert!(n.status().is_some_and(|s| s.contains(" of ")));
     let f = mode_line(&n, 38).text(38);
     assert!(f.ends_with("p/esc close  o go"), "{f}");
     // `? keys` too where there is room.
@@ -2735,7 +2735,7 @@ fn a_kept_filter_says_how_many_that_need_you_it_hides() {
     let mut n = nav();
     let all = n.need_you();
     assert!(all > 1, "{all}");
-    for k in "/cli".chars() {
+    for k in "/web".chars() {
         let _ = n.key(Key::Char(k));
     }
     let _ = n.key(Key::Enter);
@@ -2743,10 +2743,10 @@ fn a_kept_filter_says_how_many_that_need_you_it_hides() {
     assert!(hidden > 0 && hidden < all, "{hidden} of {all}");
     let text = screen(&mut n, 42, 30);
     assert!(
-        text.contains(&format!("/cli · ? {hidden} hidden")),
+        text.contains(&format!("/web · ? {hidden} hidden")),
         "{text}"
     );
-    assert!(text.contains(&format!("? {all} need you")), "{text}");
+    assert!(text.contains(&format!("? {all}")), "{text}");
     // A long filter is cut, never the lens or the count.
     let mut n = nav();
     for k in "/refactor-the-api-client-and-its-tests".chars() {
@@ -3139,4 +3139,42 @@ fn prune_closes_only_the_gone_panes_of_a_session_that_still_has_live_ones() {
         !closed.iter().any(|(i, _)| i == STALLED_BLOCK),
         "the session stays: {closed:?}"
     );
+}
+
+/// Beside `? N need you`, where every hint still fits: what wants a look, never in
+/// the count. A narrow footer keeps its hints and drops these first.
+#[test]
+fn the_footer_says_what_wants_a_look_beside_the_count_when_there_is_room() {
+    let n = nav();
+    let wide = mode_line(&n, 80).text(80);
+    assert!(wide.contains("? 2 need you · 1 stalled · 1 done"), "{wide}");
+    // Narrower, the extras go to glyphs beside the long count, in each icon set.
+    for icons in [IconSet::Unicode, IconSet::Ascii, IconSet::Nerd] {
+        let mid = mode_line_with(&n, icons, 44).text(44);
+        let (stalled, done) = (icons.state(State::Stalled), icons.state(State::Done));
+        assert!(
+            mid.contains(&format!("? 2 need you {stalled}1 {done}1")),
+            "{icons:?}: {mid}"
+        );
+        assert!(mid.contains("? keys") && mid.contains("]a next"), "{mid}");
+    }
+    // The sidebar (42 columns, 38 inside): the long count alone beats glyphs
+    // beside the short one, and every hint is kept.
+    let side = mode_line(&n, 38).text(38);
+    assert!(
+        side.contains("? 2 need you") && !side.contains('◑'),
+        "{side}"
+    );
+    assert!(
+        side.contains("? keys") && side.contains("]a next"),
+        "{side}"
+    );
+    // Only where the long count would cost a hint does the short one take glyphs.
+    let tight = mode_line(&n, 34).text(34);
+    assert!(tight.contains("? 2 ◑1 ✓1"), "{tight}");
+    assert!(tight.contains("]a next"), "{tight}");
+    // Too narrow for those: the hints stay, the extras go.
+    let narrow = mode_line(&n, 26).text(26);
+    assert!(!narrow.contains('◑'), "{narrow}");
+    assert!(narrow.contains("keys"), "the hint stays: {narrow}");
 }

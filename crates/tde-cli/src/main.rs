@@ -293,8 +293,9 @@ struct PortalArgs {
     /// Rex floating layer, a zellij floating pane) instead of this terminal.
     #[arg(long, conflicts_with_all = ["fake", "multi", "json"])]
     float: bool,
-    /// Open on the first row that needs you (blocked, error, stalled, done and not
-    /// seen), in normal mode, so `]a` and `[a` carry on from there. What
+    /// Open on the first row of the `]a` walk (what needs you: blocked, error; then
+    /// what wants a look: stalled, done and not seen), in normal mode, so `]a` and
+    /// `[a` carry on from there. What
     /// `prefix a a` from `tde keys export` runs.
     #[arg(long, conflicts_with_all = ["multi", "json"])]
     attention: bool,

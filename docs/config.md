@@ -256,8 +256,10 @@ above, so digits and `r` answer it, and after an answer goes out the cursor move
 next item. The answered agent is not waiting again until it asks something else. `]` and
 `[` alone still change the portal's mode at once; the chord puts the mode back. In
 search (insert mode) they are typed. The mode line pins `]a → name`, the next stop, and
-shortens it to `]a next` at 80 columns and under. A step past the end says `wrapped to 1
-of N`. In the nav a filter does not hide what needs you: landing on a stop clears it. Rebind with `tde:attention-next` and
+shortens it to `]a next` at 80 columns and under. A step past the end says `wrapped to`
+before the place. The walk keeps the order it started with, so an agent that starts
+waiting partway round is visited last and its number can come out of order (`3 of 3
+need you`, `1 of 1 to look at`, then `2 of 3 need you`). In the nav a filter does not hide what needs you: landing on a stop clears it. Rebind with `tde:attention-next` and
 `tde:attention-prev` under `keys.normal`, or `nav:attention-next` and
 `nav:attention-prev` under `keys.nav`.
 
@@ -282,16 +284,24 @@ bind starts with, or the nav toggle's or the attention key's own keys, is refuse
 
 A working agent with no output and no tool event for `status.stalled_after` (default
 `20m`; `1h30m` works too, `1m30s` for ninety seconds; largest unit first) is stalled:
-`◑ stalled` in `status.stalled`, counted in `? N need you`, and a stop of the attention
-cycle. Its row shows how long it has been silent, and its card is one line of what to
+`◑ stalled` in `status.stalled`, counted beside `? N need you` (never in it), and a
+stop of the attention cycle. Its row shows how long it has been silent, and its card is one line of what to
 act on: `◑ pi · no output 25m · ⏎ jump` in the portal. In the nav the agent's row
 already says the program and the age, so the line under it says only `no output · ⏎
 jump`.
 
-"Needs you" has one meaning everywhere: blocked, error, stalled, and done and not seen.
-`? N need you` in the nav, the portal's header and the length of the `]a` cycle are the
-same number. An agent you answered stops counting at once and its row says `checking`,
-then `sent`.
+"Needs you" has one meaning everywhere: waiting on you (blocked) or in error, what
+only you can move on. `? N need you` in the nav, the portal's header and the status
+line are the same number. A stalled agent and one done and not seen want a look but
+wait on no one: the nav's footer counts them beside it where it has room (`? 2 need
+you · 1 stalled · 3 done`, or `? 2 ◑1 ✓1` when narrow), and the dashboard's summary has
+a column for each. The `]a` cycle walks what needs you first, then what wants a look,
+and says where it is within its group (`2 of 3 need you · web`, `1 of 2 to look at ·
+cli`). An agent you answered stops counting at once and its row says
+`checking`, then `sent`.
+
+"Done and not seen" ends when you focus the agent's pane, which needs tde's tmux
+focus hook: `tde shell init tmux` prints it, to source from your tmux.conf.
 
 Every tool call is a heartbeat. **Existing installs must run `tde setup claude` again**
 (and `tde setup opencode`, `tde setup pi`, `tde setup hermes` for those agents): without

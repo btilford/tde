@@ -283,7 +283,7 @@ Type "clear"
 Enter
 Sleep 300ms
 
-## Attention cycle: ]a steps through everything that needs you, a stalled agent in orange (tde-attention-cycle)
+## Attention cycle: ]a steps through what needs you, then what wants a look, a stalled agent in orange (tde-attention-cycle)
 Type "tde portal --fake --attention"
 Sleep 500ms
 Enter

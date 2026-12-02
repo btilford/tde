@@ -124,7 +124,8 @@ Shot nav-cycle-1
 Type "]a"
 Sleep 300ms
 Shot nav-cycle-2
-Type "]a"
+# The third that needs you (host-b's api-refactor), then what wants a look.
+Type "]a]a"
 Sleep 300ms
 Shot nav-cycle-stalled
 Type "]a"
@@ -133,13 +134,13 @@ Shot nav-cycle-done
 
 # Condensed, the stalled agent's row says it in a word as well as the orange.
 @scene nav-cycle-condensed sizes=42 cmd=nav args=--dense --lens host-project
-Type "]a]a]a"
+Type "]a]a]a]a"
 Sleep 300ms
 Shot nav-stalled-condensed
 
 # A 16-color terminal: stalled falls back to yellow, the word and glyph stay.
 @scene nav-stalled-16-colors sizes=42 cmd=nav args=--colors 16 --lens host-project
-Type "]a]a]a"
+Type "]a]a]a]a"
 Sleep 300ms
 Shot nav-stalled-16-colors
 
