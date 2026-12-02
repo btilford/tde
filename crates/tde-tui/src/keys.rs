@@ -608,13 +608,6 @@ impl Keymap {
         });
     }
 
-    /// Whether `keys`, a whole binding in `context`, also starts a longer one: a
-    /// user's `]` bound to the next tab, say, that also starts `] a`.
-    pub fn continues(&self, context: Context, keys: &[Key]) -> bool {
-        self.effective(context)
-            .any(|b| b.keys.len() > keys.len() && prefix_of(keys, &b.keys))
-    }
-
     fn check_prefix(&self) -> Result<(), KeyError> {
         if let Some(b) = self
             .bindings
@@ -846,9 +839,6 @@ mod tests {
             map.lookup(Context::Normal, &[Key::Char('['), Key::Char('t')]),
             Lookup::Run(Action::PrevMode)
         );
-        assert!(map.continues(Context::Normal, &one(']')));
-        assert!(map.continues(Context::Normal, &one('[')));
-        assert!(!map.continues(Context::Normal, &one('j')));
         let chord = [Key::Char(']'), Key::Char('a')];
         assert_eq!(
             map.lookup(Context::Normal, &chord),

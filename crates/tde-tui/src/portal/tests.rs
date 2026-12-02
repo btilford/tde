@@ -504,6 +504,27 @@ fn an_agent_row_renames_its_session() {
 }
 
 #[test]
+fn a_users_bare_bracket_replaces_the_bracket_chords_so_it_acts_alone() {
+    // A binding never shares its keys with a longer one in the same context:
+    // binding `]` drops `] t` and `] a`, so `]` acts at once and starts nothing.
+    let cfg = tde_core::keys::KeysConfig {
+        normal: [("]".to_owned(), "tde:next-mode".to_owned())].into(),
+        ..Default::default()
+    };
+    let mut p = portal().with_keymap(Keymap::from_config(&cfg).expect("keymap"));
+    p.handle(Key::Esc);
+    p.handle(Key::Char(']'));
+    assert_eq!(p.mode(), Mode::Sessions);
+    assert!(p.pending().0.is_empty());
+    p.handle(Key::Char('a'));
+    assert_eq!(
+        p.mode(),
+        Mode::Sessions,
+        "`a` is the actions key, not a chord"
+    );
+}
+
+#[test]
 fn a_rebound_modified_actions_key_also_closes_the_menu() {
     let cfg = tde_core::keys::KeysConfig {
         insert: [("M-a".to_owned(), "tde:actions".to_owned())].into(),

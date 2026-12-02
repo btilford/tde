@@ -2652,7 +2652,8 @@ fn empty_state(portal: &Portal, look: &Look, loading: &[String]) -> Vec<Vec<Span
         ""
     };
     // The tab's own key (`*` All, `P` Projects): one press from any tab.
-    let tab_key = |a: Action| portal.keymap().hint(Context::Normal, a).unwrap_or_default();
+    // A tab whose key the user unbound gets no line.
+    let tab_key = |a: Action| portal.keymap().hint(Context::Normal, a);
     let hint = |keys: String, text: String| {
         vec![
             indent(),
@@ -2660,19 +2661,23 @@ fn empty_state(portal: &Portal, look: &Look, loading: &[String]) -> Vec<Vec<Span
             Span::raw(format!(" {text}")),
         ]
     };
-    if mode != Mode::All {
+    if mode != Mode::All
+        && let Some(k) = tab_key(Action::ModeAll)
+    {
         let n = portal.entries().count(Mode::All);
         out.push(hint(
-            format!("{esc}{}", tab_key(Action::ModeAll)),
+            format!("{esc}{k}"),
             format!("search All instead ({})", plural(n, "item", "items")),
         ));
     }
     if !q.is_empty() {
         out.push(hint("C-u".to_owned(), "clear the query".to_owned()));
     }
-    if mode != Mode::Projects {
+    if mode != Mode::Projects
+        && let Some(k) = tab_key(Action::ModeProjects)
+    {
         out.push(hint(
-            format!("{esc}{}", tab_key(Action::ModeProjects)),
+            format!("{esc}{k}"),
             "search Projects, to start a new session".to_owned(),
         ));
     }

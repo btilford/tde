@@ -541,7 +541,8 @@ fn mode_line(s: &Sidebar, look: &Look, w: usize) -> Spans {
     if let Some(k) = s.held() {
         out.push(Span::styled(format!(" {k}…"), look.accent()));
         let pairs: Vec<(String, &str)> = match k {
-            'g' => vec![("gt gT".into(), "tab"), ("gg".into(), "top")],
+            'g' if s.tabs().len() > 1 => vec![("gt gT".into(), "tab"), ("gg".into(), "top")],
+            'g' => vec![("gg".into(), "top")],
             ']' => vec![("]t".into(), "next tab")],
             _ => vec![("[t".into(), "previous tab")],
         };

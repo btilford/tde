@@ -115,7 +115,7 @@ fn the_chord_leaves_the_mode_alone_and_gt_still_switches() {
     press(&mut p, "]");
     assert_eq!(p.mode(), mode, "a lone ] waits for the next key");
     press(&mut p, "t");
-    assert_ne!(p.mode(), mode, "]t goes to the next mode");
+    assert_ne!(p.mode(), mode, "]t goes to the next tab");
     let mut p = sample();
     press(&mut p, "gtgt");
     assert_eq!(p.mode(), Mode::Agents);
