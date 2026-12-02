@@ -24,9 +24,11 @@ pub enum Dir {
 pub struct Landed {
     /// The item.
     pub id: ItemId,
-    /// Its place, from 1.
+    /// Its place in the walk, from 1. The walk keeps the order it started with,
+    /// so this is not the number the status line says ([`Landed::said`] counts
+    /// within the item's group).
     pub place: usize,
-    /// How many items need you now.
+    /// How long the walk is.
     pub of: usize,
     /// The step went past the last item (or before the first) and came round.
     pub wrapped: bool,
@@ -46,7 +48,9 @@ impl Landed {
         if let Some(i) = at(need) {
             format!("{wrapped}{} of {} need you · {name}", i + 1, need.len())
         } else {
-            let i = at(look).unwrap_or(0);
+            let i = at(look);
+            debug_assert!(i.is_some(), "the walk lands only on what is in a group");
+            let i = i.unwrap_or(0);
             format!("{wrapped}{} of {} to look at · {name}", i + 1, look.len())
         }
     }

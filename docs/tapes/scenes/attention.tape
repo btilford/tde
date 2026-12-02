@@ -47,7 +47,7 @@ Type "[a"
 Sleep 600ms
 Shot portal-cycle-back
 
-# Past the last item the walk comes round, and says so: `wrapped to 1 of 5`.
+# Past the last item the walk comes round, and says so: `wrapped to 1 of 3 need you`.
 @scene attention-wrap sizes=120
 Escape
 Sleep 300ms

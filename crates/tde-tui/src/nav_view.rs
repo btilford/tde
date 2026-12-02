@@ -243,7 +243,13 @@ pub fn mode_line_with(nav: &Nav, icons: IconSet, w: usize) -> NavLine {
         tries.push((false, More::Glyphs, hints.clone()));
     }
     for long in [true, false] {
-        for n in (1..=hints.len()).rev() {
+        // With extras, the long count with every hint was tried above.
+        let top = if more && long {
+            hints.len().saturating_sub(1)
+        } else {
+            hints.len()
+        };
+        for n in (1..=top).rev() {
             tries.push((long, More::No, hints[..n].to_vec()));
         }
         if !typing {

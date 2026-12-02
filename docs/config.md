@@ -256,8 +256,10 @@ above, so digits and `r` answer it, and after an answer goes out the cursor move
 next item. The answered agent is not waiting again until it asks something else. `]` and
 `[` alone still change the portal's mode at once; the chord puts the mode back. In
 search (insert mode) they are typed. The mode line pins `]a → name`, the next stop, and
-shortens it to `]a next` at 80 columns and under. A step past the end says `wrapped to 1
-of N`. In the nav a filter does not hide what needs you: landing on a stop clears it. Rebind with `tde:attention-next` and
+shortens it to `]a next` at 80 columns and under. A step past the end says `wrapped to`
+before the place. The walk keeps the order it started with, so an agent that starts
+waiting partway round is visited last and its number can come out of order (`3 of 3
+need you`, `1 of 1 to look at`, then `2 of 3 need you`). In the nav a filter does not hide what needs you: landing on a stop clears it. Rebind with `tde:attention-next` and
 `tde:attention-prev` under `keys.normal`, or `nav:attention-next` and
 `nav:attention-prev` under `keys.nav`.
 
