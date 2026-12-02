@@ -8,7 +8,7 @@ use tde_core::{EntityKind, Graph, IconSet, ItemId, KeysConfig, ProfileFilter, St
 use unicode_width::UnicodeWidthStr;
 
 use super::*;
-use crate::nav_view::{mode_line, render_nav};
+use crate::nav_view::{mode_line, mode_line_with, render_nav};
 use crate::view::Look;
 
 fn data() -> NavData {
@@ -3148,14 +3148,31 @@ fn the_footer_says_what_wants_a_look_beside_the_count_when_there_is_room() {
     let n = nav();
     let wide = mode_line(&n, 80).text(80);
     assert!(wide.contains("? 2 need you · 1 stalled · 1 done"), "{wide}");
-    // The sidebar (42 columns, 38 inside): the short count and glyphs, every hint
-    // kept.
+    // Narrower, the extras go to glyphs beside the long count, in each icon set.
+    for icons in [IconSet::Unicode, IconSet::Ascii, IconSet::Nerd] {
+        let mid = mode_line_with(&n, icons, 44).text(44);
+        let (stalled, done) = (icons.state(State::Stalled), icons.state(State::Done));
+        assert!(
+            mid.contains(&format!("? 2 need you {stalled}1 {done}1")),
+            "{icons:?}: {mid}"
+        );
+        assert!(mid.contains("? keys") && mid.contains("]a next"), "{mid}");
+    }
+    // The sidebar (42 columns, 38 inside): the long count alone beats glyphs
+    // beside the short one, and every hint is kept.
     let side = mode_line(&n, 38).text(38);
-    assert!(side.contains("? 2 ◑1 ✓1"), "{side}");
+    assert!(
+        side.contains("? 2 need you") && !side.contains('◑'),
+        "{side}"
+    );
     assert!(
         side.contains("? keys") && side.contains("]a next"),
         "{side}"
     );
+    // Only where the long count would cost a hint does the short one take glyphs.
+    let tight = mode_line(&n, 34).text(34);
+    assert!(tight.contains("? 2 ◑1 ✓1"), "{tight}");
+    assert!(tight.contains("]a next"), "{tight}");
     // Too narrow for those: the hints stay, the extras go.
     let narrow = mode_line(&n, 26).text(26);
     assert!(!narrow.contains('◑'), "{narrow}");

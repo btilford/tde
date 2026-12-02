@@ -33,20 +33,21 @@ pub struct Landed {
 }
 
 impl Landed {
-    /// What the status line says of it, `name` being its row's: the walk is of the
-    /// `need` items that need you first, then those that want a look, and each part
-    /// is counted on its own so every number matches one the user sees beside it:
-    /// `2 of 3 need you · web`, then `1 of 2 to look at · cli`.
-    pub fn said(&self, need: usize, name: &str) -> String {
+    /// What the status line says of it, `name` being its row's. `need` and `look`
+    /// are what needs you and what wants a look now, each in the surface's order:
+    /// the item is labelled and counted by the group it is in now, not by its
+    /// place in the walk, which keeps the order it started with (an agent that
+    /// blocks partway round is at the end of the walk, and still needs you). So
+    /// every number matches one the user sees beside it: `2 of 3 need you · web`,
+    /// `1 of 2 to look at · cli`.
+    pub fn said(&self, need: &[ItemId], look: &[ItemId], name: &str) -> String {
         let wrapped = if self.wrapped { "wrapped to " } else { "" };
-        if self.place <= need {
-            format!("{wrapped}{} of {need} need you · {name}", self.place)
+        let at = |ids: &[ItemId]| ids.iter().position(|id| *id == self.id);
+        if let Some(i) = at(need) {
+            format!("{wrapped}{} of {} need you · {name}", i + 1, need.len())
         } else {
-            format!(
-                "{wrapped}{} of {} to look at · {name}",
-                self.place - need,
-                self.of - need
-            )
+            let i = at(look).unwrap_or(0);
+            format!("{wrapped}{} of {} to look at · {name}", i + 1, look.len())
         }
     }
 }
@@ -149,6 +150,49 @@ mod tests {
 
     fn id(n: &str) -> ItemId {
         ItemId::new(format!("agent:h:{n}"))
+    }
+
+    #[test]
+    fn an_agent_that_blocks_mid_walk_is_said_to_need_you_though_it_walks_last() {
+        // b and s need you, w wants a look. The walk starts.
+        let mut c = Cycle::default();
+        let first = ids(&["b", "s", "w"]);
+        let a = c.step(&first, None, Dir::Next).expect("b");
+        assert_eq!(
+            a.said(&ids(&["b", "s"]), &ids(&["w"]), "b"),
+            "1 of 2 need you · b"
+        );
+        // n blocks: the surface sorts it with what needs you, the walk appends it.
+        let now = ids(&["b", "n", "s", "w"]);
+        let need = ids(&["b", "n", "s"]);
+        let look = ids(&["w"]);
+        let s = c.step(&now, Some(&a.id), Dir::Next).expect("s");
+        assert_eq!(s.said(&need, &look, "s"), "3 of 3 need you · s");
+        let w = c.step(&now, Some(&s.id), Dir::Next).expect("w");
+        assert_eq!(w.said(&need, &look, "w"), "1 of 1 to look at · w");
+        let n = c.step(&now, Some(&w.id), Dir::Next).expect("n");
+        assert_eq!(n.id, id("n"), "the walk keeps its order: n is last");
+        assert_eq!(n.said(&need, &look, "n"), "2 of 3 need you · n");
+    }
+
+    #[test]
+    fn an_agent_that_stalls_mid_walk_is_said_to_want_a_look() {
+        let mut c = Cycle::default();
+        let now = ids(&["b", "s", "w"]);
+        let b = c.step(&now, None, Dir::Next).expect("b");
+        // s stops waiting on you and goes quiet: it moves to the look group.
+        let need = ids(&["b"]);
+        let look = ids(&["s", "w"]);
+        let s = c.step(&now, Some(&b.id), Dir::Next).expect("s");
+        assert_eq!(s.id, id("s"));
+        assert_eq!(s.said(&need, &look, "s"), "1 of 2 to look at · s");
+        let w = c.step(&now, Some(&s.id), Dir::Next).expect("w");
+        assert_eq!(w.said(&need, &look, "w"), "2 of 2 to look at · w");
+        let again = c.step(&now, Some(&w.id), Dir::Next).expect("b");
+        assert_eq!(
+            again.said(&need, &look, "b"),
+            "wrapped to 1 of 1 need you · b"
+        );
     }
 
     #[test]

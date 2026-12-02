@@ -2379,7 +2379,15 @@ impl Nav {
     /// unfolded so its card shows (the answer is the card's, [`Nav::digit`]).
     /// Returns where it landed, as the status line says it.
     fn attention(&mut self, dir: Dir) -> Option<String> {
-        let list = self.attention_list();
+        let walk = self.attention_walk();
+        let group = |f: fn(Attention) -> bool| -> Vec<ItemId> {
+            walk.iter()
+                .filter(|(l, ..)| f(*l))
+                .map(|(_, a, _)| a.clone())
+                .collect()
+        };
+        let (need, look) = (group(Attention::needs_you), group(Attention::wants_a_look));
+        let list: Vec<(ItemId, ItemId)> = walk.into_iter().map(|(_, a, b)| (a, b)).collect();
         let now: Vec<ItemId> = list.iter().map(|(a, _)| a.clone()).collect();
         let here = self.cursor_agent();
         let Some(landed) = self.cycle.step(&now, here.as_ref(), dir) else {
@@ -2402,14 +2410,13 @@ impl Nav {
             .block(&block)
             .map(|b| b.name.clone())
             .unwrap_or_default();
-        let said = landed.said(self.need_you(), &name);
+        let said = landed.said(&need, &look, &name);
         if self.dense {
             self.cursor = Some(LineKey::Block(block));
         } else {
             self.folds.insert(block.clone(), true);
             self.cursor = Some(LineKey::Agent(block, landed.id));
         }
-
         self.status = Some(said.clone());
         Some(said)
     }

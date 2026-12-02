@@ -234,10 +234,12 @@ pub fn mode_line_with(nav: &Nav, icons: IconSet, w: usize) -> NavLine {
     // fit. While typing, a cancel hint beats the long count.
     let mut tries: Vec<(bool, More, Vec<String>)> = Vec::new();
     // The extra counts only where every hint still fits (a key beats a count):
-    // in words, else in glyphs beside the long count, else beside the short one.
+    // in words, else in glyphs beside the long count. The long count alone beats
+    // the glyphs beside the short one: `need you` is the number that matters.
     if more {
         tries.push((true, More::Words, hints.clone()));
         tries.push((true, More::Glyphs, hints.clone()));
+        tries.push((true, More::No, hints.clone()));
         tries.push((false, More::Glyphs, hints.clone()));
     }
     for long in [true, false] {

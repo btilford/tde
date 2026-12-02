@@ -292,9 +292,10 @@ jump`.
 only you can move on. `? N need you` in the nav, the portal's header and the status
 line are the same number. A stalled agent and one done and not seen want a look but
 wait on no one: the nav's footer counts them beside it where it has room (`? 2 need
-you · 1 stalled · 3 new`), and the dashboard's summary has a column for each. The `]a`
-cycle walks what needs you first, then what wants a look, and says where it is
-(`2 of 5 · web`). An agent you answered stops counting at once and its row says
+you · 1 stalled · 3 done`, or `? 2 ◑1 ✓1` when narrow), and the dashboard's summary has
+a column for each. The `]a` cycle walks what needs you first, then what wants a look,
+and says where it is within its group (`2 of 3 need you · web`, `1 of 2 to look at ·
+cli`). An agent you answered stops counting at once and its row says
 `checking`, then `sent`.
 
 "Done and not seen" ends when you focus the agent's pane, which needs tde's tmux
