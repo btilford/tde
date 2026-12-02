@@ -78,6 +78,11 @@ keys:
   # `a`, `a`, sharing the `a` table with `nav_toggle`. `]a` and `[a` then step
   # through the rest. One or two keys; empty prints no lines.
   attention: ["a a"]
+  # Keys after the prefix that show or hide the context sidebar
+  # (`tde context --toggle`), for `tde keys export`. Default `a c`: the prefix,
+  # `a`, `c`, sharing the `a` table with `nav_toggle`. One or two keys; empty
+  # prints no lines.
+  context_toggle: ["a c"]
   # Keys after the prefix that open the dashboard (`tde dash`) in a float, for
   # `tde keys export`. Default `a d`: the prefix, `a`, `d`, sharing the `a` table
   # with `nav_toggle` and `attention`. One or two keys; empty prints no lines.

@@ -556,6 +556,16 @@
           },
           "type": "array"
         },
+        "context_toggle": {
+          "default": [
+            "a c"
+          ],
+          "description": "Keys after the prefix that show or hide the context sidebar\n(`tde context --toggle`), for `tde keys export`. Default `a c`: the prefix,\n`a`, `c`, sharing the `a` table with `nav_toggle`. One or two keys; empty\nprints no lines.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "dash": {
           "default": [
             "a d"
@@ -1658,6 +1668,9 @@
       "default": {
         "attention": [
           "a a"
+        ],
+        "context_toggle": [
+          "a c"
         ],
         "dash": [
           "a d"
