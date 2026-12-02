@@ -31,3 +31,8 @@ Shot context-empty
 # A pane in a removed worktree: no work item, and the empty state says to close it.
 @scene context-gone sizes=42 cmd=context args=--follow old-flags
 Shot context-gone
+
+# A held key shows in the mode line with what can follow it, as vim's which-key.
+@scene context-held sizes=42 cmd=context
+Type "g"
+Shot context-held

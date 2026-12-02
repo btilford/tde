@@ -287,7 +287,7 @@ fn a_problem_shows_above_the_hints_and_clears() {
     assert!(above.contains("tmux: no server running"), "{out}");
     assert!(above.width() <= 42, "cut to fit: {above}");
     assert!(
-        mode.contains("gt gT tab") && mode.contains("c hide"),
+        mode.contains("]t [t tab") && mode.contains("c hide"),
         "the hints stay: {out}"
     );
     s.set_status(None);
@@ -767,7 +767,7 @@ fn the_footer_drops_whole_hints_from_the_least_needed_at_42_columns() {
     let s = sidebar_on(&refactor_pane()).with_tab(Tab::Checks);
     let text = draw(&s, 42, 30);
     let footer = text.lines().nth(28).expect("footer");
-    assert!(footer.contains("gt gT tab"), "{footer}");
+    assert!(footer.contains("]t [t tab"), "{footer}");
     assert!(footer.contains("c hide"), "{footer}");
     assert!(!footer.contains('…'), "no hint is cut: {footer}");
     assert!(!footer.contains("refresh"), "refresh goes first: {footer}");
@@ -982,4 +982,30 @@ fn a_title_that_repeats_the_work_items_is_left_out_and_a_gone_row_keeps_its_age(
         .with_tab(Tab::Agents);
     let text = draw(&s, 42, 20);
     assert!(text.contains("worktree gone 2m"), "{text}");
+}
+
+#[test]
+fn a_held_key_shows_what_follows_and_esc_or_c_c_let_go_of_it() {
+    let mut s = sidebar_on(&refactor_pane()).with_tab(Tab::Links);
+    s.key(Key::Char('g'));
+    assert_eq!(s.held(), Some('g'));
+    let out = draw(&s, 42, 30);
+    assert!(out.contains("g…") && out.contains("gg top"), "{out}");
+    // Esc lets go, quietly: no hint, no close, the tab stays.
+    s.key(Key::Esc);
+    assert_eq!(s.held(), None);
+    assert!(s.flash().is_none() && !s.closed());
+    assert_eq!(s.tab(), Some(Tab::Links));
+    // A key that starts nothing says what could follow, as a hint, not a problem.
+    s.key(Key::Char(']'));
+    s.key(Key::Char('z'));
+    assert_eq!(s.flash(), Some("]t next tab"));
+    assert!(s.status().is_none());
+    assert!(draw(&s, 42, 30).contains("]t next tab"));
+    s.key(Key::Char('j'));
+    assert!(s.flash().is_none(), "the next key clears it");
+    // C-c still quits with a key held.
+    s.key(Key::Char('['));
+    s.key(Key::Ctrl('c'));
+    assert!(s.closed());
 }

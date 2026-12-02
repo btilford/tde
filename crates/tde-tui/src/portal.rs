@@ -428,8 +428,8 @@ pub struct Portal {
     card: answer::CardState,
     /// The attention cycle's walk ([`cycle`]).
     cycle: Cycle,
-    /// A key that acted at once but starts a chord (`]` is the next mode and starts
-    /// `] a`), with the mode and the row it left: the next key may make the chord,
+    /// A key that acted at once but starts a chord (only a user's binding: say `]`
+    /// rebound to the next tab while `] a` stays), with the mode and the row it left: the next key may make the chord,
     /// which puts both back.
     chord: Option<(Vec<Key>, Mode, Option<ItemId>)>,
 }
@@ -1593,18 +1593,13 @@ impl Portal {
             Lookup::Pending(_) => Outcome::Continue,
             Lookup::None => {
                 let typed = self.pending.len() == 1 && ctx == Context::Insert;
-                // `]` alone once changed the tab: say what it starts now.
+                // `]` alone once changed the tab: say what it starts now (not on
+                // Esc, which only lets go of it). Short, to fit 42 columns.
                 if ctx != Context::Insert
-                    && let [Key::Char(b @ (']' | '[')), _] = self.pending.as_slice()
+                    && let [Key::Char(b @ (']' | '[')), second] = self.pending.as_slice()
+                    && *second != Key::Esc
                 {
-                    let (tab, agent) = if *b == ']' {
-                        ("next", "next")
-                    } else {
-                        ("previous", "previous")
-                    };
-                    self.flash = Some(format!(
-                        "{b}t {tab} tab · {b}a {agent} agent that needs you · gt/gT tabs"
-                    ));
+                    self.flash = Some(format!("{b}t tab · {b}a needs you"));
                 }
                 self.pending.clear();
                 if let (true, Key::Char(c)) = (typed, key) {

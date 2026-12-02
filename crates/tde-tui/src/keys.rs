@@ -197,6 +197,17 @@ pub fn format_keys(keys: &[Key]) -> String {
         .join(" ")
 }
 
+/// A chord of plain characters as vim writes it, `gt` rather than `g t`; named keys
+/// (`space`, `C-k`) keep their spaces.
+fn compact(keys: String) -> String {
+    let parts: Vec<&str> = keys.split(' ').collect();
+    if parts.len() > 1 && parts.iter().all(|p| p.chars().count() == 1) {
+        parts.concat()
+    } else {
+        keys
+    }
+}
+
 /// A group of actions, for the `?` menu and `tde keys`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Group {
@@ -220,7 +231,7 @@ impl Group {
         match self {
             Self::Act => "actions",
             Self::Move => "move",
-            Self::Modes => "modes",
+            Self::Modes => "tabs",
             Self::Select => "select",
             Self::History => "history",
             Self::Portal => "portal",
@@ -279,8 +290,8 @@ actions! {
     PageUp => "tde:page-up", Move, "up a page";
     AttentionNext => "tde:attention-next", Move, "next needing you";
     AttentionPrev => "tde:attention-prev", Move, "previous needing you";
-    NextMode => "tde:next-mode", Modes, "next mode";
-    PrevMode => "tde:prev-mode", Modes, "previous mode";
+    NextMode => "tde:next-mode", Modes, "next tab";
+    PrevMode => "tde:prev-mode", Modes, "previous tab";
     ModeSessions => "tde:mode-sessions", Modes, "Sessions";
     ModeAgents => "tde:mode-agents", Modes, "Agents";
     ModeProjects => "tde:mode-projects", Modes, "Projects";
@@ -490,7 +501,7 @@ const HISTORY: &[Spec] = &[
     ("E", Action::Export),
 ];
 
-/// fzf's keys, in both contexts (decision 20).
+/// fzf's keys, in insert mode only, where letters type (decision 20).
 const FZF: &[Spec] = &[
     ("tab", Action::ToggleDown),
     ("S-tab", Action::ToggleUp),
@@ -597,8 +608,8 @@ impl Keymap {
         });
     }
 
-    /// Whether `keys`, a whole binding in `context`, also starts a longer one: `]`
-    /// acts as the next mode and starts `] a`.
+    /// Whether `keys`, a whole binding in `context`, also starts a longer one: a
+    /// user's `]` bound to the next tab, say, that also starts `] a`.
     pub fn continues(&self, context: Context, keys: &[Key]) -> bool {
         self.effective(context)
             .any(|b| b.keys.len() > keys.len() && prefix_of(keys, &b.keys))
@@ -675,13 +686,21 @@ impl Keymap {
     /// The first key bound to `action` in `context`, for the mode line. A chord of
     /// plain characters is written as vim writes it, `gt` rather than `g t`.
     pub fn hint(&self, context: Context, action: Action) -> Option<String> {
-        let first = self.keys_for(context, action).into_iter().next()?;
-        let parts: Vec<&str> = first.split(' ').collect();
-        if parts.len() > 1 && parts.iter().all(|p| p.chars().count() == 1) {
-            Some(parts.concat())
-        } else {
-            Some(first)
-        }
+        self.keys_for(context, action)
+            .into_iter()
+            .next()
+            .map(compact)
+    }
+
+    /// [`Keymap::hint`], preferring a key that starts with `first`: the tab keys
+    /// say `]t` on every surface, the one spelling History also takes.
+    pub fn hint_from(&self, context: Context, action: Action, first: char) -> Option<String> {
+        let keys = self.keys_for(context, action);
+        keys.iter()
+            .find(|k| k.starts_with(first))
+            .or_else(|| keys.first())
+            .cloned()
+            .map(compact)
     }
 }
 

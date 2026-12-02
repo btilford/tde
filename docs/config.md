@@ -191,9 +191,9 @@ never a key alone: what follows says what to step to.
 
 | Keys | Portal | Dashboard | Nav | Context sidebar |
 | --- | --- | --- | --- | --- |
-| `gt` `gT`, `]t` `[t` | next, previous tab | next, previous tab | (lenses: `L`) | next, previous tab |
+| `gt` `gT`, `]t` `[t` | next, previous tab (History: `]t` `[t` only) | next, previous tab | none (`L` cycles lenses) | next, previous tab |
 | `]a` `[a` | next, previous that needs you or wants a look | next, previous decision | next, previous that needs you or wants a look | |
-| `gg` `G` | first, last row | | first, last row | top |
+| `gg` `G` | first, last row | | `g` `G`: first, last row | `gg`: top |
 | `j` `k` | down, up | down, up | down, up | scroll |
 | capitals `S A P B H *` | that tab | | | |
 | `:` `/` `?` | command, search, keys | | command, filter, keys | |

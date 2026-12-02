@@ -151,13 +151,13 @@ fn opens_in_search_with_a_slash_prompt_and_a_mode_aware_line() {
     assert!(search.contains("10 of 10"));
     let (_, mode) = line_with(&s, "INSERT");
     assert!(mode.contains("esc normal"));
-    assert!(!mode.contains("gt gT mode"), "gt is typed in insert");
+    assert!(!mode.contains("]t [t tab"), "brackets are typed in insert");
 
     p.handle(Key::Esc);
     let s = draw(&mut p, 80, 24);
     let (_, mode) = line_with(&s, "NORMAL");
     assert!(
-        mode.contains("/ search") && mode.contains("gt gT mode"),
+        mode.contains("/ search") && mode.contains("]t [t tab"),
         "{mode}"
     );
     assert!(!mode.contains("esc normal"));
@@ -331,15 +331,15 @@ fn no_results_board_names_the_mode_and_offers_next_steps() {
     line_with(&s, "/ xyzzy");
     line_with(&s, "0 of 5");
     line_with(&s, "No session matches \"xyzzy\"");
-    line_with(&s, "esc [ search All instead (11 items)");
+    line_with(&s, "esc * search All instead (11 items)");
     line_with(&s, "C-u clear the query");
-    line_with(&s, "esc ]] search Projects, to start a new session");
+    line_with(&s, "esc P search Projects, to start a new session");
     line_with(&s, "◔ host-c is still loading. More may appear.");
 
-    // In normal mode the brackets need no `esc`.
+    // In normal mode the capitals need no `esc`.
     p.handle(Key::Esc);
     let s = draw(&mut p, 80, 24);
-    line_with(&s, "        [ search All instead");
+    line_with(&s, "        * search All instead");
 }
 
 fn lone_host() -> Item {

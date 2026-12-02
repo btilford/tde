@@ -2,7 +2,7 @@
 
 use tde_core::EntityKind;
 
-/// A portal mode. `]` and `[` cycle through them in normal mode.
+/// A portal mode. `gt` and `gT` (or `]t` and `[t`) cycle through them in normal mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mode {
     /// Sessions, saved conversations, projects and bookmarks: everything but the
@@ -43,27 +43,14 @@ impl Mode {
         }
     }
 
-    /// The next mode, wrapping (`]`).
+    /// The next mode, wrapping (`gt`, `]t`).
     pub const fn next(self) -> Self {
         Self::ALL[(self.index() + 1) % Self::ALL.len()]
     }
 
-    /// The previous mode, wrapping (`[`).
+    /// The previous mode, wrapping (`gT`, `[t`).
     pub const fn prev(self) -> Self {
         Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
-    }
-
-    /// The keys that reach `to` from here in normal mode: the shorter run of `]` or
-    /// `[`. Empty when `to` is this mode.
-    pub fn keys_to(self, to: Self) -> String {
-        let n = Self::ALL.len();
-        let fwd = (to.index() + n - self.index()) % n;
-        let back = (n - fwd) % n;
-        if fwd <= back {
-            "]".repeat(fwd)
-        } else {
-            "[".repeat(back)
-        }
     }
 
     /// The tab label.
@@ -127,14 +114,5 @@ mod tests {
         for m in Mode::ALL {
             assert_eq!(m.next().prev(), m);
         }
-    }
-
-    #[test]
-    fn keys_to_takes_the_short_way_round() {
-        assert_eq!(Mode::Sessions.keys_to(Mode::All), "[");
-        assert_eq!(Mode::Sessions.keys_to(Mode::Projects), "]]");
-        assert_eq!(Mode::Bookmarks.keys_to(Mode::All), "]]");
-        assert_eq!(Mode::History.keys_to(Mode::All), "]");
-        assert_eq!(Mode::All.keys_to(Mode::All), "");
     }
 }

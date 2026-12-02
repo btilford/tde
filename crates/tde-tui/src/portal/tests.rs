@@ -78,6 +78,10 @@ fn brackets_are_typed_in_insert_and_tabs_step_with_gt_in_normal() {
         "{:?}",
         p.flash()
     );
+    // Esc only lets go of a held bracket: no hint.
+    p.handle(Key::Char('['));
+    p.handle(Key::Esc);
+    assert_eq!(p.flash(), None);
 
     p.handle(Key::Char('/'));
     assert_eq!(p.input(), InputMode::Insert);
@@ -894,7 +898,7 @@ fn the_key_menu_lists_the_keys_of_the_tab_it_is_opened_on() {
     let modes: Vec<String> = p
         .help_items()
         .into_iter()
-        .filter(|h| h.group == "tde · modes" && h.what != "next mode" && h.what != "previous mode")
+        .filter(|h| h.group == "tde · tabs" && h.what != "next tab" && h.what != "previous tab")
         .map(|h| h.what)
         .collect();
     assert_eq!(

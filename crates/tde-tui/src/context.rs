@@ -326,6 +326,9 @@ pub struct Sidebar {
     scroll: usize,
     /// The first key of a two-key command (`g`, `]`, `[`), held for the next.
     held: Option<char>,
+    /// What a held key could have started, after a key that starts nothing: a
+    /// plain hint until the next key, never the problem line.
+    flash: Option<String>,
     quit: bool,
     status: Option<String>,
     refresh: bool,
@@ -349,6 +352,7 @@ impl Sidebar {
             tab: Tab::Ticket,
             scroll: 0,
             held: None,
+            flash: None,
             quit: false,
             status: None,
             refresh: false,
@@ -507,6 +511,16 @@ impl Sidebar {
     /// A problem for the status line (a snapshot that failed), or `None`.
     pub fn set_status(&mut self, status: Option<String>) {
         self.status = status;
+    }
+
+    /// The first key of a two-key command, while it waits for the second.
+    pub const fn held(&self) -> Option<char> {
+        self.held
+    }
+
+    /// What a held key could have started, after a key that started nothing.
+    pub fn flash(&self) -> Option<&str> {
+        self.flash.as_deref()
     }
 
     /// The status line's problem, if any.
@@ -684,14 +698,18 @@ impl Sidebar {
     /// tabs, `gg` the top, `A` all worktrees, `j` `k` scroll, `r` fetch the ticket
     /// again, `c` hide (close: the layout reopens it), also `q` or Esc.
     pub fn key(&mut self, key: Key) {
+        self.flash = None;
         if let Some(first) = self.held.take() {
             match (first, key) {
                 ('g', Key::Char('g')) => self.scroll = 0,
                 ('g' | ']', Key::Char('t')) => self.cycle(true),
                 ('g', Key::Char('T')) | ('[', Key::Char('t')) => self.cycle(false),
+                // Esc only lets go of the held key; C-c still quits.
+                (_, Key::Esc) => {}
+                (_, Key::Ctrl('c')) => self.quit = true,
                 _ => {
-                    self.status = Some(match first {
-                        'g' => "gt gT tabs · gg top".to_owned(),
+                    self.flash = Some(match first {
+                        'g' => "gt gT tab · gg top".to_owned(),
                         b => format!("{b}t {} tab", if b == ']' { "next" } else { "previous" }),
                     });
                 }

@@ -1125,6 +1125,13 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
                                 pairs.push((format!("{a} {b}"), what));
                             }
                         }
+                        // History keeps `g` and `t`, so its tabs step on `]t` `[t`.
+                        if let (Some(n), Some(p)) = (
+                            map.hint_from(ctx, Action::NextMode, ']'),
+                            map.hint_from(ctx, Action::PrevMode, '['),
+                        ) {
+                            pairs.push((format!("{n} {p}"), "tab"));
+                        }
                         for (a, what) in [
                             (Action::CycleGroup, "group"),
                             (Action::CycleSort, "sort"),
@@ -1143,10 +1150,11 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
                         if let Some(h) = key(ctx, Action::Search) {
                             pairs.push((h, "search"));
                         }
-                        if let (Some(n), Some(p)) =
-                            (key(ctx, Action::NextMode), key(ctx, Action::PrevMode))
-                        {
-                            pairs.push((format!("{n} {p}"), "mode"));
+                        if let (Some(n), Some(p)) = (
+                            map.hint_from(ctx, Action::NextMode, ']'),
+                            map.hint_from(ctx, Action::PrevMode, '['),
+                        ) {
+                            pairs.push((format!("{n} {p}"), "tab"));
                         }
                         // Rows that carry a mark letter can be reached with `'` and that
                         // letter: say so while one is on screen, or the letters read as
@@ -2633,7 +2641,7 @@ fn empty_state(portal: &Portal, look: &Look, loading: &[String]) -> Vec<Vec<Span
         ],
         Vec::new(),
     ];
-    // In insert, `]` and `[` are typed, so the hint starts with `esc`.
+    // In insert, the tab capitals are typed, so the hint starts with `esc`.
     // With nothing anywhere, the first-run block is the next step.
     if portal.entries().rows.is_empty() {
         return out;
@@ -2643,6 +2651,8 @@ fn empty_state(portal: &Portal, look: &Look, loading: &[String]) -> Vec<Vec<Span
     } else {
         ""
     };
+    // The tab's own key (`*` All, `P` Projects): one press from any tab.
+    let tab_key = |a: Action| portal.keymap().hint(Context::Normal, a).unwrap_or_default();
     let hint = |keys: String, text: String| {
         vec![
             indent(),
@@ -2653,7 +2663,7 @@ fn empty_state(portal: &Portal, look: &Look, loading: &[String]) -> Vec<Vec<Span
     if mode != Mode::All {
         let n = portal.entries().count(Mode::All);
         out.push(hint(
-            format!("{esc}{}", mode.keys_to(Mode::All)),
+            format!("{esc}{}", tab_key(Action::ModeAll)),
             format!("search All instead ({})", plural(n, "item", "items")),
         ));
     }
@@ -2662,7 +2672,7 @@ fn empty_state(portal: &Portal, look: &Look, loading: &[String]) -> Vec<Vec<Span
     }
     if mode != Mode::Projects {
         out.push(hint(
-            format!("{esc}{}", mode.keys_to(Mode::Projects)),
+            format!("{esc}{}", tab_key(Action::ModeProjects)),
             "search Projects, to start a new session".to_owned(),
         ));
     }

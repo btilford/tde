@@ -34,6 +34,12 @@ Shot portal-bookmarks
 Type "gt"
 Shot portal-history
 
+# A lone `]` only starts a key: one that starts nothing says what it could have.
+@scene bracket-hint sizes=120,50
+Escape
+Type "]z"
+Shot portal-bracket-hint
+
 @scene profile-work sizes=120 args=--profile work
 Shot portal-profile-work
 
