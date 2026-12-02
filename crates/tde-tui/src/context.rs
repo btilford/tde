@@ -324,6 +324,8 @@ pub struct Sidebar {
     all_repos: bool,
     tab: Tab,
     scroll: usize,
+    /// The first key of a two-key command (`g`, `]`, `[`), held for the next.
+    held: Option<char>,
     quit: bool,
     status: Option<String>,
     refresh: bool,
@@ -346,6 +348,7 @@ impl Sidebar {
             all_repos: false,
             tab: Tab::Ticket,
             scroll: 0,
+            held: None,
             quit: false,
             status: None,
             refresh: false,
@@ -677,18 +680,33 @@ impl Sidebar {
         std::mem::replace(&mut self.refresh, false)
     }
 
-    /// Answer one key: `]` `[` cycle tabs, `A` all worktrees, `j` `k` scroll,
-    /// `r` fetch the ticket again, `c` hide (close: the layout reopens it), also `q`
-    /// or Esc.
+    /// Answer one key, as in vim: `gt` `gT` (or `]t` `[t`, Tab, Shift-Tab) cycle
+    /// tabs, `gg` the top, `A` all worktrees, `j` `k` scroll, `r` fetch the ticket
+    /// again, `c` hide (close: the layout reopens it), also `q` or Esc.
     pub fn key(&mut self, key: Key) {
+        if let Some(first) = self.held.take() {
+            match (first, key) {
+                ('g', Key::Char('g')) => self.scroll = 0,
+                ('g' | ']', Key::Char('t')) => self.cycle(true),
+                ('g', Key::Char('T')) | ('[', Key::Char('t')) => self.cycle(false),
+                _ => {
+                    self.status = Some(match first {
+                        'g' => "gt gT tabs · gg top".to_owned(),
+                        b => format!("{b}t {} tab", if b == ']' { "next" } else { "previous" }),
+                    });
+                }
+            }
+            return;
+        }
         match key {
+            Key::Char(c @ ('g' | ']' | '[')) => self.held = Some(c),
             Key::Char('r') => self.refresh = true,
-            Key::Char(']') | Key::Tab => self.cycle(true),
-            Key::Char('[') | Key::BackTab => self.cycle(false),
+            Key::Tab => self.cycle(true),
+            Key::BackTab => self.cycle(false),
             Key::Char('A') => self.all_repos = !self.all_repos,
             Key::Char('j') | Key::Down => self.scroll += 1,
             Key::Char('k') | Key::Up => self.scroll = self.scroll.saturating_sub(1),
-            Key::Char('g') | Key::Home => self.scroll = 0,
+            Key::Home => self.scroll = 0,
             Key::Char('c' | 'q') | Key::Esc | Key::Ctrl('c') => self.quit = true,
             _ => {}
         }

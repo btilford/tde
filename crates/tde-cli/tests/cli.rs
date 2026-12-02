@@ -2546,14 +2546,14 @@ fn context_fake_draws_tabs_and_cycles_them_with_brackets() {
         "{screen}"
     );
     assert!(screen.contains("Move v1 handlers to v2 routes"), "{screen}");
-    t.tmux(&["send-keys", "-t", "%0", "]"]);
+    t.tmux(&["send-keys", "-t", "%0", "g", "t"]);
     t.wait_for("%0", "[Checks]");
     // The tab bar is drawn before the rows under it: wait for the agent todo, the
     // lowest row asserted, so a capture mid-frame cannot miss it.
     let screen = t.wait_for("%0", "rerun bundle after cleanup");
     assert!(screen.contains("[Checks]"), "{screen}");
     assert!(screen.contains("this worktree: api"), "{screen}");
-    t.tmux(&["send-keys", "-t", "%0", "["]);
+    t.tmux(&["send-keys", "-t", "%0", "g", "T"]);
     t.wait_for("%0", "[Ticket]");
 }
 

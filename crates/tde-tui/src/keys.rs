@@ -423,8 +423,14 @@ const VI_NORMAL: &[Spec] = &[
     ("G", Action::Bottom),
     ("end", Action::Bottom),
     ("C-d", Action::PageDown),
-    ("]", Action::NextMode),
-    ("[", Action::PrevMode),
+    // Tabs as in vim: `gt` and `gT`, or `]t` and `[t`. `]` and `[` are only prefixes
+    // (`]a` the next agent that needs you), as in the dashboard and the sidebar.
+    ("g t", Action::NextMode),
+    ("g T", Action::PrevMode),
+    ("] t", Action::NextMode),
+    ("[ t", Action::PrevMode),
+    ("] a", Action::AttentionNext),
+    ("[ a", Action::AttentionPrev),
     ("/", Action::Search),
     ("i", Action::Search),
     ("?", Action::Help),
@@ -448,13 +454,6 @@ const VI_NORMAL: &[Spec] = &[
     ("B", Action::ModeBookmarks),
     ("H", Action::ModeHistory),
     ("*", Action::ModeAll),
-];
-
-/// Chords over keys that act on their own: `]` is the next mode, `] a` the next item
-/// that needs you.
-const CHORDS: &[Spec] = &[
-    ("] a", Action::AttentionNext),
-    ("[ a", Action::AttentionPrev),
 ];
 
 /// The dashboard's chords. `]` and `[` are pure prefixes, strict vim: a tab is `]t`
@@ -529,17 +528,10 @@ impl Keymap {
         add(Context::Insert, VI_INSERT);
         add(Context::Normal, VI_NORMAL);
         add(Context::History, HISTORY);
+        // fzf's Ctrl keys in insert mode only, where letters type: normal mode keeps
+        // one way to each thing, vim's.
         if preset == KeyPreset::Fzf {
             add(Context::Insert, FZF);
-            add(Context::Normal, FZF);
-        }
-        // `]a` and `[a` start with the mode keys `]` and `[`, which keep acting at
-        // once: the portal puts the mode back when the second key makes a chord
-        // ([`Keymap::continues`]).
-        for (spec, action) in CHORDS {
-            if let Ok(keys) = parse_keys(spec) {
-                map.bind_chord(Context::Normal, keys, *action);
-            }
         }
         map
     }
@@ -598,18 +590,6 @@ impl Keymap {
         self.bindings.retain(|b| {
             b.context != context || !(prefix_of(&b.keys, &keys) || prefix_of(&keys, &b.keys))
         });
-        self.bindings.push(Binding {
-            context,
-            keys,
-            action,
-        });
-    }
-
-    /// Bind `keys` in `context` beside a shorter binding that is its prefix: only a
-    /// binding on exactly the same keys is replaced.
-    fn bind_chord(&mut self, context: Context, keys: Vec<Key>, action: Action) {
-        self.bindings
-            .retain(|b| !(b.context == context && b.keys == keys));
         self.bindings.push(Binding {
             context,
             keys,
@@ -818,11 +798,10 @@ mod tests {
             .chain(VI_NORMAL)
             .chain(HISTORY)
             .chain(FZF)
-            .chain(CHORDS)
         {
             assert!(parse_keys(spec).is_ok(), "{spec}");
         }
-        let n = SHARED.len() * 2 + VI_INSERT.len() + VI_NORMAL.len() + HISTORY.len() + CHORDS.len();
+        let n = SHARED.len() * 2 + VI_INSERT.len() + VI_NORMAL.len() + HISTORY.len();
         assert_eq!(Keymap::preset(KeyPreset::Vi).bindings().len(), n);
     }
 

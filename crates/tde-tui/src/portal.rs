@@ -1593,6 +1593,19 @@ impl Portal {
             Lookup::Pending(_) => Outcome::Continue,
             Lookup::None => {
                 let typed = self.pending.len() == 1 && ctx == Context::Insert;
+                // `]` alone once changed the tab: say what it starts now.
+                if ctx != Context::Insert
+                    && let [Key::Char(b @ (']' | '[')), _] = self.pending.as_slice()
+                {
+                    let (tab, agent) = if *b == ']' {
+                        ("next", "next")
+                    } else {
+                        ("previous", "previous")
+                    };
+                    self.flash = Some(format!(
+                        "{b}t {tab} tab · {b}a {agent} agent that needs you · gt/gT tabs"
+                    ));
+                }
                 self.pending.clear();
                 if let (true, Key::Char(c)) = (typed, key) {
                     self.query.push(c);
