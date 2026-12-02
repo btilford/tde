@@ -889,6 +889,9 @@ fn screen_lines(
 /// key is answered at once whatever a host or multiplexer is doing.
 pub struct NavDriver {
     nav: crate::nav::Nav,
+    /// The items of a snapshot that just came in, for the loop to hand to the
+    /// multiplexer bridge ([`MuxActions::refresh`]).
+    fresh: Option<Vec<tde_core::Item>>,
     snap: crate::worker::Fetch<Result<crate::nav::NavData, String>>,
     focus: crate::worker::Fetch<Result<Option<ItemId>, String>>,
     screens: Screens,
@@ -969,6 +972,7 @@ impl NavDriver {
         let last = screens().with_ttl(crate::peek::REFRESH);
         Self {
             nav,
+            fresh: None,
             snap,
             focus,
             last,
@@ -1101,6 +1105,7 @@ impl NavDriver {
             match r {
                 Ok(d) => {
                     self.problem = d.problem.clone();
+                    self.fresh = Some(d.graph.items().cloned().collect());
                     self.nav.set_data(d);
                     self.screens.invalidate_all();
                     self.last.invalidate();
@@ -1485,6 +1490,11 @@ pub fn run_nav(
     let result = (|| -> io::Result<((), Option<Attach>)> {
         loop {
             driver.pump();
+            // Actions go to what this snapshot shows, never a session that once had
+            // a row's name.
+            if let Some(items) = driver.fresh.take() {
+                mux.refresh(&items);
+            }
             driver.settle(mux);
             if let Some(a) = driver.take_attach() {
                 return Ok(((), Some(a)));
@@ -1661,6 +1671,9 @@ const DASH_RELOAD: Duration = Duration::from_secs(5);
 /// agent's fresh read ([`crate::card::Recheck`]), the nav's way.
 pub struct DashDriver {
     dash: crate::dash::Dash,
+    /// The items of a snapshot that just came in, for the loop to hand to the
+    /// multiplexer bridge ([`MuxActions::refresh`]), as the nav does.
+    fresh: Option<Vec<tde_core::Item>>,
     feed: DashFeed,
     snap: crate::worker::Fetch<Result<crate::nav::NavData, String>>,
     snapped: Option<Instant>,
@@ -1694,6 +1707,7 @@ impl DashDriver {
         let snap = crate::worker::Fetch::new(move || src.snapshot(), NAV_DEADLINE);
         Self {
             dash,
+            fresh: None,
             feed,
             snap,
             snapped: None,
@@ -1736,6 +1750,7 @@ impl DashDriver {
         if let Some(r) = self.snap.poll() {
             match r {
                 Ok(d) => {
+                    self.fresh = Some(d.graph.items().cloned().collect());
                     let work = (self.feed.work)(&d.graph);
                     self.dash.set_data(&d, work.as_ref(), self.feed.quota, now);
                     self.screens.invalidate_all();
@@ -1872,6 +1887,11 @@ pub fn run_dash(
     let result = (|| -> io::Result<((), Option<Attach>)> {
         loop {
             driver.pump();
+            // Actions go to what this snapshot shows, never a session that once had
+            // a row's name.
+            if let Some(items) = driver.fresh.take() {
+                mux.refresh(&items);
+            }
             driver.settle(mux);
             terminal.draw(|f| {
                 let area = f.area();
@@ -2424,7 +2444,7 @@ mod tests {
         let mut mux = RecordingMux::sample();
         d.run(&close, &mut mux);
         assert_eq!(mux.calls, ["kill old", "close-pane %4"]);
-        assert_eq!(d.nav.status(), Some("closed 2"));
+        assert_eq!(d.nav.status(), Some("closed session old, %4"));
         // A multiplexer that cannot close a pane: the session still goes.
         let mut none = crate::fake_mux::NoMux;
         d.run(&close, &mut none);

@@ -106,6 +106,16 @@ fn cycle_hint(nav: &Nav) -> Option<String> {
 /// The mode and the count always fit (the count shortens to `? N`), and with a line
 /// being typed `esc cancel` is kept before any other hint.
 pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
+    // A close waiting for its answer owns the line: what each key does, in the
+    // error tone, so `]a` or `? keys` never read as keys that still work.
+    if nav.confirm().is_some() {
+        let alarm = Tone::State(tde_core::State::Error);
+        let hints = if w >= 24 { "y close  n keep" } else { "y/n" };
+        return line(
+            vec![seg(" CLOSE? ", Tone::Badge), seg(" ", Tone::Plain)],
+            vec![seg(hints, alarm)],
+        );
+    }
     let typing = nav.input().is_some();
     let badge = seg(if typing { " INS " } else { " NOR " }, Tone::Badge);
     let keys = nav.keys();
@@ -505,6 +515,16 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
         if let Some((l, at)) = &input {
             put(mode_y - 1, l, false, buf);
             cursor_at = Some((col(bx + at), row(mode_y - 1)));
+            free -= 1;
+        } else if let Some(q) = nav.confirm() {
+            // The question, cut before its `y/n` is: a long name loses its end.
+            let alarm = Tone::State(tde_core::State::Error);
+            put(
+                mode_y - 1,
+                &line(vec![seg(q.to_owned(), alarm)], vec![seg("y/n", alarm)]),
+                false,
+                buf,
+            );
             free -= 1;
         } else if let Some(s) = status {
             put(

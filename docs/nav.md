@@ -67,17 +67,28 @@ row has the bar (`▌`) in the first column and is drawn bold.
 ## Closing
 
 `x` closes the row under the cursor: an agent's pane, a pane, or on a session's
-head the whole session. It asks first, in the footer (`close session web? y/n`):
-`y` closes, any other key keeps it. `X` closes without asking, except a session
-that holds tde's own panes (this nav, a layout's sidebar), which close with it:
-that one always asks, and says so.
-
-`:prune` closes every leftover of a removed worktree: a session whose every pane is
-gone goes whole, and in any other session its gone panes. It asks once for all of
-them; `:prune!` does not ask. A host that is down shows only its cache, and nothing
-there is closed. In the portal, `x` kills the session after asking and `X` without.
+head the whole session. An agent alone in its session's only pane closes the
+session with it, so that is what it asks. It asks first: the footer turns to
+`CLOSE?`, the question is drawn in the error color above it (`close session web?
+y/n`), and `y` closes. Any other key, or a click, keeps it, unlike the portal's
+kill card, which waits for `y` or `n`: in the nav a stray key must never close.
+`X` closes without asking, except a session that holds tde's own panes (this nav,
+a layout's sidebar), which close with it: that one always asks
+(`close session web + tde's panes?`). Only this machine's rows close; another
+host's, or one that is down, say so before asking.
 
 ![Asking before a close](screenshots/nav-close-42.png)
+
+`:prune` closes every leftover of a removed worktree on this machine: a session
+whose every pane is gone goes whole, and in any other session its gone panes. The
+question names the first two and counts the rest (`close session old-flags,
+claude in api +2?`). It covers every leftover, not only the rows the `/` filter
+or a fold shows. `:prune!` does not ask.
+
+![Asking before a prune](screenshots/nav-prune-42.png)
+
+In the portal, `x` kills the session after asking; `X` kills one at once, and asks
+for several, so a slip on a selection never kills them all.
 
 ## The preview float
 

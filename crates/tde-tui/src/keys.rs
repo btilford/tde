@@ -262,8 +262,8 @@ actions! {
     Switch => "tde:switch", Act, "switch to it, or start it (the natural action)";
     NewSession => "tde:new", Act, "new session here";
     Rename => "tde:rename", Act, "rename the session";
-    Kill => "tde:kill", Act, "kill the session (asks first)";
-    KillNow => "tde:kill-now", Act, "kill the session without asking";
+    Kill => "tde:kill", Act, "kill, after asking";
+    KillNow => "tde:kill-now", Act, "kill now (asks for several)";
     Edit => "tde:edit", Act, "open $EDITOR in its directory";
     CopyPath => "tde:copy-path", Act, "copy its path";
     Mark => "tde:bookmark", Act, "bookmark it on the next free letter";

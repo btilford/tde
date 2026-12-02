@@ -112,11 +112,19 @@ impl std::fmt::Debug for MuxBridge {
     }
 }
 
-impl MuxBridge {
-    /// A bridge to `mux`, which reported (among others) `items`. A new session whose
-    /// target has no directory starts in `cwd`.
-    pub fn new(mux: Box<dyn Mux>, items: &[Item], cwd: impl Into<String>) -> Self {
-        let kind = mux.kind();
+/// What a bridge knows of the multiplexer's items, by row.
+struct Index {
+    pinned: HashMap<ItemId, ItemId>,
+    resumes: HashMap<ItemId, Resume>,
+    pane_of: HashMap<ItemId, ItemId>,
+    agent_panes: HashMap<ItemId, Vec<ItemId>>,
+    sessions: HashMap<String, ItemId>,
+    shown_as: Vec<(String, ItemId)>,
+    own: HashSet<ItemId>,
+}
+
+impl Index {
+    fn of(kind: MuxKind, items: &[Item]) -> Self {
         let mux_item = |i: &&Item| {
             matches!(
                 i.kind(),
@@ -210,6 +218,31 @@ impl MuxBridge {
             }
         }
         Self {
+            pinned,
+            resumes,
+            pane_of,
+            agent_panes,
+            sessions,
+            shown_as,
+            own,
+        }
+    }
+}
+
+impl MuxBridge {
+    /// A bridge to `mux`, which reported (among others) `items`. A new session whose
+    /// target has no directory starts in `cwd`.
+    pub fn new(mux: Box<dyn Mux>, items: &[Item], cwd: impl Into<String>) -> Self {
+        let Index {
+            pinned,
+            resumes,
+            pane_of,
+            agent_panes,
+            sessions,
+            shown_as,
+            own,
+        } = Index::of(mux.kind(), items);
+        Self {
             mux,
             pane_of,
             agent_panes,
@@ -226,6 +259,28 @@ impl MuxBridge {
             current: None,
             on_launch: None,
             startups: HashMap::new(),
+        }
+    }
+
+    /// Take in a fresh snapshot of the multiplexer: every row is pinned again to
+    /// the session that has its name now, and what this bridge killed or renamed
+    /// is forgotten, since the snapshot says what is there. A surface that lives
+    /// for hours (the nav) calls this on each snapshot, so a session renamed and
+    /// another made under its old name outside tde is never acted on by the old
+    /// pin. Saved conversations' resumes are kept: a snapshot of the multiplexer
+    /// does not list them.
+    pub fn refresh(&mut self, items: &[Item]) {
+        let fresh = Index::of(self.mux.kind(), items);
+        self.pinned = fresh.pinned;
+        self.pane_of = fresh.pane_of;
+        self.agent_panes = fresh.agent_panes;
+        self.sessions = fresh.sessions;
+        self.shown_as = fresh.shown_as;
+        self.own = fresh.own;
+        self.moved.clear();
+        self.killed.clear();
+        if !fresh.resumes.is_empty() {
+            self.resumes = fresh.resumes;
         }
     }
 
@@ -493,6 +548,13 @@ impl MuxActions for MuxBridge {
         Ok(())
     }
 
+    fn refresh(&mut self, items: &[Item]) {
+        MuxBridge::refresh(self, items);
+    }
+
+    /// A pane needs no [`MuxBridge::resolve`]: pane ids are never pinned or moved
+    /// (tmux's `%N` is not reused while its server lives), and the `pane:` check
+    /// with the adapter's own id check keeps a session or another host's id out.
     fn close_pane(&mut self, target: &Target) -> Result<(), MuxError> {
         if !target.id.as_str().starts_with("pane:") {
             return Err(MuxError::Unsupported(format!(

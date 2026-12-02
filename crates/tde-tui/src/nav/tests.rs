@@ -2907,25 +2907,81 @@ fn closing(out: &NavOutcome) -> Vec<(String, bool)> {
 }
 
 /// `x` on an agent closes its pane after `y`; any other key keeps it. `X` asks
-/// nothing.
+/// nothing. The cli session runs two agents, each in its own pane.
 #[test]
 fn x_closes_the_agents_pane_after_asking_and_capital_x_does_not_ask() {
     let mut n = nav();
-    on_agent(&mut n, WEB, WEB_AGENT);
+    let cli = n.block(&id(STALLED_BLOCK)).expect("cli").clone();
+    let agent = cli
+        .agents
+        .iter()
+        .find(|a| a.pane.is_some())
+        .expect("an agent with a pane")
+        .clone();
+    let pane = agent.pane.clone().expect("pane");
+    assert!(cli.all_panes.len() > 1, "{:?}", cli.all_panes);
+    on_agent(&mut n, STALLED_BLOCK, agent.id.as_str());
     assert_eq!(n.key(Key::Char('x')), NavOutcome::Continue);
+    assert_eq!(
+        n.confirm(),
+        Some(format!("close {} in cli?", agent.program).as_str())
+    );
+    assert_eq!(n.key(Key::Char('n')), NavOutcome::Continue);
+    assert_eq!(n.confirm(), None);
+    assert_eq!(n.status(), Some("nothing closed"));
+    n.key(Key::Char('x'));
+    let out = n.key(Key::Char('y'));
+    assert_eq!(closing(&out), [(pane.as_str().to_owned(), false)]);
+    on_agent(&mut n, STALLED_BLOCK, agent.id.as_str());
+    let out = n.key(Key::Char('X'));
+    assert_eq!(closing(&out), [(pane.as_str().to_owned(), false)]);
+    // A click while it waits keeps it, and does nothing else.
+    on_agent(&mut n, STALLED_BLOCK, agent.id.as_str());
+    n.key(Key::Char('x'));
+    assert_eq!(n.click(0, 0, true), NavOutcome::Continue);
+    assert_eq!(n.confirm(), None);
+}
+
+/// An agent alone in its session's only pane: closing the pane closes the
+/// session, so `x` says it closes the session.
+#[test]
+fn x_on_an_agent_alone_in_its_session_closes_the_session() {
+    let mut n = nav();
+    on_agent(&mut n, WEB, WEB_AGENT);
+    n.key(Key::Char('x'));
+    assert_eq!(n.confirm(), Some("close session web?"));
+    let out = n.key(Key::Char('y'));
+    assert_eq!(closing(&out), [(WEB.to_owned(), true)]);
+}
+
+/// A row on another host, or on a host that is down, closes nothing: it says so
+/// before asking.
+#[test]
+fn x_on_another_hosts_row_refuses_before_asking() {
+    let mut n = nav();
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    assert_eq!(n.key(Key::Char('x')), NavOutcome::Continue);
+    assert_eq!(n.confirm(), None);
     assert!(
-        n.status().is_some_and(|s| s.ends_with("? y/n")),
+        n.status().is_some_and(|s| s.contains("x closes only here")),
         "{:?}",
         n.status()
     );
-    assert_eq!(n.key(Key::Char('n')), NavOutcome::Continue);
-    assert_eq!(n.status(), Some("kept: nothing closed"));
-    n.key(Key::Char('x'));
-    let out = n.key(Key::Char('y'));
-    assert_eq!(closing(&out), [("pane:host-a:%10".to_owned(), false)]);
-    on_agent(&mut n, WEB, WEB_AGENT);
-    let out = n.key(Key::Char('X'));
-    assert_eq!(closing(&out), [("pane:host-a:%10".to_owned(), false)]);
+}
+
+/// Only `:prune` takes `!`, and exactly one.
+#[test]
+fn only_prune_takes_a_bang() {
+    let mut n = nav();
+    assert_eq!(typed(&mut n, "lens!"), NavOutcome::Continue);
+    assert!(
+        n.status()
+            .is_some_and(|s| s.contains("only :prune takes !")),
+        "{:?}",
+        n.status()
+    );
+    assert_eq!(typed(&mut n, "prune!!"), NavOutcome::Continue);
+    assert_eq!(n.confirm(), None, "not a close");
 }
 
 /// On a session's head, `x` closes the session; one that holds tde's own panes
@@ -2935,7 +2991,7 @@ fn x_on_a_session_head_closes_the_session() {
     let mut n = nav();
     n.cursor = Some(LineKey::Block(id(WEB)));
     n.key(Key::Char('x'));
-    assert_eq!(n.status(), Some("close session web? y/n"));
+    assert_eq!(n.confirm(), Some("close session web?"));
     let out = n.key(Key::Char('y'));
     assert_eq!(closing(&out), [(WEB.to_owned(), true)]);
 }
@@ -2946,12 +3002,7 @@ fn x_on_a_session_head_closes_the_session() {
 fn prune_closes_every_gone_leftover_and_the_bang_skips_asking() {
     let mut n = nav();
     assert_eq!(typed(&mut n, "prune"), NavOutcome::Continue);
-    assert!(
-        n.status()
-            .is_some_and(|s| s.starts_with("close session old-flags")),
-        "{:?}",
-        n.status()
-    );
+    assert_eq!(n.confirm(), Some("close session old-flags?"));
     let out = n.key(Key::Char('y'));
     assert_eq!(closing(&out), [(OLD.to_owned(), true)]);
     let out = typed(&mut n, "prune!");
@@ -3006,8 +3057,5 @@ fn closing_a_session_with_tdes_panes_always_asks() {
     n.set_data(d);
     n.cursor = Some(LineKey::Block(id(WEB)));
     assert_eq!(n.key(Key::Char('X')), NavOutcome::Continue);
-    assert_eq!(
-        n.status(),
-        Some("close session web, with tde's panes in it,? y/n")
-    );
+    assert_eq!(n.confirm(), Some("close session web + tde's panes?"));
 }

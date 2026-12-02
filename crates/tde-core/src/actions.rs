@@ -127,6 +127,12 @@ pub trait MuxActions {
     fn rename(&mut self, target: &Target, name: &str) -> Result<(), MuxError>;
     /// Kill the session `target`. The surface has already asked.
     fn kill(&mut self, target: &Target) -> Result<(), MuxError>;
+    /// Take in a fresh snapshot, `items`: a surface that outlives the snapshot it
+    /// opened on calls this on each new one, so its actions go to what is there
+    /// now. Nothing to do by default.
+    fn refresh(&mut self, items: &[crate::Item]) {
+        let _ = items;
+    }
     /// Close the pane `target` and what runs in it. The surface has already asked.
     fn close_pane(&mut self, target: &Target) -> Result<(), MuxError> {
         let _ = target;

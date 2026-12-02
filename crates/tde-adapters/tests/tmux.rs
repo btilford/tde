@@ -966,3 +966,39 @@ fn a_pane_is_closed_and_its_session_stays_on_a_private_server() {
     let session = by_kind(&items, EntityKind::Session)[0].id.clone();
     assert!(tmux.kill_pane(&session).is_err());
 }
+
+/// A long-lived surface takes in each snapshot: once a session is renamed outside
+/// tde and another made under its old name, killing the row by that name kills the
+/// new one, never the renamed one its startup pin pointed at. And a name the
+/// bridge killed is usable again once a session has it.
+#[test]
+fn a_refreshed_bridge_kills_the_session_that_has_the_name_now_on_a_private_server() {
+    let Some(server) = Server::start(&scratch()) else {
+        return;
+    };
+    let items = server.adapter(Env::default()).snapshot().expect("snapshot");
+    let row = by_kind(&items, EntityKind::Session)[0].id.clone();
+    let mut bridge = MuxBridge::new(Box::new(server.adapter(Env::default())), &items, "/");
+    tmux_on(&server, &["rename-session", "-t", "seed", "old"]);
+    tmux_on(&server, &["new-session", "-d", "-s", "seed"]);
+    let now = server.adapter(Env::default()).snapshot().expect("snapshot");
+    bridge.refresh(&now);
+    let seed = Target {
+        id: row,
+        name: "seed".to_owned(),
+        path: None,
+    };
+    bridge.kill(&seed).expect("killed");
+    let names = |items: &[Item]| -> Vec<String> {
+        by_kind(items, EntityKind::Session)
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    };
+    let left = server.adapter(Env::default()).snapshot().expect("snapshot");
+    assert_eq!(names(&left), ["old"]);
+    // Made again under the name it killed: usable after the next snapshot.
+    tmux_on(&server, &["new-session", "-d", "-s", "seed"]);
+    bridge.refresh(&server.adapter(Env::default()).snapshot().expect("snapshot"));
+    bridge.kill(&seed).expect("the new seed is not refused");
+}
