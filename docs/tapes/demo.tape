@@ -37,18 +37,18 @@ Sleep 1.5s
 Ctrl+U
 Sleep 600ms
 
-## Portal: modes, ] and [ in normal mode
+## Portal: modes, gt and gT in normal mode
 Escape
 Sleep 600ms
-Type "]"
+Type "gt"
 Sleep 1s
-Type "]"
+Type "gt"
 Sleep 1s
-Type "]"
+Type "gt"
 Sleep 1s
-Type "]"
+Type "gt"
 Sleep 1s
-Type "["
+Type "gT"
 Sleep 800ms
 
 ## Portal: a capital per tab (S A P B H, * for All), the keys prefix S, A, B and H open
@@ -166,16 +166,16 @@ Type "tde context --fake"
 Sleep 500ms
 Enter
 Sleep 2s
-Type "]"
+Type "gt"
 Sleep 1.5s
-Type "]"
+Type "gt"
 Sleep 1s
-Type "]"
+Type "gt"
 Sleep 1s
-Type "]"
+Type "gt"
 Sleep 1.2s
 ## The ticket's own tab, from its layout groups (tde-ticket-layout)
-Type "]"
+Type "gt"
 Sleep 1.5s
 Type "q"
 Sleep 300ms
@@ -359,15 +359,15 @@ Type "z"
 Sleep 1.5s
 Type "jj"
 Sleep 1.2s
-# Across to the context sidebar: ] steps through its tabs.
+# Across to the context sidebar: gt steps through its tabs.
 Ctrl+B
 Right
 Ctrl+B
 Right
 Sleep 800ms
-Type "]"
+Type "gt"
 Sleep 1.2s
-Type "]"
+Type "gt"
 Sleep 1.5s
 # Back to the middle pane; its C-c ends the sample, off camera.
 Ctrl+B
@@ -450,7 +450,7 @@ Enter
 Sleep 2s
 Escape
 Sleep 300ms
-Type "]]]"
+Type "gtgtgt"
 Sleep 800ms
 Type "j"
 Sleep 2.5s

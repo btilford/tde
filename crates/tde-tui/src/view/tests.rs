@@ -112,10 +112,10 @@ fn narrow_tabs_use_glyphs_not_abbreviations() {
 }
 
 #[test]
-fn the_current_tab_is_filled_and_follows_brackets() {
+fn the_current_tab_is_filled_and_follows_gt() {
     let mut p = personal();
     p.handle(Key::Esc);
-    p.handle(Key::Char(']'));
+    type_str(&mut p, "gt");
     let buf = draw_buf(&mut p, 80, 24);
     let s = lines(&buf);
     let (y, _) = line_with(&s, "Sessions 5");
@@ -151,12 +151,15 @@ fn opens_in_search_with_a_slash_prompt_and_a_mode_aware_line() {
     assert!(search.contains("10 of 10"));
     let (_, mode) = line_with(&s, "INSERT");
     assert!(mode.contains("esc normal"));
-    assert!(!mode.contains("] [ mode"), "] is typed in insert");
+    assert!(!mode.contains("gt gT mode"), "gt is typed in insert");
 
     p.handle(Key::Esc);
     let s = draw(&mut p, 80, 24);
     let (_, mode) = line_with(&s, "NORMAL");
-    assert!(mode.contains("/ search") && mode.contains("] [ mode"));
+    assert!(
+        mode.contains("/ search") && mode.contains("gt gT mode"),
+        "{mode}"
+    );
     assert!(!mode.contains("esc normal"));
 }
 
@@ -321,7 +324,7 @@ fn hosts_down_board_shows_a_banner_and_dim_cached_rows() {
 fn no_results_board_names_the_mode_and_offers_next_steps() {
     let mut p = personal();
     p.handle(Key::Esc);
-    p.handle(Key::Char(']'));
+    type_str(&mut p, "gt");
     p.handle(Key::Char('/'));
     type_str(&mut p, "xyzzy");
     let s = draw(&mut p, 80, 24);
@@ -932,10 +935,7 @@ fn an_old_bookmarked_conversation_counts_in_the_bookmarks_tab() {
     let s = draw(&mut p, 100, 24).join("\n");
     assert!(s.contains("fix api rate limits"), "{s}");
     p.handle(Key::Esc);
-    p.handle(Key::Char('['));
-    p.handle(Key::Char('['));
-    p.handle(Key::Char('['));
-    p.handle(Key::Char('['));
+    type_str(&mut p, "[t[t[t[t");
     assert_eq!(p.mode(), Mode::All);
     assert!(
         draw(&mut p, 100, 24)

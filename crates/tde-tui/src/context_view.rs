@@ -8,7 +8,7 @@
 //! │ Move v1 handlers to v2 routes          │
 //! │ story · in-progress · size M           │
 //! │ ...                                    │
-//! │  NOR  ] [ tab  A all  q close          │
+//! │  NOR  gt gT tab  A all  q close        │
 //! ╰────────────────────────────────────────╯
 //! ```
 //!
@@ -539,7 +539,7 @@ fn mode_line(s: &Sidebar, look: &Look, w: usize) -> Spans {
     ];
     let mut pairs: Vec<(String, &str)> = Vec::new();
     if s.tabs().len() > 1 {
-        pairs.push(("] [".into(), "tab"));
+        pairs.push(("gt gT".into(), "tab"));
     }
     if s.tab() == Some(Tab::Checks)
         && s.repo().is_some()

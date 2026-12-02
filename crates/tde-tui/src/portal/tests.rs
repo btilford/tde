@@ -47,7 +47,7 @@ fn opens_in_search_and_typing_filters() {
 }
 
 #[test]
-fn brackets_are_typed_in_insert_and_cycle_in_normal() {
+fn brackets_are_typed_in_insert_and_tabs_step_with_gt_in_normal() {
     let mut p = portal();
     p.handle(Key::Char(']'));
     assert_eq!(p.mode(), Mode::All);
@@ -56,18 +56,28 @@ fn brackets_are_typed_in_insert_and_cycle_in_normal() {
 
     p.handle(Key::Esc);
     assert_eq!(p.input(), InputMode::Normal);
-    p.handle(Key::Char(']'));
+    typed(&mut p, "gt");
     assert_eq!(p.mode(), Mode::Sessions);
-    p.handle(Key::Char(']'));
+    typed(&mut p, "]t");
     assert_eq!(p.mode(), Mode::Agents);
-    p.handle(Key::Char('['));
-    p.handle(Key::Char('['));
-    p.handle(Key::Char('['));
+    typed(&mut p, "gTgT[t");
     assert_eq!(p.mode(), Mode::History);
-    p.handle(Key::Char('['));
+    // History keeps `g` (group) and `t` (tag), so it steps with the brackets.
+    typed(&mut p, "[t");
     assert_eq!(p.mode(), Mode::Bookmarks);
     assert!(p.visible().all(|e| e.pinned));
     assert_eq!(p.query(), "", "normal-mode keys never reach the query");
+    // A lone bracket is only a prefix: it waits, and a key that starts
+    // nothing says what it would have started.
+    p.handle(Key::Char(']'));
+    assert_eq!(p.mode(), Mode::Bookmarks);
+    p.handle(Key::Char('z'));
+    assert_eq!(p.mode(), Mode::Bookmarks);
+    assert!(
+        p.flash().is_some_and(|f| f.contains("]t")),
+        "{:?}",
+        p.flash()
+    );
 
     p.handle(Key::Char('/'));
     assert_eq!(p.input(), InputMode::Insert);
@@ -80,7 +90,7 @@ fn mode_change_keeps_the_query() {
     let mut p = portal();
     typed(&mut p, "api");
     p.handle(Key::Esc);
-    p.handle(Key::Char(']'));
+    typed(&mut p, "gt");
     assert_eq!(p.query(), "api");
     assert!(p.visible().all(|e| e.in_mode(Mode::Sessions)));
 }
@@ -159,7 +169,11 @@ fn j_k_gg_and_g_move_the_cursor_and_typing_resets_it() {
     p.handle(Key::Char('g'));
     assert_eq!(
         p.continuations(),
-        vec![("g".to_owned(), Action::Top)],
+        vec![
+            ("g".to_owned(), Action::Top),
+            ("t".to_owned(), Action::NextMode),
+            ("T".to_owned(), Action::PrevMode),
+        ],
         "which-key"
     );
     p.handle(Key::Char('g'));
@@ -429,8 +443,7 @@ fn kill_targets_the_session_once_for_a_session_and_its_agent_row() {
         p.handle(Key::Char('j'));
     }
     p.handle(Key::Char(' '));
-    p.handle(Key::Char(']'));
-    p.handle(Key::Char(']'));
+    typed(&mut p, "gtgt");
     assert_eq!(p.mode(), Mode::Agents);
     while p
         .visible()
@@ -456,12 +469,18 @@ fn kill_targets_the_session_once_for_a_session_and_its_agent_row() {
 fn an_agent_row_renames_its_session() {
     let mut p = portal();
     p.handle(Key::Esc);
-    p.handle(Key::Char(']'));
-    p.handle(Key::Char(']'));
+    typed(&mut p, "gtgt");
+    assert_eq!(p.mode(), Mode::Agents);
     while p.visible().nth(p.cursor()).is_some_and(|e| {
         e.row != RowKind::Agent || e.session.is_none() || e.state == Some(State::Blocked)
     }) {
+        let before = p.cursor();
         p.handle(Key::Char('j'));
+        assert_ne!(
+            before,
+            p.cursor(),
+            "an agent row that is not blocked is listed"
+        );
     }
     let sid = p
         .visible()

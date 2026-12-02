@@ -672,9 +672,16 @@ impl Keymap {
         out.into_iter().map(|b| format_keys(&b.keys)).collect()
     }
 
-    /// The first key bound to `action` in `context`, for the mode line.
+    /// The first key bound to `action` in `context`, for the mode line. A chord of
+    /// plain characters is written as vim writes it, `gt` rather than `g t`.
     pub fn hint(&self, context: Context, action: Action) -> Option<String> {
-        self.keys_for(context, action).into_iter().next()
+        let first = self.keys_for(context, action).into_iter().next()?;
+        let parts: Vec<&str> = first.split(' ').collect();
+        if parts.len() > 1 && parts.iter().all(|p| p.chars().count() == 1) {
+            Some(parts.concat())
+        } else {
+            Some(first)
+        }
     }
 }
 
@@ -712,11 +719,14 @@ mod tests {
             ));
         }
         assert_eq!(map.lookup(Context::Dash, &k("] x")), Lookup::None);
-        // The portal's keys are not the dashboard's: there `]` is still the next mode.
-        assert_eq!(map.lookup(Context::Normal, &k("]")), Lookup::None);
+        // The portal agrees: `]` alone is a prefix there too.
         let portal = Keymap::preset(KeyPreset::Vi);
-        assert_eq!(
+        assert!(matches!(
             portal.lookup(Context::Normal, &k("]")),
+            Lookup::Pending(_)
+        ));
+        assert_eq!(
+            portal.lookup(Context::Normal, &k("] t")),
             Lookup::Run(Action::NextMode)
         );
     }
@@ -806,12 +816,16 @@ mod tests {
     }
 
     #[test]
-    fn a_mode_key_that_starts_a_chord_still_acts_alone() {
+    fn a_bracket_is_only_a_prefix_and_its_chords_step() {
         let map = Keymap::preset(KeyPreset::Vi);
         let one = |c: char| [Key::Char(c)];
-        assert_eq!(
+        assert!(matches!(
             map.lookup(Context::Normal, &one(']')),
-            Lookup::Run(Action::NextMode)
+            Lookup::Pending(_)
+        ));
+        assert_eq!(
+            map.lookup(Context::Normal, &[Key::Char('['), Key::Char('t')]),
+            Lookup::Run(Action::PrevMode)
         );
         assert!(map.continues(Context::Normal, &one(']')));
         assert!(map.continues(Context::Normal, &one('[')));
@@ -827,7 +841,7 @@ mod tests {
         );
         // Never in search, where `]` and `a` are typed.
         assert_eq!(map.lookup(Context::Insert, &chord), Lookup::None);
-        // A binding the user writes over `]` still wins, and takes the chord's start.
+        // A chord the user writes under `]` joins the others.
         let mut keys = KeysConfig::default();
         keys.normal.insert("] x".to_owned(), "tde:kill".to_owned());
         let map = Keymap::from_config(&keys).expect("keys");
@@ -863,7 +877,7 @@ mod tests {
         assert_eq!(map.lookup(Context::Insert, &[Key::Ctrl('k')]), Lookup::None);
         assert_eq!(map.lookup(Context::Insert, &[Key::Char('j')]), Lookup::None);
         assert!(
-            matches!(map.lookup(Context::Normal, &[Key::Char('g')]), Lookup::Pending(v) if v.len() == 1)
+            matches!(map.lookup(Context::Normal, &[Key::Char('g')]), Lookup::Pending(v) if v.len() == 3)
         );
         assert!(map.bindings().iter().all(|b| b.keys[0] != Key::Ctrl('b')));
     }

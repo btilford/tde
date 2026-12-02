@@ -43,6 +43,18 @@ fn todos(key: &PaneKey) -> Vec<Check> {
     vec![done, added]
 }
 
+/// `gt`: the next tab.
+fn next_tab(s: &mut Sidebar) {
+    s.key(Key::Char('g'));
+    s.key(Key::Char('t'));
+}
+
+/// `[t`: the previous tab.
+fn prev_tab(s: &mut Sidebar) {
+    s.key(Key::Char('['));
+    s.key(Key::Char('t'));
+}
+
 fn sidebar_on(id: &ItemId) -> Sidebar {
     let g = graph();
     let work = FakeWork::new(&g);
@@ -153,16 +165,16 @@ fn checks_shrink_to_this_worktree_and_a_shows_all() {
 }
 
 #[test]
-fn brackets_cycle_the_tabs_with_data() {
+fn gt_and_bracket_t_cycle_the_tabs_with_data() {
     let mut s = sidebar_on(&refactor_pane()).with_tab(Tab::Links);
     assert_eq!(s.tab(), Some(Tab::Links));
-    s.key(Key::Char(']'));
+    next_tab(&mut s);
     assert_eq!(s.tab(), Some(Tab::Agents));
-    s.key(Key::Char(']'));
+    next_tab(&mut s);
     assert_eq!(s.tab(), Some(Tab::Group("review".into())));
-    s.key(Key::Char(']'));
+    next_tab(&mut s);
     assert_eq!(s.tab(), Some(Tab::Ticket), "wraps");
-    s.key(Key::Char('['));
+    prev_tab(&mut s);
     assert_eq!(s.tab(), Some(Tab::Group("review".into())));
     s.key(Key::Char('q'));
     assert!(s.closed());
@@ -192,7 +204,7 @@ fn every_tab_draws_in_42_columns_and_full_in_50() {
         }
         assert!(out.contains("follows focus"), "{out}");
         assert!(out.contains(&format!("[{}]", s.label(&t))), "{t:?}: {out}");
-        s.key(Key::Char(']'));
+        next_tab(&mut s);
     }
     let checks = draw(&s.clone().with_tab(Tab::Checks), 42, 40);
     assert!(checks.contains("this worktree: api"), "{checks}");
@@ -275,7 +287,7 @@ fn a_problem_shows_above_the_hints_and_clears() {
     assert!(above.contains("tmux: no server running"), "{out}");
     assert!(above.width() <= 42, "cut to fit: {above}");
     assert!(
-        mode.contains("] [ tab") && mode.contains("c hide"),
+        mode.contains("gt gT tab") && mode.contains("c hide"),
         "the hints stay: {out}"
     );
     s.set_status(None);
@@ -590,7 +602,7 @@ fn a_custom_tab_joins_the_bar_and_a_tab_without_data_does_not() {
         "an empty tab is not shown:\n{text}"
     );
     for _ in 0..3 {
-        s.key(Key::Char(']'));
+        next_tab(&mut s);
     }
     assert_eq!(s.tab(), Some(Tab::Group("review".into())));
     let text = draw(&s, 42, 30);
@@ -607,7 +619,7 @@ fn a_custom_tab_joins_the_bar_and_a_tab_without_data_does_not() {
     );
     // Placed sections leave the Ticket tab.
     for _ in 0..3 {
-        s.key(Key::Char('['));
+        prev_tab(&mut s);
     }
     let ticket = draw(&s, 42, 40);
     assert!(
@@ -699,7 +711,7 @@ fn the_phone_layout_stacks_cards_and_keeps_tabs() {
         assert_eq!(line.width(), 50, "{line:?}");
     }
     for _ in 0..3 {
-        s.key(Key::Char(']'));
+        next_tab(&mut s);
     }
     let text = draw(&s, 50, 44);
     assert!(
@@ -755,7 +767,7 @@ fn the_footer_drops_whole_hints_from_the_least_needed_at_42_columns() {
     let s = sidebar_on(&refactor_pane()).with_tab(Tab::Checks);
     let text = draw(&s, 42, 30);
     let footer = text.lines().nth(28).expect("footer");
-    assert!(footer.contains("] [ tab"), "{footer}");
+    assert!(footer.contains("gt gT tab"), "{footer}");
     assert!(footer.contains("c hide"), "{footer}");
     assert!(!footer.contains('…'), "no hint is cut: {footer}");
     assert!(!footer.contains("refresh"), "refresh goes first: {footer}");
@@ -800,11 +812,11 @@ fn navigation_resolves_tabs_by_exact_name_so_a_label_never_shadows_another_tab()
             Tab::Group("b".into())
         ]
     );
-    s.key(Key::Char(']'));
-    s.key(Key::Char(']'));
+    next_tab(&mut s);
+    next_tab(&mut s);
     assert_eq!(s.tab(), Some(Tab::Group("a".into())));
     assert!(draw(&s, 42, 20).contains("from-a"));
-    s.key(Key::Char(']'));
+    next_tab(&mut s);
     assert_eq!(s.tab(), Some(Tab::Group("b".into())), "not back on a");
     assert!(draw(&s, 42, 20).contains("from-b"));
     // `with_tab` is exact too: `b` is the group named b, not the one labelled b.
