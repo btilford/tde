@@ -5,7 +5,12 @@
 //! multiplexer hooks. Work items come from a [`WorkItemSource`]: the fake adapter's
 //! with `--fake`, none yet on a real machine (the vault source is its own story).
 //! Agent todo lists come from the event log, folded by [`tde_store::Todos`].
+//!
+//! `--toggle` is what `prefix a c` runs (`tde keys export`): it closes the sidebar
+//! in the client's tmux window, or opens one on the right (in a layout's sidebar
+//! slot, when a layout with one is applied there), as `tde nav --toggle` does.
 
+use std::collections::HashSet;
 use std::io::{self, IsTerminal as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,21 +19,35 @@ use anyhow::{Context as _, Result};
 use clap::Args;
 use serde_json::Value;
 use tde_adapters::fake::{FAKE_NOW, FAKE_TODO_HOOKS, FAKE_TODO_PANE};
-use tde_adapters::mux::MuxBridge;
+use tde_adapters::mux::{self, Env, MuxBridge};
 use tde_adapters::tickets::{Pin, TicketWork};
-use tde_adapters::{Adapter, Fake, FakeWork, LocalHost, SystemRunner};
+use tde_adapters::{Adapter, Fake, FakeWork, LocalHost, Runner as _, SystemRunner};
 use tde_core::{
-    Check, Config, EntityKind, Graph, HostId, ItemId, Locus, NoWork, Profile, ProfileFilter,
-    TicketId, WorkItemSource,
+    Check, Config, EntityKind, Graph, HostId, ItemId, Locus, MuxKind, NoWork, Profile,
+    ProfileFilter, TicketId, WorkItemSource,
 };
 use tde_store::{Event, EventLog, Panes, Source, Todos, signal};
 use tde_tui::context::{PaneKey, resolve_target};
 use tde_tui::{Feed, Follow, Look, Sidebar, Tab};
 
+use crate::split;
 use crate::{ProfileArg, local_with, unix_now};
+
+/// The tmux pane option that marks a pane as running the sidebar, for `--toggle`.
+pub(crate) const MARK: &str = tde_core::marks::CONTEXT;
 
 #[derive(Debug, Args)]
 pub struct ContextArgs {
+    /// Close the sidebar in this tmux window, or open it if there is none. What the
+    /// `prefix a c` bind from `tde keys export` runs.
+    #[arg(
+        long,
+        conflicts_with_all = ["fake", "full", "ticket", "branch", "worktree", "tab", "follow"]
+    )]
+    toggle: bool,
+    /// With --toggle: the tmux client that pressed the key (`#{client_name}`).
+    #[arg(long, value_name = "NAME", requires = "toggle")]
+    client: Option<String>,
     /// The tab to open on: ticket, checks, plan, links or agents. A tab with no
     /// data is not shown, and the first one that has data opens instead.
     #[arg(long, value_parser = parse_tab)]
@@ -211,6 +230,10 @@ impl Feed for CliFeed {
 }
 
 pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
+    if args.toggle {
+        let config = Config::load_from(config_path)?;
+        return toggle(args, &config, config_path);
+    }
     // A bad id or branch is an error before anything else, terminal or not.
     let pin = pin(args)?;
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
@@ -218,6 +241,13 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     let config = Config::load_from(config_path)?;
+    // `--toggle` marks the pane it opens; on the way out the mark goes with the
+    // sidebar, so the pane, if it outlives it, is never taken for one.
+    let env = Env::from_process();
+    let own_tmux_pane = (mux::detect(&env, config.default_mux.kind(), &SystemRunner)
+        == Some(MuxKind::Tmux))
+    .then_some(env.tmux_pane)
+    .flatten();
     let look = Look::new(
         crate::terminal_theme(&config, args.colors),
         config.icons.set,
@@ -298,7 +328,74 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         sidebar = sidebar.with_tab(t);
     }
     let live = matches!(follow, Follow::Focus) && !args.fake && pin.is_none();
-    tde_tui::run_context(sidebar, &look, &mut feed, first, live).context("context")?;
+    let ran = tde_tui::run_context(sidebar, &look, &mut feed, first, live).context("context");
+    if let Some(pane) = own_tmux_pane {
+        let _ = SystemRunner.stdout("tmux", &["set-option", "-p", "-u", "-t", &pane, MARK]);
+    }
+    ran?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `--toggle`: close the sidebar in the user's tmux window, or open one. The window
+/// is the one of `--client` (a key bind's), else of the pane this runs in
+/// (`$TMUX_PANE`), else tmux's current one.
+///
+/// A sidebar pane is one this command opened (marked with `@tde-context`), or a
+/// layout's (`@tde-layout` = `<layout>/context`), that still runs tde: a pane where
+/// `tde context` once ran by hand, or that now runs something else, is never closed.
+///
+/// With no sidebar open, a layout applied in the window that has one opens it in
+/// its own slot, as `tde layout apply` would, unless the window is now too small for
+/// that layout. Otherwise the sidebar opens as a full-height pane on the right, 42
+/// columns wide, focus left where it was, and the layouts there get their panes'
+/// sizes back after the split.
+/// tmux only for now, like `tde nav --toggle`.
+fn toggle(args: &ContextArgs, config: &Config, config_path: &Path) -> Result<ExitCode> {
+    const WHAT: &str = "tde context --toggle";
+    let env = Env::from_process();
+    if let Err(code) = split::require_tmux(WHAT, &env) {
+        return Ok(code);
+    }
+    let tmux = split::Tmux::current();
+    let window = tmux.window(args.client.as_deref(), env.tmux_pane.as_deref())?;
+    // A layout's sidebar is the sidebar too: toggling closes it rather than opening
+    // a second.
+    let mut open = tmux.marked(&window, MARK, "context")?;
+    open.extend(
+        tmux.marked(&window, crate::layout::MARK, "context")?
+            .into_iter()
+            .filter(|m| m.value.ends_with("/context")),
+    );
+    let mut seen = HashSet::new();
+    open.retain(|m| seen.insert(m.id.clone()));
+    if !open.is_empty() {
+        for m in open {
+            tmux.kill(&m.id)?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let here = crate::layout::layouts_here(&tmux, &window)?;
+    if let Some((name, layout)) =
+        crate::layout::with_surface(&here, &config.layouts, tde_core::layout::Surface::Context)
+        && crate::layout::try_apply(WHAT, &tmux, &window, &name, &layout, config_path)?.is_ok()
+    {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut argv = split::tde_argv(config_path, &["context"])?;
+    if let Some(p) = args.profile {
+        argv.extend(["--profile".to_owned(), p.name().to_owned()]);
+    }
+    let at = split::Split {
+        side: tde_core::layout::Side::Right,
+        size: tde_core::layout::Surface::Context.default_size(),
+        // The sidebar follows focus: it opens beside the pane you are in and
+        // leaves focus there, as a layout opens it.
+        detached: true,
+    };
+    tmux.open(&window, at, &argv, MARK, "1")?;
+    for w in crate::layout::restore_sizes(&tmux, &window, &here, &config.layouts)? {
+        eprintln!("{WHAT}: {w}");
+    }
     Ok(ExitCode::SUCCESS)
 }
 

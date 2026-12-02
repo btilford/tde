@@ -34,7 +34,7 @@ const FOCUS: &str = "#{window_active}|~|#{pane_active}|~|#{pane_id}";
 /// `default-command` as every plain pane's start command, so that one is not, as
 /// is or quoted, which tmux does when it holds a space) and its process, before the
 /// command and the path, last since a path may hold anything.
-const PANES: &str = "#{pane_id}|~|#{window_id}|~|#{@tde-layout}|~|#{@tde-nav}|~|#{@tde-cmd}\
+const PANES: &str = "#{pane_id}|~|#{window_id}|~|#{@tde-layout}|~|#{@tde-nav}|~|#{@tde-context}|~|#{@tde-cmd}\
                      |~|#{?#{||:#{==:#{pane_start_command},},\
                      #{||:#{==:#{pane_start_command},#{default-command}},\
                      #{==:#{pane_start_command},\"#{default-command}\"}}},0,1}\
@@ -183,7 +183,20 @@ impl<R: Runner> Tmux<R> {
             .collect();
         let mut rows = Vec::new();
         for l in lines(&out) {
-            let Some([id, window, layout, nav, cmd, launched, pid, command, cwd]) = fields::<9>(l)
+            let Some(
+                [
+                    id,
+                    window,
+                    layout,
+                    nav,
+                    context,
+                    cmd,
+                    launched,
+                    pid,
+                    command,
+                    cwd,
+                ],
+            ) = fields::<10>(l)
             else {
                 return Err(self.ids.parse_error(format!("bad pane line `{l}`")));
             };
@@ -192,6 +205,7 @@ impl<R: Runner> Tmux<R> {
                 window,
                 layout,
                 nav,
+                context,
                 cmd,
                 launched == "1",
                 pid,
@@ -203,12 +217,12 @@ impl<R: Runner> Tmux<R> {
         // what holds the terminal, or a job it started (a wrapper script)?
         let ask: Vec<&str> = rows
             .iter()
-            .filter(|r| !r.5 && tde_core::is_shell(r.7))
-            .map(|r| r.6)
+            .filter(|r| !r.6 && tde_core::is_shell(r.8))
+            .map(|r| r.7)
             .collect();
         let held = self.foreground_is_own(&ask);
         let mut items = Vec::new();
-        for (id, window, layout, nav, cmd, launched, pid, command, cwd) in rows {
+        for (id, window, layout, nav, context, cmd, launched, pid, command, cwd) in rows {
             let (host, title) = titles.get(id).copied().unwrap_or_default();
             let window = self.ids.id(EntityKind::Window, window);
             if !windows.contains(&window) {
@@ -225,7 +239,8 @@ impl<R: Runner> Tmux<R> {
                         // A mark outlives what set it: a pane
                         // `respawn-pane`d into a shell keeps it, and is
                         // the user's again.
-                        chrome: marks::chrome(layout, nav, cmd).filter(|_| runs_tde(command)),
+                        chrome: marks::chrome(layout, nav, context, cmd)
+                            .filter(|_| runs_tde(command)),
                         title: pane_title(title, host, command),
                         idle: !launched && tde_core::is_shell(command) && held.contains(pid),
                     },
@@ -815,7 +830,7 @@ mod tests {
             .with(
                 &key(&["list-panes", "-a", "-F", PANES]),
                 CommandOutput::ok(
-                    "%1|~|@1|~||~||~||~|1|~|101|~|nvim|~|/path/to/api\n%2|~|@2|~||~||~||~|0|~|102|~|zsh|~|/path/to/api/src\n%3|~|@3|~||~||~||~|0|~|103|~|claude|~|/path/to/my |~| notes\n%9|~|@9|~||~||~||~|0|~|109|~|zsh|~|/path/to/raced\n",
+                    "%1|~|@1|~||~||~||~||~|1|~|101|~|nvim|~|/path/to/api\n%2|~|@2|~||~||~||~||~|0|~|102|~|zsh|~|/path/to/api/src\n%3|~|@3|~||~||~||~||~|0|~|103|~|claude|~|/path/to/my |~| notes\n%9|~|@9|~||~||~||~||~|0|~|109|~|zsh|~|/path/to/raced\n",
                 ),
             )
             // %2 holds its terminal; %9 (gone by now) has a job in front.
@@ -943,12 +958,12 @@ mod tests {
 
     #[test]
     fn the_pane_listing_reads_every_mark_tde_sets() {
-        for mark in [marks::LAYOUT, marks::NAV, marks::CMD] {
+        for mark in [marks::LAYOUT, marks::NAV, marks::CONTEXT, marks::CMD] {
             assert!(PANES.contains(&format!("#{{{mark}}}")), "{mark} in {PANES}");
         }
     }
 
-    /// A `dev` layout's three panes and a toggled nav are tde's own; a pane where
+    /// A `dev` layout's three panes, a toggled nav and a toggled sidebar are tde's own; a pane where
     /// `tde nav` was run by hand carries no mark and is the user's.
     #[test]
     fn marked_panes_running_tde_are_chrome_and_a_hand_run_nav_or_respawned_shell_is_not() {
@@ -964,17 +979,19 @@ mod tests {
             .with(
                 &key(&["list-panes", "-a", "-F", PANES]),
                 CommandOutput::ok(concat!(
-                    "%1|~|@1|~|dev/nav|~||~||~|0|~|200|~|tde|~|/path/to/api\n",
-                    "%2|~|@1|~|dev/context|~||~||~|0|~|200|~|tde|~|/path/to/api\n",
-                    "%3|~|@1|~|dev/status|~||~||~|0|~|200|~|tde|~|/path/to/api\n",
-                    "%4|~|@1|~||~|1|~||~|0|~|200|~|tde|~|/path/to/api\n",
-                    "%5|~|@1|~||~||~||~|0|~|200|~|tde|~|/path/to/api\n",
-                    "%6|~|@1|~||~||~||~|0|~|200|~|zsh|~|/path/to/api\n",
+                    "%1|~|@1|~|dev/nav|~||~||~||~|0|~|200|~|tde|~|/path/to/api\n",
+                    "%2|~|@1|~|dev/context|~||~||~||~|0|~|200|~|tde|~|/path/to/api\n",
+                    "%3|~|@1|~|dev/status|~||~||~||~|0|~|200|~|tde|~|/path/to/api\n",
+                    "%4|~|@1|~||~|1|~||~||~|0|~|200|~|tde|~|/path/to/api\n",
+                    "%5|~|@1|~||~||~||~||~|0|~|200|~|tde|~|/path/to/api\n",
+                    "%6|~|@1|~||~||~||~||~|0|~|200|~|zsh|~|/path/to/api\n",
                     // Marked, then respawned into a shell: the user's again.
-                    "%7|~|@1|~|dev/nav|~||~||~|0|~|200|~|zsh|~|/path/to/api\n",
-                    "%8|~|@1|~||~|1|~||~|0|~|200|~|fish|~|/path/to/api\n",
+                    "%7|~|@1|~|dev/nav|~||~||~||~|0|~|200|~|zsh|~|/path/to/api\n",
+                    "%8|~|@1|~||~|1|~||~||~|0|~|200|~|fish|~|/path/to/api\n",
                     // Just forked, before tde execs.
-                    "%9|~|@1|~|dev/nav|~||~||~|0|~|200|~|tmux|~|/path/to/api\n",
+                    "%9|~|@1|~|dev/nav|~||~||~||~|0|~|200|~|tmux|~|/path/to/api\n",
+                    // A sidebar `tde context --toggle` opened.
+                    "%10|~|@1|~||~||~|1|~||~|0|~|200|~|tde|~|/path/to/api\n",
                 )),
             );
         let items = tmux(r, Env::default()).snapshot().expect("snapshot");
@@ -997,6 +1014,7 @@ mod tests {
                 ("pane:host-a:tmux/%7", None),
                 ("pane:host-a:tmux/%8", None),
                 ("pane:host-a:tmux/%9", Some("dev/nav")),
+                ("pane:host-a:tmux/%10", Some("context")),
             ]
         );
         // The workmux session: keyed by the name tmux knows, shown without the icon.

@@ -189,10 +189,19 @@ pub(crate) fn with_nav(
     names: &[String],
     configured: &BTreeMap<String, Layout>,
 ) -> Option<(String, Layout)> {
+    with_surface(names, configured, Surface::Nav)
+}
+
+/// The first of `names` (from [`layouts_here`]) that is a layout with `surface`.
+pub(crate) fn with_surface(
+    names: &[String],
+    configured: &BTreeMap<String, Layout>,
+    surface: Surface,
+) -> Option<(String, Layout)> {
     names.iter().find_map(|n| {
         layout::resolve(n, configured)
             .ok()
-            .filter(|l| l.panes.iter().any(|p| p.surface == Surface::Nav))
+            .filter(|l| l.panes.iter().any(|p| p.surface == surface))
             .map(|l| (n.clone(), l))
     })
 }
@@ -359,6 +368,13 @@ enum Applied {
     NoRoom(String),
 }
 
+/// The surfaces a `--toggle` opens outside any layout: the mark it sets and the word
+/// its panes are started with. A layout takes such a pane for its own.
+const TOGGLED: [(Surface, &str, &str); 2] = [
+    (Surface::Nav, crate::nav::MARK, "nav"),
+    (Surface::Context, crate::context::MARK, "context"),
+];
+
 /// Open each pane of `layout` that `window` does not have yet, in order, focus left
 /// where it is, and set every pane of the layout to its size.
 ///
@@ -367,10 +383,11 @@ enum Applied {
 /// was closed), a later pane on the other axis (the bar) is opened again after it,
 /// so it still spans it. A later pane on the same axis is left as it is.
 ///
-/// A nav `tde nav --toggle` opened (`@tde-nav`) stands in for a missing nav: one that
-/// spans the layout nav's edge is re-marked as the layout's and sized with the rest;
-/// one on another edge is replaced like an old pane. Either way the window ends with
-/// one nav.
+/// A nav `tde nav --toggle` opened (`@tde-nav`) stands in for a missing nav, and a
+/// sidebar `tde context --toggle` opened (`@tde-context`) for a missing sidebar: one
+/// that spans the layout pane's edge is re-marked as the layout's and sized with the
+/// rest; one on another edge is replaced like an old pane. Either way the window
+/// ends with one nav and one sidebar.
 ///
 /// Nothing opens unless the whole layout fits the window ([`needs`]); a window size
 /// tmux does not answer with is an error. A split that fails part-way closes the
@@ -387,31 +404,34 @@ fn apply(
     let have = open_surfaces(tmux, window, name)?;
     let id_of = |s: Surface| have.iter().find(|(h, _)| *h == s).map(|(_, id)| id.clone());
     let mut ids: Vec<Option<String>> = layout.panes.iter().map(|p| id_of(p.surface)).collect();
-    // A nav `tde nav --toggle` opened is this layout's nav, never a second one: it
-    // is taken over where it already spans the nav's edge, and otherwise replaced
-    // like an old pane, closed once the layout's own is up.
-    let mut adopt = None;
-    let mut stale = None;
-    if let Some(i) = layout.panes.iter().position(|p| p.surface == Surface::Nav)
-        && ids[i].is_none()
-        && let Some(m) = tmux
-            .marked(window, crate::nav::MARK, "nav")?
-            .into_iter()
-            // A nav's preview float carries the nav mark too (`float:<nav>`): it is
-            // never the nav.
-            .find(|m| !m.value.starts_with("float:"))
-    {
-        if tmux.spans(&m.id, layout.panes[i].side)? {
-            adopt = Some(i);
-        } else {
-            stale = Some(i);
+    // A nav `tde nav --toggle` opened is this layout's nav, never a second one, and
+    // a sidebar `tde context --toggle` opened its sidebar: each is taken over where
+    // it already spans its surface's edge, and otherwise replaced like an old pane,
+    // closed once the layout's own is up.
+    let mut adopt = Vec::new();
+    let mut stale = Vec::new();
+    for (surface, mark, word) in TOGGLED {
+        if let Some(i) = layout.panes.iter().position(|p| p.surface == surface)
+            && ids[i].is_none()
+            && let Some(m) = tmux
+                .marked(window, mark, word)?
+                .into_iter()
+                // A nav's preview float carries the nav mark too (`float:<nav>`):
+                // it is never the nav.
+                .find(|m| !m.value.starts_with("float:"))
+        {
+            if tmux.spans(&m.id, layout.panes[i].side)? {
+                adopt.push(i);
+            } else {
+                stale.push(i);
+            }
+            ids[i] = Some(m.id);
         }
-        ids[i] = Some(m.id);
     }
     let missing: Vec<usize> = (0..layout.panes.len())
-        .filter(|&i| ids[i].is_none() || stale == Some(i))
+        .filter(|&i| ids[i].is_none() || stale.contains(&i))
         .collect();
-    if missing.is_empty() && adopt.is_none() {
+    if missing.is_empty() && adopt.is_empty() {
         return Ok(Applied::Opened {
             ids: Vec::new(),
             warnings: Vec::new(),
@@ -434,12 +454,15 @@ fn apply(
     if let Some(why) = no_room(name, layout, cols, rows, &reopened) {
         return Ok(Applied::NoRoom(why));
     }
-    if let Some(i) = adopt
-        && let Some(id) = &ids[i]
-    {
-        let value = format!("{name}/{}", layout.panes[i].surface.name());
-        tmux.set_mark(id, MARK, Some(&value))?;
-        tmux.set_mark(id, crate::nav::MARK, None)?;
+    for &i in &adopt {
+        if let Some(id) = &ids[i] {
+            let surface = layout.panes[i].surface;
+            let value = format!("{name}/{}", surface.name());
+            tmux.set_mark(id, MARK, Some(&value))?;
+            if let Some((_, mark, _)) = TOGGLED.iter().find(|(s, ..)| *s == surface) {
+                tmux.set_mark(id, mark, None)?;
+            }
+        }
     }
     let mut opened = Vec::new();
     let mut replaced = Vec::new();
@@ -648,8 +671,17 @@ mod tests {
 
         /// Add a nav that `tde nav --toggle` opened, as pane `id`.
         fn toggled(self, id: &str) -> Self {
+            self.toggled_as(crate::nav::MARK, id)
+        }
+
+        /// Add a sidebar that `tde context --toggle` opened, as pane `id`.
+        fn toggled_context(self, id: &str) -> Self {
+            self.toggled_as(crate::context::MARK, id)
+        }
+
+        fn toggled_as(self, mark: &'static str, id: &str) -> Self {
             self.panes.borrow_mut().push((
-                crate::nav::MARK,
+                mark,
                 Marked {
                     id: id.to_owned(),
                     value: "1".to_owned(),
@@ -736,7 +768,10 @@ mod tests {
             match (value, at) {
                 (Some(v), Some(i)) => v.clone_into(&mut panes[i].1.value),
                 (Some(v), None) => {
-                    let mark = if mark == MARK { MARK } else { crate::nav::MARK };
+                    let mark = [MARK, crate::nav::MARK, crate::context::MARK]
+                        .into_iter()
+                        .find(|m| *m == mark)
+                        .expect("a mark tde sets");
                     panes.push((
                         mark,
                         Marked {
@@ -917,6 +952,64 @@ mod tests {
             f.marks(),
             ["%5 dev/nav", "%10 dev/context", "%11 dev/status"]
         );
+    }
+
+    #[test]
+    fn a_toggled_sidebar_on_the_right_becomes_the_layouts_sidebar() {
+        let f = FakePanes::with(&[]).toggled_context("%6");
+        let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        assert_eq!(
+            done,
+            Applied::Opened {
+                ids: vec!["%10".to_owned(), "%11".to_owned()],
+                warnings: Vec::new(),
+            }
+        );
+        let calls = f.calls.borrow();
+        assert_eq!(
+            &calls[..4],
+            [
+                "mark %6 @tde-layout=dev/context",
+                "mark %6 @tde-context=",
+                "open dev/nav",
+                "open dev/status",
+            ]
+        );
+        assert!(calls.contains(&"resize %6".to_owned()), "{calls:?}");
+        assert!(!calls.iter().any(|c| c.starts_with("kill")), "{calls:?}");
+        assert_eq!(
+            f.marks(),
+            ["%6 dev/context", "%10 dev/nav", "%11 dev/status"]
+        );
+    }
+
+    #[test]
+    fn a_toggled_nav_and_sidebar_are_both_taken_over() {
+        let f = FakePanes::with(&[]).toggled("%5").toggled_context("%6");
+        let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        assert_eq!(
+            done,
+            Applied::Opened {
+                ids: vec!["%10".to_owned()],
+                warnings: Vec::new(),
+            }
+        );
+        assert_eq!(
+            f.marks(),
+            ["%5 dev/nav", "%6 dev/context", "%10 dev/status"]
+        );
+    }
+
+    #[test]
+    fn a_toggled_sidebar_on_another_edge_is_replaced() {
+        let mut f =
+            FakePanes::with(&[("%1", "dev/nav"), ("%3", "dev/status")]).toggled_context("%6");
+        f.spans = false;
+        apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        let calls = f.calls.borrow();
+        assert!(calls.contains(&"open dev/context".to_owned()), "{calls:?}");
+        assert!(calls.contains(&"kill %6".to_owned()), "{calls:?}");
+        assert!(!calls.iter().any(|c| c.starts_with("mark %6")), "{calls:?}");
     }
 
     #[test]

@@ -70,6 +70,11 @@ pub struct KeysConfig {
     /// `tde keys export`. Default `a d`: the prefix, `a`, `d`, sharing the `a` table
     /// with `nav_toggle` and `attention`. One or two keys; empty prints no lines.
     pub dash: Vec<String>,
+    /// Keys after the prefix that show or hide the context sidebar
+    /// (`tde context --toggle`), for `tde keys export`. Default `a c`: the prefix,
+    /// `a`, `c`, sharing the `a` table with `nav_toggle`. One or two keys; empty
+    /// prints no lines.
+    pub context_toggle: Vec<String>,
     /// Rex's `keys.lua`, for `tde keys --check`. Relative to the config file's
     /// directory; `~` is the home directory. Read only.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -93,6 +98,7 @@ impl Default for KeysConfig {
             nav_toggle: vec!["a n".to_owned()],
             attention: vec!["a a".to_owned()],
             dash: vec!["a d".to_owned()],
+            context_toggle: vec!["a c".to_owned()],
             rex: None,
             tmux: None,
         }

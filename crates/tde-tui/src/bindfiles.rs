@@ -181,10 +181,17 @@ fn tmux_sig(cmd: &str) -> Option<String> {
         return Some(format!("table {table}"));
     }
     // The popup's title (`'tde · portal'`) comes before the command it runs.
-    let at = ["tde portal", "tde jump", "tde nav", "tde cmd", "tde dash"]
-        .iter()
-        .filter_map(|t| cmd.find(t))
-        .min()?;
+    let at = [
+        "tde portal",
+        "tde jump",
+        "tde nav",
+        "tde cmd",
+        "tde dash",
+        "tde context",
+    ]
+    .iter()
+    .filter_map(|t| cmd.find(t))
+    .min()?;
     let rest = &cmd[at + "tde ".len()..];
     let end = rest.find(['\'', '"', '\\', ';']).unwrap_or(rest.len());
     let words: Vec<&str> = rest[..end]
@@ -1192,6 +1199,8 @@ pub struct Exports {
     pub attention: Vec<Key>,
     /// `keys.dash`.
     pub dash: Vec<Key>,
+    /// `keys.context_toggle`.
+    pub context_toggle: Vec<Key>,
     /// The command line's key, `:` (decision 22): `prefix :` in Rex and tmux alike.
     /// In tmux, tmux's own prompt moves to `prefix M-:`.
     pub command: Vec<Key>,
@@ -1242,6 +1251,20 @@ impl Exports {
         if mux == "rex" || dash_table(&self.nav_toggle, &self.attention, &self.dash).is_none() {
             all.push(("keys.dash".to_owned(), self.dash.clone()));
         }
+        if mux == "rex"
+            || context_table(
+                &self.nav_toggle,
+                &self.attention,
+                &self.dash,
+                &self.context_toggle,
+            )
+            .is_none()
+        {
+            all.push((
+                "keys.context_toggle".to_owned(),
+                self.context_toggle.clone(),
+            ));
+        }
         all.extend(
             self.views
                 .iter()
@@ -1279,6 +1302,13 @@ impl Exports {
                 .map_err(|e| ("keys.attention", e))?
             + &export_tmux_dash(&self.nav_toggle, &self.attention, &self.dash)
                 .map_err(|e| ("keys.dash", e))?
+            + &export_tmux_context(
+                &self.nav_toggle,
+                &self.attention,
+                &self.dash,
+                &self.context_toggle,
+            )
+            .map_err(|e| ("keys.context_toggle", e))?
             + note
             + &export_tmux_views(&self.views).map_err(|e| ("views.<name>.key", e))?
             + &export_tmux_jump(&self.jump).map_err(|e| ("keys.jump", e))?
@@ -1292,6 +1322,7 @@ impl Exports {
             + &export_rex_nav(prefix, &self.nav_toggle)
             + &export_rex_attention(prefix, &self.attention)
             + &export_rex_dash(prefix, &self.dash)
+            + &export_rex_context(prefix, &self.context_toggle)
             + note
             + &export_rex_views(prefix, &self.views)
             + &export_rex_jump(prefix, &self.jump)
@@ -1896,6 +1927,86 @@ pub fn export_rex_dash(prefix: &[Key], keys: &[Key]) -> String {
     )
 }
 
+/// The key table a two-key sidebar toggle goes in when another bind already opened
+/// its first key: the table of the first of the nav toggle (`tde-nav`), the
+/// attention key (`tde-attention`) and the dashboard key (`tde-dash`) that is two
+/// keys starting with it. The default `a c` goes beside `a n` in `tde-nav`. `None`
+/// when the toggle's first key needs a table, or a bind, of its own.
+fn context_table(
+    nav: &[Key],
+    attention: &[Key],
+    dash: &[Key],
+    keys: &[Key],
+) -> Option<&'static str> {
+    let [first, _] = keys else {
+        return None;
+    };
+    [
+        (nav, "tde-nav"),
+        (attention, "tde-attention"),
+        (dash, "tde-dash"),
+    ]
+    .into_iter()
+    .find(|(k, _)| k.len() == 2 && k[0] == *first)
+    .map(|(_, table)| table)
+}
+
+/// The `.tmux.conf` lines that show or hide the context sidebar on `prefix <keys>`:
+/// one key binds it in the prefix table; two keys bind the second in the table
+/// another tde bind opened for the same first key ([`context_table`]), else in a
+/// `tde-context` table of its own. They run `tde context --toggle` for the client
+/// that pressed the key. Empty `keys` prints nothing.
+pub fn export_tmux_context(
+    nav: &[Key],
+    attention: &[Key],
+    dash: &[Key],
+    keys: &[Key],
+) -> Result<String, KeyError> {
+    let run = "run-shell -b \"tde context --toggle --client '#{client_name}'\"";
+    let note = format!(
+        "# tde context: prefix {} shows or hides the context sidebar \
+         (`tde context --toggle`).",
+        format_keys(keys)
+    );
+    let mut out = String::new();
+    match keys {
+        [] => {}
+        [one] => {
+            let _ = writeln!(out, "{note}");
+            let _ = writeln!(out, "bind-key {} {run}", tmux_key_arg(*one));
+        }
+        [first, second] => {
+            let _ = writeln!(out, "{note}");
+            let table = context_table(nav, attention, dash, keys).unwrap_or_else(|| {
+                let _ = writeln!(
+                    out,
+                    "bind-key {} switch-client -T tde-context",
+                    tmux_key_arg(*first)
+                );
+                "tde-context"
+            });
+            let _ = writeln!(out, "bind-key -T {table} {} {run}", tmux_key_arg(*second));
+        }
+        _ => return Err(KeyError::Sequence(format_keys(keys))),
+    }
+    Ok(out)
+}
+
+/// The `keys.lua` line that shows or hides the context sidebar on `prefix <keys>`:
+/// the action `tde_context` runs `tde context --toggle`; dotfiles defines it beside
+/// `tde_nav`.
+pub fn export_rex_context(prefix: &[Key], keys: &[Key]) -> String {
+    if keys.is_empty() {
+        return String::new();
+    }
+    let mut seq: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
+    seq.extend(keys.iter().map(|k| to_rex(*k)));
+    format!(
+        "rex.bind(\"{}\", \"tde_context\") -- tde context --toggle\n",
+        seq.join(">")
+    )
+}
+
 /// The `.tmux.conf` lines for the command line (decision 22): `prefix <keys>` runs
 /// `tde cmd --open` for the client that pressed it, and tmux's own command prompt
 /// moves to `prefix M-:`. Empty `keys` prints nothing.
@@ -2180,6 +2291,7 @@ mod prefix_tests {
             nav_toggle: keys("a n"),
             attention: keys("a a"),
             dash: keys("a d"),
+            context_toggle: keys("a c"),
             command: vec![Key::Char(':')],
         }
     }
@@ -2317,9 +2429,17 @@ mod prefix_tests {
         );
         let own = defaults().own("rex", &keys("C-b"));
         let found = prefix_collisions(&ex, &own, &b);
-        // `ctrl+b>a` is under `a n`, `a a` and `a d`; `a x` is under none.
+        // `ctrl+b>a` is under `a n`, `a a`, `a d` and `a c`; `a x` is under none.
         let by: Vec<&str> = found.iter().map(|c| c.by.as_str()).collect();
-        assert_eq!(by, vec!["keys.nav_toggle", "keys.attention", "keys.dash"]);
+        assert_eq!(
+            by,
+            vec![
+                "keys.nav_toggle",
+                "keys.attention",
+                "keys.dash",
+                "keys.context_toggle"
+            ]
+        );
         assert!(found.iter().all(|c| c.source == BindSource::Line(1)));
         let b = parse_rex("rex.bind(\"ctrl+b>a\", \"mine\")\nrex.unbind(\"ctrl+b>a\")\n");
         assert!(b.table.is_empty());
@@ -2369,6 +2489,7 @@ mod followup_tests {
             nav_toggle: keys("a n"),
             attention: keys("a a"),
             dash: keys("a d"),
+            context_toggle: keys("a c"),
             command: vec![Key::Char(':')],
         }
     }
@@ -2741,6 +2862,44 @@ mod jump_tests {
     }
 
     #[test]
+    fn the_context_toggle_shares_the_a_table_and_runs_the_toggle() {
+        let k = |s: &str| parse_keys(s).expect("keys");
+        let (nav, aa, ad) = (k("a n"), k("a a"), k("a d"));
+        let t = export_tmux_context(&nav, &aa, &ad, &k("a c")).expect("tmux");
+        assert!(
+            t.contains(
+                "bind-key -T tde-nav c run-shell -b \"tde context --toggle --client \
+                 '#{client_name}'\"\n"
+            ),
+            "{t}"
+        );
+        assert!(
+            !t.contains("switch-client"),
+            "the nav opened the table: {t}"
+        );
+        // Beside a dashboard key with a table of its own.
+        let t = export_tmux_context(&nav, &aa, &k("x d"), &k("x c")).expect("tmux");
+        assert!(t.contains("bind-key -T tde-dash c "), "{t}");
+        // A table of its own, and one key in the prefix table.
+        let own = export_tmux_context(&nav, &aa, &ad, &k("y c")).expect("tmux");
+        assert!(
+            own.contains("bind-key y switch-client -T tde-context\n"),
+            "{own}"
+        );
+        assert!(own.contains("bind-key -T tde-context c "), "{own}");
+        let one = export_tmux_context(&nav, &aa, &ad, &k("C")).expect("tmux");
+        assert!(one.contains("bind-key C run-shell"), "{one}");
+        let bind = t.lines().last().unwrap_or_default();
+        assert_eq!(tmux_sig(bind).as_deref(), Some("context --toggle"));
+        assert!(export_tmux_context(&nav, &aa, &ad, &k("a b c")).is_err());
+        assert_eq!(export_tmux_context(&nav, &aa, &ad, &[]).expect("none"), "");
+        assert_eq!(
+            export_rex_context(&k("C-b"), &k("a c")),
+            "rex.bind(\"ctrl+b>a>c\", \"tde_context\") -- tde context --toggle\n"
+        );
+    }
+
+    #[test]
     fn the_dash_key_is_in_the_prefix_table_only_where_it_opens_one() {
         let e = Exports {
             launch: Vec::new(),
@@ -2749,6 +2908,7 @@ mod jump_tests {
             nav_toggle: parse_keys("a n").expect("keys"),
             attention: parse_keys("a a").expect("keys"),
             dash: parse_keys("a d").expect("keys"),
+            context_toggle: parse_keys("a c").expect("keys"),
             command: Vec::new(),
         };
         let by = |mux: &str| -> Vec<String> {
@@ -2761,7 +2921,12 @@ mod jump_tests {
         assert_eq!(by("tmux"), ["keys.nav_toggle"]);
         assert_eq!(
             by("rex"),
-            ["keys.nav_toggle", "keys.attention", "keys.dash"]
+            [
+                "keys.nav_toggle",
+                "keys.attention",
+                "keys.dash",
+                "keys.context_toggle"
+            ]
         );
         let own = Exports {
             dash: parse_keys("D").expect("key"),

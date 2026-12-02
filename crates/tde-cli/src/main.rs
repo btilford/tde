@@ -936,7 +936,7 @@ struct Yielded {
 
 /// Drop the key of a built-in view when the config itself binds a key sequence that
 /// starts with it: in `keys.launch`, `keys.jump`, a view of its own,
-/// `keys.nav_toggle`, `keys.attention` or `keys.dash`. Built-in keys are one key, so a sequence of
+/// `keys.nav_toggle`, `keys.attention`, `keys.dash` or `keys.context_toggle`. Built-in keys are one key, so a sequence of
 /// the config's such as Rex's `S x` would otherwise share its first key with a
 /// built-in's bind on `S`. A built-in's key is a default, so it gives
 /// way instead of failing the export. Configs written before the built-in `sessions`
@@ -966,6 +966,7 @@ fn yield_built_in_view_keys(
     taken.extend(parsed(&config.keys.nav_toggle, "keys.nav_toggle"));
     taken.extend(parsed(&config.keys.attention, "keys.attention"));
     taken.extend(parsed(&config.keys.dash, "keys.dash"));
+    taken.extend(parsed(&config.keys.context_toggle, "keys.context_toggle"));
     let mut kept = Vec::new();
     let mut yielded = Vec::new();
     for (name, k) in views {
@@ -1114,6 +1115,49 @@ fn export_keys(config_path: &Path, config: &Config) -> Result<(bindfiles::Export
             );
         }
     }
+    // The sidebar toggle: one entry, one or two keys. Like the dashboard's it may
+    // share its first key with another `a` bind (`a c` beside `a n`), but never be
+    // one of them.
+    let context_toggle = match config.keys.context_toggle.as_slice() {
+        [] => Vec::new(),
+        [one] => parse_keys(one).with_context(|| format!("keys.context_toggle: {one}"))?,
+        _ => anyhow::bail!(
+            "{}: keys.context_toggle: one entry, the keys after the prefix",
+            config_path.display()
+        ),
+    };
+    if let Some(first) = context_toggle.first() {
+        let taken = launch
+            .iter()
+            .chain(jump.iter())
+            .chain(views.iter().map(|(_, k)| k))
+            .any(|k| k.first() == Some(first));
+        let clash = |other: &[tde_tui::keys::Key]| match (other, context_toggle.as_slice()) {
+            ([o], _) => o == first,
+            ([o1, o2], [c1, c2]) => o1 == c1 && o2 == c2,
+            ([o1, _], [c1]) => o1 == c1,
+            _ => false,
+        };
+        // In the nav's two-key table, `b` is the export's own `tde nav --back`.
+        let back = matches!(
+            (nav_toggle.as_slice(), context_toggle.as_slice()),
+            ([n1, n2], [c1, tde_tui::keys::Key::Char('b')])
+                if n1 == c1 && *n2 != tde_tui::keys::Key::Char('b')
+        );
+        if back {
+            anyhow::bail!(
+                "{}: keys.context_toggle: {} is the nav's back key (`tde nav --back`)",
+                config_path.display(),
+                tde_tui::keys::format_keys(&context_toggle)
+            );
+        }
+        if taken || clash(&nav_toggle) || clash(&attention) || clash(&dash) {
+            anyhow::bail!(
+                "{}: keys.context_toggle starts with {first}, which another tde bind uses",
+                config_path.display()
+            );
+        }
+    }
     Ok((
         bindfiles::Exports {
             launch,
@@ -1122,6 +1166,7 @@ fn export_keys(config_path: &Path, config: &Config) -> Result<(bindfiles::Export
             nav_toggle,
             attention,
             dash,
+            context_toggle,
             // `prefix :` in Rex and tmux alike (decision 22): not a config key.
             command: vec![tde_tui::keys::Key::Char(':')],
         },

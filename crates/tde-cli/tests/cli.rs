@@ -5913,6 +5913,11 @@ fn keys_export_puts_the_nav_toggle_next_to_the_portal() {
     let jump = out.find("tde-jump").expect("jump");
     assert!(portal < nav && nav < jump, "{out}");
     assert!(out.contains("tde nav --toggle --client"), "{out}");
+    // The sidebar toggle shares the nav's `a` table.
+    assert!(
+        out.contains("bind-key -T tde-nav c run-shell -b \"tde context --toggle --client"),
+        "{out}"
+    );
     let o = tde(&[
         "--config",
         p.to_str().expect("utf-8"),
@@ -5921,7 +5926,8 @@ fn keys_export_puts_the_nav_toggle_next_to_the_portal() {
         "rex",
     ]);
     assert!(
-        stdout(&o).contains(r#"rex.bind("ctrl+b>a>n", "tde_nav")"#),
+        stdout(&o).contains(r#"rex.bind("ctrl+b>a>n", "tde_nav")"#)
+            && stdout(&o).contains(r#"rex.bind("ctrl+b>a>c", "tde_context")"#),
         "{}",
         stdout(&o)
     );
@@ -7032,7 +7038,7 @@ fn status_never_sets_the_multiplexer_status_line() {
              case \"$1 $2\" in\n\
              \"list-sessions -F\") echo '$1|~|1|~|1700000000|~|1699990000|~|work';;\n\
              \"list-windows -a\") echo '@1|~|1|~|$1|~|main';;\n\
-             \"list-panes -a\") echo '%2|~|@1|~||~||~||~|0|~|4242|~|zsh|~|{work}';;\n\
+             \"list-panes -a\") echo '%2|~|@1|~||~||~||~||~|0|~|4242|~|zsh|~|{work}';;\n\
              \"list-panes -s\") echo '1|~|1|~|%2';;\n\
              \"display-message -p\") echo 'work';;\n\
              esac\n",
@@ -7665,6 +7671,132 @@ fn layout_apply_takes_a_toggled_nav_for_its_own() {
         assert_eq!((&nav[1][..], &nav[3][..]), ("0", "34"), "{side}: {panes:?}");
         assert_eq!(nav_mark(&t, &nav[0]), "", "the layout's nav: {panes:?}");
     }
+}
+
+/// Story tde-context-toggle, review: a sidebar key on another tde bind's keys, or
+/// on the nav's `prefix a b` back key, is refused.
+#[test]
+fn keys_export_refuses_a_sidebar_key_another_bind_holds() {
+    let dir = scratch("ctx-export-clash");
+    for (keys, why) in [
+        ("a n", "another tde bind"),
+        ("a d", "another tde bind"),
+        ("a b", "back key"),
+        ("C-s", "another tde bind"),
+    ] {
+        let p = dir.join("config.yaml");
+        fs::write(&p, format!("keys:\n  context_toggle: [\"{keys}\"]\n")).expect("write");
+        let o = tde(&[
+            "--config",
+            p.to_str().expect("utf-8"),
+            "keys",
+            "export",
+            "tmux",
+        ]);
+        assert!(!o.status.success(), "{keys}: {}", stdout(&o));
+        let err = stderr(&o);
+        assert!(
+            err.contains("keys.context_toggle") && err.contains(why),
+            "{keys}: {err}"
+        );
+    }
+}
+
+/// What tmux says of `pane`'s `@tde-context` mark: empty when it is unset.
+#[cfg(unix)]
+fn context_mark(t: &PrivateTmux, pane: &str) -> String {
+    let o = t.tmux_output(&["show-options", "-p", "-t", pane, "-v", "@tde-context"]);
+    String::from_utf8_lossy(&o.stdout).trim().to_owned()
+}
+
+/// Story tde-context-toggle: `context --toggle` opens the sidebar 42 wide on the
+/// right, marked as tde's own, and closes it again.
+#[cfg(unix)]
+#[test]
+fn context_toggle_opens_and_closes_the_sidebar_on_the_right() {
+    let dir = scratch("ctx-toggle");
+    let Some(t) = PrivateTmux::start_sized("ctt", "sleep 120", 120) else {
+        return;
+    };
+    let o = t.tde_in(&dir, &["context", "--toggle"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(2);
+    let side = panes
+        .iter()
+        .find(|p| p[0] != "%0")
+        .unwrap_or_else(|| panic!("{panes:?}"));
+    assert_eq!((&side[1][..], &side[3][..]), ("78", "42"), "{panes:?}");
+    assert_eq!(context_mark(&t, &side[0]), "1");
+    let o = t.tde_in(&dir, &["context", "--toggle"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    t.panes_once(1);
+}
+
+/// Story tde-context-toggle: with dev applied, `context --toggle` closes dev's
+/// sidebar rather than opening a second, and opens it again in dev's slot.
+#[cfg(unix)]
+#[test]
+fn context_toggle_closes_and_reopens_a_layouts_sidebar() {
+    let dir = scratch("ctx-toggle-layout");
+    let Some(t) = PrivateTmux::start_sized("ctl", "sleep 120", 180) else {
+        return;
+    };
+    let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    t.panes_once(4);
+    let o = t.tde_in(&dir, &["context", "--toggle"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(3);
+    assert!(
+        panes
+            .iter()
+            .all(|p| p.get(5).map(String::as_str) != Some("dev/context")),
+        "{panes:?}"
+    );
+    let o = t.tde_in(&dir, &["context", "--toggle"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(4);
+    let nav = marked(&panes, "dev/nav");
+    let ctx = marked(&panes, "dev/context");
+    let bar = marked(&panes, "dev/status");
+    assert_eq!(nav[3], "34", "{panes:?}");
+    assert_eq!((&ctx[1][..], &ctx[3][..]), ("138", "42"), "{panes:?}");
+    assert_eq!(
+        (&bar[1][..], &bar[3][..], &bar[4][..]),
+        ("0", "180", "1"),
+        "the bar runs under both: {panes:?}"
+    );
+    assert_eq!(
+        context_mark(&t, &ctx[0]),
+        "",
+        "the layout's, not a toggled one"
+    );
+}
+
+/// Story tde-context-toggle: `layout apply dev` takes a sidebar `--toggle` opened
+/// for its own: the same pane, re-marked, and one sidebar in the window.
+#[cfg(unix)]
+#[test]
+fn layout_apply_takes_a_toggled_sidebar_for_its_own() {
+    let dir = scratch("ctx-adopt");
+    let Some(t) = PrivateTmux::start_sized("cta", "sleep 120", 180) else {
+        return;
+    };
+    let o = t.tde_in(&dir, &["context", "--toggle"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(2);
+    let toggled = panes
+        .iter()
+        .find(|p| p[0] != "%0")
+        .expect("the toggled sidebar")[0]
+        .clone();
+    let o = t.tde_in(&dir, &["layout", "apply", "dev"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let panes = t.panes_once(4);
+    let ctx = marked(&panes, "dev/context");
+    assert_eq!(ctx[0], toggled, "the same pane: {panes:?}");
+    assert_eq!((&ctx[1][..], &ctx[3][..]), ("138", "42"), "{panes:?}");
+    assert_eq!(context_mark(&t, &ctx[0]), "", "one mark, the layout's");
 }
 
 /// Story tde-layout-apply-vs-toggle-nav, the layout first: with dev applied and its

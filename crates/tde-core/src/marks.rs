@@ -16,16 +16,22 @@ pub const LAYOUT: &str = "@tde-layout";
 /// A nav `tde nav --toggle` opened: `1`.
 pub const NAV: &str = "@tde-nav";
 
+/// A context sidebar `tde context --toggle` opened: `1`.
+pub const CONTEXT: &str = "@tde-context";
+
 /// A command line `tde cmd --open` opened: `1`.
 pub const CMD: &str = "@tde-cmd";
 
-/// What a pane's marks make it: the layout's `<layout>/<surface>`, else `nav` or
-/// `cmd`; `None` for a pane tde did not mark. Empty values are unset options.
-pub fn chrome(layout: &str, nav: &str, cmd: &str) -> Option<String> {
+/// What a pane's marks make it: the layout's `<layout>/<surface>`, else `nav`,
+/// `context` or `cmd`; `None` for a pane tde did not mark. Empty values are unset
+/// options.
+pub fn chrome(layout: &str, nav: &str, context: &str, cmd: &str) -> Option<String> {
     if !layout.is_empty() {
         Some(layout.to_owned())
     } else if !nav.is_empty() {
         Some("nav".to_owned())
+    } else if !context.is_empty() {
+        Some("context".to_owned())
     } else if !cmd.is_empty() {
         Some("cmd".to_owned())
     } else {
@@ -57,11 +63,15 @@ mod tests {
 
     #[test]
     fn a_layout_mark_names_its_surface_and_wins() {
-        assert_eq!(chrome("dev/nav", "", ""), Some("dev/nav".to_owned()));
-        assert_eq!(chrome("dev/status", "1", ""), Some("dev/status".to_owned()));
-        assert_eq!(chrome("", "1", ""), Some("nav".to_owned()));
-        assert_eq!(chrome("", "", "1"), Some("cmd".to_owned()));
-        assert_eq!(chrome("", "", ""), None);
+        assert_eq!(chrome("dev/nav", "", "", ""), Some("dev/nav".to_owned()));
+        assert_eq!(
+            chrome("dev/status", "1", "", ""),
+            Some("dev/status".to_owned())
+        );
+        assert_eq!(chrome("", "1", "", ""), Some("nav".to_owned()));
+        assert_eq!(chrome("", "", "1", ""), Some("context".to_owned()));
+        assert_eq!(chrome("", "", "", "1"), Some("cmd".to_owned()));
+        assert_eq!(chrome("", "", "", ""), None);
     }
 
     #[test]
