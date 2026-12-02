@@ -394,6 +394,10 @@ A lens is a `group_by` path (headers, then the kind of row), a `filter` and a
 | `group-session` | `5` | your `groups:` over sessions |
 | `work-item` | none | one card per work item, layout `cards` (`tde dash`'s default, [dash.md](dash.md#the-lens)) |
 
+A lens of your own named `repo-worktree` replaces the built-in, so the nav opens on
+it. The status line's `? N need you` still counts on the built-in one: a filter in
+yours narrows the nav, never that count.
+
 `--lens` and `:lens` take a name or, when only one lens starts with it, its first
 word (`status`, `repo`). `work-item` is a name of its own, so `work-item-session` is
 named in full. An entry in `lenses:` with a built-in's name replaces it; any other

@@ -215,7 +215,7 @@ Enter
 Sleep 300ms
 
 ## Preview float: p peeks beside the nav and follows the cursor, the card still answers (tde-nav-float-preview)
-Type "tde nav --fake"
+Type "tde nav --fake --lens host-project"
 Sleep 500ms
 Enter
 Sleep 2s
@@ -303,7 +303,7 @@ Sleep 300ms
 Type "clear"
 Enter
 Sleep 300ms
-Type "tde nav --fake"
+Type "tde nav --fake --lens host-project"
 Sleep 500ms
 Enter
 Sleep 2s

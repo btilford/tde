@@ -454,7 +454,7 @@ impl GroupDef {
 
 /// The lens the nav opens on with no `--lens`: one header per project, its
 /// worktrees under it.
-pub const DEFAULT_LENS: &str = "repo-worktree";
+pub const NAV_DEFAULT_LENS: &str = "repo-worktree";
 
 /// The checked set of lenses and groups: the built-ins, then the config's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -514,12 +514,12 @@ impl Lenses {
         &self.lenses
     }
 
-    /// The default lens: [`DEFAULT_LENS`], project headers over worktrees, as
+    /// The default lens: [`NAV_DEFAULT_LENS`], project headers over worktrees, as
     /// config defines it (it may replace the built-in); the first lens if a set
     /// has none of that name.
     pub fn default_lens(&self) -> &Lens {
         // `resolve` and `default` always start from the built-ins.
-        self.get(DEFAULT_LENS).unwrap_or(&self.lenses[0])
+        self.get(NAV_DEFAULT_LENS).unwrap_or(&self.lenses[0])
     }
 
     /// The lens with this name.
