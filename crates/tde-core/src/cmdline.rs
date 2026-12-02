@@ -210,6 +210,15 @@ pub const VERBS: &[Verb] = &[
         surfaces: &[Portal, Nav, Cmd],
     },
     Verb {
+        name: "prune",
+        aliases: &[],
+        about: "close every leftover of a removed worktree (prune! without asking)",
+        example: ":prune",
+        cli: Cli::Tde(&["nav"]),
+        arg: Arg::None,
+        surfaces: &[Nav],
+    },
+    Verb {
         name: "edit",
         aliases: &["e"],
         about: "open $EDITOR in the row's directory, or on a file in it",
@@ -704,6 +713,6 @@ mod tests {
         let names: Vec<&str> = matching(Surface::Cmd, "s").iter().map(|v| v.name).collect();
         assert_eq!(names, ["send", "switch"]);
         let names: Vec<&str> = matching(Surface::Nav, "").iter().map(|v| v.name).collect();
-        assert_eq!(names, ["lens", "keys", "q"]);
+        assert_eq!(names, ["lens", "keys", "prune", "q"]);
     }
 }

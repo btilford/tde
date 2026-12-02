@@ -85,6 +85,10 @@ impl MuxActions for RecordingMux {
         self.record(format!("kill {}", t.name))
     }
 
+    fn close_pane(&mut self, t: &Target) -> Result<(), MuxError> {
+        self.record(format!("close-pane {}", t.name))
+    }
+
     fn send(&mut self, t: &Target, text: &str) -> Result<(), MuxError> {
         self.record(format!("send {} {text}", t.name))
     }

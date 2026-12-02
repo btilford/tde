@@ -1337,6 +1337,14 @@ impl Portal {
                     self.overlay = Some(Overlay::Confirm(t));
                 }
             }
+            Action::KillNow => {
+                let t = self.kill_targets();
+                if t.is_empty() {
+                    self.flash = Some("kill: select a session".to_owned());
+                } else {
+                    return Outcome::Run(Request::Kill(t));
+                }
+            }
             Action::Edit => {
                 return match self.cursor_entry() {
                     Some(e) if e.path.is_some() => Outcome::Run(Request::Edit {

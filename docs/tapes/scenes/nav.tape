@@ -46,6 +46,24 @@ Enter
 Sleep 300ms
 Shot nav-worktree-gone
 
+# Closing (story tde-nav-close-and-prune): `x` asks in the footer before it
+# closes; `:prune` asks once for every leftover of a removed worktree. Nothing is
+# closed: the shots stop at the question.
+@scene nav-close sizes=42 cmd=nav
+Type "/"
+Type "web"
+Enter
+Sleep 300ms
+Type "x"
+Sleep 200ms
+Shot nav-close
+
+@scene nav-prune sizes=42 cmd=nav
+Type ":prune"
+Enter
+Sleep 200ms
+Shot nav-prune
+
 # A root group folds like a block (story tde-nav-last-from-conversation): `k` onto
 # its header selects it like any row, space folds it to one row that says what it
 # hides; a click on the glyph does the same.

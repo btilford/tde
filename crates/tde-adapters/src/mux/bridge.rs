@@ -493,6 +493,16 @@ impl MuxActions for MuxBridge {
         Ok(())
     }
 
+    fn close_pane(&mut self, target: &Target) -> Result<(), MuxError> {
+        if !target.id.as_str().starts_with("pane:") {
+            return Err(MuxError::Unsupported(format!(
+                "{} is not a pane",
+                target.name
+            )));
+        }
+        self.mux.kill_pane(&target.id).map_err(error)
+    }
+
     fn kill(&mut self, target: &Target) -> Result<(), MuxError> {
         let id = self.resolve(target)?;
         self.mux.kill(&id).map_err(error)?;

@@ -263,6 +263,7 @@ actions! {
     NewSession => "tde:new", Act, "new session here";
     Rename => "tde:rename", Act, "rename the session";
     Kill => "tde:kill", Act, "kill the session (asks first)";
+    KillNow => "tde:kill-now", Act, "kill the session without asking";
     Edit => "tde:edit", Act, "open $EDITOR in its directory";
     CopyPath => "tde:copy-path", Act, "copy its path";
     Mark => "tde:bookmark", Act, "bookmark it on the next free letter";
@@ -431,6 +432,7 @@ const VI_NORMAL: &[Spec] = &[
     ("v", Action::Visual),
     ("space", Action::Toggle),
     ("x", Action::Kill),
+    ("X", Action::KillNow),
     ("r", Action::Rename),
     ("b", Action::Mark),
     ("e", Action::Edit),

@@ -1272,7 +1272,7 @@ impl NavDriver {
         let who = match &req {
             crate::nav::NavRequest::Send { target, .. } => target.name.clone(),
             crate::nav::NavRequest::Jump(t) | crate::nav::NavRequest::Go(t) => t.name.clone(),
-            crate::nav::NavRequest::Peek => String::new(),
+            crate::nav::NavRequest::Peek | crate::nav::NavRequest::Close(_) => String::new(),
         };
         let result = match verdict.refusal(&who) {
             Some(why) => Err(why),
@@ -1313,6 +1313,30 @@ impl NavDriver {
                 kept.map_err(|e| format!("went to {}, but back will not return: {e}", t.name))
             }
             NavRequest::Peek => self.toggle_peek(),
+            NavRequest::Close(list) => {
+                // Each one in turn; one that fails does not stop the rest.
+                let mut failed = Vec::new();
+                for c in list {
+                    let done = if c.session {
+                        mux.kill(&c.target)
+                    } else {
+                        mux.close_pane(&c.target)
+                    };
+                    if let Err(e) = done {
+                        failed.push(format!("{}: {e}", c.target.name));
+                    }
+                }
+                match failed.as_slice() {
+                    [] => Ok(()),
+                    [one] if list.len() == 1 => Err(format!("close {one}")),
+                    _ => Err(format!(
+                        "closed {} of {}; not {}",
+                        list.len() - failed.len(),
+                        list.len(),
+                        failed.join(", ")
+                    )),
+                }
+            }
             NavRequest::Send {
                 target,
                 text,
@@ -2364,6 +2388,53 @@ mod tests {
         let failed: io::Result<((), Option<Attach>)> = Err(io::Error::other("a bug"));
         assert!(close_then_attach(restore(&out), failed, &mut seen).is_err());
         assert!(seen.1.is_empty());
+    }
+
+    /// A close goes to the multiplexer one by one: a session killed, a pane closed;
+    /// one that fails does not stop the rest, and the status says which.
+    #[test]
+    fn a_nav_close_kills_sessions_and_closes_panes() {
+        use crate::nav::{Closing, Nav, NavRequest};
+        struct Empty;
+        impl crate::nav::NavSource for Empty {
+            fn snapshot(&self) -> Result<crate::nav::NavData, String> {
+                Ok(crate::nav::NavData::default())
+            }
+            fn now(&self) -> i64 {
+                0
+            }
+        }
+        let nav = Nav::new(tde_core::Lenses::default(), "host-project", 0);
+        let mut d = NavDriver::new(
+            nav,
+            std::sync::Arc::new(Empty),
+            crate::preview::PreviewState::default,
+            false,
+        );
+        let close = NavRequest::Close(vec![
+            Closing {
+                target: row("old"),
+                session: true,
+            },
+            Closing {
+                target: row("%4"),
+                session: false,
+            },
+        ]);
+        let mut mux = RecordingMux::sample();
+        d.run(&close, &mut mux);
+        assert_eq!(mux.calls, ["kill old", "close-pane %4"]);
+        assert_eq!(d.nav.status(), Some("closed 2"));
+        // A multiplexer that cannot close a pane: the session still goes.
+        let mut none = crate::fake_mux::NoMux;
+        d.run(&close, &mut none);
+        assert!(
+            d.nav
+                .status()
+                .is_some_and(|s| s.starts_with("closed 0 of 2")),
+            "{:?}",
+            d.nav.status()
+        );
     }
 
     #[test]

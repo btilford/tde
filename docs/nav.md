@@ -64,6 +64,21 @@ row has the bar (`▌`) in the first column and is drawn bold.
   refresh tries again; a git that takes longer leaves its session unplaced until
   it answers.
 
+## Closing
+
+`x` closes the row under the cursor: an agent's pane, a pane, or on a session's
+head the whole session. It asks first, in the footer (`close session web? y/n`):
+`y` closes, any other key keeps it. `X` closes without asking, except a session
+that holds tde's own panes (this nav, a layout's sidebar), which close with it:
+that one always asks, and says so.
+
+`:prune` closes every leftover of a removed worktree: a session whose every pane is
+gone goes whole, and in any other session its gone panes. It asks once for all of
+them; `:prune!` does not ask. A host that is down shows only its cache, and nothing
+there is closed. In the portal, `x` kills the session after asking and `X` without.
+
+![Asking before a close](screenshots/nav-close-42.png)
+
 ## The preview float
 
 `p` opens a preview beside the nav, and `p` or `esc` closes it. It never takes

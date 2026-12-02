@@ -941,3 +941,28 @@ fn a_pane_is_idle_only_when_its_own_shell_holds_the_terminal_on_a_private_server
     let want = [("quoted", false)];
     assert_eq!(idle_by_session(&quoted, &want), want);
 }
+
+/// `kill_pane` closes one pane and leaves the session and its other panes.
+#[test]
+fn a_pane_is_closed_and_its_session_stays_on_a_private_server() {
+    let Some(server) = Server::start(&scratch()) else {
+        return;
+    };
+    tmux_on(&server, &["split-window", "-d", "-t", "seed"]);
+    let tmux = server.adapter(Env::default());
+    let panes = |items: &[Item]| -> Vec<ItemId> {
+        by_kind(items, EntityKind::Pane)
+            .iter()
+            .map(|p| p.id.clone())
+            .collect()
+    };
+    let before = panes(&tmux.snapshot().expect("snapshot"));
+    assert_eq!(before.len(), 2, "{before:?}");
+    tmux.kill_pane(&before[1]).expect("closed");
+    let items = tmux.snapshot().expect("snapshot");
+    assert_eq!(panes(&items), [before[0].clone()]);
+    assert_eq!(by_kind(&items, EntityKind::Session).len(), 1);
+    // A session is not a pane.
+    let session = by_kind(&items, EntityKind::Session)[0].id.clone();
+    assert!(tmux.kill_pane(&session).is_err());
+}
