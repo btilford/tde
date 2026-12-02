@@ -387,10 +387,10 @@ A lens is a `group_by` path (headers, then the kind of row), a `filter` and a
 
 | Lens | Picker key | Shows |
 | --- | --- | --- |
-| `host-project` | `1` | host headers over projects (the nav's default) |
+| `host-project` | `1` | host headers over projects |
 | `status-agent` | `2` | attention headers over agents |
 | `work-item-session` | `3` | work-item headers over sessions |
-| `repo-worktree` | `4` | project headers over worktrees |
+| `repo-worktree` | `4` | project headers over worktrees (the nav's default) |
 | `group-session` | `5` | your `groups:` over sessions |
 | `work-item` | none | one card per work item, layout `cards` (`tde dash`'s default, [dash.md](dash.md#the-lens)) |
 

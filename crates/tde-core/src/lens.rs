@@ -452,6 +452,10 @@ impl GroupDef {
     }
 }
 
+/// The lens the nav opens on with no `--lens`: one header per project, its
+/// worktrees under it.
+pub const DEFAULT_LENS: &str = "repo-worktree";
+
 /// The checked set of lenses and groups: the built-ins, then the config's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lenses {
@@ -510,10 +514,12 @@ impl Lenses {
         &self.lenses
     }
 
-    /// The default lens: the first, `host-project` unless config replaced it.
+    /// The default lens: [`DEFAULT_LENS`], project headers over worktrees, as
+    /// config defines it (it may replace the built-in); the first lens if a set
+    /// has none of that name.
     pub fn default_lens(&self) -> &Lens {
         // `resolve` and `default` always start from the built-ins.
-        &self.lenses[0]
+        self.get(DEFAULT_LENS).unwrap_or(&self.lenses[0])
     }
 
     /// The lens with this name.
@@ -1148,7 +1154,7 @@ mod tests {
     fn builtins_are_valid_and_have_distinct_keys() {
         let set = Lenses::resolve(&[], &[]).expect("builtins");
         assert_eq!(set.all().len(), 6);
-        assert_eq!(set.default_lens().name, "host-project");
+        assert_eq!(set.default_lens().name, "repo-worktree");
         assert_eq!(set.get("work-item").map(|l| l.layout), Some(Layout::Cards));
         assert_eq!(set.get("work-item").and_then(|l| l.key), None);
         for (i, key) in ['1', '2', '3', '4', '5'].into_iter().enumerate() {
