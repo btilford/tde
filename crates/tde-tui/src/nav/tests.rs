@@ -3085,6 +3085,12 @@ fn beside_the_navs_own_pane_x_closes_the_pane_and_the_session_always_asks() {
         *command = Some("tde".to_owned());
     }
     items.push(own);
+    // tmux gives each session its own id, as a live snapshot has it.
+    for i in items.iter_mut().filter(|i| i.id == id(WEB)) {
+        if let tde_core::Detail::Session { key, .. } = &mut i.detail {
+            *key = Some("$1".to_owned());
+        }
+    }
     d.graph = Graph::build(items)
         .expect("valid model")
         .view(ProfileFilter::only(tde_core::Profile::Personal));
@@ -3096,4 +3102,41 @@ fn beside_the_navs_own_pane_x_closes_the_pane_and_the_session_always_asks() {
     n.cursor = Some(LineKey::Block(id(WEB)));
     assert_eq!(n.key(Key::Char('X')), NavOutcome::Continue);
     assert_eq!(n.confirm(), Some("close session web + tde's panes?"));
+    // `y` closes it by the id tmux gave it when asked.
+    let out = n.key(Key::Char('y'));
+    assert_eq!(closing(&out), [("session:host-a:tmux/$1".to_owned(), true)]);
+}
+
+/// A session with some panes in a removed worktree and some not: `:prune` closes
+/// the gone panes and leaves the session.
+#[test]
+fn prune_closes_only_the_gone_panes_of_a_session_that_still_has_live_ones() {
+    let mut n = nav();
+    let cli = n.block(&id(STALLED_BLOCK)).expect("cli").clone();
+    let gone = cli
+        .agents
+        .iter()
+        .find_map(|a| a.pane.clone())
+        .expect("an agent pane");
+    let mut d = data();
+    let mut items: Vec<tde_core::Item> = Fake::nav().snapshot().expect("snapshot");
+    for i in items.iter_mut().filter(|i| i.id == gone) {
+        if let tde_core::Detail::Pane { cwd, .. } = &mut i.detail {
+            *cwd = Some("/path/to/src/cli (deleted)".to_owned());
+        }
+    }
+    d.graph = Graph::build(items)
+        .expect("valid model")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    n.set_data(d);
+    let out = typed(&mut n, "prune!");
+    let closed = closing(&out);
+    assert!(
+        closed.contains(&(gone.as_str().to_owned(), false)),
+        "{closed:?}"
+    );
+    assert!(
+        !closed.iter().any(|(i, _)| i == STALLED_BLOCK),
+        "the session stays: {closed:?}"
+    );
 }

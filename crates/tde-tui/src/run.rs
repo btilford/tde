@@ -2435,10 +2435,12 @@ mod tests {
             Closing {
                 target: row("old"),
                 session: true,
+                ours: false,
             },
             Closing {
                 target: row("%4"),
                 session: false,
+                ours: false,
             },
         ]);
         let mut mux = RecordingMux::sample();

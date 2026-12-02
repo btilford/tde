@@ -1228,6 +1228,10 @@ pub struct Closing {
     pub target: Target,
     /// A whole session (`kill-session`), else one pane.
     pub session: bool,
+    /// A session that holds tde's own panes (this nav, a layout's sidebar), which
+    /// close with it: always asked about. Judged from the row when the close is
+    /// made, not from `target`, which may name the session by the multiplexer's id.
+    pub ours: bool,
 }
 
 /// What a key or click came to.
@@ -1927,6 +1931,7 @@ impl Nav {
                 path: block.path.clone(),
             },
             session: false,
+            ours: false,
         };
         // tmux closes a session with its last pane, tde's own counted: the nav in
         // it keeps it open, so a pane next to the nav is closed alone.
@@ -2006,6 +2011,7 @@ impl Nav {
                         path: b.path.clone(),
                     },
                     session: false,
+                    ours: false,
                 });
             }
         });
@@ -2027,9 +2033,7 @@ impl Nav {
                 return NavOutcome::Continue;
             }
         };
-        let ours = what
-            .iter()
-            .any(|c| c.session && self.holds_chrome(&c.target.id));
+        let ours = what.iter().any(|c| c.ours);
         if !ask && !ours {
             return NavOutcome::Run(NavRequest::Close(what));
         }
@@ -2067,6 +2071,7 @@ impl Nav {
                 path: b.path.clone(),
             },
             session: true,
+            ours: self.holds_chrome(&b.id),
         }
     }
 
