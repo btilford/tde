@@ -265,6 +265,21 @@ status:
 #     stalled:
 #     # Running.
 #     working:
+#   # `syntax.*` tokens: code in previews (a README, its code blocks). `default`
+#   # draws that kind as plain text.
+#   syntax:
+#     # Comments. Default `color247`, the muted grey (`dim` on a 16-color terminal).
+#     comment:
+#     # Function names. Default blue (ANSI 4).
+#     function:
+#     # Keywords and storage (`fn`, `let`, `if`). Default magenta (ANSI 5).
+#     keyword:
+#     # Numbers and constants (`true`, `None`). Default yellow (ANSI 3).
+#     number:
+#     # Strings and inline code. Default green (ANSI 2).
+#     string:
+#     # Type names. Default cyan (ANSI 6).
+#     type:
 #   # `text.*` tokens.
 #   text:
 #     # Secondary text. Default `color247`, a grey (`dim` on a 16-color terminal;

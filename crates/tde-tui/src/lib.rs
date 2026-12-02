@@ -44,6 +44,7 @@ pub mod datepicker_view;
 pub mod entry;
 pub mod fake_mux;
 pub mod graphics;
+pub mod highlight;
 pub mod history;
 pub mod history_view;
 pub mod keys;

@@ -17,6 +17,7 @@
 //! state has its own glyph from [`IconSet`] so color is only the second cue
 //! (decision 39).
 
+use crate::highlight::Class;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color as TuiColor, Modifier, Style};
@@ -144,6 +145,32 @@ impl Look {
 
     pub(crate) fn accent(&self) -> Style {
         Self::fg(self.theme.accent)
+    }
+
+    /// A highlighted class's style: its `syntax.*` token; a heading in the accent,
+    /// bold; strong text bold.
+    pub(crate) fn syntax(&self, class: Class) -> Style {
+        let t = &self.theme;
+        match class {
+            Class::Comment => Self::fg(t.syntax_comment),
+            Class::Keyword => Self::fg(t.syntax_keyword),
+            Class::String => Self::fg(t.syntax_string),
+            Class::Number => Self::fg(t.syntax_number),
+            Class::Function => Self::fg(t.syntax_function),
+            Class::Type => Self::fg(t.syntax_type),
+            Class::Heading => self.accent().add_modifier(Modifier::BOLD),
+            Class::Strong => Style::new().add_modifier(Modifier::BOLD),
+        }
+    }
+
+    /// A highlighted line as spans.
+    pub(crate) fn highlighted(&self, line: &crate::highlight::Line) -> Vec<Span<'static>> {
+        line.iter()
+            .map(|(class, text)| match class {
+                Some(c) => Span::styled(text.clone(), self.syntax(*c)),
+                None => Span::raw(text.clone()),
+            })
+            .collect()
     }
 
     pub(crate) fn state(&self, s: State) -> Style {
@@ -1756,7 +1783,7 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
                     .skip_while(|l| drop_choices && l.iter().all(|s| s.content.trim().is_empty())),
             );
         }
-        Some(Preview::Ready(Shown::Project(preview))) => {
+        Some(Preview::Ready(Shown::Project(preview, readme))) => {
             if let Some(v) = &preview.vcs {
                 let style = if v.dirty() {
                     look.state(State::Working)
@@ -1776,8 +1803,8 @@ fn preview_panel(portal: &mut Portal, look: &Look, w: usize, h: usize) -> Panel 
                     look.muted(),
                 )]);
             }
-            for line in &preview.readme {
-                p.lines.push(vec![Span::raw(line.clone())]);
+            for line in readme {
+                p.lines.push(look.highlighted(line));
             }
         }
     }

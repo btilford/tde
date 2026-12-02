@@ -71,8 +71,11 @@ impl Previews for SamplePreviews {
                 "A sample project for the screenshots.".to_owned(),
                 String::new(),
                 "## Build".to_owned(),
-                "Run the tests, then the linter.".to_owned(),
+                "```sh".to_owned(),
+                "export RUST_LOG=\"debug\"; cargo test -j 4  # every crate".to_owned(),
+                "```".to_owned(),
             ],
+            readme_name: Some("README.md".to_owned()),
         }
     }
 
@@ -242,8 +245,9 @@ impl Want {
 /// A preview that was read.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shown {
-    /// A project's VCS summary and README.
-    Project(ProjectPreview),
+    /// A project's VCS summary and README, and the README highlighted
+    /// ([`crate::highlight::file`]), on the worker.
+    Project(ProjectPreview, Vec<crate::highlight::Line>),
     /// A screen or a command's output, styled by the [`Renderer`].
     Lines(Vec<Styled>),
     /// Why there is none: no capture here, or the command failed.
@@ -521,7 +525,12 @@ impl PreviewState {
                 Err(why) => Shown::Failed(why),
             };
             let shown = match &want {
-                Want::Project(path) => Shown::Project(source.project(path)),
+                Want::Project(path) => {
+                    let p = source.project(path);
+                    let name = p.readme_name.as_deref().unwrap_or_default();
+                    let readme = crate::highlight::file(&p.readme, name);
+                    Shown::Project(p, readme)
+                }
                 Want::Screen(id) => lines(source.screen(id)),
                 Want::Command { argv, .. } => lines(source.command(argv)),
             };
@@ -554,6 +563,7 @@ mod tests {
             ProjectPreview {
                 vcs: None,
                 readme: vec![path.to_owned()],
+                readme_name: None,
             }
         }
     }

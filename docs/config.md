@@ -158,6 +158,18 @@ config error naming the key, never masked into one of the 16.
 
 - `mark` (default: yellow, bold) is a bookmark's mark letter, in the bookmarks pane
   and on bookmarked rows.
+- `syntax.*` color code in previews: a project's README in the portal, Markdown
+  headings (the accent, bold), list markers, inline code and fenced blocks, each block
+  by its info string (`rust`, `sh`, `py`, `ts`, `go`, `c`, `lua`, `sql`, `toml`,
+  `yaml`, `json` and their usual aliases). `syntax.comment` (default: `color247`, the
+  muted grey; `dim` on a 16-color terminal), `syntax.keyword` (magenta),
+  `syntax.string` (green; inline code too), `syntax.number` (yellow; constants such
+  as `true` and `None` too), `syntax.function` (blue) and `syntax.type` (cyan). The
+  ANSI defaults are the palette's own, so they follow a light or dark scheme. Set a
+  token to `default` to draw that kind as plain text. A language tde does not know,
+  a file over 64 KiB or one with a NUL byte stays plain. The highlighter is tde's own
+  small lexer, not a parser: it runs on the preview worker, colors only the lines
+  shown, and leaves what it does not recognise plain.
 
 `tde theme --check` lints the colors the terminal will actually show. The palette is,
 in order: `--palette`, `theme.palette`, a wallust palette found in
@@ -167,7 +179,8 @@ the flat one (`background`, `foreground`, `color0` to `color15`). The output nam
 file. It checks `text.muted` and `status.quiet` on the terminal background: a color
 needs 4.5:1, `dim` 3:1. tde's own `text.muted` grey below 4.5:1 (a light palette) is a
 warning that does not fail the check; a color you set yourself still fails. A
-`status.*` token set to a 256-color slot (the default stalled orange) needs 3:1 there:
+`status.*` or `syntax.*` token set to a 256-color slot (the default stalled orange,
+the comment grey) needs 3:1 there:
 its RGB is fixed, so it is measured on any palette. Orange is about 2.3:1 on a white
 background, so on a light palette tde's own default `status.stalled` is a **warning**
 that does not fail the check; a color you set yourself still fails. On a light palette

@@ -137,8 +137,9 @@ With the cursor on a project, the preview shows the project: its directory, its
 startup command (`runs gh dash`) when it has one, the other names on the same
 directory (`also: notes`) when there are any, then its branch, how far ahead of and
 behind its upstream it is, how many files have changes, and the first lines of its
-README. Two names on one directory share all but the first three lines, so those are
-what tell them apart.
+README, highlighted on the worker: Markdown headings, inline code and fenced blocks
+by their language (`theme.syntax.*` in [config.md](config.md#theme)). Two names on one
+directory share all but the first three lines, so those are what tell them apart.
 
 ```text
 PROJECT · reviews

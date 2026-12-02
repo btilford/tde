@@ -541,6 +541,18 @@ pub struct Theme {
     /// a palette-colored fill is the worst case for legibility; the state glyph
     /// still tells states apart. The default foreground by default.
     pub text_selected: Color,
+    /// `syntax.comment`: Comments. Default `color247`, the muted grey (`dim` on a 16-color terminal).
+    pub syntax_comment: Color,
+    /// `syntax.keyword`: Keywords and storage (`fn`, `let`, `if`). Default magenta (ANSI 5).
+    pub syntax_keyword: Color,
+    /// `syntax.string`: Strings and inline code. Default green (ANSI 2).
+    pub syntax_string: Color,
+    /// `syntax.number`: Numbers and constants (`true`, `None`). Default yellow (ANSI 3).
+    pub syntax_number: Color,
+    /// `syntax.function`: Function names. Default blue (ANSI 4).
+    pub syntax_function: Color,
+    /// `syntax.type`: Type names. Default cyan (ANSI 6).
+    pub syntax_type: Color,
 }
 
 impl Default for Theme {
@@ -578,6 +590,14 @@ impl Default for Theme {
             text_muted: DEFAULT_MUTED,
             bg_selected: Color::Inverse,
             text_selected: Color::Default,
+            // Syntax colors in previews: the palette's own, so they follow the
+            // terminal's light or dark scheme; comments in the muted grey.
+            syntax_comment: DEFAULT_MUTED,
+            syntax_keyword: Color::Ansi(5),
+            syntax_string: Color::Ansi(2),
+            syntax_number: Color::Ansi(3),
+            syntax_function: Color::Ansi(4),
+            syntax_type: Color::Ansi(6),
         }
     }
 }
@@ -633,7 +653,7 @@ impl Theme {
     }
 
     /// Every token with its color, in display order.
-    pub fn tokens(&self) -> [(&'static str, Color); 14] {
+    pub fn tokens(&self) -> [(&'static str, Color); 20] {
         [
             ("status.blocked", self.status_blocked),
             ("status.done", self.status_done),
@@ -649,6 +669,12 @@ impl Theme {
             ("text.muted", self.text_muted),
             ("bg.selected", self.bg_selected),
             ("text.selected", self.text_selected),
+            ("syntax.comment", self.syntax_comment),
+            ("syntax.keyword", self.syntax_keyword),
+            ("syntax.string", self.syntax_string),
+            ("syntax.number", self.syntax_number),
+            ("syntax.function", self.syntax_function),
+            ("syntax.type", self.syntax_type),
         ]
     }
 
@@ -674,6 +700,12 @@ impl Theme {
         set(&mut t.text_muted, config.text.muted);
         set(&mut t.bg_selected, config.bg.selected);
         set(&mut t.text_selected, config.text.selected);
+        set(&mut t.syntax_comment, config.syntax.comment);
+        set(&mut t.syntax_keyword, config.syntax.keyword);
+        set(&mut t.syntax_string, config.syntax.string);
+        set(&mut t.syntax_number, config.syntax.number);
+        set(&mut t.syntax_function, config.syntax.function);
+        set(&mut t.syntax_type, config.syntax.r#type);
         t
     }
 
@@ -710,6 +742,16 @@ impl Theme {
         };
         self.bg_selected = down(self.bg_selected);
         self.text_selected = down(self.text_selected);
+        self.syntax_comment = if self.syntax_comment == DEFAULT_MUTED {
+            Color::Dim
+        } else {
+            down(self.syntax_comment)
+        };
+        self.syntax_keyword = down(self.syntax_keyword);
+        self.syntax_string = down(self.syntax_string);
+        self.syntax_number = down(self.syntax_number);
+        self.syntax_function = down(self.syntax_function);
+        self.syntax_type = down(self.syntax_type);
         self
     }
 
@@ -763,7 +805,9 @@ impl Theme {
             });
         }
         for (name, color) in self.tokens() {
-            if name.starts_with("status.") && matches!(color, Color::Indexed(_)) {
+            if (name.starts_with("status.") || name.starts_with("syntax."))
+                && matches!(color, Color::Indexed(_))
+            {
                 out.push(Finding {
                     fg: name,
                     bg: "terminal background",
@@ -907,11 +951,14 @@ pub struct ThemeConfig {
     pub text: TextColors,
     /// `bg.*` tokens.
     pub bg: BgColors,
+    /// `syntax.*` tokens: code in previews (a README, its code blocks). `default`
+    /// draws that kind as plain text.
+    pub syntax: SyntaxColors,
 }
 
 impl ThemeConfig {
     /// Every token the config sets, with its key as written (`status.stalled`).
-    fn set_tokens(&self) -> [(&'static str, Option<Color>); 14] {
+    fn set_tokens(&self) -> [(&'static str, Option<Color>); 20] {
         [
             ("status.blocked", self.status.blocked),
             ("status.done", self.status.done),
@@ -927,6 +974,12 @@ impl ThemeConfig {
             ("text.muted", self.text.muted),
             ("bg.selected", self.bg.selected),
             ("text.selected", self.text.selected),
+            ("syntax.comment", self.syntax.comment),
+            ("syntax.keyword", self.syntax.keyword),
+            ("syntax.string", self.syntax.string),
+            ("syntax.number", self.syntax.number),
+            ("syntax.function", self.syntax.function),
+            ("syntax.type", self.syntax.r#type),
         ]
     }
 
@@ -1025,6 +1078,30 @@ pub struct BgColors {
     pub selected: Option<Color>,
 }
 
+/// `theme.syntax`
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SyntaxColors {
+    /// Comments. Default `color247`, the muted grey (`dim` on a 16-color terminal).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<Color>,
+    /// Keywords and storage (`fn`, `let`, `if`). Default magenta (ANSI 5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keyword: Option<Color>,
+    /// Strings and inline code. Default green (ANSI 2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub string: Option<Color>,
+    /// Numbers and constants (`true`, `None`). Default yellow (ANSI 3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<Color>,
+    /// Function names. Default blue (ANSI 4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub function: Option<Color>,
+    /// Type names. Default cyan (ANSI 6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<Color>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1037,7 +1114,7 @@ mod tests {
                     color,
                     Color::Default | Color::Dim | Color::Inverse | Color::Ansi(0..16)
                 ) || (token == "status.stalled" && color == Color::Indexed(208))
-                    || (token == "text.muted" && color == DEFAULT_MUTED),
+                    || (matches!(token, "text.muted" | "syntax.comment") && color == DEFAULT_MUTED),
                 "{token} is {color}"
             );
         }

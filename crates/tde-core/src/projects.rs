@@ -349,6 +349,9 @@ pub struct ProjectPreview {
     pub vcs: Option<VcsSummary>,
     /// The first lines of the README, `None` when it has none.
     pub readme: Vec<String>,
+    /// The README's file name (`README.md`), which says its language for
+    /// highlighting; `None` when it has none.
+    pub readme_name: Option<String>,
 }
 
 impl ProjectPreview {
@@ -566,6 +569,7 @@ mod tests {
                 changes: 0,
             }),
             readme: vec!["# api".into(), "A thing.".into()],
+            readme_name: None,
         };
         assert_eq!(
             p.lines(),

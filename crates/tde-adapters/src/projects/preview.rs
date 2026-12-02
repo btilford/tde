@@ -26,9 +26,11 @@ pub fn preview(runner: &dyn Runner, path: &Path) -> ProjectPreview {
         Some(Vcs::Git) => git_summary(runner, path),
         None => None,
     };
+    let (readme_name, readme) = readme_head(runner, dir, &entries, README_LINES);
     ProjectPreview {
         vcs,
-        readme: readme_head(runner, dir, &entries, README_LINES),
+        readme,
+        readme_name,
     }
 }
 
@@ -96,18 +98,20 @@ fn readme_head(
     dir: &str,
     entries: &[crate::DirEntry],
     n: usize,
-) -> Vec<String> {
+) -> (Option<String>, Vec<String>) {
     let Some(name) = readme_name(entries) else {
-        return Vec::new();
+        return (None, Vec::new());
     };
     let Ok(text) = runner.read(&format!("{}/{name}", dir.trim_end_matches('/'))) else {
-        return Vec::new();
+        return (None, Vec::new());
     };
-    text.lines()
+    let lines = text
+        .lines()
         .map(|l| l.trim_end().replace('\t', "    "))
         .skip_while(String::is_empty)
         .take(n)
-        .collect()
+        .collect();
+    (Some(name.to_owned()), lines)
 }
 
 #[cfg(test)]

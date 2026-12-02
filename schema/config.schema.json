@@ -1358,6 +1358,79 @@
         }
       ]
     },
+    "SyntaxColors": {
+      "additionalProperties": false,
+      "description": "`theme.syntax`",
+      "properties": {
+        "comment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Comments. Default `color247`, the muted grey (`dim` on a 16-color terminal)."
+        },
+        "function": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Function names. Default blue (ANSI 4)."
+        },
+        "keyword": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Keywords and storage (`fn`, `let`, `if`). Default magenta (ANSI 5)."
+        },
+        "number": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Numbers and constants (`true`, `None`). Default yellow (ANSI 3)."
+        },
+        "string": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Strings and inline code. Default green (ANSI 2)."
+        },
+        "type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Type names. Default cyan (ANSI 6)."
+        }
+      },
+      "type": "object"
+    },
     "TextColors": {
       "additionalProperties": false,
       "description": "`theme.text`",
@@ -1445,6 +1518,11 @@
           "$ref": "#/$defs/StatusColors",
           "default": {},
           "description": "`status.*` tokens."
+        },
+        "syntax": {
+          "$ref": "#/$defs/SyntaxColors",
+          "default": {},
+          "description": "`syntax.*` tokens: code in previews (a README, its code blocks). `default`\ndraws that kind as plain text."
         },
         "text": {
           "$ref": "#/$defs/TextColors",
@@ -1752,6 +1830,7 @@
         "bg": {},
         "border": {},
         "status": {},
+        "syntax": {},
         "text": {}
       },
       "description": "Semantic color tokens. Unset tokens keep the 16-ANSI-color default."
