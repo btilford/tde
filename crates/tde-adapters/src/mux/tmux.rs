@@ -237,28 +237,42 @@ impl<R: Runner> Tmux<R> {
     }
 
     /// Of the processes `pids`, those that are their terminal's foreground process
-    /// group: a shell waiting at its prompt, with no job running. One `ps` for all
-    /// of them; none when it cannot say.
+    /// group: a shell waiting at its prompt, with no job running. Read from
+    /// `/proc/<pid>/stat` where there is one (Linux; a slim image may have no
+    /// `ps`), else one `ps` for the rest; none when neither can say.
     fn foreground_is_own<'a>(&self, pids: &[&'a str]) -> HashSet<&'a str> {
-        if pids.is_empty() {
-            return HashSet::new();
+        let mut own = HashSet::new();
+        let mut ask = Vec::new();
+        for &pid in pids {
+            match self.runner.read(&format!("/proc/{pid}/stat")) {
+                Ok(stat) => {
+                    if stat_tpgid(&stat).is_some_and(|t| t == pid) {
+                        own.insert(pid);
+                    }
+                }
+                Err(_) => ask.push(pid),
+            }
         }
-        let list = pids.join(",");
+        if ask.is_empty() {
+            return own;
+        }
+        let list = ask.join(",");
         let Ok(out) = self
             .runner
             .stdout("ps", &["-o", "pid=,tpgid=", "-p", &list])
         else {
-            return HashSet::new();
+            return own;
         };
-        let own: HashSet<String> = out
+        let held: HashSet<&str> = out
             .lines()
             .filter_map(|l| {
                 let mut f = l.split_whitespace();
                 let (pid, tpgid) = (f.next()?, f.next()?);
-                (pid == tpgid).then(|| pid.to_owned())
+                (pid == tpgid).then_some(pid)
             })
             .collect();
-        pids.iter().copied().filter(|p| own.contains(*p)).collect()
+        own.extend(ask.into_iter().filter(|p| held.contains(p)));
+        own
     }
 
     /// Run a tmux command aimed at the session `key` of `session`. A session named by
@@ -735,8 +749,30 @@ fn non_empty(s: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_owned())
 }
 
+/// The terminal's foreground process group in a `/proc/<pid>/stat` line: the
+/// eighth field, counted past the command, which is in parentheses and may hold
+/// spaces or parentheses itself.
+fn stat_tpgid(stat: &str) -> Option<&str> {
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(5)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_foreground_group_is_read_past_a_command_with_spaces() {
+        assert_eq!(
+            stat_tpgid("102 (my (odd) sh) S 1 102 102 34817 102 4194304 0"),
+            Some("102")
+        );
+        assert_eq!(
+            stat_tpgid("109 (bash) S 1 109 109 34818 350 0"),
+            Some("350")
+        );
+        assert_eq!(stat_tpgid("garbage"), None);
+    }
+
     use tde_core::Graph;
 
     use super::*;
