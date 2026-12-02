@@ -106,6 +106,7 @@ impl<R: Runner> Zellij<R> {
                         command: json_str(&p, &["pane_command", "terminal_command"]),
                         chrome: None,
                         title: None,
+                        idle: false,
                     },
                 )
                 .child_of(&self.ids.id(EntityKind::Window, &tab_key)),
@@ -133,6 +134,7 @@ impl<R: Runner> Adapter for Zellij<R> {
                         mux: MuxKind::Zellij.name().to_owned(),
                         attached: *current,
                         key: None,
+                        server_started: None,
                     },
                 )
             })
@@ -389,7 +391,8 @@ old [Created 3days ago] (EXITED - attach to resurrect)
             Detail::Session {
                 mux: "zellij".to_owned(),
                 attached: true,
-                key: None
+                key: None,
+                server_started: None,
             }
         );
         assert_eq!(items[4].name, "run");
@@ -400,6 +403,7 @@ old [Created 3days ago] (EXITED - attach to resurrect)
                 command: None,
                 chrome: None,
                 title: None,
+                idle: false,
             }
         );
         Graph::build(items).expect("a valid graph");

@@ -431,16 +431,6 @@ fn agents(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
     out
 }
 
-/// Whether a pane's command is an interactive shell.
-fn is_shell(command: &str) -> bool {
-    let name = command.rsplit('/').next().unwrap_or(command);
-    let name = name.trim_start_matches('-');
-    matches!(
-        name,
-        "sh" | "bash" | "zsh" | "fish" | "nu" | "dash" | "ksh" | "tcsh" | "elvish" | "xonsh"
-    )
-}
-
 /// SurfEmpty: no work item for this pane.
 fn empty(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
     let p = s.place();
@@ -477,7 +467,7 @@ fn empty(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
         )],
         Vec::new(),
     ];
-    let shell = p.command.as_deref().is_some_and(is_shell);
+    let shell = p.command.as_deref().is_some_and(tde_core::is_shell);
     let what = match (&p.command, &p.cwd) {
         (Some(_), Some(d)) if shell => format!("This pane is a plain shell in {d}."),
         (Some(_), None) if shell => "This pane is a plain shell.".to_owned(),

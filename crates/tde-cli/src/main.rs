@@ -1448,25 +1448,37 @@ fn local_with(config: &Config, warn: &mut dyn FnMut(String)) -> Result<Local> {
     local_in(config, Env::from_process(), warn)
 }
 
+/// How long all the reads of one snapshot may take together: the host, the
+/// multiplexer and git. A wedged tmux server then fails the snapshot, which the
+/// next one tries again, instead of freezing every surface on its last; a git
+/// that runs out of time leaves its session unplaced for that snapshot. Under the
+/// nav's own 5-second deadline for a snapshot.
+const SNAPSHOT_BUDGET: std::time::Duration = std::time::Duration::from_secs(4);
+
 /// [`local_with`] in a given environment: `tde jump --client` adds the tmux client.
 fn local_in(config: &Config, env: Env, warn: &mut dyn FnMut(String)) -> Result<Local> {
-    let host = LocalHost::new(SystemRunner, Profile::Personal);
+    let read = tde_adapters::BoundedRunner::within(SNAPSHOT_BUDGET);
+    let host = LocalHost::new(read, Profile::Personal);
     let mut items = host.snapshot()?;
-    let Some(kind) = mux::detect(&env, config.default_mux.kind(), &SystemRunner) else {
+    let Some(kind) = mux::detect(&env, config.default_mux.kind(), &read) else {
         return Ok(Local {
             items,
             current: None,
             mux: None,
         });
     };
-    let mux = mux::local(kind, SystemRunner, host.host_id()?, Profile::Personal, env);
-    let (current, installed) = read_mux(mux.as_ref(), &mut items, warn);
+    let host_id = host.host_id()?;
+    // Read with a deadline; what acts later (attach, send keys, kill) runs as long
+    // as it needs.
+    let reader = mux::local(kind, read, host_id.clone(), Profile::Personal, env.clone());
+    let (current, installed) = read_mux(reader.as_ref(), &mut items, warn)?;
+    let mux = mux::local(kind, SystemRunner, host_id, Profile::Personal, env);
     // Each session under the checkout it runs in, a linked worktree's under its main
     // checkout's project, so every surface groups it with its repo.
     static REPOS: std::sync::OnceLock<tde_adapters::projects::link::RepoCache> =
         std::sync::OnceLock::new();
     tde_adapters::projects::link::link_sessions(
-        &SystemRunner,
+        &read,
         REPOS.get_or_init(Default::default),
         &mut items,
     );
@@ -1479,13 +1491,15 @@ fn local_in(config: &Config, env: Env, warn: &mut dyn FnMut(String)) -> Result<L
 
 /// One multiplexer's items into `items`, and the session tde runs in. Problems go
 /// to `warn`, except a multiplexer that is not installed, which is skipped quietly
-/// (the second value is then false).
+/// (the second value is then false). A read that took too long is an error: the
+/// sessions are not gone, only unread, so the caller keeps what it last had.
 fn read_mux(
     mux: &dyn mux::Mux,
     items: &mut Vec<Item>,
     warn: &mut dyn FnMut(String),
-) -> (Option<ItemId>, bool) {
+) -> Result<(Option<ItemId>, bool)> {
     let kind = mux.kind();
+    let timed_out = |e: &AdapterError| matches!(e, AdapterError::Spawn { source, .. } if source.kind() == io::ErrorKind::TimedOut);
     let missing = |e: &AdapterError| matches!(e, AdapterError::Spawn { source, .. } if source.kind() == io::ErrorKind::NotFound);
     let mut report = |e: &AdapterError| {
         if !missing(e) {
@@ -1495,19 +1509,25 @@ fn read_mux(
     let mut installed = true;
     match mux.snapshot() {
         Ok(found) => items.extend(found),
+        Err(e) if timed_out(&e) => anyhow::bail!("{kind}: {e}"),
         Err(e) => {
             installed = !missing(&e);
             report(&e);
         }
     }
     for e in mux.warnings() {
+        // Part of the snapshot unread (zellij reads each session's panes on its
+        // own): the same as all of it.
+        if timed_out(&e) {
+            anyhow::bail!("{kind}: {e}");
+        }
         report(&e);
     }
     let current = mux.current().unwrap_or_else(|e| {
         report(&e);
         None
     });
-    (current, installed)
+    Ok((current, installed))
 }
 
 /// Now, in seconds since the Unix epoch.
@@ -1813,13 +1833,14 @@ mod tests {
     fn a_multiplexer_that_cannot_be_read_warns_through_the_sink_not_stderr() {
         // tmux is installed but its server fails, as one that just went away.
         let runner = FixtureRunner::new().with(
-            "tmux list-sessions -F #{session_id}|~|#{session_attached}|~|#{session_activity}|~|#{session_name}",
+            "tmux list-sessions -F #{session_id}|~|#{session_attached}|~|#{session_activity}|~|#{start_time}|~|#{session_name}",
             CommandOutput::failed(1, "lost server"),
         );
         let mut items = Vec::new();
         let mut got = Vec::new();
         let (current, installed) =
-            super::read_mux(&tmux_on(runner), &mut items, &mut |w| got.push(w));
+            super::read_mux(&tmux_on(runner), &mut items, &mut |w| got.push(w))
+                .expect("a failure is a warning");
         assert!(items.is_empty());
         assert_eq!(current, None);
         assert!(installed, "a failing tmux is still installed");
@@ -1831,9 +1852,45 @@ mod tests {
         let (_, installed) =
             super::read_mux(&tmux_on(FixtureRunner::new()), &mut Vec::new(), &mut |w| {
                 quiet.push(w)
-            });
+            })
+            .expect("not installed is no error");
         assert!(!installed);
         assert!(quiet.is_empty(), "{quiet:?}");
+    }
+
+    /// A tmux that does not answer in time: every command times out.
+    #[derive(Debug)]
+    struct Wedged;
+    impl tde_adapters::Runner for Wedged {
+        fn run(&self, program: &str, _: &[&str]) -> std::io::Result<tde_adapters::CommandOutput> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("{program} took too long"),
+            ))
+        }
+        fn read(&self, path: &str) -> std::io::Result<String> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                path.to_owned(),
+            ))
+        }
+    }
+
+    /// A wedged server fails the snapshot, so the surface keeps its last one and
+    /// says why, instead of reading as "no sessions".
+    #[test]
+    fn a_multiplexer_read_that_times_out_fails_the_snapshot() {
+        let mux = tde_adapters::mux::local(
+            tde_core::MuxKind::Tmux,
+            Wedged,
+            tde_core::HostId::new("host-a"),
+            Profile::Personal,
+            tde_adapters::mux::Env::default(),
+        );
+        let mut got = Vec::new();
+        let e = super::read_mux(mux.as_ref(), &mut Vec::new(), &mut |w| got.push(w))
+            .expect_err("a timeout is no empty list");
+        assert!(format!("{e:#}").contains("took too long"), "{e:#}");
     }
 
     #[test]

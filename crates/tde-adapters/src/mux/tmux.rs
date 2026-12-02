@@ -23,14 +23,22 @@ use crate::{Adapter, AdapterError, Runner};
 /// Between fields. Printable on purpose: tmux rewrites a tab or any other control
 /// character in format output to `_` unless the locale is UTF-8, as in CI.
 const SEP: &str = "|~|";
-const SESSIONS: &str =
-    "#{session_id}|~|#{session_attached}|~|#{session_activity}|~|#{session_name}";
+/// A session, with when the server started (`#{start_time}`, the same on every
+/// line) before the name, last since a name may hold anything.
+const SESSIONS: &str = "#{session_id}|~|#{session_attached}|~|#{session_activity}\
+                        |~|#{start_time}|~|#{session_name}";
 const WINDOWS: &str = "#{window_id}|~|#{window_index}|~|#{session_id}|~|#{window_name}";
 const FOCUS: &str = "#{window_active}|~|#{pane_active}|~|#{pane_id}";
-/// A pane, with the marks tde sets on its own panes ([`tde_core::marks`]) before the
+/// A pane, with the marks tde sets on its own panes ([`tde_core::marks`]), whether
+/// it was started with a command of its own (`1`; tmux records its
+/// `default-command` as every plain pane's start command, so that one is not, as
+/// is or quoted, which tmux does when it holds a space) and its process, before the
 /// command and the path, last since a path may hold anything.
 const PANES: &str = "#{pane_id}|~|#{window_id}|~|#{@tde-layout}|~|#{@tde-nav}|~|#{@tde-cmd}\
-                     |~|#{pane_current_command}|~|#{pane_current_path}";
+                     |~|#{?#{||:#{==:#{pane_start_command},},\
+                     #{||:#{==:#{pane_start_command},#{default-command}},\
+                     #{==:#{pane_start_command},\"#{default-command}\"}}},0,1}\
+                     |~|#{pane_pid}|~|#{pane_current_command}|~|#{pane_current_path}";
 /// A pane's title, with the host (its title until a program sets one). A listing of
 /// its own: a title may hold anything too, and only one field can be last.
 const TITLES: &str = "#{pane_id}|~|#{host}|~|#{pane_title}";
@@ -114,7 +122,7 @@ impl<R: Runner> Tmux<R> {
         let mut names = HashMap::new();
         let items = lines(&out)
             .map(|l| {
-                let [id, attached, activity, name] = fields::<4>(l)
+                let [id, attached, activity, started, name] = fields::<5>(l)
                     .ok_or_else(|| self.ids.parse_error(format!("bad session line `{l}`")))?;
                 names.insert(id.to_owned(), name.to_owned());
                 // Keyed by the name tmux knows; shown without a workmux icon.
@@ -126,6 +134,7 @@ impl<R: Runner> Tmux<R> {
                         mux: MuxKind::Tmux.name().to_owned(),
                         attached: attached.parse::<u32>().is_ok_and(|n| n > 0),
                         key: Some(id.to_owned()),
+                        server_started: started.parse::<i64>().ok(),
                     },
                 );
                 if let Ok(t) = activity.parse::<i64>() {
@@ -172,34 +181,98 @@ impl<R: Runner> Tmux<R> {
                 Some((id, (host, title)))
             })
             .collect();
-        lines(&out)
+        let mut rows = Vec::new();
+        for l in lines(&out) {
+            let Some([id, window, layout, nav, cmd, launched, pid, command, cwd]) = fields::<9>(l)
+            else {
+                return Err(self.ids.parse_error(format!("bad pane line `{l}`")));
+            };
+            rows.push((
+                id,
+                window,
+                layout,
+                nav,
+                cmd,
+                launched == "1",
+                pid,
+                command,
+                cwd,
+            ));
+        }
+        // A plain shell pane with a shell in the foreground: is the shell itself
+        // what holds the terminal, or a job it started (a wrapper script)?
+        let ask: Vec<&str> = rows
+            .iter()
+            .filter(|r| !r.5 && tde_core::is_shell(r.7))
+            .map(|r| r.6)
+            .collect();
+        let held = self.foreground_is_own(&ask);
+        let mut items = Vec::new();
+        for (id, window, layout, nav, cmd, launched, pid, command, cwd) in rows {
+            let (host, title) = titles.get(id).copied().unwrap_or_default();
+            let window = self.ids.id(EntityKind::Window, window);
+            if !windows.contains(&window) {
+                continue;
+            }
+            items.push(
+                self.item(
+                    EntityKind::Pane,
+                    id,
+                    id,
+                    Detail::Pane {
+                        cwd: non_empty(cwd),
+                        command: non_empty(command),
+                        // A mark outlives what set it: a pane
+                        // `respawn-pane`d into a shell keeps it, and is
+                        // the user's again.
+                        chrome: marks::chrome(layout, nav, cmd).filter(|_| runs_tde(command)),
+                        title: pane_title(title, host, command),
+                        idle: !launched && tde_core::is_shell(command) && held.contains(pid),
+                    },
+                )
+                .child_of(&window),
+            );
+        }
+        Ok(items)
+    }
+
+    /// Of the processes `pids`, those that are their terminal's foreground process
+    /// group: a shell waiting at its prompt, with no job running. Read from
+    /// `/proc/<pid>/stat` where there is one (Linux; a slim image may have no
+    /// `ps`), else one `ps` for the rest; none when neither can say.
+    fn foreground_is_own<'a>(&self, pids: &[&'a str]) -> HashSet<&'a str> {
+        let mut own = HashSet::new();
+        let mut ask = Vec::new();
+        for &pid in pids {
+            match self.runner.read(&format!("/proc/{pid}/stat")) {
+                Ok(stat) => {
+                    if stat_tpgid(&stat).is_some_and(|t| t == pid) {
+                        own.insert(pid);
+                    }
+                }
+                Err(_) => ask.push(pid),
+            }
+        }
+        if ask.is_empty() {
+            return own;
+        }
+        let list = ask.join(",");
+        let Ok(out) = self
+            .runner
+            .stdout("ps", &["-o", "pid=,tpgid=", "-p", &list])
+        else {
+            return own;
+        };
+        let held: HashSet<&str> = out
+            .lines()
             .filter_map(|l| {
-                let Some([id, window, layout, nav, cmd, command, cwd]) = fields::<7>(l) else {
-                    return Some(Err(self.ids.parse_error(format!("bad pane line `{l}`"))));
-                };
-                let (host, title) = titles.get(id).copied().unwrap_or_default();
-                let window = self.ids.id(EntityKind::Window, window);
-                windows.contains(&window).then(|| {
-                    Ok(self
-                        .item(
-                            EntityKind::Pane,
-                            id,
-                            id,
-                            Detail::Pane {
-                                cwd: non_empty(cwd),
-                                command: non_empty(command),
-                                // A mark outlives what set it: a pane
-                                // `respawn-pane`d into a shell keeps it, and is
-                                // the user's again.
-                                chrome: marks::chrome(layout, nav, cmd)
-                                    .filter(|_| runs_tde(command)),
-                                title: pane_title(title, host, command),
-                            },
-                        )
-                        .child_of(&window))
-                })
+                let mut f = l.split_whitespace();
+                let (pid, tpgid) = (f.next()?, f.next()?);
+                (pid == tpgid).then_some(pid)
             })
-            .collect()
+            .collect();
+        own.extend(ask.into_iter().filter(|p| held.contains(p)));
+        own
     }
 
     /// Run a tmux command aimed at the session `key` of `session`. A session named by
@@ -676,8 +749,30 @@ fn non_empty(s: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_owned())
 }
 
+/// The terminal's foreground process group in a `/proc/<pid>/stat` line: the
+/// eighth field, counted past the command, which is in parentheses and may hold
+/// spaces or parentheses itself.
+fn stat_tpgid(stat: &str) -> Option<&str> {
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(5)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_foreground_group_is_read_past_a_command_with_spaces() {
+        assert_eq!(
+            stat_tpgid("102 (my (odd) sh) S 1 102 102 34817 102 4194304 0"),
+            Some("102")
+        );
+        assert_eq!(
+            stat_tpgid("109 (bash) S 1 109 109 34818 350 0"),
+            Some("350")
+        );
+        assert_eq!(stat_tpgid("garbage"), None);
+    }
+
     use tde_core::Graph;
 
     use super::*;
@@ -695,7 +790,7 @@ mod tests {
             .with(
                 &key(&["list-sessions", "-F", SESSIONS]),
                 CommandOutput::ok(
-                    "$1|~|1|~|1700000000|~|api\n$2|~|0|~|1700000100|~|notes daily\n",
+                    "$1|~|1|~|1700000000|~|1699990000|~|api\n$2|~|0|~|1700000100|~||~|notes daily\n",
                 ),
             )
             .with(
@@ -713,8 +808,13 @@ mod tests {
             .with(
                 &key(&["list-panes", "-a", "-F", PANES]),
                 CommandOutput::ok(
-                    "%1|~|@1|~||~||~||~|nvim|~|/path/to/api\n%2|~|@2|~||~||~||~|zsh|~|/path/to/api/src\n%3|~|@3|~||~||~||~|claude|~|/path/to/my |~| notes\n%9|~|@9|~||~||~||~|zsh|~|/path/to/raced\n",
+                    "%1|~|@1|~||~||~||~|1|~|101|~|nvim|~|/path/to/api\n%2|~|@2|~||~||~||~|0|~|102|~|zsh|~|/path/to/api/src\n%3|~|@3|~||~||~||~|0|~|103|~|claude|~|/path/to/my |~| notes\n%9|~|@9|~||~||~||~|0|~|109|~|zsh|~|/path/to/raced\n",
                 ),
+            )
+            // %2 holds its terminal; %9 (gone by now) has a job in front.
+            .with(
+                "ps -o pid=,tpgid= -p 102,109",
+                CommandOutput::ok("  102   102\n  109   350\n"),
             )
     }
 
@@ -754,10 +854,29 @@ mod tests {
             Detail::Session {
                 mux: "tmux".to_owned(),
                 attached: true,
-                key: Some("$1".to_owned())
+                key: Some("$1".to_owned()),
+                server_started: Some(1_699_990_000),
             }
         );
         assert_eq!(items[0].changed_at, Some(1_700_000_000));
+        assert!(
+            matches!(
+                &items[1].detail,
+                Detail::Session {
+                    server_started: None,
+                    ..
+                }
+            ),
+            "no start time read: none"
+        );
+        assert!(
+            matches!(&items[5].detail, Detail::Pane { idle: false, .. }),
+            "started with a command of its own: never idle"
+        );
+        assert!(
+            matches!(&items[6].detail, Detail::Pane { idle: true, .. }),
+            "a plain shell holding its own terminal"
+        );
         assert_eq!(
             items[4].parents,
             [ItemId::new("session:host-a:tmux/notes daily")]
@@ -769,6 +888,7 @@ mod tests {
                 command: Some("claude".to_owned()),
                 chrome: None,
                 title: Some("Fix the |~| notes".to_owned()),
+                idle: false,
             }
         );
         assert!(
@@ -828,7 +948,7 @@ mod tests {
         let r = FixtureRunner::new()
             .with(
                 &key(&["list-sessions", "-F", SESSIONS]),
-                CommandOutput::ok("$1|~|1|~|1700000000|~|\u{f418} api-lint\n"),
+                CommandOutput::ok("$1|~|1|~|1700000000|~|1699990000|~|\u{f418} api-lint\n"),
             )
             .with(
                 &key(&["list-windows", "-a", "-F", WINDOWS]),
@@ -837,17 +957,17 @@ mod tests {
             .with(
                 &key(&["list-panes", "-a", "-F", PANES]),
                 CommandOutput::ok(concat!(
-                    "%1|~|@1|~|dev/nav|~||~||~|tde|~|/path/to/api\n",
-                    "%2|~|@1|~|dev/context|~||~||~|tde|~|/path/to/api\n",
-                    "%3|~|@1|~|dev/status|~||~||~|tde|~|/path/to/api\n",
-                    "%4|~|@1|~||~|1|~||~|tde|~|/path/to/api\n",
-                    "%5|~|@1|~||~||~||~|tde|~|/path/to/api\n",
-                    "%6|~|@1|~||~||~||~|zsh|~|/path/to/api\n",
+                    "%1|~|@1|~|dev/nav|~||~||~|0|~|200|~|tde|~|/path/to/api\n",
+                    "%2|~|@1|~|dev/context|~||~||~|0|~|200|~|tde|~|/path/to/api\n",
+                    "%3|~|@1|~|dev/status|~||~||~|0|~|200|~|tde|~|/path/to/api\n",
+                    "%4|~|@1|~||~|1|~||~|0|~|200|~|tde|~|/path/to/api\n",
+                    "%5|~|@1|~||~||~||~|0|~|200|~|tde|~|/path/to/api\n",
+                    "%6|~|@1|~||~||~||~|0|~|200|~|zsh|~|/path/to/api\n",
                     // Marked, then respawned into a shell: the user's again.
-                    "%7|~|@1|~|dev/nav|~||~||~|zsh|~|/path/to/api\n",
-                    "%8|~|@1|~||~|1|~||~|fish|~|/path/to/api\n",
+                    "%7|~|@1|~|dev/nav|~||~||~|0|~|200|~|zsh|~|/path/to/api\n",
+                    "%8|~|@1|~||~|1|~||~|0|~|200|~|fish|~|/path/to/api\n",
                     // Just forked, before tde execs.
-                    "%9|~|@1|~|dev/nav|~||~||~|tmux|~|/path/to/api\n",
+                    "%9|~|@1|~|dev/nav|~||~||~|0|~|200|~|tmux|~|/path/to/api\n",
                 )),
             );
         let items = tmux(r, Env::default()).snapshot().expect("snapshot");

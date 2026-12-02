@@ -288,6 +288,12 @@ pub enum Detail {
         /// since taken the name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
+        /// When its multiplexer server started, seconds since the Unix epoch, when
+        /// it says. A status from before then cannot be of a pane in it: tmux
+        /// numbers panes from `%0` again after its server restarts. (Not the
+        /// session's own creation: a pane moved into a newer session keeps its id.)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_started: Option<i64>,
     },
     /// A multiplexer window or tab.
     Window {
@@ -311,6 +317,12 @@ pub enum Detail {
         /// directory: Claude Code titles its pane with the conversation's title.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        /// Whether nothing runs in it but its own shell: it was started as a plain
+        /// shell (no command of its own, or the multiplexer's default command),
+        /// that shell is in the foreground, and no job holds the terminal. An
+        /// agent typed into it has exited, whatever it last reported.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        idle: bool,
     },
     /// A coding agent.
     Agent {
@@ -832,6 +844,17 @@ impl Graph {
     }
 }
 
+/// Whether a pane's foreground `command` is an interactive shell, under any path or
+/// login `-` prefix.
+pub fn is_shell(command: &str) -> bool {
+    let name = command.rsplit('/').next().unwrap_or(command);
+    let name = name.trim_start_matches('-');
+    matches!(
+        name,
+        "sh" | "bash" | "zsh" | "fish" | "nu" | "dash" | "ksh" | "tcsh" | "elvish" | "xonsh"
+    )
+}
+
 /// Whether a pane's directory `cwd` is gone: the kernel reports a deleted one as
 /// `<path> (deleted)`, and workmux moves a removed worktree into a
 /// `.workmux_trash_…` directory before it deletes it.
@@ -997,6 +1020,7 @@ mod tests {
                 mux: "tmux".to_owned(),
                 attached: false,
                 key: None,
+                server_started: None,
             },
         );
         let b = host("host-b");
@@ -1010,6 +1034,7 @@ mod tests {
                 command: None,
                 chrome: None,
                 title: None,
+                idle: false,
             },
         )
         .child_of(&s.id);
@@ -1104,6 +1129,7 @@ mod tests {
                     command: None,
                     chrome: None,
                     title: None,
+                    idle: false,
                 },
             )
         };

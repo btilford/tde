@@ -565,6 +565,7 @@ impl Builder {
                     mux: mux.to_owned(),
                     attached: false,
                     key: None,
+                    server_started: None,
                 },
             )
             .with_state(state)
@@ -613,6 +614,7 @@ impl Builder {
                     command: Some(program.to_owned()),
                     chrome: None,
                     title: None,
+                    idle: false,
                 },
             )
             .with_state(state)
@@ -645,6 +647,7 @@ impl Builder {
                     command: Some(command.to_owned()),
                     chrome: None,
                     title: None,
+                    idle: false,
                 },
             )
             .changed_at(at)
@@ -1161,6 +1164,7 @@ fn nav(b: &mut Builder) {
                 mux: "tmux".to_owned(),
                 attached: false,
                 key: None,
+                server_started: None,
             },
         )
         .with_state(State::Idle)
@@ -1189,6 +1193,7 @@ fn nav(b: &mut Builder) {
                 mux: "tmux".to_owned(),
                 attached: false,
                 key: None,
+                server_started: None,
             },
         )
         .changed_at(FAKE_NOW - 2 * HOUR),

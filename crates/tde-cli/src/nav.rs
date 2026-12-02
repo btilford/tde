@@ -413,8 +413,13 @@ pub(crate) fn runs_of(
         .filter_map(|(key, s)| {
             let pane_key = s.pane.key()?;
             let pane = ItemId::on_host(EntityKind::Pane, host, &pane_key.replacen(':', "/", 1));
-            // An agent the multiplexer shows no pane for is not in the nav.
-            let pane_cwd = match &items.iter().find(|i| i.id == pane)?.detail {
+            // An agent the multiplexer shows no pane for is not in the nav, nor one
+            // whose pane is no longer running it.
+            let pane = items.iter().find(|i| i.id == pane)?;
+            if outlived(items, pane, s) {
+                return None;
+            }
+            let pane_cwd = match &pane.detail {
                 Detail::Pane { cwd, .. } => cwd.clone(),
                 _ => None,
             };
@@ -427,6 +432,40 @@ pub(crate) fn runs_of(
             Some((Statuses::agent_id(host, key, s), run))
         })
         .collect()
+}
+
+/// Whether status `s` cannot be of what runs in `pane` now, though it names that
+/// pane. A killed agent or pane sends no `SessionEnd`, so its status stays open:
+///
+/// - its last event is from before the tmux server started, so it is of an earlier
+///   pane with the same id (tmux numbers panes from `%0` again after a restart);
+/// - or the pane is idle ([`Detail::Pane`]'s `idle`): only its own shell runs in
+///   it, so the agent typed into it has exited. A pane started with a command of
+///   its own (`sh -c 'claude; zsh'`) can show its shell while the agent runs, and a
+///   wrapper script is a job of its own, so neither is idle.
+fn outlived(items: &[Item], pane: &Item, s: &tde_store::Status) -> bool {
+    let started = session_of(items, pane).and_then(|x| match &x.detail {
+        Detail::Session { server_started, .. } => *server_started,
+        _ => None,
+    });
+    if started.is_some_and(|t| s.last < t) {
+        return true;
+    }
+    let tmux = s.pane.key().is_some_and(|k| k.starts_with("tmux:"));
+    tmux && matches!(&pane.detail, Detail::Pane { idle: true, .. })
+}
+
+/// The session `item` is in, through its window.
+fn session_of<'a>(items: &'a [Item], item: &Item) -> Option<&'a Item> {
+    let mut up = item.parents.first()?;
+    for _ in 0..4 {
+        let it = items.iter().find(|i| &i.id == up)?;
+        if it.kind() == EntityKind::Session {
+            return Some(it);
+        }
+        up = it.parents.first()?;
+    }
+    None
 }
 
 /// What `agent` is blocked on now, from the event log itself, never a snapshot: the
@@ -521,6 +560,13 @@ pub(crate) fn add_agents(
         let agent = Statuses::agent_id(host, key, s);
         let state = s.state(now, t);
         if have.contains(&agent) {
+            continue;
+        }
+        if items
+            .iter()
+            .find(|i| i.id == pane)
+            .is_none_or(|p| outlived(items, p, s))
+        {
             continue;
         }
         let Some(p) = items.iter_mut().find(|i| i.id == pane) else {
@@ -934,6 +980,7 @@ mod tests {
                 command: command.map(str::to_owned),
                 chrome: chrome.map(str::to_owned),
                 title: None,
+                idle: false,
             },
         )
     }
@@ -1017,6 +1064,7 @@ mod tests {
                 command: Some("claude".into()),
                 chrome: None,
                 title: None,
+                idle: false,
             },
         );
         let mut items = vec![pane];
@@ -1067,6 +1115,7 @@ mod tests {
                 command: Some("claude".into()),
                 chrome: None,
                 title: None,
+                idle: false,
             },
         );
         let mut items = vec![pane];
@@ -1088,6 +1137,105 @@ mod tests {
         );
     }
 
+    /// A session, window and pane on tmux: the server started at `started`, the
+    /// pane `%3` running `command`, `idle` when only its own shell runs in it.
+    fn tmux_pane(started: Option<i64>, idle: bool, command: &str) -> Vec<Item> {
+        let h = HostId::new("host-a");
+        let session = Item::new(
+            ItemId::on_host(EntityKind::Session, &h, "tmux/api"),
+            "api",
+            h.clone(),
+            Profile::Personal,
+            Detail::Session {
+                mux: "tmux".into(),
+                attached: true,
+                key: Some("$1".into()),
+                server_started: started,
+            },
+        );
+        let window = Item::new(
+            ItemId::on_host(EntityKind::Window, &h, "tmux/@1"),
+            "@1",
+            h.clone(),
+            Profile::Personal,
+            Detail::Window { index: 0 },
+        )
+        .child_of(&session.id);
+        let pane = Item::new(
+            ItemId::on_host(EntityKind::Pane, &h, "tmux/%3"),
+            "%3",
+            h,
+            Profile::Personal,
+            Detail::Pane {
+                cwd: Some("/path/to/api".into()),
+                command: Some(command.into()),
+                chrome: None,
+                title: None,
+                idle,
+            },
+        )
+        .child_of(&window.id);
+        vec![session, window, pane]
+    }
+
+    fn agents_in(items: &[Item]) -> usize {
+        items
+            .iter()
+            .filter(|i| i.kind() == EntityKind::Agent)
+            .count()
+    }
+
+    /// tmux numbers panes from `%0` again after its server restarts: a status from
+    /// before the server started is of an earlier pane with that id. A silent agent
+    /// (blocked, waiting) from after it stays, however old its last event.
+    #[test]
+    fn a_status_from_before_the_tmux_server_started_is_of_an_earlier_pane() {
+        let h = HostId::new("host-a");
+        let s = Statuses::fold(&[ev(10, "%3", Signal::Working)]);
+        let mut items = tmux_pane(Some(15), false, "claude");
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
+        assert_eq!(agents_in(&items), 0, "the server is newer than the status");
+        assert!(runs_of(&items, &h, &s).is_empty());
+        let mut items = tmux_pane(Some(5), false, "claude");
+        add_agents(&mut items, &h, &s, 2_000, Timeouts::default());
+        assert_eq!(agents_in(&items), 1, "silent since, but this server's");
+        // No start time read: the status stands.
+        let mut items = tmux_pane(None, false, "claude");
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
+        assert_eq!(agents_in(&items), 1);
+    }
+
+    /// An agent typed into a shell pane that exited without `SessionEnd` (killed,
+    /// crashed) leaves the pane idle: no agent. One that is not idle keeps it.
+    #[test]
+    fn an_idle_pane_ends_its_agent() {
+        let h = HostId::new("host-a");
+        let s = Statuses::fold(&[ev(10, "%3", Signal::Working)]);
+        let mut items = tmux_pane(Some(5), true, "zsh");
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
+        assert_eq!(agents_in(&items), 0);
+        assert!(runs_of(&items, &h, &s).is_empty());
+        let mut items = tmux_pane(Some(5), false, "zsh");
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
+        assert_eq!(agents_in(&items), 1, "a shell in front, but not idle");
+    }
+
+    /// Rex and zellij panes are never judged idle: the rule needs tmux's answer.
+    #[test]
+    fn only_a_tmux_pane_is_judged_idle() {
+        let h = HostId::new("host-a");
+        let mut e = ev(10, "%3", Signal::Working);
+        e.pane = Panes {
+            rex: Some("%3".into()),
+            ..Panes::default()
+        };
+        let s = Statuses::fold(&[e]);
+        let mut items = tmux_pane(None, true, "zsh");
+        items[2].id = ItemId::on_host(EntityKind::Pane, &h, "rex/%3");
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
+        assert_eq!(agents_in(&items), 1);
+    }
+
     /// What a running agent's conversation is found by: its session id, its pane's
     /// directory before the one its hooks reported, and its first event.
     #[test]
@@ -1104,6 +1252,7 @@ mod tests {
                     command: Some("claude".into()),
                     chrome: None,
                     title: None,
+                    idle: false,
                 },
             )
         };
@@ -1335,6 +1484,7 @@ mod tests {
                 command: Some("claude".into()),
                 chrome: None,
                 title: None,
+                idle: false,
             },
         );
         let ask = Signal::Blocked {
@@ -1371,6 +1521,7 @@ mod tests {
                 command: Some("claude".into()),
                 chrome: None,
                 title: None,
+                idle: false,
             },
         );
         let s = Statuses::fold(&[ev(0, "%3", Signal::Working), ev(600, "%3", Signal::Tool)]);

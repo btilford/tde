@@ -248,6 +248,7 @@ fn targets_resolve_by_id_or_name_and_panes_key_by_host_and_event_log_key() {
                 command: None,
                 chrome: None,
                 title: None,
+                idle: false,
             },
         )
     };
@@ -348,6 +349,7 @@ fn a_plain_shell_says_so_in_the_empty_state() {
                 mux: "tmux".into(),
                 attached: true,
                 key: None,
+                server_started: None,
             },
         ),
         tde_core::Item::new(
@@ -360,6 +362,7 @@ fn a_plain_shell_says_so_in_the_empty_state() {
                 command: Some("zsh".into()),
                 chrome: None,
                 title: None,
+                idle: false,
             },
         )
         .child_of(&ItemId::new("session:h:tmux/scratch")),

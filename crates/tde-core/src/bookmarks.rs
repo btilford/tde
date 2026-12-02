@@ -971,6 +971,7 @@ mod tests {
                 mux: "tmux".into(),
                 attached: false,
                 key: None,
+                server_started: None,
             }
         } else {
             Detail::Host {
