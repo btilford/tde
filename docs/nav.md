@@ -83,7 +83,8 @@ host's, or one that is down, say so before asking.
 whose every pane is gone goes whole, and in any other session its gone panes. The
 question names the first two and counts the rest (`close session old-flags,
 claude in api +2?`). It covers every leftover, not only the rows the `/` filter
-or a fold shows. `:prune!` does not ask.
+or a fold shows. `:prune!` does not ask, unless one of them holds tde's own
+panes: then the one question covers all of them.
 
 ![Asking before a prune](screenshots/nav-prune-42.png)
 
