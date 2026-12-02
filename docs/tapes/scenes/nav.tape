@@ -8,6 +8,10 @@
 # output: what an agent said is in the preview float (scene nav-float).
 @scene nav-full sizes=42 cmd=nav
 Shot nav-full
+
+# The scenes that walk the rows run on the host lens (`--lens host-project`), whose
+# first rows they step through; the nav opens on repo-worktree (nav-full above).
+@scene nav-full-steps sizes=42 cmd=nav args=--lens host-project
 # A blocked agent's inline card, then the card folded once its pane has focus
 # (the sample's jump moves its made-up focus).
 Type "/"
@@ -75,7 +79,7 @@ Type " "
 Sleep 300ms
 Shot nav-group-folded
 
-# Condensed (`--dense`, or z): one row per session, grouped by host.
+# Condensed (`--dense`, or z): one row per session, grouped by the lens.
 @scene nav-condensed sizes=42 cmd=nav args=--dense
 Shot nav-condensed
 
@@ -89,13 +93,13 @@ Type "2"
 Shot nav-lens-status
 
 # / filters as it is typed.
-@scene nav-filter sizes=42 cmd=nav
+@scene nav-filter sizes=42 cmd=nav args=--lens host-project
 Type "/"
 Type "api"
 Shot nav-filter
 
 # r on an agent row: one line, typed into its pane only on Enter.
-@scene nav-reply sizes=42 cmd=nav
+@scene nav-reply sizes=42 cmd=nav args=--lens host-project
 Type "r"
 Type "ADR 12, the routing one"
 Shot nav-reply
@@ -113,7 +117,7 @@ Shot nav-phone-card
 # The attention cycle in the nav (story tde-attention-cycle): `]a` steps to the next
 # agent that needs you, its block unfolded so the card shows, and the mode line says
 # the place in the walk. Blocked first, then the stalled agent in orange, then done.
-@scene nav-cycle sizes=42 cmd=nav
+@scene nav-cycle sizes=42 cmd=nav args=--lens host-project
 Type "]a"
 Sleep 300ms
 Shot nav-cycle-1
@@ -128,13 +132,13 @@ Sleep 300ms
 Shot nav-cycle-done
 
 # Condensed, the stalled agent's row says it in a word as well as the orange.
-@scene nav-cycle-condensed sizes=42 cmd=nav args=--dense
+@scene nav-cycle-condensed sizes=42 cmd=nav args=--dense --lens host-project
 Type "]a]a]a"
 Sleep 300ms
 Shot nav-stalled-condensed
 
 # A 16-color terminal: stalled falls back to yellow, the word and glyph stay.
-@scene nav-stalled-16-colors sizes=42 cmd=nav args=--colors 16
+@scene nav-stalled-16-colors sizes=42 cmd=nav args=--colors 16 --lens host-project
 Type "]a]a]a"
 Sleep 300ms
 Shot nav-stalled-16-colors
@@ -146,7 +150,7 @@ Shot nav-stalled-16-colors
 # pane): a long one, so its first line and then its outcome at the end. The live
 # mirror is under it. At 80 columns the float is narrower than the pane it mirrors:
 # the pane's lines are cut at its edge, never wrapped.
-@scene nav-float sizes=120,80 cmd=nav
+@scene nav-float sizes=120,80 cmd=nav args=--lens host-project
 Type "/"
 Type "docs"
 Enter
@@ -182,7 +186,7 @@ Sleep 900ms
 Shot nav-float-question
 
 # The phone (--full): the preview replaces the rows, and esc goes back to them.
-@scene nav-phone-preview sizes=50 cmd=nav args=--full
+@scene nav-phone-preview sizes=50 cmd=nav args=--full --lens host-project
 Type "/"
 Type "docs"
 Enter
@@ -196,7 +200,7 @@ Shot nav-phone-preview
 # The stalled agent's question at 50 columns (story tde-nav-answer-tail-polish):
 # its card says it asked, and the preview shows the answer's first line, then the
 # question with its start and its end.
-@scene nav-phone-question sizes=50 cmd=nav args=--full
+@scene nav-phone-question sizes=50 cmd=nav args=--full --lens host-project
 Type "/"
 Type "cli"
 Enter
@@ -211,7 +215,7 @@ Shot nav-phone-question
 # The float on rows that are not agents (story tde-nav-float-polish): a session
 # row mirrors its active pane, and a pane row its own screen; neither has a
 # conversation, so the header is the pane's last lines.
-@scene nav-float-rows sizes=120 cmd=nav
+@scene nav-float-rows sizes=120 cmd=nav args=--lens host-project
 Type "/"
 Type "infra"
 Enter
@@ -236,7 +240,7 @@ Shot nav-float-nothing-said
 
 # A 16-color terminal: the header's answer is plain text, the guide and the rule
 # muted, as legible as the mirror under them.
-@scene nav-float-16-colors sizes=120 cmd=nav args=--colors 16
+@scene nav-float-16-colors sizes=120 cmd=nav args=--colors 16 --lens host-project
 Type "/"
 Type "docs"
 Enter

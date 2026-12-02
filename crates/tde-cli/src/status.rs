@@ -155,11 +155,17 @@ fn follow(
     Ok(ExitCode::SUCCESS)
 }
 
-/// `? N need you` from the nav's own count over `data`, on the default lens.
+/// `? N need you` from the nav's own count over `data`, on the built-in default
+/// lens: a lens of the same name in config may filter, and the count is of
+/// everything, whatever a view narrows to.
 fn need_you(config: &Config, data: NavData, now: i64) -> Result<usize> {
-    let lenses = config.resolved_lenses()?;
-    let lens = lenses.default_lens().name.clone();
-    let mut nav = Nav::new(lenses, &lens, now);
+    // Read so a broken `lenses:` section still fails here as it does in the nav.
+    config.resolved_lenses()?;
+    let mut nav = Nav::new(
+        tde_core::Lenses::default(),
+        tde_core::lens::NAV_DEFAULT_LENS,
+        now,
+    );
     nav.set_data(data);
     Ok(nav.need_you())
 }

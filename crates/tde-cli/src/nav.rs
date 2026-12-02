@@ -52,10 +52,11 @@ pub enum Side {
 pub struct NavArgs {
     /// The lens: its name, or its first word (`host`, `status`, `repo`, `group`).
     /// `work-item` is the dashboard's lens of its own; `work-item-session` is named
-    /// in full. `L` or `:lens` switches. Defaults to the first lens.
+    /// in full. `L` or `:lens` switches. Defaults to `repo-worktree`: projects, then
+    /// their worktrees.
     #[arg(long, value_name = "NAME")]
     lens: Option<String>,
-    /// Start condensed: one row per session, grouped by host. `z` switches.
+    /// Start condensed: one row per session, grouped by the lens. `z` switches.
     #[arg(long, conflicts_with = "full")]
     dense: bool,
     /// The phone's layout (decision 37): the whole screen, two-line rows to tap.

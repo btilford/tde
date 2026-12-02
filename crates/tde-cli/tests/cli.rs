@@ -6207,7 +6207,10 @@ fn a_line_run_in_the_nav_is_offered_by_the_portal() {
 #[test]
 fn nav_fake_starts_full_and_z_switches_to_condensed_and_back() {
     let dir = scratch("nav-fake-z");
-    let Some(t) = PrivateTmux::start_sized("navz", &nav_cmd(&dir, "--fake"), 34) else {
+    // On the host lens, whose first rows these steps walk.
+    let Some(t) =
+        PrivateTmux::start_sized("navz", &nav_cmd(&dir, "--fake --lens host-project"), 34)
+    else {
         return;
     };
     let screen = t.wait_for("%0", "? 5 need you");
@@ -6278,7 +6281,10 @@ fn nav_fake_lens_picker_and_filter_answer_their_keys() {
 #[test]
 fn nav_fake_reply_sends_nothing_until_enter() {
     let dir = scratch("nav-fake-reply");
-    let Some(t) = PrivateTmux::start_sized("navr", &nav_cmd(&dir, "--fake"), 34) else {
+    // On the host lens, whose first rows these steps walk.
+    let Some(t) =
+        PrivateTmux::start_sized("navr", &nav_cmd(&dir, "--fake --lens host-project"), 34)
+    else {
         return;
     };
     // `NOR` is on the first frame too, before the snapshot: wait for the count.
@@ -6473,7 +6479,10 @@ fn nav_toggle_never_closes_a_pane_that_once_ran_the_nav() {
 #[test]
 fn nav_fake_paste_stays_in_the_reply_line() {
     let dir = scratch("nav-fake-paste");
-    let Some(t) = PrivateTmux::start_sized("navp", &nav_cmd(&dir, "--fake"), 34) else {
+    // On the host lens, whose first rows these steps walk.
+    let Some(t) =
+        PrivateTmux::start_sized("navp", &nav_cmd(&dir, "--fake --lens host-project"), 34)
+    else {
         return;
     };
     t.wait_for("%0", "? 5 need you");

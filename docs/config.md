@@ -387,12 +387,16 @@ A lens is a `group_by` path (headers, then the kind of row), a `filter` and a
 
 | Lens | Picker key | Shows |
 | --- | --- | --- |
-| `host-project` | `1` | host headers over projects (the nav's default) |
+| `host-project` | `1` | host headers over projects |
 | `status-agent` | `2` | attention headers over agents |
 | `work-item-session` | `3` | work-item headers over sessions |
-| `repo-worktree` | `4` | project headers over worktrees |
+| `repo-worktree` | `4` | project headers over worktrees (the nav's default) |
 | `group-session` | `5` | your `groups:` over sessions |
 | `work-item` | none | one card per work item, layout `cards` (`tde dash`'s default, [dash.md](dash.md#the-lens)) |
+
+A lens of your own named `repo-worktree` replaces the built-in, so the nav opens on
+it. The status line's `? N need you` still counts on the built-in one: a filter in
+yours narrows the nav, never that count.
 
 `--lens` and `:lens` take a name or, when only one lens starts with it, its first
 word (`status`, `repo`). `work-item` is a name of its own, so `work-item-session` is
