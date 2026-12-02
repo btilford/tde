@@ -515,12 +515,15 @@ pub(crate) fn preview(portal: &Portal, look: &Look, w: usize, rows: usize) -> Pa
         } else {
             ("< ", look.muted())
         };
-        for (i, l) in wrap(&m.text, w.saturating_sub(2).max(8))
-            .into_iter()
-            .enumerate()
-        {
+        // Inline code and strong text, colored as in a README, over the message's
+        // wrapped lines at once so a code span the wrap split stays one. On the draw
+        // path: a few short messages, bounded by MAX_LINE per line.
+        let wrapped = wrap(&m.text, w.saturating_sub(2).max(8));
+        for (i, l) in crate::highlight::prose(&wrapped).iter().enumerate() {
             let lead = if i == 0 { mark } else { "  " };
-            said.push(vec![Span::styled(lead, style), Span::raw(l)]);
+            let mut line = vec![Span::styled(lead, style)];
+            line.extend(look.highlighted(l));
+            said.push(line);
         }
     }
     if said.is_empty() {

@@ -158,6 +158,26 @@ config error naming the key, never masked into one of the 16.
 
 - `mark` (default: yellow, bold) is a bookmark's mark letter, in the bookmarks pane
   and on bookmarked rows.
+- `syntax.*` color code in previews: inline code and **strong** text in History's
+  messages, and a project's README in the portal: Markdown
+  headings (the accent, bold), list markers, inline code and fenced blocks, each block
+  by its info string (`rust`, `sh`, `py`, `ts`, `go`, `c`, `lua`, `sql`, `toml`,
+  `yaml`, `json` and their usual aliases). `syntax.comment` (default: `color247`, the
+  muted grey; `dim` on a 16-color terminal), `syntax.keyword` (blue),
+  `syntax.string` (green; inline code too), `syntax.number` (cyan; constants such
+  as `true` and `None` too), `syntax.function` (magenta) and `syntax.type` (cyan).
+  Yellow (working, dirty) and the accent's magenta on a heading are left to what
+  they mean elsewhere. The ANSI defaults are the palette's own, so they follow a
+  light or dark scheme; the comment grey is fixed RGB like `text.muted`, so on a
+  light palette `tde theme --check` warns and `syntax.comment: color240` fixes it. Set a
+  token to `default` to draw that kind as plain text. A language tde does not know,
+  input over 64 KiB or with a NUL byte stays plain. Strings and comments end with their
+  line (a block comment excepted), so a docstring is colored line by line. The highlighter is tde's own
+  small lexer, not a parser: it colors a README on the preview worker and only the
+  lines shown, and leaves what it does not recognise plain; History's few message
+  lines are colored as they are drawn. A pane's screen (the nav's float, a session
+  or agent preview) is drawn in the colors the program in it chose, so it is not
+  highlighted again. The float's header, the agent's last message, is plain for now.
 
 `tde theme --check` lints the colors the terminal will actually show. The palette is,
 in order: `--palette`, `theme.palette`, a wallust palette found in
@@ -167,7 +187,8 @@ the flat one (`background`, `foreground`, `color0` to `color15`). The output nam
 file. It checks `text.muted` and `status.quiet` on the terminal background: a color
 needs 4.5:1, `dim` 3:1. tde's own `text.muted` grey below 4.5:1 (a light palette) is a
 warning that does not fail the check; a color you set yourself still fails. A
-`status.*` token set to a 256-color slot (the default stalled orange) needs 3:1 there:
+`status.*` or `syntax.*` token set to a 256-color slot (the default stalled orange,
+the comment grey) needs 3:1 there:
 its RGB is fixed, so it is measured on any palette. Orange is about 2.3:1 on a white
 background, so on a light palette tde's own default `status.stalled` is a **warning**
 that does not fail the check; a color you set yourself still fails. On a light palette
