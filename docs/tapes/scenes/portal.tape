@@ -23,16 +23,22 @@ Shot portal-normal
 
 @scene modes sizes=120
 Escape
-Type "]"
+Type "gt"
 Shot portal-sessions
-Type "]"
+Type "gt"
 Shot portal-agents
-Type "]"
+Type "gt"
 Shot portal-projects
-Type "]"
+Type "gt"
 Shot portal-bookmarks
-Type "]"
+Type "gt"
 Shot portal-history
+
+# A lone `]` only starts a key: one that starts nothing says what it could have.
+@scene bracket-hint sizes=120,50
+Escape
+Type "]z"
+Shot portal-bracket-hint
 
 @scene profile-work sizes=120 args=--profile work
 Shot portal-profile-work
@@ -48,7 +54,7 @@ Shot portal-no-bookmarks
 
 @scene project-preview sizes=180,120
 Escape
-Type "]]]"
+Type "gtgtgt"
 Type "j"
 Shot portal-project-preview
 

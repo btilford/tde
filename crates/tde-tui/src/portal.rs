@@ -428,10 +428,6 @@ pub struct Portal {
     card: answer::CardState,
     /// The attention cycle's walk ([`cycle`]).
     cycle: Cycle,
-    /// A key that acted at once but starts a chord (`]` is the next mode and starts
-    /// `] a`), with the mode and the row it left: the next key may make the chord,
-    /// which puts both back.
-    chord: Option<(Vec<Key>, Mode, Option<ItemId>)>,
 }
 
 /// [`Frecency`] plus `Debug`, so [`Portal`] can derive it.
@@ -584,7 +580,6 @@ impl Portal {
             hits: Vec::new(),
             card: answer::CardState::default(),
             cycle: Cycle::default(),
-            chord: None,
         };
         p.refresh();
         p
@@ -1510,7 +1505,6 @@ impl Portal {
 
     /// Handle one key.
     pub fn handle(&mut self, key: Key) -> Outcome {
-        let chord = self.chord.take();
         if key == Key::Ctrl('c') {
             // C-c cancels a reply, an answer being checked or one waiting for its
             // second press; with none of them it closes.
@@ -1559,40 +1553,23 @@ impl Portal {
         {
             return out;
         }
-        // The second key of a chord whose first already acted (`]`, then `a`): put the
-        // first one's mode change back and run the chord instead.
-        if self.pending.is_empty()
-            && let Some((first, mode, row)) = chord
-        {
-            let mut keys = first;
-            keys.push(key);
-            if let Lookup::Run(a) = self.keymap.lookup(ctx, &keys) {
-                self.set_mode(mode);
-                // The mode change put the cursor at the top: back on its row.
-                if let Some(at) = row.and_then(|id| {
-                    self.order
-                        .iter()
-                        .position(|&i| self.entries.rows[i].id == id)
-                }) {
-                    self.cursor = at;
-                }
-                return self.act(a);
-            }
-        }
         self.pending.push(key);
         match self.keymap.lookup(ctx, &self.pending) {
             Lookup::Run(a) => {
-                let keys = std::mem::take(&mut self.pending);
-                if matches!(a, Action::NextMode | Action::PrevMode)
-                    && self.keymap.continues(ctx, &keys)
-                {
-                    self.chord = Some((keys, self.mode, self.cursor_entry().map(|e| e.id.clone())));
-                }
+                self.pending.clear();
                 self.act(a)
             }
             Lookup::Pending(_) => Outcome::Continue,
             Lookup::None => {
                 let typed = self.pending.len() == 1 && ctx == Context::Insert;
+                // `]` alone once changed the tab: say what it starts now (not on
+                // Esc, which only lets go of it). Short, to fit 42 columns.
+                if ctx != Context::Insert
+                    && let [Key::Char(b @ (']' | '[')), second] = self.pending.as_slice()
+                    && *second != Key::Esc
+                {
+                    self.flash = Some(format!("{b}t tab · {b}a needs you"));
+                }
                 self.pending.clear();
                 if let (true, Key::Char(c)) = (typed, key) {
                     self.query.push(c);

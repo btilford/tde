@@ -328,6 +328,12 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![context-gone at 42 columns](context-gone-42.png)
 
+## context-held
+
+**42 columns**
+
+![context-held at 42 columns](context-held-42.png)
+
 ## dash
 
 **180 columns**
@@ -1111,6 +1117,16 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 **120 columns**
 
 ![portal-history at 120 columns](portal-history-120.png)
+
+## portal-bracket-hint
+
+**120 columns**
+
+![portal-bracket-hint at 120 columns](portal-bracket-hint-120.png)
+
+**50 columns**
+
+![portal-bracket-hint at 50 columns](portal-bracket-hint-50.png)
 
 ## portal-profile-work
 

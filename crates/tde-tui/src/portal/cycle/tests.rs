@@ -105,18 +105,19 @@ fn a_round_wraps_and_bracket_a_back_reverses_it() {
 }
 
 #[test]
-fn the_chord_leaves_the_mode_alone_and_a_lone_bracket_still_switches() {
+fn the_chord_leaves_the_mode_alone_and_gt_still_switches() {
     let mut p = sample();
     let mode = p.mode();
     press(&mut p, "]a");
     assert_eq!(p.mode(), mode, "]a does not change the mode");
     press(&mut p, "[a");
     assert_eq!(p.mode(), mode);
-    p.handle(Key::Char(']'));
-    assert_ne!(p.mode(), mode, "a lone ] still goes to the next mode");
-    // `]` `]` is two mode steps, not a chord.
+    press(&mut p, "]");
+    assert_eq!(p.mode(), mode, "a lone ] waits for the next key");
+    press(&mut p, "t");
+    assert_ne!(p.mode(), mode, "]t goes to the next tab");
     let mut p = sample();
-    press(&mut p, "]]");
+    press(&mut p, "gtgt");
     assert_eq!(p.mode(), Mode::Agents);
 }
 
@@ -126,11 +127,11 @@ fn a_query_or_mode_that_hides_the_row_is_cleared() {
     press(&mut p, "/");
     press(&mut p, "zzzz-nothing");
     p.handle(Key::Esc);
-    press(&mut p, "]");
+    press(&mut p, "gt");
     assert_eq!(p.mode(), Mode::Sessions);
     // Back in normal mode with the search narrowing to nothing, the cycle still
     // finds every row that needs you.
-    p.handle(Key::Char('['));
+    press(&mut p, "gT");
     assert_eq!(p.shown(), 0);
     press(&mut p, "]a");
     assert_eq!(p.query(), "");
@@ -138,7 +139,7 @@ fn a_query_or_mode_that_hides_the_row_is_cleared() {
     assert_eq!(here(&p).1, Some(State::Blocked));
     // From a mode with no session rows.
     let mut p = sample();
-    press(&mut p, "]]]");
+    press(&mut p, "gtgtgt");
     assert_eq!(p.mode(), Mode::Projects);
     press(&mut p, "]a");
     assert_eq!(p.mode(), Mode::All);

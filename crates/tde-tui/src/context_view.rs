@@ -8,7 +8,7 @@
 //! │ Move v1 handlers to v2 routes          │
 //! │ story · in-progress · size M           │
 //! │ ...                                    │
-//! │  NOR  ] [ tab  A all  q close          │
+//! │  NOR  ]t [t tab  A all  q close        │
 //! ╰────────────────────────────────────────╯
 //! ```
 //!
@@ -537,9 +537,26 @@ fn mode_line(s: &Sidebar, look: &Look, w: usize) -> Spans {
         Span::raw(" "),
         crate::view::badge(" NOR ", look.theme.accent),
     ];
+    // A held key: it, then what can follow it (vim's showcmd and which-key).
+    if let Some(k) = s.held() {
+        out.push(Span::styled(format!(" {k}…"), look.accent()));
+        let pairs: Vec<(String, &str)> = match k {
+            'g' if s.tabs().len() > 1 => vec![("gt gT".into(), "tab"), ("gg".into(), "top")],
+            'g' => vec![("gg".into(), "top")],
+            ']' => vec![("]t".into(), "next tab")],
+            _ => vec![("[t".into(), "previous tab")],
+        };
+        hints(&mut out, look, &pairs);
+        return out;
+    }
+    // After a key that started nothing: what it could have started.
+    if let Some(f) = s.flash() {
+        out.push(Span::styled(format!("  {f}"), look.muted()));
+        return out;
+    }
     let mut pairs: Vec<(String, &str)> = Vec::new();
     if s.tabs().len() > 1 {
-        pairs.push(("] [".into(), "tab"));
+        pairs.push(("]t [t".into(), "tab"));
     }
     if s.tab() == Some(Tab::Checks)
         && s.repo().is_some()

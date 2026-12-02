@@ -197,6 +197,17 @@ pub fn format_keys(keys: &[Key]) -> String {
         .join(" ")
 }
 
+/// A chord of plain characters as vim writes it, `gt` rather than `g t`; named keys
+/// (`space`, `C-k`) keep their spaces.
+fn compact(keys: String) -> String {
+    let parts: Vec<&str> = keys.split(' ').collect();
+    if parts.len() > 1 && parts.iter().all(|p| p.chars().count() == 1) {
+        parts.concat()
+    } else {
+        keys
+    }
+}
+
 /// A group of actions, for the `?` menu and `tde keys`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Group {
@@ -220,7 +231,7 @@ impl Group {
         match self {
             Self::Act => "actions",
             Self::Move => "move",
-            Self::Modes => "modes",
+            Self::Modes => "tabs",
             Self::Select => "select",
             Self::History => "history",
             Self::Portal => "portal",
@@ -279,8 +290,8 @@ actions! {
     PageUp => "tde:page-up", Move, "up a page";
     AttentionNext => "tde:attention-next", Move, "next needing you";
     AttentionPrev => "tde:attention-prev", Move, "previous needing you";
-    NextMode => "tde:next-mode", Modes, "next mode";
-    PrevMode => "tde:prev-mode", Modes, "previous mode";
+    NextMode => "tde:next-mode", Modes, "next tab";
+    PrevMode => "tde:prev-mode", Modes, "previous tab";
     ModeSessions => "tde:mode-sessions", Modes, "Sessions";
     ModeAgents => "tde:mode-agents", Modes, "Agents";
     ModeProjects => "tde:mode-projects", Modes, "Projects";
@@ -423,8 +434,14 @@ const VI_NORMAL: &[Spec] = &[
     ("G", Action::Bottom),
     ("end", Action::Bottom),
     ("C-d", Action::PageDown),
-    ("]", Action::NextMode),
-    ("[", Action::PrevMode),
+    // Tabs as in vim: `gt` and `gT`, or `]t` and `[t`. `]` and `[` are only prefixes
+    // (`]a` the next agent that needs you), as in the dashboard and the sidebar.
+    ("g t", Action::NextMode),
+    ("g T", Action::PrevMode),
+    ("] t", Action::NextMode),
+    ("[ t", Action::PrevMode),
+    ("] a", Action::AttentionNext),
+    ("[ a", Action::AttentionPrev),
     ("/", Action::Search),
     ("i", Action::Search),
     ("?", Action::Help),
@@ -448,13 +465,6 @@ const VI_NORMAL: &[Spec] = &[
     ("B", Action::ModeBookmarks),
     ("H", Action::ModeHistory),
     ("*", Action::ModeAll),
-];
-
-/// Chords over keys that act on their own: `]` is the next mode, `] a` the next item
-/// that needs you.
-const CHORDS: &[Spec] = &[
-    ("] a", Action::AttentionNext),
-    ("[ a", Action::AttentionPrev),
 ];
 
 /// The dashboard's chords. `]` and `[` are pure prefixes, strict vim: a tab is `]t`
@@ -491,7 +501,7 @@ const HISTORY: &[Spec] = &[
     ("E", Action::Export),
 ];
 
-/// fzf's keys, in both contexts (decision 20).
+/// fzf's keys, in insert mode only, where letters type (decision 20).
 const FZF: &[Spec] = &[
     ("tab", Action::ToggleDown),
     ("S-tab", Action::ToggleUp),
@@ -529,17 +539,10 @@ impl Keymap {
         add(Context::Insert, VI_INSERT);
         add(Context::Normal, VI_NORMAL);
         add(Context::History, HISTORY);
+        // fzf's Ctrl keys in insert mode only, where letters type: normal mode keeps
+        // one way to each thing, vim's.
         if preset == KeyPreset::Fzf {
             add(Context::Insert, FZF);
-            add(Context::Normal, FZF);
-        }
-        // `]a` and `[a` start with the mode keys `]` and `[`, which keep acting at
-        // once: the portal puts the mode back when the second key makes a chord
-        // ([`Keymap::continues`]).
-        for (spec, action) in CHORDS {
-            if let Ok(keys) = parse_keys(spec) {
-                map.bind_chord(Context::Normal, keys, *action);
-            }
         }
         map
     }
@@ -603,25 +606,6 @@ impl Keymap {
             keys,
             action,
         });
-    }
-
-    /// Bind `keys` in `context` beside a shorter binding that is its prefix: only a
-    /// binding on exactly the same keys is replaced.
-    fn bind_chord(&mut self, context: Context, keys: Vec<Key>, action: Action) {
-        self.bindings
-            .retain(|b| !(b.context == context && b.keys == keys));
-        self.bindings.push(Binding {
-            context,
-            keys,
-            action,
-        });
-    }
-
-    /// Whether `keys`, a whole binding in `context`, also starts a longer one: `]`
-    /// acts as the next mode and starts `] a`.
-    pub fn continues(&self, context: Context, keys: &[Key]) -> bool {
-        self.effective(context)
-            .any(|b| b.keys.len() > keys.len() && prefix_of(keys, &b.keys))
     }
 
     fn check_prefix(&self) -> Result<(), KeyError> {
@@ -692,9 +676,24 @@ impl Keymap {
         out.into_iter().map(|b| format_keys(&b.keys)).collect()
     }
 
-    /// The first key bound to `action` in `context`, for the mode line.
+    /// The first key bound to `action` in `context`, for the mode line. A chord of
+    /// plain characters is written as vim writes it, `gt` rather than `g t`.
     pub fn hint(&self, context: Context, action: Action) -> Option<String> {
-        self.keys_for(context, action).into_iter().next()
+        self.keys_for(context, action)
+            .into_iter()
+            .next()
+            .map(compact)
+    }
+
+    /// [`Keymap::hint`], preferring a key that starts with `first`: the tab keys
+    /// say `]t` on every surface, the one spelling History also takes.
+    pub fn hint_from(&self, context: Context, action: Action, first: char) -> Option<String> {
+        let keys = self.keys_for(context, action);
+        keys.iter()
+            .find(|k| k.starts_with(first))
+            .or_else(|| keys.first())
+            .cloned()
+            .map(compact)
     }
 }
 
@@ -732,11 +731,14 @@ mod tests {
             ));
         }
         assert_eq!(map.lookup(Context::Dash, &k("] x")), Lookup::None);
-        // The portal's keys are not the dashboard's: there `]` is still the next mode.
-        assert_eq!(map.lookup(Context::Normal, &k("]")), Lookup::None);
+        // The portal agrees: `]` alone is a prefix there too.
         let portal = Keymap::preset(KeyPreset::Vi);
-        assert_eq!(
+        assert!(matches!(
             portal.lookup(Context::Normal, &k("]")),
+            Lookup::Pending(_)
+        ));
+        assert_eq!(
+            portal.lookup(Context::Normal, &k("] t")),
             Lookup::Run(Action::NextMode)
         );
     }
@@ -818,25 +820,25 @@ mod tests {
             .chain(VI_NORMAL)
             .chain(HISTORY)
             .chain(FZF)
-            .chain(CHORDS)
         {
             assert!(parse_keys(spec).is_ok(), "{spec}");
         }
-        let n = SHARED.len() * 2 + VI_INSERT.len() + VI_NORMAL.len() + HISTORY.len() + CHORDS.len();
+        let n = SHARED.len() * 2 + VI_INSERT.len() + VI_NORMAL.len() + HISTORY.len();
         assert_eq!(Keymap::preset(KeyPreset::Vi).bindings().len(), n);
     }
 
     #[test]
-    fn a_mode_key_that_starts_a_chord_still_acts_alone() {
+    fn a_bracket_is_only_a_prefix_and_its_chords_step() {
         let map = Keymap::preset(KeyPreset::Vi);
         let one = |c: char| [Key::Char(c)];
-        assert_eq!(
+        assert!(matches!(
             map.lookup(Context::Normal, &one(']')),
-            Lookup::Run(Action::NextMode)
+            Lookup::Pending(_)
+        ));
+        assert_eq!(
+            map.lookup(Context::Normal, &[Key::Char('['), Key::Char('t')]),
+            Lookup::Run(Action::PrevMode)
         );
-        assert!(map.continues(Context::Normal, &one(']')));
-        assert!(map.continues(Context::Normal, &one('[')));
-        assert!(!map.continues(Context::Normal, &one('j')));
         let chord = [Key::Char(']'), Key::Char('a')];
         assert_eq!(
             map.lookup(Context::Normal, &chord),
@@ -848,7 +850,7 @@ mod tests {
         );
         // Never in search, where `]` and `a` are typed.
         assert_eq!(map.lookup(Context::Insert, &chord), Lookup::None);
-        // A binding the user writes over `]` still wins, and takes the chord's start.
+        // A chord the user writes under `]` joins the others.
         let mut keys = KeysConfig::default();
         keys.normal.insert("] x".to_owned(), "tde:kill".to_owned());
         let map = Keymap::from_config(&keys).expect("keys");
@@ -884,7 +886,7 @@ mod tests {
         assert_eq!(map.lookup(Context::Insert, &[Key::Ctrl('k')]), Lookup::None);
         assert_eq!(map.lookup(Context::Insert, &[Key::Char('j')]), Lookup::None);
         assert!(
-            matches!(map.lookup(Context::Normal, &[Key::Char('g')]), Lookup::Pending(v) if v.len() == 1)
+            matches!(map.lookup(Context::Normal, &[Key::Char('g')]), Lookup::Pending(v) if v.len() == 3)
         );
         assert!(map.bindings().iter().all(|b| b.keys[0] != Key::Ctrl('b')));
     }
