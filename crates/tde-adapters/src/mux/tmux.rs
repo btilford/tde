@@ -31,12 +31,13 @@ const WINDOWS: &str = "#{window_id}|~|#{window_index}|~|#{session_id}|~|#{window
 const FOCUS: &str = "#{window_active}|~|#{pane_active}|~|#{pane_id}";
 /// A pane, with the marks tde sets on its own panes ([`tde_core::marks`]), whether
 /// it was started with a command of its own (`1`; tmux records its
-/// `default-command` as every plain pane's start command, so that one is not) and
-/// its process, before the command and the path, last since a path may hold
-/// anything.
+/// `default-command` as every plain pane's start command, so that one is not, as
+/// is or quoted, which tmux does when it holds a space) and its process, before the
+/// command and the path, last since a path may hold anything.
 const PANES: &str = "#{pane_id}|~|#{window_id}|~|#{@tde-layout}|~|#{@tde-nav}|~|#{@tde-cmd}\
                      |~|#{?#{||:#{==:#{pane_start_command},},\
-                     #{==:#{pane_start_command},\"#{default-command}\"}},0,1}\
+                     #{||:#{==:#{pane_start_command},#{default-command}},\
+                     #{==:#{pane_start_command},\"#{default-command}\"}}},0,1}\
                      |~|#{pane_pid}|~|#{pane_current_command}|~|#{pane_current_path}";
 /// A pane's title, with the host (its title until a program sets one). A listing of
 /// its own: a title may hold anything too, and only one field can be last.

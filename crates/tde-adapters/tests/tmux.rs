@@ -847,3 +847,97 @@ fn outside_a_client_a_pane_is_made_current_and_its_session_attached_on_the_priva
         .expect_err("no such session");
     assert!(err.to_string().contains("can't find session"), "{err}");
 }
+
+/// Run `args` on `server`'s socket.
+fn tmux_on(server: &Server, args: &[&str]) {
+    let ok = Command::new("tmux")
+        .args(["-L", &server.socket])
+        .args(args)
+        .env_remove("TMUX")
+        .status()
+        .expect("run tmux")
+        .success();
+    assert!(ok, "tmux {args:?}");
+}
+
+/// Whether each session of `want` has an idle pane, once that settles.
+fn idle_by_session(server: &Server, want: &[(&'static str, bool)]) -> Vec<(&'static str, bool)> {
+    let mut got = Vec::new();
+    for _ in 0..100 {
+        let items = server.adapter(Env::default()).snapshot().expect("snapshot");
+        got = want
+            .iter()
+            .map(|(name, _)| {
+                let session = items
+                    .iter()
+                    .find(|i| i.kind() == EntityKind::Session && i.name == *name)
+                    .expect("session");
+                let idle = items.iter().any(|p| {
+                    matches!(p.detail, Detail::Pane { idle: true, .. })
+                        && items
+                            .iter()
+                            .any(|w| p.parents.contains(&w.id) && w.parents.contains(&session.id))
+                });
+                (*name, idle)
+            })
+            .collect();
+        if got == want {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    got
+}
+
+/// A pane is idle when only its own shell runs in it: a plain shell, under a
+/// one-word `default-command` (tmux records it bare) or one tmux quotes. One with a
+/// job in front, or started with a command of its own, is not; nor is one made
+/// before `default-command` changed (rows stay rather than vanish).
+#[test]
+fn a_pane_is_idle_only_when_its_own_shell_holds_the_terminal_on_a_private_server() {
+    let Some(server) = Server::start(&scratch()) else {
+        return;
+    };
+    tmux_on(&server, &["set", "-g", "default-command", "/bin/sh"]);
+    tmux_on(&server, &["new-session", "-d", "-s", "bare"]);
+    tmux_on(&server, &["new-session", "-d", "-s", "job"]);
+    tmux_on(
+        &server,
+        &[
+            "new-session",
+            "-d",
+            "-s",
+            "own",
+            "/bin/sh -c 'exec /bin/sh'",
+        ],
+    );
+    tmux_on(&server, &["send-keys", "-t", "job", "sleep 60", "Enter"]);
+    let want = [("bare", true), ("job", false), ("own", false)];
+    assert_eq!(idle_by_session(&server, &want), want);
+    // The server's start, the same on every session.
+    let items = server.adapter(Env::default()).snapshot().expect("snapshot");
+    let started: std::collections::HashSet<Option<i64>> = by_kind(&items, EntityKind::Session)
+        .iter()
+        .map(|s| match &s.detail {
+            Detail::Session { server_started, .. } => *server_started,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert!(started.iter().all(Option::is_some));
+
+    let Some(quoted) = Server::start(&scratch()) else {
+        return;
+    };
+    tmux_on(&quoted, &["set", "-g", "default-command", "exec /bin/sh"]);
+    tmux_on(&quoted, &["new-session", "-d", "-s", "quoted"]);
+    let want = [("quoted", true)];
+    assert_eq!(idle_by_session(&quoted, &want), want);
+    // Changed since: the pane made before counts as started with its own command.
+    tmux_on(
+        &quoted,
+        &["set", "-g", "default-command", "/bin/zsh-or-other"],
+    );
+    let want = [("quoted", false)];
+    assert_eq!(idle_by_session(&quoted, &want), want);
+}
