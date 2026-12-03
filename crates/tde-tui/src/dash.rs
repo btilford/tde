@@ -680,7 +680,7 @@ pub struct Dash {
     updated: Option<i64>,
     loaded: bool,
     status: Option<String>,
-    /// The dashboard's chords (`]t`, `gt`, `]a`), from the shared keymap.
+    /// The dashboard's chords (`gt`, `]a`), from the shared keymap.
     keymap: Keymap,
     /// The keys of a chord pressed so far: `]` waiting for its second key.
     pending: Vec<Key>,
@@ -987,7 +987,7 @@ impl Dash {
     }
 
     /// Answer a key. `]`, `[` and `g` only start a chord of the shared keymap
-    /// ([`Keymap::dash`]): `]t` `[t` `gt` `gT` switch the tab, `]a` `[a` step through
+    /// ([`Keymap::dash`]): `gt` `gT` switch the tab, `]a` `[a` step through
     /// what needs a decision. A chord's next key that binds nothing is dropped, and
     /// nothing waits on a clock.
     pub fn key(&mut self, key: Key) -> DashOutcome {

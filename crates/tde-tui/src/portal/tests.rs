@@ -59,11 +59,13 @@ fn brackets_are_typed_in_insert_and_tabs_step_with_gt_in_normal() {
     typed(&mut p, "gt");
     assert_eq!(p.mode(), Mode::Sessions);
     typed(&mut p, "]t");
+    assert_eq!(p.mode(), Mode::Sessions, "]t is no tab key");
+    typed(&mut p, "gt");
     assert_eq!(p.mode(), Mode::Agents);
-    typed(&mut p, "gTgT[t");
+    typed(&mut p, "gTgTgT");
     assert_eq!(p.mode(), Mode::History);
-    // History keeps `g` (group) and `t` (tag), so it steps with the brackets.
-    typed(&mut p, "[t");
+    // History groups on `gn`, so `gT` steps the tab there as everywhere.
+    typed(&mut p, "gT");
     assert_eq!(p.mode(), Mode::Bookmarks);
     assert!(p.visible().all(|e| e.pinned));
     assert_eq!(p.query(), "", "normal-mode keys never reach the query");
@@ -74,7 +76,7 @@ fn brackets_are_typed_in_insert_and_tabs_step_with_gt_in_normal() {
     p.handle(Key::Char('z'));
     assert_eq!(p.mode(), Mode::Bookmarks);
     assert!(
-        p.flash().is_some_and(|f| f.contains("]t")),
+        p.flash().is_some_and(|f| f.contains("]a")),
         "{:?}",
         p.flash()
     );

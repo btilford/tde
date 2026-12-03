@@ -283,11 +283,14 @@ fn keys_move_by_card_and_by_row_and_switch_tabs() {
     assert_eq!(d.focused(), Some(2));
     d.key(Key::Char('j'));
     assert_eq!(d.focused(), Some(3));
-    // `]t` and `[t` switch the tab, and `gt` and `gT` do the same.
+    // `gt` and `gT` switch the tab; `]t` and `[t` do not.
     d.key(Key::Char(']'));
     d.key(Key::Char('t'));
+    assert_eq!(d.tab(), DashTab::Overview);
+    d.key(Key::Char('g'));
+    d.key(Key::Char('t'));
     assert_eq!(d.tab(), DashTab::Review);
-    for k in ['[', 't', '[', 't'] {
+    for k in ['g', 'T', 'g', 'T'] {
         d.key(Key::Char(k));
     }
     assert_eq!(d.tab(), DashTab::Metrics, "wraps round");
@@ -373,7 +376,7 @@ fn three_cards_across_at_180_with_the_decision_column() {
     );
     assert!(
         lines[47].contains(
-            "⏎ open  hjkl move  Tab decisions  ]a [a next/prev needs you  ]t [t tab  v list  q quit"
+            "⏎ open  hjkl move  Tab decisions  ]a [a next/prev needs you  gt gT tab  v list  q quit"
         ),
         "{text}"
     );
@@ -442,7 +445,7 @@ fn the_empty_state_matches_surf_empty() {
             "{text}"
         );
         assert!(!text.contains("⏎ open"), "no card to open:\n{text}");
-        assert!(text.contains("]t") && text.contains(" tab"), "{text}");
+        assert!(text.contains("gt") && text.contains(" tab"), "{text}");
         // The descriptions start in one column.
         let at = |k: &str, what: &str| {
             let l = text.lines().find(|l| l.contains(k)).unwrap_or_default();
@@ -916,10 +919,8 @@ fn a_bracket_alone_does_nothing_and_an_unbound_key_after_it_is_dropped() {
     let text = draw(&mut d, 180, 48);
     let foot = text.lines().last().unwrap_or_default();
     assert!(foot.contains("] …"), "{foot}");
-    assert!(
-        foot.contains("]t next tab") && foot.contains("]a next needs you"),
-        "{foot}"
-    );
+    assert!(foot.contains("]a next needs you"), "{foot}");
+    assert!(!foot.contains("]t"), "no tab key under ]: {foot}");
     // A key it does not bind is dropped: no tab change, and the key does nothing.
     assert_eq!(d.key(Key::Char('q')), DashOutcome::Continue);
     assert_eq!(d.tab(), DashTab::Overview);

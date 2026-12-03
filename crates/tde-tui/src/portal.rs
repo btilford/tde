@@ -1416,6 +1416,7 @@ impl Portal {
             | Action::NextWeek
             | Action::ClearDay
             | Action::CycleGroup
+            | Action::PrevGroup
             | Action::CycleSort
             | Action::PickDate
             | Action::FilterBar
@@ -2816,8 +2817,12 @@ impl Portal {
             Action::PrevWeek => self.history.step_week(-1),
             Action::NextWeek => self.history.step_week(1),
             Action::ClearDay => self.history.clear_day(),
-            Action::CycleGroup => {
-                self.history.cycle_group();
+            Action::CycleGroup | Action::PrevGroup => {
+                if action == Action::CycleGroup {
+                    self.history.cycle_group();
+                } else {
+                    self.history.cycle_group_back();
+                }
                 self.flash = Some(format!("group: {}", self.history.group().label()));
             }
             Action::CycleSort => {

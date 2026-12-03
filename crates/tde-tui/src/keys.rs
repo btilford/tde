@@ -307,7 +307,8 @@ actions! {
     PrevWeek => "tde:prev-week", History, "the week before";
     NextWeek => "tde:next-week", History, "the week after";
     ClearDay => "tde:clear-day", History, "every day: clear the day filter";
-    CycleGroup => "tde:group", History, "group by day, project, agent, channel";
+    CycleGroup => "tde:group", History, "next grouping: day, project, agent, channel";
+    PrevGroup => "tde:group-prev", History, "previous grouping";
     CycleSort => "tde:sort", History, "sort by last activity, start, name";
     PickDate => "tde:date", History, "date range (the date picker)";
     FilterBar => "tde:filter", History, "filter bar: key=value";
@@ -434,12 +435,10 @@ const VI_NORMAL: &[Spec] = &[
     ("G", Action::Bottom),
     ("end", Action::Bottom),
     ("C-d", Action::PageDown),
-    // Tabs as in vim: `gt` and `gT`, or `]t` and `[t`. `]` and `[` are only prefixes
-    // (`]a` the next agent that needs you), as in the dashboard and the sidebar.
+    // Tabs as in vim: `gt` and `gT`. `]` and `[` are only prefixes (`]a` the next
+    // agent that needs you), as in the dashboard and the sidebar.
     ("g t", Action::NextMode),
     ("g T", Action::PrevMode),
-    ("] t", Action::NextMode),
-    ("[ t", Action::PrevMode),
     ("] a", Action::AttentionNext),
     ("[ a", Action::AttentionPrev),
     ("/", Action::Search),
@@ -467,11 +466,9 @@ const VI_NORMAL: &[Spec] = &[
     ("*", Action::ModeAll),
 ];
 
-/// The dashboard's chords. `]` and `[` are pure prefixes, strict vim: a tab is `]t`
-/// and `[t` (or `gt` and `gT`), what needs a decision `]a` and `[a`.
+/// The dashboard's chords. `]` and `[` are pure prefixes, strict vim: a tab is `gt`
+/// and `gT`, what needs a decision `]a` and `[a`.
 const DASH: &[Spec] = &[
-    ("] t", Action::NextMode),
-    ("[ t", Action::PrevMode),
     ("g t", Action::NextMode),
     ("g T", Action::PrevMode),
     ("] a", Action::AttentionNext),
@@ -487,7 +484,10 @@ const HISTORY: &[Spec] = &[
     ("H", Action::PrevWeek),
     ("L", Action::NextWeek),
     ("0", Action::ClearDay),
-    ("g", Action::CycleGroup),
+    // `g` is a prefix here too, as in vim: `gg` the top, `gt` `gT` the tabs, and the
+    // grouping `gn` `gN`, forward and back.
+    ("g n", Action::CycleGroup),
+    ("g N", Action::PrevGroup),
     ("s", Action::CycleSort),
     ("d", Action::PickDate),
     ("F", Action::FilterBar),
@@ -684,17 +684,6 @@ impl Keymap {
             .next()
             .map(compact)
     }
-
-    /// [`Keymap::hint`], preferring a key that starts with `first`: the tab keys
-    /// say `]t` on every surface, the one spelling History also takes.
-    pub fn hint_from(&self, context: Context, action: Action, first: char) -> Option<String> {
-        let keys = self.keys_for(context, action);
-        keys.iter()
-            .find(|k| k.starts_with(first))
-            .or_else(|| keys.first())
-            .cloned()
-            .map(compact)
-    }
 }
 
 impl Default for Keymap {
@@ -710,12 +699,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn history_groups_on_g_n_so_g_is_a_prefix_for_tabs_and_the_top_there_too() {
+        let map = Keymap::preset(KeyPreset::Vi);
+        let k = |s: &str| parse_keys(s).expect("keys");
+        for (spec, action) in [
+            ("g n", Action::CycleGroup),
+            ("g N", Action::PrevGroup),
+            ("g t", Action::NextMode),
+            ("g T", Action::PrevMode),
+            ("g g", Action::Top),
+            ("t", Action::Tag),
+        ] {
+            assert_eq!(
+                map.lookup(Context::History, &k(spec)),
+                Lookup::Run(action),
+                "{spec}"
+            );
+        }
+        assert!(matches!(
+            map.lookup(Context::History, &k("g")),
+            Lookup::Pending(_)
+        ));
+        assert_eq!(
+            map.hint(Context::History, Action::NextMode).as_deref(),
+            Some("gt")
+        );
+    }
+
+    #[test]
     fn the_dash_brackets_are_pure_prefixes() {
         let map = Keymap::dash();
         let k = |s: &str| parse_keys(s).expect("keys");
         for (spec, action) in [
-            ("] t", Action::NextMode),
-            ("[ t", Action::PrevMode),
             ("g t", Action::NextMode),
             ("g T", Action::PrevMode),
             ("] a", Action::AttentionNext),
@@ -723,6 +738,8 @@ mod tests {
         ] {
             assert_eq!(map.lookup(Context::Dash, &k(spec)), Lookup::Run(action));
         }
+        // Tabs are vim's `gt` `gT` only: `]t` and `[t` are no tab keys.
+        assert_eq!(map.lookup(Context::Dash, &k("] t")), Lookup::None);
         // Alone, `]` acts on nothing: it waits, as `g` does.
         for p in ["]", "[", "g"] {
             assert!(matches!(
@@ -737,8 +754,9 @@ mod tests {
             portal.lookup(Context::Normal, &k("]")),
             Lookup::Pending(_)
         ));
+        assert_eq!(portal.lookup(Context::Normal, &k("] t")), Lookup::None);
         assert_eq!(
-            portal.lookup(Context::Normal, &k("] t")),
+            portal.lookup(Context::Normal, &k("g t")),
             Lookup::Run(Action::NextMode)
         );
     }
@@ -837,7 +855,7 @@ mod tests {
         ));
         assert_eq!(
             map.lookup(Context::Normal, &[Key::Char('['), Key::Char('t')]),
-            Lookup::Run(Action::PrevMode)
+            Lookup::None
         );
         let chord = [Key::Char(']'), Key::Char('a')];
         assert_eq!(

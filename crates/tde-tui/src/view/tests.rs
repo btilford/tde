@@ -151,13 +151,13 @@ fn opens_in_search_with_a_slash_prompt_and_a_mode_aware_line() {
     assert!(search.contains("10 of 10"));
     let (_, mode) = line_with(&s, "INSERT");
     assert!(mode.contains("esc normal"));
-    assert!(!mode.contains("]t [t tab"), "brackets are typed in insert");
+    assert!(!mode.contains("gt gT tab"), "letters are typed in insert");
 
     p.handle(Key::Esc);
     let s = draw(&mut p, 80, 24);
     let (_, mode) = line_with(&s, "NORMAL");
     assert!(
-        mode.contains("/ search") && mode.contains("]t [t tab"),
+        mode.contains("/ search") && mode.contains("gt gT tab"),
         "{mode}"
     );
     assert!(!mode.contains("esc normal"));
@@ -935,7 +935,7 @@ fn an_old_bookmarked_conversation_counts_in_the_bookmarks_tab() {
     let s = draw(&mut p, 100, 24).join("\n");
     assert!(s.contains("fix api rate limits"), "{s}");
     p.handle(Key::Esc);
-    type_str(&mut p, "[t[t[t[t");
+    type_str(&mut p, "gTgTgTgT");
     assert_eq!(p.mode(), Mode::All);
     assert!(
         draw(&mut p, 100, 24)

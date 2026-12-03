@@ -112,6 +112,13 @@ macro_rules! cycle {
                 Self::ALL[(i + 1) % Self::ALL.len()]
             }
 
+            /// The previous value, wrapping.
+            #[must_use]
+            pub fn prev(self) -> Self {
+                let i = Self::ALL.iter().position(|v| *v == self).unwrap_or(0);
+                Self::ALL[(i + Self::ALL.len() - 1) % Self::ALL.len()]
+            }
+
             /// The word the header shows.
             pub const fn label(self) -> &'static str {
                 match self { $(Self::$v => $label),* }

@@ -28,7 +28,8 @@ tab lists the acceptance criteria, links and agents instead of counting them.
 
 | Key | What |
 | --- | --- |
-| `gt` `gT` | next and previous tab (also `]t` `[t`, Tab and Shift-Tab) |
+| `gt` `gT` | next and previous tab (also Tab and Shift-Tab) |
+| `{n}gt` `{n}gT` | tab `n`, counted from 1; back `n` tabs (vim's count: `3gt`) |
 | `gg` | the top |
 | `A` | Checks: every repo's items, or only this worktree's |
 | `r` | fetch the ticket again, past its cache |

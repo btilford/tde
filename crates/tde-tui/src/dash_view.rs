@@ -330,7 +330,7 @@ fn hints(dash: &Dash, short: bool) -> Vec<(String, &'static str)> {
         let k = if short { "]a" } else { "]a [a" };
         pairs.push((k.to_owned(), pick("next/prev needs you", "next")));
     }
-    let k = if short { "]t" } else { "]t [t" };
+    let k = if short { "gt" } else { "gt gT" };
     pairs.push((k.to_owned(), "tab"));
     if overview && !m.cards.is_empty() {
         pairs.push(("v".to_owned(), view_word(dash)));
@@ -1435,7 +1435,7 @@ fn phone_footer(dash: &Dash, look: &Look, w: usize) -> Spans {
         ));
         return spread(left, Vec::new(), w);
     }
-    hint.extend(["⏎ open", "]t [t tab"]);
+    hint.extend(["⏎ open", "gt gT tab"]);
     if !dash.model().decisions.is_empty() {
         hint.push("]a next");
     }
