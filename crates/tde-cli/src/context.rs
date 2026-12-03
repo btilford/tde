@@ -369,8 +369,17 @@ fn toggle(args: &ContextArgs, config: &Config, config_path: &Path) -> Result<Exi
     let mut seen = HashSet::new();
     open.retain(|m| seen.insert(m.id.clone()));
     if !open.is_empty() {
+        // Rex: note what every pane has before the close, so the rest keep it.
+        if matches!(tmux, split::Here::Rex(_)) {
+            tmux.window_size(&window)?;
+        }
         for m in open {
             tmux.kill(&m.id)?;
+        }
+        // Rex: what is left grew into the closed share; set it back.
+        let here = crate::layout::layouts_here(&tmux, &window)?;
+        for w in crate::layout::rex_settle_sizes(&tmux, &window, &here, &config.layouts)? {
+            eprintln!("{WHAT}: {w}");
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -379,6 +388,9 @@ fn toggle(args: &ContextArgs, config: &Config, config_path: &Path) -> Result<Exi
         crate::layout::with_surface(&here, &config.layouts, tde_core::layout::Surface::Context)
         && crate::layout::try_apply(WHAT, &tmux, &window, &name, &layout, config_path)?.is_ok()
     {
+        for w in crate::layout::rex_settle_sizes(&tmux, &window, &[name], &config.layouts)? {
+            eprintln!("{WHAT}: {w}");
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let mut argv = split::tde_argv(config_path, &["context"])?;
@@ -396,11 +408,9 @@ fn toggle(args: &ContextArgs, config: &Config, config_path: &Path) -> Result<Exi
     for w in crate::layout::restore_sizes(&tmux, &window, &here, &config.layouts)? {
         eprintln!("{WHAT}: {w}");
     }
-    // Rex keeps ratios: the other toggled sidebar gave up its share to this one.
-    if matches!(tmux, split::Here::Rex(_)) {
-        for w in crate::layout::restore_toggled(&tmux, &window)? {
-            eprintln!("{WHAT}: {w}");
-        }
+    // Rex keeps ratios: the panes beside this one gave up their share to it.
+    for w in crate::layout::rex_settle_sizes(&tmux, &window, &here, &config.layouts)? {
+        eprintln!("{WHAT}: {w}");
     }
     Ok(ExitCode::SUCCESS)
 }

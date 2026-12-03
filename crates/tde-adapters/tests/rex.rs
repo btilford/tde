@@ -369,7 +369,7 @@ fn switch_with_no_rex_app_connected_says_what_to_run() {
     assert_eq!(
         command,
         &format!(
-            "rex -S {} do session.select session={session}",
+            "rex -S {} do session.select session_id={session}",
             server.address
         )
     );

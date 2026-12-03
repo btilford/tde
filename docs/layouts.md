@@ -137,19 +137,28 @@ layout name uses letters, digits, `-` and `_`.
 | Multiplexer | `tde layout apply` |
 | --- | --- |
 | tmux | split panes (`split-window -f`), focus left where it was |
-| Rex | blocks (`session.new_split` at the top of the window's tiled layer), focus left where it was |
+| Rex | blocks (`session.new_split` at the top of the window's tiled layer), focus left where it was; no status bar |
 | zellij | not yet: says so and exits non-zero |
 
 In Rex, tde finds its window from `$REX_BLOCK` (Rex sets no `$REX_SESSION` in its
 terminals; tde asks `rex block inspect` for the block's session). Each block runs tde
 itself (`shell: none`, no `login`), with this command's `PATH`, home and config.
 
-Rex sizes a split by ratio, not by cells. tde turns each pane's size into the ratio
-that gives it those columns or rows in the window as it is when you apply the layout.
-When the window is resized later, Rex keeps the ratios, so the nav and the sidebar
-grow and shrink with it. `tde layout apply dev` again sets them back to their sizes,
-also when no pane was missing. `tde nav --toggle` and `tde context --toggle` work there
-too, and each sets the other's toggled sidebar back to its size after it opens.
+The Rex app gives a block at least about 5 rows, so a 1-row status bar would be a band
+of empty rows: in Rex a layout leaves the status bar out, and `apply` closes one an
+earlier apply opened.
+
+Rex sizes a split by ratio, not by cells, and the app's padding and borders take a few
+columns from every block. Rex reports no window size either. tde works both out from the
+blocks along a row as the app shows them (each block's columns are its share of the
+window less the padding), then sets each pane's ratio to give its terminal the columns
+or rows it asks for. These depend on the screen, the window, the app's settings and
+how many blocks there are, so tde measures them each time and never assumes them.
+A pane's size is where it starts, not a size tde holds: resize the nav or the sidebar
+in Rex as you like. When `apply` or `tde nav --toggle` / `tde context --toggle` opens a
+pane, the new one gets its initial size and the panes already there keep the size they
+had, yours if you resized them. A window resize stretches them with it, as Rex keeps
+ratios.
 
 The zellij adapter cannot open a pane at a size yet. Until it can, `apply` and `close`
 there print `tmux and Rex only for now, not zellij` and fail. They do not fall back to
