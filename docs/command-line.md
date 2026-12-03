@@ -132,6 +132,18 @@ resume` and `tde new`.
   Rex has no terminal client to attach, so with no Rex app connected to the server
   the switch fails, says to open the app, and gives the command to run then.
 
+  The app takes actions from other programs only with **Remote Control** turned on
+  (Rex: Settings > General > Remote Control). Without it every switch and jump fails
+  with `Rex.app is not accepting actions`, which the nav shows on its status line.
+
+  With more than one Rex app connected (an old one still running after an update),
+  tde switches the one named by `$REX_CLIENT`, else the one showing the block tde runs
+  in. Rex 1.0 apps take `session_id=`; tde falls back to `session=` for older ones.
+
+  tde runs `rex` from `PATH`, else from `$REX_BIN_DIR`. Rex puts its CLI on `PATH`
+  only inside its terminals, so a Rex key binding that runs tde (it runs on the
+  server, with the server's `PATH`) needs its config to add the CLI's directory.
+
 From a script, with no terminal to attach (standard input or output is not a tty),
 `tde switch`, `tde cmd ':switch …'`, `tde jump` and `tde conversation resume` never
 attach and never wait: they print the attach command alone on standard output, say

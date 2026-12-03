@@ -22,7 +22,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
@@ -93,11 +92,10 @@ impl RexPanes {
 
     /// Run `rex` with `args` (after `--autostart=false`) and return what it printed.
     fn run(&self, args: &[&str]) -> Result<String> {
-        let out = Command::new("rex")
-            .arg("--autostart=false")
-            .args(args)
-            .output()
-            .context("running rex")?;
+        let out = tde_adapters::runner::output_of("rex", |c| {
+            c.arg("--autostart=false").args(args);
+        })
+        .context("running rex")?;
         if !out.status.success() {
             bail!(
                 "rex {}: {}",
