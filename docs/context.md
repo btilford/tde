@@ -111,5 +111,6 @@ closes that one; with a layout applied and its sidebar closed it runs the whole 
 the layout you closed (the nav, say) comes back too; and `tde layout apply` takes a sidebar the toggle opened for its own.
 `tde layout apply dev` opens it with the nav and the status bar.
 
-`--toggle` is tmux only for now. In Rex the export binds the action `tde_context`,
-which your `keys.lua` defines beside `tde_nav`.
+`--toggle` works in tmux and Rex ([layouts.md](layouts.md#multiplexers) says how Rex
+sizes it). In Rex the export binds the action `tde_context`, which your `keys.lua`
+defines beside `tde_nav`.

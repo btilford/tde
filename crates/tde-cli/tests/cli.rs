@@ -3149,6 +3149,134 @@ fn portal_float_opens_a_floating_layer_in_a_private_rex_session() {
     assert_eq!(block["label"], "tde · portal", "{view}");
 }
 
+/// The labels of a private Rex session's first window's tiled blocks, in layout
+/// order, each with its rectangle's width as a fraction of the window.
+#[cfg(unix)]
+fn rex_tiled(rex: &PrivateRex, session: &str) -> Vec<(String, f64)> {
+    let view = rex.out(&["api", "call", "-s", session, "session.view"]);
+    let v: serde_json::Value = serde_json::from_str(&view).expect("session.view is JSON");
+    let layer = v["windows"][0]["layers"]
+        .as_array()
+        .expect("layers")
+        .iter()
+        .find(|l| l["kind"] == "tiled")
+        .expect("a tiled layer")
+        .clone();
+    let label = |id: &str| {
+        layer["blocks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|b| b["block_id"] == id)
+            .and_then(|b| b["label"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    fn walk(n: &serde_json::Value, out: &mut Vec<(String, f64)>) {
+        if let Some(b) = n["block_id"].as_str() {
+            out.push((b.to_owned(), n["rect"][2].as_f64().unwrap_or_default()));
+        } else {
+            walk(&n["split"]["before"], out);
+            walk(&n["split"]["after"], out);
+        }
+    }
+    let mut blocks = Vec::new();
+    walk(&layer["layout"], &mut blocks);
+    blocks.into_iter().map(|(b, w)| (label(&b), w)).collect()
+}
+
+/// `tde layout apply dev` inside a Rex block, known only by `$REX_BLOCK` (Rex sets
+/// no `$REX_SESSION` in its terminals): the nav on the left at 34 columns, the
+/// sidebar on the right at 42, the bar along the bottom, each block labeled with
+/// its mark. Applying again opens nothing, the toggles close and reopen their
+/// surface, and `layout close` leaves only the block that was there.
+#[cfg(unix)]
+#[test]
+fn layout_apply_opens_dev_as_rex_blocks_from_the_block_alone() {
+    let Some(rex) = PrivateRex::start("layout") else {
+        return;
+    };
+    let dir = scratch("layout-rex");
+    let made: serde_json::Value =
+        serde_json::from_str(&rex.out(&["new", "--json", "--shell", "none", "--", "sleep", "600"]))
+            .expect("rex new --json");
+    let session = made["session_id"].as_str().expect("session").to_owned();
+    let block = made["initial_windows"][0]["block_ids"][0]
+        .as_str()
+        .expect("block")
+        .to_owned();
+    // No app shows the window: give the block the size a 200x50 window would.
+    rex.out(&[
+        "block",
+        "call",
+        "-b",
+        &block,
+        "resize",
+        r#"{"columns":200,"rows":50}"#,
+    ]);
+    fs::write(dir.join("config.yaml"), "").expect("config");
+    let run = |args: &[&str]| {
+        let o = bin()
+            .arg("--config")
+            .arg(dir.join("config.yaml"))
+            .args(args)
+            .env("HOME", &dir)
+            .env("TDE_STATE_DIR", dir.join("state"))
+            .env("REX_BLOCK", &block)
+            .env("REX_SERVER", &rex.address)
+            .env_remove("REX_SESSION")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env_remove("ZELLIJ")
+            .output()
+            .expect("run tde");
+        assert!(o.status.success(), "tde {args:?}: {}", stderr(&o));
+    };
+    let labels = |v: &[(String, f64)]| v.iter().map(|(l, _)| l.clone()).collect::<Vec<_>>();
+
+    run(&["layout", "apply", "dev"]);
+    let tiled = rex_tiled(&rex, &session);
+    assert_eq!(
+        labels(&tiled),
+        [
+            "tde nav layout=dev/nav",
+            "shell",
+            "tde context layout=dev/context",
+            "tde status layout=dev/status",
+        ],
+        "{tiled:?}"
+    );
+    let close = |a: f64, b: f64| (a - b).abs() < 0.005;
+    assert!(close(tiled[0].1, 34.0 / 200.0), "nav: {tiled:?}");
+    assert!(close(tiled[2].1, 42.0 / 200.0), "sidebar: {tiled:?}");
+    assert!(
+        close(tiled[3].1, 1.0),
+        "the bar spans the bottom: {tiled:?}"
+    );
+
+    run(&["layout", "apply", "dev"]);
+    assert_eq!(
+        rex_tiled(&rex, &session).len(),
+        4,
+        "applying again opens nothing"
+    );
+
+    run(&["nav", "--toggle"]);
+    let tiled = rex_tiled(&rex, &session);
+    assert!(
+        !labels(&tiled).iter().any(|l| l.contains("dev/nav")),
+        "{tiled:?}"
+    );
+    run(&["nav", "--toggle"]);
+    let tiled = rex_tiled(&rex, &session);
+    assert_eq!(tiled[0].0, "tde nav layout=dev/nav", "{tiled:?}");
+    assert_eq!(tiled.len(), 4, "{tiled:?}");
+
+    run(&["layout", "close"]);
+    // Rex's own label for the block that was there.
+    assert_eq!(labels(&rex_tiled(&rex, &session)), ["shell"]);
+}
+
 /// With no multiplexer in the environment, `--float` must not fall back to the
 /// config's `default_mux`: that would run `tmux display-popup` on the default
 /// server's last active client. A stand-in `tmux` on `PATH` records any call.
@@ -7336,20 +7464,19 @@ fn layout_apply_says_what_it_cannot_do_and_fails() {
     let o = tde(&["--config", p, "layout", "apply", "dev"]);
     assert!(!o.status.success());
     assert!(stderr(&o).contains("not inside tmux"), "{}", stderr(&o));
-    // Rex and zellij have no sized split in their adapters yet: said, not faked.
-    for (var, name) in [("REX_SESSION", "rex"), ("ZELLIJ", "zellij")] {
-        let o = bin()
-            .args(["--config", p, "layout", "apply", "dev"])
-            .env(var, "s1")
-            .output()
-            .expect("run");
-        assert!(!o.status.success(), "{name}");
-        assert!(
-            stderr(&o).contains(&format!("tmux only for now, not {name}")),
-            "{name}: {}",
-            stderr(&o)
-        );
-    }
+    // zellij has no sized split in its adapter yet: said, not faked. (Rex has:
+    // `layout_apply_opens_dev_as_rex_blocks_from_the_block_alone`.)
+    let o = bin()
+        .args(["--config", p, "layout", "apply", "dev"])
+        .env("ZELLIJ", "0")
+        .output()
+        .expect("run");
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("tmux and Rex only for now, not zellij"),
+        "{}",
+        stderr(&o)
+    );
     let o = tde(&["--config", p, "layout", "apply", "nope"]);
     assert!(!o.status.success());
     assert!(

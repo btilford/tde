@@ -4,8 +4,10 @@
 //! `apply` splits one tmux pane per surface the layout names, each across the whole
 //! edge of the window, in the layout's order, with focus left where it was. Each pane
 //! is marked `@tde-layout` = `<layout>/<surface>`, so applying again opens only what
-//! is missing and `close` removes only panes a layout opened. tmux only: the Rex and
-//! zellij adapters have no split with a size yet, so there it says so and fails.
+//! is missing and `close` removes only panes a layout opened. In Rex each pane is a
+//! block, its mark in the block's label and its size a ratio set when it opens
+//! ([`crate::rex_panes`]); zellij has no split with a size yet, so there it says so
+//! and fails.
 //!
 //! It never sets the user's tmux or Rex status line (decision 45): the status bar is
 //! a pane of its own, `tde status --line --follow`.
@@ -87,19 +89,31 @@ pub fn run(config_path: &Path, args: &LayoutArgs) -> Result<ExitCode> {
                 return sample(config_path, name, &layout);
             }
             let env = Env::from_process();
-            if let Err(code) = split::require_tmux("tde layout apply", &env) {
-                return Ok(code);
-            }
-            let tmux = Tmux::current();
-            let window = tmux.window(client.as_deref(), env.tmux_pane.as_deref())?;
-            apply_here(
+            let (panes, window) = match split::here("tde layout apply", &env, client.as_deref())? {
+                Ok(h) => h,
+                Err(code) => return Ok(code),
+            };
+            let code = apply_here(
                 "tde layout apply",
-                &tmux,
+                &panes,
                 &window,
                 name,
                 &layout,
                 config_path,
-            )
+            )?;
+            // Rex keeps a split's ratio, not its cells, when the window is resized:
+            // applying again sets the layout's panes back to their sizes, also when
+            // none was missing. A ratio is a share of the split it is in, which an
+            // outer pane's resize changes: the second pass sizes the inner panes in
+            // the outer ones' final room.
+            if matches!(panes, split::Here::Rex(_)) && code == ExitCode::SUCCESS {
+                let names = [name.clone()];
+                let _ = restore_sizes(&panes, &window, &names, &config.layouts)?;
+                for w in restore_sizes(&panes, &window, &names, &config.layouts)? {
+                    eprintln!("tde layout apply: {w}");
+                }
+            }
+            Ok(code)
         }
         LayoutCommand::Close { name, client } => {
             if args.fake {
@@ -107,12 +121,11 @@ pub fn run(config_path: &Path, args: &LayoutArgs) -> Result<ExitCode> {
                 return Ok(ExitCode::from(2));
             }
             let env = Env::from_process();
-            if let Err(code) = split::require_tmux("tde layout close", &env) {
-                return Ok(code);
-            }
-            let tmux = Tmux::current();
-            let window = tmux.window(client.as_deref(), env.tmux_pane.as_deref())?;
-            if close(&tmux, &window, name.as_deref())? == 0 {
+            let (panes, window) = match split::here("tde layout close", &env, client.as_deref())? {
+                Ok(h) => h,
+                Err(code) => return Ok(code),
+            };
+            if close(&panes, &window, name.as_deref())? == 0 {
                 match name {
                     Some(n) => eprintln!("tde layout close: no panes of {n} here, nothing closed"),
                     None => eprintln!("tde layout close: no layout panes here, nothing closed"),
@@ -127,7 +140,7 @@ pub fn run(config_path: &Path, args: &LayoutArgs) -> Result<ExitCode> {
 /// wrong after the splits on stderr, and a window too small as a failure.
 pub(crate) fn apply_here(
     what: &str,
-    tmux: &Tmux,
+    tmux: &impl Panes,
     window: &str,
     name: &str,
     layout: &Layout,
@@ -148,7 +161,7 @@ pub(crate) fn apply_here(
 /// `what`. `Err` with the reason when the window is too small and nothing opened.
 pub(crate) fn try_apply(
     what: &str,
-    tmux: &Tmux,
+    tmux: &impl Panes,
     window: &str,
     name: &str,
     layout: &Layout,
@@ -230,6 +243,44 @@ pub(crate) fn restore_sizes(
             };
             if let Err(e) = tmux.resize(&id, at) {
                 warnings.push(format!("could not size {} ({id}): {e:#}", surface.name()));
+            }
+        }
+    }
+    Ok(warnings)
+}
+
+/// Set each surface a `--toggle` opened in `window` (not a layout's) back to its
+/// default size, on the edge it spans. Rex keeps a split's ratio, so a sidebar
+/// opened beside a toggled nav takes its share from it. What could not be sized,
+/// for stderr.
+pub(crate) fn restore_toggled(tmux: &impl Panes, window: &str) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    for (surface, mark, word) in TOGGLED {
+        for m in tmux.marked(window, mark, word)? {
+            // A nav's preview float is not the nav.
+            if m.value.starts_with("float:") {
+                continue;
+            }
+            let fallback = if surface == Surface::Nav {
+                layout::Side::Left
+            } else {
+                layout::Side::Right
+            };
+            let side = [layout::Side::Left, layout::Side::Right]
+                .into_iter()
+                .find(|s| tmux.spans(&m.id, *s).unwrap_or(false))
+                .unwrap_or(fallback);
+            let at = Split {
+                side,
+                size: surface.default_size(),
+                detached: true,
+            };
+            if let Err(e) = tmux.resize(&m.id, at) {
+                warnings.push(format!(
+                    "could not size {} ({}): {e:#}",
+                    surface.name(),
+                    m.id
+                ));
             }
         }
     }

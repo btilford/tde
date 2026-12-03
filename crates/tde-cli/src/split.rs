@@ -14,6 +14,8 @@ use tde_adapters::{Runner, SystemRunner};
 use tde_core::MuxKind;
 use tde_core::layout::Side;
 
+use crate::rex_panes::RexPanes;
+
 /// The variables that place a process inside a multiplexer: stripped from tmux
 /// calls to a private server, so they reach that server and only it.
 pub(crate) const MUX_VARS: [&str; 9] = [
@@ -301,6 +303,104 @@ impl Panes for Tmux {
 
     fn spans(&self, pane: &str, side: Side) -> Result<bool> {
         Tmux::spans(self, pane, side)
+    }
+}
+
+/// The multiplexer the surfaces open in: tmux, or Rex ([`crate::rex_panes`]).
+#[derive(Debug, Clone)]
+pub(crate) enum Here {
+    Tmux(Tmux),
+    Rex(RexPanes),
+}
+
+impl Panes for Here {
+    fn marked(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>> {
+        match self {
+            Self::Tmux(t) => t.marked(window, mark, word),
+            Self::Rex(r) => r.marked(window, mark, word),
+        }
+    }
+
+    fn window_size(&self, window: &str) -> Result<(u16, u16)> {
+        match self {
+            Self::Tmux(t) => t.window_size(window),
+            Self::Rex(r) => r.window_size(window),
+        }
+    }
+
+    fn open(
+        &self,
+        window: &str,
+        split: Split,
+        argv: &[String],
+        mark: &str,
+        value: &str,
+    ) -> Result<String> {
+        match self {
+            Self::Tmux(t) => t.open(window, split, argv, mark, value),
+            Self::Rex(r) => r.open(window, split, argv, mark, value),
+        }
+    }
+
+    fn resize(&self, pane: &str, split: Split) -> Result<()> {
+        match self {
+            Self::Tmux(t) => t.resize(pane, split),
+            Self::Rex(r) => r.resize(pane, split),
+        }
+    }
+
+    fn kill(&self, pane: &str) -> Result<()> {
+        match self {
+            Self::Tmux(t) => t.kill(pane),
+            Self::Rex(r) => r.kill(pane),
+        }
+    }
+
+    fn set_mark(&self, pane: &str, mark: &str, value: Option<&str>) -> Result<()> {
+        match self {
+            Self::Tmux(t) => t.set_mark(pane, mark, value),
+            Self::Rex(r) => r.set_mark(pane, mark, value),
+        }
+    }
+
+    fn spans(&self, pane: &str, side: Side) -> Result<bool> {
+        match self {
+            Self::Tmux(t) => Tmux::spans(t, pane, side),
+            Self::Rex(r) => r.spans(pane, side),
+        }
+    }
+}
+
+/// The multiplexer this runs in and the user's window there, for the command
+/// `what`: tmux (the window of `client`, a key bind's, else of the pane this runs
+/// in) or Rex (the window of the block this runs in). Elsewhere, what `what` says to
+/// stderr, and the exit code.
+pub(crate) fn here(
+    what: &str,
+    env: &Env,
+    client: Option<&str>,
+) -> Result<Result<(Here, String), ExitCode>> {
+    match mux::detect(env, None, &SystemRunner) {
+        Some(MuxKind::Tmux) => {
+            let tmux = Tmux::current();
+            let window = tmux.window(client, env.tmux_pane.as_deref())?;
+            Ok(Ok((Here::Tmux(tmux), window)))
+        }
+        Some(MuxKind::Rex) => {
+            let rex = RexPanes::current(env);
+            let window = rex.window()?;
+            Ok(Ok((Here::Rex(rex), window)))
+        }
+        Some(other) => {
+            eprintln!("{what}: tmux and Rex only for now, not {other}");
+            Ok(Err(ExitCode::FAILURE))
+        }
+        None => {
+            eprintln!(
+                "{what}: not inside tmux or Rex ($TMUX, $REX_BLOCK and $REX_SESSION are not set)"
+            );
+            Ok(Err(ExitCode::FAILURE))
+        }
     }
 }
 
