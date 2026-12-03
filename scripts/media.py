@@ -112,6 +112,12 @@ def prepare() -> None:
         if not shutil.which(tool):
             sys.exit(f"{tool} not found on PATH (vhs: `mise install`; ttyd, ffmpeg: system packages)")
     run(["cargo", "build", "--release", "--locked", "--quiet", "-p", "tde-cli"])
+    # vhs applies the tape's PATH to itself, and starts ttyd from it: keep ttyd's
+    # directory on it, last, where it is not a system one (Homebrew's on macOS).
+    path = [str(ROOT / "target" / "release"), "/usr/local/bin", "/usr/bin", "/bin"]
+    ttyd_dir = str(Path(shutil.which("ttyd") or "/usr/bin/ttyd").parent)
+    if ttyd_dir not in path:
+        path.append(ttyd_dir)
     home = WORK / "home"
     shutil.rmtree(home, ignore_errors=True)
     for sub in (".config", ".local/state", ".local/share", ".cache"):
@@ -126,7 +132,7 @@ def prepare() -> None:
         # only ever write inside the throwaway home.
         "CLAUDE_CONFIG_DIR": home / ".claude",
         "TDE_STATE_DIR": home / ".local/state/tde",
-        "PATH": f"{ROOT / 'target' / 'release'}:/usr/local/bin:/usr/bin:/bin",
+        "PATH": ":".join(path),
         "PS1": "$ ",
         "TZ": "UTC",
         "LANG": "C.UTF-8",
