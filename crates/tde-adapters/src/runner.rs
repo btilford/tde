@@ -124,6 +124,54 @@ fn must_succeed(program: &str, out: io::Result<CommandOutput>) -> Result<String,
     }
 }
 
+/// Why `rex` could not be run, when it is on neither `PATH` nor `$REX_BIN_DIR`.
+const REX_MISSING: &str = "rex is not on PATH, and $REX_BIN_DIR names no rex. Rex puts \
+    its CLI on PATH only inside its terminals: a Rex key binding runs on the server, \
+    with the server's PATH, so its config has to add the CLI's directory";
+
+/// The `rex` in `$REX_BIN_DIR`, where Rex keeps its CLI, if there is one.
+fn rex_in_bin_dir() -> Option<std::path::PathBuf> {
+    let dir = std::env::var_os("REX_BIN_DIR").filter(|d| !d.is_empty())?;
+    let rex = std::path::Path::new(&dir).join("rex");
+    rex.is_file().then_some(rex)
+}
+
+/// Whether `name` is a file in a directory on `PATH`.
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+}
+
+/// What to start for `program`: itself, except `rex` when it is not on `PATH`
+/// and `$REX_BIN_DIR` has one, where Rex keeps its CLI.
+pub fn resolve(program: &str) -> std::ffi::OsString {
+    if program == "rex"
+        && !on_path("rex")
+        && let Some(rex) = rex_in_bin_dir()
+    {
+        return rex.into_os_string();
+    }
+    program.into()
+}
+
+/// `e` from starting `program`, saying why rex may be missing when it was not
+/// found.
+pub fn explain(program: &str, e: io::Error) -> io::Error {
+    if program == "rex" && e.kind() == io::ErrorKind::NotFound {
+        io::Error::new(io::ErrorKind::NotFound, REX_MISSING)
+    } else {
+        e
+    }
+}
+
+/// Run `program` ([`resolve`]d) with what `build` adds to its command, and wait for
+/// its output; a missing rex is [`explain`]ed.
+pub fn output_of(program: &str, build: impl Fn(&mut Command)) -> io::Result<std::process::Output> {
+    let mut cmd = Command::new(resolve(program));
+    build(&mut cmd);
+    cmd.output().map_err(|e| explain(program, e))
+}
+
 /// Runs real processes on this machine.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemRunner;
@@ -139,11 +187,11 @@ impl Runner for SystemRunner {
         args: &[&str],
         env: &[(&str, &str)],
     ) -> io::Result<CommandOutput> {
-        let out = Command::new(program)
-            .args(args)
-            .envs(env.iter().copied())
-            .stdin(std::process::Stdio::null())
-            .output()?;
+        let out = output_of(program, |c| {
+            c.args(args)
+                .envs(env.iter().copied())
+                .stdin(std::process::Stdio::null());
+        })?;
         Ok(CommandOutput {
             code: out.status.code(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -229,12 +277,13 @@ impl Runner for BoundedRunner {
             ));
         }
         let mut child = crate::tickets::spawn_grouped(
-            Command::new(program)
+            Command::new(resolve(program))
                 .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped()),
-        )?;
+        )
+        .map_err(|e| explain(program, e))?;
         let out = crate::tickets::drain(child.stdout.take());
         let err = crate::tickets::drain(child.stderr.take());
         let start = Instant::now();

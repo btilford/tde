@@ -3272,6 +3272,61 @@ fn layout_apply_opens_dev_as_rex_blocks_from_the_block_alone() {
     assert_eq!(labels(&rex_tiled(&rex, &session)), ["shell"]);
 }
 
+/// A Rex key binding runs tde on the server, whose `PATH` has no `rex`: tde runs the
+/// one in `$REX_BIN_DIR`, and with neither says why rex may be missing.
+#[cfg(unix)]
+#[test]
+fn rex_off_the_path_is_run_from_rex_bin_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("rex-bin-dir");
+    let bin_dir = dir.join("rex-bin");
+    fs::create_dir_all(&bin_dir).expect("mkdir");
+    let marker = dir.join("rex-was-run");
+    let rex = bin_dir.join("rex");
+    fs::write(
+        &rex,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in *\"ls \"*) echo '{{\"sessions\": []}}';; *) echo '{{}}';; esac\n",
+            marker.display()
+        ),
+    )
+    .expect("write");
+    fs::set_permissions(&rex, fs::Permissions::from_mode(0o755)).expect("chmod");
+    fs::write(dir.join("config.yaml"), "").expect("config");
+    let run = |args: &[&str], bin_dir: Option<&std::path::Path>| {
+        let mut cmd = bin();
+        cmd.arg("--config")
+            .arg(dir.join("config.yaml"))
+            .args(args)
+            .env("HOME", &dir)
+            .env("TDE_STATE_DIR", dir.join("state"))
+            // The system directories, never one with a rex in it.
+            .env("PATH", "/usr/bin:/bin")
+            .env("REX_SESSION", "session:s1")
+            .env_remove("REX_BLOCK")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env_remove("ZELLIJ");
+        match bin_dir {
+            Some(d) => cmd.env("REX_BIN_DIR", d),
+            None => cmd.env_remove("REX_BIN_DIR"),
+        };
+        cmd.output().expect("run tde")
+    };
+    let o = run(&["snapshot"], Some(&bin_dir));
+    assert!(o.status.success(), "{}", stderr(&o));
+    let calls = fs::read_to_string(&marker).unwrap_or_default();
+    assert!(calls.contains("ls "), "rex from $REX_BIN_DIR: {calls:?}");
+    // A snapshot leaves out a multiplexer whose CLI is missing; a layout says why.
+    let o = run(&["layout", "apply", "dev"], None);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("$REX_BIN_DIR names no rex"),
+        "{}",
+        stderr(&o)
+    );
+}
+
 /// With no multiplexer in the environment, `--float` must not fall back to the
 /// config's `default_mux`: that would run `tmux display-popup` on the default
 /// server's last active client. A stand-in `tmux` on `PATH` records any call.

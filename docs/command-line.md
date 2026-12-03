@@ -140,6 +140,10 @@ resume` and `tde new`.
   tde switches the one named by `$REX_CLIENT`, else the one showing the block tde runs
   in. Rex 1.0 apps take `session_id=`; tde falls back to `session=` for older ones.
 
+  tde runs `rex` from `PATH`, else from `$REX_BIN_DIR`. Rex puts its CLI on `PATH`
+  only inside its terminals, so a Rex key binding that runs tde (it runs on the
+  server, with the server's `PATH`) needs its config to add the CLI's directory.
+
 From a script, with no terminal to attach (standard input or output is not a tty),
 `tde switch`, `tde cmd ':switch …'`, `tde jump` and `tde conversation resume` never
 attach and never wait: they print the attach command alone on standard output, say
