@@ -12,8 +12,10 @@
 //!   its `@tde-` ([`marks::rex_label`]). The label is also what Rex shows as the
 //!   block's title.
 //! - Rex sizes splits by ratio, not cells: a size becomes the fraction of the split
-//!   it is in, from the window's size when it is set. A window resized later keeps
-//!   the fractions, not the columns; `tde layout apply` again sets them back.
+//!   it is in, from the window's size and the app's padding, measured each time.
+//!   A size is only where a pane starts: a pane this command opens gets its
+//!   initial size, and one that was there keeps the size it had, the user's own
+//!   if they resized it, after the splits and closes around it.
 //! - A marked block counts only while it still runs this tde binary, as Rex's
 //!   `process` reports it ([`RexPanes::marked`]).
 
@@ -21,11 +23,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
 use tde_adapters::mux::Env;
-use tde_core::layout::Side;
+use tde_core::layout::{Side, Surface};
 use tde_core::marks;
 
 use crate::split::{Marked, Panes, Split};
@@ -48,7 +51,32 @@ pub(crate) struct RexPanes {
     /// right after a split a block can still report its old cells for a moment, so
     /// a size measured then would be too large.
     sizes: RefCell<HashMap<String, (u16, u16)>>,
+    /// The last block this command opened, until the app has drawn it: the first
+    /// [`Panes::resize`] after that waits for it ([`RexPanes::settle`]).
+    opened: RefCell<Option<String>>,
+    /// The cells the app's padding takes from a block, by window and axis (true for
+    /// columns), fitted once per command ([`RexPanes::measure`]) and reused after:
+    /// a size the app has not redrawn since an earlier pass would count it again.
+    /// It depends on the screen, the window and the app's settings, so it is never
+    /// a constant.
+    pads: RefCell<HashMap<(String, bool), f64>>,
+    /// Each block's terminal (columns, rows) when this command first measured its
+    /// window, before it split or closed anything: a pane that was there keeps that
+    /// size, the user's own if they resized it, and only a pane this command opens
+    /// gets its initial size.
+    before: RefCell<HashMap<String, (u64, u64)>>,
 }
+
+/// How long to wait for the app to draw a block just opened, before its terminal
+/// reports the size it shows. A window no app shows never gets there.
+const SETTLE: Duration = Duration::from_millis(1500);
+
+/// How often to ask while waiting.
+const SETTLE_STEP: Duration = Duration::from_millis(50);
+
+/// The most cells the app's padding and borders take from a block on one axis.
+/// More than that is a size the app has not caught up with, never padding.
+const CHROME_MAX: i64 = 8;
 
 impl RexPanes {
     /// The Rex this process runs in.
@@ -57,6 +85,9 @@ impl RexPanes {
             block: env.rex_block.clone(),
             session: env.rex_session.clone(),
             sizes: RefCell::default(),
+            opened: RefCell::default(),
+            pads: RefCell::default(),
+            before: RefCell::default(),
         }
     }
 
@@ -154,26 +185,52 @@ impl RexPanes {
         Ok(s)
     }
 
-    /// The window's size in cells, from its largest tiled block: that block's
-    /// columns and rows divided by the fraction of the window it takes.
+    /// The window's size in cells, and the padding the app takes from a block on
+    /// each axis when it can tell ([`RexPanes::pads`]).
+    ///
+    /// Rex has no window size. Along a row of blocks, each one's terminal is its
+    /// share of the window less the app's padding: two or more blocks there give
+    /// both ([`fit`]). A row of one block is the whole width, with no padding.
     fn measure(&self, window: &Value) -> Result<(u16, u16)> {
         let layout = tiled_layout(window).context("the window has no tiled layer")?;
-        let (block, rect) = leaves(layout)
-            .into_iter()
-            .max_by(|(_, a), (_, b)| (a[2] * a[3]).total_cmp(&(b[2] * b[3])))
-            .context("the window has no blocks")?;
-        let size = self.json(&["block", "call", "-b", &block, "size"])?;
-        let cols = size.get("columns").and_then(Value::as_u64);
-        let rows = size.get("rows").and_then(Value::as_u64);
-        match (cols, rows) {
-            (Some(c), Some(r)) => window_cells(c, r, rect)
-                .with_context(|| format!("rex gave a size of 0 for {block}")),
-            _ => bail!("rex gave no size for {block}"),
+        let blocks = leaves(layout);
+        if blocks.is_empty() {
+            bail!("the window has no blocks");
         }
+        let mut shown = Vec::new();
+        for (b, rect) in &blocks {
+            let size = self.json(&["block", "call", "-b", b, "size"])?;
+            let cols = size.get("columns").and_then(Value::as_u64);
+            let rows = size.get("rows").and_then(Value::as_u64);
+            match (cols, rows) {
+                (Some(c), Some(r)) => {
+                    self.before.borrow_mut().insert(b.clone(), (c, r));
+                    shown.push((*rect, c, r));
+                }
+                _ => bail!("rex gave no size for {b}"),
+            }
+        }
+        let id = str_at(window, &["window_id"]).unwrap_or_default();
+        let mut whole = [0_u16; 2];
+        for (axis, cols) in [(0, true), (1, false)] {
+            let (cells, pad) =
+                axis_of(&shown, cols).with_context(|| format!("rex gave a size of 0 in {id}"))?;
+            whole[axis] = cells;
+            if let Some(p) = pad {
+                self.pads.borrow_mut().insert((id.clone(), cols), p);
+            }
+        }
+        Ok((whole[0], whole[1]))
     }
 }
 
 impl Panes for RexPanes {
+    /// Not the status bar: the Rex app gives a block at least about 5 rows, so a
+    /// 1-row bar would be a band of empty rows.
+    fn keeps(&self, surface: Surface) -> bool {
+        surface != Surface::Status
+    }
+
     fn marked(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>> {
         let (_, w) = self.window_view(window)?;
         let exe = std::env::current_exe().context("finding the tde binary")?;
@@ -219,15 +276,19 @@ impl Panes for RexPanes {
             }},
         });
         let out = self.call("session.new_split", &input)?;
-        out.get("block_ids")
+        let id = out
+            .get("block_ids")
             .and_then(Value::as_array)
             .and_then(|b| b.first())
             .and_then(Value::as_str)
             .map(str::to_owned)
-            .context("rex opened no block")
+            .context("rex opened no block")?;
+        self.opened.replace(Some(id.clone()));
+        Ok(id)
     }
 
     fn resize(&self, pane: &str, split: Split) -> Result<()> {
+        self.settle();
         let session = self.session_of(pane)?;
         let view = self.view(&session)?;
         let w = window_holding(&view, pane).with_context(|| format!("{pane} is in no window"))?;
@@ -236,12 +297,23 @@ impl Panes for RexPanes {
         let whole = if split.side.beside() { cols } else { rows };
         let border = border_of(layout, pane, split.side)
             .with_context(|| format!("{pane} is not beside the {} edge", split.side.name()))?;
+        // The app's padding and borders come out of the block's share: ask for that
+        // much more, so its terminal gets the size.
+        // A pane that was there keeps its size; one this command opened gets the
+        // size it asks for.
+        let cells = self
+            .before
+            .borrow()
+            .get(pane)
+            .and_then(|(c, r)| u16::try_from(if split.side.beside() { *c } else { *r }).ok())
+            .unwrap_or(split.size);
+        let size = f64::from(cells) + self.padding(w, split.side.beside());
         let input = json!({
             "session_id": session,
             "before_block_id": border.before_block,
             "after_block_id": border.after_block,
             "direction": direction(split.side),
-            "ratio": border.ratio(split.side, split.size, whole),
+            "ratio": border.ratio(split.side, size, whole),
         });
         self.call("session.resize_pane", &input).map(drop)
     }
@@ -285,6 +357,76 @@ impl Panes for RexPanes {
 }
 
 impl RexPanes {
+    /// Wait, once after opening blocks, until the app has drawn the last one at its
+    /// place in the layout: its terminal is the app's (it has an owner) and as wide
+    /// as its share of the window, give or take the padding. Before that a block
+    /// reports a new block's placeholder, or the layout before the split.
+    fn settle(&self) {
+        let Some(block) = self.opened.take() else {
+            return;
+        };
+        let start = std::time::Instant::now();
+        while start.elapsed() < SETTLE {
+            if self.drawn(&block).unwrap_or(false) {
+                return;
+            }
+            std::thread::sleep(SETTLE_STEP);
+        }
+    }
+
+    /// Whether the app shows the window of `block` as the layout has it, every
+    /// tiled block of it at its share: see [`RexPanes::settle`]. A split resizes
+    /// the blocks beside the new one too.
+    fn drawn(&self, block: &str) -> Result<bool> {
+        let view = self.view(&self.session_of(block)?)?;
+        let Some(w) = window_holding(&view, block) else {
+            return Ok(false);
+        };
+        let (cols, _) = self.size_of(w)?;
+        for (b, rect) in tiled_layout(w).map(leaves).unwrap_or_default() {
+            let size = self.json(&["block", "call", "-b", &b, "size"])?;
+            if size.get("owner").is_none_or(Value::is_null) {
+                return Ok(false);
+            }
+            let shown = size.get("columns").and_then(Value::as_u64).unwrap_or(0);
+            if !drawn_at(rect[2], cols, shown) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The cells the app's padding takes from a block of `window` on one axis
+    /// (`cols` or rows): fitted when the window was measured, else from the window
+    /// as the app shows it now, once two blocks share the axis. 0 until then.
+    fn padding(&self, window: &Value, cols: bool) -> f64 {
+        let id = str_at(window, &["window_id"]).unwrap_or_default();
+        if let Some(p) = self.pads.borrow().get(&(id.clone(), cols)) {
+            return *p;
+        }
+        let Some(layout) = tiled_layout(window) else {
+            return 0.0;
+        };
+        let shown: Vec<_> = leaves(layout)
+            .into_iter()
+            .filter_map(|(b, rect)| {
+                let size = self.json(&["block", "call", "-b", &b, "size"]).ok()?;
+                Some((
+                    rect,
+                    size.get("columns")?.as_u64()?,
+                    size.get("rows")?.as_u64()?,
+                ))
+            })
+            .collect();
+        match axis_of(&shown, cols) {
+            Some((_, Some(p))) => {
+                self.pads.borrow_mut().insert((id, cols), p);
+                p
+            }
+            _ => 0.0,
+        }
+    }
+
     /// The session `pane` (a block) is in.
     fn session_of(&self, pane: &str) -> Result<String> {
         let v = self.json(&["block", "inspect", pane, "--json"])?;
@@ -445,20 +587,62 @@ fn top_anchor(layout: &Value) -> Option<String> {
         .or_else(|| str_at(layout, &["block_id"]))
 }
 
-/// The window's size in cells from one block's `size` and its rectangle.
-fn window_cells(cols: u64, rows: u64, rect: [f64; 4]) -> Option<(u16, u16)> {
-    let [_, _, w, h] = rect;
-    if w <= 0.0 || h <= 0.0 || cols == 0 || rows == 0 {
+/// One axis of a window from its blocks (`rect`, columns, rows) as the app shows
+/// them: its cells, and the padding the app takes from each block on it when two
+/// or more blocks share it. On the columns axis the blocks of the top row tile the
+/// width; on the rows axis, those of the left column the height. `None` for a
+/// window that reports no cells.
+fn axis_of(blocks: &[([f64; 4], u64, u64)], cols: bool) -> Option<(u16, Option<f64>)> {
+    const E: f64 = 1e-6;
+    let (at, len) = if cols { (1, 2) } else { (0, 3) };
+    let first = blocks
+        .iter()
+        .map(|(r, ..)| r[at])
+        .fold(f64::INFINITY, f64::min);
+    #[allow(clippy::cast_precision_loss)]
+    let line: Vec<(f64, f64)> = blocks
+        .iter()
+        .filter(|(r, ..)| (r[at] - first).abs() < E && r[len] > E)
+        .map(|(r, c, rw)| (r[len], if cols { *c } else { *rw } as f64))
+        .collect();
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let cells = |w: f64| u16::try_from(w.round() as u64).ok().filter(|c| *c > 0);
+    if let Some((whole, pad)) = fit(&line) {
+        #[allow(clippy::cast_precision_loss)]
+        let pad = Some(pad).filter(|p| (0.0..=CHROME_MAX as f64).contains(p));
+        return Some((cells(whole)?, pad));
+    }
+    // One block on the axis (or all alike): its share is the whole of it.
+    let (share, shown) = line.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    Some((cells(shown / share)?, None))
+}
+
+/// The window's cells and the padding per block from points (share, cells shown)
+/// along one axis, where cells shown = share × window − padding: a least-squares
+/// line. `None` with fewer than two different shares.
+fn fit(points: &[(f64, f64)]) -> Option<(f64, f64)> {
+    if points.len() < 2 {
         return None;
     }
-    // Rounded: a block holds whole cells, so the quotient is near a whole number.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )]
-    let scale = |n: u64, f: f64| u16::try_from((n as f64 / f).round() as u64).ok();
-    Some((scale(cols, w)?, scale(rows, h)?))
+    #[allow(clippy::cast_precision_loss)]
+    let n = points.len() as f64;
+    let mx = points.iter().map(|p| p.0).sum::<f64>() / n;
+    let my = points.iter().map(|p| p.1).sum::<f64>() / n;
+    let var: f64 = points.iter().map(|p| (p.0 - mx).powi(2)).sum();
+    if var < 1e-9 {
+        return None;
+    }
+    let cov: f64 = points.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum();
+    let whole = cov / var;
+    Some((whole, whole * mx - my))
+}
+
+/// Whether a terminal `shown` columns wide fills `share` of a `whole`-column
+/// window, give or take the app's padding.
+fn drawn_at(share: f64, whole: u16, shown: u64) -> bool {
+    #[allow(clippy::cast_possible_truncation)]
+    let cells = (share * f64::from(whole) + 1e-6).floor() as i64;
+    (0..=CHROME_MAX).contains(&(cells - i64::try_from(shown).unwrap_or(i64::MAX)))
 }
 
 /// Rex's split direction for a block on `side`.
@@ -476,17 +660,17 @@ fn before(side: Side) -> bool {
 }
 
 /// `size` cells of `whole` as a fraction Rex takes.
-fn fraction(size: u16, whole: f64) -> f64 {
+fn fraction(size: f64, whole: f64) -> f64 {
     if whole <= 0.0 {
         return 0.5;
     }
-    (f64::from(size) / whole).clamp(RATIO_MIN, RATIO_MAX)
+    (size / whole).clamp(RATIO_MIN, RATIO_MAX)
 }
 
 /// The ratio (the before part's share) of a new split at the top of the layer that
 /// gives the new block `size` cells of the window's `whole`.
 fn new_ratio(side: Side, size: u16, whole: u16) -> f64 {
-    let f = fraction(size, f64::from(whole));
+    let f = fraction(f64::from(size), f64::from(whole));
     if before(side) { f } else { 1.0 - f }
 }
 
@@ -518,7 +702,7 @@ struct Border {
 
 impl Border {
     /// The ratio that gives the block `size` cells of the window's `whole`.
-    fn ratio(&self, side: Side, size: u16, whole: u16) -> f64 {
+    fn ratio(&self, side: Side, size: f64, whole: u16) -> f64 {
         let f = fraction(size, f64::from(whole) * self.extent);
         if before(side) { f } else { 1.0 - f }
     }
@@ -647,18 +831,6 @@ mod tests {
     }
 
     #[test]
-    fn the_window_size_is_a_blocks_cells_over_its_share() {
-        // A 241-column window: the main block has 158 of its columns.
-        assert_eq!(
-            window_cells(158, 63, [0.144, 0.0, 0.656, 0.98]),
-            Some((241, 64))
-        );
-        assert_eq!(window_cells(80, 24, [0.0, 0.0, 1.0, 1.0]), Some((80, 24)));
-        assert_eq!(window_cells(80, 24, [0.0, 0.0, 0.0, 1.0]), None);
-        assert_eq!(window_cells(0, 24, [0.0, 0.0, 1.0, 1.0]), None);
-    }
-
-    #[test]
     fn a_new_split_gives_the_block_its_cells_on_its_side() {
         let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
         // 34 columns of 200 on the left: the new block is the before part.
@@ -698,13 +870,13 @@ mod tests {
         );
         assert!((nav.extent - 0.8).abs() < 1e-9);
         // 34 of 200 columns, in a split 160 columns wide.
-        assert!((nav.ratio(Side::Left, 34, 200) - 34.0 / 160.0).abs() < 1e-9);
+        assert!((nav.ratio(Side::Left, 34.0, 200) - 34.0 / 160.0).abs() < 1e-9);
         let ctx = border_of(layout, "block:ctx", Side::Right).expect("ctx border");
         assert_eq!(
             (ctx.before_block.as_str(), ctx.after_block.as_str()),
             ("block:nav", "block:ctx")
         );
-        assert!((ctx.ratio(Side::Right, 42, 200) - 0.79).abs() < 1e-9);
+        assert!((ctx.ratio(Side::Right, 42.0, 200) - 0.79).abs() < 1e-9);
         let bar = border_of(layout, "block:status", Side::Bottom).expect("bar border");
         assert_eq!(bar.after_block, "block:status");
         // On the wrong side, or not there at all, it has no border to size by.
@@ -737,6 +909,46 @@ mod tests {
             bare,
             json!({ "shell": "none", "login": false, "command": ["/path/to/tde", "nav"] })
         );
+    }
+
+    #[test]
+    fn the_window_and_the_padding_come_from_the_blocks_along_an_axis() {
+        // What the Rex app showed: nav, main and the sidebar side by side in a
+        // 241-column window, each about 3.3 columns short of its share.
+        let row = |r: [f64; 4], c: u64| (r, c, 64);
+        let dev = [
+            row([0.0, 0.0, 0.15466, 1.0], 34),
+            row([0.15466, 0.0, 0.66104, 1.0], 156),
+            row([0.8157, 0.0, 0.18432, 1.0], 41),
+        ];
+        let (cols, pad) = axis_of(&dev, true).expect("cols");
+        assert_eq!(cols, 241);
+        assert!(pad.is_some_and(|p| (3.0..3.6).contains(&p)), "{pad:?}");
+        // One block: the whole window, padding unknown.
+        assert_eq!(
+            axis_of(&[([0.0, 0.0, 1.0, 1.0], 241, 64)], true),
+            Some((241, None))
+        );
+        // Rows: one block tall, under a bar that is another row (not on the left
+        // column's line twice): the left column is nav over the bar.
+        let tall = [
+            ([0.0, 0.0, 0.2, 0.9], 40, 45),
+            ([0.2, 0.0, 0.8, 0.9], 190, 45),
+            ([0.0, 0.9, 1.0, 0.1], 241, 4),
+        ];
+        let (rows, _) = axis_of(&tall, false).expect("rows");
+        assert!((48..=52).contains(&rows), "{rows}");
+        assert_eq!(axis_of(&[([0.0, 0.0, 1.0, 1.0], 0, 0)], true), None);
+    }
+
+    #[test]
+    fn a_block_is_drawn_once_it_fills_its_share_less_the_padding() {
+        assert!(drawn_at(34.0 / 241.0, 241, 31));
+        assert!(drawn_at(34.0 / 241.0, 241, 34));
+        // A new block's 80-column placeholder, or the size before the split.
+        assert!(!drawn_at(34.0 / 241.0, 241, 80));
+        assert!(!drawn_at(34.0 / 241.0, 241, 241));
+        assert!(!drawn_at(34.0 / 241.0, 241, 20));
     }
 
     #[test]

@@ -101,15 +101,12 @@ pub fn run(config_path: &Path, args: &LayoutArgs) -> Result<ExitCode> {
                 &layout,
                 config_path,
             )?;
-            // Rex keeps a split's ratio, not its cells, when the window is resized:
-            // applying again sets the layout's panes back to their sizes, also when
-            // none was missing. A ratio is a share of the split it is in, which an
-            // outer pane's resize changes: the second pass sizes the inner panes in
-            // the outer ones' final room.
-            if matches!(panes, split::Here::Rex(_)) && code == ExitCode::SUCCESS {
-                let names = [name.clone()];
-                let _ = restore_sizes(&panes, &window, &names, &config.layouts)?;
-                for w in restore_sizes(&panes, &window, &names, &config.layouts)? {
+            // Rex keeps a split's ratio: the panes that were there get their own size
+            // back after the splits (RexPanes keeps what each one had).
+            if code == ExitCode::SUCCESS {
+                for w in
+                    rex_settle_sizes(&panes, &window, std::slice::from_ref(name), &config.layouts)?
+                {
                     eprintln!("tde layout apply: {w}");
                 }
             }
@@ -246,6 +243,29 @@ pub(crate) fn restore_sizes(
             }
         }
     }
+    Ok(warnings)
+}
+
+/// Rex only: set the panes of the layouts `names` in `window`, and the sidebars a
+/// `--toggle` opened, to their sizes: the initial size for a pane this command
+/// opened, the size it had before for one that was there ([`crate::rex_panes`]).
+/// Rex keeps a split's ratio, so a split or a close changes the cells each pane has. A ratio is a share of
+/// the split a pane is in, which an outer pane's resize changes: the second pass
+/// sizes the inner panes in the outer ones' final room. What could not be sized,
+/// for stderr. Nothing in tmux, where sizes are cells.
+pub(crate) fn rex_settle_sizes(
+    panes: &split::Here,
+    window: &str,
+    names: &[String],
+    configured: &BTreeMap<String, Layout>,
+) -> Result<Vec<String>> {
+    if !matches!(panes, split::Here::Rex(_)) {
+        return Ok(Vec::new());
+    }
+    let _ = restore_sizes(panes, window, names, configured)?;
+    let _ = restore_toggled(panes, window)?;
+    let mut warnings = restore_sizes(panes, window, names, configured)?;
+    warnings.extend(restore_toggled(panes, window)?);
     Ok(warnings)
 }
 
@@ -453,6 +473,22 @@ fn apply(
     argv: impl Fn(Surface) -> Result<Vec<String>>,
 ) -> Result<Applied> {
     let have = open_surfaces(tmux, window, name)?;
+    // The surfaces this multiplexer declines (Rex: the 1-row status bar) are left
+    // out, and a pane of one an earlier apply opened is closed below.
+    let declined: Vec<String> = have
+        .iter()
+        .filter(|(s, _)| !tmux.keeps(*s))
+        .map(|(_, id)| id.clone())
+        .collect();
+    let kept = Layout {
+        panes: layout
+            .panes
+            .iter()
+            .filter(|p| tmux.keeps(p.surface))
+            .cloned()
+            .collect(),
+    };
+    let layout = &kept;
     let id_of = |s: Surface| have.iter().find(|(h, _)| *h == s).map(|(_, id)| id.clone());
     let mut ids: Vec<Option<String>> = layout.panes.iter().map(|p| id_of(p.surface)).collect();
     // A nav `tde nav --toggle` opened is this layout's nav, never a second one, and
@@ -483,9 +519,11 @@ fn apply(
         .filter(|&i| ids[i].is_none() || stale.contains(&i))
         .collect();
     if missing.is_empty() && adopt.is_empty() {
+        let mut warnings = Vec::new();
+        close_declined(tmux, &declined, &mut warnings);
         return Ok(Applied::Opened {
             ids: Vec::new(),
-            warnings: Vec::new(),
+            warnings,
         });
     }
     // The panes to open: the missing ones, and each later one on the other axis. A
@@ -542,6 +580,7 @@ fn apply(
     // failure can never leave the window without the panes it had. What goes
     // wrong now is a warning. The panes opened again replace their old ones.
     let mut warnings = Vec::new();
+    close_declined(tmux, &declined, &mut warnings);
     for old in &replaced {
         if let Err(e) = tmux.kill(old) {
             warnings.push(format!("could not close the old pane {old}: {e:#}"));
@@ -565,6 +604,15 @@ fn apply(
         ids: opened,
         warnings,
     })
+}
+
+/// Close the panes of surfaces the multiplexer declines, a failure a warning.
+fn close_declined(tmux: &impl Panes, ids: &[String], warnings: &mut Vec<String>) {
+    for id in ids {
+        if let Err(e) = tmux.kill(id) {
+            warnings.push(format!("could not close {id}: {e:#}"));
+        }
+    }
 }
 
 /// Close the panes a layout opened in `window`: `name`'s, or every layout's.
@@ -690,6 +738,8 @@ mod tests {
         size: Option<(u16, u16)>,
         /// Whether a pane spans the edge [`Panes::spans`] asks about.
         spans: bool,
+        /// A surface this multiplexer declines, as Rex the status bar.
+        declines: Option<Surface>,
         next: RefCell<usize>,
     }
 
@@ -716,6 +766,7 @@ mod tests {
                 fail_resize: false,
                 size: Some((180, 48)),
                 spans: true,
+                declines: None,
                 next: RefCell::new(10),
             }
         }
@@ -791,6 +842,10 @@ mod tests {
                 },
             ));
             Ok(id)
+        }
+
+        fn keeps(&self, surface: Surface) -> bool {
+            self.declines != Some(surface)
         }
 
         fn resize(&self, pane: &str, _: Split) -> Result<()> {
@@ -936,6 +991,32 @@ mod tests {
         f.size = None;
         assert!(apply(&f, "@1", "dev", &dev(), argv).is_err());
         assert!(f.calls.borrow().is_empty(), "nothing opened");
+    }
+
+    #[test]
+    fn a_surface_the_multiplexer_declines_is_left_out_and_an_old_one_closed() {
+        // Rex: no 1-row bar. dev opens the nav and the sidebar only.
+        let mut f = FakePanes::with(&[]);
+        f.declines = Some(Surface::Status);
+        let done = apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        assert_eq!(
+            done,
+            Applied::Opened {
+                ids: vec!["%10".to_owned(), "%11".to_owned()],
+                warnings: Vec::new(),
+            }
+        );
+        assert_eq!(f.marks(), ["%10 dev/nav", "%11 dev/context"]);
+        // A bar an earlier apply opened goes, even with nothing else to open.
+        let mut f = FakePanes::with(&[
+            ("%1", "dev/nav"),
+            ("%2", "dev/context"),
+            ("%3", "dev/status"),
+        ]);
+        f.declines = Some(Surface::Status);
+        apply(&f, "@1", "dev", &dev(), argv).expect("applies");
+        assert_eq!(*f.calls.borrow(), ["kill %3"]);
+        assert_eq!(f.marks(), ["%1 dev/nav", "%2 dev/context"]);
     }
 
     #[test]

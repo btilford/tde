@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result, bail};
 use tde_adapters::mux::{self, Env, place};
 use tde_adapters::{Runner, SystemRunner};
 use tde_core::MuxKind;
-use tde_core::layout::Side;
+use tde_core::layout::{Side, Surface};
 
 use crate::rex_panes::RexPanes;
 
@@ -267,6 +267,11 @@ pub(crate) trait Panes {
     fn set_mark(&self, pane: &str, mark: &str, value: Option<&str>) -> Result<()>;
     /// [`Tmux::spans`].
     fn spans(&self, pane: &str, side: Side) -> Result<bool>;
+    /// Whether a layout opens `surface` here. A multiplexer can decline one it
+    /// cannot show well: Rex, the 1-row status bar.
+    fn keeps(&self, _surface: Surface) -> bool {
+        true
+    }
 }
 
 impl Panes for Tmux {
@@ -310,7 +315,7 @@ impl Panes for Tmux {
 #[derive(Debug, Clone)]
 pub(crate) enum Here {
     Tmux(Tmux),
-    Rex(RexPanes),
+    Rex(Box<RexPanes>),
 }
 
 impl Panes for Here {
@@ -369,6 +374,13 @@ impl Panes for Here {
             Self::Rex(r) => r.spans(pane, side),
         }
     }
+
+    fn keeps(&self, surface: Surface) -> bool {
+        match self {
+            Self::Tmux(t) => t.keeps(surface),
+            Self::Rex(r) => r.keeps(surface),
+        }
+    }
 }
 
 /// The multiplexer this runs in and the user's window there, for the command
@@ -389,7 +401,7 @@ pub(crate) fn here(
         Some(MuxKind::Rex) => {
             let rex = RexPanes::current(env);
             let window = rex.window()?;
-            Ok(Ok((Here::Rex(rex), window)))
+            Ok(Ok((Here::Rex(Box::new(rex)), window)))
         }
         Some(other) => {
             eprintln!("{what}: tmux and Rex only for now, not {other}");

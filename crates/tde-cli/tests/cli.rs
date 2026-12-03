@@ -3186,9 +3186,9 @@ fn rex_tiled(rex: &PrivateRex, session: &str) -> Vec<(String, f64)> {
 }
 
 /// `tde layout apply dev` inside a Rex block, known only by `$REX_BLOCK` (Rex sets
-/// no `$REX_SESSION` in its terminals): the nav on the left at 34 columns, the
-/// sidebar on the right at 42, the bar along the bottom, each block labeled with
-/// its mark. Applying again opens nothing, the toggles close and reopen their
+/// no `$REX_SESSION` in its terminals): the nav on the left at 34 columns and the
+/// sidebar on the right at 42, each block labeled with its mark. No status bar: the
+/// Rex app gives a block at least about 5 rows. Applying again opens nothing, the toggles close and reopen their
 /// surface, and `layout close` leaves only the block that was there.
 #[cfg(unix)]
 #[test]
@@ -3242,22 +3242,17 @@ fn layout_apply_opens_dev_as_rex_blocks_from_the_block_alone() {
             "tde nav layout=dev/nav",
             "shell",
             "tde context layout=dev/context",
-            "tde status layout=dev/status",
         ],
         "{tiled:?}"
     );
     let close = |a: f64, b: f64| (a - b).abs() < 0.005;
     assert!(close(tiled[0].1, 34.0 / 200.0), "nav: {tiled:?}");
     assert!(close(tiled[2].1, 42.0 / 200.0), "sidebar: {tiled:?}");
-    assert!(
-        close(tiled[3].1, 1.0),
-        "the bar spans the bottom: {tiled:?}"
-    );
 
     run(&["layout", "apply", "dev"]);
     assert_eq!(
         rex_tiled(&rex, &session).len(),
-        4,
+        3,
         "applying again opens nothing"
     );
 
@@ -3270,7 +3265,7 @@ fn layout_apply_opens_dev_as_rex_blocks_from_the_block_alone() {
     run(&["nav", "--toggle"]);
     let tiled = rex_tiled(&rex, &session);
     assert_eq!(tiled[0].0, "tde nav layout=dev/nav", "{tiled:?}");
-    assert_eq!(tiled.len(), 4, "{tiled:?}");
+    assert_eq!(tiled.len(), 3, "{tiled:?}");
 
     run(&["layout", "close"]);
     // Rex's own label for the block that was there.

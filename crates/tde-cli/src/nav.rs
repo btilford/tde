@@ -919,8 +919,17 @@ fn toggle(args: &NavArgs, config: &Config, config_path: &Path) -> Result<ExitCod
     let mut seen = HashSet::new();
     navs.retain(|m| seen.insert(m.id.clone()));
     if !navs.is_empty() {
+        // Rex: note what every pane has before the close, so the rest keep it.
+        if matches!(tmux, split::Here::Rex(_)) {
+            tmux.window_size(&window)?;
+        }
         for m in navs {
             tmux.kill(&m.id)?;
+        }
+        // Rex: what is left grew into the closed share; set it back.
+        let here = crate::layout::layouts_here(&tmux, &window)?;
+        for w in crate::layout::rex_settle_sizes(&tmux, &window, &here, &config.layouts)? {
+            eprintln!("{WHAT}: {w}");
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -930,6 +939,9 @@ fn toggle(args: &NavArgs, config: &Config, config_path: &Path) -> Result<ExitCod
     if let Some((name, layout)) = crate::layout::with_nav(&here, &config.layouts)
         && crate::layout::try_apply(WHAT, &tmux, &window, &name, &layout, config_path)?.is_ok()
     {
+        for w in crate::layout::rex_settle_sizes(&tmux, &window, &[name], &config.layouts)? {
+            eprintln!("{WHAT}: {w}");
+        }
         return Ok(ExitCode::SUCCESS);
     }
     // The same config and profile as this command, the config by path.
@@ -953,11 +965,9 @@ fn toggle(args: &NavArgs, config: &Config, config_path: &Path) -> Result<ExitCod
     for w in crate::layout::restore_sizes(&tmux, &window, &here, &config.layouts)? {
         eprintln!("{WHAT}: {w}");
     }
-    // Rex keeps ratios: the other toggled sidebar gave up its share to this one.
-    if matches!(tmux, split::Here::Rex(_)) {
-        for w in crate::layout::restore_toggled(&tmux, &window)? {
-            eprintln!("{WHAT}: {w}");
-        }
+    // Rex keeps ratios: the panes beside this one gave up their share to it.
+    for w in crate::layout::rex_settle_sizes(&tmux, &window, &here, &config.layouts)? {
+        eprintln!("{WHAT}: {w}");
     }
     Ok(ExitCode::SUCCESS)
 }
