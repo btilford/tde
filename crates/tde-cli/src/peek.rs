@@ -183,7 +183,7 @@ impl Orders {
 /// The variables the follower gets from the nav, so it reads and draws what the
 /// nav does (the same home, state directory and colors): `split-window -e`, since a new pane gets
 /// the tmux server's environment, not the nav's.
-const PASSED_ON: [&str; 8] = [
+pub(crate) const PASSED_ON: [&str; 8] = [
     "HOME",
     // The color depth the nav guessed from, when no --colors says it.
     "COLORTERM",

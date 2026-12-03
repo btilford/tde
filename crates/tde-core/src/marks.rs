@@ -7,8 +7,9 @@
 //! `respawn-pane`d into a shell keeps the option and is the user's again. A pane
 //! where someone ran `tde nav` by hand carries no mark and is listed like any other.
 //!
-//! Rex and zellij have no per-pane option to carry one, so their panes are never
-//! marked.
+//! Rex has no per-block option, so tde writes the marks into the label of each
+//! block it opens there ([`rex_label`]); the Rex adapter reads them back from it
+//! ([`rex_chrome`]). zellij has neither, so its panes are never marked.
 
 /// A layout's pane: `<layout>/<surface>`, for example `dev/nav`.
 pub const LAYOUT: &str = "@tde-layout";
@@ -37,6 +38,60 @@ pub fn chrome(layout: &str, nav: &str, context: &str, cmd: &str) -> Option<Strin
     } else {
         None
     }
+}
+
+/// The word every Rex label tde writes starts with.
+const REX_LABEL_WORD: &str = "tde";
+
+/// The prefix the marks share, left out of a Rex label.
+const MARK_PREFIX: &str = "@tde-";
+
+/// The label of a Rex block tde opened: `tde <surface> <mark>=<value> …`, each mark
+/// without its `@tde-` (`tde nav layout=dev/nav`). An empty surface is `-`. Rex
+/// shows the label as the block's title.
+pub fn rex_label(surface: &str, marks: &[(String, String)]) -> String {
+    let surface = if surface.is_empty() { "-" } else { surface };
+    let mut label = format!("{REX_LABEL_WORD} {surface}");
+    for (mark, value) in marks {
+        let short = mark.strip_prefix(MARK_PREFIX).unwrap_or(mark);
+        label.push(' ');
+        label.push_str(short);
+        label.push('=');
+        label.push_str(value);
+    }
+    label
+}
+
+/// The surface and marks of a label [`rex_label`] wrote, the marks with their
+/// `@tde-` back, or `None` for any other label: a block tde did not open.
+pub fn rex_label_marks(label: &str) -> Option<(String, Vec<(String, String)>)> {
+    let mut words = label.split(' ');
+    if words.next()? != REX_LABEL_WORD {
+        return None;
+    }
+    let surface = match words.next()? {
+        "-" => String::new(),
+        w => w.to_owned(),
+    };
+    let marks = words
+        .map(|w| {
+            let (m, v) = w.split_once('=')?;
+            Some((format!("{MARK_PREFIX}{m}"), v.to_owned()))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((surface, marks))
+}
+
+/// What a Rex block's label makes it, as [`chrome`] says for a tmux pane's marks.
+pub fn rex_chrome(label: &str) -> Option<String> {
+    let (_, marks) = rex_label_marks(label)?;
+    let get = |m: &str| {
+        marks
+            .iter()
+            .find(|(k, _)| k == m)
+            .map_or("", |(_, v)| v.as_str())
+    };
+    chrome(get(LAYOUT), get(NAV), get(CONTEXT), get(CMD))
 }
 
 /// `name` without a leading icon: one or more Nerd Font glyphs (Unicode private use
@@ -72,6 +127,40 @@ mod tests {
         assert_eq!(chrome("", "", "1", ""), Some("context".to_owned()));
         assert_eq!(chrome("", "", "", "1"), Some("cmd".to_owned()));
         assert_eq!(chrome("", "", "", ""), None);
+    }
+
+    #[test]
+    fn rex_labels_carry_the_marks_and_round_trip() {
+        let marks = vec![(LAYOUT.to_owned(), "dev/nav".to_owned())];
+        let label = rex_label("nav", &marks);
+        assert_eq!(label, "tde nav layout=dev/nav");
+        assert_eq!(rex_label_marks(&label), Some(("nav".to_owned(), marks)));
+        assert_eq!(rex_label("", &[]), "tde -");
+        assert_eq!(rex_label_marks("tde -"), Some((String::new(), Vec::new())));
+        // Labels tde did not write are no one's.
+        for other in [
+            "shell",
+            "",
+            "tde",
+            "tde nav oops",
+            "tdex nav layout=dev/nav",
+        ] {
+            assert_eq!(rex_label_marks(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_rex_label_is_chrome_as_tmux_marks_are() {
+        assert_eq!(
+            rex_chrome("tde nav layout=dev/nav nav=1").as_deref(),
+            Some("dev/nav")
+        );
+        assert_eq!(
+            rex_chrome("tde context context=1").as_deref(),
+            Some("context")
+        );
+        assert_eq!(rex_chrome("tde -"), None);
+        assert_eq!(rex_chrome("shell"), None);
     }
 
     #[test]

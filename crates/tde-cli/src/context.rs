@@ -349,15 +349,15 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
 /// that layout. Otherwise the sidebar opens as a full-height pane on the right, 42
 /// columns wide, focus left where it was, and the layouts there get their panes'
 /// sizes back after the split.
-/// tmux only for now, like `tde nav --toggle`.
+/// tmux and Rex, like `tde nav --toggle`.
 fn toggle(args: &ContextArgs, config: &Config, config_path: &Path) -> Result<ExitCode> {
+    use crate::split::Panes as _;
     const WHAT: &str = "tde context --toggle";
     let env = Env::from_process();
-    if let Err(code) = split::require_tmux(WHAT, &env) {
-        return Ok(code);
-    }
-    let tmux = split::Tmux::current();
-    let window = tmux.window(args.client.as_deref(), env.tmux_pane.as_deref())?;
+    let (tmux, window) = match split::here(WHAT, &env, args.client.as_deref())? {
+        Ok(h) => h,
+        Err(code) => return Ok(code),
+    };
     // A layout's sidebar is the sidebar too: toggling closes it rather than opening
     // a second.
     let mut open = tmux.marked(&window, MARK, "context")?;
@@ -395,6 +395,12 @@ fn toggle(args: &ContextArgs, config: &Config, config_path: &Path) -> Result<Exi
     tmux.open(&window, at, &argv, MARK, "1")?;
     for w in crate::layout::restore_sizes(&tmux, &window, &here, &config.layouts)? {
         eprintln!("{WHAT}: {w}");
+    }
+    // Rex keeps ratios: the other toggled sidebar gave up its share to this one.
+    if matches!(tmux, split::Here::Rex(_)) {
+        for w in crate::layout::restore_toggled(&tmux, &window)? {
+            eprintln!("{WHAT}: {w}");
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

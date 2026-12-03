@@ -1,0 +1,762 @@
+//! Opening TDE surfaces as Rex blocks, and finding the ones tde opened: the Rex side
+//! of [`split::Panes`], what `tde layout`, `tde nav --toggle` and
+//! `tde context --toggle` call inside Rex.
+//!
+//! - A window is `<session id> <window id>`: Rex ids hold no spaces.
+//! - A block opens with `session.new_split`, anchored at the top split of the
+//!   window's tiled layer (or its only block), so it spans the whole edge, as tmux's
+//!   `split-window -f` does. It runs tde as argv (`shell: none`), never through the
+//!   user's shell.
+//! - Rex has no per-block options like tmux's `@tde-…` pane options, so the marks
+//!   live in the block's label: `tde <surface> <mark>=<value> …`, the mark without
+//!   its `@tde-` ([`marks::rex_label`]). The label is also what Rex shows as the
+//!   block's title.
+//! - Rex sizes splits by ratio, not cells: a size becomes the fraction of the split
+//!   it is in, from the window's size when it is set. A window resized later keeps
+//!   the fractions, not the columns; `tde layout apply` again sets them back.
+//! - A marked block counts only while it still runs this tde binary, as Rex's
+//!   `process` reports it ([`RexPanes::marked`]).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context as _, Result, bail};
+use serde_json::{Value, json};
+use tde_adapters::mux::Env;
+use tde_core::layout::Side;
+use tde_core::marks;
+
+use crate::split::{Marked, Panes, Split};
+
+/// The block flavor of a Rex terminal.
+const TERMINAL: &str = "com.superlogical.terminal.shell";
+
+/// A ratio Rex accepts: strictly between 0 and 1, with room left on both sides.
+const RATIO_MIN: f64 = 0.02;
+const RATIO_MAX: f64 = 0.98;
+
+/// The Rex server tde runs in, through the `rex` CLI, never starting one.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RexPanes {
+    /// `$REX_BLOCK`: the block tde runs in, whose window is the user's.
+    block: Option<String>,
+    /// `$REX_SESSION`, or the block's session.
+    session: Option<String>,
+    /// Each window's size, measured once per command before it splits anything:
+    /// right after a split a block can still report its old cells for a moment, so
+    /// a size measured then would be too large.
+    sizes: RefCell<HashMap<String, (u16, u16)>>,
+}
+
+impl RexPanes {
+    /// The Rex this process runs in.
+    pub(crate) fn current(env: &Env) -> Self {
+        Self {
+            block: env.rex_block.clone(),
+            session: env.rex_session.clone(),
+            sizes: RefCell::default(),
+        }
+    }
+
+    /// Run `rex` with `args` (after `--autostart=false`) and return what it printed.
+    fn run(&self, args: &[&str]) -> Result<String> {
+        let out = Command::new("rex")
+            .arg("--autostart=false")
+            .args(args)
+            .output()
+            .context("running rex")?;
+        if !out.status.success() {
+            bail!(
+                "rex {}: {}",
+                args.first().unwrap_or(&""),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// `rex api call <method> <input>`, its answer as JSON.
+    fn call(&self, method: &str, input: &Value) -> Result<Value> {
+        let out = self.run(&["api", "call", method, &input.to_string()])?;
+        if out.trim().is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_str(&out).with_context(|| format!("bad JSON from rex {method}"))
+    }
+
+    /// `rex … --json`, as JSON.
+    fn json(&self, args: &[&str]) -> Result<Value> {
+        let out = self.run(args)?;
+        serde_json::from_str(&out).with_context(|| format!("bad JSON from rex {}", args.join(" ")))
+    }
+
+    /// `session.view` of `session`.
+    fn view(&self, session: &str) -> Result<Value> {
+        self.call("session.view", &json!({ "session_id": session }))
+    }
+
+    /// The user's window: the one of the block tde runs in, else the active window
+    /// of its session.
+    pub(crate) fn window(&self) -> Result<String> {
+        if let Some(block) = &self.block {
+            let v = self.json(&["block", "inspect", block, "--json"])?;
+            let session = str_at(&v, &["session_id"]);
+            let window = v.get("block").and_then(|b| str_at(b, &["window_id"]));
+            if let (Some(s), Some(w)) = (session, window) {
+                return Ok(format!("{s} {w}"));
+            }
+        }
+        let Some(session) = &self.session else {
+            bail!("no Rex session: neither $REX_BLOCK nor $REX_SESSION names one");
+        };
+        let view = self.view(session)?;
+        let window = str_at(&view, &["active_window_id"])
+            .with_context(|| format!("rex gave no active window for {session}"))?;
+        Ok(format!("{session} {window}"))
+    }
+
+    /// The window `window` names, from its session's view, and that view.
+    fn window_view(&self, window: &str) -> Result<(String, Value)> {
+        let (session, id) = split_window(window)?;
+        let view = self.view(session)?;
+        let w = window_in(&view, id)
+            .cloned()
+            .with_context(|| format!("no window {id} in {session}"))?;
+        Ok((session.to_owned(), w))
+    }
+
+    /// Whether `block` runs `exe`, as Rex's `process` reports its program. A server
+    /// that cannot say is taken at the label's word.
+    fn runs(&self, block: &str, exe: &Path) -> bool {
+        let Ok(v) = self.json(&["block", "call", "-b", block, "process"]) else {
+            return true;
+        };
+        let Some(child) = v.get("child").filter(|c| !c.is_null()) else {
+            return false;
+        };
+        ["path", "invoked_path"]
+            .iter()
+            .filter_map(|k| str_at(child, &[k]))
+            .any(|p| same_file(Path::new(&p), exe))
+    }
+
+    /// The window's size in cells, measured the first time this command asks
+    /// ([`RexPanes::measure`]) and the same after.
+    fn size_of(&self, window: &Value) -> Result<(u16, u16)> {
+        let id = str_at(window, &["window_id"]).unwrap_or_default();
+        if let Some(s) = self.sizes.borrow().get(&id) {
+            return Ok(*s);
+        }
+        let s = self.measure(window)?;
+        self.sizes.borrow_mut().insert(id, s);
+        Ok(s)
+    }
+
+    /// The window's size in cells, from its largest tiled block: that block's
+    /// columns and rows divided by the fraction of the window it takes.
+    fn measure(&self, window: &Value) -> Result<(u16, u16)> {
+        let layout = tiled_layout(window).context("the window has no tiled layer")?;
+        let (block, rect) = leaves(layout)
+            .into_iter()
+            .max_by(|(_, a), (_, b)| (a[2] * a[3]).total_cmp(&(b[2] * b[3])))
+            .context("the window has no blocks")?;
+        let size = self.json(&["block", "call", "-b", &block, "size"])?;
+        let cols = size.get("columns").and_then(Value::as_u64);
+        let rows = size.get("rows").and_then(Value::as_u64);
+        match (cols, rows) {
+            (Some(c), Some(r)) => window_cells(c, r, rect)
+                .with_context(|| format!("rex gave a size of 0 for {block}")),
+            _ => bail!("rex gave no size for {block}"),
+        }
+    }
+}
+
+impl Panes for RexPanes {
+    fn marked(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>> {
+        let (_, w) = self.window_view(window)?;
+        let exe = std::env::current_exe().context("finding the tde binary")?;
+        Ok(labeled(&w, mark, word)
+            .into_iter()
+            .filter(|m| self.runs(&m.id, &exe))
+            .collect())
+    }
+
+    fn window_size(&self, window: &str) -> Result<(u16, u16)> {
+        let (_, w) = self.window_view(window)?;
+        self.size_of(&w)
+    }
+
+    fn open(
+        &self,
+        window: &str,
+        split: Split,
+        argv: &[String],
+        mark: &str,
+        value: &str,
+    ) -> Result<String> {
+        let (session, w) = self.window_view(window)?;
+        let layout = tiled_layout(&w).context("the window has no tiled layer")?;
+        let anchor = top_anchor(layout).context("the window has no blocks")?;
+        let (cols, rows) = self.size_of(&w)?;
+        let whole = if split.side.beside() { cols } else { rows };
+        let word = surface_word(argv);
+        let options = block_options(argv, std::env::current_dir().ok().as_deref(), |k| {
+            std::env::var(k).ok().filter(|v| !v.is_empty())
+        });
+        let input = json!({
+            "session_id": session,
+            "anchor_id": anchor,
+            "direction": direction(split.side),
+            "side": if before(split.side) { "before" } else { "after" },
+            "ratio": new_ratio(split.side, split.size, whole),
+            "focus": !split.detached,
+            "layout": { "block": {
+                "flavor": TERMINAL,
+                "label": marks::rex_label(word, &[(mark.to_owned(), value.to_owned())]),
+                "options": options,
+            }},
+        });
+        let out = self.call("session.new_split", &input)?;
+        out.get("block_ids")
+            .and_then(Value::as_array)
+            .and_then(|b| b.first())
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .context("rex opened no block")
+    }
+
+    fn resize(&self, pane: &str, split: Split) -> Result<()> {
+        let session = self.session_of(pane)?;
+        let view = self.view(&session)?;
+        let w = window_holding(&view, pane).with_context(|| format!("{pane} is in no window"))?;
+        let layout = tiled_layout(w).with_context(|| format!("{pane} is not tiled"))?;
+        let (cols, rows) = self.size_of(w)?;
+        let whole = if split.side.beside() { cols } else { rows };
+        let border = border_of(layout, pane, split.side)
+            .with_context(|| format!("{pane} is not beside the {} edge", split.side.name()))?;
+        let input = json!({
+            "session_id": session,
+            "before_block_id": border.before_block,
+            "after_block_id": border.after_block,
+            "direction": direction(split.side),
+            "ratio": border.ratio(split.side, split.size, whole),
+        });
+        self.call("session.resize_pane", &input).map(drop)
+    }
+
+    fn kill(&self, pane: &str) -> Result<()> {
+        self.run(&["block", "close", pane]).map(drop)
+    }
+
+    fn set_mark(&self, pane: &str, mark: &str, value: Option<&str>) -> Result<()> {
+        let v = self.json(&["block", "inspect", pane, "--json"])?;
+        let session =
+            str_at(&v, &["session_id"]).with_context(|| format!("no session for {pane}"))?;
+        let label = v
+            .get("block")
+            .and_then(|b| str_at(b, &["label"]))
+            .unwrap_or_default();
+        let (word, mut marks) = marks::rex_label_marks(&label).unwrap_or_default();
+        marks.retain(|(m, _)| m != mark);
+        if let Some(v) = value {
+            marks.push((mark.to_owned(), v.to_owned()));
+        }
+        let label = marks::rex_label(&word, &marks);
+        self.call(
+            "session.set_block_label",
+            &json!({ "session_id": session, "block_id": pane, "label": label }),
+        )
+        .map(drop)
+    }
+
+    fn spans(&self, pane: &str, side: Side) -> Result<bool> {
+        let session = self.session_of(pane)?;
+        let view = self.view(&session)?;
+        let Some(layout) = window_holding(&view, pane).and_then(tiled_layout) else {
+            return Ok(false);
+        };
+        Ok(leaves(layout)
+            .into_iter()
+            .find(|(b, _)| b == pane)
+            .is_some_and(|(_, rect)| spans_rect(rect, side)))
+    }
+}
+
+impl RexPanes {
+    /// The session `pane` (a block) is in.
+    fn session_of(&self, pane: &str) -> Result<String> {
+        let v = self.json(&["block", "inspect", pane, "--json"])?;
+        str_at(&v, &["session_id"]).with_context(|| format!("no session for {pane}"))
+    }
+}
+
+/// `<session> <window>` split in two.
+fn split_window(window: &str) -> Result<(&str, &str)> {
+    window
+        .split_once(' ')
+        .with_context(|| format!("not a Rex window: {window:?}"))
+}
+
+/// The string at the first of `keys` that `v` has.
+fn str_at(v: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|k| v.get(*k).and_then(Value::as_str))
+        .map(str::to_owned)
+}
+
+/// Whether `a` and `b` are one file, comparing their real paths.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// The options of a terminal block that runs `argv` in `cwd`.
+///
+/// - `shell: none` and `login: false`: tde runs as the block's own program, never
+///   through a shell or `login`, so Rex's `process` names it ([`RexPanes::runs`]).
+/// - Without a login shell the block gets the server's environment, so it gets this
+///   command's `PATH` (git, rex and the rest, found as here), `$REX_SERVER` (the
+///   surface talks to this server), and what a tmux split gets passed on
+///   ([`crate::peek::PASSED_ON`]: the same home, state and config); `$REX_BIN_DIR`
+///   goes in front of `PATH`, for `rex`.
+fn block_options(
+    argv: &[String],
+    cwd: Option<&Path>,
+    var: impl Fn(&str) -> Option<String>,
+) -> Value {
+    let mut options = json!({ "shell": "none", "login": false, "command": argv });
+    if let Some(cwd) = cwd {
+        options["cwd"] = json!(cwd.display().to_string());
+    }
+    let mut env = serde_json::Map::new();
+    for k in ["PATH", "REX_SERVER"].iter().chain(&crate::peek::PASSED_ON) {
+        if let Some(v) = var(k) {
+            env.insert((*k).to_owned(), json!(v));
+        }
+    }
+    if !env.is_empty() {
+        options["env"] = Value::Object(env);
+    }
+    if let Some(dir) = var("REX_BIN_DIR") {
+        options["path_prepend"] = json!([PathBuf::from(dir).display().to_string()]);
+    }
+    options
+}
+
+/// The surface a tde argv starts: the word after `<exe> --config <path>`.
+fn surface_word(argv: &[String]) -> &str {
+    let rest = match argv.get(1).map(String::as_str) {
+        Some("--config") => argv.get(3),
+        _ => argv.get(1),
+    };
+    rest.map_or("", String::as_str)
+}
+
+/// The blocks of `window` (every layer) whose label carries `mark` with a value,
+/// started as the surface `word` (any, when it is empty).
+fn labeled(window: &Value, mark: &str, word: &str) -> Vec<Marked> {
+    let layers = window.get("layers").and_then(Value::as_array);
+    layers
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l.get("blocks").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|b| {
+            let id = str_at(b, &["block_id"])?;
+            let (w, marks) = marks::rex_label_marks(&str_at(b, &["label"])?)?;
+            if !word.is_empty() && w != word {
+                return None;
+            }
+            let (_, value) = marks
+                .into_iter()
+                .find(|(m, v)| m == mark && !v.is_empty())?;
+            Some(Marked { id, value })
+        })
+        .collect()
+}
+
+/// The window `id` of a session's view.
+fn window_in<'a>(view: &'a Value, id: &str) -> Option<&'a Value> {
+    view.get("windows")?
+        .as_array()?
+        .iter()
+        .find(|w| w.get("window_id").and_then(Value::as_str) == Some(id))
+}
+
+/// The window of a session's view that holds `block` in any layer.
+fn window_holding<'a>(view: &'a Value, block: &str) -> Option<&'a Value> {
+    view.get("windows")?.as_array()?.iter().find(|w| {
+        w.get("layers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l.get("blocks").and_then(Value::as_array))
+            .flatten()
+            .any(|b| b.get("block_id").and_then(Value::as_str) == Some(block))
+    })
+}
+
+/// The layout tree of a window's tiled layer.
+fn tiled_layout(window: &Value) -> Option<&Value> {
+    window
+        .get("layers")?
+        .as_array()?
+        .iter()
+        .find(|l| l.get("kind").and_then(Value::as_str) == Some("tiled"))?
+        .get("layout")
+}
+
+/// A layout node's rectangle, `[x, y, w, h]` as fractions of the layer.
+fn rect(node: &Value) -> Option<[f64; 4]> {
+    let r = node.get("rect")?.as_array()?;
+    let f = |i: usize| r.get(i).and_then(Value::as_f64);
+    Some([f(0)?, f(1)?, f(2)?, f(3)?])
+}
+
+/// Every block of a layout tree with its rectangle, in layout order.
+fn leaves(node: &Value) -> Vec<(String, [f64; 4])> {
+    let mut out = Vec::new();
+    collect_leaves(node, &mut out);
+    out
+}
+
+fn collect_leaves(node: &Value, out: &mut Vec<(String, [f64; 4])>) {
+    if let (Some(b), Some(r)) = (node.get("block_id").and_then(Value::as_str), rect(node)) {
+        out.push((b.to_owned(), r));
+    } else if let Some(s) = node.get("split") {
+        for side in ["before", "after"] {
+            if let Some(n) = s.get(side) {
+                collect_leaves(n, out);
+            }
+        }
+    }
+}
+
+/// What a new block anchors at to span the whole layer: the top split, or the one
+/// block of a layer that has no split.
+fn top_anchor(layout: &Value) -> Option<String> {
+    layout
+        .get("split")
+        .and_then(|s| str_at(s, &["split_id"]))
+        .or_else(|| str_at(layout, &["block_id"]))
+}
+
+/// The window's size in cells from one block's `size` and its rectangle.
+fn window_cells(cols: u64, rows: u64, rect: [f64; 4]) -> Option<(u16, u16)> {
+    let [_, _, w, h] = rect;
+    if w <= 0.0 || h <= 0.0 || cols == 0 || rows == 0 {
+        return None;
+    }
+    // Rounded: a block holds whole cells, so the quotient is near a whole number.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let scale = |n: u64, f: f64| u16::try_from((n as f64 / f).round() as u64).ok();
+    Some((scale(cols, w)?, scale(rows, h)?))
+}
+
+/// Rex's split direction for a block on `side`.
+fn direction(side: Side) -> &'static str {
+    if side.beside() {
+        "horizontal"
+    } else {
+        "vertical"
+    }
+}
+
+/// Whether a block on `side` is the before (left or top) part of its split.
+fn before(side: Side) -> bool {
+    matches!(side, Side::Left | Side::Top)
+}
+
+/// `size` cells of `whole` as a fraction Rex takes.
+fn fraction(size: u16, whole: f64) -> f64 {
+    if whole <= 0.0 {
+        return 0.5;
+    }
+    (f64::from(size) / whole).clamp(RATIO_MIN, RATIO_MAX)
+}
+
+/// The ratio (the before part's share) of a new split at the top of the layer that
+/// gives the new block `size` cells of the window's `whole`.
+fn new_ratio(side: Side, size: u16, whole: u16) -> f64 {
+    let f = fraction(size, f64::from(whole));
+    if before(side) { f } else { 1.0 - f }
+}
+
+/// Whether a block's rectangle spans `side`'s edge of the layer: full height along
+/// the left or right edge, full width along the top or bottom.
+fn spans_rect([x, y, w, h]: [f64; 4], side: Side) -> bool {
+    const E: f64 = 1e-6;
+    let (left, top) = (x.abs() < E, y.abs() < E);
+    let (right, bottom) = ((x + w - 1.0).abs() < E, (y + h - 1.0).abs() < E);
+    match side {
+        Side::Left => left && top && bottom,
+        Side::Right => right && top && bottom,
+        Side::Top => top && left && right,
+        Side::Bottom => bottom && left && right,
+    }
+}
+
+/// The border that sizes a block on its side: the nearest split above it in the
+/// side's direction that has the block on the side's part, a block of each part
+/// (what `session.resize_pane` names a border by), and the split's extent as a
+/// fraction of the layer.
+#[derive(Debug, PartialEq)]
+struct Border {
+    before_block: String,
+    after_block: String,
+    /// The split's width (or height) as a fraction of the layer's.
+    extent: f64,
+}
+
+impl Border {
+    /// The ratio that gives the block `size` cells of the window's `whole`.
+    fn ratio(&self, side: Side, size: u16, whole: u16) -> f64 {
+        let f = fraction(size, f64::from(whole) * self.extent);
+        if before(side) { f } else { 1.0 - f }
+    }
+}
+
+/// [`Border`] of `block` on `side`, in `layout`.
+fn border_of(layout: &Value, block: &str, side: Side) -> Option<Border> {
+    let mut path = Vec::new();
+    if !path_to(layout, block, &mut path) {
+        return None;
+    }
+    let want_dir = direction(side);
+    let want_part = if before(side) { "before" } else { "after" };
+    // Innermost first.
+    path.iter().rev().find_map(|(node, part)| {
+        let s = node.get("split")?;
+        if s.get("direction").and_then(Value::as_str) != Some(want_dir) || *part != want_part {
+            return None;
+        }
+        let first = |p: &str| leaves(s.get(p)?).into_iter().next().map(|(b, _)| b);
+        let r = rect(node)?;
+        Some(Border {
+            before_block: first("before")?,
+            after_block: first("after")?,
+            extent: if side.beside() { r[2] } else { r[3] },
+        })
+    })
+}
+
+/// The splits from `node` down to `block`, each with the part (`before` or
+/// `after`) the path goes on through. False when `block` is not under `node`.
+fn path_to<'a>(node: &'a Value, block: &str, path: &mut Vec<(&'a Value, &'static str)>) -> bool {
+    if node.get("block_id").and_then(Value::as_str) == Some(block) {
+        return true;
+    }
+    let Some(s) = node.get("split") else {
+        return false;
+    };
+    for part in ["before", "after"] {
+        if let Some(child) = s.get(part) {
+            path.push((node, part));
+            if path_to(child, block, path) {
+                return true;
+            }
+            path.pop();
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window `dev` leaves in Rex: nav | main | context over a status bar, as
+    /// `session.view` gives it.
+    fn dev_window() -> Value {
+        json!({
+            "window_id": "window:w1",
+            "layers": [{
+                "kind": "tiled",
+                "layout": { "rect": [0, 0, 1, 1], "split": {
+                    "split_id": "split:top", "direction": "vertical", "ratio": 0.98,
+                    "before": { "rect": [0, 0, 1, 0.98], "split": {
+                        "split_id": "split:ctx", "direction": "horizontal", "ratio": 0.8,
+                        "before": { "rect": [0, 0, 0.8, 0.98], "split": {
+                            "split_id": "split:nav", "direction": "horizontal", "ratio": 0.18,
+                            "before": { "rect": [0, 0, 0.144, 0.98], "block_id": "block:nav" },
+                            "after": { "rect": [0.144, 0, 0.656, 0.98], "block_id": "block:main" }
+                        }},
+                        "after": { "rect": [0.8, 0, 0.2, 0.98], "block_id": "block:ctx" }
+                    }},
+                    "after": { "rect": [0, 0.98, 1, 0.02], "block_id": "block:status" }
+                }},
+                "blocks": [
+                    { "block_id": "block:nav", "label": "tde nav layout=dev/nav" },
+                    { "block_id": "block:main", "label": "shell" },
+                    { "block_id": "block:ctx", "label": "tde context layout=dev/context context=1" },
+                    { "block_id": "block:status", "label": "tde status layout=dev/status" }
+                ]
+            }, {
+                "kind": "floating",
+                "blocks": [{ "block_id": "block:float", "label": "tde nav nav=float:block:nav" }]
+            }]
+        })
+    }
+
+    #[test]
+    fn marked_blocks_are_found_by_mark_and_word_in_every_layer() {
+        let w = dev_window();
+        let ids = |mark, word| {
+            labeled(&w, mark, word)
+                .into_iter()
+                .map(|m| (m.id, m.value))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids("@tde-layout", ""),
+            [
+                ("block:nav".to_owned(), "dev/nav".to_owned()),
+                ("block:ctx".to_owned(), "dev/context".to_owned()),
+                ("block:status".to_owned(), "dev/status".to_owned()),
+            ]
+        );
+        assert_eq!(
+            ids("@tde-context", "context"),
+            [("block:ctx".to_owned(), "1".to_owned())]
+        );
+        // The nav's preview float is in a floating layer, and found there.
+        assert_eq!(
+            ids("@tde-nav", "nav"),
+            [("block:float".to_owned(), "float:block:nav".to_owned())]
+        );
+        assert!(ids("@tde-layout", "dash").is_empty());
+    }
+
+    #[test]
+    fn a_new_block_anchors_at_the_top_split_or_the_only_block() {
+        let w = dev_window();
+        assert_eq!(
+            top_anchor(tiled_layout(&w).expect("tiled")).as_deref(),
+            Some("split:top")
+        );
+        let one = json!({ "rect": [0, 0, 1, 1], "block_id": "block:main" });
+        assert_eq!(top_anchor(&one).as_deref(), Some("block:main"));
+    }
+
+    #[test]
+    fn the_window_size_is_a_blocks_cells_over_its_share() {
+        // A 241-column window: the main block has 158 of its columns.
+        assert_eq!(
+            window_cells(158, 63, [0.144, 0.0, 0.656, 0.98]),
+            Some((241, 64))
+        );
+        assert_eq!(window_cells(80, 24, [0.0, 0.0, 1.0, 1.0]), Some((80, 24)));
+        assert_eq!(window_cells(80, 24, [0.0, 0.0, 0.0, 1.0]), None);
+        assert_eq!(window_cells(0, 24, [0.0, 0.0, 1.0, 1.0]), None);
+    }
+
+    #[test]
+    fn a_new_split_gives_the_block_its_cells_on_its_side() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        // 34 columns of 200 on the left: the new block is the before part.
+        assert!(close(new_ratio(Side::Left, 34, 200), 0.17));
+        // 42 of 200 on the right: the old content keeps the before part.
+        assert!(close(new_ratio(Side::Right, 42, 200), 0.79));
+        assert!(close(new_ratio(Side::Bottom, 1, 50), 0.98));
+        // Never 0 or 1, which Rex refuses.
+        assert!(close(new_ratio(Side::Left, 400, 200), RATIO_MAX));
+        assert!(close(new_ratio(Side::Top, 0, 200), RATIO_MIN));
+        assert!(close(new_ratio(Side::Left, 34, 0), 0.5));
+    }
+
+    #[test]
+    fn spanning_an_edge_means_along_the_whole_of_it() {
+        let w = dev_window();
+        let rects: Vec<_> = leaves(tiled_layout(&w).expect("tiled"));
+        let at = |b: &str| rects.iter().find(|(id, _)| id == b).expect(b).1;
+        // Over the status bar: the nav and the sidebar stop above the bottom edge.
+        assert!(!spans_rect(at("block:nav"), Side::Left));
+        assert!(!spans_rect(at("block:ctx"), Side::Right));
+        assert!(spans_rect(at("block:status"), Side::Bottom));
+        assert!(!spans_rect(at("block:status"), Side::Left));
+        assert!(spans_rect([0.0, 0.0, 0.2, 1.0], Side::Left));
+        assert!(spans_rect([0.8, 0.0, 0.2, 1.0], Side::Right));
+        assert!(!spans_rect([0.8, 0.0, 0.2, 1.0], Side::Left));
+    }
+
+    #[test]
+    fn a_block_is_sized_through_the_nearest_split_on_its_side() {
+        let w = dev_window();
+        let layout = tiled_layout(&w).expect("tiled");
+        let nav = border_of(layout, "block:nav", Side::Left).expect("nav border");
+        assert_eq!(
+            (nav.before_block.as_str(), nav.after_block.as_str()),
+            ("block:nav", "block:main")
+        );
+        assert!((nav.extent - 0.8).abs() < 1e-9);
+        // 34 of 200 columns, in a split 160 columns wide.
+        assert!((nav.ratio(Side::Left, 34, 200) - 34.0 / 160.0).abs() < 1e-9);
+        let ctx = border_of(layout, "block:ctx", Side::Right).expect("ctx border");
+        assert_eq!(
+            (ctx.before_block.as_str(), ctx.after_block.as_str()),
+            ("block:nav", "block:ctx")
+        );
+        assert!((ctx.ratio(Side::Right, 42, 200) - 0.79).abs() < 1e-9);
+        let bar = border_of(layout, "block:status", Side::Bottom).expect("bar border");
+        assert_eq!(bar.after_block, "block:status");
+        // On the wrong side, or not there at all, it has no border to size by.
+        assert_eq!(border_of(layout, "block:nav", Side::Right), None);
+        assert_eq!(border_of(layout, "block:gone", Side::Left), None);
+    }
+
+    #[test]
+    fn a_block_runs_tde_itself_with_this_path_and_server() {
+        let argv = vec!["/path/to/tde".to_owned(), "nav".to_owned()];
+        let vars = |k: &str| match k {
+            "PATH" => Some("/usr/bin:/bin".to_owned()),
+            "REX_SERVER" => Some("unix:///path/to/rex.sock".to_owned()),
+            "REX_BIN_DIR" => Some("/path/to/Rex/bin".to_owned()),
+            _ => None,
+        };
+        let o = block_options(&argv, Some(Path::new("/path/to/project")), vars);
+        assert_eq!(
+            o,
+            json!({
+                "shell": "none", "login": false, "command": ["/path/to/tde", "nav"],
+                "cwd": "/path/to/project",
+                "env": { "PATH": "/usr/bin:/bin", "REX_SERVER": "unix:///path/to/rex.sock" },
+                "path_prepend": ["/path/to/Rex/bin"],
+            })
+        );
+        // Nothing to pass on: no env at all, rather than an empty one.
+        let bare = block_options(&argv, None, |_| None);
+        assert_eq!(
+            bare,
+            json!({ "shell": "none", "login": false, "command": ["/path/to/tde", "nav"] })
+        );
+    }
+
+    #[test]
+    fn the_surface_is_the_word_after_the_config() {
+        let argv = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            surface_word(&argv(&[
+                "/path/to/tde",
+                "--config",
+                "/path/to/c.yaml",
+                "nav",
+                "--lens",
+                "x"
+            ])),
+            "nav"
+        );
+        assert_eq!(
+            surface_word(&argv(&["/path/to/tde", "status", "--line"])),
+            "status"
+        );
+        assert_eq!(surface_word(&argv(&["/path/to/tde"])), "");
+    }
+}

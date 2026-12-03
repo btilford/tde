@@ -19,6 +19,7 @@ mod nav;
 mod new;
 mod peek;
 mod project;
+mod rex_panes;
 mod setup;
 mod shell;
 mod split;
@@ -119,7 +120,7 @@ enum Command {
     Status(status::StatusArgs),
     /// Open a named layout's panes around this window's: `dev` puts the nav on the
     /// left, the context sidebar on the right and the status bar along the bottom.
-    /// tmux only for now.
+    /// tmux and Rex.
     Layout(layout::LayoutArgs),
     /// Saved agent conversations (claude, pi, opencode, Hermes): list, show,
     /// resume in a new pane, and the metadata cache.

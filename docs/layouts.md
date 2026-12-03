@@ -57,8 +57,9 @@ The same marks keep a layout out of what tde lists. The nav, the portal and the
 dashboard never show a marked pane (a layout's, or a nav or command line tde opened
 on its own) as one of the session's panes, and never take a session's directory from
 one. A pane where you ran `tde nav` by hand carries no mark and is listed like any
-other. Rex and zellij have no pane option to carry a mark, so a layout's panes there
-are listed.
+other. Rex has no per-block option, so there the marks go in the block's label
+(`tde nav layout=dev/nav`, also the title Rex shows) and are read back from it. zellij
+has neither, so a layout's panes there are listed.
 
 Every pane of the layout is set back to its size after `apply` opens anything, so
 bringing back a closed pane does not squeeze the others. When the pane that comes
@@ -136,12 +137,23 @@ layout name uses letters, digits, `-` and `_`.
 | Multiplexer | `tde layout apply` |
 | --- | --- |
 | tmux | split panes (`split-window -f`), focus left where it was |
-| Rex | not yet: says so and exits non-zero |
+| Rex | blocks (`session.new_split` at the top of the window's tiled layer), focus left where it was |
 | zellij | not yet: says so and exits non-zero |
 
-The Rex and zellij adapters cannot open a pane at a size yet. Until they can, `apply`
-and `close` there print `tmux only for now, not rex` (or `zellij`) and fail. They do
-not fall back to something else. Outside any multiplexer they print `not inside tmux`.
+In Rex, tde finds its window from `$REX_BLOCK` (Rex sets no `$REX_SESSION` in its
+terminals; tde asks `rex block inspect` for the block's session). Each block runs tde
+itself (`shell: none`, no `login`), with this command's `PATH`, home and config.
+
+Rex sizes a split by ratio, not by cells. tde turns each pane's size into the ratio
+that gives it those columns or rows in the window as it is when you apply the layout.
+When the window is resized later, Rex keeps the ratios, so the nav and the sidebar
+grow and shrink with it. `tde layout apply dev` again sets them back to their sizes,
+also when no pane was missing. `tde nav --toggle` and `tde context --toggle` work there
+too, and each sets the other's toggled sidebar back to its size after it opens.
+
+The zellij adapter cannot open a pane at a size yet. Until it can, `apply` and `close`
+there print `tmux and Rex only for now, not zellij` and fail. They do not fall back to
+something else. Outside any multiplexer they print `not inside tmux or Rex`.
 
 ## Keys
 

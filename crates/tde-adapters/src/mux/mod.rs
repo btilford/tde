@@ -52,8 +52,46 @@ pub struct Env {
 
 impl Env {
     /// The variables of this process. Empty values count as unset.
+    ///
+    /// Rex sets `$REX_BLOCK` in its terminals, and `$REX_SESSION` not in every
+    /// version: inside a block that names no session, the session is the block's,
+    /// asked of `rex` once per process ([`Env::with_rex_session`]).
     pub fn from_process() -> Self {
-        Self::from_lookup(|k| std::env::var(k).ok())
+        static SESSION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let mut env = Self::from_lookup(|k| std::env::var(k).ok());
+        if env.needs_rex_session() {
+            env.rex_session = SESSION
+                .get_or_init(|| {
+                    env.clone()
+                        .with_rex_session(&crate::SystemRunner)
+                        .rex_session
+                })
+                .clone();
+        }
+        env
+    }
+
+    /// Whether the Rex session is known only through the block: `$REX_BLOCK` set,
+    /// `$REX_SESSION` not, and no tmux or zellij that would win over Rex ([`detect`]).
+    fn needs_rex_session(&self) -> bool {
+        self.rex_session.is_none()
+            && self.rex_block.is_some()
+            && self.tmux.is_none()
+            && self.zellij.is_none()
+            && self.zellij_session.is_none()
+    }
+
+    /// `self` with the Rex session filled in from the block, when only the block is
+    /// known: `rex block inspect` names the session a block is in. A block `rex`
+    /// cannot find (no server, no `rex` on `PATH`) leaves it unset.
+    #[must_use]
+    pub fn with_rex_session(mut self, runner: &impl Runner) -> Self {
+        if self.needs_rex_session()
+            && let Some(block) = &self.rex_block
+        {
+            self.rex_session = rex::session_of_block(runner, block);
+        }
+        self
     }
 
     /// The variables as `lookup` reports them. Empty values count as unset.
@@ -82,7 +120,8 @@ impl Env {
 ///   the inner one. A tmux that does not answer (it exited after starting zellij)
 ///   also means zellij.
 /// - zellij's variables without `$TMUX` mean zellij, also zellij inside Rex.
-/// - `$REX_SESSION` means Rex.
+/// - `$REX_SESSION` or `$REX_BLOCK` means Rex: Rex sets the block in its terminals,
+///   and the session not in every version.
 /// - Otherwise `default`, the config's `default_mux`, which may be none.
 pub fn detect(env: &Env, default: Option<MuxKind>, runner: &impl Runner) -> Option<MuxKind> {
     let zellij = env.zellij.is_some() || env.zellij_session.is_some();
@@ -94,7 +133,7 @@ pub fn detect(env: &Env, default: Option<MuxKind>, runner: &impl Runner) -> Opti
         }
     } else if zellij {
         Some(MuxKind::Zellij)
-    } else if env.rex_session.is_some() {
+    } else if env.rex_session.is_some() || env.rex_block.is_some() {
         Some(MuxKind::Rex)
     } else {
         default
@@ -577,6 +616,31 @@ mod tests {
     fn rex_session_without_tmux_is_rex() {
         let e = env(&[("REX_SESSION", "s1"), ("REX_BLOCK", "b1")]);
         assert_eq!(detect(&e, Some(MuxKind::Tmux), &none()), Some(MuxKind::Rex));
+    }
+
+    #[test]
+    fn a_rex_block_without_a_session_is_rex_and_rex_names_its_session() {
+        let e = env(&[("REX_BLOCK", "block:b1")]);
+        assert_eq!(detect(&e, Some(MuxKind::Tmux), &none()), Some(MuxKind::Rex));
+        let inspect = FixtureRunner::new().with(
+            "rex --autostart=false block inspect block:b1 --json",
+            CommandOutput::ok(r#"{"session_id": "session:s1", "block": {"block_id": "block:b1"}}"#),
+        );
+        let filled = e.clone().with_rex_session(&inspect);
+        assert_eq!(filled.rex_session.as_deref(), Some("session:s1"));
+        // No rex to ask: the block is still Rex, with no session.
+        assert_eq!(e.clone().with_rex_session(&none()).rex_session, None);
+        // A session Rex set is kept, and tmux around the block is never asked about.
+        let set = env(&[("REX_BLOCK", "block:b1"), ("REX_SESSION", "session:s2")]);
+        assert_eq!(
+            set.with_rex_session(&inspect).rex_session.as_deref(),
+            Some("session:s2")
+        );
+        let in_tmux = env(&[
+            ("REX_BLOCK", "block:b1"),
+            ("TMUX", "/tmp/tmux-1/default,1,0"),
+        ]);
+        assert_eq!(in_tmux.with_rex_session(&inspect).rex_session, None);
     }
 
     #[test]

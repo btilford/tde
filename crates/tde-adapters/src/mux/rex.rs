@@ -32,6 +32,31 @@ type Process = (Option<String>, Option<String>);
 /// How many `rex block call` processes run at once.
 const PARALLEL: usize = 8;
 
+/// The session `block` is in, from `rex block inspect`: how tde finds its session in
+/// a terminal where Rex set `$REX_BLOCK` and no `$REX_SESSION`. Never starts a
+/// server; `None` when rex cannot say.
+pub fn session_of_block(runner: &impl Runner, block: &str) -> Option<String> {
+    let out = runner
+        .stdout(
+            "rex",
+            &["--autostart=false", "block", "inspect", block, "--json"],
+        )
+        .ok()?;
+    let v: Value = serde_json::from_str(&out).ok()?;
+    json_str(&v, &["session_id"]).filter(|s| s.starts_with("session:"))
+}
+
+/// Whether a block's program, as Rex's `process` names it, is tde: `tde`, or
+/// whatever this binary's file is called.
+fn runs_tde(command: &str) -> bool {
+    static OWN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let own = OWN.get_or_init(|| {
+        let exe = std::env::current_exe().ok()?;
+        Some(exe.file_name()?.to_string_lossy().into_owned())
+    });
+    command == "tde" || own.as_deref() == Some(command)
+}
+
 /// Rex on one host: this machine's server, or another one by its `rex hosts` label
 /// or address ([`Rex::on_server`]).
 #[derive(Debug)]
@@ -151,7 +176,8 @@ impl<R: Runner> Rex<R> {
                         Detail::Pane {
                             cwd: None,
                             command: None,
-                            chrome: None,
+                            // A block tde opened carries its marks in its label.
+                            chrome: tde_core::marks::rex_chrome(&name),
                             title: None,
                             idle: false,
                         },
@@ -180,10 +206,17 @@ impl<R: Runner> Rex<R> {
             });
             for (i, (cwd, command)) in found {
                 if let Some(item) = items.get_mut(i) {
+                    // A label outlives the tde that set it: a block whose program
+                    // is now something else is the user's again.
+                    let chrome = match &item.detail {
+                        Detail::Pane { chrome, .. } => chrome.clone(),
+                        _ => None,
+                    }
+                    .filter(|_| command.as_deref().is_none_or(runs_tde));
                     item.detail = Detail::Pane {
                         cwd,
                         command,
-                        chrome: None,
+                        chrome,
                         title: None,
                         idle: false,
                     };
