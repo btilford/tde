@@ -262,14 +262,18 @@ impl<R: Runner> Rex<R> {
     /// connected`), and Rex has no terminal client to attach instead, so the error
     /// says to open the app and gives the command to run then.
     fn select(&self, session: &str) -> Result<(), AdapterError> {
-        let arg = format!("session={session}");
         let client = self.app_client();
-        let mut args: Vec<&str> = Vec::with_capacity(5);
-        if let Some(c) = &client {
-            args.extend(["-C", c.as_str()]);
+        // The app's `session.select` takes `session_id`; apps before 1.0 took
+        // `session`, and say they know no `session_id`.
+        let mut arg = format!("session_id={session}");
+        let mut got = self.select_with(client.as_deref(), &arg);
+        if let Err(AdapterError::Failed { stderr, .. }) = &got
+            && stderr.contains("no argument named \"session_id\"")
+        {
+            arg = format!("session={session}");
+            got = self.select_with(client.as_deref(), &arg);
         }
-        args.extend(["do", "session.select", &arg]);
-        match self.rex(&args) {
+        match got {
             Err(AdapterError::Failed { stderr, .. }) if stderr.contains("no app client") => {
                 let mut argv = vec!["rex".to_owned()];
                 if let Some(s) = &self.server {
@@ -284,6 +288,16 @@ impl<R: Runner> Rex<R> {
             }
             other => other.map(drop),
         }
+    }
+
+    /// `rex [-C client] do session.select <arg>`.
+    fn select_with(&self, client: Option<&str>, arg: &str) -> Result<String, AdapterError> {
+        let mut args: Vec<&str> = Vec::with_capacity(5);
+        if let Some(c) = client {
+            args.extend(["-C", c]);
+        }
+        args.extend(["do", "session.select", arg]);
+        self.rex(&args)
     }
 }
 
@@ -840,7 +854,7 @@ mod tests {
             ..Env::default()
         };
         let r = listing("-S host-b ").with(
-            &format!("rex -S host-b do session.select session={S1}"),
+            &format!("rex -S host-b do session.select session_id={S1}"),
             CommandOutput::ok(""),
         );
         let remote = Rex::new(r, HostId::new("host-b"), Profile::Personal, env).on_server("host-b");
@@ -859,7 +873,7 @@ mod tests {
     fn switching_to_a_block_selects_its_session_then_focuses_it() {
         let r = FixtureRunner::new()
             .with(
-                &format!("rex do session.select session={S1}"),
+                &format!("rex do session.select session_id={S1}"),
                 CommandOutput::ok(""),
             )
             .with("rex block focus block:01a2-0121", CommandOutput::ok(""))
@@ -895,7 +909,7 @@ mod tests {
                 CommandOutput::ok(r#"{"columns":34,"rows":49,"owner":"client:01a2-app2"}"#),
             )
             .with(
-                &format!("rex -C client:01a2-app2 do session.select session={S1}"),
+                &format!("rex -C client:01a2-app2 do session.select session_id={S1}"),
                 CommandOutput::ok(""),
             );
         let id = ItemId::new(format!("session:host-a:rex/{S1}"));
@@ -909,7 +923,7 @@ mod tests {
             ..in_block.clone()
         };
         let r = FixtureRunner::new().with(
-            &format!("rex -C studio do session.select session={S1}"),
+            &format!("rex -C studio do session.select session_id={S1}"),
             CommandOutput::ok(""),
         );
         assert_eq!(rex(r, named).switch(&id).expect("named"), Switched::Done);
@@ -920,11 +934,32 @@ mod tests {
                 CommandOutput::ok(r#"{"columns":80,"rows":24,"owner":null}"#),
             )
             .with(
-                &format!("rex do session.select session={S1}"),
+                &format!("rex do session.select session_id={S1}"),
                 CommandOutput::ok(""),
             );
         assert_eq!(
             rex(r, in_block).switch(&id).expect("unowned"),
+            Switched::Done
+        );
+    }
+
+    #[test]
+    fn an_app_from_before_session_id_is_selected_with_session() {
+        let r = FixtureRunner::new()
+            .with(
+                &format!("rex do session.select session_id={S1}"),
+                CommandOutput::failed(
+                    2,
+                    "Error: no argument named \"session_id\"; the action takes session",
+                ),
+            )
+            .with(
+                &format!("rex do session.select session={S1}"),
+                CommandOutput::ok(""),
+            );
+        let id = ItemId::new(format!("session:host-a:rex/{S1}"));
+        assert_eq!(
+            rex(r, Env::default()).switch(&id).expect("old app"),
             Switched::Done
         );
     }
@@ -939,9 +974,9 @@ mod tests {
             )
         };
         let r = FixtureRunner::new()
-            .with(&format!("rex do session.select session={S1}"), none())
+            .with(&format!("rex do session.select session_id={S1}"), none())
             .with(
-                &format!("rex -S my-host do session.select session={S1}"),
+                &format!("rex -S my-host do session.select session_id={S1}"),
                 none(),
             );
         let id = ItemId::new(format!("session:host-a:rex/{S1}"));
@@ -951,7 +986,7 @@ mod tests {
         let AdapterError::NoClient { command, .. } = &err else {
             panic!("{err}");
         };
-        assert_eq!(command, &format!("rex do session.select session={S1}"));
+        assert_eq!(command, &format!("rex do session.select session_id={S1}"));
         assert!(err.to_string().contains("no Rex app"), "{err}");
         let err = rex(r, Env::default())
             .on_server("my-host")
@@ -959,7 +994,7 @@ mod tests {
             .expect_err("no app");
         assert!(
             err.to_string()
-                .ends_with(&format!("rex -S my-host do session.select session={S1}")),
+                .ends_with(&format!("rex -S my-host do session.select session_id={S1}")),
             "{err}"
         );
     }
