@@ -38,6 +38,8 @@ pub struct Env {
     pub rex_session: Option<String>,
     /// `$REX_BLOCK`: the Rex block id.
     pub rex_block: Option<String>,
+    /// `$REX_CLIENT`: the Rex client to act on, when the user named one.
+    pub rex_client: Option<String>,
     /// `$ZELLIJ`: set inside zellij.
     pub zellij: Option<String>,
     /// `$ZELLIJ_SESSION_NAME`: the zellij session.
@@ -102,6 +104,7 @@ impl Env {
             tmux_pane: get("TMUX_PANE"),
             rex_session: get("REX_SESSION"),
             rex_block: get("REX_BLOCK"),
+            rex_client: get("REX_CLIENT"),
             zellij: get("ZELLIJ"),
             zellij_session: get("ZELLIJ_SESSION_NAME"),
             zellij_pane: get("ZELLIJ_PANE_ID"),

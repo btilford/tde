@@ -240,13 +240,36 @@ impl<R: Runner> Rex<R> {
         })
     }
 
+    /// The app client a client action goes to: `$REX_CLIENT` when the user named
+    /// one, else the client that owns the block tde runs in (the app showing it).
+    /// With two apps connected (an old one left running after an update) Rex will
+    /// not guess, and `session.select` without a client fails. `None` on a remote
+    /// server, outside a block, or when Rex cannot say: then Rex picks, as before.
+    fn app_client(&self) -> Option<String> {
+        if self.server.is_some() {
+            return None;
+        }
+        if let Some(c) = &self.env.rex_client {
+            return Some(c.clone());
+        }
+        let block = self.env.rex_block.as_deref()?;
+        let size = self.json(&["block", "call", "-b", block, "size"]).ok()?;
+        json_str(&size, &["owner"]).filter(|o| o.starts_with("client:"))
+    }
+
     /// Select `session` in the Rex app. `session.select` is an app client's action:
     /// with no app connected to the server Rex refuses it (`no app client is
     /// connected`), and Rex has no terminal client to attach instead, so the error
     /// says to open the app and gives the command to run then.
     fn select(&self, session: &str) -> Result<(), AdapterError> {
         let arg = format!("session={session}");
-        match self.rex(&["do", "session.select", &arg]) {
+        let client = self.app_client();
+        let mut args: Vec<&str> = Vec::with_capacity(5);
+        if let Some(c) = &client {
+            args.extend(["-C", c.as_str()]);
+        }
+        args.extend(["do", "session.select", &arg]);
+        match self.rex(&args) {
             Err(AdapterError::Failed { stderr, .. }) if stderr.contains("no app client") => {
                 let mut argv = vec!["rex".to_owned()];
                 if let Some(s) = &self.server {
@@ -854,6 +877,54 @@ mod tests {
                 "window:host-a:rex/{S1}/window:01a2-0012"
             )))
             .expect("window"),
+            Switched::Done
+        );
+    }
+
+    #[test]
+    fn switching_selects_in_the_app_that_shows_this_block() {
+        let in_block = Env {
+            rex_session: Some(S1.to_owned()),
+            rex_block: Some("block:01a2-0121".to_owned()),
+            ..Env::default()
+        };
+        // Two apps connected: the one that owns tde's own block is the user's.
+        let r = FixtureRunner::new()
+            .with(
+                "rex block call -b block:01a2-0121 size",
+                CommandOutput::ok(r#"{"columns":34,"rows":49,"owner":"client:01a2-app2"}"#),
+            )
+            .with(
+                &format!("rex -C client:01a2-app2 do session.select session={S1}"),
+                CommandOutput::ok(""),
+            );
+        let id = ItemId::new(format!("session:host-a:rex/{S1}"));
+        assert_eq!(
+            rex(r, in_block.clone()).switch(&id).expect("owner"),
+            Switched::Done
+        );
+        // A client the user named wins, and the block is not asked.
+        let named = Env {
+            rex_client: Some("studio".to_owned()),
+            ..in_block.clone()
+        };
+        let r = FixtureRunner::new().with(
+            &format!("rex -C studio do session.select session={S1}"),
+            CommandOutput::ok(""),
+        );
+        assert_eq!(rex(r, named).switch(&id).expect("named"), Switched::Done);
+        // A block no client owns: Rex picks, as without a block.
+        let r = FixtureRunner::new()
+            .with(
+                "rex block call -b block:01a2-0121 size",
+                CommandOutput::ok(r#"{"columns":80,"rows":24,"owner":null}"#),
+            )
+            .with(
+                &format!("rex do session.select session={S1}"),
+                CommandOutput::ok(""),
+            );
+        assert_eq!(
+            rex(r, in_block).switch(&id).expect("unowned"),
             Switched::Done
         );
     }
