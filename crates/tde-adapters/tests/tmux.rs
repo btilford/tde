@@ -531,6 +531,29 @@ fn a_saved_conversation_resumes_in_a_new_pane_in_its_directory() {
     );
     let mut items = server.adapter(Env::default()).snapshot().expect("snapshot");
     items.push(conversation);
+    // seed runs in the conversation's checkout, as the snapshot's linking puts a
+    // session under the checkout of its directory: the resume opens there.
+    let path = dir.display().to_string();
+    let checkout = ItemId::on_host(EntityKind::Worktree, &HostId::new("host-a"), &path);
+    for s in items
+        .iter_mut()
+        .filter(|i| i.kind() == EntityKind::Session && i.name == "seed")
+    {
+        s.parents.push(checkout.clone());
+    }
+    items.push(Item::new(
+        checkout,
+        "checkout",
+        HostId::new("host-a"),
+        Profile::Personal,
+        Detail::Worktree {
+            path,
+            branch: None,
+            ahead: 0,
+            behind: 0,
+            changed: 0,
+        },
+    ));
     let launched = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let seen = launched.clone();
     let mut bridge = MuxBridge::new(Box::new(server.adapter(Env::default())), &items, "/")
@@ -556,7 +579,7 @@ fn a_saved_conversation_resumes_in_a_new_pane_in_its_directory() {
         screen.contains(&format!("resumed in {}", dir.display())),
         "{screen}"
     );
-    // In the session tde runs in, as a second window.
+    // In the checkout's session, as a second window.
     let windows = server.tmux(&["list-windows", "-t", "=seed", "-F", "#{window_index}"]);
     assert_eq!(windows.lines().count(), 2, "{windows}");
     let _ = std::fs::remove_dir_all(&dir);
