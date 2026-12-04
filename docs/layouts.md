@@ -138,7 +138,7 @@ layout name uses letters, digits, `-` and `_`.
 | Multiplexer | `tde layout apply` |
 | --- | --- |
 | tmux | split panes (`split-window -f`), focus left where it was |
-| Rex | blocks (`session.new_split` at the top of the window's tiled layer), focus left where it was; no status bar |
+| Rex | blocks (`session.new_split` at the top of the window's tiled layer), focus left where it was; the status line in the nav instead of a bar |
 | zellij | not yet: says so and exits non-zero |
 
 In Rex, tde finds its window from `$REX_BLOCK` (Rex sets no `$REX_SESSION` in its
@@ -147,7 +147,8 @@ itself (`shell: none`, no `login`), with this command's `PATH`, home and config.
 
 The Rex app gives a block at least about 5 rows, so a 1-row status bar would be a band
 of empty rows: in Rex a layout leaves the status bar out, and `apply` closes one an
-earlier apply opened.
+earlier apply opened. It says so, and the nav shows the status line instead, just
+above its footer ([nav.md](nav.md#the-status-line)).
 
 Rex sizes a split by ratio, not by cells, and the app's padding and borders take a few
 columns from every block. Rex reports no window size either. tde works both out from the

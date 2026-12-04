@@ -16,7 +16,9 @@ tde status --line --follow     # stay, and redraw the line in place
 
 It prints and exits, or with `--follow` stays and redraws itself (below). It never
 sets the tmux or Rex status line (decision 45): place it with a
-[layout](layouts.md), or run it wherever one line of output is wanted. This is the
+[layout](layouts.md), or run it wherever one line of output is wanted. In Rex, whose
+blocks are too tall for a 1-row pane, the nav shows the line above its footer
+instead ([nav.md](nav.md#the-status-line)). This is the
 `status` command, not the `status:` section of the config, which sets how long a
 silent agent may go before it counts as stalled.
 

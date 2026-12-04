@@ -203,7 +203,7 @@ fn fake_bar(config: &Config, filter: ProfileFilter) -> Result<Bar> {
 ///
 /// With `follow` (`--follow`), the bar's own pane never counts as focused: focus on
 /// it keeps the pane focused before, which `follow` holds between reads.
-fn live_bar(
+pub(crate) fn live_bar(
     config: &Config,
     config_path: &Path,
     filter: ProfileFilter,

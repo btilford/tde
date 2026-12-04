@@ -83,6 +83,11 @@ pub trait NavSource: Send + Sync {
     }
     /// Now, in seconds since the Unix epoch.
     fn now(&self) -> i64;
+    /// The status line for the nav's footer ([`crate::status_bar::Bar`]), read now
+    /// for the pane focused in the nav's window. `Ok(None)`: none to show.
+    fn bar(&self) -> Result<Option<crate::status_bar::Bar>, String> {
+        Ok(None)
+    }
     /// The agent under the cursor, whose last lines show: the next snapshot reads
     /// its conversation too, whatever its state. Called from the UI thread; a
     /// source that reads no conversation ignores it.
@@ -1323,6 +1328,8 @@ pub struct Nav {
     cmd: crate::cmdline::LineEdit,
     /// The command line's history, shared with the portal and `tde cmd`.
     cmd_history: crate::cmdline::History,
+    /// The status line drawn above the footer (`nav.status_line`), once read.
+    bar: Option<crate::status_bar::Bar>,
 }
 
 impl Nav {
@@ -1364,7 +1371,18 @@ impl Nav {
             answered: HashMap::new(),
             cmd: crate::cmdline::LineEdit::new(),
             cmd_history: crate::cmdline::History::default(),
+            bar: None,
         }
+    }
+
+    /// The status line to draw above the footer, or none.
+    pub fn set_bar(&mut self, bar: Option<crate::status_bar::Bar>) {
+        self.bar = bar;
+    }
+
+    /// The status line drawn above the footer, if any.
+    pub const fn bar(&self) -> Option<&crate::status_bar::Bar> {
+        self.bar.as_ref()
     }
 
     /// Keep the command line's history in this file, shared with the portal and

@@ -82,6 +82,16 @@ pub struct Bar {
 }
 
 impl Bar {
+    /// Whether the bar has nothing but its need-you count to say.
+    pub fn only_counts(&self) -> bool {
+        self.work.is_none()
+            && self.code.is_none()
+            && self.stack.is_none()
+            && self.envs.is_empty()
+            && self.health.is_none()
+            && self.quota.is_none()
+    }
+
     /// The work item's segments: its title (none when blank), MR and pipeline (links
     /// in [`RefGroup::Code`] labelled `MR …`, `PR …` and `pipeline …`), a `stack …`
     /// link's `2/3` detail, and its environment links that are not down.

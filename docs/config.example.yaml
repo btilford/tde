@@ -179,6 +179,11 @@ nav:
   # cursor, so they act as one nav: `all` (the default) or `none`.
   # Values: all, none
   share: "all"
+  # The status line as the nav's last row, above its footer: `auto` (the
+  # default) in Rex, which has no room for the 1-row status bar; `always`; or
+  # `never`.
+  # Values: auto, always, never
+  status_line: "auto"
 
 # The portal preview: `preview.layout`, `preview.position`, `preview.show`, and
 # a `command` override for each row kind (`preview.project.command`).

@@ -109,6 +109,12 @@ pub fn run(config_path: &Path, args: &LayoutArgs) -> Result<ExitCode> {
                 {
                     eprintln!("tde layout apply: {w}");
                 }
+                // Said, never silent: the bar this multiplexer has no room for.
+                if layout.panes.iter().any(|p| p.surface == Surface::Status)
+                    && !panes.keeps(Surface::Status)
+                {
+                    eprintln!("tde layout apply: {}", status_note(config.nav.status_line));
+                }
             }
             Ok(code)
         }
@@ -135,6 +141,22 @@ pub fn run(config_path: &Path, args: &LayoutArgs) -> Result<ExitCode> {
 
 /// [`apply`] `layout` to `window` for the command `what`, and report it: what went
 /// wrong after the splits on stderr, and a window too small as a failure.
+/// What `apply` says where the multiplexer has no room for the status bar's pane
+/// (Rex, whose blocks are at least about 5 rows): where the status line is instead.
+fn status_note(line: tde_core::nav_share::StatusLine) -> &'static str {
+    use tde_core::nav_share::StatusLine;
+    match line {
+        StatusLine::Auto | StatusLine::Always => {
+            "no status bar pane here (a block is too tall for one row): \
+             the nav shows the status line above its footer"
+        }
+        StatusLine::Never => {
+            "no status bar pane here (a block is too tall for one row), and \
+             nav.status_line is never: no status line is shown"
+        }
+    }
+}
+
 pub(crate) fn apply_here(
     what: &str,
     tmux: &impl Panes,

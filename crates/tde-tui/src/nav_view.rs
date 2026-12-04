@@ -488,6 +488,23 @@ fn spans(l: &NavLine, look: &Look, w: usize) -> Vec<Span<'static>> {
     }
 }
 
+/// A status bar span ([`crate::status_bar::fit`]) in the nav's look: the tones the
+/// status bar prints with, from the same theme tokens.
+fn bar_span(s: crate::status_bar::Span, look: &Look) -> Span<'static> {
+    use crate::status_bar::Tone as BarTone;
+    use tde_core::State;
+    let style = match s.tone {
+        BarTone::Plain => Style::new(),
+        BarTone::Muted => look.muted(),
+        BarTone::Accent => look.accent(),
+        BarTone::Good => look.state(State::Done),
+        BarTone::Warn => look.state(State::Stalled),
+        BarTone::Bad => look.state(State::Error),
+        BarTone::Chip => look.state(State::Blocked).add_modifier(Modifier::REVERSED),
+    };
+    Span::styled(s.text, style)
+}
+
 /// Draw the nav into `buf` and record what each click hits. Returns where the
 /// terminal cursor goes: the end of a line being typed.
 pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> Option<(u16, u16)> {
@@ -569,19 +586,52 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
     let mode_y = top + inner - 1;
     put(mode_y, &mode_line_with(nav, look.icons, bw), false, buf);
     let mut free = inner - 1;
+    // The status line (`nav.status_line`) just above the footer, while the body
+    // keeps a row or two. The footer already counts what needs you, so the line
+    // shows only when it has more to say, and without its own count.
+    let mut above = mode_y;
+    if let Some(bar) = nav.bar().filter(|b| !b.only_counts())
+        && free > 2
+    {
+        above = mode_y - 1;
+        let mut out: Vec<Span<'static>> = Vec::new();
+        if framed {
+            out.push(Span::raw("│"));
+        }
+        // `fit` keeps a column of margin at each end: in the frame they are the
+        // spaces beside its sides.
+        let mut spans = crate::status_bar::fit(bar, bw + 2, look.icons);
+        // `? N need you` is the last segment: blanked, so the rest keep their place.
+        if let Some(count) = spans
+            .iter_mut()
+            .rev()
+            .find(|s| s.text.trim_start().starts_with('?'))
+        {
+            count.text = " ".repeat(count.text.width());
+            count.tone = crate::status_bar::Tone::Plain;
+        }
+        let used: usize = spans.iter().map(|s| s.text.width()).sum();
+        out.extend(spans.into_iter().map(|s| bar_span(s, look)));
+        out.push(Span::raw(" ".repeat((bw + 2).saturating_sub(used))));
+        if framed {
+            out.push(Span::raw("│"));
+        }
+        buf.set_line(area.x, row(above), &Line::from(out), area.width);
+        free -= 1;
+    }
     let mut cursor_at = None;
     let input = input_line(nav, bw);
     let status = nav.status().map(str::to_owned);
     if free > 0 {
         if let Some((l, at)) = &input {
-            put(mode_y - 1, l, false, buf);
-            cursor_at = Some((col(bx + at), row(mode_y - 1)));
+            put(above - 1, l, false, buf);
+            cursor_at = Some((col(bx + at), row(above - 1)));
             free -= 1;
         } else if let Some(q) = nav.confirm() {
             // The question, cut before its `y/n` is: a long name loses its end.
             let alarm = Tone::State(tde_core::State::Error);
             put(
-                mode_y - 1,
+                above - 1,
                 &line(vec![seg(q.to_owned(), alarm)], vec![seg("y/n", alarm)]),
                 false,
                 buf,
@@ -589,7 +639,7 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
             free -= 1;
         } else if let Some(s) = status {
             put(
-                mode_y - 1,
+                above - 1,
                 &line(vec![seg(s, Tone::Muted)], Vec::new()),
                 false,
                 buf,
