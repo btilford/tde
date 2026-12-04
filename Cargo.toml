@@ -45,7 +45,7 @@ rustix = { version = "=1.1.6", features = ["event"] }
 resvg = { version = "=0.50.0", default-features = false }
 unicode-normalization = "=0.1.26"
 unicode-width = "=0.2.3"
-nix = { version = "=0.31.4", default-features = false, features = ["fs", "signal"] }
+nix = { version = "=0.31.4", default-features = false, features = ["fs", "hostname", "signal"] }
 regex = "=1.13.2"
 schemars = "=1.2.3"
 serde = { version = "=1.0.229", features = ["derive"] }

@@ -4806,17 +4806,28 @@ fn import_sesh_without_a_file_says_so() {
     assert!(stderr(&o).contains("no such file"), "{}", stderr(&o));
 }
 
+/// `text` as one shell word, in single quotes: a path with a space (the Rex app's
+/// is `.../Rex Server.rex/...`) or a quote stays whole.
+#[cfg(unix)]
+fn sh_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
 /// `tde portal --multi` in a private tmux window, state under `dir`, with the
 /// projects config at `cfg`.
 #[cfg(unix)]
 fn projects_portal_cmd(dir: &std::path::Path, cfg: &std::path::Path, path: &str) -> String {
-    let home = dir.display();
+    let under = |sub: &str| sh_quote(&dir.join(sub).display().to_string());
     format!(
-        "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
-         XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={} PATH={path} \
+        "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={} \
+         XDG_CONFIG_HOME={} TDE_STATE_DIR={} TDE_CONFIG={} PATH={} \
          {} portal --multi; echo CLOSED; sleep 30",
-        cfg.display(),
-        env!("CARGO_BIN_EXE_tde")
+        sh_quote(&dir.display().to_string()),
+        under("config"),
+        under("state"),
+        sh_quote(&cfg.display().to_string()),
+        sh_quote(path),
+        sh_quote(env!("CARGO_BIN_EXE_tde"))
     )
 }
 
@@ -6503,7 +6514,12 @@ fn nav_fake_reply_sends_nothing_until_enter() {
 fn nav_reply_types_into_the_agents_pane_on_a_private_tmux() {
     let dir = scratch("nav-live-reply");
     let state = dir.join("state");
-    // A question, not a permission: a reply never goes into a numbered menu.
+    let Some(t) = PrivateTmux::start_sized("navlive", "cat", 120) else {
+        return;
+    };
+    // A question, not a permission: a reply never goes into a numbered menu. After
+    // the server is up: a status from before it started is an earlier pane's, and
+    // the clock is in whole seconds.
     let o = tde_piped(
         &["hook", "claude", "Notification"],
         r#"{"session_id":"s1","notification_type":"elicitation_dialog","message":"Which ADR number?"}"#,
@@ -6513,9 +6529,6 @@ fn nav_reply_types_into_the_agents_pane_on_a_private_tmux() {
         ],
     );
     assert!(o.status.success(), "{}", stderr(&o));
-    let Some(t) = PrivateTmux::start_sized("navlive", "cat", 120) else {
-        return;
-    };
     t.tmux(&[
         "split-window",
         "-h",
@@ -6787,15 +6800,17 @@ fn hook_for_pane0(dir: &std::path::Path, event: &str, payload: &str) {
 #[test]
 fn portal_a_choice_reaches_only_the_agents_pane_on_a_private_tmux() {
     let dir = scratch("portal-live-choice");
+    let prompt = "sh -c 'printf \"Run the build?\\n  1. Yes\\n  2. No\\n\"; exec cat'";
+    let Some(t) = PrivateTmux::start_sized("pchoice", prompt, 130) else {
+        return;
+    };
+    // After the server is up: a status from before it started is an earlier
+    // pane's, and the clock is in whole seconds.
     hook_for_pane0(
         &dir,
         "PermissionRequest",
         r#"{"session_id":"s1","tool_name":"Bash"}"#,
     );
-    let prompt = "sh -c 'printf \"Run the build?\\n  1. Yes\\n  2. No\\n\"; exec cat'";
-    let Some(t) = PrivateTmux::start_sized("pchoice", prompt, 130) else {
-        return;
-    };
     t.wait_for("%0", "2. No");
     t.tmux(&["split-window", "-v", "-t", "%0", "cat"]);
     t.tmux(&["new-window", &portal_live_cmd(&dir, "")]);
@@ -6834,14 +6849,16 @@ fn portal_a_choice_reaches_only_the_agents_pane_on_a_private_tmux() {
 #[test]
 fn portal_a_reply_reaches_only_the_agents_pane_on_a_private_tmux() {
     let dir = scratch("portal-live-reply");
+    let Some(t) = PrivateTmux::start_sized("preply", "cat", 130) else {
+        return;
+    };
+    // After the server is up: a status from before it started is an earlier
+    // pane's, and the clock is in whole seconds.
     hook_for_pane0(
         &dir,
         "Notification",
         r#"{"session_id":"s1","notification_type":"elicitation_dialog","message":"Which ADR number?"}"#,
     );
-    let Some(t) = PrivateTmux::start_sized("preply", "cat", 130) else {
-        return;
-    };
     t.tmux(&["split-window", "-v", "-t", "%0", "cat"]);
     t.tmux(&["new-window", &portal_live_cmd(&dir, "")]);
     t.wait_for("%2", "1 need you");
@@ -8540,16 +8557,17 @@ fn a_snapshot_marks_tde_panes_and_links_a_worktree_session_to_its_repo() {
         lint,
         "sleep 600",
     ]);
-    // A pane counts as tde's while it runs tde: `sleep` under that name stands in.
-    let fake_tde = b.path("bin/tde");
-    std::fs::create_dir_all(b.path("bin")).expect("bin");
-    let sleep = Command::new("sh")
-        .args(["-c", "command -v sleep"])
-        .output()
-        .expect("sh");
-    let sleep = String::from_utf8_lossy(&sleep.stdout).trim().to_owned();
-    std::os::unix::fs::symlink(&sleep, &fake_tde).expect("link sleep as tde");
-    let tde_cmd = format!("{} 600", fake_tde.display());
+    // A pane counts as tde's while it runs tde: tde itself, waiting in its date
+    // picker for a key, stands in. Not `sleep` under the name `tde`: macOS names a
+    // linked program after its target, kills a copy of a system binary, and names
+    // a script after its shell.
+    let cfg = b.path("tde.yaml");
+    std::fs::write(&cfg, "").expect("config");
+    let tde_cmd = format!(
+        "{} --config {} date",
+        sh_quote(env!("CARGO_BIN_EXE_tde")),
+        sh_quote(&cfg.display().to_string())
+    );
     let mut marked = Vec::new();
     for surface in ["nav", "context", "status", "respawned"] {
         let cmd = if surface == "respawned" {

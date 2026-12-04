@@ -105,6 +105,32 @@ pub trait Runner {
     fn stdout(&self, program: &str, args: &[&str]) -> Result<String, AdapterError> {
         must_succeed(program, self.run(program, args))
     }
+
+    /// The machine's host name, as `hostname` prints it. This default runs
+    /// `hostname`, so fixtures answer for it; the real runners ask the system
+    /// ([`system_hostname`]) and need no program on `PATH`.
+    fn hostname(&self) -> Result<String, AdapterError> {
+        self.stdout("hostname", &[])
+    }
+}
+
+/// The host name from the system: `gethostname(3)` on Unix, where macOS has no
+/// file to read it from and a `PATH` without `/bin` has no `hostname` either; the
+/// `hostname` program elsewhere.
+pub fn system_hostname() -> Result<String, AdapterError> {
+    #[cfg(unix)]
+    {
+        nix::unistd::gethostname()
+            .map(|name| name.to_string_lossy().into_owned())
+            .map_err(|e| AdapterError::Spawn {
+                program: "gethostname".to_owned(),
+                source: io::Error::from(e),
+            })
+    }
+    #[cfg(not(unix))]
+    {
+        must_succeed("hostname", SystemRunner.run("hostname", &[]))
+    }
 }
 
 /// The standard output of a run that started and exited 0; else the error.
@@ -201,6 +227,10 @@ impl Runner for SystemRunner {
 
     fn read(&self, path: &str) -> io::Result<String> {
         std::fs::read_to_string(path)
+    }
+
+    fn hostname(&self) -> Result<String, AdapterError> {
+        system_hostname()
     }
 
     fn real_path(&self, path: &str) -> io::Result<String> {
@@ -315,6 +345,10 @@ impl Runner for BoundedRunner {
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
         })
+    }
+
+    fn hostname(&self) -> Result<String, AdapterError> {
+        system_hostname()
     }
 
     fn read(&self, path: &str) -> io::Result<String> {
@@ -465,6 +499,14 @@ impl Runner for FixtureRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_system_names_the_host_with_no_program_on_path() {
+        let name = system_hostname().expect("gethostname");
+        assert!(!name.trim().is_empty());
+        assert_eq!(SystemRunner.hostname().expect("hostname"), name);
+    }
 
     fn tmp(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("tde-bounded-{}-{name}", std::process::id()));

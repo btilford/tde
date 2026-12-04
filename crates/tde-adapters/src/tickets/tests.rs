@@ -345,11 +345,13 @@ fn a_timeout_kills_what_the_source_started_too() {
     let dir = scratch();
     let pidfile = dir.join("pid");
     let mut s = source("s", "spawns.sh", &[pidfile.to_str().expect("utf8")]);
-    s.timeout = Span(Duration::from_millis(500));
+    // Long enough for `sh` to start and write its child's pid on a loaded machine
+    // (at 500 ms the timeout could kill it first, leaving nothing to check).
+    s.timeout = Span(Duration::from_secs(2));
     let start = Instant::now();
     let e = run(&s).expect_err("timed out");
     assert!(matches!(e, FetchError::Timeout { .. }), "{e}");
-    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(start.elapsed() < Duration::from_secs(8));
     let pid = read_pid(&pidfile);
     assert!(gone(pid), "grandchild {pid} survived the timeout");
     let _ = std::fs::remove_dir_all(dir);
