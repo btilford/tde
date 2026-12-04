@@ -48,8 +48,8 @@ From the left:
 | Segment | Example | From |
 | --- | --- | --- |
 | work item | `☰ Move v1 handlers to v2 routes` | the focused pane's work item, found the way the [context sidebar](context.md) finds it |
-| MR and pipeline | `MR !42 ✓ pipeline` | the work item's MR (or PR) and `pipeline …` links, else git-spice's change for the branch; the check is the pipeline's |
-| stack | `stack 2/3` | git-spice, for the focused worktree's branch |
+| MR and pipeline | `MR !42 ✓ pipeline` | the work item's MR (or PR) and `pipeline …` links, else the branch's change (git-spice's, else gh stack's); the check is the pipeline's, from the forge when no link gives it |
+| stack | `stack 2/3` | git-spice, else gh stack, for the focused worktree's branch |
 | environment links | `local :3000 · stage ↗` | the work item's environment links that are not down |
 | health | `✓ health` | no live source yet: shown by `--fake` only |
 | quota | `quota █████░░░ 62% ↻4h12m` | no live source yet: shown by `--fake` only; `↻4h12m` is when the quota resets |
@@ -65,7 +65,18 @@ names the change (`mr !36`, `!36`) is not repeated.
 
 The stack segment needs a repo that git-spice already tracks: tde only reads, and
 never runs git-spice in a repo without its state (that would initialize it). git and
-git-spice share one short time budget; past it the segment is left out.
+git-spice share one short time budget; past it the segment is left out. A branch
+git-spice does not track can be in a [gh stack](https://github.com/github/gh-stack)
+instead: where git's common dir holds a `gh-stack` file, `gh stack view --json` gives
+the branch's place and its PR. Without that file nothing is run.
+
+A change whose pipeline no link gives is asked of the forge: `glab mr view <n>` for
+an MR, `gh pr view <n>` for a PR (its checks taken together: one failure fails,
+one still running is running), in the checkout, with your own login. The check is
+`✓` when it passed and `✗` when it failed; a pipeline still running shows the word
+alone. What the forge (and `gh stack`) said is kept for 30 seconds per checkout, and
+an answer that failed is kept as long, so the bar never asks on every read. Without
+`glab` or `gh`, or logged out, the segment is the change's id alone.
 
 Text from a source never reaches the terminal raw: control characters (a newline,
 an escape sequence) and bidi embeddings, overrides and isolates print as spaces,

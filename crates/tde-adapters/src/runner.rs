@@ -101,6 +101,16 @@ pub trait Runner {
         must_succeed(program, self.run_env(program, args, env))
     }
 
+    /// [`Runner::run`] in the directory `dir`, for a program that reads the repo it
+    /// runs in (`gh stack`). A runner that cannot change directory says so.
+    fn run_in(&self, dir: &str, program: &str, args: &[&str]) -> io::Result<CommandOutput> {
+        let _ = (dir, program, args);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this runner cannot run in another directory",
+        ))
+    }
+
     /// Run and return standard output, failing on a spawn error or non-zero exit.
     fn stdout(&self, program: &str, args: &[&str]) -> Result<String, AdapterError> {
         must_succeed(program, self.run(program, args))
@@ -297,6 +307,38 @@ impl BoundedRunner {
 
 impl Runner for BoundedRunner {
     fn run(&self, program: &str, args: &[&str]) -> io::Result<CommandOutput> {
+        self.bounded(None, program, args)
+    }
+
+    fn run_in(&self, dir: &str, program: &str, args: &[&str]) -> io::Result<CommandOutput> {
+        self.bounded(Some(dir), program, args)
+    }
+
+    fn hostname(&self) -> Result<String, AdapterError> {
+        system_hostname()
+    }
+
+    fn read(&self, path: &str) -> io::Result<String> {
+        bounded_read(path)
+    }
+
+    fn list_dir(&self, path: &str) -> io::Result<Vec<DirEntry>> {
+        SystemRunner.list_dir(path)
+    }
+
+    fn real_path(&self, path: &str) -> io::Result<String> {
+        real_path(path)
+    }
+}
+
+impl BoundedRunner {
+    /// Run `program` within the time left, in `dir` when given.
+    fn bounded(
+        &self,
+        dir: Option<&str>,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<CommandOutput> {
         use std::process::Stdio;
         use std::time::Instant;
         let limit = self.limit();
@@ -306,14 +348,15 @@ impl Runner for BoundedRunner {
                 format!("{program}: no time left"),
             ));
         }
-        let mut child = crate::tickets::spawn_grouped(
-            Command::new(resolve(program))
-                .args(args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped()),
-        )
-        .map_err(|e| explain(program, e))?;
+        let mut cmd = Command::new(resolve(program));
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = dir {
+            cmd.current_dir(dir);
+        }
+        let mut child = crate::tickets::spawn_grouped(&mut cmd).map_err(|e| explain(program, e))?;
         let out = crate::tickets::drain(child.stdout.take());
         let err = crate::tickets::drain(child.stderr.take());
         let start = Instant::now();
@@ -346,44 +389,33 @@ impl Runner for BoundedRunner {
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
         })
     }
+}
 
-    fn hostname(&self) -> Result<String, AdapterError> {
-        system_hostname()
+/// [`BoundedRunner`]'s read: a regular file only, at most [`READ_CAP`] bytes.
+fn bounded_read(path: &str) -> io::Result<String> {
+    use std::io::Read as _;
+    let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+    // Checked before opening: opening a FIFO blocks until something writes to it.
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(not_regular());
     }
-
-    fn read(&self, path: &str) -> io::Result<String> {
-        use std::io::Read as _;
-        let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
-        // Checked before opening: opening a FIFO blocks until something writes to it.
-        if !std::fs::metadata(path)?.is_file() {
-            return Err(not_regular());
-        }
-        // Non-blocking, so a file swapped for a FIFO since the check still cannot
-        // block the open; a regular file reads as usual.
-        let mut open = std::fs::OpenOptions::new();
-        open.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            open.custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits());
-        }
-        let file = open.open(path)?;
-        // And after, on the open file, in case it was swapped in between.
-        if !file.metadata()?.is_file() {
-            return Err(not_regular());
-        }
-        let mut buf = Vec::new();
-        file.take(READ_CAP).read_to_end(&mut buf)?;
-        Ok(String::from_utf8_lossy(&buf).into_owned())
+    // Non-blocking, so a file swapped for a FIFO since the check still cannot
+    // block the open; a regular file reads as usual.
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        open.custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits());
     }
-
-    fn list_dir(&self, path: &str) -> io::Result<Vec<DirEntry>> {
-        SystemRunner.list_dir(path)
+    let file = open.open(path)?;
+    // And after, on the open file, in case it was swapped in between.
+    if !file.metadata()?.is_file() {
+        return Err(not_regular());
     }
-
-    fn real_path(&self, path: &str) -> io::Result<String> {
-        real_path(path)
-    }
+    let mut buf = Vec::new();
+    file.take(READ_CAP).read_to_end(&mut buf)?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 /// [`Runner::real_path`] on this machine. Only on Unix: Windows' canonical form
@@ -457,6 +489,11 @@ impl FixtureRunner {
 }
 
 impl Runner for FixtureRunner {
+    /// Answered from the fixture for `in <dir>: <program> <args>`.
+    fn run_in(&self, dir: &str, program: &str, args: &[&str]) -> io::Result<CommandOutput> {
+        self.run(&format!("in {dir}: {program}"), args)
+    }
+
     fn run(&self, program: &str, args: &[&str]) -> io::Result<CommandOutput> {
         let key = std::iter::once(program)
             .chain(args.iter().copied())

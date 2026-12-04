@@ -11,6 +11,7 @@
 //! - [`mux`]: Rex, tmux and zellij, the [`mux::Mux`] actions, and [`mux::MuxBridge`],
 //!   which carries out the portal's `MuxActions` with them.
 //! - [`git`]: worktree lists and worktree state, read through `git` subprocesses.
+//! - [`forge`]: a branch's MR or PR status from `glab`/`gh`, and its place in a gh stack.
 //! - [`conversations`]: saved claude, pi, opencode and Hermes conversations, their
 //!   metadata cache, and folding a running agent into its conversation.
 //! - [`logos`]: agent logos found in their local installs, and SVGs rasterized and cached.
@@ -21,6 +22,7 @@
 
 pub mod conversations;
 pub mod fake;
+pub mod forge;
 pub mod git;
 pub mod host;
 pub mod logos;
