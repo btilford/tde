@@ -178,7 +178,7 @@ fn render(user: Option<&Value>) -> String {
         defaults: defaults.as_object().unwrap_or(&empty),
         user: user.and_then(Value::as_object),
     };
-    w.section(&top, 0, false);
+    w.section(&top, 0, false, "");
     w.out
 }
 
@@ -233,7 +233,7 @@ impl<'a> Writer<'a> {
     }
 
     /// The keys of a struct, with their doc comments, one after another.
-    fn section(&mut self, node: &Node<'a, '_>, indent: usize, commented: bool) {
+    fn section(&mut self, node: &Node<'a, '_>, indent: usize, commented: bool, path: &str) {
         let Some(props) = node.def.get("properties").and_then(Value::as_object) else {
             return;
         };
@@ -261,7 +261,15 @@ impl<'a> Writer<'a> {
                 } else {
                     uv.or(dv).is_none()
                 };
+            let full = if path.is_empty() {
+                name.clone()
+            } else {
+                format!("{path}.{name}")
+            };
             self.doc(desc, &enum_values(def), indent, off && indent > 0);
+            if let Some((_, ex)) = EXAMPLES.iter().find(|(p, _)| *p == full) {
+                self.example(ex, indent, off && indent > 0);
+            }
             if is_struct {
                 self.line(indent, off, &format!("{}:", key(name)));
                 let child = Node {
@@ -269,7 +277,7 @@ impl<'a> Writer<'a> {
                     defaults: d,
                     user: u,
                 };
-                self.section(&child, indent + 2, off);
+                self.section(&child, indent + 2, off, &full);
             } else if let Some(v) = uv.or(dv) {
                 self.value(name, v, indent, off);
             } else {
@@ -297,6 +305,20 @@ impl<'a> Writer<'a> {
         if !values.is_empty() {
             self.out
                 .push_str(&format!("{pad}# Values: {}\n", values.join(", ")));
+        }
+    }
+
+    /// An `# Example:` block under a key's doc: the key with a value set, commented
+    /// as the doc is. Uncommented, it is a valid setting (a test loads each).
+    fn example(&mut self, yaml: &str, indent: usize, commented: bool) {
+        let pad = if commented {
+            format!("# {}", " ".repeat(indent))
+        } else {
+            " ".repeat(indent)
+        };
+        self.out.push_str(&format!("{pad}# Example:\n"));
+        for l in yaml.lines() {
+            self.out.push_str(&format!("{pad}#   {l}\n"));
         }
     }
 
@@ -331,6 +353,95 @@ impl<'a> Writer<'a> {
         }
     }
 }
+
+/// What a list or map setting looks like filled in, by its dotted path: its default
+/// is empty (`[]`, `{}`) or unset, so the file would not show its shape otherwise.
+/// Each is the key and a value, as YAML at column 0; `example_settings_load` loads
+/// each one, so they cannot drift from the types.
+const EXAMPLES: &[(&str, &str)] = &[
+    (
+        "bookmarks",
+        "bookmarks:
+  - name: notes
+    target: project:example.com/team/notes  # an item id: see `tde snapshot`
+    key: n                                  # optional",
+    ),
+    (
+        "groups",
+        "groups:
+  - name: work
+    path: [~/work]                 # checkouts and panes under these directories
+    pin: true                      # before every unpinned group
+  - name: oss
+    repo: [example.com/team/api]   # a remote, a project name or a project id
+    tag: [oss]
+    order: 2",
+    ),
+    (
+        "keys.normal",
+        "normal:
+  A: tde:actions   # an extra key
+  a: none          # and unbind a default",
+    ),
+    (
+        "keys.insert",
+        "insert:
+  C-j: tde:down",
+    ),
+    (
+        "layouts",
+        "layouts:
+  focus:
+    panes:
+      - {surface: nav, side: left, size: 30}
+      - {surface: status, side: bottom}",
+    ),
+    (
+        "lenses",
+        "lenses:
+  - name: my-hosts
+    key: '6'                       # the picker key; optional
+    group_by: [host, session]      # headers, then the kind of row
+    filter: {hosts: [my-host]}
+    layout: list
+  - name: my-groups
+    group_by: [group, session]     # your `groups:` as headers, sessions under them",
+    ),
+    (
+        "projects.entries",
+        "entries:
+  - name: notes
+    path: ~/notes
+    startup_command: nvim .        # typed into a new session's first pane",
+    ),
+    ("projects.ignore", "ignore: [scratch-*, \"*-old\"]"),
+    ("projects.roots", "roots: [~/src, ~/work]"),
+    (
+        "tickets.sources",
+        "sources:
+  - name: notes                    # unique: `tde ticket show --source notes`
+    command: ~/bin/md-ticket       # a name on PATH, or a path
+    args: [/path/to/notes]         # the id is appended as one more argument
+    layout:                        # how the context sidebar lays the ticket out
+      groups:
+        - {name: planning, label: Planning, position: 1}   # a card
+        - {name: review, kind: tab, label: Review, sections: [comments, acceptance]}
+      fields: {points: planning, reviewer: review}         # a field into a group",
+    ),
+    (
+        "tickets.id_patterns",
+        "id_patterns: ['(?P<id>[A-Z]+-\\d+)']",
+    ),
+    (
+        "views",
+        "views:
+  agents-list:
+    mode: agents                   # all, sessions, agents, projects, bookmarks, history
+    layout: single                 # combined, single, bookmarks
+    start: normal                  # search, normal
+    key: M-a                       # after the prefix, for `tde keys export`",
+    ),
+];
 
 /// The names a string enum allows, from its `oneOf` of `const`s.
 fn enum_values(def: &Value) -> Vec<String> {
@@ -478,6 +589,35 @@ mod tests {
     fn strings_are_quoted() {
         let text = Config::example();
         assert!(text.contains("\nprefix: \"C-b\"") || text.contains("  prefix: \"C-b\""));
+    }
+
+    #[test]
+    fn example_settings_load() {
+        for (path, yaml) in EXAMPLES {
+            // The example's key nested under its parents, as the file has it.
+            let parents: Vec<&str> = path.split('.').collect();
+            let mut text = String::new();
+            for (depth, p) in parents[..parents.len() - 1].iter().enumerate() {
+                text.push_str(&format!("{}{p}:\n", "  ".repeat(depth)));
+            }
+            let pad = "  ".repeat(parents.len() - 1);
+            for l in yaml.lines() {
+                text.push_str(&format!("{pad}{l}\n"));
+            }
+            let got = Config::parse(&text, self::path());
+            assert!(got.is_ok(), "{path}: {got:?}\n{text}");
+            assert_ne!(
+                got.expect("loads"),
+                Config::default(),
+                "{path} sets something:\n{text}"
+            );
+        }
+        // Each is in the file, under its key's doc.
+        let out = Config::example();
+        for (path, yaml) in EXAMPLES {
+            let first = yaml.lines().nth(1).unwrap_or(yaml);
+            assert!(out.contains(first.trim_end()), "{path} is in the example");
+        }
     }
 
     #[test]

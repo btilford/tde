@@ -42,6 +42,11 @@
 # made in the portal live in the per-machine state file, and
 # `tde bookmark export` prints them as YAML for this list. A letter set here
 # always wins over an auto letter.
+# Example:
+#   bookmarks:
+#     - name: notes
+#       target: project:example.com/team/notes  # an item id: see `tde snapshot`
+#       key: n                                  # optional
 bookmarks: []
 
 # The multiplexer to use outside tmux, Rex and zellij (decision 12), or `none`.
@@ -50,6 +55,15 @@ default_mux: "tmux"
 
 # Your own groups, shown by the `group` level of a lens: matched by `path`,
 # `repo` or `tag`, with an optional `pin` and `order`.
+# Example:
+#   groups:
+#     - name: work
+#       path: [~/work]                 # checkouts and panes under these directories
+#       pin: true                      # before every unpinned group
+#     - name: oss
+#       repo: [example.com/team/api]   # a remote, a project name or a project id
+#       tag: [oss]
+#       order: 2
 groups: []
 
 # The History view's defaults: `history.group`, `history.sort` and
@@ -93,6 +107,9 @@ keys:
 #   history:
   # Insert-mode (search) keys added over the preset, in the same form. Plain
   # characters are always typed into the query in insert mode.
+  # Example:
+  #   insert:
+  #     C-j: tde:down
   insert: {}
   # Keys after the prefix that start a jump to a bookmark: the prefix, one of
   # these, then a mark letter, for `tde keys export` (decision 33). Default `'`;
@@ -112,6 +129,10 @@ keys:
   # Normal-mode keys added over the preset: a key spec to an action name, for
   # example `x: tde:kill` or `"d d": tde:kill`. `none` unbinds the key. Run
   # `tde keys` for the action names.
+  # Example:
+  #   normal:
+  #     A: tde:actions   # an extra key
+  #     a: none          # and unbind a default
   normal: {}
   # The multiplexer prefix, which tde never binds (decision 20). Write it as tde
   # writes keys: `C-b`, `C-a`, `M-space`.
@@ -128,10 +149,25 @@ keys:
 # Your own layouts, added to the built-in `dev` (a built-in's name replaces it):
 # the panes `tde layout apply <name>` opens, each a `surface` (`nav`, `context`
 # or `status`) on a `side` of the window at a `size`.
+# Example:
+#   layouts:
+#     focus:
+#       panes:
+#         - {surface: nav, side: left, size: 30}
+#         - {surface: status, side: bottom}
 layouts: {}
 
 # Your own lenses, added to the six built-in ones (a built-in's name replaces
 # it). A lens is a `group_by` path, a `filter` and a `layout`.
+# Example:
+#   lenses:
+#     - name: my-hosts
+#       key: '6'                       # the picker key; optional
+#       group_by: [host, session]      # headers, then the kind of row
+#       filter: {hosts: [my-host]}
+#       layout: list
+#     - name: my-groups
+#       group_by: [group, session]     # your `groups:` as headers, sessions under them
 lenses: []
 
 # Mouse and touch: `true` (the default) or `false`.
@@ -203,12 +239,21 @@ projects:
   # sesh session with the same name and directory, and names a directory the
   # scan finds. A sesh session with another name on the same directory is a
   # project of its own. `tde import sesh` prints entries to paste here.
+  # Example:
+  #   entries:
+  #     - name: notes
+  #       path: ~/notes
+  #       startup_command: nvim .        # typed into a new session's first pane
   entries: []
   # Directory names the scan skips, besides hidden directories, `node_modules`
   # and `target`. A name matches whole, or with a `*` at the start or end
   # (`*-old`, `scratch-*`).
+  # Example:
+  #   ignore: [scratch-*, "*-old"]
   ignore: []
   # Directories to scan for repos (git and jj). `~` is the home directory.
+  # Example:
+  #   roots: [~/src, ~/work]
   roots: []
   # Read the sesh config in place. tde never writes it.
   sesh: true
@@ -294,8 +339,20 @@ status:
 # tickets:
 #   # Regexes with a named `id` group, tried in order on a branch the
 #   # `worktree.branch` template did not produce, for example `(?P<id>[A-Z]+-\d+)`.
+#   # Example:
+#   #   id_patterns: ['(?P<id>[A-Z]+-\d+)']
 #   id_patterns:
 #   # Commands that print a ticket as JSON, tried in order for an id.
+#   # Example:
+#   #   sources:
+#   #     - name: notes                    # unique: `tde ticket show --source notes`
+#   #       command: ~/bin/md-ticket       # a name on PATH, or a path
+#   #       args: [/path/to/notes]         # the id is appended as one more argument
+#   #       layout:                        # how the context sidebar lays the ticket out
+#   #         groups:
+#   #           - {name: planning, label: Planning, position: 1}   # a card
+#   #           - {name: review, kind: tab, label: Review, sections: [comments, acceptance]}
+#   #         fields: {points: planning, reviewer: review}         # a field into a group
 #   sources:
 
 # Display settings shared by every surface: `ui.week_start`.
@@ -307,6 +364,13 @@ ui:
 
 # Your own portal views, added to the built-in `all`, `bookmarks`, `history` and `search`
 # (a built-in's name replaces it). Open one with `tde portal --view <name>`.
+# Example:
+#   views:
+#     agents-list:
+#       mode: agents                   # all, sessions, agents, projects, bookmarks, history
+#       layout: single                 # combined, single, bookmarks
+#       start: normal                  # search, normal
+#       key: M-a                       # after the prefix, for `tde keys export`
 views: {}
 
 # Where worktrees go: the `worktree.path` template.
