@@ -148,9 +148,9 @@ impl JsonSchema for LiveWindow {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentConfig {
-    /// A PNG or SVG to draw as this agent's logo, instead of the one found in its
-    /// install (or where none is found). `~` is your home directory; a relative
-    /// path is relative to the config file. tde never ships a logo.
+    /// A PNG, SVG or macOS `.icns` to draw as this agent's logo, instead of the one
+    /// found in its install (or where none is found). `~` is your home directory; a
+    /// relative path is relative to the config file. tde never ships a logo.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logo: Option<String>,
 }

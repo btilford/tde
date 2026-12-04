@@ -58,7 +58,8 @@ dashboard never show a marked pane (a layout's, or a nav or command line tde ope
 on its own) as one of the session's panes, and never take a session's directory from
 one. A pane where you ran `tde nav` by hand carries no mark and is listed like any
 other. Rex has no per-block option, so there the marks go in the block's label
-(`tde nav layout=dev/nav`, also the title Rex shows) and are read back from it. zellij
+(`tde · nav (dev)` for the `dev` layout's nav, `tde · nav` for one `tde nav --toggle`
+opened: also the title Rex shows) and are read back from it. zellij
 has neither, so a layout's panes there are listed.
 
 Every pane of the layout is set back to its size after `apply` opens anything, so

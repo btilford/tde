@@ -6,20 +6,20 @@
 # with `# key:` are unset settings; remove the `# ` to set one. Drop-in files in
 # config.d/ are separate and are never written by tde.
 
-# Per-agent settings: `agents.<name>.logo` points at a PNG or SVG to draw as
-# that agent's logo.
+# Per-agent settings: `agents.<name>.logo` points at a PNG, SVG or `.icns` to
+# draw as that agent's logo.
 # agents:
 #   # Claude Code.
 #   claude:
-#     # A PNG or SVG to draw as this agent's logo, instead of the one found in its
-#     # install (or where none is found). `~` is your home directory; a relative
-#     # path is relative to the config file. tde never ships a logo.
+#     # A PNG, SVG or macOS `.icns` to draw as this agent's logo, instead of the one
+#     # found in its install (or where none is found). `~` is your home directory; a
+#     # relative path is relative to the config file. tde never ships a logo.
 #     logo:
 #   # Hermes.
 #   hermes:
-#     # A PNG or SVG to draw as this agent's logo, instead of the one found in its
-#     # install (or where none is found). `~` is your home directory; a relative
-#     # path is relative to the config file. tde never ships a logo.
+#     # A PNG, SVG or macOS `.icns` to draw as this agent's logo, instead of the one
+#     # found in its install (or where none is found). `~` is your home directory; a
+#     # relative path is relative to the config file. tde never ships a logo.
 #     logo:
 #   # How long a conversation stays in the default agent list after its last
 #   # activity: a number and ms, s, m or h (`1h`), or `0` for running agents only.
@@ -27,15 +27,15 @@
 #   live_window:
 #   # opencode.
 #   opencode:
-#     # A PNG or SVG to draw as this agent's logo, instead of the one found in its
-#     # install (or where none is found). `~` is your home directory; a relative
-#     # path is relative to the config file. tde never ships a logo.
+#     # A PNG, SVG or macOS `.icns` to draw as this agent's logo, instead of the one
+#     # found in its install (or where none is found). `~` is your home directory; a
+#     # relative path is relative to the config file. tde never ships a logo.
 #     logo:
 #   # pi.
 #   pi:
-#     # A PNG or SVG to draw as this agent's logo, instead of the one found in its
-#     # install (or where none is found). `~` is your home directory; a relative
-#     # path is relative to the config file. tde never ships a logo.
+#     # A PNG, SVG or macOS `.icns` to draw as this agent's logo, instead of the one
+#     # found in its install (or where none is found). `~` is your home directory; a
+#     # relative path is relative to the config file. tde never ships a logo.
 #     logo:
 
 # Bookmarks with fixed mark letters (decision 33). Read only to tde: bookmarks
