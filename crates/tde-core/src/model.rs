@@ -123,6 +123,26 @@ impl ItemId {
     pub fn on_host(kind: EntityKind, host: &HostId, key: &str) -> Self {
         Self(format!("{}:{host}:{key}", kind.name()))
     }
+
+    /// Whether this pane id names the pane `wanted`, as an agent's status gives it
+    /// (`pane:<host>:<mux>/<pane>`, from `$TMUX_PANE` or `$REX_BLOCK`): the same id,
+    /// or the Rex adapter's `pane:<host>:rex/<session>/<block>` for that block. A
+    /// status knows the block alone; the adapter keys panes by session too.
+    pub fn is_pane(&self, wanted: &Self) -> bool {
+        if self == wanted {
+            return true;
+        }
+        let Some((prefix, block)) = wanted.0.split_once(":rex/") else {
+            return false;
+        };
+        !block.contains('/')
+            && self
+                .0
+                .strip_prefix(prefix)
+                .and_then(|r| r.strip_prefix(":rex/"))
+                .and_then(|r| r.rsplit_once('/'))
+                .is_some_and(|(_, b)| b == block)
+    }
 }
 
 impl fmt::Display for ItemId {
@@ -867,6 +887,29 @@ pub fn dir_gone(cwd: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_status_pane_id_names_the_rex_adapters_pane_of_its_block() {
+        use super::{EntityKind, HostId, ItemId};
+        let h = HostId::new("host-a");
+        let id = |key: &str| ItemId::on_host(EntityKind::Pane, &h, key);
+        let wanted = id("rex/block:b1");
+        assert!(id("rex/session:s1/block:b1").is_pane(&wanted));
+        assert!(id("rex/block:b1").is_pane(&wanted));
+        assert!(!id("rex/session:s1/block:b2").is_pane(&wanted));
+        assert!(!id("rex/session:s1/xblock:b1").is_pane(&wanted));
+        assert!(
+            !ItemId::on_host(
+                EntityKind::Pane,
+                &HostId::new("host-b"),
+                "rex/session:s1/block:b1"
+            )
+            .is_pane(&wanted),
+            "another host's block"
+        );
+        assert!(id("tmux/%3").is_pane(&id("tmux/%3")));
+        assert!(!id("tmux/%3").is_pane(&id("tmux/%4")));
+    }
+
     use super::*;
 
     fn host(n: &str) -> HostId {

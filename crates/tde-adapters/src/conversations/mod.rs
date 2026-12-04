@@ -507,8 +507,8 @@ pub fn merge_live(items: &mut Vec<Item>, live: &[Live]) {
         // A pane that is in `items` is where it runs. With no pane known (a Hermes
         // session with no launch record) the agent still runs. A known pane that is
         // gone was killed without ending the session: not live.
-        match &l.pane {
-            Some(p) if ids.contains(p) => {
+        match l.pane.as_ref().map(|p| ids.iter().find(|id| id.is_pane(p))) {
+            Some(Some(p)) => {
                 *pane = Some(p.clone());
                 item.state = l.state;
             }
@@ -956,6 +956,26 @@ mod tests {
         };
         merge_live(&mut items, &[no_pane]);
         assert_eq!(items[0].state, Some(State::Working));
+
+        // Rex: the status names the block, the adapter's pane id has the session too.
+        // The conversation takes the adapter's pane.
+        let rex_pane = ItemId::on_host(EntityKind::Pane, &h, "rex/session:s1/block:b1");
+        let mut items = vec![
+            conv("a"),
+            Item {
+                id: rex_pane.clone(),
+                ..pane_item.clone()
+            },
+        ];
+        let in_rex = Live {
+            pane: Some(ItemId::on_host(EntityKind::Pane, &h, "rex/block:b1")),
+            ..live("a")
+        };
+        merge_live(&mut items, &[in_rex]);
+        assert_eq!(items[0].state, Some(State::Working));
+        assert!(
+            matches!(&items[0].detail, Detail::Conversation { pane: Some(p), .. } if *p == rex_pane)
+        );
     }
 
     #[test]
