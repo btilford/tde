@@ -29,6 +29,9 @@ pub struct Roots {
     pub node_modules: Vec<PathBuf>,
     /// pi's own package folder, when `PI_PACKAGE_DIR` names one.
     pub pi_package_dir: Option<PathBuf>,
+    /// macOS application folders: an agent's app bundle (`Claude.app`) holds its
+    /// icon as an `.icns`. Empty elsewhere.
+    pub app_dirs: Vec<PathBuf>,
 }
 
 impl Roots {
@@ -62,11 +65,19 @@ impl Roots {
                 node_modules.push(h.join(rel));
             }
         }
+        let app_dirs = if cfg!(target_os = "macos") {
+            let mut dirs = vec![PathBuf::from("/Applications")];
+            dirs.extend(home.as_ref().map(|h| h.join("Applications")));
+            dirs
+        } else {
+            Vec::new()
+        };
         Self {
             home,
             data_dirs,
             node_modules,
             pi_package_dir: env("PI_PACKAGE_DIR").map(PathBuf::from),
+            app_dirs,
         }
     }
 }
@@ -78,6 +89,8 @@ pub enum Format {
     Png,
     /// SVG, rasterized once and cached.
     Svg,
+    /// A macOS icon file: the PNG inside it nearest the slot's size is used.
+    Icns,
 }
 
 impl Format {
@@ -87,6 +100,7 @@ impl Format {
         match ext.as_str() {
             "png" => Some(Self::Png),
             "svg" => Some(Self::Svg),
+            "icns" => Some(Self::Icns),
             _ => None,
         }
     }
@@ -96,6 +110,19 @@ impl Format {
 /// is almost certainly the wrong file, and it would be base64-encoded through tmux
 /// on every start.
 pub const MAX_LOGO_BYTES: u64 = 1 << 20;
+
+/// The largest `.icns` tde reads: 8 MiB. One holds the icon at every size up to
+/// 1024 px (an app's is about 1 MiB); only one PNG from it, under
+/// [`MAX_LOGO_BYTES`], is drawn.
+pub const MAX_ICNS_BYTES: u64 = 8 << 20;
+
+/// The most tde reads of a file in `format`, and how the limit reads in an error.
+const fn limit(format: Format) -> (u64, &'static str) {
+    match format {
+        Format::Icns => (MAX_ICNS_BYTES, "8 MiB"),
+        Format::Png | Format::Svg => (MAX_LOGO_BYTES, "1 MiB"),
+    }
+}
 
 /// Where a logo came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,21 +160,23 @@ pub enum LogoError {
         /// The configured path, resolved.
         path: PathBuf,
     },
-    /// The configured file is neither PNG nor SVG.
-    #[error("agents.{agent}.logo: {}: not a .png or .svg", path.display())]
+    /// The configured file is not PNG, SVG or `.icns`.
+    #[error("agents.{agent}.logo: {}: not a .png, .svg or .icns", path.display())]
     Unsupported {
         /// The agent.
         agent: String,
         /// The configured path, resolved.
         path: PathBuf,
     },
-    /// The file is over [`MAX_LOGO_BYTES`].
-    #[error("{}: {len} bytes, over the 1 MiB limit for a logo", path.display())]
+    /// The file is over its format's limit ([`MAX_LOGO_BYTES`], [`MAX_ICNS_BYTES`]).
+    #[error("{}: {len} bytes, over the {limit} limit for a logo", path.display())]
     TooBig {
         /// The file.
         path: PathBuf,
         /// Its size.
         len: u64,
+        /// The limit it is over, as it reads (`1 MiB`).
+        limit: &'static str,
     },
     /// The image could not be read or rasterized.
     #[error("{}: {message}", path.display())]
@@ -180,7 +209,7 @@ pub fn find(
                 path,
             });
         }
-        check_size(&path)?;
+        check_size(&path, format)?;
         return Ok(Logo {
             agent: agent.to_owned(),
             path,
@@ -200,10 +229,11 @@ pub fn find(
         .ok_or_else(|| LogoError::NotFound(agent.to_owned()))
 }
 
-/// [`LogoError::TooBig`] for a file over [`MAX_LOGO_BYTES`].
+/// [`LogoError::TooBig`] for a file over `format`'s [`limit`].
 /// Also refuses anything that is not a regular file: opening a FIFO blocks, and a
 /// device such as `/dev/zero` never ends.
-fn check_size(path: &Path) -> Result<(), LogoError> {
+fn check_size(path: &Path, format: Format) -> Result<(), LogoError> {
+    let (max, limit) = limit(format);
     let m = fs::metadata(path).map_err(|e| LogoError::Bad {
         path: path.to_owned(),
         message: e.to_string(),
@@ -214,20 +244,23 @@ fn check_size(path: &Path) -> Result<(), LogoError> {
             message: "not a regular file".to_owned(),
         });
     }
-    if m.len() > MAX_LOGO_BYTES {
+    if m.len() > max {
         return Err(LogoError::TooBig {
             path: path.to_owned(),
             len: m.len(),
+            limit,
         });
     }
     Ok(())
 }
 
-/// Read a logo, at most [`MAX_LOGO_BYTES`]: checked first with [`check_size`], then
-/// read through `take`, so a file that grows (or lies about its size) still stops.
-fn read_bounded(path: &Path) -> Result<Vec<u8>, LogoError> {
+/// Read a logo, at most its format's [`limit`]: checked first with [`check_size`],
+/// then read through `take`, so a file that grows (or lies about its size) still
+/// stops.
+fn read_bounded(path: &Path, format: Format) -> Result<Vec<u8>, LogoError> {
     use std::io::Read as _;
-    check_size(path)?;
+    let (max, limit) = limit(format);
+    check_size(path, format)?;
     let bad = |e: std::io::Error| LogoError::Bad {
         path: path.to_owned(),
         message: e.to_string(),
@@ -235,17 +268,102 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>, LogoError> {
     let mut bytes = Vec::new();
     fs::File::open(path)
         .map_err(bad)?
-        .take(MAX_LOGO_BYTES + 1)
+        .take(max + 1)
         .read_to_end(&mut bytes)
         .map_err(bad)?;
     let len = bytes.len() as u64;
-    if len > MAX_LOGO_BYTES {
+    if len > max {
         return Err(LogoError::TooBig {
             path: path.to_owned(),
             len,
+            limit,
         });
     }
     Ok(bytes)
+}
+
+/// The PNG in an `.icns` nearest a slot: the smallest of at least
+/// [`PREFERRED_PX`], else the largest. Each entry is a 4-byte type and a 4-byte
+/// length (big-endian, the 8 header bytes included); modern sizes hold a PNG as is.
+/// Older entries (`ic04`, `ic05`, `is32`, ...) are not PNG and are skipped.
+pub fn icns_png(bytes: &[u8]) -> Option<&[u8]> {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.get(..4)? != b"icns" {
+        return None;
+    }
+    let mut pngs: Vec<(u32, &[u8])> = Vec::new();
+    let mut at = 8;
+    while let (Some(kind), Some(len)) = (bytes.get(at..at + 4), bytes.get(at + 4..at + 8)) {
+        let len = usize::try_from(u32::from_be_bytes(len.try_into().ok()?)).ok()?;
+        if len < 8 {
+            break;
+        }
+        let data = bytes.get(at + 8..at + len)?;
+        let px = match kind {
+            b"icp4" => 16,
+            b"icp5" | b"ic11" => 32,
+            b"icp6" | b"ic12" => 64,
+            b"ic07" => 128,
+            b"ic08" | b"ic13" => 256,
+            b"ic09" | b"ic14" => 512,
+            b"ic10" => 1024,
+            _ => 0,
+        };
+        if px > 0 && data.starts_with(PNG) {
+            pngs.push((px, data));
+        }
+        at += len;
+    }
+    pngs.sort_by_key(|(px, _)| *px);
+    pngs.iter()
+        .find(|(px, _)| *px >= PREFERRED_PX)
+        .or_else(|| pngs.last())
+        .map(|(_, data)| *data)
+}
+
+/// The app bundles an agent's desktop app installs as, on macOS.
+fn app_names(agent: &str) -> &'static [&'static str] {
+    match agent {
+        "claude" => &["Claude.app"],
+        "opencode" => &["OpenCode.app", "opencode.app"],
+        _ => &[],
+    }
+}
+
+/// The icon of an app bundle: the `.icns` its `Info.plist` names
+/// (`CFBundleIconFile`, its extension optional), else the first in `Resources`.
+fn bundle_icon(bundle: &Path) -> Option<PathBuf> {
+    let resources = bundle.join("Contents/Resources");
+    let named = fs::read_to_string(bundle.join("Contents/Info.plist"))
+        .ok()
+        .and_then(|plist| plist_string(&plist, "CFBundleIconFile"))
+        .map(|name| {
+            let name = if Path::new(&name).extension().is_some() {
+                name
+            } else {
+                format!("{name}.icns")
+            };
+            resources.join(name)
+        })
+        .filter(|p| p.is_file());
+    named.or_else(|| {
+        let mut icns: Vec<PathBuf> = fs::read_dir(&resources)
+            .ok()?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| Format::of(p) == Some(Format::Icns) && p.is_file())
+            .collect();
+        icns.sort();
+        icns.into_iter().next()
+    })
+}
+
+/// The `<string>` after `<key>key</key>` in an XML property list. A binary plist,
+/// or a key it does not have, is `None`.
+fn plist_string(plist: &str, key: &str) -> Option<String> {
+    let after = plist.split(&format!("<key>{key}</key>")).nth(1)?;
+    let value = after.trim_start().strip_prefix("<string>")?;
+    let end = value.find("</string>")?;
+    Some(value[..end].trim().to_owned()).filter(|v| !v.is_empty())
 }
 
 /// The icon-theme names an agent's desktop app or package installs its icon under.
@@ -316,6 +434,15 @@ pub fn discover(agent: &str, roots: &Roots) -> Option<PathBuf> {
         .iter()
         .filter(|d| d.is_dir())
         .find_map(|d| in_package(d, agent))
+        .or_else(|| {
+            // macOS: the agent's desktop app, whose bundle holds its icon.
+            roots
+                .app_dirs
+                .iter()
+                .flat_map(|d| app_names(agent).iter().map(move |a| d.join(a)))
+                .filter(|b| b.is_dir())
+                .find_map(|b| bundle_icon(&b))
+        })
 }
 
 /// The best icon in a hicolor theme dir: the smallest PNG of at least
@@ -418,10 +545,10 @@ pub fn png_bytes(
         path: logo.path.clone(),
         message,
     };
-    check_size(&logo.path)?;
+    check_size(&logo.path, logo.format)?;
     match logo.format {
         Format::Png => {
-            let bytes = read_bounded(&logo.path)?;
+            let bytes = read_bounded(&logo.path, Format::Png)?;
             if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
                 return Err(bad("not a PNG file".to_owned()));
             }
@@ -441,11 +568,11 @@ pub fn png_bytes(
                 ))
             });
             if let Some(c) = &cached
-                && let Ok(bytes) = read_bounded(c)
+                && let Ok(bytes) = read_bounded(c, Format::Png)
             {
                 return Ok(bytes);
             }
-            let svg = read_bounded(&logo.path)?;
+            let svg = read_bounded(&logo.path, Format::Svg)?;
             let png = rasterize(&svg, px).map_err(bad)?;
             if let Some(c) = &cached {
                 // A cache that cannot be written only costs a re-rasterize next time.
@@ -453,6 +580,19 @@ pub fn png_bytes(
                 let _ = fs::write(c, &png);
             }
             Ok(png)
+        }
+        Format::Icns => {
+            let icns = read_bounded(&logo.path, Format::Icns)?;
+            let png = icns_png(&icns).ok_or_else(|| bad("no PNG image in the .icns".to_owned()))?;
+            let len = png.len() as u64;
+            if len > MAX_LOGO_BYTES {
+                return Err(LogoError::TooBig {
+                    path: logo.path.clone(),
+                    len,
+                    limit: "1 MiB",
+                });
+            }
+            Ok(png.to_vec())
         }
     }
 }

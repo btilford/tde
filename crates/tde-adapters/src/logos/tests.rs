@@ -30,6 +30,7 @@ fn roots(dir: &Path) -> Roots {
         data_dirs: vec![dir.join("share")],
         node_modules: vec![dir.join("lib/node_modules")],
         pi_package_dir: None,
+        app_dirs: vec![dir.join("Applications")],
     }
 }
 
@@ -146,7 +147,7 @@ fn the_config_overrides_and_fills_in() {
     assert!(e.to_string().starts_with("agents.pi.logo: "), "{e}");
     c.pi.logo = Some("logo.ico".to_owned());
     let e = find("pi", &c, &cfg_path, &r).expect_err("ico");
-    assert!(e.to_string().ends_with("not a .png or .svg"), "{e}");
+    assert!(e.to_string().ends_with("not a .png, .svg or .icns"), "{e}");
 }
 
 #[test]
@@ -305,4 +306,104 @@ fn non_regular_files_are_refused_without_blocking() {
         };
         assert!(png_bytes(&logo, (8, 8), None).is_err());
     }
+}
+
+/// An `.icns` of `entries`: each a 4-byte type and its data, framed as macOS does
+/// (a length that counts the 8 header bytes), after the `icns` header.
+fn icns(entries: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (kind, data) in entries {
+        body.extend_from_slice(*kind);
+        body.extend_from_slice(&u32::try_from(data.len() + 8).expect("len").to_be_bytes());
+        body.extend_from_slice(data);
+    }
+    let mut out = b"icns".to_vec();
+    out.extend_from_slice(&u32::try_from(body.len() + 8).expect("len").to_be_bytes());
+    out.extend(body);
+    out
+}
+
+#[test]
+fn an_icns_gives_its_smallest_png_of_at_least_64px_and_skips_old_entries() {
+    let png = |tag: &str| [PNG, tag.as_bytes()].concat();
+    let (p32, p128, p512) = (png("32"), png("128"), png("512"));
+    let file = icns(&[
+        (b"ic04", b"ARGB-old-format"),
+        (b"ic09", &p512),
+        (b"ic11", &p32),
+        (b"ic07", &p128),
+    ]);
+    assert_eq!(
+        icns_png(&file),
+        Some(p128.as_slice()),
+        "128 is the smallest >= 64"
+    );
+    // Only smaller ones: the largest.
+    let small = icns(&[(b"icp4", &png("16")), (b"ic11", &p32)]);
+    assert_eq!(icns_png(&small), Some(p32.as_slice()));
+    // No PNG, or not an icns at all.
+    assert_eq!(icns_png(&icns(&[(b"ic04", b"ARGB")])), None);
+    assert_eq!(icns_png(PNG), None);
+    // A length running past the end stops the walk, not a panic.
+    let mut cut = icns(&[(b"ic07", &p128)]);
+    cut.truncate(cut.len() - 3);
+    assert_eq!(icns_png(&cut), None);
+}
+
+#[test]
+fn a_mac_app_bundle_gives_the_icon_its_info_plist_names_else_its_first_icns() {
+    let dir = scratch("bundle");
+    let r = roots(&dir);
+    let res = dir.join("Applications/Claude.app/Contents/Resources");
+    touch(&res.join("aaa.icns"), &icns(&[(b"ic07", PNG)]));
+    touch(&res.join("electron.icns"), &icns(&[(b"ic07", PNG)]));
+    touch(
+        &dir.join("Applications/Claude.app/Contents/Info.plist"),
+        b"<plist><dict>\n\t<key>CFBundleIconFile</key>\n\t<string>electron</string>\n</dict></plist>",
+    );
+    assert_eq!(discover("claude", &r), Some(res.join("electron.icns")));
+    // No icon named: the first .icns in Resources.
+    touch(
+        &dir.join("Applications/Claude.app/Contents/Info.plist"),
+        b"<plist/>",
+    );
+    assert_eq!(discover("claude", &r), Some(res.join("aaa.icns")));
+    // An agent with no app, or no bundle installed: nothing.
+    assert_eq!(discover("pi", &r), None);
+    // What the install has elsewhere comes first: the bundle is the last place.
+    let apps = dir.join("share/icons/hicolor/scalable/apps");
+    touch(&apps.join("claude-desktop.svg"), SVG.as_bytes());
+    assert_eq!(
+        discover("claude", &r),
+        Some(apps.join("claude-desktop.svg"))
+    );
+}
+
+#[test]
+fn an_icns_over_the_logo_limit_still_gives_its_png() {
+    let dir = scratch("icns-big");
+    // About 1.5 MiB, as an app's icon file is: over the 1 MiB logo limit, under
+    // the 8 MiB icns one. The PNG drawn is the small one.
+    let filler = vec![0u8; 3 << 19];
+    let file = icns(&[(b"ic10", &[PNG, &filler].concat()), (b"ic07", PNG)]);
+    assert!(file.len() as u64 > MAX_LOGO_BYTES);
+    let path = dir.join("app.icns");
+    touch(&path, &file);
+    let logo = Logo {
+        agent: "claude".to_owned(),
+        path: path.clone(),
+        format: Format::Icns,
+        origin: Origin::Install,
+    };
+    assert_eq!(png_bytes(&logo, (32, 16), None).expect("png"), PNG);
+    // Over the icns limit: refused before it is read.
+    touch(
+        &path,
+        &vec![0u8; usize::try_from(MAX_ICNS_BYTES).expect("size") + 1],
+    );
+    let e = png_bytes(&logo, (32, 16), None).expect_err("too big");
+    assert!(
+        e.to_string().ends_with("over the 8 MiB limit for a logo"),
+        "{e}"
+    );
 }

@@ -8,9 +8,9 @@
 //!   `split-window -f` does. It runs tde as argv (`shell: none`), never through the
 //!   user's shell.
 //! - Rex has no per-block options like tmux's `@tde-…` pane options, so the marks
-//!   live in the block's label: `tde <surface> <mark>=<value> …`, the mark without
-//!   its `@tde-` ([`marks::rex_label`]). The label is also what Rex shows as the
-//!   block's title.
+//!   live in the block's label, which Rex also shows as the block's title, so it
+//!   reads as one: `tde · nav (dev)` for the `dev` layout's nav, `tde · nav` for a
+//!   toggled one ([`marks::rex_label`]).
 //! - Rex sizes splits by ratio, not cells: a size becomes the fraction of the split
 //!   it is in, from the window's size and the app's padding, measured each time.
 //!   A size is only where a pane starts: a pane this command opens gets its
@@ -778,7 +778,7 @@ mod tests {
                 "blocks": [
                     { "block_id": "block:nav", "label": "tde nav layout=dev/nav" },
                     { "block_id": "block:main", "label": "shell" },
-                    { "block_id": "block:ctx", "label": "tde context layout=dev/context context=1" },
+                    { "block_id": "block:ctx", "label": "tde · context (dev) [context=1]" },
                     { "block_id": "block:status", "label": "tde status layout=dev/status" }
                 ]
             }, {

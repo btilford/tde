@@ -3240,11 +3240,7 @@ fn layout_apply_opens_dev_as_rex_blocks_from_the_block_alone() {
     let tiled = rex_tiled(&rex, &session);
     assert_eq!(
         labels(&tiled),
-        [
-            "tde nav layout=dev/nav",
-            "shell",
-            "tde context layout=dev/context",
-        ],
+        ["tde · nav (dev)", "shell", "tde · context (dev)",],
         "{tiled:?}"
     );
     let close = |a: f64, b: f64| (a - b).abs() < 0.005;
@@ -3261,12 +3257,12 @@ fn layout_apply_opens_dev_as_rex_blocks_from_the_block_alone() {
     run(&["nav", "--toggle"]);
     let tiled = rex_tiled(&rex, &session);
     assert!(
-        !labels(&tiled).iter().any(|l| l.contains("dev/nav")),
+        !labels(&tiled).iter().any(|l| l.starts_with("tde · nav")),
         "{tiled:?}"
     );
     run(&["nav", "--toggle"]);
     let tiled = rex_tiled(&rex, &session);
-    assert_eq!(tiled[0].0, "tde nav layout=dev/nav", "{tiled:?}");
+    assert_eq!(tiled[0].0, "tde · nav (dev)", "{tiled:?}");
     assert_eq!(tiled.len(), 3, "{tiled:?}");
 
     run(&["layout", "close"]);

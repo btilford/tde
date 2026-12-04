@@ -5,7 +5,7 @@
       "description": "One agent's settings.",
       "properties": {
         "logo": {
-          "description": "A PNG or SVG to draw as this agent's logo, instead of the one found in its\ninstall (or where none is found). `~` is your home directory; a relative\npath is relative to the config file. tde never ships a logo.",
+          "description": "A PNG, SVG or macOS `.icns` to draw as this agent's logo, instead of the one\nfound in its install (or where none is found). `~` is your home directory; a\nrelative path is relative to the config file. tde never ships a logo.",
           "type": [
             "string",
             "null"
@@ -1705,7 +1705,7 @@
     "agents": {
       "$ref": "#/$defs/AgentsConfig",
       "default": {},
-      "description": "Per-agent settings: `agents.<name>.logo` points at a PNG or SVG to draw as\nthat agent's logo."
+      "description": "Per-agent settings: `agents.<name>.logo` points at a PNG, SVG or `.icns` to\ndraw as that agent's logo."
     },
     "bookmarks": {
       "default": [],

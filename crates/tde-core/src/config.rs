@@ -74,8 +74,8 @@ pub struct Config {
     /// Where projects come from: roots to scan for repos, zoxide, the sesh config,
     /// and named directories.
     pub projects: ProjectsConfig,
-    /// Per-agent settings: `agents.<name>.logo` points at a PNG or SVG to draw as
-    /// that agent's logo.
+    /// Per-agent settings: `agents.<name>.logo` points at a PNG, SVG or `.icns` to
+    /// draw as that agent's logo.
     pub agents: AgentsConfig,
     /// Display settings shared by every surface: `ui.week_start`.
     pub ui: UiConfig,

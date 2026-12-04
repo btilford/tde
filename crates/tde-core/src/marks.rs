@@ -46,40 +46,108 @@ const REX_LABEL_WORD: &str = "tde";
 /// The prefix the marks share, left out of a Rex label.
 const MARK_PREFIX: &str = "@tde-";
 
-/// The label of a Rex block tde opened: `tde <surface> <mark>=<value> …`, each mark
-/// without its `@tde-` (`tde nav layout=dev/nav`). An empty surface is `-`. Rex
-/// shows the label as the block's title.
+/// The mark a `--toggle` sets on the surface it opens (`tde nav --toggle` marks its
+/// nav `@tde-nav` = `1`), implied by a label that names no layout.
+fn toggle_mark(surface: &str) -> Option<&'static str> {
+    match surface {
+        "nav" => Some(NAV),
+        "context" => Some(CONTEXT),
+        "cmd" => Some(CMD),
+        _ => None,
+    }
+}
+
+/// The label of a Rex block tde opened, which Rex shows as the block's title, so it
+/// reads as one: `tde · <surface>`, then ` (<layout>)` for a layout's pane, then
+/// any other mark as ` [<mark>=<value> …]` (each without its `@tde-`). A toggled
+/// sidebar is plain `tde · nav`: its toggle mark (`@tde-nav` = `1`) is implied
+/// when no layout is named. An empty surface is `tde`.
+///
+/// `tde · nav (dev)` is the `dev` layout's nav; `tde · context` a toggled
+/// sidebar; `tde · nav [nav=float:block:b1]` the nav's preview float.
 pub fn rex_label(surface: &str, marks: &[(String, String)]) -> String {
-    let surface = if surface.is_empty() { "-" } else { surface };
-    let mut label = format!("{REX_LABEL_WORD} {surface}");
-    for (mark, value) in marks {
-        let short = mark.strip_prefix(MARK_PREFIX).unwrap_or(mark);
-        label.push(' ');
-        label.push_str(short);
-        label.push('=');
-        label.push_str(value);
+    let mut label = REX_LABEL_WORD.to_owned();
+    if !surface.is_empty() {
+        label.push_str(" · ");
+        label.push_str(surface);
+    }
+    let layout = marks.iter().find_map(|(m, v)| {
+        (m == LAYOUT)
+            .then(|| v.strip_suffix(&format!("/{surface}")))
+            .flatten()
+            .filter(|l| !l.is_empty() && !l.contains([' ', '(', ')', '[', ']']))
+    });
+    if let Some(l) = layout {
+        label.push_str(&format!(" ({l})"));
+    }
+    let toggle = toggle_mark(surface);
+    let rest: Vec<String> = marks
+        .iter()
+        .filter(|(m, v)| {
+            let shown = layout.is_some() && m == LAYOUT;
+            let implied = layout.is_none() && Some(m.as_str()) == toggle && v == "1";
+            !shown && !implied
+        })
+        .map(|(m, v)| format!("{}={v}", m.strip_prefix(MARK_PREFIX).unwrap_or(m)))
+        .collect();
+    if !rest.is_empty() {
+        label.push_str(&format!(" [{}]", rest.join(" ")));
     }
     label
 }
 
 /// The surface and marks of a label [`rex_label`] wrote, the marks with their
-/// `@tde-` back, or `None` for any other label: a block tde did not open.
+/// `@tde-` back, or `None` for any other label: a block tde did not open. Labels
+/// from before the titled form (`tde nav layout=dev/nav`) still read.
 pub fn rex_label_marks(label: &str) -> Option<(String, Vec<(String, String)>)> {
-    let mut words = label.split(' ');
-    if words.next()? != REX_LABEL_WORD {
+    let pairs = |text: &str| -> Option<Vec<(String, String)>> {
+        text.split(' ')
+            .filter(|w| !w.is_empty())
+            .map(|w| {
+                let (m, v) = w.split_once('=')?;
+                Some((format!("{MARK_PREFIX}{m}"), v.to_owned()))
+            })
+            .collect()
+    };
+    if label == REX_LABEL_WORD {
+        return Some((String::new(), Vec::new()));
+    }
+    let Some(rest) = label.strip_prefix("tde · ") else {
+        // The form before titles: `tde <surface> <mark>=<value> …`.
+        let mut words = label.splitn(3, ' ');
+        if words.next()? != REX_LABEL_WORD {
+            return None;
+        }
+        let surface = match words.next()? {
+            "-" => String::new(),
+            w if w.contains('=') => return None,
+            w => w.to_owned(),
+        };
+        return Some((surface, pairs(words.next().unwrap_or(""))?));
+    };
+    let (head, extra) = match rest.split_once(" [") {
+        Some((h, e)) => (h, Some(e.strip_suffix(']')?)),
+        None => (rest, None),
+    };
+    let (surface, layout) = match head.split_once(" (") {
+        Some((s, l)) => (s, Some(l.strip_suffix(')')?)),
+        None => (head, None),
+    };
+    if surface.is_empty() || surface.contains(' ') {
         return None;
     }
-    let surface = match words.next()? {
-        "-" => String::new(),
-        w => w.to_owned(),
-    };
-    let marks = words
-        .map(|w| {
-            let (m, v) = w.split_once('=')?;
-            Some((format!("{MARK_PREFIX}{m}"), v.to_owned()))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some((surface, marks))
+    let mut marks = Vec::new();
+    if let Some(l) = layout {
+        marks.push((LAYOUT.to_owned(), format!("{l}/{surface}")));
+    }
+    marks.extend(pairs(extra.unwrap_or(""))?);
+    if layout.is_none()
+        && let Some(t) = toggle_mark(surface)
+        && !marks.iter().any(|(m, _)| m == t)
+    {
+        marks.push((t.to_owned(), "1".to_owned()));
+    }
+    Some((surface.to_owned(), marks))
 }
 
 /// What a Rex block's label makes it, as [`chrome`] says for a tmux pane's marks.
@@ -130,20 +198,50 @@ mod tests {
     }
 
     #[test]
-    fn rex_labels_carry_the_marks_and_round_trip() {
-        let marks = vec![(LAYOUT.to_owned(), "dev/nav".to_owned())];
-        let label = rex_label("nav", &marks);
-        assert_eq!(label, "tde nav layout=dev/nav");
-        assert_eq!(rex_label_marks(&label), Some(("nav".to_owned(), marks)));
-        assert_eq!(rex_label("", &[]), "tde -");
+    fn rex_labels_read_as_titles_and_carry_the_marks() {
+        let m = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+        for (surface, marks, label) in [
+            ("nav", vec![m(LAYOUT, "dev/nav")], "tde · nav (dev)"),
+            ("context", vec![m(CONTEXT, "1")], "tde · context"),
+            (
+                "status",
+                vec![m(LAYOUT, "dev/status")],
+                "tde · status (dev)",
+            ),
+            (
+                "nav",
+                vec![m(NAV, "float:block:b1")],
+                "tde · nav [nav=float:block:b1]",
+            ),
+            // A layout's nav that a toggle also marked: both kept.
+            (
+                "nav",
+                vec![m(LAYOUT, "dev/nav"), m(NAV, "1")],
+                "tde · nav (dev) [nav=1]",
+            ),
+            ("", vec![], "tde"),
+        ] {
+            assert_eq!(rex_label(surface, &marks), label);
+            assert_eq!(
+                rex_label_marks(label),
+                Some((surface.to_owned(), marks.clone())),
+                "{label}"
+            );
+        }
+        // The form before titles still reads.
+        assert_eq!(
+            rex_label_marks("tde nav layout=dev/nav"),
+            Some(("nav".to_owned(), vec![m(LAYOUT, "dev/nav")]))
+        );
         assert_eq!(rex_label_marks("tde -"), Some((String::new(), Vec::new())));
         // Labels tde did not write are no one's.
         for other in [
             "shell",
             "",
-            "tde",
             "tde nav oops",
-            "tdex nav layout=dev/nav",
+            "tdex nav",
+            "tde · nav (dev",
+            "tde · two words",
         ] {
             assert_eq!(rex_label_marks(other), None, "{other:?}");
         }
