@@ -647,7 +647,7 @@ fn runs_tde(command: &str) -> bool {
 /// `cargo test ~/src`). A
 /// program's spinner before it (Claude Code's `✳`, a braille frame) is dropped, and
 /// so is anything that would move or hide text on the terminal.
-fn pane_title(title: &str, host: &str, command: &str) -> Option<String> {
+pub(super) fn pane_title(title: &str, host: &str, command: &str) -> Option<String> {
     let clean: String = title.chars().filter(|&c| !hidden(c)).collect();
     let t = clean
         .trim_start_matches(|c: char| spinner(c) || c.is_whitespace())

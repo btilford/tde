@@ -33,11 +33,14 @@ const TERMINAL: &str = "com.superlogical.terminal";
 type Process = (Option<String>, Option<String>);
 
 /// What Rex's `process` call says of a terminal block, and the pid of the
-/// `/usr/bin/login` it named instead of a program, for [`under_login`].
+/// `/usr/bin/login` it named instead of a program, for [`under_login`]; and the
+/// title a program last set (`title`), which is where Claude Code names its
+/// conversation.
 #[derive(Debug, Default)]
 struct Found {
     process: Process,
     login: Option<u32>,
+    title: Option<String>,
 }
 
 /// How many `rex block call` processes run at once.
@@ -239,11 +242,18 @@ impl<R: Runner> Rex<R> {
                     _ => None,
                 }
                 .filter(|_| command.as_deref().is_none_or(runs_tde));
+                // Only a title that says more than where the pane is, as on tmux:
+                // not a shell prompt's, not Claude Code's name before a conversation
+                // has one. Rex starts a block with no title, so there is no host
+                // default to leave out.
+                let title = f.title.as_deref().and_then(|t| {
+                    super::tmux::pane_title(t, "", command.as_deref().unwrap_or_default())
+                });
                 item.detail = Detail::Pane {
                     cwd,
                     command,
                     chrome,
-                    title: None,
+                    title,
                     idle: false,
                 };
             }
@@ -260,6 +270,11 @@ impl<R: Runner> Rex<R> {
         let Ok(v) = self.json(&["block", "call", "-s", session, "-b", block, "process"]) else {
             return Found::default();
         };
+        let title = self
+            .json(&["block", "call", "-s", session, "-b", block, "title"])
+            .ok()
+            .and_then(|t| json_str(&t, &["title"]))
+            .filter(|t| !t.is_empty());
         let Some(p) = v
             .get("foreground")
             .filter(|p| p.is_object())
@@ -276,6 +291,7 @@ impl<R: Runner> Rex<R> {
         Found {
             process: (cwd, name),
             login,
+            title,
         }
     }
 
@@ -827,6 +843,41 @@ mod tests {
 
     fn rex(r: FixtureRunner, env: Env) -> Rex<FixtureRunner> {
         Rex::new(r, HostId::new("host-a"), Profile::Personal, env)
+    }
+
+    #[test]
+    fn a_blocks_title_is_kept_when_it_names_the_work() {
+        let claude = r#"{"last_exit": null,
+          "child": {"pid": 20, "name": "claude", "cwd": "/path/to/api"},
+          "foreground": {"pid": 20, "name": "claude", "cwd": "/path/to/api"}}"#;
+        let r = listing("")
+            .with(
+                &format!("rex block call -s {S1} -b block:01a2-0111 process"),
+                CommandOutput::ok(claude),
+            )
+            // Claude Code's conversation title, behind its spinner.
+            .with(
+                &format!("rex block call -s {S1} -b block:01a2-0111 title"),
+                CommandOutput::ok(r#"{"title": "\u2733 Fix auth middleware", "owner": {"pid": 20, "name": "claude"}}"#),
+            )
+            // A shell prompt's title says where the pane is, not what it does.
+            .with(
+                &format!("rex block call -s {S1} -b block:01a2-0121 title"),
+                CommandOutput::ok(r#"{"title": "~/src/api: zsh"}"#),
+            );
+        let items = rex(r, Env::default()).snapshot().expect("snapshot");
+        let title = |id: &str| match &items.iter().find(|i| i.id.as_str() == id).expect(id).detail {
+            Detail::Pane { title, .. } => title.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            title("pane:host-a:rex/session:01a2-0001/block:01a2-0111").as_deref(),
+            Some("Fix auth middleware")
+        );
+        assert_eq!(
+            title("pane:host-a:rex/session:01a2-0001/block:01a2-0121"),
+            None
+        );
     }
 
     #[test]
