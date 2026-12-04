@@ -13,7 +13,7 @@ use tde_tui::graphics::{self, Decision, Env, Plan};
 /// The environment, with tmux's `allow-passthrough` for this pane, the terminal
 /// of its client and `focus-events` read from tmux.
 ///
-/// Inside tmux only ghostty, kitty and wezterm clients are asked (see
+/// Inside tmux only ghostty, kitty, rex and wezterm clients are asked (see
 /// [`graphics::KITTY_TERMINALS`]). WezTerm without its own terminfo reports
 /// `TERM=xterm-256color`, so tmux names it like any other terminal and the portal
 /// falls back to text; `icons.agents: image` forces logos there.

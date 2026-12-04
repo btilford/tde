@@ -4274,10 +4274,8 @@ fn doctor_reports_the_mode_its_reason_and_each_agents_logo() {
         "{out}"
     );
 
-    // Inside Rex, and inside a tmux whose passthrough cannot be read (the socket is
-    // a scratch path no server listens on, so no real tmux is asked).
-    let out = doctor(&dir, "", &[("REX_SESSION", "s1")]);
-    assert!(out.contains("inside Rex"), "{out}");
+    // Inside a tmux whose passthrough cannot be read (the socket is a scratch path
+    // no server listens on, so no real tmux is asked).
     let sock = dir.join("no-server");
     let tmux = tmux_var(&sock);
     let out = doctor(&dir, "", &[("TMUX", tmux.as_str()), ("TMUX_PANE", "%0")]);
