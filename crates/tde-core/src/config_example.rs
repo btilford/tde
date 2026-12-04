@@ -374,7 +374,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     pin: true                      # before every unpinned group
   - name: oss
     repo: [example.com/team/api]   # a remote, a project name or a project id
-    tag: [oss]
+    tag: [oss]                     # History's tags on the conversation an agent runs
     order: 2",
     ),
     (

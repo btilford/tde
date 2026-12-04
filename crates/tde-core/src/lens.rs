@@ -299,7 +299,9 @@ pub struct GroupDef {
     /// Repos, as a git remote in any spelling, a project name or a project id.
     #[serde(default)]
     pub repo: Vec<String>,
-    /// Tags, which come from [`Inputs::tags`] (`g` in a surface adds one).
+    /// Tags, which come from [`Inputs::tags`]. The nav and the dashboard give an
+    /// agent and its session the tags History set (`t`) on the conversation that
+    /// agent runs, so a resumed conversation lands in its group again.
     #[serde(default)]
     pub tag: Vec<String>,
     /// Sort this group before all unpinned ones.

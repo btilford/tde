@@ -3292,3 +3292,71 @@ fn the_status_line_sits_above_the_footer_without_its_own_count() {
     short.set_bar(n.bar().cloned());
     assert!(!screen(&mut short, 42, 5).contains("Routing"));
 }
+
+/// A conversation History tagged carries its tags to the agent running it and to
+/// that agent's session, so a `tag:` group holds the session wherever the
+/// conversation was resumed.
+#[test]
+fn history_tags_reach_the_running_agent_and_its_session() {
+    use tde_core::history_state::Change;
+    use tde_core::lens::GroupDef;
+
+    let mut d = data();
+    (d.runs, d.talks) = crate::talk::sample(FAKE_NOW);
+    let docs = "conversation:host-a:opencode/ses_3c9d0e1fdocsQx2";
+    d.marks
+        .apply(
+            None,
+            &[Change::AddTag {
+                id: docs,
+                tag: "docs",
+            }],
+        )
+        .expect("in memory");
+
+    let inputs = inputs(&d.graph, &d);
+    for tagged in [DOCS_AGENT, DOCS] {
+        assert_eq!(
+            inputs
+                .tags
+                .get(&id(tagged))
+                .map(|t| t.iter().collect::<Vec<_>>()),
+            Some(vec![&"docs".to_owned()]),
+            "{tagged}"
+        );
+    }
+    assert_eq!(
+        inputs.tags.len(),
+        2,
+        "nothing else is tagged: {:?}",
+        inputs.tags
+    );
+
+    let group = GroupDef {
+        name: "Docs".to_owned(),
+        path: Vec::new(),
+        repo: Vec::new(),
+        tag: vec!["docs".to_owned()],
+        pin: false,
+        order: None,
+    };
+    let lenses = Lenses::resolve(&[], &[group]).expect("valid");
+    let view = lenses
+        .apply("group-session", &d.graph, &inputs)
+        .expect("lens");
+    let docs_group = view
+        .sections
+        .iter()
+        .find(|s| s.label == "Docs")
+        .expect("the tag group has members");
+    let rows: Vec<&str> = docs_group.rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(rows, [DOCS]);
+}
+
+/// No marks, no tags: an untagged History costs nothing and changes nothing.
+#[test]
+fn no_history_marks_means_no_tags() {
+    let mut d = data();
+    (d.runs, d.talks) = crate::talk::sample(FAKE_NOW);
+    assert!(inputs(&d.graph, &d).tags.is_empty());
+}

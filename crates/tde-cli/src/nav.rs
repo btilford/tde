@@ -22,6 +22,7 @@ use clap::Args;
 use tde_adapters::fake::{FAKE_MOVED_ON_AGENT, FAKE_MOVED_ON_MESSAGE, FAKE_NOW, FAKE_SLOW_AGENT};
 use tde_adapters::mux::{self, Env, MuxBridge};
 use tde_adapters::{Adapter, Fake, LocalHost, Runner, SystemRunner};
+use tde_core::history_state::HistoryMarks;
 use tde_core::{
     Config, Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, MuxActions, MuxKind,
     Profile, ProfileFilter,
@@ -413,6 +414,11 @@ pub(crate) fn live_data(
         }
     }
     let graph = Graph::build(items).map_err(|e| e.to_string())?.view(filter);
+    let marks = if runs.is_empty() {
+        HistoryMarks::default()
+    } else {
+        history_marks(&mut problems)
+    };
     Ok(NavData {
         graph,
         viewed,
@@ -422,6 +428,21 @@ pub(crate) fn live_data(
         talks,
         sessions,
         talked,
+        marks,
+    })
+}
+
+/// History's marks, for the tags of the conversations running now. A state file
+/// that does not read is a problem on the status line, and no tags.
+fn history_marks(problems: &mut Vec<String>) -> HistoryMarks {
+    let read = tde_store::state_dir()
+        .map_err(|e| e.to_string())
+        .and_then(|dir| {
+            HistoryMarks::load(&dir.join(tde_core::history_state::FILE)).map_err(|e| e.to_string())
+        });
+    read.unwrap_or_else(|e| {
+        problems.push(format!("{e}: History tags not loaded"));
+        HistoryMarks::default()
     })
 }
 

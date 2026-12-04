@@ -22,6 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use tde_core::history_state::HistoryMarks;
 use tde_core::lens::{Layout, Level, Row, Section, SectionKey, View};
 use tde_core::nav_share::{NavShared, Row as SharedRow};
 use tde_core::{
@@ -61,6 +62,10 @@ pub struct NavData {
     /// not here has not been looked up yet: its row waits (`│ ⋯`) rather than show
     /// a pane scrape it may not need.
     pub talked: BTreeSet<ItemId>,
+    /// What History set on saved conversations (`history.yaml`). A conversation's
+    /// tags are the lens's tags of the agent running it and of that agent's
+    /// session, so a `tag:` group holds a conversation wherever it is resumed.
+    pub marks: HistoryMarks,
 }
 
 /// Where the nav's snapshots come from. Called on a worker thread, never the UI
@@ -302,8 +307,80 @@ pub(crate) fn inputs(graph: &Graph, data: &NavData) -> Inputs {
     }
     Inputs {
         attention,
-        tags: BTreeMap::new(),
+        tags: conversation_tags(graph, data),
     }
+}
+
+/// History's tags, on the running agents whose conversation carries them and on
+/// those agents' sessions. An agent's conversation is the one its hooks named
+/// (`runs`), never a guess.
+fn conversation_tags(graph: &Graph, data: &NavData) -> BTreeMap<ItemId, BTreeSet<String>> {
+    let mut out: BTreeMap<ItemId, BTreeSet<String>> = BTreeMap::new();
+    if data.runs.is_empty() || data.marks == HistoryMarks::default() {
+        return out;
+    }
+    let session_of = agent_sessions(graph);
+    for (agent, run) in &data.runs {
+        let (Some(session), Some(item)) = (run.session.as_deref(), graph.get(agent)) else {
+            continue;
+        };
+        let conversation = ItemId::on_host(
+            EntityKind::Conversation,
+            &item.host,
+            &format!("{}/{session}", run.program),
+        );
+        let Some(mark) = data.marks.get(conversation.as_str()) else {
+            continue;
+        };
+        if mark.tags.is_empty() {
+            continue;
+        }
+        for target in std::iter::once(agent).chain(session_of.get(agent)) {
+            out.entry(target.clone())
+                .or_default()
+                .extend(mark.tags.iter().cloned());
+        }
+    }
+    out
+}
+
+/// Each agent's session: the session above the pane that runs it.
+fn agent_sessions(graph: &Graph) -> HashMap<ItemId, ItemId> {
+    let mut out = HashMap::new();
+    for pane in graph.items().filter(|i| i.kind() == EntityKind::Pane) {
+        let mut runs = pane
+            .links
+            .iter()
+            .filter(|l| l.kind == LinkKind::Runs)
+            .peekable();
+        if runs.peek().is_none() {
+            continue;
+        }
+        let Some(session) = session_above(graph, pane) else {
+            continue;
+        };
+        for l in runs {
+            out.insert(l.to.clone(), session.clone());
+        }
+    }
+    out
+}
+
+/// The nearest session containing `item` (a pane's window's session).
+fn session_above(graph: &Graph, item: &Item) -> Option<ItemId> {
+    let mut seen: HashSet<&ItemId> = HashSet::new();
+    let mut at: Vec<&ItemId> = item.parents.iter().collect();
+    while let Some(id) = at.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(up) = graph.get(id) else { continue };
+        if up.kind() == EntityKind::Session {
+            return Some(up.id.clone());
+        }
+        at.extend(up.parents.iter());
+    }
+    None
 }
 
 /// Every session under each item: its worktree, project, root and host, and the
