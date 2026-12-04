@@ -173,6 +173,13 @@ lenses: []
 # Mouse and touch: `true` (the default) or `false`.
 mouse: true
 
+# The nav: `nav.share`, whether the navs in every session act as one.
+nav:
+  # Whether the navs in every session share their lens, folds, filter and
+  # cursor, so they act as one nav: `all` (the default) or `none`.
+  # Values: all, none
+  share: "all"
+
 # The portal preview: `preview.layout`, `preview.position`, `preview.show`, and
 # a `command` override for each row kind (`preview.project.command`).
 preview:

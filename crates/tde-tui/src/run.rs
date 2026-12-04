@@ -955,6 +955,20 @@ pub struct NavDriver {
     recheck: Duration,
     /// A jump with no client to move: the nav closes and the terminal attaches.
     attach: Option<Attach>,
+    /// The state shared with the navs in other sessions (`nav.share: all`).
+    share: Option<SharedNav>,
+}
+
+/// The file the navs share ([`tde_core::nav_share`]), and what this nav last wrote
+/// or took from it.
+#[derive(Debug)]
+struct SharedNav {
+    path: std::path::PathBuf,
+    /// The state last written or applied: a read that finds it again changes
+    /// nothing, and the user's next change is measured against it.
+    last: Option<tde_core::nav_share::NavShared>,
+    /// When the file was last read.
+    read: Option<Instant>,
 }
 
 impl std::fmt::Debug for NavDriver {
@@ -1017,6 +1031,53 @@ impl NavDriver {
             pending: None,
             recheck: crate::card::RECHECK,
             attach: None,
+            share: None,
+        }
+    }
+
+    /// Share the lens, folds, filter and cursor with every other nav through the
+    /// file at `path` (`nav.share: all`). What it holds now is shown at once.
+    #[must_use]
+    pub fn with_share(mut self, path: std::path::PathBuf) -> Self {
+        self.share = Some(SharedNav {
+            path,
+            last: None,
+            read: None,
+        });
+        self.read_shared();
+        self
+    }
+
+    /// Take in what another nav wrote, if anything changed since this one last
+    /// wrote or read it. Called every [`NAV_FOCUS`] from [`NavDriver::pump`].
+    pub fn read_shared(&mut self) {
+        let Some(share) = self.share.as_mut() else {
+            return;
+        };
+        share.read = Some(Instant::now());
+        let Some(found) = tde_core::nav_share::NavShared::load(&share.path) else {
+            return;
+        };
+        if share.last.as_ref() != Some(&found) {
+            self.nav.apply_shared(&found);
+            share.last = Some(found);
+        }
+    }
+
+    /// After the user's key, click or paste: write what this nav shares, if the
+    /// input changed it. Only input writes, never a snapshot: a nav whose rows lag
+    /// must not move the cursor of the one in use. A write that fails is left
+    /// for the next change.
+    pub fn write_shared(&mut self) {
+        let Some(share) = self.share.as_mut() else {
+            return;
+        };
+        let now = self.nav.shared();
+        if share.last.as_ref() == Some(&now) {
+            return;
+        }
+        if now.save(&share.path).is_ok() {
+            share.last = Some(now);
         }
     }
 
@@ -1153,6 +1214,13 @@ impl NavDriver {
         if self.focused.is_none_or(|t| t.elapsed() >= NAV_FOCUS) && self.focus.start() {
             self.focused = Some(Instant::now());
             self.focus_asked = self.focused;
+        }
+        if self
+            .share
+            .as_ref()
+            .is_some_and(|s| s.read.is_none_or(|t| t.elapsed() >= NAV_FOCUS))
+        {
+            self.read_shared();
         }
         let slow = self.snap.stalled().then(|| {
             if self.nav.loading() {
@@ -1567,6 +1635,9 @@ pub fn run_nav(
                 },
                 _ => NavOutcome::Continue,
             };
+            // Before a jump runs: the nav in the session it lands in reads the
+            // cursor that took it there.
+            driver.write_shared();
             match outcome {
                 NavOutcome::Continue => {}
                 NavOutcome::Quit => return Ok(((), None)),
@@ -3046,6 +3117,82 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         (d, seen, move |by| *at.lock().expect("clock") += by)
+    }
+
+    /// A driver on the nav sample that shares its state through `path`, once its
+    /// first snapshot is in.
+    fn shared_driver(path: &std::path::Path) -> NavDriver {
+        use crate::nav::Nav;
+        let mut d = NavDriver::new(
+            Nav::new(tde_core::Lenses::default(), "host-project", 0),
+            std::sync::Arc::new(Sample),
+            crate::preview::PreviewState::default,
+            true,
+        )
+        .with_share(path.to_owned());
+        let t = Instant::now();
+        while d.nav().loading() {
+            d.pump();
+            assert!(t.elapsed() < Duration::from_secs(5), "no snapshot");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        d
+    }
+
+    /// Two navs, as in two sessions, act as one: what the user changes in one (the
+    /// cursor, the lens) the other shows once it reads the file. A nav whose own
+    /// state matches what it last read writes nothing, so a read never echoes.
+    #[test]
+    fn navs_that_share_a_file_show_the_same_cursor_and_lens() {
+        let dir = std::env::temp_dir().join(format!("tde-nav-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(tde_core::nav_share::FILE);
+        let mut a = shared_driver(&path);
+        let mut b = shared_driver(&path);
+        let mut mux = RecordingMux::sample();
+        assert!(!path.exists(), "nothing written before any input");
+
+        press(&mut a, "jjj", &mut mux);
+        a.write_shared();
+        assert_ne!(a.nav().shared().cursor, b.nav().shared().cursor);
+        b.read_shared();
+        assert_eq!(b.nav().shared(), a.nav().shared(), "b follows a's cursor");
+
+        // b's own move goes to a.
+        press(&mut b, "k", &mut mux);
+        b.write_shared();
+        a.read_shared();
+        assert_eq!(a.nav().shared().cursor, b.nav().shared().cursor);
+
+        // A lens change too.
+        a.nav_mut().set_lens("repo-worktree").expect("lens");
+        a.write_shared();
+        b.read_shared();
+        assert_eq!(b.nav().lens().name, "repo-worktree");
+
+        // Nothing changed since the last read: no write, the file stays as it is.
+        let before = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        std::thread::sleep(Duration::from_millis(20));
+        b.write_shared();
+        assert_eq!(
+            std::fs::metadata(&path).and_then(|m| m.modified()).ok(),
+            before
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A nav without sharing (`nav.share: none`) reads and writes nothing.
+    #[test]
+    fn a_nav_without_sharing_keeps_its_own_state() {
+        let mut d = NavDriver::new(
+            crate::nav::Nav::new(tde_core::Lenses::default(), "host-project", 0),
+            std::sync::Arc::new(Sample),
+            crate::preview::PreviewState::default,
+            true,
+        );
+        d.write_shared();
+        d.read_shared();
+        assert!(d.share.is_none());
     }
 
     /// The panes read for something other than the float: blocked agents' choices.

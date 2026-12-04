@@ -697,6 +697,12 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         )),
         _ => None,
     };
+    // The navs in every session act as one: they share lens, folds, filter and
+    // cursor through the state dir (`nav.share`).
+    let share = (config.nav.share == tde_core::nav_share::NavShare::All)
+        .then(|| tde_store::state_dir().ok())
+        .flatten()
+        .map(|d| d.join(tde_core::nav_share::FILE));
     let source = Arc::new(LiveSource {
         config,
         filter,
@@ -718,6 +724,18 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     let mut driver = NavDriver::new(nav, source, screens, false)
         .with_peek(peek)
         .with_own_pane(own.clone());
+    if let Some(path) = share {
+        driver = driver.with_share(path);
+        // `--lens` names the lens to show: it wins over the shared one, and the
+        // other navs follow it.
+        if args.lens.is_some() {
+            driver
+                .nav_mut()
+                .set_lens(&lens)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            driver.write_shared();
+        }
+    }
     if let Some(own) = own {
         driver = driver.with_origin(move || keep_origin(&own).map_err(|e| format!("{e:#}")));
     }

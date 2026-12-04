@@ -597,6 +597,13 @@ rex.action({
 })
 ```
 
+## Nav
+
+`nav.share` says whether the navs in every session act as one nav: `all` (the
+default) shares the lens, folds, filter and cursor through `nav.yaml` in the state
+dir; `none` gives each nav its own. See
+[nav.md](nav.md#one-nav-across-sessions).
+
 ## Layouts
 
 `layouts:` adds named layouts for `tde layout apply <name>`, or replaces the built-in

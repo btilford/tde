@@ -12,6 +12,7 @@
 //! - [`lens`]: lenses (group-by, filter, layout) applied to the model (decisions 5, 51).
 //! - [`history`]: the History view's grouping, sort, filters and week strip (decision 58).
 //! - [`keys`]: key and mouse settings (decisions 20, 37).
+//! - [`nav_share`]: what the navs in every session share, so they act as one nav.
 //! - [`actions`]: the multiplexer actions surfaces call, behind a trait.
 //! - [`names`]: branch names and ticket ids, checked before they reach a path or an argument.
 //! - [`bookmarks`]: bookmarks as vim marks, from config and the per-machine state file (decision 33).
@@ -40,6 +41,7 @@ pub mod marks;
 pub mod model;
 pub mod mux;
 pub mod names;
+pub mod nav_share;
 pub mod paths;
 pub mod portal_view;
 pub mod preview;

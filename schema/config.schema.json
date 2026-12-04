@@ -880,6 +880,33 @@
       "description": "`mouse:` in the config file: mouse and touch support, on by default (decision 37).\nThe keyboard always works; this only stops tde capturing the mouse, so the\nterminal keeps plain text selection.",
       "type": "boolean"
     },
+    "NavConfig": {
+      "additionalProperties": false,
+      "description": "The `nav` section of the config.",
+      "properties": {
+        "share": {
+          "$ref": "#/$defs/NavShare",
+          "default": "all",
+          "description": "Whether the navs in every session share their lens, folds, filter and\ncursor, so they act as one nav: `all` (the default) or `none`."
+        }
+      },
+      "type": "object"
+    },
+    "NavShare": {
+      "description": "`nav.share`.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Every nav on this machine shows the same lens, folds, filter and cursor.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Each nav keeps its own.",
+          "type": "string"
+        }
+      ]
+    },
     "PathTemplate": {
       "default": "~/worktrees/{feature}/{repo}",
       "description": "A path with the placeholders {feature}, {repo}, {branch}, {host} and {ticket}. A leading ~ is the home directory.",
@@ -1789,6 +1816,13 @@
       "$ref": "#/$defs/Mouse",
       "default": true,
       "description": "Mouse and touch: `true` (the default) or `false`."
+    },
+    "nav": {
+      "$ref": "#/$defs/NavConfig",
+      "default": {
+        "share": "all"
+      },
+      "description": "The nav: `nav.share`, whether the navs in every session act as one."
     },
     "preview": {
       "$ref": "#/$defs/PreviewConfig",
