@@ -36,3 +36,12 @@ Shot context-gone
 @scene context-held sizes=42 cmd=context
 Type "g"
 Shot context-held
+
+# `:` opens the shared command line: completion offers the sidebar's verbs, and
+# `:link` ties the pane's checkout to a ticket (sample data stores nothing).
+@scene context-cmd sizes=42 cmd=context
+Type ":"
+Shot context-cmd
+Type "link API-150"
+Enter
+Shot context-cmd-link

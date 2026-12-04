@@ -14,6 +14,7 @@ mod date;
 mod hook;
 mod install_check;
 mod layout;
+mod link;
 mod logos;
 mod nav;
 mod new;
@@ -162,6 +163,12 @@ enum Command {
     Switch(cmd::TargetsArgs),
     /// Print the directories of sessions or agents (`:yank` copies them).
     Yank(cmd::TargetsArgs),
+    /// Link this checkout to a work item, for the context sidebar and the status
+    /// line, when its branch name does not say which: tde's own state, never the
+    /// ticket source. Without a ticket, print the link.
+    Link(link::LinkArgs),
+    /// Remove this checkout's link.
+    Unlink(link::UnlinkArgs),
 }
 
 #[derive(Debug, Args)]
@@ -609,6 +616,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Rename(ref a) => cmd::verb(&config_path()?, &cmd::Verb::Rename(a)),
         Command::Switch(ref a) => cmd::verb(&config_path()?, &cmd::Verb::Switch(a)),
         Command::Yank(ref a) => cmd::verb(&config_path()?, &cmd::Verb::Yank(a)),
+        Command::Link(ref a) => link::link(a),
+        Command::Unlink(ref a) => link::unlink(a),
         Command::Config(ConfigCommand::Check) => {
             let path = config_path()?;
             Config::load_from(&path)?;

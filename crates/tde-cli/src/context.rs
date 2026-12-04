@@ -138,9 +138,57 @@ struct CliFeed {
     snapshot_problem: Option<String>,
     /// Why the last focus read failed, for the status line.
     focus_problem: Option<String>,
+    /// The config file, to read the ticket links again after `:link`.
+    config_path: PathBuf,
+    /// Whether the work item comes from the ticket sources by the pane's checkout
+    /// (not pinned, sources configured): only then does a link change what shows.
+    by_checkout: bool,
+}
+
+impl CliFeed {
+    /// `:link [<id>]` and `:unlink` for the checkout at `at`.
+    fn link(&mut self, line: &tde_tui::cmdline::Line, at: &Locus) -> Result<String, String> {
+        let Some(dir) = at.worktree.as_deref() else {
+            return Err("this pane has no directory: nothing to link".to_owned());
+        };
+        if self.fake {
+            let what = format!("{} {}", line.verb.name, line.rest);
+            return Ok(format!(
+                "would {} (sample data: nothing stored)",
+                what.trim_end()
+            ));
+        }
+        let said = match (line.verb.name, line.words.first()) {
+            ("link", Some(id)) => crate::link::set(dir, id),
+            ("link", None) => crate::link::show(dir),
+            _ => crate::link::remove(dir),
+        }
+        .map_err(|e| format!("{e:#}"))?;
+        if line.verb.name == "link" && line.words.is_empty() {
+            return Ok(said);
+        }
+        match &self.config {
+            Some(config) if self.by_checkout => {
+                let setup = crate::ticket::setup(config, &self.config_path, None);
+                self.source = Box::new(TicketWork::new(setup));
+                Ok(said)
+            }
+            _ if self.by_checkout => Ok(said),
+            _ => Ok(format!(
+                "{said} · no ticket sources in the config, so nothing shows"
+            )),
+        }
+    }
 }
 
 impl Feed for CliFeed {
+    fn command(&mut self, line: &tde_tui::cmdline::Line, at: &Locus) -> Result<String, String> {
+        match line.verb.name {
+            "link" | "unlink" => self.link(line, at),
+            other => Err(format!(":{other} is not a context command")),
+        }
+    }
+
     fn focus(&mut self) -> Option<ItemId> {
         let bridge = self.bridge.as_ref()?;
         let focused = match bridge.focused() {
@@ -272,6 +320,8 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
                 fake: true,
                 snapshot_problem: None,
                 focus_problem: None,
+                config_path: config_path.to_owned(),
+                by_checkout: false,
             },
         )
     } else {
@@ -285,6 +335,7 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
             std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
         let bridge = found.mux.map(|m| MuxBridge::new(m, &found.items, cwd));
         let graph = Graph::build(found.items)?.view(filter);
+        let by_checkout = pin.is_none() && !config.tickets.sources.is_empty();
         let source: Box<dyn WorkItemSource> = if pin.is_some() || !config.tickets.sources.is_empty()
         {
             let setup = crate::ticket::setup(&config, config_path, None);
@@ -304,6 +355,8 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
                 fake: false,
                 snapshot_problem: problems.into_iter().next(),
                 focus_problem: None,
+                config_path: config_path.to_owned(),
+                by_checkout,
             },
         )
     };
@@ -322,6 +375,7 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         (None, Follow::Focus) => None,
     };
     let mut sidebar = Sidebar::new(graph, feed.now())
+        .with_cmd_history(crate::cmd::shared_history(args.fake))
         .with_full(args.full)
         .following(target);
     if let Some(t) = args.tab.clone() {
@@ -474,6 +528,8 @@ mod tests {
             fake: true,
             snapshot_problem: None,
             focus_problem: None,
+            config_path: PathBuf::from("/path/to/config.yaml"),
+            by_checkout: false,
         }
     }
 

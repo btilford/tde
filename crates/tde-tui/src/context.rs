@@ -334,6 +334,14 @@ pub struct Sidebar {
     quit: bool,
     status: Option<String>,
     refresh: bool,
+    /// The `:` line, while it is open.
+    cmd: Option<crate::cmdline::LineEdit>,
+    /// The history `:` shares with the portal, the nav and `tde cmd`.
+    cmd_history: crate::cmdline::History,
+    /// A `:` line for the loop to run, which needs tde's state (`:link`).
+    command: Option<crate::cmdline::Line>,
+    /// What the last `:` line went wrong with, until the next key.
+    cmd_problem: Option<String>,
 }
 
 impl Sidebar {
@@ -359,6 +367,73 @@ impl Sidebar {
             quit: false,
             status: None,
             refresh: false,
+            cmd: None,
+            cmd_history: crate::cmdline::History::default(),
+            command: None,
+            cmd_problem: None,
+        }
+    }
+
+    /// The `:` line's history, shared with the other surfaces.
+    #[must_use]
+    pub fn with_cmd_history(mut self, history: crate::cmdline::History) -> Self {
+        self.cmd_history = history;
+        self
+    }
+
+    /// What `:` completes against: the sidebar's verbs.
+    pub fn cmd_ctx(&self) -> crate::cmdline::Ctx {
+        crate::cmdline::Ctx::new(crate::cmdline::Surface::Context, self.now)
+    }
+
+    /// The `:` line, while it is open.
+    pub const fn cmd_line(&self) -> Option<&crate::cmdline::LineEdit> {
+        self.cmd.as_ref()
+    }
+
+    /// The `:` line submitted for the loop to run (`:link`, `:unlink`); clears it.
+    pub const fn take_command(&mut self) -> Option<crate::cmdline::Line> {
+        self.command.take()
+    }
+
+    /// What running a `:` line said: a line for the mode line, or a problem.
+    pub fn said(&mut self, said: Result<String, String>) {
+        match said {
+            Ok(m) => self.flash = Some(m),
+            Err(e) => self.cmd_problem = Some(e),
+        }
+    }
+
+    /// What the last `:` line went wrong with.
+    pub fn cmd_problem(&self) -> Option<&str> {
+        self.cmd_problem.as_deref()
+    }
+
+    /// A paste: into the `:` line, on one line. With no line open it is dropped,
+    /// never read as keys.
+    pub fn paste(&mut self, text: &str) {
+        if let Some(edit) = &mut self.cmd {
+            let (clean, _) = crate::card::clean_paste(text);
+            edit.paste(&clean);
+        }
+    }
+
+    fn submit(&mut self, line: &str) {
+        use crate::cmdline::{ParseError, Surface, parse};
+        let parsed = parse(Surface::Context, line);
+        if !matches!(parsed, Err(ParseError::Unknown(_)))
+            && let Err(e) = self.cmd_history.push(line)
+        {
+            self.cmd_problem = Some(format!("command history not saved: {e}"));
+        }
+        match parsed {
+            Ok(None) => {}
+            Err(e) => self.cmd_problem = Some(e.to_string()),
+            Ok(Some(l)) => match l.verb.name {
+                "q" => self.quit = true,
+                "link" | "unlink" => self.command = Some(l),
+                other => self.cmd_problem = Some(format!(":{other} is not a context command")),
+            },
         }
     }
 
@@ -716,11 +791,22 @@ impl Sidebar {
 
     /// Answer one key, as in vim: `gt` `gT` (or Tab, Shift-Tab) cycle tabs and
     /// `{n}gt` goes to tab `n` (`{n}gT` back `n`), `gg` the top, `A` all worktrees,
-    /// `j` `k` scroll, `r` fetch the ticket again, `c` hide (close: the layout
+    /// `j` `k` scroll, `r` fetch the ticket again, `:` the command line (`:link`),
+    /// `c` hide (close: the layout
     /// reopens it), also `q` or Esc. The sidebar has no digit keys of its own, so a
     /// count never answers anything.
     pub fn key(&mut self, key: Key) {
         self.flash = None;
+        self.cmd_problem = None;
+        if let Some(mut edit) = self.cmd.take() {
+            let ctx = self.cmd_ctx();
+            match edit.key(key, &self.cmd_history, &ctx) {
+                crate::cmdline::Edit::Cancel => {}
+                crate::cmdline::Edit::Submit(line) => self.submit(&line),
+                crate::cmdline::Edit::Continue => self.cmd = Some(edit),
+            }
+            return;
+        }
         if let Some(first) = self.held.take() {
             let count = self.count.take();
             match (first, key) {
@@ -762,6 +848,7 @@ impl Sidebar {
         self.count = None;
         match key {
             Key::Char('r') => self.refresh = true,
+            Key::Char(':') => self.cmd = Some(crate::cmdline::LineEdit::new()),
             Key::Tab => self.cycle(true),
             Key::BackTab => self.cycle(false),
             Key::Char('A') => self.all_repos = !self.all_repos,

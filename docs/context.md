@@ -33,6 +33,7 @@ tab lists the acceptance criteria, links and agents instead of counting them.
 | `gg` | the top |
 | `A` | Checks: every repo's items, or only this worktree's |
 | `r` | fetch the ticket again, past its cache |
+| `:` | the command line: `:link`, `:unlink`, `:q` ([command-line.md](command-line.md)) |
 | `j` `k` | scroll |
 | `c` | hide (close; also `q` and Esc) |
 
@@ -97,6 +98,25 @@ reason; a ticket still being fetched shows `loading`.
 
 `tde ticket show [ID] [--branch NAME] [--worktree PATH] [--source NAME] [--json]`
 prints the same ticket for scripts.
+
+### Linking a checkout to a work item
+
+The sidebar finds a pane's ticket from its branch name, its worktree directory, or a
+link. When the branch does not name the ticket, link the checkout by hand:
+
+```sh
+:link API-142            # in the sidebar: the checkout of the pane it shows
+tde link API-142         # from a shell: the checkout of the current directory
+tde link                 # print the link
+tde unlink               # remove it (`:unlink` in the sidebar)
+```
+
+A link belongs to the checkout, not the pane: it is keyed by the checkout's top
+directory (`git rev-parse --show-toplevel`) on this host, so every pane in the repo
+or worktree, in any subdirectory, shares it. It is tde's own state, in `tde.db` under
+tde's state directory, and nothing is written to the ticket source. A link wins over
+the worktree record's work item (`tde worktree new --story`), and both win over the
+branch name and the worktree path.
 
 ## Opening and closing it
 

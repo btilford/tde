@@ -20,6 +20,8 @@ pub enum Surface {
     Nav,
     /// `tde cmd`, and `prefix :` from any pane.
     Cmd,
+    /// The context sidebar's `:`.
+    Context,
 }
 
 /// What a verb takes after its name, for completion and for the parser.
@@ -106,7 +108,7 @@ impl Verb {
     }
 }
 
-use Surface::{Cmd, Nav, Portal};
+use Surface::{Cmd, Context, Nav, Portal};
 
 /// Every verb, in the order completion lists them: the decision-22 verbs first.
 pub const VERBS: &[Verb] = &[
@@ -327,13 +329,31 @@ pub const VERBS: &[Verb] = &[
         surfaces: &[Portal],
     },
     Verb {
+        name: "link",
+        aliases: &[],
+        about: "link this checkout to a work item (no id: show the link)",
+        example: ":link API-142",
+        cli: Cli::Tde(&["link"]),
+        arg: Arg::Text,
+        surfaces: &[Context, Cmd],
+    },
+    Verb {
+        name: "unlink",
+        aliases: &[],
+        about: "remove this checkout's link",
+        example: ":unlink",
+        cli: Cli::Tde(&["unlink"]),
+        arg: Arg::None,
+        surfaces: &[Context, Cmd],
+    },
+    Verb {
         name: "q",
         aliases: &["quit", "close"],
         about: "close",
         example: ":q",
         cli: Cli::Tde(&["portal"]),
         arg: Arg::None,
-        surfaces: &[Portal, Nav, Cmd],
+        surfaces: &[Portal, Nav, Cmd, Context],
     },
 ];
 
@@ -421,6 +441,7 @@ const fn surface_word(s: Surface) -> &'static str {
         Surface::Portal => "portal",
         Surface::Nav => "nav",
         Surface::Cmd => "tde cmd",
+        Surface::Context => "context",
     }
 }
 

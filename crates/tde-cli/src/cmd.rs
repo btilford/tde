@@ -534,7 +534,7 @@ impl Exec for Executor<'_> {
             "yank" => self.yank(line, scope),
             "mode" | "lens" => self.open_surface(line),
             "tmux" => self.tmux(line),
-            "new" | "cd" | "keys" => {
+            "new" | "cd" | "keys" | "link" | "unlink" => {
                 let mut args = vec![line.verb.name];
                 args.extend(line.words.iter().map(String::as_str));
                 if self.world.fake && line.verb.name == "new" {

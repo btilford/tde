@@ -265,12 +265,14 @@ impl TicketSetup {
     }
 
     /// The ticket id for `clues`, and where it came from. `clues.link` is filled in
-    /// from the stored links when unset.
+    /// from the stored links when unset: the link of the worktree's directory or of
+    /// the nearest directory above it, since a pane can stand in a subdirectory of
+    /// the checkout it links.
     pub fn infer(&self, clues: &Clues<'_>) -> Option<(TicketId, IdOrigin)> {
         let link = clues.link.or_else(|| {
             clues
                 .worktree
-                .and_then(|w| self.links.get(w))
+                .and_then(|w| w.ancestors().find_map(|a| self.links.get(a)))
                 .map(String::as_str)
         });
         let inference = Inference {
