@@ -24,6 +24,7 @@ use crate::keys::{KeysConfig, Mouse};
 use crate::layout::Layout;
 use crate::lens::{GroupDef, Lens, Lenses};
 use crate::mux::DefaultMux;
+use crate::nav_share::NavConfig;
 use crate::portal_view::PortalView;
 use crate::preview::PreviewConfig;
 use crate::projects::ProjectsConfig;
@@ -87,6 +88,8 @@ pub struct Config {
     /// The portal preview: `preview.layout`, `preview.position`, `preview.show`, and
     /// a `command` override for each row kind (`preview.project.command`).
     pub preview: PreviewConfig,
+    /// The nav: `nav.share`, whether the navs in every session act as one.
+    pub nav: NavConfig,
 }
 
 /// Display settings that more than one surface reads.

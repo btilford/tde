@@ -227,3 +227,29 @@ an agent that needs you, and while a filter is typed every group is open.
 
 `↓ N more` at the bottom counts the rows below the fold: agents, panes and session
 heads. A root header is not one of them.
+
+## One nav across sessions
+
+A pane or a Rex block belongs to one session, so each session runs a nav of its own.
+With `nav.share: all` (the default) they act as one nav: they share the lens, the
+folds, the filter and the row the cursor is on. Change any of them in one nav and the
+navs in your other sessions show the same within half a second, so after a switch
+the nav there is already where you left it. A jump writes the cursor before it
+switches, so the nav in the session you land in has it.
+
+- **Only what you do is shared.** A nav writes the state after your key, click or
+  paste, never after a snapshot: a nav whose rows are a moment behind cannot move
+  the cursor of the one you are using. The last write wins.
+- **Each nav keeps** its scroll, `--dense` and `--full`, which depend on the size of
+  its pane, and anything open in it: a filter being typed, the `:` line, the lens
+  picker, the preview float.
+- **A row it does not show** (a lens or filter that hides it, a snapshot that has not
+  caught up) puts the cursor on the nearest row, as when a row goes away.
+- **`--lens`** opens the nav on that lens, and the other navs follow it.
+- **Where:** `nav.yaml` in the state dir (`$TDE_STATE_DIR`, else
+  `$XDG_STATE_HOME/tde`, else `~/.local/state/tde`). One machine's navs share it; a
+  remote host's navs share their own. A file tde cannot read is ignored, and the next
+  change replaces it.
+
+`nav.share: none` in the config gives each nav its own state, as before. `--fake`
+never shares.

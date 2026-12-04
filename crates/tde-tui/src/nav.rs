@@ -23,6 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use tde_core::lens::{Layout, Level, Row, Section, SectionKey, View};
+use tde_core::nav_share::{NavShared, Row as SharedRow};
 use tde_core::{
     Attention, EntityKind, Graph, HostId, IconSet, Inputs, Item, ItemId, KeysConfig, Lens, Lenses,
     LinkKind, State, Target,
@@ -1497,6 +1498,48 @@ impl Nav {
         self.rebuild();
         self.scroll = 0;
         Ok(())
+    }
+
+    /// What this nav shares with the navs in other sessions (`nav.share`): its
+    /// lens, folds, applied filter and the row the cursor is on.
+    pub fn shared(&self) -> NavShared {
+        NavShared {
+            lens: self.lens.clone(),
+            folds: self.folds.iter().map(|(k, v)| (k.clone(), *v)).collect(),
+            filter: self.filter.clone(),
+            cursor: self.cursor.clone().map(|c| match c {
+                LineKey::Block(block) => SharedRow::Block { block },
+                LineKey::Agent(block, agent) => SharedRow::Agent { block, agent },
+                LineKey::Pane(block, pane) => SharedRow::Pane { block, pane },
+                LineKey::Group(group) => SharedRow::Group { group },
+            }),
+        }
+    }
+
+    /// Show what another nav shares. A lens this nav does not have is ignored, a
+    /// filter being typed here is kept, and a cursor on a row this nav does not
+    /// show goes to the nearest one, as when a row goes away.
+    pub fn apply_shared(&mut self, s: &NavShared) {
+        if s.lens != self.lens && self.lenses.get(&s.lens).is_some() {
+            self.lens.clone_from(&s.lens);
+            self.rebuild();
+            self.scroll = 0;
+        }
+        self.folds = s.folds.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        if !matches!(self.input, Some(Input::Filter(_))) {
+            self.filter.clone_from(&s.filter);
+        }
+        self.cursor = s.cursor.clone().map(|c| match c {
+            SharedRow::Block { block } => LineKey::Block(block),
+            SharedRow::Agent { block, agent } => LineKey::Agent(block, agent),
+            SharedRow::Pane { block, pane } => LineKey::Pane(block, pane),
+            SharedRow::Group { group } => LineKey::Group(group),
+        });
+        // Before the first snapshot there are no rows to settle on: that one keeps
+        // the cursor if its row is there.
+        if !self.loading {
+            self.settle();
+        }
     }
 
     /// Whether the nav is condensed.
