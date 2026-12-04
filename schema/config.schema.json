@@ -888,6 +888,11 @@
           "$ref": "#/$defs/NavShare",
           "default": "all",
           "description": "Whether the navs in every session share their lens, folds, filter and\ncursor, so they act as one nav: `all` (the default) or `none`."
+        },
+        "status_line": {
+          "$ref": "#/$defs/StatusLine",
+          "default": "auto",
+          "description": "The status line as the nav's last row, above its footer: `auto` (the\ndefault) in Rex, which has no room for the 1-row status bar; `always`; or\n`never`."
         }
       },
       "type": "object"
@@ -1365,6 +1370,26 @@
       },
       "type": "object"
     },
+    "StatusLine": {
+      "description": "`nav.status_line`.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "In Rex, whose blocks are too tall for the status bar's own pane.",
+          "type": "string"
+        },
+        {
+          "const": "always",
+          "description": "In every multiplexer.",
+          "type": "string"
+        },
+        {
+          "const": "never",
+          "description": "Never.",
+          "type": "string"
+        }
+      ]
+    },
     "Surface": {
       "description": "A TDE surface a layout can open.",
       "oneOf": [
@@ -1820,7 +1845,8 @@
     "nav": {
       "$ref": "#/$defs/NavConfig",
       "default": {
-        "share": "all"
+        "share": "all",
+        "status_line": "auto"
       },
       "description": "The nav: `nav.share`, whether the navs in every session act as one."
     },

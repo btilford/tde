@@ -604,6 +604,10 @@ default) shares the lens, folds, filter and cursor through `nav.yaml` in the sta
 dir; `none` gives each nav its own. See
 [nav.md](nav.md#one-nav-across-sessions).
 
+`nav.status_line` puts the status line in the nav, just above its footer: `auto`
+(the default) in Rex, where a layout has no room for the status bar's 1-row pane;
+`always` in every multiplexer; `never`. See [nav.md](nav.md#the-status-line).
+
 ## Layouts
 
 `layouts:` adds named layouts for `tde layout apply <name>`, or replaces the built-in

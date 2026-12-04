@@ -28,6 +28,23 @@ pub struct NavConfig {
     /// Whether the navs in every session share their lens, folds, filter and
     /// cursor, so they act as one nav: `all` (the default) or `none`.
     pub share: NavShare,
+    /// The status line as the nav's last row, above its footer: `auto` (the
+    /// default) in Rex, which has no room for the 1-row status bar; `always`; or
+    /// `never`.
+    pub status_line: StatusLine,
+}
+
+/// `nav.status_line`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum StatusLine {
+    /// In Rex, whose blocks are too tall for the status bar's own pane.
+    #[default]
+    Auto,
+    /// In every multiplexer.
+    Always,
+    /// Never.
+    Never,
 }
 
 /// `nav.share`.

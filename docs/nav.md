@@ -253,3 +253,19 @@ switches, so the nav in the session you land in has it.
 
 `nav.share: none` in the config gives each nav its own state, as before. `--fake`
 never shares.
+
+## The status line
+
+In Rex the nav carries the [status line](status.md) just above its footer: a layout
+there has no status bar, because the app gives a block at least about 5 rows. It is
+the bar's line for the pane focused in the nav's window (the work item, its MR and
+pipeline, the stack, environments, health, quota), read every 3 seconds on a worker
+like the bar's own. Focus on the nav keeps the pane focused before it.
+
+- **Only when it has something to say.** The footer already counts what needs you,
+  so the line leaves out its own `? N need you`, and with nothing else to show it
+  takes no row.
+- **The body comes first.** A nav too short to keep a row or two of body beside it
+  draws no line.
+- **`nav.status_line`** in the config: `auto` (the default) in Rex only, `always` in
+  every multiplexer, `never`.

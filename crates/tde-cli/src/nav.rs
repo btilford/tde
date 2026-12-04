@@ -173,6 +173,11 @@ pub(crate) struct LiveSource {
     pub(crate) talks: Option<TalkCache>,
     /// The agent under the nav's cursor ([`NavSource::set_cursor`]).
     pub(crate) cursor: std::sync::Mutex<Option<ItemId>>,
+    /// For the status line in the nav's footer (`nav.status_line`): the config
+    /// file, which ticket commands resolve against, and the pane last focused
+    /// outside the nav, which the line keeps while focus is on the nav. None where
+    /// no line is drawn.
+    pub(crate) status: Option<(std::path::PathBuf, std::sync::Mutex<Option<ItemId>>)>,
 }
 
 /// An agent whose conversation is read: its status key, its program, and its turn
@@ -327,6 +332,18 @@ impl NavSource for LiveSource {
 
     fn now(&self) -> i64 {
         unix_now()
+    }
+
+    fn bar(&self) -> Result<Option<tde_tui::status_bar::Bar>, String> {
+        let Some((config_path, last)) = &self.status else {
+            return Ok(None);
+        };
+        let mut last = last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::status::live_bar(&self.config, config_path, self.filter, Some(&mut last))
+            .map(|(bar, _)| Some(bar))
+            .map_err(|e| format!("{e:#}"))
     }
 
     fn set_cursor(&self, agent: Option<ItemId>) {
@@ -703,6 +720,16 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         .then(|| tde_store::state_dir().ok())
         .flatten()
         .map(|d| d.join(tde_core::nav_share::FILE));
+    // The status line above the footer: in Rex, whose blocks are too tall for the
+    // status bar's own 1-row pane, unless the config says otherwise.
+    let status_line = {
+        use tde_core::nav_share::StatusLine;
+        match config.nav.status_line {
+            StatusLine::Auto => kind == Some(MuxKind::Rex),
+            StatusLine::Always => true,
+            StatusLine::Never => false,
+        }
+    };
     let source = Arc::new(LiveSource {
         config,
         filter,
@@ -710,6 +737,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         focus: focus.clone(),
         talks: Some(TalkCache::default()),
         cursor: std::sync::Mutex::new(None),
+        status: status_line.then(|| (config_path.to_owned(), std::sync::Mutex::new(None))),
     });
     // One capture source for every pane's preview state.
     let shared = Shared(Arc::new(PreviewSource::of(
@@ -724,6 +752,9 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     let mut driver = NavDriver::new(nav, source, screens, false)
         .with_peek(peek)
         .with_own_pane(own.clone());
+    if status_line {
+        driver = driver.with_status_line();
+    }
     if let Some(path) = share {
         driver = driver.with_share(path);
         // `--lens` names the lens to show: it wins over the shared one, and the

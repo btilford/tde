@@ -810,6 +810,8 @@ pub fn terminal_size() -> Option<(u16, u16)> {
 const NAV_RELOAD: Duration = Duration::from_secs(5);
 /// How often it asks where focus is.
 const NAV_FOCUS: Duration = Duration::from_millis(500);
+/// How often the nav's status line is read: as often as the status bar reads its own.
+const NAV_BAR: Duration = Duration::from_secs(3);
 /// How long a snapshot or focus read may take before the nav says it is slow.
 const NAV_DEADLINE: Duration = Duration::from_secs(5);
 
@@ -957,7 +959,12 @@ pub struct NavDriver {
     attach: Option<Attach>,
     /// The state shared with the navs in other sessions (`nav.share: all`).
     share: Option<SharedNav>,
+    /// The status line's reads (`nav.status_line`), and when the last one started.
+    bar: Option<(BarFetch, Option<Instant>)>,
 }
+
+/// The status line's worker ([`NavDriver::with_status_line`]).
+type BarFetch = crate::worker::Fetch<Result<Option<crate::status_bar::Bar>, String>>;
 
 /// The file the navs share ([`tde_core::nav_share`]), and what this nav last wrote
 /// or took from it.
@@ -1032,7 +1039,20 @@ impl NavDriver {
             recheck: crate::card::RECHECK,
             attach: None,
             share: None,
+            bar: None,
         }
+    }
+
+    /// Show the status line above the footer, read from the source every
+    /// [`NAV_BAR`] on a worker (`nav.status_line`).
+    #[must_use]
+    pub fn with_status_line(mut self) -> Self {
+        let s = std::sync::Arc::clone(&self.source);
+        self.bar = Some((
+            crate::worker::Fetch::new(move || s.bar(), NAV_DEADLINE),
+            None,
+        ));
+        self
     }
 
     /// Share the lens, folds, filter and cursor with every other nav through the
@@ -1221,6 +1241,15 @@ impl NavDriver {
             .is_some_and(|s| s.read.is_none_or(|t| t.elapsed() >= NAV_FOCUS))
         {
             self.read_shared();
+        }
+        if let Some((fetch, started)) = self.bar.as_mut() {
+            // A read that fails keeps the line shown: the next one tries again.
+            if let Some(Ok(bar)) = fetch.poll() {
+                self.nav.set_bar(bar);
+            }
+            if started.is_none_or(|t| t.elapsed() >= NAV_BAR) && fetch.start() {
+                *started = Some(Instant::now());
+            }
         }
         let slow = self.snap.stalled().then(|| {
             if self.nav.loading() {
@@ -3179,6 +3208,55 @@ mod tests {
             before
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With the status line on, the driver reads the source's bar on a worker and
+    /// hands it to the nav; without it, the source is never asked.
+    #[test]
+    fn the_status_line_is_read_only_when_it_is_on() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Barred(AtomicUsize);
+        impl crate::nav::NavSource for Barred {
+            fn snapshot(&self) -> Result<crate::nav::NavData, String> {
+                Ok(crate::nav::NavData::default())
+            }
+            fn now(&self) -> i64 {
+                0
+            }
+            fn bar(&self) -> Result<Option<crate::status_bar::Bar>, String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(crate::status_bar::Bar {
+                    stack: Some((1, 2)),
+                    ..crate::status_bar::Bar::default()
+                }))
+            }
+        }
+        let make = |source: std::sync::Arc<Barred>| {
+            NavDriver::new(
+                crate::nav::Nav::new(tde_core::Lenses::default(), "host-project", 0),
+                source,
+                crate::preview::PreviewState::default,
+                false,
+            )
+        };
+        let off = std::sync::Arc::new(Barred(AtomicUsize::new(0)));
+        let mut d = make(std::sync::Arc::clone(&off));
+        for _ in 0..20 {
+            d.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(off.0.load(Ordering::SeqCst), 0);
+        assert!(d.nav().bar().is_none());
+
+        let on = std::sync::Arc::new(Barred(AtomicUsize::new(0)));
+        let mut d = make(std::sync::Arc::clone(&on)).with_status_line();
+        let t = Instant::now();
+        while d.nav().bar().is_none() {
+            d.pump();
+            assert!(t.elapsed() < Duration::from_secs(5), "never read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(d.nav().bar().and_then(|b| b.stack), Some((1, 2)));
     }
 
     /// A nav without sharing (`nav.share: none`) reads and writes nothing.

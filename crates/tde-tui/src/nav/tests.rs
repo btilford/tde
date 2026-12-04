@@ -3254,3 +3254,41 @@ fn the_footer_says_what_wants_a_look_beside_the_count_when_there_is_room() {
     assert!(!narrow.contains('◑'), "{narrow}");
     assert!(narrow.contains("keys"), "the hint stays: {narrow}");
 }
+
+/// The status line (`nav.status_line`) sits just above the footer: the focused
+/// pane's work item and stack, without the bar's own need-you count, which the
+/// footer already shows. A bar with nothing but that count draws no row.
+#[test]
+fn the_status_line_sits_above_the_footer_without_its_own_count() {
+    let mut n = nav();
+    let without = screen(&mut n, 42, 20);
+    n.set_bar(Some(crate::status_bar::Bar {
+        need_you: 2,
+        ..crate::status_bar::Bar::default()
+    }));
+    assert_eq!(screen(&mut n, 42, 20), without, "only a count: no row");
+
+    n.set_bar(Some(crate::status_bar::Bar {
+        work: Some("Routing ADR".to_owned()),
+        stack: Some((2, 3)),
+        need_you: 2,
+        ..crate::status_bar::Bar::default()
+    }));
+    let with = screen(&mut n, 42, 20);
+    let lines: Vec<&str> = with.lines().collect();
+    let footer = lines
+        .iter()
+        .position(|l| l.contains("NOR"))
+        .expect("the footer");
+    let bar = lines[footer - 1];
+    assert!(bar.contains("Routing ADR"), "{with}");
+    assert!(bar.contains("2/3"), "{with}");
+    assert!(!bar.contains('?'), "no count of its own: {with}");
+    assert_eq!(with.matches("need you").count(), 1, "{with}");
+    // The frame stays whole around it.
+    assert!(bar.starts_with('│') && bar.ends_with('│'), "{bar:?}");
+    // Too short for a body beside it: no row.
+    let mut short = nav();
+    short.set_bar(n.bar().cloned());
+    assert!(!screen(&mut short, 42, 5).contains("Routing"));
+}
