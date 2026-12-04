@@ -581,6 +581,8 @@ fn mode_line(s: &Sidebar, look: &Look, w: usize) -> Spans {
     if s.work().is_some_and(|w| w.id.is_some()) {
         pairs.push(("r".into(), "refresh"));
     }
+    // vim's own key, so the first to go when the row is short.
+    pairs.push((":".into(), "command"));
     // Each hint takes two spaces, the key, a space and the word.
     let cost = |p: &(String, &str)| 2 + p.0.width() + 1 + p.1.width();
     let mut room = w.saturating_sub(width(&out));
@@ -866,7 +868,7 @@ fn group_tab(s: &Sidebar, name: &str, look: &Look, w: usize) -> Vec<Spans> {
 /// screen, so a problem is never printed over it, and it never takes the key
 /// hints' place.
 fn problem_line(s: &Sidebar, look: &Look) -> Option<Spans> {
-    s.status().map(|p| {
+    s.cmd_problem().or_else(|| s.status()).map(|p| {
         vec![Span::styled(
             format!("{} {p}", look.icons.state(State::Error)),
             look.state(State::Error),
@@ -874,8 +876,13 @@ fn problem_line(s: &Sidebar, look: &Look) -> Option<Spans> {
     })
 }
 
-/// Draw the sidebar into `buf`.
-pub fn render_context(s: &Sidebar, look: &Look, area: Rect, buf: &mut Buffer) {
+/// Draw the sidebar into `buf`. Where the cursor goes, while the `:` line is open.
+pub fn render_context(
+    s: &Sidebar,
+    look: &Look,
+    area: Rect,
+    buf: &mut Buffer,
+) -> Option<(u16, u16)> {
     let w = usize::from(area.width);
     let h = usize::from(area.height);
     if w < 24 || h < 8 {
@@ -885,7 +892,7 @@ pub fn render_context(s: &Sidebar, look: &Look, area: Rect, buf: &mut Buffer) {
             &Line::raw("tde: pane too small"),
             area.width,
         );
-        return;
+        return None;
     }
     let iw = w - 4;
     let row = |y: usize| area.y + u16::try_from(y).unwrap_or(u16::MAX);
@@ -941,8 +948,20 @@ pub fn render_context(s: &Sidebar, look: &Look, area: Rect, buf: &mut Buffer) {
             },
         ),
     };
+    // The `:` line takes the mode line's row, its completion the rows above it,
+    // never more than half the body.
+    let cmd = s.cmd_line().map(|edit| {
+        let comp = crate::cmdline::complete(edit.text(), &s.cmd_ctx());
+        let said = crate::cmdline_view::Said::default();
+        let (mut lines, cursor) = crate::cmdline_view::lines(edit, &comp, &said, look, iw, s.now());
+        let input = lines.pop().unwrap_or_default();
+        let room = (h - 3) / 2;
+        let above = lines.split_off(lines.len().saturating_sub(room));
+        (above, input, cursor)
+    });
+    let above_n = cmd.as_ref().map_or(0, |(a, _, _)| a.len());
     let problem = problem_line(s, look);
-    let rows = h - 3 - usize::from(problem.is_some());
+    let rows = h - 3 - usize::from(problem.is_some()) - above_n;
     let body_rows = rows.saturating_sub(head.len());
     let skip = s.scroll().min(body.len().saturating_sub(body_rows));
     let lines: Vec<Spans> = head
@@ -953,11 +972,19 @@ pub fn render_context(s: &Sidebar, look: &Look, area: Rect, buf: &mut Buffer) {
         put(1 + y, lines.get(y).cloned().unwrap_or_default(), buf);
     }
     if let Some(p) = problem {
-        put(h - 3, p, buf);
+        put(h - 3 - above_n, p, buf);
     }
-    put(h - 2, mode_line(s, look, iw), buf);
     let bottom = format!("╰{}╯", "─".repeat(w - 2));
     buf.set_line(area.x, row(h - 1), &Line::raw(bottom), area.width);
+    let Some((above, input, cursor)) = cmd else {
+        put(h - 2, mode_line(s, look, iw), buf);
+        return None;
+    };
+    for (i, l) in above.into_iter().enumerate() {
+        put(h - 2 - above_n + i, l, buf);
+    }
+    put(h - 2, input, buf);
+    Some((area.x + 2 + u16::try_from(cursor).unwrap_or(0), row(h - 2)))
 }
 
 /// `card` with one row, for tests of its edges.

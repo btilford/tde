@@ -8855,3 +8855,41 @@ fn nav_follow_refuses_a_client() {
     assert!(!o.status.success());
     assert!(stderr(&o).contains("cannot be used with"), "{}", stderr(&o));
 }
+
+#[test]
+fn link_ties_a_checkout_to_a_work_item_from_any_directory_in_it() {
+    let Some(b) = GitBox::new("link") else { return };
+    b.repo("api");
+    fs::create_dir_all(b.path("api/src")).expect("mkdir");
+    let run = |dir: &str, args: &[&str]| {
+        let mut all: Vec<&str> = args.to_vec();
+        let d = b.path(dir);
+        all.extend(["--dir", d.to_str().expect("utf-8")]);
+        b.tde(&all)
+    };
+    let ok = |dir: &str, args: &[&str]| {
+        let o = run(dir, args);
+        assert!(o.status.success(), "tde {args:?}: {}", stderr(&o));
+        stdout(&o)
+    };
+    assert!(ok("api", &["link"]).ends_with(": no link\n"));
+    assert!(ok("api/src", &["link", "API-142"]).ends_with(": linked to API-142\n"));
+    // The checkout's top directory holds it: every pane in the repo shares it.
+    assert!(ok("api", &["link"]).ends_with(": linked to API-142\n"));
+    assert!(ok("api", &["link", "API-150"]).ends_with(": linked to API-150\n"));
+    assert!(ok("api/src", &["unlink"]).ends_with(": unlinked\n"));
+    assert!(ok("api", &["unlink"]).ends_with(": no link to remove\n"));
+    let bad = run("api", &["link", "not an id"]);
+    assert!(!bad.status.success(), "a ticket id is checked");
+    // Not under the box: the box is in this repo's `target/`.
+    let plain = std::env::temp_dir().join(format!("tde-link-plain-{}", std::process::id()));
+    fs::create_dir_all(&plain).expect("mkdir");
+    let outside = b.tde(&["link", "API-1", "--dir", plain.to_str().expect("utf-8")]);
+    let _ = fs::remove_dir_all(&plain);
+    assert!(!outside.status.success());
+    assert!(
+        stderr(&outside).contains("not in a git checkout"),
+        "{}",
+        stderr(&outside)
+    );
+}

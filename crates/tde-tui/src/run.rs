@@ -15,7 +15,7 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 use ratatui::layout::Position;
-use tde_core::{Attach, Check, Graph, ItemId, MuxActions, Switched, Target, WorkItemSource};
+use tde_core::{Attach, Check, Graph, ItemId, Locus, MuxActions, Switched, Target, WorkItemSource};
 
 use crate::attach::Attacher;
 use crate::context::{PaneKey, Sidebar};
@@ -529,6 +529,12 @@ pub trait Feed {
     }
     /// Now, in seconds since the Unix epoch.
     fn now(&self) -> i64;
+    /// Run a `:` line the sidebar cannot answer itself (`:link`, `:unlink`) for the
+    /// checkout at `at`: what it said, or the problem.
+    fn command(&mut self, line: &crate::cmdline::Line, at: &Locus) -> Result<String, String> {
+        let _ = at;
+        Err(format!(":{} is not available here", line.verb.name))
+    }
 }
 
 /// How often the sidebar asks where focus is.
@@ -567,6 +573,8 @@ pub fn run_context(
     follow: bool,
 ) -> io::Result<()> {
     let mut terminal = start(false)?;
+    // A paste into the `:` line arrives as one event, never as keys.
+    execute!(io::stdout(), EnableBracketedPaste)?;
     let mut active = logos(look);
     let logo_look = active.look.take();
     let look = logo_look.as_ref().unwrap_or(look);
@@ -577,7 +585,9 @@ pub fn run_context(
         loop {
             terminal.draw(|f| {
                 let area = f.area();
-                render_context(&sidebar, look, area, f.buffer_mut());
+                if let Some((x, y)) = render_context(&sidebar, look, area, f.buffer_mut()) {
+                    f.set_cursor_position(Position::new(x, y));
+                }
             })?;
             if event::poll(TICK)? {
                 let ev = event::read()?;
@@ -590,9 +600,19 @@ pub fn run_context(
                 {
                     sidebar.key(decode(k));
                 }
+                if let Event::Paste(text) = &ev {
+                    sidebar.paste(text);
+                }
                 if sidebar.closed() {
                     return Ok(());
                 }
+            }
+            if let Some(line) = sidebar.take_command() {
+                let at = sidebar.locus().clone();
+                let said = feed.command(&line, &at);
+                sidebar.said(said);
+                // A link changes which work item the pane has: look again.
+                show(&mut sidebar, feed, shown.as_ref(), false);
             }
             if sidebar.take_refresh() {
                 feed.source().refresh();
@@ -616,6 +636,7 @@ pub fn run_context(
             }
         }
     })();
+    let _ = execute!(io::stdout(), DisableBracketedPaste);
     stop(false)?;
     result
 }

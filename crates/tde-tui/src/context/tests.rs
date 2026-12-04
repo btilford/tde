@@ -1058,3 +1058,53 @@ fn a_held_key_shows_what_follows_and_esc_or_c_c_let_go_of_it() {
     s.key(Key::Ctrl('c'));
     assert!(s.closed());
 }
+
+#[test]
+fn colon_opens_the_command_line_and_link_goes_to_the_loop() {
+    let mut s = sidebar_on(&refactor_pane());
+    assert!(draw(&s, 60, 24).contains(": command"), "the footer hint");
+    s.key(Key::Char(':'));
+    assert!(s.cmd_line().is_some());
+    typed(&mut s, "link API-150");
+    let screen = draw(&s, 42, 24);
+    assert!(screen.contains(":link API-150"), "{screen}");
+    s.key(Key::Enter);
+    assert!(s.cmd_line().is_none(), "Enter closes the line");
+    let line = s.take_command().expect("for the loop to run");
+    assert_eq!(line.verb.name, "link");
+    assert_eq!(line.words, ["API-150"]);
+    assert!(s.take_command().is_none(), "taken once");
+    s.said(Ok("~/src/api: linked to API-150".to_owned()));
+    assert!(draw(&s, 42, 24).contains("linked to API-150"));
+    s.key(Key::Char('j'));
+    assert!(
+        !draw(&s, 42, 24).contains("linked to API-150"),
+        "until the next key"
+    );
+}
+
+#[test]
+fn the_command_line_offers_only_the_sidebars_verbs() {
+    let mut s = sidebar_on(&refactor_pane());
+    s.key(Key::Char(':'));
+    typed(&mut s, "send x");
+    s.key(Key::Enter);
+    assert!(s.take_command().is_none());
+    assert!(
+        s.cmd_problem().is_some_and(|p| p.contains("send")),
+        "{:?}",
+        s.cmd_problem()
+    );
+    // Esc cancels, and keys are the sidebar's again.
+    s.key(Key::Char(':'));
+    typed(&mut s, "unl");
+    s.key(Key::Esc);
+    assert!(
+        s.cmd_line().is_none() && !s.closed(),
+        "Esc closes the line only"
+    );
+    s.key(Key::Char(':'));
+    typed(&mut s, "q");
+    s.key(Key::Enter);
+    assert!(s.closed(), ":q closes the sidebar");
+}

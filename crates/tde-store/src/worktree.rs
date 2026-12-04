@@ -47,6 +47,15 @@ const MIGRATIONS: &[&str] = &[
         detail TEXT,
         PRIMARY KEY (worktree, step)
     );",
+    // 2: links from a checkout to a work item (`tde link`), for any checkout,
+    // recorded or not: a repo's main checkout has no worktree record.
+    "CREATE TABLE links (
+        host TEXT NOT NULL,
+        path TEXT NOT NULL,
+        work_item TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        PRIMARY KEY (host, path)
+    );",
 ];
 
 /// The schema version this tde writes.
@@ -379,6 +388,56 @@ impl WorktreeStore {
         Ok(())
     }
 
+    /// Link the checkout at `path` on `host` to `work_item` (`tde link`), replacing
+    /// a link it had. Any checkout, recorded or not.
+    pub fn set_link(
+        &self,
+        host: &str,
+        path: &Path,
+        work_item: &str,
+        created: i64,
+    ) -> Result<(), StoreError> {
+        let path = utf8(path)?;
+        self.conn
+            .execute(
+                "INSERT INTO links (host, path, work_item, created) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (host, path) DO UPDATE SET work_item = ?3, created = ?4",
+                params![host, path, work_item, created],
+            )
+            .map_err(self.db())?;
+        Ok(())
+    }
+
+    /// Drop the link of the checkout at `path` on `host`. Whether there was one.
+    pub fn remove_link(&self, host: &str, path: &Path) -> Result<bool, StoreError> {
+        let path = utf8(path)?;
+        let n = self
+            .conn
+            .execute(
+                "DELETE FROM links WHERE host = ?1 AND path = ?2",
+                params![host, path],
+            )
+            .map_err(self.db())?;
+        Ok(n > 0)
+    }
+
+    /// The links on `host`, as (checkout, work item).
+    pub fn links(&self, host: &str) -> Result<Vec<(PathBuf, String)>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, work_item FROM links WHERE host = ?1 ORDER BY path")
+            .map_err(self.db())?;
+        let rows = stmt
+            .query_map(params![host], |r| {
+                Ok((
+                    PathBuf::from(r.get::<_, String>(0)?),
+                    r.get::<_, String>(1)?,
+                ))
+            })
+            .map_err(self.db())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(self.db())
+    }
+
     /// Run `f` in one write transaction (`BEGIN IMMEDIATE`): committed when it
     /// returns `Ok`, rolled back when it returns `Err`.
     pub fn atomic<T, E: From<StoreError>>(
@@ -460,6 +519,34 @@ fn migrate(conn: &mut Connection, path: &Path) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_is_per_checkout_replaced_and_removed() {
+        let dir = std::env::temp_dir().join(format!("tde-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let s = WorktreeStore::open(&dir.join(DB_FILE)).expect("open");
+        let api = Path::new("/path/to/src/api");
+        s.set_link("host-a", api, "API-142", 1).expect("link");
+        s.set_link("host-a", Path::new("/path/to/src/web"), "WEB-7", 2)
+            .expect("link");
+        s.set_link("host-b", api, "OTHER-1", 3).expect("link");
+        s.set_link("host-a", api, "API-150", 4).expect("relink");
+        assert_eq!(
+            s.links("host-a").expect("links"),
+            [
+                (api.to_owned(), "API-150".to_owned()),
+                (PathBuf::from("/path/to/src/web"), "WEB-7".to_owned()),
+            ]
+        );
+        assert!(s.remove_link("host-a", api).expect("unlink"));
+        assert!(
+            !s.remove_link("host-a", api).expect("again"),
+            "nothing left"
+        );
+        assert_eq!(s.links("host-b").expect("links").len(), 1, "another host's");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir()

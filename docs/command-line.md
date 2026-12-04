@@ -1,8 +1,9 @@
 # The command line
 
 Run any tde verb against any target from one line, from any pane (decision 22,
-P4). The same line, with the same verbs, completion and history, is the `:` of the
-portal, the `:` of the nav, and `tde cmd`.
+P4). The same line, with the same completion and history, is the `:` of the
+portal, the `:` of the nav, the `:` of the context sidebar, and `tde cmd`. Each offers
+the verbs that make sense there (the "Typed in" column below).
 
 ```sh
 tde cmd                                   # type a line in this terminal
@@ -96,7 +97,9 @@ takes. The table is generated from the code (`tde cmd --verbs`).
 | `:filter` | filter History | `:filter agent:claude` | `tde portal --view` | portal |
 | `:group` | group History | `:group project` | `tde portal --view` | portal |
 | `:sort` | sort History | `:sort started` | `tde portal --view` | portal |
-| `:q` `:quit` `:close` | close | `:q` | `tde portal` | portal, nav, tde cmd |
+| `:link` | link this checkout to a work item (no id: show the link) | `:link API-142` | `tde link` | context, tde cmd |
+| `:unlink` | remove this checkout's link | `:unlink` | `tde unlink` | context, tde cmd |
+| `:q` `:quit` `:close` | close | `:q` | `tde portal` | portal, nav, tde cmd, context |
 <!-- verbs:end -->
 
 The words after the verb are split on spaces, with `"…"` and `'…'` keeping spaces in

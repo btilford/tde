@@ -58,18 +58,26 @@ pub fn run(cmd: &TicketCommand, config_path: &Path) -> Result<ExitCode> {
     }
 }
 
-/// The [`TicketSetup`] of `config`, with the worktree records' links. A worktree
-/// database that cannot be opened means no links, not an error.
+/// The [`TicketSetup`] of `config`, with the stored links: the worktree records'
+/// work items, then this host's `tde link`s over them (an explicit link wins). A
+/// worktree database that cannot be opened means no links, not an error.
 pub fn setup(config: &Config, config_path: &Path, only: Option<String>) -> TicketSetup {
-    let links = tde_store::WorktreeStore::open_default()
-        .and_then(|s| s.list(None))
-        .map(|records| {
-            records
-                .into_iter()
-                .filter_map(|w| w.work_item.map(|l| (w.path, l)))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut links: std::collections::HashMap<std::path::PathBuf, String> = Default::default();
+    if let Ok(store) = tde_store::WorktreeStore::open_default() {
+        if let Ok(records) = store.list(None) {
+            links.extend(
+                records
+                    .into_iter()
+                    .filter_map(|w| w.work_item.map(|l| (w.path, l))),
+            );
+        }
+        if let Some(linked) = crate::link::local_host()
+            .ok()
+            .and_then(|h| store.links(h.as_str()).ok())
+        {
+            links.extend(linked);
+        }
+    }
     TicketSetup {
         tickets: config.tickets.clone(),
         config_path: config_path.to_owned(),

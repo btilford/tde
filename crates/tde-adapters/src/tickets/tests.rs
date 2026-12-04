@@ -278,6 +278,12 @@ fn inference_uses_links_branches_and_worktrees_and_pins() {
         origin(&wt("/home/user/wt/WT-2/api", Some("fix/PAT-3-x"))),
         Some(("PAT-3".into(), "from branch".into()))
     );
+    assert_eq!(
+        origin(&wt("/srv/linked/crates/api", None)),
+        Some(("LINK-9".into(), "from link".into())),
+        "a pane in a subdirectory of the linked checkout"
+    );
+    assert_eq!(origin(&wt("/srv/linked-other", None)), None, "not a parent");
     assert_eq!(origin(&wt("/elsewhere", Some("main"))), None, "no match");
     let pinned = work.clone().pinned(Some(Pin::Ticket(id("ARG-4"))));
     let w = pinned.locate(&[], &at("feat/BR-1")).expect("pinned");
