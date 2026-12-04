@@ -13,6 +13,13 @@ tde's pictures are generated from scripts, so they are cheap to keep current.
 Requirements: `vhs` (pinned in `mise.toml`), `ttyd` and `ffmpeg` on `PATH`, and the
 JetBrainsMono Nerd Font. `oxipng` and `gifsicle` shrink the output when installed.
 
+It runs on Linux and macOS, each with its own fit of the font's cell size (macOS
+draws it narrower). The two never draw a glyph pixel for pixel alike, so a run on
+one changes every shot the other made, though they look the same: regenerate the
+whole set on one machine. On macOS, `mise` cannot always install the pinned `vhs`;
+`brew install vhs ttyd` and the `font-jetbrains-mono-nerd-font` cask work, and
+`MISE_DISABLE_TOOLS=aqua:charmbracelet/vhs` keeps `mise run` from trying.
+
 ## How it works
 
 [VHS](https://github.com/charmbracelet/vhs) drives a real terminal from a script
