@@ -511,10 +511,21 @@ impl Parts<'_> {
             .get(&e.id)
             .copied()
             .unwrap_or_else(|| e.state.map_or(Attention::Cached, Attention::from_state));
+        // A status of the shell hooks' own (a command running, or one that failed)
+        // names its shell and the program, as the pane's row does: `fish mise`.
+        let program = e.program.clone().unwrap_or_default();
+        let shell = e.pane.as_ref().and_then(|p| self.data.shells.get(p));
+        let program = match (program.as_str(), shell) {
+            ("shell", Some(sh)) => match &sh.program {
+                Some(p) => format!("{} {p}", sh.shell),
+                None => sh.shell.clone(),
+            },
+            _ => program,
+        };
         Agent {
             id: e.id.clone(),
             pane: e.pane.clone(),
-            program: e.program.clone().unwrap_or_default(),
+            program,
             state: e.state,
             attention,
             message: e.message.clone(),

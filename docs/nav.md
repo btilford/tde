@@ -32,7 +32,9 @@ row has the bar (`▌`) in the first column and is drawn bold.
   `Claude Code` (before a conversation has a title) or a shell's title (`~/src: zsh`,
   `user@host: ~`, `cargo test ~/src`) has no title. Rex and zellij panes have none yet.
 - **A pane's row** names its shell and what it runs: `fish mise` while `mise run
-  build` runs, and still after it ends, until the next command. That needs tde's
+  build` runs, and still after it ends, until the next command. The shell hooks
+  track a command's state too, so a command the nav lists as working or failed is an
+  agent row, and it is named the same way rather than `shell`. That needs tde's
   shell hooks (`tde shell init zsh|bash|fish`), which send only the shell's name
   and the program's: the first word of the command line past `VAR=value` and
   wrappers such as `sudo`, without its directory. Arguments never leave the shell.

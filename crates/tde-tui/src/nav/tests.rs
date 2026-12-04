@@ -3433,3 +3433,49 @@ fn the_nav_draws_a_hooked_shells_last_command_on_its_pane_row() {
     let after = screen(&mut n, 38, 60);
     assert!(after.contains("zsh mise"), "{after}");
 }
+
+#[test]
+fn a_shell_hooks_own_status_reads_as_its_shell_and_program() {
+    // old-flags' pane %41 runs a status of the shell hooks (a command running),
+    // which the snapshot lists as an agent named `shell`.
+    let mut items = Fake::nav().snapshot().expect("snapshot");
+    let agent = id("agent:host-a:tmux:%41");
+    for i in &mut items {
+        if i.id.as_str() == "pane:host-a:%41" {
+            i.links.push(tde_core::Link {
+                kind: tde_core::LinkKind::Runs,
+                to: agent.clone(),
+            });
+        }
+    }
+    items.push(
+        tde_core::Item::new(
+            agent,
+            "shell",
+            tde_core::HostId::new("host-a"),
+            tde_core::Profile::Personal,
+            tde_core::Detail::Agent {
+                program: "shell".to_owned(),
+                message: None,
+            },
+        )
+        .with_state(State::Working),
+    );
+    let graph = Graph::build(items)
+        .expect("valid model")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    let mut d = NavData { graph, ..data() };
+    d.shells.insert(
+        id("pane:host-a:%41"),
+        PaneShell {
+            shell: "zsh".to_owned(),
+            program: Some("mise".to_owned()),
+        },
+    );
+    let mut n = nav();
+    n.set_data(d);
+    // Wide enough that the row is not cut beside `worktree gone`.
+    let text = screen(&mut n, 50, 60);
+    assert!(text.contains("zsh mise"), "{text}");
+    assert!(!text.contains(" shell "), "{text}");
+}
