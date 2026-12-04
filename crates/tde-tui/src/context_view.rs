@@ -8,7 +8,7 @@
 //! │ Move v1 handlers to v2 routes          │
 //! │ story · in-progress · size M           │
 //! │ ...                                    │
-//! │  NOR  ]t [t tab  A all  q close        │
+//! │  NOR  gt gT tab  A all  q close        │
 //! ╰────────────────────────────────────────╯
 //! ```
 //!
@@ -537,16 +537,22 @@ fn mode_line(s: &Sidebar, look: &Look, w: usize) -> Spans {
         Span::raw(" "),
         crate::view::badge(" NOR ", look.theme.accent),
     ];
-    // A held key: it, then what can follow it (vim's showcmd and which-key).
+    // A count or a held key: it, then what can follow it (vim's showcmd and
+    // which-key).
+    let count = s.count().map(|n| n.to_string()).unwrap_or_default();
     if let Some(k) = s.held() {
-        out.push(Span::styled(format!(" {k}…"), look.accent()));
-        let pairs: Vec<(String, &str)> = match k {
-            'g' if s.tabs().len() > 1 => vec![("gt gT".into(), "tab"), ("gg".into(), "top")],
-            'g' => vec![("gg".into(), "top")],
-            ']' => vec![("]t".into(), "next tab")],
-            _ => vec![("[t".into(), "previous tab")],
+        out.push(Span::styled(format!(" {count}{k}…"), look.accent()));
+        let pairs: Vec<(String, &str)> = match (s.count(), s.tabs().len() > 1) {
+            (Some(_), _) => vec![("t".into(), "go to tab"), ("T".into(), "back")],
+            (None, true) => vec![("gt gT".into(), "tab"), ("gg".into(), "top")],
+            (None, false) => vec![("gg".into(), "top")],
         };
         hints(&mut out, look, &pairs);
+        return out;
+    }
+    if s.count().is_some() {
+        out.push(Span::styled(format!(" {count}…"), look.accent()));
+        hints(&mut out, look, &[("gt".into(), "go to tab")]);
         return out;
     }
     // After a key that started nothing: what it could have started.
@@ -556,7 +562,7 @@ fn mode_line(s: &Sidebar, look: &Look, w: usize) -> Spans {
     }
     let mut pairs: Vec<(String, &str)> = Vec::new();
     if s.tabs().len() > 1 {
-        pairs.push(("]t [t".into(), "tab"));
+        pairs.push(("gt gT".into(), "tab"));
     }
     if s.tab() == Some(Tab::Checks)
         && s.repo().is_some()

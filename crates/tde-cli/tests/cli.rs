@@ -1206,14 +1206,16 @@ fn keys_lists_history_keys_in_their_own_column() {
         .lines()
         .find(|l| l.starts_with("tde:group "))
         .unwrap_or_else(|| panic!("no tde:group: {out}"));
-    assert!(group.split_whitespace().any(|w| w == "g"), "{group}");
-    // `g` shadows `g g` in History: the top row shows History keeps only `home`.
+    let cols: Vec<&str> = group.split_whitespace().collect();
+    assert_eq!(cols[..3], ["tde:group", "g", "n"], "{group}");
+    // History groups on `g n`, so nothing shadows `g g` there: the top row is the
+    // same as in normal mode, and the History column is left blank.
     let top = out
         .lines()
         .find(|l| l.starts_with("tde:top "))
         .unwrap_or_else(|| panic!("no tde:top: {out}"));
     let cols: Vec<&str> = top.split_whitespace().collect();
-    assert_eq!(cols[..5], ["tde:top", "g", "g", "home", "home"], "{top}");
+    assert_eq!(cols[..5], ["tde:top", "g", "g", "home", "first"], "{top}");
 }
 
 #[test]
@@ -8457,7 +8459,7 @@ fn dash_fake_draws_cards_and_answers_its_keys() {
     );
     t.tmux(&["send-keys", "-t", "%0", "l"]);
     t.wait_for("%0", "│▌story · in-progress · size S");
-    t.tmux(&["send-keys", "-t", "%0", "]", "t"]);
+    t.tmux(&["send-keys", "-t", "%0", "g", "t"]);
     t.wait_for("%0", "Review is not built yet");
     t.tmux(&["send-keys", "-t", "%0", "q"]);
     t.wait_for("%0", "CLOSED");
@@ -8497,13 +8499,13 @@ fn dash_fake_answers_from_the_decision_column() {
     assert!(screen.contains("1 Yes"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "1"]);
     t.wait_for("%0", "sent claude in api-refactor: yes");
-    // `]a` goes on to the next entry; `]` alone waits, `]t` switches the tab.
+    // `]a` goes on to the next entry; `g` alone waits, `gt` switches the tab.
     t.tmux(&["send-keys", "-t", "%0", "]", "a"]);
     t.wait_for("%0", "▌  Which ADR number for this?");
     t.tmux(&["send-keys", "-t", "%0", "v"]);
     t.wait_for("%0", "╭─ tde · dashboard ─");
-    t.tmux(&["send-keys", "-t", "%0", "]"]);
-    t.wait_for("%0", "] …");
+    t.tmux(&["send-keys", "-t", "%0", "g"]);
+    t.wait_for("%0", "g …");
     t.tmux(&["send-keys", "-t", "%0", "t"]);
     t.wait_for("%0", "Review is not built yet");
     t.tmux(&["send-keys", "-t", "%0", "q"]);

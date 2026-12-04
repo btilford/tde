@@ -49,10 +49,17 @@ fn next_tab(s: &mut Sidebar) {
     s.key(Key::Char('t'));
 }
 
-/// `[t`: the previous tab.
+/// `gT`: the previous tab.
 fn prev_tab(s: &mut Sidebar) {
-    s.key(Key::Char('['));
-    s.key(Key::Char('t'));
+    s.key(Key::Char('g'));
+    s.key(Key::Char('T'));
+}
+
+/// Type `text` key by key.
+fn typed(s: &mut Sidebar, text: &str) {
+    for c in text.chars() {
+        s.key(Key::Char(c));
+    }
 }
 
 fn sidebar_on(id: &ItemId) -> Sidebar {
@@ -165,7 +172,42 @@ fn checks_shrink_to_this_worktree_and_a_shows_all() {
 }
 
 #[test]
-fn gt_and_bracket_t_cycle_the_tabs_with_data() {
+fn a_count_before_gt_goes_to_that_tab_and_before_gt_back_that_many() {
+    let mut s = sidebar_on(&refactor_pane());
+    let tabs = s.tabs();
+    assert!(tabs.len() >= 4, "{tabs:?}");
+    typed(&mut s, "3gt");
+    assert_eq!(
+        s.tab(),
+        Some(tabs[2].clone()),
+        "the third tab, counted from 1"
+    );
+    typed(&mut s, "2gT");
+    assert_eq!(s.tab(), Some(tabs[0].clone()), "back two");
+    // No such tab: it says so and stays.
+    typed(&mut s, "99gt");
+    assert_eq!(s.tab(), Some(tabs[0].clone()));
+    assert!(
+        s.flash().is_some_and(|f| f.contains("no tab 99")),
+        "{:?}",
+        s.flash()
+    );
+    // A count another key does not take is dropped: `j` scrolls once, then `gt`
+    // is the next tab again.
+    typed(&mut s, "4j");
+    assert_eq!(s.count(), None);
+    typed(&mut s, "gt");
+    assert_eq!(s.tab(), Some(tabs[1].clone()));
+    // `0` alone is no count.
+    typed(&mut s, "0");
+    assert_eq!(s.count(), None);
+    // `]t` and `[t` are no tab keys.
+    typed(&mut s, "]t[t");
+    assert_eq!(s.tab(), Some(tabs[1].clone()));
+}
+
+#[test]
+fn gt_and_gt_back_cycle_the_tabs_with_data() {
     let mut s = sidebar_on(&refactor_pane()).with_tab(Tab::Links);
     assert_eq!(s.tab(), Some(Tab::Links));
     next_tab(&mut s);
@@ -287,7 +329,7 @@ fn a_problem_shows_above_the_hints_and_clears() {
     assert!(above.contains("tmux: no server running"), "{out}");
     assert!(above.width() <= 42, "cut to fit: {above}");
     assert!(
-        mode.contains("]t [t tab") && mode.contains("c hide"),
+        mode.contains("gt gT tab") && mode.contains("c hide"),
         "the hints stay: {out}"
     );
     s.set_status(None);
@@ -767,7 +809,7 @@ fn the_footer_drops_whole_hints_from_the_least_needed_at_42_columns() {
     let s = sidebar_on(&refactor_pane()).with_tab(Tab::Checks);
     let text = draw(&s, 42, 30);
     let footer = text.lines().nth(28).expect("footer");
-    assert!(footer.contains("]t [t tab"), "{footer}");
+    assert!(footer.contains("gt gT tab"), "{footer}");
     assert!(footer.contains("c hide"), "{footer}");
     assert!(!footer.contains('…'), "no hint is cut: {footer}");
     assert!(!footer.contains("refresh"), "refresh goes first: {footer}");
@@ -997,15 +1039,22 @@ fn a_held_key_shows_what_follows_and_esc_or_c_c_let_go_of_it() {
     assert!(s.flash().is_none() && !s.closed());
     assert_eq!(s.tab(), Some(Tab::Links));
     // A key that starts nothing says what could follow, as a hint, not a problem.
-    s.key(Key::Char(']'));
+    s.key(Key::Char('g'));
     s.key(Key::Char('z'));
-    assert_eq!(s.flash(), Some("]t next tab"));
+    assert_eq!(s.flash(), Some("gt gT tab · {n}gt tab n · gg top"));
     assert!(s.status().is_none());
-    assert!(draw(&s, 42, 30).contains("]t next tab"));
+    assert!(draw(&s, 42, 30).contains("gt gT tab"));
     s.key(Key::Char('j'));
     assert!(s.flash().is_none(), "the next key clears it");
+    // A count shows as it is typed, and with `g` what can follow.
+    s.key(Key::Char('3'));
+    assert!(draw(&s, 42, 30).contains("3…"));
+    s.key(Key::Char('g'));
+    assert!(draw(&s, 42, 30).contains("3g…"));
+    s.key(Key::Esc);
+    assert_eq!(s.count(), None);
     // C-c still quits with a key held.
-    s.key(Key::Char('['));
+    s.key(Key::Char('g'));
     s.key(Key::Ctrl('c'));
     assert!(s.closed());
 }

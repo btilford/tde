@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -46,11 +47,22 @@ DEMO_OUT = ROOT / "docs" / "demo.gif"
 SIZES = {180: 48, 120: 40, 80: 24, 50: 40, 42: 40}
 
 # Cell size for docs/tapes/settings.tape (JetBrainsMono Nerd Font Mono, 14px,
-# padding 20), fitted to `tput cols` / `tput lines` at six window sizes in VHS 0.12.1.
-# pixels() aims at the middle of a cell, so rounding cannot tip it into the next
-# column. Every run re-checks the column count, so a font or VHS change fails loudly
-# instead of capturing the wrong width. Rows are approximate and not checked.
-CELL_W, CELL_H, PAD_W, PAD_H = 8.98, 18.75, 69, 18
+# padding 20), fitted to `tput cols` / `tput lines` at every size in SIZES in VHS
+# 0.12.1. pixels() aims at the middle of a cell, so rounding cannot tip it into the
+# next one. Every run re-checks the columns and rows, so a font or VHS change fails
+# loudly instead of capturing the wrong size. macOS draws the font narrower and
+# starts the rows lower, so it has its own fit. TDE_MEDIA_CELL="w,h,pad_w,pad_h"
+# overrides both, for re-measuring.
+#
+# The two systems never draw a glyph pixel for pixel alike: shots taken on one
+# differ from the other's in every file, though they look the same. A full run on
+# either keeps the set consistent.
+if sys.platform == "darwin":
+    CELL_W, CELL_H, PAD_W, PAD_H = 8.47, 18.0, 69, 46.5
+else:
+    CELL_W, CELL_H, PAD_W, PAD_H = 8.98, 18.75, 69, 18
+if os.environ.get("TDE_MEDIA_CELL"):
+    CELL_W, CELL_H, PAD_W, PAD_H = (float(v) for v in os.environ["TDE_MEDIA_CELL"].split(","))
 
 # VHS writes a Screenshot on the next frame, not at the command, so a key typed right
 # after it lands in the image. Settle before, and let the frame flush after.
@@ -112,6 +124,12 @@ def prepare() -> None:
         if not shutil.which(tool):
             sys.exit(f"{tool} not found on PATH (vhs: `mise install`; ttyd, ffmpeg: system packages)")
     run(["cargo", "build", "--release", "--locked", "--quiet", "-p", "tde-cli"])
+    # vhs applies the tape's PATH to itself, and starts ttyd from it: keep ttyd's
+    # directory on it, last, where it is not a system one (Homebrew's on macOS).
+    path = [str(ROOT / "target" / "release"), "/usr/local/bin", "/usr/bin", "/bin"]
+    ttyd_dir = str(Path(shutil.which("ttyd") or "/usr/bin/ttyd").parent)
+    if ttyd_dir not in path:
+        path.append(ttyd_dir)
     home = WORK / "home"
     shutil.rmtree(home, ignore_errors=True)
     for sub in (".config", ".local/state", ".local/share", ".cache"):
@@ -126,7 +144,7 @@ def prepare() -> None:
         # only ever write inside the throwaway home.
         "CLAUDE_CONFIG_DIR": home / ".claude",
         "TDE_STATE_DIR": home / ".local/state/tde",
-        "PATH": f"{ROOT / 'target' / 'release'}:/usr/local/bin:/usr/bin:/bin",
+        "PATH": ":".join(path),
         "PS1": "$ ",
         "TZ": "UTC",
         "LANG": "C.UTF-8",
@@ -155,7 +173,7 @@ def size_tape(cols: int, scenes: list[Scene]) -> Path:
     probe = WORK / f"cols-{cols}"
     probe.unlink(missing_ok=True)
     lines = header(cols, rows, WORK / f"shots-{cols}.gif")
-    lines += ["Hide", f'Type "tput cols > {probe.relative_to(ROOT)}"', "Enter", "Sleep 300ms"]
+    lines += ["Hide", f'Type "echo $(tput cols) $(tput lines) > {probe.relative_to(ROOT)}"', "Enter", "Sleep 300ms"]
     for scene in scenes:
         if cols not in scene.sizes:
             continue
@@ -201,9 +219,9 @@ def shots(only: list[str]) -> None:
         if proc.returncode != 0:
             print(f"vhs failed at {cols} columns:\n{err.decode(errors='replace')}", file=sys.stderr)
             failed = True
-        elif got != str(cols):
-            print(f"terminal was {got} columns, wanted {cols}: re-measure CELL_W in {__file__}",
-                  file=sys.stderr)
+        elif got != f"{cols} {SIZES[cols]}":
+            print(f"terminal was {got} (columns rows), wanted {cols} {SIZES[cols]}: "
+                  f"re-measure CELL_W and CELL_H in {__file__}", file=sys.stderr)
             failed = True
     if failed:
         sys.exit(1)

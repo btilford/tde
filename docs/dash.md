@@ -22,8 +22,7 @@ do for `tde nav`.
 
 ## Tabs
 
-`[Overview]`, Review, Dispatch, Cleanup and Metrics, switched with `]t` and `[t` (or
-`gt` and `gT`).
+`[Overview]`, Review, Dispatch, Cleanup and Metrics, switched with `gt` and `gT`.
 `--tab` opens on one (any case). Only Overview is built: each other tab says which
 story adds it (Review and Cleanup: tde-dashboard-review-cleanup, Dispatch:
 tde-dashboard-dispatch, Metrics: tde-dashboard-metrics).
@@ -178,7 +177,7 @@ dashboard closes and the terminal attaches there instead (see
 | `1`-`9` | answer the focused entry |
 | `⏎` | open the card (its most urgent agent's pane, else its session), or jump to the entry's pane |
 | `]a` `[a` | the next or previous entry that needs a decision, wrapping round |
-| `]t` `[t`, `gt` `gT` | next and previous tab |
+| `gt` `gT` | next and previous tab |
 | `v` | cards, list, grid (below 120 columns, list and grid) |
 | Esc | cancel an armed choice, else quit |
 | `q` | quit |
@@ -188,11 +187,11 @@ it left. In the list and the grid the entries are above the cards: `k` from the 
 row goes up into them, `j` from the last one comes down.
 
 `]`, `[` and `g` are only prefixes, strict vim, through the shared keymap (the way
-`gg` works): alone they do nothing, and nothing waits on a clock. `]t` `[t` `gt` `gT`
-switch the tab, `]a` `[a` step through the entries (from another tab, back to the
-Overview). A prefix followed by a key it does not bind is dropped: no tab change, and
+`gg` works): alone they do nothing, and nothing waits on a clock. `gt` `gT` switch the
+tab, `]a` `[a` step through the entries (from another tab, back to the Overview).
+Digits answer entries here, so vim's count (`3gt`) is not taken. A prefix followed by a key it does not bind is dropped: no tab change, and
 that key does nothing. While one waits, the footer shows it and what can follow
-(`] …  ]t next tab  ]a next needs you`).
+(`] …  ]a next needs you`).
 
 The focused card or entry has a `▌` down its left edge as well as an accent frame or
 bold name, so focus never rests on color alone. The footer lists only the keys that

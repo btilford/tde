@@ -324,8 +324,10 @@ pub struct Sidebar {
     all_repos: bool,
     tab: Tab,
     scroll: usize,
-    /// The first key of a two-key command (`g`, `]`, `[`), held for the next.
+    /// The first key of a two-key command (`g`), held for the next.
     held: Option<char>,
+    /// A count typed before a command, as in vim: `3gt` is the third tab.
+    count: Option<usize>,
     /// What a held key could have started, after a key that starts nothing: a
     /// plain hint until the next key, never the problem line.
     flash: Option<String>,
@@ -352,6 +354,7 @@ impl Sidebar {
             tab: Tab::Ticket,
             scroll: 0,
             held: None,
+            count: None,
             flash: None,
             quit: false,
             status: None,
@@ -518,6 +521,11 @@ impl Sidebar {
         self.held
     }
 
+    /// The count typed so far, before `gt` or `gT`.
+    pub const fn count(&self) -> Option<usize> {
+        self.count
+    }
+
     /// What a held key could have started, after a key that started nothing.
     pub fn flash(&self) -> Option<&str> {
         self.flash.as_deref()
@@ -675,6 +683,18 @@ impl Sidebar {
         self.quit
     }
 
+    /// `{n}gt`: tab `n`, counted from 1 among the tabs shown, as vim's tab pages.
+    fn go_to(&mut self, n: usize) {
+        let tabs = self.tabs();
+        match n.checked_sub(1).and_then(|i| tabs.get(i)) {
+            Some(t) => {
+                self.tab = t.clone();
+                self.scroll = 0;
+            }
+            None => self.flash = Some(format!("no tab {n}: {} tabs", tabs.len())),
+        }
+    }
+
     fn cycle(&mut self, forward: bool) {
         let tabs = self.tabs();
         let Some(cur) = self.tab() else { return };
@@ -694,30 +714,53 @@ impl Sidebar {
         std::mem::replace(&mut self.refresh, false)
     }
 
-    /// Answer one key, as in vim: `gt` `gT` (or `]t` `[t`, Tab, Shift-Tab) cycle
-    /// tabs, `gg` the top, `A` all worktrees, `j` `k` scroll, `r` fetch the ticket
-    /// again, `c` hide (close: the layout reopens it), also `q` or Esc.
+    /// Answer one key, as in vim: `gt` `gT` (or Tab, Shift-Tab) cycle tabs and
+    /// `{n}gt` goes to tab `n` (`{n}gT` back `n`), `gg` the top, `A` all worktrees,
+    /// `j` `k` scroll, `r` fetch the ticket again, `c` hide (close: the layout
+    /// reopens it), also `q` or Esc. The sidebar has no digit keys of its own, so a
+    /// count never answers anything.
     pub fn key(&mut self, key: Key) {
         self.flash = None;
         if let Some(first) = self.held.take() {
+            let count = self.count.take();
             match (first, key) {
                 ('g', Key::Char('g')) => self.scroll = 0,
-                ('g' | ']', Key::Char('t')) => self.cycle(true),
-                ('g', Key::Char('T')) | ('[', Key::Char('t')) => self.cycle(false),
+                ('g', Key::Char('t')) => match count {
+                    Some(n) => self.go_to(n),
+                    None => self.cycle(true),
+                },
+                ('g', Key::Char('T')) => {
+                    for _ in 0..count.unwrap_or(1).min(self.tabs().len()) {
+                        self.cycle(false);
+                    }
+                }
                 // Esc only lets go of the held key; C-c still quits.
                 (_, Key::Esc) => {}
                 (_, Key::Ctrl('c')) => self.quit = true,
-                _ => {
-                    self.flash = Some(match first {
-                        'g' => "gt gT tab · gg top".to_owned(),
-                        b => format!("{b}t {} tab", if b == ']' { "next" } else { "previous" }),
-                    });
-                }
+                _ => self.flash = Some("gt gT tab · {n}gt tab n · gg top".to_owned()),
             }
             return;
         }
+        // A count: digits, a leading 0 never one (vim's `0` is a motion).
+        if let Key::Char(d @ '0'..='9') = key
+            && (d != '0' || self.count.is_some())
+        {
+            let digit = usize::from(u8::try_from(d).unwrap_or(b'0') - b'0');
+            self.count = Some(
+                self.count
+                    .unwrap_or(0)
+                    .saturating_mul(10)
+                    .saturating_add(digit),
+            );
+            return;
+        }
+        if key == Key::Char('g') {
+            self.held = Some('g');
+            return;
+        }
+        // Any other key drops a count it does not take.
+        self.count = None;
         match key {
-            Key::Char(c @ ('g' | ']' | '[')) => self.held = Some(c),
             Key::Char('r') => self.refresh = true,
             Key::Tab => self.cycle(true),
             Key::BackTab => self.cycle(false),

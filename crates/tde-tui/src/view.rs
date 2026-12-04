@@ -1152,15 +1152,15 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
                                 pairs.push((format!("{a} {b}"), what));
                             }
                         }
-                        // History keeps `g` and `t`, so its tabs step on `]t` `[t`.
-                        if let (Some(n), Some(p)) = (
-                            map.hint_from(ctx, Action::NextMode, ']'),
-                            map.hint_from(ctx, Action::PrevMode, '['),
-                        ) {
-                            pairs.push((format!("{n} {p}"), "tab"));
+                        for (a, b, what) in [
+                            (Action::NextMode, Action::PrevMode, "tab"),
+                            (Action::CycleGroup, Action::PrevGroup, "group"),
+                        ] {
+                            if let (Some(a), Some(b)) = (map.hint(ctx, a), map.hint(ctx, b)) {
+                                pairs.push((format!("{a} {b}"), what));
+                            }
                         }
                         for (a, what) in [
-                            (Action::CycleGroup, "group"),
                             (Action::CycleSort, "sort"),
                             (Action::PickDate, "date"),
                             (Action::FilterBar, "filter"),
@@ -1178,8 +1178,8 @@ fn mode_line(portal: &Portal, look: &Look, iw: usize) -> (Vec<Span<'static>>, Op
                             pairs.push((h, "search"));
                         }
                         if let (Some(n), Some(p)) = (
-                            map.hint_from(ctx, Action::NextMode, ']'),
-                            map.hint_from(ctx, Action::PrevMode, '['),
+                            map.hint(ctx, Action::NextMode),
+                            map.hint(ctx, Action::PrevMode),
                         ) {
                             pairs.push((format!("{n} {p}"), "tab"));
                         }

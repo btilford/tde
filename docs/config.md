@@ -212,7 +212,7 @@ never a key alone: what follows says what to step to.
 
 | Keys | Portal | Dashboard | Nav | Context sidebar |
 | --- | --- | --- | --- | --- |
-| `gt` `gT`, `]t` `[t` | next, previous tab (History: `]t` `[t` only) | next, previous tab | none (`L` cycles lenses) | next, previous tab |
+| `gt` `gT` | next, previous tab | next, previous tab | none (`L` cycles lenses) | next, previous tab; `{n}gt` tab `n`, `{n}gT` back `n` |
 | `]a` `[a` | next, previous that needs you or wants a look | next, previous decision | next, previous that needs you or wants a look | |
 | `gg` `G` | first, last row | | `g` `G`: first, last row | `gg`: top |
 | `j` `k` | down, up | down, up | down, up | scroll |
@@ -222,7 +222,12 @@ never a key alone: what follows says what to step to.
 The fzf preset adds fzf's `C-` keys in insert mode only, where letters type: `C-]` the
 next tab, `C-s` Sessions, `C-g` Agents, `C-x` Projects, `C-o` Bookmarks, `C-r`
 History, `C-a` All. Normal mode keeps vim's. A `]` or `[` followed by a key that
-starts nothing says what it starts (`]t next tab · ]a next agent that needs you`).
+starts nothing says what it starts (`]a next agent that needs you`).
+
+Tabs are vim's `gt` and `gT` on every surface. vim's count (`3gt`, the third tab) works
+only in the context sidebar: in the portal, the dashboard and the nav a digit answers
+an agent's prompt, so a count would answer before `gt` arrived. The portal has a key
+per tab instead (below).
 
 The actions menu is on **`a`** in normal mode and **`Tab`** in insert mode (the vi
 preset). The fzf preset keeps `Tab` for selection in insert mode, so it has no default
@@ -292,8 +297,7 @@ move because a clock ticked, and the walk keeps the order it started with while 
 round. Each stop shows the inline answer: a blocked agent's card is the shared one
 above, so digits and `r` answer it, and after an answer goes out the cursor moves to the
 next item. The answered agent is not waiting again until it asks something else. `]` and
-`[` alone do nothing until the next key: `]t` and `[t` step the tab, `]a` and `[a` the
-agents. In search (insert mode) they are typed. The mode line pins `]a → name`, the next stop, and
+`[` alone do nothing until the next key: `]a` and `[a` step the agents. In search (insert mode) they are typed. The mode line pins `]a → name`, the next stop, and
 shortens it to `]a next` at 80 columns and under. A step past the end says `wrapped to`
 before the place. The walk keeps the order it started with, so an agent that starts
 waiting partway round is visited last and its number can come out of order (`3 of 3
@@ -506,8 +510,8 @@ A view of yours with a built-in's name replaces all of it, key included: write
 Inside the portal, in normal mode, one capital per tab switches to it: `S` Sessions,
 `A` Agents, `P` Projects, `B` Bookmarks, `H` History and `*` All. In History, `A`, `P`
 and `H` stay its own keys (the agent and project filters, the week before). `gt` and
-`gT` (or `]t` and `[t`) step through the tabs in order, All last. History keeps `g`
-(group) and `t` (tag), so there only `]t` and `[t` step.
+`gT` step through the tabs in order, All last, in History too: its grouping is on
+`gn` and `gN`, so `g` is a prefix there as everywhere.
 
 Flags beat the view: `--view <name>`, `--mode`, `--start search|normal`,
 `--no-bookmarks` and `--layout combined|single|bookmarks`.
@@ -698,7 +702,7 @@ Bookmarks, `H` from normal mode in the portal, or `tde portal --view history`.
 - **Week strip** on top: a bar per day of the selected week. `h`/`l` select the day
   before or after (starting on today), `H`/`L` the week, `0` every day again. A
   selected day filters the list; a click on a day selects it.
-- **Groups**, `g` cycles: day (Today, Yesterday, the weekdays of this week, then
+- **Groups**, `gn` cycles forward and `gN` back: day (Today, Yesterday, the weekdays of this week, then
   dates), project ("no project" last), agent, channel (terminal, tui, telegram,
   oneshot; only Hermes says, every other agent is terminal). Headers show counts.
 - **Sort**, `s` cycles: last activity, start, name.

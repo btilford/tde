@@ -138,23 +138,28 @@ fn the_week_strip_moves_by_day_and_week_and_filters_the_list() {
 }
 
 #[test]
-fn g_and_s_cycle_grouping_and_sort() {
+fn gn_gn_back_and_s_cycle_grouping_and_sort() {
     let mut p = portal();
     let labels =
         |p: &Portal| -> Vec<String> { p.history().groups().into_iter().map(|g| g.label).collect() };
     assert_eq!(labels(&p)[0], "Today");
-    keys(&mut p, "g");
+    keys(&mut p, "gn");
     assert_eq!(p.history().group().label(), "project");
     assert_eq!(labels(&p).last().map(String::as_str), Some("no project"));
-    keys(&mut p, "g");
+    keys(&mut p, "gn");
     assert!(
         labels(&p)
             .iter()
             .all(|l| ["claude", "hermes", "opencode", "pi"].contains(&l.as_str()))
     );
-    keys(&mut p, "g");
+    keys(&mut p, "gn");
     assert!(labels(&p).contains(&"telegram".to_owned()));
-    keys(&mut p, "g");
+    keys(&mut p, "gn");
+    assert_eq!(p.history().group().label(), "day");
+    // `gN` goes the other way round.
+    keys(&mut p, "gN");
+    assert_eq!(p.history().group().label(), "channel");
+    keys(&mut p, "gn");
     assert_eq!(p.history().group().label(), "day");
     let counts: usize = p.history().groups().iter().map(|g| g.count).sum();
     assert_eq!(counts, p.shown(), "group counts add up");

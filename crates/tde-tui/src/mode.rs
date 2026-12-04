@@ -2,7 +2,7 @@
 
 use tde_core::EntityKind;
 
-/// A portal mode. `gt` and `gT` (or `]t` and `[t`) cycle through them in normal mode.
+/// A portal mode. `gt` and `gT` cycle through them in normal mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mode {
     /// Sessions, saved conversations, projects and bookmarks: everything but the
@@ -43,12 +43,12 @@ impl Mode {
         }
     }
 
-    /// The next mode, wrapping (`gt`, `]t`).
+    /// The next mode, wrapping (`gt`).
     pub const fn next(self) -> Self {
         Self::ALL[(self.index() + 1) % Self::ALL.len()]
     }
 
-    /// The previous mode, wrapping (`gT`, `[t`).
+    /// The previous mode, wrapping (`gT`).
     pub const fn prev(self) -> Self {
         Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
     }

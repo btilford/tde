@@ -351,9 +351,14 @@ impl HistoryState {
         self.day = None;
     }
 
-    /// `g`.
+    /// `gn`: the next grouping.
     pub fn cycle_group(&mut self) {
         self.group = self.group.next();
+    }
+
+    /// `gN`: the previous grouping.
+    pub fn cycle_group_back(&mut self) {
+        self.group = self.group.prev();
     }
 
     /// `s`.
