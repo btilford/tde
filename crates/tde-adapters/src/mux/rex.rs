@@ -3,8 +3,9 @@
 //! - `rex ls --json` lists sessions (`{"sessions": [{"session_id", "label"}]}`).
 //! - `rex window ls -s <session> --json` gives one session's windows, each with its
 //!   layers and their blocks.
-//! - `rex block call -b <block> process` gives a terminal block's foreground process
-//!   and its cwd.
+//! - `rex block call -s <session> -b <block> process` gives a terminal block's
+//!   foreground process and its cwd. Without `-s` Rex looks only in the current
+//!   session.
 //! - `rex -S <host> do session.select` switches; `rex new`, `rex session rename` and
 //!   `rex kill` create, rename and kill.
 //!
@@ -13,6 +14,8 @@
 //! `window:<host>:rex/<session>/<window>` and `pane:<host>:rex/<session>/<block>`.
 //! `$REX_SESSION` holds the same full session id. The session is part of a window or
 //! block key so a switch can select the session first, then focus inside it.
+
+use std::collections::HashMap;
 
 use serde_json::Value;
 use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile, Switched};
@@ -28,6 +31,14 @@ const TERMINAL: &str = "com.superlogical.terminal";
 
 /// A terminal block's foreground cwd and program, either may be unknown.
 type Process = (Option<String>, Option<String>);
+
+/// What Rex's `process` call says of a terminal block, and the pid of the
+/// `/usr/bin/login` it named instead of a program, for [`under_login`].
+#[derive(Debug, Default)]
+struct Found {
+    process: Process,
+    login: Option<u32>,
+}
 
 /// How many `rex block call` processes run at once.
 const PARALLEL: usize = 8;
@@ -189,55 +200,83 @@ impl<R: Runner> Rex<R> {
         Ok(())
     }
 
-    /// Fill in each terminal block's cwd and program. One `rex block call` per block,
-    /// run [`PARALLEL`] at a time, so a portal over many blocks opens in a few round
-    /// trips rather than one per block.
-    fn fill_processes(&self, items: &mut [Item], terminals: &[(usize, String)])
+    /// Fill in each terminal block's cwd and program, given as (index, session,
+    /// block). One `rex block call` per block, run [`PARALLEL`] at a time, so a
+    /// portal over many blocks opens in a few round trips rather than one per block.
+    fn fill_processes(&self, items: &mut [Item], terminals: &[(usize, String, String)])
     where
         R: Sync,
     {
+        let mut found: Vec<(usize, Found)> = Vec::with_capacity(terminals.len());
         for chunk in terminals.chunks(PARALLEL) {
-            let found: Vec<(usize, Process)> = std::thread::scope(|s| {
+            found.extend(std::thread::scope(|s| {
                 let handles: Vec<_> = chunk
                     .iter()
-                    .map(|(i, block)| s.spawn(move || (*i, self.process(block))))
+                    .map(|(i, session, block)| s.spawn(move || (*i, self.process(session, block))))
                     .collect();
-                handles.into_iter().filter_map(|h| h.join().ok()).collect()
-            });
-            for (i, (cwd, command)) in found {
-                if let Some(item) = items.get_mut(i) {
-                    // A label outlives the tde that set it: a block whose program
-                    // is now something else is the user's again.
-                    let chrome = match &item.detail {
-                        Detail::Pane { chrome, .. } => chrome.clone(),
-                        _ => None,
-                    }
-                    .filter(|_| command.as_deref().is_none_or(runs_tde));
-                    item.detail = Detail::Pane {
-                        cwd,
-                        command,
-                        chrome,
-                        title: None,
-                        idle: false,
-                    };
+                handles
+                    .into_iter()
+                    .filter_map(|h| h.join().ok())
+                    .collect::<Vec<_>>()
+            }));
+        }
+        let logins: Vec<u32> = found.iter().filter_map(|(_, f)| f.login).collect();
+        let below = if logins.is_empty() {
+            HashMap::new()
+        } else {
+            under_login(&self.runner, &logins)
+        };
+        for (i, f) in found {
+            let (cwd, command) = f
+                .login
+                .and_then(|pid| below.get(&pid).cloned())
+                .unwrap_or(f.process);
+            if let Some(item) = items.get_mut(i) {
+                // A label outlives the tde that set it: a block whose program
+                // is now something else is the user's again.
+                let chrome = match &item.detail {
+                    Detail::Pane { chrome, .. } => chrome.clone(),
+                    _ => None,
                 }
+                .filter(|_| command.as_deref().is_none_or(runs_tde));
+                item.detail = Detail::Pane {
+                    cwd,
+                    command,
+                    chrome,
+                    title: None,
+                    idle: false,
+                };
             }
         }
     }
 
     /// A terminal block's foreground cwd and program. A block that cannot say (it
     /// just exited, or its program is gone) is still listed, without them.
-    fn process(&self, block: &str) -> Process {
-        let Ok(v) = self.json(&["block", "call", "-b", block, "process"]) else {
-            return (None, None);
+    ///
+    /// On macOS Rex names `/usr/bin/login`, root's, with no cwd: then the pid comes
+    /// back too, for [`under_login`] to look below it. Only on this machine's server;
+    /// a remote server's processes are not ours to list.
+    fn process(&self, session: &str, block: &str) -> Found {
+        let Ok(v) = self.json(&["block", "call", "-s", session, "-b", block, "process"]) else {
+            return Found::default();
         };
-        let p = v
+        let Some(p) = v
             .get("foreground")
             .filter(|p| p.is_object())
-            .or_else(|| v.get("child"));
-        p.map_or((None, None), |p| {
-            (json_str(p, &["cwd"]), json_str(p, &["name"]))
-        })
+            .or_else(|| v.get("child"))
+        else {
+            return Found::default();
+        };
+        let cwd = json_str(p, &["cwd"]);
+        let name = json_str(p, &["name"]);
+        let login = (self.server.is_none() && cwd.is_none() && name.as_deref() == Some("login"))
+            .then(|| p.get("pid").and_then(Value::as_u64))
+            .flatten()
+            .and_then(|pid| u32::try_from(pid).ok());
+        Found {
+            process: (cwd, name),
+            login,
+        }
     }
 
     /// The app client a client action goes to: `$REX_CLIENT` when the user named
@@ -339,7 +378,7 @@ impl<R: Runner + Sync> Adapter for Rex<R> {
             match self.windows(id, &mut found, &mut blocks) {
                 Ok(()) => {
                     let base = items.len();
-                    terminals.extend(blocks.into_iter().map(|(i, b)| (base + i, b)));
+                    terminals.extend(blocks.into_iter().map(|(i, b)| (base + i, id.clone(), b)));
                     items.append(&mut found);
                 }
                 Err(e) => self.warnings.push(e),
@@ -587,6 +626,126 @@ fn parse_keymap(v: &Value) -> Vec<Binding> {
         .collect()
 }
 
+/// What each `login` in `logins` runs, with its cwd, keyed by login's pid.
+///
+/// A stopgap: Rex on macOS starts every terminal block through `/usr/bin/login`,
+/// which runs as root, and its `process` call names that wrapper with no cwd. The
+/// program is the process nearest login in the terminal's foreground group (`+` in
+/// `ps`'s stat): the job the shell runs, not that job's own children. Else login's
+/// first child. One `ps` and one `lsof` for every
+/// block; a process whose cwd cannot be read keeps its name. Drop this once Rex
+/// reports the process under login itself.
+fn under_login(runner: &impl Runner, logins: &[u32]) -> HashMap<u32, Process> {
+    let Ok(ps) = runner.stdout("ps", &["-A", "-o", "pid=,ppid=,stat=,comm="]) else {
+        return HashMap::new();
+    };
+    let procs: Vec<Ps> = ps.lines().filter_map(parse_ps).collect();
+    let chosen: Vec<(u32, &Ps)> = logins
+        .iter()
+        .filter_map(|&login| below(&procs, login).map(|p| (login, p)))
+        .collect();
+    if chosen.is_empty() {
+        return HashMap::new();
+    }
+    let pids = chosen
+        .iter()
+        .map(|(_, p)| p.pid.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    // lsof exits 1 when it could not read one of them; the rest is still printed.
+    let cwds = runner
+        .run("lsof", &["-a", "-d", "cwd", "-p", &pids, "-Fpn"])
+        .map(|o| parse_lsof(&o.stdout))
+        .unwrap_or_default();
+    chosen
+        .into_iter()
+        .map(|(login, p)| {
+            let cwd = cwds.get(&p.pid).cloned();
+            (login, (cwd, Some(program(&p.comm).to_owned())))
+        })
+        .collect()
+}
+
+/// One line of `ps -o pid=,ppid=,stat=,comm=`.
+#[derive(Debug, PartialEq, Eq)]
+struct Ps {
+    pid: u32,
+    ppid: u32,
+    stat: String,
+    comm: String,
+}
+
+/// `78456 78195 S+   claude` into its fields. The command is the rest of the line,
+/// spaces and all.
+fn parse_ps(line: &str) -> Option<Ps> {
+    fn field(s: &str) -> Option<(&str, &str)> {
+        let s = s.trim_start();
+        let end = s.find(char::is_whitespace)?;
+        Some((&s[..end], &s[end..]))
+    }
+    let (pid, rest) = field(line)?;
+    let (ppid, rest) = field(rest)?;
+    let (stat, rest) = field(rest)?;
+    let comm = rest.trim();
+    if comm.is_empty() {
+        return None;
+    }
+    Some(Ps {
+        pid: pid.parse().ok()?,
+        ppid: ppid.parse().ok()?,
+        stat: stat.to_owned(),
+        comm: comm.to_owned(),
+    })
+}
+
+/// The process under `login` that a block runs: the nearest in the foreground group
+/// (`nvim` under a shell that waits on it, not the helpers `nvim` starts), else
+/// login's first child.
+fn below(procs: &[Ps], login: u32) -> Option<&Ps> {
+    let mut level = vec![login];
+    let mut first_child = None;
+    // Bounded, so a pid cycle in a garbled listing cannot loop.
+    for depth in 0..32 {
+        let next: Vec<&Ps> = procs.iter().filter(|p| level.contains(&p.ppid)).collect();
+        if next.is_empty() {
+            break;
+        }
+        if depth == 0 {
+            first_child = next.iter().min_by_key(|p| p.pid).copied();
+        }
+        if let Some(p) = next
+            .iter()
+            .filter(|p| p.stat.contains('+'))
+            .min_by_key(|p| p.pid)
+        {
+            return Some(p);
+        }
+        level = next.iter().map(|p| p.pid).collect();
+    }
+    first_child
+}
+
+/// A program name from `ps`'s comm: `/bin/zsh` and a login shell's `-zsh` are `zsh`.
+fn program(comm: &str) -> &str {
+    let base = comm.rsplit('/').next().unwrap_or(comm);
+    base.strip_prefix('-').unwrap_or(base)
+}
+
+/// `lsof -Fpn` output (`p<pid>`, then `f<fd>` and `n<path>` lines) into each pid's
+/// cwd.
+fn parse_lsof(out: &str) -> HashMap<u32, String> {
+    let mut cwds = HashMap::new();
+    let mut pid = None;
+    for line in out.lines() {
+        if let Some(p) = line.strip_prefix('p') {
+            pid = p.parse().ok();
+        } else if let (Some(path), Some(p)) = (line.strip_prefix('n'), pid) {
+            cwds.entry(p).or_insert_with(|| path.to_owned());
+        }
+    }
+    cwds
+}
+
 #[cfg(test)]
 mod tests {
     use tde_core::Graph;
@@ -650,18 +809,18 @@ mod tests {
                 CommandOutput::ok(S2_WINDOWS),
             )
             .with(
-                &k("block call -b block:01a2-0111 process"),
+                &k(&format!("block call -s {S1} -b block:01a2-0111 process")),
                 CommandOutput::ok(NVIM),
             )
             .with(
-                &k("block call -b block:01a2-0121 process"),
+                &k(&format!("block call -s {S1} -b block:01a2-0121 process")),
                 CommandOutput::ok(
                     r#"{"last_exit": null, "foreground": null,
                   "child": {"name": "sleep", "cwd": "/path/to/api"}}"#,
                 ),
             )
             .with(
-                &k("block call -b block:01a2-0211 process"),
+                &k(&format!("block call -s {S2} -b block:01a2-0211 process")),
                 CommandOutput::failed(1, "Error: block exited\n"),
             )
     }
@@ -748,7 +907,7 @@ mod tests {
                 CommandOutput::ok(S2_WINDOWS),
             )
             .with(
-                "rex block call -b block:01a2-0211 process",
+                &format!("rex block call -s {S2} -b block:01a2-0211 process"),
                 CommandOutput::ok(NVIM),
             );
         let x = rex(r, Env::default());
@@ -1250,5 +1409,157 @@ mod tests {
             rex(FixtureRunner::new(), Env::default()).window_cols(),
             None
         );
+    }
+
+    // macOS: Rex names root's `/usr/bin/login` with no cwd.
+    const LOGIN_A: &str = r#"{"last_exit": null,
+      "child": {"pid": 500, "user_id": 0, "user": "root", "name": "login", "path": "/usr/bin/login"},
+      "foreground": {"pid": 500, "user_id": 0, "user": "root", "name": "login", "path": "/usr/bin/login"},
+      "home": "/path/to/home"}"#;
+    const LOGIN_B: &str = r#"{"last_exit": null,
+      "child": {"pid": 600, "name": "login", "path": "/usr/bin/login"},
+      "foreground": null}"#;
+    const PS: &str = "    1     0 Ss   /sbin/launchd
+  500     1 Ss+  /usr/bin/login
+  501   500 Ss   /bin/zsh
+  502   501 S+   nvim
+  504   502 S+   node
+  503   501 S    /path/to/a tool with spaces
+  600     1 Ss+  /usr/bin/login
+  601   600 Ss+  -zsh
+";
+    const PS_ARGS: &str = "ps -A -o pid=,ppid=,stat=,comm=";
+
+    fn login_listing(prefix: &str) -> FixtureRunner {
+        let k = |rest: &str| format!("rex {prefix}{rest}");
+        listing(prefix)
+            .with(
+                &k(&format!("block call -s {S2} -b block:01a2-0211 process")),
+                CommandOutput::ok(LOGIN_A),
+            )
+            .with(
+                &k(&format!("block call -s {S1} -b block:01a2-0121 process")),
+                CommandOutput::ok(LOGIN_B),
+            )
+            .with(PS_ARGS, CommandOutput::ok(PS))
+            // Only nvim's cwd is readable; lsof says so with exit 1.
+            .with(
+                "lsof -a -d cwd -p 601,502 -Fpn",
+                CommandOutput {
+                    code: Some(1),
+                    stdout: "p502\nfcwd\nn/path/to/web\n".to_owned(),
+                    stderr: String::new(),
+                },
+            )
+    }
+
+    fn pane_of(items: &[Item], block: &str) -> (Option<String>, Option<String>) {
+        let item = items
+            .iter()
+            .find(|i| i.id.as_str().ends_with(block))
+            .expect("block listed");
+        match &item.detail {
+            Detail::Pane { cwd, command, .. } => (cwd.clone(), command.clone()),
+            other => panic!("not a pane: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_block_under_macos_login_shows_the_process_below_it() {
+        // One ps and one lsof for both blocks, in the order they are listed.
+        let items = rex(login_listing(""), Env::default())
+            .snapshot()
+            .expect("snapshot");
+        assert_eq!(
+            pane_of(&items, "block:01a2-0211"),
+            (Some("/path/to/web".to_owned()), Some("nvim".to_owned())),
+            "the foreground job under login, not its children, with its cwd"
+        );
+        assert_eq!(
+            pane_of(&items, "block:01a2-0121"),
+            (None, Some("zsh".to_owned())),
+            "a cwd lsof cannot read leaves the name"
+        );
+        assert_eq!(
+            pane_of(&items, "block:01a2-0111"),
+            (Some("/path/to/api/src".to_owned()), Some("nvim".to_owned())),
+            "a block Rex reports fully is left alone"
+        );
+    }
+
+    #[test]
+    fn login_is_kept_when_ps_fails_or_the_server_is_remote() {
+        let k = |rest: &str| format!("rex {rest}");
+        let r = listing("").with(
+            &k(&format!("block call -s {S2} -b block:01a2-0211 process")),
+            CommandOutput::ok(LOGIN_A),
+        );
+        let items = rex(r, Env::default()).snapshot().expect("snapshot");
+        assert_eq!(
+            pane_of(&items, "block:01a2-0211"),
+            (None, Some("login".to_owned()))
+        );
+        let remote = Rex::new(
+            login_listing("-S host-b "),
+            HostId::new("host-b"),
+            Profile::Personal,
+            Env::default(),
+        )
+        .on_server("host-b");
+        let items = remote.snapshot().expect("snapshot");
+        assert_eq!(
+            pane_of(&items, "block:01a2-0211"),
+            (None, Some("login".to_owned())),
+            "a remote server's processes are not this machine's"
+        );
+    }
+
+    #[test]
+    fn ps_lines_parse_with_spaces_in_the_command() {
+        let procs: Vec<Ps> = PS.lines().filter_map(parse_ps).collect();
+        assert_eq!(procs.len(), 8);
+        assert_eq!(
+            procs[5],
+            Ps {
+                pid: 503,
+                ppid: 501,
+                stat: "S".to_owned(),
+                comm: "/path/to/a tool with spaces".to_owned(),
+            }
+        );
+        assert_eq!(parse_ps(""), None);
+        assert_eq!(parse_ps("  12 1 S"), None, "no command");
+        assert_eq!(parse_ps("x 1 S sh"), None);
+    }
+
+    #[test]
+    fn below_login_is_the_nearest_foreground_process() {
+        let procs: Vec<Ps> = PS.lines().filter_map(parse_ps).collect();
+        assert_eq!(below(&procs, 500).map(|p| p.pid), Some(502));
+        assert_eq!(below(&procs, 600).map(|p| p.pid), Some(601));
+        assert_eq!(below(&procs, 999), None, "a login that is gone");
+        // No foreground process: login's first child.
+        let quiet: Vec<Ps> = ["500 1 Ss /usr/bin/login", "501 500 Ss /bin/zsh"]
+            .into_iter()
+            .filter_map(parse_ps)
+            .collect();
+        assert_eq!(below(&quiet, 500).map(|p| p.pid), Some(501));
+        // A cycle in a garbled listing ends.
+        let cycle: Vec<Ps> = ["7 8 S+ a", "8 7 S+ b"]
+            .into_iter()
+            .filter_map(parse_ps)
+            .collect();
+        assert!(below(&cycle, 7).is_some());
+    }
+
+    #[test]
+    fn program_names_and_lsof_output() {
+        assert_eq!(program("/bin/zsh"), "zsh");
+        assert_eq!(program("-zsh"), "zsh");
+        assert_eq!(program("claude"), "claude");
+        let cwds = parse_lsof("p1\nfcwd\nn/path/to/a\np2\nfcwd\nn/path/to/b\nn/ignored\n");
+        assert_eq!(cwds.get(&1).map(String::as_str), Some("/path/to/a"));
+        assert_eq!(cwds.get(&2).map(String::as_str), Some("/path/to/b"));
+        assert!(parse_lsof("").is_empty());
     }
 }
