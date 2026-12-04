@@ -1309,6 +1309,10 @@ pub struct Nav {
     rows: usize,
     /// The attention cycle's walk ([`crate::cycle`]).
     cycle: Cycle,
+    /// In the condensed nav, the agent `]a` last landed on and its block: the row
+    /// is the block's, and its lead may be another agent, so the next step starts
+    /// from this one while the cursor is still on that block.
+    landed: Option<(ItemId, ItemId)>,
     /// The first key of a chord, held until the next key.
     held: Option<Key>,
     /// The agents answered from here, and what they were blocked on: not waiting on
@@ -1354,6 +1358,7 @@ impl Nav {
             hits: Vec::new(),
             rows: 0,
             cycle: Cycle::default(),
+            landed: None,
             held: None,
             answered: HashMap::new(),
             cmd: crate::cmdline::LineEdit::new(),
@@ -1894,13 +1899,25 @@ impl Nav {
             LineKey::Block(b) => {
                 let b = self.block(b)?;
                 if self.dense || !self.open(b) || b.agents.len() == 1 {
-                    Some((b, b.lead()?))
+                    Some((b, self.row_agent(b)?))
                 } else {
                     None
                 }
             }
             LineKey::Pane(..) | LineKey::Group(_) => None,
         }
+    }
+
+    /// The agent a block's own row stands for: the one `]a` last landed on there
+    /// (the condensed nav puts the cursor on the block), else the block's lead. An
+    /// answer and the next `]a` both go from it, so they agree with what the status
+    /// line said.
+    fn row_agent<'b>(&self, block: &'b Block) -> Option<&'b Agent> {
+        self.landed
+            .as_ref()
+            .filter(|(lb, _)| *lb == block.id)
+            .and_then(|(_, a)| block.agents.iter().find(|x| x.id == *a))
+            .or_else(|| block.lead())
     }
 
     /// What `x` closes: the pane of the agent or pane row under the cursor, or the
@@ -2366,11 +2383,12 @@ impl Nav {
             .count()
     }
 
-    /// The agent the cursor is on, for the cycle: an agent row, or a block's lead.
+    /// The agent the cursor is on, for the cycle: an agent row; on a block's row, the
+    /// agent `]a` landed on there (condensed), else the block's lead.
     fn cursor_agent(&self) -> Option<ItemId> {
         match self.cursor.as_ref()? {
             LineKey::Agent(_, a) => Some(a.clone()),
-            LineKey::Block(b) => self.block(b)?.lead().map(|a| a.id.clone()),
+            LineKey::Block(b) => self.row_agent(self.block(b)?).map(|a| a.id.clone()),
             LineKey::Pane(..) | LineKey::Group(_) => None,
         }
     }
@@ -2412,8 +2430,10 @@ impl Nav {
             .unwrap_or_default();
         let said = landed.said(&need, &look, &name);
         if self.dense {
+            self.landed = Some((block.clone(), landed.id.clone()));
             self.cursor = Some(LineKey::Block(block));
         } else {
+            self.landed = None;
             self.folds.insert(block.clone(), true);
             self.cursor = Some(LineKey::Agent(block, landed.id));
         }
