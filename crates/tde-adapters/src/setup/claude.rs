@@ -198,6 +198,11 @@ pub fn status(text: Option<&str>) -> Result<Report, SetupError> {
                 if !r.installed.contains(event) {
                     r.installed.push(event.clone());
                 }
+                if let Some(p) = super::hook_program(c)
+                    && !r.programs.contains(&p)
+                {
+                    r.programs.push(p);
+                }
             } else {
                 r.others += 1;
             }
