@@ -165,10 +165,9 @@ fn replies_are_read_from_partial_and_mixed_input() {
     );
 }
 
-fn env(tmux: bool, rex: bool, passthrough: Option<&str>) -> Env {
+fn env(tmux: bool, passthrough: Option<&str>) -> Env {
     Env {
         tmux,
-        rex,
         passthrough: passthrough.map(str::to_owned),
         client_term: tmux.then(|| "xterm-ghostty".to_owned()),
         focus_events: tmux.then(|| "1".to_owned()),
@@ -180,44 +179,42 @@ fn env(tmux: bool, rex: bool, passthrough: Option<&str>) -> Env {
 fn each_fallback_reason() {
     use AgentIconMode::{Auto, Image, Text};
     let never = || -> Reply { panic!("the query must not run") };
-    let d = decide(Text, &env(false, false, None), never);
+    let d = decide(Text, &env(false, None), never);
     assert_eq!(
         (d.image, d.reason.as_str()),
         (false, "icons.agents is text")
     );
-    let d = decide(Image, &env(true, true, Some("off")), never);
-    assert!(d.image, "image forces past Rex and passthrough");
-    let d = decide(Auto, &env(false, true, None), never);
-    assert!(!d.image && d.reason.contains("Rex"), "{}", d.reason);
-    let d = decide(Auto, &env(true, false, Some("off")), never);
+    let d = decide(Image, &env(true, Some("off")), never);
+    assert!(d.image, "image forces past passthrough");
+    let d = decide(Auto, &env(true, Some("off")), never);
     assert!(!d.image);
     assert!(
         d.reason.contains("tmux allow-passthrough is off"),
         "{}",
         d.reason
     );
-    let d = decide(Auto, &env(true, false, None), never);
+    let d = decide(Auto, &env(true, None), never);
     assert!(
         !d.image && d.reason.contains("could not be read"),
         "{}",
         d.reason
     );
-    let mut no_tty = env(false, false, None);
+    let mut no_tty = env(false, None);
     no_tty.tty = false;
     let d = decide(Auto, &no_tty, never);
     assert_eq!((d.image, d.reason.as_str()), (false, "not a terminal"));
 
-    let d = decide(Auto, &env(false, false, None), || Reply::None);
+    let d = decide(Auto, &env(false, None), || Reply::None);
     assert_eq!(
         (d.image, d.reason.as_str()),
         (false, "no reply to the kitty graphics query")
     );
-    let d = decide(Auto, &env(true, false, Some("on")), || Reply::None);
+    let d = decide(Auto, &env(true, Some("on")), || Reply::None);
     assert_eq!(
         d.reason,
         "no reply to the kitty graphics query through tmux"
     );
-    let d = decide(Auto, &env(false, false, None), || {
+    let d = decide(Auto, &env(false, None), || {
         Reply::Error("ENOTSUPPORTED".to_owned())
     });
     assert!(
@@ -225,7 +222,7 @@ fn each_fallback_reason() {
         "{}",
         d.reason
     );
-    let d = decide(Auto, &env(true, false, Some("all")), || Reply::Ok);
+    let d = decide(Auto, &env(true, Some("all")), || Reply::Ok);
     assert_eq!(
         (d.image, d.reason.as_str()),
         (
@@ -239,11 +236,17 @@ fn each_fallback_reason() {
 fn inside_tmux_only_known_kitty_terminals_are_asked() {
     use AgentIconMode::{Auto, Image};
     let never = || -> Reply { panic!("the query must not run") };
-    let mut e = env(true, false, Some("on"));
-    for t in ["xterm-ghostty", "xterm-kitty", "wezterm", "XTERM-KITTY"] {
+    let mut e = env(true, Some("on"));
+    for t in [
+        "xterm-ghostty",
+        "xterm-kitty",
+        "rex",
+        "wezterm",
+        "XTERM-KITTY",
+    ] {
         assert!(kitty_terminal(t), "{t}");
     }
-    for t in ["xterm-256color", "alacritty", "tmux-256color", "rex", ""] {
+    for t in ["xterm-256color", "alacritty", "tmux-256color", ""] {
         assert!(!kitty_terminal(t), "{t}");
     }
     e.client_term = Some("xterm-256color".to_owned());
@@ -251,7 +254,7 @@ fn inside_tmux_only_known_kitty_terminals_are_asked() {
     assert!(!d.image);
     assert_eq!(
         d.reason,
-        "tmux's client terminal xterm-256color is not one known to draw kitty graphics (ghostty, kitty, wezterm)"
+        "tmux's client terminal xterm-256color is not one known to draw kitty graphics (ghostty, kitty, rex, wezterm)"
     );
     e.client_term = None;
     let d = decide(Auto, &e, never);
@@ -264,7 +267,7 @@ fn inside_tmux_only_known_kitty_terminals_are_asked() {
     assert!(decide(Auto, &e, never).reason.contains("could not be read"));
     assert!(decide(Image, &e, never).image, "image skips the check");
     // Outside tmux the terminal answers the device attributes itself: it is asked.
-    let mut plain = env(false, false, None);
+    let mut plain = env(false, None);
     plain.client_term = Some("xterm-256color".to_owned());
     assert!(decide(Auto, &plain, || Reply::Ok).image);
 }

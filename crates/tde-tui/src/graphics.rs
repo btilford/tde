@@ -13,8 +13,7 @@
 //! them. A program tde has no label for keeps its whole name.
 //!
 //! Whether logos are drawn is decided once at startup ([`decide`]): `icons.agents`,
-//! then Rex (which does not render placeholders yet), then tmux's
-//! `allow-passthrough`, then a kitty graphics query (`a=q`) the terminal must
+//! then tmux's `allow-passthrough`, then a kitty graphics query (`a=q`) the terminal must
 //! answer. The terminal I/O of the query lives in [`mod@crate::run`]; everything here is
 //! pure, so tests check the bytes exactly.
 
@@ -164,8 +163,6 @@ impl Slots {
 pub struct Env {
     /// Inside tmux (`TMUX` set).
     pub tmux: bool,
-    /// Inside Rex (`REX_SESSION` or `REX_CLIENT` set).
-    pub rex: bool,
     /// tmux's `allow-passthrough` for this pane (`on`, `all`, `off`), when known.
     pub passthrough: Option<String>,
     /// Inside tmux, the terminal of the client tmux draws to
@@ -186,7 +183,6 @@ impl Env {
         let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
         Self {
             tmux: set("TMUX"),
-            rex: set("REX_SESSION") || set("REX_CLIENT"),
             passthrough: None,
             client_term: None,
             focus_events: None,
@@ -280,11 +276,6 @@ pub fn decide_early(mode: AgentIconMode, env: &Env) -> Option<Decision> {
         }
         AgentIconMode::Auto => {}
     }
-    if env.rex {
-        return Some(Decision::text(
-            "inside Rex, which does not render kitty Unicode placeholders yet",
-        ));
-    }
     if env.tmux {
         match env.passthrough.as_deref() {
             Some("on" | "all") => {}
@@ -324,12 +315,11 @@ pub fn decide_early(mode: AgentIconMode, env: &Env) -> Option<Decision> {
 }
 
 /// Terminals known to implement kitty graphics with Unicode placeholders, matched
-/// as a part of tmux's `client_termname` (`xterm-ghostty`, `xterm-kitty`). Rex is
-/// left out until it renders placeholders. `icons.agents: image` skips the check.
-/// WezTerm sets `TERM=xterm-256color` unless its own terminfo is installed, so inside
-/// tmux it can look like any other terminal and fall back to text; `icons.agents:
-/// image` forces logos there.
-pub const KITTY_TERMINALS: [&str; 3] = ["ghostty", "kitty", "wezterm"];
+/// as a part of tmux's `client_termname` (`xterm-ghostty`, `xterm-kitty`).
+/// `icons.agents: image` skips the check. Rex and WezTerm set `TERM=xterm-256color`
+/// unless their own terminfo is installed, so inside tmux they can look like any
+/// other terminal and fall back to text; `icons.agents: image` forces logos there.
+pub const KITTY_TERMINALS: [&str; 4] = ["ghostty", "kitty", "rex", "wezterm"];
 
 /// Whether a terminal name is one of [`KITTY_TERMINALS`].
 pub fn kitty_terminal(term: &str) -> bool {
