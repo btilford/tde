@@ -2304,6 +2304,60 @@ fn hook_records_a_claude_todo_list_and_ignores_other_tools() {
     assert!(!log.contains("never stored"), "{log}");
 }
 
+/// The command `tde setup claude` writes for `event`: this tde's full path, so the
+/// hook finds it whatever PATH Claude was started with.
+fn claude_hook(event: &str) -> String {
+    let exe = fs::canonicalize(env!("CARGO_BIN_EXE_tde")).expect("tde");
+    format!("{} hook claude {event}", exe.display())
+}
+
+#[test]
+fn setup_claude_runs_this_tdes_full_path_and_status_flags_a_gone_one() {
+    let home = scratch("setup-claude-path");
+    let h = home.to_str().expect("utf-8");
+    let o = tde(&["setup", "claude", "--home", h]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let settings = home.join(".claude/settings.json");
+    let text = fs::read_to_string(&settings).expect("read");
+    assert!(text.contains(&claude_hook("Stop")), "{text}");
+    let o = tde(&["setup", "claude", "--home", h, "--status"]);
+    assert!(o.status.success(), "{}", stdout(&o));
+    assert!(stdout(&o).contains("runs:"), "{}", stdout(&o));
+    // tde moved away: the hooks run a file that is gone, and status says so.
+    let exe = fs::canonicalize(env!("CARGO_BIN_EXE_tde")).expect("tde");
+    let gone = home.join("old/bin/tde");
+    fs::write(
+        &settings,
+        text.replace(exe.to_str().expect("utf-8"), gone.to_str().expect("utf-8")),
+    )
+    .expect("write");
+    let o = tde(&["setup", "claude", "--home", h, "--status"]);
+    assert!(!o.status.success(), "{}", stdout(&o));
+    assert!(
+        stdout(&o).contains("gone (run tde setup again)"),
+        "{}",
+        stdout(&o)
+    );
+    // An older install's bare `tde` is the agent's PATH's: said, not a failure.
+    fs::write(&settings, text.replace(exe.to_str().expect("utf-8"), "tde")).expect("write");
+    let o = tde(&["setup", "claude", "--home", h, "--status"]);
+    assert!(o.status.success(), "{}", stdout(&o));
+    assert!(
+        stdout(&o).contains("from the agent's PATH"),
+        "{}",
+        stdout(&o)
+    );
+    // `--bin` still names another command.
+    let o = tde(&["setup", "claude", "--home", h, "--bin", "tde"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        fs::read_to_string(&settings)
+            .expect("read")
+            .contains("\"tde hook claude Stop\""),
+        "--bin tde"
+    );
+}
+
 #[test]
 fn setup_claude_hooks_only_the_todo_and_task_tools_after_each_call() {
     let home = scratch("setup-claude-todos");
@@ -2319,7 +2373,7 @@ fn setup_claude_hooks_only_the_todo_and_task_tools_after_each_call() {
     assert_eq!(groups[0]["matcher"], "TodoWrite|TaskCreate|TaskUpdate");
     assert_eq!(
         groups[0]["hooks"][0]["command"],
-        "tde hook claude PostToolUse"
+        claude_hook("PostToolUse").as_str()
     );
     let o = tde(&["setup", "claude", "--home", h, "--status"]);
     assert!(o.status.success(), "{}", stdout(&o));
@@ -7097,12 +7151,12 @@ fn setup_claude_adds_a_payload_free_tool_heartbeat_and_status_names_a_missing_on
     assert_eq!(groups[0]["matcher"], "*");
     assert_eq!(
         groups[0]["hooks"][0]["command"],
-        "tde hook claude PreToolUse"
+        claude_hook("PreToolUse").as_str()
     );
     // An install from before the heartbeat is incomplete, and `--status` says which.
     let old = fs::read_to_string(&settings)
         .expect("read")
-        .replace("tde hook claude PreToolUse", "true");
+        .replace(&claude_hook("PreToolUse"), "true");
     fs::write(&settings, old).expect("write");
     let o = tde(&["setup", "claude", "--home", h, "--status"]);
     assert!(!o.status.success(), "{}", stdout(&o));

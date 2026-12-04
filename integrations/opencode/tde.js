@@ -4,8 +4,9 @@
 // the bus events tde's state machine and the context sidebar's checks use to
 // `tde hook opencode <type>`, the event as JSON on stdin. The hook runs in opencode's
 // own environment, so $TMUX_PANE, $REX_BLOCK or $ZELLIJ_PANE_ID reach tde unchanged.
-// Set TDE_BIN to use a tde that is not on PATH. A missing tde is ignored: status
-// hooks must never break the agent.
+// `tde setup opencode` writes its own full path into the line below, so the hook finds
+// tde whatever PATH opencode started with; set TDE_BIN to use another. A missing tde is
+// ignored: status hooks must never break the agent.
 import { spawn } from "node:child_process";
 
 const EVENTS = new Set([

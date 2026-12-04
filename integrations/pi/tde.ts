@@ -3,7 +3,8 @@
 // Installed by `tde setup pi` as ~/.pi/agent/extensions/tde.ts. It forwards pi's
 // lifecycle events to `tde hook pi <event>`, with the session id and cwd as JSON on
 // stdin. The hook inherits pi's environment, so the pane variables reach tde. Set
-// TDE_BIN to use a tde that is not on PATH. A missing tde is ignored.
+// TDE_BIN to use another tde: `tde setup pi` writes its own full path into the line
+// below, so the hook finds tde whatever PATH pi started with. A missing tde is ignored.
 import { spawn } from "node:child_process";
 
 const EVENTS = ["session_start", "agent_start", "agent_end", "session_shutdown"];

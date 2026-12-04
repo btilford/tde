@@ -107,6 +107,13 @@ pub struct Report {
     pub missing: Vec<String>,
     /// Hooks that belong to other tools, left alone.
     pub others: usize,
+    /// The tde commands tde's hooks run (`tde`, or a full path), each once.
+    pub programs: Vec<String>,
+}
+
+/// The program a tde hook command runs: its first word, unquoted.
+pub fn hook_program(cmd: &str) -> Option<String> {
+    words(cmd).into_iter().next()
 }
 
 impl Report {

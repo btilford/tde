@@ -362,7 +362,13 @@ the new hook a long turn of tool calls looks silent and shows as stalled after 2
 minutes. Claude Code gets a `PreToolUse` hook on every tool that tde reads nothing from
 (it records only that a tool ran, never its input or output); opencode forwards a
 throttled, payload-free message-part event, pi its tool calls and Hermes `pre_tool_call`.
-`tde setup <agent> --status` lists a hook that is missing. Looking at a result
+`tde setup <agent> --status` lists a hook that is missing.
+
+The hooks run the tde that ran `tde setup`, by its full path: an agent runs hooks with
+the PATH it was started with (a login shell, an app, a service), which may not have
+tde on it. `--status` prints that path and fails when the file is gone (tde moved, or
+was reinstalled elsewhere): run `tde setup <agent>` again. `--bin <cmd>` writes another
+command, such as plain `tde` to look it up on the agent's PATH. Looking at a result
 (`Viewed`) is not output and does not reset the clock. The status machine decides it from the
 hook event log (one place, with done-unseen), so the nav, the portal and the context
 sidebar agree. A stalled agent that moves again is working again. Idle agents still go

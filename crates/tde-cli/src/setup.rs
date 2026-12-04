@@ -46,9 +46,10 @@ pub struct SetupArgs {
     /// also places the config at `<DIR>/.config/tde/config.yaml`, ignoring `--config`.
     #[arg(long, value_name = "DIR")]
     home: Option<PathBuf>,
-    /// The tde command the hooks run. Claude runs hooks in your shell, so `tde` on
-    /// PATH is the default there; Hermes runs them from its gateway service, whose
-    /// PATH may differ, so this binary's full path is the default for Hermes.
+    /// The tde command the hooks run. Default: this tde's full path, for every agent:
+    /// an agent runs its hooks with the PATH it was started with, which may not have
+    /// tde on it (a login shell, an app, a service). Re-run setup after moving tde;
+    /// `--status` says when the tde a hook runs is gone.
     #[arg(long, value_name = "CMD", requires = "agent")]
     bin: Option<String>,
 }
@@ -210,6 +211,24 @@ fn print_report(what: &str, r: &Report) {
     println!("  other tools' hooks left alone: {}", r.others);
 }
 
+/// `--status`'s line for the tde a hook runs; whether every one of them is there.
+/// A bare `tde` is looked up on the agent's PATH, which this cannot see.
+fn print_programs(programs: &[String]) -> bool {
+    let mut all = true;
+    for p in programs {
+        let path = Path::new(p);
+        if path.components().count() > 1 && !path.is_file() {
+            println!("  runs:    {p}: gone (run tde setup again)");
+            all = false;
+        } else if path.components().count() > 1 {
+            println!("  runs:    {}", shown(path));
+        } else {
+            println!("  runs:    {p} from the agent's PATH (tde setup again pins this tde's path)");
+        }
+    }
+    all
+}
+
 fn done(path: &Path, changed: bool, verb: &str) {
     if changed {
         println!("{verb} {}", shown(path));
@@ -232,7 +251,8 @@ fn run_claude(args: &SetupArgs, home: &Path) -> Result<ExitCode> {
     if args.status {
         let r = claude::status(old.as_deref()).with_context(at)?;
         print_report(&at(), &r);
-        return Ok(exit(r.complete()));
+        let found = print_programs(&r.programs);
+        return Ok(exit(r.complete() && found));
     }
     let new = if args.uninstall {
         match &old {
@@ -243,7 +263,11 @@ fn run_claude(args: &SetupArgs, home: &Path) -> Result<ExitCode> {
             }
         }
     } else {
-        claude::install(old.as_deref(), args.bin.as_deref().unwrap_or("tde")).with_context(at)?
+        let bin = match &args.bin {
+            Some(b) => b.clone(),
+            None => this_binary()?,
+        };
+        claude::install(old.as_deref(), &bin).with_context(at)?
     };
     let changed = write_if_changed(&path, old.as_deref(), &new)?;
     done(
@@ -356,17 +380,27 @@ fn run_hermes(args: &SetupArgs, home: &Path) -> Result<ExitCode> {
 fn run_plugin(args: &SetupArgs, home: &Path, p: Plugin) -> Result<ExitCode> {
     let path = home.join(p.path);
     let old = read_opt(&path)?;
-    let found = p.found(old.as_deref());
+    let bin = match &args.bin {
+        Some(b) => b.clone(),
+        None => this_binary()?,
+    };
+    let found = p.found(old.as_deref(), &bin);
     let at = shown(&path);
     if args.status {
         let word = match found {
             Found::Missing => "not installed",
             Found::Current => "installed",
-            Found::Stale => "installed, from another tde version (run tde setup again)",
+            Found::Stale => "installed, for another tde or version (run tde setup again)",
             Found::Foreign => "a file tde did not write is in the way",
         };
         println!("{at}: {word}");
-        return Ok(exit(found == Found::Current));
+        let programs: Vec<String> = old
+            .as_deref()
+            .and_then(Plugin::program)
+            .into_iter()
+            .collect();
+        let there = found == Found::Foreign || print_programs(&programs);
+        return Ok(exit(found == Found::Current && there));
     }
     match (found, args.uninstall) {
         (Found::Foreign, _) => {
@@ -381,7 +415,7 @@ fn run_plugin(args: &SetupArgs, home: &Path, p: Plugin) -> Result<ExitCode> {
             println!("removed {at}");
         }
         (_, false) => {
-            let changed = write_if_changed(&path, old.as_deref(), p.content)?;
+            let changed = write_if_changed(&path, old.as_deref(), &p.render(&bin))?;
             done(&path, changed, "installed");
         }
     }
