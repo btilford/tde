@@ -2250,6 +2250,82 @@ fn nothing_needing_you_says_so() {
     assert_eq!(n.status(), Some("nothing needs you"));
 }
 
+/// A nav on the sample where every agent of the `cli` block is blocked: two agents
+/// that need you in one block, next to each other in the walk.
+fn two_waiting_in_cli(dense: bool) -> Nav {
+    let cli: Vec<ItemId> = nav()
+        .block(&id(STALLED_BLOCK))
+        .expect("cli")
+        .agents
+        .iter()
+        .map(|a| a.id.clone())
+        .collect();
+    assert!(cli.len() >= 2, "cli has two agents: {cli:?}");
+    let items: Vec<_> = Fake::nav()
+        .snapshot()
+        .expect("snapshot")
+        .into_iter()
+        .map(|mut i| {
+            if cli.contains(&i.id) {
+                i.state = Some(State::Blocked);
+            }
+            i
+        })
+        .collect();
+    let mut d = data();
+    d.graph = Graph::build(items)
+        .expect("valid")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    let mut n = nav();
+    n.set_data(d);
+    n.dense = dense;
+    n.settle();
+    n
+}
+
+#[test]
+fn condensed_steps_through_two_waiting_agents_of_one_block_as_full_does() {
+    // One round of `]a`, as (agent, what the status line says).
+    let round = |dense: bool| {
+        let mut n = two_waiting_in_cli(dense);
+        let stops = n.attention_list().len();
+        (0..stops)
+            .map(|_| {
+                press(&mut n, "]a");
+                (at(&n), n.status().unwrap_or_default().to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let full = round(false);
+    let dense = round(true);
+    let agents: Vec<&String> = full.iter().map(|(a, _)| a).collect();
+    let mut once = agents.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(once.len(), agents.len(), "each stop once: {full:?}");
+    assert_eq!(dense, full, "condensed steps as full does");
+    // Both of cli's agents are stops, and the walk says where it is each time.
+    let in_cli = |s: &(String, String)| s.1.ends_with("· cli");
+    assert!(dense.iter().filter(|s| in_cli(s)).count() >= 2, "{dense:?}");
+}
+
+#[test]
+fn condensed_answers_the_agent_the_walk_landed_on_not_the_blocks_lead() {
+    let mut n = two_waiting_in_cli(true);
+    let lead = n
+        .block(&id(STALLED_BLOCK))
+        .and_then(|b| b.lead())
+        .map(|a| a.id.clone())
+        .expect("lead");
+    press(&mut n, "]a]a");
+    let (_, agent) = n.agent_at_cursor().expect("an agent on the row");
+    assert_ne!(agent.id, lead, "the second of cli's agents, not the lead");
+    assert_eq!(n.status(), Some("2 of 4 need you · cli"));
+    // Off the block, its row stands for its lead again.
+    press(&mut n, "]a");
+    assert_ne!(n.cursor(), Some(&LineKey::Block(id(STALLED_BLOCK))));
+}
+
 #[test]
 fn condensed_lands_on_the_block_and_a_stalled_agent_is_orange_with_its_word() {
     let mut n = nav();
