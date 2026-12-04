@@ -454,6 +454,27 @@ impl GroupDef {
         }
         Ok(())
     }
+
+    /// This group with a leading `~` in each `path` read as the home directory, as
+    /// every other path in the config is. Matching compares paths as text, so
+    /// `~/work` would otherwise match nothing.
+    fn with_home(&self, home: Option<&str>) -> Self {
+        Self {
+            path: self.path.iter().map(|p| expand_home(p, home)).collect(),
+            ..self.clone()
+        }
+    }
+}
+
+/// `~` and `~/rest` with `home` in place of the `~`; anything else (and everything,
+/// when there is no home) as it is. `~user` is left alone.
+fn expand_home(raw: &str, home: Option<&str>) -> String {
+    match (raw.strip_prefix('~'), home) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+            format!("{}{rest}", home.trim_end_matches('/'))
+        }
+        _ => raw.to_owned(),
+    }
 }
 
 /// The lens the nav opens on with no `--lens`: one header per project, its
@@ -507,9 +528,11 @@ impl Lenses {
                 return Err(LensError::DuplicateKey { key, first, second });
             }
         }
+        let home = dirs::home_dir();
+        let home = home.as_deref().and_then(std::path::Path::to_str);
         Ok(Self {
             lenses: all,
-            groups: groups.to_vec(),
+            groups: groups.iter().map(|g| g.with_home(home)).collect(),
         })
     }
 
@@ -1144,6 +1167,37 @@ mod tests {
             Attention::Cached,
         ] {
             assert!(got.contains(&a), "{a:?}");
+        }
+    }
+
+    #[test]
+    fn a_tilde_in_a_group_path_is_the_home_directory() {
+        let home = Some("/home/user");
+        assert_eq!(expand_home("~/work/", home), "/home/user/work/");
+        assert_eq!(expand_home("~", home), "/home/user");
+        assert_eq!(expand_home("~/x", Some("/home/user/")), "/home/user/x");
+        assert_eq!(expand_home("~other/x", home), "~other/x");
+        assert_eq!(expand_home("/srv/~/x", home), "/srv/~/x");
+        assert_eq!(expand_home("~/x", None), "~/x");
+        // Resolving expands every group's paths, and a pane below one then matches.
+        let group = GroupDef {
+            name: "Work".to_owned(),
+            path: vec!["~/work/".to_owned(), "/srv/code".to_owned()],
+            repo: Vec::new(),
+            tag: Vec::new(),
+            pin: false,
+            order: None,
+        };
+        let set = Lenses::resolve(&[], &[group]).expect("resolve");
+        let paths = &set.groups()[0].path;
+        assert_eq!(paths[1], "/srv/code");
+        if let Some(h) = dirs::home_dir()
+            .as_deref()
+            .and_then(std::path::Path::to_str)
+        {
+            let expanded = &paths[0];
+            assert!(!expanded.starts_with('~'), "{expanded}");
+            assert!(path_under(&format!("{h}/work/api"), expanded));
         }
     }
 
