@@ -318,10 +318,11 @@ impl MuxBridge {
 
     /// Resume a saved conversation: switch to its live pane, or open a pane in its
     /// directory running its resume command. A multiplexer that cannot open a pane
-    /// (Rex and zellij, for now) gets a session named for the conversation
-    /// ([`resume_session_name`])
-    /// running the command, or is switched to that session when it already
-    /// exists, so resuming twice never starts a second copy.
+    /// (Rex and zellij, for now) gets a session named for the conversation's
+    /// directory and agent ([`resume_session_name`]) running the command, or is
+    /// switched to that session when it already exists, under that name or the one
+    /// it had before ([`resume_session_name_by_id`]), so resuming twice never starts
+    /// a second copy.
     fn resume(&mut self, name: &str, r: Resume) -> Result<Switched, MuxError> {
         if let Some(pane) = r.pane.as_ref().filter(|p| self.own.contains(*p)) {
             return self.mux.switch(pane).map_err(error);
@@ -347,9 +348,14 @@ impl MuxBridge {
                     .map_err(|e| MuxError::Failed(format!("opened {name}, but {e}")))
             }
             Err(AdapterError::Unsupported { .. }) => {
-                let session = resume_session_name(&r.program, &r.session);
-                if let Some(id) = self.session_named(&session) {
-                    return self.mux.switch(id).map_err(error);
+                // Named for its directory only when the conversation has one: the
+                // fallback directory says nothing about the work.
+                let session = resume_session_name(&r.program, &r.session, r.cwd.as_deref());
+                let by_id = resume_session_name_by_id(&r.program, &r.session);
+                for known in [&session, &by_id] {
+                    if let Some(id) = self.session_named(known) {
+                        return self.mux.switch(id).map_err(error);
+                    }
                 }
                 let id = self
                     .mux
@@ -665,14 +671,43 @@ fn keyed_by_name(session: &Item) -> bool {
 }
 
 /// The session a multiplexer with no `open_pane` resumes `program`'s
-/// conversation `id` in: `<program>-<id>`, built from the whole id so two
-/// conversations never share one (Hermes ids of one day share their first
-/// characters). Characters a multiplexer would rewrite or misread become `_`, and
-/// then a stable hash of the full id is added, so ids that differ only there stay
-/// apart.
-pub fn resume_session_name(program: &str, id: &str) -> String {
-    let safe: String = id
-        .chars()
+/// conversation `id` in, when it runs in `cwd`: `<dir>-<program>-<hash>`, where
+/// `<dir>` is the last part of `cwd` (the checkout, so a linked worktree's branch
+/// directory) and `<hash>` comes from the whole id. The name says where the work is
+/// and which agent; the hash keeps two conversations in one directory apart, and
+/// is the same on every resume, so resuming twice finds the session it made.
+///
+/// With no usable directory it is [`resume_session_name_by_id`]'s name.
+pub fn resume_session_name(program: &str, id: &str, cwd: Option<&str>) -> String {
+    let dir = cwd
+        .map(|c| c.trim_end_matches('/'))
+        .and_then(|c| c.rsplit('/').next())
+        .map(safe_name)
+        .filter(|d| d.chars().any(|c| c.is_ascii_alphanumeric()));
+    match dir {
+        Some(dir) => format!("{dir}-{program}-{:08x}", fnv(id) & 0xffff_ffff),
+        None => resume_session_name_by_id(program, id),
+    }
+}
+
+/// The name a resume session had before it was named for its directory:
+/// `<program>-<id>`, built from the whole id so two conversations never share one
+/// (Hermes ids of one day share their first characters). Characters a multiplexer
+/// would rewrite or misread become `_`, and then a stable hash of the full id is
+/// added, so ids that differ only there stay apart. Still looked up, so a session
+/// made under it is found again rather than started twice.
+pub fn resume_session_name_by_id(program: &str, id: &str) -> String {
+    let safe = safe_name(id);
+    if safe == id {
+        format!("{program}-{safe}")
+    } else {
+        format!("{program}-{safe}-{:08x}", fnv(id) & 0xffff_ffff)
+    }
+}
+
+/// `s` with the characters a multiplexer would rewrite or misread made `_`.
+fn safe_name(s: &str) -> String {
+    s.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
                 c
@@ -680,16 +715,14 @@ pub fn resume_session_name(program: &str, id: &str) -> String {
                 '_'
             }
         })
-        .collect();
-    if safe == id {
-        format!("{program}-{safe}")
-    } else {
-        // FNV-1a: stable across runs and builds, unlike the std hasher.
-        let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
-        format!("{program}-{safe}-{:08x}", hash & 0xffff_ffff)
-    }
+        .collect()
+}
+
+/// FNV-1a: stable across runs and builds, unlike the std hasher.
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// `argv` as one POSIX `sh` command line, for showing to a person (`tde
@@ -1980,6 +2013,10 @@ mod tests {
 
     #[test]
     fn a_mux_that_cannot_open_a_pane_starts_a_session_running_the_resume() {
+        // Named for the checkout and the agent, not the conversation's raw id.
+        let name = resume_session_name("opencode", "ses_1", Some("/path/to/web"));
+        assert!(name.starts_with("web-opencode-"), "{name}");
+        let switch = format!("={name}");
         let new = [
             "new-session",
             "-d",
@@ -1987,7 +2024,7 @@ mod tests {
             "-F",
             "#{session_name}",
             "-s",
-            "opencode-ses_1",
+            &name,
             "-c",
             "/path/to/web",
             "opencode",
@@ -1995,8 +2032,8 @@ mod tests {
             "ses_1",
         ];
         let r = FixtureRunner::new()
-            .with(&key(&new), CommandOutput::ok("opencode-ses_1\n"))
-            .with(&key(&["switch-client", "-t", "=opencode-ses_1"]), ok());
+            .with(&key(&new), CommandOutput::ok(format!("{name}\n")))
+            .with(&key(&["switch-client", "-t", &switch]), ok());
         let mux = NoPanes(Tmux::new(
             r,
             HostId::new("host-a"),
@@ -2025,8 +2062,8 @@ mod tests {
         );
         // Also across portal runs: a later bridge finds the session by name.
         all.push(item(
-            "session:host-a:tmux/opencode-ses_1",
-            "opencode-ses_1",
+            &format!("session:host-a:tmux/{name}"),
+            &name,
             Detail::Session {
                 mux: "tmux".to_owned(),
                 attached: false,
@@ -2034,7 +2071,7 @@ mod tests {
                 server_started: None,
             },
         ));
-        let r = FixtureRunner::new().with(&key(&["switch-client", "-t", "=opencode-ses_1"]), ok());
+        let r = FixtureRunner::new().with(&key(&["switch-client", "-t", &switch]), ok());
         let mux = NoPanes(Tmux::new(
             r,
             HostId::new("host-a"),
@@ -2116,27 +2153,85 @@ mod tests {
     }
 
     #[test]
-    fn resume_session_names_come_from_the_whole_id() {
-        let a = resume_session_name("opencode", "ses_2b8f0c1a9ffeQx1");
-        let b = resume_session_name("opencode", "ses_2b8f0c1a9ffeQx2");
+    fn resume_session_names_say_where_and_which_agent() {
+        let web = Some("/path/to/web");
+        let a = resume_session_name("opencode", "ses_2b8f0c1a9ffeQx1", web);
+        let b = resume_session_name("opencode", "ses_2b8f0c1a9ffeQx2", web);
+        assert!(a.starts_with("web-opencode-"), "{a}");
+        assert_ne!(a, b, "two conversations in one directory");
+        assert_eq!(
+            a,
+            resume_session_name("opencode", "ses_2b8f0c1a9ffeQx1", Some("/path/to/web/")),
+            "stable, and a trailing slash says the same"
+        );
+        // A linked worktree's directory is usually its branch.
+        assert!(
+            resume_session_name("claude", "x", Some("/path/to/worktrees/api/fix.rate"))
+                .starts_with("fix_rate-claude-")
+        );
+        // No directory, or none with a name in it: the name by id.
+        for cwd in [None, Some("/"), Some("/path/to/...")] {
+            assert_eq!(
+                resume_session_name("pi", "s1", cwd),
+                resume_session_name_by_id("pi", "s1"),
+                "{cwd:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resume_session_names_by_id_come_from_the_whole_id() {
+        let a = resume_session_name_by_id("opencode", "ses_2b8f0c1a9ffeQx1");
+        let b = resume_session_name_by_id("opencode", "ses_2b8f0c1a9ffeQx2");
         assert_eq!(a, "opencode-ses_2b8f0c1a9ffeQx1");
         assert_ne!(a, b);
         assert_ne!(
-            resume_session_name("hermes", "20260101_000000_0a0b0c0d"),
-            resume_session_name("hermes", "20260101_000001_0e0f0a0b"),
+            resume_session_name_by_id("hermes", "20260101_000000_0a0b0c0d"),
+            resume_session_name_by_id("hermes", "20260101_000001_0e0f0a0b"),
             "one day's Hermes sessions"
         );
-        assert_eq!(
-            resume_session_name("pi", "a.b"),
-            resume_session_name("pi", "a.b"),
-            "stable"
-        );
         assert_ne!(
-            resume_session_name("pi", "a.b"),
-            resume_session_name("pi", "a_b"),
+            resume_session_name_by_id("pi", "a.b"),
+            resume_session_name_by_id("pi", "a_b"),
             "a rewritten character does not merge two ids"
         );
-        assert!(resume_session_name("pi", "a.b").starts_with("pi-a_b-"));
+        assert!(resume_session_name_by_id("pi", "a.b").starts_with("pi-a_b-"));
+    }
+
+    #[test]
+    fn a_session_made_under_the_old_name_is_found_again() {
+        let old = resume_session_name_by_id("opencode", "ses_1");
+        let r = FixtureRunner::new().with(&key(&["switch-client", "-t", &format!("={old}")]), ok());
+        let mux = NoPanes(Tmux::new(
+            r,
+            HostId::new("host-a"),
+            Profile::Personal,
+            inside(),
+        ));
+        let mut all = items();
+        all.push(conversation(
+            "conversation:host-a:opencode/ses_1",
+            Some("/path/to/web"),
+            &["opencode", "--session", "ses_1"],
+            None,
+        ));
+        all.push(item(
+            &format!("session:host-a:tmux/{old}"),
+            &old,
+            Detail::Session {
+                mux: "tmux".to_owned(),
+                attached: false,
+                key: None,
+                server_started: None,
+            },
+        ));
+        let mut b = MuxBridge::new(Box::new(mux), &all, "/path/to/here");
+        // The fixture has no `new-session`: creating one would fail the test.
+        assert_eq!(
+            b.switch(&t("conversation:host-a:opencode/ses_1", "saved", None))
+                .expect("the old session, nothing created"),
+            Switched::Done
+        );
     }
 
     #[test]
@@ -2157,9 +2252,10 @@ mod tests {
                 id,
             ])
         };
+        let web = Some("/path/to/web");
         let (n1, n2) = (
-            "opencode-ses_2b8f0c1a9ffeQx1",
-            "opencode-ses_2b8f0c1a9ffeQx2",
+            &resume_session_name("opencode", "ses_2b8f0c1a9ffeQx1", web),
+            &resume_session_name("opencode", "ses_2b8f0c1a9ffeQx2", web),
         );
         let r = FixtureRunner::new()
             .with(
