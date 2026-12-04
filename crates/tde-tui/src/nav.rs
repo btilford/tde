@@ -1479,6 +1479,18 @@ pub struct Nav {
 }
 
 impl Nav {
+    /// The glyph of host `h`'s operating system, as its host item reports it.
+    fn host_os_glyph(&self, g: IconSet, h: &HostId) -> Option<&'static str> {
+        match &self.data.graph.get(&ItemId::host(h))?.detail {
+            tde_core::Detail::Host {
+                os: Some(os),
+                distro,
+                ..
+            } => g.os(os, distro.as_deref()),
+            _ => None,
+        }
+    }
+
     /// A nav on `lens` of `lenses`, with no data yet: hosts show as loading until
     /// the first snapshot.
     pub fn new(lenses: Lenses, lens: &str, now: i64) -> Self {
@@ -3615,6 +3627,12 @@ fn group_lines(
             left.push(seg(if open { "▾ " } else { "▸ " }, Tone::Muted));
         } else {
             left.push(seg("  ", Tone::Plain));
+        }
+        // A host header leads with its OS's glyph, where the set has one.
+        if let SectionKey::Host(h) = &group.key
+            && let Some(glyph) = nav.host_os_glyph(g, h)
+        {
+            left.push(seg(format!("{glyph} "), Tone::Muted));
         }
         left.push(seg(group.label.clone(), Tone::Header));
         if !open {

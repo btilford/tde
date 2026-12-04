@@ -235,6 +235,12 @@ an agent that needs you, and while a filter is typed every group is open.
 
 ![A folded root group](screenshots/nav-group-folded-42.png)
 
+In the `nerd` icon set a **host header** leads with its operating system's glyph:
+Apple, Windows, FreeBSD, or on Linux the distribution's (Arch, CachyOS, Manjaro,
+EndeavourOS, Ubuntu, Debian, Fedora, NixOS, Alpine; Tux for any other). The host
+reports its OS, and on Linux `/etc/os-release`'s `ID`. The plain sets and a host
+that reports none draw the header as before.
+
 `↓ N more` at the bottom counts the rows below the fold: agents, panes and session
 heads. A root header is not one of them.
 

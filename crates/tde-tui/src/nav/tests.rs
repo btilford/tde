@@ -1616,6 +1616,8 @@ fn sessions_with_no_project_still_show_under_their_host() {
         Detail::Host {
             local: true,
             profiles: [Profile::Personal].into(),
+            os: None,
+            distro: None,
         },
     );
     let session = Item::new(
@@ -3478,4 +3480,52 @@ fn a_shell_hooks_own_status_reads_as_its_shell_and_program() {
     let text = screen(&mut n, 50, 60);
     assert!(text.contains("zsh mise"), "{text}");
     assert!(!text.contains(" shell "), "{text}");
+}
+
+/// The sample's hosts with `host-a` on CachyOS and `host-b` on macOS.
+fn data_with_os() -> NavData {
+    let mut items = Fake::nav().snapshot().expect("snapshot");
+    for i in &mut items {
+        if let tde_core::Detail::Host { os, distro, .. } = &mut i.detail {
+            match i.host.as_str() {
+                "host-a" => {
+                    *os = Some("linux".to_owned());
+                    *distro = Some("cachyos".to_owned());
+                }
+                "host-b" => *os = Some("macos".to_owned()),
+                _ => {}
+            }
+        }
+    }
+    let graph = Graph::build(items)
+        .expect("valid model")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    NavData { graph, ..data() }
+}
+
+#[test]
+fn a_host_header_leads_with_its_os_glyph_in_the_nerd_set_only() {
+    let mut n = nav();
+    n.set_data(data_with_os());
+    let nerd = Look::new(Theme::default(), IconSet::Nerd);
+    let area = Rect::new(0, 0, 38, 60);
+    let mut buf = Buffer::empty(area);
+    render_nav(&mut n, &nerd, area, &mut buf);
+    let text: String = (0..60)
+        .map(|y| (0..38).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+        .collect();
+    assert!(text.contains("\u{f385} HOST-A"), "{text}");
+    assert!(text.contains("\u{f179} HOST-B"), "{text}");
+    // The plain sets draw the header as before.
+    let plain = screen(&mut n, 38, 60);
+    assert!(plain.contains("▾ HOST-A"), "{plain}");
+
+    assert_eq!(IconSet::Nerd.os("linux", Some("ubuntu")), Some("\u{f31b}"));
+    assert_eq!(
+        IconSet::Nerd.os("linux", Some("gentoo")),
+        Some("\u{f17c}"),
+        "Tux"
+    );
+    assert_eq!(IconSet::Nerd.os("plan9", None), None);
+    assert_eq!(IconSet::Unicode.os("macos", None), None);
 }

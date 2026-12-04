@@ -100,6 +100,35 @@ impl IconSet {
         })
     }
 
+    /// The glyph for a host's operating system (`macos`, `linux`, `windows`,
+    /// `freebsd`, as [`std::env::consts::OS`] names them), and on Linux its
+    /// distribution (`/etc/os-release`'s `ID`) where the set has one, else Tux.
+    /// Only the Nerd set draws one; `None` in the plain sets and for an OS tde does
+    /// not know, which keep the header as it was.
+    pub fn os(self, os: &str, distro: Option<&str>) -> Option<&'static str> {
+        if self != Self::Nerd {
+            return None;
+        }
+        Some(match os {
+            "macos" => "\u{f179}",   // nf-fa-apple
+            "windows" => "\u{f17a}", // nf-fa-windows
+            "freebsd" => "\u{f30c}", // nf-linux-freebsd
+            "linux" => match distro.unwrap_or_default() {
+                "arch" => "\u{f303}",        // nf-linux-archlinux
+                "cachyos" => "\u{f385}",     // nf-linux-cachyos
+                "manjaro" => "\u{f312}",     // nf-linux-manjaro
+                "endeavouros" => "\u{f322}", // nf-linux-endeavour
+                "ubuntu" => "\u{f31b}",      // nf-linux-ubuntu
+                "debian" => "\u{f306}",      // nf-linux-debian
+                "fedora" => "\u{f30a}",      // nf-linux-fedora
+                "nixos" => "\u{f313}",       // nf-linux-nixos
+                "alpine" => "\u{f300}",      // nf-linux-alpine
+                _ => "\u{f17c}",             // nf-fa-linux
+            },
+            _ => return None,
+        })
+    }
+
     /// The glyph of a pinned History row.
     pub const fn pin(self) -> &'static str {
         match self {
