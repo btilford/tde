@@ -194,11 +194,12 @@ impl Server {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    /// Wait up to five seconds for `pane`'s screen to show `text`.
+    /// Wait up to five seconds for `pane`'s screen to show `text`. Lines the pane
+    /// wrapped are joined (`-J`), so a long path reads whole.
     fn wait_for_screen(&self, pane: &str, text: &str) -> String {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            let screen = self.tmux(&["capture-pane", "-p", "-t", pane]);
+            let screen = self.tmux(&["capture-pane", "-p", "-J", "-t", pane]);
             if screen.contains(text) || std::time::Instant::now() > deadline {
                 return screen;
             }
@@ -502,6 +503,9 @@ fn a_saved_conversation_resumes_in_a_new_pane_in_its_directory() {
     // where it runs and stays up.
     let dir = cwd.join(format!("tde-resume-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
+    // The path the pane's `pwd` prints: macOS's temp directory is under a link
+    // (`/var` is `/private/var`).
+    let dir = std::fs::canonicalize(&dir).expect("real path");
     let conversation = Item::new(
         ItemId::new("conversation:host-a:claude/u-1"),
         "auth middleware",

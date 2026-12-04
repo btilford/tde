@@ -8,8 +8,9 @@ use crate::{Adapter, AdapterError, Runner};
 const HOSTNAME_FILES: [&str; 2] = ["/proc/sys/kernel/hostname", "/etc/hostname"];
 
 /// Reports the local host. Its name comes from the kernel (`/proc/sys/kernel/hostname`),
-/// then `/etc/hostname`, then the `hostname` program, so a minimal Linux container
-/// with no `hostname` binary still has a name, and macOS and Windows use the program.
+/// then `/etc/hostname`, then the runner's [`Runner::hostname`]: `gethostname(3)` on
+/// Unix (macOS has neither file), so no `hostname` program on `PATH` is needed, and
+/// the program on Windows.
 ///
 /// The host carries the profile of the source that reports it. A machine holds data
 /// of both profiles without joining them, because items reach their host through
@@ -34,7 +35,7 @@ impl<R: Runner> LocalHost<R> {
             .find(|s| !s.trim().is_empty());
         let out = match from_file {
             Some(s) => s,
-            None => self.runner.stdout("hostname", &[])?,
+            None => self.runner.hostname()?,
         };
         let name = out.trim();
         let name = name.split_once('.').map_or(name, |(short, _)| short);
