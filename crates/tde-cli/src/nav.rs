@@ -424,7 +424,7 @@ pub(crate) fn runs_of(
             let pane = ItemId::on_host(EntityKind::Pane, host, &pane_key.replacen(':', "/", 1));
             // An agent the multiplexer shows no pane for is not in the nav, nor one
             // whose pane is no longer running it.
-            let pane = items.iter().find(|i| i.id == pane)?;
+            let pane = items.iter().find(|i| i.id.is_pane(&pane))?;
             if pane.is_chrome() || outlived(items, pane, s) {
                 return None;
             }
@@ -573,12 +573,12 @@ pub(crate) fn add_agents(
         }
         if items
             .iter()
-            .find(|i| i.id == pane)
+            .find(|i| i.id.is_pane(&pane))
             .is_none_or(|p| p.is_chrome() || outlived(items, p, s))
         {
             continue;
         }
-        let Some(p) = items.iter_mut().find(|i| i.id == pane) else {
+        let Some(p) = items.iter_mut().find(|i| i.id.is_pane(&pane)) else {
             continue;
         };
         p.links.push(tde_core::Link {
@@ -1274,6 +1274,36 @@ mod tests {
         items[2].id = ItemId::on_host(EntityKind::Pane, &h, "rex/%3");
         add_agents(&mut items, &h, &s, 20, Timeouts::default());
         assert_eq!(agents_in(&items), 1);
+    }
+
+    /// A Rex status names its block alone (`$REX_BLOCK`); the Rex adapter keys the
+    /// pane by session and block. The agent still lands on that pane.
+    #[test]
+    fn a_rex_agent_finds_its_pane_under_its_session() {
+        let h = HostId::new("host-a");
+        let mut e = ev(10, "%3", Signal::Working);
+        e.pane = Panes {
+            rex: Some("block:b1".into()),
+            ..Panes::default()
+        };
+        let s = Statuses::fold(&[e]);
+        let mut items = tmux_pane(None, false, "claude");
+        let pane = ItemId::on_host(EntityKind::Pane, &h, "rex/session:s1/block:b1");
+        items[2].id = pane.clone();
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
+        assert_eq!(agents_in(&items), 1);
+        let agent = ItemId::on_host(EntityKind::Agent, &h, "rex:block:b1");
+        assert!(
+            items[2].links.iter().any(|l| l.to == agent),
+            "the pane runs the agent"
+        );
+        assert_eq!(runs_of(&items, &h, &s).len(), 1);
+        // Another block in the same session is not it.
+        items.retain(|i| i.kind() != EntityKind::Agent);
+        items[2].links.clear();
+        items[2].id = ItemId::on_host(EntityKind::Pane, &h, "rex/session:s1/block:b2");
+        add_agents(&mut items, &h, &s, 20, Timeouts::default());
+        assert_eq!(agents_in(&items), 0);
     }
 
     /// What a running agent's conversation is found by: its session id, its pane's
