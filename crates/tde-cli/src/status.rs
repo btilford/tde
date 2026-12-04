@@ -270,11 +270,23 @@ pub(crate) fn live_bar(
     Ok((bar, problem))
 }
 
-/// The segments of the branch checked out at `dir` that no work item gave: its
-/// place in a stack (git-spice's, else gh stack's), its MR or PR, and that change's
-/// pipeline from the forge ([`forge`]).
-fn branch_segments(bar: &mut Bar, dir: &Path) {
-    // Both git-spice reads share one budget: the bar never waits longer.
+/// What tde knows of the branch checked out at a directory: its place in a stack
+/// (git-spice's, else gh stack's), its MR or PR, and that change's status from the
+/// forge ([`forge`]). For the status bar and the context sidebar alike.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct BranchInfo {
+    /// Its place in its stack, and the stack's length.
+    pub(crate) stack: Option<(usize, usize)>,
+    /// Its change request: `!36` or `#12`.
+    pub(crate) change: Option<String>,
+    /// What the forge says of that change.
+    pub(crate) status: Option<ChangeStatus>,
+}
+
+/// [`BranchInfo`] for the checkout at `dir`. git and git-spice share
+/// [`SPICE_BUDGET`]; the forge and gh stack answer within [`FORGE_BUDGET`], from a
+/// cache kept [`FORGE_TTL`].
+pub(crate) fn branch_info(dir: &Path) -> BranchInfo {
     let (stack, change) = match git::spice(&BoundedRunner::within(SPICE_BUDGET), dir) {
         Some(sp) => (sp.stack.map(|p| (p.at, p.of)), sp.change),
         // Not git-spice's: a gh stack's, if the repo has one.
@@ -283,28 +295,40 @@ fn branch_segments(bar: &mut Bar, dir: &Path) {
             .and_then(gh_stack)
             .map_or((None, None), |g| (Some((g.at, g.of)), g.pr)),
     };
-    if let Some(pos) = stack {
+    let status = change
+        .as_deref()
+        .zip(dir.to_str())
+        .and_then(|(id, d)| change_status(d, id));
+    BranchInfo {
+        stack,
+        change,
+        status,
+    }
+}
+
+/// The segments of the branch checked out at `dir` that no work item gave: its
+/// stack position, its MR or PR, and that change's pipeline ([`branch_info`]).
+fn branch_segments(bar: &mut Bar, dir: &Path) {
+    let info = branch_info(dir);
+    if let Some(pos) = info.stack {
         bar.stack = Some(pos);
     }
     // No MR link on the work item (or no work item): the branch's own.
-    if let Some(id) = &change {
+    if let Some(id) = &info.change {
         bar.or_change(id);
     }
-    // A pipeline the work item did not give: the forge's, for the change shown.
+    // A pipeline the work item did not give: the forge's, for the branch's change
+    // when that is the one shown.
     let Some(code) = bar.code.as_mut() else {
         return;
     };
-    if code.pipeline || code.ok.is_some() {
+    if code.pipeline
+        || code.ok.is_some()
+        || code.change.as_ref().map(|(_, id)| id) != info.change.as_ref()
+    {
         return;
     }
-    let Some((_, id)) = code.change.clone() else {
-        return;
-    };
-    if let Some(p) = dir
-        .to_str()
-        .and_then(|d| change_status(d, &id))
-        .and_then(|s| s.pipeline)
-    {
+    if let Some(p) = info.status.and_then(|s| s.pipeline) {
         code.pipeline = true;
         code.ok = match p {
             Pipeline::Passed => Some(true),

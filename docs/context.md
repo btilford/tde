@@ -52,11 +52,19 @@ whichever the work item source links.
 
 A tab shows only when it has data: Ticket needs a work item, Checks acceptance
 criteria, plan tasks or agent todos, Plan a plan or handoff, Links links, and Agents
-agents. With none, the sidebar shows its empty state. A ticket's own tab groups
-([config.md](config.md#layout-cards-and-tabs)) come after Agents, and show only when
-something is in them. When the tabs do not fit on one row they wrap onto the next,
-each label whole, so at the default 42 columns every tab is readable and none is
-hidden. `--tab` names the built-in tabs.
+agents. With none, the sidebar shows its empty state.
+
+Links also has the focused branch's own MR (or PR) and stack, with or without a work
+item: `MR !36` with its pipeline on the right (`✓ pipeline`, `✗ pipeline`,
+`pipeline running`) and its state when it is not open (`MR !36 draft`, `merged`,
+`closed`), then `stack 2/3`. They come from git-spice or a gh stack, and the forge
+(`glab`, `gh`), as the [status bar](status.md)'s do, and a work item that links the
+same change or a stack keeps its own row. With no work item, Links is the one tab.
+
+A ticket's own tab groups ([config.md](config.md#layout-cards-and-tabs)) come after
+Agents, and show only when something is in them. When the tabs do not fit on one row
+they wrap onto the next, each label whole, so at the default 42 columns every tab is
+readable and none is hidden. `--tab` names the built-in tabs.
 
 Agents lists each agent on the work with its state, the title its pane carries
 (Claude Code's is the conversation's) and where it runs. An agent in a removed
