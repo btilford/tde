@@ -258,6 +258,76 @@ fn a_session_in_two_groups_shows_under_both() {
     assert_eq!(section(&v.sections, "B").rows.len(), 4);
 }
 
+/// The mockup plus a linked worktree of `api` on host-a, outside `/path/to/src`,
+/// with a session in it.
+fn graph_with_linked_worktree() -> Graph {
+    let mut items = Fake::mockup().snapshot().expect("snapshot");
+    let host = HostId::new("host-a");
+    let api = ItemId::project("git@example.com:team/api.git").expect("id");
+    let path = "/path/to/linked/api-fix";
+    let wt = ItemId::on_host(EntityKind::Worktree, &host, path);
+    items.push(
+        Item::new(
+            wt.clone(),
+            "api",
+            host.clone(),
+            Profile::Personal,
+            Detail::Worktree {
+                path: path.into(),
+                branch: Some("fix/api".into()),
+                ahead: 1,
+                behind: 0,
+                changed: 0,
+            },
+        )
+        .child_of(&api),
+    );
+    items.push(
+        Item::new(
+            session_id("host-a", "tmux/api-fix"),
+            "api-fix",
+            host,
+            Profile::Personal,
+            Detail::Session {
+                mux: "tmux".into(),
+                attached: false,
+                key: None,
+                server_started: None,
+            },
+        )
+        .child_of(&wt),
+    );
+    Graph::build(items)
+        .expect("valid model")
+        .view(ProfileFilter::only(Profile::Personal))
+}
+
+#[test]
+fn a_path_group_takes_in_the_other_checkouts_of_its_repo_on_that_host() {
+    let groups = [GroupDef {
+        path: vec!["/path/to/src/api".into()],
+        ..group("Src")
+    }];
+    let set = Lenses::resolve(&[], &groups).expect("valid");
+    let v = set
+        .apply(
+            "group-session",
+            &graph_with_linked_worktree(),
+            &Inputs::default(),
+        )
+        .expect("lens");
+    // The group names the main checkout, not the root it was found under. api-fix
+    // runs in a worktree elsewhere, but its repo's checkout on that host is inside
+    // the group, so it sits with the repo.
+    let src = names(&section(&v.sections, "Src").rows);
+    assert!(src.contains(&"api-fix"), "{src:?}");
+    assert!(src.contains(&"api-docs-sync"), "{src:?}");
+    // host-b has no checkout under /path/to/src/api: host-a's does not pull it in.
+    let rest = names(&section(&v.sections, "ungrouped").rows);
+    assert!(rest.contains(&"api-refactor"), "{rest:?}");
+    assert!(!src.contains(&"api-refactor"), "{src:?}");
+}
+
 #[test]
 fn a_custom_lens_filters_and_can_skip_headers() {
     let by_host = Lens {

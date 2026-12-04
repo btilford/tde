@@ -376,7 +376,7 @@
         },
         "path": {
           "default": [],
-          "description": "Directories. Matches a checkout or pane working directory at or below one.",
+          "description": "Directories. Matches a checkout or pane working directory at or below one. A\ncheckout that matches takes in every other checkout of its repo on that host,\nso linked worktrees elsewhere sit with the repo.",
           "items": {
             "type": "string"
           },
