@@ -403,7 +403,9 @@ const EXAMPLES: &[(&str, &str)] = &[
     key: '6'                       # the picker key; optional
     group_by: [host, session]      # headers, then the kind of row
     filter: {hosts: [my-host]}
-    layout: list",
+    layout: list
+  - name: my-groups
+    group_by: [group, session]     # your `groups:` as headers, sessions under them",
     ),
     (
         "projects.entries",
@@ -419,7 +421,12 @@ const EXAMPLES: &[(&str, &str)] = &[
         "sources:
   - name: notes                    # unique: `tde ticket show --source notes`
     command: ~/bin/md-ticket       # a name on PATH, or a path
-    args: [/path/to/notes]         # the id is appended as one more argument",
+    args: [/path/to/notes]         # the id is appended as one more argument
+    layout:                        # how the context sidebar lays the ticket out
+      groups:
+        - {name: planning, label: Planning, position: 1}   # a card
+        - {name: review, kind: tab, label: Review, sections: [comments, acceptance]}
+      fields: {points: planning, reviewer: review}         # a field into a group",
     ),
     (
         "tickets.id_patterns",
