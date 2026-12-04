@@ -376,6 +376,7 @@ pub(crate) fn live_data(
     let mut talks = Vec::new();
     let mut sessions = std::collections::BTreeSet::new();
     let mut talked = std::collections::BTreeSet::new();
+    let mut shells = BTreeMap::new();
     if let Some(host) = host {
         match statuses() {
             Ok(s) => {
@@ -404,6 +405,7 @@ pub(crate) fn live_data(
                     });
                     problems.extend(warnings);
                 }
+                shells = shells_of(&items, host, &s);
                 add_agents(&mut items, host, &s, now, t);
                 // The status machine's verdict, stalled and done-unseen, for
                 // every row; the lens engine takes it as it is.
@@ -429,6 +431,7 @@ pub(crate) fn live_data(
         sessions,
         talked,
         marks,
+        shells,
     })
 }
 
@@ -444,6 +447,32 @@ fn history_marks(problems: &mut Vec<String>) -> HistoryMarks {
         problems.push(format!("{e}: History tags not loaded"));
         HistoryMarks::default()
     })
+}
+
+/// Each pane's shell, as its hooks last reported it: keyed by the pane item, found
+/// the way [`add_agents`] finds an agent's pane.
+pub(crate) fn shells_of(
+    items: &[Item],
+    host: &HostId,
+    statuses: &Statuses,
+) -> BTreeMap<ItemId, tde_tui::nav::PaneShell> {
+    let mut out = BTreeMap::new();
+    for (_, s) in statuses.iter() {
+        let (Some(shell), Some(key)) = (s.shell.as_ref(), s.pane.key()) else {
+            continue;
+        };
+        let pane = ItemId::on_host(EntityKind::Pane, host, &key.replacen(':', "/", 1));
+        if let Some(p) = items.iter().find(|i| i.id.is_pane(&pane)) {
+            out.insert(
+                p.id.clone(),
+                tde_tui::nav::PaneShell {
+                    shell: shell.clone(),
+                    program: s.program.clone(),
+                },
+            );
+        }
+    }
+    out
 }
 
 /// The running agents of `statuses` whose pane the multiplexer reported, with what

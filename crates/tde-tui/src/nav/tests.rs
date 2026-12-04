@@ -3360,3 +3360,76 @@ fn no_history_marks_means_no_tags() {
     (d.runs, d.talks) = crate::talk::sample(FAKE_NOW);
     assert!(inputs(&d.graph, &d).tags.is_empty());
 }
+
+#[test]
+fn a_plain_pane_says_its_shell_and_what_it_runs_or_last_ran() {
+    let pane = |command: Option<&str>| PaneInfo {
+        id: id("pane:host-a:%4"),
+        window: None,
+        command: command.map(str::to_owned),
+        state: None,
+        agent: None,
+        gone: false,
+    };
+    let fish = |program: Option<&str>| PaneShell {
+        shell: "fish".to_owned(),
+        program: program.map(str::to_owned),
+    };
+    // Idle in its shell: what it last ran.
+    assert_eq!(
+        pane_words(&pane(Some("fish")), Some(&fish(Some("mise")))),
+        "fish mise"
+    );
+    // macOS Rex names the login in front of the shell: the same.
+    assert_eq!(
+        pane_words(&pane(Some("login")), Some(&fish(Some("mise")))),
+        "fish mise"
+    );
+    // Running something: that, whatever ran before.
+    assert_eq!(
+        pane_words(&pane(Some("nvim")), Some(&fish(Some("mise")))),
+        "fish nvim"
+    );
+    // Nothing run yet, or no program the shell could name: the shell alone.
+    assert_eq!(pane_words(&pane(Some("fish")), Some(&fish(None))), "fish");
+    // No hooks: its foreground program, as before.
+    assert_eq!(pane_words(&pane(Some("zsh")), None), "zsh");
+    assert_eq!(pane_words(&pane(None), None), "pane");
+
+    // The glyph is the shell's in the Nerd set, a pane's in the plain ones.
+    assert_eq!(
+        pane_glyph(IconSet::Nerd, &pane(Some("nvim")), Some(&fish(None))),
+        "\u{f023a}"
+    );
+    assert_eq!(
+        pane_glyph(IconSet::Nerd, &pane(Some("zsh")), None),
+        "\u{e6b9}"
+    );
+    assert_eq!(
+        pane_glyph(IconSet::Nerd, &pane(Some("nvim")), None),
+        IconSet::Nerd.kind(EntityKind::Pane)
+    );
+    assert_eq!(
+        pane_glyph(IconSet::Unicode, &pane(Some("zsh")), Some(&fish(None))),
+        IconSet::Unicode.kind(EntityKind::Pane)
+    );
+}
+
+#[test]
+fn the_nav_draws_a_hooked_shells_last_command_on_its_pane_row() {
+    let mut n = nav();
+    let before = screen(&mut n, 38, 60);
+    assert!(!before.contains("zsh mise"), "{before}");
+    // old-flags' pane is drawn open in the sample (infra's session is folded).
+    let mut d = data();
+    d.shells.insert(
+        id("pane:host-a:%41"),
+        PaneShell {
+            shell: "zsh".to_owned(),
+            program: Some("mise".to_owned()),
+        },
+    );
+    n.set_data(d);
+    let after = screen(&mut n, 38, 60);
+    assert!(after.contains("zsh mise"), "{after}");
+}

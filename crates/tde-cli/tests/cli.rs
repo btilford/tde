@@ -1585,6 +1585,86 @@ fn shell_init_prints_hooks_for_each_shell() {
     }
 }
 
+/// Each shell's start hook, run in that shell (skipped where it is not installed)
+/// with a stub `tde` that records what it is sent: the shell's name and the
+/// program, and nothing else of the command line.
+#[cfg(unix)]
+#[test]
+fn shell_hooks_send_the_program_and_never_the_arguments() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = scratch("shell-hooks");
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    let log = dir.join("log");
+    let stub = bin.join("tde");
+    fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\nprintf '%s :: %s\\n' \"$*\" \"$(cat)\" >> '{}'\n",
+            log.display()
+        ),
+    )
+    .expect("stub");
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let line = r#"FOO=s3cret sudo /opt/bin/mise run "build --token=abc""#;
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    for (shell, args, run) in [
+        ("zsh", vec!["-f", "-c"], format!("_tde_preexec '{line}'")),
+        (
+            "bash",
+            vec!["--norc", "-i", "-c"],
+            format!("history -s '{line}'; _tde_preexec"),
+        ),
+        (
+            "fish",
+            vec!["--no-config", "-c"],
+            format!("_tde_preexec '{line}'"),
+        ),
+    ] {
+        let found = std::process::Command::new(shell)
+            .arg("-c")
+            .arg("true")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !found {
+            continue;
+        }
+        let script = dir.join(format!("init.{shell}"));
+        fs::write(&script, stdout(&tde(&["shell", "init", shell]))).expect("script");
+        let _ = fs::remove_file(&log);
+        let body = format!("source '{}'; {run}; wait; sleep 0.3", script.display());
+        let mut cmd = std::process::Command::new(shell);
+        cmd.args(&args).arg(&body).env("PATH", &path);
+        let o = cmd.output().expect("run the shell");
+        assert!(
+            o.status.success(),
+            "{shell}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let mut sent = String::new();
+        for _ in 0..30 {
+            sent = fs::read_to_string(&log).unwrap_or_default();
+            if !sent.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(
+            sent.trim(),
+            format!(r#"hook shell start :: {{"shell":"{shell}","command":"mise"}}"#),
+            "{shell}"
+        );
+        assert!(
+            !sent.contains("s3cret") && !sent.contains("abc"),
+            "{shell}: {sent}"
+        );
+    }
+}
+
 /// The flat palette shape templates write, inverted like some wallpaper palettes:
 /// ANSI 7 and 8 are dark and ANSI 1 to 6 are near-identical. Generic invented values.
 fn inverted_flat_palette() -> String {

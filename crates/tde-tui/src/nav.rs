@@ -66,6 +66,64 @@ pub struct NavData {
     /// tags are the lens's tags of the agent running it and of that agent's
     /// session, so a `tag:` group holds a conversation wherever it is resumed.
     pub marks: HistoryMarks,
+    /// What each pane's shell hooks said, by pane item: the shell, and the program
+    /// it last started. A pane row reads `fish mise` from it.
+    pub shells: BTreeMap<ItemId, PaneShell>,
+}
+
+/// A pane's shell, from its hooks ([`tde_store`]'s `ShellCommand`): the shell's
+/// name and the program it last started, both names only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PaneShell {
+    /// `fish`, `zsh`, `bash`.
+    pub shell: String,
+    /// The program its last command line ran (`mise` for `mise run build`).
+    pub program: Option<String>,
+}
+
+/// Whether `program` is a shell (a login shell's `-zsh` too), or the `login` that
+/// starts one on macOS.
+pub fn is_shell(program: &str) -> bool {
+    matches!(
+        program.trim_start_matches('-'),
+        "fish"
+            | "zsh"
+            | "bash"
+            | "sh"
+            | "dash"
+            | "ksh"
+            | "tcsh"
+            | "csh"
+            | "nu"
+            | "pwsh"
+            | "powershell"
+            | "login"
+    )
+}
+
+/// What a plain pane's row says: with its shell's hooks, the shell and what it
+/// runs, else last ran (`fish mise`); without them, its foreground program.
+pub fn pane_words(p: &PaneInfo, shell: Option<&PaneShell>) -> String {
+    let fg = p.command.as_deref().filter(|c| !c.is_empty());
+    match shell {
+        Some(sh) => {
+            let what = fg.filter(|c| !is_shell(c)).or(sh.program.as_deref());
+            match what {
+                Some(w) => format!("{} {w}", sh.shell),
+                None => sh.shell.clone(),
+            }
+        }
+        None => fg.unwrap_or("pane").to_owned(),
+    }
+}
+
+/// A plain pane's glyph: its shell's, where the set has one, else a pane's.
+pub fn pane_glyph(g: IconSet, p: &PaneInfo, shell: Option<&PaneShell>) -> &'static str {
+    shell
+        .map(|s| s.shell.as_str())
+        .or_else(|| p.command.as_deref().filter(|c| is_shell(c)))
+        .and_then(|name| g.shell(name))
+        .unwrap_or_else(|| g.kind(EntityKind::Pane))
 }
 
 /// Where the nav's snapshots come from. Called on a worker thread, never the UI
@@ -1737,7 +1795,7 @@ impl Nav {
         }
         if let LineKey::Pane(_, p) = c {
             let info = block.panes.iter().find(|x| &x.id == p)?;
-            let command = info.command.clone().unwrap_or_else(|| "pane".to_owned());
+            let command = pane_words(info, self.data.shells.get(p));
             return Some(Spot {
                 pane: p.clone(),
                 head: Head {
@@ -3886,7 +3944,12 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
             }
             // What its panes run, since the head already counts them.
             None => {
-                let cmds: Vec<String> = b.panes.iter().filter_map(|p| p.command.clone()).collect();
+                let cmds: Vec<String> = b
+                    .panes
+                    .iter()
+                    .filter(|p| p.command.is_some() || nav.data.shells.contains_key(&p.id))
+                    .map(|p| pane_words(p, nav.data.shells.get(&p.id)))
+                    .collect();
                 if cmds.is_empty() {
                     "no agent".to_owned()
                 } else {
@@ -3912,12 +3975,10 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
     }
     for p in &b.panes {
         let key = LineKey::Pane(b.id.clone(), p.id.clone());
+        let shell = nav.data.shells.get(&p.id);
         let left = vec![
-            seg(format!("  {} ", g.kind(EntityKind::Pane)), Tone::Muted),
-            seg(
-                p.command.clone().unwrap_or_else(|| "pane".to_owned()),
-                Tone::Muted,
-            ),
+            seg(format!("  {} ", pane_glyph(g, p, shell)), Tone::Muted),
+            seg(pane_words(p, shell), Tone::Muted),
         ];
         // Padded by an agent row's age slot, so the words line up with theirs.
         let right = if p.gone {

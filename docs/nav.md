@@ -31,6 +31,14 @@ row has the bar (`▌`) in the first column and is drawn bold.
   would show. A pane titled with only the host, the command,
   `Claude Code` (before a conversation has a title) or a shell's title (`~/src: zsh`,
   `user@host: ~`, `cargo test ~/src`) has no title. Rex and zellij panes have none yet.
+- **A pane's row** names its shell and what it runs: `fish mise` while `mise run
+  build` runs, and still after it ends, until the next command. That needs tde's
+  shell hooks (`tde shell init zsh|bash|fish`), which send only the shell's name
+  and the program's: the first word of the command line past `VAR=value` and
+  wrappers such as `sudo`, without its directory. Arguments never leave the shell.
+  Without the hooks a row shows the pane's foreground program, as before. In the
+  `nerd` icon set the glyph is the shell's (fish, zsh, bash, PowerShell, else a
+  terminal); the plain sets keep the pane glyph.
 - **A removed worktree's leftovers** are dimmed and say `worktree gone` where the
   state would be: an agent or a pane whose directory was deleted (`… (deleted)`) or
   moved into workmux's `.workmux_trash_…`. Its agent has no state: what it last

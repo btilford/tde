@@ -82,6 +82,24 @@ impl IconSet {
         }
     }
 
+    /// The glyph for a shell, by its program name (`fish`, `zsh`, `-zsh` for a login
+    /// shell). Only the Nerd set has one per shell; the plain sets draw a pane as
+    /// any pane and let the name say which shell. `None` for a program that is not a
+    /// shell tde knows.
+    pub fn shell(self, name: &str) -> Option<&'static str> {
+        if self != Self::Nerd {
+            return None;
+        }
+        Some(match name.trim_start_matches('-') {
+            "fish" => "\u{f023a}",                                       // nf-md-fish
+            "zsh" => "\u{e6b9}",                                         // nf-custom-zsh
+            "bash" => "\u{ebca}",                                        // nf-cod-terminal_bash
+            "pwsh" | "powershell" => "\u{ebc7}", // nf-cod-terminal_powershell
+            "sh" | "dash" | "ksh" | "tcsh" | "csh" | "nu" => "\u{f489}", // nf-oct-terminal
+            _ => return None,
+        })
+    }
+
     /// The glyph of a pinned History row.
     pub const fn pin(self) -> &'static str {
         match self {

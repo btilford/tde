@@ -44,6 +44,17 @@ pub enum Signal {
     SessionStart,
     /// A turn is running.
     Working,
+    /// A shell started a command: [`Signal::Working`] to the state machine, and
+    /// which shell and which program, for the pane's row (`fish mise`). Only names:
+    /// the hooks cut the command line to its program before it leaves the shell, and
+    /// [`from_hook`] checks both again.
+    ShellCommand {
+        /// The shell: `fish`, `zsh`, `bash`.
+        shell: String,
+        /// The program the command line runs, when the shell could tell.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        program: Option<String>,
+    },
     /// Waiting on the user.
     Blocked {
         /// On what.
@@ -201,6 +212,22 @@ fn text(v: &Value, path: &[&str]) -> Option<String> {
         out.push('…');
     }
     Some(out)
+}
+
+/// The longest program or shell name kept.
+const NAME_MAX: usize = 32;
+
+/// `p[key]` when it is a program's name: name characters only (letters, digits,
+/// `.`, `_`, `+`, `-`), at most [`NAME_MAX`] of them. Anything else is dropped
+/// whole, never cut down to a name: what the hooks send is already a name, so
+/// anything that is not one came from somewhere else.
+fn name(p: &Value, key: &str) -> Option<String> {
+    let s = p.get(key)?.as_str()?;
+    let ok = !s.is_empty()
+        && s.len() <= NAME_MAX
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'));
+    ok.then(|| s.to_owned())
 }
 
 /// The one name tde shows for an agent program, whichever source reported it. Hooks
@@ -394,7 +421,14 @@ fn pi(event: &str) -> Option<Signal> {
 /// `tde shell init`: a command started, or ended with `exit_code`.
 fn shell(event: &str, p: &Value) -> Option<Signal> {
     Some(match event {
-        "start" => Signal::Working,
+        "start" => match name(p, "shell") {
+            Some(shell) => Signal::ShellCommand {
+                shell,
+                program: name(p, "command"),
+            },
+            // An earlier version's hook, which sends no payload.
+            None => Signal::Working,
+        },
         "end" => match p.get("exit_code").and_then(Value::as_i64) {
             Some(0) | None => Signal::Idle,
             Some(code) => Signal::Failed {
@@ -701,5 +735,51 @@ mod tests {
             panic!("blocked");
         };
         assert_eq!(message.expect("message").chars().count(), MESSAGE_MAX + 1);
+    }
+
+    #[test]
+    fn a_shell_start_carries_the_shell_and_program_names_only() {
+        assert_eq!(
+            sig(
+                "shell",
+                "start",
+                &json!({"shell": "fish", "command": "mise"})
+            ),
+            Some(Signal::ShellCommand {
+                shell: "fish".into(),
+                program: Some("mise".into()),
+            })
+        );
+        // No program (history off in bash, an empty line): the shell alone.
+        assert_eq!(
+            sig("shell", "start", &json!({"shell": "bash", "command": ""})),
+            Some(Signal::ShellCommand {
+                shell: "bash".into(),
+                program: None,
+            })
+        );
+        // Anything that is not a name is dropped whole, never cut down to one.
+        for bad in [
+            "mise run build",
+            "FOO=secret",
+            "a/b",
+            "x\"y",
+            &"m".repeat(33),
+        ] {
+            assert_eq!(
+                sig("shell", "start", &json!({"shell": "zsh", "command": bad})),
+                Some(Signal::ShellCommand {
+                    shell: "zsh".into(),
+                    program: None,
+                }),
+                "{bad}"
+            );
+        }
+        // An earlier hook sends nothing: still a working shell.
+        assert_eq!(sig("shell", "start", &Value::Null), Some(Signal::Working));
+        assert_eq!(
+            sig("shell", "start", &json!({"shell": "fish shell"})),
+            Some(Signal::Working)
+        );
     }
 }
