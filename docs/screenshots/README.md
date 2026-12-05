@@ -334,6 +334,18 @@ Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).
 
 ![context-held at 42 columns](context-held-42.png)
 
+## context-cmd
+
+**42 columns**
+
+![context-cmd at 42 columns](context-cmd-42.png)
+
+## context-cmd-link
+
+**42 columns**
+
+![context-cmd-link at 42 columns](context-cmd-link-42.png)
+
 ## dash
 
 **180 columns**
