@@ -69,20 +69,23 @@ Gates: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 
 ## Screenshots and the demo
 
-Every user-visible change keeps the pictures current, in the same merge request:
+Screenshots are validation, not history. Only a short list is committed.
 
-- **Changed how a surface looks?** Run `mise run media:shots` and commit the
-  updated `docs/screenshots/` (PNGs and the generated `README.md`). Those files are
-  the current look of each surface: the docs link them and design reviews read them.
+- **Changed how a surface looks?** Run `mise run media:shots`. It captures every
+  scene into `target/media/shots/` (gitignored). Compare the changed surfaces with
+  the mockups and fix what differs. Never commit those captures.
+- **Commit images only for the docs set.** `docs/tapes/docs-shots.txt` lists the
+  shots in `docs/screenshots/`: one per surface, plus a few Linux/macOS pairs. If
+  your change touched one of them, run `mise run media:docs` and commit the result.
+  It rewrites only this OS's files (Linux: `<shot>.png`, macOS: `<shot>-macos.png`).
+  Do not add to the list to illustrate a state: describe it in the doc instead.
 - **Added a surface or a state?** Add a scene to `docs/tapes/scenes/` first.
 - **Shipped a feature?** Add its section to `docs/tapes/demo.tape`, in the order a
   new user meets it, then run `mise run media:demo` and commit `docs/demo.gif`.
-
-- **Then show the reviewer.** After `git-spice branch submit`, run `mise run media:mr`.
-  It writes a Screenshots section into the MR description: the demo, a before/after
-  table for each changed shot, and the new and removed ones, linked to the pushed
-  commit. It replaces its own section on re-run, so run it after every push that
-  touches `docs/screenshots/` or `docs/demo.gif`.
+- **Then show the reviewer.** After `git-spice branch submit`, run `mise run media:mr`
+  if the branch changed `docs/screenshots/` or `docs/demo.gif`. It writes a
+  before/after section into the MR description. For other changed surfaces, attach
+  the captures from `target/media/shots/` to the MR by hand.
 
 Captures use `--fake` sample data under a throwaway HOME in `target/`, never this
 machine. Do not point a tape at real data, and never put a local path in a tape.

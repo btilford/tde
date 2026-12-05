@@ -10,11 +10,7 @@ tde layout close        # close the panes of every layout
 tde layout list         # the layouts, built in and from the config
 ```
 
-| 180 columns | 120 columns |
-| --- | --- |
-| [![the dev layout at 180 columns](screenshots/layout-dev-180.png)](screenshots/layout-dev-180.png) | [![the dev layout at 120 columns](screenshots/layout-dev-120.png)](screenshots/layout-dev-120.png) |
-
-Click a shot for its full size.
+![the dev layout at 120 columns](screenshots/layout-dev-120.png)
 
 `dev` is built in. It is the SurfWorkspace board: the nav on the left (34 columns,
 full height), the context sidebar on the right (42 columns) and the status bar as one

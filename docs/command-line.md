@@ -192,8 +192,6 @@ The input is always one row: where the keys do not all fit beside what is typed,
 whole hints are dropped, `↑ history` first, then `tab complete`. The targets count
 and `esc cancel` stay as long as there is room for them:
 
-![the command line at 50 columns](screenshots/cmd-complete-50.png)
-
 ## `:e [path]`
 
 In the portal, `:e` with no path is `tde:edit` (`e`): `$EDITOR` in the directory of
@@ -254,8 +252,6 @@ Completion only reads, and only one directory at a time:
 Under `--fake`, completion lists an invented sample tree (`src/`, `docs/`,
 `Cargo.toml` and so on) and reads nothing on disk.
 
-![path completion for :e](screenshots/portal-cmd-edit-120.png)
-
 ## History
 
 Each line that reads is kept, run or not, so `↑` brings a mistyped one back to fix.
@@ -285,8 +281,6 @@ names it and why:
 ```
 sent to site-deploy, api-refactor · skipped web: it is asking something else now
 ```
-
-![a send that skipped a target](screenshots/cmd-guard-skip-120.png)
 
 | Why | Means |
 | --- | --- |

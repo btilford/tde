@@ -18,7 +18,7 @@ any target, with completion, history and a send guard
 ([docs/command-line.md](docs/command-line.md)). `tde dash` is the dashboard: a card
 per work item, sorted by what needs you ([docs/dash.md](docs/dash.md)).
 
-More: [screenshots of every surface](docs/screenshots/README.md) ·
+More: [screenshots](docs/screenshots/README.md) ·
 [how they are made](docs/media.md) · [config](docs/config.md) ·
 [worktrees](docs/worktrees.md) · [projects](docs/projects.md).
 

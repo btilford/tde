@@ -73,8 +73,6 @@ worktree has no state and says `worktree gone`, as in the nav
 left out. On a pane in a removed worktree, or a session whose every pane is, the
 sidebar says `Worktree gone` and to close it, instead of offering to start work there.
 
-![A pane in a removed worktree](screenshots/context-gone-42.png)
-
 The key hints along the bottom drop whole when the pane is narrow, least needed first:
 `r refresh`, then `c hide`, then `A all repos`. A hint is never cut in half.
 
