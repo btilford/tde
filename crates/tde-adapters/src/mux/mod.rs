@@ -273,7 +273,7 @@ pub trait Mux: Adapter {
     fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError>;
 
     /// Open a new pane in `cwd` running `argv` (a program and its arguments, never
-    /// read by a shell), in
+    /// read by a shell; empty for the user's shell), in
     /// `session` when given and else wherever the multiplexer puts a new window,
     /// and return the pane's id. Used to resume a saved conversation (decision 13).
     /// zellij does not do this yet; [`MuxBridge`] then starts a session that runs

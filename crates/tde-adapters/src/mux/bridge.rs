@@ -365,9 +365,20 @@ impl MuxBridge {
                 .as_ref()
                 .map(|c| self.pinned.get(c).unwrap_or(c).clone()),
         };
-        match self.mux.open_pane(target.as_ref(), &dir, &r.argv) {
+        // Typed into a shell when it can be, so the agent is that shell's job: C-z
+        // suspends it to a prompt, and the shell stays when it ends.
+        let line = typed(&r.argv);
+        let argv: &[String] = if line.is_some() { &[] } else { &r.argv };
+        match self.mux.open_pane(target.as_ref(), &dir, argv) {
             Ok(pane) => {
                 self.own.insert(pane.clone());
+                if let Some(line) = &line {
+                    self.mux.send(&pane, line).map_err(|e| {
+                        MuxError::Failed(format!(
+                            "opened a shell for {name}, but typing `{line}`: {e}"
+                        ))
+                    })?;
+                }
                 self.launched(&r, &pane);
                 self.mux
                     .switch(&pane)
@@ -399,16 +410,22 @@ impl MuxBridge {
                 return self.mux.switch(id).map_err(error);
             }
         }
+        let line = typed(&r.argv);
         let id = self
             .mux
             .create(&NewSession {
                 name: session.clone(),
                 cwd: dir,
-                command: Some(r.argv.clone()),
+                command: line.is_none().then(|| r.argv.clone()),
             })
             .map_err(error)?;
         self.own.insert(id.clone());
         self.sessions.insert(session.clone(), id.clone());
+        if let Some(line) = &line {
+            self.mux.send(&id, line).map_err(|e| {
+                MuxError::Failed(format!("created {session}, but typing `{line}`: {e}"))
+            })?;
+        }
         self.mux
             .switch(&id)
             .map_err(|e| MuxError::Failed(format!("created {session}, but {e}")))
@@ -707,6 +724,21 @@ fn keyed_by_name(session: &Item) -> bool {
     let id = session.id.as_str();
     id.strip_suffix(session.name.as_str())
         .is_some_and(|rest| rest.ends_with('/') || rest.ends_with(':'))
+}
+
+/// `argv` as a line to type into the user's shell, when no word in it needs
+/// quoting: letters, digits and `_-./:=@%+,`, and no word that starts with `=`
+/// (zsh expands that). A resumed agent (`claude --resume <id>`) usually is. `None`
+/// otherwise: the program then starts on its own, never through a shell, whose
+/// quoting tde cannot know (fish's is not POSIX's).
+pub fn typed(argv: &[String]) -> Option<String> {
+    let plain = |a: &String| {
+        !a.is_empty()
+            && !a.starts_with('=')
+            && a.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-./:=@%+,".contains(&b))
+    };
+    (!argv.is_empty() && argv.iter().all(plain)).then(|| argv.join(" "))
 }
 
 /// The session of its own a saved conversation resumes in (`program`'s
@@ -2009,15 +2041,21 @@ mod tests {
             args.extend(argv);
             key(&args)
         };
+        // A shell in the new window, the resume typed into it: C-z suspends the
+        // agent to that shell's prompt.
         let r = FixtureRunner::new()
+            .with(&open("/path/to/my api", &[]), CommandOutput::ok("%7\n"))
+            .with(&open("/path/to/home", &[]), CommandOutput::ok("%8\n"))
             .with(
-                &open("/path/to/my api", &["claude", "--resume", "u-1"]),
-                CommandOutput::ok("%7\n"),
+                &key(&["send-keys", "-t", "%7", "-l", "--", "claude --resume u-1"]),
+                ok(),
             )
+            .with(&key(&["send-keys", "-t", "%7", "Enter"]), ok())
             .with(
-                &open("/path/to/home", &["hermes", "--resume", "tg-1"]),
-                CommandOutput::ok("%8\n"),
+                &key(&["send-keys", "-t", "%8", "-l", "--", "hermes --resume tg-1"]),
+                ok(),
             )
+            .with(&key(&["send-keys", "-t", "%8", "Enter"]), ok())
             .with(&key(&["switch-client", "-t", "%7"]), ok())
             .with(&key(&["switch-client", "-t", "%8"]), ok())
             .with(&key(&["switch-client", "-t", "%2"]), ok());
@@ -2103,12 +2141,14 @@ mod tests {
             "/path/to/src/api/crates/core",
             "-t",
             "=api:",
-            "claude",
-            "--resume",
-            "u-2",
         ]);
         let r = FixtureRunner::new()
             .with(&open, CommandOutput::ok("%9\n"))
+            .with(
+                &key(&["send-keys", "-t", "%9", "-l", "--", "claude --resume u-2"]),
+                ok(),
+            )
+            .with(&key(&["send-keys", "-t", "%9", "Enter"]), ok())
             .with(&key(&["switch-client", "-t", "%9"]), ok());
         let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, inside());
         let mut b = MuxBridge::new(Box::new(tmux), &all, "/path/to/here")
@@ -2144,12 +2184,15 @@ mod tests {
             &name,
             "-c",
             "/path/to/src/billing",
-            "claude",
-            "--resume",
-            "u-3",
         ]);
+        let pane = format!("={name}:");
         let r = FixtureRunner::new()
             .with(&new, CommandOutput::ok(format!("{name}\n")))
+            .with(
+                &key(&["send-keys", "-t", &pane, "-l", "--", "claude --resume u-3"]),
+                ok(),
+            )
+            .with(&key(&["send-keys", "-t", &pane, "Enter"]), ok())
             .with(&key(&["switch-client", "-t", &format!("={name}")]), ok());
         let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, inside());
         let mut b = MuxBridge::new(Box::new(tmux), &all, "/path/to/here")
@@ -2177,12 +2220,22 @@ mod tests {
             &name,
             "-c",
             "/path/to/web",
-            "opencode",
-            "--session",
-            "ses_1",
         ];
+        let pane = format!("={name}:");
         let r = FixtureRunner::new()
             .with(&key(&new), CommandOutput::ok(format!("{name}\n")))
+            .with(
+                &key(&[
+                    "send-keys",
+                    "-t",
+                    &pane,
+                    "-l",
+                    "--",
+                    "opencode --session ses_1",
+                ]),
+                ok(),
+            )
+            .with(&key(&["send-keys", "-t", &pane, "Enter"]), ok())
             .with(&key(&["switch-client", "-t", &switch]), ok());
         let mux = NoPanes(Tmux::new(
             r,
@@ -2386,7 +2439,7 @@ mod tests {
 
     #[test]
     fn resuming_two_conversations_with_a_shared_prefix_opens_two_sessions() {
-        let new = |name: &str, id: &str| {
+        let new = |name: &str, _id: &str| {
             key(&[
                 "new-session",
                 "-d",
@@ -2397,10 +2450,21 @@ mod tests {
                 name,
                 "-c",
                 "/path/to/web",
-                "opencode",
-                "--session",
-                id,
             ])
+        };
+        let typed = |name: &str, id: &str| {
+            let pane = format!("={name}:");
+            [
+                key(&[
+                    "send-keys",
+                    "-t",
+                    &pane,
+                    "-l",
+                    "--",
+                    &format!("opencode --session {id}"),
+                ]),
+                key(&["send-keys", "-t", &pane, "Enter"]),
+            ]
         };
         let web = Some("/path/to/web");
         let (n1, n2) = (
@@ -2416,6 +2480,10 @@ mod tests {
                 &new(n2, "ses_2b8f0c1a9ffeQx2"),
                 CommandOutput::ok(format!("{n2}\n")),
             )
+            .with(&typed(n1, "ses_2b8f0c1a9ffeQx1")[0], ok())
+            .with(&typed(n1, "ses_2b8f0c1a9ffeQx1")[1], ok())
+            .with(&typed(n2, "ses_2b8f0c1a9ffeQx2")[0], ok())
+            .with(&typed(n2, "ses_2b8f0c1a9ffeQx2")[1], ok())
             .with(&key(&["switch-client", "-t", &format!("={n1}")]), ok())
             .with(&key(&["switch-client", "-t", &format!("={n2}")]), ok());
         let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2461,5 +2529,69 @@ mod tests {
         let switched: Vec<&String> = log.iter().filter(|l| l.contains("switch-client")).collect();
         assert_eq!(switched.len(), 3, "{log:#?}");
         assert!(switched[2].ends_with(&format!("={n1}")), "{log:#?}");
+    }
+
+    /// A line is typed only when no word in it needs quoting in any shell.
+    #[test]
+    fn only_plain_words_are_typed_into_a_shell() {
+        let v = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            super::typed(&v(&["claude", "--resume", "1f0e-ab12"])).as_deref(),
+            Some("claude --resume 1f0e-ab12")
+        );
+        assert_eq!(
+            super::typed(&v(&["pi", "--session", "/path/to/s.json", "--x=1,2@a%b+c"])).as_deref(),
+            Some("pi --session /path/to/s.json --x=1,2@a%b+c")
+        );
+        for bad in [
+            &["pi", "--session", "/path/to/my file"][..],
+            &["a", "$HOME"],
+            &["a", "b;c"],
+            &["a", "'q'"],
+            &["a", "~/x"],
+            &["a", "*"],
+            &["=cmd"],
+            &["a", ""],
+            &[],
+        ] {
+            assert_eq!(super::typed(&v(bad)), None, "{bad:?}");
+        }
+    }
+
+    /// A resume whose words need quoting starts the agent on its own, as before:
+    /// tde never quotes for a shell it does not know.
+    #[test]
+    fn a_resume_that_needs_quoting_starts_the_agent_directly() {
+        let mut all = in_checkout(items(), "session:host-a:tmux/api", "/path/to/api");
+        all.push(conversation(
+            "conversation:host-a:pi/s-1",
+            Some("/path/to/api"),
+            &["pi", "--session", "/path/to/my session.json"],
+            None,
+        ));
+        let open = key(&[
+            "new-window",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-c",
+            "/path/to/api",
+            "-t",
+            "=api:",
+            "pi",
+            "--session",
+            "/path/to/my session.json",
+        ]);
+        // No `send-keys` fixture: typing would fail the test.
+        let r = FixtureRunner::new()
+            .with(&open, CommandOutput::ok("%6\n"))
+            .with(&key(&["switch-client", "-t", "%6"]), ok());
+        let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, inside());
+        let mut b = MuxBridge::new(Box::new(tmux), &all, "/path/to/here");
+        assert_eq!(
+            b.switch(&t("conversation:host-a:pi/s-1", "saved", None))
+                .expect("started directly"),
+            Switched::Done
+        );
     }
 }

@@ -491,17 +491,24 @@ impl<R: Runner + Sync> Mux for Rex<R> {
         cwd: &str,
         argv: &[String],
     ) -> Result<ItemId, AdapterError> {
-        if argv.is_empty() {
-            return Err(self.ids.parse_error("nothing to run in the new block"));
-        }
         let session = session.map(|s| self.ids.session(s)).transpose()?;
         let mut args = vec!["run", "--cwd", cwd, "--focus=false", "--json"];
         if let Some(s) = session {
             args.extend(["-s", s]);
         }
-        // The program and its arguments as they are, as `create` passes them.
+        // The program and its arguments as they are, as `create` passes them. None:
+        // the user's login shell, as a new terminal starts (`rex run` needs a
+        // command).
+        let shell = std::env::var("SHELL")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "sh".to_owned());
         args.push("--");
-        args.extend(argv.iter().map(String::as_str));
+        if argv.is_empty() {
+            args.extend([shell.as_str(), "-l"]);
+        } else {
+            args.extend(argv.iter().map(String::as_str));
+        }
         let v = self.json(&args)?;
         let block = v
             .get("block_ids")
@@ -1328,6 +1335,29 @@ mod tests {
             )
             .expect_err("foreign");
         assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
+    }
+
+    /// No program: the user's login shell, which `rex run` needs named.
+    #[test]
+    fn open_pane_with_no_program_runs_the_users_shell() {
+        let shell = std::env::var("SHELL")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "sh".to_owned());
+        let r = FixtureRunner::new().with(
+            &format!(
+                "rex run --cwd /path/to/web --focus=false --json -s session:01a2-0003 -- {shell} -l"
+            ),
+            CommandOutput::ok(r#"{"block_ids": ["block:01a2-0412"]}"#),
+        );
+        let session = ItemId::new("session:host-a:rex/session:01a2-0003");
+        assert_eq!(
+            rex(r, Env::default())
+                .open_pane(Some(&session), "/path/to/web", &[])
+                .expect("a shell")
+                .as_str(),
+            "pane:host-a:rex/session:01a2-0003/block:01a2-0412"
+        );
     }
 
     #[test]
