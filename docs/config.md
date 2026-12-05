@@ -749,7 +749,7 @@ History (rebind them in `keys.history`) and a `:` command:
 
 | Action | Key | Command | What it does |
 |---|---|---|---|
-| Resume | `Enter` | | The agent resumed in its directory: a new pane in the session already running in that checkout, else a session of its own named `<dir>-<agent>-<hash>`. One with no directory opens in the session tde runs in. |
+| Resume | `Enter` | | The agent resumed in its directory: a new pane in the session already running in that checkout, else a session of its own named `<dir>-<agent>-<hash>`. One with no directory opens in the session tde runs in. The pane opens your shell and the resume is typed into it, so `C-z` suspends the agent to that shell and the shell stays when it exits; a command with a word that would need quoting starts on its own instead. |
 | Open project | `o` | `:project` | Switch to the project's session, or create it in the conversation's directory. The agent is **not** resumed. |
 | Hide / unhide | `D` | `:hide` | Keeps it out of History. tde-side only: the agent's own files are never touched. |
 | Pin / unpin | `p` | `:pin` | Leads its group, and always outlasts the date range (`history.window`, `date=`). |
