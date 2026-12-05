@@ -1002,6 +1002,17 @@ pub fn last_lines(screen: &[String], n: usize) -> Vec<String> {
         .collect()
 }
 
+/// Where the `n`th copy of `key` is in `keys`, from 0, else its last: a row shows
+/// once per group its session is in, with the same key each time.
+pub fn nth(keys: &[LineKey], key: &LineKey, n: usize) -> Option<usize> {
+    keys.iter()
+        .enumerate()
+        .filter(|(_, k)| *k == key)
+        .map(|(i, _)| i)
+        .take(n + 1)
+        .last()
+}
+
 /// What the cursor rests on.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LineKey {
@@ -1029,6 +1040,10 @@ impl LineKey {
 pub enum Hit {
     /// A row the cursor can rest on.
     Line(LineKey),
+    /// A row by its key and which time that key shows, from 0: a session whose
+    /// panes are in two groups shows under both, with the same keys. The view
+    /// turns [`Hit::Line`] into this as it draws.
+    Row(LineKey, usize),
     /// A block's fold glyph, or a root group's (by its fold id).
     Fold(ItemId),
     /// A card's choice: the agent and the digit.
@@ -1433,6 +1448,9 @@ pub struct Nav {
     phone: bool,
     folds: HashMap<ItemId, bool>,
     cursor: Option<LineKey>,
+    /// Which time the cursor's key shows that the cursor is on, from 0: a row
+    /// shows more than once when its session is in two groups ([`nth`]).
+    cursor_nth: usize,
     scroll: usize,
     input: Option<Input>,
     filter: String,
@@ -1509,6 +1527,7 @@ impl Nav {
             phone: false,
             folds: HashMap::new(),
             cursor: None,
+            cursor_nth: 0,
             scroll: 0,
             input: None,
             filter: String::new(),
@@ -1766,6 +1785,22 @@ impl Nav {
         &self.keys
     }
 
+    /// The cursor's place among every row it can rest on, from 0, by the copy it
+    /// is on: for tests of stepping.
+    #[cfg(test)]
+    pub(crate) fn cursor_place_any(&self) -> usize {
+        let keys = self.keys_in_order();
+        self.cursor
+            .as_ref()
+            .and_then(|c| nth(&keys, c, self.cursor_nth))
+            .unwrap_or(0)
+    }
+
+    /// Which copy of its row the cursor is on, from 0 ([`nth`]).
+    pub const fn cursor_nth(&self) -> usize {
+        self.cursor_nth
+    }
+
     /// Where the cursor is.
     pub const fn cursor(&self) -> Option<&LineKey> {
         self.cursor.as_ref()
@@ -1937,7 +1972,7 @@ impl Nav {
             .into_iter()
             .filter(|k| self.previewable(k))
             .collect();
-        let at = keys.iter().position(|k| Some(k) == self.cursor.as_ref())?;
+        let at = nth(&keys, self.cursor.as_ref()?, self.cursor_nth)?;
         Some((at + 1, keys.len()))
     }
 
@@ -2077,6 +2112,7 @@ impl Nav {
         let keys = self.keys_in_order();
         let ok = self.cursor.as_ref().is_some_and(|c| keys.contains(c));
         if !ok {
+            self.cursor_nth = 0;
             // A row that went away: its block's head, else the first row.
             let block = self
                 .cursor
@@ -2100,11 +2136,14 @@ impl Nav {
         let at = self
             .cursor
             .as_ref()
-            .and_then(|c| keys.iter().position(|k| k == c))
+            .and_then(|c| nth(&keys, c, self.cursor_nth))
             .unwrap_or(0);
         let last = keys.len() - 1;
         let to = at.saturating_add_signed(by).min(last);
         self.cursor = Some(keys[to].clone());
+        // By position, never by key alone: from the second copy of a row, the
+        // next row is the one after that copy.
+        self.cursor_nth = keys[..to].iter().filter(|k| **k == keys[to]).count();
     }
 
     /// The agent the cursor is on: an agent row, or a block's lead in condensed form
@@ -3108,6 +3147,11 @@ impl Nav {
             .iter()
             .find(|(hy, x0, x1, _)| *hy == y && (*x0..*x1).contains(&x))
             .map(|(.., h)| h.clone());
+        // Which copy of a row was clicked: the first, unless the view said.
+        let hit_row = match &hit {
+            Some(Hit::Row(_, n)) => Some(*n),
+            _ => None,
+        };
         if self.input.is_some() {
             return NavOutcome::Continue;
         }
@@ -3128,9 +3172,11 @@ impl Nav {
         }
         self.status = None;
         match hit {
-            Some(Hit::Line(k)) => {
-                let again = self.cursor.as_ref() == Some(&k);
+            Some(Hit::Line(k) | Hit::Row(k, _)) => {
+                let n = hit_row.unwrap_or(0);
+                let again = self.cursor.as_ref() == Some(&k) && self.cursor_nth == n;
                 self.cursor = Some(k);
+                self.cursor_nth = n;
                 if again || double {
                     return self.act(NavAction::Jump);
                 }

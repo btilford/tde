@@ -3529,3 +3529,85 @@ fn a_host_header_leads_with_its_os_glyph_in_the_nerd_set_only() {
     assert_eq!(IconSet::Nerd.os("plan9", None), None);
     assert_eq!(IconSet::Unicode.os("macos", None), None);
 }
+
+/// A session whose panes are in two groups shows under both, with the same row
+/// keys. `j` walks every row down to the last and `k` back up to the first, never
+/// back into the copy it came from; the view marks one row, the cursor's copy.
+#[test]
+fn rows_of_a_session_in_two_groups_step_through_without_looping() {
+    use tde_core::lens::GroupDef;
+    // A sample session with two panes, its panes moved into two directories.
+    let mut items = Fake::nav().snapshot().expect("snapshot");
+    let g = Graph::build(items.clone()).expect("valid model");
+    let panes_of = |s: &ItemId| -> Vec<ItemId> {
+        g.children(s)
+            .into_iter()
+            .flat_map(|w| std::iter::once(w.clone()).chain(g.children(&w.id).into_iter().cloned()))
+            .filter(|p| p.kind() == EntityKind::Pane)
+            .map(|p| p.id.clone())
+            .collect()
+    };
+    let (session, panes) = g
+        .items()
+        .filter(|i| i.kind() == EntityKind::Session && i.profile == tde_core::Profile::Personal)
+        .map(|s| (s.id.clone(), panes_of(&s.id)))
+        .find(|(_, p)| p.len() >= 2)
+        .expect("the sample has a session with two panes");
+    let dirs = ["/path/to/one".to_owned(), "/path/to/two".to_owned()];
+    for item in &mut items {
+        let Some(i) = panes.iter().position(|p| *p == item.id) else {
+            continue;
+        };
+        if let tde_core::Detail::Pane { cwd, .. } = &mut item.detail {
+            *cwd = Some(dirs[i.min(1)].clone());
+        }
+    }
+    let d = NavData {
+        graph: Graph::build(items)
+            .expect("valid model")
+            .view(ProfileFilter::only(tde_core::Profile::Personal)),
+        ..NavData::default()
+    };
+    let group = |name: &str, dir: &str| GroupDef {
+        name: name.to_owned(),
+        path: vec![dir.to_owned()],
+        repo: Vec::new(),
+        tag: Vec::new(),
+        pin: false,
+        order: None,
+    };
+    let lenses =
+        Lenses::resolve(&[], &[group("One", &dirs[0]), group("Two", &dirs[1])]).expect("lenses");
+    let mut n = Nav::new(lenses, "group-session", FAKE_NOW);
+    n.set_data(d);
+    let keys = n.keys_in_order();
+    let copies = keys
+        .iter()
+        .filter(|k| **k == LineKey::Block(session.clone()))
+        .count();
+    assert_eq!(copies, 2, "the session shows under both groups: {keys:?}");
+
+    // Down from the top: one row further each time, to the last.
+    while n.key(Key::Char('k')) == NavOutcome::Continue && n.cursor_place_any() > 0 {}
+    let mut at = n.cursor_place_any();
+    assert_eq!(at, 0, "at the top");
+    for _ in 1..keys.len() {
+        n.key(Key::Char('j'));
+        let now = n.cursor_place_any();
+        assert_eq!(now, at + 1, "j from row {at} went to {now}: {keys:?}");
+        at = now;
+    }
+    n.key(Key::Char('j'));
+    assert_eq!(n.cursor_place_any(), keys.len() - 1, "stays on the last");
+    // One row marked: the copy the cursor is on.
+    let shown = screen(&mut n, 42, 60);
+    assert_eq!(shown.matches('▌').count(), 1, "{shown}");
+    // And back up to the first.
+    for _ in 1..keys.len() {
+        n.key(Key::Char('k'));
+        let now = n.cursor_place_any();
+        assert_eq!(now + 1, at, "k from row {at} went to {now}");
+        at = now;
+    }
+    assert_eq!(at, 0);
+}
