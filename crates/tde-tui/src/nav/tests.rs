@@ -3400,19 +3400,23 @@ fn a_plain_pane_says_its_shell_and_what_it_runs_or_last_ran() {
 
     // The glyph is the shell's in the Nerd set, a pane's in the plain ones.
     assert_eq!(
-        pane_glyph(IconSet::Nerd, &pane(Some("nvim")), Some(&fish(None))),
+        pane_glyph(IconSet::Nerd.into(), &pane(Some("nvim")), Some(&fish(None))),
         "\u{f023a}"
     );
     assert_eq!(
-        pane_glyph(IconSet::Nerd, &pane(Some("zsh")), None),
+        pane_glyph(IconSet::Nerd.into(), &pane(Some("zsh")), None),
         "\u{e6b9}"
     );
     assert_eq!(
-        pane_glyph(IconSet::Nerd, &pane(Some("nvim")), None),
+        pane_glyph(IconSet::Nerd.into(), &pane(Some("nvim")), None),
         IconSet::Nerd.kind(EntityKind::Pane)
     );
     assert_eq!(
-        pane_glyph(IconSet::Unicode, &pane(Some("zsh")), Some(&fish(None))),
+        pane_glyph(
+            IconSet::Unicode.into(),
+            &pane(Some("zsh")),
+            Some(&fish(None))
+        ),
         IconSet::Unicode.kind(EntityKind::Pane)
     );
 }
@@ -3610,4 +3614,50 @@ fn rows_of_a_session_in_two_groups_step_through_without_looping() {
         at = now;
     }
     assert_eq!(at, 0);
+}
+
+/// The config's glyphs and colors reach the nav's rows: an agent's program glyph
+/// in its color, else the agent kind's; a project heading in its kind's color.
+#[test]
+fn icon_overrides_reach_the_nav_rows() {
+    use tde_core::icons::{IconStyle, Overrides};
+    let mut over = Overrides::default();
+    over.programs.insert(
+        "claude".to_owned(),
+        IconStyle {
+            glyph: Some("C".to_owned()),
+            color: Some(tde_core::Color::Ansi(1)),
+        },
+    );
+    over.kinds.insert(
+        EntityKind::Agent,
+        IconStyle {
+            glyph: Some("A".to_owned()),
+            color: None,
+        },
+    );
+    let g = tde_core::Glyphs::new(IconSet::Unicode, &over);
+    let n = nav();
+    let lines = layout(&n, g, 60);
+    let agent_segs: Vec<&Seg> = lines
+        .iter()
+        .filter(|l| matches!(l.key, Some(LineKey::Agent(..))))
+        .flat_map(|l| l.left.iter())
+        .collect();
+    let claude = agent_segs
+        .iter()
+        .position(|s| s.text == "claude")
+        .expect("a claude row");
+    assert_eq!(agent_segs[claude - 1].text, "C ");
+    assert_eq!(
+        agent_segs[claude - 1].tone,
+        Tone::Color(tde_core::Color::Ansi(1))
+    );
+    // Another agent: the agent kind's glyph, muted (no color given).
+    let other = agent_segs
+        .iter()
+        .position(|s| s.text != "claude" && ["opencode", "pi", "hermes"].contains(&s.text.as_str()))
+        .expect("another agent");
+    assert_eq!(agent_segs[other - 1].text, "A ");
+    assert_eq!(agent_segs[other - 1].tone, Tone::Muted);
 }

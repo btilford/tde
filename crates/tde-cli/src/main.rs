@@ -231,6 +231,13 @@ pub(crate) fn terminal_theme(config: &Config, colors: Option<ColorsArg>) -> Them
     Theme::from_config(&config.theme).for_depth(depth)
 }
 
+/// The config's glyphs and their colors as this terminal draws them, as
+/// [`terminal_theme`] does the theme.
+pub(crate) fn terminal_glyphs(config: &Config, colors: Option<ColorsArg>) -> tde_core::Glyphs {
+    let depth = colors.map_or_else(tde_core::ColorDepth::from_env, Into::into);
+    config.icons.glyphs().for_depth(depth)
+}
+
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum MuxArg {
     Rex,
@@ -685,8 +692,11 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         args.start.map(Into::into),
         args.no_bookmarks,
     );
-    let look = Look::new(terminal_theme(&config, args.colors), config.icons.set)
-        .with_logos(logos::plan(&config, config_path, args.fake));
+    let look = Look::new(
+        terminal_theme(&config, args.colors),
+        terminal_glyphs(&config, args.colors),
+    )
+    .with_logos(logos::plan(&config, config_path, args.fake));
     // This machine: its multiplexer's items, its saved conversations and its
     // projects. Frecency is the file under the state directory plus zoxide's scores.
     let (items, current, live_mux, now, frecency, viewed, startups, problems) = if args.fake {

@@ -1,3 +1,5 @@
+use tde_core::IconSet;
+
 use super::*;
 use crate::nav::NavLine;
 

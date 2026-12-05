@@ -39,7 +39,9 @@ use crate::worktree::WorktreeConfig;
 #[schemars(title = "tde config")]
 pub struct Config {
     /// Glyph set for entity kinds and states (`icons: nerd`), or a map that also says
-    /// how agent types are drawn (`icons: {set: nerd, agents: auto}`).
+    /// how agent types are drawn and gives glyphs and colors of your own by kind,
+    /// program and state (`icons: {set: nerd, agents: auto, kinds: …, programs: …,
+    /// states: …}`).
     pub icons: Icons,
     /// Semantic color tokens. Unset tokens keep the 16-ANSI-color default.
     pub theme: ThemeConfig,
@@ -181,6 +183,12 @@ impl Config {
             message: format!("{}: {message}", path.display()),
         })?;
         self.theme
+            .validate()
+            .map_err(|message| ConfigError::Merge {
+                message: format!("{}: {message}", path.display()),
+            })?;
+        self.icons
+            .overrides
             .validate()
             .map_err(|message| ConfigError::Merge {
                 message: format!("{}: {message}", path.display()),

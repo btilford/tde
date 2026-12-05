@@ -597,6 +597,45 @@ rex.action({
 })
 ```
 
+## Icons
+
+`icons` is the glyph set alone (`icons: nerd`, `unicode` or `ascii`), or a map that
+also gives glyphs and colors of your own:
+
+```yaml
+icons:
+  set: nerd
+  agents: auto            # agent logos: auto, image or text
+  # By kind of row: host, root, project, worktree, work_item, session, window,
+  # pane, agent, conversation, bookmark.
+  kinds:
+    project: { glyph: "", color: blue }
+    agent: { color: "#d97757" }
+  # By program, an agent's or what a pane runs: over its kind's. An agent's glyph
+  # is also its logo slot's label when no logo is drawn.
+  programs:
+    claude: { glyph: "󰚩" }
+    nvim: { glyph: "", color: green }
+  # By state: blocked, done, working, stalled, idle, error, quiet. Glyph only:
+  # states keep their status.* theme colors.
+  states:
+    blocked: { glyph: "!" }
+```
+
+- **Where:** every surface that draws them: the nav's rows and host headers, the
+  portal's rows, the dashboard, the context sidebar, History and the status bar.
+- **Which wins:** a program's entry, then its kind's, then the set's glyph.
+- **Colors** are written as theme colors are (an ANSI name, `color0` to `color255`,
+  a quoted `"#rrggbb"`) and follow the terminal's depth the same way: on a 16-color
+  terminal a 256-color slot is the nearest ANSI color. A glyph with no color of
+  yours stays muted, as before.
+- **Claude** is drawn in its brand color, `"#d97757"`, unless `programs.claude.color`
+  says otherwise. tde knows no other agent's brand color.
+- **A glyph is one character, one cell**, so no column shifts. Anything else, or
+  an unknown kind or state, is a config error that names the key.
+- **Logos** drawn as images keep their own colors; `agents.<name>.logo` still says
+  which image.
+
 ## Nav
 
 `nav.share` says whether the navs in every session act as one nav: `all` (the

@@ -59,7 +59,7 @@ pub use bookmarks::{Assigned, BookmarkDef, Mark, MarkError, Marks, StateMark};
 pub use config::{Config, ConfigError, UiConfig};
 pub use daterange::{Date, Preset, Range, WeekStart};
 pub use history::{Grouping, HistoryConfig, Sort};
-pub use icons::{AgentIconMode, IconSet, Icons};
+pub use icons::{AgentIconMode, Glyphs, IconSet, IconStyle, Icons};
 pub use keys::{KeyPreset, KeysConfig, Mouse};
 pub use kind::{EntityKind, State};
 pub use layout::{Layout, LayoutPane};

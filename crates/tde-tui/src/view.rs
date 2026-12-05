@@ -23,7 +23,8 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color as TuiColor, Modifier, Style};
 use ratatui::text::{Line, Span};
 use tde_core::{
-    BookmarksPane, Color, EntityKind, IconSet, Placement, PreviewConfig, Space, State, Theme,
+    BookmarksPane, Color, EntityKind, Glyphs, IconSet, Placement, PreviewConfig, Space, State,
+    Theme,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -74,7 +75,7 @@ pub fn tui_color(c: Color) -> TuiColor {
 #[derive(Debug, Clone)]
 pub struct Look {
     pub(crate) theme: Theme,
-    pub(crate) icons: IconSet,
+    pub(crate) icons: Glyphs,
     /// The agent logos uploaded this run; empty draws two-letter labels.
     pub(crate) slots: Slots,
     /// The logos to upload when the terminal starts, if any.
@@ -82,11 +83,12 @@ pub struct Look {
 }
 
 impl Look {
-    /// Draw with this theme and glyph set.
-    pub const fn new(theme: Theme, icons: IconSet) -> Self {
+    /// Draw with this theme and glyphs: a set, or a set with the config's
+    /// overrides ([`tde_core::Icons::glyphs`]).
+    pub fn new(theme: Theme, icons: impl Into<Glyphs>) -> Self {
         Self {
             theme,
-            icons,
+            icons: icons.into(),
             slots: Slots::EMPTY,
             logos: None,
         }
@@ -107,9 +109,34 @@ impl Look {
         self
     }
 
-    /// An agent's two-cell slot: its logo, or its label in the muted style.
+    /// A row's mark: an agent's program glyph and color (`icons.programs`), else
+    /// its kind's (`icons.kinds`); `None` for no color of the config's.
+    pub(crate) fn row_mark(
+        &self,
+        kind: EntityKind,
+        program: Option<&str>,
+    ) -> (&'static str, Option<Color>) {
+        match (kind, program) {
+            (EntityKind::Agent, Some(p)) => self.icons.agent_mark(p),
+            _ => (self.icons.kind(kind), self.icons.kind_color(kind)),
+        }
+    }
+
+    /// An agent's two-cell slot: its logo, else its glyph from the config
+    /// (`icons.programs`) or its label, in its color (else muted).
     pub(crate) fn agent(&self, program: &str) -> Vec<Span<'static>> {
-        self.slots.spans(program, self.muted())
+        if self.slots.id(program).is_some() {
+            return self.slots.spans(program, self.muted());
+        }
+        let style = self
+            .icons
+            .program_color(program)
+            .map_or_else(|| self.muted(), Self::fg);
+        match self.icons.program(program) {
+            // One cell (`Overrides::validate`), padded to the slot's two.
+            Some(g) => vec![Span::styled(format!("{g} "), style)],
+            None => self.slots.spans(program, style),
+        }
     }
 
     /// Foreground `c`. `dim` is the default foreground plus the dim attribute, so it
@@ -2458,8 +2485,13 @@ fn lead(e: &Entry, matches: &[usize], sel: Sel, now: i64, look: &Look) -> Vec<Sp
         None => Span::raw(" "),
     });
     out.push(Span::raw(" "));
-    let kind_style = if dim { look.muted() } else { Style::new() };
-    out.push(Span::styled(look.icons.kind(e.kind), kind_style));
+    let (glyph, color) = look.row_mark(e.kind, e.program.as_deref());
+    let kind_style = match color {
+        _ if dim => look.muted(),
+        Some(c) => Look::fg(c),
+        None => Style::new(),
+    };
+    out.push(Span::styled(glyph, kind_style));
     out.push(Span::raw(" "));
     let name_style = if dim { look.muted() } else { Style::new() };
     let name_style = if sel.chosen {

@@ -21,7 +21,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use tde_core::IconSet;
+use tde_core::Glyphs;
 use unicode_width::UnicodeWidthStr;
 
 use crate::nav::{
@@ -100,7 +100,7 @@ fn need_you(nav: &Nav, long: bool) -> Vec<Seg> {
 /// `· 1 stalled · 3 done` (`words`), else ` ⌛1 ✓3` in the icon set's state glyphs:
 /// the agents worth a look that wait on no one, each in its state's color; nothing
 /// when there are none.
-fn wants_a_look(nav: &Nav, icons: IconSet, words: bool) -> Vec<Seg> {
+fn wants_a_look(nav: &Nav, icons: Glyphs, words: bool) -> Vec<Seg> {
     let (stalled, done) = nav.wants_a_look();
     let mut out = Vec::new();
     for (n, state, word) in [
@@ -130,12 +130,13 @@ fn cycle_hint(nav: &Nav) -> Option<String> {
 /// The mode and the count always fit (the count shortens to `? N`), and with a line
 /// being typed `esc cancel` is kept before any other hint.
 pub fn mode_line(nav: &Nav, w: usize) -> NavLine {
-    mode_line_with(nav, IconSet::Unicode, w)
+    mode_line_with(nav, tde_core::IconSet::Unicode, w)
 }
 
 /// [`mode_line`] with the state glyphs of `icons`, for the compact form of what
 /// wants a look (`? 3 ⌛1 ✓1`).
-pub fn mode_line_with(nav: &Nav, icons: IconSet, w: usize) -> NavLine {
+pub fn mode_line_with(nav: &Nav, icons: impl Into<Glyphs>, w: usize) -> NavLine {
+    let icons: Glyphs = icons.into();
     // A close waiting for its answer owns the line: what each key does, in the
     // error tone, so `]a` or `? keys` never read as keys that still work.
     if nav.confirm().is_some() {
@@ -471,6 +472,7 @@ fn style(tone: Tone, look: &Look) -> Style {
         Tone::Badge => {
             Look::fg(look.theme.accent).add_modifier(Modifier::REVERSED | Modifier::BOLD)
         }
+        Tone::Color(c) => Look::fg(c),
     }
 }
 

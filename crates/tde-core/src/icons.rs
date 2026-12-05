@@ -4,10 +4,13 @@
 //! and fonts that have neither. The state glyphs of the `unicode` set are the ones
 //! decision 39 fixes; the other sets keep each state distinct by shape.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::kind::{EntityKind, State};
+use crate::theme::{Color, ColorDepth, Rgb};
 
 /// Which glyph set to draw with: `icons: nerd | unicode | ascii`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -194,17 +197,287 @@ impl IconSet {
     }
 }
 
-/// The `icons` key: the glyph set, and how agent types are drawn.
+/// A glyph and a color for one kind of row or one program (`icons.kinds.<kind>`,
+/// `icons.programs.<name>`). Either may be left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct IconStyle {
+    /// One cell, drawn instead of the set's glyph: a Nerd Font icon, a symbol.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glyph: Option<String>,
+    /// Its color: an ANSI name (`blue`), `color0` to `color255`, or a quoted
+    /// `"#rrggbb"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
+}
+
+/// A state's glyph (`icons.states.<state>`). States keep their `status.*` theme
+/// colors.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct StateGlyph {
+    /// One cell, drawn instead of the set's glyph.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glyph: Option<String>,
+}
+
+/// What the config changes of the set's glyphs, and the colors it gives them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Overrides {
+    /// By kind of row: `host`, `root`, `project`, `worktree`, `work_item`,
+    /// `session`, `window`, `pane`, `agent`, `conversation`, `bookmark`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub kinds: BTreeMap<EntityKind, IconStyle>,
+    /// By program, an agent's (`claude`) or what a pane runs (`nvim`): its glyph
+    /// and color, over its kind's, and the label an agent's logo slot shows when no
+    /// logo is drawn. Claude's color is its brand's, `"#d97757"`, unless set here.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub programs: BTreeMap<String, IconStyle>,
+    /// By state: `blocked`, `done`, `working`, `stalled`, `idle`, `error`,
+    /// `quiet`. Glyph only.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub states: BTreeMap<State, StateGlyph>,
+}
+
+impl Overrides {
+    /// No overrides: the set as it is.
+    pub const NONE: Self = Self {
+        kinds: BTreeMap::new(),
+        programs: BTreeMap::new(),
+        states: BTreeMap::new(),
+    };
+
+    fn is_empty(&self) -> bool {
+        self.kinds.is_empty() && self.programs.is_empty() && self.states.is_empty()
+    }
+
+    /// Every glyph is one cell wide, so no column shifts; a program's name is not
+    /// blank. The error names the key.
+    ///
+    /// # Errors
+    /// The first glyph that is empty or wider than one cell.
+    pub fn validate(&self) -> Result<(), String> {
+        let check = |key: String, g: &Option<String>| -> Result<(), String> {
+            let Some(g) = g else { return Ok(()) };
+            let w = unicode_width::UnicodeWidthStr::width(g.as_str());
+            if g.chars().count() == 1 && w <= 1 && !g.chars().any(char::is_control) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "icons.{key}.glyph: {g:?} is {w} cells wide; a glyph is one character, one cell"
+                ))
+            }
+        };
+        for (k, s) in &self.kinds {
+            check(format!("kinds.{}", k.name()), &s.glyph)?;
+        }
+        for (p, s) in &self.programs {
+            if p.trim().is_empty() {
+                return Err("icons.programs: a program's name is empty".to_owned());
+            }
+            check(format!("programs.{p}"), &s.glyph)?;
+        }
+        for (st, s) in &self.states {
+            check(format!("states.{}", st.name()), &s.glyph)?;
+        }
+        Ok(())
+    }
+}
+
+/// The brand color of an agent tde knows, when the config gives it none.
+fn brand(program: &str) -> Option<Color> {
+    match program {
+        // Anthropic's clay.
+        "claude" => Some(Color::Rgb(Rgb(0xd9, 0x77, 0x57))),
+        _ => None,
+    }
+}
+
+/// The glyphs to draw with: a set and what the config changes of it. Copy, so a
+/// surface passes it around as it did the set: the overrides are read once per
+/// process and kept for its life ([`Icons::glyphs`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Glyphs {
+    set: IconSet,
+    over: &'static Overrides,
+}
+
+/// What a set with no overrides points at.
+static NO_OVERRIDES: Overrides = Overrides::NONE;
+
+impl From<IconSet> for Glyphs {
+    fn from(set: IconSet) -> Self {
+        Self {
+            set,
+            over: &NO_OVERRIDES,
+        }
+    }
+}
+
+impl PartialEq<IconSet> for Glyphs {
+    fn eq(&self, other: &IconSet) -> bool {
+        self.set == *other
+    }
+}
+
+impl Default for Glyphs {
+    fn default() -> Self {
+        IconSet::default().into()
+    }
+}
+
+impl Glyphs {
+    /// `set` with `over`. Kept for the life of the process: a surface makes these
+    /// once, from its config.
+    pub fn new(set: IconSet, over: &Overrides) -> Self {
+        if over.is_empty() {
+            return set.into();
+        }
+        Self {
+            set,
+            over: Box::leak(Box::new(over.clone())),
+        }
+    }
+
+    /// The glyphs as a terminal of `depth` draws their colors, as
+    /// [`crate::Theme::for_depth`] does the theme's: on a 16-color terminal each
+    /// 256-color slot is the nearest ANSI color.
+    #[must_use]
+    pub fn for_depth(self, depth: ColorDepth) -> Self {
+        if depth > ColorDepth::Ansi16 || self.over.is_empty() {
+            return self;
+        }
+        let down = |s: &IconStyle| IconStyle {
+            glyph: s.glyph.clone(),
+            color: s.color.map(|c| match c {
+                Color::Indexed(i) => crate::theme::nearest_ansi(i),
+                other => other,
+            }),
+        };
+        let over = Overrides {
+            kinds: self.over.kinds.iter().map(|(k, s)| (*k, down(s))).collect(),
+            programs: self
+                .over
+                .programs
+                .iter()
+                .map(|(k, s)| (k.clone(), down(s)))
+                .collect(),
+            states: self.over.states.clone(),
+        };
+        Self::new(self.set, &over)
+    }
+
+    /// The set underneath.
+    pub const fn set(self) -> IconSet {
+        self.set
+    }
+
+    /// The glyph for an entity kind: the config's, else the set's.
+    pub fn kind(self, kind: EntityKind) -> &'static str {
+        self.over
+            .kinds
+            .get(&kind)
+            .and_then(|s| s.glyph.as_deref())
+            .unwrap_or_else(|| self.set.kind(kind))
+    }
+
+    /// A kind's color, when the config gives one.
+    pub fn kind_color(self, kind: EntityKind) -> Option<Color> {
+        self.over.kinds.get(&kind).and_then(|s| s.color)
+    }
+
+    /// The glyph for a state: the config's, else the set's.
+    pub fn state(self, state: State) -> &'static str {
+        self.over
+            .states
+            .get(&state)
+            .and_then(|s| s.glyph.as_deref())
+            .unwrap_or_else(|| self.set.state(state))
+    }
+
+    /// The dashboard's agent mark ([`IconSet::agent`]), or the agent kind's glyph
+    /// when the config gives one.
+    pub fn agent(self) -> &'static str {
+        self.over
+            .kinds
+            .get(&EntityKind::Agent)
+            .and_then(|s| s.glyph.as_deref())
+            .unwrap_or_else(|| self.set.agent())
+    }
+
+    /// A pinned History row's glyph.
+    pub const fn pin(self) -> &'static str {
+        self.set.pin()
+    }
+
+    /// A shell's glyph ([`IconSet::shell`]): the config's for that program, else
+    /// the set's.
+    pub fn shell(self, name: &str) -> Option<&'static str> {
+        self.program(name).or_else(|| self.set.shell(name))
+    }
+
+    /// A host's OS glyph ([`IconSet::os`]).
+    pub fn os(self, os: &str, distro: Option<&str>) -> Option<&'static str> {
+        self.set.os(os, distro)
+    }
+
+    /// A hidden History row's glyph.
+    pub const fn hidden(self) -> &'static str {
+        self.set.hidden()
+    }
+
+    /// A program's glyph, when the config gives one.
+    pub fn program(self, program: &str) -> Option<&'static str> {
+        self.over
+            .programs
+            .get(program)
+            .and_then(|s| s.glyph.as_deref())
+    }
+
+    /// A program's color: the config's, else its brand's for an agent tde knows.
+    pub fn program_color(self, program: &str) -> Option<Color> {
+        self.over
+            .programs
+            .get(program)
+            .and_then(|s| s.color)
+            .or_else(|| brand(program))
+    }
+
+    /// The glyph and color an agent's row shows: its program's, else the agent
+    /// kind's.
+    pub fn agent_mark(self, program: &str) -> (&'static str, Option<Color>) {
+        (
+            self.program(program)
+                .unwrap_or_else(|| self.kind(EntityKind::Agent)),
+            self.program_color(program)
+                .or_else(|| self.kind_color(EntityKind::Agent)),
+        )
+    }
+}
+
+/// The `icons` key: the glyph set, how agent types are drawn, and the config's
+/// own glyphs and colors.
 ///
 /// Written either as the set alone (`icons: nerd`) or as a map
-/// (`icons: {set: nerd, agents: auto}`). The short form is printed back whenever
-/// `agents` is at its default, so a config that never names it reads the same.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+/// (`icons: {set: nerd, agents: auto, kinds: …}`). The short form is printed back
+/// whenever nothing but the set is given, so a config that never names the rest
+/// reads the same.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Icons {
     /// The glyph set for entity kinds and states.
     pub set: IconSet,
     /// How the agent type is drawn in rows: its logo, or a short text label.
     pub agents: AgentIconMode,
+    /// Glyphs and colors the config gives kinds, programs and states.
+    pub overrides: Overrides,
+}
+
+impl Icons {
+    /// The glyphs to draw with: the set, and these overrides.
+    pub fn glyphs(&self) -> Glyphs {
+        Glyphs::new(self.set, &self.overrides)
+    }
 }
 
 impl PartialEq<IconSet> for Icons {
@@ -214,7 +487,7 @@ impl PartialEq<IconSet> for Icons {
 }
 
 /// The map form of [`Icons`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct IconsMap {
     /// Glyph set for entity kinds and states: `nerd` (default), `unicode` or `ascii`.
@@ -222,16 +495,33 @@ struct IconsMap {
     /// Agent logos: `auto` (default) draws each agent's logo with kitty graphics when
     /// the terminal answers for them, `image` always tries, `text` never does.
     agents: AgentIconMode,
+    /// Glyphs and colors by kind of row: `host`, `root`, `project`, `worktree`,
+    /// `work_item`, `session`, `window`, `pane`, `agent`, `conversation`,
+    /// `bookmark`. For example `project: {glyph: "", color: blue}`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    kinds: BTreeMap<EntityKind, IconStyle>,
+    /// Glyphs and colors by program, an agent's (`claude`) or what a pane runs
+    /// (`nvim`), over its kind's; also the label an agent's logo slot shows when no
+    /// logo is drawn. Claude's color is its brand's, `"#d97757"`, unless set here.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    programs: BTreeMap<String, IconStyle>,
+    /// Glyphs by state: `blocked`, `done`, `working`, `stalled`, `idle`, `error`,
+    /// `quiet`. States keep their `status.*` theme colors.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    states: BTreeMap<State, StateGlyph>,
 }
 
 impl Serialize for Icons {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if self.agents == AgentIconMode::default() {
+        if self.agents == AgentIconMode::default() && self.overrides.is_empty() {
             self.set.serialize(serializer)
         } else {
             IconsMap {
                 set: self.set,
                 agents: self.agents,
+                kinds: self.overrides.kinds.clone(),
+                programs: self.overrides.programs.clone(),
+                states: self.overrides.states.clone(),
             }
             .serialize(serializer)
         }
@@ -250,7 +540,7 @@ impl<'de> Deserialize<'de> for Icons {
                 let set = IconSet::deserialize(serde::de::value::StrDeserializer::<E>::new(v))?;
                 Ok(Icons {
                     set,
-                    agents: AgentIconMode::default(),
+                    ..Icons::default()
                 })
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Icons, A::Error> {
@@ -258,6 +548,11 @@ impl<'de> Deserialize<'de> for Icons {
                 Ok(Icons {
                     set: m.set,
                     agents: m.agents,
+                    overrides: Overrides {
+                        kinds: m.kinds,
+                        programs: m.programs,
+                        states: m.states,
+                    },
                 })
             }
         }
@@ -309,6 +604,93 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    fn parse(yaml: &str) -> Icons {
+        serde_saphyr::from_str(yaml).expect("icons")
+    }
+
+    #[test]
+    fn overrides_parse_and_win_over_the_set() {
+        let icons = parse(
+            "set: unicode\n\
+             kinds:\n  project: {glyph: P, color: blue}\n  agent: {color: \"#112233\"}\n\
+             programs:\n  nvim: {glyph: N, color: green}\n  claude: {glyph: C}\n\
+             states:\n  blocked: {glyph: \"!\"}\n",
+        );
+        assert!(icons.overrides.validate().is_ok());
+        let g = icons.glyphs();
+        assert_eq!(g.kind(EntityKind::Project), "P");
+        assert_eq!(
+            g.kind(EntityKind::Host),
+            IconSet::Unicode.kind(EntityKind::Host)
+        );
+        assert_eq!(g.kind_color(EntityKind::Project), Some(Color::Ansi(4)));
+        assert_eq!(g.state(State::Blocked), "!");
+        assert_eq!(g.state(State::Done), "✓");
+        assert_eq!(g.program("nvim"), Some("N"));
+        assert_eq!(g.program("zsh"), None);
+        // An agent: its program's glyph, its brand color when the config gives none.
+        assert_eq!(
+            g.agent_mark("claude"),
+            ("C", Some(Color::Rgb(Rgb(0xd9, 0x77, 0x57))))
+        );
+        // An agent with no program entry: the agent kind's.
+        assert_eq!(
+            g.agent_mark("pi"),
+            (
+                IconSet::Unicode.kind(EntityKind::Agent),
+                Some(Color::Rgb(Rgb(0x11, 0x22, 0x33)))
+            )
+        );
+        // The config's color wins over the brand's.
+        let g = parse("programs:\n  claude: {color: red}\n").glyphs();
+        assert_eq!(g.program_color("claude"), Some(Color::Ansi(1)));
+        // And with no config, the brand's alone, for Claude only.
+        let plain = Glyphs::from(IconSet::Nerd);
+        assert_eq!(
+            plain.program_color("claude"),
+            Some(Color::Rgb(Rgb(0xd9, 0x77, 0x57)))
+        );
+        assert_eq!(plain.program_color("opencode"), None);
+        assert_eq!(
+            plain.kind(EntityKind::Pane),
+            IconSet::Nerd.kind(EntityKind::Pane)
+        );
+    }
+
+    #[test]
+    fn a_glyph_is_one_cell_and_the_error_names_its_key() {
+        let err = |yaml: &str| parse(yaml).overrides.validate().expect_err("invalid");
+        assert!(err("kinds:\n  project: {glyph: ab}\n").contains("icons.kinds.project.glyph"));
+        assert!(err("programs:\n  nvim: {glyph: \"\"}\n").contains("icons.programs.nvim.glyph"));
+        assert!(err("states:\n  done: {glyph: \"日\"}\n").contains("2 cells"));
+        assert!(err("programs:\n  \" \": {glyph: x}\n").contains("empty"));
+        // Unknown kinds, states and keys are refused by the schema.
+        assert!(serde_saphyr::from_str::<Icons>("kinds:\n  folder: {glyph: x}\n").is_err());
+        assert!(serde_saphyr::from_str::<Icons>("kinds:\n  project: {icon: x}\n").is_err());
+    }
+
+    #[test]
+    fn icons_print_back_short_until_something_besides_the_set_is_given() {
+        let short = parse("set: ascii\n");
+        assert_eq!(serde_json::to_value(&short).expect("json"), "ascii");
+        let long = parse("set: ascii\nprograms:\n  nvim: {glyph: N}\n");
+        let v = serde_json::to_value(&long).expect("json");
+        assert_eq!(v["programs"]["nvim"]["glyph"], "N");
+        assert_eq!(parse(&serde_saphyr::to_string(&long).expect("yaml")), long);
+    }
+
+    #[test]
+    fn colors_follow_the_terminals_depth() {
+        let g = parse("kinds:\n  project: {color: color208}\n").glyphs();
+        assert_eq!(g.kind_color(EntityKind::Project), Some(Color::Indexed(208)));
+        let ansi = g.for_depth(ColorDepth::Ansi16);
+        assert!(matches!(
+            ansi.kind_color(EntityKind::Project),
+            Some(Color::Ansi(_))
+        ));
+        assert_eq!(g.for_depth(ColorDepth::TrueColor), g);
+    }
 
     #[test]
     fn every_kind_and_state_has_a_distinct_glyph_in_every_set() {

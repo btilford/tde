@@ -893,7 +893,7 @@ fn self_default_is(token: &str, color: Color) -> bool {
 
 /// The ANSI color nearest to slot `i` of the 256-color palette, measured against xterm's
 /// stock 16, which is the palette `Theme::check` assumes. Slot 208 (orange) is yellow.
-fn nearest_ansi(i: u8) -> Color {
+pub(crate) fn nearest_ansi(i: u8) -> Color {
     let want = xterm_256(i, &Palette::XTERM);
     let best = (0u8..16)
         .min_by(|a, b| {
