@@ -267,6 +267,13 @@ pub(crate) trait Panes {
     fn set_mark(&self, pane: &str, mark: &str, value: Option<&str>) -> Result<()>;
     /// [`Tmux::spans`].
     fn spans(&self, pane: &str, side: Side) -> Result<bool>;
+    /// The active window of every session but `window`'s, as this trait names
+    /// windows: where a nav shared across sessions (`nav.share: all`) opens or
+    /// closes besides `window`.
+    fn other_sessions_windows(&self, window: &str) -> Result<Vec<String>> {
+        let _ = window;
+        Ok(Vec::new())
+    }
     /// Whether a layout opens `surface` here. A multiplexer can decline one it
     /// cannot show well: Rex, the 1-row status bar.
     fn keeps(&self, _surface: Surface) -> bool {
@@ -277,6 +284,16 @@ pub(crate) trait Panes {
 impl Panes for Tmux {
     fn marked(&self, window: &str, mark: &str, word: &str) -> Result<Vec<Marked>> {
         Tmux::marked(self, window, mark, word)
+    }
+
+    fn other_sessions_windows(&self, window: &str) -> Result<Vec<String>> {
+        let list = self.run(&[
+            "list-windows",
+            "-a",
+            "-F",
+            "#{session_id}\t#{window_active}\t#{window_id}",
+        ])?;
+        Ok(other_sessions_windows_of(&list, window))
     }
 
     fn window_size(&self, window: &str) -> Result<(u16, u16)> {
@@ -323,6 +340,13 @@ impl Panes for Here {
         match self {
             Self::Tmux(t) => t.marked(window, mark, word),
             Self::Rex(r) => r.marked(window, mark, word),
+        }
+    }
+
+    fn other_sessions_windows(&self, window: &str) -> Result<Vec<String>> {
+        match self {
+            Self::Tmux(t) => t.other_sessions_windows(window),
+            Self::Rex(r) => r.other_sessions_windows(window),
         }
     }
 
@@ -416,6 +440,36 @@ pub(crate) fn here(
     }
 }
 
+/// From `list-windows -a -F '#{session_id}\t#{window_active}\t#{window_id}'`, the
+/// active window of each session that does not hold `window`, each once (grouped
+/// sessions share windows).
+fn other_sessions_windows_of(list: &str, window: &str) -> Vec<String> {
+    let rows: Vec<(&str, &str, &str)> = list
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            Some((f.next()?, f.next()?, f.next()?))
+        })
+        .collect();
+    let own: Vec<&str> = rows
+        .iter()
+        .filter(|(_, _, w)| *w == window)
+        .map(|(s, _, _)| *s)
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    for (session, active, id) in rows {
+        if active == "1"
+            && !id.is_empty()
+            && id != window
+            && !own.contains(&session)
+            && !out.iter().any(|w| w == id)
+        {
+            out.push(id.to_owned());
+        }
+    }
+    out
+}
+
 /// `tde --config <path> <args>`: this binary, with the same config as the command
 /// that opens the pane, by path.
 pub(crate) fn tde_argv(config_path: &Path, args: &[&str]) -> Result<Vec<String>> {
@@ -476,6 +530,17 @@ pub(crate) fn marked_panes(list: &str, exe: &str, word: &str) -> Vec<Marked> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_other_sessions_active_windows_each_once() {
+        // $1 holds @1 (inactive) and @2 (active); $2 holds @3; $3 is grouped
+        // with $2 and shares @3.
+        let list = "$1\t0\t@1\n$1\t1\t@2\n$2\t1\t@3\n$3\t1\t@3\n\n$4\t1\t\n";
+        // From @1: not @2, its own session's active window.
+        assert_eq!(super::other_sessions_windows_of(list, "@1"), ["@3"]);
+        assert_eq!(super::other_sessions_windows_of(list, "@3"), ["@2"]);
+        assert!(super::other_sessions_windows_of("", "@1").is_empty());
+    }
+
     use super::*;
 
     #[test]

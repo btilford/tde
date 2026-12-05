@@ -267,8 +267,16 @@ switches, so the nav in the session you land in has it.
   remote host's navs share their own. A file tde cannot read is ignored, and the next
   change replaces it.
 
-`nav.share: none` in the config gives each nav its own state, as before. `--fake`
-never shares.
+**Opening and closing together.** `tde nav --toggle` (`prefix a n`) acts in every
+session too: with a nav in this window it closes the nav of every session's active
+window, and with none it opens one in each (in a layout's slot where a layout with a
+nav is applied there, as in this window). A window that already has what was asked
+is left alone, another window of this session is never touched, and a session that
+fails is said and passed over. A session started later gets its nav at the next
+toggle.
+
+`nav.share: none` in the config gives each nav its own state, and the toggle acts in
+its own window alone, as before. `--fake` never shares.
 
 ## The status line
 

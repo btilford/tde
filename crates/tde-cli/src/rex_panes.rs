@@ -146,6 +146,33 @@ impl RexPanes {
         Ok(format!("{session} {window}"))
     }
 
+    /// The active window of every session but `window`'s, as `"<session>
+    /// <window>"`.
+    pub(crate) fn other_sessions_windows(&self, window: &str) -> Result<Vec<String>> {
+        let own = window.split(' ').next().unwrap_or_default();
+        let list = self.json(&["ls", "--json"])?;
+        let mut out = Vec::new();
+        for s in list
+            .get("sessions")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            let Some(session) = str_at(s, &["session_id"]).filter(|s| s != own) else {
+                continue;
+            };
+            // A session that cannot be viewed (it just ended) is passed over.
+            if let Some(w) = self
+                .view(&session)
+                .ok()
+                .and_then(|v| str_at(&v, &["active_window_id"]))
+            {
+                out.push(format!("{session} {w}"));
+            }
+        }
+        Ok(out)
+    }
+
     /// The window `window` names, from its session's view, and that view.
     fn window_view(&self, window: &str) -> Result<(String, Value)> {
         let (session, id) = split_window(window)?;
@@ -223,6 +250,10 @@ impl RexPanes {
 }
 
 impl Panes for RexPanes {
+    fn other_sessions_windows(&self, window: &str) -> Result<Vec<String>> {
+        RexPanes::other_sessions_windows(self, window)
+    }
+
     /// Not the status bar: the Rex app gives a block at least about 5 rows, so a
     /// 1-row bar would be a band of empty rows.
     fn keeps(&self, surface: Surface) -> bool {
