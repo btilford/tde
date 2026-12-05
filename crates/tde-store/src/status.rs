@@ -70,6 +70,10 @@ pub struct Status {
     /// event, moved by a new session start or a new session id. The nav takes a
     /// conversation for this agent's only when it changed after this.
     pub started: i64,
+    /// The shell in this pane, from its hooks' last command start.
+    pub shell: Option<String>,
+    /// The program that shell last started (`mise` for `mise run build`).
+    pub program: Option<String>,
 }
 
 /// How long an idle agent, or an ended session, may stay silent before it shows as
@@ -114,6 +118,8 @@ impl Status {
             cwd: None,
             from_rex: false,
             started: e.at,
+            shell: None,
+            program: None,
         }
     }
 
@@ -132,7 +138,7 @@ impl Status {
                     self.since = at;
                 }
             }
-            Signal::Working | Signal::Unblocked { .. } => {
+            Signal::Working | Signal::ShellCommand { .. } | Signal::Unblocked { .. } => {
                 self.phase = Phase::Working;
                 self.viewed = false;
                 self.since = at;
@@ -220,7 +226,11 @@ impl Status {
 const fn rex_covers(signal: &Signal) -> bool {
     matches!(
         signal,
-        Signal::Working | Signal::Done | Signal::Idle | Signal::Failed { .. }
+        Signal::Working
+            | Signal::ShellCommand { .. }
+            | Signal::Done
+            | Signal::Idle
+            | Signal::Failed { .. }
     )
 }
 
@@ -246,6 +256,11 @@ impl Statuses {
                 continue;
             }
             let s = by_key.entry(e.key()).or_insert_with(|| Status::new(e));
+            // What the shell ran is kept even where Rex reports the state.
+            if let Signal::ShellCommand { shell, program } = &e.signal {
+                s.shell = Some(shell.clone());
+                s.program.clone_from(program);
+            }
             if e.source == Source::Rex {
                 s.from_rex = true;
             } else if s.from_rex && rex_covers(&e.signal) {
@@ -689,5 +704,34 @@ mod tests {
         assert_eq!(s.state(5, Timeouts::default()), State::Done);
         assert!(s.viewed);
         assert_eq!(s.agent, "claude", "the hook names the agent, not Rex");
+    }
+
+    #[test]
+    fn a_shell_command_works_like_working_and_leaves_its_names_on_the_pane() {
+        let shell = |at, program: Option<&str>| Event {
+            agent: "shell".into(),
+            session: None,
+            ..ev(
+                at,
+                Signal::ShellCommand {
+                    shell: "fish".into(),
+                    program: program.map(str::to_owned),
+                },
+            )
+        };
+        let st = Statuses::fold(&[shell(0, Some("mise")), ev(5, Signal::Idle)]);
+        let s = st.get("tmux:%1").expect("status");
+        assert_eq!(s.shell.as_deref(), Some("fish"));
+        assert_eq!(s.program.as_deref(), Some("mise"));
+        assert_eq!(
+            Statuses::fold(&[shell(0, Some("mise"))])
+                .get("tmux:%1")
+                .expect("status")
+                .phase,
+            Phase::Working
+        );
+        // The next command replaces it, a line with no program too.
+        let st = Statuses::fold(&[shell(0, Some("mise")), shell(9, None)]);
+        assert_eq!(st.get("tmux:%1").expect("status").program, None);
     }
 }

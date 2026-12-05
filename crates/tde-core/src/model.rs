@@ -259,6 +259,14 @@ pub enum Detail {
         /// personal view ([`ProfileFilter::admits`]).
         #[serde(default = "Profile::all")]
         profiles: BTreeSet<Profile>,
+        /// Its operating system, as Rust names it: `macos`, `linux`, `windows`,
+        /// `freebsd`. `None` when the host has not said.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        os: Option<String>,
+        /// On Linux, the distribution's `ID` from `/etc/os-release` (`arch`,
+        /// `cachyos`, `ubuntu`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distro: Option<String>,
     },
     /// A projects directory.
     Root {
@@ -414,6 +422,8 @@ impl Detail {
         Self::Host {
             local,
             profiles: Profile::all(),
+            os: None,
+            distro: None,
         }
     }
 
@@ -1102,6 +1112,8 @@ mod tests {
             Detail::Host {
                 local: false,
                 profiles: [Profile::Work].into_iter().collect(),
+                os: None,
+                distro: None,
             },
         );
         let personal = ProfileFilter::only(Profile::Personal);

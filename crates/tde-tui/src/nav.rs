@@ -22,6 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use tde_core::history_state::HistoryMarks;
 use tde_core::lens::{Layout, Level, Row, Section, SectionKey, View};
 use tde_core::nav_share::{NavShared, Row as SharedRow};
 use tde_core::{
@@ -61,6 +62,68 @@ pub struct NavData {
     /// not here has not been looked up yet: its row waits (`│ ⋯`) rather than show
     /// a pane scrape it may not need.
     pub talked: BTreeSet<ItemId>,
+    /// What History set on saved conversations (`history.yaml`). A conversation's
+    /// tags are the lens's tags of the agent running it and of that agent's
+    /// session, so a `tag:` group holds a conversation wherever it is resumed.
+    pub marks: HistoryMarks,
+    /// What each pane's shell hooks said, by pane item: the shell, and the program
+    /// it last started. A pane row reads `fish mise` from it.
+    pub shells: BTreeMap<ItemId, PaneShell>,
+}
+
+/// A pane's shell, from its hooks ([`tde_store`]'s `ShellCommand`): the shell's
+/// name and the program it last started, both names only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PaneShell {
+    /// `fish`, `zsh`, `bash`.
+    pub shell: String,
+    /// The program its last command line ran (`mise` for `mise run build`).
+    pub program: Option<String>,
+}
+
+/// Whether `program` is a shell (a login shell's `-zsh` too), or the `login` that
+/// starts one on macOS.
+pub fn is_shell(program: &str) -> bool {
+    matches!(
+        program.trim_start_matches('-'),
+        "fish"
+            | "zsh"
+            | "bash"
+            | "sh"
+            | "dash"
+            | "ksh"
+            | "tcsh"
+            | "csh"
+            | "nu"
+            | "pwsh"
+            | "powershell"
+            | "login"
+    )
+}
+
+/// What a plain pane's row says: with its shell's hooks, the shell and what it
+/// runs, else last ran (`fish mise`); without them, its foreground program.
+pub fn pane_words(p: &PaneInfo, shell: Option<&PaneShell>) -> String {
+    let fg = p.command.as_deref().filter(|c| !c.is_empty());
+    match shell {
+        Some(sh) => {
+            let what = fg.filter(|c| !is_shell(c)).or(sh.program.as_deref());
+            match what {
+                Some(w) => format!("{} {w}", sh.shell),
+                None => sh.shell.clone(),
+            }
+        }
+        None => fg.unwrap_or("pane").to_owned(),
+    }
+}
+
+/// A plain pane's glyph: its shell's, where the set has one, else a pane's.
+pub fn pane_glyph(g: IconSet, p: &PaneInfo, shell: Option<&PaneShell>) -> &'static str {
+    shell
+        .map(|s| s.shell.as_str())
+        .or_else(|| p.command.as_deref().filter(|c| is_shell(c)))
+        .and_then(|name| g.shell(name))
+        .unwrap_or_else(|| g.kind(EntityKind::Pane))
 }
 
 /// Where the nav's snapshots come from. Called on a worker thread, never the UI
@@ -302,8 +365,80 @@ pub(crate) fn inputs(graph: &Graph, data: &NavData) -> Inputs {
     }
     Inputs {
         attention,
-        tags: BTreeMap::new(),
+        tags: conversation_tags(graph, data),
     }
+}
+
+/// History's tags, on the running agents whose conversation carries them and on
+/// those agents' sessions. An agent's conversation is the one its hooks named
+/// (`runs`), never a guess.
+fn conversation_tags(graph: &Graph, data: &NavData) -> BTreeMap<ItemId, BTreeSet<String>> {
+    let mut out: BTreeMap<ItemId, BTreeSet<String>> = BTreeMap::new();
+    if data.runs.is_empty() || data.marks == HistoryMarks::default() {
+        return out;
+    }
+    let session_of = agent_sessions(graph);
+    for (agent, run) in &data.runs {
+        let (Some(session), Some(item)) = (run.session.as_deref(), graph.get(agent)) else {
+            continue;
+        };
+        let conversation = ItemId::on_host(
+            EntityKind::Conversation,
+            &item.host,
+            &format!("{}/{session}", run.program),
+        );
+        let Some(mark) = data.marks.get(conversation.as_str()) else {
+            continue;
+        };
+        if mark.tags.is_empty() {
+            continue;
+        }
+        for target in std::iter::once(agent).chain(session_of.get(agent)) {
+            out.entry(target.clone())
+                .or_default()
+                .extend(mark.tags.iter().cloned());
+        }
+    }
+    out
+}
+
+/// Each agent's session: the session above the pane that runs it.
+fn agent_sessions(graph: &Graph) -> HashMap<ItemId, ItemId> {
+    let mut out = HashMap::new();
+    for pane in graph.items().filter(|i| i.kind() == EntityKind::Pane) {
+        let mut runs = pane
+            .links
+            .iter()
+            .filter(|l| l.kind == LinkKind::Runs)
+            .peekable();
+        if runs.peek().is_none() {
+            continue;
+        }
+        let Some(session) = session_above(graph, pane) else {
+            continue;
+        };
+        for l in runs {
+            out.insert(l.to.clone(), session.clone());
+        }
+    }
+    out
+}
+
+/// The nearest session containing `item` (a pane's window's session).
+fn session_above(graph: &Graph, item: &Item) -> Option<ItemId> {
+    let mut seen: HashSet<&ItemId> = HashSet::new();
+    let mut at: Vec<&ItemId> = item.parents.iter().collect();
+    while let Some(id) = at.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(up) = graph.get(id) else { continue };
+        if up.kind() == EntityKind::Session {
+            return Some(up.id.clone());
+        }
+        at.extend(up.parents.iter());
+    }
+    None
 }
 
 /// Every session under each item: its worktree, project, root and host, and the
@@ -376,10 +511,21 @@ impl Parts<'_> {
             .get(&e.id)
             .copied()
             .unwrap_or_else(|| e.state.map_or(Attention::Cached, Attention::from_state));
+        // A status of the shell hooks' own (a command running, or one that failed)
+        // names its shell and the program, as the pane's row does: `fish mise`.
+        let program = e.program.clone().unwrap_or_default();
+        let shell = e.pane.as_ref().and_then(|p| self.data.shells.get(p));
+        let program = match (program.as_str(), shell) {
+            ("shell", Some(sh)) => match &sh.program {
+                Some(p) => format!("{} {p}", sh.shell),
+                None => sh.shell.clone(),
+            },
+            _ => program,
+        };
         Agent {
             id: e.id.clone(),
             pane: e.pane.clone(),
-            program: e.program.clone().unwrap_or_default(),
+            program,
             state: e.state,
             attention,
             message: e.message.clone(),
@@ -1333,6 +1479,18 @@ pub struct Nav {
 }
 
 impl Nav {
+    /// The glyph of host `h`'s operating system, as its host item reports it.
+    fn host_os_glyph(&self, g: IconSet, h: &HostId) -> Option<&'static str> {
+        match &self.data.graph.get(&ItemId::host(h))?.detail {
+            tde_core::Detail::Host {
+                os: Some(os),
+                distro,
+                ..
+            } => g.os(os, distro.as_deref()),
+            _ => None,
+        }
+    }
+
     /// A nav on `lens` of `lenses`, with no data yet: hosts show as loading until
     /// the first snapshot.
     pub fn new(lenses: Lenses, lens: &str, now: i64) -> Self {
@@ -1660,7 +1818,7 @@ impl Nav {
         }
         if let LineKey::Pane(_, p) = c {
             let info = block.panes.iter().find(|x| &x.id == p)?;
-            let command = info.command.clone().unwrap_or_else(|| "pane".to_owned());
+            let command = pane_words(info, self.data.shells.get(p));
             return Some(Spot {
                 pane: p.clone(),
                 head: Head {
@@ -3470,6 +3628,12 @@ fn group_lines(
         } else {
             left.push(seg("  ", Tone::Plain));
         }
+        // A host header leads with its OS's glyph, where the set has one.
+        if let SectionKey::Host(h) = &group.key
+            && let Some(glyph) = nav.host_os_glyph(g, h)
+        {
+            left.push(seg(format!("{glyph} "), Tone::Muted));
+        }
         left.push(seg(group.label.clone(), Tone::Header));
         if !open {
             left.push(seg(format!(" · {}", folded_count(group)), Tone::Muted));
@@ -3809,7 +3973,12 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
             }
             // What its panes run, since the head already counts them.
             None => {
-                let cmds: Vec<String> = b.panes.iter().filter_map(|p| p.command.clone()).collect();
+                let cmds: Vec<String> = b
+                    .panes
+                    .iter()
+                    .filter(|p| p.command.is_some() || nav.data.shells.contains_key(&p.id))
+                    .map(|p| pane_words(p, nav.data.shells.get(&p.id)))
+                    .collect();
                 if cmds.is_empty() {
                     "no agent".to_owned()
                 } else {
@@ -3835,12 +4004,10 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
     }
     for p in &b.panes {
         let key = LineKey::Pane(b.id.clone(), p.id.clone());
+        let shell = nav.data.shells.get(&p.id);
         let left = vec![
-            seg(format!("  {} ", g.kind(EntityKind::Pane)), Tone::Muted),
-            seg(
-                p.command.clone().unwrap_or_else(|| "pane".to_owned()),
-                Tone::Muted,
-            ),
+            seg(format!("  {} ", pane_glyph(g, p, shell)), Tone::Muted),
+            seg(pane_words(p, shell), Tone::Muted),
         ];
         // Padded by an agent row's age slot, so the words line up with theirs.
         let right = if p.gone {

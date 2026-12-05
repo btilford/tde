@@ -66,8 +66,12 @@ pub struct MuxBridge {
     resumes: HashMap<ItemId, Resume>,
     /// Where a conversation with no directory resumes: `$HOME` (decision 13).
     home: Option<String>,
-    /// The session tde runs in, where a resumed conversation's pane opens.
+    /// The session tde runs in, where a resumed conversation with no directory
+    /// opens its pane.
     current: Option<ItemId>,
+    /// The sessions that run in a checkout, by the checkout's path: where a resumed
+    /// conversation in that checkout opens its pane.
+    checkouts: Vec<(String, ItemId)>,
     /// Told about every agent tde starts in a pane.
     on_launch: Option<LaunchHook>,
     /// The command to type into a session tde creates, by the session's name and the
@@ -121,6 +125,7 @@ struct Index {
     sessions: HashMap<String, ItemId>,
     shown_as: Vec<(String, ItemId)>,
     own: HashSet<ItemId>,
+    checkouts: Vec<(String, ItemId)>,
 }
 
 impl Index {
@@ -185,12 +190,19 @@ impl Index {
         let mut agent_panes: HashMap<ItemId, Vec<ItemId>> = HashMap::new();
         let mut sessions = HashMap::new();
         let mut shown_as = Vec::new();
+        let mut checkouts = Vec::new();
         let mut own: HashSet<ItemId> = pinned.values().cloned().collect();
         for item in items.iter().filter(mux_item) {
             own.insert(item.id.clone());
             match item.kind() {
                 EntityKind::Session => {
                     let id = pinned.get(&item.id).unwrap_or(&item.id);
+                    // The checkout it runs in, as the snapshot linked it.
+                    for parent in item.parents.iter().filter_map(|p| by_id.get(p)) {
+                        if let Detail::Worktree { path, .. } = &parent.detail {
+                            checkouts.push((path.clone(), id.clone()));
+                        }
+                    }
                     if keyed_by_name(item) {
                         sessions.insert(item.name.clone(), id.clone());
                     } else {
@@ -225,6 +237,7 @@ impl Index {
             sessions,
             shown_as,
             own,
+            checkouts,
         }
     }
 }
@@ -241,6 +254,7 @@ impl MuxBridge {
             sessions,
             shown_as,
             own,
+            checkouts,
         } = Index::of(mux.kind(), items);
         Self {
             mux,
@@ -257,6 +271,7 @@ impl MuxBridge {
             resumes,
             home: None,
             current: None,
+            checkouts,
             on_launch: None,
             startups: HashMap::new(),
         }
@@ -277,6 +292,7 @@ impl MuxBridge {
         self.sessions = fresh.sessions;
         self.shown_as = fresh.shown_as;
         self.own = fresh.own;
+        self.checkouts = fresh.checkouts;
         self.moved.clear();
         self.killed.clear();
         if !fresh.resumes.is_empty() {
@@ -316,12 +332,17 @@ impl MuxBridge {
         self
     }
 
-    /// Resume a saved conversation: switch to its live pane, or open a pane in its
-    /// directory running its resume command. A multiplexer that cannot open a pane
-    /// (Rex and zellij, for now) gets a session named for the conversation
-    /// ([`resume_session_name`])
-    /// running the command, or is switched to that session when it already
-    /// exists, so resuming twice never starts a second copy.
+    /// Resume a saved conversation: switch to its live pane, or open one running its
+    /// resume command, where its repo's work is:
+    ///
+    /// - in a session that runs in the conversation's checkout, as a new pane there;
+    /// - else, when the conversation has a directory, in a session of its own named
+    ///   for that directory and its agent ([`resume_session_name`]), or the one
+    ///   already made for it, so resuming twice never starts a second copy;
+    /// - else (no directory: `$HOME`) in the session tde runs in.
+    ///
+    /// A multiplexer that cannot open a pane (zellij, for now) always gets the
+    /// session of its own.
     fn resume(&mut self, name: &str, r: Resume) -> Result<Switched, MuxError> {
         if let Some(pane) = r.pane.as_ref().filter(|p| self.own.contains(*p)) {
             return self.mux.switch(pane).map_err(error);
@@ -334,11 +355,17 @@ impl MuxBridge {
             .clone()
             .or_else(|| self.home.clone())
             .unwrap_or_else(|| self.cwd.clone());
-        let current = self
-            .current
-            .as_ref()
-            .map(|c| self.pinned.get(c).unwrap_or(c).clone());
-        match self.mux.open_pane(current.as_ref(), &dir, &r.argv) {
+        let target = match r.cwd.as_deref() {
+            Some(cwd) => match self.checkout_session(cwd) {
+                Some(session) => Some(session),
+                None => return self.resume_in_own_session(&r, dir),
+            },
+            None => self
+                .current
+                .as_ref()
+                .map(|c| self.pinned.get(c).unwrap_or(c).clone()),
+        };
+        match self.mux.open_pane(target.as_ref(), &dir, &r.argv) {
             Ok(pane) => {
                 self.own.insert(pane.clone());
                 self.launched(&r, &pane);
@@ -346,27 +373,45 @@ impl MuxBridge {
                     .switch(&pane)
                     .map_err(|e| MuxError::Failed(format!("opened {name}, but {e}")))
             }
-            Err(AdapterError::Unsupported { .. }) => {
-                let session = resume_session_name(&r.program, &r.session);
-                if let Some(id) = self.session_named(&session) {
-                    return self.mux.switch(id).map_err(error);
-                }
-                let id = self
-                    .mux
-                    .create(&NewSession {
-                        name: session.clone(),
-                        cwd: dir,
-                        command: Some(r.argv.clone()),
-                    })
-                    .map_err(error)?;
-                self.own.insert(id.clone());
-                self.sessions.insert(session.clone(), id.clone());
-                self.mux
-                    .switch(&id)
-                    .map_err(|e| MuxError::Failed(format!("created {session}, but {e}")))
-            }
+            Err(AdapterError::Unsupported { .. }) => self.resume_in_own_session(&r, dir),
             Err(e) => Err(error(e)),
         }
+    }
+
+    /// The session that runs in the checkout holding `dir`: the deepest checkout,
+    /// then the first session in it by name. Never one this bridge killed.
+    fn checkout_session(&self, dir: &str) -> Option<ItemId> {
+        self.checkouts
+            .iter()
+            .filter(|(path, id)| under(dir, path) && !self.killed.contains(id))
+            .max_by(|(a, x), (b, y)| a.len().cmp(&b.len()).then_with(|| y.cmp(x)))
+            .map(|(_, id)| id.clone())
+    }
+
+    /// Resume in a session of the conversation's own, made for it or made before.
+    fn resume_in_own_session(&mut self, r: &Resume, dir: String) -> Result<Switched, MuxError> {
+        // Named for its directory only when the conversation has one: the fallback
+        // directory says nothing about the work.
+        let session = resume_session_name(&r.program, &r.session, r.cwd.as_deref());
+        let by_id = resume_session_name_by_id(&r.program, &r.session);
+        for known in [&session, &by_id] {
+            if let Some(id) = self.session_named(known) {
+                return self.mux.switch(id).map_err(error);
+            }
+        }
+        let id = self
+            .mux
+            .create(&NewSession {
+                name: session.clone(),
+                cwd: dir,
+                command: Some(r.argv.clone()),
+            })
+            .map_err(error)?;
+        self.own.insert(id.clone());
+        self.sessions.insert(session.clone(), id.clone());
+        self.mux
+            .switch(&id)
+            .map_err(|e| MuxError::Failed(format!("created {session}, but {e}")))
     }
 
     fn launched(&mut self, r: &Resume, pane: &ItemId) {
@@ -664,15 +709,53 @@ fn keyed_by_name(session: &Item) -> bool {
         .is_some_and(|rest| rest.ends_with('/') || rest.ends_with(':'))
 }
 
-/// The session a multiplexer with no `open_pane` resumes `program`'s
-/// conversation `id` in: `<program>-<id>`, built from the whole id so two
-/// conversations never share one (Hermes ids of one day share their first
-/// characters). Characters a multiplexer would rewrite or misread become `_`, and
-/// then a stable hash of the full id is added, so ids that differ only there stay
-/// apart.
-pub fn resume_session_name(program: &str, id: &str) -> String {
-    let safe: String = id
-        .chars()
+/// The session of its own a saved conversation resumes in (`program`'s
+/// conversation `id`, which ran in `cwd`): `<dir>-<program>-<hash>`, where
+/// `<dir>` is the last part of `cwd` (the checkout, so a linked worktree's branch
+/// directory) and `<hash>` comes from the whole id. The name says where the work is
+/// and which agent; the hash keeps two conversations in one directory apart, and
+/// is the same on every resume, so resuming twice finds the session it made.
+///
+/// With no usable directory it is [`resume_session_name_by_id`]'s name.
+pub fn resume_session_name(program: &str, id: &str, cwd: Option<&str>) -> String {
+    let dir = cwd
+        .map(|c| c.trim_end_matches('/'))
+        .and_then(|c| c.rsplit('/').next())
+        .map(safe_name)
+        .filter(|d| d.chars().any(|c| c.is_ascii_alphanumeric()));
+    match dir {
+        Some(dir) => format!("{dir}-{program}-{:08x}", fnv(id) & 0xffff_ffff),
+        None => resume_session_name_by_id(program, id),
+    }
+}
+
+/// The name a resume session had before it was named for its directory:
+/// `<program>-<id>`, built from the whole id so two conversations never share one
+/// (Hermes ids of one day share their first characters). Characters a multiplexer
+/// would rewrite or misread become `_`, and then a stable hash of the full id is
+/// added, so ids that differ only there stay apart. Still looked up, so a session
+/// made under it is found again rather than started twice.
+pub fn resume_session_name_by_id(program: &str, id: &str) -> String {
+    let safe = safe_name(id);
+    if safe == id {
+        format!("{program}-{safe}")
+    } else {
+        format!("{program}-{safe}-{:08x}", fnv(id) & 0xffff_ffff)
+    }
+}
+
+/// Whether `path` is `dir` or below it, on a path-segment boundary.
+fn under(path: &str, dir: &str) -> bool {
+    let dir = dir.trim_end_matches('/');
+    path == dir
+        || path
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// `s` with the characters a multiplexer would rewrite or misread made `_`.
+fn safe_name(s: &str) -> String {
+    s.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
                 c
@@ -680,16 +763,14 @@ pub fn resume_session_name(program: &str, id: &str) -> String {
                 '_'
             }
         })
-        .collect();
-    if safe == id {
-        format!("{program}-{safe}")
-    } else {
-        // FNV-1a: stable across runs and builds, unlike the std hasher.
-        let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
-        format!("{program}-{safe}-{:08x}", hash & 0xffff_ffff)
-    }
+        .collect()
+}
+
+/// FNV-1a: stable across runs and builds, unlike the std hasher.
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// `argv` as one POSIX `sh` command line, for showing to a person (`tde
@@ -1893,7 +1974,9 @@ mod tests {
 
     #[test]
     fn a_saved_conversation_resumes_in_a_new_pane_in_its_directory() {
-        let mut all = items();
+        // The `api` session runs in the conversation's checkout: its pane opens
+        // there, wherever tde runs.
+        let mut all = in_checkout(items(), "session:host-a:tmux/api", "/path/to/my api");
         all.push(conversation(
             "conversation:host-a:claude/u-1",
             Some("/path/to/my api"),
@@ -1941,6 +2024,7 @@ mod tests {
         let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, inside());
         let launched = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = launched.clone();
+        // tde runs in `api` too: where the conversation with no directory opens.
         let mut b = MuxBridge::new(Box::new(tmux), &all, "/path/to/here")
             .with_home(Some("/path/to/home".to_owned()))
             .with_current(Some(ItemId::new("session:host-a:tmux/api")))
@@ -1978,8 +2062,111 @@ mod tests {
         assert_eq!(l[1].pane.as_str(), "pane:host-a:tmux/%8");
     }
 
+    /// `items` with `session` running in a checkout at `path`, as the snapshot's
+    /// linking puts it.
+    fn in_checkout(mut items: Vec<Item>, session: &str, path: &str) -> Vec<Item> {
+        let wt = ItemId::on_host(EntityKind::Worktree, &HostId::new("host-a"), path);
+        items.push(item(
+            wt.as_str(),
+            "checkout",
+            Detail::Worktree {
+                path: path.to_owned(),
+                branch: Some("main".to_owned()),
+                ahead: 0,
+                behind: 0,
+                changed: 0,
+            },
+        ));
+        for i in items.iter_mut().filter(|i| i.id.as_str() == session) {
+            i.parents.push(wt.clone());
+        }
+        items
+    }
+
+    #[test]
+    fn a_conversation_resumes_in_its_checkouts_session_not_the_current_one() {
+        // `api` runs in the checkout; tde runs in `web`. A directory below the
+        // checkout's top is still that checkout.
+        let mut all = in_checkout(items(), "session:host-a:tmux/api", "/path/to/src/api");
+        all.push(conversation(
+            "conversation:host-a:claude/u-2",
+            Some("/path/to/src/api/crates/core"),
+            &["claude", "--resume", "u-2"],
+            None,
+        ));
+        let open = key(&[
+            "new-window",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-c",
+            "/path/to/src/api/crates/core",
+            "-t",
+            "=api:",
+            "claude",
+            "--resume",
+            "u-2",
+        ]);
+        let r = FixtureRunner::new()
+            .with(&open, CommandOutput::ok("%9\n"))
+            .with(&key(&["switch-client", "-t", "%9"]), ok());
+        let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, inside());
+        let mut b = MuxBridge::new(Box::new(tmux), &all, "/path/to/here")
+            .with_current(Some(ItemId::new("session:host-a:tmux/web")));
+        assert_eq!(
+            b.switch(&t("conversation:host-a:claude/u-2", "saved", None))
+                .expect("into the checkout's session"),
+            Switched::Done
+        );
+    }
+
+    #[test]
+    fn a_conversation_whose_checkout_has_no_session_gets_one_of_its_own() {
+        // Nothing runs in /path/to/src/billing: no pane in the current session,
+        // which would put the agent under unrelated work, but a session named for
+        // the checkout and the agent.
+        let mut all = items();
+        all.push(conversation(
+            "conversation:host-a:claude/u-3",
+            Some("/path/to/src/billing"),
+            &["claude", "--resume", "u-3"],
+            None,
+        ));
+        let name = resume_session_name("claude", "u-3", Some("/path/to/src/billing"));
+        assert!(name.starts_with("billing-claude-"), "{name}");
+        let new = key(&[
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{session_name}",
+            "-s",
+            &name,
+            "-c",
+            "/path/to/src/billing",
+            "claude",
+            "--resume",
+            "u-3",
+        ]);
+        let r = FixtureRunner::new()
+            .with(&new, CommandOutput::ok(format!("{name}\n")))
+            .with(&key(&["switch-client", "-t", &format!("={name}")]), ok());
+        let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, inside());
+        let mut b = MuxBridge::new(Box::new(tmux), &all, "/path/to/here")
+            .with_current(Some(ItemId::new("session:host-a:tmux/web")));
+        assert_eq!(
+            b.switch(&t("conversation:host-a:claude/u-3", "saved", None))
+                .expect("a session of its own"),
+            Switched::Done
+        );
+    }
+
     #[test]
     fn a_mux_that_cannot_open_a_pane_starts_a_session_running_the_resume() {
+        // Named for the checkout and the agent, not the conversation's raw id.
+        let name = resume_session_name("opencode", "ses_1", Some("/path/to/web"));
+        assert!(name.starts_with("web-opencode-"), "{name}");
+        let switch = format!("={name}");
         let new = [
             "new-session",
             "-d",
@@ -1987,7 +2174,7 @@ mod tests {
             "-F",
             "#{session_name}",
             "-s",
-            "opencode-ses_1",
+            &name,
             "-c",
             "/path/to/web",
             "opencode",
@@ -1995,8 +2182,8 @@ mod tests {
             "ses_1",
         ];
         let r = FixtureRunner::new()
-            .with(&key(&new), CommandOutput::ok("opencode-ses_1\n"))
-            .with(&key(&["switch-client", "-t", "=opencode-ses_1"]), ok());
+            .with(&key(&new), CommandOutput::ok(format!("{name}\n")))
+            .with(&key(&["switch-client", "-t", &switch]), ok());
         let mux = NoPanes(Tmux::new(
             r,
             HostId::new("host-a"),
@@ -2025,8 +2212,8 @@ mod tests {
         );
         // Also across portal runs: a later bridge finds the session by name.
         all.push(item(
-            "session:host-a:tmux/opencode-ses_1",
-            "opencode-ses_1",
+            &format!("session:host-a:tmux/{name}"),
+            &name,
             Detail::Session {
                 mux: "tmux".to_owned(),
                 attached: false,
@@ -2034,7 +2221,7 @@ mod tests {
                 server_started: None,
             },
         ));
-        let r = FixtureRunner::new().with(&key(&["switch-client", "-t", "=opencode-ses_1"]), ok());
+        let r = FixtureRunner::new().with(&key(&["switch-client", "-t", &switch]), ok());
         let mux = NoPanes(Tmux::new(
             r,
             HostId::new("host-a"),
@@ -2062,7 +2249,7 @@ mod tests {
         );
     }
 
-    /// tmux without `open_pane`, as Rex and zellij are for now.
+    /// tmux without `open_pane`, as zellij is for now.
     struct NoPanes<R: crate::Runner>(Tmux<R>);
     impl<R: crate::Runner> crate::Adapter for NoPanes<R> {
         fn name(&self) -> &str {
@@ -2116,27 +2303,85 @@ mod tests {
     }
 
     #[test]
-    fn resume_session_names_come_from_the_whole_id() {
-        let a = resume_session_name("opencode", "ses_2b8f0c1a9ffeQx1");
-        let b = resume_session_name("opencode", "ses_2b8f0c1a9ffeQx2");
+    fn resume_session_names_say_where_and_which_agent() {
+        let web = Some("/path/to/web");
+        let a = resume_session_name("opencode", "ses_2b8f0c1a9ffeQx1", web);
+        let b = resume_session_name("opencode", "ses_2b8f0c1a9ffeQx2", web);
+        assert!(a.starts_with("web-opencode-"), "{a}");
+        assert_ne!(a, b, "two conversations in one directory");
+        assert_eq!(
+            a,
+            resume_session_name("opencode", "ses_2b8f0c1a9ffeQx1", Some("/path/to/web/")),
+            "stable, and a trailing slash says the same"
+        );
+        // A linked worktree's directory is usually its branch.
+        assert!(
+            resume_session_name("claude", "x", Some("/path/to/worktrees/api/fix.rate"))
+                .starts_with("fix_rate-claude-")
+        );
+        // No directory, or none with a name in it: the name by id.
+        for cwd in [None, Some("/"), Some("/path/to/...")] {
+            assert_eq!(
+                resume_session_name("pi", "s1", cwd),
+                resume_session_name_by_id("pi", "s1"),
+                "{cwd:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resume_session_names_by_id_come_from_the_whole_id() {
+        let a = resume_session_name_by_id("opencode", "ses_2b8f0c1a9ffeQx1");
+        let b = resume_session_name_by_id("opencode", "ses_2b8f0c1a9ffeQx2");
         assert_eq!(a, "opencode-ses_2b8f0c1a9ffeQx1");
         assert_ne!(a, b);
         assert_ne!(
-            resume_session_name("hermes", "20260101_000000_0a0b0c0d"),
-            resume_session_name("hermes", "20260101_000001_0e0f0a0b"),
+            resume_session_name_by_id("hermes", "20260101_000000_0a0b0c0d"),
+            resume_session_name_by_id("hermes", "20260101_000001_0e0f0a0b"),
             "one day's Hermes sessions"
         );
-        assert_eq!(
-            resume_session_name("pi", "a.b"),
-            resume_session_name("pi", "a.b"),
-            "stable"
-        );
         assert_ne!(
-            resume_session_name("pi", "a.b"),
-            resume_session_name("pi", "a_b"),
+            resume_session_name_by_id("pi", "a.b"),
+            resume_session_name_by_id("pi", "a_b"),
             "a rewritten character does not merge two ids"
         );
-        assert!(resume_session_name("pi", "a.b").starts_with("pi-a_b-"));
+        assert!(resume_session_name_by_id("pi", "a.b").starts_with("pi-a_b-"));
+    }
+
+    #[test]
+    fn a_session_made_under_the_old_name_is_found_again() {
+        let old = resume_session_name_by_id("opencode", "ses_1");
+        let r = FixtureRunner::new().with(&key(&["switch-client", "-t", &format!("={old}")]), ok());
+        let mux = NoPanes(Tmux::new(
+            r,
+            HostId::new("host-a"),
+            Profile::Personal,
+            inside(),
+        ));
+        let mut all = items();
+        all.push(conversation(
+            "conversation:host-a:opencode/ses_1",
+            Some("/path/to/web"),
+            &["opencode", "--session", "ses_1"],
+            None,
+        ));
+        all.push(item(
+            &format!("session:host-a:tmux/{old}"),
+            &old,
+            Detail::Session {
+                mux: "tmux".to_owned(),
+                attached: false,
+                key: None,
+                server_started: None,
+            },
+        ));
+        let mut b = MuxBridge::new(Box::new(mux), &all, "/path/to/here");
+        // The fixture has no `new-session`: creating one would fail the test.
+        assert_eq!(
+            b.switch(&t("conversation:host-a:opencode/ses_1", "saved", None))
+                .expect("the old session, nothing created"),
+            Switched::Done
+        );
     }
 
     #[test]
@@ -2157,9 +2402,10 @@ mod tests {
                 id,
             ])
         };
+        let web = Some("/path/to/web");
         let (n1, n2) = (
-            "opencode-ses_2b8f0c1a9ffeQx1",
-            "opencode-ses_2b8f0c1a9ffeQx2",
+            &resume_session_name("opencode", "ses_2b8f0c1a9ffeQx1", web),
+            &resume_session_name("opencode", "ses_2b8f0c1a9ffeQx2", web),
         );
         let r = FixtureRunner::new()
             .with(

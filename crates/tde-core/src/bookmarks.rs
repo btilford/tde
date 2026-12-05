@@ -974,10 +974,7 @@ mod tests {
                 server_started: None,
             }
         } else {
-            Detail::Host {
-                local: true,
-                profiles: crate::Profile::all(),
-            }
+            Detail::host(true)
         };
         Item::new(
             ItemId::new(id),

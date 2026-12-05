@@ -276,8 +276,8 @@ pub trait Mux: Adapter {
     /// read by a shell), in
     /// `session` when given and else wherever the multiplexer puts a new window,
     /// and return the pane's id. Used to resume a saved conversation (decision 13).
-    /// Rex and zellij do not do this yet; [`MuxBridge`] then starts a session that
-    /// runs the command instead.
+    /// zellij does not do this yet; [`MuxBridge`] then starts a session that runs
+    /// the command instead.
     fn open_pane(
         &self,
         session: Option<&ItemId>,

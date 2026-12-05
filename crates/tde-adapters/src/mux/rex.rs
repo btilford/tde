@@ -8,6 +8,8 @@
 //!   session.
 //! - `rex -S <host> do session.select` switches; `rex new`, `rex session rename` and
 //!   `rex kill` create, rename and kill.
+//! - `rex run -s <session> --cwd <dir> --json -- <argv>` opens a block in a new
+//!   window, which is how a saved conversation resumes in its checkout's session.
 //!
 //! Rex ids (`session:<uuid>`, `window:<uuid>`, `block:<uuid>`) are stable across
 //! renames, so items are keyed by them: `session:<host>:rex/<session>`,
@@ -479,6 +481,49 @@ impl<R: Runner + Sync> Mux for Rex<R> {
         let id = json_str(&v, &["session_id"])
             .ok_or_else(|| self.ids.parse_error("rex new printed no session_id"))?;
         Ok(self.ids.id(EntityKind::Session, &id))
+    }
+
+    /// `rex run`: a new window in `session` (else the focused one) with one block
+    /// in `cwd` running `argv`, not focused, since the caller switches to it.
+    fn open_pane(
+        &self,
+        session: Option<&ItemId>,
+        cwd: &str,
+        argv: &[String],
+    ) -> Result<ItemId, AdapterError> {
+        if argv.is_empty() {
+            return Err(self.ids.parse_error("nothing to run in the new block"));
+        }
+        let session = session.map(|s| self.ids.session(s)).transpose()?;
+        let mut args = vec!["run", "--cwd", cwd, "--focus=false", "--json"];
+        if let Some(s) = session {
+            args.extend(["-s", s]);
+        }
+        // The program and its arguments as they are, as `create` passes them.
+        args.push("--");
+        args.extend(argv.iter().map(String::as_str));
+        let v = self.json(&args)?;
+        let block = v
+            .get("block_ids")
+            .and_then(Value::as_array)
+            .and_then(|b| b.first())
+            .and_then(Value::as_str)
+            .filter(|b| b.starts_with("block:"))
+            .ok_or_else(|| self.ids.parse_error("rex run printed no block_ids"))?
+            .to_owned();
+        let session = match session {
+            Some(s) => s.to_owned(),
+            None => {
+                let v = self.json(&["block", "inspect", &block, "--json"])?;
+                json_str(&v, &["session_id"])
+                    .filter(|s| s.starts_with("session:"))
+                    .ok_or_else(|| {
+                        self.ids
+                            .parse_error("rex block inspect printed no session_id")
+                    })?
+            }
+        };
+        Ok(self.ids.id(EntityKind::Pane, &format!("{session}/{block}")))
     }
 
     fn rename(&self, session: &ItemId, name: &str) -> Result<ItemId, AdapterError> {
@@ -1240,6 +1285,49 @@ mod tests {
             "ids survive a rename"
         );
         x.kill(&id).expect("kill");
+    }
+
+    #[test]
+    fn open_pane_runs_a_block_in_the_session_or_the_focused_one() {
+        let out =
+            r#"{"window_id": "window:01a2-0041", "block_ids": ["block:01a2-0411"], "revision": 2}"#;
+        let r = FixtureRunner::new()
+            .with(
+                "rex run --cwd /path/to/web --focus=false --json -s session:01a2-0003 -- claude --resume u-1",
+                CommandOutput::ok(out),
+            )
+            .with(
+                "rex run --cwd /path/to/web --focus=false --json -- claude --resume u-1",
+                CommandOutput::ok(out),
+            )
+            .with(
+                "rex block inspect block:01a2-0411 --json",
+                CommandOutput::ok(r#"{"block_id": "block:01a2-0411", "session_id": "session:01a2-0009"}"#),
+            );
+        let x = rex(r, Env::default());
+        let argv = ["claude", "--resume", "u-1"].map(str::to_owned);
+        let session = ItemId::new("session:host-a:rex/session:01a2-0003");
+        assert_eq!(
+            x.open_pane(Some(&session), "/path/to/web", &argv)
+                .expect("in the session")
+                .as_str(),
+            "pane:host-a:rex/session:01a2-0003/block:01a2-0411"
+        );
+        // No session: Rex puts it in the focused one, and says which.
+        assert_eq!(
+            x.open_pane(None, "/path/to/web", &argv)
+                .expect("in the focused session")
+                .as_str(),
+            "pane:host-a:rex/session:01a2-0009/block:01a2-0411"
+        );
+        let err = x
+            .open_pane(
+                Some(&ItemId::new(format!("session:host-a:tmux/{S1}"))),
+                "/x",
+                &argv,
+            )
+            .expect_err("foreign");
+        assert!(matches!(err, AdapterError::Foreign { .. }), "{err}");
     }
 
     #[test]

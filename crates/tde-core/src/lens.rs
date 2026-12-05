@@ -291,13 +291,17 @@ fn key_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 pub struct GroupDef {
     /// The header's name.
     pub name: String,
-    /// Directories. Matches a checkout or pane working directory at or below one.
+    /// Directories. Matches a checkout or pane working directory at or below one. A
+    /// checkout that matches takes in every other checkout of its repo on that host,
+    /// so linked worktrees elsewhere sit with the repo.
     #[serde(default)]
     pub path: Vec<String>,
     /// Repos, as a git remote in any spelling, a project name or a project id.
     #[serde(default)]
     pub repo: Vec<String>,
-    /// Tags, which come from [`Inputs::tags`] (`g` in a surface adds one).
+    /// Tags, which come from [`Inputs::tags`]. The nav and the dashboard give an
+    /// agent and its session the tags History set (`t`) on the conversation that
+    /// agent runs, so a resumed conversation lands in its group again.
     #[serde(default)]
     pub tag: Vec<String>,
     /// Sort this group before all unpinned ones.
@@ -1067,7 +1071,19 @@ impl<'a> Index<'a> {
         // Where it is: its containers' paths, and the working directories under it.
         // A project spans hosts and so reaches every host's roots; a path names a
         // directory on one machine, so for anything else only that host counts.
+        //
+        // Every checkout of its project counts too. A linked worktree is a sibling of
+        // the main checkout under the project, never below it, and usually lives in a
+        // directory of its own; without this, a group naming where a repo is cloned
+        // misses every worktree of it. The host rule still applies, so a checkout on
+        // another machine decides nothing for this one.
+        let checkouts: Vec<&Item> = chain
+            .iter()
+            .filter(|i| i.kind() == EntityKind::Project)
+            .flat_map(|p| self.graph.clones(&p.id))
+            .collect();
         let mut places = chain;
+        places.extend(checkouts);
         places.extend(self.descendants(leaf));
         let spans_hosts = leaf.kind() == EntityKind::Project;
         places

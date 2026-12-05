@@ -61,9 +61,43 @@ impl<R: Runner> Adapter for LocalHost<R> {
             host.to_string(),
             host,
             self.profile,
-            Detail::host(true),
+            Detail::Host {
+                local: true,
+                profiles: Profile::all(),
+                os: Some(std::env::consts::OS.to_owned()),
+                distro: self.distro(),
+            },
         )])
     }
+}
+
+impl<R: Runner> LocalHost<R> {
+    /// The Linux distribution's `ID` from `/etc/os-release` (else
+    /// `/usr/lib/os-release`), lowercased. `None` elsewhere, or when it says none.
+    fn distro(&self) -> Option<String> {
+        if std::env::consts::OS != "linux" {
+            return None;
+        }
+        ["/etc/os-release", "/usr/lib/os-release"]
+            .iter()
+            .find_map(|p| self.runner.read(p).ok())
+            .and_then(|text| os_release_id(&text))
+    }
+}
+
+/// The `ID=` of an os-release file, unquoted and lowercased: name characters only.
+fn os_release_id(text: &str) -> Option<String> {
+    let id = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("ID="))?
+        .trim()
+        .trim_matches(['"', '\''])
+        .to_ascii_lowercase();
+    let ok = !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    ok.then_some(id)
 }
 
 #[cfg(test)]
@@ -82,7 +116,17 @@ mod tests {
         assert_eq!(h.id.as_str(), "host:host-a");
         assert_eq!(h.host.as_str(), "host-a");
         assert_eq!(h.profile, Profile::Personal);
-        assert_eq!(h.detail, Detail::host(true));
+        // Its OS as this build runs on; no distribution, since the fixture has no
+        // os-release file.
+        assert_eq!(
+            h.detail,
+            Detail::Host {
+                local: true,
+                profiles: Profile::all(),
+                os: Some(std::env::consts::OS.to_owned()),
+                distro: None,
+            }
+        );
     }
 
     #[test]
@@ -117,5 +161,19 @@ mod tests {
         let a = LocalHost::new(FixtureRunner::new(), Profile::Personal);
         let err = a.subscribe().expect_err("unsupported");
         assert!(matches!(err, AdapterError::Unsupported { .. }), "{err}");
+    }
+
+    #[test]
+    fn os_release_ids_are_read_unquoted_and_checked() {
+        assert_eq!(
+            os_release_id("NAME=\"CachyOS Linux\"\nID=cachyos\nID_LIKE=arch\n").as_deref(),
+            Some("cachyos")
+        );
+        assert_eq!(os_release_id("ID=\"ubuntu\"").as_deref(), Some("ubuntu"));
+        assert_eq!(os_release_id("ID='Fedora'").as_deref(), Some("fedora"));
+        // ID_LIKE is not ID, and a value that is not a name is no answer.
+        assert_eq!(os_release_id("ID_LIKE=arch\n"), None);
+        assert_eq!(os_release_id("ID=\"a b\""), None);
+        assert_eq!(os_release_id(""), None);
     }
 }

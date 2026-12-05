@@ -1616,6 +1616,8 @@ fn sessions_with_no_project_still_show_under_their_host() {
         Detail::Host {
             local: true,
             profiles: [Profile::Personal].into(),
+            os: None,
+            distro: None,
         },
     );
     let session = Item::new(
@@ -3291,4 +3293,239 @@ fn the_status_line_sits_above_the_footer_without_its_own_count() {
     let mut short = nav();
     short.set_bar(n.bar().cloned());
     assert!(!screen(&mut short, 42, 5).contains("Routing"));
+}
+
+/// A conversation History tagged carries its tags to the agent running it and to
+/// that agent's session, so a `tag:` group holds the session wherever the
+/// conversation was resumed.
+#[test]
+fn history_tags_reach_the_running_agent_and_its_session() {
+    use tde_core::history_state::Change;
+    use tde_core::lens::GroupDef;
+
+    let mut d = data();
+    (d.runs, d.talks) = crate::talk::sample(FAKE_NOW);
+    let docs = "conversation:host-a:opencode/ses_3c9d0e1fdocsQx2";
+    d.marks
+        .apply(
+            None,
+            &[Change::AddTag {
+                id: docs,
+                tag: "docs",
+            }],
+        )
+        .expect("in memory");
+
+    let inputs = inputs(&d.graph, &d);
+    for tagged in [DOCS_AGENT, DOCS] {
+        assert_eq!(
+            inputs
+                .tags
+                .get(&id(tagged))
+                .map(|t| t.iter().collect::<Vec<_>>()),
+            Some(vec![&"docs".to_owned()]),
+            "{tagged}"
+        );
+    }
+    assert_eq!(
+        inputs.tags.len(),
+        2,
+        "nothing else is tagged: {:?}",
+        inputs.tags
+    );
+
+    let group = GroupDef {
+        name: "Docs".to_owned(),
+        path: Vec::new(),
+        repo: Vec::new(),
+        tag: vec!["docs".to_owned()],
+        pin: false,
+        order: None,
+    };
+    let lenses = Lenses::resolve(&[], &[group]).expect("valid");
+    let view = lenses
+        .apply("group-session", &d.graph, &inputs)
+        .expect("lens");
+    let docs_group = view
+        .sections
+        .iter()
+        .find(|s| s.label == "Docs")
+        .expect("the tag group has members");
+    let rows: Vec<&str> = docs_group.rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(rows, [DOCS]);
+}
+
+/// No marks, no tags: an untagged History costs nothing and changes nothing.
+#[test]
+fn no_history_marks_means_no_tags() {
+    let mut d = data();
+    (d.runs, d.talks) = crate::talk::sample(FAKE_NOW);
+    assert!(inputs(&d.graph, &d).tags.is_empty());
+}
+
+#[test]
+fn a_plain_pane_says_its_shell_and_what_it_runs_or_last_ran() {
+    let pane = |command: Option<&str>| PaneInfo {
+        id: id("pane:host-a:%4"),
+        window: None,
+        command: command.map(str::to_owned),
+        state: None,
+        agent: None,
+        gone: false,
+    };
+    let fish = |program: Option<&str>| PaneShell {
+        shell: "fish".to_owned(),
+        program: program.map(str::to_owned),
+    };
+    // Idle in its shell: what it last ran.
+    assert_eq!(
+        pane_words(&pane(Some("fish")), Some(&fish(Some("mise")))),
+        "fish mise"
+    );
+    // macOS Rex names the login in front of the shell: the same.
+    assert_eq!(
+        pane_words(&pane(Some("login")), Some(&fish(Some("mise")))),
+        "fish mise"
+    );
+    // Running something: that, whatever ran before.
+    assert_eq!(
+        pane_words(&pane(Some("nvim")), Some(&fish(Some("mise")))),
+        "fish nvim"
+    );
+    // Nothing run yet, or no program the shell could name: the shell alone.
+    assert_eq!(pane_words(&pane(Some("fish")), Some(&fish(None))), "fish");
+    // No hooks: its foreground program, as before.
+    assert_eq!(pane_words(&pane(Some("zsh")), None), "zsh");
+    assert_eq!(pane_words(&pane(None), None), "pane");
+
+    // The glyph is the shell's in the Nerd set, a pane's in the plain ones.
+    assert_eq!(
+        pane_glyph(IconSet::Nerd, &pane(Some("nvim")), Some(&fish(None))),
+        "\u{f023a}"
+    );
+    assert_eq!(
+        pane_glyph(IconSet::Nerd, &pane(Some("zsh")), None),
+        "\u{e6b9}"
+    );
+    assert_eq!(
+        pane_glyph(IconSet::Nerd, &pane(Some("nvim")), None),
+        IconSet::Nerd.kind(EntityKind::Pane)
+    );
+    assert_eq!(
+        pane_glyph(IconSet::Unicode, &pane(Some("zsh")), Some(&fish(None))),
+        IconSet::Unicode.kind(EntityKind::Pane)
+    );
+}
+
+#[test]
+fn the_nav_draws_a_hooked_shells_last_command_on_its_pane_row() {
+    let mut n = nav();
+    let before = screen(&mut n, 38, 60);
+    assert!(!before.contains("zsh mise"), "{before}");
+    // old-flags' pane is drawn open in the sample (infra's session is folded).
+    let mut d = data();
+    d.shells.insert(
+        id("pane:host-a:%41"),
+        PaneShell {
+            shell: "zsh".to_owned(),
+            program: Some("mise".to_owned()),
+        },
+    );
+    n.set_data(d);
+    let after = screen(&mut n, 38, 60);
+    assert!(after.contains("zsh mise"), "{after}");
+}
+
+#[test]
+fn a_shell_hooks_own_status_reads_as_its_shell_and_program() {
+    // old-flags' pane %41 runs a status of the shell hooks (a command running),
+    // which the snapshot lists as an agent named `shell`.
+    let mut items = Fake::nav().snapshot().expect("snapshot");
+    let agent = id("agent:host-a:tmux:%41");
+    for i in &mut items {
+        if i.id.as_str() == "pane:host-a:%41" {
+            i.links.push(tde_core::Link {
+                kind: tde_core::LinkKind::Runs,
+                to: agent.clone(),
+            });
+        }
+    }
+    items.push(
+        tde_core::Item::new(
+            agent,
+            "shell",
+            tde_core::HostId::new("host-a"),
+            tde_core::Profile::Personal,
+            tde_core::Detail::Agent {
+                program: "shell".to_owned(),
+                message: None,
+            },
+        )
+        .with_state(State::Working),
+    );
+    let graph = Graph::build(items)
+        .expect("valid model")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    let mut d = NavData { graph, ..data() };
+    d.shells.insert(
+        id("pane:host-a:%41"),
+        PaneShell {
+            shell: "zsh".to_owned(),
+            program: Some("mise".to_owned()),
+        },
+    );
+    let mut n = nav();
+    n.set_data(d);
+    // Wide enough that the row is not cut beside `worktree gone`.
+    let text = screen(&mut n, 50, 60);
+    assert!(text.contains("zsh mise"), "{text}");
+    assert!(!text.contains(" shell "), "{text}");
+}
+
+/// The sample's hosts with `host-a` on CachyOS and `host-b` on macOS.
+fn data_with_os() -> NavData {
+    let mut items = Fake::nav().snapshot().expect("snapshot");
+    for i in &mut items {
+        if let tde_core::Detail::Host { os, distro, .. } = &mut i.detail {
+            match i.host.as_str() {
+                "host-a" => {
+                    *os = Some("linux".to_owned());
+                    *distro = Some("cachyos".to_owned());
+                }
+                "host-b" => *os = Some("macos".to_owned()),
+                _ => {}
+            }
+        }
+    }
+    let graph = Graph::build(items)
+        .expect("valid model")
+        .view(ProfileFilter::only(tde_core::Profile::Personal));
+    NavData { graph, ..data() }
+}
+
+#[test]
+fn a_host_header_leads_with_its_os_glyph_in_the_nerd_set_only() {
+    let mut n = nav();
+    n.set_data(data_with_os());
+    let nerd = Look::new(Theme::default(), IconSet::Nerd);
+    let area = Rect::new(0, 0, 38, 60);
+    let mut buf = Buffer::empty(area);
+    render_nav(&mut n, &nerd, area, &mut buf);
+    let text: String = (0..60)
+        .map(|y| (0..38).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n")
+        .collect();
+    assert!(text.contains("\u{f385} HOST-A"), "{text}");
+    assert!(text.contains("\u{f179} HOST-B"), "{text}");
+    // The plain sets draw the header as before.
+    let plain = screen(&mut n, 38, 60);
+    assert!(plain.contains("▾ HOST-A"), "{plain}");
+
+    assert_eq!(IconSet::Nerd.os("linux", Some("ubuntu")), Some("\u{f31b}"));
+    assert_eq!(
+        IconSet::Nerd.os("linux", Some("gentoo")),
+        Some("\u{f17c}"),
+        "Tux"
+    );
+    assert_eq!(IconSet::Nerd.os("plan9", None), None);
+    assert_eq!(IconSet::Unicode.os("macos", None), None);
 }

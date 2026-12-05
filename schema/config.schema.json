@@ -376,7 +376,7 @@
         },
         "path": {
           "default": [],
-          "description": "Directories. Matches a checkout or pane working directory at or below one.",
+          "description": "Directories. Matches a checkout or pane working directory at or below one. A\ncheckout that matches takes in every other checkout of its repo on that host,\nso linked worktrees elsewhere sit with the repo.",
           "items": {
             "type": "string"
           },
@@ -397,7 +397,7 @@
         },
         "tag": {
           "default": [],
-          "description": "Tags, which come from [`Inputs::tags`] (`g` in a surface adds one).",
+          "description": "Tags, which come from [`Inputs::tags`]. The nav and the dashboard give an\nagent and its session the tags History set (`t`) on the conversation that\nagent runs, so a resumed conversation lands in its group again.",
           "items": {
             "type": "string"
           },

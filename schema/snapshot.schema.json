@@ -10,6 +10,13 @@
         {
           "description": "A machine tde reaches.",
           "properties": {
+            "distro": {
+              "description": "On Linux, the distribution's `ID` from `/etc/os-release` (`arch`,\n`cachyos`, `ubuntu`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "kind": {
               "const": "host",
               "type": "string"
@@ -17,6 +24,13 @@
             "local": {
               "description": "True for the machine tde runs on.",
               "type": "boolean"
+            },
+            "os": {
+              "description": "Its operating system, as Rust names it: `macos`, `linux`, `windows`,\n`freebsd`. `None` when the host has not said.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "profiles": {
               "default": [

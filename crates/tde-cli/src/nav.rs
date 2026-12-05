@@ -22,6 +22,7 @@ use clap::Args;
 use tde_adapters::fake::{FAKE_MOVED_ON_AGENT, FAKE_MOVED_ON_MESSAGE, FAKE_NOW, FAKE_SLOW_AGENT};
 use tde_adapters::mux::{self, Env, MuxBridge};
 use tde_adapters::{Adapter, Fake, LocalHost, Runner, SystemRunner};
+use tde_core::history_state::HistoryMarks;
 use tde_core::{
     Config, Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, MuxActions, MuxKind,
     Profile, ProfileFilter,
@@ -375,6 +376,7 @@ pub(crate) fn live_data(
     let mut talks = Vec::new();
     let mut sessions = std::collections::BTreeSet::new();
     let mut talked = std::collections::BTreeSet::new();
+    let mut shells = BTreeMap::new();
     if let Some(host) = host {
         match statuses() {
             Ok(s) => {
@@ -403,6 +405,7 @@ pub(crate) fn live_data(
                     });
                     problems.extend(warnings);
                 }
+                shells = shells_of(&items, host, &s);
                 add_agents(&mut items, host, &s, now, t);
                 // The status machine's verdict, stalled and done-unseen, for
                 // every row; the lens engine takes it as it is.
@@ -413,6 +416,11 @@ pub(crate) fn live_data(
         }
     }
     let graph = Graph::build(items).map_err(|e| e.to_string())?.view(filter);
+    let marks = if runs.is_empty() {
+        HistoryMarks::default()
+    } else {
+        history_marks(&mut problems)
+    };
     Ok(NavData {
         graph,
         viewed,
@@ -422,7 +430,49 @@ pub(crate) fn live_data(
         talks,
         sessions,
         talked,
+        marks,
+        shells,
     })
+}
+
+/// History's marks, for the tags of the conversations running now. A state file
+/// that does not read is a problem on the status line, and no tags.
+fn history_marks(problems: &mut Vec<String>) -> HistoryMarks {
+    let read = tde_store::state_dir()
+        .map_err(|e| e.to_string())
+        .and_then(|dir| {
+            HistoryMarks::load(&dir.join(tde_core::history_state::FILE)).map_err(|e| e.to_string())
+        });
+    read.unwrap_or_else(|e| {
+        problems.push(format!("{e}: History tags not loaded"));
+        HistoryMarks::default()
+    })
+}
+
+/// Each pane's shell, as its hooks last reported it: keyed by the pane item, found
+/// the way [`add_agents`] finds an agent's pane.
+pub(crate) fn shells_of(
+    items: &[Item],
+    host: &HostId,
+    statuses: &Statuses,
+) -> BTreeMap<ItemId, tde_tui::nav::PaneShell> {
+    let mut out = BTreeMap::new();
+    for (_, s) in statuses.iter() {
+        let (Some(shell), Some(key)) = (s.shell.as_ref(), s.pane.key()) else {
+            continue;
+        };
+        let pane = ItemId::on_host(EntityKind::Pane, host, &key.replacen(':', "/", 1));
+        if let Some(p) = items.iter().find(|i| i.id.is_pane(&pane)) {
+            out.insert(
+                p.id.clone(),
+                tde_tui::nav::PaneShell {
+                    shell: shell.clone(),
+                    program: s.program.clone(),
+                },
+            );
+        }
+    }
+    out
 }
 
 /// The running agents of `statuses` whose pane the multiplexer reported, with what
