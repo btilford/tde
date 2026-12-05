@@ -15,13 +15,13 @@
 #                images shown on the top-level index page.
 #   --title      short human label for the batch. Default: subject of HEAD.
 #   --note       optional extra line stored with the batch.
-#   --all        archive every PNG in docs/screenshots/, not only the changed ones.
-#   file...      explicit PNGs. Default: the PNGs in docs/screenshots/ that differ from
-#                the merge base with master (committed on this branch or not yet).
+#   --all        archive every PNG in target/media/shots/ (the last `media:shots` run).
+#   file...      explicit PNGs, e.g. the shots a change touched. One of the two is
+#                required: validation captures are not committed, so git cannot say
+#                which ones changed.
 #
-# Ported from the vol repo's script of the same name. tde commits its current
-# screenshots at stable names (docs/screenshots/<shot>-<cols>.png), so the surface is
-# the file name and "what changed" comes from git, not from capture timestamps.
+# Ported from the vol repo's script of the same name. Captures have stable names
+# (<shot>-<cols>.png), so the surface is the file name.
 #
 # Layout, under the archive root:
 #   history/<YYYY-MM>/<YYYYMMDD-HHMMSS>-<surface>-<ref>.png
@@ -36,7 +36,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
 
-SRC="$ROOT/docs/screenshots"
+SRC="$ROOT/target/media/shots"
 ALL="0"
 HEADER=$'timestamp\tsurface\tref\tfile\tepic\tmilestone\ttitle\tnote'
 
@@ -125,24 +125,13 @@ EPIC="$(sanitize "$EPIC")"
 TITLE="$(sanitize "$TITLE")"
 NOTE="$(sanitize "$NOTE")"
 
-# Default set: the shots this branch changed, so an unchanged surface is not archived
-# again on every run.
 if [ ${#files[@]} -eq 0 ]; then
+  [ "$ALL" = "1" ] || die "name the shots to archive, or pass --all (see --help)"
   [ -d "$SRC" ] || die "no $SRC — run 'mise run media:shots' first"
-  if [ "$ALL" = "1" ]; then
-    while IFS= read -r path; do files+=("$path"); done < <(find "$SRC" -maxdepth 1 -name '*.png' | sort)
-  else
-    base="$(git merge-base HEAD origin/master 2> /dev/null || git merge-base HEAD master)"
-    while IFS= read -r rel; do
-      [ -f "$ROOT/$rel" ] && files+=("$ROOT/$rel")
-    done < <({
-      git diff --name-only "$base" -- docs/screenshots
-      git ls-files --others --exclude-standard -- docs/screenshots
-    } | grep '\.png$' | sort -u)
-  fi
+  while IFS= read -r path; do files+=("$path"); done < <(find "$SRC" -maxdepth 1 -name '*.png' | sort)
 fi
 
-[ ${#files[@]} -eq 0 ] && die "no changed screenshots in $SRC (run 'mise run media:shots', or pass --all)"
+[ ${#files[@]} -eq 0 ] && die "no screenshots in $SRC (run 'mise run media:shots')"
 
 TS="$(date +%Y%m%d-%H%M%S)"
 MONTH="${TS:0:4}-${TS:4:2}"

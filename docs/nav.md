@@ -20,10 +20,6 @@ row has the bar (`▌`) in the first column and is drawn bold.
   agent under the cursor adds what to act on: `quiet · ⏎ jump · p peek` (without
   `p peek` while the float is open).
 
-| Off the cursor | On the cursor |
-|---|---|
-| ![Stalled, off](screenshots/nav-stalled-off-cursor-42.png) | ![Stalled, on](screenshots/nav-stalled-on-cursor-42.png) |
-
 - **An agent's title** follows its program, dimmed: `claude · Routing ADR`. It is
   the title the program gave its tmux pane (Claude Code sets the conversation's
   title there). Where it does not fit whole it is cut after a word (`Routing…`),
@@ -49,8 +45,6 @@ row has the bar (`▌`) in the first column and is drawn bold.
   on its head too, `gone` where `worktree gone` would cut its name, and so does its
   condensed row, without the program. Close them; the directory is not where the
   session is, and nothing places the session under a project.
-
-![A session in a removed worktree](screenshots/nav-worktree-gone-42.png)
 
 - **A killed agent has no row.** An agent's state comes from its hooks, and one
   that was killed or crashed sends no `SessionEnd`, so tde also checks its tmux
@@ -88,16 +82,12 @@ a layout's sidebar), which close with it: that one always asks
 (`close session web + tde's panes?`). Only this machine's rows close; another
 host's, or one that is down, say so before asking.
 
-![Asking before a close](screenshots/nav-close-42.png)
-
 `:prune` closes every leftover of a removed worktree on this machine: a session
 whose every pane is gone goes whole, and in any other session its gone panes. The
 question names the first two and counts the rest (`close session old-flags,
 claude in api +2?`). It covers every leftover, not only the rows the `/` filter
 or a fold shows. `:prune!` does not ask, unless one of them holds tde's own
 panes: then the one question covers all of them.
-
-![Asking before a prune](screenshots/nav-prune-42.png)
 
 In the portal, `x` kills the session after asking; `X` kills one at once, and asks
 for several, so a slip on a selection never kills them all.
@@ -136,12 +126,6 @@ It has two parts:
    numbered lines.
 2. **The live mirror**: the pane's screen, with its colors, read again every second
    while the float is open. A session's row mirrors its active pane.
-
-| Following the cursor | A blocked agent, with its card |
-|---|---|
-| ![Following](screenshots/nav-float-following-120.png) | ![Blocked](screenshots/nav-float-blocked-120.png) |
-
-![An answer that ends in a question](screenshots/nav-float-question-120.png)
 
 **Following.** The float is told a row once the cursor has rested on it for 150 ms,
 the last row winning, so holding `j` reads no screen on the way. A pane never has
@@ -232,8 +216,6 @@ selected row. Folded, a header says what it hides in what it counts open: agents
 sessions with no agent (`· 3 agents, 1 session`), or a host's sessions
 (`· 6 sessions`). Each lens keeps its own folds. `]a` unfolds a folded group to reach
 an agent that needs you, and while a filter is typed every group is open.
-
-![A folded root group](screenshots/nav-group-folded-42.png)
 
 In the `nerd` icon set a **host header** leads with its operating system's glyph:
 Apple, Windows, FreeBSD, or on Linux the distribution's (Arch, CachyOS, Manjaro,

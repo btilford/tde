@@ -12,7 +12,7 @@
 #   mise run lint:secrets   betterleaks over TRACKED content, same as CI
 #   mise run lint:private   private-content gate over the whole tree, same as CI
 #   mise run lint:history   betterleaks over full history of every pushable ref
-#   mise run media          screenshots + README demo (docs/media.md)
+#   mise run media          docs screenshots + README demo (docs/media.md)
 
 [tools]
 betterleaks = "1.8.1" # same version as the CI image digest in .gitlab-ci.yml
@@ -61,12 +61,16 @@ description = "betterleaks over the FULL git history of every PUSHABLE ref"
 run = "betterleaks git . -c .betterleaks.toml --no-banner --redact --log-opts='--all --not --glob=refs/spice/*'"
 
 [tasks.media]
-description = "Re-capture every screenshot and the README demo"
+description = "Re-capture the committed docs screenshots and the README demo"
 run = "scripts/media.py all"
 
 [tasks."media:shots"]
-description = "Re-capture docs/screenshots/ from docs/tapes/scenes/"
+description = "Capture every scene into target/media/shots/ for validation (not committed)"
 run = "scripts/media.py shots"
+
+[tasks."media:docs"]
+description = "Re-capture docs/screenshots/: the docs/tapes/docs-shots.txt set, this OS's files only"
+run = "scripts/media.py docs"
 
 [tasks."media:demo"]
 description = "Re-render docs/demo.gif from docs/tapes/demo.tape"

@@ -17,8 +17,7 @@ It runs full screen. `prefix a d` opens it in a popup (see
 [The `prefix a d` key](#the-prefix-a-d-key)). `--colors` and `--profile` work as they
 do for `tde nav`.
 
-![the dashboard at 180 columns](screenshots/dash-180.png)
-![answering from the decision column](screenshots/dash-answer-180.png)
+![the dashboard at 120 columns](screenshots/dash-120.png)
 
 ## Tabs
 
@@ -104,9 +103,6 @@ graph knows (its name and the system that owns it) and no `next:` or progress.
 | below 120 | a list, one line per card, in one frame (board SurfNarrow) |
 
 The views below 120 columns and `v` are under [Views](#views).
-
-![two across at 120 columns](screenshots/dash-120.png)
-![the list at 80 columns](screenshots/dash-80.png)
 
 ## The "needs a decision" column
 
@@ -216,9 +212,6 @@ In the list, the grid and the phone, the entries take up to two thirds of the he
 and the cards the rest. Cards that do not fit end in `+N more · jk scroll`, and the
 focused card is always on screen: a card is never left out without saying so.
 
-![the grid at 180 columns](screenshots/dash-grid-180.png)
-![the list at 120 columns](screenshots/dash-list-120.png)
-
 ## The phone (`--full`)
 
 `tde dash --full` is the phone layout (boards SurfPhone, SurfPhoneMore), after the
@@ -264,4 +257,3 @@ says "Nothing is running." only when there are none. Agents waiting on you are d
 above it, as the entries the column would show, so `]a` lands on something on screen;
 with nothing to decide, the footer does not offer `]a`.
 
-![the empty state](screenshots/dash-empty-50.png)

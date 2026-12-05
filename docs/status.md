@@ -103,14 +103,6 @@ it shortens to `? N` below 16 columns while N > 0 (the chip's padding) and below
 at zero. A segment that drops gives its room to the title and the labels, so just
 past a drop the title or labels can be longer than just before it.
 
-| Width | Line |
-| --- | --- |
-| 180 | ![180](screenshots/status-line-180.png) |
-| 120 | ![120](screenshots/status-line-120.png) |
-| 80 | ![80](screenshots/status-line-80.png) |
-| 50 | ![50](screenshots/status-line-50.png) |
-| 40, 24, 12 | ![narrow](screenshots/status-narrow-50.png) |
-
 Each line fills its own width, so at `--width 24` in a wider terminal the count
 ends at column 24.
 

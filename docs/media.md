@@ -4,9 +4,10 @@ tde's pictures are generated from scripts, so they are cheap to keep current.
 
 | What | Where | Command |
 |---|---|---|
-| Current screenshot of every surface | `docs/screenshots/` ([gallery](screenshots/README.md)) | `mise run media:shots` |
+| Every scene, for checking a change against the mockups | `target/media/shots/` (not committed) | `mise run media:shots` |
+| The shots the docs show, plus Linux/macOS pairs | `docs/screenshots/` ([gallery](screenshots/README.md)) | `mise run media:docs` |
 | README demo | `docs/demo.gif` | `mise run media:demo` |
-| Both | | `mise run media` |
+| Docs shots and demo | | `mise run media` |
 | Media section in this branch's MR | MR description | `mise run media:mr` |
 | Past screenshots | outside the repo (`$TDE_SCREENSHOT_ARCHIVE`) | `mise run media:archive` |
 
@@ -14,9 +15,10 @@ Requirements: `vhs` (pinned in `mise.toml`), `ttyd` and `ffmpeg` on `PATH`, and 
 JetBrainsMono Nerd Font. `oxipng` and `gifsicle` shrink the output when installed.
 
 It runs on Linux and macOS, each with its own fit of the font's cell size (macOS
-draws it narrower). The two never draw a glyph pixel for pixel alike, so a run on
-one changes every shot the other made, though they look the same: regenerate the
-whole set on one machine. On macOS, `mise` cannot always install the pinned `vhs`;
+draws it narrower). The two never draw a glyph pixel for pixel alike, so the
+committed set keeps them apart: `media:docs` on Linux writes `<shot>.png` for every
+listed shot, and on macOS writes only the cross-OS pairs, as `<shot>-macos.png`.
+Neither touches the other's files. On macOS, `mise` cannot always install the pinned `vhs`;
 `brew install vhs ttyd` and the `font-jetbrains-mono-nerd-font` cask work, and
 `MISE_DISABLE_TOOLS=aqua:charmbracelet/vhs` keeps `mise run` from trying.
 
@@ -37,7 +39,7 @@ change to the sample cannot move the selection.
 - `docs/tapes/settings.tape`: font, theme and padding shared by every capture.
 - `docs/tapes/scenes/*.tape`: screenshot scenes. Each `@scene` block runs in a fresh
   portal at each listed width (the design canvas widths: 180, 120, 80 and 50
-  columns), and each `Shot <name>` line saves `docs/screenshots/<name>-<cols>.png`.
+  columns), and each `Shot <name>` line saves `target/media/shots/<name>-<cols>.png`.
   The script checks the real terminal width on every run.
 - `docs/tapes/demo.tape`: the README tour, one section per feature.
 
@@ -53,7 +55,15 @@ Shot portal-my-state
 Options on the `@scene` line: `sizes=` (default: all four) and `args=` (extra
 `tde portal` arguments, e.g. `args=--profile work`). Run one scene with
 `scripts/media.py shots --scene my-state`. A full run deletes and recreates every
-PNG, so a shot removed from the scenes disappears too.
+PNG under `target/media/shots/`, so a shot removed from the scenes disappears too.
+
+### The committed set
+
+`docs/tapes/docs-shots.txt` lists the shots committed to `docs/screenshots/`, one
+`<shot>-<cols>` per line, with `os` after the ones captured on both systems. Keep it
+short: one shot per surface and the states a reader cannot picture from the text. A
+validation capture belongs to the merge request, not to git: every committed image
+stays in the history of every clone forever.
 
 ### Add to the demo
 
@@ -62,8 +72,8 @@ it to 5-10 seconds. Leave a `Sleep` after each step so a viewer can read it.
 
 ## In the merge request
 
-After pushing (`git-spice branch submit`), run `mise run media:mr`. It compares
-`docs/screenshots/` and `docs/demo.gif` with the merge base and writes a Screenshots
+After pushing (`git-spice branch submit`), run `mise run media:mr`. It compares the
+committed `docs/screenshots/` and `docs/demo.gif` with the merge base and writes a Screenshots
 section into the open MR's description:
 
 - the demo GIF, if it changed;
@@ -79,12 +89,12 @@ points at a commit the forge does not have.
 
 ## History
 
-The committed PNGs only show the latest look. To keep a timeline, archive them into
-a folder outside the repo (the project notes):
+Captures only show the latest look. To keep a timeline, archive them from
+`target/media/shots/` into a folder outside the repo (the project notes):
 
 ```sh
 export TDE_SCREENSHOT_ARCHIVE=/path/to/notes/tde/screenshots
-mise run media:archive -- --epic tde            # shots changed on this branch
+mise run media:archive -- --epic tde target/media/shots/nav-full-42.png   # named shots
 mise run media:archive -- --epic tde --milestone --all   # end of an epic
 ```
 

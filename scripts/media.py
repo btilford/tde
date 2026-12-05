@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """Capture tde's screenshots and README demo with VHS.
 
-    scripts/media.py shots [--scene NAME ...]   docs/screenshots/*.png + index
+    scripts/media.py shots [--scene NAME ...]   target/media/shots/*.png + index
+    scripts/media.py docs                       docs/screenshots/: the docs-shots.txt set
     scripts/media.py demo                       docs/demo.gif
-    scripts/media.py all                        both
+    scripts/media.py all                        docs + demo
     scripts/media.py mr [--print]               media section of this branch's MR
 
 Screenshots come from the scene files in docs/tapes/scenes/. Each `@scene` block runs
 in a fresh `tde <cmd> --fake` (the portal unless the scene says `cmd=`) at every size
-it lists, and each `Shot <name>` line becomes docs/screenshots/<name>-<cols>.png. The
-committed PNGs are the CURRENT look of every surface: docs link them and design
-reviews read them. History lives outside the repo (scripts/archive-screenshots.sh).
+it lists, and each `Shot <name>` line becomes target/media/shots/<name>-<cols>.png.
+Those are validation captures: compare them with the mockups, never commit them.
+
+Only the shots listed in docs/tapes/docs-shots.txt are committed, to docs/screenshots/:
+the ones the docs show, and a few cross-OS pairs (`<shot>.png` from Linux,
+`<shot>-macos.png` from macOS). Each OS rewrites only its own files. History lives
+outside the repo (scripts/archive-screenshots.sh).
 
 The demo is docs/tapes/demo.tape, a hand-written tour that grows by one section per
 feature.
@@ -38,7 +43,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / "target" / "media"
 SCENES = ROOT / "docs" / "tapes" / "scenes"
-SHOTS = ROOT / "docs" / "screenshots"
+SHOTS = WORK / "shots"
+DOCS_SHOTS = ROOT / "docs" / "screenshots"
+DOCS_LIST = ROOT / "docs" / "tapes" / "docs-shots.txt"
+OS = "macos" if sys.platform == "darwin" else "linux"
 DEMO_TAPE = ROOT / "docs" / "tapes" / "demo.tape"
 DEMO_OUT = ROOT / "docs" / "demo.gif"
 
@@ -193,7 +201,7 @@ def size_tape(cols: int, scenes: list[Scene]) -> Path:
     return tape
 
 
-def shots(only: list[str]) -> None:
+def shots(only: list[str], widths: set[int] | None = None) -> None:
     scenes = parse_scenes()
     if only:
         missing = set(only) - {s.name for s in scenes}
@@ -205,7 +213,8 @@ def shots(only: list[str]) -> None:
         for old in SHOTS.glob("*.png"):
             old.unlink()
     SHOTS.mkdir(parents=True, exist_ok=True)
-    sizes = sorted({c for s in scenes for c in s.sizes}, reverse=True)
+    sizes = sorted({c for s in scenes for c in s.sizes if widths is None or c in widths},
+                   reverse=True)
     procs = {
         cols: subprocess.Popen(["vhs", str(size_tape(cols, scenes).relative_to(ROOT))],
                                cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -235,16 +244,15 @@ def shrink(pngs: list[Path]) -> None:
 
 
 def write_index() -> None:
-    """docs/screenshots/README.md: every shot, widest first, in scene order."""
+    """target/media/shots/README.md: every shot, widest first, in scene order."""
     order: list[str] = []
     for scene in parse_scenes():
         order += [c[5:].strip() for c in scene.body if c.startswith("Shot ")]
     out = [
-        "# Screenshots",
+        "# Screenshots (validation)",
         "",
-        "The current look of every surface, captured from `tde <surface> --fake`.",
-        "**Generated: do not edit.** Run `mise run media:shots` after changing a surface.",
-        "Scenes live in [`docs/tapes/scenes/`](../tapes/scenes/).",
+        "Every scene, captured from `tde <surface> --fake` by `mise run media:shots`.",
+        "Not committed: compare with the mockups, then discard.",
         "",
     ]
     for name in order:
@@ -260,6 +268,70 @@ def write_index() -> None:
             cols = f.stem.rsplit("-", 1)[1]
             out += [f"**{cols} columns**", "", f"![{name} at {cols} columns]({f.name})", ""]
     (SHOTS / "README.md").write_text("\n".join(out))
+
+
+def docs_list() -> list[tuple[str, bool]]:
+    """docs-shots.txt: (`<shot>-<cols>`, is a cross-OS pair)."""
+    entries: list[tuple[str, bool]] = []
+    for n, raw in enumerate(DOCS_LIST.read_text().splitlines(), 1):
+        line = raw.split("#", 1)[0].split()
+        if not line:
+            continue
+        if not re.fullmatch(r"[a-z0-9-]+-\d+", line[0]) or line[1:] not in ([], ["os"]):
+            sys.exit(f"{DOCS_LIST.name}:{n}: want `<shot>-<cols>` or `<shot>-<cols> os`")
+        entries.append((line[0], line[1:] == ["os"]))
+    return entries
+
+
+def docs() -> None:
+    """Capture only the scenes the docs set needs, and copy that set into docs/.
+
+    Linux writes every listed shot as `<shot>.png`; macOS writes only the `os` ones,
+    as `<shot>-macos.png`. Each removes its own files that are no longer listed.
+    """
+    entries = [(e, pair) for e, pair in docs_list() if OS == "linux" or pair]
+    wanted = {e for e, _ in entries}
+    scenes = [s for s in parse_scenes()
+              if any(f"{c[5:].strip()}-{cols}" in wanted
+                     for c in s.body if c.startswith("Shot ") for cols in s.sizes)]
+    shots([s.name for s in scenes], {int(e.rsplit("-", 1)[1]) for e in wanted})
+    missing = [e for e in sorted(wanted) if not (SHOTS / f"{e}.png").exists()]
+    if missing:
+        sys.exit(f"no scene captures {missing}: fix {DOCS_LIST.name}")
+    DOCS_SHOTS.mkdir(parents=True, exist_ok=True)
+    suffix = "-macos" if OS == "macos" else ""
+    keep = {f"{e}{suffix}.png" for e in wanted}
+    for old in DOCS_SHOTS.glob("*.png"):
+        if old.stem.endswith("-macos") == (OS == "macos") and old.name not in keep:
+            old.unlink()
+    for e in sorted(wanted):
+        shutil.copyfile(SHOTS / f"{e}.png", DOCS_SHOTS / f"{e}{suffix}.png")
+    write_docs_index()
+
+
+def write_docs_index() -> None:
+    """docs/screenshots/README.md, from the list alone, so both systems write the same."""
+    entries = docs_list()
+    out = [
+        "# Screenshots",
+        "",
+        "One shot per surface, captured from `tde <surface> --fake` on Linux.",
+        "**Generated: do not edit.** The list is [`docs/tapes/docs-shots.txt`](../tapes/docs-shots.txt);",
+        "`mise run media:docs` regenerates it. Every other state is a validation capture",
+        "(`mise run media:shots`), not committed.",
+        "",
+    ]
+    for e, _ in entries:
+        name, cols = e.rsplit("-", 1)
+        out += [f"## {name}", "", f"![{name} at {cols} columns]({e}.png)", ""]
+    pairs = [e for e, pair in entries if pair]
+    if pairs:
+        out += ["## Linux and macOS", "",
+                "The same scene on each system. macOS draws the font narrower.", "",
+                "| Linux | macOS |", "|---|---|"]
+        out += [f"| ![{e} on Linux]({e}.png) | ![{e} on macOS]({e}-macos.png) |" for e in pairs]
+        out.append("")
+    (DOCS_SHOTS / "README.md").write_text("\n".join(out))
 
 
 def demo() -> None:
@@ -376,7 +448,7 @@ def mr(print_only: bool) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("what", choices=["shots", "demo", "all", "mr"])
+    ap.add_argument("what", choices=["shots", "docs", "demo", "all", "mr"])
     ap.add_argument("--scene", action="append", default=[], help="only this scene (repeatable)")
     ap.add_argument("--print", action="store_true", help="mr: print the section, change nothing")
     a = ap.parse_args()
@@ -385,8 +457,10 @@ def main() -> None:
         return
     WORK.mkdir(parents=True, exist_ok=True)
     prepare()
-    if a.what in ("shots", "all"):
+    if a.what == "shots":
         shots(a.scene)
+    if a.what in ("docs", "all"):
+        docs()
     if a.what in ("demo", "all"):
         demo()
 

@@ -1,0 +1,23 @@
+# The screenshots committed to docs/screenshots/: the ones the docs show, and a few
+# taken on both Linux and macOS to compare them. Every other shot is a validation
+# capture: `mise run media:shots` writes it under target/, and it is never committed.
+#
+# One `<shot>-<cols>` per line. `os` marks a cross-OS pair: Linux writes
+# `<shot>-<cols>.png`, macOS writes `<shot>-<cols>-macos.png`. Each system rewrites
+# only its own files (`mise run media:docs`), so neither churns the other's. The rest
+# are Linux only.
+#
+# Keep this list short. A doc that wants another state describes it in text.
+
+layout-dev-120
+portal-normal-120 os
+nav-full-42 os
+nav-phone-preview-50
+nav-float-open-120
+context-checks-42 os
+dash-120 os
+dash-phone-50
+status-line-120 os
+cmd-send-preview-120
+history-120
+history-date-picker-120
