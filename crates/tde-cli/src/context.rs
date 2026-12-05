@@ -338,7 +338,7 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
     .flatten();
     let look = Look::new(
         crate::terminal_theme(&config, args.colors),
-        config.icons.set,
+        crate::terminal_glyphs(&config, args.colors),
     )
     .with_logos(crate::logos::plan(&config, config_path, args.fake));
     let filter = args

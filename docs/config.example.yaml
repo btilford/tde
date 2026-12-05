@@ -82,7 +82,9 @@ history:
 #   window:
 
 # Glyph set for entity kinds and states (`icons: nerd`), or a map that also says
-# how agent types are drawn (`icons: {set: nerd, agents: auto}`).
+# how agent types are drawn and gives glyphs and colors of your own by kind,
+# program and state (`icons: {set: nerd, agents: auto, kinds: …, programs: …,
+# states: …}`).
 icons: "nerd"
 
 # Keymap preset, key overrides and the multiplexer bind files to check.

@@ -26,7 +26,7 @@ use tde_core::history_state::HistoryMarks;
 use tde_core::lens::{Layout, Level, Row, Section, SectionKey, View};
 use tde_core::nav_share::{NavShared, Row as SharedRow};
 use tde_core::{
-    Attention, EntityKind, Graph, HostId, IconSet, Inputs, Item, ItemId, KeysConfig, Lens, Lenses,
+    Attention, EntityKind, Glyphs, Graph, HostId, Inputs, Item, ItemId, KeysConfig, Lens, Lenses,
     LinkKind, State, Target,
 };
 use unicode_width::UnicodeWidthStr;
@@ -118,12 +118,35 @@ pub fn pane_words(p: &PaneInfo, shell: Option<&PaneShell>) -> String {
 }
 
 /// A plain pane's glyph: its shell's, where the set has one, else a pane's.
-pub fn pane_glyph(g: IconSet, p: &PaneInfo, shell: Option<&PaneShell>) -> &'static str {
+pub fn pane_glyph(g: Glyphs, p: &PaneInfo, shell: Option<&PaneShell>) -> &'static str {
     shell
         .map(|s| s.shell.as_str())
         .or_else(|| p.command.as_deref().filter(|c| is_shell(c)))
         .and_then(|name| g.shell(name))
         .unwrap_or_else(|| g.kind(EntityKind::Pane))
+}
+
+/// A plain pane's glyph and tone: the config's for the program it runs
+/// (`icons.programs.nvim`), else [`pane_glyph`] in its shell's color or a pane's.
+pub fn pane_mark(g: Glyphs, p: &PaneInfo, shell: Option<&PaneShell>) -> (&'static str, Tone) {
+    let program = shell
+        .and_then(|s| s.program.as_deref())
+        .or(p.command.as_deref());
+    if let Some(glyph) = program.and_then(|c| g.program(c)) {
+        let color = program.and_then(|c| g.program_color(c));
+        return (
+            glyph,
+            mark_tone(color.or_else(|| g.kind_color(EntityKind::Pane))),
+        );
+    }
+    let shell_name = shell
+        .map(|s| s.shell.as_str())
+        .or_else(|| p.command.as_deref().filter(|c| is_shell(c)));
+    let color = program
+        .and_then(|c| g.program_color(c))
+        .or_else(|| shell_name.and_then(|s| g.program_color(s)))
+        .or_else(|| g.kind_color(EntityKind::Pane));
+    (pane_glyph(g, p, shell), mark_tone(color))
 }
 
 /// Where the nav's snapshots come from. Called on a worker thread, never the UI
@@ -1498,7 +1521,7 @@ pub struct Nav {
 
 impl Nav {
     /// The glyph of host `h`'s operating system, as its host item reports it.
-    fn host_os_glyph(&self, g: IconSet, h: &HostId) -> Option<&'static str> {
+    fn host_os_glyph(&self, g: Glyphs, h: &HostId) -> Option<&'static str> {
         match &self.data.graph.get(&ItemId::host(h))?.detail {
             tde_core::Detail::Host {
                 os: Some(os),
@@ -3339,6 +3362,13 @@ pub enum Tone {
     Badge,
     /// A padded button on the phone.
     Button,
+    /// A glyph's color from the config (`icons.kinds`, `icons.programs`).
+    Color(tde_core::Color),
+}
+
+/// A glyph's tone: its color from the config, else muted.
+pub fn mark_tone(color: Option<tde_core::Color>) -> Tone {
+    color.map_or(Tone::Muted, Tone::Color)
 }
 
 /// A piece of a line.
@@ -3581,7 +3611,8 @@ pub(crate) fn question_rows(q: &str, w: usize, approval: bool) -> Vec<String> {
 
 /// The body lines of `nav` at `w` columns: headers, blocks, cards, last lines.
 /// Pure: what shows, folds and how each line is cut, for the view and the tests.
-pub fn layout(nav: &Nav, g: IconSet, w: usize) -> Vec<NavLine> {
+pub fn layout(nav: &Nav, g: impl Into<Glyphs>, w: usize) -> Vec<NavLine> {
+    let g: Glyphs = g.into();
     let mut out: Vec<NavLine> = Vec::new();
     let needle = nav.filter().to_lowercase();
     for group in &nav.model.groups {
@@ -3612,7 +3643,7 @@ pub fn layout(nav: &Nav, g: IconSet, w: usize) -> Vec<NavLine> {
 
 fn group_lines(
     nav: &Nav,
-    g: IconSet,
+    g: Glyphs,
     group: &Group,
     depth: usize,
     needle: &str,
@@ -3678,7 +3709,10 @@ fn group_lines(
         if let SectionKey::Host(h) = &group.key
             && let Some(glyph) = nav.host_os_glyph(g, h)
         {
-            left.push(seg(format!("{glyph} "), Tone::Muted));
+            left.push(seg(
+                format!("{glyph} "),
+                mark_tone(g.kind_color(EntityKind::Host)),
+            ));
         }
         left.push(seg(group.label.clone(), Tone::Header));
         if !open {
@@ -3808,7 +3842,7 @@ const fn attention_state(a: Attention) -> State {
 
 /// A block's lines. A child block ([`Block::child`]) is drawn two columns in, its
 /// click targets moved with it.
-fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>) {
+fn block_lines(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>) {
     if !b.child {
         block_body(nav, g, b, w, out);
         return;
@@ -3819,7 +3853,7 @@ fn block_lines(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine
 }
 
 /// The name a block's head shows: a child's after the worktree glyph.
-fn head_name(g: IconSet, b: &Block) -> String {
+fn head_name(g: Glyphs, b: &Block) -> String {
     if b.child {
         format!("{} {}", g.kind(EntityKind::Worktree), b.name)
     } else {
@@ -3827,7 +3861,7 @@ fn head_name(g: IconSet, b: &Block) -> String {
     }
 }
 
-fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>) {
+fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>) {
     if b.heading {
         // Says which project its children are of; their rows say the state. A
         // label: no cursor stop and no click target.
@@ -3836,7 +3870,10 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
         out.push(NavLine {
             left: vec![
                 seg(" ", Tone::Plain),
-                seg(format!("{} ", g.kind(EntityKind::Project)), Tone::Muted),
+                seg(
+                    format!("{} ", g.kind(EntityKind::Project)),
+                    mark_tone(g.kind_color(EntityKind::Project)),
+                ),
                 seg(
                     b.name.clone(),
                     if b.cached() { Tone::Muted } else { Tone::Plain },
@@ -4051,8 +4088,10 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
     for p in &b.panes {
         let key = LineKey::Pane(b.id.clone(), p.id.clone());
         let shell = nav.data.shells.get(&p.id);
+        let (glyph, tone) = pane_mark(g, p, shell);
         let left = vec![
-            seg(format!("  {} ", pane_glyph(g, p, shell)), Tone::Muted),
+            seg("  ".to_owned(), Tone::Muted),
+            seg(format!("{glyph} "), tone),
             seg(pane_words(p, shell), Tone::Muted),
         ];
         // Padded by an agent row's age slot, so the words line up with theirs.
@@ -4067,7 +4106,7 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
             key: Some(key.clone()),
             hit: Some(Hit::Line(key.clone())),
             spots: Vec::new(),
-            label: Some((1, 1)),
+            label: Some((2, 1)),
         });
     }
     if phone {
@@ -4077,7 +4116,7 @@ fn block_body(nav: &Nav, g: IconSet, b: &Block, w: usize, out: &mut Vec<NavLine>
 
 /// Where a cached row's host stands, for a lens with no host header to say it:
 /// `⋯ host-c` (loading) or `✗ host-d` (down).
-fn host_mark(nav: &Nav, g: IconSet, b: &Block) -> Option<String> {
+fn host_mark(nav: &Nav, g: Glyphs, b: &Block) -> Option<String> {
     if !b.cached() || nav.lens().group_by.contains(&Level::Host) {
         return None;
     }
@@ -4089,7 +4128,7 @@ fn host_mark(nav: &Nav, g: IconSet, b: &Block) -> Option<String> {
     Some(format!("{sign} {}", b.host))
 }
 
-fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut Vec<NavLine>) {
+fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut Vec<NavLine>) {
     let now = nav.now();
     let key = LineKey::Agent(b.id.clone(), a.id.clone());
     let st = a.state;
@@ -4114,7 +4153,10 @@ fn agent_lines(nav: &Nav, g: IconSet, b: &Block, a: &Agent, w: usize, out: &mut 
             format!("  {} ", st.filter(|_| !a.gone).map_or(" ", |s| g.state(s))),
             tone,
         ),
-        seg(format!("{} ", g.kind(EntityKind::Agent)), Tone::Muted),
+        {
+            let (glyph, color) = g.agent_mark(&a.program);
+            seg(format!("{glyph} "), mark_tone(color))
+        },
         seg(
             a.program.clone(),
             if a.gone { Tone::Muted } else { Tone::Plain },

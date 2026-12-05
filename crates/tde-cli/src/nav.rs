@@ -714,7 +714,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     }
     let look = Look::new(
         crate::terminal_theme(&config, args.colors),
-        config.icons.set,
+        crate::terminal_glyphs(&config, args.colors),
     )
     .with_logos(crate::logos::plan(&config, config_path, args.fake));
     let filter = args
@@ -893,7 +893,10 @@ fn keep_origin(own: &ItemId) -> Result<()> {
 
 /// `--follow`: the preview float's follower, until its nav is gone.
 fn follow(config: &Config, args: &NavArgs, order: &Path) -> Result<ExitCode> {
-    let look = Look::new(crate::terminal_theme(config, args.colors), config.icons.set);
+    let look = Look::new(
+        crate::terminal_theme(config, args.colors),
+        crate::terminal_glyphs(config, args.colors),
+    );
     let env = Env::from_process();
     let kind = mux::detect(&env, config.default_mux.kind(), &SystemRunner);
     let host = LocalHost::new(SystemRunner, Profile::Personal)

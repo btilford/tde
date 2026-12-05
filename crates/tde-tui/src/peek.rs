@@ -22,7 +22,7 @@
 use std::time::{Duration, Instant};
 
 use crate::nav::{NavLine, Seg, Tone};
-use tde_core::{EntityKind, IconSet, ItemId, State};
+use tde_core::{EntityKind, Glyphs, ItemId, State};
 
 /// How long the cursor rests on a row before the float shows that row's pane:
 /// holding `j` tells it nothing on the way.
@@ -105,7 +105,13 @@ pub struct Spot {
 /// first line, then how it ends ([`said_lines`]). The answer always takes
 /// [`ANSWER_LINES`] lines, blank ones under a short answer, so the mirror below
 /// starts on the same row whichever row the cursor is on.
-pub fn head_lines(head: &Head, g: IconSet, screen: Option<&[String]>, w: usize) -> Vec<NavLine> {
+pub fn head_lines(
+    head: &Head,
+    g: impl Into<Glyphs>,
+    screen: Option<&[String]>,
+    w: usize,
+) -> Vec<NavLine> {
+    let g: Glyphs = g.into();
     let seg = |text: String, tone: Tone| Seg { text, tone };
     let tone = head.state.map_or(Tone::Muted, Tone::State);
     let mut right = Vec::new();
@@ -121,7 +127,10 @@ pub fn head_lines(head: &Head, g: IconSet, screen: Option<&[String]>, w: usize) 
         left: glyph
             .into_iter()
             .chain([
-                seg(format!("{} ", g.kind(head.kind)), Tone::Muted),
+                seg(
+                    format!("{} ", g.kind(head.kind)),
+                    crate::nav::mark_tone(g.kind_color(head.kind)),
+                ),
                 seg(head.name.clone(), Tone::Header),
             ])
             .collect(),

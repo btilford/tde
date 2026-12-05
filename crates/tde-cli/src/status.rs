@@ -124,7 +124,7 @@ pub fn run(config_path: &Path, args: &StatusArgs) -> Result<ExitCode> {
 
 /// The bar laid out at `width`, in the theme's colors when there is one.
 fn line(bar: &Bar, width: usize, config: &Config, theme: Option<&Theme>) -> String {
-    let spans = status_bar::fit(bar, width, config.icons.set);
+    let spans = status_bar::fit(bar, width, config.icons.glyphs());
     match theme {
         Some(t) => styled(&spans, t),
         None => status_bar::plain(&spans),

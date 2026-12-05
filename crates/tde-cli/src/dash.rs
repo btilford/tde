@@ -117,7 +117,7 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
     }
     let look = Look::new(
         crate::terminal_theme(&config, args.colors),
-        config.icons.set,
+        crate::terminal_glyphs(&config, args.colors),
     );
     let filter = args
         .profile

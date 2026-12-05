@@ -256,13 +256,14 @@ struct Glyphs {
 }
 
 impl Glyphs {
-    const fn of(set: IconSet) -> Self {
+    fn of(g: tde_core::Glyphs) -> Self {
+        let set = g.set();
         let ascii = matches!(set, IconSet::Ascii);
         Self {
             ascii,
-            work: set.kind(EntityKind::WorkItem),
-            good: set.state(State::Done),
-            bad: set.state(State::Error),
+            work: g.kind(EntityKind::WorkItem),
+            good: g.state(State::Done),
+            bad: g.state(State::Error),
             quota: match set {
                 IconSet::Nerd => "\u{f0e4}", // nf-fa-gauge (tachometer)
                 IconSet::Unicode => "◔",
@@ -689,10 +690,10 @@ fn layout(bar: &Bar, w: usize, g: Glyphs) -> Option<Layout> {
 /// Within a stage the title takes the room there is; when a segment drops, the room
 /// it frees goes to the title, so the title can be a little longer just past a drop
 /// than just before it. Capping it there instead leaves a wide line half empty.
-pub fn fit(bar: &Bar, w: usize, set: IconSet) -> Vec<Span> {
+pub fn fit(bar: &Bar, w: usize, set: impl Into<tde_core::Glyphs>) -> Vec<Span> {
     let bar = bar.clone().sanitized();
     let w = w.min(MAX_WIDTH);
-    let g = Glyphs::of(set);
+    let g = Glyphs::of(set.into());
     if let Some(Layout {
         mut left,
         right,

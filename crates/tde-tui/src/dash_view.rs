@@ -401,7 +401,10 @@ fn agent_spans(a: &crate::dash::DashAgent, look: &Look) -> Spans {
     let mut out = vec![
         glyph(a.attention, look),
         Span::raw(" "),
-        Span::styled(look.icons.agent(), look.muted()),
+        {
+            let (glyph, color) = look.icons.agent_mark(&a.program);
+            Span::styled(glyph, color.map_or_else(|| look.muted(), Look::fg))
+        },
         Span::raw(format!(" {}", printable(&a.program))),
     ];
     if !a.local {

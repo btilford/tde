@@ -605,7 +605,10 @@ pub fn run(config_path: &Path, args: &CmdArgs) -> Result<ExitCode> {
         eprintln!("tde cmd: needs a terminal (stdin and stdout must be a tty), or a LINE to run");
         return Ok(ExitCode::FAILURE);
     }
-    let look = Look::new(crate::terminal_theme(&config, None), config.icons.set);
+    let look = Look::new(
+        crate::terminal_theme(&config, None),
+        crate::terminal_glyphs(&config, None),
+    );
     let mut ctx = Ctx::new(Surface::Cmd, world.now);
     ctx.scope = world.scope.clone();
     ctx.lenses = world.lenses.clone();

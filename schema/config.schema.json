@@ -494,6 +494,31 @@
         }
       ]
     },
+    "IconStyle": {
+      "additionalProperties": false,
+      "description": "A glyph and a color for one kind of row or one program (`icons.kinds.<kind>`,\n`icons.programs.<name>`). Either may be left out.",
+      "properties": {
+        "color": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its color: an ANSI name (`blue`), `color0` to `color255`, or a quoted\n`\"#rrggbb\"`."
+        },
+        "glyph": {
+          "description": "One cell, drawn instead of the set's glyph: a Nerd Font icon, a symbol.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Icons": {
       "anyOf": [
         {
@@ -514,10 +539,31 @@
           "default": "auto",
           "description": "Agent logos: `auto` (default) draws each agent's logo with kitty graphics when\nthe terminal answers for them, `image` always tries, `text` never does."
         },
+        "kinds": {
+          "additionalProperties": {
+            "$ref": "#/$defs/IconStyle"
+          },
+          "description": "Glyphs and colors by kind of row: `host`, `root`, `project`, `worktree`,\n`work_item`, `session`, `window`, `pane`, `agent`, `conversation`,\n`bookmark`. For example `project: {glyph: \"\", color: blue}`.",
+          "type": "object"
+        },
+        "programs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/IconStyle"
+          },
+          "description": "Glyphs and colors by program, an agent's (`claude`) or what a pane runs\n(`nvim`), over its kind's; also the label an agent's logo slot shows when no\nlogo is drawn. Claude's color is its brand's, `\"#d97757\"`, unless set here.",
+          "type": "object"
+        },
         "set": {
           "$ref": "#/$defs/IconSet",
           "default": "nerd",
           "description": "Glyph set for entity kinds and states: `nerd` (default), `unicode` or `ascii`."
+        },
+        "states": {
+          "additionalProperties": {
+            "$ref": "#/$defs/StateGlyph"
+          },
+          "description": "Glyphs by state: `blocked`, `done`, `working`, `stalled`, `idle`, `error`,\n`quiet`. States keep their `status.*` theme colors.",
+          "type": "object"
         }
       },
       "type": "object"
@@ -1274,6 +1320,20 @@
       "pattern": "^([0-9]+h([0-9]+m)?([0-9]+s)?|[0-9]+m([0-9]+s)?|[0-9]+s)$",
       "type": "string"
     },
+    "StateGlyph": {
+      "additionalProperties": false,
+      "description": "A state's glyph (`icons.states.<state>`). States keep their `status.*` theme\ncolors.",
+      "properties": {
+        "glyph": {
+          "description": "One cell, drawn instead of the set's glyph.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "StatusColors": {
       "additionalProperties": false,
       "description": "`theme.status`",
@@ -1791,7 +1851,7 @@
     "icons": {
       "$ref": "#/$defs/Icons",
       "default": "nerd",
-      "description": "Glyph set for entity kinds and states (`icons: nerd`), or a map that also says\nhow agent types are drawn (`icons: {set: nerd, agents: auto}`)."
+      "description": "Glyph set for entity kinds and states (`icons: nerd`), or a map that also says\nhow agent types are drawn and gives glyphs and colors of your own by kind,\nprogram and state (`icons: {set: nerd, agents: auto, kinds: …, programs: …,\nstates: …}`)."
     },
     "keys": {
       "$ref": "#/$defs/KeysConfig",
