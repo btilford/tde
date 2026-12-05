@@ -1108,3 +1108,57 @@ fn the_command_line_offers_only_the_sidebars_verbs() {
     s.key(Key::Enter);
     assert!(s.closed(), ":q closes the sidebar");
 }
+
+/// The branch's own MR and stack (from git-spice, gh stack and the forge) show in
+/// Links: alone, with no work item, as the only tab; beside a work item's links,
+/// without repeating the change the work item already links.
+#[test]
+fn the_branchs_mr_and_stack_show_in_links_with_or_without_a_work_item() {
+    use tde_core::{RefGroup, Reference};
+    let branch = |mr: &str| {
+        vec![
+            Reference::new(RefGroup::Code, format!("MR {mr} draft"))
+                .ok(true)
+                .detail("pipeline"),
+            Reference::new(RefGroup::Code, "stack 2/3"),
+        ]
+    };
+    // No work item: Links alone, the branch's rows under CODE, no title.
+    let mut e = sidebar_on(&infra());
+    e.set_branch(branch("!91"));
+    assert_eq!(e.tabs(), [Tab::Links]);
+    let out = draw(&e, 42, 12);
+    assert!(out.contains("CODE"), "{out}");
+    assert!(out.contains("MR !91 draft"), "{out}");
+    assert!(out.contains("✓ pipeline"), "{out}");
+    assert!(out.contains("stack 2/3"), "{out}");
+    e.set_branch(Vec::new());
+    assert!(
+        e.tabs().is_empty(),
+        "no branch links: the empty state again"
+    );
+
+    // A work item that links an MR and a stack (the sample does): the branch's
+    // same MR and its stack are not repeated; another MR is its own row.
+    let mut s = sidebar_on(&refactor_pane());
+    let own = s.links();
+    let mr = own
+        .iter()
+        .find_map(|l| {
+            let mut w = l.label.split_whitespace();
+            (w.next() == Some("MR"))
+                .then(|| w.next().map(str::to_owned))
+                .flatten()
+        })
+        .expect("the sample links an MR");
+    assert!(own.iter().any(|l| l.label.starts_with("stack ")));
+    s.set_branch(branch(&mr));
+    assert_eq!(s.links(), own, "nothing repeated");
+    s.set_branch(branch("!9999"));
+    let with = s.links();
+    assert_eq!(with.len(), own.len() + 1, "{with:?}");
+    assert_eq!(
+        with.last().map(|l| l.label.as_str()),
+        Some("MR !9999 draft")
+    );
+}

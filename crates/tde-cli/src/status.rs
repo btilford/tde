@@ -29,6 +29,7 @@ use anyhow::Result;
 use clap::Args;
 use serde_json::{Value, json};
 use tde_adapters::fake::FAKE_NOW;
+use tde_adapters::forge::{self, ChangeStatus, GhStack, Pipeline};
 use tde_adapters::mux::MuxBridge;
 use tde_adapters::tickets::TicketWork;
 use tde_adapters::{Adapter, BoundedRunner, Fake, FakeWork, LocalHost, SystemRunner, git};
@@ -49,6 +50,14 @@ const FOLLOW_EVERY: Duration = Duration::from_secs(3);
 /// How long git and git-spice may take, together, before the stack segment is left
 /// out.
 const SPICE_BUDGET: Duration = Duration::from_millis(800);
+
+/// How long `glab`, `gh` or `gh stack` may take to answer before the bar goes
+/// without what they would add.
+const FORGE_BUDGET: Duration = Duration::from_secs(3);
+
+/// How long what the forge said is kept before it is asked again: the bar reads
+/// every 3 seconds, a pipeline changes over minutes.
+const FORGE_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Args)]
 #[command(group = clap::ArgGroup::new("form").required(true).args(["line", "json"]))]
@@ -253,21 +262,124 @@ pub(crate) fn live_bar(
         if let Some(w) = sidebar.work() {
             bar = Bar::from_work(w);
         }
-        // Both git-spice reads share one budget: the bar never waits longer.
-        if let Some(dir) = &sidebar.locus().worktree
-            && let Some(sp) = git::spice(&BoundedRunner::within(SPICE_BUDGET), dir)
-        {
-            if let Some(p) = sp.stack {
-                bar.stack = Some((p.at, p.of));
-            }
-            // No MR link on the work item (or no work item): the branch's own.
-            if let Some(id) = &sp.change {
-                bar.or_change(id);
-            }
+        if let Some(dir) = sidebar.locus().worktree.clone() {
+            branch_segments(&mut bar, &dir);
         }
     }
     bar.need_you = need_you(config, data, unix_now())?;
     Ok((bar, problem))
+}
+
+/// What tde knows of the branch checked out at a directory: its place in a stack
+/// (git-spice's, else gh stack's), its MR or PR, and that change's status from the
+/// forge ([`forge`]). For the status bar and the context sidebar alike.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct BranchInfo {
+    /// Its place in its stack, and the stack's length.
+    pub(crate) stack: Option<(usize, usize)>,
+    /// Its change request: `!36` or `#12`.
+    pub(crate) change: Option<String>,
+    /// What the forge says of that change.
+    pub(crate) status: Option<ChangeStatus>,
+}
+
+/// [`BranchInfo`] for the checkout at `dir`. git and git-spice share
+/// [`SPICE_BUDGET`]; the forge and gh stack answer within [`FORGE_BUDGET`], from a
+/// cache kept [`FORGE_TTL`].
+pub(crate) fn branch_info(dir: &Path) -> BranchInfo {
+    let (stack, change) = match git::spice(&BoundedRunner::within(SPICE_BUDGET), dir) {
+        Some(sp) => (sp.stack.map(|p| (p.at, p.of)), sp.change),
+        // Not git-spice's: a gh stack's, if the repo has one.
+        None => dir
+            .to_str()
+            .and_then(gh_stack)
+            .map_or((None, None), |g| (Some((g.at, g.of)), g.pr)),
+    };
+    let status = change
+        .as_deref()
+        .zip(dir.to_str())
+        .and_then(|(id, d)| change_status(d, id));
+    BranchInfo {
+        stack,
+        change,
+        status,
+    }
+}
+
+/// The segments of the branch checked out at `dir` that no work item gave: its
+/// stack position, its MR or PR, and that change's pipeline ([`branch_info`]).
+fn branch_segments(bar: &mut Bar, dir: &Path) {
+    let info = branch_info(dir);
+    if let Some(pos) = info.stack {
+        bar.stack = Some(pos);
+    }
+    // No MR link on the work item (or no work item): the branch's own.
+    if let Some(id) = &info.change {
+        bar.or_change(id);
+    }
+    // A pipeline the work item did not give: the forge's, for the branch's change
+    // when that is the one shown.
+    let Some(code) = bar.code.as_mut() else {
+        return;
+    };
+    if code.pipeline
+        || code.ok.is_some()
+        || code.change.as_ref().map(|(_, id)| id) != info.change.as_ref()
+    {
+        return;
+    }
+    if let Some(p) = info.status.and_then(|s| s.pipeline) {
+        code.pipeline = true;
+        code.ok = match p {
+            Pipeline::Passed => Some(true),
+            Pipeline::Failed => Some(false),
+            Pipeline::Running => None,
+        };
+    }
+}
+
+/// What the forge said, by checkout and question, and when.
+type ForgeCache<T> =
+    std::sync::Mutex<std::collections::HashMap<(String, String), (std::time::Instant, Option<T>)>>;
+
+/// `ask` for `key` in `cache`, or what it answered less than [`FORGE_TTL`] ago. A
+/// failed answer is kept as long, so a forge that is down is not asked every read.
+fn cached<T: Clone>(
+    cache: &ForgeCache<T>,
+    key: (String, String),
+    ask: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    let mut map = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, v)) = map.get(&key)
+        && at.elapsed() < FORGE_TTL
+    {
+        return v.clone();
+    }
+    let v = ask();
+    map.insert(key, (std::time::Instant::now(), v.clone()));
+    v
+}
+
+/// The status of change `id` in the checkout at `dir` ([`forge::change_status`]),
+/// kept for [`FORGE_TTL`].
+fn change_status(dir: &str, id: &str) -> Option<ChangeStatus> {
+    static CACHE: std::sync::OnceLock<ForgeCache<ChangeStatus>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    cached(cache, (dir.to_owned(), id.to_owned()), || {
+        forge::change_status(&BoundedRunner::within(FORGE_BUDGET), dir, id)
+    })
+}
+
+/// The gh stack of the checkout at `dir` ([`forge::gh_stack`]), kept for
+/// [`FORGE_TTL`].
+fn gh_stack(dir: &str) -> Option<GhStack> {
+    static CACHE: std::sync::OnceLock<ForgeCache<GhStack>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    cached(cache, (dir.to_owned(), String::new()), || {
+        forge::gh_stack(&BoundedRunner::within(FORGE_BUDGET), dir)
+    })
 }
 
 /// `text` cut to `width` characters, with control characters as spaces: an error's
@@ -363,6 +475,40 @@ fn styled(spans: &[Span], theme: &Theme) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// What the forge said is asked once per checkout and question within
+    /// [`super::FORGE_TTL`], a failed answer too; another checkout or change is
+    /// its own question.
+    #[test]
+    fn the_forge_is_asked_once_per_key_while_its_answer_is_fresh() {
+        let cache = super::ForgeCache::<u8>::default();
+        let asked = std::cell::Cell::new(0);
+        let ask = |v: Option<u8>| {
+            asked.set(asked.get() + 1);
+            v
+        };
+        let key = |d: &str, q: &str| (d.to_owned(), q.to_owned());
+        assert_eq!(
+            super::cached(&cache, key("/a", "!1"), || ask(Some(7))),
+            Some(7)
+        );
+        assert_eq!(
+            super::cached(&cache, key("/a", "!1"), || ask(Some(9))),
+            Some(7)
+        );
+        assert_eq!(asked.get(), 1);
+        assert_eq!(super::cached(&cache, key("/a", "!2"), || ask(None)), None);
+        assert_eq!(
+            super::cached(&cache, key("/a", "!2"), || ask(Some(1))),
+            None,
+            "a failure is kept too"
+        );
+        assert_eq!(
+            super::cached(&cache, key("/b", "!1"), || ask(Some(3))),
+            Some(3)
+        );
+        assert_eq!(asked.get(), 3);
+    }
+
     use super::*;
 
     #[test]

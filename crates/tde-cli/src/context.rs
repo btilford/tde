@@ -181,7 +181,47 @@ impl CliFeed {
     }
 }
 
+/// The Links rows of a branch ([`crate::status::BranchInfo`]): its MR or PR with
+/// its state when not open (`MR !36 draft`) and its pipeline on the right (`✓
+/// pipeline`, `✗ pipeline`, `pipeline running`), then its place in a stack.
+fn branch_links(info: &crate::status::BranchInfo) -> Vec<tde_core::Reference> {
+    use tde_adapters::forge::{ChangeState, Pipeline};
+    use tde_core::{RefGroup, Reference};
+    let mut out = Vec::new();
+    if let Some(id) = &info.change {
+        let kind = if id.starts_with('!') { "MR" } else { "PR" };
+        let state = match info.status.as_ref().map(|s| s.state) {
+            Some(ChangeState::Draft) => " draft",
+            Some(ChangeState::Merged) => " merged",
+            Some(ChangeState::Closed) => " closed",
+            Some(ChangeState::Open) | None => "",
+        };
+        let row = Reference::new(RefGroup::Code, format!("{kind} {id}{state}"));
+        out.push(match info.status.as_ref().and_then(|s| s.pipeline) {
+            Some(Pipeline::Passed) => row.ok(true).detail("pipeline"),
+            Some(Pipeline::Failed) => row.ok(false).detail("pipeline"),
+            Some(Pipeline::Running) => row.detail("pipeline running"),
+            None => row,
+        });
+    }
+    if let Some((at, of)) = info.stack {
+        out.push(Reference::new(RefGroup::Code, format!("stack {at}/{of}")));
+    }
+    out
+}
+
 impl Feed for CliFeed {
+    fn branch(&self, at: &Locus) -> Vec<tde_core::Reference> {
+        // The sample's checkouts are invented: no git, no forge.
+        if self.fake {
+            return Vec::new();
+        }
+        at.worktree
+            .as_deref()
+            .map(|dir| branch_links(&crate::status::branch_info(dir)))
+            .unwrap_or_default()
+    }
+
     fn command(&mut self, line: &tde_tui::cmdline::Line, at: &Locus) -> Result<String, String> {
         match line.verb.name {
             "link" | "unlink" => self.link(line, at),
@@ -503,6 +543,60 @@ fn own_pane(feed: &CliFeed) -> Option<ItemId> {
 
 #[cfg(test)]
 mod tests {
+    /// The branch's rows: its change with its state when not open and its pipeline
+    /// on the right, then its stack; nothing it does not know.
+    #[test]
+    fn branch_links_name_the_change_its_state_pipeline_and_stack() {
+        use crate::status::BranchInfo;
+        use tde_adapters::forge::{ChangeState, ChangeStatus, Pipeline};
+        let row = |l: &tde_core::Reference| (l.label.clone(), l.ok, l.detail.clone());
+        let info = |state, pipeline| BranchInfo {
+            stack: Some((2, 3)),
+            change: Some("!36".to_owned()),
+            status: Some(ChangeStatus {
+                state,
+                pipeline,
+                url: None,
+            }),
+        };
+        let got: Vec<_> = super::branch_links(&info(ChangeState::Open, Some(Pipeline::Passed)))
+            .iter()
+            .map(row)
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("MR !36".to_owned(), Some(true), Some("pipeline".to_owned())),
+                ("stack 2/3".to_owned(), None, None),
+            ]
+        );
+        let first = |i| row(&super::branch_links(&i)[0]);
+        assert_eq!(
+            first(info(ChangeState::Draft, Some(Pipeline::Failed))),
+            (
+                "MR !36 draft".to_owned(),
+                Some(false),
+                Some("pipeline".to_owned())
+            )
+        );
+        assert_eq!(
+            first(info(ChangeState::Merged, Some(Pipeline::Running))),
+            (
+                "MR !36 merged".to_owned(),
+                None,
+                Some("pipeline running".to_owned())
+            )
+        );
+        // A PR the forge could not answer for: its id alone.
+        let pr = BranchInfo {
+            stack: None,
+            change: Some("#12".to_owned()),
+            status: None,
+        };
+        assert_eq!(first(pr), ("PR #12".to_owned(), None, None));
+        assert!(super::branch_links(&BranchInfo::default()).is_empty());
+    }
+
     use super::*;
 
     #[test]

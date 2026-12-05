@@ -9,7 +9,8 @@
 //! - A pane finds its work item through itself, its session, then its worktree
 //!   ([`anchors`]), whichever the source links.
 //! - A tab shows only when it has data ([`Sidebar::tabs`]); with none, the sidebar
-//!   shows its empty state.
+//!   shows its empty state. The branch's own MR and stack ([`Sidebar::set_branch`])
+//!   show in Links with or without a work item.
 //! - Checks start from the ticket's acceptance criteria and the plan's or handoff's
 //!   tasks, grow from the agents' todo lists (an agent item with a check's words
 //!   ticks that check), and shrink to this worktree's repo for work that spans
@@ -19,7 +20,7 @@ use std::path::PathBuf;
 
 use tde_core::{
     Anchor, Check, CheckState, Detail, EntityKind, Graph, HostId, Item, ItemId, LinkKind, Locus,
-    State, WorkItem, WorkItemSource,
+    Reference, State, WorkItem, WorkItemSource,
 };
 
 use crate::keys::Key;
@@ -342,6 +343,8 @@ pub struct Sidebar {
     command: Option<crate::cmdline::Line>,
     /// What the last `:` line went wrong with, until the next key.
     cmd_problem: Option<String>,
+    /// The focused branch's own links: its MR or PR and its stack.
+    branch: Vec<Reference>,
 }
 
 impl Sidebar {
@@ -371,6 +374,7 @@ impl Sidebar {
             cmd_history: crate::cmdline::History::default(),
             command: None,
             cmd_problem: None,
+            branch: Vec::new(),
         }
     }
 
@@ -627,6 +631,34 @@ impl Sidebar {
         self.work.as_ref()
     }
 
+    /// The focused branch's own links (its MR or PR, its stack), from the loop:
+    /// shown in Links whether or not a work item links them.
+    pub fn set_branch(&mut self, links: Vec<Reference>) {
+        self.branch = links;
+    }
+
+    /// The Links tab's rows: the work item's, then the branch's that it does not
+    /// already have (the same change, or a stack).
+    pub fn links(&self) -> Vec<Reference> {
+        let mut out: Vec<Reference> = self.work.iter().flat_map(|w| w.links.clone()).collect();
+        let key = |l: &Reference| -> String {
+            let mut words = l.label.split_whitespace();
+            let first = words.next().unwrap_or_default().to_ascii_lowercase();
+            match first.as_str() {
+                "mr" | "pr" => words.next().unwrap_or_default().to_owned(),
+                _ => first,
+            }
+        };
+        let have: std::collections::HashSet<String> = out.iter().map(key).collect();
+        out.extend(
+            self.branch
+                .iter()
+                .filter(|l| !have.contains(&key(l)))
+                .cloned(),
+        );
+        out
+    }
+
     /// The agents on this work.
     pub fn agents(&self) -> &[AgentRow] {
         &self.agents
@@ -705,13 +737,18 @@ impl Sidebar {
     /// The tabs with data (decision 43). Empty: show the empty state.
     pub fn tabs(&self) -> Vec<Tab> {
         let Some(w) = &self.work else {
-            return Vec::new();
+            // No work item: the branch's own links, if it has any.
+            return if self.branch.is_empty() {
+                Vec::new()
+            } else {
+                vec![Tab::Links]
+            };
         };
         let has = |t: &Tab| match t {
             Tab::Ticket => true,
             Tab::Checks => !self.all_checks().is_empty() || !w.done.is_empty(),
             Tab::Plan => !w.plans.is_empty(),
-            Tab::Links => !w.links.is_empty(),
+            Tab::Links => !self.links().is_empty(),
             Tab::Agents => !self.agents.is_empty(),
             Tab::Group(_) => true,
         };

@@ -529,6 +529,12 @@ pub trait Feed {
     }
     /// Now, in seconds since the Unix epoch.
     fn now(&self) -> i64;
+    /// The links of the branch checked out at `at`: its MR or PR and its stack,
+    /// which the Links tab shows with or without a work item. None by default.
+    fn branch(&self, at: &Locus) -> Vec<tde_core::Reference> {
+        let _ = at;
+        Vec::new()
+    }
     /// Run a `:` line the sidebar cannot answer itself (`:link`, `:unlink`) for the
     /// checkout at `at`: what it said, or the problem.
     fn command(&mut self, line: &crate::cmdline::Line, at: &Locus) -> Result<String, String> {
@@ -559,6 +565,7 @@ pub fn show(sidebar: &mut Sidebar, feed: &mut dyn Feed, id: Option<&ItemId>, ref
     sidebar.set_now(feed.now());
     let feed: &dyn Feed = feed;
     sidebar.show(id, feed.source(), &|k| feed.todos(k));
+    sidebar.set_branch(feed.branch(sidebar.locus()));
     sidebar.set_status(feed.status());
 }
 

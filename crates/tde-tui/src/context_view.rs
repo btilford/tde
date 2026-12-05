@@ -346,16 +346,21 @@ fn link_row(l: &tde_core::Reference, look: &Look, w: usize) -> Spans {
 }
 
 fn links(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
-    let Some(work) = s.work() else {
-        return Vec::new();
+    let links = s.links();
+    // With no work item (the branch's links alone) there is no title to show.
+    let mut out = if s.work().is_some() {
+        vec![title(s)]
+    } else {
+        Vec::new()
     };
-    let mut out = vec![title(s)];
     for g in RefGroup::ALL {
-        let rows: Vec<_> = work.links.iter().filter(|l| l.group == g).collect();
+        let rows: Vec<_> = links.iter().filter(|l| l.group == g).collect();
         if rows.is_empty() {
             continue;
         }
-        out.push(Vec::new());
+        if !out.is_empty() {
+            out.push(Vec::new());
+        }
         out.push(heading(g.heading(), None, look, w));
         for l in rows {
             out.push(link_row(l, look, w));

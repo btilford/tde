@@ -2417,9 +2417,13 @@ impl PrivateTmux {
             return None;
         }
         let socket = format!("tde-ctx-{name}-{}", std::process::id());
+        // Panes start outside any checkout: the test's own repo would show its
+        // branch's MR and stack in what is meant to be a plain pane.
+        let cwd = std::env::temp_dir();
         let mut c = spawn("tmux");
         let ok = c
-            .args(["-L", &socket, "-f", "/dev/null", "new-session", "-d"])
+            .args(["-L", &socket, "-f", "/dev/null", "new-session", "-d", "-c"])
+            .arg(&cwd)
             .args(["-x", &cols.to_string(), "-y", "30", cmd])
             .status()
             .expect("tmux")
@@ -2458,7 +2462,10 @@ impl PrivateTmux {
     /// fail on purpose.
     fn tmux_output(&self, args: &[&str]) -> Output {
         let mut c = spawn("tmux");
-        c.arg("-L")
+        // A pane it opens without `-c` starts where this command runs: outside any
+        // checkout, as the server's first one does.
+        c.current_dir(std::env::temp_dir())
+            .arg("-L")
             .arg(&self.name)
             .args(args)
             .output()
