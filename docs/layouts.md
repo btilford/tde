@@ -76,7 +76,9 @@ must be, and leaves the panes there as they were.
 
 ## The nav toggle and a layout
 
-`tde nav --toggle` (`prefix a n`) and a layout agree on one nav:
+`tde nav --toggle` (`prefix a n`) and a layout agree on one nav, in this window and,
+with `nav.share: all` (the default), in every other session's active window as well
+([nav.md](nav.md#one-nav-across-sessions)):
 
 - **Toggle with a layout's nav open:** it closes the layout's nav instead of opening a
   second one.

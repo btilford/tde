@@ -6748,6 +6748,66 @@ fn nav_toggle_opens_and_closes_the_nav_in_a_private_tmux() {
     assert_eq!(count(), 1, "{}", t.tmux(&["list-panes"]));
 }
 
+/// With `nav.share: all` (the default) the toggle acts in every session, as one
+/// nav: from one session it opens a nav in the other's active window too, and
+/// closes both again. `nav.share: none` keeps it to its own window.
+#[cfg(unix)]
+#[test]
+fn nav_toggle_opens_and_closes_the_nav_in_every_session() {
+    let dir = scratch("nav-toggle-all");
+    let Some(t) = PrivateTmux::start_sized("navall", "sleep 60", 120) else {
+        return;
+    };
+    t.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        "second",
+        "-x",
+        "120",
+        "-y",
+        "30",
+        "sleep 60",
+    ]);
+    let home = dir.display();
+    let toggle = |config: &str| {
+        format!(
+            "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
+             XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/{config} \
+             {} nav --toggle",
+            env!("CARGO_BIN_EXE_tde")
+        )
+    };
+    let all = || {
+        t.tmux(&["list-panes", "-a", "-F", "#{pane_id}"])
+            .lines()
+            .count()
+    };
+    let wait = |want: usize| {
+        for _ in 0..50 {
+            if all() == want {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(all(), want, "{}", t.tmux(&["list-panes", "-a"]));
+    };
+    // The default: one nav for each session.
+    t.tmux(&["run-shell", &toggle("none.yaml")]);
+    wait(4);
+    // The other session has its nav too.
+    let second = t.tmux(&["list-panes", "-t", "second", "-F", "#{pane_id}"]);
+    assert_eq!(second.lines().count(), 2, "{second}");
+    t.tmux(&["run-shell", &toggle("none.yaml")]);
+    wait(2);
+    // nav.share: none: this window alone.
+    std::fs::write(dir.join("own.yaml"), "nav:\n  share: none\n").expect("config");
+    t.tmux(&["run-shell", &toggle("own.yaml")]);
+    wait(3);
+    t.tmux(&["run-shell", &toggle("own.yaml")]);
+    wait(2);
+}
+
 /// Review M2, R5 and R6: a pane running `tde nav` by hand, even one carrying a mark
 /// an older tde left, is never closed by `--toggle`; and the nav clears a mark on
 /// its pane when it exits.

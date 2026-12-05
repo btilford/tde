@@ -991,6 +991,12 @@ fn back(config: &Config, args: &NavArgs) -> Result<ExitCode> {
 /// (`$TMUX_PANE`, so a `run-shell` against another window acts there), else tmux's
 /// current one.
 ///
+/// With `nav.share: all` (the default) the navs of every session act as one, so
+/// the toggle does too: what this window has decides (a nav here: close; none:
+/// open), and every session's active window gets the same. A window that already
+/// has what was asked is left alone, and a session that fails is said and passed
+/// over. `nav.share: none` toggles this window alone.
+///
 /// A nav pane is one this command opened (marked with `@tde-nav`), or a layout's
 /// nav (`@tde-layout` = `<layout>/nav`), that still runs tde: a pane where tde nav
 /// once ran by hand, or that now runs something else, is never closed.
@@ -1004,47 +1010,106 @@ fn back(config: &Config, args: &NavArgs) -> Result<ExitCode> {
 /// its own layouts.
 fn toggle(args: &NavArgs, config: &Config, config_path: &Path) -> Result<ExitCode> {
     use crate::split::Panes as _;
-    const WHAT: &str = "tde nav --toggle";
     let env = Env::from_process();
-    let (tmux, window) = match split::here(WHAT, &env, args.client.as_deref())? {
+    let (tmux, window) = match split::here(TOGGLE, &env, args.client.as_deref())? {
         Ok(h) => h,
         Err(code) => return Ok(code),
     };
+    let close = !navs_in(&tmux, &window)?.is_empty();
+    // This window first: what it gets is what was asked. Then each other
+    // session's active window; never another window of this one's session.
+    let mut windows = vec![window.clone()];
+    if config.nav.share == tde_core::nav_share::NavShare::All {
+        match tmux.other_sessions_windows(&window) {
+            Ok(others) => windows.extend(others),
+            Err(e) => eprintln!("{TOGGLE}: the other sessions' windows: {e:#}"),
+        }
+    }
+    for (i, w) in windows.iter().enumerate() {
+        let done = if close {
+            let navs = navs_in(&tmux, w)?;
+            if navs.is_empty() {
+                continue;
+            }
+            close_navs(&tmux, w, navs, config)
+        } else {
+            if !navs_in(&tmux, w)?.is_empty() {
+                continue;
+            }
+            open_nav(&tmux, w, args, config, config_path)
+        };
+        match done {
+            Ok(()) => {}
+            // This window's own failure is the command's.
+            Err(e) if i == 0 => return Err(e),
+            Err(e) => eprintln!("{TOGGLE}: {w}: {e:#}"),
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What `--toggle` calls itself in what it says.
+const TOGGLE: &str = "tde nav --toggle";
+
+/// The navs in `window`: `--toggle`'s, and a layout's, each once.
+fn navs_in(tmux: &split::Here, window: &str) -> Result<Vec<split::Marked>> {
+    use crate::split::Panes as _;
     // A layout's nav is a nav too: toggling closes it rather than opening a second.
-    let mut navs = tmux.marked(&window, MARK, "nav")?;
+    let mut navs = tmux.marked(window, MARK, "nav")?;
     navs.extend(
-        tmux.marked(&window, crate::layout::MARK, "nav")?
+        tmux.marked(window, crate::layout::MARK, "nav")?
             .into_iter()
             .filter(|m| m.value.ends_with("/nav")),
     );
     // A pane carrying both marks is closed once.
     let mut seen = HashSet::new();
     navs.retain(|m| seen.insert(m.id.clone()));
-    if !navs.is_empty() {
-        // Rex: note what every pane has before the close, so the rest keep it.
-        if matches!(tmux, split::Here::Rex(_)) {
-            tmux.window_size(&window)?;
-        }
-        for m in navs {
-            tmux.kill(&m.id)?;
-        }
-        // Rex: what is left grew into the closed share; set it back.
-        let here = crate::layout::layouts_here(&tmux, &window)?;
-        for w in crate::layout::rex_settle_sizes(&tmux, &window, &here, &config.layouts)? {
-            eprintln!("{WHAT}: {w}");
-        }
-        return Ok(ExitCode::SUCCESS);
+    Ok(navs)
+}
+
+/// Close `navs` in `window`, the rest of its panes kept at their sizes (Rex).
+fn close_navs(
+    tmux: &split::Here,
+    window: &str,
+    navs: Vec<split::Marked>,
+    config: &Config,
+) -> Result<()> {
+    use crate::split::Panes as _;
+    // Rex: note what every pane has before the close, so the rest keep it.
+    if matches!(tmux, split::Here::Rex(_)) {
+        tmux.window_size(window)?;
     }
-    let here = crate::layout::layouts_here(&tmux, &window)?;
+    for m in navs {
+        tmux.kill(&m.id)?;
+    }
+    // Rex: what is left grew into the closed share; set it back.
+    let here = crate::layout::layouts_here(tmux, window)?;
+    for w in crate::layout::rex_settle_sizes(tmux, window, &here, &config.layouts)? {
+        eprintln!("{TOGGLE}: {w}");
+    }
+    Ok(())
+}
+
+/// Open a nav in `window`: in its layout's slot when a layout applied there has
+/// one, else a pane of its own on `--side`.
+fn open_nav(
+    tmux: &split::Here,
+    window: &str,
+    args: &NavArgs,
+    config: &Config,
+    config_path: &Path,
+) -> Result<()> {
+    use crate::split::Panes as _;
+    let here = crate::layout::layouts_here(tmux, window)?;
     // A window since shrunk below the layout's minimum gets a nav of its own
     // instead, rather than an error and no nav.
     if let Some((name, layout)) = crate::layout::with_nav(&here, &config.layouts)
-        && crate::layout::try_apply(WHAT, &tmux, &window, &name, &layout, config_path)?.is_ok()
+        && crate::layout::try_apply(TOGGLE, tmux, window, &name, &layout, config_path)?.is_ok()
     {
-        for w in crate::layout::rex_settle_sizes(&tmux, &window, &[name], &config.layouts)? {
-            eprintln!("{WHAT}: {w}");
+        for w in crate::layout::rex_settle_sizes(tmux, window, &[name], &config.layouts)? {
+            eprintln!("{TOGGLE}: {w}");
         }
-        return Ok(ExitCode::SUCCESS);
+        return Ok(());
     }
     // The same config and profile as this command, the config by path.
     let mut argv = split::tde_argv(config_path, &["nav"])?;
@@ -1063,15 +1128,15 @@ fn toggle(args: &NavArgs, config: &Config, config_path: &Path) -> Result<ExitCod
         size: tde_core::layout::Surface::Nav.default_size(),
         detached: false,
     };
-    tmux.open(&window, at, &argv, MARK, "1")?;
-    for w in crate::layout::restore_sizes(&tmux, &window, &here, &config.layouts)? {
-        eprintln!("{WHAT}: {w}");
+    tmux.open(window, at, &argv, MARK, "1")?;
+    for w in crate::layout::restore_sizes(tmux, window, &here, &config.layouts)? {
+        eprintln!("{TOGGLE}: {w}");
     }
     // Rex keeps ratios: the panes beside this one gave up their share to it.
-    for w in crate::layout::rex_settle_sizes(&tmux, &window, &here, &config.layouts)? {
-        eprintln!("{WHAT}: {w}");
+    for w in crate::layout::rex_settle_sizes(tmux, window, &here, &config.layouts)? {
+        eprintln!("{TOGGLE}: {w}");
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 #[cfg(test)]
