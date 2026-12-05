@@ -505,6 +505,28 @@ fn bar_span(s: crate::status_bar::Span, look: &Look) -> Span<'static> {
     Span::styled(s.text, style)
 }
 
+/// For each line, which copy of its key it is part of, from 0: a run of lines with
+/// one key is one row, and a key's second run is its second copy.
+fn copies(lines: &[NavLine]) -> Vec<usize> {
+    let mut seen: std::collections::HashMap<&crate::nav::LineKey, usize> =
+        std::collections::HashMap::new();
+    let mut prev: Option<&crate::nav::LineKey> = None;
+    lines
+        .iter()
+        .map(|l| {
+            let Some(k) = l.key.as_ref() else {
+                prev = None;
+                return 0;
+            };
+            if prev != Some(k) {
+                *seen.entry(k).or_insert(0) += 1;
+            }
+            prev = Some(k);
+            seen[k] - 1
+        })
+        .collect()
+}
+
 /// Draw the nav into `buf` and record what each click hits. Returns where the
 /// terminal cursor goes: the end of a line being typed.
 pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> Option<(u16, u16)> {
@@ -674,16 +696,30 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
         Some(Overlay::Help) => None,
         None => nav.cursor().cloned(),
     };
-    let first = cursor_key
-        .as_ref()
-        .and_then(|k| lines.iter().position(|l| l.key.as_ref() == Some(k)));
-    let tall = cursor_key.as_ref().map_or(1, |k| {
+    // Which copy of its key each line belongs to: a session whose panes are in
+    // two groups shows under both, with the same keys. A row may take several
+    // lines (an agent's card), so a copy is a run of lines with one key.
+    let copies = copies(&lines);
+    let want = if nav.overlay().is_some() {
+        0
+    } else {
+        nav.cursor_nth()
+    };
+    // The cursor's copy, else the last there is (as the nav steps).
+    let want = cursor_key.as_ref().map_or(0, |k| {
         lines
             .iter()
-            .filter(|l| l.key.as_ref() == Some(k))
-            .count()
-            .max(1)
+            .zip(&copies)
+            .filter(|(l, _)| l.key.as_ref() == Some(k))
+            .map(|(_, c)| *c)
+            .filter(|c| *c <= want)
+            .max()
+            .unwrap_or(0)
     });
+    let on_cursor =
+        |i: usize| cursor_key.is_some() && lines[i].key == cursor_key && copies[i] == want;
+    let first = (0..lines.len()).find(|i| on_cursor(*i));
+    let tall = (0..lines.len()).filter(|i| on_cursor(*i)).count().max(1);
     // A list that fills the body keeps its last row off the footer: blank, or a
     // `↓ N more` when there are rows below.
     let overflow = nav.overlay().is_none()
@@ -721,13 +757,19 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
         put(y + shown_rows, &cue, false, buf);
     }
     for (i, l) in lines.iter().skip(skip).take(body_rows).enumerate() {
-        let cursor = cursor_key.is_some() && l.key == cursor_key;
+        let cursor = on_cursor(skip + i);
         put(y + i, l, cursor, buf);
         let ly = usize::from(row(y + i));
         let x0 = usize::from(col(bx));
         let slot = usize::from(l.key.is_some());
+        let copy = copies[skip + i];
         for (a, b, hit) in &l.spots {
-            hits.push((ly, x0 + slot + a, x0 + slot + b, hit.clone()));
+            // A row's click names its copy, so it lands on the one clicked.
+            let hit = match hit {
+                Hit::Line(k) => Hit::Row(k.clone(), copy),
+                other => other.clone(),
+            };
+            hits.push((ly, x0 + slot + a, x0 + slot + b, hit));
         }
         if let Some(hit) = &l.hit {
             hits.push((
