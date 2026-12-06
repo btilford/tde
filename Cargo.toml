@@ -18,18 +18,20 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 license = "MIT"
-# No `repository`, `homepage` or `rust-version` yet: the canonical remote is a private
-# host, and an MSRV nobody tests is a claim, not a guarantee.
+repository = "https://github.com/btilford/tde"
+homepage = "https://github.com/btilford/tde"
+# CI tests exactly this toolchain (mise.toml pins 1.97.1).
+rust-version = "1.97"
 
 [workspace.dependencies]
-tde-core = { path = "crates/tde-core", version = "0.1.0" }
-tde-proto = { path = "crates/tde-proto", version = "0.1.0" }
-tde-adapters = { path = "crates/tde-adapters", version = "0.1.0" }
-tde-store = { path = "crates/tde-store", version = "0.1.0" }
-tde-tui = { path = "crates/tde-tui", version = "0.1.0" }
+tde-core = { path = "crates/tde-core", version = "0.0.1" }
+tde-proto = { path = "crates/tde-proto", version = "0.0.1" }
+tde-adapters = { path = "crates/tde-adapters", version = "0.0.1" }
+tde-store = { path = "crates/tde-store", version = "0.0.1" }
+tde-tui = { path = "crates/tde-tui", version = "0.0.1" }
 
 anyhow = "=1.0.104"
 clap = { version = "=4.6.9", features = ["derive", "env"] }

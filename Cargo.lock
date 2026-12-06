@@ -2021,7 +2021,7 @@ dependencies = [
 
 [[package]]
 name = "tde-adapters"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "dirs",
  "nix 0.31.4",
@@ -2037,7 +2037,7 @@ dependencies = [
 
 [[package]]
 name = "tde-cli"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2055,7 +2055,7 @@ dependencies = [
 
 [[package]]
 name = "tde-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "dirs",
  "regex",
@@ -2070,15 +2070,15 @@ dependencies = [
 
 [[package]]
 name = "tde-daemon"
-version = "0.1.0"
+version = "0.0.1"
 
 [[package]]
 name = "tde-mcp"
-version = "0.1.0"
+version = "0.0.1"
 
 [[package]]
 name = "tde-proto"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "schemars",
  "serde",
@@ -2088,7 +2088,7 @@ dependencies = [
 
 [[package]]
 name = "tde-store"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "dirs",
  "rusqlite",
@@ -2100,7 +2100,7 @@ dependencies = [
 
 [[package]]
 name = "tde-tui"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "ignore",
  "nix 0.31.4",

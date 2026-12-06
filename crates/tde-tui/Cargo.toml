@@ -3,6 +3,9 @@ name = "tde-tui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
 description = "Terminal UI surfaces for tde: the portal first."
 
 [dependencies]

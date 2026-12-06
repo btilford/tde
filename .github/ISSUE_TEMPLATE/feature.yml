@@ -1,0 +1,23 @@
+name: Feature request
+description: Something tde should do
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do that tde makes hard or impossible? Describe the situation, not the solution.
+    validations:
+      required: true
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you have in mind
+      description: Optional. A rough shape is fine.
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Could config already do it?
+      description: "Layouts, bindings and ticket sources are configuration. See `docs/config.md`."
