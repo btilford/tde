@@ -1,0 +1,56 @@
+# Security gates, mirroring .gitlab-ci.yml's secret-scan and rust-deny. Split from
+# ci.yml because these must keep running on a schedule after the last commit, which
+# a push-triggered build does not. Same pinning rules as ci.yml.
+name: security
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    # A dependency advisory lands on a day nobody pushed. Weekly, Monday 06:00 UTC.
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  secret-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: a secret committed months ago and deleted from the tip is
+          # still published. A shallow clone would read clean.
+          fetch-depth: 0
+          persist-credentials: false
+      # Digest-pinned container (v1.8.1, the version mise.toml pins), as in
+      # .gitlab-ci.yml; betterleaks publishes no GitHub Action. The checkout belongs
+      # to the runner user and the container runs as root: without safe.directory
+      # git refuses the repo and betterleaks scans nothing. --redact: job logs on a
+      # public repo are a published surface.
+      - name: betterleaks git
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            ghcr.io/betterleaks/betterleaks@sha256:8b9d12db5e11ca798029da44923503de5d8cfff6992cffaaa6722fbeb9fc7797 \
+            git . -c .betterleaks.toml --no-banner --redact --exit-code 1
+
+  rust-deny:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          command: check advisories bans licenses sources

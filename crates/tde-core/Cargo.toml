@@ -3,6 +3,9 @@ name = "tde-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
 description = "Config, theme, icons and the entity model shared by every tde crate."
 
 [dependencies]

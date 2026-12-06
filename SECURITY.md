@@ -2,8 +2,9 @@
 
 ## Reporting a vulnerability
 
-Report privately to the maintainer through the forge's confidential issue or
-security-advisory feature. Please do not open a public issue for a vulnerability.
+Report privately through GitHub's private vulnerability reporting: the **Report a
+vulnerability** button under this repository's Security tab. Please do not open a
+public issue for a vulnerability.
 Include a description, the affected commit, and the smallest reproduction you can.
 This is a personal project, so there is no SLA.
 

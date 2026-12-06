@@ -1,0 +1,50 @@
+name: Bug report
+description: Something tde does wrong
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Before you paste anything:** tde output, `tde doctor` and logs can contain project
+        paths, branch names, ticket titles and session names. Redact anything private.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what you got instead.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: tde version
+      description: "`tde --version`, or the commit you built from."
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Linux
+        - macOS
+        - Windows
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal and multiplexer
+      description: "Terminal emulator and tmux version (`tmux -V`). Graphics and key handling depend on both."
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`tde doctor` output"
+      description: Redact private paths.
+      render: shell
