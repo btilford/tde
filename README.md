@@ -5,7 +5,7 @@ A terminal development environment for projects, sessions and coding agents.
 **Status: early (0.0.1).** Expect rough edges and changes. Try everything on built-in
 sample data first (`--fake`): nothing reads or writes your machine.
 
-Site: <https://btilford.github.io/tde/> (once published).
+Links: site <https://btilford.github.io/tde/> (once published).
 
 ![tde portal demo](docs/demo.gif)
 

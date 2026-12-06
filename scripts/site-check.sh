@@ -26,7 +26,10 @@ class P(HTMLParser):
             if k in a: links[self.page].append((tag, k, a[k]))
 
 for p in pages:
-    P(p).feed(open(os.path.join(root, p), encoding="utf-8").read())
+    text = open(os.path.join(root, p), encoding="utf-8").read()
+    if "@REPO@" in text:
+        bad.append(f"{p}: unreplaced @REPO@")
+    P(p).feed(text)
 
 external = set()
 for p, items in links.items():

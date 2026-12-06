@@ -14,7 +14,7 @@ design decisions and principles are in the [README](README.md) and `docs/`.
 Rust 1.97 or newer (`mise install` gets the pinned toolchain).
 
 ```sh
-git clone https://github.com/btilford/tde.git
+git clone <this repository>   # URL in the README
 cd tde
 cargo build
 cargo run -p tde-cli -- portal --fake   # sample data; nothing touches your machine

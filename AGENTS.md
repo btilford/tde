@@ -48,7 +48,7 @@ hk check --all          # both, through hk
 
 ## Git
 
-- GitHub (`btilford/tde`) is the primary repo. Default branch `master`; branch new
+- GitHub is the primary repo. Default branch `master`; branch new
   work from fetched `master` and open a pull request. `master` takes PRs only, with
   all checks green. Never push to it, never force-push.
 - Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:` ...).
@@ -100,7 +100,9 @@ machine. Do not point a tape at real data, and never put a local path in a tape.
 requests. `scripts/site-stage.sh` copies it to `target/site/` and adds
 `docs/demo.gif` and `docs/screenshots/` as `assets/img/`, so no image is committed
 twice and `scripts/check-images.sh` stays satisfied. `scripts/site-check.sh` checks
-every local link and anchor. The `pages` workflow runs both on PRs; it deploys only on
+every local link and anchor. Pages link to the repo as `@REPO@`, filled in by the
+stage script (from `GITHUB_REPOSITORY` in CI); every other link is relative, so a
+moved repo needs no edit. The `pages` workflow runs both on PRs; it deploys only on
 `master` and only when the repo variable `PAGES_PUBLISH` is `true`. Do not enable
 Pages or set that variable: publishing is a decision for the owner.
 
