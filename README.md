@@ -86,10 +86,9 @@ piece of work stands.
 - Everything is an adapter: hosts and multiplexers, work sources, notification sinks.
 - Agents report their own status through hooks. tde never scrapes screens.
 
-## Contributing and security
+## Project
 
-[CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) ·
-[CHANGELOG.md](CHANGELOG.md) · agents: [AGENTS.md](AGENTS.md).
+[SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md) · agents: [AGENTS.md](AGENTS.md).
 
 ## License
 
