@@ -79,6 +79,7 @@ Screenshots are validation, not history. Only a short list is committed.
   your change touched one of them, run `mise run media:docs` and commit the result.
   It rewrites only this OS's files (Linux: `<shot>.png`, macOS: `<shot>-macos.png`).
   Do not add to the list to illustrate a state: describe it in the doc instead.
+  `scripts/check-images.sh` (hook and CI) rejects any other image.
 - **Added a surface or a state?** Add a scene to `docs/tapes/scenes/` first.
 - **Shipped a feature?** Add its section to `docs/tapes/demo.tape`, in the order a
   new user meets it, then run `mise run media:demo` and commit `docs/demo.gif`.

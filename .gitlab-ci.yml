@@ -58,6 +58,18 @@ private-content:
   script:
     - sh scripts/no-local-values.sh --all
 
+# ── Image allowlist ───────────────────────────────────────────────────────────
+# Only docs/tapes/docs-shots.txt, docs/demo.gif and docs/fixtures/ may hold images.
+# Here because a hook can be skipped and a stale pre-rewrite branch can be pushed.
+images:
+  extends: .run-always
+  stage: validate
+  image: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+  before_script:
+    - apk add --no-cache git
+  script:
+    - sh scripts/check-images.sh
+
 # ── Secret scanning ───────────────────────────────────────────────────────────
 # Full history, not just the diff: a secret added ten commits ago and removed in
 # the next one is still published. Needs the whole clone, hence GIT_DEPTH 0.

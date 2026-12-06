@@ -34,6 +34,11 @@ hooks {
       ["no-local-values"] {
         check = "scripts/no-local-values.sh"
       }
+      // Images are an allowlist (docs/tapes/docs-shots.txt): a screenshot that is
+      // not on it would sit in every clone's history forever.
+      ["images"] {
+        check = "scripts/check-images.sh"
+      }
       // The Rust workspace does not exist yet (story tde-workspace-scaffold).
       // Guarded so the hook is a no-op until Cargo.toml lands, then becomes the
       // epic's lint gate with no hook edit. Tighten nothing here without CI.
@@ -63,6 +68,9 @@ hooks {
       }
       ["no-local-values"] {
         check = "scripts/no-local-values.sh --all"
+      }
+      ["images"] {
+        check = "scripts/check-images.sh"
       }
     }
   }
