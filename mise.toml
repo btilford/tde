@@ -54,6 +54,10 @@ betterleaks dir "$tmp" -c "$tmp/.betterleaks.toml" --no-banner --redact
 description = "Fail if tracked content carries a machine-local value or private pattern"
 run = "scripts/no-local-values.sh --all"
 
+[tasks."lint:images"]
+description = "Only the allowed images are tracked (docs/tapes/docs-shots.txt, demo, fixtures)"
+run = "scripts/check-images.sh"
+
 [tasks."lint:history"]
 description = "betterleaks over the FULL git history of every PUSHABLE ref"
 # refs/spice/* is git-spice's local state ref. It is never pushed, and its cache
