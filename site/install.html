@@ -17,7 +17,7 @@
 </div></nav>
 <header class="hero wrap">
 <h1>Install</h1>
-<p class="lead">tde is early and has no release binaries yet. Build it from source.</p>
+<p class="lead">Build from source.</p>
 </header>
 <main class="wrap">
 <h2 id="build">Build from source</h2>
@@ -31,35 +31,31 @@ tde doctor</code></pre>
 existing one alone. <code>tde doctor</code> checks that the <code>tde</code> on your PATH
 runs from any folder. With <a href="https://mise.jdx.dev/">mise</a>, <code>mise run install</code>
 does the first three steps.</p>
-<p>With a mise-managed Rust, set a global version (<code>mise use -g rust@stable</code>) or put
-the cargo bin folder ahead of mise's shims. Otherwise <code>tde</code> fails outside a project that
-pins Rust, in agent hooks and multiplexer key bindings.</p>
+<p>With a mise-managed Rust, run <code>mise use -g rust@stable</code> or put the cargo bin
+folder ahead of mise's shims.</p>
 
 <h2 id="platforms">Platforms</h2>
 <table>
 <tr><th>Platform</th><th>Status</th></tr>
 <tr><td>Linux</td><td>Built and tested in CI</td></tr>
-<tr><td>macOS</td><td>Tier 1: type-checked in CI, no runner yet</td></tr>
-<tr><td>Windows</td><td>Tier 2: type-checked in CI, no runner yet</td></tr>
+<tr><td>macOS</td><td>Type-checked in CI</td></tr>
+<tr><td>Windows</td><td>Type-checked in CI</td></tr>
 </table>
 <p>Multiplexers: tmux and Rex today; zellij is partial.</p>
 
-<h2 id="try">Try it without touching your machine</h2>
+<h2 id="try">Try it on sample data</h2>
 <pre><code>tde portal --fake
 tde nav --fake
 tde context --fake
 tde dash --fake
 tde layout apply dev --fake</code></pre>
-<p><code>--fake</code> shows built-in sample data.</p>
 
 <h2 id="agents">Agent status hooks</h2>
-<p>Agents report their own status through hooks; tde never scrapes screens.</p>
 <pre><code>tde setup claude              # also: hermes, opencode, pi
 tde setup claude --status     # report what is installed; change nothing
 tde setup claude --uninstall  # remove tde's hooks, and only tde's</code></pre>
 
 <h2 id="keys">Key bindings</h2>
-<p>tde prints the bind lines and never writes them. Keep them in your own dotfiles.</p>
 <pre><code>tde keys export tmux
 tde keys export rex
 tde keys --check    # keys the multiplexer takes first</code></pre>

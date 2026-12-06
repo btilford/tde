@@ -98,13 +98,11 @@ machine. Do not point a tape at real data, and never put a local path in a tape.
 
 `site/` is hand-written static HTML and CSS: no build step, no framework, no external
 requests. `scripts/site-stage.sh` copies it to `target/site/` and adds
-`docs/demo.gif` and `docs/screenshots/` as `assets/img/`, so no image is committed
-twice and `scripts/check-images.sh` stays satisfied. `scripts/site-check.sh` checks
+`docs/demo.gif` and `docs/screenshots/` as `assets/img/`. `scripts/site-check.sh` checks
 every local link and anchor. Pages link to the repo as `@REPO@`, filled in by the
-stage script (from `GITHUB_REPOSITORY` in CI); every other link is relative, so a
-moved repo needs no edit. The `pages` workflow runs both on PRs; it deploys only on
+stage script (from `GITHUB_REPOSITORY` in CI); every other link is relative. The `pages` workflow runs both on PRs; it deploys only on
 `master` and only when the repo variable `PAGES_PUBLISH` is `true`. Do not enable
-Pages or set that variable: publishing is a decision for the owner.
+Pages or set that variable.
 
 Page text restates commands from `tde --help`; when a command or flag changes, change
 the page too, or link to the doc instead of copying it.
