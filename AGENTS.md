@@ -12,8 +12,8 @@ Most subcommands are stubs that print "not implemented yet".
 
 ## Gates: read before your first commit
 
-This is a public repo. Two gates guard every commit and every commit message, and
-both run again in CI:
+This repo is published on GitHub. Two gates guard every commit and every commit message,
+and both run again in CI:
 
 1. **betterleaks** (`.betterleaks.toml`): credentials.
 2. **`scripts/no-local-values.sh`**: private content that is not a credential.
@@ -48,16 +48,18 @@ hk check --all          # both, through hk
 
 ## Git
 
-- Default branch `master`. Branch new work from fetched `origin/master`.
+- GitHub is the primary repo. Default branch `master`; branch new
+  work from fetched `master` and open a pull request. `master` takes PRs only, with
+  all checks green. Never push to it, never force-push.
 - Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:` ...).
-- Stacked branches through git-spice (`git-spice branch create`, `git-spice branch
-  submit --no-prompt`), not raw `git push`.
+- Stacked branches (where the git-spice tool tracks the repo) go through it
+  (`git-spice branch create`), not hand-rebasing.
 
 ## Rust workspace
 
 Gates: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
 `cargo test --workspace` and `cargo deny check`, all run in CI on Linux
-(`.gitlab-ci.yml`). Locally, `hk.pkl` runs clippy on commit; run the rest by hand.
+(`.github/workflows/ci.yml`, `security.yml`). Locally, `hk.pkl` runs clippy on commit; run the rest by hand.
 
 - Exact crate versions in `[workspace.dependencies]` and a committed `Cargo.lock`.
 - No crate-level `#![allow(clippy::...)]` to get to green. Do not widen `deny.toml`.
@@ -83,12 +85,24 @@ Screenshots are validation, not history. Only a short list is committed.
 - **Added a surface or a state?** Add a scene to `docs/tapes/scenes/` first.
 - **Shipped a feature?** Add its section to `docs/tapes/demo.tape`, in the order a
   new user meets it, then run `mise run media:demo` and commit `docs/demo.gif`.
-- **Then show the reviewer.** After `git-spice branch submit`, run `mise run media:mr`
-  if the branch changed `docs/screenshots/` or `docs/demo.gif`. It writes a
-  before/after section into the MR description. For other changed surfaces, attach
-  the captures from `target/media/shots/` to the MR by hand.
+- **Then show the reviewer.** If the branch changed `docs/screenshots/` or
+  `docs/demo.gif`, run `mise run media:mr` (see `docs/media.md`). For other changed
+  surfaces, attach the captures from `target/media/shots/` to the PR by hand.
 
 Captures use `--fake` sample data under a throwaway HOME in `target/`, never this
 machine. Do not point a tape at real data, and never put a local path in a tape.
 `docs/media.md` has the details. History of past screenshots lives outside the repo
 (`mise run media:archive`).
+
+## The site
+
+`site/` is hand-written static HTML and CSS: no build step, no framework, no external
+requests. `scripts/site-stage.sh` copies it to `target/site/` and adds
+`docs/demo.gif` and `docs/screenshots/` as `assets/img/`. `scripts/site-check.sh` checks
+every local link and anchor. Pages link to the repo as `@REPO@`, filled in by the
+stage script (from `GITHUB_REPOSITORY` in CI); every other link is relative. The `pages` workflow runs both on PRs; it deploys only on
+`master` and only when the repo variable `PAGES_PUBLISH` is `true`. Do not enable
+Pages or set that variable.
+
+Page text restates commands from `tde --help`; when a command or flag changes, change
+the page too, or link to the doc instead of copying it.

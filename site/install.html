@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install · tde</title>
+<meta name="description" content="Build and install tde from source, set it up, and check it.">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<nav><div class="wrap">
+<a class="brand" href="./">tde</a>
+<a href="install.html" aria-current="page">Install</a>
+<a href="usage.html">Usage</a>
+<a href="@REPO@/blob/master/CHANGELOG.md">Changelog</a>
+<a href="@REPO@">GitHub</a>
+</div></nav>
+<header class="hero wrap">
+<h1>Install</h1>
+<p class="lead">Build from source.</p>
+</header>
+<main class="wrap">
+<h2 id="build">Build from source</h2>
+<p>Needs Rust 1.97 or newer.</p>
+<pre><code>git clone @REPO@.git
+cd tde
+cargo install --locked --path crates/tde-cli
+tde setup
+tde doctor</code></pre>
+<p><code>tde setup</code> writes the documented default config if there is none and leaves an
+existing one alone. <code>tde doctor</code> checks that the <code>tde</code> on your PATH
+runs from any folder. With <a href="https://mise.jdx.dev/">mise</a>, <code>mise run install</code>
+does the first three steps.</p>
+<p>With a mise-managed Rust, run <code>mise use -g rust@stable</code> or put the cargo bin
+folder ahead of mise's shims.</p>
+
+<h2 id="platforms">Platforms</h2>
+<table>
+<tr><th>Platform</th><th>Status</th></tr>
+<tr><td>Linux</td><td>Built and tested in CI</td></tr>
+<tr><td>macOS</td><td>Supported, not yet in CI (type-checked from Linux by hand)</td></tr>
+<tr><td>Windows</td><td>Tier 2, not yet in CI (type-checked from Linux by hand)</td></tr>
+</table>
+<p>Multiplexers: tmux and Rex today; zellij is partial.</p>
+
+<h2 id="try">Try it on sample data</h2>
+<pre><code>tde portal --fake
+tde nav --fake
+tde context --fake
+tde dash --fake
+tde layout apply dev --fake</code></pre>
+
+<h2 id="agents">Agent status hooks</h2>
+<pre><code>tde setup claude              # also: hermes, opencode, pi
+tde setup claude --status     # report what is installed; change nothing
+tde setup claude --uninstall  # remove tde's hooks, and only tde's</code></pre>
+
+<h2 id="keys">Key bindings</h2>
+<pre><code>tde keys export tmux
+tde keys export rex
+tde keys --check    # keys the multiplexer takes first</code></pre>
+</main>
+<footer><div class="wrap">tde 0.0.1, MIT licensed. <a href="@REPO@">Source</a> ·
+
+<a href="@REPO@/blob/master/SECURITY.md">Security</a></div></footer>
+</body>
+</html>
