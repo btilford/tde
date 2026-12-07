@@ -1,0 +1,58 @@
+# The docs site (site/): hand-written static HTML, no build step. PRs stage and
+# check it; master deploys it to GitHub Pages, but only when the repo variable
+# PAGES_PUBLISH is 'true'. On a paid plan Pages from a private repo is publicly
+# reachable, so publishing is the owner's decision, made by setting that variable
+# (and enabling Pages with source "GitHub Actions"), never by merging this file.
+#
+# Same pinning rules as ci.yml: every `uses:` is a 40-hex SHA with its version in a
+# trailing comment. actions/* are GitHub-owned, so the allowlist already permits them.
+name: pages
+
+on:
+  push:
+    branches: [master]
+    paths: ["site/**", "docs/demo.gif", "docs/screenshots/**", "scripts/site-*.sh", ".github/workflows/pages.yml"]
+  pull_request:
+    paths: ["site/**", "docs/demo.gif", "docs/screenshots/**", "scripts/site-*.sh", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh scripts/site-stage.sh
+      - run: sh scripts/site-check.sh
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        if: github.event_name != 'pull_request' && vars.PAGES_PUBLISH == 'true'
+        with:
+          path: target/site
+
+  deploy:
+    needs: site
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && vars.PAGES_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The only job with these permissions.
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

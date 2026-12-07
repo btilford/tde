@@ -2,43 +2,75 @@
 
 A terminal development environment for projects, sessions and coding agents.
 
-**Status: early.** The portal lists and searches sessions, agents, projects and
-bookmarks from built-in sample data (`tde portal --fake`). Multiplexer and agent
-adapters come next.
+Early (0.0.1). Try everything on built-in sample data with `--fake`.
+
+Links: site <https://btilford.github.io/tde/> (once published).
 
 ![tde portal demo](docs/demo.gif)
 
-The context sidebar (`tde context`) follows the focused pane and shows its ticket,
-checks, plan, links and agents: [docs/context.md](docs/context.md). The status bar
-(`tde status --line`) puts the work item, its MR and stack, and how many things need
-you on one line: [docs/status.md](docs/status.md). `tde layout apply dev` opens the
-nav, the context sidebar and the status bar around your panes in one go:
-[docs/layouts.md](docs/layouts.md). `prefix :` opens the command line: any verb,
-any target, with completion, history and a send guard
-([docs/command-line.md](docs/command-line.md)). `tde dash` is the dashboard: a card
-per work item, sorted by what needs you ([docs/dash.md](docs/dash.md)).
+## Install
 
-More: [screenshots](docs/screenshots/README.md) ·
-[how they are made](docs/media.md) · [config](docs/config.md) ·
-[worktrees](docs/worktrees.md) · [projects](docs/projects.md).
+Needs Rust 1.97 or newer. Build from source:
 
-## Why
+```sh
+git clone https://github.com/btilford/tde.git
+cd tde
+cargo install --locked --path crates/tde-cli
+tde setup    # writes the default config if there is none
+tde doctor   # checks that `tde` runs from any folder
+```
 
-Work spreads across many repos, worktrees, hosts, multiplexer sessions and coding
-agents. Existing tools each show one slice: session finders do not show agents, agent
-dashboards assume one fixed repo-to-worktree layout and one multiplexer, and status
-popups have no grouping or history. Ideas get captured and then wait.
+| Platform | Status |
+| --- | --- |
+| Linux | Built and tested in CI |
+| macOS | Supported, not yet in CI (type-checked from Linux by hand) |
+| Windows | Tier 2, not yet in CI (type-checked from Linux by hand) |
 
-tde's job: continue or start work from any device, and know within seconds where every
-piece of work stands.
+Multiplexers: tmux and Rex (zellij partial). Agent status hooks: Claude Code, Hermes,
+opencode, pi (`tde setup <agent>`; `--status` to check, `--uninstall` to remove).
 
-## Principles
+## Quick start
 
-- tde owns no work data. Issues, notes, merge requests and code stay with their
-  owners; tde keeps links, its own event log and history, and writes back to the owner.
-- Everything is an adapter: hosts and multiplexers, work sources, notification sinks.
-- Agents report their own status through hooks. tde never scrapes screens.
+```sh
+tde portal --fake            # find sessions, agents, projects
+tde nav --fake               # nav sidebar
+tde context --fake           # context sidebar
+tde dash --fake              # dashboard
+tde layout apply dev --fake  # a layout, in a throwaway tmux server
+tde keys export tmux         # bind lines for your multiplexer (also: rex)
+```
 
-## License
+## Usage
 
-MIT. See [LICENSE](LICENSE).
+`tde --help` lists every command; `tde <command> --help` its flags.
+
+| Command | What it does | Docs |
+| --- | --- | --- |
+| `tde portal` | Find and switch to sessions, agents, projects, bookmarks | [projects](docs/projects.md) |
+| `tde nav` | Sidebar of every host, session and agent | [nav](docs/nav.md) |
+| `tde context` | Ticket, checks, plan, links and agents of the focused pane | [context](docs/context.md) |
+| `tde status --line` | One status line for the focused work item | [status](docs/status.md) |
+| `tde dash` | Dashboard: a card per work item | [dash](docs/dash.md) |
+| `tde layout apply dev` | Open nav, context and status around your panes | [layouts](docs/layouts.md) |
+| `tde cmd` (`prefix :`) | Run any verb against any target | [command line](docs/command-line.md) |
+| `tde new`, `cd`, `worktree` | Start a session; jump to a worktree | [worktrees](docs/worktrees.md) |
+
+## Config
+
+`~/.config/tde/config.yaml` plus drop-ins in `config.d/`; override with `--config` or
+`TDE_CONFIG`.
+
+```sh
+tde config path      # where tde reads
+tde config check     # validate
+tde config show      # effective config
+tde config init      # write the documented defaults
+```
+
+Details: [docs/config.md](docs/config.md), every key in
+[docs/config.example.yaml](docs/config.example.yaml).
+
+## Project
+
+[SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md) · [AGENTS.md](AGENTS.md) ·
+[LICENSE](LICENSE) (MIT)
