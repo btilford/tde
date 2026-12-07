@@ -318,17 +318,22 @@ impl<R: Runner> Rex<R> {
     /// with no app connected to the server Rex refuses it (`no app client is
     /// connected`), and Rex has no terminal client to attach instead, so the error
     /// says to open the app and gives the command to run then.
-    fn select(&self, session: &str) -> Result<(), AdapterError> {
+    ///
+    /// With `window` the app also shows that tab. `rex window focus` and `rex block
+    /// focus` only move the server's active window: the app keeps showing the tab
+    /// it had (a Rex bug), so a pane in another tab is reached through this.
+    fn select(&self, session: &str, window: Option<&str>) -> Result<(), AdapterError> {
         let client = self.app_client();
         // The app's `session.select` takes `session_id`; apps before 1.0 took
-        // `session`, and say they know no `session_id`.
-        let mut arg = format!("session_id={session}");
-        let mut got = self.select_with(client.as_deref(), &arg);
+        // `session`, and say they know no `session_id`. Those take no window.
+        let mut args = vec![format!("session_id={session}")];
+        args.extend(window.map(|w| format!("window_id={w}")));
+        let mut got = self.select_with(client.as_deref(), &args);
         if let Err(AdapterError::Failed { stderr, .. }) = &got
             && stderr.contains("no argument named \"session_id\"")
         {
-            arg = format!("session={session}");
-            got = self.select_with(client.as_deref(), &arg);
+            args = vec![format!("session={session}")];
+            got = self.select_with(client.as_deref(), &args);
         }
         match got {
             Err(AdapterError::Failed { stderr, .. }) if stderr.contains("no app client") => {
@@ -336,7 +341,8 @@ impl<R: Runner> Rex<R> {
                 if let Some(s) = &self.server {
                     argv.extend(["-S".to_owned(), s.clone()]);
                 }
-                argv.extend(["do".to_owned(), "session.select".to_owned(), arg]);
+                argv.extend(["do".to_owned(), "session.select".to_owned()]);
+                argv.extend(args);
                 Err(AdapterError::NoClient {
                     adapter: MuxKind::Rex.name().to_owned(),
                     why: "no Rex app is connected".to_owned(),
@@ -347,14 +353,33 @@ impl<R: Runner> Rex<R> {
         }
     }
 
-    /// `rex [-C client] do session.select <arg>`.
-    fn select_with(&self, client: Option<&str>, arg: &str) -> Result<String, AdapterError> {
-        let mut args: Vec<&str> = Vec::with_capacity(5);
+    /// `rex [-C client] do session.select <args>`.
+    fn select_with(&self, client: Option<&str>, select: &[String]) -> Result<String, AdapterError> {
+        let mut args: Vec<&str> = Vec::with_capacity(4 + select.len());
         if let Some(c) = client {
             args.extend(["-C", c]);
         }
-        args.extend(["do", "session.select", arg]);
+        args.extend(["do", "session.select"]);
+        args.extend(select.iter().map(String::as_str));
         self.rex(&args)
+    }
+
+    /// The window of `session` that holds `block`, from `rex window ls`.
+    fn window_of(&self, session: &str, block: &str) -> Option<String> {
+        let v = self
+            .json(&["window", "ls", "-s", session, "--json", "--short=false"])
+            .ok()?;
+        v.get("windows")?.as_array()?.iter().find_map(|w| {
+            let holds = w
+                .get("layers")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|l| l.get("blocks").and_then(Value::as_array))
+                .flatten()
+                .any(|b| json_str(b, &["block_id"]).as_deref() == Some(block));
+            holds.then(|| json_str(w, &["window_id"])).flatten()
+        })
     }
 }
 
@@ -451,12 +476,18 @@ impl<R: Runner + Sync> Mux for Rex<R> {
 
     fn switch(&self, target: &ItemId) -> Result<Switched, AdapterError> {
         match self.ids.parse(target)? {
-            (EntityKind::Session, session) => self.select(session)?,
+            (EntityKind::Session, session) => self.select(session, None)?,
             (kind, key) => {
                 let (session, inner) = key
                     .split_once('/')
                     .ok_or_else(|| self.ids.foreign(target))?;
-                self.select(session)?;
+                // The tab to show: the window itself, or the one holding the block.
+                let window = if kind == EntityKind::Window {
+                    Some(inner.to_owned())
+                } else {
+                    self.window_of(session, inner)
+                };
+                self.select(session, window.as_deref())?;
                 let noun = if kind == EntityKind::Window {
                     "window"
                 } else {
@@ -1131,16 +1162,20 @@ mod tests {
         );
     }
 
+    /// `rex block focus` and `rex window focus` move only the server's active window:
+    /// the app keeps showing its tab. So a pane in another tab is shown by
+    /// `session.select` with the `window_id` of the tab that holds it.
     #[test]
-    fn switching_to_a_block_selects_its_session_then_focuses_it() {
-        let r = FixtureRunner::new()
+    fn switching_to_a_block_shows_its_tab_then_focuses_it() {
+        let r = listing("")
             .with(
-                &format!("rex do session.select session_id={S1}"),
+                &format!("rex do session.select session_id={S1} window_id=window:01a2-0012"),
                 CommandOutput::ok(""),
             )
             .with("rex block focus block:01a2-0121", CommandOutput::ok(""))
             .with("rex window focus window:01a2-0012", CommandOutput::ok(""));
         let x = rex(r, Env::default());
+        // The block is in the second tab, not the one Rex has active.
         assert_eq!(
             x.switch(&ItemId::new(format!(
                 "pane:host-a:rex/{S1}/block:01a2-0121"
@@ -1153,6 +1188,25 @@ mod tests {
                 "window:host-a:rex/{S1}/window:01a2-0012"
             )))
             .expect("window"),
+            Switched::Done
+        );
+    }
+
+    /// A block the window listing does not show still gets its session selected.
+    #[test]
+    fn switching_to_a_block_in_no_listed_tab_selects_the_session() {
+        let r = listing("")
+            .with(
+                &format!("rex do session.select session_id={S1}"),
+                CommandOutput::ok(""),
+            )
+            .with("rex block focus block:01a2-9999", CommandOutput::ok(""));
+        let x = rex(r, Env::default());
+        assert_eq!(
+            x.switch(&ItemId::new(format!(
+                "pane:host-a:rex/{S1}/block:01a2-9999"
+            )))
+            .expect("block"),
             Switched::Done
         );
     }
