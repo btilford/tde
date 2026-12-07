@@ -20,7 +20,7 @@ on every commit and in CI:
 | Gate | Catches | Where |
 | --- | --- | --- |
 | `betterleaks` (`.betterleaks.toml`) | credentials: the default rule set plus custom rules for npm tokens, app passwords, literal `export SECRET=`, and literal credential values in JSON/YAML | pre-commit, commit-msg, CI (full history) |
-| `scripts/no-local-values.sh` | private content that is not a credential: home paths, email addresses, private IPs, phone numbers, and the machine's untracked denylists of hostnames and names | pre-commit, commit-msg, CI (whole tree) |
+| `scripts/no-local-values.sh` | private content that is not a credential: home paths, email addresses, private IPs, phone numbers; locally also the machine's untracked denylists of hostnames and names | pre-commit, commit-msg, CI (whole tree, shapes only) |
 
 Exemptions are by form (a placeholder shape), never by path: a path allowlist would
 also hide whatever that path ever held in history.

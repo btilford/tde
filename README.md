@@ -23,8 +23,8 @@ tde doctor   # checks that `tde` runs from any folder
 | Platform | Status |
 | --- | --- |
 | Linux | Built and tested in CI |
-| macOS | Type-checked in CI |
-| Windows | Type-checked in CI |
+| macOS | Supported, not yet in CI (type-checked from Linux by hand) |
+| Windows | Tier 2, not yet in CI (type-checked from Linux by hand) |
 
 Multiplexers: tmux and Rex (zellij partial). Agent status hooks: Claude Code, Hermes,
 opencode, pi (`tde setup <agent>`; `--status` to check, `--uninstall` to remove).
