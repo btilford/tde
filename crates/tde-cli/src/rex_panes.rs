@@ -186,8 +186,11 @@ impl RexPanes {
     /// Whether `block` runs `exe`, as Rex's `process` reports its program. A server
     /// that cannot say is taken at the label's word.
     fn runs(&self, block: &str, exe: &Path) -> bool {
-        let Ok(v) = self.json(&["block", "call", "-b", block, "process"]) else {
-            return true;
+        let v = match self.json(&["block", "call", "-b", block, "process"]) {
+            Ok(v) => v,
+            // A block the server no longer has is no nav, whatever its label says.
+            Err(e) if is_gone(&e) => return false,
+            Err(_) => return true,
         };
         let Some(child) = v.get("child").filter(|c| !c.is_null()) else {
             return false;
@@ -224,7 +227,12 @@ impl RexPanes {
         }
         let mut shown = Vec::new();
         for (b, rect) in &blocks {
-            let size = self.json(&["block", "call", "-b", b, "size"])?;
+            let size = match self.json(&["block", "call", "-b", b, "size"]) {
+                Ok(v) => v,
+                // A block gone since the view was read has no share to measure.
+                Err(e) if is_gone(&e) => continue,
+                Err(e) => return Err(e),
+            };
             let cols = size.get("columns").and_then(Value::as_u64);
             let rows = size.get("rows").and_then(Value::as_u64);
             match (cols, rows) {
@@ -348,7 +356,12 @@ impl Panes for RexPanes {
     }
 
     fn kill(&self, pane: &str) -> Result<()> {
-        self.run(&["block", "close", pane]).map(drop)
+        match self.run(&["block", "close", pane]) {
+            Ok(_) => Ok(()),
+            // Already closed (by hand, or a restart): what was asked is done.
+            Err(e) if is_gone(&e) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     fn set_mark(&self, pane: &str, mark: &str, value: Option<&str>) -> Result<()> {
@@ -525,6 +538,13 @@ fn surface_word(argv: &[String]) -> &str {
         _ => argv.get(1),
     };
     rest.map_or("", String::as_str)
+}
+
+/// Whether `err` is Rex saying the block it was asked about does not exist:
+/// `block target "block:<id>" not found`.
+fn is_gone(err: &anyhow::Error) -> bool {
+    let text = err.to_string();
+    text.contains("block target") && text.contains("not found")
 }
 
 /// The blocks of `window` (every layer) whose label carries `mark` with a value,
@@ -784,6 +804,15 @@ fn path_to<'a>(node: &'a Value, block: &str, path: &mut Vec<(&'a Value, &'static
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_block_target_is_gone() {
+        let e = anyhow::anyhow!("rex block: Error: block target \"block:01a2b3\" not found");
+        assert!(super::is_gone(&e));
+        assert!(!super::is_gone(&anyhow::anyhow!(
+            "rex block: Error: denied"
+        )));
+    }
+
     use super::*;
 
     /// The window `dev` leaves in Rex: nav | main | context over a status bar, as
