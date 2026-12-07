@@ -1,0 +1,1915 @@
+{
+  "$defs": {
+    "Activity": {
+      "additionalProperties": false,
+      "description": "One activity entry: a status change, an assignment, a push.",
+      "properties": {
+        "actor": {
+          "description": "Who did it.",
+          "type": "string"
+        },
+        "text": {
+          "description": "What happened.",
+          "type": "string"
+        },
+        "time": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When."
+        }
+      },
+      "required": [
+        "time",
+        "actor",
+        "text"
+      ],
+      "type": "object"
+    },
+    "AgentPhase": {
+      "description": "Where an agent is. The same states the hooks write.",
+      "oneOf": [
+        {
+          "const": "working",
+          "description": "A turn is running.",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "Waiting on the user.",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "Alive, waiting for a prompt.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "The last turn finished.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The last turn failed.",
+          "type": "string"
+        },
+        {
+          "const": "ended",
+          "description": "The session closed.",
+          "type": "string"
+        }
+      ]
+    },
+    "AgentStatusRecord": {
+      "additionalProperties": false,
+      "description": "An agent's status, for agents and daemons that are not tde's own hooks.",
+      "properties": {
+        "agent": {
+          "description": "The agent program, for example `claude`.",
+          "type": "string"
+        },
+        "at": {
+          "description": "When, in seconds since the Unix epoch.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "cwd": {
+          "description": "Its working directory.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "What it says: the question when blocked, the failure when in error.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pane": {
+          "description": "The pane it runs in, as the multiplexer names it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/AgentPhase",
+          "description": "Its phase."
+        },
+        "session": {
+          "description": "The agent's own session id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent",
+        "phase",
+        "at"
+      ],
+      "type": "object"
+    },
+    "CheckRecord": {
+      "additionalProperties": false,
+      "description": "A CI or check status for a branch or a merge request.",
+      "properties": {
+        "at": {
+          "description": "When, in seconds since the Unix epoch.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "branch": {
+          "description": "The branch it ran for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "change": {
+          "description": "The merge or pull request it ran for, as its forge numbers it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The check's name, for example `build`.",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/CheckStatus",
+          "description": "Where it stands."
+        },
+        "url": {
+          "description": "Where to read more. Shown, opened only on a user key, `http(s)` only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "state",
+        "at"
+      ],
+      "type": "object"
+    },
+    "CheckStatus": {
+      "description": "Where a check stands.",
+      "oneOf": [
+        {
+          "const": "pending",
+          "description": "Not started.",
+          "type": "string"
+        },
+        {
+          "const": "running",
+          "description": "Running.",
+          "type": "string"
+        },
+        {
+          "const": "passed",
+          "description": "Passed.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Failed.",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "Cancelled or skipped.",
+          "type": "string"
+        }
+      ]
+    },
+    "Comment": {
+      "additionalProperties": false,
+      "description": "A comment.",
+      "properties": {
+        "author": {
+          "description": "Who wrote it.",
+          "type": "string"
+        },
+        "body": {
+          "description": "The text, markdown.",
+          "type": "string"
+        },
+        "time": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When."
+        }
+      },
+      "required": [
+        "author",
+        "time",
+        "body"
+      ],
+      "type": "object"
+    },
+    "Criterion": {
+      "anyOf": [
+        {
+          "description": "Just the text: not done.",
+          "type": "string"
+        },
+        {
+          "description": "The text and whether it is done.",
+          "properties": {
+            "done": {
+              "default": false,
+              "description": "Whether it is done.",
+              "type": "boolean"
+            },
+            "text": {
+              "description": "What has to be true.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "One acceptance criterion."
+    },
+    "ExternalLink": {
+      "additionalProperties": false,
+      "description": "A link to somewhere outside the ticket.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/LinkKind2",
+          "default": "url",
+          "description": "What it is: `mr`, `pr`, `doc` or `url` (the default)."
+        },
+        "label": {
+          "description": "What to call it. The URL when unset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "$ref": "#/$defs/Url",
+          "description": "Where it points."
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    },
+    "Field": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "int"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "string"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "markdown"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "date"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "$ref": "#/$defs/Timestamp"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "url"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "$ref": "#/$defs/Url"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "list"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            }
+          }
+        },
+        {
+          "else": {
+            "not": {
+              "required": [
+                "options"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "type": {
+                "const": "enum"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "options"
+            ]
+          }
+        }
+      ],
+      "description": "A custom field, shown in the Ticket tab in `position` order with `label`.",
+      "properties": {
+        "group": {
+          "description": "The name of a layout group (a card or a tab) from `groups`.",
+          "type": "string"
+        },
+        "label": {
+          "description": "What the sidebar calls it.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its key, unique in the ticket.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "options": {
+          "description": "An enum's allowed values.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "position": {
+          "description": "Fields show in ascending position.",
+          "type": "integer"
+        },
+        "type": {
+          "description": "The value's type.",
+          "enum": [
+            "int",
+            "string",
+            "markdown",
+            "date",
+            "url",
+            "list",
+            "enum"
+          ]
+        },
+        "value": {
+          "description": "The value, of the field's type."
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "position",
+        "label",
+        "value"
+      ],
+      "type": "object"
+    },
+    "Group": {
+      "additionalProperties": false,
+      "description": "A group: `{name, kind, label, position}` and what is in it.",
+      "properties": {
+        "hide": {
+          "description": "Not drawn, nor anything in it. A source may send it; the config's `layout`\n`hide` overrides it either way.",
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/GroupKind",
+          "default": "card",
+          "description": "`card` (the default) or `tab`."
+        },
+        "label": {
+          "description": "What the sidebar calls it. The name when unset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its key, unique in the ticket: what a field's `group` names.",
+          "type": "string"
+        },
+        "position": {
+          "default": 0,
+          "description": "Groups show in ascending `position`; ties keep the order they were sent in.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "sections": {
+          "description": "Core sections that show in this group instead of at the end of the Ticket tab.",
+          "items": {
+            "$ref": "#/$defs/Section"
+          },
+          "type": "array"
+        },
+        "tab": {
+          "description": "For a card: the tab group it is in. The Ticket tab when unset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "GroupKind": {
+      "description": "What a group is.",
+      "oneOf": [
+        {
+          "const": "card",
+          "description": "A titled, bordered block inside a tab.",
+          "type": "string"
+        },
+        {
+          "const": "tab",
+          "description": "A tab of the context sidebar.",
+          "type": "string"
+        }
+      ]
+    },
+    "HostId": {
+      "description": "The name of a host, as tde knows it (the config name or ssh alias, not a DNS name).",
+      "type": "string"
+    },
+    "Item": {
+      "description": "One entity, as a source reports it.",
+      "oneOf": [
+        {
+          "description": "A machine tde reaches.",
+          "properties": {
+            "distro": {
+              "description": "On Linux, the distribution's `ID` from `/etc/os-release` (`arch`,\n`cachyos`, `ubuntu`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "host",
+              "type": "string"
+            },
+            "local": {
+              "description": "True for the machine tde runs on.",
+              "type": "boolean"
+            },
+            "os": {
+              "description": "Its operating system, as Rust names it: `macos`, `linux`, `windows`,\n`freebsd`. `None` when the host has not said.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "profiles": {
+              "default": [
+                "personal",
+                "work"
+              ],
+              "description": "The views that show this host. One laptop can hold both profiles, so the\ndefault is both; a work-issued machine is `[work]` and never shows in a\npersonal view ([`ProfileFilter::admits`]).",
+              "items": {
+                "$ref": "#/$defs/Profile"
+              },
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "kind",
+            "local"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A projects directory.",
+          "properties": {
+            "kind": {
+              "const": "root",
+              "type": "string"
+            },
+            "path": {
+              "description": "Its path on the item's host.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A repo or directory.",
+          "properties": {
+            "kind": {
+              "const": "project",
+              "type": "string"
+            },
+            "remote": {
+              "description": "The git remote URL as configured, if any. The id is derived from it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A checkout of a project on one host: a clone or a linked worktree.",
+          "properties": {
+            "ahead": {
+              "default": 0,
+              "description": "Commits ahead of upstream.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "behind": {
+              "default": 0,
+              "description": "Commits behind upstream.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "branch": {
+              "description": "The checked-out branch; `None` when detached.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "changed": {
+              "default": 0,
+              "description": "Changed files in the working tree.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "worktree",
+              "type": "string"
+            },
+            "path": {
+              "description": "Its path on the item's host.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A story, issue, handoff or plan file. tde links to it and never owns it.",
+          "properties": {
+            "kind": {
+              "const": "work_item",
+              "type": "string"
+            },
+            "reference": {
+              "description": "Its key in that system, for example a note path or an issue number.",
+              "type": "string"
+            },
+            "source": {
+              "description": "The system that owns it, for example `vault` or `gitlab`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "source",
+            "reference"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A multiplexer session.",
+          "properties": {
+            "attached": {
+              "default": false,
+              "description": "Whether a client is attached.",
+              "type": "boolean"
+            },
+            "key": {
+              "description": "The multiplexer's own id for the session, when it has one that survives a\nrename (tmux's `$N`). Ids are keyed by name, so a surface that acts on a\nsession later targets this instead and never a different session that has\nsince taken the name.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "session",
+              "type": "string"
+            },
+            "mux": {
+              "description": "The multiplexer: `rex`, `tmux` or `zellij`.",
+              "type": "string"
+            },
+            "server_started": {
+              "description": "When its multiplexer server started, seconds since the Unix epoch, when\nit says. A status from before then cannot be of a pane in it: tmux\nnumbers panes from `%0` again after its server restarts. (Not the\nsession's own creation: a pane moved into a newer session keeps its id.)",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "mux"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A multiplexer window or tab.",
+          "properties": {
+            "index": {
+              "description": "Its index in the session.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "window",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "index"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Rex block or tmux pane.",
+          "properties": {
+            "chrome": {
+              "description": "The tde surface that marked this pane as its own: `<layout>/<surface>`\nfor a layout's pane, `nav` or `cmd` for one opened on its own. Such a\npane is tde's chrome, never the user's work, and lists leave it out.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "command": {
+              "description": "The foreground command.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cwd": {
+              "description": "The working directory.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "idle": {
+              "description": "Whether nothing runs in it but its own shell: it was started as a plain\nshell (no command of its own, or the multiplexer's default command),\nthat shell is in the foreground, and no job holds the terminal. An\nagent typed into it has exited, whatever it last reported.",
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "pane",
+              "type": "string"
+            },
+            "title": {
+              "description": "The title the program in it set, when it says more than the host or the\ndirectory: Claude Code titles its pane with the conversation's title.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A coding agent.",
+          "properties": {
+            "kind": {
+              "const": "agent",
+              "type": "string"
+            },
+            "message": {
+              "description": "The message of its last status hook, for example what it is blocked on.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "program": {
+              "description": "The agent program, for example `claude`, `opencode` or `pi`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "program"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A saved agent conversation that can be resumed.",
+          "properties": {
+            "channel": {
+              "description": "Where it was held, for Hermes: `cli`, `tui`, or `telegram · <chat>`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cwd": {
+              "description": "The directory it ran in. `None` for a Hermes session started on the\nphone, which resumes in `$HOME`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "conversation",
+              "type": "string"
+            },
+            "last": {
+              "description": "Its newest messages, oldest first, for History's preview.",
+              "items": {
+                "$ref": "#/$defs/Said"
+              },
+              "type": "array"
+            },
+            "messages": {
+              "description": "How many user and assistant messages it has.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "model": {
+              "description": "The model that last answered.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pane": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ItemId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The pane its live agent runs in, when it is running now: selecting it\nswitches there instead of resuming a second copy."
+            },
+            "program": {
+              "description": "The agent program that saved it.",
+              "type": "string"
+            },
+            "project": {
+              "description": "The project it groups under: the repo or directory name, or\n\"Hermes, no project\".",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "resume": {
+              "description": "The command that resumes it, run in `cwd` (decision 13). Empty when\nunknown.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "session": {
+              "description": "The agent's own id for it, the one its resume flag takes.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "started_at": {
+              "description": "When it started, seconds since the Unix epoch.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "program"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A bookmark. Its target is its `bookmarked` link.",
+          "properties": {
+            "key": {
+              "description": "The jump key, if one is set.",
+              "maxLength": 1,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "bookmark",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "changed_at": {
+          "description": "Last activity, in seconds since the Unix epoch.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "host": {
+          "$ref": "#/$defs/HostId",
+          "description": "The host it lives on. For a project, which spans hosts, the host it was first\nseen on; its clones carry their own."
+        },
+        "id": {
+          "$ref": "#/$defs/ItemId",
+          "description": "Its stable key."
+        },
+        "links": {
+          "description": "Its other outgoing edges.",
+          "items": {
+            "$ref": "#/$defs/Link"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "The name tde shows.",
+          "type": "string"
+        },
+        "parents": {
+          "description": "The items that contain this one. More than one is allowed.",
+          "items": {
+            "$ref": "#/$defs/ItemId"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "$ref": "#/$defs/Profile",
+          "description": "Where its data may go. A host carries the profile of the source that reported\nit; which views show the host is its `Detail::Host::profiles`, not this."
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/State"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Live state, when the source knows one. Status is data, not hierarchy."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "host",
+        "profile"
+      ],
+      "type": "object"
+    },
+    "ItemId": {
+      "description": "A stable item key, `<kind>:<...>`. Two sources that report the same thing must\nbuild the same id, which is what the constructors are for.",
+      "type": "string"
+    },
+    "Link": {
+      "description": "An outgoing edge declared by an item.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/LinkKind",
+          "description": "What the edge means."
+        },
+        "to": {
+          "$ref": "#/$defs/ItemId",
+          "description": "The item it points at."
+        }
+      },
+      "required": [
+        "kind",
+        "to"
+      ],
+      "type": "object"
+    },
+    "LinkKind": {
+      "description": "The kinds of edge an item can declare in `links` (everything but `contains`).",
+      "oneOf": [
+        {
+          "const": "runs",
+          "description": "Pane → agent.",
+          "type": "string"
+        },
+        {
+          "const": "tracks",
+          "description": "Work item → session, worktree or pane.",
+          "type": "string"
+        },
+        {
+          "const": "bookmarked",
+          "description": "Bookmark → any item.",
+          "type": "string"
+        }
+      ]
+    },
+    "LinkKind2": {
+      "description": "What an external link points at.",
+      "oneOf": [
+        {
+          "const": "mr",
+          "description": "A merge request.",
+          "type": "string"
+        },
+        {
+          "const": "pr",
+          "description": "A pull request.",
+          "type": "string"
+        },
+        {
+          "const": "doc",
+          "description": "A document.",
+          "type": "string"
+        },
+        {
+          "const": "url",
+          "description": "Anything else.",
+          "type": "string"
+        }
+      ]
+    },
+    "LinkRecord": {
+      "additionalProperties": false,
+      "description": "A link attached to a ticket, branch or pane.",
+      "properties": {
+        "label": {
+          "description": "What to show instead of the url.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "$ref": "#/$defs/Target",
+          "description": "What it is attached to."
+        },
+        "url": {
+          "description": "Where it goes. Shown, opened only on a user key, `http(s)` only.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "url"
+      ],
+      "type": "object"
+    },
+    "MuxKind": {
+      "description": "A terminal multiplexer.",
+      "oneOf": [
+        {
+          "const": "rex",
+          "description": "Rex, through the `rex` CLI.",
+          "type": "string"
+        },
+        {
+          "const": "tmux",
+          "description": "tmux, through `tmux list-*` formats.",
+          "type": "string"
+        },
+        {
+          "const": "zellij",
+          "description": "zellij, through `zellij action` and `list-sessions`.",
+          "type": "string"
+        }
+      ]
+    },
+    "MuxPane": {
+      "additionalProperties": false,
+      "description": "A pane (Rex: block) of a window.",
+      "properties": {
+        "active": {
+          "description": "Whether it is the window's current pane.",
+          "type": "boolean"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentStatusRecord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The agent running in it, folded from hooks and pushes."
+        },
+        "cwd": {
+          "description": "Its working directory, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The pane id, as the multiplexer names it.",
+          "type": "string"
+        },
+        "process": {
+          "description": "The foreground process, when the multiplexer reports one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "The pane title.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "active"
+      ],
+      "type": "object"
+    },
+    "MuxSession": {
+      "additionalProperties": false,
+      "description": "A multiplexer session.",
+      "properties": {
+        "id": {
+          "description": "The session id, as the multiplexer names it.",
+          "type": "string"
+        },
+        "mux": {
+          "$ref": "#/$defs/MuxKind",
+          "description": "The multiplexer."
+        },
+        "name": {
+          "description": "The session name.",
+          "type": "string"
+        },
+        "windows": {
+          "description": "Its windows (Rex tabs).",
+          "items": {
+            "$ref": "#/$defs/MuxWindow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "mux",
+        "id",
+        "name",
+        "windows"
+      ],
+      "type": "object"
+    },
+    "MuxWindow": {
+      "additionalProperties": false,
+      "description": "A window (Rex: tab) of a session.",
+      "properties": {
+        "active": {
+          "description": "Whether it is the session's current window.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "The window id.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The window name.",
+          "type": "string"
+        },
+        "panes": {
+          "description": "Its panes (Rex: blocks).",
+          "items": {
+            "$ref": "#/$defs/MuxPane"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "active",
+        "panes"
+      ],
+      "type": "object"
+    },
+    "NoteRecord": {
+      "additionalProperties": false,
+      "description": "A short line for the context sidebar or the status line.",
+      "properties": {
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Target"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it concerns; absent for a general note."
+        },
+        "text": {
+          "description": "The line. One line: the daemon strips control characters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "Profile": {
+      "description": "Where an item's data may go (principle 4). There is no \"both\": an item is one or\nthe other, and the daemon never links or replicates across the two.",
+      "oneOf": [
+        {
+          "const": "personal",
+          "description": "Personal projects and data.",
+          "type": "string"
+        },
+        {
+          "const": "work",
+          "description": "An employer's or client's projects and data.",
+          "type": "string"
+        }
+      ]
+    },
+    "Related": {
+      "additionalProperties": false,
+      "description": "Another ticket this one is related to.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/TicketId",
+          "description": "Its id."
+        },
+        "status": {
+          "description": "Its status, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "Its title, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "Relationships": {
+      "additionalProperties": false,
+      "description": "How a ticket relates to others.",
+      "properties": {
+        "blocked_by": {
+          "description": "What blocks it.",
+          "items": {
+            "$ref": "#/$defs/Related"
+          },
+          "type": "array"
+        },
+        "blocks": {
+          "description": "What it blocks.",
+          "items": {
+            "$ref": "#/$defs/Related"
+          },
+          "type": "array"
+        },
+        "children": {
+          "description": "Its children.",
+          "items": {
+            "$ref": "#/$defs/Related"
+          },
+          "type": "array"
+        },
+        "depends_on": {
+          "description": "What it depends on.",
+          "items": {
+            "$ref": "#/$defs/Related"
+          },
+          "type": "array"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Related"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The parent, for example the epic."
+        },
+        "related": {
+          "description": "Related tickets.",
+          "items": {
+            "$ref": "#/$defs/Related"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Reply": {
+      "description": "What a successful request returns, tagged by `type`.",
+      "oneOf": [
+        {
+          "description": "To `get snapshot`.",
+          "properties": {
+            "snapshot": {
+              "$ref": "#/$defs/Snapshot",
+              "description": "The snapshot."
+            },
+            "type": {
+              "const": "snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "snapshot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "To `get work_item`.",
+          "properties": {
+            "item": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Ticket"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The ticket; absent when none has that id."
+            },
+            "type": {
+              "const": "work_item",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "To `get needs_you`.",
+          "properties": {
+            "agents": {
+              "description": "The agents that wait on the user.",
+              "items": {
+                "$ref": "#/$defs/AgentStatusRecord"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "needs_you",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "agents"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "To `get context`.",
+          "properties": {
+            "agent": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AgentStatusRecord"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The agent running in it."
+            },
+            "checks": {
+              "description": "Checks for its branch or change.",
+              "items": {
+                "$ref": "#/$defs/CheckRecord"
+              },
+              "type": "array"
+            },
+            "links": {
+              "description": "Links attached to it, its branch or its ticket.",
+              "items": {
+                "$ref": "#/$defs/LinkRecord"
+              },
+              "type": "array"
+            },
+            "notes": {
+              "description": "Notes about it.",
+              "items": {
+                "$ref": "#/$defs/NoteRecord"
+              },
+              "type": "array"
+            },
+            "pane": {
+              "description": "The pane asked about.",
+              "type": "string"
+            },
+            "type": {
+              "const": "context",
+              "type": "string"
+            },
+            "work_item": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Ticket"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Its work item, found through the pane, session or worktree."
+            }
+          },
+          "required": [
+            "type",
+            "pane"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "To `get panes`.",
+          "properties": {
+            "at": {
+              "description": "When the tree was read, in seconds since the Unix epoch.",
+              "format": "int64",
+              "type": "integer"
+            },
+            "sessions": {
+              "description": "The sessions, across servers.",
+              "items": {
+                "$ref": "#/$defs/MuxSession"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "panes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "at",
+            "sessions"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "To `push`.",
+          "properties": {
+            "accepted": {
+              "description": "How many records were taken.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "pushed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "accepted"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "To `forget`.",
+          "properties": {
+            "removed": {
+              "description": "How many records were dropped.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "forgotten",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "removed"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "To `subscribe`: the connection is now a feed.",
+          "properties": {
+            "topics": {
+              "description": "The topics followed.",
+              "items": {
+                "$ref": "#/$defs/Topic"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "subscribed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "topics"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Said": {
+      "description": "One message of a saved conversation, as a preview shows it.",
+      "properties": {
+        "role": {
+          "description": "`user` or `assistant`.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The text, on one line and shortened.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "text"
+      ],
+      "type": "object"
+    },
+    "Section": {
+      "description": "A core section that a group can hold, by name.",
+      "oneOf": [
+        {
+          "const": "relationships",
+          "description": "The parent, children, blockers, dependencies and related tickets.",
+          "type": "string"
+        },
+        {
+          "const": "links",
+          "description": "The external links.",
+          "type": "string"
+        },
+        {
+          "const": "comments",
+          "description": "The comments.",
+          "type": "string"
+        },
+        {
+          "const": "activity",
+          "description": "The activity.",
+          "type": "string"
+        },
+        {
+          "const": "acceptance",
+          "description": "The acceptance criteria.",
+          "type": "string"
+        }
+      ]
+    },
+    "Snapshot": {
+      "additionalProperties": false,
+      "description": "Every item one tde instance can see, at one moment.",
+      "properties": {
+        "items": {
+          "description": "The items, each with its host and profile.",
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "type": "array"
+        },
+        "version": {
+          "description": "The wire format version, [`SNAPSHOT_VERSION`].",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "items"
+      ],
+      "type": "object"
+    },
+    "State": {
+      "description": "The state of an entity (decision 39). Each has its own glyph; color is a second\ncue, never the only one.",
+      "oneOf": [
+        {
+          "const": "blocked",
+          "description": "Waiting on the user.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "Finished, result not seen yet.",
+          "type": "string"
+        },
+        {
+          "const": "working",
+          "description": "Running.",
+          "type": "string"
+        },
+        {
+          "const": "stalled",
+          "description": "Working, but silent for too long (`status.stalled_after`): it looks busy and\nhas stopped (decision 50).",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "Alive and waiting for input.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Failed.",
+          "type": "string"
+        },
+        {
+          "const": "quiet",
+          "description": "Nothing live: quiet or cached.",
+          "type": "string"
+        }
+      ]
+    },
+    "Target": {
+      "description": "What a link, check or note is attached to.",
+      "oneOf": [
+        {
+          "description": "A ticket.",
+          "properties": {
+            "id": {
+              "description": "The ticket id.",
+              "type": "string"
+            },
+            "type": {
+              "const": "ticket",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A branch.",
+          "properties": {
+            "name": {
+              "description": "The branch name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "branch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A pane.",
+          "properties": {
+            "id": {
+              "description": "The pane id, as the multiplexer names it.",
+              "type": "string"
+            },
+            "type": {
+              "const": "pane",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Ticket": {
+      "additionalProperties": false,
+      "description": "One ticket, as a source command prints it. Only `id` is required (and filled in\nwith the requested id when missing); every section is optional. Unknown keys are\nerrors: map or hide them in the source's config.",
+      "properties": {
+        "acceptance": {
+          "description": "Acceptance criteria: a string, or `{text, done}`.",
+          "items": {
+            "$ref": "#/$defs/Criterion"
+          },
+          "type": "array"
+        },
+        "activity": {
+          "description": "Activity, oldest first. An entry that is not valid is skipped with a warning;\nthe rest of the ticket still loads.",
+          "items": {
+            "$ref": "#/$defs/Activity"
+          },
+          "type": "array"
+        },
+        "assignee": {
+          "description": "Who it is assigned to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "comments": {
+          "description": "Comments, oldest first.",
+          "items": {
+            "$ref": "#/$defs/Comment"
+          },
+          "type": "array"
+        },
+        "description": {
+          "description": "The description, markdown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fields": {
+          "description": "Custom fields, shown in `position` order with their `label`.",
+          "items": {
+            "$ref": "#/$defs/Field"
+          },
+          "type": "array"
+        },
+        "groups": {
+          "description": "Layout groups, cards and tabs: what a field's `group` names.",
+          "items": {
+            "$ref": "#/$defs/Group"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "#/$defs/TicketId",
+          "description": "The ticket id: `[A-Za-z0-9][A-Za-z0-9._-]*`, at most 64 bytes, not ending in\n`-`, `.` or `.lock`, with no `--` or `..`."
+        },
+        "links": {
+          "description": "External links: MRs and PRs, docs, other URLs.",
+          "items": {
+            "$ref": "#/$defs/ExternalLink"
+          },
+          "type": "array"
+        },
+        "priority": {
+          "description": "The priority, for example `high`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "relationships": {
+          "$ref": "#/$defs/Relationships",
+          "description": "Parent, children, blockers, dependencies and related tickets."
+        },
+        "status": {
+          "description": "The status, for example `in-progress`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "The title.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "The type, for example `story` or `bug`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "tde ticket",
+      "type": "object"
+    },
+    "TicketId": {
+      "description": "A ticket id: ASCII letters, digits, `.`, `_` and `-`, starting with a letter or digit, not ending with `-`, `.` or `.lock`, with no `--` or `..`.",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^(?!.*--)(?!.*\\.\\.)(?!.*\\.lock$)[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_])?$",
+      "type": "string"
+    },
+    "Timestamp": {
+      "description": "An ISO 8601 date (2026-01-31) or date-time (2026-01-31T09:30:00Z).",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}([T ]\\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?)?(Z|[+-]\\d{2}:?\\d{2})?)?$",
+      "type": "string"
+    },
+    "Topic": {
+      "description": "A feed a connection can follow.",
+      "oneOf": [
+        {
+          "const": "work_items",
+          "description": "Tickets, and links and notes attached to them.",
+          "type": "string"
+        },
+        {
+          "const": "agents",
+          "description": "Agent statuses.",
+          "type": "string"
+        },
+        {
+          "const": "checks",
+          "description": "Checks.",
+          "type": "string"
+        },
+        {
+          "const": "panes",
+          "description": "The pane tree of the multiplexers (`get panes`).",
+          "type": "string"
+        }
+      ]
+    },
+    "Url": {
+      "description": "A URL with a scheme, for example https://example.com/x.",
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:\\S+$",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One reply: the envelope, `ok`, and either `result` or `error`.",
+  "properties": {
+    "error": {
+      "description": "Why it failed, readable, when `ok` is false.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "description": "The request's `id`, when it had one.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "ok": {
+      "description": "Whether the request succeeded.",
+      "type": "boolean"
+    },
+    "result": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Reply"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What the request returned, when it returns anything."
+    },
+    "server": {
+      "description": "The server's name and version, in the reply to `hello`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "v": {
+      "description": "[`IPC_VERSION`].",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "v",
+    "ok"
+  ],
+  "title": "tde ipc response",
+  "type": "object"
+}

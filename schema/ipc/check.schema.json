@@ -1,0 +1,80 @@
+{
+  "$defs": {
+    "CheckStatus": {
+      "description": "Where a check stands.",
+      "oneOf": [
+        {
+          "const": "pending",
+          "description": "Not started.",
+          "type": "string"
+        },
+        {
+          "const": "running",
+          "description": "Running.",
+          "type": "string"
+        },
+        {
+          "const": "passed",
+          "description": "Passed.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Failed.",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "Cancelled or skipped.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A CI or check status for a branch or a merge request.",
+  "properties": {
+    "at": {
+      "description": "When, in seconds since the Unix epoch.",
+      "format": "int64",
+      "type": "integer"
+    },
+    "branch": {
+      "description": "The branch it ran for.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "change": {
+      "description": "The merge or pull request it ran for, as its forge numbers it.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name": {
+      "description": "The check's name, for example `build`.",
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/$defs/CheckStatus",
+      "description": "Where it stands."
+    },
+    "url": {
+      "description": "Where to read more. Shown, opened only on a user key, `http(s)` only.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "name",
+    "state",
+    "at"
+  ],
+  "title": "CheckRecord",
+  "type": "object"
+}

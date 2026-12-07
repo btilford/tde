@@ -1,0 +1,92 @@
+{
+  "$defs": {
+    "AgentPhase": {
+      "description": "Where an agent is. The same states the hooks write.",
+      "oneOf": [
+        {
+          "const": "working",
+          "description": "A turn is running.",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "Waiting on the user.",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "Alive, waiting for a prompt.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "The last turn finished.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The last turn failed.",
+          "type": "string"
+        },
+        {
+          "const": "ended",
+          "description": "The session closed.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "An agent's status, for agents and daemons that are not tde's own hooks.",
+  "properties": {
+    "agent": {
+      "description": "The agent program, for example `claude`.",
+      "type": "string"
+    },
+    "at": {
+      "description": "When, in seconds since the Unix epoch.",
+      "format": "int64",
+      "type": "integer"
+    },
+    "cwd": {
+      "description": "Its working directory.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "message": {
+      "description": "What it says: the question when blocked, the failure when in error.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pane": {
+      "description": "The pane it runs in, as the multiplexer names it.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "phase": {
+      "$ref": "#/$defs/AgentPhase",
+      "description": "Its phase."
+    },
+    "session": {
+      "description": "The agent's own session id.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "agent",
+    "phase",
+    "at"
+  ],
+  "title": "AgentStatusRecord",
+  "type": "object"
+}

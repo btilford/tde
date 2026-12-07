@@ -1,0 +1,248 @@
+{
+  "$defs": {
+    "AgentPhase": {
+      "description": "Where an agent is. The same states the hooks write.",
+      "oneOf": [
+        {
+          "const": "working",
+          "description": "A turn is running.",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "Waiting on the user.",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "Alive, waiting for a prompt.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "The last turn finished.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The last turn failed.",
+          "type": "string"
+        },
+        {
+          "const": "ended",
+          "description": "The session closed.",
+          "type": "string"
+        }
+      ]
+    },
+    "AgentStatusRecord": {
+      "additionalProperties": false,
+      "description": "An agent's status, for agents and daemons that are not tde's own hooks.",
+      "properties": {
+        "agent": {
+          "description": "The agent program, for example `claude`.",
+          "type": "string"
+        },
+        "at": {
+          "description": "When, in seconds since the Unix epoch.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "cwd": {
+          "description": "Its working directory.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "What it says: the question when blocked, the failure when in error.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pane": {
+          "description": "The pane it runs in, as the multiplexer names it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/AgentPhase",
+          "description": "Its phase."
+        },
+        "session": {
+          "description": "The agent's own session id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent",
+        "phase",
+        "at"
+      ],
+      "type": "object"
+    },
+    "MuxKind": {
+      "description": "A terminal multiplexer.",
+      "oneOf": [
+        {
+          "const": "rex",
+          "description": "Rex, through the `rex` CLI.",
+          "type": "string"
+        },
+        {
+          "const": "tmux",
+          "description": "tmux, through `tmux list-*` formats.",
+          "type": "string"
+        },
+        {
+          "const": "zellij",
+          "description": "zellij, through `zellij action` and `list-sessions`.",
+          "type": "string"
+        }
+      ]
+    },
+    "MuxPane": {
+      "additionalProperties": false,
+      "description": "A pane (Rex: block) of a window.",
+      "properties": {
+        "active": {
+          "description": "Whether it is the window's current pane.",
+          "type": "boolean"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentStatusRecord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The agent running in it, folded from hooks and pushes."
+        },
+        "cwd": {
+          "description": "Its working directory, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The pane id, as the multiplexer names it.",
+          "type": "string"
+        },
+        "process": {
+          "description": "The foreground process, when the multiplexer reports one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "The pane title.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "active"
+      ],
+      "type": "object"
+    },
+    "MuxSession": {
+      "additionalProperties": false,
+      "description": "A multiplexer session.",
+      "properties": {
+        "id": {
+          "description": "The session id, as the multiplexer names it.",
+          "type": "string"
+        },
+        "mux": {
+          "$ref": "#/$defs/MuxKind",
+          "description": "The multiplexer."
+        },
+        "name": {
+          "description": "The session name.",
+          "type": "string"
+        },
+        "windows": {
+          "description": "Its windows (Rex tabs).",
+          "items": {
+            "$ref": "#/$defs/MuxWindow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "mux",
+        "id",
+        "name",
+        "windows"
+      ],
+      "type": "object"
+    },
+    "MuxWindow": {
+      "additionalProperties": false,
+      "description": "A window (Rex: tab) of a session.",
+      "properties": {
+        "active": {
+          "description": "Whether it is the session's current window.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "The window id.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The window name.",
+          "type": "string"
+        },
+        "panes": {
+          "description": "Its panes (Rex: blocks).",
+          "items": {
+            "$ref": "#/$defs/MuxPane"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "active",
+        "panes"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The reply to `get panes`: every multiplexer server's sessions, windows and\npanes. The daemon polls each server once, however many surfaces read this.",
+  "properties": {
+    "at": {
+      "description": "When the tree was read, in seconds since the Unix epoch.",
+      "format": "int64",
+      "type": "integer"
+    },
+    "sessions": {
+      "description": "The sessions, across servers.",
+      "items": {
+        "$ref": "#/$defs/MuxSession"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "at",
+    "sessions"
+  ],
+  "title": "PanesReply",
+  "type": "object"
+}

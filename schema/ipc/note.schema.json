@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "Target": {
+      "description": "What a link, check or note is attached to.",
+      "oneOf": [
+        {
+          "description": "A ticket.",
+          "properties": {
+            "id": {
+              "description": "The ticket id.",
+              "type": "string"
+            },
+            "type": {
+              "const": "ticket",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A branch.",
+          "properties": {
+            "name": {
+              "description": "The branch name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "branch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A pane.",
+          "properties": {
+            "id": {
+              "description": "The pane id, as the multiplexer names it.",
+              "type": "string"
+            },
+            "type": {
+              "const": "pane",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A short line for the context sidebar or the status line.",
+  "properties": {
+    "target": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Target"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What it concerns; absent for a general note."
+    },
+    "text": {
+      "description": "The line. One line: the daemon strips control characters.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "text"
+  ],
+  "title": "NoteRecord",
+  "type": "object"
+}

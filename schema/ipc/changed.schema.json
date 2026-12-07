@@ -1,0 +1,50 @@
+{
+  "$defs": {
+    "Topic": {
+      "description": "A feed a connection can follow.",
+      "oneOf": [
+        {
+          "const": "work_items",
+          "description": "Tickets, and links and notes attached to them.",
+          "type": "string"
+        },
+        {
+          "const": "agents",
+          "description": "Agent statuses.",
+          "type": "string"
+        },
+        {
+          "const": "checks",
+          "description": "Checks.",
+          "type": "string"
+        },
+        {
+          "const": "panes",
+          "description": "The pane tree of the multiplexers (`get panes`).",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A line of the feed after `subscribe`: something changed, no payload. The\nsubscriber re-`get`s. A gap in `seq` means a change was missed: re-read too.",
+  "properties": {
+    "changed": {
+      "$ref": "#/$defs/Topic",
+      "description": "The topic that changed."
+    },
+    "seq": {
+      "description": "Per topic, rising by one for each change.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "changed",
+    "seq"
+  ],
+  "title": "tde ipc changed",
+  "type": "object"
+}
