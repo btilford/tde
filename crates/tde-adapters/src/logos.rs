@@ -515,21 +515,19 @@ fn in_package(dir: &Path, agent: &str) -> Option<PathBuf> {
 /// The cache key for a rasterized SVG: its path, modification time and size, and
 /// the pixel size it was drawn at. Stable across runs and builds (FNV-1a, 64-bit).
 pub fn cache_key(path: &Path, mtime_ns: u128, len: u64, px: (u32, u32)) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut feed = |bytes: &[u8]| {
-        for b in bytes {
-            h ^= u64::from(*b);
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        // A separator, so ("ab", "c") and ("a", "bc") differ.
-        h ^= 0xff;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    };
-    feed(path.as_os_str().as_encoded_bytes());
-    feed(&mtime_ns.to_le_bytes());
-    feed(&len.to_le_bytes());
-    feed(&px.0.to_le_bytes());
-    feed(&px.1.to_le_bytes());
+    // A separator after each part, so ("ab", "c") and ("a", "bc") differ.
+    let h = [
+        path.as_os_str().as_encoded_bytes(),
+        &mtime_ns.to_le_bytes(),
+        &len.to_le_bytes(),
+        &px.0.to_le_bytes(),
+        &px.1.to_le_bytes(),
+    ]
+    .iter()
+    .fold(tde_core::paths::Fnv::default(), |h, part| {
+        h.write(part).write(&[0xff])
+    })
+    .finish();
     format!("{h:016x}-{}x{}", px.0, px.1)
 }
 

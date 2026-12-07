@@ -1,0 +1,315 @@
+//! The Rex poller: what tde reads of a Rex server again and again (its listings,
+//! and each terminal block's process and title), batched, cached on disk for every
+//! tde process on this machine to share ([`cache`]), one reader at a time, a
+//! bounded number of `rex` processes, and backing off when Rex is slow or failing.
+//!
+//! [`RexPoller`] is the whole API: [`RexPoller::listing`], [`RexPoller::blocks`]
+//! and [`RexPoller::changed`], each given the function that runs `rex` with some
+//! arguments (with `-S` added for another server). It knows nothing of who shows
+//! what it reads, so the nav, the status line and a daemon can all host it.
+//!
+//! - **Batch.** One `rex do -e` script ([`BATCH`]) reads every block. A Rex that
+//!   cannot run it, or answers it with nothing but errors, gets `rex block call`
+//!   per block, [`PARALLEL`] at a time.
+//! - **Cache.** Listings stand [`cache::LISTING_TTL`], a block [`cache::BLOCK_TTL`],
+//!   the focused block [`cache::FOCUSED_TTL`]. Only new or expired blocks are read.
+//! - **One reader.** Reads take a lock. A process that finds it held keeps what is
+//!   cached, or, with nothing cached, waits for the holder and takes its answers.
+//! - **Back-off.** A read slower than [`cache::SLOW`], or failed, doubles every time
+//!   to live up to [`cache::MAX_BACKOFF`] times; after a failure nothing is read for
+//!   a while, and the failure is answered from the cache.
+//!
+//! So N navs cost about what one does.
+
+mod cache;
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use crate::AdapterError;
+pub(crate) use cache::FOCUSED_TTL;
+pub use cache::RexCache;
+pub(crate) use cache::default_dir;
+use cache::{Cached, FOCUS_BACKOFF, LISTING_TTL, LOCK_WAIT, MAX_BACKOFF};
+
+/// How many `rex block call` processes run at once, where Rex cannot run
+/// [`BATCH`].
+pub const PARALLEL: usize = 2;
+
+/// One `rex do -e` script for every block's `process` and `title`: `blocks` is a
+/// comma-separated list of `<session> <block>` pairs. It prints an object keyed by
+/// block id, each with `process` and `title` (Rex's answers) or `error`. A script
+/// talks to a session only once attached to it.
+pub const BATCH: &str = r#"local t = "com.superlogical.terminal"
+local out, attached = {}, {}
+for pair in string.gmatch(rex.args.blocks or "", "[^,]+") do
+  local s, b = string.match(pair, "^(%S+) (%S+)$")
+  if s and attached[s] == nil then
+    local _, err = rex.session.attach{ session_id = s }
+    attached[s] = err or true
+  end
+  if s then
+    local r = {}
+    if attached[s] ~= true then
+      r.error = attached[s]
+    else
+      local a = { session_id = s, block_id = b, args = {} }
+      r.process, r.error = rex.call(t .. ".process", a)
+      if r.process then r.title = rex.call(t .. ".title", a) end
+    end
+    out[b] = r
+  end
+end
+return out"#;
+
+/// Runs `rex` with these arguments and returns what it printed.
+pub type Call<'a> = &'a (dyn Fn(&[&str]) -> Result<String, AdapterError> + Sync);
+
+/// What Rex said of one terminal block: its `process` and `title` answers, either
+/// missing when the block could not say.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BlockInfo {
+    /// `process`'s answer.
+    pub process: Option<Value>,
+    /// `title`'s answer.
+    pub title: Option<Value>,
+}
+
+/// One terminal block: its session and its id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockRef {
+    /// The session it is in.
+    pub session: String,
+    /// The block.
+    pub block: String,
+}
+
+impl BlockRef {
+    /// Whether it can go in [`BATCH`]'s list: no separator, space or slash (a first
+    /// argument with a slash is taken for a script file).
+    fn batchable(&self) -> bool {
+        [&self.session, &self.block].iter().all(|id| {
+            !id.is_empty() && !id.contains([',', '/', '\\']) && !id.chars().any(char::is_whitespace)
+        })
+    }
+}
+
+/// The poller of one Rex server. Without a cache it reads every time, still
+/// batched and bounded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RexPoller {
+    cache: Option<RexCache>,
+}
+
+impl RexPoller {
+    /// A poller sharing its reads through `cache`.
+    pub const fn new(cache: Option<RexCache>) -> Self {
+        Self { cache }
+    }
+
+    /// The poller of another server, with a cache of its own.
+    #[must_use]
+    pub fn for_server(&self, server: &str) -> Self {
+        Self {
+            cache: self.cache.as_ref().map(|c| c.for_server(server)),
+        }
+    }
+
+    /// `rex <args>`, a listing that only reads. From the cache while it is fresh;
+    /// else read by one process at a time, the others keeping the last answer (or,
+    /// with none, waiting for it). For `focus`, the back-off stretches the listing's
+    /// time to live at most [`FOCUS_BACKOFF`] times, so a focus change shows soon.
+    /// While Rex is backed off after a failure, the failure is answered without
+    /// running `rex`.
+    pub fn listing(
+        &self,
+        rex: Call<'_>,
+        args: &[&str],
+        focus: bool,
+    ) -> Result<String, AdapterError> {
+        let Some(c) = &self.cache else {
+            return rex(args);
+        };
+        let cap = if focus { FOCUS_BACKOFF } else { MAX_BACKOFF };
+        let stale = match c.listing(args, cap) {
+            Cached::Fresh(out) => return Ok(out),
+            Cached::Stale(out) => out,
+        };
+        if let Some(error) = c.quiet(LISTING_TTL, cap) {
+            return Err(backed_off(error));
+        }
+        let lock = match c.lock_listings(Duration::ZERO) {
+            Some(l) => Some(l),
+            None => match stale {
+                Some(out) => return Ok(out),
+                None => c.lock_listings(LOCK_WAIT),
+            },
+        };
+        // The holder may have just read it.
+        if let Cached::Fresh(out) = c.listing(args, cap) {
+            return Ok(out);
+        }
+        let started = Instant::now();
+        let got = rex(args);
+        match &got {
+            Ok(out) => {
+                c.keep_listing(args, out);
+                c.record(started.elapsed(), None);
+            }
+            Err(e) => c.record(started.elapsed(), Some(e.to_string())),
+        }
+        drop(lock);
+        got
+    }
+
+    /// The server changed (a new session, a rename, a switch): the listings are out
+    /// of date. Call it before and after the change, so a read in between is
+    /// dropped too.
+    pub fn changed(&self) {
+        if let Some(c) = &self.cache {
+            c.forget_listings();
+        }
+    }
+
+    /// Rex's `process` and `title` answers for `blocks`, by block id. Blocks with
+    /// a fresh cached answer are not read (`focused` ones expire sooner). The rest
+    /// are read by one process at a time; another one keeps the expired answers
+    /// meanwhile, and waits for blocks it has none for. A block Rex could not
+    /// answer for has an empty [`BlockInfo`].
+    pub fn blocks(
+        &self,
+        rex: Call<'_>,
+        blocks: &[BlockRef],
+        focused: &[String],
+    ) -> HashMap<String, BlockInfo> {
+        let Some(c) = &self.cache else {
+            return read_blocks(rex, &blocks.iter().collect::<Vec<_>>()).0;
+        };
+        let ids: Vec<String> = blocks.iter().map(|b| b.block.clone()).collect();
+        let mut plan = c.plan(&ids, focused);
+        if plan.done() || c.quiet(FOCUSED_TTL, MAX_BACKOFF).is_some() {
+            plan.fresh.extend(plan.stale);
+            return plan.fresh;
+        }
+        let lock = match c.lock_blocks(Duration::ZERO) {
+            Some(l) => Some(l),
+            None if plan.new.is_empty() => {
+                plan.fresh.extend(plan.stale);
+                return plan.fresh;
+            }
+            None => c.lock_blocks(LOCK_WAIT),
+        };
+        // What the last holder read is not read again.
+        let mut plan = c.plan(&ids, focused);
+        if lock.is_none() {
+            // Waited out: the expired answers stand, the new blocks are read.
+            plan.fresh.extend(std::mem::take(&mut plan.stale));
+        }
+        let mut infos = plan.fresh;
+        let wanted: Vec<&BlockRef> = blocks
+            .iter()
+            .filter(|b| plan.new.contains(&b.block) || plan.stale.contains_key(&b.block))
+            .collect();
+        if wanted.is_empty() {
+            return infos;
+        }
+        let started = Instant::now();
+        let (read, failed) = read_blocks(rex, &wanted);
+        if failed {
+            c.record(
+                started.elapsed(),
+                Some("rex answered for no block".to_owned()),
+            );
+            infos.extend(plan.stale);
+        } else {
+            c.keep_blocks(&read);
+            c.record(started.elapsed(), None);
+            infos.extend(read);
+        }
+        drop(lock);
+        infos
+    }
+}
+
+/// The error a backed-off read answers with: Rex's last one.
+fn backed_off(error: String) -> AdapterError {
+    AdapterError::Failed {
+        program: "rex".to_owned(),
+        code: None,
+        stderr: format!("{error} (not asked again yet: Rex is backed off)"),
+    }
+}
+
+/// Read `blocks`: one [`BATCH`] for them all, else one call per block. Also whether
+/// Rex answered for none of them.
+fn read_blocks(rex: Call<'_>, blocks: &[&BlockRef]) -> (HashMap<String, BlockInfo>, bool) {
+    let (batch, mut rest): (Vec<&BlockRef>, Vec<&BlockRef>) =
+        blocks.iter().partition(|b| b.batchable());
+    let mut read = HashMap::with_capacity(blocks.len());
+    if !batch.is_empty() {
+        match run_batch(rex, &batch) {
+            Some(got) => read.extend(got),
+            None => rest.extend(batch),
+        }
+    }
+    for chunk in rest.chunks(PARALLEL) {
+        let got = std::thread::scope(|s| {
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|b| s.spawn(move || (b.block.clone(), block_calls(rex, b))))
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|h| h.join().ok())
+                .collect::<Vec<_>>()
+        });
+        read.extend(got);
+    }
+    let failed = !blocks.is_empty() && read.values().all(|i| i.process.is_none());
+    (read, failed)
+}
+
+/// [`BATCH`] over `blocks`; `None` when Rex could not run it, or answered for none
+/// of them (a script that cannot reach any session).
+fn run_batch(rex: Call<'_>, blocks: &[&BlockRef]) -> Option<HashMap<String, BlockInfo>> {
+    let list: Vec<String> = blocks
+        .iter()
+        .map(|b| format!("{} {}", b.session, b.block))
+        .collect();
+    let arg = format!("blocks={}", list.join(","));
+    let out = rex(&["do", "-e", BATCH, &arg]).ok()?;
+    let v: Value = serde_json::from_str(&out).ok()?;
+    let v = v.as_object()?;
+    let object = |x: Option<&Value>| x.filter(|x| x.is_object()).cloned();
+    let read: HashMap<String, BlockInfo> = blocks
+        .iter()
+        .map(|b| {
+            let entry = v.get(&b.block);
+            let info = BlockInfo {
+                process: object(entry.and_then(|e| e.get("process"))),
+                title: object(entry.and_then(|e| e.get("title"))),
+            };
+            (b.block.clone(), info)
+        })
+        .collect();
+    read.values().any(|i| i.process.is_some()).then_some(read)
+}
+
+/// `rex block call` `process`, then `title`, for one block. A block that cannot say
+/// (it just exited) has neither.
+fn block_calls(rex: Call<'_>, b: &BlockRef) -> BlockInfo {
+    let json = |m: &str| {
+        rex(&["block", "call", "-s", &b.session, "-b", &b.block, m])
+            .ok()
+            .and_then(|o| serde_json::from_str::<Value>(&o).ok())
+    };
+    let Some(process) = json("process") else {
+        return BlockInfo::default();
+    };
+    BlockInfo {
+        process: Some(process),
+        title: json("title"),
+    }
+}

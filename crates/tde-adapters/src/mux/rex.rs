@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile, Switched};
 
-use super::rex_poll::{BlockInfo, RexCache, RexPoller};
+use super::rex_poll::{BlockInfo, BlockRef, RexCache, RexPoller};
 use super::{
     Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Screen, Warnings, check_name, json_list,
     json_str, place,
@@ -44,6 +44,43 @@ struct Found {
     process: Process,
     login: Option<u32>,
     title: Option<String>,
+}
+
+impl Found {
+    /// A terminal block's foreground cwd and program and its title, from Rex's
+    /// answers. A block that cannot say is still listed, without them.
+    ///
+    /// On macOS Rex names `/usr/bin/login`, root's, with no cwd: then the pid comes
+    /// back too, for [`under_login`] to look below it. Only on this machine's server;
+    /// a remote server's (`local` false) processes are not ours to list.
+    fn from_info(info: &BlockInfo, local: bool) -> Self {
+        let Some(v) = &info.process else {
+            return Self::default();
+        };
+        let title = info
+            .title
+            .as_ref()
+            .and_then(|t| json_str(t, &["title"]))
+            .filter(|t| !t.is_empty());
+        let Some(p) = v
+            .get("foreground")
+            .filter(|p| p.is_object())
+            .or_else(|| v.get("child"))
+        else {
+            return Self::default();
+        };
+        let cwd = json_str(p, &["cwd"]);
+        let name = json_str(p, &["name"]);
+        let login = (local && cwd.is_none() && name.as_deref() == Some("login"))
+            .then(|| p.get("pid").and_then(Value::as_u64))
+            .flatten()
+            .and_then(|pid| u32::try_from(pid).ok());
+        Self {
+            process: (cwd, name),
+            login,
+            title,
+        }
+    }
 }
 
 /// The session `block` is in, from `rex block inspect`: how tde finds its session in
@@ -102,9 +139,10 @@ impl<R: Runner> Rex<R> {
         }
     }
 
-    /// Share reads through `cache` (none: read Rex every time).
+    /// Share reads through `cache` (none: read Rex every time), for tests.
+    #[cfg(test)]
     #[must_use]
-    pub fn with_cache(mut self, cache: Option<RexCache>) -> Self {
+    pub(crate) fn with_cache(mut self, cache: Option<RexCache>) -> Self {
         self.poll = RexPoller::new(cache);
         self
     }
@@ -151,14 +189,34 @@ impl<R: Runner> Rex<R> {
         })
     }
 
-    /// `rex <args>` for a listing that only reads, through the poller.
-    fn listing(&self, args: &[&str]) -> Result<String, AdapterError> {
-        self.poll.listing(&|a: &[&str]| self.rex(a), args)
+    /// `rex <args>` for a listing that only reads, through the poller; `focus`
+    /// for the read that says where focus is.
+    fn listing(&self, args: &[&str], focus: bool) -> Result<String, AdapterError>
+    where
+        R: Sync,
+    {
+        self.poll.listing(&|a: &[&str]| self.rex(a), args, focus)
     }
 
-    /// The server is about to change: what the poller lists is out of date.
-    fn changed(&self) {
+    /// `rex window ls` of `session`, through the poller.
+    fn window_ls(&self, session: &str, focus: bool) -> Result<Value, AdapterError>
+    where
+        R: Sync,
+    {
+        let args = ["window", "ls", "-s", session, "--json", "--short=false"];
+        self.parse(&args, &self.listing(&args, focus)?)
+    }
+
+    /// Run `change`, which changes the server: what the poller lists is out of
+    /// date before it (a read meanwhile is dropped too) and after it.
+    fn changing<T>(
+        &self,
+        change: impl FnOnce() -> Result<T, AdapterError>,
+    ) -> Result<T, AdapterError> {
         self.poll.changed();
+        let done = change();
+        self.poll.changed();
+        done
     }
 
     fn item(&self, kind: EntityKind, key: &str, name: &str, detail: Detail) -> Item {
@@ -180,9 +238,11 @@ impl<R: Runner> Rex<R> {
         items: &mut Vec<Item>,
         terminals: &mut Vec<(usize, String)>,
         focused: &mut Vec<String>,
-    ) -> Result<(), AdapterError> {
-        let args = ["window", "ls", "-s", session, "--json", "--short=false"];
-        let v = self.parse(&args, &self.listing(&args)?)?;
+    ) -> Result<(), AdapterError>
+    where
+        R: Sync,
+    {
+        let v = self.window_ls(session, false)?;
         let active = json_str(&v, &["active_window_id"]);
         let windows = v.get("windows").and_then(Value::as_array);
         for (index, w) in windows.into_iter().flatten().enumerate() {
@@ -249,14 +309,23 @@ impl<R: Runner> Rex<R> {
     ) where
         R: Sync,
     {
-        let pairs: Vec<(String, String)> = terminals
+        let blocks: Vec<BlockRef> = terminals
             .iter()
-            .map(|(_, s, b)| (s.clone(), b.clone()))
+            .map(|(_, s, b)| BlockRef {
+                session: s.clone(),
+                block: b.clone(),
+            })
             .collect();
-        let infos = self.poll.blocks(&|a: &[&str]| self.rex(a), &pairs, focused);
+        let infos = self
+            .poll
+            .blocks(&|a: &[&str]| self.rex(a), &blocks, focused);
+        let local = self.server.is_none();
         let found: Vec<(usize, Found)> = terminals
             .iter()
-            .map(|(i, _, b)| (*i, infos.get(b).map(|f| self.found(f)).unwrap_or_default()))
+            .map(|(i, _, b)| {
+                let f = infos.get(b).map(|f| Found::from_info(f, local));
+                (*i, f.unwrap_or_default())
+            })
             .collect();
         let logins: Vec<u32> = found.iter().filter_map(|(_, f)| f.login).collect();
         let below = if logins.is_empty() {
@@ -292,41 +361,6 @@ impl<R: Runner> Rex<R> {
                     idle: false,
                 };
             }
-        }
-    }
-
-    /// A terminal block's foreground cwd and program and its title, from Rex's
-    /// answers. A block that cannot say is still listed, without them.
-    ///
-    /// On macOS Rex names `/usr/bin/login`, root's, with no cwd: then the pid comes
-    /// back too, for [`under_login`] to look below it. Only on this machine's server;
-    /// a remote server's processes are not ours to list.
-    fn found(&self, info: &BlockInfo) -> Found {
-        let Some(v) = &info.process else {
-            return Found::default();
-        };
-        let title = info
-            .title
-            .as_ref()
-            .and_then(|t| json_str(t, &["title"]))
-            .filter(|t| !t.is_empty());
-        let Some(p) = v
-            .get("foreground")
-            .filter(|p| p.is_object())
-            .or_else(|| v.get("child"))
-        else {
-            return Found::default();
-        };
-        let cwd = json_str(p, &["cwd"]);
-        let name = json_str(p, &["name"]);
-        let login = (self.server.is_none() && cwd.is_none() && name.as_deref() == Some("login"))
-            .then(|| p.get("pid").and_then(Value::as_u64))
-            .flatten()
-            .and_then(|pid| u32::try_from(pid).ok());
-        Found {
-            process: (cwd, name),
-            login,
-            title,
         }
     }
 
@@ -422,7 +456,7 @@ impl<R: Runner + Sync> Adapter for Rex<R> {
     }
 
     fn snapshot(&self) -> Result<Vec<Item>, AdapterError> {
-        let out = self.listing(&["ls", "--json", "--short=false"])?;
+        let out = self.listing(&["ls", "--json", "--short=false"], false)?;
         let sessions = json_list(&out, &["sessions"], &self.ids)?;
         let mut ids = Vec::with_capacity(sessions.len());
         let mut items = Vec::new();
@@ -488,8 +522,7 @@ impl<R: Runner + Sync> Mux for Rex<R> {
             return Ok(None);
         };
         // The session's active window and that window's focused block.
-        let args = ["window", "ls", "-s", session, "--json", "--short=false"];
-        let v = self.parse(&args, &self.listing(&args)?)?;
+        let v = self.window_ls(session, true)?;
         let Some(active) = json_str(&v, &["active_window_id"]) else {
             return Ok(None);
         };
@@ -510,45 +543,47 @@ impl<R: Runner + Sync> Mux for Rex<R> {
     }
 
     fn switch(&self, target: &ItemId) -> Result<Switched, AdapterError> {
-        self.changed();
-        match self.ids.parse(target)? {
-            (EntityKind::Session, session) => self.select(session, None)?,
-            (kind, key) => {
-                let (session, inner) = key
-                    .split_once('/')
-                    .ok_or_else(|| self.ids.foreign(target))?;
-                // The tab to show: the window itself, or the one holding the block.
-                let window = if kind == EntityKind::Window {
-                    Some(inner.to_owned())
-                } else {
-                    self.window_of(session, inner)
-                };
-                self.select(session, window.as_deref())?;
-                let noun = if kind == EntityKind::Window {
-                    "window"
-                } else {
-                    "block"
-                };
-                self.rex(&[noun, "focus", inner])?;
+        self.changing(|| {
+            match self.ids.parse(target)? {
+                (EntityKind::Session, session) => self.select(session, None)?,
+                (kind, key) => {
+                    let (session, inner) = key
+                        .split_once('/')
+                        .ok_or_else(|| self.ids.foreign(target))?;
+                    // The tab to show: the window itself, or the one holding the block.
+                    let window = if kind == EntityKind::Window {
+                        Some(inner.to_owned())
+                    } else {
+                        self.window_of(session, inner)
+                    };
+                    self.select(session, window.as_deref())?;
+                    let noun = if kind == EntityKind::Window {
+                        "window"
+                    } else {
+                        "block"
+                    };
+                    self.rex(&[noun, "focus", inner])?;
+                }
             }
-        }
-        // Rex moves its app, whether or not tde runs inside it.
-        Ok(Switched::Done)
+            // Rex moves its app, whether or not tde runs inside it.
+            Ok(Switched::Done)
+        })
     }
 
     fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError> {
         check_name(MuxKind::Rex, &new.name)?;
-        self.changed();
-        let mut args = vec!["new", &new.name, "--cwd", &new.cwd, "--json"];
-        if let Some(argv) = new.command.as_ref().filter(|a| !a.is_empty()) {
-            // The program and its arguments as they are: no shell reads them.
-            args.push("--");
-            args.extend(argv.iter().map(String::as_str));
-        }
-        let v = self.json(&args)?;
-        let id = json_str(&v, &["session_id"])
-            .ok_or_else(|| self.ids.parse_error("rex new printed no session_id"))?;
-        Ok(self.ids.id(EntityKind::Session, &id))
+        self.changing(|| {
+            let mut args = vec!["new", &new.name, "--cwd", &new.cwd, "--json"];
+            if let Some(argv) = new.command.as_ref().filter(|a| !a.is_empty()) {
+                // The program and its arguments as they are: no shell reads them.
+                args.push("--");
+                args.extend(argv.iter().map(String::as_str));
+            }
+            let v = self.json(&args)?;
+            let id = json_str(&v, &["session_id"])
+                .ok_or_else(|| self.ids.parse_error("rex new printed no session_id"))?;
+            Ok(self.ids.id(EntityKind::Session, &id))
+        })
     }
 
     /// `rex run`: a new window in `session` (else the focused one) with one block
@@ -560,61 +595,62 @@ impl<R: Runner + Sync> Mux for Rex<R> {
         argv: &[String],
     ) -> Result<ItemId, AdapterError> {
         let session = session.map(|s| self.ids.session(s)).transpose()?;
-        self.changed();
-        let mut args = vec!["run", "--cwd", cwd, "--focus=false", "--json"];
-        if let Some(s) = session {
-            args.extend(["-s", s]);
-        }
-        // The program and its arguments as they are, as `create` passes them. None:
-        // the user's login shell, as a new terminal starts (`rex run` needs a
-        // command).
-        let shell = std::env::var("SHELL")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "sh".to_owned());
-        args.push("--");
-        if argv.is_empty() {
-            args.extend([shell.as_str(), "-l"]);
-        } else {
-            args.extend(argv.iter().map(String::as_str));
-        }
-        let v = self.json(&args)?;
-        let block = v
-            .get("block_ids")
-            .and_then(Value::as_array)
-            .and_then(|b| b.first())
-            .and_then(Value::as_str)
-            .filter(|b| b.starts_with("block:"))
-            .ok_or_else(|| self.ids.parse_error("rex run printed no block_ids"))?
-            .to_owned();
-        let session = match session {
-            Some(s) => s.to_owned(),
-            None => {
-                let v = self.json(&["block", "inspect", &block, "--json"])?;
-                json_str(&v, &["session_id"])
-                    .filter(|s| s.starts_with("session:"))
-                    .ok_or_else(|| {
-                        self.ids
-                            .parse_error("rex block inspect printed no session_id")
-                    })?
+        self.changing(|| {
+            let mut args = vec!["run", "--cwd", cwd, "--focus=false", "--json"];
+            if let Some(s) = session {
+                args.extend(["-s", s]);
             }
-        };
-        Ok(self.ids.id(EntityKind::Pane, &format!("{session}/{block}")))
+            // The program and its arguments as they are, as `create` passes them. None:
+            // the user's login shell, as a new terminal starts (`rex run` needs a
+            // command).
+            let shell = std::env::var("SHELL")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "sh".to_owned());
+            args.push("--");
+            if argv.is_empty() {
+                args.extend([shell.as_str(), "-l"]);
+            } else {
+                args.extend(argv.iter().map(String::as_str));
+            }
+            let v = self.json(&args)?;
+            let block = v
+                .get("block_ids")
+                .and_then(Value::as_array)
+                .and_then(|b| b.first())
+                .and_then(Value::as_str)
+                .filter(|b| b.starts_with("block:"))
+                .ok_or_else(|| self.ids.parse_error("rex run printed no block_ids"))?
+                .to_owned();
+            let session = match session {
+                Some(s) => s.to_owned(),
+                None => {
+                    let v = self.json(&["block", "inspect", &block, "--json"])?;
+                    json_str(&v, &["session_id"])
+                        .filter(|s| s.starts_with("session:"))
+                        .ok_or_else(|| {
+                            self.ids
+                                .parse_error("rex block inspect printed no session_id")
+                        })?
+                }
+            };
+            Ok(self.ids.id(EntityKind::Pane, &format!("{session}/{block}")))
+        })
     }
 
     fn rename(&self, session: &ItemId, name: &str) -> Result<ItemId, AdapterError> {
         let id = self.ids.session(session)?;
         check_name(MuxKind::Rex, name)?;
-        self.changed();
-        self.rex(&["session", "rename", id, name])?;
-        // Keyed by Rex's id, which a rename keeps.
-        Ok(session.clone())
+        self.changing(|| {
+            self.rex(&["session", "rename", id, name])?;
+            // Keyed by Rex's id, which a rename keeps.
+            Ok(session.clone())
+        })
     }
 
     fn kill(&self, session: &ItemId) -> Result<(), AdapterError> {
         let id = self.ids.session(session)?;
-        self.changed();
-        self.rex(&["kill", id]).map(drop)
+        self.changing(|| self.rex(&["kill", id]).map(drop))
     }
 
     fn send(&self, target: &ItemId, text: &str) -> Result<(), AdapterError> {
@@ -1836,6 +1872,7 @@ mod tests {
 
         use super::*;
         use crate::mux::rex_poll::{self, FOCUSED_TTL, RexCache};
+        use std::sync::atomic::AtomicBool;
 
         #[derive(Default)]
         struct Fake {
@@ -1848,6 +1885,15 @@ mod tests {
             batches: Mutex<Vec<String>>,
             running: AtomicUsize,
             most: AtomicUsize,
+            /// Rex not answering: every call fails.
+            down: AtomicBool,
+            /// A batch that reaches no session: every block an error.
+            batch_errors: bool,
+            /// How long a batch takes.
+            batch_ms: u64,
+            /// Another nav's read of `ls`, landing in this cache while a session
+            /// is killed.
+            racing: Mutex<Option<RexCache>>,
         }
 
         fn session(i: usize) -> String {
@@ -1889,7 +1935,21 @@ mod tests {
             }
 
             fn answer(&self, args: &[&str]) -> CommandOutput {
+                if self.down.load(Ordering::SeqCst) {
+                    self.count("down");
+                    return CommandOutput::failed(1, "Error: no server\n");
+                }
                 match args {
+                    ["kill", _] => {
+                        self.count("kill");
+                        if let Some(c) = self.racing.lock().expect("lock").as_ref() {
+                            c.keep_listing(
+                                &["ls", "--json", "--short=false"],
+                                r#"{"sessions": []}"#,
+                            );
+                        }
+                        CommandOutput::ok("")
+                    }
                     ["ls", ..] => {
                         self.count("ls");
                         let list: Vec<String> = (0..self.sessions)
@@ -1928,7 +1988,18 @@ mod tests {
                                 "Error: unknown shorthand flag: 'e'\n",
                             );
                         }
+                        std::thread::sleep(std::time::Duration::from_millis(self.batch_ms));
                         let list = arg.strip_prefix("blocks=").expect("blocks=");
+                        if self.batch_errors {
+                            let out: Vec<String> = list
+                                .split(',')
+                                .map(|p| {
+                                    let b = p.split(' ').nth(1).expect("block");
+                                    format!(r#""{b}": {{"error": "stream is not attached (status=409)"}}"#)
+                                })
+                                .collect();
+                            return CommandOutput::ok(format!("{{{}}}", out.join(",")));
+                        }
                         self.batches.lock().expect("lock").push(list.to_owned());
                         let out: Vec<String> = list
                             .split(',')
@@ -2120,6 +2191,96 @@ mod tests {
             n.poll.changed();
             n.snapshot().expect("snapshot");
             assert_eq!(fake.calls("ls"), 2);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn navs_reading_at_once_read_each_thing_once() {
+            let fake = Arc::new(Fake {
+                sessions: SESSIONS,
+                blocks: BLOCKS,
+                batch_ms: 100,
+                ..Fake::default()
+            });
+            let dir = temp("together");
+            let cache = RexCache::new(&dir, None);
+            let start = Arc::new(std::sync::Barrier::new(NAVS));
+            let navs: Vec<_> = (0..NAVS)
+                .map(|_| {
+                    let (fake, cache, start) =
+                        (Arc::clone(&fake), cache.clone(), Arc::clone(&start));
+                    std::thread::spawn(move || {
+                        start.wait();
+                        nav(&fake, Some(cache)).snapshot().expect("snapshot")
+                    })
+                })
+                .collect();
+            for n in navs {
+                let items = n.join().expect("nav");
+                assert_eq!(
+                    cwd_of(&items, 2, 4).as_deref(),
+                    Some("/path/to/block:0002-0004")
+                );
+            }
+            assert_eq!(fake.calls("do"), 1, "one batch for every nav");
+            assert_eq!(fake.calls("ls"), 1);
+            assert_eq!(fake.calls("window ls"), SESSIONS);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_rex_that_is_down_is_not_asked_again_by_every_nav() {
+            let fake = Fake::new(SESSIONS, BLOCKS);
+            fake.down.store(true, Ordering::SeqCst);
+            let dir = temp("down");
+            let cache = RexCache::new(&dir, None).with_clock(|| 1_000_000);
+            for _ in 0..NAVS {
+                let failed = nav(&fake, Some(cache.clone())).snapshot();
+                assert!(failed.is_err_and(|e| e.to_string().contains("no server")));
+            }
+            assert_eq!(
+                fake.calls("down"),
+                1,
+                "backed off: the others answer from the cache"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_batch_that_reaches_no_session_falls_back_to_block_calls() {
+            let fake = Arc::new(Fake {
+                sessions: 1,
+                blocks: 2,
+                batch_errors: true,
+                ..Fake::default()
+            });
+            let dir = temp("errors");
+            let cache = RexCache::new(&dir, None).with_clock(|| 1_000_000);
+            let items = nav(&fake, Some(cache)).snapshot().expect("snapshot");
+            assert_eq!(
+                cwd_of(&items, 0, 1).as_deref(),
+                Some("/path/to/block:0000-0001")
+            );
+            assert_eq!(fake.calls("block call"), 4, "process and title for each");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_listing_read_during_a_change_is_dropped_after_it() {
+            let fake = Fake::new(1, 1);
+            let dir = temp("race");
+            let cache = RexCache::new(&dir, None).with_clock(|| 1_000_000);
+            *fake.racing.lock().expect("lock") = Some(cache.clone());
+            let n = nav(&fake, Some(cache));
+            n.snapshot().expect("snapshot");
+            n.kill(&ItemId::new(format!("session:host-a:rex/{}", session(0))))
+                .expect("kill");
+            n.snapshot().expect("snapshot");
+            assert_eq!(
+                fake.calls("ls"),
+                2,
+                "the listing read during the kill is not kept"
+            );
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

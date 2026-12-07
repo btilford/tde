@@ -27,14 +27,23 @@ pub enum LockError {
 /// # Errors
 /// [`LockError::Busy`] when another process held it for the whole wait.
 pub fn take(state: &Path, wait: Duration) -> Result<File, LockError> {
-    if let Some(dir) = state.parent() {
+    take_at(&state.with_extension("yaml.lock"), wait)
+}
+
+/// Take the lock held by the lock file `lock` itself, waiting up to `wait` (zero:
+/// one try). The lock holds as long as the returned file does.
+///
+/// # Errors
+/// [`LockError::Busy`] when another process held it for the whole wait.
+pub fn take_at(lock: &Path, wait: Duration) -> Result<File, LockError> {
+    if let Some(dir) = lock.parent() {
         std::fs::create_dir_all(dir).map_err(LockError::Io)?;
     }
     let file = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(state.with_extension("yaml.lock"))
+        .open(lock)
         .map_err(LockError::Io)?;
     let deadline = Instant::now() + wait;
     loop {
