@@ -11,6 +11,7 @@
 pub mod bridge;
 pub mod place;
 pub mod rex;
+pub mod rex_poll;
 pub mod tmux;
 pub mod zellij;
 
@@ -50,6 +51,10 @@ pub struct Env {
     /// started from that client's own pane, as a `run-shell` key bind is not.
     /// Never read from the environment.
     pub tmux_client: Option<String>,
+    /// Where Rex reads are shared between tde processes
+    /// ([`rex_poll::default_dir`]): set by [`Env::from_process`], none elsewhere,
+    /// so a test never reads or writes it.
+    pub rex_cache: Option<std::path::PathBuf>,
 }
 
 impl Env {
@@ -61,6 +66,7 @@ impl Env {
     pub fn from_process() -> Self {
         static SESSION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         let mut env = Self::from_lookup(|k| std::env::var(k).ok());
+        env.rex_cache = rex_poll::default_dir();
         if env.needs_rex_session() {
             env.rex_session = SESSION
                 .get_or_init(|| {
@@ -109,6 +115,7 @@ impl Env {
             zellij_session: get("ZELLIJ_SESSION_NAME"),
             zellij_pane: get("ZELLIJ_PANE_ID"),
             tmux_client: None,
+            rex_cache: None,
         }
     }
 }
