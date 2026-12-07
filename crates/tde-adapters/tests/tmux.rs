@@ -103,6 +103,20 @@ fn by_kind(items: &[Item], kind: EntityKind) -> Vec<&Item> {
     items.iter().filter(|i| i.kind() == kind).collect()
 }
 
+/// The reported cwd of the first pane in `session`'s first window, if any yet.
+fn new_session_pane_cwd(items: &[Item], session: &ItemId) -> Option<String> {
+    let window = by_kind(items, EntityKind::Window)
+        .into_iter()
+        .find(|w| w.parents == [session.clone()])?;
+    let pane = by_kind(items, EntityKind::Pane)
+        .into_iter()
+        .find(|p| p.parents == [window.id.clone()])?;
+    match &pane.detail {
+        Detail::Pane { cwd, .. } => cwd.clone(),
+        _ => None,
+    }
+}
+
 #[test]
 fn lists_creates_renames_and_kills_sessions_on_a_private_server() {
     let cwd = scratch();
@@ -120,7 +134,26 @@ fn lists_creates_renames_and_kills_sessions_on_a_private_server() {
         .expect("create");
     assert_eq!(id.as_str(), "session:host-a:tmux/tde api");
 
-    let items = tmux.snapshot().expect("snapshot");
+    // Right after the fork tmux has not always set the pane's current path yet (it
+    // can be absent or the server's own directory), so poll until it reports the
+    // session's directory, and fail with the last value seen.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let items = loop {
+        let items = tmux.snapshot().expect("snapshot");
+        let seen = new_session_pane_cwd(&items, &id);
+        let ready = seen
+            .as_deref()
+            .and_then(|p| Path::new(p).canonicalize().ok())
+            .is_some_and(|p| p == cwd);
+        if ready {
+            break items;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "pane cwd never became {cwd:?}; last seen {seen:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     let sessions: Vec<&str> = by_kind(&items, EntityKind::Session)
         .iter()
         .map(|i| i.name.as_str())
@@ -135,16 +168,9 @@ fn lists_creates_renames_and_kills_sessions_on_a_private_server() {
         .into_iter()
         .find(|p| p.parents == [window.id.clone()])
         .expect("a pane in that window");
-    let Detail::Pane {
-        cwd: pane_cwd,
-        command,
-        ..
-    } = &pane.detail
-    else {
+    let Detail::Pane { command, .. } = &pane.detail else {
         panic!("not a pane: {pane:?}");
     };
-    let pane_cwd = PathBuf::from(pane_cwd.as_deref().expect("a cwd"));
-    assert_eq!(pane_cwd.canonicalize().expect("cwd exists"), cwd);
     // Right after the fork the pane's command can still read `tmux`, so only its
     // presence is stable.
     assert!(command.is_some(), "a foreground command");
