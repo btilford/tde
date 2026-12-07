@@ -4164,11 +4164,12 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
     ];
     // What it works on, after the program. Cut to the room the row has, and left
     // out when too little of it would show: `claude…` would read as a cut program.
-    if let Some(t) = a
+    let inline = a
         .title
         .as_deref()
-        .and_then(|t| title_in(t, &left, &right, w))
-    {
+        .and_then(|t| title_in(t, &left, &right, w));
+    let titled = inline.is_some();
+    if let Some(t) = inline {
         left.push(seg(t, Tone::Muted));
     }
     out.push(NavLine {
@@ -4187,6 +4188,12 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
         hit: Some(Hit::Line(key.clone())),
         ..NavLine::default()
     };
+    // In the default 34-column nav the icon, the state word and the age leave a
+    // title no room on the row: it gets a line of its own, so agents of one
+    // program stay told apart.
+    if !titled && let Some(t) = a.title.as_deref().and_then(|t| cut_title(t, inner)) {
+        out.push(sub(t, Tone::Muted));
+    }
     if st == Some(State::Blocked) {
         if nav.answering(a) {
             // The arrow goes first when the row is narrow: the words stay whole.

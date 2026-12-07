@@ -1797,14 +1797,14 @@ fn the_footer_counts_what_the_needs_you_header_counts() {
         "{loading}"
     );
     // The same with the nerd glyphs: the down mark is the error glyph.
-    let mut nerd = Buffer::empty(Rect::new(0, 0, 34, 46));
+    let mut nerd = Buffer::empty(Rect::new(0, 0, 34, 60));
     render_nav(
         &mut n,
         &Look::new(Theme::default(), IconSet::Nerd),
-        Rect::new(0, 0, 34, 46),
+        Rect::new(0, 0, 34, 60),
         &mut nerd,
     );
-    let nerd_text: String = (0..46_u16)
+    let nerd_text: String = (0..60_u16)
         .map(|y| {
             (0..34_u16)
                 .map(|x| nerd[(x, y)].symbol().to_owned())
@@ -2882,6 +2882,96 @@ fn an_agent_row_carries_its_pane_title_when_it_fits() {
     // An agent whose pane has no title of its own shows only the program.
     let docs = text_of(&line_of(&n, &LineKey::Agent(id(DOCS), id(DOCS_AGENT)), 60));
     assert!(!docs.contains('·'), "{docs}");
+}
+
+/// The live item shape: a session with panes that each run an agent, each pane
+/// carrying the title its program gave it, as `add_agents` links them. The default
+/// 34-column nav leaves a row's title no room, so it shows on a line of its own:
+/// three agents of one program stay told apart. (The fake sample is only ever
+/// drawn here at 40 and 60 columns, where the title fits the row.)
+#[test]
+fn live_agents_show_their_titles_in_the_default_width_nav() {
+    use tde_core::{Detail, HostId, Item, LinkKind, Profile};
+
+    let h = HostId::new("my-host");
+    let session = Item::new(
+        ItemId::on_host(EntityKind::Session, &h, "tmux/work"),
+        "work",
+        h.clone(),
+        Profile::Personal,
+        Detail::Session {
+            mux: "tmux".to_owned(),
+            attached: false,
+            key: None,
+            server_started: None,
+        },
+    );
+    let mut items = vec![session.clone()];
+    let titles = [
+        Some("example-project continuous integration failures"),
+        Some("Routing ADR"),
+        None,
+    ];
+    for (i, title) in titles.into_iter().enumerate() {
+        let pane = format!("tmux/%{i}");
+        let agent = Item::new(
+            ItemId::on_host(EntityKind::Agent, &h, &pane),
+            "claude",
+            h.clone(),
+            Profile::Personal,
+            Detail::Agent {
+                program: "claude".to_owned(),
+                message: None,
+            },
+        )
+        .with_state(State::Working)
+        .changed_at(FAKE_NOW - 60);
+        items.push(
+            Item::new(
+                ItemId::on_host(EntityKind::Pane, &h, &pane),
+                format!("%{i}"),
+                h.clone(),
+                Profile::Personal,
+                Detail::Pane {
+                    cwd: Some("/path/to/project".to_owned()),
+                    command: Some("claude".to_owned()),
+                    chrome: None,
+                    title: title.map(str::to_owned),
+                    idle: false,
+                },
+            )
+            .child_of(&session.id)
+            .link(LinkKind::Runs, &agent.id),
+        );
+        items.push(agent);
+    }
+    let graph = Graph::build(items)
+        .expect("valid model")
+        .view(ProfileFilter::only(Profile::Personal));
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    n.set_data(NavData {
+        graph,
+        ..NavData::default()
+    });
+    let text = screen(&mut n, 34, 30);
+    let rows: Vec<&str> = text.lines().collect();
+    let at = |needle: &str| {
+        rows.iter()
+            .position(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("no `{needle}` in\n{text}"))
+    };
+    // Cut at a word to the room under the row, and under its own agent.
+    let long = at("example-project");
+    assert!(rows[long - 1].contains("claude"), "{text}");
+    assert!(rows[long].contains('…'), "{text}");
+    let short = at("Routing ADR");
+    assert!(rows[short - 1].contains("claude"), "{text}");
+    // An untitled agent adds no line.
+    assert_eq!(
+        rows.iter().filter(|l| l.contains("claude")).count(),
+        3,
+        "{text}"
+    );
 }
 
 /// A session left in a removed worktree reads as a leftover: dim, `worktree gone`
