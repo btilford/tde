@@ -4,7 +4,7 @@ A terminal development environment for projects, sessions and coding agents.
 
 Early (0.0.1). Try everything on built-in sample data with `--fake`.
 
-Links: site <https://btilford.github.io/tde/> (once published).
+Docs site: <https://btilford.github.io/tde/>
 
 ![tde portal demo](docs/demo.gif)
 
