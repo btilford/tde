@@ -24,7 +24,9 @@ row has the bar (`▌`) in the first column and is drawn bold.
   the title the program gave its tmux pane (Claude Code sets the conversation's
   title there). Where it does not fit whole it is cut after a word (`Routing…`),
   and left out when its first word does not fit or less than eight columns of it
-  would show. A pane titled with only the host, the command,
+  would show. When the row has no room for it, as in the default 34-column nav
+  where the icon, the state and the age fill the line, it takes the line under
+  the row, dimmed, in the room of the whole row. A pane titled with only the host, the command,
   `Claude Code` (before a conversation has a title) or a shell's title (`~/src: zsh`,
   `user@host: ~`, `cargo test ~/src`) has no title. Rex and zellij panes have none yet.
 - **A pane's row** names its shell and what it runs: `fish mise` while `mise run
