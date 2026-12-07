@@ -5,16 +5,20 @@
 /// repo carrying an hk.pkl. Otherwise: `mise run hooks`. Never
 /// `hk install --global` (it pins a mise install path into a stowed ~/.gitconfig).
 ///
-/// Two gates, both on pre-commit AND commit-msg, because a commit message is
-/// published exactly like file content and pre-commit cannot see it:
+/// Gates wired below. betterleaks and no-local-values run on pre-commit AND
+/// commit-msg, because a commit message is published exactly like file content
+/// and pre-commit cannot see it:
 ///
-///   betterleaks      credentials (default rules + the dotfiles custom rules)
-///   no-local-values  private content that is not a credential: home paths,
-///                    emails, host IPs, phone numbers, hostnames, MACs, and the machine's
-///                    untracked denylists (hostnames, employer/client names)
+///   betterleaks         credentials (default rules + the dotfiles custom rules)
+///   no-local-values     private content that is not a credential: home paths,
+///                       emails, host IPs, phone numbers, hostnames, MACs, and the
+///                       machine's untracked denylists (employer/client names)
+///   no-local-values-pin pre-commit and check: the vendored gate matches its sha256
+///   images              pre-commit and check: only allowlisted images are tracked
+///   clippy              pre-commit: lint gate once Cargo.toml exists
 ///
-/// The same two gates run in CI (.gitlab-ci.yml), where --no-verify cannot
-/// skip them.
+/// The content gates and the image check also run in CI (.gitlab-ci.yml and
+/// .github/workflows/ci.yml), where --no-verify cannot skip them.
 amends "package://github.com/jdx/hk/releases/download/v2.8.0/hk@2.8.0#/Config.pkl"
 
 local betterleaks_files = "betterleaks dir -c .betterleaks.toml --no-banner --redact {{files}}"

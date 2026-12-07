@@ -22,6 +22,12 @@ on every commit and in CI:
 | `betterleaks` (`.betterleaks.toml`) | credentials: the default rule set plus custom rules for npm tokens, app passwords, literal `export SECRET=`, and literal credential values in JSON/YAML | pre-commit, commit-msg, CI (full history) |
 | `scripts/no-local-values.sh` | private content that is not a credential: home paths, email addresses, private IPs, phone numbers; locally also the machine's untracked denylists of hostnames and names | pre-commit, commit-msg, CI (whole tree, shapes only) |
 
+`scripts/no-local-values.sh` is vendored byte-identically from a canonical copy and
+pinned by `scripts/no-local-values.sha256`: do not edit it, re-copy it and refresh
+the pin. A line may opt out of the shape checks with the marker `gate-allow`, and
+`.no-local-values.exclude` may list skipped paths. CI also gates every commit
+message and the PR title and body (`--range`).
+
 Exemptions are by form (a placeholder shape), never by path: a path allowlist would
 also hide whatever that path ever held in history.
 

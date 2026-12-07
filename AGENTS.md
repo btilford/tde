@@ -37,6 +37,16 @@ Rules:
 - No `.env`, `.mcp.json` or `.claude/settings.local.json` in commits; they are
   gitignored for that reason.
 
+The private-content gate is vendored byte-identically from a canonical copy:
+
+- **Never edit `scripts/no-local-values.sh`.** Re-copy it from the canonical copy
+  and refresh the pin in `scripts/no-local-values.sha256`; `--check-pin` fails on drift.
+- Optional `.no-local-values.exclude` lists paths the gate skips.
+- A line carrying the marker `gate-allow` opts out of the shape checks only (never
+  the machine's denylists). Use it for a deliberate, documented false positive.
+- CI gates every commit message plus the PR/MR title and body with
+  `sh scripts/no-local-values.sh --range BASE HEAD` (prints SHAs, not content).
+
 Run the gates by hand:
 
 ```sh

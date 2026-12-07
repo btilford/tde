@@ -45,11 +45,17 @@ private-content:
   extends: .run-always
   stage: validate
   image: alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+  # Full history, so the commit range below resolves.
+  variables:
+    GIT_DEPTH: "0"
   before_script:
     - apk add --no-cache git
   script:
     - sh scripts/no-local-values.sh --check-pin
     - sh scripts/no-local-values.sh --all
+    # Commit messages and the MR title/description are published like files. --range
+    # prints only commit SHAs, never the offending text, so the log stays clean.
+    - GATE_TITLE="${CI_MERGE_REQUEST_TITLE:-}" GATE_BODY="${CI_MERGE_REQUEST_DESCRIPTION:-}" sh scripts/no-local-values.sh --range "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-${CI_COMMIT_BEFORE_SHA:-}}" "$CI_COMMIT_SHA"
 
 # ── Image allowlist ───────────────────────────────────────────────────────────
 # Only docs/tapes/docs-shots.txt, docs/demo.gif and docs/fixtures/ may hold images.
