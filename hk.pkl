@@ -10,7 +10,7 @@
 ///
 ///   betterleaks      credentials (default rules + the dotfiles custom rules)
 ///   no-local-values  private content that is not a credential: home paths,
-///                    emails, host IPs, phone numbers, and the machine's
+///                    emails, host IPs, phone numbers, hostnames, MACs, and the machine's
 ///                    untracked denylists (hostnames, employer/client names)
 ///
 /// The same two gates run in CI (.gitlab-ci.yml), where --no-verify cannot
@@ -33,6 +33,11 @@ hooks {
       // including deletions-with-additions that a file list would not show.
       ["no-local-values"] {
         check = "scripts/no-local-values.sh"
+      }
+      // Fails if the vendored gate script drifts from its recorded sha256.
+      ["no-local-values-pin"] {
+        glob = List("scripts/no-local-values.*")
+        check = "scripts/no-local-values.sh --check-pin"
       }
       // Images are an allowlist (docs/tapes/docs-shots.txt): a screenshot that is
       // not on it would sit in every clone's history forever.
@@ -68,6 +73,9 @@ hooks {
       }
       ["no-local-values"] {
         check = "scripts/no-local-values.sh --all"
+      }
+      ["no-local-values-pin"] {
+        check = "scripts/no-local-values.sh --check-pin"
       }
       ["images"] {
         check = "scripts/check-images.sh"

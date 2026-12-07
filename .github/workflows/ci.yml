@@ -41,11 +41,13 @@ jobs:
           # Full history, so the commit range below resolves.
           fetch-depth: 0
           persist-credentials: false
+      # The gate script is vendored byte-identically from a canonical copy;
+      # --check-pin fails if it drifts from scripts/no-local-values.sha256.
+      - run: sh scripts/no-local-values.sh --check-pin
       # --all is tree mode: it prints file:line of a hit and withholds the content,
-      # because job logs on a public repo are a published surface. The untracked
-      # denylists (SCRUB_PATTERNS, LOCAL_ENV) do not exist here, so this job
-      # enforces shapes only (home paths, emails, private IPs, phone numbers);
-      # the identity denylist runs in the local hooks.
+      # because job logs on a public repo are a published surface. Only the generic
+      # shape checks run here (hostnames, internal DNS suffixes, MACs, IPs, home
+      # paths, emails, phone numbers); the identity denylist runs in local hooks.
       - run: sh scripts/no-local-values.sh --all
       # Commit messages are published like files. The commit-msg hook gates them
       # locally, but master is squash-merged on GitHub, where no hook runs: the
