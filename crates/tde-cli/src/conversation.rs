@@ -112,14 +112,9 @@ pub fn run(cmd: &ConversationCommand, config_path: &std::path::Path) -> Result<E
     }
 }
 
-/// `$XDG_CACHE_HOME/tde/meta.db`, else the platform cache dir's (`~/.cache` on
-/// Linux).
+/// `meta.db` in tde's cache directory ([`tde_core::paths::cache_dir`]).
 pub(crate) fn cache_path() -> Option<PathBuf> {
-    std::env::var_os("XDG_CACHE_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .or_else(dirs::cache_dir)
-        .map(|d| d.join("tde").join("meta.db"))
+    tde_core::paths::cache_dir().map(|d| d.join("meta.db"))
 }
 
 /// The home directory, where conversations with no directory resume.

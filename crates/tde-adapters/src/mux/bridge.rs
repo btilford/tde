@@ -756,7 +756,10 @@ pub fn resume_session_name(program: &str, id: &str, cwd: Option<&str>) -> String
         .map(safe_name)
         .filter(|d| d.chars().any(|c| c.is_ascii_alphanumeric()));
     match dir {
-        Some(dir) => format!("{dir}-{program}-{:08x}", fnv(id) & 0xffff_ffff),
+        Some(dir) => format!(
+            "{dir}-{program}-{:08x}",
+            tde_core::paths::fnv1a(id.as_bytes()) & 0xffff_ffff
+        ),
         None => resume_session_name_by_id(program, id),
     }
 }
@@ -772,7 +775,10 @@ pub fn resume_session_name_by_id(program: &str, id: &str) -> String {
     if safe == id {
         format!("{program}-{safe}")
     } else {
-        format!("{program}-{safe}-{:08x}", fnv(id) & 0xffff_ffff)
+        format!(
+            "{program}-{safe}-{:08x}",
+            tde_core::paths::fnv1a(id.as_bytes()) & 0xffff_ffff
+        )
     }
 }
 
@@ -796,13 +802,6 @@ fn safe_name(s: &str) -> String {
             }
         })
         .collect()
-}
-
-/// FNV-1a: stable across runs and builds, unlike the std hasher.
-fn fnv(s: &str) -> u64 {
-    s.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
 }
 
 /// `argv` as one POSIX `sh` command line, for showing to a person (`tde
