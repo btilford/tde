@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Fail if tracked content contains a machine-local VALUE, or a generic private
-# pattern. Guards the public mirror against re-introducing what was scrubbed.
+# pattern.
 #
 #   no-local-values.sh              # staged additions (pre-commit)
 #   no-local-values.sh --all        # whole tree (mise run lint:private, CI)
@@ -16,9 +16,7 @@
 # script may live in any one-level subdirectory. Edit it here, re-copy it, and
 # refresh no-local-values.sha256 — --check-pin in each copy then fails on drift.
 #
-# A commit message is published exactly like file content and was previously
-# ungated — nothing stopped an internal hostname or a client name being explained
-# in a commit body. `--message` runs the same three halves over the message file.
+# A commit message is published exactly like file content, so `--message` runs the same three halves over the message file.
 #
 # Three halves, on purpose:
 #
@@ -274,18 +272,14 @@ fi
 # lands as a different one, and grep -F compares bytes:
 #
 #   verbatim value flagged?  YES
-#   CLAUDE.md:37 flagged?    NO      <- same value, in a table cell
+#   escaped copy flagged?    NO      <- same value, in a table cell
 #
-# That is not hypothetical. It is how a private value sat in tracked content
-# while this gate reported clean, and the escape was not a mistake — writing the
-# value in a table CORRECTLY is what defeated the check. The gate was weakest
-# exactly where the documentation was most careful.
+# Writing the value in a table CORRECTLY is what defeats a byte-exact check.
 #
-# The drift runs in BOTH directions, which the first version of this fix got
-# wrong. A value is often itself a regex, so it arrives carrying its own escapes
-# — and prose about it tends to drop those while markdown adds its own. The real
-# case had the value's backslash-dot removed AND pipes escaped, so de-escaping
-# only the content still missed it.
+# The drift runs in BOTH directions. A value is often itself a regex, so it arrives carrying its own escapes
+# — and prose about it tends to drop those while markdown adds its own. A value
+# can lose its backslash-dot AND gain escaped pipes, so de-escaping only the
+# content is not enough.
 #
 # So both sides are normalised: backslashes before punctuation are stripped from
 # the content and from the value, and the comparison is made on the results, in
@@ -421,8 +415,7 @@ check_pattern() {
 # that prose about "10.0.0.0/8" would not trip it. Both halves of that were
 # wrong:
 #
-#   - A two-octet PREFIX is not an address, so it never matched. A real one sat
-#     in tracked content and in 47 historical blobs without ever being flagged.
+#   - A two-octet PREFIX is not an address, so it never matched.
 #     A /16 prefix is arguably better recon than a single host anyway.
 #   - Private-by-RFC is not the same as private-by-consequence. A public address
 #     belonging to this network discloses more, not less, than an RFC1918 one.
@@ -484,9 +477,8 @@ IPV6_TOKEN='[0-9A-Fa-f:]*::[0-9A-Fa-f:]*|([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}'
 IPV6_AFTER_COLON='[0-9A-Fa-f][0-9A-Fa-f:]*::[0-9A-Fa-f:]*|([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}'              # ip-gate-allow
 IPV6_RE="(^|[^0-9A-Za-z_:])($IPV6_TOKEN)([^0-9A-Za-z_:]|$)|[A-Za-z0-9_]:($IPV6_AFTER_COLON)([^0-9A-Za-z_:]|$)" # ip-gate-allow
 
-# A PREFIX is not an address, and this is the case the old RFC1918 rule missed
-# outright: it required four octets, so a bare two-octet prefix never matched —
-# and one sat in tracked content and in 47 historical blobs because of it. A /16
+# A PREFIX is not an address, and a four-octet rule never matches a bare
+# two-octet prefix. A /16
 # names a network, which is at least as useful to an attacker as a single host.
 #
 # Restricted to the private ranges on purpose. A general "two dotted octets"
