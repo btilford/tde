@@ -87,6 +87,48 @@ pub fn lexical(path: &Path) -> PathBuf {
     out
 }
 
+/// tde's cache directory: `$XDG_CACHE_HOME/tde`, else the platform's cache
+/// directory's `tde` (`~/.cache` on Linux, `~/Library/Caches` on macOS). What is
+/// in it can be rebuilt; nothing there is the user's.
+pub fn cache_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_CACHE_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::cache_dir)
+        .map(|d| d.join("tde"))
+}
+
+/// FNV-1a, 64-bit, of `bytes`: stable across runs and builds, unlike the standard
+/// library's hasher, for names and keys kept on disk.
+pub fn fnv1a(bytes: &[u8]) -> u64 {
+    Fnv::default().write(bytes).finish()
+}
+
+/// FNV-1a, 64-bit, fed in parts ([`fnv1a`] for one).
+#[derive(Debug, Clone, Copy)]
+pub struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Fnv {
+    /// Feed `bytes`.
+    #[must_use]
+    pub fn write(self, bytes: &[u8]) -> Self {
+        Self(bytes.iter().fold(self.0, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+        }))
+    }
+
+    /// The hash of what was fed.
+    pub const fn finish(self) -> u64 {
+        self.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

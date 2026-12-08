@@ -9,6 +9,9 @@
 //! A block runs a script that reports Program Status Protocol (OSC 7501) states;
 //! `rex events --json --all` is piped into `tde hook rex events`, and the event log
 //! must hold those states, keyed on the block.
+//!
+//! The adapter's snapshot reads every block's process and title in one `rex do -e`
+//! script: that script must work against a real server.
 
 #![cfg(unix)]
 
@@ -55,8 +58,11 @@ impl Server {
             eprintln!("skipping: rex is not on PATH");
             return None;
         }
-        // Short, because a Unix socket path is limited to about 100 bytes.
-        let dir = std::env::temp_dir().join(format!("tde-rexev-{}", std::process::id()));
+        // Short, because a Unix socket path is limited to about 100 bytes. One per
+        // server: the tests of this file run in parallel.
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("tde-rexev-{}-{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("state")).expect("temp dir");
         std::fs::write(dir.join("init.lua"), "").expect("empty config");
@@ -221,4 +227,110 @@ fn rex_program_status_reaches_the_event_log() {
         log.contains(r#""agent":"claude""#),
         "app claude-code is logged as claude: {log}"
     );
+}
+
+/// The Rex adapter's snapshot against the private server: each terminal block's
+/// cwd and program come from the one batch script ([`tde_adapters::mux::rex_poll::BATCH`]).
+#[test]
+fn rex_snapshot_reads_blocks_in_one_batch() {
+    use tde_adapters::Adapter as _;
+    let Some(server) = Server::start() else {
+        return;
+    };
+    for name in ["one", "two"] {
+        let out = server
+            .rex()
+            .args(["new", name, "--json", "-c"])
+            .arg(&server.dir)
+            .args(["--", "sleep", "30"])
+            .output()
+            .expect("rex new");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    // The batch itself, as the adapter runs it.
+    let ls = server
+        .rex()
+        .args(["ls", "--json", "--short=false"])
+        .output()
+        .expect("ls");
+    let ls: serde_json::Value = serde_json::from_slice(&ls.stdout).expect("json");
+    let mut pairs = Vec::new();
+    for s in ls["sessions"].as_array().expect("sessions") {
+        let id = s["session_id"].as_str().expect("id");
+        let w = server
+            .rex()
+            .args(["window", "ls", "-s", id, "--json", "--short=false"])
+            .output()
+            .expect("window ls");
+        let w: serde_json::Value = serde_json::from_slice(&w.stdout).expect("json");
+        let b = w
+            .pointer("/windows/0/layers/0/blocks/0/block_id")
+            .and_then(serde_json::Value::as_str)
+            .expect("block");
+        pairs.push(format!("{id} {b}"));
+    }
+    assert_eq!(pairs.len(), 2);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let v = loop {
+        let out = server
+            .rex()
+            .args(["do", "-e", tde_adapters::mux::rex_poll::BATCH])
+            .arg(format!("blocks={}", pairs.join(",")))
+            .output()
+            .expect("rex do");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+        let named = v
+            .as_object()
+            .expect("object")
+            .values()
+            .filter(|e| {
+                e.pointer("/process/foreground/name")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("sleep")
+            })
+            .count();
+        if named == 2 || Instant::now() > deadline {
+            break v;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    for p in &pairs {
+        let block = p.split(' ').nth(1).expect("block");
+        let e = &v[block];
+        assert_eq!(
+            e.pointer("/process/foreground/name")
+                .and_then(serde_json::Value::as_str),
+            Some("sleep"),
+            "{v}"
+        );
+        assert!(
+            e.pointer("/title")
+                .is_some_and(serde_json::Value::is_object),
+            "{v}"
+        );
+    }
+
+    // And through the adapter, on that server.
+    let rex = tde_adapters::mux::Rex::new(
+        tde_adapters::SystemRunner,
+        tde_core::HostId::new("host-a"),
+        tde_core::Profile::Personal,
+        tde_adapters::mux::Env::default(),
+    )
+    .on_server(server.address.clone());
+    let items = rex.snapshot().expect("snapshot");
+    let sleeping = items
+        .iter()
+        .filter(|i| matches!(&i.detail, tde_core::Detail::Pane { command, .. } if command.as_deref() == Some("sleep")))
+        .count();
+    assert_eq!(sleeping, 2, "{items:#?}");
 }
