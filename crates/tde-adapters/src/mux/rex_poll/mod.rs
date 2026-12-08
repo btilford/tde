@@ -16,8 +16,11 @@
 //! - **One reader.** Reads take a lock. A process that finds it held keeps what is
 //!   cached, or, with nothing cached, waits for the holder and takes its answers.
 //! - **Back-off.** A read slower than [`cache::SLOW`], or failed, doubles every time
-//!   to live up to [`cache::MAX_BACKOFF`] times; after a failure nothing is read for
-//!   a while, and the failure is answered from the cache.
+//!   to live of its kind up to [`cache::MAX_BACKOFF`] times; after a failure nothing
+//!   of that kind is read for a while. A failed listing is answered with its error
+//!   from the cache; blocks that could not be read are shown without a program.
+//!   Listings and block reads back off apart: a block whose program just exited
+//!   never fails a listing.
 //!
 //! So N navs cost about what one does.
 
@@ -32,7 +35,7 @@ use crate::AdapterError;
 pub(crate) use cache::FOCUSED_TTL;
 pub use cache::RexCache;
 pub(crate) use cache::default_dir;
-use cache::{Cached, FOCUS_BACKOFF, LISTING_TTL, LOCK_WAIT, MAX_BACKOFF};
+use cache::{Cached, FOCUS_BACKOFF, LISTING_TTL, LOCK_WAIT, MAX_BACKOFF, Reads};
 
 /// How many `rex block call` processes run at once, where Rex cannot run
 /// [`BATCH`].
@@ -137,7 +140,7 @@ impl RexPoller {
             Cached::Fresh(out) => return Ok(out),
             Cached::Stale(out) => out,
         };
-        if let Some(error) = c.quiet(LISTING_TTL, cap) {
+        if let Some(error) = c.quiet(Reads::Listings, LISTING_TTL, cap) {
             return Err(backed_off(error));
         }
         let lock = match c.lock_listings(Duration::ZERO) {
@@ -151,26 +154,34 @@ impl RexPoller {
         if let Cached::Fresh(out) = c.listing(args, cap) {
             return Ok(out);
         }
+        // Taken before `rex` runs: a change meanwhile drops the answer.
+        let since = c.since();
         let started = Instant::now();
         let got = rex(args);
         match &got {
             Ok(out) => {
-                c.keep_listing(args, out);
-                c.record(started.elapsed(), None);
+                c.keep_listing(args, out, since);
+                c.record(Reads::Listings, started.elapsed(), None);
             }
-            Err(e) => c.record(started.elapsed(), Some(e.to_string())),
+            Err(e) => c.record(Reads::Listings, started.elapsed(), Some(e.to_string())),
         }
         drop(lock);
         got
     }
 
     /// The server changed (a new session, a rename, a switch): the listings are out
-    /// of date. Call it before and after the change, so a read in between is
-    /// dropped too.
+    /// of date, and so is any listing read now running. Call it before and after
+    /// the change, so a read that starts during it is dropped too.
     pub fn changed(&self) {
         if let Some(c) = &self.cache {
-            c.forget_listings();
+            c.changed();
         }
+    }
+
+    /// Why this process read Rex without sharing its reads, if it did since last
+    /// asked: the cache could not be locked (its directory cannot be written).
+    pub fn take_unshared(&self) -> Option<String> {
+        self.cache.as_ref().and_then(RexCache::take_unshared)
     }
 
     /// Rex's `process` and `title` answers for `blocks`, by block id. Blocks with
@@ -189,7 +200,7 @@ impl RexPoller {
         };
         let ids: Vec<String> = blocks.iter().map(|b| b.block.clone()).collect();
         let mut plan = c.plan(&ids, focused);
-        if plan.done() || c.quiet(FOCUSED_TTL, MAX_BACKOFF).is_some() {
+        if plan.done() || c.quiet(Reads::Blocks, FOCUSED_TTL, MAX_BACKOFF).is_some() {
             plan.fresh.extend(plan.stale);
             return plan.fresh;
         }
@@ -219,13 +230,14 @@ impl RexPoller {
         let (read, failed) = read_blocks(rex, &wanted);
         if failed {
             c.record(
+                Reads::Blocks,
                 started.elapsed(),
                 Some("rex answered for no block".to_owned()),
             );
             infos.extend(plan.stale);
         } else {
             c.keep_blocks(&read);
-            c.record(started.elapsed(), None);
+            c.record(Reads::Blocks, started.elapsed(), None);
             infos.extend(read);
         }
         drop(lock);
@@ -311,5 +323,39 @@ fn block_calls(rex: Call<'_>, b: &BlockRef) -> BlockInfo {
     BlockInfo {
         process: Some(process),
         title: json("title"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[test]
+    fn a_listing_read_that_spans_a_change_is_read_again() {
+        let dir = std::env::temp_dir().join(format!("tde-rexpoller-{}-span", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let poller = RexPoller::new(Some(RexCache::new(&dir, None).with_clock(|| 1_000_000)));
+        let reads = AtomicUsize::new(0);
+        let args = ["ls", "--json", "--short=false"];
+        let rex = |_: &[&str]| {
+            // The first read starts before a change (another tde's new session)
+            // and finishes after it.
+            if reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                poller.changed();
+                poller.changed();
+                return Ok(r#"{"sessions": []}"#.to_owned());
+            }
+            Ok(r#"{"sessions": [{"session_id": "session:01"}]}"#.to_owned())
+        };
+        let first = poller.listing(&rex, &args, false).expect("first");
+        assert!(first.contains("[]"), "the read itself is answered");
+        let second = poller.listing(&rex, &args, false).expect("second");
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "its answer was not kept");
+        assert!(second.contains("session:01"));
+        poller.listing(&rex, &args, false).expect("third");
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "the second one was");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

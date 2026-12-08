@@ -456,6 +456,22 @@ impl<R: Runner + Sync> Adapter for Rex<R> {
     }
 
     fn snapshot(&self) -> Result<Vec<Item>, AdapterError> {
+        let got = self.read_snapshot();
+        if let Some(why) = self.poll.take_unshared() {
+            self.warnings.push(AdapterError::Parse {
+                adapter: MuxKind::Rex.name().to_owned(),
+                message: format!(
+                    "cannot lock the poll cache ({why}): this tde reads Rex without sharing"
+                ),
+            });
+        }
+        got
+    }
+}
+
+impl<R: Runner + Sync> Rex<R> {
+    /// [`Adapter::snapshot`], before its warnings are collected.
+    fn read_snapshot(&self) -> Result<Vec<Item>, AdapterError> {
         let out = self.listing(&["ls", "--json", "--short=false"], false)?;
         let sessions = json_list(&out, &["sessions"], &self.ids)?;
         let mut ids = Vec::with_capacity(sessions.len());
@@ -1894,6 +1910,10 @@ mod tests {
             /// Another nav's read of `ls`, landing in this cache while a session
             /// is killed.
             racing: Mutex<Option<RexCache>>,
+            /// Every `rex block call` fails: the block's program has exited.
+            calls_fail: bool,
+            /// The cache's clock, moved on by each batch as long as it takes.
+            clock: Option<Arc<AtomicU64>>,
         }
 
         fn session(i: usize) -> String {
@@ -1946,6 +1966,7 @@ mod tests {
                             c.keep_listing(
                                 &["ls", "--json", "--short=false"],
                                 r#"{"sessions": []}"#,
+                                c.since(),
                             );
                         }
                         CommandOutput::ok("")
@@ -1989,6 +2010,9 @@ mod tests {
                             );
                         }
                         std::thread::sleep(std::time::Duration::from_millis(self.batch_ms));
+                        if let Some(clock) = &self.clock {
+                            clock.fetch_add(100, Ordering::SeqCst);
+                        }
                         let list = arg.strip_prefix("blocks=").expect("blocks=");
                         if self.batch_errors {
                             let out: Vec<String> = list
@@ -2015,6 +2039,9 @@ mod tests {
                     }
                     ["block", "call", "-s", _, "-b", b, method] => {
                         self.count("block call");
+                        if self.calls_fail {
+                            return CommandOutput::failed(1, "Error: block has no process\n");
+                        }
                         let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
                         self.most.fetch_max(now, Ordering::SeqCst);
                         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -2281,6 +2308,63 @@ mod tests {
                 2,
                 "the listing read during the kill is not kept"
             );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_block_that_cannot_answer_does_not_fail_the_listing() {
+            // One block whose program has exited: the batch answers it with an
+            // error, and so does each `rex block call`.
+            let now = Arc::new(AtomicU64::new(1_000_000));
+            let fake = Arc::new(Fake {
+                sessions: 1,
+                blocks: 1,
+                batch_errors: true,
+                calls_fail: true,
+                clock: Some(Arc::clone(&now)),
+                ..Fake::default()
+            });
+            let dir = temp("no-block");
+            let t = Arc::clone(&now);
+            let cache = RexCache::new(&dir, None).with_clock(move || t.load(Ordering::SeqCst));
+            let n = nav(&fake, Some(cache));
+            let first = n.snapshot().expect("first snapshot");
+            assert!(
+                first
+                    .iter()
+                    .any(|i| matches!(i.detail, Detail::Pane { .. }))
+            );
+            assert_eq!(cwd_of(&first, 0, 0), None, "listed without a cwd");
+            // The listing has expired; the failed block read is still recent.
+            now.fetch_add(1_950, Ordering::SeqCst);
+            let second = n.snapshot().expect("second snapshot");
+            assert!(
+                second
+                    .iter()
+                    .any(|i| matches!(i.detail, Detail::Pane { .. }))
+            );
+            assert_eq!(fake.calls("ls"), 2, "the listing is read again");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_cache_that_cannot_be_locked_warns_once() {
+            let fake = Fake::new(SESSIONS, BLOCKS);
+            let dir = temp("unlockable");
+            std::fs::create_dir_all(&dir).expect("dir");
+            let base = dir.join("file");
+            std::fs::write(&base, "").expect("file");
+            let n = nav(&fake, Some(RexCache::new(&base, None)));
+            let items = n.snapshot().expect("snapshot");
+            assert_eq!(
+                cwd_of(&items, 1, 3).as_deref(),
+                Some("/path/to/block:0001-0003")
+            );
+            let warnings = n.warnings();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(warnings[0].to_string().contains("without sharing"));
+            n.snapshot().expect("snapshot");
+            assert_eq!(n.warnings().len(), 1, "one a snapshot");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

@@ -5,22 +5,33 @@
 //! In its directory (one per server, `0700`; files `0600`, since they hold cwds and
 //! titles):
 //!
-//! - `listings/<hash>.json`: what a listing (`ls`, `window ls`) printed, and when;
+//! - `listings/<hash>.json`: what a listing (`ls`, `window ls`) printed, when its
+//!   read started, and the change it was read after;
 //! - `blocks.json`: each terminal block's `process` and `title` answers, and when;
-//! - `health.json`: the back-off, and the last failure;
-//! - `listings.lock`, `blocks.lock`: advisory locks ([`tde_core::lock`]). The
-//!   kernel drops them when their process ends, crash included, so none goes stale
-//!   and none is ever deleted.
+//! - `health-listings.json`, `health-blocks.json`: the back-off and the last failure
+//!   of each kind of read. They are kept apart, so a block that cannot answer never
+//!   fails a listing, and a slow block read never stretches the listings;
+//! - `changes.json`: a counter [`RexCache::changed`] bumps. A listing read that
+//!   started before a change is not kept;
+//! - `listings.lock`, `blocks.lock`: held while a read runs, so one process reads;
+//! - `<file>.lock`: held while that file is read, changed and rewritten, so
+//!   processes do not lose each other's updates.
+//!
+//! The locks are advisory ([`tde_core::lock`]): the kernel drops them when their
+//! process ends, crash included, so none goes stale and none is ever deleted.
 //!
 //! Every read and write is best effort: a cache that cannot be read or written
-//! reads Rex, as with no cache.
+//! reads Rex, as with no cache. An answer stamped later than now (the clock went
+//! back) counts as expired.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tde_core::lock::LockError;
 use tde_core::paths::fnv1a;
@@ -51,11 +62,17 @@ pub(crate) const FOCUS_BACKOFF: u32 = 2;
 /// it reads for itself.
 pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(3);
 
+/// How long an update of a cache file waits for another process's. Updates take
+/// milliseconds, so one held this long belongs to a stuck process.
+const UPDATE_WAIT: Duration = Duration::from_secs(1);
+
 const BLOCKS: &str = "blocks.json";
-const HEALTH: &str = "health.json";
+const CHANGES: &str = "changes.json";
 const LISTINGS: &str = "listings";
 const BLOCKS_LOCK: &str = "blocks.lock";
 const LISTINGS_LOCK: &str = "listings.lock";
+/// The prefix of a forgotten listings directory, until it is removed.
+const GONE: &str = ".gone-";
 
 /// The time now, in milliseconds since the Unix epoch.
 type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -68,6 +85,24 @@ fn system_now() -> u64 {
 
 pub(crate) fn ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Whether something stamped `at` is younger than `ttl` milliseconds at `now`. A
+/// stamp later than now (the clock went back) is not: its age is unknown.
+const fn within(now: u64, at: u64, ttl: u64) -> bool {
+    at <= now && now - at < ttl
+}
+
+/// A name no other process or thread picks: std seeds [`RandomState`] from the
+/// operating system's randomness.
+///
+/// [`RandomState`]: std::collections::hash_map::RandomState
+fn unique() -> String {
+    use std::hash::BuildHasher as _;
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let r = std::collections::hash_map::RandomState::new().hash_one(seq);
+    format!("{r:016x}")
 }
 
 /// tde's cache directory for Rex ([`tde_core::paths::cache_dir`]`/rex`).
@@ -100,7 +135,27 @@ struct Blocks {
     blocks: HashMap<String, Entry>,
 }
 
-/// How Rex has been answering: the back-off, and the last failure.
+/// Which kind of read a back-off is for. Each has its own, so neither fails nor
+/// stretches the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reads {
+    /// `rex ls`, `rex window ls`.
+    Listings,
+    /// Terminal blocks' `process` and `title`.
+    Blocks,
+}
+
+impl Reads {
+    const fn file(self) -> &'static str {
+        match self {
+            Self::Listings => "health-listings.json",
+            Self::Blocks => "health-blocks.json",
+        }
+    }
+}
+
+/// How Rex has been answering one kind of read: the back-off, and the last
+/// failure.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Health {
     #[serde(default)]
@@ -118,9 +173,20 @@ impl Health {
     }
 }
 
+/// How many times the server changed.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Changes {
+    #[serde(default)]
+    generation: u64,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Listing {
+    /// When its read started.
     at: u64,
+    /// The change it was read after: a listing of an earlier one is gone.
+    #[serde(default)]
+    generation: u64,
     out: String,
 }
 
@@ -131,6 +197,14 @@ pub(crate) enum Cached {
     Fresh(String),
     /// Expired, or none (`None`).
     Stale(Option<String>),
+}
+
+/// When a listing read started, and after which change: taken by
+/// [`RexCache::since`] before `rex` runs, given to [`RexCache::keep_listing`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Since {
+    at: u64,
+    generation: u64,
 }
 
 /// A lock this process holds while it reads; released on drop. `None` inside: the
@@ -163,6 +237,9 @@ impl Plan {
 pub struct RexCache {
     dir: PathBuf,
     clock: Clock,
+    /// Why a lock could not be had at all, since [`RexCache::take_unshared`] last
+    /// asked: this process then reads without sharing.
+    unshared: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl std::fmt::Debug for RexCache {
@@ -211,18 +288,16 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Write `bytes` to `path` whole, private to this user: to a temporary file
-/// beside it, then renamed.
+/// beside it with a random name, then renamed.
 fn write_whole(path: &Path, bytes: &[u8]) {
     use std::io::Write as _;
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let Some(dir) = path.parent() else {
         return;
     };
     if private_dir(dir).is_err() {
         return;
     }
-    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = dir.join(format!(".tmp-{}-{seq}", std::process::id()));
+    let tmp = dir.join(format!(".tmp-{}", unique()));
     let mut open = std::fs::OpenOptions::new();
     open.write(true).create_new(true);
     #[cfg(unix)]
@@ -233,7 +308,7 @@ fn write_whole(path: &Path, bytes: &[u8]) {
     }
 }
 
-fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+fn read_json<T: DeserializeOwned + Default>(path: &Path) -> T {
     std::fs::read(path)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -252,6 +327,7 @@ impl RexCache {
         Self {
             dir: base.join(server_key(server)),
             clock: Arc::new(system_now),
+            unshared: Arc::default(),
         }
     }
 
@@ -270,6 +346,7 @@ impl RexCache {
         Self {
             dir: base.join(server_key(Some(server))),
             clock: Arc::clone(&self.clock),
+            unshared: Arc::default(),
         }
     }
 
@@ -277,46 +354,71 @@ impl RexCache {
         (self.clock)()
     }
 
-    fn health(&self) -> Health {
-        read_json(&self.dir.join(HEALTH))
+    fn health(&self, reads: Reads) -> Health {
+        read_json(&self.dir.join(reads.file()))
     }
 
-    /// The back-off now: 1 when Rex answers quickly.
+    fn generation(&self) -> u64 {
+        read_json::<Changes>(&self.dir.join(CHANGES)).generation
+    }
+
+    /// Read, change and rewrite the JSON file `name` under its own lock, so that
+    /// processes updating it at once do not lose each other's updates. `false`:
+    /// another process held the lock for all of [`UPDATE_WAIT`], and nothing was
+    /// changed.
+    fn update<T>(&self, name: &str, change: impl FnOnce(&mut T)) -> bool
+    where
+        T: DeserializeOwned + Default + Serialize,
+    {
+        let Ok(_lock) = self.lock(&format!("{name}.lock"), UPDATE_WAIT) else {
+            return false;
+        };
+        let path = self.dir.join(name);
+        let mut value: T = read_json(&path);
+        change(&mut value);
+        write_json(&path, &value);
+        true
+    }
+
+    /// The back-off of `reads` now: 1 when Rex answers them quickly.
     #[cfg(test)]
-    pub(crate) fn backoff(&self) -> u32 {
-        self.health().backoff.max(1)
+    pub(crate) fn backoff(&self, reads: Reads) -> u32 {
+        self.health(reads).backoff.max(1)
     }
 
-    /// Record how a read of Rex went: one that took `took` and `failed` (with
-    /// `error`) or not sets the back-off. A quick success resets it.
-    pub(crate) fn record(&self, took: Duration, error: Option<String>) {
-        let mut h = self.health();
-        if error.is_some() || took >= SLOW {
-            h.backoff = (h.backoff.max(1) * 2).min(MAX_BACKOFF);
-        } else {
-            h.backoff = 1;
-        }
-        if error.is_some() {
-            h.failed_at = Some(self.now());
-            h.error = error;
-        } else {
-            h.failed_at = None;
-            h.error = None;
-        }
-        write_json(&self.dir.join(HEALTH), &h);
+    /// Record how a read of `reads` went: one that took `took` and `failed` (with
+    /// `error`) or not sets their back-off. A quick success resets it.
+    pub(crate) fn record(&self, reads: Reads, took: Duration, error: Option<String>) {
+        let now = self.now();
+        self.update(reads.file(), |h: &mut Health| {
+            if error.is_some() || took >= SLOW {
+                h.backoff = (h.backoff.max(1) * 2).min(MAX_BACKOFF);
+            } else {
+                h.backoff = 1;
+            }
+            if error.is_some() {
+                h.failed_at = Some(now);
+                h.error = error;
+            } else {
+                h.failed_at = None;
+                h.error = None;
+            }
+        });
     }
 
-    /// Rex's last error, while Rex is left alone after it: for `ttl` times the
-    /// back-off (at most `cap`) since the failure. Nothing is read meanwhile.
-    pub(crate) fn quiet(&self, ttl: Duration, cap: u32) -> Option<String> {
-        let h = self.health();
+    /// Rex's last error at `reads`, while they are left alone after it: for `ttl`
+    /// times their back-off (at most `cap`) since the failure. Nothing is read
+    /// meanwhile.
+    pub(crate) fn quiet(&self, reads: Reads, ttl: Duration, cap: u32) -> Option<String> {
+        let h = self.health(reads);
         let at = h.failed_at?;
-        (self.now().saturating_sub(at) < ms(ttl) * h.factor(cap))
+        within(self.now(), at, ms(ttl) * h.factor(cap))
             .then(|| h.error.unwrap_or_else(|| "rex failed".to_owned()))
     }
 
     /// The listing `rex <args>` printed: [`Cached::Fresh`] within [`LISTING_TTL`]
-    /// times the back-off (at most `cap`).
+    /// times the listings' back-off (at most `cap`). One read before the last
+    /// change is none.
     pub(crate) fn listing(&self, args: &[&str], cap: u32) -> Cached {
         let Some(name) = listing_name(args) else {
             return Cached::Stale(None);
@@ -327,38 +429,84 @@ impl RexCache {
         let Ok(l) = serde_json::from_slice::<Listing>(&bytes) else {
             return Cached::Stale(None);
         };
-        let ttl = ms(LISTING_TTL) * self.health().factor(cap);
-        if self.now().saturating_sub(l.at) < ttl {
+        if l.generation != self.generation() {
+            return Cached::Stale(None);
+        }
+        let ttl = ms(LISTING_TTL) * self.health(Reads::Listings).factor(cap);
+        if within(self.now(), l.at, ttl) {
             Cached::Fresh(l.out)
         } else {
             Cached::Stale(Some(l.out))
         }
     }
 
-    /// Keep what `rex <args>` printed.
-    pub(crate) fn keep_listing(&self, args: &[&str], out: &str) {
+    /// Taken just before a listing read runs, for [`RexCache::keep_listing`].
+    pub(crate) fn since(&self) -> Since {
+        Since {
+            at: self.now(),
+            generation: self.generation(),
+        }
+    }
+
+    /// Keep what `rex <args>` printed, in a read that started at `since`: stamped
+    /// with when it started, and dropped if the server changed meanwhile.
+    pub(crate) fn keep_listing(&self, args: &[&str], out: &str, since: Since) {
         let Some(name) = listing_name(args) else {
             return;
         };
-        let l = Listing {
-            at: self.now(),
-            out: out.to_owned(),
-        };
-        write_json(&self.dir.join(LISTINGS).join(name), &l);
+        // Under the changes lock, so a change cannot land between the check and
+        // the write.
+        let _ = self.update(CHANGES, |c: &mut Changes| {
+            if c.generation != since.generation {
+                return;
+            }
+            let l = Listing {
+                at: since.at,
+                generation: since.generation,
+                out: out.to_owned(),
+            };
+            write_json(&self.dir.join(LISTINGS).join(&name), &l);
+        });
     }
 
-    /// Forget every listing: the server changed.
-    pub(crate) fn forget_listings(&self) {
-        let _ = std::fs::remove_dir_all(self.dir.join(LISTINGS));
+    /// The server changed: every listing is out of date, and so is every listing
+    /// read now running.
+    pub(crate) fn changed(&self) {
+        let bump = |c: &mut Changes| c.generation = c.generation.wrapping_add(1);
+        if !self.update(CHANGES, bump) {
+            // Held by a stuck process: a change must not be missed.
+            let path = self.dir.join(CHANGES);
+            let mut c: Changes = read_json(&path);
+            bump(&mut c);
+            write_json(&path, &c);
+        }
+        self.forget_listings();
+    }
+
+    /// Remove the listings, which [`RexCache::changed`] has already made stale.
+    /// The directory is renamed away first, so a listing kept meanwhile starts a
+    /// new one rather than racing the removal; what cannot be removed now is
+    /// removed on a later change.
+    fn forget_listings(&self) {
+        let gone = self.dir.join(format!("{GONE}{}", unique()));
+        let _ = std::fs::rename(self.dir.join(LISTINGS), &gone);
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().starts_with(GONE) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
     }
 
     /// Which of `blocks` have a fresh answer, an expired one, or none. An answer
     /// stands for [`BLOCK_TTL`] ([`FOCUSED_TTL`] for one in `focused`), times the
-    /// back-off.
+    /// block reads' back-off.
     pub(crate) fn plan(&self, blocks: &[String], focused: &[String]) -> Plan {
         let file: Blocks = read_json(&self.dir.join(BLOCKS));
         let now = self.now();
-        let factor = self.health().factor(MAX_BACKOFF);
+        let factor = self.health(Reads::Blocks).factor(MAX_BACKOFF);
         let mut plan = Plan::default();
         for b in blocks {
             let Some(e) = file.blocks.get(b) else {
@@ -370,7 +518,7 @@ impl RexCache {
             } else {
                 BLOCK_TTL
             };
-            if now.saturating_sub(e.at) < ms(ttl) * factor {
+            if within(now, e.at, ms(ttl) * factor) {
                 plan.fresh.insert(b.clone(), e.info());
             } else {
                 plan.stale.insert(b.clone(), e.info());
@@ -381,35 +529,41 @@ impl RexCache {
 
     /// Keep what a block read answered.
     pub(crate) fn keep_blocks(&self, read: &HashMap<String, BlockInfo>) {
-        let path = self.dir.join(BLOCKS);
-        let mut file: Blocks = read_json(&path);
         let now = self.now();
-        for (b, info) in read {
-            file.blocks.insert(
-                b.clone(),
-                Entry {
-                    at: now,
-                    process: info.process.clone(),
-                    title: info.title.clone(),
-                },
-            );
-        }
-        // Blocks long gone (closed, or in a session that ended) are dropped.
-        let keep = ms(BLOCK_TTL) * u64::from(MAX_BACKOFF) * 2;
-        file.blocks.retain(|_, e| now.saturating_sub(e.at) < keep);
-        write_json(&path, &file);
+        let _ = self.update(BLOCKS, |file: &mut Blocks| {
+            for (b, info) in read {
+                file.blocks.insert(
+                    b.clone(),
+                    Entry {
+                        at: now,
+                        process: info.process.clone(),
+                        title: info.title.clone(),
+                    },
+                );
+            }
+            // Blocks long gone (closed, or in a session that ended) are dropped.
+            let keep = ms(BLOCK_TTL) * u64::from(MAX_BACKOFF) * 2;
+            file.blocks.retain(|_, e| within(now, e.at, keep));
+        });
     }
 
+    /// The lock in the file `name`, waiting up to `wait`. `Err`: another process
+    /// held it all along. A lock that cannot be had at all (the directory cannot
+    /// be written) is an empty one, and noted for [`RexCache::take_unshared`].
     fn lock(&self, name: &str, wait: Duration) -> Result<Lock, ()> {
-        if private_dir(&self.dir).is_err() {
-            return Ok(Lock { _held: None });
-        }
-        match tde_core::lock::take_at(&self.dir.join(name), wait) {
-            Ok(f) => Ok(Lock { _held: Some(f) }),
-            Err(LockError::Busy) => Err(()),
-            // No lock to share: read as if alone.
-            Err(LockError::Io(_)) => Ok(Lock { _held: None }),
-        }
+        let failed = match private_dir(&self.dir) {
+            Err(e) => e,
+            Ok(()) => match tde_core::lock::take_at(&self.dir.join(name), wait) {
+                Ok(f) => return Ok(Lock { _held: Some(f) }),
+                Err(LockError::Busy) => return Err(()),
+                Err(LockError::Io(e)) => e,
+            },
+        };
+        self.unshared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(|| failed.to_string());
+        Ok(Lock { _held: None })
     }
 
     /// The block-read lock, waiting up to `wait`; `None` while another process
@@ -424,6 +578,15 @@ impl RexCache {
         self.lock(LISTINGS_LOCK, wait).ok()
     }
 
+    /// Why this process has read without sharing since it was last asked, if it
+    /// has: a lock that could not be had at all.
+    pub(crate) fn take_unshared(&self) -> Option<String> {
+        self.unshared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
     #[cfg(test)]
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
@@ -432,8 +595,6 @@ impl RexCache {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
@@ -456,6 +617,15 @@ mod tests {
         }
     }
 
+    const ARGS: [&str; 6] = [
+        "window",
+        "ls",
+        "-s",
+        "session:01",
+        "--json",
+        "--short=false",
+    ];
+
     #[test]
     fn a_block_is_fresh_until_its_ttl_and_the_focused_one_sooner() {
         let dir = temp("ttl");
@@ -477,31 +647,68 @@ mod tests {
     fn a_slow_or_failed_read_backs_off_and_a_quick_one_resets() {
         let dir = temp("backoff");
         let (c, now) = clocked(&dir);
-        c.record(SLOW, None);
-        assert_eq!(c.backoff(), 2);
+        let r = Reads::Blocks;
+        c.record(r, SLOW, None);
+        assert_eq!(c.backoff(r), 2);
         assert_eq!(
-            c.quiet(LISTING_TTL, MAX_BACKOFF),
+            c.quiet(r, FOCUSED_TTL, MAX_BACKOFF),
             None,
             "slow is not failed"
         );
-        c.record(Duration::ZERO, Some("rex: no server".to_owned()));
-        assert_eq!(c.backoff(), 4);
+        c.record(r, Duration::ZERO, Some("rex: no server".to_owned()));
+        assert_eq!(c.backoff(r), 4);
         assert_eq!(
-            c.quiet(LISTING_TTL, MAX_BACKOFF).as_deref(),
+            c.quiet(r, FOCUSED_TTL, MAX_BACKOFF).as_deref(),
             Some("rex: no server")
         );
-        now.fetch_add(ms(LISTING_TTL) * 4, Ordering::SeqCst);
-        assert_eq!(c.quiet(LISTING_TTL, MAX_BACKOFF), None, "quiet for 4x");
+        now.fetch_add(ms(FOCUSED_TTL) * 4, Ordering::SeqCst);
+        assert_eq!(c.quiet(r, FOCUSED_TTL, MAX_BACKOFF), None, "quiet for 4x");
         for _ in 0..10 {
-            c.record(SLOW * 4, None);
+            c.record(r, SLOW * 4, None);
         }
-        assert_eq!(c.backoff(), MAX_BACKOFF, "capped");
+        assert_eq!(c.backoff(r), MAX_BACKOFF, "capped");
         // Backed off: an entry stands past its plain time to live.
         c.keep_blocks(&HashMap::from([("block:a".to_owned(), info("x"))]));
         now.fetch_add(ms(BLOCK_TTL) * 2, Ordering::SeqCst);
         assert!(c.plan(&["block:a".to_owned()], &[]).done());
-        c.record(Duration::from_millis(10), None);
-        assert_eq!(c.backoff(), 1);
+        c.record(r, Duration::from_millis(10), None);
+        assert_eq!(c.backoff(r), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listings_and_block_reads_back_off_apart() {
+        let dir = temp("apart");
+        let (c, now) = clocked(&dir);
+        // A slow block read, then a quick listing: the block reads stay backed
+        // off, the listings do not.
+        c.record(Reads::Blocks, SLOW, None);
+        c.record(Reads::Listings, Duration::ZERO, None);
+        assert_eq!(c.backoff(Reads::Blocks), 2);
+        assert_eq!(c.backoff(Reads::Listings), 1);
+        c.keep_blocks(&HashMap::from([("block:a".to_owned(), info("x"))]));
+        c.keep_listing(&ARGS, "{}", c.since());
+        now.fetch_add(ms(BLOCK_TTL) * 3 / 2, Ordering::SeqCst);
+        assert!(
+            c.plan(&["block:a".to_owned()], &[]).done(),
+            "the block's time to live is doubled"
+        );
+        assert!(
+            matches!(c.listing(&ARGS, MAX_BACKOFF), Cached::Stale(Some(_))),
+            "the listing's is not"
+        );
+        // A failed block read leaves the listings alone, and the other way round.
+        c.record(Reads::Blocks, Duration::ZERO, Some("no block".to_owned()));
+        assert!(c.quiet(Reads::Listings, LISTING_TTL, MAX_BACKOFF).is_none());
+        assert!(c.quiet(Reads::Blocks, FOCUSED_TTL, MAX_BACKOFF).is_some());
+        c.record(
+            Reads::Listings,
+            Duration::ZERO,
+            Some("no server".to_owned()),
+        );
+        c.record(Reads::Blocks, Duration::ZERO, None);
+        assert!(c.quiet(Reads::Listings, LISTING_TTL, MAX_BACKOFF).is_some());
+        assert!(c.quiet(Reads::Blocks, FOCUSED_TTL, MAX_BACKOFF).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -509,31 +716,103 @@ mod tests {
     fn a_listing_is_fresh_for_its_ttl_and_forgotten_on_a_change() {
         let dir = temp("listing");
         let (c, now) = clocked(&dir);
-        let args = [
-            "window",
-            "ls",
-            "-s",
-            "session:01",
-            "--json",
-            "--short=false",
-        ];
-        assert_eq!(c.listing(&args, MAX_BACKOFF), Cached::Stale(None));
-        c.keep_listing(&args, "{}");
+        assert_eq!(c.listing(&ARGS, MAX_BACKOFF), Cached::Stale(None));
+        c.keep_listing(&ARGS, "{}", c.since());
         assert_eq!(
-            c.listing(&args, MAX_BACKOFF),
+            c.listing(&ARGS, MAX_BACKOFF),
             Cached::Fresh("{}".to_owned())
         );
-        c.forget_listings();
-        assert_eq!(c.listing(&args, MAX_BACKOFF), Cached::Stale(None));
-        c.keep_listing(&args, "{}");
+        c.changed();
+        assert_eq!(c.listing(&ARGS, MAX_BACKOFF), Cached::Stale(None));
+        c.keep_listing(&ARGS, "{}", c.since());
         now.fetch_add(ms(LISTING_TTL), Ordering::SeqCst);
         assert_eq!(
-            c.listing(&args, MAX_BACKOFF),
+            c.listing(&ARGS, MAX_BACKOFF),
             Cached::Stale(Some("{}".to_owned()))
         );
         // Arguments that are not plain ids are never cached.
-        c.keep_listing(&["ls", "a/b"], "{}");
+        c.keep_listing(&["ls", "a/b"], "{}", c.since());
         assert_eq!(c.listing(&["ls", "a/b"], MAX_BACKOFF), Cached::Stale(None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_listing_read_that_started_before_a_change_is_not_kept() {
+        let dir = temp("before");
+        let (c, now) = clocked(&dir);
+        // The read starts, the change happens whole (before and after), then the
+        // read finishes.
+        let since = c.since();
+        c.changed();
+        c.changed();
+        now.fetch_add(10, Ordering::SeqCst);
+        c.keep_listing(&ARGS, "{}", since);
+        assert_eq!(c.listing(&ARGS, MAX_BACKOFF), Cached::Stale(None));
+        // A listing kept before a change is gone after it, even where its file
+        // could not be removed.
+        c.keep_listing(&ARGS, "{}", c.since());
+        let kept = std::fs::read_dir(c.dir().join(LISTINGS))
+            .expect("listings")
+            .flatten()
+            .next()
+            .expect("one listing")
+            .path();
+        let bytes = std::fs::read(&kept).expect("listing");
+        c.changed();
+        std::fs::create_dir_all(kept.parent().expect("dir")).expect("dir");
+        std::fs::write(&kept, bytes).expect("put back");
+        assert_eq!(c.listing(&ARGS, MAX_BACKOFF), Cached::Stale(None));
+        assert!(
+            !std::fs::read_dir(c.dir())
+                .expect("dir")
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with(GONE)),
+            "the forgotten listings are removed"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_listing_stands_from_when_its_read_started() {
+        let dir = temp("started");
+        let (c, now) = clocked(&dir);
+        let since = c.since();
+        now.fetch_add(ms(LISTING_TTL), Ordering::SeqCst);
+        c.keep_listing(&ARGS, "{}", since);
+        assert_eq!(
+            c.listing(&ARGS, MAX_BACKOFF),
+            Cached::Stale(Some("{}".to_owned()))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_answer_from_the_future_is_stale() {
+        let dir = temp("future");
+        let (c, now) = clocked(&dir);
+        c.keep_listing(&ARGS, "{}", c.since());
+        c.keep_blocks(&HashMap::from([("block:a".to_owned(), info("x"))]));
+        c.record(
+            Reads::Listings,
+            Duration::ZERO,
+            Some("no server".to_owned()),
+        );
+        // The clock goes back a second.
+        now.fetch_sub(1_000, Ordering::SeqCst);
+        assert_eq!(
+            c.listing(&ARGS, MAX_BACKOFF),
+            Cached::Stale(Some("{}".to_owned()))
+        );
+        assert_eq!(
+            c.plan(&["block:a".to_owned()], &[]).stale.len(),
+            1,
+            "the block is read again"
+        );
+        assert_eq!(
+            c.quiet(Reads::Listings, LISTING_TTL, MAX_BACKOFF),
+            None,
+            "Rex is asked again"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -542,21 +821,38 @@ mod tests {
         let dir = temp("focus");
         let (c, now) = clocked(&dir);
         for _ in 0..5 {
-            c.record(SLOW, None);
+            c.record(Reads::Listings, SLOW, None);
         }
-        assert_eq!(c.backoff(), MAX_BACKOFF);
-        let args = [
-            "window",
-            "ls",
-            "-s",
-            "session:01",
-            "--json",
-            "--short=false",
-        ];
-        c.keep_listing(&args, "{}");
+        assert_eq!(c.backoff(Reads::Listings), MAX_BACKOFF);
+        c.keep_listing(&ARGS, "{}", c.since());
         now.fetch_add(ms(LISTING_TTL) * u64::from(FOCUS_BACKOFF), Ordering::SeqCst);
-        assert!(matches!(c.listing(&args, MAX_BACKOFF), Cached::Fresh(_)));
-        assert!(matches!(c.listing(&args, FOCUS_BACKOFF), Cached::Stale(_)));
+        assert!(matches!(c.listing(&ARGS, MAX_BACKOFF), Cached::Fresh(_)));
+        assert!(matches!(c.listing(&ARGS, FOCUS_BACKOFF), Cached::Stale(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn updates_from_many_writers_are_all_kept() {
+        let dir = temp("updates");
+        let c = RexCache::new(&dir, None).with_clock(|| 1_000_000);
+        let writers: Vec<_> = (0..8)
+            .map(|w| {
+                let c = c.clone();
+                std::thread::spawn(move || {
+                    for i in 0..10 {
+                        let b = format!("block:{w}-{i}");
+                        c.keep_blocks(&HashMap::from([(b, info("x"))]));
+                        c.changed();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().expect("writer");
+        }
+        let file: Blocks = read_json(&c.dir().join(BLOCKS));
+        assert_eq!(file.blocks.len(), 80, "no update lost");
+        assert_eq!(c.generation(), 80, "no change lost");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -573,6 +869,22 @@ mod tests {
             dir.join("local").join(BLOCKS_LOCK).exists(),
             "never deleted"
         );
+        assert_eq!(c.take_unshared(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lock_that_cannot_be_had_is_noted_once() {
+        let dir = temp("unlockable");
+        std::fs::create_dir_all(&dir).expect("dir");
+        // The cache's base is a file: nothing under it can be created.
+        let base = dir.join("file");
+        std::fs::write(&base, "").expect("file");
+        let c = RexCache::new(&base, None);
+        assert!(c.lock_blocks(Duration::ZERO).is_some(), "reads as if alone");
+        assert!(c.lock_listings(Duration::ZERO).is_some());
+        assert!(c.take_unshared().is_some());
+        assert_eq!(c.take_unshared(), None, "taken");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
