@@ -1,0 +1,243 @@
+{
+  "$defs": {
+    "AgentPhase": {
+      "description": "Where an agent is: what the agent reports, the same phases the hooks write\n(`tde_store::Phase`, without its payload).\n\nIt is not the [`State`] tde shows. The shown state also depends on time: a\nworking agent silent too long is `stalled`, an idle one `quiet`. The daemon\nderives those; a producer never sends them. [`AgentPhase::state`] is the mapping\nbefore time is taken into account.",
+      "oneOf": [
+        {
+          "const": "working",
+          "description": "A turn is running.",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "Waiting on the user.",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "Alive, waiting for a prompt.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "The last turn finished.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "The last turn failed.",
+          "type": "string"
+        },
+        {
+          "const": "ended",
+          "description": "The session closed.",
+          "type": "string"
+        }
+      ]
+    },
+    "AgentStatusRecord": {
+      "description": "An agent's status, for agents and daemons that are not tde's own hooks.",
+      "properties": {
+        "agent": {
+          "description": "The agent program, for example `claude`.",
+          "type": "string"
+        },
+        "at": {
+          "description": "When, in seconds since the Unix epoch.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "cwd": {
+          "description": "Its working directory. From the daemon, converted lossily to UTF-8 (bytes\nthat are not UTF-8 become U+FFFD), so it is for display and may not name the\ndirectory exactly.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "What it says: the question when blocked, the failure when in error.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pane": {
+          "description": "The pane it runs in, as the multiplexer names it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/AgentPhase",
+          "description": "Its phase."
+        },
+        "session": {
+          "description": "The agent's own session id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent",
+        "phase",
+        "at"
+      ],
+      "type": "object"
+    },
+    "Mux": {
+      "description": "A multiplexer, as the wire names it: [`MuxKind`], plus `Unknown` for one a newer\ndaemon knows and this version does not. `MuxKind` itself stays closed, since the\nadapters match on it.",
+      "oneOf": [
+        {
+          "const": "rex",
+          "description": "Rex.",
+          "type": "string"
+        },
+        {
+          "const": "tmux",
+          "description": "tmux.",
+          "type": "string"
+        },
+        {
+          "const": "zellij",
+          "description": "zellij.",
+          "type": "string"
+        }
+      ]
+    },
+    "MuxPane": {
+      "description": "A pane (Rex: block) of a window.",
+      "properties": {
+        "active": {
+          "description": "Whether it is the window's current pane.",
+          "type": "boolean"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentStatusRecord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The agent running in it, folded from hooks and pushes."
+        },
+        "cwd": {
+          "description": "Its working directory, when known. Converted lossily to UTF-8 (bytes that are\nnot UTF-8 become U+FFFD), so it is for display and may not name the directory\nexactly.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The pane id, as the multiplexer names it.",
+          "type": "string"
+        },
+        "process": {
+          "description": "The foreground process, when the multiplexer reports one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "The pane title.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "active"
+      ],
+      "type": "object"
+    },
+    "MuxSession": {
+      "description": "A multiplexer session.",
+      "properties": {
+        "id": {
+          "description": "The session id, as the multiplexer names it.",
+          "type": "string"
+        },
+        "mux": {
+          "$ref": "#/$defs/Mux",
+          "description": "The multiplexer."
+        },
+        "name": {
+          "description": "The session name.",
+          "type": "string"
+        },
+        "windows": {
+          "description": "Its windows (Rex tabs).",
+          "items": {
+            "$ref": "#/$defs/MuxWindow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "mux",
+        "id",
+        "name",
+        "windows"
+      ],
+      "type": "object"
+    },
+    "MuxWindow": {
+      "description": "A window (Rex: tab) of a session.",
+      "properties": {
+        "active": {
+          "description": "Whether it is the session's current window.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "The window id.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The window name.",
+          "type": "string"
+        },
+        "panes": {
+          "description": "Its panes (Rex: blocks).",
+          "items": {
+            "$ref": "#/$defs/MuxPane"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "active",
+        "panes"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The reply to `get panes`: every multiplexer server's sessions, windows and\npanes. The daemon polls each server once, however many surfaces read this.",
+  "properties": {
+    "at": {
+      "description": "When the tree was read, in seconds since the Unix epoch.",
+      "format": "int64",
+      "type": "integer"
+    },
+    "sessions": {
+      "description": "The sessions, across servers.",
+      "items": {
+        "$ref": "#/$defs/MuxSession"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "at",
+    "sessions"
+  ],
+  "title": "PanesReply",
+  "type": "object"
+}

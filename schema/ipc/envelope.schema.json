@@ -1,0 +1,86 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "description": "Why a request failed, for programs: the `code` of a failed [`Response`].",
+      "oneOf": [
+        {
+          "const": "version_mismatch",
+          "description": "No version in common (`hello`), or a `v` other than the negotiated one.",
+          "type": "string"
+        },
+        {
+          "const": "invalid",
+          "description": "Not a request: not JSON, not `hello` first, an unknown op, key or value, a\nwrong type.",
+          "type": "string"
+        },
+        {
+          "const": "too_long",
+          "description": "A line over [`MAX_LINE_BYTES`]. The daemon closes the connection after it.",
+          "type": "string"
+        },
+        {
+          "const": "not_found",
+          "description": "What a `get` names does not exist, for example the pane of `get context`.",
+          "type": "string"
+        },
+        {
+          "const": "refused",
+          "description": "A well-formed request whose content the daemon refuses: a bad ticket id,\ncontrol characters, a limit. It refuses, it never rewrites.",
+          "type": "string"
+        },
+        {
+          "const": "internal",
+          "description": "The daemon failed.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The frozen part of every [`Response`], which every version parses from any\nresponse line: enough to match a reply to its request and to read a failure,\nversion mismatch included, from a peer whose other keys it cannot read.",
+  "properties": {
+    "code": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "When `ok` is false, what kind of failure."
+    },
+    "error": {
+      "description": "When `ok` is false, why, readable.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "description": "The request's `id`, when it had one.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "ok": {
+      "description": "Whether the request succeeded.",
+      "type": "boolean"
+    },
+    "v": {
+      "description": "The version the line is written in.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "v",
+    "ok"
+  ],
+  "title": "tde ipc response envelope",
+  "type": "object"
+}

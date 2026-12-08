@@ -131,7 +131,9 @@ resume` and `tde new`.
   | zellij | session, tab, pane | `zellij attach <session>`: zellij cannot pick a tab or pane before a client is attached, so tde says so |
 
   A tmux target on a server of its own (`-L <name>`) is attached on that server.
-- **Rex** switches its app (`session.select`), from inside a Rex block or outside it.
+- **Rex** switches its app (`session.select`), from inside a Rex block or outside it. A
+  pane in another tab is shown by that tab's id: `rex focus` moves only the server's
+  active tab, not the one the app shows. Needs Remote Control on in the app.
   Rex has no terminal client to attach, so with no Rex app connected to the server
   the switch fails, says to open the app, and gives the command to run then.
 

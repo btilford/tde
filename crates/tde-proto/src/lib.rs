@@ -9,6 +9,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tde_core::Item;
 
+pub mod ipc;
+
 /// The wire format version. Bump it on any change a reader of the previous version
 /// would misread; adding an optional field is not one.
 pub const SNAPSHOT_VERSION: u32 = 1;

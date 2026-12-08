@@ -48,6 +48,9 @@ resvg = { version = "=0.50.0", default-features = false }
 unicode-normalization = "=0.1.26"
 unicode-width = "=0.2.3"
 nix = { version = "=0.31.4", default-features = false, features = ["fs", "hostname", "signal"] }
+# Test only: validates the IPC golden fixtures against the committed schemas
+# (tde-proto). No network or file resolving: the schemas are self-contained.
+jsonschema = { version = "=0.65.0", default-features = false }
 regex = "=1.13.2"
 schemars = "=1.2.3"
 serde = { version = "=1.0.229", features = ["derive"] }
