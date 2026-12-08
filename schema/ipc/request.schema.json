@@ -25,7 +25,7 @@
       "type": "object"
     },
     "AgentPhase": {
-      "description": "Where an agent is. The same states the hooks write.",
+      "description": "Where an agent is: what the agent reports, the same phases the hooks write\n(`tde_store::Phase`, without its payload).\n\nIt is not the [`State`] tde shows. The shown state also depends on time: a\nworking agent silent too long is `stalled`, an idle one `quiet`. The daemon\nderives those; a producer never sends them. [`AgentPhase::state`] is the mapping\nbefore time is taken into account.",
       "oneOf": [
         {
           "const": "working",
@@ -73,7 +73,7 @@
           "type": "integer"
         },
         "cwd": {
-          "description": "Its working directory.",
+          "description": "Its working directory. From the daemon, converted lossily to UTF-8 (bytes\nthat are not UTF-8 become U+FFFD), so it is for display and may not name the\ndirectory exactly.",
           "type": [
             "string",
             "null"
@@ -562,22 +562,22 @@
       ],
       "type": "object"
     },
-    "MuxKind": {
-      "description": "A terminal multiplexer.",
+    "Mux": {
+      "description": "A multiplexer, as the wire names it: [`MuxKind`], plus `Unknown` for one a newer\ndaemon knows and this version does not. `MuxKind` itself stays closed, since the\nadapters match on it.",
       "oneOf": [
         {
           "const": "rex",
-          "description": "Rex, through the `rex` CLI.",
+          "description": "Rex.",
           "type": "string"
         },
         {
           "const": "tmux",
-          "description": "tmux, through `tmux list-*` formats.",
+          "description": "tmux.",
           "type": "string"
         },
         {
           "const": "zellij",
-          "description": "zellij, through `zellij action` and `list-sessions`.",
+          "description": "zellij.",
           "type": "string"
         }
       ]
@@ -608,7 +608,7 @@
       "type": "object"
     },
     "PushKind": {
-      "description": "The kinds of record a source can push.",
+      "description": "The kinds of record a source can push. Only clients send it, so it is closed.",
       "oneOf": [
         {
           "const": "work_item",
@@ -752,6 +752,7 @@
       "description": "What a link, check or note is attached to.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "A ticket.",
           "properties": {
             "id": {
@@ -770,6 +771,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A branch.",
           "properties": {
             "name": {
@@ -788,6 +790,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A pane.",
           "properties": {
             "id": {
@@ -951,17 +954,44 @@
       "description": "A URL with a scheme, for example https://example.com/x.",
       "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:\\S+$",
       "type": "string"
+    },
+    "VersionRange": {
+      "additionalProperties": false,
+      "description": "An inclusive range of IPC versions.",
+      "properties": {
+        "max": {
+          "description": "The newest version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "min": {
+          "description": "The oldest version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "min",
+        "max"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "One client message: the envelope (`v`, `id`) and the operation (`op`).\n\n`{\"v\":1,\"id\":7,\"op\":\"push\",\"source\":\"ci-watch\",\"kind\":\"check\",\"data\":{...}}`",
+  "description": "One client message: the envelope (`v`, `id`) and the operation (`op`).\n\n`{\"v\":1,\"id\":7,\"op\":\"push\",\"source\":\"ci-watch\",\"kind\":\"check\",\"data\":{...}}`\n\nDeserializing is strict: an unknown key anywhere, or an enum value this version\ndoes not know, is an error (see the module's evolution rule). The one exception\nis the ticket of a `work_item` push, which [`Ticket`] checks itself.",
   "oneOf": [
     {
-      "description": "The first message on every connection.",
+      "description": "The first message on every connection. Its shape is frozen.",
       "properties": {
         "client": {
           "description": "The producer or consumer's name, for logs and as a default `source`.",
           "type": "string"
+        },
+        "ipc": {
+          "$ref": "#/$defs/VersionRange",
+          "description": "The versions the client speaks."
         },
         "op": {
           "const": "hello",
@@ -970,7 +1000,8 @@
       },
       "required": [
         "op",
-        "client"
+        "client",
+        "ipc"
       ],
       "type": "object"
     },
@@ -1045,7 +1076,7 @@
             "mux": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/MuxKind"
+                  "$ref": "#/$defs/Mux"
                 },
                 {
                   "type": "null"
@@ -1174,7 +1205,7 @@
           "type": "string"
         },
         "ttl": {
-          "description": "Seconds after which the daemon drops the record. Capped by the daemon.",
+          "description": "Seconds after which the daemon drops the record; absent keeps it until\nthe source forgets it. The daemon lowers a value above its own cap to\nthe cap rather than refusing it.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1242,7 +1273,7 @@
   ],
   "properties": {
     "id": {
-      "description": "Echoed in the reply. Absent for a message that wants no correlation.",
+      "description": "Echoed in the reply. Absent for a message that wants no correlation. At most\n2^53 − 1.",
       "format": "uint64",
       "minimum": 0,
       "type": [
@@ -1251,7 +1282,7 @@
       ]
     },
     "v": {
-      "description": "[`IPC_VERSION`].",
+      "description": "The negotiated version; in `hello`, the `max` of `ipc`.",
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
@@ -1261,5 +1292,6 @@
     "v"
   ],
   "title": "tde ipc request",
-  "type": "object"
+  "type": "object",
+  "unevaluatedProperties": false
 }

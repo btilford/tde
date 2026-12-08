@@ -25,7 +25,7 @@
       "type": "object"
     },
     "AgentPhase": {
-      "description": "Where an agent is. The same states the hooks write.",
+      "description": "Where an agent is: what the agent reports, the same phases the hooks write\n(`tde_store::Phase`, without its payload).\n\nIt is not the [`State`] tde shows. The shown state also depends on time: a\nworking agent silent too long is `stalled`, an idle one `quiet`. The daemon\nderives those; a producer never sends them. [`AgentPhase::state`] is the mapping\nbefore time is taken into account.",
       "oneOf": [
         {
           "const": "working",
@@ -60,7 +60,6 @@
       ]
     },
     "AgentStatusRecord": {
-      "additionalProperties": false,
       "description": "An agent's status, for agents and daemons that are not tde's own hooks.",
       "properties": {
         "agent": {
@@ -73,7 +72,7 @@
           "type": "integer"
         },
         "cwd": {
-          "description": "Its working directory.",
+          "description": "Its working directory. From the daemon, converted lossily to UTF-8 (bytes\nthat are not UTF-8 become U+FFFD), so it is for display and may not name the\ndirectory exactly.",
           "type": [
             "string",
             "null"
@@ -113,7 +112,6 @@
       "type": "object"
     },
     "CheckRecord": {
-      "additionalProperties": false,
       "description": "A CI or check status for a branch or a merge request.",
       "properties": {
         "at": {
@@ -212,6 +210,62 @@
       ],
       "type": "object"
     },
+    "ContextReply": {
+      "description": "The context of one pane.",
+      "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentStatusRecord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The agent running in it."
+        },
+        "checks": {
+          "description": "Checks for its branch or change.",
+          "items": {
+            "$ref": "#/$defs/CheckRecord"
+          },
+          "type": "array"
+        },
+        "links": {
+          "description": "Links attached to it, its branch or its ticket.",
+          "items": {
+            "$ref": "#/$defs/LinkRecord"
+          },
+          "type": "array"
+        },
+        "notes": {
+          "description": "Notes about it.",
+          "items": {
+            "$ref": "#/$defs/NoteRecord"
+          },
+          "type": "array"
+        },
+        "pane": {
+          "description": "The pane asked about.",
+          "type": "string"
+        },
+        "work_item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ticket"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its work item, found through the pane, session or worktree."
+        }
+      },
+      "required": [
+        "pane"
+      ],
+      "type": "object"
+    },
     "Criterion": {
       "anyOf": [
         {
@@ -238,6 +292,41 @@
         }
       ],
       "description": "One acceptance criterion."
+    },
+    "ErrorCode": {
+      "description": "Why a request failed, for programs: the `code` of a failed [`Response`].",
+      "oneOf": [
+        {
+          "const": "version_mismatch",
+          "description": "No version in common (`hello`), or a `v` other than the negotiated one.",
+          "type": "string"
+        },
+        {
+          "const": "invalid",
+          "description": "Not a request: not JSON, not `hello` first, an unknown op, key or value, a\nwrong type.",
+          "type": "string"
+        },
+        {
+          "const": "too_long",
+          "description": "A line over [`MAX_LINE_BYTES`]. The daemon closes the connection after it.",
+          "type": "string"
+        },
+        {
+          "const": "not_found",
+          "description": "What a `get` names does not exist, for example the pane of `get context`.",
+          "type": "string"
+        },
+        {
+          "const": "refused",
+          "description": "A well-formed request whose content the daemon refuses: a bad ticket id,\ncontrol characters, a limit. It refuses, it never rewrites.",
+          "type": "string"
+        },
+        {
+          "const": "internal",
+          "description": "The daemon failed.",
+          "type": "string"
+        }
+      ]
     },
     "ExternalLink": {
       "additionalProperties": false,
@@ -1042,7 +1131,6 @@
       ]
     },
     "LinkRecord": {
-      "additionalProperties": false,
       "description": "A link attached to a ticket, branch or pane.",
       "properties": {
         "label": {
@@ -1067,28 +1155,27 @@
       ],
       "type": "object"
     },
-    "MuxKind": {
-      "description": "A terminal multiplexer.",
+    "Mux": {
+      "description": "A multiplexer, as the wire names it: [`MuxKind`], plus `Unknown` for one a newer\ndaemon knows and this version does not. `MuxKind` itself stays closed, since the\nadapters match on it.",
       "oneOf": [
         {
           "const": "rex",
-          "description": "Rex, through the `rex` CLI.",
+          "description": "Rex.",
           "type": "string"
         },
         {
           "const": "tmux",
-          "description": "tmux, through `tmux list-*` formats.",
+          "description": "tmux.",
           "type": "string"
         },
         {
           "const": "zellij",
-          "description": "zellij, through `zellij action` and `list-sessions`.",
+          "description": "zellij.",
           "type": "string"
         }
       ]
     },
     "MuxPane": {
-      "additionalProperties": false,
       "description": "A pane (Rex: block) of a window.",
       "properties": {
         "active": {
@@ -1107,7 +1194,7 @@
           "description": "The agent running in it, folded from hooks and pushes."
         },
         "cwd": {
-          "description": "Its working directory, when known.",
+          "description": "Its working directory, when known. Converted lossily to UTF-8 (bytes that are\nnot UTF-8 become U+FFFD), so it is for display and may not name the directory\nexactly.",
           "type": [
             "string",
             "null"
@@ -1137,7 +1224,6 @@
       "type": "object"
     },
     "MuxSession": {
-      "additionalProperties": false,
       "description": "A multiplexer session.",
       "properties": {
         "id": {
@@ -1145,7 +1231,7 @@
           "type": "string"
         },
         "mux": {
-          "$ref": "#/$defs/MuxKind",
+          "$ref": "#/$defs/Mux",
           "description": "The multiplexer."
         },
         "name": {
@@ -1169,7 +1255,6 @@
       "type": "object"
     },
     "MuxWindow": {
-      "additionalProperties": false,
       "description": "A window (Rex: tab) of a session.",
       "properties": {
         "active": {
@@ -1201,7 +1286,6 @@
       "type": "object"
     },
     "NoteRecord": {
-      "additionalProperties": false,
       "description": "A short line for the context sidebar or the status line.",
       "properties": {
         "target": {
@@ -1222,6 +1306,28 @@
       },
       "required": [
         "text"
+      ],
+      "type": "object"
+    },
+    "PanesReply": {
+      "description": "The reply to `get panes`: every multiplexer server's sessions, windows and\npanes. The daemon polls each server once, however many surfaces read this.",
+      "properties": {
+        "at": {
+          "description": "When the tree was read, in seconds since the Unix epoch.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "sessions": {
+          "description": "The sessions, across servers.",
+          "items": {
+            "$ref": "#/$defs/MuxSession"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "at",
+        "sessions"
       ],
       "type": "object"
     },
@@ -1325,6 +1431,31 @@
       "description": "What a successful request returns, tagged by `type`.",
       "oneOf": [
         {
+          "description": "To `hello`.",
+          "properties": {
+            "ipc": {
+              "description": "The version chosen: the newest both sides speak. Every later message on\nthe connection carries it in `v`.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "server": {
+              "description": "The server's name and version, for logs.",
+              "type": "string"
+            },
+            "type": {
+              "const": "hello",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "server",
+            "ipc"
+          ],
+          "type": "object"
+        },
+        {
           "description": "To `get snapshot`.",
           "properties": {
             "snapshot": {
@@ -1388,92 +1519,30 @@
           "type": "object"
         },
         {
-          "additionalProperties": false,
+          "$ref": "#/$defs/ContextReply",
           "description": "To `get context`.",
           "properties": {
-            "agent": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/AgentStatusRecord"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "The agent running in it."
-            },
-            "checks": {
-              "description": "Checks for its branch or change.",
-              "items": {
-                "$ref": "#/$defs/CheckRecord"
-              },
-              "type": "array"
-            },
-            "links": {
-              "description": "Links attached to it, its branch or its ticket.",
-              "items": {
-                "$ref": "#/$defs/LinkRecord"
-              },
-              "type": "array"
-            },
-            "notes": {
-              "description": "Notes about it.",
-              "items": {
-                "$ref": "#/$defs/NoteRecord"
-              },
-              "type": "array"
-            },
-            "pane": {
-              "description": "The pane asked about.",
-              "type": "string"
-            },
             "type": {
               "const": "context",
               "type": "string"
-            },
-            "work_item": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Ticket"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Its work item, found through the pane, session or worktree."
             }
           },
           "required": [
-            "type",
-            "pane"
+            "type"
           ],
           "type": "object"
         },
         {
-          "additionalProperties": false,
+          "$ref": "#/$defs/PanesReply",
           "description": "To `get panes`.",
           "properties": {
-            "at": {
-              "description": "When the tree was read, in seconds since the Unix epoch.",
-              "format": "int64",
-              "type": "integer"
-            },
-            "sessions": {
-              "description": "The sessions, across servers.",
-              "items": {
-                "$ref": "#/$defs/MuxSession"
-              },
-              "type": "array"
-            },
             "type": {
               "const": "panes",
               "type": "string"
             }
           },
           "required": [
-            "type",
-            "at",
-            "sessions"
+            "type"
           ],
           "type": "object"
         },
@@ -1858,58 +1927,92 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "additionalProperties": false,
-  "description": "One reply: the envelope, `ok`, and either `result` or `error`.",
-  "properties": {
-    "error": {
-      "description": "Why it failed, readable, when `ok` is false.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "id": {
-      "description": "The request's `id`, when it had one.",
-      "format": "uint64",
-      "minimum": 0,
-      "type": [
-        "integer",
-        "null"
-      ]
-    },
-    "ok": {
-      "description": "Whether the request succeeded.",
-      "type": "boolean"
-    },
-    "result": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Reply"
+  "anyOf": [
+    {
+      "description": "A success.",
+      "properties": {
+        "id": {
+          "default": null,
+          "description": "The request's `id`, when it had one.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
-        {
-          "type": "null"
+        "ok": {
+          "const": true,
+          "description": "True.",
+          "type": "boolean"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Reply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the request returned, when it returns anything."
+        },
+        "v": {
+          "description": "The negotiated version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
+      },
+      "required": [
+        "v",
+        "ok"
       ],
-      "description": "What the request returned, when it returns anything."
+      "type": "object"
     },
-    "server": {
-      "description": "The server's name and version, in the reply to `hello`.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "v": {
-      "description": "[`IPC_VERSION`].",
-      "format": "uint32",
-      "minimum": 0,
-      "type": "integer"
+    {
+      "description": "A failure.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode",
+          "description": "What kind of failure, for programs."
+        },
+        "error": {
+          "description": "Why it failed, readable.",
+          "type": "string"
+        },
+        "id": {
+          "default": null,
+          "description": "The request's `id`, when it had one.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ok": {
+          "const": false,
+          "description": "False.",
+          "type": "boolean"
+        },
+        "v": {
+          "description": "The negotiated version; in a failed `hello`, the server's newest.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "ok",
+        "code",
+        "error"
+      ],
+      "type": "object"
     }
-  },
-  "required": [
-    "v",
-    "ok"
   ],
-  "title": "tde ipc response",
-  "type": "object"
+  "description": "One reply: the envelope (`v`, `id`, `ok`) and, by `ok`, either `result` or `code` and `error`. Unknown keys are ignored.",
+  "title": "tde ipc response"
 }

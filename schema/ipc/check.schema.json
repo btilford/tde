@@ -32,7 +32,6 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "additionalProperties": false,
   "description": "A CI or check status for a branch or a merge request.",
   "properties": {
     "at": {

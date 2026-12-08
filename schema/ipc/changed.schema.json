@@ -27,21 +27,25 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "additionalProperties": false,
-  "description": "A line of the feed after `subscribe`: something changed, no payload. The\nsubscriber re-`get`s. A gap in `seq` means a change was missed: re-read too.",
+  "description": "A line of the feed after `subscribe`: something changed, no payload. The\nsubscriber re-`get`s. A gap in `seq` means a change was missed: re-read too.\n\n`{\"type\":\"changed\",\"changed\":\"panes\",\"seq\":41}`. The `type` tells it from a\n[`Response`] on the same connection, which has none.",
   "properties": {
     "changed": {
       "$ref": "#/$defs/Topic",
       "description": "The topic that changed."
     },
     "seq": {
-      "description": "Per topic, rising by one for each change.",
+      "description": "Per topic, rising by one for each change. Below 2^53 − 1.",
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "type": {
+      "const": "changed",
+      "type": "string"
     }
   },
   "required": [
+    "type",
     "changed",
     "seq"
   ],

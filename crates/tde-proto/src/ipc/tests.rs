@@ -4,15 +4,41 @@
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+use schemars::JsonSchema;
+
 use super::*;
 
-/// `text` parses as `T`, and `T` serializes back to the same JSON.
-fn pin<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(text: &str, want: &T) {
+/// `text` parses as `T`, `T` serializes back to the same JSON, and the committed
+/// schema of `T` accepts it.
+fn pin<T>(text: &str, want: &T)
+where
+    T: Serialize + DeserializeOwned + JsonSchema + PartialEq + std::fmt::Debug,
+{
     let got: T = serde_json::from_str(text).unwrap_or_else(|e| panic!("{text}: {e}"));
     assert_eq!(&got, want, "parsed {text}");
     let again = serde_json::to_value(want).expect("ser");
     let literal: Value = serde_json::from_str(text).expect("json");
     assert_eq!(again, literal, "serialized form of {text}");
+    let stems: &[&str] = match &*T::schema_name() {
+        "Request" => &["request"],
+        "Response" => &["response", "envelope"],
+        "changed" => &["changed"],
+        other => panic!("no committed schema for {other}"),
+    };
+    for stem in stems {
+        if let Err(e) = committed(stem).validate(&literal) {
+            panic!("schema/ipc/{stem}.schema.json refuses {text}: {e}");
+        }
+    }
+}
+
+/// A validator for the committed `schema/ipc/<stem>.schema.json`.
+fn committed(stem: &str) -> jsonschema::Validator {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../schema/ipc/{stem}.schema.json"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{stem}: {e}"));
+    let schema: Value = serde_json::from_str(&text).expect("schema json");
+    jsonschema::validator_for(&schema).unwrap_or_else(|e| panic!("{stem}: {e}"))
 }
 
 fn req(id: u64, op: Op) -> Request {
@@ -22,7 +48,9 @@ fn req(id: u64, op: Op) -> Request {
 #[test]
 fn version_and_limits() {
     assert_eq!(IPC_VERSION, 1);
+    assert_eq!(SUPPORTED, VersionRange::new(1, 1));
     assert_eq!(MAX_LINE_BYTES, 262_144);
+    assert_eq!(MAX_SAFE_INTEGER, 9_007_199_254_740_991);
     assert!(check_version(1).is_ok());
     let err = check_version(2).expect_err("mismatch");
     assert_eq!(
@@ -32,29 +60,61 @@ fn version_and_limits() {
 }
 
 #[test]
+fn version_ranges_negotiate_to_the_newest_in_common() {
+    let r = VersionRange::new;
+    assert_eq!(r(1, 3).common(r(2, 5)), Some(3));
+    assert_eq!(r(2, 5).common(r(1, 3)), Some(3));
+    assert_eq!(r(1, 1).common(r(1, 4)), Some(1));
+    assert_eq!(r(4, 4).common(r(1, 4)), Some(4));
+    assert_eq!(r(1, 2).common(r(3, 4)), None);
+    assert_eq!(
+        r(3, 1).common(r(1, 4)),
+        None,
+        "an empty range overlaps nothing"
+    );
+
+    assert_eq!(negotiate(r(1, 1)), Ok(1));
+    assert_eq!(negotiate(r(1, 9)), Ok(1), "a newer client steps down");
+    assert_eq!(negotiate(r(0, 1)), Ok(1));
+    let err = negotiate(r(2, 3)).expect_err("too new");
+    assert_eq!(err.theirs, r(2, 3));
+    assert_eq!(
+        err.to_string(),
+        "unsupported IPC version 2..=3: this build speaks 1"
+    );
+    let f = Failure::from(err);
+    assert_eq!(f.code, ErrorCode::VersionMismatch);
+}
+
+#[test]
 fn hello() {
     pin(
-        r#"{"v":1,"id":1,"op":"hello","client":"ci-watch"}"#,
-        &req(
-            1,
-            Op::Hello {
-                client: "ci-watch".into(),
-            },
-        ),
+        r#"{"v":1,"id":1,"op":"hello","client":"ci-watch","ipc":{"min":1,"max":1}}"#,
+        &req(1, Op::hello("ci-watch")),
     );
     pin(
-        r#"{"v":1,"id":1,"ok":true,"server":"tde 0.1.0"}"#,
-        &Response::hello(Some(1), "tde 0.1.0"),
+        r#"{"v":1,"id":1,"ok":true,"result":{"type":"hello","server":"tde 0.1.0","ipc":1}}"#,
+        &Response::hello(Some(1), "tde 0.1.0", 1),
+    );
+    pin(
+        r#"{"v":1,"id":1,"ok":false,"code":"version_mismatch","error":"unsupported IPC version 2..=3: this build speaks 1"}"#,
+        &Response::error(
+            Some(1),
+            ErrorCode::VersionMismatch,
+            "unsupported IPC version 2..=3: this build speaks 1",
+        ),
     );
 }
 
 #[test]
 fn a_request_may_omit_its_id() {
-    let r: Request = serde_json::from_str(r#"{"op":"hello","v":1,"client":"x"}"#).expect("de");
+    let r: Request =
+        serde_json::from_str(r#"{"op":"hello","v":1,"client":"x","ipc":{"min":1,"max":1}}"#)
+            .expect("de");
     assert_eq!(r.id, None);
     assert_eq!(
         serde_json::to_string(&r).expect("ser"),
-        r#"{"v":1,"op":"hello","client":"x"}"#
+        r#"{"v":1,"op":"hello","client":"x","ipc":{"min":1,"max":1}}"#
     );
 }
 
@@ -119,7 +179,7 @@ fn get_panes() {
             6,
             Op::Get {
                 what: Get::Panes {
-                    mux: Some(MuxKind::Rex),
+                    mux: Some(Mux::Rex),
                 },
             },
         ),
@@ -140,10 +200,13 @@ fn push(ttl: Option<u64>, record: Record) -> Request {
 #[test]
 fn push_work_item() {
     let ticket: Ticket = serde_json::from_value(json!({"id":"ABC-1","title":"Fix it"})).expect("t");
-    let text = r#"{"v":1,"id":7,"op":"push","source":"ci-watch","kind":"work_item","data":{"id":"ABC-1","title":"Fix it"}}"#;
-    let got: Request = serde_json::from_str(text).expect("de");
-    assert_eq!(got, push(None, Record::WorkItem(Box::new(ticket))));
-    assert_eq!(got.op_kind(), Some(PushKind::WorkItem));
+    let want = push(Some(300), Record::WorkItem(Box::new(ticket)));
+    pin(
+        r#"{"v":1,"id":7,"op":"push","source":"ci-watch","ttl":300,"kind":"work_item","data":{"id":"ABC-1","title":"Fix it"}}"#,
+        &want,
+    );
+    assert_eq!(want.push_kind(), Some(PushKind::WorkItem));
+    assert_eq!(req(1, Op::hello("x")).push_kind(), None);
 }
 
 #[test]
@@ -273,7 +336,7 @@ fn subscribe_and_changed() {
         ),
     );
     pin(
-        r#"{"changed":"panes","seq":41}"#,
+        r#"{"type":"changed","changed":"panes","seq":41}"#,
         &Changed {
             changed: Topic::Panes,
             seq: 41,
@@ -282,17 +345,19 @@ fn subscribe_and_changed() {
 }
 
 #[test]
-fn changed_carries_no_payload() {
-    let err = serde_json::from_str::<Changed>(r#"{"changed":"panes","seq":1,"data":{}}"#);
-    assert!(err.is_err());
+fn changed_is_lenient_but_typed() {
+    let got: Changed =
+        serde_json::from_str(r#"{"type":"changed","changed":"layouts","seq":1,"data":{}}"#)
+            .expect("newer daemon");
+    assert_eq!(got.changed, Topic::Unknown);
 }
 
 #[test]
 fn responses() {
     pin(r#"{"v":1,"id":7,"ok":true}"#, &Response::ok(Some(7)));
     pin(
-        r#"{"v":1,"id":7,"ok":false,"error":"unsupported IPC version 2: this build speaks 1"}"#,
-        &Response::error(Some(7), "unsupported IPC version 2: this build speaks 1"),
+        r#"{"v":1,"id":7,"ok":false,"code":"not_found","error":"no pane tmux:%9"}"#,
+        &Response::error(Some(7), ErrorCode::NotFound, "no pane tmux:%9"),
     );
     pin(
         r#"{"v":1,"id":7,"ok":true,"result":{"type":"pushed","accepted":1}}"#,
@@ -368,7 +433,7 @@ fn panes_reply() {
             Reply::Panes(PanesReply {
                 at: 1_700_000_000,
                 sessions: vec![MuxSession {
-                    mux: MuxKind::Rex,
+                    mux: Mux::Rex,
                     id: "s1".into(),
                     name: "work".into(),
                     windows: vec![MuxWindow {
@@ -418,6 +483,300 @@ fn unknown_records_and_ops_are_rejected() {
         r#"{"v":1,"op":"subscribe","topics":["links"]}"#,
     ] {
         assert!(serde_json::from_str::<Request>(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn request_typos_are_rejected() {
+    let request_schema = committed("request");
+    for (bad, why) in [
+        (
+            r#"{"v":1,"op":"push","source":"x","ttll":60,"kind":"note","data":{"text":"hi"}}"#,
+            "unknown field `ttll`",
+        ),
+        (
+            r#"{"v":1,"idd":3,"op":"get","what":"snapshot"}"#,
+            "unknown field `idd`",
+        ),
+        (
+            r#"{"v":1,"op":"get","what":"panes","muxx":"rex"}"#,
+            "unknown field `muxx`",
+        ),
+        (
+            r#"{"v":1,"op":"get","what":"snapshot","ticket":"ABC-1"}"#,
+            "unknown field `ticket`",
+        ),
+        (
+            r#"{"v":1,"op":"hello","client":"x","ipc":{"min":1,"max":1},"caps":[]}"#,
+            "unknown field `caps`",
+        ),
+        (
+            r#"{"v":1,"op":"push","source":"x","kind":"note","data":{"text":"hi","targt":null,"tags":[]}}"#,
+            "unknown field `data.tags`",
+        ),
+        (
+            r#"{"v":1,"op":"push","source":"x","kind":"link","data":{"target":{"type":"ticket","id":"A-1","rev":2},"url":"https://example.com"}}"#,
+            "unknown field `data.target.rev`",
+        ),
+        (
+            r#"{"v":1,"op":"push","source":"x","kind":"check","data":{"name":"b","state":"exploded","at":1}}"#,
+            "unknown value in `data.state`",
+        ),
+        (
+            r#"{"v":1,"op":"push","source":"x","kind":"check","data":{"name":"b","state":"unknown","at":1}}"#,
+            "unknown value in `data.state`",
+        ),
+        (
+            r#"{"v":1,"op":"push","source":"x","kind":"agent_status","data":{"agent":"a","phase":"unknown","at":1}}"#,
+            "unknown value in `data.phase`",
+        ),
+        (
+            r#"{"v":1,"op":"push","source":"x","kind":"note","data":{"text":"hi","target":{"type":"unknown"}}}"#,
+            "unknown value in `data.target`",
+        ),
+        (
+            r#"{"v":1,"op":"get","what":"panes","mux":"screen"}"#,
+            "unknown value in `mux`",
+        ),
+        (
+            r#"{"v":1,"op":"subscribe","topics":["panes","unknown"]}"#,
+            "unknown value in `topics`",
+        ),
+        (
+            r#"{"v":1,"op":"push","source":"x","kind":"work_item","data":{"id":"A-1","titel":"x"}}"#,
+            "unknown field `titel`",
+        ),
+    ] {
+        let err = serde_json::from_str::<Request>(bad).expect_err(bad);
+        assert!(err.to_string().contains(why), "{bad}: {err}");
+        let literal: Value = serde_json::from_str(bad).expect("json");
+        assert!(
+            !request_schema.is_valid(&literal),
+            "the request schema accepts {bad}"
+        );
+    }
+}
+
+#[test]
+fn an_explicit_null_is_an_absent_field() {
+    let got: Request = serde_json::from_str(
+        r#"{"v":1,"id":null,"op":"push","source":"x","ttl":null,"kind":"note","data":{"text":"hi","target":null}}"#,
+    )
+    .expect("de");
+    assert_eq!(got.id, None);
+    assert_eq!(
+        got.op,
+        Op::Push {
+            source: "x".into(),
+            ttl: None,
+            record: Record::Note(NoteRecord {
+                text: "hi".into(),
+                target: None,
+            }),
+        }
+    );
+}
+
+#[test]
+fn the_envelope_is_typed() {
+    for bad in [
+        r#"{"v":"1","op":"get","what":"snapshot"}"#,
+        r#"{"v":1.5,"op":"get","what":"snapshot"}"#,
+        r#"{"op":"get","what":"snapshot"}"#,
+        r#"{"v":1,"id":"7","op":"get","what":"snapshot"}"#,
+        r#"{"v":1,"id":-1,"op":"get","what":"snapshot"}"#,
+        r#"[1,"get"]"#,
+    ] {
+        assert!(serde_json::from_str::<Request>(bad).is_err(), "{bad}");
+    }
+    for bad in [
+        r#"{"v":"1","ok":true}"#,
+        r#"{"v":1,"id":"7","ok":true}"#,
+        r#"{"v":1,"ok":"true"}"#,
+    ] {
+        assert!(serde_json::from_str::<Response>(bad).is_err(), "{bad}");
+        assert!(serde_json::from_str::<Envelope>(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn ok_decides_between_result_and_error() {
+    for (bad, why) in [
+        (
+            r#"{"v":1,"ok":true,"error":"boom"}"#,
+            "ok response with `code` or `error`",
+        ),
+        (
+            r#"{"v":1,"ok":true,"code":"internal"}"#,
+            "ok response with `code` or `error`",
+        ),
+        (
+            r#"{"v":1,"ok":false,"code":"internal","error":"boom","result":{"type":"pushed","accepted":1}}"#,
+            "failed response with `result`",
+        ),
+        (
+            r#"{"v":1,"ok":false,"error":"boom"}"#,
+            "failed response without `code` and `error`",
+        ),
+        (
+            r#"{"v":1,"ok":false,"code":"internal"}"#,
+            "failed response without `code` and `error`",
+        ),
+        (r#"{"v":1,"ok":false}"#, "failed response without"),
+    ] {
+        let err = serde_json::from_str::<Response>(bad).expect_err(bad);
+        assert!(err.to_string().contains(why), "{bad}: {err}");
+    }
+    // An explicit null is an absent key here too.
+    let r: Response =
+        serde_json::from_str(r#"{"v":1,"ok":false,"result":null,"code":"invalid","error":"x"}"#)
+            .expect("de");
+    assert_eq!(r.result, Err(Failure::new(ErrorCode::Invalid, "x")));
+}
+
+#[test]
+fn responses_ignore_unknown_fields() {
+    let r: Response = serde_json::from_str(
+        r#"{"v":1,"id":7,"ok":true,"took_ms":3,"result":{"type":"pushed","accepted":1,"merged":0}}"#,
+    )
+    .expect("de");
+    assert_eq!(r, Response::reply(Some(7), Reply::Pushed { accepted: 1 }));
+
+    let r: Response = serde_json::from_str(
+        r#"{"v":1,"id":7,"ok":false,"code":"refused","error":"no","hint":"try again"}"#,
+    )
+    .expect("de");
+    assert_eq!(r, Response::error(Some(7), ErrorCode::Refused, "no"));
+
+    let r: Response = serde_json::from_str(
+        r#"{"v":1,"id":5,"ok":true,"result":{"type":"context","pane":"tmux:%3","ci":{},"links":[{"target":{"type":"branch","name":"main","remote":"origin"},"url":"https://example.com","icon":"x"}]}}"#,
+    )
+    .expect("de");
+    let Ok(Some(Reply::Context(c))) = r.result else {
+        panic!("{r:?}")
+    };
+    assert_eq!(
+        c.links[0].target,
+        Target::Branch {
+            name: "main".into()
+        }
+    );
+}
+
+#[test]
+fn responses_read_unknown_values_as_unknown() {
+    let r: Response = serde_json::from_str(
+        r#"{"v":1,"id":7,"ok":true,"result":{"type":"layouts","layouts":[]}}"#,
+    )
+    .expect("de");
+    assert_eq!(r, Response::reply(Some(7), Reply::Unknown));
+
+    let r: Response =
+        serde_json::from_str(r#"{"v":1,"id":7,"ok":false,"code":"rate_limited","error":"slow"}"#)
+            .expect("de");
+    assert_eq!(r, Response::error(Some(7), ErrorCode::Unknown, "slow"));
+
+    let r: Response = serde_json::from_str(
+        r#"{"v":1,"ok":true,"result":{"type":"subscribed","topics":["panes","layouts"]}}"#,
+    )
+    .expect("de");
+    assert_eq!(
+        r.result,
+        Ok(Some(Reply::Subscribed {
+            topics: vec![Topic::Panes, Topic::Unknown]
+        }))
+    );
+
+    let r: Response = serde_json::from_str(
+        r#"{"v":1,"ok":true,"result":{"type":"context","pane":"p","checks":[{"name":"b","state":"flaky","at":1}],"notes":[{"text":"hi","target":{"type":"host","name":"h"}}]}}"#,
+    )
+    .expect("de");
+    let Ok(Some(Reply::Context(c))) = r.result else {
+        panic!("{r:?}")
+    };
+    assert_eq!(c.checks[0].state, CheckStatus::Unknown);
+    assert_eq!(c.notes[0].target, Some(Target::Unknown));
+}
+
+#[test]
+fn panes_reply_is_lenient() {
+    let text = r#"{"at":1,"server":"x","sessions":[{"mux":"screen","id":"s","name":"n","attached":true,"windows":[{"id":"w","name":"m","active":true,"layout":"tiled","panes":[{"id":"p","title":"t","active":true,"pid":42,"agent":{"agent":"claude","phase":"thinking","at":1,"tokens":9}}]}]}]}"#;
+    let got: PanesReply = serde_json::from_str(text).expect("de");
+    let mut known = serde_json::from_str::<Value>(text).expect("json");
+    known["sessions"][0]["mux"] = json!("rex");
+    known["sessions"][0]["windows"][0]["panes"][0]["agent"]["phase"] = json!("working");
+    assert!(
+        committed("panes").is_valid(&known),
+        "the panes schema is open to new keys"
+    );
+    let s = &got.sessions[0];
+    assert_eq!(s.mux, Mux::Unknown);
+    assert_eq!(s.mux.kind(), None);
+    let pane = &s.windows[0].panes[0];
+    assert_eq!(pane.id, "p");
+    let agent = pane.agent.as_ref().expect("agent");
+    assert_eq!(agent.phase, AgentPhase::Unknown);
+    assert_eq!(agent.phase.state(), tde_core::State::Quiet);
+}
+
+#[test]
+fn the_envelope_reads_every_response() {
+    for (text, want) in [
+        (
+            r#"{"v":1,"id":7,"ok":true,"result":{"type":"pushed","accepted":1}}"#,
+            Envelope {
+                v: 1,
+                id: Some(7),
+                ok: true,
+                code: None,
+                error: None,
+            },
+        ),
+        (
+            // A response from a far newer daemon: nothing but the envelope is readable.
+            r#"{"v":9,"id":1,"ok":false,"code":"version_mismatch","error":"too old","result":"?","extra":[1]}"#,
+            Envelope {
+                v: 9,
+                id: Some(1),
+                ok: false,
+                code: Some(ErrorCode::VersionMismatch),
+                error: Some("too old".into()),
+            },
+        ),
+    ] {
+        assert_eq!(serde_json::from_str::<Envelope>(text).expect(text), want);
+    }
+}
+
+#[test]
+fn agent_phase_maps_to_state() {
+    use tde_core::State;
+    for (phase, state) in [
+        (AgentPhase::Working, State::Working),
+        (AgentPhase::Blocked, State::Blocked),
+        (AgentPhase::Idle, State::Idle),
+        (AgentPhase::Done, State::Done),
+        (AgentPhase::Error, State::Error),
+        (AgentPhase::Ended, State::Quiet),
+        (AgentPhase::Unknown, State::Quiet),
+    ] {
+        assert_eq!(phase.state(), state, "{phase:?}");
+        if phase != AgentPhase::Ended && phase != AgentPhase::Unknown {
+            assert_eq!(
+                serde_json::to_value(phase).expect("ser"),
+                json!(state.name()),
+                "same name as the state"
+            );
+        }
+    }
+}
+
+#[test]
+fn mux_names_match_mux_kind() {
+    for k in MuxKind::ALL {
+        let m = Mux::from(k);
+        assert_eq!(m.kind(), Some(k));
+        assert_eq!(serde_json::to_value(m).expect("ser"), json!(k.name()));
     }
 }
 

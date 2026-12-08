@@ -1,7 +1,7 @@
 {
   "$defs": {
     "AgentPhase": {
-      "description": "Where an agent is. The same states the hooks write.",
+      "description": "Where an agent is: what the agent reports, the same phases the hooks write\n(`tde_store::Phase`, without its payload).\n\nIt is not the [`State`] tde shows. The shown state also depends on time: a\nworking agent silent too long is `stalled`, an idle one `quiet`. The daemon\nderives those; a producer never sends them. [`AgentPhase::state`] is the mapping\nbefore time is taken into account.",
       "oneOf": [
         {
           "const": "working",
@@ -36,7 +36,6 @@
       ]
     },
     "AgentStatusRecord": {
-      "additionalProperties": false,
       "description": "An agent's status, for agents and daemons that are not tde's own hooks.",
       "properties": {
         "agent": {
@@ -49,7 +48,7 @@
           "type": "integer"
         },
         "cwd": {
-          "description": "Its working directory.",
+          "description": "Its working directory. From the daemon, converted lossily to UTF-8 (bytes\nthat are not UTF-8 become U+FFFD), so it is for display and may not name the\ndirectory exactly.",
           "type": [
             "string",
             "null"
@@ -88,28 +87,27 @@
       ],
       "type": "object"
     },
-    "MuxKind": {
-      "description": "A terminal multiplexer.",
+    "Mux": {
+      "description": "A multiplexer, as the wire names it: [`MuxKind`], plus `Unknown` for one a newer\ndaemon knows and this version does not. `MuxKind` itself stays closed, since the\nadapters match on it.",
       "oneOf": [
         {
           "const": "rex",
-          "description": "Rex, through the `rex` CLI.",
+          "description": "Rex.",
           "type": "string"
         },
         {
           "const": "tmux",
-          "description": "tmux, through `tmux list-*` formats.",
+          "description": "tmux.",
           "type": "string"
         },
         {
           "const": "zellij",
-          "description": "zellij, through `zellij action` and `list-sessions`.",
+          "description": "zellij.",
           "type": "string"
         }
       ]
     },
     "MuxPane": {
-      "additionalProperties": false,
       "description": "A pane (Rex: block) of a window.",
       "properties": {
         "active": {
@@ -128,7 +126,7 @@
           "description": "The agent running in it, folded from hooks and pushes."
         },
         "cwd": {
-          "description": "Its working directory, when known.",
+          "description": "Its working directory, when known. Converted lossily to UTF-8 (bytes that are\nnot UTF-8 become U+FFFD), so it is for display and may not name the directory\nexactly.",
           "type": [
             "string",
             "null"
@@ -158,7 +156,6 @@
       "type": "object"
     },
     "MuxSession": {
-      "additionalProperties": false,
       "description": "A multiplexer session.",
       "properties": {
         "id": {
@@ -166,7 +163,7 @@
           "type": "string"
         },
         "mux": {
-          "$ref": "#/$defs/MuxKind",
+          "$ref": "#/$defs/Mux",
           "description": "The multiplexer."
         },
         "name": {
@@ -190,7 +187,6 @@
       "type": "object"
     },
     "MuxWindow": {
-      "additionalProperties": false,
       "description": "A window (Rex: tab) of a session.",
       "properties": {
         "active": {
@@ -223,7 +219,6 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "additionalProperties": false,
   "description": "The reply to `get panes`: every multiplexer server's sessions, windows and\npanes. The daemon polls each server once, however many surfaces read this.",
   "properties": {
     "at": {
