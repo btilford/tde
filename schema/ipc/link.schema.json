@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "Target": {
+      "description": "What a link, check or note is attached to.",
+      "oneOf": [
+        {
+          "description": "A ticket.",
+          "properties": {
+            "id": {
+              "description": "The ticket id.",
+              "type": "string"
+            },
+            "type": {
+              "const": "ticket",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A branch.",
+          "properties": {
+            "name": {
+              "description": "The branch name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "branch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A pane.",
+          "properties": {
+            "id": {
+              "description": "The pane id, as the multiplexer names it.",
+              "type": "string"
+            },
+            "type": {
+              "const": "pane",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A link attached to a ticket, branch or pane.",
+  "properties": {
+    "label": {
+      "description": "What to show instead of the url.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "target": {
+      "$ref": "#/$defs/Target",
+      "description": "What it is attached to."
+    },
+    "url": {
+      "description": "Where it goes. Shown, opened only on a user key, `http(s)` only.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "target",
+    "url"
+  ],
+  "title": "LinkRecord",
+  "type": "object"
+}
