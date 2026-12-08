@@ -37,10 +37,14 @@ Rules:
 - No `.env`, `.mcp.json` or `.claude/settings.local.json` in commits; they are
   gitignored for that reason.
 
-The private-content gate is vendored byte-identically from a canonical copy:
+The private-content gate is maintained in this repo until a shared tool replaces it
+in CI:
 
-- **Never edit `scripts/no-local-values.sh`.** Re-copy it from the canonical copy
-  and refresh the pin in `scripts/no-local-values.sha256`; `--check-pin` fails on drift.
+- After any edit to `scripts/no-local-values.sh`, refresh the pin
+  (`sha256sum scripts/no-local-values.sh | cut -d' ' -f1 > scripts/no-local-values.sha256`)
+  and run `mise run test:private-gate`; `--check-pin` fails on drift.
+- Never commit a file of private values or of their hashes: a hash lets anyone
+  confirm a guess. CI checks generic shapes only.
 - Optional `.no-local-values.exclude` lists paths the gate skips.
 - A line carrying the marker `gate-allow` opts out of the shape checks only (never
   the machine's denylists). Use it for a deliberate, documented false positive.
@@ -52,6 +56,7 @@ Run the gates by hand:
 ```sh
 mise run lint:secrets   # betterleaks over tracked content
 mise run lint:private   # private-content gate over the whole tree
+mise run test:private-gate  # regression tests for the private-content gate
 mise run lint:history   # betterleaks over full history
 hk check --all          # both, through hk
 ```

@@ -57,6 +57,10 @@ run = [
   "sh scripts/no-local-values.sh --all",
 ]
 
+[tasks."test:private-gate"]
+description = "Regression tests for the private-content gate (scripts/no-local-values.sh)"
+run = "sh scripts/test-no-local-values.sh"
+
 [tasks."lint:images"]
 description = "Only the allowed images are tracked (docs/tapes/docs-shots.txt, demo, fixtures)"
 run = "scripts/check-images.sh"

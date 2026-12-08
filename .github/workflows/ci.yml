@@ -43,9 +43,11 @@ jobs:
           # Full history, so the commit range below resolves.
           fetch-depth: 0
           persist-credentials: false
-      # The gate script is vendored byte-identically from a canonical copy;
-      # --check-pin fails if it drifts from scripts/no-local-values.sha256.
+      # --check-pin fails if the gate script drifts from scripts/no-local-values.sha256.
       - run: sh scripts/no-local-values.sh --check-pin
+      # Regression tests for the gate itself: it must fail, not pass, when git fails
+      # or it scans nothing. Fixtures are built at run time in a temp dir.
+      - run: sh scripts/test-no-local-values.sh
       # --all is tree mode: it prints file:line of a hit and withholds the content,
       # because job logs on a public repo are a published surface. Only the generic
       # shape checks run here (hostnames, internal DNS suffixes, MACs, IPs, home

@@ -10,13 +10,17 @@
 #                                   # $GATE_BODY; output withheld, SHAs only (CI)
 #   no-local-values.sh --check-pin  # this file still matches no-local-values.sha256
 #
-# CANONICAL COPY. This file is vendored BYTE-IDENTICALLY into other repos (as
-# scripts/no-local-values.sh), so it must not name anything repo-specific: paths
-# to skip come from an optional .no-local-values.exclude at the repo root, and the
-# script may live in any one-level subdirectory. Edit it here, re-copy it, and
-# refresh no-local-values.sha256 — --check-pin in each copy then fails on drift.
+# Exit status: 0 clean, 1 a finding, 2 the gate could not run (bad arguments, git
+# failed, or a mode that must scan something scanned nothing). A gate that checks
+# nothing must never report success.
 #
-# A commit message is published exactly like file content, so `--message` runs the same three halves over the message file.
+# Maintained in this repo until a shared tool replaces it in CI. After any edit,
+# refresh the pin beside it (sha256 of this file into no-local-values.sha256);
+# --check-pin fails on drift, so an edit cannot land unnoticed. Paths to skip come
+# from an optional .no-local-values.exclude at the repo root.
+#
+# A commit message is published exactly like file content, so `--message` runs the
+# same three halves over the message file.
 #
 # Three halves, on purpose:
 #
@@ -28,22 +32,22 @@
 #    Skipped when local.env is absent, e.g. in CI. That is why half 2 exists.
 #
 # 2. GENERIC patterns that are private by shape rather than by value, so they are
-#    safe to write down and work everywhere including CI; plus an optional committed
-#    .no-local-values.digests of sha256 digests of private identity tokens, which
-#    names a value without writing it down and so also works in CI.
+#    safe to write down and work everywhere including CI. CI runs these only.
 #
 # 3. LOCAL patterns from ~/.config/dotfiles/scrub.patterns — an untracked list of
 #    regexes for things private by *identity* rather than by shape or by being
 #    config: an employer name, a client, an internal project directory. No pattern
 #    can distinguish a company name from any other word, and such a name is not a
-#    value any config consumes, so halves 1 and 2 are both blind to it (the digests file is the CI-safe way to
-#    cover a public repo). Same
+#    value any config consumes, so halves 1 and 2 are both blind to it. Same
 #    discipline as half 1: the file is untracked and only its LINE NUMBER is ever
 #    printed, never the pattern.
 #
-# POSIX sh with only git/grep/sed (plus tr/cmp/sort/split/mktemp, all in busybox): the
-# CI images ship no extra tooling, the same constraint mise-scripts/shell-files.sh works
-# under.
+# No file of private values, and no file of their HASHES, is ever committed: a hash
+# lets anyone confirm a guess. Identity checks therefore run in local hooks only.
+#
+# POSIX sh with only git/grep/sed (plus tr/cmp/cut/head/paste/mktemp, all in busybox):
+# the CI images ship no extra tooling. No GNU-only flags: it also runs under dash and
+# under macOS bash 3.2 with BSD tools.
 #
 # Every mode turns its input into RECORDS of the form <path>:<line>:<text> (a commit
 # message is the path "(message)"), so each check sees the same shape whether it runs
@@ -54,8 +58,9 @@
 # (section 2). It is per-line only and visible in review; there is no file-wide
 # equivalent (the optional .no-local-values.exclude names exact paths and exists only
 # for files whose bytes are not text). It never opts a line out of the local.env
-# values, the local scrub patterns or the committed digests: those name an identity,
-# and an identity has no legitimate exception.
+# values or the local scrub patterns: those name an identity, and an identity has no
+# legitimate exception. The marker is matched on the line's TEXT only, never on its
+# path, so a file whose name contains it is not exempt.
 
 set -u
 # No pathname expansion: the token loops word-split extracted values, and a glob-shaped
@@ -64,7 +69,6 @@ set -f
 
 env_file="${DOTFILES_LOCAL_ENV:-$HOME/.config/dotfiles/local.env}"
 patterns_file="${DOTFILES_SCRUB_PATTERNS:-$HOME/.config/dotfiles/scrub.patterns}"
-digests_file=.no-local-values.digests
 mode="${1:-staged}"
 status=0
 
@@ -74,35 +78,28 @@ cd "$self_dir/.." || exit 1
 self_rel="${self#"$PWD"/}"
 
 case "$mode" in
-  staged | --all | --message | --range | --check-pin) ;;
+  staged | --all | --message | --raw-message | --range | --check-pin) ;;
   *)
     echo "usage: $self_rel [--all | --message FILE | --range BASE [HEAD] | --check-pin]" >&2
     exit 2
     ;;
 esac
 
-# sha256 of stdin or of the files named, whichever tool the platform has.
-if command -v sha256sum > /dev/null 2>&1; then
-  sha256_bin=sha256sum
-elif command -v shasum > /dev/null 2>&1; then
-  sha256_bin="shasum -a 256"
-else
-  sha256_bin=''
-fi
-sha256() {
-  [ -n "$sha256_bin" ] || return 127
-  $sha256_bin "$@"
-}
-
-# Drift guard for vendored copies: the pin is the sha256 of this file, recorded
-# beside it.
+# Drift guard: the pin is the sha256 of this file, recorded beside it, so an edit
+# that skipped review of the pin fails here.
 if [ "$mode" = "--check-pin" ]; then
   pin_file="$self_dir/no-local-values.sha256"
   [ -r "$pin_file" ] || {
     echo "  ✗ $pin_file missing" >&2
     exit 2
   }
-  actual=$(sha256 "$self" 2> /dev/null | cut -d' ' -f1)
+  if command -v sha256sum > /dev/null 2>&1; then
+    actual=$(sha256sum "$self" 2> /dev/null | cut -d' ' -f1)
+  elif command -v shasum > /dev/null 2>&1; then
+    actual=$(shasum -a 256 "$self" 2> /dev/null | cut -d' ' -f1)
+  else
+    actual=''
+  fi
   if [ -z "$actual" ]; then
     echo "  ✗ neither sha256sum nor shasum is installed — cannot check the pin" >&2
     exit 2
@@ -110,7 +107,7 @@ if [ "$mode" = "--check-pin" ]; then
   expected=$(tr -d '[:space:]' < "$pin_file")
   if [ "$actual" != "$expected" ]; then
     echo "  ✗ $self_rel drifted from its pin (no-local-values.sha256)." >&2
-    echo "    It is a vendored copy of the canonical gate — re-copy it, do not edit it here." >&2
+    echo "    After a reviewed edit, refresh the pin: sha256 of the script into that file." >&2
     exit 1
   fi
   exit 0
@@ -121,37 +118,78 @@ fi
 # is a single line and cannot drift from its siblings. A message is published exactly
 # like file content, and --message prints the offending line, which a job log would
 # publish too — so each message is checked with the output dropped and only the commit
-# SHA is named. A BASE that is empty or does not resolve (a new branch, an all-zero
-# "before" SHA) falls back to HEAD alone.
+# SHA is named.
+#
+# Each message is the RAW %B, scanned with nothing stripped (--raw-message): a line
+# that looks like git's editor template or a scissors line is still published when
+# it was committed, so it must not hide the text after it.
+#
+# Fails closed (exit 2) when it cannot check what it was asked to:
+#   - HEAD does not resolve, or git rev-list / git log fails;
+#   - the range is empty although BASE and HEAD differ (HEAD is behind BASE).
+# An EMPTY or all-zero BASE (a new branch, a forge's "no before" SHA) checks HEAD
+# alone. A BASE that does not resolve (history rewritten by a force-push, so the old
+# tip was never fetched) also checks HEAD alone, with a warning. BASE equal to HEAD
+# legitimately has no commits to check; that alone exits 0, saying so.
+range_fail() {
+  echo "  ✗ --range: $1 — nothing was checked" >&2
+  exit 2
+}
 if [ "$mode" = "--range" ]; then
   base="${2:-}"
   tip="${3:-HEAD}"
-  if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2> /dev/null; then
-    commits=$(git rev-list "$base..$tip")
+  tip_sha=$(git rev-parse --verify --quiet "$tip^{commit}") || range_fail "HEAD '$tip' does not resolve to a commit"
+  [ -n "$tip_sha" ] || range_fail "HEAD '$tip' does not resolve to a commit"
+  case "$base" in
+    '' | *[!0]*) ;;
+    *) base='' ;; # all zeros
+  esac
+  if [ -z "$base" ]; then
+    commits="$tip_sha"
+  elif base_sha=$(git rev-parse --verify --quiet "$base^{commit}") && [ -n "$base_sha" ]; then
+    commits=$(git rev-list "$base_sha..$tip_sha") || range_fail "git rev-list failed"
+    if [ -z "$commits" ] && [ "$base_sha" != "$tip_sha" ]; then
+      range_fail "BASE..HEAD is empty but BASE is not HEAD"
+    fi
   else
-    commits=$(git rev-parse "$tip")
+    echo "  · --range: BASE '$base' does not resolve; checking HEAD alone" >&2
+    commits="$tip_sha"
   fi
-  rmsg=$(mktemp) || exit 1
+  rmsg=$(mktemp) || exit 2
   trap 'rm -f "$rmsg"' EXIT INT TERM
   checked=0
   for c in $commits; do
+    git log -1 --format=%B "$c" > "$rmsg" || range_fail "git log failed for commit $c"
     checked=$((checked + 1))
-    git log -1 --format=%B "$c" > "$rmsg"
-    if ! sh "$self" --message "$rmsg" > /dev/null 2>&1; then
+    sh "$self" --raw-message "$rmsg" > /dev/null 2>&1
+    rc=$?
+    if [ "$rc" -eq 1 ]; then
       echo "  ✗ commit $c: message fails the private-content gate (content withheld; run: $self_rel --message FILE locally)"
-      status=1
+      [ "$status" -eq 2 ] || status=1
+    elif [ "$rc" -ne 0 ]; then
+      echo "  ✗ commit $c: the gate could not check this message (exit $rc)"
+      status=2
     fi
   done
   for pair in "title:${GATE_TITLE:-}" "description:${GATE_BODY:-}"; do
     text=${pair#*:}
     [ -n "$text" ] || continue
     printf '%s\n' "$text" > "$rmsg"
-    if ! sh "$self" --message "$rmsg" > /dev/null 2>&1; then
+    sh "$self" --raw-message "$rmsg" > /dev/null 2>&1
+    rc=$?
+    if [ "$rc" -eq 1 ]; then
       echo "  ✗ ${pair%%:*}: fails the private-content gate (content withheld)"
-      status=1
+      [ "$status" -eq 2 ] || status=1
+    elif [ "$rc" -ne 0 ]; then
+      echo "  ✗ ${pair%%:*}: the gate could not check it (exit $rc)"
+      status=2
     fi
   done
-  echo "checked $checked commit message(s)"
+  if [ "$checked" -eq 0 ]; then
+    echo "checked 0 commit message(s): BASE is HEAD, no new commits"
+  else
+    echo "checked $checked commit message(s)"
+  fi
   exit "$status"
 fi
 
@@ -163,7 +201,7 @@ fi
 # repo root (one exact path per line, '#' comments), not an extension rule: "skip every
 # .pdf" would silently cover a future PDF that does carry a real address, and this
 # gate's whole value is that nothing opts out quietly. It lives in a file, not here,
-# so this script stays identical everywhere.
+# so that adding a path is a reviewed change to data, not to the gate.
 exclude_paths=''
 if [ -r .no-local-values.exclude ]; then
   exclude_paths=$(grep -vE '^[[:space:]]*(#|$)' .no-local-values.exclude)
@@ -180,13 +218,31 @@ is_text() { tr -d '\000' < "$1" | cmp -s - "$1"; }
 # But git also treats a file as binary when .gitattributes says `binary` / `-diff`, and a
 # committed attribute must not be a way to hide a text file from the gate. Those files
 # are rescanned with -a when they really contain no NUL byte.
+#
+# Every git call is checked, with its stderr left visible: outside a work tree, or with
+# a broken index, git fails, and an unchecked failure is an empty corpus that passes.
+# The caller runs this with its output in a file, not in $(...), so the exit status
+# survives. git grep exits 1 for "no lines", which is not an error here; the empty
+# corpus is caught by the caller.
 tree_records() {
-  git grep --no-color -nI -e '' 2> /dev/null
-  git ls-files -z | git check-attr --stdin -z diff 2> /dev/null | tr '\0' '\n' | while IFS= read -r p && IFS= read -r _ && IFS= read -r v; do
+  git rev-parse --is-inside-work-tree > /dev/null || return 2
+  git grep --no-color -nI -e ''
+  [ $? -le 1 ] || return 2
+  attr_tmp=$(mktemp) || return 2
+  if ! git ls-files -z > "$attr_tmp" ||
+    ! git check-attr --stdin -z diff < "$attr_tmp" | tr '\0' '\n' > "$attr_tmp.out"; then
+    rm -f "$attr_tmp" "$attr_tmp.out"
+    return 2
+  fi
+  rc=0
+  while IFS= read -r p && IFS= read -r _ && IFS= read -r v; do
     [ "$v" = unset ] || continue
     [ -f "$p" ] && is_text "$p" || continue
-    git grep --no-color -na -e '' -- "$p" 2> /dev/null
-  done
+    git grep --no-color -na -e '' -- "$p"
+    [ $? -le 1 ] || rc=2
+  done < "$attr_tmp.out"
+  rm -f "$attr_tmp" "$attr_tmp.out"
+  return "$rc"
 }
 
 # Staged additions, as <path>:<line>:<text> with the NEW line number. The diff is
@@ -195,6 +251,9 @@ tree_records() {
 # `binary` attribute cannot hide hunks; a blob with a NUL byte is skipped as binary.
 staged_records() {
   blob_tmp=$(mktemp) || return 1
+  # Runs in a $(...) subshell, so this trap is the subshell's own: an interrupt mid-scan
+  # does not leave the temp file behind.
+  trap 'rm -f "$blob_tmp"' EXIT INT TERM
   git diff --cached --name-only --diff-filter=ACMR -z | tr '\0' '\n' | while IFS= read -r f; do
     [ -n "$f" ] || continue
     git cat-file blob ":$f" > "$blob_tmp" 2> /dev/null || continue
@@ -220,25 +279,46 @@ staged_records() {
   rm -f "$blob_tmp"
 }
 
-# A commit message. Only git's own editor template is dropped (from its first line on):
-# a `#` line the author passed with -m IS part of the message and is published.
+# A commit message, in the commit-msg hook. Only git's scissors line and what follows
+# it are dropped: below it is the `commit -v` diff, which git itself removes. Every
+# other `#` line is kept: `git commit -m` keeps such lines, so they are published, and a
+# line that merely looks like git's editor template must not hide the text after it.
 message_records() {
-  sed -E '/^# Please enter the commit message/,$d; /^# -{20,} >8 -{20,}$/,$d' "$1" | grep -n '' | sed -E 's/^([0-9]+):/(message):\1:/'
+  sed -E '/^# -{20,} >8 -{20,}$/,$d' "$1" | grep -n '' | sed -E 's/^([0-9]+):/(message):\1:/'
+}
+
+# A message exactly as published (--range): nothing is dropped.
+raw_message_records() {
+  grep -n '' "$1" | sed -E 's/^([0-9]+):/(message):\1:/'
 }
 
 case "$mode" in
-  --all) content=$(tree_records) ;;
-  --message)
+  --all)
+    tree_tmp=$(mktemp) || exit 2
+    tree_records > "$tree_tmp"
+    rc=$?
+    content=$(cat "$tree_tmp")
+    rm -f "$tree_tmp"
+    if [ "$rc" -ne 0 ]; then
+      echo "  ✗ --all: git failed (not a work tree, or the index cannot be read) — nothing was checked" >&2
+      exit 2
+    fi
+    ;;
+  --message | --raw-message)
     msg_file="${2:-}"
     [ -n "$msg_file" ] || {
-      echo "  ✗ --message needs a file" >&2
+      echo "  ✗ $mode needs a file" >&2
       exit 2
     }
     [ -r "$msg_file" ] || {
       echo "  ✗ cannot read $msg_file" >&2
       exit 2
     }
-    content=$(message_records "$msg_file")
+    if [ "$mode" = "--raw-message" ]; then
+      content=$(raw_message_records "$msg_file")
+    else
+      content=$(message_records "$msg_file")
+    fi
     ;;
   *) content=$(staged_records) ;;
 esac
@@ -251,12 +331,20 @@ esac
 # match every record, drop the ENTIRE corpus and let the gate pass by scanning nothing.
 # It is exactly the failure this repo keeps re-learning (a gate that silently checks
 # nothing reports success).
-if [ -n "$exclude_paths" ] && [ "$mode" != "--message" ]; then
+if [ -n "$exclude_paths" ] && [ "$mode" != "--message" ] && [ "$mode" != "--raw-message" ]; then
   exclude_re=$(printf '%s\n' "$exclude_paths" | sed 's#[][\.*^$(){}?+|]#\\&#g' | paste -sd'|' -)
   content=$(printf '%s\n' "$content" | grep -vE "^($exclude_re):[0-9]+:")
 fi
 
-[ -n "$content" ] || exit 0
+# An empty corpus is clean for a staged commit (nothing added) or an empty message, but
+# never for the whole tree: a tree with no text in it means the scan saw nothing.
+if [ -z "$content" ]; then
+  if [ "$mode" = "--all" ]; then
+    echo "  ✗ --all: no tracked text to scan — nothing was checked" >&2
+    exit 2
+  fi
+  exit 0
+fi
 
 # ---------------------------------------------------------------------------
 # 1. Values from local.env
@@ -402,7 +490,8 @@ check_pattern() {
   noshared="${5:-0}"
   src="$content"
   [ -n "$scrub" ] && src=$(printf '%s' "$content" | sed -E "$scrub" | sed -E "$scrub")
-  hits=$(printf '%s' "$src" | grep -nE "$pattern" | grep -v 'gate-allow')
+  # gate-allow is matched after the <n>:<path>:<line>: prefix, so a path cannot carry it.
+  hits=$(printf '%s' "$src" | grep -nE "$pattern" | sed -E '/^[0-9]+:[^:]*:[0-9]+:.*gate-allow/d')
   [ "$noshared" = 1 ] || hits=$(printf '%s' "$hits" | grep -vE "$SHARED_EXCL")
   [ -n "$extra" ] && hits=$(printf '%s' "$hits" | grep -vE "$extra")
   report_hits "$1" "$hits"
@@ -511,7 +600,9 @@ check_ip() {
     # IP-shaped literals — the allowlist and the patterns themselves — and
     # would otherwise fail its own check. A marker is one visible token on one
     # line, and shows up in review.
-    case "$text" in *gate-allow*) continue ;; esac
+    # The marker is tested on the line text alone: [^:]* stops at the path's end even
+    # when the path holds a space, which the extraction strip above does not.
+    case "$(printf '%s' "$record" | sed -E 's/^[0-9]+:[^:]*:[0-9]+://')" in *gate-allow*) continue ;; esac
     # A version-ish tail ("tool-1.2.3.4") is exempt as that ONE token, never the line.
     text=$(printf '%s' "$text" | sed -E "s/$IP_VERSIONISH/X/g")
 
@@ -590,7 +681,8 @@ check_tokens() {
 
   printf '%s\n' "$content" | grep -niE "$token_re" | while IFS= read -r record; do
     text=$(printf '%s' "$record" | sed -E 's/^[0-9]+:[^: ]*:[0-9]+://')
-    case "$text" in *gate-allow*) continue ;; esac
+    # Marker on the line text alone, never the path (see check_ip).
+    case "$(printf '%s' "$record" | sed -E 's/^[0-9]+:[^:]*:[0-9]+://')" in *gate-allow*) continue ;; esac
 
     if [ "$norm" = "mac" ]; then
       toks=$(mac_extract "$text")
@@ -651,11 +743,12 @@ check_tokens "MAC address" \
   '([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}' \
   '00:00:00:00:00:00|aa:bb:cc:dd:ee:ff|01:23:45:67:89:ab|ff:ff:ff:ff:ff:ff|11:22:33:44:55:66|12:34:56:78:9a:bc' mac ':-'
 
-# Home directories under the usual roots (Linux, macOS, WSL, Windows): the name may be
+# Home directories under the usual roots (Linux, /var/home on image-based Linux such as
+# Fedora Silverblue, macOS, WSL, Windows): the name may be
 # any case and needs no trailing slash. The path must START at a boundary, so a route
 # like /api/<Name>/list is not a home. Placeholders and default service accounts are
 # exempt PER VALUE, never by a word elsewhere on the line.
-HOME_ROOT='(/home|/Users|/mnt/[a-z]/Users)'
+HOME_ROOT='(/home|/var/home|/Users|/mnt/[a-z]/Users)'
 HOME_PLACEHOLDER='(u|my|me|myuser|user|username|you|youruser|yourname|name|NAME|USER|USERNAME|YOURNAME|YourName|someone|runner|linuxbrew|vscode|ubuntu|node|builder|build|ci|Shared|Public|Default|All Users|Default User)'
 HOME_RE="(^|[^A-Za-z0-9_.-])$HOME_ROOT/[A-Za-z][A-Za-z0-9._-]*|[A-Za-z]:[\\\\/]+Users[\\\\/]+[A-Za-z]" # gate-allow: the pattern itself
 
@@ -704,38 +797,6 @@ check_tokens "email address" \
   '[A-Za-z0-9._%+-]+@users\.noreply\.[A-Za-z0-9.-]+|no-?reply@(github\.com|gitlab\.com|anthropic\.com)|support@github\.com|[A-Za-z0-9._%+-]+@a\.hole|[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)*(example\.(com|net|org)|[A-Za-z0-9-]+\.(example|invalid|test|localhost))' \
   '' '._%+@-'
 
-# Digests of private identity tokens. An optional committed .no-local-values.digests holds
-# one sha256 per line (anything after the 64 hex digits is a free-text label that must NOT
-# name the value) of a lower-cased alphanumeric token of 4+ characters, hashed as
-# `printf '%s\n' TOKEN | sha256sum`. Every such token in the scanned text is hashed and
-# compared, so a private hostname or mail provider can be kept out of a PUBLIC repo
-# without writing it down. The finding names only the location, never the token.
-check_digests() {
-  [ -r "$digests_file" ] || return 0
-  want=$(grep -oE '^[0-9a-f]{64}' "$digests_file")
-  [ -n "$want" ] || return 0
-  dtmp=$(mktemp -d) || return 0
-  printf '%s\n' "$content" | sed -E 's/^([^:]*):[0-9]+:/\1 /' | tr 'A-Z' 'a-z' |
-    grep -oE '[a-z0-9]{4,}' | sort -u > "$dtmp/tokens"
-  # One file per token, hashed in one batch: a process per token is minutes on a big tree.
-  (cd "$dtmp" && split -l 1 -a 7 tokens p_ && rm tokens && find . -name 'p_*' | xargs "$sha256_bin" 2> /dev/null) > "$dtmp/sums"
-  bad=$(grep -F "$want" "$dtmp/sums" | sed -E 's/^[0-9a-f]+ +\.\///')
-  hits=''
-  for f in $bad; do
-    tok=$(cat "$dtmp/$f")
-    hits="$hits
-$(printf '%s\n' "$content" | grep -niE "(^|[^A-Za-z0-9])$tok([^A-Za-z0-9]|\$)")"
-  done
-  rm -rf "$dtmp"
-  hits=$(printf '%s\n' "$hits" | grep -v '^$')
-  [ -n "$hits" ] || return 0
-  echo "  ✗ value matching a digest in $digests_file:" >&2
-  printf '%s\n' "$hits" | head -5 | cut -d: -f2,3 | sed 's/^/      /' >&2
-  echo "      (content withheld — the token is never printed)" >&2
-  status=1
-}
-check_digests
-
 # ---------------------------------------------------------------------------
 # 3. Local patterns
 # ---------------------------------------------------------------------------
@@ -775,8 +836,8 @@ if [ "$status" -ne 0 ]; then
     - use \$HOME, a placeholder, or a documentation value (RFC 5737 addresses,
       example.com, the .invalid / .example TLDs) instead of a real path or address
     - for a name that is private by identity (employer, client, internal host),
-      add a regex to the untracked $patterns_file (local hooks only),
-      or a digest to .no-local-values.digests for a repo that must stay public
+      add a regex to the untracked $patterns_file (local hooks only);
+      never commit the name, or a hash of it
     - for one deliberate, reviewed exception to a SHAPE check, put the marker
       gate-allow on that line (per line only; never for a local value)
 

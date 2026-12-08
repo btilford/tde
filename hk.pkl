@@ -13,7 +13,7 @@
 ///   no-local-values     private content that is not a credential: home paths,
 ///                       emails, host IPs, phone numbers, hostnames, MACs, and the
 ///                       machine's untracked denylists (employer/client names)
-///   no-local-values-pin pre-commit and check: the vendored gate matches its sha256
+///   no-local-values-pin pre-commit and check: the gate script matches its sha256
 ///   images              pre-commit and check: only allowlisted images are tracked
 ///   clippy              pre-commit: lint gate once Cargo.toml exists
 ///
@@ -38,7 +38,7 @@ hooks {
       ["no-local-values"] {
         check = "scripts/no-local-values.sh"
       }
-      // Fails if the vendored gate script drifts from its recorded sha256.
+      // Fails if the gate script drifts from its recorded sha256.
       ["no-local-values-pin"] {
         glob = List("scripts/no-local-values.*")
         check = "scripts/no-local-values.sh --check-pin"
