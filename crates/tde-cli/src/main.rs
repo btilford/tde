@@ -9,6 +9,7 @@ mod cmd;
 mod config_init;
 mod context;
 mod conversation;
+mod daemon;
 mod dash;
 mod date;
 mod hook;
@@ -101,6 +102,10 @@ enum Command {
     Theme(ThemeArgs),
     /// Print every local item: hosts, projects, sessions, agents, bookmarks.
     Snapshot(SnapshotArgs),
+    /// Run the tde daemon: the local socket surfaces and producers talk to. Optional:
+    /// everything works without it. `--ensure` starts one in the background unless
+    /// one already answers.
+    Daemon(daemon::DaemonArgs),
     /// Inspect the config file.
     #[command(subcommand)]
     Config(ConfigCommand),
@@ -566,6 +571,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Keys(ref args) => keys(&config_path()?, args),
         Command::Snapshot(ref args) => snapshot(&config_path()?, args),
+        Command::Daemon(ref args) => daemon::run(&config_path()?, args),
         Command::Theme(ref args) => theme(&config_path()?, args),
         Command::Config(ConfigCommand::Schema) => {
             emit(&format!(
@@ -1628,7 +1634,26 @@ fn snapshot(config_path: &Path, args: &SnapshotArgs) -> Result<ExitCode> {
         ))?;
         return Ok(ExitCode::SUCCESS);
     }
-    let items = if args.fake {
+    let filter = args
+        .profile
+        .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
+    let snapshot = build_snapshot(config_path, args.fake, filter)?;
+    if args.json {
+        emit(&format!("{}\n", serde_json::to_string_pretty(&snapshot)?))?;
+    } else {
+        emit(&render_snapshot(&snapshot))?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Every local item as a [`Snapshot`], as `tde snapshot` and `get snapshot` give it:
+/// the sample data with `fake`. Warnings go to stderr.
+pub(crate) fn build_snapshot(
+    config_path: &Path,
+    fake: bool,
+    filter: ProfileFilter,
+) -> Result<Snapshot> {
+    let items = if fake {
         Fake::sample().snapshot()?
     } else {
         let config = Config::load_from(config_path)?;
@@ -1642,16 +1667,7 @@ fn snapshot(config_path: &Path, args: &SnapshotArgs) -> Result<ExitCode> {
         items
     };
     let graph = Graph::build(items)?;
-    let filter = args
-        .profile
-        .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
-    let snapshot = Snapshot::new(graph.view(filter).into_items());
-    if args.json {
-        emit(&format!("{}\n", serde_json::to_string_pretty(&snapshot)?))?;
-    } else {
-        emit(&render_snapshot(&snapshot))?;
-    }
-    Ok(ExitCode::SUCCESS)
+    Ok(Snapshot::new(graph.view(filter).into_items()))
 }
 
 fn render_snapshot(snapshot: &Snapshot) -> String {

@@ -1,5 +1,5 @@
 # The tde workspace (decision 17). One crate per layer; split a repo only for a second
-# language. tde-daemon and tde-mcp are placeholders until their stories land.
+# language. tde-mcp is a placeholder until its story lands.
 #
 # External dependencies are pinned exactly (`=x.y.z`). A bare "x.y.z" is a caret
 # range in Cargo, so `cargo update` could move it silently; with `=` every bump is a
@@ -30,6 +30,7 @@ rust-version = "1.97"
 tde-core = { path = "crates/tde-core", version = "0.0.1" }
 tde-proto = { path = "crates/tde-proto", version = "0.0.1" }
 tde-adapters = { path = "crates/tde-adapters", version = "0.0.1" }
+tde-daemon = { path = "crates/tde-daemon", version = "0.0.1" }
 tde-store = { path = "crates/tde-store", version = "0.0.1" }
 tde-tui = { path = "crates/tde-tui", version = "0.0.1" }
 
@@ -47,7 +48,7 @@ rustix = { version = "=1.1.6", features = ["event"] }
 resvg = { version = "=0.50.0", default-features = false }
 unicode-normalization = "=0.1.26"
 unicode-width = "=0.2.3"
-nix = { version = "=0.31.4", default-features = false, features = ["fs", "hostname", "signal"] }
+nix = { version = "=0.31.4", default-features = false, features = ["fs", "hostname", "process", "signal", "socket", "user"] }
 # Test only: validates the IPC golden fixtures against the committed schemas
 # (tde-proto). No network or file resolving: the schemas are self-contained.
 jsonschema = { version = "=0.65.0", default-features = false }
