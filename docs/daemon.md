@@ -57,18 +57,25 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
 2. Then `get`:
    - `snapshot`: what `tde snapshot --json` prints.
    - `needs_you`: the agents waiting on you.
-   - `work_item` with `ticket`: the ticket from your ticket sources, or none.
-   - `context` with `pane` (`tmux:%3`, `rex:<block>`, `zellij:<id>`): the agent in it.
-     The work item, checks, links and notes come with pushes.
+   - `work_item` with `ticket`: the ticket from the same cache the context sidebar
+     uses. A ticket not fetched yet is absent: the daemon starts the fetch in the
+     background, so ask again. Sources run only when the cache entry is due, by their
+     `cache_ttl`, as in the sidebar. The daemon reads `tickets.sources` when it starts:
+     restart it after changing them.
+   - `context` with `pane` (`tmux:%3`, `rex:<block>`, `zellij:<id>`): the agent in it,
+     or `not_found` when no agent has reported that pane. Anything that is not a pane
+     id is `refused`. The work item, checks, links and notes come with pushes.
    - `panes` is refused until the daemon owns the multiplexer state.
    A connection has 10 seconds to send `hello`, and is closed after 10 minutes with no
    request: reconnect when you need the daemon again. At most 64 connections are open
    at once. A reply that would be over 256 KiB is sent as an `internal` error instead.
-3. `subscribe` with `topics` turns the connection into a feed of
+3. `subscribe` with `topics` turns the connection into a one-way feed of
    `{"type":"changed","changed":"agents","seq":N}` lines. A line has no payload: read
    again with `get`. `seq` rises by one per change of a topic, so a gap means a missed
    change. A subscriber more than 64 unread changes behind misses the newer ones and
-   sees the gap. Today only `agents` is announced, when the event log changes.
+   sees the gap. The client sends nothing more on a feed: anything it sends closes
+   the connection. Use a second connection for `get`. Today only `agents` is announced,
+   when the event log changes (checked once a second).
 
 Try it by hand:
 

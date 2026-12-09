@@ -1,7 +1,7 @@
 //! The connecting side: a checked connection, requests, and the change feed.
 
 use std::fs;
-use std::io::{BufReader, Write};
+use std::io::BufReader;
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -11,8 +11,11 @@ use serde_json::Value;
 use tde_proto::ipc::{Changed, Get, MAX_SAFE_INTEGER, Op, Reply, Request, Response, Topic};
 
 use crate::DaemonError;
-use crate::line::{Line, read_line};
+use crate::line::{self, Line, read_line};
 use crate::peer;
+
+/// How often [`ensure`] tries the socket while a new daemon starts.
+const RETRY_EVERY: Duration = Duration::from_millis(25);
 
 /// How long a request waits for its reply.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -25,6 +28,8 @@ pub struct Client {
     ipc: u32,
     next_id: u64,
     server: String,
+    /// Whether `hello` is done: from then on every reply carries `ipc` in `v`.
+    greeted: bool,
 }
 
 impl Client {
@@ -33,20 +38,15 @@ impl Client {
     /// Refuses a path that is not a socket, or is another user's, and a peer of
     /// another uid.
     pub fn connect(path: &Path, client: &str) -> Result<Self, DaemonError> {
-        let reading = || DaemonError::io(format!("reading {}", path.display()));
-        let m = fs::symlink_metadata(path).map_err(reading())?;
+        let m = fs::symlink_metadata(path)
+            .map_err(DaemonError::io(format!("reading {}", path.display())))?;
         if !m.file_type().is_socket() {
             return Err(DaemonError::Unsafe {
                 path: path.into(),
                 why: "not a socket".into(),
             });
         }
-        if let Some(why) = peer::foreign_owner(path).map_err(reading())? {
-            return Err(DaemonError::Unsafe {
-                path: path.into(),
-                why,
-            });
-        }
+        peer::check_owner(path)?;
         let stream = UnixStream::connect(path)
             .map_err(DaemonError::io(format!("connecting to {}", path.display())))?;
         if !peer::is_own_peer(&stream) {
@@ -67,11 +67,13 @@ impl Client {
             ipc: tde_proto::ipc::IPC_VERSION,
             next_id: 1,
             server: String::new(),
+            greeted: false,
         };
         match c.call(Op::hello(client))? {
             Reply::Hello { server, ipc } => {
                 c.ipc = ipc;
                 c.server = server;
+                c.greeted = true;
                 Ok(c)
             }
             other => Err(DaemonError::Protocol(format!(
@@ -99,12 +101,9 @@ impl Client {
             id: Some(id),
             op,
         };
-        let mut line = serde_json::to_vec(&req)
+        let line = line::encode(&req)
             .map_err(|e| DaemonError::Protocol(format!("encoding a request: {e}")))?;
-        line.push(b'\n');
-        self.writer
-            .write_all(&line)
-            .map_err(DaemonError::io("writing to the daemon"))?;
+        line::send(&mut self.writer, &line).map_err(DaemonError::io("writing to the daemon"))?;
         loop {
             let value = self.read_value()?;
             // A subscribed connection may interleave changes; this client does not
@@ -114,6 +113,12 @@ impl Client {
             }
             let r: Response = serde_json::from_value(value)
                 .map_err(|e| DaemonError::Protocol(format!("unreadable reply: {e}")))?;
+            if self.greeted && r.v != self.ipc {
+                return Err(DaemonError::Protocol(format!(
+                    "a reply in version {} on a connection that chose {}",
+                    r.v, self.ipc
+                )));
+            }
             if r.id == Some(id) || r.id.is_none() {
                 return Ok(r);
             }
@@ -158,9 +163,7 @@ impl Client {
         {
             Line::Text => serde_json::from_slice(&buf)
                 .map_err(|e| DaemonError::Protocol(format!("not JSON: {e}"))),
-            Line::Eof => Err(DaemonError::Protocol(
-                "the daemon closed the connection".into(),
-            )),
+            Line::Eof => Err(DaemonError::Closed),
             Line::TooLong => Err(DaemonError::Protocol("a line too long".into())),
         }
     }
@@ -182,7 +185,7 @@ impl Iterator for Feed {
                 serde_json::from_value(v)
                     .map_err(|e| DaemonError::Protocol(format!("not a change: {e}"))),
             ),
-            Err(DaemonError::Protocol(m)) if m.contains("closed the connection") => None,
+            Err(DaemonError::Closed) => None,
             Err(e) => Some(Err(e)),
         }
     }
@@ -207,7 +210,7 @@ pub fn ensure(
             // A socket of the wrong kind or owner will not fix itself.
             Err(e @ DaemonError::Unsafe { .. }) => return Err(e),
             Err(e) if Instant::now() >= deadline => return Err(e),
-            Err(_) => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => std::thread::sleep(RETRY_EVERY),
         }
     }
 }

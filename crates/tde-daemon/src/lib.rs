@@ -22,8 +22,6 @@
 //!
 //! The daemon stays optional: every surface still works without one.
 
-#![cfg_attr(not(unix), allow(unused))]
-
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
@@ -117,11 +115,15 @@ pub enum DaemonError {
     /// The daemon sent something this client cannot use.
     #[error("tde daemon: {0}")]
     Protocol(String),
+    /// The daemon closed the connection.
+    #[error("tde daemon: the daemon closed the connection")]
+    Closed,
     /// The daemon refused or failed a request.
     #[error("tde daemon: {0}")]
     Failed(Failure),
 }
 
+#[cfg(unix)]
 impl DaemonError {
     pub(crate) fn io(what: impl Into<String>) -> impl FnOnce(std::io::Error) -> Self {
         let what = what.into();

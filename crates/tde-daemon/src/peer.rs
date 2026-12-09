@@ -5,6 +5,8 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
+use crate::DaemonError;
+
 /// This process's effective uid.
 pub(crate) fn own_uid() -> u32 {
     nix::unistd::geteuid().as_raw()
@@ -56,9 +58,15 @@ pub(crate) fn is_own_peer(s: &UnixStream) -> bool {
     peer_uid(s).is_ok_and(|u| u == own_uid())
 }
 
-/// Why `path` is not this user's own, if it is not: its owner, read without
-/// following a symlink.
-pub(crate) fn foreign_owner(path: &Path) -> io::Result<Option<String>> {
-    let m = std::fs::symlink_metadata(path)?;
-    Ok((m.uid() != own_uid()).then(|| format!("owned by uid {}, not this user", m.uid())))
+/// Refuse `path` unless this user owns it, read without following a symlink.
+pub(crate) fn check_owner(path: &Path) -> Result<(), DaemonError> {
+    let m = std::fs::symlink_metadata(path)
+        .map_err(DaemonError::io(format!("reading {}", path.display())))?;
+    if m.uid() == own_uid() {
+        return Ok(());
+    }
+    Err(DaemonError::Unsafe {
+        path: path.into(),
+        why: format!("owned by uid {}, not this user", m.uid()),
+    })
 }

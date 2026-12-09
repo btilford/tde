@@ -1,6 +1,6 @@
 //! Reading one NDJSON line, at most [`MAX_LINE_BYTES`] long.
 
-use std::io::{self, BufRead, Read};
+use std::io::{self, BufRead, Read, Write};
 
 use tde_proto::ipc::MAX_LINE_BYTES;
 
@@ -35,6 +35,19 @@ pub(crate) fn read_line<R: BufRead>(r: &mut R, buf: &mut Vec<u8>) -> io::Result<
         return Ok(Line::TooLong);
     }
     Ok(Line::Text)
+}
+
+/// `value` as one line: its JSON and a `\n`.
+pub(crate) fn encode(value: &impl serde::Serialize) -> io::Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(value)?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+/// Write `line` and flush it.
+pub(crate) fn send<W: Write>(w: &mut W, line: &[u8]) -> io::Result<()> {
+    w.write_all(line)?;
+    w.flush()
 }
 
 #[cfg(test)]

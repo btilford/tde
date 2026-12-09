@@ -3,9 +3,11 @@
 //!
 //! Types only: no transport lives here. The wire is newline-delimited JSON, one
 //! message per line, at most [`MAX_LINE_BYTES`] long. Every client message is a
-//! [`Request`]; every reply is a [`Response`]; a connection that sent `subscribe`
-//! then also receives [`Changed`] lines, which carry no payload and are told apart
-//! from responses by `"type":"changed"`. Clients re-`get`.
+//! [`Request`]; every reply is a [`Response`]. A connection that sent `subscribe`
+//! gets its response and then only [`Changed`] lines, which carry no payload and are
+//! told apart from responses by `"type":"changed"`. Clients re-`get` on another
+//! connection: a subscribed connection is one-way, and the daemon closes it if the
+//! client sends anything more.
 //!
 //! # Versions
 //!

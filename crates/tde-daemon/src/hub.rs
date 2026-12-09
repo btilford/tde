@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tde_proto::ipc::{Changed, MAX_SAFE_INTEGER, Topic};
 
 /// The most changes queued for one subscriber that has not read them.
-const QUEUE: usize = 64;
+const SUBSCRIBER_QUEUE: usize = 64;
 
 /// Where changes are announced. Cheap to clone: every clone is the same hub.
 #[derive(Debug, Clone, Default)]
@@ -52,9 +52,9 @@ impl Hub {
     }
 
     /// Follow `topics`: the receiver gets a [`Changed`] for each later change, up to
-    /// [`QUEUE`] unread; past that changes are dropped, which the `seq` gap shows.
+    /// [`SUBSCRIBER_QUEUE`] unread; past that changes are dropped, which the `seq` gap shows.
     pub(crate) fn subscribe(&self, topics: Vec<Topic>) -> Receiver<Changed> {
-        let (tx, rx) = sync_channel(QUEUE);
+        let (tx, rx) = sync_channel(SUBSCRIBER_QUEUE);
         self.lock().subscribers.push((topics, tx));
         rx
     }

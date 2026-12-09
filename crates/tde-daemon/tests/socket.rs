@@ -217,6 +217,25 @@ fn a_line_over_the_cap_is_refused_and_the_connection_closed() {
 }
 
 #[test]
+fn a_subscribed_connection_is_closed_if_the_client_sends_more() {
+    let dir = scratch("oneway");
+    let sock = dir.join("tde.sock");
+    let _server = serve(&sock);
+    let (mut r, mut w) = raw(&sock);
+    w.write_all(
+        b"{\"v\":1,\"id\":1,\"op\":\"hello\",\"client\":\"t\",\"ipc\":{\"min\":1,\"max\":1}}\n",
+    )
+    .unwrap();
+    assert_eq!(reply(&mut r)["ok"], true);
+    w.write_all(b"{\"v\":1,\"id\":2,\"op\":\"subscribe\",\"topics\":[\"agents\"]}\n")
+        .unwrap();
+    assert_eq!(reply(&mut r)["result"]["type"], "subscribed");
+    w.write_all(b"{\"v\":1,\"id\":3,\"op\":\"get\",\"what\":\"needs_you\"}\n")
+        .unwrap();
+    assert!(closed(&mut r), "closed, not left waiting");
+}
+
+#[test]
 fn no_hello_no_service() {
     let dir = scratch("nohello");
     let sock = dir.join("tde.sock");

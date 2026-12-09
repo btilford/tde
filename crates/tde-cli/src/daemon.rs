@@ -38,9 +38,10 @@ mod unix {
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitCode, Stdio};
     use std::sync::Arc;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime};
 
     use anyhow::{Context, Result};
+    use tde_adapters::tickets::TicketWork;
     use tde_core::ProfileFilter;
     use tde_core::{Config, TicketId};
     use tde_daemon::{DaemonError, Hub, Provider, Server};
@@ -97,8 +98,12 @@ mod unix {
         eprintln!("tde daemon: listening on {}", server.path().display());
         let hub = server.hub();
         std::thread::spawn(move || watch_events(&state, &hub));
+        // Read once: a change to `tickets.sources` takes a daemon restart.
+        let config = Config::load_from(config_path)?;
+        let tickets = TicketWork::new(crate::ticket::setup(&config, config_path, None));
         server.serve(Arc::new(Local {
             config_path: config_path.to_owned(),
+            tickets,
         }))?;
         Ok(ExitCode::SUCCESS)
     }
@@ -165,6 +170,8 @@ mod unix {
     /// The data behind `get`, read fresh each time, as the surfaces read it.
     struct Local {
         config_path: PathBuf,
+        /// The ticket cache, shared by every connection.
+        tickets: TicketWork,
     }
 
     impl Provider for Local {
@@ -179,7 +186,7 @@ mod unix {
                 Get::NeedsYou => {
                     let config = self.config()?;
                     let t = crate::nav::timeouts(&config);
-                    let now = unix_now();
+                    let now = crate::unix_now();
                     let agents = crate::nav::statuses()
                         .map_err(internal)?
                         .iter()
@@ -192,37 +199,37 @@ mod unix {
                 Get::WorkItem { ticket } => {
                     let id = TicketId::new(ticket)
                         .map_err(|e| Failure::new(ErrorCode::Refused, e.to_string()))?;
-                    let config = self.config()?;
-                    if config.tickets.sources.is_empty() {
-                        return Ok(Reply::WorkItem { item: None });
-                    }
-                    let setup = crate::ticket::setup(&config, &self.config_path, None);
-                    match setup.fetch(&id) {
-                        Ok((t, _)) => Ok(Reply::WorkItem {
-                            item: Some(Box::new(t)),
-                        }),
-                        Err(errors) => {
-                            for (name, e) in errors {
-                                eprintln!("tde daemon: ticket {ticket}: {name}: {e}");
-                            }
-                            Ok(Reply::WorkItem { item: None })
-                        }
-                    }
+                    // From the cache the sidebar uses: never waits on a source command,
+                    // and runs one only when the entry is due by its `cache_ttl`. A
+                    // ticket not fetched yet is absent; ask again.
+                    Ok(Reply::WorkItem {
+                        item: self.tickets.cached(&id).map(Box::new),
+                    })
                 }
                 Get::Context { pane } => {
-                    let agent = crate::nav::statuses()
-                        .map_err(internal)?
+                    if !is_pane_id(pane) {
+                        return Err(Failure::new(
+                            ErrorCode::Refused,
+                            format!("not a pane id: {pane:?}; expected rex:, tmux: or zellij:<id>"),
+                        ));
+                    }
+                    let statuses = crate::nav::statuses().map_err(internal)?;
+                    // Until the daemon owns the mux state, a pane is known by the agents
+                    // that report it.
+                    let agent = statuses
                         .iter()
                         .map(|(_, s)| s)
-                        .filter(|s| pane_ids(&s.pane).iter().any(|p| p == pane))
+                        .filter(|s| every_pane_id(&s.pane).iter().any(|p| p == pane))
                         .max_by_key(|s| s.last)
-                        .map(record);
-                    // The work item, checks, links and notes arrive with pushes and
-                    // ticket caching.
+                        .map(record)
+                        .ok_or_else(|| {
+                            Failure::new(ErrorCode::NotFound, format!("nothing known about {pane}"))
+                        })?;
+                    // The work item, checks, links and notes arrive with pushes.
                     Ok(Reply::Context(Box::new(ContextReply {
                         pane: pane.clone(),
                         work_item: None,
-                        agent,
+                        agent: Some(agent),
                         checks: vec![],
                         links: vec![],
                         notes: vec![],
@@ -246,14 +253,19 @@ mod unix {
         Failure::new(ErrorCode::Internal, format!("{e:#}"))
     }
 
-    fn unix_now() -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+    /// Whether `pane` names a pane as the wire does: `<mux>:<id>`.
+    fn is_pane_id(pane: &str) -> bool {
+        pane.split_once(':').is_some_and(|(mux, id)| {
+            matches!(mux, "rex" | "tmux" | "zellij")
+                && !id.is_empty()
+                && !id.chars().any(char::is_control)
+        })
     }
 
-    /// A pane's ids as the wire names them: `rex:<block>`, `tmux:<%N>`, `zellij:<id>`.
-    fn pane_ids(p: &Panes) -> Vec<String> {
+    /// Every pane an agent reported, as the wire names them (`rex:<block>`,
+    /// `tmux:<%N>`, `zellij:<id>`): any of them finds it. [`Panes::key`] picks the
+    /// innermost, the one shown.
+    fn every_pane_id(p: &Panes) -> Vec<String> {
         [("rex", &p.rex), ("tmux", &p.tmux), ("zellij", &p.zellij)]
             .into_iter()
             .filter_map(|(mux, id)| id.as_ref().map(|id| format!("{mux}:{id}")))
@@ -273,7 +285,7 @@ mod unix {
             },
             message: s.message(),
             session: s.session.clone(),
-            pane: pane_ids(&s.pane).into_iter().next(),
+            pane: s.pane.key(),
             cwd: s.cwd.clone(),
             at: s.last,
         }
@@ -284,14 +296,24 @@ mod unix {
         use super::*;
 
         #[test]
-        fn pane_ids_name_the_mux() {
+        fn every_pane_id_names_the_mux() {
             let p = Panes {
                 rex: None,
                 tmux: Some("%3".into()),
                 zellij: Some("2".into()),
             };
-            assert_eq!(pane_ids(&p), ["tmux:%3", "zellij:2"]);
-            assert!(pane_ids(&Panes::default()).is_empty());
+            assert_eq!(every_pane_id(&p), ["tmux:%3", "zellij:2"]);
+            assert!(every_pane_id(&Panes::default()).is_empty());
+        }
+
+        #[test]
+        fn pane_ids_are_checked() {
+            for ok in ["tmux:%3", "rex:block-1", "zellij:2"] {
+                assert!(is_pane_id(ok), "{ok}");
+            }
+            for bad in ["", "tmux:", "%3", "screen:1", "tmux:%3\u{1b}[2J"] {
+                assert!(!is_pane_id(bad), "{bad:?}");
+            }
         }
     }
 }

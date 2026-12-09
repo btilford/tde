@@ -6,8 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use tde_daemon::{Client, lock_path};
-use tde_proto::ipc::{Get, Reply};
+use tde_daemon::{Client, DaemonError, lock_path};
+use tde_proto::ipc::{ErrorCode, Get, Reply};
 
 /// Short paths: the socket's has to fit in ~100 bytes.
 fn scratch(name: &str) -> PathBuf {
@@ -99,14 +99,26 @@ fn ensure_starts_one_daemon_and_reuses_it() {
         c.get(Get::Snapshot).unwrap(),
         Reply::Snapshot { .. }
     ));
-    let Reply::Context(ctx) = c
-        .get(Get::Context {
-            pane: "tmux:%1".into(),
-        })
-        .unwrap()
-    else {
-        panic!("not a context")
+    // No agent has reported this pane: nothing is known about it.
+    let code = |r: Result<Reply, DaemonError>| match r {
+        Err(DaemonError::Failed(f)) => f.code,
+        other => panic!("{other:?}"),
     };
-    assert_eq!(ctx.pane, "tmux:%1");
-    assert!(ctx.agent.is_none());
+    let ctx = |pane: &str| Get::Context { pane: pane.into() };
+    assert_eq!(code(c.get(ctx("tmux:%1"))), ErrorCode::NotFound);
+    assert_eq!(code(c.get(ctx("not-a-pane"))), ErrorCode::Refused);
+    // No ticket sources: no ticket, and a bad id is refused, never rewritten.
+    assert!(matches!(
+        c.get(Get::WorkItem {
+            ticket: "ABC-1".into()
+        })
+        .unwrap(),
+        Reply::WorkItem { item: None }
+    ));
+    assert_eq!(
+        code(c.get(Get::WorkItem {
+            ticket: "bad id\n".into()
+        })),
+        ErrorCode::Refused
+    );
 }

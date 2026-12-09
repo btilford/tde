@@ -477,6 +477,26 @@ impl TicketWork {
         &self.shared.setup
     }
 
+    /// The cached ticket for `id`, as the sources last gave it: a good one first,
+    /// then one a later run failed to refresh. Starts a fetch when the cache entry is
+    /// due, by the sources' `cache_ttl`, as the sidebar does; in the background
+    /// unless [`Self::blocking`].
+    pub fn cached(&self, id: &TicketId) -> Option<Ticket> {
+        self.get(id.clone(), IdOrigin::Argument);
+        let st = self.shared.lock();
+        let entries: Vec<&Entry> = self
+            .shared
+            .setup
+            .sources()
+            .filter_map(|s| st.cache.get(&(s.name.clone(), id.clone())))
+            .collect();
+        entries
+            .iter()
+            .find(|e| e.ticket.is_some() && e.error.is_none())
+            .or_else(|| entries.iter().find(|e| e.ticket.is_some()))
+            .and_then(|e| e.ticket.clone())
+    }
+
     fn get(&self, id: TicketId, origin: IdOrigin) -> WorkItem {
         let now = Instant::now();
         let mut st = self.shared.lock();

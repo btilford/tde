@@ -1,7 +1,7 @@
 //! The listening side: binding the socket safely, and serving connections.
 
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
-use std::io::{self, BufReader, BufWriter, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -14,7 +14,7 @@ use std::time::Duration;
 use tde_proto::ipc::{Changed, ErrorCode, Failure, Get, MAX_LINE_BYTES, Reply, Response};
 
 use crate::hub::Hub;
-use crate::line::{Line, read_line};
+use crate::line::{self, Line, read_line};
 use crate::peer;
 use crate::session::{Session, Step};
 use crate::{DaemonError, MAX_SOCKET_PATH, lock_path};
@@ -206,14 +206,7 @@ fn private_dir(dir: &Path) -> Result<(), DaemonError> {
             why: "not a directory (a symlink is refused)".into(),
         });
     }
-    if let Some(why) =
-        peer::foreign_owner(dir).map_err(DaemonError::io(format!("reading {}", dir.display())))?
-    {
-        return Err(DaemonError::Unsafe {
-            path: dir.into(),
-            why,
-        });
-    }
+    peer::check_owner(dir)?;
     fs::set_permissions(dir, Permissions::from_mode(0o700))
         .map_err(DaemonError::io(format!("chmod {}", dir.display())))
 }
@@ -252,9 +245,11 @@ fn serve_connection(stream: &UnixStream, provider: &dyn Provider, hub: &Hub) -> 
     }
 }
 
-/// The feed of a subscribed connection, until the client goes away. Nothing more is
-/// read from it but its end: a reader thread watches for that, so a client that left
-/// gives its slot back even when nothing it follows ever changes.
+/// The feed of a subscribed connection, until the client goes away. The connection
+/// is one-way now: a reader thread watches it, and its end, or anything the client
+/// sends, ends the feed. So a client that left gives its slot back even when nothing
+/// it follows ever changes, and one that sends a request gets the connection closed
+/// rather than an answer it would wait for.
 fn serve_feed(
     stream: &UnixStream,
     writer: &mut BufWriter<&UnixStream>,
@@ -265,8 +260,8 @@ fn serve_feed(
     watch.set_read_timeout(None)?;
     let flag = Arc::clone(&gone);
     std::thread::spawn(move || {
-        // Whatever a subscriber sends is ignored; its end, or an error, is the signal.
-        let _ = io::copy(&mut watch, &mut io::sink());
+        // One byte, its end, or an error: any of them ends the feed.
+        let _ = watch.read(&mut [0u8; 1]);
         flag.store(true, Ordering::SeqCst);
     });
     let result = loop {
@@ -291,25 +286,20 @@ fn serve_feed(
 /// Write a response, unless it is over the line cap: then its failure instead, so
 /// the client is never sent a line it must refuse.
 fn write_reply<W: Write>(w: &mut W, session: &Session, r: &Response) -> io::Result<()> {
-    let mut line = serde_json::to_vec(r)?;
-    if line.len() > MAX_LINE_BYTES {
+    let mut line = line::encode(r)?;
+    // Without its newline.
+    let len = line.len() - 1;
+    if len > MAX_LINE_BYTES {
         let f = session.error(
             r.id,
             ErrorCode::Internal,
-            format!(
-                "the reply is {} bytes, over the {MAX_LINE_BYTES}-byte line limit",
-                line.len()
-            ),
+            format!("the reply is {len} bytes, over the {MAX_LINE_BYTES}-byte line limit"),
         );
-        line = serde_json::to_vec(&f)?;
+        line = line::encode(&f)?;
     }
-    line.push(b'\n');
-    w.write_all(&line)?;
-    w.flush()
+    line::send(w, &line)
 }
 
 fn write_line<W: Write>(w: &mut W, value: &impl serde::Serialize) -> io::Result<()> {
-    serde_json::to_writer(&mut *w, value)?;
-    w.write_all(b"\n")?;
-    w.flush()
+    line::send(w, &line::encode(value)?)
 }

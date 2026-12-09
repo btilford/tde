@@ -160,6 +160,28 @@ fn a_ticket_is_fetched_once_then_cached_until_refresh() {
 }
 
 #[test]
+fn cached_reads_through_the_same_cache() {
+    let dir = scratch();
+    let count = dir.join("count");
+    let c = count.to_str().expect("utf8");
+    let work = TicketWork::new(setup(vec![source("s", "counter.sh", &[c])])).blocking();
+    let t = work.cached(&id("ABC-1")).expect("fetched");
+    assert_eq!(t.title.as_deref(), Some("Counted"));
+    for _ in 0..3 {
+        work.cached(&id("ABC-1")).expect("cached");
+    }
+    assert_eq!(runs(&count), 1, "cached for the TTL");
+    assert!(
+        TicketWork::new(setup(vec![source("s", "fail.sh", &[])]))
+            .blocking()
+            .cached(&id("ABC-1"))
+            .is_none(),
+        "no ticket, no placeholder"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn an_expired_entry_runs_again() {
     let dir = scratch();
     let count = dir.join("count");
