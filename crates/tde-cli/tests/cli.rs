@@ -3432,6 +3432,9 @@ fn rex_off_the_path_is_run_from_rex_bin_dir() {
     .expect("write");
     fs::set_permissions(&rex, fs::Permissions::from_mode(0o755)).expect("chmod");
     fs::write(dir.join("config.yaml"), "").expect("config");
+    // An empty PATH directory: the system ones can hold a real rex.
+    let empty_path = dir.join("empty-path");
+    fs::create_dir_all(&empty_path).expect("mkdir");
     let run = |args: &[&str], bin_dir: Option<&std::path::Path>| {
         let mut cmd = bin();
         cmd.arg("--config")
@@ -3439,8 +3442,7 @@ fn rex_off_the_path_is_run_from_rex_bin_dir() {
             .args(args)
             .env("HOME", &dir)
             .env("TDE_STATE_DIR", dir.join("state"))
-            // The system directories, never one with a rex in it.
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", &empty_path)
             .env("REX_SESSION", "session:s1")
             .env_remove("REX_BLOCK")
             .env_remove("TMUX")
