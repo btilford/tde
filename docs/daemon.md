@@ -4,15 +4,16 @@
 ask instead of each reading the event log, the tickets and the multiplexer on its own.
 It is optional: every surface works without it.
 
-Today it answers reads and announces changes. Pushes from producers (`tde push`),
-ticket caching and the shared multiplexer poller come later; until then a `push` or
-`forget` request is refused.
+Today it answers reads, reads the multiplexers once for every surface, and announces
+changes. Pushes from producers (`tde push`) come later; until then a `push` or `forget`
+request is refused.
 
 ## Starting it
 
 ```sh
 tde daemon            # run in the foreground; logs to stderr
 tde daemon --ensure   # start one in the background unless one answers, then exit
+tde daemon status     # what the running daemon holds of the multiplexers
 ```
 
 `--ensure` returns once the daemon answers, and does nothing if one already runs. The
@@ -65,7 +66,12 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
    - `context` with `pane` (`tmux:%3`, `rex:<block>`, `zellij:<id>`): the agent in it,
      or `not_found` when no agent has reported that pane. Anything that is not a pane
      id is `refused`. The work item, checks, links and notes come with pushes.
-   - `panes` is refused until the daemon owns the multiplexer state.
+   - `panes`, optionally with `mux` (`tmux`, `rex`, `zellij`): the session, window
+     and pane tree of each multiplexer server, with each pane's process, cwd, title,
+     whether it is active, and the agent that reported it (see
+     [The multiplexer cache](#the-multiplexer-cache)). Asked for one multiplexer whose
+     read failed with nothing read before, the answer is an `internal` error; a later
+     failure keeps the last tree and adds a line to `warnings`.
    A connection has 10 seconds to send `hello`, and is closed after 10 minutes with no
    request: reconnect when you need the daemon again. At most 64 connections are open
    at once. A reply that would be over 256 KiB is sent as an `internal` error instead.
@@ -74,8 +80,9 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
    again with `get`. `seq` rises by one per change of a topic, so a gap means a missed
    change. A subscriber more than 64 unread changes behind misses the newer ones and
    sees the gap. The client sends nothing more on a feed: anything it sends closes
-   the connection. Use a second connection for `get`. Today only `agents` is announced,
-   when the event log changes (checked once a second).
+   the connection. Use a second connection for `get`. Two topics are announced:
+   `agents` when the event log changes (checked once a second), and `panes` when a
+   multiplexer read gives a different tree.
 
 Try it by hand:
 
@@ -85,3 +92,60 @@ printf '%s\n' \
   '{"v":1,"id":2,"op":"get","what":"needs_you"}' \
   | socat - UNIX-CONNECT:"$XDG_RUNTIME_DIR/tde/tde.sock"
 ```
+
+## The multiplexer cache
+
+Every surface (`tde nav`, `tde status`, the context sidebar, `tde dash`) shows the
+multiplexer's sessions and panes and follows its focus. Each used to read tmux or Rex on
+its own, every tick: six navs cost six times one. With a daemon running, the daemon reads
+each multiplexer server once for all of them, so twenty surfaces cost about what one does.
+
+- **One poller per server.** The daemon keeps one poller per multiplexer: the tmux server
+  its environment names (`$TMUX` when it was started inside tmux, else the default
+  socket under `$TMUX_TMPDIR` or `/tmp`), this machine's Rex server, and zellij. A
+  multiplexer is first read when a surface asks for it, then about once a second while
+  any surface asked in the last 30 seconds or a connection follows `panes`; then it is
+  left alone. One read runs at a time. A `get panes` is answered at once from the last
+  read, even while a slow one runs; only the first ask, or one after 30 seconds with no
+  ask, waits for a read.
+- **Rex** is read the way the surfaces read it: one listing per session, and every
+  terminal block's process and title in one batched `rex do -e` script, with only new or
+  expired blocks read again. That cache is on disk and shared with any surface reading
+  Rex on its own.
+- **Back-off.** A read that fails doubles the time before the next, up to 16 times; a
+  read slower than half a second, up to 4 times. A good, quick read resets it, so a
+  multiplexer that comes back is read again on its own. While reads fail the last tree
+  is served, with a warning.
+- **Surfaces.** A surface asks the daemon with `get panes` for its rows, and for the
+  focused pane (the active pane of the active window of its own session), so it runs no
+  `tmux` or `rex` command to read. Focus has to follow a switch at once, so a surface
+  asks the multiplexer itself for it when the daemon's tree is more than 2 seconds old
+  (a server the daemon backs off from), carries warnings, or does not hold the
+  surface's own pane yet. A surface still acts on the multiplexer directly: switching,
+  focusing, opening or closing a nav and toggling are not routed through the daemon.
+  What it changes shows at the next read, within a second or two.
+- **Fallback.** With no daemon, or when the connection drops, a surface reads the
+  multiplexer itself through the same poller, kept in-process for a second, so the reads
+  of one tick (rows and status bar) are one read. It waits at most 2 seconds for the
+  daemon's answer (a wedged daemon is dropped) and tries it again every few seconds. A
+  surface also reads for itself when the daemon holds no sessions of its multiplexer, or
+  answers with a failure. `tde jump` always reads the multiplexer at once, so it finds a
+  session created just before.
+
+To see the cache:
+
+```sh
+tde daemon status          # the servers, how long ago they were read, and their size
+tde daemon status --json   # the whole `get panes` reply
+```
+
+### Limitations
+
+- **One server per multiplexer.** The daemon reads one server of each multiplexer:
+  the tmux server its own environment names and the Rex server `$REX_SERVER` names (else
+  the local one). A `get panes` request cannot name a server, so a surface on another
+  tmux socket (`tmux -L`, another `$TMUX_TMPDIR`) or another Rex server always reads its
+  multiplexer itself, even while connected. Follow-up: requests name their server, which
+  takes an IPC version bump.
+- **tmux grouped sessions** share windows; the daemon's tree says which window is active
+  in any of them, so focus in a grouped session can be the other session's.

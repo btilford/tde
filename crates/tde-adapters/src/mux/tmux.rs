@@ -29,6 +29,9 @@ const SESSIONS: &str = "#{session_id}|~|#{session_attached}|~|#{session_activity
                         |~|#{start_time}|~|#{session_name}";
 const WINDOWS: &str = "#{window_id}|~|#{window_index}|~|#{session_id}|~|#{window_name}";
 const FOCUS: &str = "#{window_active}|~|#{pane_active}|~|#{pane_id}";
+/// Every pane's place in the focus: whether its window is its session's active one
+/// and it its window's, with both ids.
+const ACTIVE: &str = "#{window_active}|~|#{pane_active}|~|#{window_id}|~|#{pane_id}";
 /// A pane, with the marks tde sets on its own panes ([`tde_core::marks`]), whether
 /// it was started with a command of its own (`1`; tmux records its
 /// `default-command` as every plain pane's start command, so that one is not, as
@@ -386,6 +389,21 @@ impl<R: Runner> Mux for Tmux<R> {
             .filter_map(fields::<3>)
             .find(|[w, p, _]| *w == "1" && *p == "1")
             .map(|[_, _, id]| self.ids.id(EntityKind::Pane, id)))
+    }
+
+    fn active(&self) -> Result<Vec<ItemId>, AdapterError> {
+        let out = self.list(&["list-panes", "-a", "-F", ACTIVE])?;
+        let mut ids = Vec::new();
+        for [window_active, pane_active, window, pane] in lines(&out).filter_map(fields::<4>) {
+            let window = self.ids.id(EntityKind::Window, window);
+            if window_active == "1" && !ids.contains(&window) {
+                ids.push(window);
+            }
+            if pane_active == "1" {
+                ids.push(self.ids.id(EntityKind::Pane, pane));
+            }
+        }
+        Ok(ids)
     }
 
     fn own_pane(&self) -> Option<ItemId> {
@@ -1046,6 +1064,32 @@ mod tests {
         );
         let cur = tmux(r, inside("%3")).current().expect("current");
         assert_eq!(cur, Some(ItemId::new("session:host-a:tmux/notes daily")));
+    }
+
+    #[test]
+    fn active_names_each_sessions_window_and_each_windows_pane() {
+        let r = FixtureRunner::new().with(
+            &key(&["list-panes", "-a", "-F", ACTIVE]),
+            CommandOutput::ok(
+                "1|~|0|~|@1|~|%1\n1|~|1|~|@1|~|%2\n0|~|1|~|@2|~|%3\n1|~|1|~|@3|~|%4\n",
+            ),
+        );
+        let ids: Vec<String> = tmux(r, Env::default())
+            .active()
+            .expect("active")
+            .into_iter()
+            .map(|i| i.as_str().to_owned())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "window:host-a:tmux/@1",
+                "pane:host-a:tmux/%2",
+                "pane:host-a:tmux/%3",
+                "window:host-a:tmux/@3",
+                "pane:host-a:tmux/%4",
+            ]
+        );
     }
 
     #[test]

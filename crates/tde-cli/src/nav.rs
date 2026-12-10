@@ -324,7 +324,14 @@ impl NavSource for LiveSource {
         };
         // Focus on the nav's own pane is focus too: you are reading the cards, so
         // none of them is folded to "answering in the pane".
-        m.focused().map_err(|e| format!("{}: {e}", m.kind()))
+        // From the daemon's tree when it serves this server: no read of the mux.
+        crate::panes::focused(
+            m.kind(),
+            &tde_adapters::mux::Env::from_process(),
+            m.own_pane(),
+            || m.focused(),
+        )
+        .map_err(|e| format!("{}: {e}", m.kind()))
     }
 
     fn blocked_on(&self, agent: &ItemId) -> tde_tui::card::Read {

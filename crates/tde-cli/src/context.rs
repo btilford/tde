@@ -231,7 +231,12 @@ impl Feed for CliFeed {
 
     fn focus(&mut self) -> Option<ItemId> {
         let bridge = self.bridge.as_ref()?;
-        let focused = match bridge.focused() {
+        let focused = match crate::panes::focused(
+            bridge.kind(),
+            &tde_adapters::mux::Env::from_process(),
+            bridge.own_pane(),
+            || bridge.focused(),
+        ) {
             Ok(f) => {
                 self.focus_problem = None;
                 f?

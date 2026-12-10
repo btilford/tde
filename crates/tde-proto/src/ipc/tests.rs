@@ -456,18 +456,78 @@ fn panes_reply() {
                                     cwd: None,
                                     at: 1_700_000_000,
                                 }),
+                                ..MuxPane::default()
                             },
                             MuxPane {
                                 id: "rex:b2".into(),
                                 title: "sh".into(),
-                                process: None,
-                                cwd: None,
-                                active: false,
-                                agent: None,
+                                ..MuxPane::default()
                             },
                         ],
+                        item: None,
+                        index: None,
                     }],
+                    item: None,
+                    server: None,
+                    attached: false,
+                    server_started: None,
+                    changed_at: None,
                 }],
+                warnings: vec![],
+            }),
+        ),
+    );
+}
+
+/// The fields a surface rebuilds its items from: optional, so a reply without them
+/// (above) still reads.
+#[test]
+fn panes_reply_with_item_fields() {
+    let text = r#"{"v":1,"id":7,"ok":true,"result":{"type":"panes","at":1700000000,"sessions":[{"mux":"tmux","id":"$1","name":"api","windows":[{"id":"@2","name":"edit","active":true,"panes":[{"id":"tmux:%3","title":"","process":"tde","cwd":"/path/to/project","active":true,"item":"pane:host-a:tmux/%3","name":"%3","chrome":"nav"},{"id":"tmux:%4","title":"","process":"zsh","active":false,"item":"pane:host-a:tmux/%4","name":"%4","idle":true}],"item":"window:host-a:tmux/@2","index":0}],"item":"session:host-a:tmux/api","server":"/path/to/tmux-sock","attached":true,"server_started":1699990000,"changed_at":1700000000}],"warnings":["rex: a session could not be listed"]}}"#;
+    pin(
+        text,
+        &Response::reply(
+            Some(7),
+            Reply::Panes(PanesReply {
+                at: 1_700_000_000,
+                sessions: vec![MuxSession {
+                    mux: Mux::Tmux,
+                    id: "$1".into(),
+                    name: "api".into(),
+                    windows: vec![MuxWindow {
+                        id: "@2".into(),
+                        name: "edit".into(),
+                        active: true,
+                        panes: vec![
+                            MuxPane {
+                                id: "tmux:%3".into(),
+                                process: Some("tde".into()),
+                                cwd: Some("/path/to/project".into()),
+                                active: true,
+                                item: Some("pane:host-a:tmux/%3".into()),
+                                name: Some("%3".into()),
+                                chrome: Some("nav".into()),
+                                ..MuxPane::default()
+                            },
+                            MuxPane {
+                                id: "tmux:%4".into(),
+                                process: Some("zsh".into()),
+                                item: Some("pane:host-a:tmux/%4".into()),
+                                name: Some("%4".into()),
+                                idle: true,
+                                ..MuxPane::default()
+                            },
+                        ],
+                        item: Some("window:host-a:tmux/@2".into()),
+                        index: Some(0),
+                    }],
+                    item: Some("session:host-a:tmux/api".into()),
+                    server: Some("/path/to/tmux-sock".into()),
+                    attached: true,
+                    server_started: Some(1_699_990_000),
+                    changed_at: Some(1_700_000_000),
+                }],
+                warnings: vec!["rex: a session could not be listed".into()],
             }),
         ),
     );

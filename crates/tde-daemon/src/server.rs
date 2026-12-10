@@ -236,6 +236,7 @@ fn serve_connection(stream: &UnixStream, provider: &dyn Provider, hub: &Hub) -> 
                 Step::Close(r) => return write_reply(&mut writer, &session, &r),
                 Step::Subscribe(r, topics) => {
                     // Follow before answering, so no change after the answer is missed.
+                    let _following = hub.following(&topics);
                     let feed = hub.subscribe(topics);
                     write_reply(&mut writer, &session, &r)?;
                     return serve_feed(stream, &mut writer, &feed);

@@ -30,6 +30,16 @@ fn spawn(program: impl AsRef<std::ffi::OsStr>) -> Command {
     for v in MUX_VARS {
         cmd.env_remove(v);
     }
+    // Surfaces read panes from a running `tde daemon`, found under
+    // `$XDG_RUNTIME_DIR`: never the user's, also for a tde started inside a private
+    // tmux server, which passes its own environment on. No daemon runs here.
+    static EMPTY_RUN: OnceLock<PathBuf> = OnceLock::new();
+    let run = EMPTY_RUN.get_or_init(|| {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("empty-run");
+        fs::create_dir_all(&dir).expect("create empty runtime dir");
+        dir
+    });
+    cmd.env("XDG_RUNTIME_DIR", run);
     cmd
 }
 
@@ -2671,6 +2681,7 @@ fn context_cmd(dir: &std::path::Path, args: &str) -> String {
     format!(
         "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
          XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         XDG_RUNTIME_DIR={home}/run \
          {} context {args}; sleep 30",
         env!("CARGO_BIN_EXE_tde")
     )
@@ -2933,6 +2944,7 @@ fn portal_cmd(dir: &std::path::Path, args: &str) -> String {
     format!(
         "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
          XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         XDG_RUNTIME_DIR={home}/run \
          {} portal --fake {args}; echo CLOSED; sleep 30",
         env!("CARGO_BIN_EXE_tde")
     )
@@ -3063,6 +3075,7 @@ fn portal_float_says_when_tmux_has_no_client_to_show_it_on() {
     let cmd = format!(
         "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
          XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         XDG_RUNTIME_DIR={home}/run \
          {} portal --float; echo EXIT=$?; sleep 30",
         env!("CARGO_BIN_EXE_tde")
     );
@@ -4609,6 +4622,7 @@ fn a_bookmark_made_in_the_portal_lands_in_the_state_file_and_is_never_the_config
     let cmd = format!(
         "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
          XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         XDG_RUNTIME_DIR={home}/run \
          {} portal; echo CLOSED; sleep 30",
         env!("CARGO_BIN_EXE_tde")
     );
@@ -6720,6 +6734,7 @@ fn nav_toggle_opens_and_closes_the_nav_in_a_private_tmux() {
     let toggle = format!(
         "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
          XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         XDG_RUNTIME_DIR={home}/run \
          {} nav --toggle",
         env!("CARGO_BIN_EXE_tde")
     );
@@ -6827,6 +6842,7 @@ fn nav_toggle_never_closes_a_pane_that_once_ran_the_nav() {
     let toggle = format!(
         "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
          XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         XDG_RUNTIME_DIR={home}/run \
          {} nav --toggle",
         env!("CARGO_BIN_EXE_tde")
     );
@@ -7560,6 +7576,7 @@ fn layout_cmd(dir: &std::path::Path, args: &str) -> String {
     format!(
         "env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
          XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         XDG_RUNTIME_DIR={home}/run \
          {} layout {args}",
         env!("CARGO_BIN_EXE_tde")
     )
@@ -7683,6 +7700,7 @@ fn layout_close_never_closes_a_pane_it_did_not_open() {
     let by_hand = format!(
         "exec env -u REX_SESSION -u REX_BLOCK -u ZELLIJ -u ZELLIJ_SESSION_NAME HOME={home} \
          XDG_CONFIG_HOME={home}/config TDE_STATE_DIR={home}/state TDE_CONFIG={home}/none.yaml \
+         XDG_RUNTIME_DIR={home}/run \
          {} status --line --follow --fake",
         env!("CARGO_BIN_EXE_tde")
     );

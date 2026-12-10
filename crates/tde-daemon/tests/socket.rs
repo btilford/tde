@@ -305,3 +305,27 @@ fn a_provider_panic_gives_its_slot_back() {
     std::thread::sleep(Duration::from_millis(200));
     Client::connect(&sock, "test").unwrap();
 }
+
+/// A daemon that accepts and never answers: a client with a short timeout gives up
+/// in about that time, `hello` included, rather than the default 30 seconds.
+#[test]
+fn a_wedged_daemon_fails_a_short_timeout_fast() {
+    let dir = scratch("wedged");
+    let sock = dir.join("tde.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let held = std::thread::spawn(move || {
+        // Accept, read nothing, answer nothing; keep it open past the client's wait.
+        let (s, _) = listener.accept().unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        drop(s);
+    });
+    let started = std::time::Instant::now();
+    let got = Client::connect_within(&sock, "test", Duration::from_millis(300));
+    assert!(got.is_err());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    held.join().unwrap();
+}

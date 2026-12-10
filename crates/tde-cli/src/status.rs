@@ -226,7 +226,14 @@ pub(crate) fn live_bar(
     let cwd =
         std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
     let bridge = found.mux.map(|m| MuxBridge::new(m, &found.items, cwd));
-    let focus = match bridge.as_ref().map(MuxBridge::focused) {
+    let focus = match bridge.as_ref().map(|b| {
+        crate::panes::focused(
+            b.kind(),
+            &tde_adapters::mux::Env::from_process(),
+            b.own_pane(),
+            || b.focused(),
+        )
+    }) {
         Some(Ok(f)) => f,
         Some(Err(e)) => {
             problems.push(format!("focus: {e}"));

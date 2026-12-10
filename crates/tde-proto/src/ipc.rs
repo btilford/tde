@@ -1028,6 +1028,10 @@ pub struct PanesReply {
     pub at: i64,
     /// The sessions, across servers.
     pub sessions: Vec<MuxSession>,
+    /// What the last read of a multiplexer skipped past (a session that could not be
+    /// listed), one line each. The rest of the tree is still current.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// A multiplexer session.
@@ -1041,6 +1045,22 @@ pub struct MuxSession {
     pub name: String,
     /// Its windows (Rex tabs).
     pub windows: Vec<MuxWindow>,
+    /// Its tde item id (`session:<host>:<mux>/<key>`), what `tde jump` takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    /// The server it is on, when the multiplexer runs more than one: tmux's socket
+    /// path. Absent for this machine's Rex and zellij.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// Whether a client is attached.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attached: bool,
+    /// When its server started, in seconds since the Unix epoch, when it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_started: Option<i64>,
+    /// Its last activity, in seconds since the Unix epoch, when it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_at: Option<i64>,
 }
 
 /// A window (Rex: tab) of a session.
@@ -1054,14 +1074,22 @@ pub struct MuxWindow {
     pub active: bool,
     /// Its panes (Rex: blocks).
     pub panes: Vec<MuxPane>,
+    /// Its tde item id (`window:<host>:<mux>/<key>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    /// Its index in the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u32>,
 }
 
 /// A pane (Rex: block) of a window.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MuxPane {
-    /// The pane id, as the multiplexer names it.
+    /// The pane id as the wire names it: `<mux>:<id>` (`tmux:%3`, `rex:<block>`),
+    /// what `get context` takes.
     pub id: String,
-    /// The pane title.
+    /// The title the program in it set, when it says more than the host or the
+    /// directory; empty when none.
     pub title: String,
     /// The foreground process, when the multiplexer reports one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1076,6 +1104,19 @@ pub struct MuxPane {
     /// The agent running in it, folded from hooks and pushes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentStatusRecord>,
+    /// Its tde item id (`pane:<host>:<mux>/<key>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    /// The name tde shows for it: a Rex block's label, a tmux pane's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The tde surface that marked this pane as its own (`nav`, `<layout>/<surface>`):
+    /// tde's chrome, never the user's work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome: Option<String>,
+    /// Whether nothing runs in it but its own shell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub idle: bool,
 }
 
 // ── Schemas ────────────────────────────────────────────────────────────────────

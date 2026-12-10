@@ -1,14 +1,19 @@
 //! `tde daemon`: run the local socket, or with `--ensure` start one in the background.
 //!
 //! The socket, its lock and the protocol live in `tde-daemon`; this is the data
-//! behind `get`, read the way the surfaces read it, and the change watcher.
-//! Pushes, ticket caching and mux state come with their own stories.
+//! behind `get`, read the way the surfaces read it, and the change watchers. The
+//! multiplexers are read here once for every surface: one [`MuxPoller`] per server,
+//! announced as `panes` when what it read changes. Pushes come with their own story.
+//!
+//! [`MuxPoller`]: tde_adapters::mux::poll::MuxPoller
 
-use clap::Args;
+use clap::{Args, Subcommand};
 
 /// `tde daemon`.
 #[derive(Debug, Args)]
 pub struct DaemonArgs {
+    #[command(subcommand)]
+    command: Option<DaemonCommand>,
     /// Start a daemon in the background unless one already answers, wait until it
     /// does, then exit.
     #[arg(long)]
@@ -19,12 +24,23 @@ pub struct DaemonArgs {
     detached: bool,
 }
 
+#[derive(Debug, Subcommand)]
+enum DaemonCommand {
+    /// Ask the running daemon what it holds: the multiplexer servers it reads, how
+    /// long ago, and their sessions, windows and panes. Exits 1 when none answers.
+    Status {
+        /// Print the `get panes` reply as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[cfg(not(unix))]
 pub fn run(
     _config_path: &std::path::Path,
     args: &DaemonArgs,
 ) -> anyhow::Result<std::process::ExitCode> {
-    let _ = (args.ensure, args.detached);
+    let _ = (args.ensure, args.detached, &args.command);
     anyhow::bail!("tde daemon needs a Unix socket; Windows support is a later story")
 }
 
@@ -40,17 +56,24 @@ mod unix {
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
+    use std::sync::{Mutex, PoisonError};
+    use std::time::Instant;
+
     use anyhow::{Context, Result};
+    use tde_adapters::mux::poll::{MuxPoller, Tree, read_tree};
+    use tde_adapters::mux::{self, Env};
     use tde_adapters::tickets::TicketWork;
-    use tde_core::ProfileFilter;
-    use tde_core::{Config, TicketId};
-    use tde_daemon::{DaemonError, Hub, Provider, Server};
+    use tde_adapters::{AdapterError, BoundedRunner, LocalHost, SystemRunner};
+    use tde_core::{Config, HostId, MuxKind, Profile, ProfileFilter, TicketId};
+    use tde_daemon::{Client, DaemonError, Hub, Provider, Server};
     use tde_proto::ipc::{
-        AgentPhase, AgentStatusRecord, ContextReply, ErrorCode, Failure, Get, Reply, Topic,
+        AgentPhase, AgentStatusRecord, ContextReply, ErrorCode, Failure, Get, MuxSession,
+        PanesReply, Reply, Topic,
     };
     use tde_store::{Panes, Phase, Status};
 
-    use super::DaemonArgs;
+    use super::{DaemonArgs, DaemonCommand};
+    use crate::panes;
 
     /// How long `--ensure` waits for a new daemon to answer.
     const START_WAIT: Duration = Duration::from_secs(5);
@@ -58,10 +81,24 @@ mod unix {
     /// How often the watcher looks at the event log.
     const WATCH_EVERY: Duration = Duration::from_secs(1);
 
-    /// `tde daemon [--ensure]`.
+    /// How often a multiplexer server is read while someone asks for it or follows
+    /// `panes`: the time to live of its poller.
+    pub(crate) const PANES_EVERY: Duration = panes::DAEMON_EVERY;
+
+    /// A multiplexer nobody asked about for this long, and nobody follows, is no
+    /// longer read.
+    const PANES_IDLE: Duration = Duration::from_secs(30);
+
+    /// How long one read of a multiplexer server may take, all its commands together.
+    const PANES_BUDGET: Duration = Duration::from_secs(4);
+
+    /// `tde daemon [--ensure]`, `tde daemon status`.
     pub fn run(config_path: &Path, args: &DaemonArgs) -> Result<ExitCode> {
         let state = tde_store::state_dir()?;
         let socket = tde_daemon::default_socket_path(&state);
+        if let Some(DaemonCommand::Status { json }) = &args.command {
+            return status(&socket, *json);
+        }
         if args.ensure {
             let client = tde_daemon::ensure(
                 &socket,
@@ -97,15 +134,348 @@ mod unix {
         };
         eprintln!("tde daemon: listening on {}", server.path().display());
         let hub = server.hub();
-        std::thread::spawn(move || watch_events(&state, &hub));
+        let muxes = Arc::new(Muxes::new(hub.clone()));
+        {
+            let hub = hub.clone();
+            std::thread::spawn(move || watch_events(&state, &hub));
+        }
+        {
+            let muxes = Arc::clone(&muxes);
+            std::thread::spawn(move || muxes.watch());
+        }
         // Read once: a change to `tickets.sources` takes a daemon restart.
         let config = Config::load_from(config_path)?;
         let tickets = TicketWork::new(crate::ticket::setup(&config, config_path, None));
         server.serve(Arc::new(Local {
             config_path: config_path.to_owned(),
             tickets,
+            muxes,
         }))?;
         Ok(ExitCode::SUCCESS)
+    }
+
+    /// `tde daemon status`: what the running daemon holds of the multiplexers.
+    fn status(socket: &Path, json: bool) -> Result<ExitCode> {
+        let mut client = match Client::connect(socket, "tde daemon status") {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("tde daemon: none answers at {}: {e}", socket.display());
+                return Ok(ExitCode::FAILURE);
+            }
+        };
+        let reply = match client.get(Get::Panes { mux: None })? {
+            Reply::Panes(r) => r,
+            other => anyhow::bail!("tde daemon: unexpected reply to get panes: {other:?}"),
+        };
+        if json {
+            crate::emit(&format!("{}\n", serde_json::to_string_pretty(&reply)?))?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        crate::emit(&status_text(
+            client.server(),
+            socket,
+            &reply,
+            crate::unix_now(),
+        ))?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    /// `tde daemon status`'s lines.
+    pub(super) fn status_text(server: &str, socket: &Path, r: &PanesReply, now: i64) -> String {
+        use std::fmt::Write as _;
+        let mut out = format!("{server} at {}\n", socket.display());
+        let _ = writeln!(
+            out,
+            "panes: read {}s ago, re-read every {}s while asked for",
+            (now - r.at).max(0),
+            PANES_EVERY.as_secs()
+        );
+        let mut servers: Vec<(String, Option<String>)> = r
+            .sessions
+            .iter()
+            .map(|s| (mux_name(s), s.server.clone()))
+            .collect();
+        servers.dedup();
+        if servers.is_empty() {
+            out.push_str("  no sessions\n");
+        }
+        for (mux, server) in servers {
+            let of: Vec<&MuxSession> = r
+                .sessions
+                .iter()
+                .filter(|s| mux_name(s) == mux && s.server == server)
+                .collect();
+            let windows: usize = of.iter().map(|s| s.windows.len()).sum();
+            let panes: usize = of
+                .iter()
+                .flat_map(|s| &s.windows)
+                .map(|w| w.panes.len())
+                .sum();
+            let agents = of
+                .iter()
+                .flat_map(|s| &s.windows)
+                .flat_map(|w| &w.panes)
+                .filter(|p| p.agent.is_some())
+                .count();
+            let on = server.map(|s| format!(" ({s})")).unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "  {mux}{on}: {}, {}, {}, {}",
+                count(of.len(), "session"),
+                count(windows, "window"),
+                count(panes, "pane"),
+                count(agents, "agent"),
+            );
+        }
+        for w in &r.warnings {
+            let _ = writeln!(out, "  warning: {w}");
+        }
+        out
+    }
+
+    fn mux_name(s: &MuxSession) -> String {
+        s.mux.kind().map_or("unknown", MuxKind::name).to_owned()
+    }
+
+    fn count(n: usize, what: &str) -> String {
+        if n == 1 {
+            format!("1 {what}")
+        } else {
+            format!("{n} {what}s")
+        }
+    }
+
+    /// The daemon's multiplexer pollers: one per multiplexer, each reading the server
+    /// this daemon's environment names (tmux: `$TMUX`, else the default socket).
+    struct Muxes {
+        hub: Hub,
+        env: Env,
+        /// Reads one multiplexer's server ([`read_server`]; a stand-in in tests).
+        read: ReadFn,
+        /// Puts the agents in their panes ([`fold_agents`]; none in tests).
+        fold: fn(&mut [MuxSession]),
+        watched: [Watched; 3],
+    }
+
+    type ReadFn = Box<dyn Fn(MuxKind) -> Result<Tree, AdapterError> + Send + Sync>;
+
+    struct Watched {
+        kind: MuxKind,
+        poller: MuxPoller,
+        /// When a surface last asked for it; `None` while none has.
+        asked: Mutex<Option<Instant>>,
+        /// Held across a read and the storing of its view ([`Muxes::refresh`]): a
+        /// caller due for a read waits here for the one in flight and then finds
+        /// its view stored. A caller with a recent view never takes it.
+        refreshing: Mutex<()>,
+        /// What the last read gave, as the wire sends it. Locked only to store or
+        /// clone it, never across a read.
+        view: Mutex<View>,
+    }
+
+    #[derive(Debug, Clone, Default, PartialEq)]
+    struct View {
+        sessions: Vec<MuxSession>,
+        warnings: Vec<String>,
+        /// Why the last read failed; the sessions are then the read before.
+        error: Option<String>,
+        /// When it was read, seconds since the Unix epoch; 0 before the first read.
+        at: i64,
+        /// When it was stored; `None` before the first read.
+        stored: Option<Instant>,
+    }
+
+    impl Muxes {
+        fn new(hub: Hub) -> Self {
+            let env = Env::from_process();
+            let host = LocalHost::new(SystemRunner, Profile::Personal)
+                .host_id()
+                .ok();
+            let read_env = env.clone();
+            let read = Box::new(move |kind| read_server(kind, host.as_ref(), &read_env));
+            Self::with(hub, env, read, fold_agents)
+        }
+
+        fn with(hub: Hub, env: Env, read: ReadFn, fold: fn(&mut [MuxSession])) -> Self {
+            let watched = [MuxKind::Rex, MuxKind::Tmux, MuxKind::Zellij].map(|kind| Watched {
+                kind,
+                poller: MuxPoller::new(PANES_EVERY),
+                asked: Mutex::new(None),
+                refreshing: Mutex::new(()),
+                view: Mutex::new(View::default()),
+            });
+            Self {
+                hub,
+                env,
+                read,
+                fold,
+                watched,
+            }
+        }
+
+        fn watched(&self, kind: MuxKind) -> &Watched {
+            &self.watched[panes::kind_index(kind)]
+        }
+
+        /// Re-read, every [`PANES_EVERY`], each multiplexer asked about in the last
+        /// [`PANES_IDLE`], or asked about once and followed now, and announce `panes`
+        /// when what it read changed.
+        fn watch(&self) {
+            loop {
+                // Twice per interval, so a read falls due at most half an interval late.
+                std::thread::sleep(PANES_EVERY / 2);
+                let following = self.hub.follows(Topic::Panes);
+                for w in &self.watched {
+                    let asked = *lock(&w.asked);
+                    let wanted = asked.is_some_and(|t| following || t.elapsed() < PANES_IDLE);
+                    if wanted {
+                        self.refresh(w);
+                    }
+                }
+            }
+        }
+
+        /// Read `w` if its last read is due, keep what it gave, and announce `panes`
+        /// if that differs from before.
+        fn refresh(&self, w: &Watched) {
+            // Held until the view is stored: a caller due for a read that waits here
+            // finds this read's view once it gets in.
+            let _refreshing = lock(&w.refreshing);
+            let polled = w.poller.get(|| (self.read)(w.kind));
+            if !polled.fresh {
+                return;
+            }
+            let last = lock(&w.view).clone();
+            let mut view = View {
+                at: polled.at,
+                ..View::default()
+            };
+            // A part of the tree that timed out (a zellij session) is the read
+            // failing, as it is for a surface reading on its own.
+            let timed_out = |e: &AdapterError| matches!(e, AdapterError::Spawn { source, .. } if source.kind() == std::io::ErrorKind::TimedOut);
+            let partial = polled
+                .answer
+                .as_ref()
+                .ok()
+                .and_then(|t| t.warnings.iter().find(|e| timed_out(e)))
+                .map(|e| format!("{}: {e}", w.kind));
+            match &polled.answer {
+                Ok(_) if partial.is_some() => {
+                    view.sessions = last.sessions.clone();
+                    view.at = last.at;
+                    view.error = partial;
+                }
+                Ok(tree) => {
+                    let server = panes::server_of(w.kind, &self.env);
+                    view.sessions = panes::to_wire(w.kind, server.as_deref(), tree);
+                    (self.fold)(&mut view.sessions);
+                    view.warnings = tree
+                        .warnings
+                        .iter()
+                        .map(|e| format!("{}: {e}", w.kind))
+                        .collect();
+                }
+                // Not installed: no sessions, and nothing to say.
+                Err(e) if panes::missing(e) => {}
+                Err(e) => {
+                    // The read before stands, and says when it was read.
+                    view.sessions = last.sessions.clone();
+                    view.at = last.at;
+                    view.error = Some(format!("{}: {e}", w.kind));
+                }
+            }
+            let changed = (&last.sessions, &last.warnings, &last.error)
+                != (&view.sessions, &view.warnings, &view.error);
+            view.stored = Some(Instant::now());
+            *lock(&w.view) = view;
+            if changed {
+                self.hub.notify(Topic::Panes);
+            }
+        }
+
+        /// What `kind` holds now for a surface. While someone asks, the watcher
+        /// keeps it current, so it is answered at once, even while a read runs: a
+        /// slow multiplexer must not make the surfaces wait past their timeout and
+        /// read it themselves. Only a view never read, or left alone since nobody
+        /// asked for [`PANES_IDLE`], is read first.
+        fn view(&self, kind: MuxKind) -> View {
+            let w = self.watched(kind);
+            *lock(&w.asked) = Some(Instant::now());
+            {
+                let view = lock(&w.view);
+                if view.stored.is_some_and(|t| t.elapsed() < PANES_IDLE) {
+                    return view.clone();
+                }
+            }
+            self.refresh(w);
+            lock(&w.view).clone()
+        }
+
+        /// The reply to `get panes` for `kinds`. Asked for one multiplexer, a read
+        /// that failed with nothing read before it is the request's failure; for
+        /// all of them it is a warning.
+        fn panes(&self, kinds: &[MuxKind]) -> Result<PanesReply, Failure> {
+            let mut reply = PanesReply {
+                at: 0,
+                sessions: Vec::new(),
+                warnings: Vec::new(),
+            };
+            for &kind in kinds {
+                let view = self.view(kind);
+                if let Some(e) = &view.error {
+                    if kinds.len() == 1 && view.sessions.is_empty() {
+                        return Err(Failure::new(ErrorCode::Internal, e.clone()));
+                    }
+                    reply
+                        .warnings
+                        .push(format!("{e} (showing the read before)"));
+                }
+                reply.at = reply.at.max(view.at);
+                reply.sessions.extend(view.sessions);
+                reply.warnings.extend(view.warnings);
+            }
+            Ok(reply)
+        }
+    }
+
+    /// One read of `kind`'s server as `host`, within [`PANES_BUDGET`].
+    fn read_server(kind: MuxKind, host: Option<&HostId>, env: &Env) -> Result<Tree, AdapterError> {
+        let host = host.cloned().ok_or_else(|| AdapterError::Parse {
+            adapter: "host".to_owned(),
+            message: "this machine's host name could not be read".to_owned(),
+        })?;
+        let runner = BoundedRunner::within(PANES_BUDGET);
+        let m = mux::local(kind, runner, host, Profile::Personal, env.clone());
+        read_tree(m.as_ref(), true)
+    }
+
+    fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Put each live agent in the pane it reported, the newest when two did.
+    fn fold_agents(sessions: &mut [MuxSession]) {
+        let Ok(statuses) = crate::nav::statuses() else {
+            return;
+        };
+        let live: Vec<(Vec<String>, &Status)> = statuses
+            .iter()
+            .map(|(_, s)| s)
+            .filter(|s| s.phase != Phase::Ended)
+            .map(|s| (every_pane_id(&s.pane), s))
+            .collect();
+        for p in sessions
+            .iter_mut()
+            .flat_map(|s| &mut s.windows)
+            .flat_map(|w| &mut w.panes)
+        {
+            p.agent = live
+                .iter()
+                .filter(|(ids, _)| ids.contains(&p.id))
+                .map(|(_, s)| *s)
+                .max_by_key(|s| s.last)
+                .map(record);
+        }
     }
 
     fn log_path(state: &Path) -> PathBuf {
@@ -167,11 +537,14 @@ mod unix {
         sig
     }
 
-    /// The data behind `get`, read fresh each time, as the surfaces read it.
+    /// The data behind `get`, read fresh each time, as the surfaces read it, but for
+    /// the multiplexers, which are read once for every surface.
     struct Local {
         config_path: PathBuf,
         /// The ticket cache, shared by every connection.
         tickets: TicketWork,
+        /// The multiplexer pollers, shared by every connection.
+        muxes: Arc<Muxes>,
     }
 
     impl Provider for Local {
@@ -235,10 +608,18 @@ mod unix {
                         notes: vec![],
                     })))
                 }
-                Get::Panes { .. } => Err(Failure::new(
-                    ErrorCode::Refused,
-                    "this daemon does not serve panes yet",
-                )),
+                Get::Panes { mux } => {
+                    let kinds = match mux {
+                        None => vec![MuxKind::Rex, MuxKind::Tmux, MuxKind::Zellij],
+                        Some(m) => vec![m.kind().ok_or_else(|| {
+                            Failure::new(
+                                ErrorCode::Refused,
+                                "a multiplexer this daemon does not know",
+                            )
+                        })?],
+                    };
+                    self.muxes.panes(&kinds).map(Reply::Panes)
+                }
             }
         }
     }
@@ -304,6 +685,94 @@ mod unix {
             };
             assert_eq!(every_pane_id(&p), ["tmux:%3", "zellij:2"]);
             assert!(every_pane_id(&Panes::default()).is_empty());
+        }
+
+        /// Callers arriving while a read runs wait for it and get its view, never
+        /// the empty one from before it was stored.
+        #[test]
+        fn every_caller_sees_the_read_it_waited_for() {
+            use tde_core::{Detail, EntityKind, Item, ItemId};
+            let read: ReadFn = Box::new(|_| {
+                std::thread::sleep(Duration::from_millis(100));
+                let host = HostId::new("host-a");
+                let session = Item::new(
+                    ItemId::on_host(EntityKind::Session, &host, "tmux/api"),
+                    "api",
+                    host.clone(),
+                    Profile::Personal,
+                    Detail::Session {
+                        mux: "tmux".into(),
+                        attached: false,
+                        key: Some("$1".into()),
+                        server_started: None,
+                    },
+                );
+                Ok(Tree {
+                    items: vec![session],
+                    ..Tree::default()
+                })
+            });
+            // A slow fold widens the gap between the read and its view being stored.
+            let fold = |_: &mut [MuxSession]| std::thread::sleep(Duration::from_millis(100));
+            let muxes = Muxes::with(Hub::new(), Env::default(), read, fold);
+            std::thread::scope(|s| {
+                for _ in 0..16 {
+                    s.spawn(|| {
+                        let v = muxes.view(MuxKind::Tmux);
+                        assert_eq!(v.sessions.len(), 1, "{v:?}");
+                        assert!(v.at > 0, "{v:?}");
+                    });
+                }
+            });
+        }
+
+        /// A mux read slower than a surface waits (2 s) must not hold up a `get
+        /// panes` that has a recent tree to answer with.
+        #[test]
+        fn a_recent_tree_is_answered_while_a_slow_read_runs() {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use tde_core::{Detail, EntityKind, Item, ItemId};
+            let reads = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&reads);
+            let read: ReadFn = Box::new(move |_| {
+                if counted.fetch_add(1, Ordering::SeqCst) > 0 {
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+                let host = HostId::new("host-a");
+                Ok(Tree {
+                    items: vec![Item::new(
+                        ItemId::on_host(EntityKind::Session, &host, "tmux/api"),
+                        "api",
+                        host.clone(),
+                        Profile::Personal,
+                        Detail::Session {
+                            mux: "tmux".into(),
+                            attached: false,
+                            key: Some("$1".into()),
+                            server_started: None,
+                        },
+                    )],
+                    ..Tree::default()
+                })
+            });
+            let muxes = Muxes::with(Hub::new(), Env::default(), read, |_| {});
+            assert_eq!(muxes.view(MuxKind::Tmux).sessions.len(), 1);
+            // Past the poller's interval: the next refresh reads, slowly.
+            std::thread::sleep(PANES_EVERY + Duration::from_millis(100));
+            std::thread::scope(|s| {
+                s.spawn(|| muxes.refresh(muxes.watched(MuxKind::Tmux)));
+                std::thread::sleep(Duration::from_millis(200));
+                assert_eq!(reads.load(Ordering::SeqCst), 2, "the slow read runs");
+                let started = Instant::now();
+                let v = muxes.view(MuxKind::Tmux);
+                let took = started.elapsed();
+                assert_eq!(v.sessions.len(), 1, "{v:?}");
+                assert!(took < Duration::from_millis(500), "waited {took:?}");
+                let reply = muxes.panes(&[MuxKind::Tmux]).expect("panes");
+                assert_eq!(reply.sessions.len(), 1);
+                assert!(started.elapsed() < Duration::from_millis(500));
+            });
         }
 
         #[test]
