@@ -148,7 +148,7 @@ The schemas are in `schema/ipc/` (`work_item`, `check`, `link`, `agent_status`, 
 | Line (one push) | 256 KiB | refused, connection closed |
 | Records per source | 1000 | a new record is refused; replacing one is taken |
 | Bytes of records per source, as JSON | 4 MiB | refused; a replacement counts its new size only |
-| Sources | 64 | a new source is refused |
+| Sources | 64 | a new source takes the place of the source idle longest (the one whose newest record was pushed longest ago); its records go, announced like a forget. A source with a recent push is kept, so a producer that goes quiet without `forget` or a ttl cannot lock others out |
 | Pushes and forgets per connection | 50 a second | refused (`slow down`) until the second is over |
 | `ttl` | 7 days | lowered to 7 days |
 | One-line text (note, label, check name, message) | 512 characters | refused |

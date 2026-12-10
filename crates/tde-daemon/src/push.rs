@@ -28,7 +28,9 @@ pub const MAX_RECORDS_PER_SOURCE: usize = 1000;
 /// cannot take it all. A push that would take a source past it is refused.
 pub const MAX_BYTES_PER_SOURCE: usize = 4 << 20;
 
-/// The most sources the daemon holds records for; a new source past it is refused.
+/// The most sources the daemon holds records for. A new source past it takes the place
+/// of the source idle longest, the one whose newest record was pushed longest ago, so
+/// sources with no ttl cannot lock new ones out.
 pub const MAX_SOURCES: usize = 64;
 
 /// How often expired records are dropped and announced.
@@ -138,17 +140,22 @@ impl Pushes {
         let bytes = serde_json::to_vec(&record).map_or(usize::MAX, |v| v.len());
         let expires = ttl.map(|t| now + (t - age));
         let kind = record.kind();
+        let mut evicted = Vec::new();
         {
             let mut inner = self.lock();
-            if !inner.contains_key(source) && inner.len() >= MAX_SOURCES {
-                return Err(Failure::new(
-                    ErrorCode::Refused,
-                    format!(
-                        "the daemon holds records of {MAX_SOURCES} sources, the limit: \
-                         forget one first"
-                    ),
-                ));
-            }
+            // At the cap, a new source takes the place of the one idle longest (its
+            // newest record is the oldest push of any source). It happens only once the
+            // push is known to fit, so a refused push evicts nothing.
+            let victim = if !inner.contains_key(source) && inner.len() >= MAX_SOURCES {
+                inner
+                    .iter()
+                    .min_by_key(|(name, records)| {
+                        (records.values().map(|e| e.at).max(), (*name).clone())
+                    })
+                    .map(|(name, _)| name.clone())
+            } else {
+                None
+            };
             let records = inner.entry(source.to_owned()).or_default();
             let key = Key::of(&record);
             if !records.contains_key(&key) && records.len() >= MAX_RECORDS_PER_SOURCE {
@@ -184,7 +191,14 @@ impl Pushes {
                     expires,
                 },
             );
+            if let Some(victim) = victim {
+                evicted = inner
+                    .remove(&victim)
+                    .map(|r| r.values().map(|e| e.record.kind()).collect())
+                    .unwrap_or_default();
+            }
         }
+        self.announce(&evicted);
         self.hub.notify(topic(kind));
         Ok(1)
     }
@@ -427,21 +441,44 @@ mod tests {
     }
 
     #[test]
-    fn the_daemon_holds_at_most_its_limit_of_sources() {
+    fn the_daemon_holds_at_most_its_limit_of_sources_and_drops_the_one_idle_longest() {
+        let hub = Hub::new();
+        let p = Pushes::new(hub.clone());
+        for i in 0..MAX_SOURCES {
+            p.push(&format!("s{i}"), None, check("b", CheckStatus::Passed))
+                .expect("ok");
+        }
+        // s0 pushes again: it is no longer the one idle longest, s1 is.
+        p.push("s0", None, check("c", CheckStatus::Passed))
+            .expect("ok");
+        let feed = hub.subscribe(vec![Topic::Checks]);
+        p.push("late", None, check("b", CheckStatus::Passed))
+            .expect("a full daemon takes a new source");
+        let sources: std::collections::BTreeSet<_> =
+            p.live().into_iter().map(|r| r.source).collect();
+        assert_eq!(sources.len(), MAX_SOURCES);
+        assert!(sources.contains("late") && sources.contains("s0"));
+        assert!(!sources.contains("s1"), "the source idle longest went");
+        assert!(feed.try_iter().count() >= 1, "its records leaving is announced");
+        // A source it holds is never evicted by its own pushes.
+        p.push("late", None, check("d", CheckStatus::Passed))
+            .expect("ok");
+        assert_eq!(p.live().len(), MAX_SOURCES + 2);
+    }
+
+    #[test]
+    fn a_refused_push_to_a_full_daemon_evicts_nothing() {
         let p = Pushes::new(Hub::new());
         for i in 0..MAX_SOURCES {
             p.push(&format!("s{i}"), None, check("b", CheckStatus::Passed))
                 .expect("ok");
         }
-        let f = p
-            .push("late", None, check("b", CheckStatus::Passed))
-            .expect_err("refused");
-        assert_eq!(f.code, ErrorCode::Refused);
-        p.push("s0", None, check("c", CheckStatus::Passed))
-            .expect("ok");
-        p.forget("s0", None).expect("ok");
-        p.push("late", None, check("b", CheckStatus::Passed))
-            .expect("ok");
+        let big = Record::Note(tde_proto::ipc::NoteRecord {
+            target: None,
+            text: "x".repeat(MAX_BYTES_PER_SOURCE + 1),
+        });
+        assert!(p.push("late", None, big).is_err());
+        assert_eq!(p.live().len(), MAX_SOURCES);
     }
 
     #[test]
