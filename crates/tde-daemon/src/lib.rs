@@ -26,6 +26,9 @@ use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 mod client;
+#[doc(hidden)]
+#[cfg(unix)]
+pub use client::WRITE_WHAT;
 #[cfg(unix)]
 mod follow;
 #[cfg(unix)]
@@ -136,6 +139,12 @@ pub enum DaemonError {
 
 #[cfg(unix)]
 impl DaemonError {
+    /// Whether this error is a request that could not be written: the daemon never
+    /// saw it, so sending it again on a new connection cannot apply it twice.
+    pub fn unsent(&self) -> bool {
+        matches!(self, Self::Io { what, .. } if what == client::WRITE_WHAT)
+    }
+
     pub(crate) fn io(what: impl Into<String>) -> impl FnOnce(std::io::Error) -> Self {
         let what = what.into();
         move |source| Self::Io { what, source }

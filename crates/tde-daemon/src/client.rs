@@ -32,6 +32,9 @@ pub struct Client {
     greeted: bool,
 }
 
+/// What a failed write of a request says it was doing; see [`DaemonError::unsent`].
+pub const WRITE_WHAT: &str = "writing to the daemon";
+
 impl Client {
     /// Connect to the socket at `path` and say `hello` as `client`.
     ///
@@ -115,7 +118,7 @@ impl Client {
         };
         let line = line::encode(&req)
             .map_err(|e| DaemonError::Protocol(format!("encoding a request: {e}")))?;
-        line::send(&mut self.writer, &line).map_err(DaemonError::io("writing to the daemon"))?;
+        line::send(&mut self.writer, &line).map_err(DaemonError::io(WRITE_WHAT))?;
         loop {
             let value = self.read_value()?;
             // A subscribed connection may interleave changes; this client does not

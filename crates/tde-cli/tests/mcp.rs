@@ -543,3 +543,35 @@ fn without_a_daemon_a_push_is_queued_for_the_one_that_runs_later() {
     }
     assert_eq!(removed, 1, "the queued note was taken under the label");
 }
+
+#[test]
+fn one_session_pushes_on_one_connection_so_the_rate_limit_applies() {
+    let dir = scratch("push-rate");
+    with_push(&dir, Some("[note]"));
+    let socket = dir.join("rt").join("tde").join("tde.sock");
+    let _daemon = Daemon(socket.clone());
+    let o = tde(&dir, &["daemon", "--ensure"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // More than the daemon's 50 a second, back to back, in one session.
+    let calls: Vec<(&str, Value)> = (0..400)
+        .map(|i| {
+            (
+                "note",
+                json!({"text": format!("n{i}"), "target": {"type": "pane", "id": "tmux:%7"}}),
+            )
+        })
+        .collect();
+    let (_, out) = session(&dir, &[], &dir, &calls);
+    let refused: Vec<&Value> = out[1..]
+        .iter()
+        .filter(|r| r["result"]["isError"] == true)
+        .collect();
+    assert!(
+        !refused.is_empty(),
+        "a connection per push never meets the limit"
+    );
+    for r in &refused {
+        assert!(tool_error(r).contains("pushes a second"), "{r}");
+    }
+    assert!(forget(&socket, LABEL) > 0);
+}
