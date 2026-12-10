@@ -55,6 +55,11 @@
 //! - 2: `get work_item` may carry `cwd`, the directory the asking surface runs in,
 //!   where the daemon runs the ticket sources for it. A request of version 1 with
 //!   `cwd` is rejected as an unknown field.
+//! - 3: `get panes` may carry `server`, the multiplexer server the asking surface is
+//!   on (a tmux socket path, a Rex server), which the daemon reads for it with a
+//!   poller of its own. It needs `mux`. A request of version 1 or 2 with `server` is
+//!   rejected as an unknown field; without it, the daemon reads the server its own
+//!   environment names, as before.
 //!
 //! Each type has a JSON Schema, committed under `schema/ipc/` (see [`schemas`]). The
 //! request schema is closed (`unevaluatedProperties: false`); the others are open.
@@ -80,7 +85,7 @@ use tde_core::ticket::Ticket;
 use tde_core::{MuxKind, State};
 
 /// The newest IPC wire version this build speaks.
-pub const IPC_VERSION: u32 = 2;
+pub const IPC_VERSION: u32 = 3;
 
 /// The oldest IPC wire version this build speaks.
 pub const IPC_MIN_VERSION: u32 = 1;
@@ -362,6 +367,11 @@ impl Op {
             Self::Get {
                 what: Get::WorkItem { cwd: Some(_), .. },
             } => Some(("cwd", 2)),
+            Self::Get {
+                what: Get::Panes {
+                    server: Some(_), ..
+                },
+            } => Some(("server", 3)),
             _ => None,
         }
     }
@@ -369,9 +379,11 @@ impl Op {
     fn unknown_value(&self) -> Option<&'static str> {
         match self {
             Self::Get {
-                what: Get::Panes {
-                    mux: Some(Mux::Unknown),
-                },
+                what:
+                    Get::Panes {
+                        mux: Some(Mux::Unknown),
+                        ..
+                    },
             } => Some("mux"),
             Self::Subscribe { topics } if topics.contains(&Topic::Unknown) => Some("topics"),
             Self::Push { record, .. } => match record {
@@ -414,6 +426,13 @@ pub enum Get {
         /// Only this multiplexer; absent reads all.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mux: Option<Mux>,
+        /// The server of `mux` to read, as [`MuxSession::server`] names it: tmux's
+        /// socket path (absolute), or a Rex server (`rex -S`). Needs `mux`; zellij
+        /// has none. Absent, the server the daemon's own environment names. The
+        /// daemon keeps a poller per server asked for, dropped when nobody asks.
+        /// Version 3 on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
     },
 }
 
@@ -1071,6 +1090,31 @@ pub struct PanesReply {
     /// listed), one line each. The rest of the tree is still current.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// The daemon's multiplexer pollers, one per server asked about: in the reply to
+    /// `get panes` without `mux`, for `tde daemon status`. Absent elsewhere.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pollers: Vec<PollerRecord>,
+}
+
+/// One of the daemon's multiplexer pollers: what it reads and how often.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PollerRecord {
+    /// The multiplexer.
+    pub mux: Mux,
+    /// The server it reads, as [`MuxSession::server`] names it; absent for one
+    /// with a single server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// Seconds since the daemon made it.
+    pub age: u64,
+    /// Seconds since its last read finished; absent before the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<u64>,
+    /// Seconds since a client last asked for it; absent if none has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<u64>,
+    /// Milliseconds an answer stands now, its back-off included.
+    pub every_ms: u64,
 }
 
 /// A multiplexer session.
@@ -1088,7 +1132,8 @@ pub struct MuxSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
     /// The server it is on, when the multiplexer runs more than one: tmux's socket
-    /// path. Absent for this machine's Rex and zellij.
+    /// path, or the Rex server `$REX_SERVER` names. Absent for this machine's
+    /// default Rex server and for zellij.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
     /// Whether a client is attached.

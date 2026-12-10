@@ -1091,6 +1091,13 @@
               ],
               "description": "Only this multiplexer; absent reads all."
             },
+            "server": {
+              "description": "The server of `mux` to read, as [`MuxSession::server`] names it: tmux's\nsocket path (absolute), or a Rex server (`rex -S`). Needs `mux`; zellij\nhas none. Absent, the server the daemon's own environment names. The\ndaemon keeps a poller per server asked for, dropped when nobody asks.\nVersion 3 on.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "what": {
               "const": "panes",
               "type": "string"

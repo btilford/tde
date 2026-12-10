@@ -289,9 +289,11 @@ fn tde_push_no_daemon_queues_in_the_event_log_for_the_next_daemon() {
 
 /// Stand-in `tmux`, `rex` and `hostname` on a private PATH. Every `tmux` and `rex`
 /// run appends `<parent pid> <program> <first args>` to `log`, so a test counts
-/// who ran what. tmux answers one session `api` (its name from `session-name`
-/// when that file exists) with one pane `%1`; Rex one session `work` with one
-/// terminal block. With `down` present, tmux fails as a lost server.
+/// who ran what; tmux's are its command and the last part of the socket it was
+/// pointed at (`-S`, `-L`, else `$TMUX`, else `default`). tmux answers one
+/// session `api` (its name from `session-name`, or `name-<socket>`, when that
+/// file exists) with one pane `%1`; Rex one session `work` with one terminal block.
+/// With `down` present, tmux fails as a lost server.
 struct Fake {
     dir: PathBuf,
     bin: PathBuf,
@@ -299,12 +301,19 @@ struct Fake {
 }
 
 const FAKE_TMUX: &str = r#"#!/bin/sh
-printf '%s tmux %s\n' "$PPID" "$1" >> "$FAKE_DIR/calls.log"
+# The server: `-S <path>` or `-L <name>`, else the socket in $TMUX, else the default;
+# logged by its last part.
+sock=${TMUX%%,*}
+case "$1" in -S|-L) sock=$2; shift 2 ;; esac
+[ -n "$sock" ] || sock=default
+sock=${sock##*/}
+printf '%s tmux %s %s\n' "$PPID" "$1" "$sock" >> "$FAKE_DIR/calls.log"
 if [ -e "$FAKE_DIR/down" ]; then echo "lost server" >&2; exit 1; fi
 name=api
 cwd=/path/to/api
 # Builtins only: PATH holds nothing but these fakes.
 [ -e "$FAKE_DIR/session-name" ] && read -r name < "$FAKE_DIR/session-name"
+[ -e "$FAKE_DIR/name-$sock" ] && read -r name < "$FAKE_DIR/name-$sock"
 [ -e "$FAKE_DIR/pane-cwd" ] && read -r cwd < "$FAKE_DIR/pane-cwd"
 case "$*" in
   *list-sessions*) printf '$1|~|1|~|1700000000|~|1699990000|~|%s\n' "$name" ;;
@@ -385,15 +394,25 @@ impl Fake {
 
     /// The same, as a surface inside the fake tmux's pane `%1`.
     fn surface(&self, args: &[&str]) -> Command {
+        self.surface_on("default", args)
+    }
+
+    /// A tmux socket named `name` in the default socket directory, as the surfaces
+    /// resolve it.
+    fn tmux_socket(&self, name: &str) -> PathBuf {
         let uid = nix::unistd::getuid().as_raw();
-        let socket = self
-            .dir
-            .join("tmuxtmp")
-            .join(format!("tmux-{uid}"))
-            .join("default");
+        let dir = self.dir.join("tmuxtmp").join(format!("tmux-{uid}"));
+        fs::canonicalize(&dir).unwrap_or(dir).join(name)
+    }
+
+    /// A surface inside pane `%1` of the fake tmux on socket `name`.
+    fn surface_on(&self, name: &str, args: &[&str]) -> Command {
         let mut cmd = self.tde(args);
-        cmd.env("TMUX", format!("{},4242,0", socket.display()))
-            .env("TMUX_PANE", "%1");
+        cmd.env(
+            "TMUX",
+            format!("{},4242,0", self.tmux_socket(name).display()),
+        )
+        .env("TMUX_PANE", "%1");
         cmd
     }
 
@@ -449,7 +468,16 @@ impl Drop for Kill {
 }
 
 fn panes(c: &mut Client, mux: Option<tde_proto::ipc::Mux>) -> tde_proto::ipc::PanesReply {
-    match c.get(Get::Panes { mux }).unwrap() {
+    panes_on(c, mux, None)
+}
+
+fn panes_on(
+    c: &mut Client,
+    mux: Option<tde_proto::ipc::Mux>,
+    server: Option<&Path>,
+) -> tde_proto::ipc::PanesReply {
+    let server = server.map(|s| s.display().to_string());
+    match c.get(Get::Panes { mux, server }).unwrap() {
         Reply::Panes(r) => r,
         other => panic!("{other:?}"),
     }
@@ -634,6 +662,219 @@ fn a_surface_reads_the_daemon_and_falls_back_without_one() {
             .collect();
         assert!(mine.is_empty(), "{n} surfaces ran the mux: {mine:?}");
     }
+}
+
+/// Surfaces on two tmux servers (the daemon's own socket and another) are both
+/// served by the daemon: it keeps a poller per server, reads the other with `tmux
+/// -S`, and neither surface runs tmux while it answers. `tde daemon status` lists
+/// both pollers.
+#[test]
+fn surfaces_on_two_tmux_sockets_are_served_by_the_daemon() {
+    use tde_proto::ipc::Mux;
+
+    let dir = scratch("two-sockets");
+    let fake = Fake::new(&dir);
+    fs::write(dir.join("name-other"), "beta").unwrap();
+    let (kill, mut c) = fake.daemon();
+    let daemon = kill.0.id();
+
+    // Asked by name, each socket answers its own tree, labelled with its server.
+    let own = fake.tmux_socket("default");
+    let other = fake.tmux_socket("other");
+    let r = panes_on(&mut c, Some(Mux::Tmux), Some(&own));
+    assert_eq!(r.sessions[0].name, "api");
+    assert_eq!(r.sessions[0].server.as_deref(), own.to_str());
+    let r = panes_on(&mut c, Some(Mux::Tmux), Some(&other));
+    assert_eq!(r.sessions[0].name, "beta");
+    assert_eq!(r.sessions[0].server.as_deref(), other.to_str());
+    // No server: the daemon's own, as before version 3.
+    assert_eq!(panes(&mut c, Some(Mux::Tmux)).sessions[0].name, "api");
+
+    let before = fake.calls().len();
+    for _ in 0..3 {
+        let runs: Vec<_> = ["default", "other", "default", "other"]
+            .map(|sock| fake.surface_on(sock, &["status", "--json"]).output())
+            .into_iter()
+            .collect();
+        for o in runs {
+            let o = o.unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        }
+    }
+    let calls = fake.calls().split_off(before);
+    let theirs: Vec<_> = calls
+        .iter()
+        .filter(|(ppid, _, _)| *ppid != daemon)
+        .collect();
+    assert!(theirs.is_empty(), "a surface ran the mux: {theirs:?}");
+    // The daemon reads both servers: the other one named with `-S`.
+    let all = fake.calls();
+    let read = |sock: &str| {
+        all.iter()
+            .any(|(ppid, prog, args)| *ppid == daemon && prog == "tmux" && args.ends_with(sock))
+    };
+    assert!(read(" default") && read(" other"), "{all:?}");
+
+    let o = fake.tde(&["daemon", "status"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("pollers: 4 of at most 16"), "{out}");
+    for line in [
+        format!("tmux ({}): read", own.display()),
+        format!("tmux ({}): read", other.display()),
+    ] {
+        assert!(out.contains(&line), "{line} in {out}");
+    }
+    let o = fake.tde(&["daemon", "status", "--json"]).output().unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let pollers = json["pollers"].as_array().expect("pollers");
+    assert_eq!(pollers.len(), 4, "{json}");
+    assert!(
+        pollers
+            .iter()
+            .all(|p| p["every_ms"].as_u64() >= Some(1000) && p["age"].is_u64()),
+        "{json}"
+    );
+}
+
+/// At most 16 pollers: a seventeenth server evicts the one asked about longest
+/// ago, which is read anew when asked again.
+#[test]
+fn pollers_are_bounded_with_the_idlest_evicted() {
+    use tde_proto::ipc::Mux;
+
+    let dir = scratch("bound");
+    let fake = Fake::new(&dir);
+    let (_kill, mut c) = fake.daemon();
+    let servers: Vec<PathBuf> = (0..17)
+        .map(|n| fake.tmux_socket(&format!("s{n}")))
+        .collect();
+    for s in &servers {
+        assert_eq!(panes_on(&mut c, Some(Mux::Tmux), Some(s)).sessions.len(), 1);
+    }
+    let pollers = panes(&mut c, None).pollers;
+    assert_eq!(pollers.len(), 16, "{pollers:?}");
+    let kept: Vec<String> = pollers.into_iter().filter_map(|p| p.server).collect();
+    // `get panes` of every multiplexer asks the daemon's own three (Rex and zellij
+    // unnamed here), so they push out the three asked about longest ago, after
+    // `s0` went for `s16`.
+    assert_eq!(kept.len(), 14, "{kept:?}");
+    for gone in &servers[..4] {
+        assert!(
+            !kept.contains(&gone.display().to_string()),
+            "{gone:?} in {kept:?}"
+        );
+    }
+    for stays in &servers[4..] {
+        assert!(
+            kept.contains(&stays.display().to_string()),
+            "{stays:?} not in {kept:?}"
+        );
+    }
+    let reads = |fake: &Fake| fake.calls().iter().filter(|c| c.2.ends_with(" s0")).count();
+    let before = reads(&fake);
+    panes_on(&mut c, Some(Mux::Tmux), Some(&servers[0]));
+    assert!(reads(&fake) > before, "an evicted server is read anew");
+}
+
+/// What the daemon refuses of `server`: one without `mux`, one zellij cannot have,
+/// and one that is not a socket path or a Rex server. A surface sending none of
+/// these is still answered.
+#[test]
+fn a_bad_server_is_refused() {
+    use tde_proto::ipc::Mux;
+
+    let dir = scratch("bad-server");
+    let fake = Fake::new(&dir);
+    let (_kill, mut c) = fake.daemon();
+    for (mux, server) in [
+        (None, "/path/to/tmux-1000/x"),
+        (Some(Mux::Zellij), "x"),
+        (Some(Mux::Tmux), "relative"),
+        (Some(Mux::Tmux), "/path/to/a\nb"),
+        (Some(Mux::Rex), "--autostart=true"),
+        (Some(Mux::Rex), "my host"),
+    ] {
+        match c.get(Get::Panes {
+            mux,
+            server: Some(server.to_owned()),
+        }) {
+            Err(DaemonError::Failed(f)) => {
+                assert_eq!(f.code, ErrorCode::Refused, "{mux:?} {server:?}");
+            }
+            other => panic!("{mux:?} {server:?}: {other:?}"),
+        }
+    }
+    assert_eq!(panes(&mut c, Some(Mux::Tmux)).sessions.len(), 1);
+    // Nothing reached tmux or rex with those values.
+    assert!(
+        fake.calls()
+            .iter()
+            .all(|(_, _, a)| !a.contains("relative") && !a.contains("autostart")),
+        "{:?}",
+        fake.calls()
+    );
+}
+
+/// A version 2 client cannot name a server: it gets the daemon's own, as before,
+/// and a `server` it sends is refused as a field its version does not have.
+#[test]
+fn a_v2_client_gets_the_daemons_own_server() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let dir = scratch("panes-v2");
+    let fake = Fake::new(&dir);
+    fs::write(dir.join("name-other"), "beta").unwrap();
+    let (_kill, _c) = fake.daemon();
+
+    let stream = UnixStream::connect(fake.socket()).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut writer = stream;
+    let mut ask = |line: &str| -> serde_json::Value {
+        writeln!(writer, "{line}").unwrap();
+        let mut got = String::new();
+        reader.read_line(&mut got).unwrap();
+        serde_json::from_str(&got).unwrap()
+    };
+    let hello = ask(r#"{"v":2,"id":1,"op":"hello","client":"v2-test","ipc":{"min":1,"max":2}}"#);
+    assert_eq!(hello["result"]["ipc"], 2, "{hello}");
+
+    let r = ask(r#"{"v":2,"id":2,"op":"get","what":"panes","mux":"tmux"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["v"], 2, "{r}");
+    assert_eq!(r["result"]["sessions"][0]["name"], "api", "{r}");
+    assert_eq!(
+        r["result"]["sessions"][0]["server"].as_str(),
+        fake.tmux_socket("default").to_str(),
+        "{r}"
+    );
+    assert!(r["result"].get("pollers").is_none(), "{r}");
+
+    let other = fake.tmux_socket("other");
+    let r = ask(&format!(
+        r#"{{"v":2,"id":3,"op":"get","what":"panes","mux":"tmux","server":{}}}"#,
+        serde_json::Value::from(other.display().to_string())
+    ));
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(r["code"], "invalid", "{r}");
+    assert!(
+        r["error"]
+            .as_str()
+            .unwrap()
+            .contains("unknown field `server` in version 2"),
+        "{r}"
+    );
+    // Never read: nobody ran tmux on the other socket.
+    assert!(
+        fake.calls().iter().all(|c| !c.2.ends_with(" other")),
+        "{:?}",
+        fake.calls()
+    );
 }
 
 /// `subscribe` to `panes` gets `changed: panes` when the tree changes, and the

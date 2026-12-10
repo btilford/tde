@@ -94,6 +94,44 @@ pub fn is_pane_id(pane: &str) -> bool {
     })
 }
 
+/// The longest multiplexer server a client may name, in bytes: a tmux socket path
+/// (the kernel's own limit for one is near 100) or a Rex server.
+pub const MAX_SERVER_BYTES: usize = 1024;
+
+/// A multiplexer server a client asks the daemon to read (`get panes`'s `server`),
+/// which the daemon passes to the multiplexer as one argument, never to a shell:
+///
+/// - tmux: an absolute socket path (`tmux -S`);
+/// - Rex: a server as `rex -S` takes it, a host label or an address, with no
+///   whitespace and not starting with `-`;
+/// - zellij has no server to name.
+///
+/// Each at most [`MAX_SERVER_BYTES`], with no control or invisible formatting
+/// character. Refused, never rewritten.
+pub fn check_mux_server(kind: MuxKind, server: &str) -> Result<(), Failure> {
+    let plain =
+        !server.is_empty() && server.len() <= MAX_SERVER_BYTES && !server.chars().any(is_unsafe);
+    let (ok, what) = match kind {
+        MuxKind::Tmux => (
+            plain && server.starts_with('/'),
+            "an absolute tmux socket path",
+        ),
+        MuxKind::Rex => (
+            plain && !server.starts_with('-') && !server.chars().any(char::is_whitespace),
+            "a Rex server: a host label or address, no whitespace, not starting with `-`",
+        ),
+        MuxKind::Zellij => return Err(refused("zellij has no server to name")),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(refused(format!(
+            "server {server:?} is not {what}, of at most {MAX_SERVER_BYTES} bytes without \
+             control or invisible formatting characters"
+        )))
+    }
+}
+
 /// A character no pushed name or URL may hold, and that is stripped from text: a
 /// control character (C0, DEL, C1), or an invisible one that reorders or breaks a
 /// line (see [`is_invisible`]).
@@ -505,6 +543,36 @@ mod tests {
             refused_by(check_push("s", None, Record::AgentStatus(cwd)));
             assert!(!is_pane_id(&format!("rex:{c}1")));
         }
+    }
+
+    #[test]
+    fn a_mux_server_is_a_socket_path_or_a_rex_server() {
+        let ok = |k, s: &str| check_mux_server(k, s).is_ok();
+        assert!(ok(MuxKind::Tmux, "/path/to/tmux-1000/default"));
+        assert!(ok(MuxKind::Rex, "my-host"));
+        assert!(ok(MuxKind::Rex, "192.0.2.7:7070"));
+        assert!(ok(MuxKind::Rex, "/path/to/rex.sock"));
+        let long = format!("/{}", "a".repeat(MAX_SERVER_BYTES));
+        for (k, s) in [
+            (MuxKind::Tmux, ""),
+            (MuxKind::Tmux, "default"),
+            (MuxKind::Tmux, "-L x"),
+            (MuxKind::Tmux, "/path/to/a\nb"),
+            (MuxKind::Tmux, "/path/to/\u{1b}[2J"),
+            (MuxKind::Tmux, "/path/\u{202e}x"),
+            (MuxKind::Tmux, long.as_str()),
+            (MuxKind::Rex, ""),
+            (MuxKind::Rex, "-S"),
+            (MuxKind::Rex, "--autostart=true"),
+            (MuxKind::Rex, "my host"),
+            (MuxKind::Rex, "my-host\t"),
+            (MuxKind::Rex, "my\u{7f}host"),
+            (MuxKind::Zellij, "x"),
+        ] {
+            let f = check_mux_server(k, s).expect_err(s);
+            assert_eq!(f.code, ErrorCode::Refused, "{s:?}");
+        }
+        assert!(ok(MuxKind::Tmux, &long[..MAX_SERVER_BYTES]));
     }
 
     #[test]

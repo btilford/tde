@@ -64,16 +64,17 @@ fn req(id: u64, op: Op) -> Request {
 
 #[test]
 fn version_and_limits() {
-    assert_eq!(IPC_VERSION, 2);
-    assert_eq!(SUPPORTED, VersionRange::new(1, 2));
+    assert_eq!(IPC_VERSION, 3);
+    assert_eq!(SUPPORTED, VersionRange::new(1, 3));
     assert_eq!(MAX_LINE_BYTES, 262_144);
     assert_eq!(MAX_SAFE_INTEGER, 9_007_199_254_740_991);
     assert!(check_version(1).is_ok());
     assert!(check_version(2).is_ok());
-    let err = check_version(3).expect_err("mismatch");
+    assert!(check_version(3).is_ok());
+    let err = check_version(4).expect_err("mismatch");
     assert_eq!(
         err.to_string(),
-        "unsupported IPC version 3: this build speaks 1..=2"
+        "unsupported IPC version 4: this build speaks 1..=3"
     );
 }
 
@@ -96,13 +97,14 @@ fn version_ranges_negotiate_to_the_newest_in_common() {
         Ok(1),
         "an older client is met at its version"
     );
-    assert_eq!(negotiate(r(1, 9)), Ok(2), "a newer client steps down");
+    assert_eq!(negotiate(r(1, 9)), Ok(3), "a newer client steps down");
     assert_eq!(negotiate(r(0, 1)), Ok(1));
-    let err = negotiate(r(3, 4)).expect_err("too new");
-    assert_eq!(err.theirs, r(3, 4));
+    assert_eq!(negotiate(r(1, 2)), Ok(2), "a version 2 client is met at 2");
+    let err = negotiate(r(4, 5)).expect_err("too new");
+    assert_eq!(err.theirs, r(4, 5));
     assert_eq!(
         err.to_string(),
-        "unsupported IPC version 3..=4: this build speaks 1..=2"
+        "unsupported IPC version 4..=5: this build speaks 1..=3"
     );
     let f = Failure::from(err);
     assert_eq!(f.code, ErrorCode::VersionMismatch);
@@ -111,7 +113,7 @@ fn version_ranges_negotiate_to_the_newest_in_common() {
 #[test]
 fn hello() {
     pin(
-        r#"{"v":1,"id":1,"op":"hello","client":"ci-watch","ipc":{"min":1,"max":2}}"#,
+        r#"{"v":1,"id":1,"op":"hello","client":"ci-watch","ipc":{"min":1,"max":3}}"#,
         &req(1, Op::hello("ci-watch")),
     );
     pin(
@@ -218,7 +220,10 @@ fn get_panes() {
         &req(
             6,
             Op::Get {
-                what: Get::Panes { mux: None },
+                what: Get::Panes {
+                    mux: None,
+                    server: None,
+                },
             },
         ),
     );
@@ -229,9 +234,84 @@ fn get_panes() {
             Op::Get {
                 what: Get::Panes {
                     mux: Some(Mux::Rex),
+                    server: None,
                 },
             },
         ),
+    );
+    // Version 3: the server the surface is on.
+    pin(
+        r#"{"v":3,"id":6,"op":"get","what":"panes","mux":"tmux","server":"/path/to/tmux-1000/x"}"#,
+        &Request {
+            v: 3,
+            ..req(
+                6,
+                Op::Get {
+                    what: Get::Panes {
+                        mux: Some(Mux::Tmux),
+                        server: Some("/path/to/tmux-1000/x".into()),
+                    },
+                },
+            )
+        },
+    );
+    // Before version 3 there is no `server`: refused, never dropped.
+    for v in [1, 2] {
+        let err = serde_json::from_str::<Request>(&format!(
+            r#"{{"v":{v},"id":6,"op":"get","what":"panes","mux":"rex","server":"my-host"}}"#
+        ))
+        .expect_err("server before version 3");
+        assert!(
+            err.to_string()
+                .contains(&format!("unknown field `server` in version {v}")),
+            "{err}"
+        );
+    }
+    // The schema has it, typed.
+    let schema = committed("request");
+    assert!(
+        schema.is_valid(&json!({"v":3,"op":"get","what":"panes","mux":"rex","server":"my-host"}))
+    );
+    assert!(!schema.is_valid(&json!({"v":3,"op":"get","what":"panes","mux":"rex","server":7})));
+}
+
+#[test]
+fn panes_reply_lists_pollers() {
+    let text = r#"{"at":5,"sessions":[],"pollers":[{"mux":"tmux","server":"/path/to/tmux-1000/default","age":40,"read":1,"asked":0,"every_ms":1000},{"mux":"zellij","age":3,"every_ms":2000}]}"#;
+    let got: PanesReply = serde_json::from_str(text).expect("de");
+    assert_eq!(
+        got.pollers,
+        vec![
+            PollerRecord {
+                mux: Mux::Tmux,
+                server: Some("/path/to/tmux-1000/default".into()),
+                age: 40,
+                read: Some(1),
+                asked: Some(0),
+                every_ms: 1000,
+            },
+            PollerRecord {
+                mux: Mux::Zellij,
+                server: None,
+                age: 3,
+                read: None,
+                asked: None,
+                every_ms: 2000,
+            },
+        ]
+    );
+    assert_eq!(serde_json::to_string(&got).expect("ser"), text);
+    assert!(committed("panes").is_valid(&serde_json::from_str::<Value>(text).expect("json")));
+    // Absent when empty: what a version 2 reader saw stays the same.
+    let empty = PanesReply {
+        at: 5,
+        sessions: Vec::new(),
+        warnings: Vec::new(),
+        pollers: Vec::new(),
+    };
+    assert_eq!(
+        serde_json::to_string(&empty).expect("ser"),
+        r#"{"at":5,"sessions":[]}"#
     );
 }
 
@@ -546,6 +626,7 @@ fn panes_reply() {
                     changed_at: None,
                 }],
                 warnings: vec![],
+                pollers: vec![],
             }),
         )
         .v1(),
@@ -601,6 +682,7 @@ fn panes_reply_with_item_fields() {
                     changed_at: Some(1_700_000_000),
                 }],
                 warnings: vec!["rex: a session could not be listed".into()],
+                pollers: vec![],
             }),
         )
         .v1(),

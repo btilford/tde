@@ -65,15 +65,16 @@ mod unix {
 
     use anyhow::{Context, Result};
     use tde_adapters::mux::poll::{MuxPoller, Tree, read_tree};
-    use tde_adapters::mux::{self, Env};
+    use tde_adapters::mux::tmux::Tmux;
+    use tde_adapters::mux::{self, Env, Rex};
     use tde_adapters::tickets::{Held, TicketWork};
     use tde_adapters::{AdapterError, BoundedRunner, LocalHost, SystemRunner};
     use tde_core::{Config, HostId, MuxKind, Profile, ProfileFilter, TicketId};
-    use tde_daemon::validate::is_pane_id;
+    use tde_daemon::validate::{check_mux_server, is_pane_id};
     use tde_daemon::{Client, DaemonError, Hub, Provider, Pushed, Pushes, Server};
     use tde_proto::ipc::{
         AgentPhase, AgentStatusRecord, ContextReply, ErrorCode, Failure, Get, MuxSession,
-        PanesReply, Record, Reply, Target, Topic,
+        PanesReply, PollerRecord, Record, Reply, Target, Topic,
     };
     use tde_store::{EventLog, PUSH_QUEUE, Panes, Phase, Status};
 
@@ -93,6 +94,9 @@ mod unix {
     /// A multiplexer nobody asked about for this long, and nobody follows, is no
     /// longer read.
     const PANES_IDLE: Duration = Duration::from_secs(30);
+
+    /// The most multiplexer pollers the daemon keeps, one per server asked about.
+    const MAX_POLLERS: usize = 16;
 
     /// How long one read of a multiplexer server may take, all its commands together.
     const PANES_BUDGET: Duration = Duration::from_secs(4);
@@ -189,7 +193,10 @@ mod unix {
                 return Ok(ExitCode::FAILURE);
             }
         };
-        let reply = match client.get(Get::Panes { mux: None })? {
+        let reply = match client.get(Get::Panes {
+            mux: None,
+            server: None,
+        })? {
             Reply::Panes(r) => r,
             other => anyhow::bail!("tde daemon: unexpected reply to get panes: {other:?}"),
         };
@@ -256,6 +263,31 @@ mod unix {
         for w in &r.warnings {
             let _ = writeln!(out, "  warning: {w}");
         }
+        let _ = writeln!(
+            out,
+            "pollers: {} of at most {MAX_POLLERS}, each dropped {}s after its last ask",
+            r.pollers.len(),
+            PANES_IDLE.as_secs()
+        );
+        for p in &r.pollers {
+            let mux = p.mux.kind().map_or("unknown", MuxKind::name);
+            let on = p
+                .server
+                .as_deref()
+                .map(|s| format!(" ({s})"))
+                .unwrap_or_default();
+            let read = p
+                .read
+                .map_or_else(|| "never read".to_owned(), |s| format!("read {s}s ago"));
+            let asked = p
+                .asked
+                .map_or_else(String::new, |s| format!(", asked {s}s ago"));
+            let _ = writeln!(
+                out,
+                "  {mux}{on}: {read}, every {}ms{asked}, made {}s ago",
+                p.every_ms, p.age
+            );
+        }
         out
     }
 
@@ -271,27 +303,45 @@ mod unix {
         }
     }
 
-    /// The daemon's multiplexer pollers: one per multiplexer, each reading the server
-    /// this daemon's environment names (tmux: `$TMUX`, else the default socket).
+    /// The daemon's multiplexer pollers: one per (multiplexer, server) a client asked
+    /// about, made on the first ask and dropped once nobody asks for [`PANES_IDLE`]
+    /// and nobody follows `panes`. A request that names no server gets the one this
+    /// daemon's environment names (tmux: `$TMUX`, else the default socket; Rex:
+    /// `$REX_SERVER`, else the local one), as before version 3. At most
+    /// [`MAX_POLLERS`]: a new one past that evicts the one asked about longest ago.
     struct Muxes {
         hub: Hub,
-        env: Env,
-        /// Reads one multiplexer's server ([`read_server`]; a stand-in in tests).
+        /// The server of each multiplexer this daemon's environment names, as
+        /// [`panes::server_of`] gives it, indexed by [`panes::kind_index`].
+        own: [Option<String>; 3],
+        /// Reads one multiplexer's server ([`read_server`]; a stand-in in tests):
+        /// the one named, or with `None` the one this daemon's environment names.
         read: ReadFn,
         /// Puts the agents in their panes ([`fold_agents`]; none in tests).
         fold: fn(&mut [MuxSession]),
-        /// How long a multiplexer may go unasked before it is no longer read
-        /// ([`PANES_IDLE`]; shorter in tests).
+        /// How long a poller may go unasked before it is no longer read and is
+        /// dropped ([`PANES_IDLE`]; shorter in tests).
         idle: Duration,
-        watched: [Watched; 3],
+        /// The most pollers kept ([`MAX_POLLERS`]; fewer in tests).
+        max: usize,
+        /// Held only to find, add or drop a poller, never across a read.
+        pollers: Mutex<Vec<Arc<Watched>>>,
     }
 
-    type ReadFn = Box<dyn Fn(MuxKind) -> Result<Tree, AdapterError> + Send + Sync>;
+    type ReadFn = Box<dyn Fn(MuxKind, Option<&str>) -> Result<Tree, AdapterError> + Send + Sync>;
 
     struct Watched {
         kind: MuxKind,
+        /// The server it reads, as [`MuxSession::server`] names it.
+        server: Option<String>,
+        /// Whether that is the server this daemon's environment names, read without
+        /// naming it.
+        own: bool,
+        /// When it was made.
+        made: Instant,
         poller: MuxPoller,
-        /// When a surface last asked for it; `None` while none has.
+        /// When a client last asked for it. Set when it is made, so a new poller is
+        /// never the idlest.
         asked: Mutex<Option<Instant>>,
         /// Held across a read and the storing of its view ([`Muxes::refresh`]): a
         /// caller due for a read waits here for the one in flight and then finds
@@ -321,46 +371,96 @@ mod unix {
                 .host_id()
                 .ok();
             let read_env = env.clone();
-            let read = Box::new(move |kind| read_server(kind, host.as_ref(), &read_env));
-            Self::with(hub, env, read, fold_agents)
+            let read = Box::new(move |kind, server: Option<&str>| {
+                read_server(kind, server, host.as_ref(), &read_env)
+            });
+            Self::with(hub, &env, read, fold_agents)
         }
 
-        fn with(hub: Hub, env: Env, read: ReadFn, fold: fn(&mut [MuxSession])) -> Self {
-            let watched = [MuxKind::Rex, MuxKind::Tmux, MuxKind::Zellij].map(|kind| Watched {
-                kind,
-                poller: MuxPoller::new(PANES_EVERY),
-                asked: Mutex::new(None),
-                refreshing: Mutex::new(()),
-                view: Mutex::new(View::default()),
-            });
+        fn with(hub: Hub, env: &Env, read: ReadFn, fold: fn(&mut [MuxSession])) -> Self {
             Self {
                 hub,
-                env,
+                own: [MuxKind::Rex, MuxKind::Tmux, MuxKind::Zellij]
+                    .map(|kind| panes::server_of(kind, env)),
                 read,
                 fold,
                 idle: PANES_IDLE,
-                watched,
+                max: MAX_POLLERS,
+                pollers: Mutex::new(Vec::new()),
             }
         }
 
-        fn watched(&self, kind: MuxKind) -> &Watched {
-            &self.watched[panes::kind_index(kind)]
+        /// The poller of `kind` on `server` (`None`: this daemon's own), made if
+        /// there is none, marked asked now; and when it was asked before this.
+        fn ask(&self, kind: MuxKind, server: Option<&str>) -> (Arc<Watched>, Option<Instant>) {
+            let own = self.own[panes::kind_index(kind)].as_deref();
+            let server = server.or(own);
+            let mut pollers = lock(&self.pollers);
+            let now = Instant::now();
+            if let Some(w) = pollers
+                .iter()
+                .find(|w| w.kind == kind && w.server.as_deref() == server)
+            {
+                let before = lock(&w.asked).replace(now);
+                return (Arc::clone(w), before);
+            }
+            if pollers.len() >= self.max
+                && let Some(idlest) = pollers
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, w)| lock(&w.asked).unwrap_or(w.made))
+                    .map(|(i, _)| i)
+            {
+                pollers.swap_remove(idlest);
+            }
+            let w = Arc::new(Watched {
+                kind,
+                server: server.map(str::to_owned),
+                own: server == own,
+                made: now,
+                poller: MuxPoller::new(PANES_EVERY),
+                asked: Mutex::new(Some(now)),
+                refreshing: Mutex::new(()),
+                view: Mutex::new(View::default()),
+            });
+            pollers.push(Arc::clone(&w));
+            (w, None)
         }
 
-        /// Re-read, every [`PANES_EVERY`], each multiplexer asked about in the last
+        /// The poller of this daemon's own server of `kind`, which must have been
+        /// asked for, without asking.
+        #[cfg(test)]
+        fn watched(&self, kind: MuxKind) -> Arc<Watched> {
+            let own = self.own[panes::kind_index(kind)].as_deref();
+            self.pollers()
+                .into_iter()
+                .find(|w| w.kind == kind && w.server.as_deref() == own)
+                .expect("asked for")
+        }
+
+        /// The pollers kept now.
+        fn pollers(&self) -> Vec<Arc<Watched>> {
+            lock(&self.pollers).clone()
+        }
+
+        /// Drop every poller nobody asked about in the last [`PANES_IDLE`], unless
+        /// someone follows `panes`; return the ones kept.
+        fn keep_wanted(&self, following: bool) -> Vec<Arc<Watched>> {
+            let mut pollers = lock(&self.pollers);
+            pollers
+                .retain(|w| lock(&w.asked).is_some_and(|t| following || t.elapsed() < self.idle));
+            pollers.clone()
+        }
+
+        /// Re-read, every [`PANES_EVERY`], each poller asked about in the last
         /// [`PANES_IDLE`], or asked about once and followed now, and announce `panes`
-        /// when what it read changed.
+        /// when what it read changed. The others are dropped.
         fn watch(&self) {
             loop {
                 // Twice per interval, so a read falls due at most half an interval late.
                 std::thread::sleep(PANES_EVERY / 2);
-                let following = self.hub.follows(Topic::Panes);
-                for w in &self.watched {
-                    let asked = *lock(&w.asked);
-                    let wanted = asked.is_some_and(|t| following || t.elapsed() < self.idle);
-                    if wanted {
-                        self.refresh(w);
-                    }
+                for w in self.keep_wanted(self.hub.follows(Topic::Panes)) {
+                    self.refresh(&w);
                 }
             }
         }
@@ -371,7 +471,8 @@ mod unix {
             // Held until the view is stored: a caller due for a read that waits here
             // finds this read's view once it gets in.
             let _refreshing = lock(&w.refreshing);
-            let polled = w.poller.get(|| (self.read)(w.kind));
+            let named = if w.own { None } else { w.server.as_deref() };
+            let polled = w.poller.get(|| (self.read)(w.kind, named));
             if !polled.fresh {
                 return;
             }
@@ -396,8 +497,7 @@ mod unix {
                     view.error = partial;
                 }
                 Ok(tree) => {
-                    let server = panes::server_of(w.kind, &self.env);
-                    view.sessions = panes::to_wire(w.kind, server.as_deref(), tree);
+                    view.sessions = panes::to_wire(w.kind, w.server.as_deref(), tree);
                     (self.fold)(&mut view.sessions);
                     view.warnings = tree
                         .warnings
@@ -423,17 +523,17 @@ mod unix {
             }
         }
 
-        /// What `kind` holds now for a surface. While someone asks, the watcher
-        /// keeps it current, so it is answered at once, even while a read runs: a
-        /// slow multiplexer must not make the surfaces wait past their timeout and
-        /// read it themselves. Only a view never read, or left alone since nobody
-        /// asked for [`PANES_IDLE`], is read first.
-        fn view(&self, kind: MuxKind) -> View {
-            let w = self.watched(kind);
+        /// What `kind` on `server` (`None`: this daemon's own) holds now for a
+        /// surface. While someone asks, the watcher keeps it current, so it is
+        /// answered at once, even while a read runs: a slow multiplexer must not make
+        /// the surfaces wait past their timeout and read it themselves. Only a view
+        /// never read, or left alone since nobody asked for [`PANES_IDLE`], is read
+        /// first.
+        fn view(&self, kind: MuxKind, server: Option<&str>) -> View {
             // Whether it was asked about lately is judged against the ask before this
             // one: the watcher stops reading a multiplexer nobody asks about, so what
             // it stored then ages even while it is still "recent" by the clock.
-            let before = lock(&w.asked).replace(Instant::now());
+            let (w, before) = self.ask(kind, server);
             let kept_current = before.is_some_and(|t| t.elapsed() < self.idle);
             {
                 let view = lock(&w.view);
@@ -447,21 +547,23 @@ mod unix {
                     return view.clone();
                 }
             }
-            self.refresh(w);
+            self.refresh(&w);
             lock(&w.view).clone()
         }
 
-        /// The reply to `get panes` for `kinds`. Asked for one multiplexer, a read
-        /// that failed with nothing read before it is the request's failure; for
-        /// all of them it is a warning.
-        fn panes(&self, kinds: &[MuxKind]) -> Result<PanesReply, Failure> {
+        /// The reply to `get panes` for `kinds` on `server` (`None`: this daemon's
+        /// own). Asked for one multiplexer, a read that failed with nothing read
+        /// before it is the request's failure; for all of them it is a warning, and
+        /// the reply lists the pollers.
+        fn panes(&self, kinds: &[MuxKind], server: Option<&str>) -> Result<PanesReply, Failure> {
             let mut reply = PanesReply {
                 at: 0,
                 sessions: Vec::new(),
                 warnings: Vec::new(),
+                pollers: Vec::new(),
             };
             for &kind in kinds {
-                let view = self.view(kind);
+                let view = self.view(kind, server);
                 if let Some(e) = &view.error {
                     if kinds.len() == 1 && view.sessions.is_empty() {
                         return Err(Failure::new(ErrorCode::Internal, e.clone()));
@@ -474,18 +576,60 @@ mod unix {
                 reply.sessions.extend(view.sessions);
                 reply.warnings.extend(view.warnings);
             }
+            if kinds.len() > 1 {
+                reply.pollers = self.records();
+            }
             Ok(reply)
+        }
+
+        /// Every poller, as `tde daemon status` shows it: by multiplexer, then server.
+        fn records(&self) -> Vec<PollerRecord> {
+            let secs = |d: Duration| d.as_secs();
+            let mut out: Vec<PollerRecord> = self
+                .pollers()
+                .iter()
+                .map(|w| PollerRecord {
+                    mux: w.kind.into(),
+                    server: w.server.clone(),
+                    age: secs(w.made.elapsed()),
+                    read: w.poller.age().map(secs),
+                    asked: lock(&w.asked).map(|t| secs(t.elapsed())),
+                    every_ms: u64::try_from((PANES_EVERY * w.poller.backoff()).as_millis())
+                        .unwrap_or(u64::MAX),
+                })
+                .collect();
+            out.sort_by(|a, b| {
+                (a.mux.kind().map(panes::kind_index), &a.server)
+                    .cmp(&(b.mux.kind().map(panes::kind_index), &b.server))
+            });
+            out
         }
     }
 
-    /// One read of `kind`'s server as `host`, within [`PANES_BUDGET`].
-    fn read_server(kind: MuxKind, host: Option<&HostId>, env: &Env) -> Result<Tree, AdapterError> {
+    /// One read of `kind`'s server as `host`, within [`PANES_BUDGET`]: the one
+    /// named (`tmux -S <path>`, `rex -S <server>`, as an argument, never through a
+    /// shell), or with `None` the one `env` names.
+    fn read_server(
+        kind: MuxKind,
+        server: Option<&str>,
+        host: Option<&HostId>,
+        env: &Env,
+    ) -> Result<Tree, AdapterError> {
         let host = host.cloned().ok_or_else(|| AdapterError::Parse {
             adapter: "host".to_owned(),
             message: "this machine's host name could not be read".to_owned(),
         })?;
         let runner = BoundedRunner::within(PANES_BUDGET);
-        let m = mux::local(kind, runner, host, Profile::Personal, env.clone());
+        let env = env.clone();
+        let m: Box<dyn mux::Mux> = match (kind, server) {
+            (MuxKind::Tmux, Some(path)) => {
+                Box::new(Tmux::new(runner, host, Profile::Personal, env).on_socket_path(path))
+            }
+            (MuxKind::Rex, Some(server)) => {
+                Box::new(Rex::new(runner, host, Profile::Personal, env).on_server(server))
+            }
+            _ => mux::local(kind, runner, host, Profile::Personal, env),
+        };
         read_tree(m.as_ref(), true)
     }
 
@@ -613,7 +757,7 @@ mod unix {
                     &self.pushes.live(),
                 ),
                 Get::Context { pane } => context_reply(pane, &self.pushes.live()),
-                Get::Panes { mux } => {
+                Get::Panes { mux, server } => {
                     let kinds = match mux {
                         None => vec![MuxKind::Rex, MuxKind::Tmux, MuxKind::Zellij],
                         Some(m) => vec![m.kind().ok_or_else(|| {
@@ -623,7 +767,18 @@ mod unix {
                             )
                         })?],
                     };
-                    self.muxes.panes(&kinds).map(Reply::Panes)
+                    if let Some(s) = server {
+                        let [kind] = kinds[..] else {
+                            return Err(Failure::new(
+                                ErrorCode::Refused,
+                                "`server` names the server of one multiplexer: send `mux` too",
+                            ));
+                        };
+                        check_mux_server(kind, s)?;
+                    }
+                    self.muxes
+                        .panes(&kinds, server.as_deref())
+                        .map(Reply::Panes)
                 }
             }
         }
@@ -1017,7 +1172,7 @@ mod unix {
         #[test]
         fn every_caller_sees_the_read_it_waited_for() {
             use tde_core::{Detail, EntityKind, Item, ItemId};
-            let read: ReadFn = Box::new(|_| {
+            let read: ReadFn = Box::new(|_, _| {
                 std::thread::sleep(Duration::from_millis(100));
                 let host = HostId::new("host-a");
                 let session = Item::new(
@@ -1039,11 +1194,11 @@ mod unix {
             });
             // A slow fold widens the gap between the read and its view being stored.
             let fold = |_: &mut [MuxSession]| std::thread::sleep(Duration::from_millis(100));
-            let muxes = Muxes::with(Hub::new(), Env::default(), read, fold);
+            let muxes = Muxes::with(Hub::new(), &Env::default(), read, fold);
             std::thread::scope(|s| {
                 for _ in 0..16 {
                     s.spawn(|| {
-                        let v = muxes.view(MuxKind::Tmux);
+                        let v = muxes.view(MuxKind::Tmux, None);
                         assert_eq!(v.sessions.len(), 1, "{v:?}");
                         assert!(v.at > 0, "{v:?}");
                     });
@@ -1060,7 +1215,7 @@ mod unix {
             use tde_core::{Detail, EntityKind, Item, ItemId};
             let reads = Arc::new(AtomicUsize::new(0));
             let counted = Arc::clone(&reads);
-            let read: ReadFn = Box::new(move |_| {
+            let read: ReadFn = Box::new(move |_, _| {
                 if counted.fetch_add(1, Ordering::SeqCst) > 0 {
                     std::thread::sleep(Duration::from_secs(3));
                 }
@@ -1081,23 +1236,160 @@ mod unix {
                     ..Tree::default()
                 })
             });
-            let muxes = Muxes::with(Hub::new(), Env::default(), read, |_| {});
-            assert_eq!(muxes.view(MuxKind::Tmux).sessions.len(), 1);
+            let muxes = Muxes::with(Hub::new(), &Env::default(), read, |_| {});
+            assert_eq!(muxes.view(MuxKind::Tmux, None).sessions.len(), 1);
             // Past the poller's interval: the next refresh reads, slowly.
             std::thread::sleep(PANES_EVERY + Duration::from_millis(100));
             std::thread::scope(|s| {
-                s.spawn(|| muxes.refresh(muxes.watched(MuxKind::Tmux)));
+                s.spawn(|| muxes.refresh(&muxes.watched(MuxKind::Tmux)));
                 std::thread::sleep(Duration::from_millis(200));
                 assert_eq!(reads.load(Ordering::SeqCst), 2, "the slow read runs");
                 let started = Instant::now();
-                let v = muxes.view(MuxKind::Tmux);
+                let v = muxes.view(MuxKind::Tmux, None);
                 let took = started.elapsed();
                 assert_eq!(v.sessions.len(), 1, "{v:?}");
                 assert!(took < Duration::from_millis(500), "waited {took:?}");
-                let reply = muxes.panes(&[MuxKind::Tmux]).expect("panes");
+                let reply = muxes.panes(&[MuxKind::Tmux], None).expect("panes");
                 assert_eq!(reply.sessions.len(), 1);
                 assert!(started.elapsed() < Duration::from_millis(500));
             });
+        }
+
+        /// A read that logs which server it was asked to read, answering one tmux
+        /// session named after it.
+        fn logged_read(log: &Arc<Mutex<Vec<Option<String>>>>) -> ReadFn {
+            use tde_core::{Detail, EntityKind, Item, ItemId};
+            let log = Arc::clone(log);
+            Box::new(move |_, server: Option<&str>| {
+                lock(&log).push(server.map(str::to_owned));
+                let host = HostId::new("host-a");
+                let name = server.map_or("own", |s| s.rsplit('/').next().unwrap_or(s));
+                Ok(Tree {
+                    items: vec![Item::new(
+                        ItemId::on_host(EntityKind::Session, &host, &format!("tmux/{name}")),
+                        name,
+                        host.clone(),
+                        Profile::Personal,
+                        Detail::Session {
+                            mux: "tmux".into(),
+                            attached: false,
+                            key: Some("$1".into()),
+                            server_started: None,
+                        },
+                    )],
+                    ..Tree::default()
+                })
+            })
+        }
+
+        /// One poller per (multiplexer, server): each reads its own server, named to
+        /// the adapter, and labels its sessions with it; the daemon's own server is
+        /// read without naming it, whether a client names it or not.
+        #[test]
+        fn a_poller_per_server_reads_that_server() {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let env = Env {
+                tmux: Some("/path/to/tmux-1000/default,1,0".into()),
+                ..Env::default()
+            };
+            let muxes = Muxes::with(Hub::new(), &env, logged_read(&log), |_| {});
+            let own = panes::server_of(MuxKind::Tmux, &env);
+            assert!(own.is_some());
+
+            let a = muxes.view(MuxKind::Tmux, Some("/path/to/tmux-1000/a"));
+            let b = muxes.view(MuxKind::Tmux, Some("/path/to/tmux-1000/b"));
+            let mine = muxes.view(MuxKind::Tmux, None);
+            let named_own = muxes.view(MuxKind::Tmux, own.as_deref());
+            assert_eq!(
+                *lock(&log),
+                [
+                    Some("/path/to/tmux-1000/a".to_owned()),
+                    Some("/path/to/tmux-1000/b".to_owned()),
+                    None
+                ],
+                "one read each; the own server is not named, and asked twice is read once"
+            );
+            assert_eq!(a.sessions[0].name, "a");
+            assert_eq!(
+                a.sessions[0].server.as_deref(),
+                Some("/path/to/tmux-1000/a")
+            );
+            assert_eq!(
+                b.sessions[0].server.as_deref(),
+                Some("/path/to/tmux-1000/b")
+            );
+            assert_eq!(mine.sessions[0].server, own);
+            assert_eq!(named_own, mine);
+
+            let records = muxes.records();
+            assert_eq!(records.len(), 3, "{records:?}");
+            assert!(records.iter().all(|r| r.mux == tde_proto::ipc::Mux::Tmux));
+            assert!(
+                records
+                    .iter()
+                    .all(|r| r.read.is_some() && r.asked.is_some())
+            );
+            assert!(
+                records
+                    .iter()
+                    .all(|r| r.every_ms == 1000 * PANES_EVERY.as_secs())
+            );
+            // All multiplexers asked: the reply lists the pollers; one asked: not.
+            let all = muxes
+                .panes(&[MuxKind::Rex, MuxKind::Tmux, MuxKind::Zellij], None)
+                .expect("panes");
+            assert_eq!(all.pollers.len(), 5, "{:?}", all.pollers);
+            let one = muxes.panes(&[MuxKind::Tmux], None).expect("panes");
+            assert!(one.pollers.is_empty());
+        }
+
+        /// Past the bound, a new poller evicts the one asked about longest ago.
+        #[test]
+        fn pollers_are_bounded_and_the_idlest_is_evicted() {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let mut muxes = Muxes::with(Hub::new(), &Env::default(), logged_read(&log), |_| {});
+            muxes.max = 3;
+            assert_eq!(MAX_POLLERS, 16);
+            let server = |n: u32| format!("/path/to/tmux-1000/s{n}");
+            for n in 0..3 {
+                muxes.view(MuxKind::Tmux, Some(&server(n)));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // s0 asked again: s1 is now the idlest.
+            muxes.view(MuxKind::Tmux, Some(&server(0)));
+            std::thread::sleep(Duration::from_millis(5));
+            muxes.view(MuxKind::Tmux, Some(&server(3)));
+            let kept: Vec<_> = muxes
+                .records()
+                .into_iter()
+                .filter_map(|r| r.server)
+                .collect();
+            assert_eq!(kept, [server(0), server(2), server(3)]);
+            // s1 again: made anew (read again), evicting s2.
+            let reads = lock(&log).len();
+            muxes.view(MuxKind::Tmux, Some(&server(1)));
+            assert_eq!(lock(&log).len(), reads + 1);
+            let kept: Vec<_> = muxes
+                .records()
+                .into_iter()
+                .filter_map(|r| r.server)
+                .collect();
+            assert_eq!(kept, [server(0), server(1), server(3)]);
+        }
+
+        /// A poller nobody asked about for the idle time is dropped, unless someone
+        /// follows `panes`.
+        #[test]
+        fn an_idle_poller_is_dropped_unless_followed() {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let mut muxes = Muxes::with(Hub::new(), &Env::default(), logged_read(&log), |_| {});
+            muxes.idle = Duration::from_millis(200);
+            muxes.view(MuxKind::Tmux, Some("/path/to/tmux-1000/a"));
+            assert_eq!(muxes.keep_wanted(false).len(), 1, "asked lately");
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(muxes.keep_wanted(true).len(), 1, "followed");
+            assert!(muxes.keep_wanted(false).is_empty(), "idle and not followed");
+            assert!(muxes.records().is_empty());
         }
 
         /// After no asks for the idle time, the first answer is read first: it does not
@@ -1108,23 +1400,23 @@ mod unix {
             use std::sync::atomic::{AtomicUsize, Ordering};
             let reads = Arc::new(AtomicUsize::new(0));
             let counted = Arc::clone(&reads);
-            let read: ReadFn = Box::new(move |_| {
+            let read: ReadFn = Box::new(move |_, _| {
                 counted.fetch_add(1, Ordering::SeqCst);
                 Ok(Tree::default())
             });
-            let mut muxes = Muxes::with(Hub::new(), Env::default(), read, |_| {});
+            let mut muxes = Muxes::with(Hub::new(), &Env::default(), read, |_| {});
             muxes.idle = Duration::from_secs(3);
-            muxes.view(MuxKind::Tmux);
+            muxes.view(MuxKind::Tmux, None);
             assert_eq!(reads.load(Ordering::SeqCst), 1, "the first ask reads");
-            muxes.view(MuxKind::Tmux);
+            muxes.view(MuxKind::Tmux, None);
             assert_eq!(reads.load(Ordering::SeqCst), 1, "a recent ask is answered");
             // The watcher's last read, just before it would stop: the stored view is
             // newer than the idle time, yet the last ask is older than it.
             std::thread::sleep(PANES_EVERY + Duration::from_millis(100));
-            muxes.refresh(muxes.watched(MuxKind::Tmux));
+            muxes.refresh(&muxes.watched(MuxKind::Tmux));
             assert_eq!(reads.load(Ordering::SeqCst), 2, "the watcher read");
             std::thread::sleep(Duration::from_millis(2100));
-            muxes.view(MuxKind::Tmux);
+            muxes.view(MuxKind::Tmux, None);
             assert_eq!(
                 reads.load(Ordering::SeqCst),
                 3,
