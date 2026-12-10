@@ -2,9 +2,9 @@
 //!
 //! One `tde daemon` process per user owns a Unix socket. Surfaces, `tde push` and
 //! other local programs connect to it; it serves the IPC contract of
-//! [`tde_proto::ipc`]: newline-delimited JSON, `hello` first, then `get` and
-//! `subscribe`. Pushes arrive in a later version; until then `push` and `forget` are
-//! refused.
+//! [`tde_proto::ipc`]: newline-delimited JSON, `hello` first, then `get`, `push`,
+//! `forget` and `subscribe`. Pushed records are kept per source ([`Pushes`]) after
+//! [`validate`] checks them; a pushed value is data, never a command.
 //!
 //! # Where the socket lives
 //!
@@ -35,9 +35,12 @@ mod line;
 #[cfg(unix)]
 mod peer;
 #[cfg(unix)]
+mod push;
+#[cfg(unix)]
 mod server;
 #[cfg(unix)]
 mod session;
+pub mod validate;
 
 #[cfg(unix)]
 pub use client::{Client, Feed, ensure};
@@ -45,6 +48,10 @@ pub use client::{Client, Feed, ensure};
 pub use follow::{Event, Retry, follow};
 #[cfg(unix)]
 pub use hub::Hub;
+#[cfg(unix)]
+pub use push::{
+    EXPIRE_EVERY, MAX_BYTES_PER_SOURCE, MAX_RECORDS_PER_SOURCE, MAX_SOURCES, Pushed, Pushes, topic,
+};
 #[cfg(unix)]
 pub use server::{MAX_CONNECTIONS, Provider, Server};
 

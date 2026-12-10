@@ -3,7 +3,9 @@
 //! The socket, its lock and the protocol live in `tde-daemon`; this is the data
 //! behind `get`, read the way the surfaces read it, and the change watchers. The
 //! multiplexers are read here once for every surface: one [`MuxPoller`] per server,
-//! announced as `panes` when what it read changes. Pushes come with their own story.
+//! announced as `panes` when what it read changes. Pushed records (`tde push`, or any
+//! producer on the socket) are kept by the server; `get` answers merge them in, and
+//! pushes queued in the event log while no daemon ran are taken here.
 //!
 //! [`MuxPoller`]: tde_adapters::mux::poll::MuxPoller
 
@@ -45,6 +47,8 @@ pub fn run(
 }
 
 #[cfg(unix)]
+pub(crate) use unix::ensure;
+#[cfg(unix)]
 pub use unix::run;
 
 #[cfg(unix)]
@@ -65,12 +69,13 @@ mod unix {
     use tde_adapters::tickets::TicketWork;
     use tde_adapters::{AdapterError, BoundedRunner, LocalHost, SystemRunner};
     use tde_core::{Config, HostId, MuxKind, Profile, ProfileFilter, TicketId};
-    use tde_daemon::{Client, DaemonError, Hub, Provider, Server};
+    use tde_daemon::validate::is_pane_id;
+    use tde_daemon::{Client, DaemonError, Hub, Provider, Pushed, Pushes, Server};
     use tde_proto::ipc::{
         AgentPhase, AgentStatusRecord, ContextReply, ErrorCode, Failure, Get, MuxSession,
-        PanesReply, Reply, Topic,
+        PanesReply, Record, Reply, Target, Topic,
     };
-    use tde_store::{Panes, Phase, Status};
+    use tde_store::{EventLog, PUSH_QUEUE, Panes, Phase, Status};
 
     use super::{DaemonArgs, DaemonCommand};
     use crate::panes;
@@ -100,19 +105,7 @@ mod unix {
             return status(&socket, *json);
         }
         if args.ensure {
-            let client = tde_daemon::ensure(
-                &socket,
-                "tde daemon --ensure",
-                || start(config_path, &state),
-                START_WAIT,
-            )
-            .with_context(|| {
-                format!(
-                    "no daemon answers at {}; its log is {}",
-                    socket.display(),
-                    log_path(&state).display()
-                )
-            })?;
+            let client = ensure(config_path, "tde daemon --ensure")?;
             eprintln!(
                 "tde daemon: {} answers at {}",
                 client.server(),
@@ -134,10 +127,14 @@ mod unix {
         };
         eprintln!("tde daemon: listening on {}", server.path().display());
         let hub = server.hub();
+        let pushes = server.pushes();
+        let log = EventLog::new(&state);
+        crate::push::take_queued(&log, &pushes, crate::unix_now());
         let muxes = Arc::new(Muxes::new(hub.clone()));
         {
             let hub = hub.clone();
-            std::thread::spawn(move || watch_events(&state, &hub));
+            let pushes = pushes.clone();
+            std::thread::spawn(move || watch_events(&log, &hub, &pushes));
         }
         {
             let muxes = Arc::clone(&muxes);
@@ -150,8 +147,25 @@ mod unix {
             config_path: config_path.to_owned(),
             tickets,
             muxes,
+            pushes,
         }))?;
         Ok(ExitCode::SUCCESS)
+    }
+
+    /// A connection to the daemon of this state dir, as `client`, starting one in the
+    /// background if none answers.
+    pub(crate) fn ensure(config_path: &Path, client: &str) -> Result<Client> {
+        let state = tde_store::state_dir()?;
+        let socket = tde_daemon::default_socket_path(&state);
+        tde_daemon::ensure(&socket, client, || start(config_path, &state), START_WAIT).with_context(
+            || {
+                format!(
+                    "no daemon answers at {}; its log is {}",
+                    socket.display(),
+                    log_path(&state).display()
+                )
+            },
+        )
     }
 
     /// `tde daemon status`: what the running daemon holds of the multiplexers.
@@ -509,13 +523,16 @@ mod unix {
     }
 
     /// Announce `agents` whenever the event log's files change: their count, sizes
-    /// or modification times. Hooks only append, so this sees every new event.
-    fn watch_events(state: &Path, hub: &Hub) {
-        let dir = state.join("events");
-        let mut last = events_signature(&dir);
+    /// or modification times. Hooks only append, so this sees every new event. Take
+    /// the pushes `tde push --no-daemon` queued there on the same beat; those are
+    /// announced by their own topics, not as `agents`.
+    fn watch_events(log: &EventLog, hub: &Hub, pushes: &Pushes) {
+        let dir = log.dir();
+        let mut last = events_signature(dir);
         loop {
             std::thread::sleep(WATCH_EVERY);
-            let now = events_signature(&dir);
+            crate::push::take_queued(log, pushes, crate::unix_now());
+            let now = events_signature(dir);
             if now != last {
                 last = now;
                 hub.notify(Topic::Agents);
@@ -528,6 +545,7 @@ mod unix {
             .into_iter()
             .flatten()
             .flatten()
+            .filter(|e| e.file_name() != PUSH_QUEUE)
             .filter_map(|e| {
                 let m = e.metadata().ok()?;
                 Some((e.path(), m.len(), m.modified().ok()))
@@ -545,6 +563,8 @@ mod unix {
         tickets: TicketWork,
         /// The multiplexer pollers, shared by every connection.
         muxes: Arc<Muxes>,
+        /// What producers pushed, kept by the server.
+        pushes: Pushes,
     }
 
     impl Provider for Local {
@@ -561,10 +581,16 @@ mod unix {
                     let t = crate::nav::timeouts(&config);
                     let now = crate::unix_now();
                     let statuses = crate::nav::statuses().map_err(internal)?;
-                    let agents = waiting_on_you(&statuses, now, t)
+                    let mut agents: Vec<AgentStatusRecord> = waiting_on_you(&statuses, now, t)
                         .into_iter()
                         .map(record)
                         .collect();
+                    // Pushed agents waiting on the user: blocked, or failed.
+                    agents.extend(
+                        self.pushed_agents()
+                            .into_iter()
+                            .filter(|a| matches!(a.phase, AgentPhase::Blocked | AgentPhase::Error)),
+                    );
                     Ok(Reply::NeedsYou { agents })
                 }
                 Get::WorkItem { ticket } => {
@@ -572,9 +598,20 @@ mod unix {
                         .map_err(|e| Failure::new(ErrorCode::Refused, e.to_string()))?;
                     // From the cache the sidebar uses: never waits on a source command,
                     // and runs one only when the entry is due by its `cache_ttl`. A
-                    // ticket not fetched yet is absent; ask again.
+                    // ticket not fetched yet is absent; ask again. A pushed ticket of
+                    // the same id merges with it: the newest wins.
+                    let fetched = self.tickets.cached_at(&id);
+                    let pushed =
+                        self.pushes
+                            .live()
+                            .into_iter()
+                            .rev()
+                            .find_map(|p| match p.record {
+                                Record::WorkItem(t) if t.id == id => Some((t, p.at)),
+                                _ => None,
+                            });
                     Ok(Reply::WorkItem {
-                        item: self.tickets.cached(&id).map(Box::new),
+                        item: newest(fetched, pushed),
                     })
                 }
                 Get::Context { pane } => {
@@ -586,25 +623,18 @@ mod unix {
                     }
                     let statuses = crate::nav::statuses().map_err(internal)?;
                     // Until the daemon owns the mux state, a pane is known by the agents
-                    // that report it.
-                    let agent = statuses
+                    // that report it, and by what producers pushed about it.
+                    let hooked = statuses
                         .iter()
                         .map(|(_, s)| s)
                         .filter(|s| every_pane_id(&s.pane).iter().any(|p| p == pane))
                         .max_by_key(|s| s.last)
-                        .map(record)
-                        .ok_or_else(|| {
-                            Failure::new(ErrorCode::NotFound, format!("nothing known about {pane}"))
-                        })?;
-                    // The work item, checks, links and notes arrive with pushes.
-                    Ok(Reply::Context(Box::new(ContextReply {
-                        pane: pane.clone(),
-                        work_item: None,
-                        agent: Some(agent),
-                        checks: vec![],
-                        links: vec![],
-                        notes: vec![],
-                    })))
+                        .map(record);
+                    let pushed = self.pushes.live();
+                    let ctx = pane_context(pane, hooked, &pushed).ok_or_else(|| {
+                        Failure::new(ErrorCode::NotFound, format!("nothing known about {pane}"))
+                    })?;
+                    Ok(Reply::Context(Box::new(ctx)))
                 }
                 Get::Panes { mux } => {
                     let kinds = match mux {
@@ -626,6 +656,72 @@ mod unix {
         fn config(&self) -> Result<Config, Failure> {
             Config::load_from(&self.config_path).map_err(internal)
         }
+
+        /// The pushed agent statuses, the newest per agent, session and pane.
+        fn pushed_agents(&self) -> Vec<AgentStatusRecord> {
+            self.pushes
+                .live()
+                .into_iter()
+                .filter_map(|p| match p.record {
+                    Record::AgentStatus(a) => Some(a),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    /// The fetched ticket or the pushed one, whichever is newer. A fetched entry with
+    /// no run time (forced to run again) is older than any push.
+    fn newest(
+        fetched: Option<(tde_core::ticket::Ticket, Option<Instant>)>,
+        pushed: Option<(Box<tde_core::ticket::Ticket>, Instant)>,
+    ) -> Option<Box<tde_core::ticket::Ticket>> {
+        match (fetched, pushed) {
+            (Some((f, Some(ran))), Some((_, at))) if ran > at => Some(Box::new(f)),
+            (_, Some((p, _))) => Some(p),
+            (Some((f, _)), None) => Some(Box::new(f)),
+            (None, None) => None,
+        }
+    }
+
+    /// The context of `pane`: the agent a hook reported in it (else the newest one
+    /// pushed for it), and the links and notes pushed for it. `None` when nothing is
+    /// known about it.
+    fn pane_context(
+        pane: &str,
+        hooked: Option<AgentStatusRecord>,
+        pushed: &[Pushed],
+    ) -> Option<ContextReply> {
+        let here = |t: &Target| matches!(t, Target::Pane { id } if id == pane);
+        let mut agent = hooked;
+        let mut links = Vec::new();
+        let mut notes = Vec::new();
+        // Oldest first: a later push of an agent for the pane replaces an earlier one.
+        for p in pushed {
+            match &p.record {
+                Record::AgentStatus(a) if a.pane.as_deref() == Some(pane) => {
+                    if agent.as_ref().is_none_or(|h| h.at <= a.at) {
+                        agent = Some(a.clone());
+                    }
+                }
+                Record::Link(l) if here(&l.target) => links.push(l.clone()),
+                Record::Note(n) if n.target.as_ref().is_some_and(here) => notes.push(n.clone()),
+                _ => {}
+            }
+        }
+        if agent.is_none() && links.is_empty() && notes.is_empty() {
+            return None;
+        }
+        Some(ContextReply {
+            pane: pane.to_owned(),
+            work_item: None,
+            agent,
+            // Checks name a branch or change, not a pane: they join the context
+            // once the daemon knows a pane's branch.
+            checks: vec![],
+            links,
+            notes,
+        })
     }
 
     /// The statuses of the agents waiting on you at `now`: the one verdict every
@@ -645,15 +741,6 @@ mod unix {
 
     fn internal(e: impl std::fmt::Display) -> Failure {
         Failure::new(ErrorCode::Internal, format!("{e:#}"))
-    }
-
-    /// Whether `pane` names a pane as the wire does: `<mux>:<id>`.
-    fn is_pane_id(pane: &str) -> bool {
-        pane.split_once(':').is_some_and(|(mux, id)| {
-            matches!(mux, "rex" | "tmux" | "zellij")
-                && !id.is_empty()
-                && !id.chars().any(char::is_control)
-        })
     }
 
     /// Every pane an agent reported, as the wire names them (`rex:<block>`,
@@ -899,6 +986,89 @@ mod unix {
                 assert_eq!(reply.sessions.len(), 1);
                 assert!(started.elapsed() < Duration::from_millis(500));
             });
+        }
+
+        #[test]
+        fn a_pushed_ticket_and_a_fetched_one_merge_newest_wins() {
+            use tde_core::ticket::Ticket;
+            let t = |title: &str| -> Ticket {
+                serde_json::from_value(serde_json::json!({"id": "ABC-1", "title": title}))
+                    .expect("ticket")
+            };
+            let early = Instant::now();
+            let late = early + Duration::from_secs(5);
+            let title = |x: Option<Box<Ticket>>| x.and_then(|t| t.title);
+            let got = newest(
+                Some((t("fetched"), Some(late))),
+                Some((Box::new(t("pushed")), early)),
+            );
+            assert_eq!(title(got).as_deref(), Some("fetched"));
+            let got = newest(
+                Some((t("fetched"), Some(early))),
+                Some((Box::new(t("pushed")), late)),
+            );
+            assert_eq!(title(got).as_deref(), Some("pushed"));
+            let got = newest(
+                Some((t("fetched"), None)),
+                Some((Box::new(t("pushed")), early)),
+            );
+            assert_eq!(
+                title(got).as_deref(),
+                Some("pushed"),
+                "a forced re-run is older"
+            );
+            assert_eq!(
+                title(newest(Some((t("fetched"), None)), None)).as_deref(),
+                Some("fetched")
+            );
+            assert!(newest(None, None).is_none());
+        }
+
+        #[test]
+        fn a_panes_context_has_what_was_pushed_for_it() {
+            use tde_proto::ipc::{LinkRecord, NoteRecord};
+            let agent = |at, phase| AgentStatusRecord {
+                agent: "bot".into(),
+                phase,
+                message: None,
+                session: None,
+                pane: Some("tmux:%3".into()),
+                cwd: None,
+                at,
+            };
+            let pushed = |record| Pushed {
+                source: "ci".into(),
+                record,
+                at: Instant::now(),
+            };
+            let here = Target::Pane {
+                id: "tmux:%3".into(),
+            };
+            let all = [
+                pushed(Record::Note(NoteRecord {
+                    text: "deploying".into(),
+                    target: Some(here.clone()),
+                })),
+                pushed(Record::Note(NoteRecord {
+                    text: "elsewhere".into(),
+                    target: None,
+                })),
+                pushed(Record::Link(LinkRecord {
+                    target: here,
+                    url: "https://example.com/run/1".into(),
+                    label: None,
+                })),
+                pushed(Record::AgentStatus(agent(10, AgentPhase::Blocked))),
+            ];
+            let ctx = pane_context("tmux:%3", None, &all).expect("known");
+            assert_eq!(ctx.notes.len(), 1);
+            assert_eq!(ctx.links.len(), 1);
+            assert_eq!(ctx.agent.map(|a| a.phase), Some(AgentPhase::Blocked));
+            // A hook's newer report beats an older push.
+            let ctx =
+                pane_context("tmux:%3", Some(agent(20, AgentPhase::Working)), &all).expect("known");
+            assert_eq!(ctx.agent.map(|a| a.phase), Some(AgentPhase::Working));
+            assert!(pane_context("tmux:%9", None, &all).is_none());
         }
 
         #[test]

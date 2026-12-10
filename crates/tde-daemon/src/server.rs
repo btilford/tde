@@ -16,6 +16,7 @@ use tde_proto::ipc::{Changed, ErrorCode, Failure, Get, MAX_LINE_BYTES, Reply, Re
 use crate::hub::Hub;
 use crate::line::{self, Line, read_line};
 use crate::peer;
+use crate::push::{EXPIRE_EVERY, Pushes};
 use crate::session::{Session, Step};
 use crate::{DaemonError, MAX_SOCKET_PATH, lock_path};
 
@@ -50,6 +51,7 @@ pub struct Server {
     // Held for the life of the server: the lock is what makes it the only one.
     _lock: File,
     hub: Hub,
+    pushes: Pushes,
 }
 
 impl Server {
@@ -113,11 +115,13 @@ impl Server {
             .map_err(DaemonError::io(format!("binding {}", path.display())))?;
         fs::set_permissions(path, Permissions::from_mode(0o600))
             .map_err(DaemonError::io(format!("chmod {}", path.display())))?;
+        let hub = Hub::new();
         Ok(Self {
             listener,
             path: path.into(),
             _lock: lock,
-            hub: Hub::new(),
+            pushes: Pushes::new(hub.clone()),
+            hub,
         })
     }
 
@@ -131,9 +135,22 @@ impl Server {
         self.hub.clone()
     }
 
+    /// The pushed records, for the provider to answer `get` with.
+    pub fn pushes(&self) -> Pushes {
+        self.pushes.clone()
+    }
+
     /// Serve connections until the listener fails: one thread per connection, the
-    /// peer's uid checked before anything is read.
+    /// peer's uid checked before anything is read. Pushed records past their time
+    /// to live are dropped every [`EXPIRE_EVERY`].
     pub fn serve(&self, provider: Arc<dyn Provider>) -> Result<(), DaemonError> {
+        let pushes = self.pushes.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(EXPIRE_EVERY);
+                pushes.expire();
+            }
+        });
         let open = Arc::new(AtomicUsize::new(0));
         for stream in self.listener.incoming() {
             let stream = match stream {
@@ -158,10 +175,11 @@ impl Server {
             };
             let provider = Arc::clone(&provider);
             let hub = self.hub.clone();
+            let pushes = self.pushes.clone();
             std::thread::spawn(move || {
                 // Freed however the thread ends, a panic included.
                 let _slot = slot;
-                let _ = serve_connection(&stream, provider.as_ref(), &hub);
+                let _ = serve_connection(&stream, provider.as_ref(), &hub, &pushes);
             });
         }
         Ok(())
@@ -213,7 +231,12 @@ fn private_dir(dir: &Path) -> Result<(), DaemonError> {
 
 /// One connection: answer lines until it closes, fails, idles out, or subscribes;
 /// a subscribed connection then gets the feed until it goes away.
-fn serve_connection(stream: &UnixStream, provider: &dyn Provider, hub: &Hub) -> io::Result<()> {
+fn serve_connection(
+    stream: &UnixStream,
+    provider: &dyn Provider,
+    hub: &Hub,
+    pushes: &Pushes,
+) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
     let mut writer = BufWriter::new(stream);
     let mut session = Session::default();
@@ -228,7 +251,7 @@ fn serve_connection(stream: &UnixStream, provider: &dyn Provider, hub: &Hub) -> 
                 return write_line(&mut writer, &r);
             }
             Line::Text if buf.iter().all(u8::is_ascii_whitespace) => {}
-            Line::Text => match session.on_line(&buf, provider) {
+            Line::Text => match session.on_line(&buf, provider, pushes) {
                 Step::Reply(r) => {
                     write_reply(&mut writer, &session, &r)?;
                     stream.set_read_timeout(Some(IDLE_TIMEOUT))?;

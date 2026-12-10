@@ -1,11 +1,19 @@
 //! One connection's protocol, without the socket: what to answer to each line.
 
+use std::time::{Duration, Instant};
+
 use serde_json::Value;
 use tde_proto::ipc::{
     ErrorCode, Failure, IPC_VERSION, Op, Reply, Request, Response, Topic, negotiate,
 };
 
+use crate::push::Pushes;
 use crate::server::Provider;
+
+/// The most `push` and `forget` requests one connection may send in a second. Past
+/// it each is refused until the second is over: a producer that loops too fast is
+/// told to slow down rather than flooding every surface with changes.
+pub const MAX_PUSHES_PER_SECOND: u32 = 50;
 
 /// What to do after a line.
 #[derive(Debug, PartialEq)]
@@ -23,11 +31,40 @@ pub(crate) enum Step {
 pub(crate) struct Session {
     /// The version chosen in `hello`; `None` until then.
     ipc: Option<u32>,
+    /// Its pushes in the current second.
+    rate: Rate,
+}
+
+/// Pushes counted per one-second window.
+#[derive(Debug, Default)]
+struct Rate {
+    since: Option<Instant>,
+    count: u32,
+}
+
+impl Rate {
+    /// Count one more at `now`; false when it is over [`MAX_PUSHES_PER_SECOND`].
+    fn allow(&mut self, now: Instant) -> bool {
+        if self
+            .since
+            .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
+        {
+            self.since = Some(now);
+            self.count = 0;
+        }
+        self.count += 1;
+        self.count <= MAX_PUSHES_PER_SECOND
+    }
 }
 
 impl Session {
     /// The answer to one line.
-    pub(crate) fn on_line(&mut self, line: &[u8], provider: &dyn Provider) -> Step {
+    pub(crate) fn on_line(
+        &mut self,
+        line: &[u8],
+        provider: &dyn Provider,
+        pushes: &Pushes,
+    ) -> Step {
         let value: Value = match serde_json::from_slice(line) {
             Ok(v) => v,
             Err(e) => return self.invalid(None, format!("not JSON: {e}")),
@@ -58,11 +95,28 @@ impl Session {
                 Ok(reply) => self.versioned(Response::reply(id, reply)),
                 Err(f) => self.error(id, f.code, f.message),
             }),
-            Op::Push { .. } | Op::Forget { .. } => Step::Reply(self.error(
-                id,
-                ErrorCode::Refused,
-                "this daemon does not take pushes yet",
-            )),
+            Op::Push { .. } | Op::Forget { .. } if !self.rate.allow(Instant::now()) => {
+                Step::Reply(self.error(
+                    id,
+                    ErrorCode::Refused,
+                    format!(
+                        "more than {MAX_PUSHES_PER_SECOND} pushes a second on this \
+                         connection: slow down"
+                    ),
+                ))
+            }
+            Op::Push {
+                source,
+                ttl,
+                record,
+            } => Step::Reply(match pushes.push(&source, ttl, record) {
+                Ok(accepted) => self.versioned(Response::reply(id, Reply::Pushed { accepted })),
+                Err(f) => self.error(id, f.code, f.message),
+            }),
+            Op::Forget { source, kind } => Step::Reply(match pushes.forget(&source, kind) {
+                Ok(removed) => self.versioned(Response::reply(id, Reply::Forgotten { removed })),
+                Err(f) => self.error(id, f.code, f.message),
+            }),
             Op::Subscribe { mut topics } => {
                 topics.sort();
                 topics.dedup();
@@ -132,6 +186,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hub::Hub;
     use tde_proto::ipc::Get;
 
     struct Fixed;
@@ -146,7 +201,21 @@ mod tests {
     }
 
     fn step(s: &mut Session, line: &str) -> Step {
-        s.on_line(line.as_bytes(), &Fixed)
+        s.on_line(line.as_bytes(), &Fixed, &Pushes::new(Hub::new()))
+    }
+
+    fn step_with(s: &mut Session, line: &str, pushes: &Pushes) -> Step {
+        s.on_line(line.as_bytes(), &Fixed, pushes)
+    }
+
+    fn result(step: Step) -> Reply {
+        match step {
+            Step::Reply(Response {
+                result: Ok(Some(r)),
+                ..
+            }) => r,
+            other => panic!("{other:?}"),
+        }
     }
 
     fn hello(s: &mut Session) {
@@ -238,11 +307,77 @@ mod tests {
     }
 
     #[test]
-    fn pushes_are_refused_for_now() {
+    fn push_and_forget_are_kept_per_source() {
+        let pushes = Pushes::new(Hub::new());
         let mut s = Session::default();
         hello(&mut s);
-        let got = step(&mut s, r#"{"v":1,"id":2,"op":"forget","source":"ci"}"#);
+        let push = r#"{"v":1,"id":2,"op":"push","source":"ci","ttl":60,"kind":"note","data":{"text":"deploying"}}"#;
+        assert_eq!(
+            result(step_with(&mut s, push, &pushes)),
+            Reply::Pushed { accepted: 1 }
+        );
+        assert_eq!(pushes.live().len(), 1);
+        let got = step_with(
+            &mut s,
+            r#"{"v":1,"id":3,"op":"forget","source":"other"}"#,
+            &pushes,
+        );
+        assert_eq!(result(got), Reply::Forgotten { removed: 0 });
+        let got = step_with(
+            &mut s,
+            r#"{"v":1,"id":4,"op":"forget","source":"ci","kind":"note"}"#,
+            &pushes,
+        );
+        assert_eq!(result(got), Reply::Forgotten { removed: 1 });
+        assert!(pushes.live().is_empty());
+    }
+
+    #[test]
+    fn a_push_the_daemon_will_not_keep_is_refused_with_its_reason() {
+        let pushes = Pushes::new(Hub::new());
+        let mut s = Session::default();
+        hello(&mut s);
+        let got = step_with(
+            &mut s,
+            r#"{"v":1,"id":2,"op":"push","source":"ci","kind":"link","data":{"target":{"type":"branch","name":"main"},"url":"file:///etc/passwd"}}"#,
+            &pushes,
+        );
         assert_eq!(code(&got), Some(ErrorCode::Refused));
+        assert!(matches!(got, Step::Reply(ref r) if r.id == Some(2)));
+        assert!(pushes.live().is_empty());
+    }
+
+    #[test]
+    fn pushes_past_the_rate_are_refused_until_the_second_is_over() {
+        let mut rate = Rate::default();
+        let t = Instant::now();
+        for _ in 0..MAX_PUSHES_PER_SECOND {
+            assert!(rate.allow(t));
+        }
+        assert!(!rate.allow(t + Duration::from_millis(900)));
+        assert!(rate.allow(t + Duration::from_secs(1)), "a new second");
+
+        let pushes = Pushes::new(Hub::new());
+        let mut s = Session::default();
+        hello(&mut s);
+        let forget = r#"{"v":1,"id":5,"op":"forget","source":"ci"}"#;
+        for _ in 0..MAX_PUSHES_PER_SECOND {
+            assert!(matches!(step_with(&mut s, forget, &pushes), Step::Reply(ref r) if r.is_ok()));
+        }
+        let got = step_with(&mut s, forget, &pushes);
+        assert_eq!(code(&got), Some(ErrorCode::Refused));
+        let Step::Reply(r) = got else { return };
+        assert!(
+            r.result.expect_err("refused").message.contains("slow down"),
+            "a clear reason"
+        );
+        // A get is never rate limited.
+        let got = step_with(
+            &mut s,
+            r#"{"v":1,"id":6,"op":"get","what":"needs_you"}"#,
+            &pushes,
+        );
+        assert!(matches!(got, Step::Reply(ref r) if r.is_ok()));
     }
 
     #[test]

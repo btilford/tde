@@ -18,6 +18,13 @@ use crate::signal::Signal;
 /// How many days of events the log keeps. The portal reads the last week.
 pub const KEEP_DAYS: i64 = 14;
 
+/// The file in `events/` that `tde push --no-daemon` queues pushes in, one JSON
+/// object per line, until a daemon takes them.
+pub const PUSH_QUEUE: &str = "pushes.ndjson";
+
+/// The most bytes the push queue holds: 4 MiB.
+pub const PUSH_QUEUE_MAX: u64 = 4 << 20;
+
 /// The log could not be read or written.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -340,6 +347,78 @@ impl EventLog {
         Ok(())
     }
 
+    /// The file `tde push --no-daemon` queues pushes in: [`PUSH_QUEUE`] in the
+    /// `events/` directory. Its extension keeps it out of the day files that
+    /// [`Self::read_recent`] reads and [`Self::prune`] deletes.
+    pub fn push_queue(&self) -> PathBuf {
+        self.dir.join(PUSH_QUEUE)
+    }
+
+    /// Append one queued push (a line of JSON, without its newline) for the daemon
+    /// to take when it runs. Under an exclusive lock, so a daemon taking the queue
+    /// never loses a line written meanwhile. Refused once the queue holds
+    /// [`PUSH_QUEUE_MAX`] bytes: nothing takes it until a daemon runs.
+    pub fn queue_push(&self, line: &str) -> Result<(), StoreError> {
+        let path = self.push_queue();
+        let mut f = self.open_queue(&path)?;
+        f.lock().map_err(io_err(&path))?;
+        let len = f.metadata().map_err(io_err(&path))?.len();
+        if len + line.len() as u64 + 1 > PUSH_QUEUE_MAX {
+            return Err(StoreError::Io {
+                path,
+                source: io::Error::other(format!(
+                    "the queue holds {len} bytes, the limit is {PUSH_QUEUE_MAX}: start the \
+                     daemon (`tde daemon --ensure`) to take it"
+                )),
+            });
+        }
+        let mut line = line.replace('\n', " ");
+        line.push('\n');
+        f.write_all(line.as_bytes()).map_err(io_err(&path))
+    }
+
+    /// Take every queued push, oldest first, and empty the queue. A missing queue
+    /// is an empty one.
+    pub fn take_pushes(&self) -> Result<Vec<String>, StoreError> {
+        let path = self.push_queue();
+        match fs::metadata(&path) {
+            Ok(m) if m.len() == 0 => return Ok(Vec::new()),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(io_err(&path)(e)),
+        }
+        let mut f = self.open_queue(&path)?;
+        f.lock().map_err(io_err(&path))?;
+        let mut text = String::new();
+        io::Read::read_to_string(&mut f, &mut text).map_err(io_err(&path))?;
+        f.set_len(0).map_err(io_err(&path))?;
+        Ok(text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// The queue, opened to read and append, owner-only like the day files.
+    fn open_queue(&self, path: &Path) -> Result<fs::File, StoreError> {
+        let mut dir = fs::DirBuilder::new();
+        dir.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            dir.mode(0o700);
+        }
+        dir.create(&self.dir).map_err(io_err(&self.dir))?;
+        let mut opts = OpenOptions::new();
+        opts.create(true).read(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        opts.open(path).map_err(io_err(path))
+    }
+
     /// Delete day files more than `keep` days before `now`'s day.
     pub fn prune(&self, now: i64, keep: i64) -> Result<(), StoreError> {
         let cutoff = format!("{}.jsonl", utc_date(now - keep * 86_400));
@@ -410,6 +489,40 @@ mod tests {
             signal,
             source: Source::Hook,
         }
+    }
+
+    #[test]
+    fn queued_pushes_are_taken_once_and_kept_out_of_the_day_files() {
+        let dir = scratch("queue");
+        let log = EventLog::new(&dir);
+        assert!(log.take_pushes().expect("queue").is_empty(), "no queue yet");
+        log.queue_push(r#"{"a":1}"#).expect("queue");
+        log.queue_push("{\"b\":\n2}").expect("queue");
+        log.append(&ev(1_795_262_400, Signal::Done)).expect("queue");
+        assert_eq!(
+            log.read_recent(7).expect("queue").len(),
+            1,
+            "not read as events"
+        );
+        log.prune(1_795_262_400 + 100 * 86_400, 1).expect("queue");
+        assert!(log.push_queue().exists(), "never pruned");
+        assert_eq!(
+            log.take_pushes().expect("queue"),
+            [r#"{"a":1}"#, "{\"b\": 2}"]
+        );
+        assert!(log.take_pushes().expect("queue").is_empty(), "taken once");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(log.push_queue())
+                .expect("queue")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let big = "x".repeat(usize::try_from(PUSH_QUEUE_MAX).expect("queue"));
+        assert!(log.queue_push(&big).is_err(), "over the cap");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
