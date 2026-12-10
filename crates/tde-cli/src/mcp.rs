@@ -335,7 +335,9 @@ mod unix {
         }
 
         fn unwritten() -> DaemonError {
-            io(tde_daemon::WRITE_WHAT)
+            DaemonError::Unsent {
+                source: io::Error::from(io::ErrorKind::BrokenPipe),
+            }
         }
 
         #[test]

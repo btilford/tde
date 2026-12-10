@@ -103,6 +103,13 @@ fn a_cwd_that_is_missing_or_not_a_directory_is_the_error_and_names_the_cwd() {
             "names the cwd, not the program: {text}"
         );
     }
+    // Any other failure shows the io error, not "no such directory": a path through
+    // a file is not NotFound.
+    let under_file = file.join("sub");
+    let e = run_source_in(&s, cfg, &id("DEMO-7"), Some(&under_file)).expect_err("refused");
+    let text = e.to_string();
+    assert!(text.contains(&under_file.display().to_string()), "{text}");
+    assert!(!text.contains("no such directory"), "{text}");
     // An existing directory runs the source.
     run_source_in(&s, cfg, &id("DEMO-7"), Some(&dir)).expect("ran");
 }

@@ -74,7 +74,7 @@ pub enum FetchError {
         /// The directory.
         cwd: PathBuf,
         /// What is wrong with it.
-        why: &'static str,
+        why: String,
     },
     /// The command could not be started.
     #[error("{program}: {source}")]
@@ -192,20 +192,17 @@ pub fn run_source_in(
     if let Some(dir) = cwd {
         // Checked first: a spawn that fails in a missing directory says only that
         // the program was not found, which names the wrong thing.
-        match std::fs::metadata(dir) {
-            Ok(m) if m.is_dir() => {}
-            Ok(_) => {
-                return Err(FetchError::Cwd {
-                    cwd: dir.to_owned(),
-                    why: "not a directory",
-                });
-            }
-            Err(_) => {
-                return Err(FetchError::Cwd {
-                    cwd: dir.to_owned(),
-                    why: "no such directory",
-                });
-            }
+        let why = match std::fs::metadata(dir) {
+            Ok(m) if m.is_dir() => None,
+            Ok(_) => Some("not a directory".to_owned()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Some("no such directory".to_owned()),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(why) = why {
+            return Err(FetchError::Cwd {
+                cwd: dir.to_owned(),
+                why,
+            });
         }
     }
     let prog = program(source, config_path);
