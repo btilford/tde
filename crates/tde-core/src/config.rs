@@ -23,6 +23,7 @@ use crate::icons::Icons;
 use crate::keys::{KeysConfig, Mouse};
 use crate::layout::Layout;
 use crate::lens::{GroupDef, Lens, Lenses};
+use crate::mcp::McpConfig;
 use crate::mux::DefaultMux;
 use crate::nav_share::NavConfig;
 use crate::portal_view::PortalView;
@@ -92,6 +93,9 @@ pub struct Config {
     pub preview: PreviewConfig,
     /// The nav: `nav.share`, whether the navs in every session act as one.
     pub nav: NavConfig,
+    /// `tde mcp`: `mcp.allow_push` and `mcp.push_kinds`, the push tools an agent's MCP
+    /// client may use. Off by default.
+    pub mcp: McpConfig,
 }
 
 /// Display settings that more than one surface reads.

@@ -5,8 +5,9 @@ stdio. A coding agent that speaks MCP adds it to its config and can then ask tde
 runs in your terminals, which agents wait on you, a ticket by id, and what is known of
 a pane.
 
-It is **read-only**: none of its tools pushes, starts or changes anything, and each is
-annotated `readOnlyHint: true`. An agent cannot report its own status through it yet.
+Its four read tools are **read-only**: none pushes, starts or changes anything, and each
+is annotated `readOnlyHint: true`. Four push tools exist for an agent that has MCP but
+no hooks; they are **off** unless you turn them on ([Pushing](#pushing)).
 
 ## Adding it to an agent
 
@@ -54,7 +55,8 @@ model sees it.
 
 Each call asks the [daemon](daemon.md) when one runs, and reads directly when none
 answers, as the surfaces do: within 2 seconds, then directly, trying the daemon again
-no sooner than 5 seconds later. `tde mcp` never starts a daemon. Start one yourself
+no sooner than 5 seconds later. A read never starts a daemon (a push does, see
+[Pushing](#pushing)). Start one yourself
 with `tde daemon --ensure` (or a login service) to share one ticket cache and the
 records scripts push.
 
@@ -90,9 +92,74 @@ to 10 seconds, then answers with what it has, still `pending`.
 
 The protocol is in `crates/tde-mcp`; the reads behind it in `crates/tde-cli/src/mcp.rs`.
 
+## Pushing
+
+An agent whose harness speaks MCP but has no hooks can still report through tde: four
+push tools. They are off by default, and an agent can never turn them on. Enable them in
+your config (tde never writes it):
+
+```yaml
+mcp:
+  allow_push: true
+  push_kinds: [status, note]   # any of status, link, check, note
+```
+
+Both keys are needed: `allow_push: false` (the default) offers none whatever
+`push_kinds` says, and `allow_push: true` with an empty `push_kinds` (the default)
+offers none either. A config that cannot be read turns them off. The config is read
+when `tde mcp` starts, so restart the agent's MCP server after changing it.
+
+| Kind in `push_kinds` | Tool | Pushes | Arguments |
+| -------------------- | ---- | ------ | --------- |
+| `status` | `post_status` | the agent's status | `phase` (`working`, `blocked`, `idle`, `done`, `error`, `ended`); `message`, `session` |
+| `link` | `attach_link` | a link | `target` (`{"type":"ticket","id":...}`, `{"type":"branch","name":...}` or `{"type":"pane","id":...}`), `url`; `label` |
+| `check` | `attach_check` | a check | `name`, `state` (`pending`, `running`, `passed`, `failed`, `cancelled`); `branch`, `change`, `url` |
+| `note` | `note` | a short line | `text`; `target` |
+
+Only the allowed kinds are listed by `tools/list`, and none carries `readOnlyHint`. A
+call to one that is not allowed is refused with a tool error (`isError: true`), even
+when a client calls it without listing it. There is no tool that pushes a ticket
+(`work_item`): tickets come from your ticket sources. The `pane` and `agent` of a status
+and the `at` of a status or check are set by tde, not by the agent; an argument that is
+not in the table is refused.
+
+### The label
+
+Every push is made under the source `mcp:<agent>/<pane>`, which the agent cannot choose
+or change:
+
+- `<agent>` is the `clientInfo.name` the agent gave in `initialize`, with every
+  character a [source name](daemon.md#pushing) does not allow turned into `_`; `unknown`
+  when it gave none.
+- `<pane>` is the pane `tde mcp` runs in, found the way the hooks find it: `$TMUX_PANE`
+  (as `tmux:%3`), else `$ZELLIJ_PANE_ID`, else `$REX_BLOCK`, the innermost winning;
+  `none` outside any multiplexer.
+- The label is at most 64 bytes. When it would be longer the pane keeps up to 40 bytes
+  and the agent's name is cut to fit, the same way every time.
+
+Two agents of the same program in different panes push under different labels, so a
+re-push replaces only that agent's own record, and never another source's. Rate limits,
+the time to live cap and the eviction of idle sources are the daemon's, unchanged.
+
+To see what an agent pushed, look at the pane's `context`. To drop it, `forget` the
+label: `{"op":"forget","source":"mcp:claude/tmux:%3"}` on the daemon's socket (see
+[Pushing](daemon.md#pushing); `tde push` has no `forget`). Pushed records live in the
+daemon's memory, so stopping the daemon drops them too.
+
+### Where a push goes
+
+To the [daemon](daemon.md), as `tde push` sends it. A push, unlike a read, starts a
+daemon when none answers: a record in a queue shows nowhere. With `--no-daemon`, or when
+no daemon can be had, the push is queued in the event log as `tde push --no-daemon`
+queues it, and the daemon that runs next takes it. A push the daemon refuses is a tool
+error with its reason and is not queued.
+
+What a push carries is data, never a command: tde does not run it, does not pass it to a
+shell, and opens a URL only when you press a key for it, and only an http or https one
+(any other is refused). The daemon's checks of names, URLs and sizes apply as to any
+push.
+
 ## Not here yet
 
-- Push tools (`post_status`, `attach_link`, `attach_check`, `note`), off unless
-  `mcp.allow_push` is set.
 - Windows: `tde mcp` says it needs a Unix system and exits.
 - Any transport but stdio.

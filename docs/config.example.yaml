@@ -172,6 +172,18 @@ layouts: {}
 #       group_by: [group, session]     # your `groups:` as headers, sessions under them
 lenses: []
 
+# `tde mcp`: `mcp.allow_push` and `mcp.push_kinds`, the push tools an agent's MCP
+# client may use. Off by default.
+mcp:
+  # Whether `tde mcp` offers the push tools at all. `false` (the default): it
+  # offers the read tools only. Even `true` offers nothing until `push_kinds`
+  # names a kind.
+  allow_push: false
+  # The push tools to offer when `allow_push` is `true`: any of `status`
+  # (`post_status`), `link` (`attach_link`), `check` (`attach_check`) and `note`
+  # (`note`). Empty (the default): none.
+  push_kinds: []
+
 # Mouse and touch: `true` (the default) or `false`.
 mouse: true
 

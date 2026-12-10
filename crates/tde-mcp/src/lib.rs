@@ -1,4 +1,5 @@
-//! The tde MCP server: four read tools over stdio (`tde mcp`).
+//! The tde MCP server: four read tools over stdio, and four push tools when the
+//! config allows them (`tde mcp`).
 //!
 //! An [MCP](https://modelcontextprotocol.io) client (a coding agent) starts the
 //! server as a child process and speaks JSON-RPC 2.0 to it, one message per line on
@@ -23,10 +24,15 @@
 //! nothing known, the read failed) is a tool result with `isError: true`, so the
 //! model sees it.
 //!
-//! # Read-only
+//! # Read-only, unless the config says otherwise
 //!
-//! Every tool reads; none pushes, starts or changes anything. Each is annotated
-//! `readOnlyHint: true`.
+//! The four read tools read; none pushes, starts or changes anything. Each is
+//! annotated `readOnlyHint: true`.
+//!
+//! The push tools ([`push`]: `post_status`, `attach_link`, `attach_check`, `note`) are
+//! off. [`Server::with_push`] turns on the kinds the user's config allows; only those
+//! are listed, and a call to any other is refused as a tool error. Every push is
+//! labeled with a source the agent cannot choose ([`push::source_label`]).
 //!
 //! # Limits
 //!
@@ -36,8 +42,13 @@
 use std::io::{self, BufRead, Write};
 
 use serde_json::{Map, Value, json};
+use tde_core::McpPushKind;
 use tde_core::names::TicketId;
 use tde_daemon::validate::is_pane_id;
+
+pub mod push;
+
+pub use push::Pushes;
 
 /// The MCP versions this server speaks, newest first: the initialization-based ones
 /// but `2025-03-26`, whose JSON-RPC batches (a MUST there) this server does not take.
@@ -146,9 +157,15 @@ pub struct Server<R> {
     name: String,
     version: String,
     initialized: bool,
+    /// The push tools on, in the order they are listed.
+    push_kinds: Vec<McpPushKind>,
+    /// The pane this agent runs in, as `<mux>:<id>`.
+    pane: Option<String>,
+    /// The client's name from `initialize`, as the source label shows it.
+    client: Option<String>,
 }
 
-impl<R: Reads> Server<R> {
+impl<R: Reads + Pushes> Server<R> {
     /// A server named `name` at `version` (its `serverInfo`), reading from `reads`.
     pub fn new(reads: R, name: impl Into<String>, version: impl Into<String>) -> Self {
         Self {
@@ -156,7 +173,28 @@ impl<R: Reads> Server<R> {
             name: name.into(),
             version: version.into(),
             initialized: false,
+            push_kinds: Vec::new(),
+            pane: None,
+            client: None,
         }
+    }
+
+    /// Turn on the push tools of `kinds` (listed in their usual order, each once).
+    /// `pane` is where this agent runs, as `<mux>:<id>`, when it runs in one; it goes
+    /// in the source label of every push.
+    #[must_use]
+    pub fn with_push(mut self, kinds: &[McpPushKind], pane: Option<String>) -> Self {
+        self.push_kinds = McpPushKind::ALL
+            .into_iter()
+            .filter(|k| kinds.contains(k))
+            .collect();
+        self.pane = pane;
+        self
+    }
+
+    /// The source of every push this session makes.
+    pub fn source(&self) -> String {
+        push::source_label(self.client.as_deref(), self.pane.as_deref())
     }
 
     /// Serve `input` until it ends, writing each response as one line to `output`.
@@ -245,7 +283,13 @@ impl<R: Reads> Server<R> {
                 INVALID_REQUEST,
                 "not initialized: send initialize first".to_owned(),
             )),
-            "tools/list" => Ok(json!({"tools": tools()})),
+            "tools/list" => {
+                let mut list = tools();
+                if let Some(list) = list.as_array_mut() {
+                    list.extend(push::tools(&self.push_kinds));
+                }
+                Ok(json!({"tools": list}))
+            }
             "tools/call" => self.tool_call(params),
             other => Err((METHOD_NOT_FOUND, format!("method not found: {other}"))),
         }
@@ -269,14 +313,34 @@ impl<R: Reads> Server<R> {
             .find(|v| **v == asked)
             .unwrap_or(&PROTOCOL_VERSIONS[0]);
         self.initialized = true;
+        self.client = params
+            .and_then(|p| p.get("clientInfo"))
+            .and_then(|c| c.get("name"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut instructions = "Read-only tools over tde: what runs in the user's terminals \
+                             (snapshot), which agents wait on the user (needs_you), a \
+                             ticket by id (work_item) and what is known of a pane \
+                             (context)."
+            .to_owned();
+        if !self.push_kinds.is_empty() {
+            let names: Vec<&str> = self
+                .push_kinds
+                .iter()
+                .map(|k| push::tool_name(*k))
+                .collect();
+            instructions = format!(
+                "{instructions} The user also allows these tools, which push to tde under \
+                 the source {}: {}. What they push is shown to the user, who can forget it.",
+                self.source(),
+                names.join(", ")
+            );
+        }
         Ok(json!({
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name": self.name, "version": self.version},
-            "instructions": "Read-only tools over tde: what runs in the user's terminals \
-                             (snapshot), which agents wait on the user (needs_you), a \
-                             ticket by id (work_item) and what is known of a pane \
-                             (context).",
+            "instructions": instructions,
         }))
     }
 
@@ -296,6 +360,9 @@ impl<R: Reads> Server<R> {
                 ));
             }
         };
+        if let Some(kind) = push::kind_of(name) {
+            return Ok(self.push_call(kind, &args));
+        }
         let read = match name {
             "snapshot" => no_args(&args).and_then(|()| self.reads.snapshot()),
             "needs_you" => no_args(&args).and_then(|()| self.reads.needs_you()),
@@ -305,12 +372,40 @@ impl<R: Reads> Server<R> {
         };
         Ok(match read {
             Ok(value) => tool_result(value),
-            Err(why) => json!({
-                "content": [{"type": "text", "text": why}],
-                "isError": true,
-            }),
+            Err(why) => tool_error(&why),
         })
     }
+}
+
+impl<R: Reads + Pushes> Server<R> {
+    /// One call of a push tool: refused unless its kind is on.
+    fn push_call(&self, kind: McpPushKind, args: &Map<String, Value>) -> Value {
+        let tool = push::tool_name(kind);
+        if !self.push_kinds.contains(&kind) {
+            return tool_error(&format!(
+                "{tool} is off: the user has not allowed it (mcp.allow_push and mcp.push_kinds \
+                 in tde's config)"
+            ));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        let who = push::Who {
+            agent: &push::source_agent(self.client.as_deref()),
+            pane: self.pane.as_deref(),
+            now,
+        };
+        let source = self.source();
+        match push::record(kind, args, &who).and_then(|r| self.reads.push(&source, r)) {
+            Ok(()) => tool_result(json!({"pushed": tool, "source": source})),
+            Err(why) => tool_error(&why),
+        }
+    }
+}
+
+/// A tool result that says the call failed, for the model to read.
+fn tool_error(why: &str) -> Value {
+    json!({"content": [{"type": "text", "text": why}], "isError": true})
 }
 
 /// A JSON-RPC error code and message.

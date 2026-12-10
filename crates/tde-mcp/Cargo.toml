@@ -6,12 +6,13 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 rust-version.workspace = true
-description = "The tde MCP server: read tools over stdio, answered by a Reads implementation."
+description = "The tde MCP server: read tools over stdio, and push tools when the config allows them."
 
 [dependencies]
 serde_json.workspace = true
 tde-core.workspace = true
 tde-daemon.workspace = true
+tde-proto.workspace = true
 
 [lints]
 workspace = true

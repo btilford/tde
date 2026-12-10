@@ -647,6 +647,20 @@ dir; `none` gives each nav its own. See
 (the default) in Rex, where a layout has no room for the status bar's 1-row pane;
 `always` in every multiplexer; `never`. See [nav.md](nav.md#the-status-line).
 
+## MCP
+
+`mcp.allow_push` (default `false`) and `mcp.push_kinds` (default empty) say whether
+`tde mcp` offers its push tools, and which. `push_kinds` lists any of `status`
+(`post_status`), `link` (`attach_link`), `check` (`attach_check`) and `note` (`note`);
+nothing is offered unless `allow_push` is `true` **and** the kind is listed. tde never
+writes this section. See [mcp.md](mcp.md#pushing).
+
+```yaml
+mcp:
+  allow_push: true
+  push_kinds: [status, note]
+```
+
 ## Layouts
 
 `layouts:` adds named layouts for `tde layout apply <name>`, or replaces the built-in
