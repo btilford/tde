@@ -268,6 +268,9 @@ mod unix {
         read: ReadFn,
         /// Puts the agents in their panes ([`fold_agents`]; none in tests).
         fold: fn(&mut [MuxSession]),
+        /// How long a multiplexer may go unasked before it is no longer read
+        /// ([`PANES_IDLE`]; shorter in tests).
+        idle: Duration,
         watched: [Watched; 3],
     }
 
@@ -323,6 +326,7 @@ mod unix {
                 env,
                 read,
                 fold,
+                idle: PANES_IDLE,
                 watched,
             }
         }
@@ -341,7 +345,7 @@ mod unix {
                 let following = self.hub.follows(Topic::Panes);
                 for w in &self.watched {
                     let asked = *lock(&w.asked);
-                    let wanted = asked.is_some_and(|t| following || t.elapsed() < PANES_IDLE);
+                    let wanted = asked.is_some_and(|t| following || t.elapsed() < self.idle);
                     if wanted {
                         self.refresh(w);
                     }
@@ -414,10 +418,20 @@ mod unix {
         /// asked for [`PANES_IDLE`], is read first.
         fn view(&self, kind: MuxKind) -> View {
             let w = self.watched(kind);
-            *lock(&w.asked) = Some(Instant::now());
+            // Whether it was asked about lately is judged against the ask before this
+            // one: the watcher stops reading a multiplexer nobody asks about, so what
+            // it stored then ages even while it is still "recent" by the clock.
+            let before = lock(&w.asked).replace(Instant::now());
+            let kept_current = before.is_some_and(|t| t.elapsed() < self.idle);
             {
                 let view = lock(&w.view);
-                if view.stored.is_some_and(|t| t.elapsed() < PANES_IDLE) {
+                // Not asked for a while, a view is served only if a follower kept it
+                // as fresh as a poller keeps one.
+                let fresh = |t: Instant| kept_current || t.elapsed() < 2 * PANES_EVERY;
+                if view
+                    .stored
+                    .is_some_and(|t| t.elapsed() < self.idle && fresh(t))
+                {
                     return view.clone();
                 }
             }
@@ -986,6 +1000,38 @@ mod unix {
                 assert_eq!(reply.sessions.len(), 1);
                 assert!(started.elapsed() < Duration::from_millis(500));
             });
+        }
+
+        /// After no asks for the idle time, the first answer is read first: it does not
+        /// serve the tree stored before the watcher stopped.
+        #[test]
+        fn the_first_ask_after_idle_reads_instead_of_serving_an_old_tree() {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let reads = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&reads);
+            let read: ReadFn = Box::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok(Tree::default())
+            });
+            let mut muxes = Muxes::with(Hub::new(), Env::default(), read, |_| {});
+            muxes.idle = Duration::from_secs(3);
+            muxes.view(MuxKind::Tmux);
+            assert_eq!(reads.load(Ordering::SeqCst), 1, "the first ask reads");
+            muxes.view(MuxKind::Tmux);
+            assert_eq!(reads.load(Ordering::SeqCst), 1, "a recent ask is answered");
+            // The watcher's last read, just before it would stop: the stored view is
+            // newer than the idle time, yet the last ask is older than it.
+            std::thread::sleep(PANES_EVERY + Duration::from_millis(100));
+            muxes.refresh(muxes.watched(MuxKind::Tmux));
+            assert_eq!(reads.load(Ordering::SeqCst), 2, "the watcher read");
+            std::thread::sleep(Duration::from_millis(2100));
+            muxes.view(MuxKind::Tmux);
+            assert_eq!(
+                reads.load(Ordering::SeqCst),
+                3,
+                "after idle, the first answer reads first"
+            );
         }
 
         #[test]
