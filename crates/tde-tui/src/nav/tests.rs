@@ -330,6 +330,8 @@ fn a_blocked_card_shows_its_choices_and_folds_when_its_pane_has_focus() {
             .count();
         assert_eq!(on_it, 1, "one choice per row: {row}\n{narrow}");
     }
+    // At 38, joined to its project, they fit on one row.
+    assert!(text.contains("1 Yes  2 Always (2×)  3 No"), "{text}");
     let wide = screen(&mut nav(), 50, 40);
     assert!(wide.contains("1 Yes  2 Always (2×)  3 No"), "{wide}");
     assert!(text.contains("Which ADR number for"), "{text}");
@@ -3989,16 +3991,24 @@ fn every_line_knows_its_parents_for_the_breadcrumb() {
     let find = |pred: &dyn Fn(&NavLine) -> bool| lines.iter().position(pred).expect("a line");
     let agent =
         find(&|l: &NavLine| l.key == Some(LineKey::Agent(id(REFACTOR), id(REFACTOR_AGENT))));
-    assert_eq!(lines[agent].parents, ["host-b", "api", "api-refactor"]);
-    // The card under it: the same parents.
-    assert_eq!(lines[agent + 1].parents, ["host-b", "api", "api-refactor"]);
+    assert_eq!(lines[agent].parents, ["HOST-B", "api", "api-refactor"]);
+    // The card under it: its agent too, so a breadcrumb over a card says whose.
+    assert_eq!(
+        lines[agent + 1].parents,
+        ["HOST-B", "api", "api-refactor", "claude"]
+    );
+    // A session named like its project: the session once, then the agent.
+    let web_card = find(&|l: &NavLine| {
+        l.key == Some(LineKey::Agent(id(WEB), id(WEB_AGENT))) && l.label.is_none()
+    });
+    assert_eq!(lines[web_card].parents, ["HOST-A", "web", "claude"]);
     // The block's own head: its host and project, not itself.
     let head = find(&|l: &NavLine| l.key == Some(LineKey::Block(id(REFACTOR))));
-    assert_eq!(lines[head].parents, ["host-b", "api"]);
+    assert_eq!(lines[head].parents, ["HOST-B", "api"]);
     // Under a heading: the heading's project.
     let lint = find(&|l: &NavLine| l.body(38).contains("⑂ tools-lint"));
-    assert_eq!(lines[lint].parents, ["host-b", "tools"]);
-    assert_eq!(lines[lint - 2].parents, ["host-b"], "the heading's");
+    assert_eq!(lines[lint].parents, ["HOST-B", "tools"]);
+    assert_eq!(lines[lint - 2].parents, ["HOST-B"], "the heading's");
     // A root's own header has none: nothing to pin over it.
     let root = find(&|l: &NavLine| l.body(38).contains("HOST-B"));
     assert!(lines[root].parents.is_empty());
@@ -4011,18 +4021,19 @@ fn every_line_knows_its_parents_for_the_breadcrumb() {
     assert_eq!(
         crumb(&lines, agent),
         Some(
-            ["host-b", "api", "api-refactor"]
+            ["HOST-B", "api", "api-refactor"]
                 .map(str::to_owned)
                 .as_slice()
         )
     );
-    // Cut from the left: the nearest parent stays whole.
+    // Led by `↑`, so it does not read as the lens line; cut from the left: the
+    // nearest parent stays whole.
     let c = crumb_line(&lines[agent].parents, 16).text(16);
-    assert!(c.starts_with('…') && c.ends_with("api-refactor"), "{c}");
+    assert!(c.starts_with("↑ …") && c.ends_with("api-refactor"), "{c}");
     assert!(c.width() <= 16, "{c}");
     assert_eq!(
         crumb_line(&lines[agent].parents, 40).text(40).trim_end(),
-        "host-b › api › api-refactor"
+        "↑ HOST-B › api › api-refactor"
     );
 }
 
@@ -4095,7 +4106,7 @@ fn a_scrolled_nav_pins_the_breadcrumb_on_its_first_body_row() {
     let rows: Vec<&str> = text.lines().collect();
     // Row 0 is the frame, row 1 the lens line: row 2 is the breadcrumb.
     assert!(rows[2].contains(" › "), "{text}");
-    assert!(rows[2].starts_with("│ host-"), "{text}");
+    assert!(rows[2].starts_with("│ ↑ HOST-"), "{text}");
     assert!(!rows[2].contains('▌'), "not a cursor stop:\n{text}");
     assert!(
         rows.iter()
@@ -4108,14 +4119,45 @@ fn a_scrolled_nav_pins_the_breadcrumb_on_its_first_body_row() {
     // Paging steps by the rows of lines: the body less the mode line, the lens
     // line, the frame, the `↓ more` row and the breadcrumb.
     let body = usize::from(h) - 2 - 1 - 1;
-    assert!(
-        n.rows == body - 1 - 1 || n.rows == body - 1,
-        "{} of {body}",
-        n.rows
-    );
+    assert_eq!(n.rows, body - 2, "{text}");
     // The breadcrumb names the first line's parents, as the model says.
     let mut lines = layout(&n, IconSet::Unicode, 38);
     lines.insert(0, NavLine::default());
     let parents = crumb(&lines, n.scroll()).expect("scrolled off").join(" › ");
     assert!(rows[2].contains(&parents), "{parents}\n{text}");
+}
+
+/// Story tde-nav-density, gate review: wherever the cursor is and however tall
+/// the body, the window never shows past the list's last line, and the cursor's
+/// row shows. Where the second pass lands on a line with nothing to pin, the
+/// scroll is clamped to every row: no blank row under the last line.
+#[test]
+fn the_window_never_leaves_a_blank_row_under_the_last_line() {
+    let mut n = nav();
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    let mut lines = layout(&n, IconSet::Unicode, 38);
+    lines.insert(0, NavLine::default());
+    let len = lines.len();
+    let mut unpinned_at_end = 0;
+    for at in 0..len {
+        for rows in 2..len {
+            let mut m = n.clone();
+            let (c, shown) = m.window(&lines, Some(at), 1, rows);
+            let s = m.scroll();
+            assert_eq!(shown, rows - usize::from(c.is_some()), "{at} {rows}");
+            assert!(s + shown <= len, "{at} {rows}: past the end");
+            assert!(at >= s && at < s + shown, "{at} {rows}: cursor off");
+            // A pinned breadcrumb is the top line's parents. (Re-clamped at the
+            // list's end, the top line may be the last of the group over a root's
+            // header with nothing pinned: the list fills every row instead.)
+            if c.is_some() {
+                assert_eq!(c.as_deref(), crumb(&lines, s), "{at} {rows}");
+            }
+            if at == len - 1 && c.is_none() && s > 0 {
+                unpinned_at_end += 1;
+                assert_eq!(s + shown, len, "{rows}: a blank last row");
+            }
+        }
+    }
+    assert!(unpinned_at_end > 0, "a case with nothing to pin at the end");
 }

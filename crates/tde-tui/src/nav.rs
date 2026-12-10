@@ -3393,12 +3393,20 @@ impl Nav {
         let under = rows - 1;
         self.follow(at, tall, under);
         self.clamp_scroll(lines.len(), under);
-        crumb(lines, self.scroll).map_or((None, rows), |c| (Some(c.to_vec()), under))
+        if let Some(c) = crumb(lines, self.scroll) {
+            return (Some(c.to_vec()), under);
+        }
+        // The top line moved onto one with nothing to pin (a root's header): every
+        // row shows lines again, so the scroll is clamped to them, and the list's
+        // last line stays on the last row.
+        self.clamp_scroll(lines.len(), rows);
+        (None, rows)
     }
 }
 
 /// The parents of the first line a body scrolled to `skip` shows, when they are
-/// scrolled off: its host, project and session (`host-b › api › api-refactor`).
+/// scrolled off: its host, project, session and, in a card, agent
+/// (`HOST-B › api › api-refactor › claude`).
 /// Nothing at the top of the list, and nothing over a line that is a root's own
 /// header or a blank between groups: those have no parents.
 pub fn crumb(lines: &[NavLine], skip: usize) -> Option<&[String]> {
@@ -3411,14 +3419,25 @@ pub fn crumb(lines: &[NavLine], skip: usize) -> Option<&[String]> {
         .filter(|p| !p.is_empty())
 }
 
-/// The breadcrumb's line in `w` columns: dim, its parents joined by `›`, cut from
-/// the left so the nearest parent stays whole. A label: no cursor stop, no click.
+/// The breadcrumb's line in `w` columns: `↑` (it says what is above), then its
+/// parents joined by `›`, dim, cut from the left so the nearest parent stays whole.
+/// The arrow sets it apart from the lens line over it. A label: no cursor stop, no
+/// click.
 pub fn crumb_line(parents: &[String], w: usize) -> NavLine {
     NavLine {
-        left: vec![seg(cut_left(&parents.join(" › "), w), Tone::Muted)],
+        left: vec![
+            seg(CRUMB, Tone::Muted),
+            seg(
+                cut_left(&parents.join(" › "), w.saturating_sub(CRUMB.width())),
+                Tone::Muted,
+            ),
+        ],
         ..NavLine::default()
     }
 }
+
+/// What leads the breadcrumb's line.
+const CRUMB: &str = "↑ ";
 
 /// `s` in `w` columns, cut from the left with `…`.
 fn cut_left(s: &str, w: usize) -> String {
@@ -3894,12 +3913,9 @@ fn group_lines(
             &mut kids,
         );
     }
-    // The header is every line's parent under it, for the breadcrumb: a host by
-    // its name, as the session's host reads.
-    let crumb = match &group.key {
-        SectionKey::Host(h) => h.as_str().to_owned(),
-        _ => group.label.clone(),
-    };
+    // The header is every line's parent under it, for the breadcrumb, as the
+    // header writes it (`HOST-A`).
+    let crumb = group.label.clone();
     if !crumb.is_empty() {
         for l in &mut kids {
             if !(l.left.is_empty() && l.right.is_empty()) {
@@ -4006,6 +4022,13 @@ fn block_lines(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>
         }
         if l.key.as_ref() != Some(&head) {
             l.parents.push(b.name.clone());
+        }
+        // A card's line (not its agent's own row) is under that agent too.
+        if let Some(LineKey::Agent(_, a)) = &l.key
+            && l.label.is_none()
+            && let Some(agent) = b.agents.iter().find(|x| &x.id == a)
+        {
+            l.parents.push(agent.program.clone());
         }
         if let Some(p) = b.nest.project() {
             l.parents.insert(0, p.to_owned());

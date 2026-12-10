@@ -57,7 +57,9 @@ row has the bar (`▌`) in the first column and is drawn bold.
   first, then its worktrees (`⑂ tools-lint`). The heading is a label whose name
   starts where its sibling sessions' names do: no fold glyph, no cursor stop, and it
   counts nothing. A filter that matches a worktree's session keeps its heading over
-  it, and a filter with the project's name shows its sessions.
+  it, and a filter with the project's name shows its sessions. (In the
+  `project › worktree` lens the project is a header and its worktrees are rows of
+  their own, most urgent first; none of this applies there.)
 - **The name comes first.** Where a row is narrow (a layout's nav), what is beside
   the session's name gives way before it: the agent's program, then a cached host's
   name after its sign (`⋯`, `✗`), then the sign.
@@ -223,8 +225,9 @@ nav's `--colors`. So the float closes on `p`, `esc`, focus loss, a go,
 ## Folds
 
 **Scrolled into a block**, the rows the top line is under (its host, project and
-session) are off the screen, so the body's first row says them, dimmed:
-`host-a › web`, cut from the left when it is too long. It is not a row: the cursor
+session, and in an agent's card the agent) are off the screen, so the body's first
+row says them, dimmed, after an arrow: `↑ HOST-A › web › claude`, cut from the left
+when it is too long. It is not a row: the cursor
 skips it and a click on it does nothing. It shows only while those rows are
 scrolled off, and takes the one row.
 
