@@ -82,8 +82,8 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
 3. `subscribe` with `topics` turns the connection into a one-way feed of
    `{"type":"changed","changed":"agents","seq":N}` lines. A line has no payload: read
    again with `get`. `seq` rises by one per change of a topic, so a gap means a missed
-   change. A subscriber more than 64 unread changes behind misses the newer ones and
-   sees the gap. The client sends nothing more on a feed: anything it sends closes
+   change. A subscriber more than 64 unread changes behind is not closed: the
+   newer changes are dropped, and it sees the gap in `seq` and re-reads. The client sends nothing more on a feed: anything it sends closes
    the connection. Use a second connection for `get`. `agents` is announced when the
    event log changes (checked once a second), `panes` when a multiplexer read gives a
    different tree, and `work_items`, `checks` and `agents` when a pushed record of
