@@ -122,9 +122,15 @@ mod tests {
 
     #[test]
     fn a_daemons_change_wakes_a_surface_at_once_and_a_late_daemon_is_found() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/fw");
+        // Short and unique to this process, so concurrent runs do not share a socket
+        // and the path stays well under the ~104-byte limit of a unix socket address.
+        let dir = std::env::temp_dir().join(format!("tde-fw-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let sock = dir.join("tde.sock");
+        assert!(
+            sock.as_os_str().len() < 90,
+            "socket path too long for a unix socket: {sock:?}"
+        );
         let wake = Arc::new(Wake::new());
         let mut l = Listener::new(Arc::clone(&wake));
         follow_at(sock.clone(), Arc::clone(&wake), QUICK).expect("thread");
@@ -146,5 +152,6 @@ mod tests {
         assert!(wakes(&mut l, Duration::from_secs(2)), "a change wakes");
         assert!(at.elapsed() < Duration::from_secs(1), "{:?}", at.elapsed());
         assert!(wake.live());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

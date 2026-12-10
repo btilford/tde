@@ -268,6 +268,9 @@ mod unix {
         read: ReadFn,
         /// Puts the agents in their panes ([`fold_agents`]; none in tests).
         fold: fn(&mut [MuxSession]),
+        /// How long a multiplexer may go unasked before it is no longer read
+        /// ([`PANES_IDLE`]; shorter in tests).
+        idle: Duration,
         watched: [Watched; 3],
     }
 
@@ -323,6 +326,7 @@ mod unix {
                 env,
                 read,
                 fold,
+                idle: PANES_IDLE,
                 watched,
             }
         }
@@ -341,7 +345,7 @@ mod unix {
                 let following = self.hub.follows(Topic::Panes);
                 for w in &self.watched {
                     let asked = *lock(&w.asked);
-                    let wanted = asked.is_some_and(|t| following || t.elapsed() < PANES_IDLE);
+                    let wanted = asked.is_some_and(|t| following || t.elapsed() < self.idle);
                     if wanted {
                         self.refresh(w);
                     }
@@ -414,10 +418,20 @@ mod unix {
         /// asked for [`PANES_IDLE`], is read first.
         fn view(&self, kind: MuxKind) -> View {
             let w = self.watched(kind);
-            *lock(&w.asked) = Some(Instant::now());
+            // Whether it was asked about lately is judged against the ask before this
+            // one: the watcher stops reading a multiplexer nobody asks about, so what
+            // it stored then ages even while it is still "recent" by the clock.
+            let before = lock(&w.asked).replace(Instant::now());
+            let kept_current = before.is_some_and(|t| t.elapsed() < self.idle);
             {
                 let view = lock(&w.view);
-                if view.stored.is_some_and(|t| t.elapsed() < PANES_IDLE) {
+                // Not asked for a while, a view is served only if a follower kept it
+                // as fresh as a poller keeps one.
+                let fresh = |t: Instant| kept_current || t.elapsed() < 2 * PANES_EVERY;
+                if view
+                    .stored
+                    .is_some_and(|t| t.elapsed() < self.idle && fresh(t))
+                {
                     return view.clone();
                 }
             }
@@ -581,16 +595,7 @@ mod unix {
                     let t = crate::nav::timeouts(&config);
                     let now = crate::unix_now();
                     let statuses = crate::nav::statuses().map_err(internal)?;
-                    let mut agents: Vec<AgentStatusRecord> = waiting_on_you(&statuses, now, t)
-                        .into_iter()
-                        .map(record)
-                        .collect();
-                    // Pushed agents waiting on the user: blocked, or failed.
-                    agents.extend(
-                        self.pushed_agents()
-                            .into_iter()
-                            .filter(|a| matches!(a.phase, AgentPhase::Blocked | AgentPhase::Error)),
-                    );
+                    let agents = needs_you_agents(&statuses, self.pushed_agents(), now, t);
                     Ok(Reply::NeedsYou { agents })
                 }
                 Get::WorkItem { ticket } => {
@@ -657,7 +662,8 @@ mod unix {
             Config::load_from(&self.config_path).map_err(internal)
         }
 
-        /// The pushed agent statuses, the newest per agent, session and pane.
+        /// The pushed agent statuses, the newest per agent, session and pane. A time
+        /// later than now was taken as now when it was pushed.
         fn pushed_agents(&self) -> Vec<AgentStatusRecord> {
             self.pushes
                 .live()
@@ -668,6 +674,48 @@ mod unix {
                 })
                 .collect()
         }
+    }
+
+    /// Whether the agent a hook reported (`s`) is the one `a` was pushed for: the
+    /// same agent, in the same session or the same pane.
+    fn same_agent(s: &Status, a: &AgentStatusRecord) -> bool {
+        s.agent == a.agent
+            && (a.session.is_some() && a.session == s.session
+                || a.pane
+                    .as_ref()
+                    .is_some_and(|p| every_pane_id(&s.pane).contains(p)))
+    }
+
+    /// The agents waiting on the user: those the hooks reported, and those pushed as
+    /// blocked or failed. An agent both hooked and pushed counts once, by whichever
+    /// report is newer.
+    fn needs_you_agents(
+        statuses: &tde_store::Statuses,
+        pushed: Vec<AgentStatusRecord>,
+        now: i64,
+        t: tde_store::Timeouts,
+    ) -> Vec<AgentStatusRecord> {
+        let mut hooked: Vec<&Status> = waiting_on_you(statuses, now, t);
+        let mut agents = Vec::new();
+        for a in pushed {
+            let waiting = matches!(a.phase, AgentPhase::Blocked | AgentPhase::Error);
+            let newer_than_hooks = statuses
+                .iter()
+                .map(|(_, s)| s)
+                .filter(|s| same_agent(s, &a))
+                .all(|s| s.last < a.at);
+            if newer_than_hooks {
+                // The push is the latest word: a hooked report of it is superseded.
+                hooked.retain(|s| !same_agent(s, &a));
+                if waiting {
+                    agents.push(a);
+                }
+            }
+            // Otherwise the hook's report stands and the push is the same agent again.
+        }
+        let mut all: Vec<AgentStatusRecord> = hooked.into_iter().map(record).collect();
+        all.extend(agents);
+        all
     }
 
     /// The fetched ticket or the pushed one, whichever is newer. A fetched entry with
@@ -988,6 +1036,38 @@ mod unix {
             });
         }
 
+        /// After no asks for the idle time, the first answer is read first: it does not
+        /// serve the tree stored before the watcher stopped.
+        #[test]
+        fn the_first_ask_after_idle_reads_instead_of_serving_an_old_tree() {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let reads = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&reads);
+            let read: ReadFn = Box::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok(Tree::default())
+            });
+            let mut muxes = Muxes::with(Hub::new(), Env::default(), read, |_| {});
+            muxes.idle = Duration::from_secs(3);
+            muxes.view(MuxKind::Tmux);
+            assert_eq!(reads.load(Ordering::SeqCst), 1, "the first ask reads");
+            muxes.view(MuxKind::Tmux);
+            assert_eq!(reads.load(Ordering::SeqCst), 1, "a recent ask is answered");
+            // The watcher's last read, just before it would stop: the stored view is
+            // newer than the idle time, yet the last ask is older than it.
+            std::thread::sleep(PANES_EVERY + Duration::from_millis(100));
+            muxes.refresh(muxes.watched(MuxKind::Tmux));
+            assert_eq!(reads.load(Ordering::SeqCst), 2, "the watcher read");
+            std::thread::sleep(Duration::from_millis(2100));
+            muxes.view(MuxKind::Tmux);
+            assert_eq!(
+                reads.load(Ordering::SeqCst),
+                3,
+                "after idle, the first answer reads first"
+            );
+        }
+
         #[test]
         fn a_pushed_ticket_and_a_fetched_one_merge_newest_wins() {
             use tde_core::ticket::Ticket;
@@ -1069,6 +1149,104 @@ mod unix {
                 pane_context("tmux:%3", Some(agent(20, AgentPhase::Working)), &all).expect("known");
             assert_eq!(ctx.agent.map(|a| a.phase), Some(AgentPhase::Working));
             assert!(pane_context("tmux:%9", None, &all).is_none());
+        }
+
+        fn pushed_agent(at: i64, phase: AgentPhase) -> AgentStatusRecord {
+            AgentStatusRecord {
+                agent: "claude".into(),
+                phase,
+                message: None,
+                session: Some("s1".into()),
+                pane: Some("tmux:%1".into()),
+                cwd: None,
+                at,
+            }
+        }
+
+        fn hooked_blocked(now: i64) -> tde_store::Statuses {
+            use tde_store::{BlockKind, Event, Signal, Source, Statuses};
+            Statuses::fold(&[Event {
+                at: now - 30,
+                agent: "claude".into(),
+                event: "test".into(),
+                session: Some("s1".into()),
+                pane: Panes {
+                    tmux: Some("%1".into()),
+                    ..Panes::default()
+                },
+                cwd: None,
+                signal: Signal::Blocked {
+                    kind: BlockKind::Approval,
+                    message: None,
+                },
+                source: Source::Hook,
+            }])
+        }
+
+        #[test]
+        fn an_agent_both_hooked_and_pushed_needs_you_once() {
+            let now = 1_700_000_000;
+            let t = tde_store::Timeouts::default();
+            let statuses = hooked_blocked(now);
+            assert_eq!(waiting_on_you(&statuses, now, t).len(), 1);
+            // The same agent pushed as blocked too, older or newer than the hook.
+            for at in [now - 100, now - 10] {
+                let pushed = vec![pushed_agent(at, AgentPhase::Blocked)];
+                let got = needs_you_agents(&statuses, pushed, now, t);
+                assert_eq!(got.len(), 1, "pushed at {at}: {got:?}");
+            }
+            // Pushed newer and no longer waiting: it has moved on, and so has the count.
+            let moved = vec![pushed_agent(now - 10, AgentPhase::Working)];
+            assert!(needs_you_agents(&statuses, moved, now, t).is_empty());
+            // A different agent pushed is another one.
+            let mut other = pushed_agent(now - 10, AgentPhase::Blocked);
+            other.session = Some("s2".into());
+            other.pane = Some("tmux:%2".into());
+            let got = needs_you_agents(&statuses, vec![other], now, t);
+            assert_eq!(got.len(), 2);
+        }
+
+        /// A push dated far ahead is stored as now, so a hook's report made after
+        /// the push wins, however much later it is read.
+        #[test]
+        fn a_pushed_time_in_the_future_never_outranks_a_later_hook_report() {
+            let now = crate::unix_now();
+            let pushes = Pushes::new(Hub::new());
+            let far = pushed_agent(now + 86_400, AgentPhase::Working);
+            pushes
+                .push("ci", None, Record::AgentStatus(far))
+                .expect("push");
+            let live = pushes.live();
+            let kept = live.iter().find_map(|p| match &p.record {
+                Record::AgentStatus(a) => Some(a.at),
+                _ => None,
+            });
+            assert!(kept.is_some_and(|at| at <= crate::unix_now()), "{kept:?}");
+
+            // The hook reports after the push, and the daemon reads later still.
+            let hooked_at = crate::unix_now() + 1;
+            let ctx = pane_context(
+                "tmux:%1",
+                Some(pushed_agent(hooked_at, AgentPhase::Idle)),
+                &live,
+            )
+            .expect("known");
+            assert_eq!(ctx.agent.map(|a| a.phase), Some(AgentPhase::Idle));
+
+            // `needs_you`: the hooked agent is blocked after the push, the push is not
+            // newer, so the hook's report stands and the agent counts once.
+            let statuses = hooked_blocked(hooked_at + 30);
+            let t = tde_store::Timeouts::default();
+            let pushed: Vec<_> = live
+                .into_iter()
+                .filter_map(|p| match p.record {
+                    Record::AgentStatus(a) => Some(a),
+                    _ => None,
+                })
+                .collect();
+            let got = needs_you_agents(&statuses, pushed, hooked_at + 60, t);
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert_eq!(got[0].phase, AgentPhase::Blocked);
         }
 
         #[test]

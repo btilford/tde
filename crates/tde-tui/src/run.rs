@@ -553,6 +553,44 @@ const CLOCK_TICK: Duration = Duration::from_secs(15);
 /// unchanged.
 const RELOAD: Duration = Duration::from_secs(5);
 
+/// The least time between two reloads the daemon's changes wake the sidebar for. A
+/// busy daemon announces many changes a second; each reload reads a snapshot on the
+/// render thread, which is the thread that reads keys.
+const WOKEN_RELOAD: Duration = Duration::from_millis(500);
+
+/// Spaces out the reloads the daemon's changes ask for: a change that comes too soon
+/// after the last reload is kept, and is acted on once the gap is over (at the next
+/// tick), so the sidebar is never more than [`WOKEN_RELOAD`] plus a tick behind.
+#[derive(Debug)]
+struct WokenReloads {
+    gap: Duration,
+    last: Option<Instant>,
+    /// A change came in the gap and is still to be read.
+    waiting: bool,
+}
+
+impl WokenReloads {
+    const fn new(gap: Duration) -> Self {
+        Self {
+            gap,
+            last: None,
+            waiting: false,
+        }
+    }
+
+    /// Whether to reload now, given whether a change `woke` the loop at `now`.
+    fn due(&mut self, woke: bool, now: Instant) -> bool {
+        self.waiting |= woke;
+        if self.waiting && self.last.is_none_or(|t| now.duration_since(t) >= self.gap) {
+            self.waiting = false;
+            self.last = Some(now);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// Show `id` (a pane or session) in `sidebar`, with what `feed` has now. The graph
 /// is re-read when `refresh` is set or it does not have `id`.
 pub fn show(sidebar: &mut Sidebar, feed: &mut dyn Feed, id: Option<&ItemId>, refresh: bool) {
@@ -590,6 +628,7 @@ pub fn run_context(
     let mut listener = Listener::process();
     show(&mut sidebar, feed, shown.as_ref(), false);
     let mut reloaded = Instant::now();
+    let mut woken = WokenReloads::new(WOKEN_RELOAD);
     let result = (|| -> io::Result<()> {
         loop {
             terminal.draw(|f| {
@@ -629,7 +668,8 @@ pub fn run_context(
             let now_focus = if follow { feed.focus() } else { None };
             // The daemon said something changed: the panes and agents are read again
             // now, not at the next reload.
-            let woke = listener.woke();
+            // Spaced out: a change in the gap is read at the end of it.
+            let woke = woken.due(listener.woke(), Instant::now());
             if now_focus.is_some() && now_focus != shown {
                 shown = now_focus;
                 show(&mut sidebar, feed, shown.as_ref(), woke);
@@ -2165,6 +2205,26 @@ pub fn run_cmd(
 mod tests {
     use super::*;
     use crate::fake_mux::{NoMux, RecordingMux};
+
+    #[test]
+    fn woken_reloads_are_spaced_and_none_is_lost() {
+        let gap = Duration::from_millis(500);
+        let mut w = WokenReloads::new(gap);
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        assert!(!w.due(false, at(0)), "nothing asked");
+        assert!(w.due(true, at(1)), "the first change reloads at once");
+        // A burst of changes inside the gap: no reload yet.
+        for ms in [10, 50, 200, 499] {
+            assert!(!w.due(true, at(ms)), "{ms} ms: too soon");
+        }
+        // The gap over, with no new wake: the kept change is read, once.
+        assert!(w.due(false, at(501)), "the change kept in the gap");
+        assert!(!w.due(false, at(502)), "and only once");
+        assert!(!w.due(false, at(5_000)), "nothing pending, nothing read");
+        // A change long after the last reload is read at once.
+        assert!(w.due(true, at(6_000)));
+    }
 
     /// Take in a choice's fresh read, as the loop does on each pass.
     fn settled(d: &mut NavDriver, mux: &mut RecordingMux) {

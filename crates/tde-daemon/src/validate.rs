@@ -16,6 +16,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use tde_core::mux::MuxKind;
 use tde_core::names::{TicketId, branch_name};
 use tde_core::ticket::{FieldType, FieldValue, Ticket};
 use tde_proto::ipc::{
@@ -89,7 +90,7 @@ pub fn check_source(source: &str) -> Result<(), Failure> {
 /// tde knows and an id with no control characters.
 pub fn is_pane_id(pane: &str) -> bool {
     pane.split_once(':').is_some_and(|(mux, id)| {
-        matches!(mux, "rex" | "tmux" | "zellij") && !id.is_empty() && !id.chars().any(is_unsafe)
+        MuxKind::ALL.iter().any(|k| k.name() == mux) && !id.is_empty() && !id.chars().any(is_unsafe)
     })
 }
 
@@ -504,6 +505,15 @@ mod tests {
             refused_by(check_push("s", None, Record::AgentStatus(cwd)));
             assert!(!is_pane_id(&format!("rex:{c}1")));
         }
+    }
+
+    #[test]
+    fn every_known_mux_names_a_pane_and_no_other_does() {
+        for k in MuxKind::ALL {
+            assert!(is_pane_id(&format!("{k}:1")), "{k}");
+        }
+        assert!(!is_pane_id("screen:1"));
+        assert!(!is_pane_id("rex:"));
     }
 
     #[test]
