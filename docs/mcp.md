@@ -76,7 +76,9 @@ to 10 seconds, then answers with what it has, still `pending`.
 - JSON-RPC 2.0, one message per line on stdin and stdout, at most 256 KiB a line. stdout
   carries protocol only; anything else goes to stderr.
 - `initialize` negotiates the version: the client's when it is one of `2025-11-25`,
-  `2025-06-18`, `2025-03-26` or `2024-11-05`, else `2025-11-25`. Then
+  `2025-06-18` or `2024-11-05`, else `2025-11-25`. `2025-03-26` is not spoken: it
+  requires JSON-RPC batches, which this server refuses, so a client asking for it is
+  offered `2025-11-25`. Then
   `notifications/initialized`, `ping`, `tools/list` and `tools/call`. Tools answer only
   after `initialize`.
 - The newer per-request versions (`server/discover`) are not spoken: `server/discover`

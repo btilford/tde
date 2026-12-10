@@ -162,6 +162,10 @@ fn the_version_is_the_clients_when_spoken_else_the_newest() {
         );
         assert_eq!(r["result"]["protocolVersion"], *v);
     }
+    assert_eq!(
+        PROTOCOL_VERSIONS,
+        ["2025-11-25", "2025-06-18", "2024-11-05"]
+    );
     let mut s = server();
     let r = one(
         &mut s,
@@ -178,6 +182,32 @@ fn the_version_is_the_clients_when_spoken_else_the_newest() {
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
     );
     assert_eq!(r["error"]["code"], INVALID_PARAMS, "{r}");
+}
+
+/// `2025-03-26` requires taking JSON-RPC batches, which this server refuses: it is
+/// never claimed. A client asking for it is offered the newest version, and a batch
+/// is still one invalid-request error.
+#[test]
+fn version_2025_03_26_is_not_claimed_and_batches_stay_refused() {
+    let mut s = server();
+    assert_eq!(
+        one(
+            &mut s,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#
+        )["result"]["protocolVersion"],
+        "2025-11-25"
+    );
+    assert_eq!(
+        one(
+            &mut s,
+            r#"[{"jsonrpc":"2.0","id":2,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"}]"#
+        ),
+        json!({
+            "jsonrpc": "2.0",
+            "id": null,
+            "error": {"code": -32600, "message": "not a JSON-RPC request object (batches are not taken)"},
+        })
+    );
 }
 
 #[test]

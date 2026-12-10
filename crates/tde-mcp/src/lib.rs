@@ -12,7 +12,9 @@
 //! `initialize` negotiates the version (the client's when this server speaks it, else
 //! the newest), `notifications/initialized` is taken, `ping` answers `{}`, and
 //! `tools/list` and `tools/call` work once `initialize` is done. No batches (a JSON
-//! array is an invalid request). `server/discover`, the probe of the per-request
+//! array is an invalid request), so `2025-03-26` is not spoken: it is the one version
+//! that requires taking batches, and a client asking for it is offered the newest.
+//! `server/discover`, the probe of the per-request
 //! versions, is an unknown method: a client that speaks both falls back to
 //! `initialize` on it, as the spec tells it to.
 //!
@@ -37,8 +39,9 @@ use serde_json::{Map, Value, json};
 use tde_core::names::TicketId;
 use tde_daemon::validate::is_pane_id;
 
-/// The MCP versions this server speaks, newest first: the initialization-based ones.
-pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+/// The MCP versions this server speaks, newest first: the initialization-based ones
+/// but `2025-03-26`, whose JSON-RPC batches (a MUST there) this server does not take.
+pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2024-11-05"];
 
 /// The longest line taken, in bytes: the IPC socket's cap.
 pub const MAX_LINE_BYTES: usize = 256 * 1024;
