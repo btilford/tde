@@ -707,6 +707,45 @@ fn the_label_is_a_valid_source_whatever_the_client_calls_itself() {
 }
 
 #[test]
+fn a_cut_part_keeps_a_hash_of_the_whole_so_labels_do_not_collide() {
+    use tde_daemon::validate::check_source;
+    let label = push::source_label;
+    let prefix = format!("tmux:%{}", "9".repeat(60));
+    let (a, b) = (format!("{prefix}1"), format!("{prefix}2"));
+    assert_eq!(a[..40], b[..40], "the same 40 bytes");
+    let (la, lb) = (
+        label(Some("claude"), Some(&a)),
+        label(Some("claude"), Some(&b)),
+    );
+    assert_ne!(la, lb);
+    // The same agents with the same long names are the same label, run to run.
+    assert_eq!(la, label(Some("claude"), Some(&a)));
+    // The hash is fixed: it must not change from one release to the next.
+    assert_eq!(la, "mcp:claude/tmux:%999999999999999999999999999-874ad9");
+    // The same for a long agent name.
+    let (x, y) = ("x".repeat(80) + "1", "x".repeat(80) + "2");
+    let (lx, ly) = (
+        label(Some(&x), Some("tmux:%3")),
+        label(Some(&y), Some("tmux:%3")),
+    );
+    assert_ne!(lx, ly);
+    for l in [&la, &lb, &lx, &ly] {
+        assert!(l.len() <= 64, "{l}");
+        check_source(l).unwrap_or_else(|f| panic!("{l}: {f}"));
+    }
+    // Both parts cut: still in 64 bytes, still told apart.
+    let (l1, l2) = (label(Some(&x), Some(&a)), label(Some(&y), Some(&b)));
+    assert_ne!(l1, l2);
+    assert!(l1.len() <= 64 && check_source(&l1).is_ok(), "{l1}");
+    // A part that fits, even exactly, is not changed: no hash.
+    let exact = "p".repeat(40);
+    assert_eq!(
+        label(Some("claude"), Some(&exact)),
+        format!("mcp:claude/{exact}")
+    );
+}
+
+#[test]
 fn the_label_follows_the_client_that_initialized() {
     let mut s = Server::new(Canned::default(), "tde", "0.0.1").with_push(&McpPushKind::ALL, None);
     assert_eq!(s.source(), "mcp:unknown/none");

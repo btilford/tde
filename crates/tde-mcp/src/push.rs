@@ -47,7 +47,9 @@ const NO_PANE: &str = "none";
 ///
 /// Each part is cut to the characters a source name allows (any other becomes `_`).
 /// The whole is at most [`MAX_SOURCE_BYTES`]: the pane keeps up to 40 bytes, the agent
-/// what remains. The same inputs always give the same label.
+/// what remains. A part that has to be cut ends with a short hash of its whole value,
+/// so two long panes (or agents) that share a prefix do not share a label; a part that
+/// fits is never changed. The same inputs always give the same label.
 pub fn source_label(agent: Option<&str>, pane: Option<&str>) -> String {
     let pane = clean(pane, NO_PANE, MAX_PANE_BYTES);
     // "mcp:" and "/" take 5 bytes.
@@ -56,22 +58,43 @@ pub fn source_label(agent: Option<&str>, pane: Option<&str>) -> String {
     format!("mcp:{agent}/{pane}")
 }
 
-/// `raw` with every byte a source name does not allow replaced by `_`, cut to `max`
-/// bytes; `fallback` when it is absent or empty.
+/// Bytes a cut part gives to its hash suffix: `-` and [`HASH_HEX`] hex digits.
+const HASH_BYTES: usize = 7;
+
+/// Hex digits of the hash a cut part ends with.
+const HASH_HEX: usize = 6;
+
+/// A short hash of `raw` that is the same on every run and machine: FNV-1a, 64 bits,
+/// kept to [`HASH_HEX`] hex digits. It tells cut parts apart; it is not a secret.
+fn short_hash(raw: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in raw.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{:0width$x}", h & 0x00ff_ffff, width = HASH_HEX)
+}
+
+/// `raw` with every byte a source name does not allow replaced by `_`, kept to `max`
+/// bytes; `fallback` when it is absent or empty. A part that does not fit is cut and
+/// ends with `-` and a short hash of the whole of `raw`, so two values that share a
+/// prefix keep different labels. A part that fits is unchanged.
 fn clean(raw: Option<&str>, fallback: &str, max: usize) -> String {
-    let s: String = raw
-        .unwrap_or("")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '@' | '%') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(max)
-        .collect();
-    if s.is_empty() { fallback.to_owned() } else { s }
+    let raw = raw.unwrap_or("");
+    let map = |c: char| {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '@' | '%') {
+            c
+        } else {
+            '_'
+        }
+    };
+    if raw.chars().count() <= max {
+        let s: String = raw.chars().map(map).collect();
+        return if s.is_empty() { fallback.to_owned() } else { s };
+    }
+    let keep = max.saturating_sub(HASH_BYTES);
+    let head: String = raw.chars().map(map).take(keep).collect();
+    format!("{head}-{}", short_hash(raw))
 }
 
 /// The push tools of `kinds`, as `tools/list` gives them. None is annotated
