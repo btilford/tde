@@ -12,6 +12,7 @@ mod conversation;
 mod daemon;
 mod dash;
 mod date;
+mod feed;
 mod hook;
 mod install_check;
 mod layout;

@@ -25,6 +25,7 @@ use crate::graphics::term::Uploads;
 use crate::keys::Key;
 use crate::portal::{Outcome, Portal, Request};
 use crate::view::{Look, render};
+use crate::wake::{Listener, Wake};
 
 /// Decode a crossterm key into the portal's own [`Key`].
 pub fn decode(k: KeyEvent) -> Key {
@@ -586,6 +587,7 @@ pub fn run_context(
     let logo_look = active.look.take();
     let look = logo_look.as_ref().unwrap_or(look);
     let mut shown = first;
+    let mut listener = Listener::process();
     show(&mut sidebar, feed, shown.as_ref(), false);
     let mut reloaded = Instant::now();
     let result = (|| -> io::Result<()> {
@@ -596,7 +598,7 @@ pub fn run_context(
                     f.set_cursor_position(Position::new(x, y));
                 }
             })?;
-            if event::poll(TICK)? {
+            if listener.poll(TICK)? {
                 let ev = event::read()?;
                 active
                     .uploads
@@ -625,14 +627,20 @@ pub fn run_context(
                 feed.source().refresh();
             }
             let now_focus = if follow { feed.focus() } else { None };
+            // The daemon said something changed: the panes and agents are read again
+            // now, not at the next reload.
+            let woke = listener.woke();
             if now_focus.is_some() && now_focus != shown {
                 shown = now_focus;
-                show(&mut sidebar, feed, shown.as_ref(), false);
+                show(&mut sidebar, feed, shown.as_ref(), woke);
                 reloaded = Instant::now();
             } else if feed.source().changed() {
                 // A ticket fetched in the background, or a refresh: look again.
-                show(&mut sidebar, feed, shown.as_ref(), false);
-            } else if reloaded.elapsed() >= RELOAD {
+                show(&mut sidebar, feed, shown.as_ref(), woke);
+                if woke {
+                    reloaded = Instant::now();
+                }
+            } else if woke || reloaded.elapsed() >= listener.every(RELOAD) {
                 // Panes change what they run and new ones appear: re-read them too.
                 // A fresh snapshot also clears a problem that has gone away.
                 show(&mut sidebar, feed, shown.as_ref(), true);
@@ -780,6 +788,7 @@ pub fn follow_line<T>(
     let mut data = fetch();
     let mut fetched = Instant::now();
     let mut dirty = true;
+    let mut listener = Listener::process();
     loop {
         if dirty {
             let line = draw(&data, cols());
@@ -787,14 +796,16 @@ pub fn follow_line<T>(
             out.flush()?;
             dirty = false;
         }
-        let wait = every.saturating_sub(fetched.elapsed());
-        if wait.is_zero() {
+        // The daemon said something changed: read now, not at the next interval.
+        let woke = listener.woke();
+        let wait = listener.every(every).saturating_sub(fetched.elapsed());
+        if woke || wait.is_zero() {
             data = fetch();
             fetched = Instant::now();
             dirty = true;
             continue;
         }
-        if !event::poll(wait.min(TICK))? {
+        if !listener.poll(wait.min(TICK))? {
             continue;
         }
         match event::read()? {
@@ -968,6 +979,8 @@ pub struct NavDriver {
     share: Option<SharedNav>,
     /// The status line's reads (`nav.status_line`), and when the last one started.
     bar: Option<(BarFetch, Option<Instant>)>,
+    /// What the daemon's feed wakes the loop with ([`crate::wake`]).
+    listener: Listener,
 }
 
 /// The status line's worker ([`NavDriver::with_status_line`]).
@@ -1047,7 +1060,15 @@ impl NavDriver {
             attach: None,
             share: None,
             bar: None,
+            listener: Listener::process(),
         }
+    }
+
+    /// Listen to `wake` instead of this process's, for tests.
+    #[must_use]
+    pub fn with_wake(mut self, wake: std::sync::Arc<Wake>) -> Self {
+        self.listener = Listener::new(wake);
+        self
     }
 
     /// Show the status line above the footer, read from the source every
@@ -1235,7 +1256,21 @@ impl NavDriver {
             }
             self.nav.set_focus(Some(f));
         }
-        if self.snapped.is_none_or(|t| t.elapsed() >= NAV_RELOAD) && self.snap.start() {
+        // The daemon said something changed: read everything again now. A read still
+        // in flight leaves the marks cleared, so the next pump asks again the moment
+        // it is done.
+        if self.listener.woke() {
+            self.snapped = None;
+            self.focused = None;
+            if let Some((_, started)) = self.bar.as_mut() {
+                *started = None;
+            }
+        }
+        if self
+            .snapped
+            .is_none_or(|t| t.elapsed() >= self.listener.every(NAV_RELOAD))
+            && self.snap.start()
+        {
             self.snapped = Some(Instant::now());
         }
         if self.focused.is_none_or(|t| t.elapsed() >= NAV_FOCUS) && self.focus.start() {
@@ -1254,7 +1289,8 @@ impl NavDriver {
             if let Some(Ok(bar)) = fetch.poll() {
                 self.nav.set_bar(bar);
             }
-            if started.is_none_or(|t| t.elapsed() >= NAV_BAR) && fetch.start() {
+            if started.is_none_or(|t| t.elapsed() >= self.listener.every(NAV_BAR)) && fetch.start()
+            {
                 *started = Some(Instant::now());
             }
         }
@@ -1632,7 +1668,7 @@ pub fn run_nav(
                     f.set_cursor_position(Position::new(x, y));
                 }
             })?;
-            if !event::poll(driver.wait())? {
+            if !driver.listener.poll(driver.wait())? {
                 continue;
             }
             let ev = event::read()?;
@@ -1813,6 +1849,8 @@ pub struct DashDriver {
     /// An open with no client to move: the dashboard closes and the terminal
     /// attaches.
     attach: Option<Attach>,
+    /// What the daemon's feed wakes the loop with ([`crate::wake`]).
+    listener: Listener,
 }
 
 impl std::fmt::Debug for DashDriver {
@@ -1843,7 +1881,15 @@ impl DashDriver {
             pending: None,
             recheck: crate::card::RECHECK,
             attach: None,
+            listener: Listener::process(),
         }
+    }
+
+    /// Listen to `wake` instead of this process's, for tests.
+    #[must_use]
+    pub fn with_wake(mut self, wake: std::sync::Arc<Wake>) -> Self {
+        self.listener = Listener::new(wake);
+        self
     }
 
     /// The attach an open answered outside the multiplexer, once [`DashDriver::run`]
@@ -1889,7 +1935,15 @@ impl DashDriver {
                 Err(e) => self.dash.set_status(Some(e)),
             }
         }
-        if self.snapped.is_none_or(|t| t.elapsed() >= DASH_RELOAD) && self.snap.start() {
+        // The daemon said something changed: read again now (see `NavDriver::pump`).
+        if self.listener.woke() {
+            self.snapped = None;
+        }
+        if self
+            .snapped
+            .is_none_or(|t| t.elapsed() >= self.listener.every(DASH_RELOAD))
+            && self.snap.start()
+        {
             self.snapped = Some(Instant::now());
         }
         let choices = self.dash.wants_choices();
@@ -2025,7 +2079,7 @@ pub fn run_dash(
                 let area = f.area();
                 crate::dash_view::render_dash(driver.dash_mut(), look, area, f.buffer_mut());
             })?;
-            if !event::poll(driver.wait())? {
+            if !driver.listener.poll(driver.wait())? {
                 continue;
             }
             let outcome = match event::read()? {
@@ -3712,5 +3766,129 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(5), "never marked unread");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// A source that counts its snapshots, to see when a driver reads.
+    struct Counting(std::sync::atomic::AtomicUsize);
+
+    impl Counting {
+        fn reads(&self) -> usize {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl crate::nav::NavSource for Counting {
+        fn snapshot(&self) -> Result<crate::nav::NavData, String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(crate::nav::NavData::default())
+        }
+        fn now(&self) -> i64 {
+            0
+        }
+    }
+
+    /// Pump `pump` until `source` has read `n` times, or two seconds pass: far less
+    /// than the safety interval a followed surface waits otherwise.
+    fn reads_within_two_seconds(source: &Counting, n: usize, mut pump: impl FnMut()) -> bool {
+        let end = Instant::now() + Duration::from_secs(2);
+        while source.reads() < n && Instant::now() < end {
+            pump();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        source.reads() >= n
+    }
+
+    #[test]
+    fn a_followed_nav_reads_on_a_change_not_on_its_timer() {
+        let source = std::sync::Arc::new(Counting(std::sync::atomic::AtomicUsize::new(0)));
+        let wake = std::sync::Arc::new(Wake::new());
+        wake.set_live(true);
+        let mut d = NavDriver::new(
+            crate::nav::Nav::new(tde_core::Lenses::default(), "host-project", 0),
+            source.clone(),
+            crate::preview::PreviewState::default,
+            false,
+        )
+        .with_wake(wake.clone());
+        assert!(
+            reads_within_two_seconds(&source, 1, || d.pump()),
+            "the first"
+        );
+        // Quiet: the timer is the safety net, ten seconds, so nothing reads again.
+        let quiet = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < quiet {
+            d.pump();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(source.reads(), 1, "no change, no read");
+        wake.notify();
+        assert!(
+            reads_within_two_seconds(&source, 2, || d.pump()),
+            "a change reads at once, long before the safety interval"
+        );
+    }
+
+    #[test]
+    fn a_nav_without_a_feed_reads_on_its_own_timer_as_before() {
+        let source = std::sync::Arc::new(Counting(std::sync::atomic::AtomicUsize::new(0)));
+        let wake = std::sync::Arc::new(Wake::new());
+        let d = NavDriver::new(
+            crate::nav::Nav::new(tde_core::Lenses::default(), "host-project", 0),
+            source,
+            crate::preview::PreviewState::default,
+            false,
+        )
+        .with_wake(wake.clone());
+        assert_eq!(d.listener.every(NAV_RELOAD), NAV_RELOAD);
+        wake.set_live(true);
+        assert_eq!(d.listener.every(NAV_RELOAD), crate::wake::SAFETY);
+        wake.set_live(false);
+        assert_eq!(
+            d.listener.every(NAV_RELOAD),
+            NAV_RELOAD,
+            "the feed dropped: the timer again"
+        );
+    }
+
+    #[test]
+    fn a_change_during_a_read_is_read_again_when_it_ends() {
+        // The wake lands while the first read is in flight: the mark is kept, so the
+        // read that follows is the one that sees the change.
+        let source = std::sync::Arc::new(Counting(std::sync::atomic::AtomicUsize::new(0)));
+        let wake = std::sync::Arc::new(Wake::new());
+        wake.set_live(true);
+        let mut d = NavDriver::new(
+            crate::nav::Nav::new(tde_core::Lenses::default(), "host-project", 0),
+            source.clone(),
+            crate::preview::PreviewState::default,
+            false,
+        )
+        .with_wake(wake.clone());
+        d.pump();
+        wake.notify();
+        assert!(reads_within_two_seconds(&source, 2, || d.pump()));
+    }
+
+    #[test]
+    fn a_followed_dashboard_reads_on_a_change_not_on_its_timer() {
+        let source = std::sync::Arc::new(Counting(std::sync::atomic::AtomicUsize::new(0)));
+        let wake = std::sync::Arc::new(Wake::new());
+        wake.set_live(true);
+        let feed = DashFeed {
+            source: source.clone(),
+            work: Box::new(|_: &tde_core::Graph| {
+                Box::new(tde_core::NoWork) as Box<dyn tde_core::WorkItemSource>
+            }),
+            quota: None,
+        };
+        let dash = crate::dash::Dash::new(tde_core::Lenses::default(), "work-item", 0);
+        let mut d = DashDriver::new(dash, feed, crate::preview::PreviewState::default)
+            .with_wake(wake.clone());
+        assert!(reads_within_two_seconds(&source, 1, || d.pump()));
+        std::thread::sleep(Duration::from_millis(300));
+        d.pump();
+        assert_eq!(source.reads(), 1, "no change, no read");
+        wake.notify();
+        assert!(reads_within_two_seconds(&source, 2, || d.pump()));
     }
 }

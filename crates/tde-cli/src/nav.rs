@@ -746,6 +746,8 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         tde_tui::run_nav(driver, &look, &mut mux, opts, &mut ProcessAttacher).context("nav")?;
         return Ok(ExitCode::SUCCESS);
     }
+    // Wake on the daemon's `changed` lines, instead of the timers alone.
+    crate::feed::start();
     let host = LocalHost::new(SystemRunner, Profile::Personal)
         .host_id()
         .ok();

@@ -84,6 +84,8 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
    `agents` when the event log changes (checked once a second), and `panes` when a
    multiplexer read gives a different tree.
 
+A surface follows this feed itself: see [Surfaces follow the feed](#surfaces-follow-the-feed).
+
 Try it by hand:
 
 ```sh
@@ -138,6 +140,40 @@ To see the cache:
 tde daemon status          # the servers, how long ago they were read, and their size
 tde daemon status --json   # the whole `get panes` reply
 ```
+
+## Surfaces follow the feed
+
+`tde nav`, `tde dash`, the context sidebar (`tde context`) and the status line
+(`tde status --line --follow`) subscribe when they start, and re-read when a change
+arrives instead of waiting for their next tick.
+
+- **One feed thread per surface process.** It subscribes to every topic (`agents`,
+  `panes`, `work_items`, `checks`) on a connection of its own, since a feed is
+  one-way: the surface's reads (`get panes`) keep their own connection. A `changed`
+  line wakes the surface's loop within about 50 ms. The line carries no data, so a
+  woken surface re-reads exactly as it does on a tick: the nav and dashboard read a
+  new snapshot, the sidebar re-reads its panes and agents, the status line reads its
+  segments again. Which topic changed makes no difference; a gap in `seq` needs no
+  special care for the same reason.
+- **A slow timer remains.** While a feed is up, a surface's own re-read interval
+  (5 seconds for the nav's and dashboard's snapshots, 3 for the status line and the
+  nav's status line, 5 for the sidebar's reload) is stretched to 10 seconds, so a change
+  nobody announced (a branch checked out in a pane, a ticket source) still shows.
+  Focus is not stretched: the nav and sidebar ask where focus is at the same short
+  interval as before, through the daemon's cached tree, and a `panes` change makes
+  that read at once.
+- **No daemon, or a dropped one.** A surface with no daemon runs exactly as it did
+  before the feed: its own timers, and its own reads of the multiplexer. The feed
+  thread looks for the socket again after 1 second, doubling to 30 seconds (and a
+  quarter more, so the surfaces of one machine do not all knock at once), so a daemon
+  started later, or restarted, is found within about half a minute. When a feed comes
+  up and when one drops, every surface re-reads at once, since a change in between
+  went unannounced. A connection that the daemon closes (a subscriber that fell
+  behind, a daemon that restarts) is treated like any other drop: the surface falls
+  back to its timers, re-reads, and subscribes again after the back-off.
+- **Fake data** (`--fake`) never follows a daemon.
+- **Not here yet.** The portal (`tde`) and the preview float's follower run on their
+  own timers.
 
 ### Limitations
 

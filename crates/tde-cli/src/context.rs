@@ -426,6 +426,10 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
     if let Some(t) = args.tab.clone() {
         sidebar = sidebar.with_tab(t);
     }
+    if !args.fake {
+        // Wake on the daemon's `changed` lines, instead of the timer alone.
+        crate::feed::start();
+    }
     let live = matches!(follow, Follow::Focus) && !args.fake && pin.is_none();
     let ran = tde_tui::run_context(sidebar, &look, &mut feed, first, live).context("context");
     if let Some(pane) = own_tmux_pane {
