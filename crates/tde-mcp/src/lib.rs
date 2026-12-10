@@ -1,1 +1,423 @@
-//! The tde MCP server. Empty placeholder (decision 17).
+//! The tde MCP server: four read tools over stdio (`tde mcp`).
+//!
+//! An [MCP](https://modelcontextprotocol.io) client (a coding agent) starts the
+//! server as a child process and speaks JSON-RPC 2.0 to it, one message per line on
+//! stdin and stdout. This crate is the protocol and the tools; what the tools read
+//! comes from a [`Reads`] implementation (in `tde-cli`: the daemon when one answers,
+//! direct reads when none does).
+//!
+//! # Protocol
+//!
+//! The initialization-based MCP versions ([`PROTOCOL_VERSIONS`], newest first):
+//! `initialize` negotiates the version (the client's when this server speaks it, else
+//! the newest), `notifications/initialized` is taken, `ping` answers `{}`, and
+//! `tools/list` and `tools/call` work once `initialize` is done. No batches (a JSON
+//! array is an invalid request), so `2025-03-26` is not spoken: it is the one version
+//! that requires taking batches, and a client asking for it is offered the newest.
+//! `server/discover`, the probe of the per-request
+//! versions, is an unknown method: a client that speaks both falls back to
+//! `initialize` on it, as the spec tells it to.
+//!
+//! A protocol fault (unparsable JSON, an unknown method or tool, params of the
+//! wrong shape) is a JSON-RPC error. A fault of the tool (a bad pane or ticket id,
+//! nothing known, the read failed) is a tool result with `isError: true`, so the
+//! model sees it.
+//!
+//! # Read-only
+//!
+//! Every tool reads; none pushes, starts or changes anything. Each is annotated
+//! `readOnlyHint: true`.
+//!
+//! # Limits
+//!
+//! A line longer than [`MAX_LINE_BYTES`] is answered with an invalid-request error
+//! and skipped to its end; the server keeps serving. stdout carries protocol only.
+
+use std::io::{self, BufRead, Write};
+
+use serde_json::{Map, Value, json};
+use tde_core::names::TicketId;
+use tde_daemon::validate::is_pane_id;
+
+/// The MCP versions this server speaks, newest first: the initialization-based ones
+/// but `2025-03-26`, whose JSON-RPC batches (a MUST there) this server does not take.
+pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2024-11-05"];
+
+/// The longest line taken, in bytes: the IPC socket's cap.
+pub const MAX_LINE_BYTES: usize = 256 * 1024;
+
+/// JSON-RPC: the line is not JSON.
+pub const PARSE_ERROR: i64 = -32700;
+/// JSON-RPC: not a request object.
+pub const INVALID_REQUEST: i64 = -32600;
+/// JSON-RPC: no such method.
+pub const METHOD_NOT_FOUND: i64 = -32601;
+/// JSON-RPC: params of the wrong shape, or an unknown tool.
+pub const INVALID_PARAMS: i64 = -32602;
+/// JSON-RPC: the server failed.
+pub const INTERNAL_ERROR: i64 = -32603;
+
+/// Where the tools read from. Each answer is a JSON object, as `get` answers it on
+/// the daemon's socket; an `Err` is the reason the read failed, shown to the model.
+///
+/// The arguments are already checked: `pane` is a pane id, `ticket` a ticket id.
+pub trait Reads {
+    /// Every item tde shows (`get snapshot`).
+    fn snapshot(&self) -> Result<Value, String>;
+    /// The agents waiting on the user (`get needs_you`): `{"agents": [...]}`.
+    fn needs_you(&self) -> Result<Value, String>;
+    /// One ticket by id (`get work_item`): `{"item"?, "stale"?, "pending"?}`.
+    fn work_item(&self, ticket: &str) -> Result<Value, String>;
+    /// What tde knows of one pane (`get context`).
+    fn context(&self, pane: &str) -> Result<Value, String>;
+}
+
+/// The four tools, as `tools/list` gives them.
+pub fn tools() -> Value {
+    let none = json!({"type": "object", "properties": {}, "additionalProperties": false});
+    let read_only = json!({"readOnlyHint": true});
+    json!([
+        {
+            "name": "snapshot",
+            "title": "tde snapshot",
+            "description": "Every item tde shows: projects, worktrees, sessions, agents and \
+                            conversations, with their state.",
+            "inputSchema": none,
+            "annotations": read_only,
+        },
+        {
+            "name": "needs_you",
+            "title": "Agents waiting on the user",
+            "description": "The coding agents that wait on the user: blocked on a question \
+                            or a permission, or failed. Returns {\"agents\": [...]}.",
+            "inputSchema": none,
+            "annotations": read_only,
+        },
+        {
+            "name": "work_item",
+            "title": "Ticket by id",
+            "description": "One ticket by id, from tde's ticket sources (and any pushed \
+                            copy, newest wins). Returns {\"item\"?, \"stale\"?, \
+                            \"pending\"?}: no item when no source has it; stale says why \
+                            an item is old or missing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "The ticket id, for example ABC-123.",
+                        "minLength": 1,
+                        "maxLength": tde_core::names::TICKET_ID_MAX,
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+                    }
+                },
+                "required": ["id"],
+                "additionalProperties": false,
+            },
+            "annotations": read_only,
+        },
+        {
+            "name": "context",
+            "title": "Pane context",
+            "description": "What tde knows of one multiplexer pane: the agent in it, its \
+                            work item, checks, links and notes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pane": {
+                        "type": "string",
+                        "description": "The pane id as <mux>:<id>, for example tmux:%3, \
+                                        zellij:1 or rex:<block>.",
+                        "pattern": "^(rex|tmux|zellij):.+$",
+                    }
+                },
+                "required": ["pane"],
+                "additionalProperties": false,
+            },
+            "annotations": read_only,
+        },
+    ])
+}
+
+/// One MCP session over a pair of streams.
+#[derive(Debug)]
+pub struct Server<R> {
+    reads: R,
+    name: String,
+    version: String,
+    initialized: bool,
+}
+
+impl<R: Reads> Server<R> {
+    /// A server named `name` at `version` (its `serverInfo`), reading from `reads`.
+    pub fn new(reads: R, name: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            reads,
+            name: name.into(),
+            version: version.into(),
+            initialized: false,
+        }
+    }
+
+    /// Serve `input` until it ends, writing each response as one line to `output`.
+    /// Fails only when reading or writing fails.
+    pub fn serve(&mut self, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+        let mut buf = Vec::new();
+        loop {
+            let reply = match read_line(&mut input, &mut buf)? {
+                Line::Eof => return Ok(()),
+                Line::TooLong => Some(error(
+                    &Value::Null,
+                    INVALID_REQUEST,
+                    &format!("a line longer than {MAX_LINE_BYTES} bytes"),
+                )),
+                Line::Text => self.handle(&buf),
+            };
+            if let Some(reply) = reply {
+                let mut line = serde_json::to_vec(&reply).map_err(io::Error::other)?;
+                line.push(b'\n');
+                output.write_all(&line)?;
+                output.flush()?;
+            }
+        }
+    }
+
+    /// The response to one line, `None` for a notification or a response (which get
+    /// none). A blank line is skipped.
+    pub fn handle(&mut self, line: &[u8]) -> Option<Value> {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return None;
+        }
+        let msg: Value = match serde_json::from_slice(line) {
+            Ok(v) => v,
+            Err(e) => return Some(error(&Value::Null, PARSE_ERROR, &format!("not JSON: {e}"))),
+        };
+        let Some(obj) = msg.as_object() else {
+            return Some(error(
+                &Value::Null,
+                INVALID_REQUEST,
+                "not a JSON-RPC request object (batches are not taken)",
+            ));
+        };
+        let id = obj.get("id");
+        if let Some(id) = id
+            && !(id.is_string() || id.is_i64() || id.is_u64())
+        {
+            return Some(error(
+                &Value::Null,
+                INVALID_REQUEST,
+                "id must be a string or an integer",
+            ));
+        }
+        let reply_id = id.cloned().unwrap_or(Value::Null);
+        if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return id.map(|_| error(&reply_id, INVALID_REQUEST, "jsonrpc must be \"2.0\""));
+        }
+        let Some(method) = obj.get("method").and_then(Value::as_str) else {
+            // A response to a request of ours: this server sends none, so none is
+            // awaited.
+            if obj.contains_key("result") || obj.contains_key("error") {
+                return None;
+            }
+            return Some(error(&reply_id, INVALID_REQUEST, "no method"));
+        };
+        let params = obj.get("params");
+        let Some(id) = id else {
+            // A notification: `notifications/initialized`, `notifications/cancelled`
+            // and any other are taken without a reply.
+            return None;
+        };
+        if params.is_some_and(|p| !p.is_object()) {
+            return Some(error(id, INVALID_PARAMS, "params must be an object"));
+        }
+        let params = params.and_then(Value::as_object);
+        Some(match self.call(method, params) {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            Err((code, message)) => error(id, code, &message),
+        })
+    }
+
+    fn call(&mut self, method: &str, params: Option<&Map<String, Value>>) -> Result<Value, Fault> {
+        match method {
+            "initialize" => self.initialize(params),
+            "ping" => Ok(json!({})),
+            "tools/list" | "tools/call" if !self.initialized => Err((
+                INVALID_REQUEST,
+                "not initialized: send initialize first".to_owned(),
+            )),
+            "tools/list" => Ok(json!({"tools": tools()})),
+            "tools/call" => self.tool_call(params),
+            other => Err((METHOD_NOT_FOUND, format!("method not found: {other}"))),
+        }
+    }
+
+    fn initialize(&mut self, params: Option<&Map<String, Value>>) -> Result<Value, Fault> {
+        if self.initialized {
+            return Err((INVALID_REQUEST, "already initialized".to_owned()));
+        }
+        let asked = params
+            .and_then(|p| p.get("protocolVersion"))
+            .and_then(Value::as_str)
+            .ok_or((
+                INVALID_PARAMS,
+                "initialize: protocolVersion must be a string".to_owned(),
+            ))?;
+        // The client's version when this server speaks it, else the newest: the
+        // client then decides whether it can speak that.
+        let version = PROTOCOL_VERSIONS
+            .iter()
+            .find(|v| **v == asked)
+            .unwrap_or(&PROTOCOL_VERSIONS[0]);
+        self.initialized = true;
+        Ok(json!({
+            "protocolVersion": version,
+            "capabilities": {"tools": {"listChanged": false}},
+            "serverInfo": {"name": self.name, "version": self.version},
+            "instructions": "Read-only tools over tde: what runs in the user's terminals \
+                             (snapshot), which agents wait on the user (needs_you), a \
+                             ticket by id (work_item) and what is known of a pane \
+                             (context).",
+        }))
+    }
+
+    fn tool_call(&self, params: Option<&Map<String, Value>>) -> Result<Value, Fault> {
+        let params = params.ok_or((INVALID_PARAMS, "tools/call: no params".to_owned()))?;
+        let name = params.get("name").and_then(Value::as_str).ok_or((
+            INVALID_PARAMS,
+            "tools/call: name must be a string".to_owned(),
+        ))?;
+        let args = match params.get("arguments") {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(m)) => m.clone(),
+            Some(_) => {
+                return Err((
+                    INVALID_PARAMS,
+                    "tools/call: arguments must be an object".to_owned(),
+                ));
+            }
+        };
+        let read = match name {
+            "snapshot" => no_args(&args).and_then(|()| self.reads.snapshot()),
+            "needs_you" => no_args(&args).and_then(|()| self.reads.needs_you()),
+            "work_item" => ticket_arg(&args).and_then(|id| self.reads.work_item(&id)),
+            "context" => pane_arg(&args).and_then(|pane| self.reads.context(&pane)),
+            other => return Err((INVALID_PARAMS, format!("unknown tool: {other}"))),
+        };
+        Ok(match read {
+            Ok(value) => tool_result(value),
+            Err(why) => json!({
+                "content": [{"type": "text", "text": why}],
+                "isError": true,
+            }),
+        })
+    }
+}
+
+/// A JSON-RPC error code and message.
+type Fault = (i64, String);
+
+/// A successful tool result: the value as JSON text, and as structured content when
+/// it is an object.
+fn tool_result(value: Value) -> Value {
+    let text = serde_json::to_string_pretty(&value).unwrap_or_else(|e| e.to_string());
+    let mut r = json!({"content": [{"type": "text", "text": text}]});
+    if value.is_object() {
+        r["structuredContent"] = value;
+    }
+    r
+}
+
+fn error(id: &Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+fn no_args(args: &Map<String, Value>) -> Result<(), String> {
+    match args.keys().next() {
+        None => Ok(()),
+        Some(k) => Err(format!("unknown argument: {k}; this tool takes none")),
+    }
+}
+
+/// The one string argument `key` and nothing else.
+fn only_string<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'a str, String> {
+    if let Some(k) = args.keys().find(|k| *k != key) {
+        return Err(format!("unknown argument: {k}"));
+    }
+    match args.get(key) {
+        Some(Value::String(s)) => Ok(s),
+        Some(_) => Err(format!("{key} must be a string")),
+        None => Err(format!("missing argument: {key}")),
+    }
+}
+
+/// `id`, checked as a ticket id: refused, never rewritten.
+fn ticket_arg(args: &Map<String, Value>) -> Result<String, String> {
+    let raw = only_string(args, "id")?;
+    TicketId::new(raw)
+        .map(|id| id.as_str().to_owned())
+        .map_err(|e| format!("not a ticket id: {e}"))
+}
+
+/// `pane`, checked as the daemon checks it.
+fn pane_arg(args: &Map<String, Value>) -> Result<String, String> {
+    let raw = only_string(args, "pane")?;
+    if is_pane_id(raw) {
+        Ok(raw.to_owned())
+    } else {
+        Err(format!(
+            "not a pane id: {raw:?}; expected rex:, tmux: or zellij:<id>"
+        ))
+    }
+}
+
+enum Line {
+    Text,
+    TooLong,
+    Eof,
+}
+
+/// Read one line into `buf`, without its end. A line over [`MAX_LINE_BYTES`] is
+/// read to its end and dropped. The last line may lack its newline.
+fn read_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<Line> {
+    buf.clear();
+    let mut too_long = false;
+    let mut any = false;
+    loop {
+        let chunk = match r.fill_buf() {
+            Ok(c) => c,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if chunk.is_empty() {
+            return Ok(match (any, too_long) {
+                (false, _) => Line::Eof,
+                (true, true) => Line::TooLong,
+                (true, false) => Line::Text,
+            });
+        }
+        any = true;
+        let (part, done) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(i) => (&chunk[..i], Some(i + 1)),
+            None => (chunk, None),
+        };
+        if !too_long {
+            if buf.len() + part.len() > MAX_LINE_BYTES {
+                too_long = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(part);
+            }
+        }
+        let used = done.unwrap_or(chunk.len());
+        r.consume(used);
+        if done.is_some() {
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            return Ok(if too_long { Line::TooLong } else { Line::Text });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

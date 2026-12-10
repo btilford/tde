@@ -47,9 +47,9 @@ pub fn run(
 }
 
 #[cfg(unix)]
-pub(crate) use unix::ensure;
-#[cfg(unix)]
 pub use unix::run;
+#[cfg(unix)]
+pub(crate) use unix::{context_reply, ensure, needs_you_reply, work_item_reply};
 
 #[cfg(unix)]
 mod unix {
@@ -604,66 +604,15 @@ mod unix {
                             .map_err(internal)?;
                     Ok(Reply::Snapshot { snapshot })
                 }
-                Get::NeedsYou => {
-                    let config = self.config()?;
-                    let t = crate::nav::timeouts(&config);
-                    let now = crate::unix_now();
-                    let statuses = crate::nav::statuses().map_err(internal)?;
-                    let agents = needs_you_agents(&statuses, self.pushed_agents(), now, t);
-                    Ok(Reply::NeedsYou { agents })
-                }
-                Get::WorkItem { ticket, cwd } => {
-                    let id = TicketId::new(ticket)
-                        .map_err(|e| Failure::new(ErrorCode::Refused, e.to_string()))?;
-                    let cwd = match cwd {
-                        Some(c) => work_dir(c)?,
-                        None => self.config_dir.clone(),
-                    };
-                    // From the one ticket cache: never waits on a source command, and
-                    // runs one only when the entry is due by its `cache_ttl`. A ticket
-                    // not fetched yet is absent and `pending`; `changed: work_items`
-                    // says when it lands. A pushed ticket of the same id merges with
-                    // it: the newest wins.
-                    let (held, ran) = self.tickets.held_in(&id, Some(&cwd));
-                    let pushed =
-                        self.pushes
-                            .live()
-                            .into_iter()
-                            .rev()
-                            .find_map(|p| match p.record {
-                                Record::WorkItem(t) if t.id == id => Some((t, p.at)),
-                                _ => None,
-                            });
-                    let pending = held.running;
-                    let (item, stale) = newest(held, ran, pushed);
-                    Ok(Reply::WorkItem {
-                        item,
-                        stale,
-                        pending,
-                    })
-                }
-                Get::Context { pane } => {
-                    if !is_pane_id(pane) {
-                        return Err(Failure::new(
-                            ErrorCode::Refused,
-                            format!("not a pane id: {pane:?}; expected rex:, tmux: or zellij:<id>"),
-                        ));
-                    }
-                    let statuses = crate::nav::statuses().map_err(internal)?;
-                    // Until the daemon owns the mux state, a pane is known by the agents
-                    // that report it, and by what producers pushed about it.
-                    let hooked = statuses
-                        .iter()
-                        .map(|(_, s)| s)
-                        .filter(|s| every_pane_id(&s.pane).iter().any(|p| p == pane))
-                        .max_by_key(|s| s.last)
-                        .map(record);
-                    let pushed = self.pushes.live();
-                    let ctx = pane_context(pane, hooked, &pushed).ok_or_else(|| {
-                        Failure::new(ErrorCode::NotFound, format!("nothing known about {pane}"))
-                    })?;
-                    Ok(Reply::Context(Box::new(ctx)))
-                }
+                Get::NeedsYou => needs_you_reply(&self.config_path, self.pushed_agents()),
+                Get::WorkItem { ticket, cwd } => work_item_reply(
+                    &self.tickets,
+                    ticket,
+                    cwd.as_deref(),
+                    &self.config_dir,
+                    &self.pushes.live(),
+                ),
+                Get::Context { pane } => context_reply(pane, &self.pushes.live()),
                 Get::Panes { mux } => {
                     let kinds = match mux {
                         None => vec![MuxKind::Rex, MuxKind::Tmux, MuxKind::Zellij],
@@ -681,10 +630,6 @@ mod unix {
     }
 
     impl Local {
-        fn config(&self) -> Result<Config, Failure> {
-            Config::load_from(&self.config_path).map_err(internal)
-        }
-
         /// The pushed agent statuses, the newest per agent, session and pane. A time
         /// later than now was taken as now when it was pushed.
         fn pushed_agents(&self) -> Vec<AgentStatusRecord> {
@@ -697,6 +642,79 @@ mod unix {
                 })
                 .collect()
         }
+    }
+
+    /// `get needs_you`: the agents the hooks report waiting on the user, and those in
+    /// `pushed` (see [`needs_you_agents`]). What the daemon answers, and what `tde mcp`
+    /// reads with no daemon (nothing pushed).
+    pub(crate) fn needs_you_reply(
+        config_path: &Path,
+        pushed: Vec<AgentStatusRecord>,
+    ) -> Result<Reply, Failure> {
+        let config = Config::load_from(config_path).map_err(internal)?;
+        let t = crate::nav::timeouts(&config);
+        let now = crate::unix_now();
+        let statuses = crate::nav::statuses().map_err(internal)?;
+        let agents = needs_you_agents(&statuses, pushed, now, t);
+        Ok(Reply::NeedsYou { agents })
+    }
+
+    /// `get work_item`: `ticket` from `tickets`, its sources run in `cwd` (checked,
+    /// never rewritten), else in `default_dir`, merged with a copy in `pushed`.
+    pub(crate) fn work_item_reply(
+        tickets: &TicketWork,
+        ticket: &str,
+        cwd: Option<&str>,
+        default_dir: &Path,
+        pushed: &[Pushed],
+    ) -> Result<Reply, Failure> {
+        let id =
+            TicketId::new(ticket).map_err(|e| Failure::new(ErrorCode::Refused, e.to_string()))?;
+        let cwd = match cwd {
+            Some(c) => work_dir(c)?,
+            None => default_dir.to_owned(),
+        };
+        // The daemon's one ticket cache never waits on a source command, and runs one
+        // only when the entry is due by its `cache_ttl`. A ticket not fetched yet is
+        // absent and `pending`; `changed: work_items` says when it lands. A blocking
+        // cache (`tde mcp` with no daemon) runs the sources now. A pushed ticket of
+        // the same id merges with it: the newest wins.
+        let (held, ran) = tickets.held_in(&id, Some(&cwd));
+        let pushed = pushed.iter().rev().find_map(|p| match &p.record {
+            Record::WorkItem(t) if t.id == id => Some((t.clone(), p.at)),
+            _ => None,
+        });
+        let pending = held.running;
+        let (item, stale) = newest(held, ran, pushed);
+        Ok(Reply::WorkItem {
+            item,
+            stale,
+            pending,
+        })
+    }
+
+    /// `get context`: what the hooks and `pushed` say of `pane` (checked as a pane
+    /// id, never rewritten).
+    pub(crate) fn context_reply(pane: &str, pushed: &[Pushed]) -> Result<Reply, Failure> {
+        if !is_pane_id(pane) {
+            return Err(Failure::new(
+                ErrorCode::Refused,
+                format!("not a pane id: {pane:?}; expected rex:, tmux: or zellij:<id>"),
+            ));
+        }
+        let statuses = crate::nav::statuses().map_err(internal)?;
+        // Until the daemon owns the mux state, a pane is known by the agents that
+        // report it, and by what producers pushed about it.
+        let hooked = statuses
+            .iter()
+            .map(|(_, s)| s)
+            .filter(|s| every_pane_id(&s.pane).iter().any(|p| p == pane))
+            .max_by_key(|s| s.last)
+            .map(record);
+        let ctx = pane_context(pane, hooked, pushed).ok_or_else(|| {
+            Failure::new(ErrorCode::NotFound, format!("nothing known about {pane}"))
+        })?;
+        Ok(Reply::Context(Box::new(ctx)))
     }
 
     /// Whether the agent a hook reported (`s`) is the one `a` was pushed for: the

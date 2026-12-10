@@ -1,5 +1,5 @@
 # The tde workspace (decision 17). One crate per layer; split a repo only for a second
-# language. tde-mcp is a placeholder until its story lands.
+# language.
 #
 # External dependencies are pinned exactly (`=x.y.z`). A bare "x.y.z" is a caret
 # range in Cargo, so `cargo update` could move it silently; with `=` every bump is a
@@ -33,6 +33,7 @@ tde-adapters = { path = "crates/tde-adapters", version = "0.0.1" }
 tde-daemon = { path = "crates/tde-daemon", version = "0.0.1" }
 tde-store = { path = "crates/tde-store", version = "0.0.1" }
 tde-tui = { path = "crates/tde-tui", version = "0.0.1" }
+tde-mcp = { path = "crates/tde-mcp", version = "0.0.1" }
 
 anyhow = "=1.0.104"
 clap = { version = "=4.6.9", features = ["derive", "env"] }
