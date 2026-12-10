@@ -6,7 +6,7 @@ It is optional: every surface works without it.
 
 It answers reads, reads the multiplexers once for every surface, takes records that
 producers push (a CI watcher, an issue-sync script: see [Pushing](#pushing)), and
-announces changes.
+announces changes. Coding agents read it through MCP: see [mcp.md](mcp.md).
 
 ## Starting it
 

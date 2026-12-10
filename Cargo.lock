@@ -2255,6 +2255,7 @@ dependencies = [
  "tde-adapters",
  "tde-core",
  "tde-daemon",
+ "tde-mcp",
  "tde-proto",
  "tde-store",
  "tde-tui",
@@ -2291,6 +2292,11 @@ dependencies = [
 [[package]]
 name = "tde-mcp"
 version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tde-core",
+ "tde-daemon",
+]
 
 [[package]]
 name = "tde-proto"

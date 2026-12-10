@@ -54,6 +54,7 @@ tde keys export tmux         # bind lines for your multiplexer (also: rex)
 | `tde layout apply dev` | Open nav, context and status around your panes | [layouts](docs/layouts.md) |
 | `tde cmd` (`prefix :`) | Run any verb against any target | [command line](docs/command-line.md) |
 | `tde new`, `cd`, `worktree` | Start a session; jump to a worktree | [worktrees](docs/worktrees.md) |
+| `tde mcp` | Read-only MCP server for coding agents | [mcp](docs/mcp.md) |
 
 ## Config
 

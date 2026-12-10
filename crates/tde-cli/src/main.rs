@@ -19,6 +19,7 @@ mod install_check;
 mod layout;
 mod link;
 mod logos;
+mod mcp;
 mod nav;
 mod new;
 mod panes;
@@ -114,6 +115,10 @@ enum Command {
     /// starting a daemon if none answers. A pushed value is data, never a command:
     /// it is never executed, opened or passed to a shell.
     Push(push::PushArgs),
+    /// Serve tde's read-only MCP tools on stdin and stdout, for a coding agent's MCP
+    /// config: snapshot, needs_you, work_item, context. Asks the daemon when one runs,
+    /// reads directly when none does; never starts one.
+    Mcp(mcp::McpArgs),
     /// Inspect the config file.
     #[command(subcommand)]
     Config(ConfigCommand),
@@ -580,6 +585,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Keys(ref args) => keys(&config_path()?, args),
         Command::Snapshot(ref args) => snapshot(&config_path()?, args),
         Command::Daemon(ref args) => daemon::run(&config_path()?, args),
+        Command::Mcp(ref args) => mcp::run(&config_path()?, args),
         Command::Push(ref args) => push::run(&config_path()?, args),
         Command::Theme(ref args) => theme(&config_path()?, args),
         Command::Config(ConfigCommand::Schema) => {

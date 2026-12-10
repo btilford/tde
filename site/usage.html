@@ -37,6 +37,7 @@
 <tr><td><code>tde conversation</code></td><td>Saved agent conversations: list, show, resume</td><td></td></tr>
 <tr><td><code>tde daemon</code></td><td>Optional local socket that surfaces and scripts can read from; <code>--ensure</code> starts one, <code>status</code> shows what it holds</td><td><a href="@REPO@/blob/master/docs/daemon.md">daemon</a></td></tr>
 <tr><td><code>tde push &lt;kind&gt;</code></td><td>Push a record (JSON on stdin) from a script: a ticket, check, link, agent status or note, per <code>--source</code>, with an optional <code>--ttl</code>; <code>--no-daemon</code> queues it in the event log</td><td><a href="@REPO@/blob/master/docs/daemon.md#pushing">daemon</a></td></tr>
+<tr><td><code>tde mcp</code></td><td>Read-only MCP server on stdio for a coding agent's MCP config: <code>snapshot</code>, <code>needs_you</code>, <code>work_item</code>, <code>context</code>; asks the daemon when one runs, reads directly when none does; <code>--no-daemon</code> never asks</td><td><a href="@REPO@/blob/master/docs/mcp.md">mcp</a></td></tr>
 <tr><td><code>tde config</code></td><td><code>path</code>, <code>check</code>, <code>show</code>, <code>schema</code>, <code>example</code>, <code>init</code></td><td><a href="@REPO@/blob/master/docs/config.md">config</a></td></tr>
 <tr><td><code>tde setup</code>, <code>doctor</code>, <code>keys</code>, <code>shell</code>, <code>theme</code></td><td>Install, check, bind keys, shell integration, theme lint</td><td><a href="install.html">install</a></td></tr>
 </table>
