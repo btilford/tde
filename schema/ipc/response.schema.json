@@ -1569,6 +1569,17 @@
               ],
               "description": "The ticket; absent when none has that id."
             },
+            "pending": {
+              "description": "A ticket source runs for this id now: the answer may change, and\n`changed: work_items` says when it did. Absent when false.",
+              "type": "boolean"
+            },
+            "stale": {
+              "description": "Why `item` is an older copy (its source's last run failed), or why there\nis none (every source's error). Absent when the ticket is current, or\nnone was fetched yet.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "type": {
               "const": "work_item",
               "type": "string"

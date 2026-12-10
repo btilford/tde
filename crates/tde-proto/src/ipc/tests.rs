@@ -387,7 +387,25 @@ fn responses() {
     );
     pin(
         r#"{"v":1,"id":3,"ok":true,"result":{"type":"work_item"}}"#,
-        &Response::reply(Some(3), Reply::WorkItem { item: None }),
+        &Response::reply(
+            Some(3),
+            Reply::WorkItem {
+                item: None,
+                stale: None,
+                pending: false,
+            },
+        ),
+    );
+    pin(
+        r#"{"v":1,"id":5,"ok":true,"result":{"type":"work_item","stale":"jira: exited with 3","pending":true}}"#,
+        &Response::reply(
+            Some(5),
+            Reply::WorkItem {
+                item: None,
+                stale: Some("jira: exited with 3".into()),
+                pending: true,
+            },
+        ),
     );
     pin(
         r#"{"v":1,"id":4,"ok":true,"result":{"type":"needs_you","agents":[]}}"#,

@@ -924,6 +924,15 @@ pub enum Reply {
         /// The ticket; absent when none has that id.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<Box<Ticket>>,
+        /// Why `item` is an older copy (its source's last run failed), or why there
+        /// is none (every source's error). Absent when the ticket is current, or
+        /// none was fetched yet.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stale: Option<String>,
+        /// A ticket source runs for this id now: the answer may change, and
+        /// `changed: work_items` says when it did. Absent when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pending: bool,
     },
     /// To `get needs_you`.
     NeedsYou {

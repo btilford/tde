@@ -474,60 +474,27 @@ fn from_daemon(_kind: MuxKind, _env: &Env) -> Option<Result<Read, Arc<AdapterErr
     None
 }
 
-/// The surface's connection to the daemon, kept for the life of the process.
+/// `get panes` through the process's link to the daemon ([`crate::daemon_link`]).
 #[cfg(unix)]
 mod daemon {
-    use std::sync::{Mutex, PoisonError};
-    use std::time::{Duration, Instant};
-
     use tde_core::MuxKind;
-    use tde_daemon::{Client, DaemonError};
-    use tde_proto::ipc::{Get, PanesReply, Reply};
+    use tde_proto::ipc::{ErrorCode, Get, PanesReply, Reply};
 
-    /// How long after a failed connect a surface tries the socket again.
-    const RETRY: Duration = Duration::from_secs(5);
-
-    /// How long a surface waits for the daemon's answer before reading for itself.
-    /// The connection is held meanwhile, so a wedged daemon must not hold it long.
-    const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
-
-    struct Link {
-        client: Option<Client>,
-        tried: Option<Instant>,
-    }
-
-    static LINK: Mutex<Link> = Mutex::new(Link {
-        client: None,
-        tried: None,
-    });
+    use crate::daemon_link;
 
     /// `get panes` of `kind`: `None` when no daemon answers (or one that does not
     /// serve panes), else its reply or its failure.
     pub(super) fn panes(kind: MuxKind) -> Option<Result<PanesReply, String>> {
-        let mut link = LINK.lock().unwrap_or_else(PoisonError::into_inner);
-        if link.client.is_none() {
-            if link.tried.is_some_and(|t| t.elapsed() < RETRY) {
-                return None;
-            }
-            link.tried = Some(Instant::now());
-            let socket = tde_daemon::default_socket_path(&tde_store::state_dir().ok()?);
-            link.client = Client::connect_within(&socket, "tde surface", REPLY_TIMEOUT).ok();
-        }
-        let client = link.client.as_mut()?;
-        match client.get(Get::Panes {
+        match daemon_link::get(Get::Panes {
             mux: Some(kind.into()),
-        }) {
+        })? {
             Ok(Reply::Panes(r)) => Some(Ok(r)),
             // An older daemon that does not serve panes: read for ourselves.
-            Err(DaemonError::Failed(f)) if f.code == tde_proto::ipc::ErrorCode::Refused => {
-                link.client = None;
-                None
-            }
-            Err(DaemonError::Failed(f)) => Some(Err(f.message)),
-            Ok(_) | Err(_) => {
-                // Gone or confused: drop the connection and read in-process until it
-                // answers again.
-                link.client = None;
+            Err(f) if f.code == ErrorCode::Refused => None,
+            Err(f) => Some(Err(f.message)),
+            Ok(_) => {
+                // Confused: drop the connection and read in-process.
+                daemon_link::forget();
                 None
             }
         }

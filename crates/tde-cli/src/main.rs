@@ -10,6 +10,7 @@ mod config_init;
 mod context;
 mod conversation;
 mod daemon;
+mod daemon_link;
 mod dash;
 mod date;
 mod feed;

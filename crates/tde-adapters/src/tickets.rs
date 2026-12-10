@@ -15,12 +15,17 @@
 //! caches the result per source and id for `cache_ttl`, and keeps showing the last
 //! good copy, marked stale, when a later run fails. `r` ([`WorkItemSource::refresh`])
 //! forgets the cached copy of the id shown.
+//!
+//! With a [`Remote`] ([`TicketWork::remote`]: the daemon, in a surface) it asks that
+//! first and runs nothing itself while the remote answers: the daemon holds the one
+//! [`TicketWork`] that runs the commands, by the same rules, for every surface. When
+//! the remote does not answer, the sources run here as above.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -43,6 +48,12 @@ const LEFTOVER_GRACE: Duration = Duration::from_millis(500);
 
 /// How long the readers get to end after a leftover is killed, at least.
 const REAP: Duration = Duration::from_millis(100);
+
+/// How often a one-shot surface asks the remote again while a source runs there.
+const REMOTE_POLL: Duration = Duration::from_millis(50);
+
+/// How long past the sources' timeouts a one-shot surface waits on the remote.
+const REMOTE_SLACK: Duration = Duration::from_secs(1);
 
 /// Why a source gave no ticket.
 #[derive(Debug, thiserror::Error)]
@@ -299,6 +310,64 @@ impl TicketSetup {
     }
 }
 
+/// What is held of one ticket id: the ticket to show, why it is stale or missing,
+/// and whether a source runs for it now. What a daemon answers `get work_item` with,
+/// and what a surface shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Held {
+    /// The ticket: the last good one, else one a later run failed to refresh.
+    pub ticket: Option<Ticket>,
+    /// Why `ticket` is an older copy (the last run's error), or why there is none
+    /// (every source's error, or no source configured).
+    pub stale: Option<String>,
+    /// A source runs for this id now.
+    pub running: bool,
+}
+
+impl Held {
+    /// What a surface shows for it: the ticket, else a placeholder titled by the id
+    /// (`loading` while a source runs, the errors when none gave a ticket).
+    pub fn to_work_item(&self, id: &TicketId, origin: IdOrigin) -> WorkItem {
+        let mut w = if let Some(t) = &self.ticket {
+            t.to_work_item()
+        } else {
+            let mut w = WorkItem {
+                title: id.as_str().to_owned(),
+                ..WorkItem::default()
+            };
+            if self.running {
+                w.meta.push("loading".to_owned());
+            }
+            w
+        };
+        w.stale.clone_from(&self.stale);
+        w.id = Some(id.as_str().to_owned());
+        w.origin = Some(origin.label().to_owned());
+        w
+    }
+
+    /// What a surface would show of it, for telling whether that changed: `running`
+    /// shows only while there is no ticket.
+    fn shown(&self) -> (&Option<Ticket>, &Option<String>, bool) {
+        (
+            &self.ticket,
+            &self.stale,
+            self.ticket.is_none() && self.running,
+        )
+    }
+}
+
+/// Somewhere else that holds the tickets and runs their sources: the daemon, for a
+/// surface. Asked before anything runs here.
+pub trait Remote: Send + Sync + std::fmt::Debug {
+    /// What the remote holds of `id`, without waiting on a source. `None` when it
+    /// does not answer: the sources then run here.
+    fn ask(&self, id: &TicketId) -> Option<Held>;
+}
+
+/// Called when what is held of an id changed after a run.
+type OnChange = Box<dyn Fn() + Send + Sync>;
+
 /// One source's last answer for one id.
 #[derive(Debug, Clone)]
 struct Entry {
@@ -318,10 +387,20 @@ struct State {
     changed: bool,
 }
 
-#[derive(Debug)]
 struct Shared {
     setup: TicketSetup,
     state: Mutex<State>,
+    on_change: OnceLock<OnChange>,
+}
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shared")
+            .field("setup", &self.setup)
+            .field("state", &self.state)
+            .field("on_change", &self.on_change.get().is_some())
+            .finish()
+    }
 }
 
 impl Shared {
@@ -332,6 +411,7 @@ impl Shared {
     /// Run every source in order for `id`, up to the first that gives a ticket, and
     /// record each answer.
     fn run(&self, id: &TicketId) {
+        let before = self.held(&self.lock(), id);
         for s in self.setup.sources() {
             let got = run_source(s, &self.setup.config_path, id);
             let mut st = self.lock();
@@ -363,6 +443,13 @@ impl Shared {
         let mut st = self.lock();
         st.running.remove(id);
         st.changed = true;
+        let after = self.held(&st, id);
+        drop(st);
+        if before.shown() != after.shown()
+            && let Some(f) = self.on_change.get()
+        {
+            f();
+        }
     }
 
     /// Whether `id` is due a run. Sources are walked in run order: one never run,
@@ -384,8 +471,8 @@ impl Shared {
         false
     }
 
-    /// What to show for `id` now.
-    fn item(&self, st: &State, id: &TicketId, origin: IdOrigin) -> WorkItem {
+    /// What is held of `id` now.
+    fn held(&self, st: &State, id: &TicketId) -> Held {
         let entries: Vec<(&SourceConfig, &Entry)> = self
             .setup
             .sources()
@@ -395,35 +482,47 @@ impl Shared {
             .iter()
             .find(|(_, e)| e.ticket.is_some() && e.error.is_none())
             .or_else(|| entries.iter().find(|(_, e)| e.ticket.is_some()));
-        let mut w = if let Some((_, e)) = best {
-            let mut w = e
-                .ticket
-                .as_ref()
-                .map(Ticket::to_work_item)
-                .unwrap_or_default();
-            w.stale.clone_from(&e.error);
-            w
-        } else {
-            let errors: Vec<String> = entries
-                .iter()
-                .filter_map(|(s, e)| e.error.as_ref().map(|m| format!("{}: {m}", s.name)))
-                .collect();
-            let mut w = WorkItem {
-                title: id.as_str().to_owned(),
-                ..WorkItem::default()
+        let running = st.running.contains(id);
+        if let Some((_, e)) = best {
+            return Held {
+                ticket: e.ticket.clone(),
+                stale: e.error.clone(),
+                running,
             };
-            if st.running.contains(id) {
-                w.meta.push("loading".to_owned());
-            } else if self.setup.sources().next().is_none() {
-                w.stale = Some("no ticket source configured".to_owned());
-            } else if !errors.is_empty() {
-                w.stale = Some(errors.join("; "));
-            }
-            w
+        }
+        let errors: Vec<String> = entries
+            .iter()
+            .filter_map(|(s, e)| e.error.as_ref().map(|m| format!("{}: {m}", s.name)))
+            .collect();
+        let stale = if running {
+            None
+        } else if self.setup.sources().next().is_none() {
+            Some("no ticket source configured".to_owned())
+        } else if errors.is_empty() {
+            None
+        } else {
+            Some(errors.join("; "))
         };
-        w.id = Some(id.as_str().to_owned());
-        w.origin = Some(origin.label().to_owned());
-        w
+        Held {
+            ticket: None,
+            stale,
+            running,
+        }
+    }
+
+    /// When the ticket [`Self::held`] gives for `id` was fetched: `None` for an
+    /// entry forced to run again, or for none.
+    fn ran(&self, st: &State, id: &TicketId) -> Option<Instant> {
+        let entries: Vec<&Entry> = self
+            .setup
+            .sources()
+            .filter_map(|s| st.cache.get(&(s.name.clone(), id.clone())))
+            .collect();
+        entries
+            .iter()
+            .find(|e| e.ticket.is_some() && e.error.is_none())
+            .or_else(|| entries.iter().find(|e| e.ticket.is_some()))
+            .and_then(|e| e.ran)
     }
 }
 
@@ -433,6 +532,7 @@ pub struct TicketWork {
     shared: Arc<Shared>,
     background: bool,
     pin: Option<Pin>,
+    remote: Option<Arc<dyn Remote>>,
 }
 
 /// What a sidebar pinned with `--ticket`, `--branch` or `--worktree` shows, instead
@@ -452,10 +552,28 @@ impl TicketWork {
             shared: Arc::new(Shared {
                 setup,
                 state: Mutex::new(State::default()),
+                on_change: OnceLock::new(),
             }),
             background: true,
             pin: None,
+            remote: None,
         }
+    }
+
+    /// Ask `remote` first, and run the sources here only when it does not answer.
+    #[must_use]
+    pub fn remote(mut self, remote: Arc<dyn Remote>) -> Self {
+        self.remote = Some(remote);
+        self
+    }
+
+    /// Call `f` after a run when what is held of its id changed: a ticket arrived or
+    /// changed, an error appeared or cleared, a placeholder stopped loading. Set once,
+    /// before it is shared; a second call is ignored.
+    #[must_use]
+    pub fn on_change(self, f: impl Fn() + Send + Sync + 'static) -> Self {
+        let _ = self.shared.on_change.set(Box::new(f));
+        self
     }
 
     /// Run commands in the calling thread instead, for tests and one-shot use.
@@ -488,44 +606,72 @@ impl TicketWork {
     /// [`Self::cached`], with when its source last ran: what a pushed ticket of the
     /// same id is compared with, newest wins. `None` for an entry forced to run again.
     pub fn cached_at(&self, id: &TicketId) -> Option<(Ticket, Option<Instant>)> {
-        self.get(id.clone(), IdOrigin::Argument);
-        let st = self.shared.lock();
-        let entries: Vec<&Entry> = self
-            .shared
-            .setup
-            .sources()
-            .filter_map(|s| st.cache.get(&(s.name.clone(), id.clone())))
-            .collect();
-        entries
-            .iter()
-            .find(|e| e.ticket.is_some() && e.error.is_none())
-            .or_else(|| entries.iter().find(|e| e.ticket.is_some()))
-            .and_then(|e| e.ticket.clone().map(|t| (t, e.ran)))
+        let (held, ran) = self.held_at(id);
+        held.ticket.map(|t| (t, ran))
     }
 
-    fn get(&self, id: TicketId, origin: IdOrigin) -> WorkItem {
+    /// What is held of `id` here, with when its ticket was fetched; starts a run
+    /// when one is due, as [`Self::cached`] does. Never asks the remote: this is
+    /// what a daemon answers with.
+    pub fn held_at(&self, id: &TicketId) -> (Held, Option<Instant>) {
+        self.start(id);
+        let st = self.shared.lock();
+        (self.shared.held(&st, id), self.shared.ran(&st, id))
+    }
+
+    /// Start a run for `id` when one is due and none runs: in the background, or
+    /// here and now when [`Self::blocking`].
+    fn start(&self, id: &TicketId) {
         let now = Instant::now();
         let mut st = self.shared.lock();
         st.last = Some(id.clone());
-        let start = self.shared.due(&st, &id, now)
-            && !st.running.contains(&id)
+        let start = self.shared.due(&st, id, now)
+            && !st.running.contains(id)
             && self.shared.setup.sources().next().is_some();
-        if start {
-            st.running.insert(id.clone());
-            drop(st);
-            if self.background {
-                let shared = Arc::clone(&self.shared);
-                let id = id.clone();
-                thread::spawn(move || shared.run(&id));
-            } else {
-                self.shared.run(&id);
-            }
-            st = self.shared.lock();
-            if !self.background {
-                st.changed = false;
+        if !start {
+            return;
+        }
+        st.running.insert(id.clone());
+        drop(st);
+        if self.background {
+            let shared = Arc::clone(&self.shared);
+            let id = id.clone();
+            thread::spawn(move || shared.run(&id));
+        } else {
+            self.shared.run(id);
+            self.shared.lock().changed = false;
+        }
+    }
+
+    fn get(&self, id: TicketId, origin: IdOrigin) -> WorkItem {
+        if let Some(held) = self.ask_remote(&id) {
+            self.shared.lock().last = Some(id.clone());
+            return held.to_work_item(&id, origin);
+        }
+        self.held_at(&id).0.to_work_item(&id, origin)
+    }
+
+    /// What the remote holds of `id`, `None` when there is none or it does not
+    /// answer. When [`Self::blocking`], a run in flight there is waited for, up to
+    /// the sources' timeouts together: a one-shot surface shows the ticket, not
+    /// `loading`.
+    fn ask_remote(&self, id: &TicketId) -> Option<Held> {
+        let remote = self.remote.as_ref()?;
+        let mut held = remote.ask(id)?;
+        if self.background || !held.running {
+            return Some(held);
+        }
+        let budget: Duration = self.shared.setup.sources().map(|s| s.timeout.0).sum();
+        let deadline = Instant::now() + budget + REMOTE_SLACK;
+        while held.running && Instant::now() < deadline {
+            thread::sleep(REMOTE_POLL);
+            match remote.ask(id) {
+                Some(h) => held = h,
+                // Gone mid-wait: what it said last stands.
+                None => break,
             }
         }
-        self.shared.item(&st, &id, origin)
+        Some(held)
     }
 }
 

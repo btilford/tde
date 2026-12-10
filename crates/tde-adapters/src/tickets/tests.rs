@@ -435,3 +435,188 @@ fn a_process_outside_the_group_holding_the_output_ends_in_a_timeout() {
     assert!(took < Duration::from_millis(1800), "waited {took:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ── A remote (the daemon, for a surface) ─────────────────────────────────────
+
+/// A remote that answers from a list, counting its asks; `None` once the list
+/// is spent, as a daemon that went away.
+#[derive(Debug, Default)]
+struct Scripted {
+    answers: Mutex<Vec<Option<Held>>>,
+    asked: Mutex<usize>,
+}
+
+impl Scripted {
+    fn new(mut answers: Vec<Option<Held>>) -> Arc<Self> {
+        answers.reverse();
+        Arc::new(Self {
+            answers: Mutex::new(answers),
+            asked: Mutex::new(0),
+        })
+    }
+
+    fn asked(&self) -> usize {
+        *self.asked.lock().expect("lock")
+    }
+}
+
+impl Remote for Scripted {
+    fn ask(&self, _: &TicketId) -> Option<Held> {
+        *self.asked.lock().expect("lock") += 1;
+        self.answers.lock().expect("lock").pop().flatten()
+    }
+}
+
+fn ticket(title: &str) -> Ticket {
+    serde_json::from_value(serde_json::json!({"id": "ABC-1", "title": title})).expect("ticket")
+}
+
+#[test]
+fn a_remote_that_answers_runs_nothing_here() {
+    let dir = scratch();
+    let count = dir.join("count");
+    let c = count.to_str().expect("utf8");
+    let remote = Scripted::new(vec![
+        Some(Held {
+            ticket: Some(ticket("From the daemon")),
+            ..Held::default()
+        }),
+        Some(Held {
+            stale: Some("s: no answer after 1s, killed".to_owned()),
+            ..Held::default()
+        }),
+        Some(Held {
+            running: true,
+            ..Held::default()
+        }),
+    ]);
+    let work = TicketWork::new(setup(vec![source("s", "counter.sh", &[c])])).remote(remote.clone());
+    let w = work.locate(&[], &at("feat/ABC-1")).expect("found");
+    assert_eq!(w.title, "From the daemon");
+    assert_eq!(w.id.as_deref(), Some("ABC-1"));
+    assert_eq!(w.origin.as_deref(), Some("from branch"));
+    // The daemon's errors and its runs in flight show as a local run's would.
+    let w = work.locate(&[], &at("feat/ABC-1")).expect("placeholder");
+    assert_eq!(w.title, "ABC-1");
+    assert_eq!(w.stale.as_deref(), Some("s: no answer after 1s, killed"));
+    let w = work.locate(&[], &at("feat/ABC-1")).expect("loading");
+    assert_eq!(w.meta, ["loading"]);
+    assert_eq!(remote.asked(), 3);
+    assert_eq!(runs(&count), 0, "never both: the daemon runs the source");
+    // Gone: the next ask runs the source here, as without a daemon.
+    let w = work.locate(&[], &at("feat/ABC-1")).expect("found");
+    let start = Instant::now();
+    while runs(&count) == 0 {
+        assert!(start.elapsed() < Duration::from_secs(10), "never ran here");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(w.id.as_deref(), Some("ABC-1"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_one_shot_surface_waits_for_the_remotes_run() {
+    let running = || {
+        Some(Held {
+            running: true,
+            ..Held::default()
+        })
+    };
+    let remote = Scripted::new(vec![
+        running(),
+        running(),
+        Some(Held {
+            ticket: Some(ticket("Landed")),
+            ..Held::default()
+        }),
+    ]);
+    let work = TicketWork::new(setup(vec![source("s", "fail.sh", &[])]))
+        .blocking()
+        .remote(remote.clone());
+    let w = work.locate(&[], &at("feat/ABC-1")).expect("found");
+    assert_eq!(w.title, "Landed");
+    assert_eq!(remote.asked(), 3);
+    // A daemon that goes quiet mid-wait: what it said last stands, nothing runs here.
+    let remote = Scripted::new(vec![running()]);
+    let work = TicketWork::new(setup(vec![source("s", "fail.sh", &[])]))
+        .blocking()
+        .remote(remote.clone());
+    let w = work.locate(&[], &at("feat/ABC-1")).expect("placeholder");
+    assert_eq!((w.title.as_str(), w.stale.as_deref()), ("ABC-1", None));
+    assert_eq!(w.meta, ["loading"]);
+}
+
+#[test]
+fn a_run_that_changes_what_shows_says_so_and_one_that_does_not_is_quiet() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = scratch();
+    let flag = dir.join("down");
+    let mut s = source("s", "flaky.sh", &[flag.to_str().expect("utf8")]);
+    s.cache_ttl = Span(Duration::ZERO);
+    let told = Arc::new(AtomicUsize::new(0));
+    let work = {
+        let told = Arc::clone(&told);
+        TicketWork::new(setup(vec![s]))
+            .blocking()
+            .on_change(move || {
+                told.fetch_add(1, Ordering::SeqCst);
+            })
+    };
+    let id = id("ABC-1");
+    let (h, ran) = work.held_at(&id);
+    assert_eq!(h.ticket.and_then(|t| t.title).as_deref(), Some("Was fine"));
+    assert!(ran.is_some());
+    assert_eq!(told.load(Ordering::SeqCst), 1, "the first ticket");
+    work.held_at(&id);
+    assert_eq!(told.load(Ordering::SeqCst), 1, "the same ticket again");
+    std::fs::write(&flag, "").expect("flag");
+    let (h, _) = work.held_at(&id);
+    assert!(h.stale.is_some_and(|s| s.contains("tracker unreachable")));
+    assert_eq!(told.load(Ordering::SeqCst), 2, "now stale");
+    work.held_at(&id);
+    assert_eq!(told.load(Ordering::SeqCst), 2, "the same error again");
+    std::fs::remove_file(&flag).expect("flag");
+    work.held_at(&id);
+    assert_eq!(told.load(Ordering::SeqCst), 3, "fresh again");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failing_first_run_says_so_even_when_it_fails_the_same_way_again() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut s = source("s", "fail.sh", &[]);
+    s.cache_ttl = Span(Duration::ZERO);
+    let told = Arc::new(AtomicUsize::new(0));
+    let work = {
+        let told = Arc::clone(&told);
+        TicketWork::new(setup(vec![s])).on_change(move || {
+            told.fetch_add(1, Ordering::SeqCst);
+        })
+    };
+    // In the background: a placeholder that showed `loading` while it ran has to
+    // hear that the run ended, whatever it gave.
+    for n in 1..=2 {
+        work.held_at(&id("ABC-1"));
+        let start = Instant::now();
+        while told.load(Ordering::SeqCst) < n {
+            assert!(start.elapsed() < Duration::from_secs(10), "run {n} unheard");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[test]
+fn a_pinned_sidebar_asks_the_remote_for_its_pin() {
+    let remote = Scripted::new(vec![Some(Held {
+        ticket: Some(ticket("Pinned")),
+        ..Held::default()
+    })]);
+    let work = TicketWork::new(setup(vec![source("s", "fail.sh", &[])]))
+        .remote(remote.clone())
+        .pinned(Some(Pin::Ticket(id("ABC-1"))));
+    // Focus is elsewhere; the pin is what shows, from the remote.
+    let w = work.locate(&[], &at("feat/OTHER-2")).expect("pinned");
+    assert_eq!(w.title, "Pinned");
+    assert_eq!(w.origin.as_deref(), Some(IdOrigin::Argument.label()));
+    assert_eq!(remote.asked(), 1);
+}

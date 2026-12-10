@@ -66,7 +66,7 @@ mod unix {
     use anyhow::{Context, Result};
     use tde_adapters::mux::poll::{MuxPoller, Tree, read_tree};
     use tde_adapters::mux::{self, Env};
-    use tde_adapters::tickets::TicketWork;
+    use tde_adapters::tickets::{Held, TicketWork};
     use tde_adapters::{AdapterError, BoundedRunner, LocalHost, SystemRunner};
     use tde_core::{Config, HostId, MuxKind, Profile, ProfileFilter, TicketId};
     use tde_daemon::validate::is_pane_id;
@@ -140,9 +140,15 @@ mod unix {
             let muxes = Arc::clone(&muxes);
             std::thread::spawn(move || muxes.watch());
         }
-        // Read once: a change to `tickets.sources` takes a daemon restart.
+        // Read once: a change to `tickets.sources` takes a daemon restart. The one
+        // ticket cache of every surface: each source runs here, once per id and
+        // `cache_ttl`, and a run that changes what a surface shows is announced.
         let config = Config::load_from(config_path)?;
-        let tickets = TicketWork::new(crate::ticket::setup(&config, config_path, None));
+        let tickets = {
+            let hub = hub.clone();
+            TicketWork::new(crate::ticket::setup(&config, config_path, None))
+                .on_change(move || hub.notify(Topic::WorkItems))
+        };
         server.serve(Arc::new(Local {
             config_path: config_path.to_owned(),
             tickets,
@@ -601,11 +607,12 @@ mod unix {
                 Get::WorkItem { ticket } => {
                     let id = TicketId::new(ticket)
                         .map_err(|e| Failure::new(ErrorCode::Refused, e.to_string()))?;
-                    // From the cache the sidebar uses: never waits on a source command,
-                    // and runs one only when the entry is due by its `cache_ttl`. A
-                    // ticket not fetched yet is absent; ask again. A pushed ticket of
-                    // the same id merges with it: the newest wins.
-                    let fetched = self.tickets.cached_at(&id);
+                    // From the one ticket cache: never waits on a source command, and
+                    // runs one only when the entry is due by its `cache_ttl`. A ticket
+                    // not fetched yet is absent and `pending`; `changed: work_items`
+                    // says when it lands. A pushed ticket of the same id merges with
+                    // it: the newest wins.
+                    let (held, ran) = self.tickets.held_at(&id);
                     let pushed =
                         self.pushes
                             .live()
@@ -615,8 +622,12 @@ mod unix {
                                 Record::WorkItem(t) if t.id == id => Some((t, p.at)),
                                 _ => None,
                             });
+                    let pending = held.running;
+                    let (item, stale) = newest(held, ran, pushed);
                     Ok(Reply::WorkItem {
-                        item: newest(fetched, pushed),
+                        item,
+                        stale,
+                        pending,
                     })
                 }
                 Get::Context { pane } => {
@@ -718,17 +729,19 @@ mod unix {
         all
     }
 
-    /// The fetched ticket or the pushed one, whichever is newer. A fetched entry with
-    /// no run time (forced to run again) is older than any push.
+    /// The fetched ticket or the pushed one, whichever is newer, and why what is
+    /// shown is stale: the fetch's reason, when the fetch is what is shown (or
+    /// nothing is). A fetched entry with no run time (forced to run again) is older
+    /// than any push.
     fn newest(
-        fetched: Option<(tde_core::ticket::Ticket, Option<Instant>)>,
+        fetched: Held,
+        ran: Option<Instant>,
         pushed: Option<(Box<tde_core::ticket::Ticket>, Instant)>,
-    ) -> Option<Box<tde_core::ticket::Ticket>> {
-        match (fetched, pushed) {
-            (Some((f, Some(ran))), Some((_, at))) if ran > at => Some(Box::new(f)),
-            (_, Some((p, _))) => Some(p),
-            (Some((f, _)), None) => Some(Box::new(f)),
-            (None, None) => None,
+    ) -> (Option<Box<tde_core::ticket::Ticket>>, Option<String>) {
+        match (fetched.ticket, ran, pushed) {
+            (Some(f), Some(ran), Some((_, at))) if ran > at => (Some(Box::new(f)), fetched.stale),
+            (_, _, Some((p, _))) => (Some(p), None),
+            (f, _, None) => (f.map(Box::new), fetched.stale),
         }
     }
 
@@ -1075,21 +1088,29 @@ mod unix {
                 serde_json::from_value(serde_json::json!({"id": "ABC-1", "title": title}))
                     .expect("ticket")
             };
+            let held = |title: &str, stale: Option<&str>| Held {
+                ticket: Some(t(title)),
+                stale: stale.map(str::to_owned),
+                running: false,
+            };
             let early = Instant::now();
             let late = early + Duration::from_secs(5);
-            let title = |x: Option<Box<Ticket>>| x.and_then(|t| t.title);
+            let title = |x: (Option<Box<Ticket>>, Option<String>)| x.0.and_then(|t| t.title);
             let got = newest(
-                Some((t("fetched"), Some(late))),
+                held("fetched", None),
+                Some(late),
                 Some((Box::new(t("pushed")), early)),
             );
             assert_eq!(title(got).as_deref(), Some("fetched"));
             let got = newest(
-                Some((t("fetched"), Some(early))),
+                held("fetched", None),
+                Some(early),
                 Some((Box::new(t("pushed")), late)),
             );
             assert_eq!(title(got).as_deref(), Some("pushed"));
             let got = newest(
-                Some((t("fetched"), None)),
+                held("fetched", None),
+                None,
                 Some((Box::new(t("pushed")), early)),
             );
             assert_eq!(
@@ -1098,10 +1119,31 @@ mod unix {
                 "a forced re-run is older"
             );
             assert_eq!(
-                title(newest(Some((t("fetched"), None)), None)).as_deref(),
+                title(newest(held("fetched", None), None, None)).as_deref(),
                 Some("fetched")
             );
-            assert!(newest(None, None).is_none());
+            let (item, stale) = newest(Held::default(), None, None);
+            assert!(item.is_none() && stale.is_none());
+            // The stale mark goes with the fetched copy: a newer push is current.
+            let (_, stale) = newest(
+                held("fetched", Some("s: exited with 3")),
+                Some(late),
+                Some((Box::new(t("pushed")), early)),
+            );
+            assert_eq!(stale.as_deref(), Some("s: exited with 3"));
+            let (item, stale) = newest(
+                held("fetched", Some("s: exited with 3")),
+                Some(early),
+                Some((Box::new(t("pushed")), late)),
+            );
+            assert_eq!(item.and_then(|t| t.title).as_deref(), Some("pushed"));
+            assert_eq!(stale, None);
+            // No ticket at all: why not travels with the empty answer.
+            let none = Held {
+                stale: Some("s: no answer".to_owned()),
+                ..Held::default()
+            };
+            assert_eq!(newest(none, None, None).1.as_deref(), Some("s: no answer"));
         }
 
         #[test]

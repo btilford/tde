@@ -31,7 +31,6 @@ use serde_json::{Value, json};
 use tde_adapters::fake::FAKE_NOW;
 use tde_adapters::forge::{self, ChangeStatus, GhStack, Pipeline};
 use tde_adapters::mux::MuxBridge;
-use tde_adapters::tickets::TicketWork;
 use tde_adapters::{Adapter, BoundedRunner, Fake, FakeWork, LocalHost, SystemRunner, git};
 use tde_core::theme::Color;
 use tde_core::{Config, Graph, ItemId, NoWork, Profile, ProfileFilter, Theme, WorkItemSource};
@@ -263,8 +262,9 @@ pub(crate) fn live_bar(
     let source: Box<dyn WorkItemSource> = if config.tickets.sources.is_empty() {
         Box::new(NoWork)
     } else {
-        // One shot: a ticket command runs here, within its own timeout.
-        Box::new(TicketWork::new(crate::ticket::setup(config, config_path, None)).blocking())
+        // One shot: the daemon's copy, waiting for a run in flight there; without a
+        // daemon a ticket command runs here, within its own timeout.
+        Box::new(crate::ticket::work(crate::ticket::setup(config, config_path, None)).blocking())
     };
     let mut sidebar = Sidebar::new(data.graph.clone(), unix_now());
     let mut bar = Bar::default();

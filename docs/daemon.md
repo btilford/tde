@@ -59,12 +59,13 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
    - `snapshot`: what `tde snapshot --json` prints.
    - `needs_you`: the agents waiting on you, pushed `agent_status` records that are
      `blocked` or `error` included.
-   - `work_item` with `ticket`: the ticket from the same cache the context sidebar
-     uses. A ticket not fetched yet is absent: the daemon starts the fetch in the
-     background, so ask again. Sources run only when the cache entry is due, by their
-     `cache_ttl`, as in the sidebar. The daemon reads `tickets.sources` when it starts:
-     restart it after changing them. A pushed ticket of the same id merges with the
-     fetched one: whichever is newer is answered.
+   - `work_item` with `ticket`: the ticket from the daemon's ticket cache (see
+     [Ticket sources](#ticket-sources)), as `item`. `stale` says why the ticket is an
+     older copy, or why there is none (the sources' errors); `pending` says a source
+     runs for the id now. A ticket not fetched yet is absent and `pending`: the daemon
+     starts the fetch in the background and announces `changed: work_items` when it
+     ends, so ask again then. A pushed ticket of the same id merges with the fetched
+     one: whichever is newer is answered.
    - `context` with `pane` (`tmux:%3`, `rex:<block>`, `zellij:<id>`): the agent in it
      (a hook's report, or a pushed `agent_status` for that pane, the newer one), and
      the links and notes pushed for that pane; `not_found` when nothing is known about
@@ -198,10 +199,12 @@ one that ran out meanwhile is dropped. The queue holds at most 4 MiB: past that
 
 - An `ipc.sources` allowlist in the config, to take pushes only from named sources.
 - `tde push` has no `forget`: send `{"op":"forget",...}` on the socket.
-- No surface draws pushed records yet. They are in the daemon's `get` answers
-  (`work_item`, `needs_you`, `context`) for any client, and their changes wake the
-  surfaces that follow the feed; showing them in the nav, sidebar and dashboard is a
-  later story. The pane tree of `get panes` does not carry pushed agents either.
+- Surfaces draw only pushed tickets: the sidebar and status line show the ticket of
+  `get work_item`, where a newer push wins over a fetch, for the id they work out. The
+  other records are in the daemon's `get` answers (`needs_you`, `context`) for any
+  client, and their changes wake the surfaces that follow the feed; showing them in the
+  nav, sidebar and dashboard is a later story. The pane tree of `get panes` does not
+  carry pushed agents either.
 
 ## The multiplexer cache
 
@@ -249,6 +252,48 @@ tde daemon status          # the servers, how long ago they were read, and their
 tde daemon status --json   # the whole `get panes` reply
 ```
 
+## Ticket sources
+
+The commands of `tickets.sources` fetch the ticket a pane works on (see
+[config.md](config.md#tickets)). Each surface used to run them itself, so six sidebars on one
+branch ran a tracker's CLI six times per `cache_ttl`. With a daemon running, the daemon
+runs them once for every surface.
+
+- **One cache.** The daemon holds the one ticket cache. A source runs there exactly as
+  a surface runs it: the same argv (never a shell, the id one argument), standard input
+  closed, its `timeout`, its own process group on Unix (a timeout kills everything it
+  started), its `cache_ttl` per source and id, and sources tried in order until one
+  answers. A run that fails keeps the last good copy, marked stale. The daemon reads
+  `tickets.sources` when it starts: restart it after changing them.
+- **Never waits.** `get work_item` answers from the cache at once. An id that is due (not
+  fetched, or older than its `cache_ttl`) starts a run in the background; a source that
+  hangs is killed at its `timeout` and its error becomes the ticket's `stale` reason.
+- **Announced.** When a run changes what a surface would show (a ticket arrived or
+  changed, an error appeared or cleared, or a placeholder stopped loading) the daemon
+  announces `changed: work_items`. A run that gives the same answer again is quiet.
+- **Surfaces.** The context sidebar (`tde context`, `--ticket`, `--branch` and
+  `--worktree` included) and the status line work out the ticket id themselves, from
+  the pane's stored link, branch and directory, then ask the daemon with
+  `get work_item` and run no source. The sidebar shows `loading` until the run ends and
+  re-reads when `work_items` is announced. The one-shot status line (`tde status`) waits
+  for a run in flight in the daemon, up to the sources' timeouts together, so it prints
+  the ticket rather than nothing. Pushed tickets merge in the daemon, newest wins.
+- **Fallback.** Without a daemon, or when the daemon does not answer, a surface runs the
+  sources itself, as it always did. It uses the same connection as `get panes`, waits at
+  most 2 seconds for an answer, and tries a dropped daemon again every few seconds.
+  While the daemon answers, the surface runs nothing.
+- **Not through the daemon.** `tde ticket show` always runs the sources itself: it is
+  how to check a source, and `--source` names one. A surface's own `--source` is the
+  same.
+
+### Limitations
+
+- **`r` in the sidebar** re-reads the daemon's copy; it does not make the daemon run the
+  source before its `cache_ttl` is up, since `get work_item` has no way to ask for that
+  yet. Follow-up: a `fresh` flag on the request, which takes an IPC version bump.
+- **One config.** The daemon runs the sources of the config it started with. A surface
+  started with another `--config` still asks it.
+
 ## Surfaces follow the feed
 
 `tde nav`, `tde dash`, the context sidebar (`tde context`) and the status line
@@ -266,7 +311,8 @@ arrives instead of waiting for their next tick.
 - **A slow timer remains.** While a feed is up, a surface's own re-read interval
   (5 seconds for the nav's and dashboard's snapshots, 3 for the status line and the
   nav's status line, 5 for the sidebar's reload) is stretched to 10 seconds, so a change
-  nobody announced (a branch checked out in a pane, a ticket source) still shows.
+  nobody announced (a branch checked out in a pane, a ticket source run by a surface
+  without the daemon) still shows.
   Focus is not stretched: the nav and sidebar ask where focus is at the same short
   interval as before, through the daemon's cached tree, and a `panes` change makes
   that read at once.
