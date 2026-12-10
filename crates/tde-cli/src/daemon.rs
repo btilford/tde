@@ -144,6 +144,11 @@ mod unix {
         // ticket cache of every surface: each source runs here, once per id and
         // `cache_ttl`, and a run that changes what a surface shows is announced.
         let config = Config::load_from(config_path)?;
+        // Where a source runs for a client that does not say where it runs: the
+        // config file's directory, never the daemon's own (`/`).
+        let config_dir = std::path::absolute(config_path)?
+            .parent()
+            .map_or_else(|| PathBuf::from("/"), Path::to_owned);
         let tickets = {
             let hub = hub.clone();
             TicketWork::new(crate::ticket::setup(&config, config_path, None))
@@ -151,6 +156,7 @@ mod unix {
         };
         server.serve(Arc::new(Local {
             config_path: config_path.to_owned(),
+            config_dir,
             tickets,
             muxes,
             pushes,
@@ -579,6 +585,8 @@ mod unix {
     /// the multiplexers, which are read once for every surface.
     struct Local {
         config_path: PathBuf,
+        /// Where ticket sources run for a client that names no directory.
+        config_dir: PathBuf,
         /// The ticket cache, shared by every connection.
         tickets: TicketWork,
         /// The multiplexer pollers, shared by every connection.
@@ -604,15 +612,19 @@ mod unix {
                     let agents = needs_you_agents(&statuses, self.pushed_agents(), now, t);
                     Ok(Reply::NeedsYou { agents })
                 }
-                Get::WorkItem { ticket } => {
+                Get::WorkItem { ticket, cwd } => {
                     let id = TicketId::new(ticket)
                         .map_err(|e| Failure::new(ErrorCode::Refused, e.to_string()))?;
+                    let cwd = match cwd {
+                        Some(c) => work_dir(c)?,
+                        None => self.config_dir.clone(),
+                    };
                     // From the one ticket cache: never waits on a source command, and
                     // runs one only when the entry is due by its `cache_ttl`. A ticket
                     // not fetched yet is absent and `pending`; `changed: work_items`
                     // says when it lands. A pushed ticket of the same id merges with
                     // it: the newest wins.
-                    let (held, ran) = self.tickets.held_at(&id);
+                    let (held, ran) = self.tickets.held_in(&id, Some(&cwd));
                     let pushed =
                         self.pushes
                             .live()
@@ -727,6 +739,27 @@ mod unix {
         let mut all: Vec<AgentStatusRecord> = hooked.into_iter().map(record).collect();
         all.extend(agents);
         all
+    }
+
+    /// The longest `cwd` taken, in bytes.
+    const MAX_CWD: usize = 4096;
+
+    /// A client's `cwd`, checked: an absolute path, of no control character, at most
+    /// [`MAX_CWD`] bytes. Refused, never rewritten. Whether it exists is the
+    /// source's run to find out: a missing one is its error.
+    fn work_dir(cwd: &str) -> Result<PathBuf, Failure> {
+        let refuse = |why: &str| Failure::new(ErrorCode::Refused, format!("cwd: {why}"));
+        if cwd.len() > MAX_CWD {
+            return Err(refuse("longer than 4096 bytes"));
+        }
+        if cwd.chars().any(char::is_control) {
+            return Err(refuse("a control character"));
+        }
+        let p = PathBuf::from(cwd);
+        if !p.is_absolute() {
+            return Err(refuse("not an absolute path"));
+        }
+        Ok(p)
     }
 
     /// The fetched ticket or the pushed one, whichever is newer, and why what is
@@ -1079,6 +1112,23 @@ mod unix {
                 3,
                 "after idle, the first answer reads first"
             );
+        }
+
+        #[test]
+        fn a_clients_cwd_is_checked_never_rewritten() {
+            assert_eq!(
+                work_dir("/path/to/project").ok(),
+                Some(PathBuf::from("/path/to/project"))
+            );
+            for bad in [
+                "relative",
+                "",
+                "/path/to\n/x",
+                &format!("/{}", "a".repeat(5000)),
+            ] {
+                let f = work_dir(bad).expect_err(bad);
+                assert_eq!(f.code, ErrorCode::Refused, "{bad:?}");
+            }
         }
 
         #[test]

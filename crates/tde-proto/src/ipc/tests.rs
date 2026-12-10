@@ -41,21 +41,39 @@ fn committed(stem: &str) -> jsonschema::Validator {
     jsonschema::validator_for(&schema).unwrap_or_else(|e| panic!("{stem}: {e}"))
 }
 
+/// A response of version 1: the pins below are of the version 1 wire, which a
+/// version 2 build still reads and writes.
+trait V1 {
+    fn v1(self) -> Self;
+}
+
+impl V1 for Response {
+    fn v1(mut self) -> Self {
+        self.v = 1;
+        self
+    }
+}
+
+/// A request of version 1, as [`V1`].
 fn req(id: u64, op: Op) -> Request {
-    Request::new(id, op)
+    Request {
+        v: 1,
+        ..Request::new(id, op)
+    }
 }
 
 #[test]
 fn version_and_limits() {
-    assert_eq!(IPC_VERSION, 1);
-    assert_eq!(SUPPORTED, VersionRange::new(1, 1));
+    assert_eq!(IPC_VERSION, 2);
+    assert_eq!(SUPPORTED, VersionRange::new(1, 2));
     assert_eq!(MAX_LINE_BYTES, 262_144);
     assert_eq!(MAX_SAFE_INTEGER, 9_007_199_254_740_991);
     assert!(check_version(1).is_ok());
-    let err = check_version(2).expect_err("mismatch");
+    assert!(check_version(2).is_ok());
+    let err = check_version(3).expect_err("mismatch");
     assert_eq!(
         err.to_string(),
-        "unsupported IPC version 2: this build speaks 1"
+        "unsupported IPC version 3: this build speaks 1..=2"
     );
 }
 
@@ -73,14 +91,18 @@ fn version_ranges_negotiate_to_the_newest_in_common() {
         "an empty range overlaps nothing"
     );
 
-    assert_eq!(negotiate(r(1, 1)), Ok(1));
-    assert_eq!(negotiate(r(1, 9)), Ok(1), "a newer client steps down");
+    assert_eq!(
+        negotiate(r(1, 1)),
+        Ok(1),
+        "an older client is met at its version"
+    );
+    assert_eq!(negotiate(r(1, 9)), Ok(2), "a newer client steps down");
     assert_eq!(negotiate(r(0, 1)), Ok(1));
-    let err = negotiate(r(2, 3)).expect_err("too new");
-    assert_eq!(err.theirs, r(2, 3));
+    let err = negotiate(r(3, 4)).expect_err("too new");
+    assert_eq!(err.theirs, r(3, 4));
     assert_eq!(
         err.to_string(),
-        "unsupported IPC version 2..=3: this build speaks 1"
+        "unsupported IPC version 3..=4: this build speaks 1..=2"
     );
     let f = Failure::from(err);
     assert_eq!(f.code, ErrorCode::VersionMismatch);
@@ -89,7 +111,7 @@ fn version_ranges_negotiate_to_the_newest_in_common() {
 #[test]
 fn hello() {
     pin(
-        r#"{"v":1,"id":1,"op":"hello","client":"ci-watch","ipc":{"min":1,"max":1}}"#,
+        r#"{"v":1,"id":1,"op":"hello","client":"ci-watch","ipc":{"min":1,"max":2}}"#,
         &req(1, Op::hello("ci-watch")),
     );
     pin(
@@ -102,7 +124,8 @@ fn hello() {
             Some(1),
             ErrorCode::VersionMismatch,
             "unsupported IPC version 2..=3: this build speaks 1",
-        ),
+        )
+        .v1(),
     );
 }
 
@@ -136,9 +159,35 @@ fn get_every_what() {
             Op::Get {
                 what: Get::WorkItem {
                     ticket: "ABC-1".into(),
+                    cwd: None,
                 },
             },
         ),
+    );
+    // Version 2: the surface's directory, for the ticket sources.
+    pin(
+        r#"{"v":2,"id":3,"op":"get","what":"work_item","ticket":"ABC-1","cwd":"/path/to/project"}"#,
+        &Request {
+            v: 2,
+            ..req(
+                3,
+                Op::Get {
+                    what: Get::WorkItem {
+                        ticket: "ABC-1".into(),
+                        cwd: Some("/path/to/project".into()),
+                    },
+                },
+            )
+        },
+    );
+    // A version 1 request has no `cwd`: unknown there, so refused, never dropped.
+    let err = serde_json::from_str::<Request>(
+        r#"{"v":1,"id":3,"op":"get","what":"work_item","ticket":"ABC-1","cwd":"/path/to/project"}"#,
+    )
+    .expect_err("cwd in version 1");
+    assert!(
+        err.to_string().contains("unknown field `cwd` in version 1"),
+        "{err}"
     );
     pin(
         r#"{"v":1,"id":4,"op":"get","what":"needs_you"}"#,
@@ -354,18 +403,18 @@ fn changed_is_lenient_but_typed() {
 
 #[test]
 fn responses() {
-    pin(r#"{"v":1,"id":7,"ok":true}"#, &Response::ok(Some(7)));
+    pin(r#"{"v":1,"id":7,"ok":true}"#, &Response::ok(Some(7)).v1());
     pin(
         r#"{"v":1,"id":7,"ok":false,"code":"not_found","error":"no pane tmux:%9"}"#,
-        &Response::error(Some(7), ErrorCode::NotFound, "no pane tmux:%9"),
+        &Response::error(Some(7), ErrorCode::NotFound, "no pane tmux:%9").v1(),
     );
     pin(
         r#"{"v":1,"id":7,"ok":true,"result":{"type":"pushed","accepted":1}}"#,
-        &Response::reply(Some(7), Reply::Pushed { accepted: 1 }),
+        &Response::reply(Some(7), Reply::Pushed { accepted: 1 }).v1(),
     );
     pin(
         r#"{"v":1,"id":8,"ok":true,"result":{"type":"forgotten","removed":3}}"#,
-        &Response::reply(Some(8), Reply::Forgotten { removed: 3 }),
+        &Response::reply(Some(8), Reply::Forgotten { removed: 3 }).v1(),
     );
     pin(
         r#"{"v":1,"id":9,"ok":true,"result":{"type":"subscribed","topics":["panes"]}}"#,
@@ -374,7 +423,8 @@ fn responses() {
             Reply::Subscribed {
                 topics: vec![Topic::Panes],
             },
-        ),
+        )
+        .v1(),
     );
     pin(
         r#"{"v":1,"id":2,"ok":true,"result":{"type":"snapshot","snapshot":{"version":1,"items":[]}}}"#,
@@ -383,7 +433,8 @@ fn responses() {
             Reply::Snapshot {
                 snapshot: crate::Snapshot::new(vec![]),
             },
-        ),
+        )
+        .v1(),
     );
     pin(
         r#"{"v":1,"id":3,"ok":true,"result":{"type":"work_item"}}"#,
@@ -394,7 +445,8 @@ fn responses() {
                 stale: None,
                 pending: false,
             },
-        ),
+        )
+        .v1(),
     );
     pin(
         r#"{"v":1,"id":5,"ok":true,"result":{"type":"work_item","stale":"jira: exited with 3","pending":true}}"#,
@@ -405,11 +457,12 @@ fn responses() {
                 stale: Some("jira: exited with 3".into()),
                 pending: true,
             },
-        ),
+        )
+        .v1(),
     );
     pin(
         r#"{"v":1,"id":4,"ok":true,"result":{"type":"needs_you","agents":[]}}"#,
-        &Response::reply(Some(4), Reply::NeedsYou { agents: vec![] }),
+        &Response::reply(Some(4), Reply::NeedsYou { agents: vec![] }).v1(),
     );
 }
 
@@ -437,7 +490,8 @@ fn context_reply() {
                     target: None,
                 }],
             })),
-        ),
+        )
+        .v1(),
     );
 }
 
@@ -493,7 +547,8 @@ fn panes_reply() {
                 }],
                 warnings: vec![],
             }),
-        ),
+        )
+        .v1(),
     );
 }
 
@@ -547,7 +602,8 @@ fn panes_reply_with_item_fields() {
                 }],
                 warnings: vec!["rex: a session could not be listed".into()],
             }),
-        ),
+        )
+        .v1(),
     );
 }
 
@@ -718,13 +774,16 @@ fn responses_ignore_unknown_fields() {
         r#"{"v":1,"id":7,"ok":true,"took_ms":3,"result":{"type":"pushed","accepted":1,"merged":0}}"#,
     )
     .expect("de");
-    assert_eq!(r, Response::reply(Some(7), Reply::Pushed { accepted: 1 }));
+    assert_eq!(
+        r,
+        Response::reply(Some(7), Reply::Pushed { accepted: 1 }).v1()
+    );
 
     let r: Response = serde_json::from_str(
         r#"{"v":1,"id":7,"ok":false,"code":"refused","error":"no","hint":"try again"}"#,
     )
     .expect("de");
-    assert_eq!(r, Response::error(Some(7), ErrorCode::Refused, "no"));
+    assert_eq!(r, Response::error(Some(7), ErrorCode::Refused, "no").v1());
 
     let r: Response = serde_json::from_str(
         r#"{"v":1,"id":5,"ok":true,"result":{"type":"context","pane":"tmux:%3","ci":{},"links":[{"target":{"type":"branch","name":"main","remote":"origin"},"url":"https://example.com","icon":"x"}]}}"#,
@@ -747,12 +806,12 @@ fn responses_read_unknown_values_as_unknown() {
         r#"{"v":1,"id":7,"ok":true,"result":{"type":"layouts","layouts":[]}}"#,
     )
     .expect("de");
-    assert_eq!(r, Response::reply(Some(7), Reply::Unknown));
+    assert_eq!(r, Response::reply(Some(7), Reply::Unknown).v1());
 
     let r: Response =
         serde_json::from_str(r#"{"v":1,"id":7,"ok":false,"code":"rate_limited","error":"slow"}"#)
             .expect("de");
-    assert_eq!(r, Response::error(Some(7), ErrorCode::Unknown, "slow"));
+    assert_eq!(r, Response::error(Some(7), ErrorCode::Unknown, "slow").v1());
 
     let r: Response = serde_json::from_str(
         r#"{"v":1,"ok":true,"result":{"type":"subscribed","topics":["panes","layouts"]}}"#,

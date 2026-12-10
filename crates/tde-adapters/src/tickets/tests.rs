@@ -556,8 +556,11 @@ fn a_run_that_changes_what_shows_says_so_and_one_that_does_not_is_quiet() {
     let told = Arc::new(AtomicUsize::new(0));
     let work = {
         let told = Arc::clone(&told);
+        // No floor: this is about what is announced, not how often a failure runs
+        // (a_failing_source_does_not_run_again_before_the_floor).
         TicketWork::new(setup(vec![s]))
             .blocking()
+            .failure_floor(Duration::ZERO)
             .on_change(move || {
                 told.fetch_add(1, Ordering::SeqCst);
             })
@@ -581,28 +584,177 @@ fn a_run_that_changes_what_shows_says_so_and_one_that_does_not_is_quiet() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Waits until `told` reaches `n`, up to ten seconds.
+fn heard(told: &std::sync::atomic::AtomicUsize, n: usize) {
+    let start = Instant::now();
+    while told.load(std::sync::atomic::Ordering::SeqCst) < n {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "change {n} unheard"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
-fn a_failing_first_run_says_so_even_when_it_fails_the_same_way_again() {
+fn a_repeated_failure_is_announced_only_when_it_replaces_loading() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let mut s = source("s", "fail.sh", &[]);
+    const FLOOR: Duration = Duration::from_millis(300);
+    let dir = scratch();
+    let count = dir.join("count");
+    let mut s = source("s", "fail-count.sh", &[count.to_str().expect("utf8")]);
     s.cache_ttl = Span(Duration::ZERO);
     let told = Arc::new(AtomicUsize::new(0));
     let work = {
         let told = Arc::clone(&told);
-        TicketWork::new(setup(vec![s])).on_change(move || {
-            told.fetch_add(1, Ordering::SeqCst);
+        TicketWork::new(setup(vec![s.clone()]))
+            .failure_floor(FLOOR)
+            .on_change(move || {
+                told.fetch_add(1, Ordering::SeqCst);
+            })
+    };
+    // In the background, as in the daemon: the first failure is news.
+    let (h, _) = work.held_at(&id("ABC-1"));
+    assert!(h.running && h.ticket.is_none(), "a loading placeholder");
+    heard(&told, 1);
+    // Asked again at once: within the floor nothing runs, nothing is announced.
+    let (h, _) = work.held_at(&id("ABC-1"));
+    assert!(!h.running);
+    assert!(h.stale.is_some_and(|e| e.contains("exited with 3")));
+    // After the floor the same failure again, but this ask was shown `loading`:
+    // announced, so the placeholder does not stay.
+    thread::sleep(FLOOR + Duration::from_millis(50));
+    let (h, _) = work.held_at(&id("ABC-1"));
+    assert!(h.running, "due again after the floor");
+    heard(&told, 2);
+    assert_eq!(runs(&count), 2);
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(told.load(Ordering::SeqCst), 2);
+
+    // Run where nobody was shown `loading` (here and now): a repeat is quiet.
+    let told = Arc::new(AtomicUsize::new(0));
+    let work = {
+        let told = Arc::clone(&told);
+        TicketWork::new(setup(vec![s]))
+            .blocking()
+            .failure_floor(FLOOR)
+            .on_change(move || {
+                told.fetch_add(1, Ordering::SeqCst);
+            })
+    };
+    work.held_at(&id("ABC-2"));
+    assert_eq!(told.load(Ordering::SeqCst), 1, "the first failure");
+    thread::sleep(FLOOR + Duration::from_millis(50));
+    work.held_at(&id("ABC-2"));
+    assert_eq!(runs(&count), 4);
+    assert_eq!(
+        told.load(Ordering::SeqCst),
+        1,
+        "the same failure, unannounced"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failing_source_does_not_run_again_before_the_floor() {
+    const FLOOR: Duration = Duration::from_millis(400);
+    let dir = scratch();
+    let count = dir.join("count");
+    let mut s = source("s", "fail-count.sh", &[count.to_str().expect("utf8")]);
+    s.cache_ttl = Span(Duration::ZERO);
+    let work = TicketWork::new(setup(vec![s]))
+        .blocking()
+        .failure_floor(FLOOR);
+    let start = Instant::now();
+    while start.elapsed() < FLOOR - Duration::from_millis(100) {
+        work.locate(&[], &at("feat/ABC-1")).expect("placeholder");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        runs(&count),
+        1,
+        "a cache_ttl of 0 does not run a failure back to back"
+    );
+    thread::sleep(Duration::from_millis(150));
+    work.locate(&[], &at("feat/ABC-1")).expect("placeholder");
+    assert_eq!(runs(&count), 2, "due again after the floor");
+    // `r` still runs it at once.
+    work.refresh();
+    work.locate(&[], &at("feat/ABC-1")).expect("placeholder");
+    assert_eq!(runs(&count), 3);
+    // The floor is the default outside tests.
+    assert_eq!(FAILURE_FLOOR, Duration::from_secs(5));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sources_run_in_the_directory_asked_for_and_are_kept_per_directory() {
+    let dir = scratch();
+    let a = dir.join("a");
+    let b = dir.join("b");
+    std::fs::create_dir_all(&a).expect("a");
+    std::fs::create_dir_all(&b).expect("b");
+    let work = TicketWork::new(setup(vec![source("s", "pwd.sh", &[])])).blocking();
+    let title = |cwd: Option<&Path>| {
+        work.held_in(&id("ABC-1"), cwd)
+            .0
+            .ticket
+            .and_then(|t| t.title)
+    };
+    let canon = |p: &Path| p.canonicalize().expect("canonical").display().to_string();
+    assert_eq!(
+        title(Some(&a)).map(|t| canon(Path::new(&t))),
+        Some(canon(&a))
+    );
+    assert_eq!(
+        title(Some(&b)).map(|t| canon(Path::new(&t))),
+        Some(canon(&b))
+    );
+    // Without one, where this process runs, as before.
+    let here = std::env::current_dir().expect("cwd");
+    assert_eq!(
+        title(None).map(|t| canon(Path::new(&t))),
+        Some(canon(&here))
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_remote_with_no_source_is_passed_over_when_this_setup_has_some() {
+    let dir = scratch();
+    let count = dir.join("count");
+    let c = count.to_str().expect("utf8");
+    let empty = || {
+        Some(Held {
+            stale: Some(NO_SOURCE.to_owned()),
+            ..Held::default()
         })
     };
-    // In the background: a placeholder that showed `loading` while it ran has to
-    // hear that the run ended, whatever it gave.
-    for n in 1..=2 {
-        work.held_at(&id("ABC-1"));
-        let start = Instant::now();
-        while told.load(Ordering::SeqCst) < n {
-            assert!(start.elapsed() < Duration::from_secs(10), "run {n} unheard");
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
+    // A daemon started with another config: the sources run here.
+    let work = TicketWork::new(setup(vec![source("s", "counter.sh", &[c])]))
+        .blocking()
+        .remote(Scripted::new(vec![empty()]));
+    let w = work.locate(&[], &at("feat/ABC-1")).expect("found");
+    assert_eq!(w.title, "Counted");
+    assert_eq!(runs(&count), 1);
+    // With no sources here either, the daemon's answer stands.
+    let work = TicketWork::new(setup(vec![])).remote(Scripted::new(vec![empty()]));
+    let w = work.locate(&[], &at("feat/ABC-1")).expect("placeholder");
+    assert_eq!(w.stale.as_deref(), Some(NO_SOURCE));
+    // A pushed ticket held there with no source configured still shows.
+    let work =
+        TicketWork::new(setup(vec![source("s", "counter.sh", &[c])])).remote(Scripted::new(vec![
+            Some(Held {
+                ticket: Some(ticket("Pushed")),
+                ..Held::default()
+            }),
+        ]));
+    assert_eq!(
+        work.locate(&[], &at("feat/ABC-1")).expect("found").title,
+        "Pushed"
+    );
+    assert_eq!(runs(&count), 1);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

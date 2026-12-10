@@ -52,15 +52,17 @@ is a later story.
 Newline-delimited JSON, one message per line, at most 256 KiB. The message types and
 their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
 
-1. The first message is `hello` with the versions the client speaks. The daemon
+1. The first message is `hello` with the versions the client speaks (this build: 1
+   and 2; version 2 adds `cwd` to `get work_item`). The daemon
    answers with the version it chose, or closes the connection if none is shared.
    Anything else first is refused and the connection closed.
 2. Then `get`:
    - `snapshot`: what `tde snapshot --json` prints.
    - `needs_you`: the agents waiting on you, pushed `agent_status` records that are
      `blocked` or `error` included.
-   - `work_item` with `ticket`: the ticket from the daemon's ticket cache (see
-     [Ticket sources](#ticket-sources)), as `item`. `stale` says why the ticket is an
+   - `work_item` with `ticket`, and from version 2 an optional absolute `cwd` (the
+     asking surface's directory, where the sources run for it): the ticket from the
+     daemon's ticket cache (see [Ticket sources](#ticket-sources)), as `item`. `stale` says why the ticket is an
      older copy, or why there is none (the sources' errors); `pending` says a source
      runs for the id now. A ticket not fetched yet is absent and `pending`: the daemon
      starts the fetch in the background and announces `changed: work_items` when it
@@ -259,18 +261,28 @@ The commands of `tickets.sources` fetch the ticket a pane works on (see
 branch ran a tracker's CLI six times per `cache_ttl`. With a daemon running, the daemon
 runs them once for every surface.
 
-- **One cache.** The daemon holds the one ticket cache. A source runs there exactly as
-  a surface runs it: the same argv (never a shell, the id one argument), standard input
+- **One cache.** The daemon holds the one ticket cache. A source runs there as a
+  surface runs it: the same argv (never a shell, the id one argument), standard input
   closed, its `timeout`, its own process group on Unix (a timeout kills everything it
-  started), its `cache_ttl` per source and id, and sources tried in order until one
-  answers. A run that fails keeps the last good copy, marked stale. The daemon reads
-  `tickets.sources` when it starts: restart it after changing them.
+  started), its `cache_ttl`, and sources tried in order until one answers. A run that
+  fails keeps the last good copy, marked stale, and a failed source runs again no
+  sooner than 5 seconds later. The daemon reads `tickets.sources` when it starts:
+  restart it after changing them.
+- **Where, and with what.** A surface sends its working directory as `cwd`, and the
+  source runs there, as it would in the surface; answers are kept per source, id and
+  directory, so two surfaces in different repositories each get their own. A client of
+  version 1, which cannot send `cwd`, gets the config file's directory, never the
+  daemon's own (`/`). The **environment is the daemon's**: whatever first started it
+  (`tde daemon --ensure`, `tde push`) passed it on, and a surface's own variables do
+  not reach a source run for it.
 - **Never waits.** `get work_item` answers from the cache at once. An id that is due (not
   fetched, or older than its `cache_ttl`) starts a run in the background; a source that
   hangs is killed at its `timeout` and its error becomes the ticket's `stale` reason.
 - **Announced.** When a run changes what a surface would show (a ticket arrived or
-  changed, an error appeared or cleared, or a placeholder stopped loading) the daemon
-  announces `changed: work_items`. A run that gives the same answer again is quiet.
+  changed, an error appeared or cleared) the daemon announces `changed: work_items`.
+  The same answer again is quiet, unless a surface was given `loading` while it ran:
+  then it is announced, so the placeholder goes. A failing source asked for over and
+  over therefore costs a run and an announcement at most every 5 seconds.
 - **Surfaces.** The context sidebar (`tde context`, `--ticket`, `--branch` and
   `--worktree` included) and the status line work out the ticket id themselves, from
   the pane's stored link, branch and directory, then ask the daemon with
@@ -291,8 +303,14 @@ runs them once for every surface.
 - **`r` in the sidebar** re-reads the daemon's copy; it does not make the daemon run the
   source before its `cache_ttl` is up, since `get work_item` has no way to ask for that
   yet. Follow-up: a `fresh` flag on the request, which takes an IPC version bump.
-- **One config.** The daemon runs the sources of the config it started with. A surface
-  started with another `--config` still asks it.
+- **One config.** The daemon runs the sources of the config it started with. A
+  surface with sources whose daemon has none (started before they were added, or with
+  another `--config`) runs its own; a surface whose daemon has other sources still
+  asks it.
+- **The daemon's environment.** Sources run through the daemon see the environment
+  it was started with, not the surface's (a token exported in one shell, a
+  `GH_REPO`). Restart the daemon from a shell that has it, or have the source read it
+  from a file.
 
 ## Surfaces follow the feed
 

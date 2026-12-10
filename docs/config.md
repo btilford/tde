@@ -946,7 +946,15 @@ tickets:
 - **Run on focus, cached.** A source runs when a ticket first comes into focus, in the
   background, never per tick. The answer is reused for `cache_ttl`; `r` in the
   sidebar fetches it again. When a later run fails or times out, the last good copy
-  stays on screen marked stale.
+  stays on screen marked stale. A source that failed runs again no sooner than 5
+  seconds later, whatever its `cache_ttl`.
+- **Where it runs.** A source runs in the directory of the surface that asks (the
+  sidebar's or the status line's working directory), so a command that reads where
+  it runs (`gh issue view` finding its repository) behaves the same with or without
+  a daemon. Through a daemon it gets the **daemon's environment**, not the
+  surface's: the environment of whatever first started it (`tde daemon --ensure`, or
+  a `tde push`). A source that needs a variable should set it itself or read it from
+  a file; see [daemon.md](daemon.md#ticket-sources).
 
 The format: `id` (required), `title`, `status`, `type`, `priority`, `assignee`,
 `description` (markdown), `acceptance` (strings or `{text, done}`), `relationships`

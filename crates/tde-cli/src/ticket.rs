@@ -112,8 +112,14 @@ impl tde_adapters::tickets::Remote for ViaDaemon {
     #[cfg(unix)]
     fn ask(&self, id: &TicketId) -> Option<tde_adapters::tickets::Held> {
         use tde_proto::ipc::{Get, Reply};
-        let reply = crate::daemon_link::get(Get::WorkItem {
+        // The sources run where this surface runs, as they would here. A daemon of
+        // version 1 cannot be told: it runs them in its config file's directory.
+        let cwd = std::env::current_dir()
+            .ok()
+            .and_then(|d| d.to_str().map(str::to_owned));
+        let reply = crate::daemon_link::get_with(|ipc| Get::WorkItem {
             ticket: id.as_str().to_owned(),
+            cwd: cwd.filter(|_| ipc >= 2),
         })?;
         match reply {
             Ok(Reply::WorkItem {

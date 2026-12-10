@@ -49,6 +49,13 @@
 //! what ticket sources print) and [`crate::Snapshot`]. Adding a field to either is a
 //! new IPC version.
 //!
+//! ## Version history
+//!
+//! - 1: the first.
+//! - 2: `get work_item` may carry `cwd`, the directory the asking surface runs in,
+//!   where the daemon runs the ticket sources for it. A request of version 1 with
+//!   `cwd` is rejected as an unknown field.
+//!
 //! Each type has a JSON Schema, committed under `schema/ipc/` (see [`schemas`]). The
 //! request schema is closed (`unevaluatedProperties: false`); the others are open.
 //! The schemas list the enum values this version knows; a response reader treats any
@@ -73,7 +80,7 @@ use tde_core::ticket::Ticket;
 use tde_core::{MuxKind, State};
 
 /// The newest IPC wire version this build speaks.
-pub const IPC_VERSION: u32 = 1;
+pub const IPC_VERSION: u32 = 2;
 
 /// The oldest IPC wire version this build speaks.
 pub const IPC_MIN_VERSION: u32 = 1;
@@ -235,6 +242,13 @@ impl Request {
         if let Some(field) = req.op.unknown_value() {
             return Err(format!("unknown value in `{field}`"));
         }
+        if let Some((field, since)) = req.op.newer_field()
+            && v < since
+        {
+            return Err(format!(
+                "unknown field `{field}` in version {v} (it is in version {since})"
+            ));
+        }
         let mut back = serde_json::to_value(&req).map_err(|e| e.to_string())?;
         let mut sent = sent;
         if req.push_kind() == Some(PushKind::WorkItem) {
@@ -341,6 +355,17 @@ impl Op {
     /// The field holding an `Unknown` enum arm, which a request may not send: any
     /// value the enum does not name, `"unknown"` included. Keep it in step with the
     /// request-side fields of open enums.
+    /// A field this request carries that a version before the one returned does
+    /// not have, and that version: such a request is read only from that version on.
+    fn newer_field(&self) -> Option<(&'static str, u32)> {
+        match self {
+            Self::Get {
+                what: Get::WorkItem { cwd: Some(_), .. },
+            } => Some(("cwd", 2)),
+            _ => None,
+        }
+    }
+
     fn unknown_value(&self) -> Option<&'static str> {
         match self {
             Self::Get {
@@ -371,6 +396,11 @@ pub enum Get {
     WorkItem {
         /// The ticket id. Not `id`: that is the envelope's correlation id.
         ticket: String,
+        /// The absolute directory the asking surface runs in: the daemon runs the
+        /// ticket sources there, as the surface would, and keeps their answers per
+        /// directory. Absent, they run in the config file's directory. Version 2 on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
     },
     /// What needs the user.
     NeedsYou,

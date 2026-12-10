@@ -6,7 +6,7 @@
 //! While there is none, the caller reads for itself: every caller has its own way.
 
 #[cfg(unix)]
-pub(crate) use unix::{forget, get};
+pub(crate) use unix::{forget, get, get_with};
 
 #[cfg(unix)]
 mod unix {
@@ -38,6 +38,14 @@ mod unix {
     /// that broke or answered out of turn is dropped and `None` returned; a failure
     /// the daemon reported keeps it.
     pub(crate) fn get(what: Get) -> Option<Result<Reply, tde_proto::ipc::Failure>> {
+        get_with(|_| what)
+    }
+
+    /// [`get`], with the question made for the version the connection chose: a
+    /// field newer than it is left out.
+    pub(crate) fn get_with(
+        what: impl FnOnce(u32) -> Get,
+    ) -> Option<Result<Reply, tde_proto::ipc::Failure>> {
         let mut link = LINK.lock().unwrap_or_else(PoisonError::into_inner);
         if link.client.is_none() {
             if link.tried.is_some_and(|t| t.elapsed() < RETRY) {
@@ -48,6 +56,7 @@ mod unix {
             link.client = Client::connect_within(&socket, "tde surface", REPLY_TIMEOUT).ok();
         }
         let client = link.client.as_mut()?;
+        let what = what(client.ipc());
         match client.get(what) {
             Ok(reply) => Some(Ok(reply)),
             Err(DaemonError::Failed(f)) => Some(Err(f)),

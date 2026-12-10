@@ -1024,6 +1024,13 @@
         {
           "description": "One ticket, by id.",
           "properties": {
+            "cwd": {
+              "description": "The absolute directory the asking surface runs in: the daemon runs the\nticket sources there, as the surface would, and keeps their answers per\ndirectory. Absent, they run in the config file's directory. Version 2 on.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "ticket": {
               "description": "The ticket id. Not `id`: that is the envelope's correlation id.",
               "type": "string"
