@@ -864,13 +864,29 @@ fn a_span_cut_by_the_gap_does_not_color_the_ending() {
             .all(|(t, _)| !t.contains("plain") && !t.contains("end")),
         "{segs:?}"
     );
+}
+
+/// The same for a tail: a matched span the head is cut inside does not color it.
+#[test]
+fn a_span_cut_by_the_gap_does_not_color_the_tail() {
     let h = said(
-        "Run `cargo test --workspace --all-features and keep going until it wraps",
+        "Start `one two three four five six seven` x",
         Some("plain tail"),
     );
-    let segs = answer_segs(&h, 18);
-    let last = segs.iter().rev().find(|l| !l.is_empty()).expect("a line");
-    assert!(last.iter().all(|(_, t)| *t == Tone::Plain), "{segs:?}");
+    // A matched span the head ends inside: its first line is code, the tail's is not.
+    for w in [16, 18] {
+        let segs = answer_segs(&h, w);
+        assert!(
+            segs[0].iter().any(|(_, t)| *t == code()),
+            "{w}: the span is open at the cut: {segs:?}"
+        );
+        let last = segs
+            .iter()
+            .rev()
+            .find(|l| l.iter().any(|(t, _)| !t.is_empty()))
+            .expect("a line");
+        assert!(last.iter().all(|(_, t)| *t == Tone::Plain), "{w}: {segs:?}");
+    }
     // A span that is whole, wrapped over adjacent lines, still carries.
     let segs = answer_segs(&said("see `one two three` end", None), 11);
     assert_eq!(segs[1], [("two three".to_owned(), code())]);
@@ -891,7 +907,11 @@ fn the_question_after_code_is_plain() {
     );
     for w in [120, 80, 50] {
         let segs = answer_segs(&h, w);
-        let last = segs.iter().rev().find(|l| !l.is_empty()).expect("a line");
+        let last = segs
+            .iter()
+            .rev()
+            .find(|l| l.iter().any(|(t, _)| !t.is_empty()))
+            .expect("a line");
         assert!(last.iter().all(|(_, t)| *t == Tone::Plain), "{w}: {segs:?}");
     }
 }
