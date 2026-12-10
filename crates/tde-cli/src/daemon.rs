@@ -324,7 +324,22 @@ mod unix {
                 at: polled.at,
                 ..View::default()
             };
+            // A part of the tree that timed out (a zellij session) is the read
+            // failing, as it is for a surface reading on its own.
+            let timed_out = |e: &AdapterError| matches!(e, AdapterError::Spawn { source, .. } if source.kind() == std::io::ErrorKind::TimedOut);
+            let partial = polled
+                .answer
+                .as_ref()
+                .ok()
+                .and_then(|t| t.warnings.iter().find(|e| timed_out(e)))
+                .map(|e| format!("{}: {e}", w.kind));
             match &polled.answer {
+                Ok(_) if partial.is_some() => {
+                    let last = lock(&w.view).clone();
+                    view.sessions = last.sessions;
+                    view.at = last.at;
+                    view.error = partial;
+                }
                 Ok(tree) => {
                     let server = panes::server_of(w.kind, &self.env);
                     view.sessions = panes::to_wire(w.kind, server.as_deref(), tree);
@@ -338,7 +353,10 @@ mod unix {
                 // Not installed: no sessions, and nothing to say.
                 Err(e) if panes::missing(e) => {}
                 Err(e) => {
-                    view.sessions = lock(&w.view).sessions.clone();
+                    // The read before stands, and says when it was read.
+                    let last = lock(&w.view).clone();
+                    view.sessions = last.sessions;
+                    view.at = last.at;
                     view.error = Some(format!("{}: {e}", w.kind));
                 }
             }

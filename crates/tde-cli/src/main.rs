@@ -1518,7 +1518,7 @@ fn local(config: &Config) -> Result<Local> {
 /// for a surface that owns the screen (the context sidebar re-reads every few
 /// seconds on the alternate screen, where printed text would land on top of it).
 fn local_with(config: &Config, warn: &mut dyn FnMut(String)) -> Result<Local> {
-    local_in(config, Env::from_process(), warn)
+    local_in(config, Env::from_process(), true, warn)
 }
 
 /// How long all the reads of one snapshot may take together: the host, the
@@ -1529,7 +1529,16 @@ fn local_with(config: &Config, warn: &mut dyn FnMut(String)) -> Result<Local> {
 const SNAPSHOT_BUDGET: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// [`local_with`] in a given environment: `tde jump --client` adds the tmux client.
-fn local_in(config: &Config, env: Env, warn: &mut dyn FnMut(String)) -> Result<Local> {
+///
+/// `shared` reads through the daemon or this process's poller; without it the
+/// multiplexer is read now, for a command that acts on what it reads at once
+/// (`tde jump`, maybe right after `tde new`).
+fn local_in(
+    config: &Config,
+    env: Env,
+    shared: bool,
+    warn: &mut dyn FnMut(String),
+) -> Result<Local> {
     let read = tde_adapters::BoundedRunner::within(SNAPSHOT_BUDGET);
     let host = LocalHost::new(read, Profile::Personal);
     let mut items = host.snapshot()?;
@@ -1548,7 +1557,13 @@ fn local_in(config: &Config, env: Env, warn: &mut dyn FnMut(String)) -> Result<L
     // own poller ([`panes`]).
     let (current, installed) = read_mux_with(
         reader.as_ref(),
-        || panes::read(kind, &env, reader.as_ref()),
+        || {
+            if shared {
+                panes::read(kind, &env, reader.as_ref())
+            } else {
+                panes::read_now(reader.as_ref())
+            }
+        },
         &mut items,
         warn,
     )?;
@@ -1579,16 +1594,7 @@ fn read_mux(
     items: &mut Vec<Item>,
     warn: &mut dyn FnMut(String),
 ) -> Result<(Option<ItemId>, bool)> {
-    let read = || {
-        tde_adapters::mux::poll::read_tree(mux, false)
-            .map(|tree| panes::Read {
-                items: tree.items,
-                warnings: tree.warnings.into_iter().map(std::sync::Arc::new).collect(),
-                active: None,
-            })
-            .map_err(std::sync::Arc::new)
-    };
-    read_mux_with(mux, read, items, warn)
+    read_mux_with(mux, || panes::read_now(mux), items, warn)
 }
 
 /// [`read_mux`] with the tree from `read`: the daemon's, or a poller's. With the

@@ -54,6 +54,16 @@ pub(crate) fn read(kind: MuxKind, env: &Env, reader: &dyn Mux) -> Result<Read, A
     })
 }
 
+/// The tree of `reader` read now, past every cache.
+pub(crate) fn read_now(reader: &dyn Mux) -> Result<Read, Arc<AdapterError>> {
+    let tree = read_tree(reader, false).map_err(Arc::new)?;
+    Ok(Read {
+        items: tree.items,
+        warnings: tree.warnings.into_iter().map(Arc::new).collect(),
+        active: None,
+    })
+}
+
 /// The pane the user is in now, for a surface whose own pane is `own`: from the
 /// daemon's tree when it serves this server (the active pane of the active window
 /// of the session `own` is in), else `ask` the multiplexer.
@@ -67,6 +77,10 @@ pub(crate) fn focused(
         && let Some(own) = &own
         && let Some(Ok(read)) = from_daemon(kind, env)
         && let Some(active) = &read.active
+        // A tree with warnings may be the read before a failing one: ask.
+        && read.warnings.is_empty()
+        // Our own pane not in it yet (just opened): ask.
+        && session_of(&read.items, own).is_some()
     {
         return Ok(focus_in(&read.items, active, own));
     }
@@ -192,7 +206,9 @@ const fn uid() -> Option<u32> {
 pub(crate) fn server_of(kind: MuxKind, env: &Env) -> Option<String> {
     match kind {
         MuxKind::Tmux => tmux_server(env),
-        MuxKind::Rex | MuxKind::Zellij => None,
+        // `rex` reaches another server through `$REX_SERVER`.
+        MuxKind::Rex => std::env::var("REX_SERVER").ok().filter(|s| !s.is_empty()),
+        MuxKind::Zellij => None,
     }
 }
 
@@ -383,21 +399,11 @@ pub(crate) fn from_wire(
 /// `None` sends the surface to its own poller.
 #[cfg(unix)]
 fn from_daemon(kind: MuxKind, env: &Env) -> Option<Result<Read, Arc<AdapterError>>> {
-    let reply = daemon::panes(kind)?;
+    // A failure (a read that timed out, with nothing read before) is not ours to
+    // classify from here: read for ourselves, which fails the way it always did.
+    let reply = daemon::panes(kind)?.ok()?;
     let server = server_of(kind, env);
-    let failed = |message: String| {
-        Some(Err(Arc::new(AdapterError::Failed {
-            program: kind.name().to_owned(),
-            code: None,
-            stderr: format!("{message} (from tde daemon)"),
-        })))
-    };
-    let reply = match reply {
-        Ok(r) => r,
-        Err(message) => return failed(message),
-    };
-    // A daemon on another tmux server, or one that read nothing for this mux on
-    // ours while sessions of other servers came back, cannot answer for us.
+    // A daemon on another server cannot answer for us.
     if reply
         .sessions
         .iter()
@@ -413,9 +419,10 @@ fn from_daemon(kind: MuxKind, env: &Env) -> Option<Result<Read, Arc<AdapterError
         &host,
         Profile::Personal,
     )?;
-    // Inside tmux our own session is on our server: a daemon that saw none of it
-    // reads another server (with no sessions on it), not ours.
-    if kind == MuxKind::Tmux && env.tmux.is_some() && items.is_empty() {
+    // No sessions: the daemon may read another server with none on it, or this
+    // multiplexer may not be installed. An empty read is cheap: do it ourselves,
+    // which tells the two apart.
+    if items.is_empty() {
         return None;
     }
     let warnings = reply

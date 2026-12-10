@@ -88,7 +88,7 @@ pub fn jump(config: &Config, config_path: &std::path::Path, args: &JumpArgs) -> 
     let mut env = tde_adapters::mux::Env::from_process();
     env.tmux_client.clone_from(&args.client);
     let crate::Local { mut items, mux, .. } =
-        crate::local_in(config, env, &mut |w| eprintln!("tde: {w}"))?;
+        crate::local_in(config, env, false, &mut |w| eprintln!("tde: {w}"))?;
     // Projects are scanned only when a bookmark points at one: a jump should not
     // walk the roots for a bookmark on a session.
     let startups = if marks.all().iter().any(|m| m.target.starts_with("project:")) {

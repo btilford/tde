@@ -121,7 +121,13 @@ each multiplexer server once for all of them, so twenty surfaces cost about what
 - **Fallback.** With no daemon, or when the connection drops, a surface reads the
   multiplexer itself through the same poller, kept in-process for a second, so the reads
   of one tick (rows and status bar) are one read. It tries the daemon again every few
-  seconds. A surface on a tmux server other than the daemon's always reads its own.
+  seconds. A surface also reads for itself when the daemon is on another tmux server
+  (or another Rex server, by `$REX_SERVER`), holds no sessions of its multiplexer, or
+  answers with a failure. `tde jump` always reads the multiplexer at once, so it finds
+  a session created just before.
+- **Known limit.** tmux grouped sessions share windows; the daemon's tree says which
+  window is active in any of them, so focus in a grouped session can be the other
+  session's.
 
 To see the cache:
 
