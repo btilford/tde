@@ -133,7 +133,9 @@ mod tests {
             .nth(3) // target/<profile>/deps/<exe>
             .expect("a path under target/")
             .to_owned();
-        let dir = target.join("tmp").join(format!("fw-{}", std::process::id()));
+        let dir = target
+            .join("tmp")
+            .join(format!("fw-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let sock = dir.join("tde.sock");
         assert!(
