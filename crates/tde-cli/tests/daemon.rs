@@ -930,6 +930,88 @@ fn a_source_runs_in_the_surfaces_directory_through_the_daemon() {
     );
 }
 
+/// A client that chose version 1 in `hello` gets version 1 answers from the current
+/// daemon: `get work_item` without `cwd` is answered (from the config file's
+/// directory), every response says `v: 1`, the reply holds only the fields version 1
+/// had, and a `cwd` is refused as the unknown field it is in that version.
+#[test]
+fn a_v1_client_gets_v1_answers_from_the_current_daemon() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+
+    let dir = scratch("tkt-v1");
+    let fake = Fake::new(&dir);
+    fake.with_tickets(&[(
+        "counted",
+        COUNTED_SOURCE,
+        "      args: []\n      cache_ttl: 10m\n",
+    )]);
+    let (_kill, _c) = fake.daemon();
+
+    let stream = UnixStream::connect(fake.socket()).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut writer = stream;
+    let mut ask = |line: &str| -> serde_json::Value {
+        writeln!(writer, "{line}").unwrap();
+        let mut got = String::new();
+        reader.read_line(&mut got).unwrap();
+        serde_json::from_str(&got).unwrap()
+    };
+
+    let hello = ask(r#"{"v":1,"id":1,"op":"hello","client":"v1-test","ipc":{"min":1,"max":1}}"#);
+    assert_eq!(hello["ok"], true, "{hello}");
+    assert_eq!(hello["v"], 1, "{hello}");
+
+    // No `cwd` in the request: asked until the source's answer is in.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut id = 2;
+    let answer = loop {
+        let r = ask(&format!(
+            r#"{{"v":1,"id":{id},"op":"get","what":"work_item","ticket":"PROJ-7"}}"#
+        ));
+        assert_eq!(r["v"], 1, "{r}");
+        assert_eq!(r["ok"], true, "{r}");
+        if r["result"]["item"].is_object() {
+            break r;
+        }
+        assert!(Instant::now() < deadline, "never fetched: {r}");
+        std::thread::sleep(Duration::from_millis(50));
+        id += 1;
+    };
+    assert_eq!(answer["result"]["type"], "work_item", "{answer}");
+    assert_eq!(answer["result"]["item"]["title"], "Counted PROJ-7");
+    // Only what version 1 had: no `cwd` echoed, nothing else added since.
+    let mut keys: Vec<_> = answer["result"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    assert!(
+        keys.iter()
+            .all(|k| ["type", "item", "stale", "pending"].contains(&k.as_str())),
+        "{keys:?}"
+    );
+    assert!(answer["result"].get("cwd").is_none(), "{answer}");
+    // And the daemon ran it where a client that cannot say where it runs is run: the
+    // config file's directory.
+    assert_eq!(fake.ticket_runs_in().pop().unwrap().2, dir);
+
+    // `cwd` is a version 2 field: refused on this connection, which stays usable.
+    let r = ask(
+        r#"{"v":1,"id":900,"op":"get","what":"work_item","ticket":"PROJ-7","cwd":"/path/to/dir"}"#,
+    );
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(r["v"], 1, "{r}");
+    let r = ask(r#"{"v":1,"id":901,"op":"get","what":"needs_you"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+}
+
 /// A surface whose config has sources, talking to a daemon started with none (a
 /// config changed since, or another `--config`), runs them itself.
 #[test]
