@@ -100,7 +100,9 @@ every pane shows the empty state.
 The Ticket tab shows the ticket's id and where it came from (`from branch`), its
 custom fields in `position` order, its cards (titled, bordered blocks of grouped
 fields and sections), its relationships, and its latest comment and activity. A copy kept after a failed or timed-out fetch is marked `stale` with the
-reason; a ticket still being fetched shows `loading`.
+reason; a ticket still being fetched shows `loading`. With a daemon running, the
+sidebar asks the daemon for the ticket and runs no source itself: the daemon runs each
+source once for every surface ([daemon.md](daemon.md#ticket-sources)).
 
 `tde ticket show [ID] [--branch NAME] [--worktree PATH] [--source NAME] [--json]`
 prints the same ticket for scripts.

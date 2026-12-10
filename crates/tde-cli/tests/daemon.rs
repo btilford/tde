@@ -110,14 +110,17 @@ fn ensure_starts_one_daemon_and_reuses_it() {
     // No ticket sources: no ticket, and a bad id is refused, never rewritten.
     assert!(matches!(
         c.get(Get::WorkItem {
-            ticket: "ABC-1".into()
+            ticket: "ABC-1".into(),
+            cwd: None,
         })
         .unwrap(),
-        Reply::WorkItem { item: None }
+        Reply::WorkItem { item: None, stale: Some(s), pending: false }
+            if s == "no ticket source configured"
     ));
     assert_eq!(
         code(c.get(Get::WorkItem {
-            ticket: "bad id\n".into()
+            ticket: "bad id\n".into(),
+            cwd: None,
         })),
         ErrorCode::Refused
     );
@@ -198,9 +201,10 @@ fn tde_push_starts_a_daemon_and_get_answers_with_what_was_pushed() {
         ctx.notes[0].text, "deploying [2Jnow",
         "control characters stripped"
     );
-    let Reply::WorkItem { item: Some(t) } = c
+    let Reply::WorkItem { item: Some(t), .. } = c
         .get(Get::WorkItem {
             ticket: "ABC-1".into(),
+            cwd: None,
         })
         .unwrap()
     else {
@@ -246,9 +250,10 @@ fn tde_push_no_daemon_queues_in_the_event_log_for_the_next_daemon() {
     let o = tde(&dir, &["daemon", "--ensure"]);
     assert!(o.status.success(), "{}", text(&o.stderr));
     let mut c = Client::connect(&socket, "test").unwrap();
-    let Reply::WorkItem { item: Some(t) } = c
+    let Reply::WorkItem { item: Some(t), .. } = c
         .get(Get::WorkItem {
             ticket: "ABC-2".into(),
+            cwd: None,
         })
         .unwrap()
     else {
@@ -269,9 +274,10 @@ fn tde_push_no_daemon_queues_in_the_event_log_for_the_next_daemon() {
         let got = c
             .get(Get::WorkItem {
                 ticket: "ABC-3".into(),
+                cwd: None,
             })
             .unwrap();
-        if matches!(got, Reply::WorkItem { item: Some(_) }) {
+        if matches!(got, Reply::WorkItem { item: Some(_), .. }) {
             break;
         }
         assert!(std::time::Instant::now() < deadline, "never taken");
@@ -296,12 +302,14 @@ const FAKE_TMUX: &str = r#"#!/bin/sh
 printf '%s tmux %s\n' "$PPID" "$1" >> "$FAKE_DIR/calls.log"
 if [ -e "$FAKE_DIR/down" ]; then echo "lost server" >&2; exit 1; fi
 name=api
+cwd=/path/to/api
 # Builtins only: PATH holds nothing but these fakes.
 [ -e "$FAKE_DIR/session-name" ] && read -r name < "$FAKE_DIR/session-name"
+[ -e "$FAKE_DIR/pane-cwd" ] && read -r cwd < "$FAKE_DIR/pane-cwd"
 case "$*" in
   *list-sessions*) printf '$1|~|1|~|1700000000|~|1699990000|~|%s\n' "$name" ;;
   *list-windows*) echo '@1|~|0|~|$1|~|edit' ;;
-  *@tde-layout*) echo '%1|~|@1|~||~||~||~||~|1|~|101|~|nvim|~|/path/to/api' ;;
+  *@tde-layout*) echo "%1|~|@1|~||~||~||~||~|1|~|101|~|nvim|~|$cwd" ;;
   *'#{host}'*) echo '%1|~|my-host|~|my-host' ;;
   *'#{window_active}|~|#{pane_active}|~|#{window_id}'*) echo '1|~|1|~|@1|~|%1' ;;
   *'#{window_active}|~|#{pane_active}|~|#{pane_id}'*) echo '1|~|1|~|%1' ;;
@@ -700,4 +708,361 @@ fn panes_changes_are_announced_and_a_failing_mux_recovers() {
         assert!(Instant::now() < deadline, "never recovered: {r:?}");
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+// ── Ticket sources: run once, in the daemon ──────────────────────────────────
+
+/// A ticket source that logs who ran it (`$PPID`), the id and where it ran, then
+/// prints a ticket. Builtins only: PATH holds nothing but the fakes.
+const COUNTED_SOURCE: &str = r#"#!/bin/sh
+printf '%s %s %s\n' "$PPID" "$1" "$(pwd)" >> "$FAKE_DIR/tickets.log"
+printf '{"id": "%s", "title": "Counted %s"}\n' "$1" "$1"
+"#;
+
+/// A ticket source that never answers: it starts a grandchild in its process group
+/// (no `exec`), writes its pid, and waits on it, as a script running curl would.
+const HANGING_SOURCE: &str = r#"#!/bin/sh
+printf '%s %s %s\n' "$PPID" "$1" "$(pwd)" >> "$FAKE_DIR/tickets.log"
+( while :; do :; done ) &
+echo $! > "$FAKE_DIR/grandchild.pid"
+wait
+"#;
+
+impl Fake {
+    /// The config with `sources` (YAML list items) under `tickets.sources`, and the
+    /// worktree path template a pane's directory names its ticket by.
+    fn with_tickets(&self, sources: &[(&str, &str, &str)]) {
+        use std::fmt::Write as _;
+        use std::os::unix::fs::PermissionsExt;
+        let mut yaml = format!(
+            "worktree:\n  path: {}/wt/{{ticket}}/{{repo}}\ntickets:\n  id_patterns: ['(?P<id>[A-Z]+-\\d+)']\n  sources:\n",
+            self.dir.display()
+        );
+        for (name, body, extra) in sources {
+            let p = self.dir.join(format!("{name}.sh"));
+            fs::write(&p, body).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+            let _ = write!(
+                yaml,
+                "    - name: {name}\n      command: {}\n{extra}",
+                p.display()
+            );
+        }
+        fs::write(self.dir.join("config.yaml"), yaml).unwrap();
+    }
+
+    /// The source runs logged so far, as (parent pid, id).
+    fn ticket_runs(&self) -> Vec<(u32, String)> {
+        self.ticket_runs_in()
+            .into_iter()
+            .map(|(p, id, _)| (p, id))
+            .collect()
+    }
+
+    /// The source runs logged so far, as (parent pid, id, directory it ran in).
+    fn ticket_runs_in(&self) -> Vec<(u32, String, PathBuf)> {
+        fs::read_to_string(self.dir.join("tickets.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.splitn(3, ' ');
+                Some((
+                    f.next()?.parse().ok()?,
+                    f.next()?.to_owned(),
+                    PathBuf::from(f.next()?),
+                ))
+            })
+            .collect()
+    }
+}
+
+fn work_item(c: &mut Client, id: &str) -> (Option<String>, Option<String>, bool) {
+    work_item_in(c, id, None)
+}
+
+/// `get work_item` for `id`, run in `cwd` when given.
+fn work_item_in(
+    c: &mut Client,
+    id: &str,
+    cwd: Option<&Path>,
+) -> (Option<String>, Option<String>, bool) {
+    let what = Get::WorkItem {
+        ticket: id.into(),
+        cwd: cwd.map(|p| p.display().to_string()),
+    };
+    match c.get(what).unwrap() {
+        Reply::WorkItem {
+            item,
+            stale,
+            pending,
+        } => (item.and_then(|t| t.title), stale, pending),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The work item title `tde status --json` shows for the fake pane.
+fn status_work(o: &Output) -> serde_json::Value {
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let bar: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    bar["work"].clone()
+}
+
+/// The load test for ticket sources: with a daemon, 1, 6 and 20 surfaces showing the
+/// same ticket, and clients asking it directly, run its source once per
+/// `cache_ttl`, in the daemon, in the surfaces' directory; without one each surface
+/// runs it itself, as before.
+#[test]
+fn ticket_sources_run_once_in_the_daemon_for_every_surface() {
+    let dir = scratch("tickets");
+    let fake = Fake::new(&dir);
+    fake.with_tickets(&[(
+        "counted",
+        COUNTED_SOURCE,
+        "      args: []\n      cache_ttl: 10m\n      timeout: 5s\n",
+    )]);
+    let wt = dir.join("wt").join("PROJ-123").join("api");
+    fs::create_dir_all(&wt).unwrap();
+    fs::write(dir.join("pane-cwd"), wt.display().to_string()).unwrap();
+    // Where the surfaces run.
+    let here = dir.join("here");
+    fs::create_dir_all(&here).unwrap();
+    let surface = || {
+        let mut c = fake.surface(&["status", "--json"]);
+        c.current_dir(&here)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        c
+    };
+
+    // No daemon: each surface runs the source itself, where it runs.
+    for _ in 0..2 {
+        let work = status_work(&surface().output().unwrap());
+        assert_eq!(work, "Counted PROJ-123");
+    }
+    let own = fake.ticket_runs_in();
+    assert_eq!(
+        own.len(),
+        2,
+        "one run per surface without a daemon: {own:?}"
+    );
+    assert!(own.iter().all(|(_, _, cwd)| *cwd == here), "{own:?}");
+
+    let (kill, mut c) = fake.daemon();
+    let daemon = kill.0.id();
+    for n in [1_usize, 6, 20] {
+        let surfaces: Vec<_> = (0..n).map(|_| surface().spawn().unwrap()).collect();
+        for o in surfaces {
+            let work = status_work(&o.wait_with_output().unwrap());
+            assert_eq!(work, "Counted PROJ-123");
+        }
+        for _ in 0..n {
+            assert_eq!(
+                work_item_in(&mut c, "PROJ-123", Some(&here)).0.as_deref(),
+                Some("Counted PROJ-123")
+            );
+        }
+        let since: Vec<_> = fake.ticket_runs_in().split_off(own.len());
+        eprintln!("{n} surfaces + {n} gets: {} source runs", since.len());
+        assert_eq!(
+            since,
+            [(daemon, "PROJ-123".to_owned(), here.clone())],
+            "{n} surfaces: one run, in the daemon, where the surfaces run"
+        );
+    }
+}
+
+/// The daemon runs a source where the asking surface runs, as the surface would
+/// have, and keeps its answers per directory; a version 1 client, which cannot say
+/// where it runs, gets the config file's directory, never the daemon's `/`.
+#[test]
+fn a_source_runs_in_the_surfaces_directory_through_the_daemon() {
+    let dir = scratch("tkt-cwd");
+    let fake = Fake::new(&dir);
+    fake.with_tickets(&[(
+        "counted",
+        COUNTED_SOURCE,
+        "      args: []\n      cache_ttl: 10m\n",
+    )]);
+    let wt = dir.join("wt").join("PROJ-7").join("api");
+    fs::create_dir_all(&wt).unwrap();
+    fs::write(dir.join("pane-cwd"), wt.display().to_string()).unwrap();
+    let (kill, mut c) = fake.daemon();
+    let daemon = kill.0.id();
+
+    let mut ran_in = Vec::new();
+    for name in ["one", "two"] {
+        let here = dir.join(name);
+        fs::create_dir_all(&here).unwrap();
+        let o = fake
+            .surface(&["status", "--json"])
+            .current_dir(&here)
+            .output()
+            .unwrap();
+        assert_eq!(status_work(&o), "Counted PROJ-7");
+        ran_in.push(here);
+    }
+    let runs = fake.ticket_runs_in();
+    assert_eq!(
+        runs,
+        ran_in
+            .iter()
+            .map(|d| (daemon, "PROJ-7".to_owned(), d.clone()))
+            .collect::<Vec<_>>(),
+        "one run per directory, each in the surface's"
+    );
+
+    // A client that names no directory: the config file's.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while work_item(&mut c, "PROJ-7").0.is_none() {
+        assert!(std::time::Instant::now() < deadline, "never fetched");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let last = fake.ticket_runs_in().pop().unwrap();
+    assert_eq!(last.2, dir, "the config file's directory");
+    // A directory that is not absolute is refused, never rewritten.
+    let r = c.get(Get::WorkItem {
+        ticket: "PROJ-7".into(),
+        cwd: Some("relative/dir".into()),
+    });
+    assert!(
+        matches!(r, Err(DaemonError::Failed(ref f)) if f.code == ErrorCode::Refused),
+        "{r:?}"
+    );
+}
+
+/// A surface whose config has sources, talking to a daemon started with none (a
+/// config changed since, or another `--config`), runs them itself.
+#[test]
+fn a_surface_with_sources_runs_them_when_the_daemon_has_none() {
+    let dir = scratch("tkt-cfg");
+    let fake = Fake::new(&dir);
+    let (kill, _c) = fake.daemon();
+    let daemon = kill.0.id();
+    // The daemon read the empty config when it started.
+    fake.with_tickets(&[(
+        "counted",
+        COUNTED_SOURCE,
+        "      args: []\n      cache_ttl: 10m\n",
+    )]);
+    let wt = dir.join("wt").join("PROJ-8").join("api");
+    fs::create_dir_all(&wt).unwrap();
+    fs::write(dir.join("pane-cwd"), wt.display().to_string()).unwrap();
+    let o = fake.surface(&["status", "--json"]).output().unwrap();
+    assert_eq!(status_work(&o), "Counted PROJ-8");
+    let runs = fake.ticket_runs();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_ne!(runs[0].0, daemon, "run by the surface, not the daemon");
+}
+
+/// A source that hangs in the daemon is killed at its timeout, with what it started,
+/// and reported as the ticket's error; `get` never waits on it, and the run that
+/// ends is announced as `changed: work_items`.
+#[test]
+fn a_hanging_source_in_the_daemon_is_killed_and_reported() {
+    use std::time::{Duration, Instant};
+
+    let dir = scratch("tkt-hang");
+    let fake = Fake::new(&dir);
+    fake.with_tickets(&[(
+        "hangs",
+        HANGING_SOURCE,
+        "      args: []\n      timeout: 1s\n",
+    )]);
+    let (kill, mut c) = fake.daemon();
+    let daemon = kill.0.id();
+    let feed = Client::connect(&fake.socket(), "feed")
+        .unwrap()
+        .subscribe(vec![tde_proto::ipc::Topic::WorkItems])
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for ch in feed {
+            if tx.send(ch).is_err() {
+                return;
+            }
+        }
+    });
+
+    let asked = Instant::now();
+    let (item, stale, pending) = work_item(&mut c, "PROJ-9");
+    assert!(asked.elapsed() < Duration::from_millis(500), "get waited");
+    assert_eq!((item, stale, pending), (None, None, true));
+
+    let ch = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the run's end is announced")
+        .unwrap();
+    assert_eq!(ch.changed, tde_proto::ipc::Topic::WorkItems);
+    let (item, stale, pending) = work_item(&mut c, "PROJ-9");
+    assert_eq!((item, pending), (None, false));
+    let stale = stale.expect("the timeout is reported");
+    assert!(
+        stale.contains("hangs") && stale.contains("killed"),
+        "{stale}"
+    );
+    assert_eq!(fake.ticket_runs(), [(daemon, "PROJ-9".to_owned())]);
+
+    let pid: i32 = fs::read_to_string(dir.join("grandchild.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok() {
+        if Instant::now() > deadline {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(pid),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+            panic!("grandchild {pid} survived the source's timeout");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Pushed and fetched copies of one ticket merge in the daemon, newest wins, both
+/// ways: a push after the fetch shows, and a fetch after the push shows again.
+#[test]
+fn pushed_and_fetched_tickets_merge_newest_wins_through_the_daemon() {
+    use std::time::{Duration, Instant};
+
+    let dir = scratch("tkt-merge");
+    let fake = Fake::new(&dir);
+    // Due again two seconds after each fetch, so a fetch follows the push.
+    fake.with_tickets(&[(
+        "counted",
+        COUNTED_SOURCE,
+        "      args: []\n      cache_ttl: 2s\n",
+    )]);
+    let (_kill, mut c) = fake.daemon();
+    let until = |c: &mut Client, title: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let got = work_item(c, "PROJ-5").0;
+            if got.as_deref() == Some(title) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "never {title}: {got:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    until(&mut c, "Counted PROJ-5");
+    // No run in flight: one that ended after the push would be newer than it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while work_item(&mut c, "PROJ-5").2 {
+        assert!(Instant::now() < deadline, "a run never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let o = tde_in(
+        &dir,
+        &["push", "work_item", "--source", "sync"],
+        r#"{"id":"PROJ-5","title":"Pushed later"}"#,
+    );
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert_eq!(
+        work_item(&mut c, "PROJ-5").0.as_deref(),
+        Some("Pushed later"),
+        "the push is newer than the fetch"
+    );
+    until(&mut c, "Counted PROJ-5");
 }

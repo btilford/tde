@@ -89,6 +89,63 @@ pub fn setup(config: &Config, config_path: &Path, only: Option<String>) -> Ticke
     }
 }
 
+/// A surface's [`TicketWork`] over `setup`. With a daemon it asks the daemon's
+/// cache (`get work_item`) and runs no source itself; without one, or when the
+/// daemon does not answer, it runs the sources here, as it always did. A setup
+/// limited to one source (`--source`) always runs here: the daemon asks them all.
+pub fn work(setup: TicketSetup) -> TicketWork {
+    let only = setup.only.is_some();
+    let work = TicketWork::new(setup);
+    // Unit tests never reach for a daemon: the one they would find is the user's.
+    if cfg!(all(unix, not(test))) && !only {
+        work.remote(std::sync::Arc::new(ViaDaemon))
+    } else {
+        work
+    }
+}
+
+/// The daemon's ticket cache, through the process's link to it.
+#[derive(Debug)]
+struct ViaDaemon;
+
+impl tde_adapters::tickets::Remote for ViaDaemon {
+    #[cfg(unix)]
+    fn ask(&self, id: &TicketId) -> Option<tde_adapters::tickets::Held> {
+        use tde_proto::ipc::{Get, Reply};
+        // The sources run where this surface runs, as they would here. A daemon of
+        // version 1 cannot be told: it runs them in its config file's directory.
+        let cwd = std::env::current_dir()
+            .ok()
+            .and_then(|d| d.to_str().map(str::to_owned));
+        let reply = crate::daemon_link::get_with(|ipc| Get::WorkItem {
+            ticket: id.as_str().to_owned(),
+            cwd: cwd.filter(|_| ipc >= 2),
+        })?;
+        match reply {
+            Ok(Reply::WorkItem {
+                item,
+                stale,
+                pending,
+            }) => Some(tde_adapters::tickets::Held {
+                ticket: item.map(|t| *t),
+                stale,
+                running: pending,
+            }),
+            // It could not answer for this id: run the sources here, this once.
+            Err(_) => None,
+            Ok(_) => {
+                crate::daemon_link::forget();
+                None
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn ask(&self, _: &TicketId) -> Option<tde_adapters::tickets::Held> {
+        None
+    }
+}
+
 /// `--branch`: a branch given by the user is checked, never rewritten.
 pub fn checked_branch(raw: &str) -> Result<String> {
     branch_name(raw).with_context(|| "--branch".to_owned())

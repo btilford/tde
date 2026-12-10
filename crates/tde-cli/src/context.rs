@@ -20,7 +20,7 @@ use clap::Args;
 use serde_json::Value;
 use tde_adapters::fake::{FAKE_NOW, FAKE_TODO_HOOKS, FAKE_TODO_PANE};
 use tde_adapters::mux::{self, Env, MuxBridge};
-use tde_adapters::tickets::{Pin, TicketWork};
+use tde_adapters::tickets::Pin;
 use tde_adapters::{Adapter, Fake, FakeWork, LocalHost, Runner as _, SystemRunner};
 use tde_core::{
     Check, Config, EntityKind, Graph, HostId, ItemId, Locus, MuxKind, NoWork, Profile,
@@ -170,7 +170,7 @@ impl CliFeed {
         match &self.config {
             Some(config) if self.by_checkout => {
                 let setup = crate::ticket::setup(config, &self.config_path, None);
-                self.source = Box::new(TicketWork::new(setup));
+                self.source = Box::new(crate::ticket::work(setup));
                 Ok(said)
             }
             _ if self.by_checkout => Ok(said),
@@ -384,7 +384,7 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         let source: Box<dyn WorkItemSource> = if pin.is_some() || !config.tickets.sources.is_empty()
         {
             let setup = crate::ticket::setup(&config, config_path, None);
-            Box::new(TicketWork::new(setup).pinned(pin.as_ref().map(|(p, _)| p.clone())))
+            Box::new(crate::ticket::work(setup).pinned(pin.as_ref().map(|(p, _)| p.clone())))
         } else {
             Box::new(NoWork)
         };

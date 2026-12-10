@@ -264,8 +264,9 @@ mod tests {
         let Step::Reply(r) = got else {
             panic!("{got:?}")
         };
-        assert_eq!(r.v, 1);
-        assert!(matches!(r.result, Ok(Some(Reply::Hello { ipc: 1, .. }))));
+        // The newest both speak: this build's newest.
+        assert_eq!(r.v, 2);
+        assert!(matches!(r.result, Ok(Some(Reply::Hello { ipc: 2, .. }))));
     }
 
     #[test]

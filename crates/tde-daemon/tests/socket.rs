@@ -39,7 +39,7 @@ impl Provider for Agents {
                     at: 1,
                 }],
             }),
-            Get::WorkItem { ticket } if ticket == "BIG-1" => Ok(Reply::NeedsYou {
+            Get::WorkItem { ticket, .. } if ticket == "BIG-1" => Ok(Reply::NeedsYou {
                 agents: vec![AgentStatusRecord {
                     agent: "x".repeat(MAX_LINE_BYTES),
                     phase: AgentPhase::Idle,
@@ -79,7 +79,7 @@ fn binds_private_and_answers_hello_and_get() {
     assert_eq!(pid.trim(), std::process::id().to_string());
 
     let mut c = Client::connect(&sock, "test").unwrap();
-    assert_eq!(c.ipc(), 1);
+    assert_eq!(c.ipc(), 2, "the newest both speak");
     assert!(c.server().starts_with("tde "), "{}", c.server());
     let Reply::NeedsYou { agents } = c.get(Get::NeedsYou).unwrap() else {
         panic!("not needs_you")
@@ -258,6 +258,7 @@ fn a_reply_over_the_line_cap_is_sent_as_a_failure() {
     let mut c = Client::connect(&sock, "test").unwrap();
     match c.get(Get::WorkItem {
         ticket: "BIG-1".into(),
+        cwd: None,
     }) {
         Err(DaemonError::Failed(f)) => assert_eq!(f.code, ErrorCode::Internal, "{f}"),
         other => panic!("{other:?}"),
