@@ -122,3 +122,426 @@ fn ensure_starts_one_daemon_and_reuses_it() {
         ErrorCode::Refused
     );
 }
+
+// ── Mux state: one poller per server, shared by every surface ─────────────────
+
+/// Stand-in `tmux`, `rex` and `hostname` on a private PATH. Every `tmux` and `rex`
+/// run appends `<parent pid> <program> <first args>` to `log`, so a test counts
+/// who ran what. tmux answers one session `api` (its name from `session-name`
+/// when that file exists) with one pane `%1`; Rex one session `work` with one
+/// terminal block. With `down` present, tmux fails as a lost server.
+struct Fake {
+    dir: PathBuf,
+    bin: PathBuf,
+    log: PathBuf,
+}
+
+const FAKE_TMUX: &str = r#"#!/bin/sh
+printf '%s tmux %s\n' "$PPID" "$1" >> "$FAKE_DIR/calls.log"
+if [ -e "$FAKE_DIR/down" ]; then echo "lost server" >&2; exit 1; fi
+name=api
+# Builtins only: PATH holds nothing but these fakes.
+[ -e "$FAKE_DIR/session-name" ] && read -r name < "$FAKE_DIR/session-name"
+case "$*" in
+  *list-sessions*) printf '$1|~|1|~|1700000000|~|1699990000|~|%s\n' "$name" ;;
+  *list-windows*) echo '@1|~|0|~|$1|~|edit' ;;
+  *@tde-layout*) echo '%1|~|@1|~||~||~||~||~|1|~|101|~|nvim|~|/path/to/api' ;;
+  *'#{host}'*) echo '%1|~|my-host|~|my-host' ;;
+  *'#{window_active}|~|#{pane_active}|~|#{window_id}'*) echo '1|~|1|~|@1|~|%1' ;;
+  *'#{window_active}|~|#{pane_active}|~|#{pane_id}'*) echo '1|~|1|~|%1' ;;
+  *session_name*) echo "$name" ;;
+esac
+"#;
+
+const FAKE_REX: &str = r#"#!/bin/sh
+printf '%s rex %s %s\n' "$PPID" "$1" "$2" >> "$FAKE_DIR/calls.log"
+case "$1 $2" in
+  'ls --json') echo '{"sessions":[{"session_id":"session:01","label":"work"}]}' ;;
+  'window ls') echo '{"session_id":"session:01","active_window_id":"window:011","windows":[{"window_id":"window:011","label":"edit","focused_block_id":"block:011","layers":[{"blocks":[{"block_id":"block:011","label":"shell","creator_name":"com.superlogical.terminal"}]}]}]}' ;;
+  'do -e') echo '{"block:011":{"process":{"foreground":{"name":"nvim","cwd":"/path/to/work"}},"title":{"title":""}}}' ;;
+  *) echo '{}' ;;
+esac
+"#;
+
+impl Fake {
+    fn new(dir: &Path) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        for (name, body) in [
+            ("tmux", FAKE_TMUX),
+            ("rex", FAKE_REX),
+            ("hostname", "#!/bin/sh\necho my-host\n"),
+        ] {
+            let p = bin.join(name);
+            fs::write(&p, body).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // tmux's default socket directory, made so both sides resolve it alike.
+        let uid = nix::unistd::getuid().as_raw();
+        fs::create_dir_all(dir.join("tmuxtmp").join(format!("tmux-{uid}"))).unwrap();
+        fs::write(dir.join("config.yaml"), "").unwrap();
+        Self {
+            dir: dir.to_owned(),
+            bin,
+            log: dir.join("calls.log"),
+        }
+    }
+
+    /// `tde <args>` in this sandbox: the fakes on PATH, every directory scratch.
+    fn tde(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tde"));
+        cmd.arg("--config")
+            .arg(self.dir.join("config.yaml"))
+            .args(args)
+            .env("HOME", &self.dir)
+            .env("TDE_STATE_DIR", self.dir.join("state"))
+            .env("XDG_RUNTIME_DIR", self.dir.join("rt"))
+            .env("XDG_CACHE_HOME", self.dir.join("cache"))
+            .env("XDG_CONFIG_HOME", self.dir.join("config"))
+            .env("XDG_DATA_HOME", self.dir.join("data"))
+            .env("TMUX_TMPDIR", self.dir.join("tmuxtmp"))
+            .env("FAKE_DIR", &self.dir)
+            .env("PATH", &self.bin);
+        for v in [
+            "TMUX",
+            "TMUX_PANE",
+            "REX_SESSION",
+            "REX_BLOCK",
+            "REX_CLIENT",
+            "REX_SERVER",
+            "ZELLIJ",
+            "ZELLIJ_SESSION_NAME",
+            "ZELLIJ_PANE_ID",
+        ] {
+            cmd.env_remove(v);
+        }
+        cmd
+    }
+
+    /// The same, as a surface inside the fake tmux's pane `%1`.
+    fn surface(&self, args: &[&str]) -> Command {
+        let uid = nix::unistd::getuid().as_raw();
+        let socket = self
+            .dir
+            .join("tmuxtmp")
+            .join(format!("tmux-{uid}"))
+            .join("default");
+        let mut cmd = self.tde(args);
+        cmd.env("TMUX", format!("{},4242,0", socket.display()))
+            .env("TMUX_PANE", "%1");
+        cmd
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.dir.join("rt").join("tde").join("tde.sock")
+    }
+
+    /// Start `tde daemon` in the foreground and wait for it to answer. The daemon
+    /// is killed when the returned guard drops.
+    fn daemon(&self) -> (Kill, Client) {
+        let kill = Kill(
+            self.tde(&["daemon"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Ok(c) = Client::connect(&self.socket(), "test") {
+                return (kill, c);
+            }
+            assert!(std::time::Instant::now() < deadline, "no daemon answered");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// The calls logged so far, as (parent pid, program, first args).
+    fn calls(&self) -> Vec<(u32, String, String)> {
+        fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.splitn(3, ' ');
+                Some((
+                    f.next()?.parse().ok()?,
+                    f.next()?.to_owned(),
+                    f.next().unwrap_or_default().to_owned(),
+                ))
+            })
+            .collect()
+    }
+}
+
+/// Kills a foreground daemon however the test ends.
+struct Kill(std::process::Child);
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn panes(c: &mut Client, mux: Option<tde_proto::ipc::Mux>) -> tde_proto::ipc::PanesReply {
+    match c.get(Get::Panes { mux }).unwrap() {
+        Reply::Panes(r) => r,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn get_panes_is_the_tree_of_every_multiplexer() {
+    let dir = scratch("panes");
+    let fake = Fake::new(&dir);
+    let (_daemon, mut c) = fake.daemon();
+
+    let r = panes(&mut c, None);
+    let tmux = r
+        .sessions
+        .iter()
+        .find(|s| s.mux == tde_proto::ipc::Mux::Tmux)
+        .expect("a tmux session");
+    assert_eq!((tmux.id.as_str(), tmux.name.as_str()), ("$1", "api"));
+    let pane = &tmux.windows[0].panes[0];
+    assert_eq!(pane.id, "tmux:%1");
+    assert_eq!(pane.process.as_deref(), Some("nvim"));
+    assert_eq!(pane.cwd.as_deref(), Some("/path/to/api"));
+    assert!(tmux.windows[0].active && pane.active);
+    // The item id names this machine, whatever it is called.
+    assert!(
+        pane.item
+            .as_deref()
+            .is_some_and(|i| i.starts_with("pane:") && i.ends_with(":tmux/%1")),
+        "{pane:?}"
+    );
+    let rex = r
+        .sessions
+        .iter()
+        .find(|s| s.mux == tde_proto::ipc::Mux::Rex)
+        .expect("a rex session");
+    let block = &rex.windows[0].panes[0];
+    assert_eq!(block.id, "rex:block:011");
+    assert_eq!(block.process.as_deref(), Some("nvim"));
+    assert!(block.active);
+
+    // One multiplexer only.
+    let r = panes(&mut c, Some(tde_proto::ipc::Mux::Rex));
+    assert!(r.sessions.iter().all(|s| s.mux == tde_proto::ipc::Mux::Rex));
+
+    // `tde daemon status` shows the same.
+    let o = fake.tde(&["daemon", "status"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.contains("tmux (") && out.contains("1 session, 1 window, 1 pane"),
+        "{out}"
+    );
+    assert!(out.contains("rex: 1 session"), "{out}");
+}
+
+#[test]
+fn tde_daemon_status_without_a_daemon_says_so() {
+    let dir = scratch("status-none");
+    let fake = Fake::new(&dir);
+    let o = fake.tde(&["daemon", "status"]).output().unwrap();
+    assert!(!o.status.success());
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("none answers"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+/// The load test: 1, 6 and 20 surfaces asking for panes as fast as a nav asks for
+/// focus cost the multiplexers about the same, since the daemon reads each server
+/// once per refresh, whoever asks. Rex is read with one batched script per refresh.
+#[test]
+fn n_surfaces_cost_about_one() {
+    use std::time::{Duration, Instant};
+
+    const WINDOW: Duration = Duration::from_secs(3);
+    let dir = scratch("load");
+    let fake = Fake::new(&dir);
+    let (kill, mut c) = fake.daemon();
+    let daemon = kill.0.id();
+    // A first read, so the counts below are of refreshes only.
+    panes(&mut c, None);
+
+    let mut per_n = Vec::new();
+    for n in [1_usize, 6, 20] {
+        let before = fake.calls().len();
+        let socket = fake.socket();
+        std::thread::scope(|s| {
+            for _ in 0..n {
+                let socket = socket.clone();
+                s.spawn(move || {
+                    let mut c = Client::connect(&socket, "surface").unwrap();
+                    let end = Instant::now() + WINDOW;
+                    while Instant::now() < end {
+                        for mux in [tde_proto::ipc::Mux::Tmux, tde_proto::ipc::Mux::Rex] {
+                            let r = panes(&mut c, Some(mux));
+                            assert_eq!(r.sessions.len(), 1, "{r:?}");
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                });
+            }
+        });
+        let calls: Vec<_> = fake.calls().split_off(before);
+        assert!(
+            calls.iter().all(|(ppid, _, _)| *ppid == daemon),
+            "only the daemon runs tmux and rex: {calls:?}"
+        );
+        let tmux = calls.iter().filter(|c| c.1 == "tmux").count();
+        let rex = calls.iter().filter(|c| c.1 == "rex").count();
+        let batches = calls
+            .iter()
+            .filter(|c| c.1 == "rex" && c.2 == "do -e")
+            .count();
+        let listings = calls
+            .iter()
+            .filter(|c| c.1 == "rex" && c.2 == "ls --json")
+            .count();
+        let per_block = calls
+            .iter()
+            .filter(|c| c.1 == "rex" && c.2 == "block call")
+            .count();
+        eprintln!(
+            "{n} surfaces, {}s: tmux {tmux}, rex {rex} ({listings} listings, {batches} batches)",
+            WINDOW.as_secs()
+        );
+        // One batch per refresh at most, never a call per block.
+        assert!(
+            batches <= listings,
+            "{batches} batches, {listings} listings"
+        );
+        assert_eq!(per_block, 0);
+        per_n.push((n, tmux, rex));
+    }
+    // A tmux refresh is five commands and the daemon refreshes once a second, so a
+    // window of three seconds holds at most about four refreshes, however many ask.
+    let (_, tmux_1, rex_1) = per_n[0];
+    for &(n, tmux, rex) in &per_n {
+        assert!(tmux <= 5 * 5, "{n} surfaces: {tmux} tmux runs");
+        assert!(
+            tmux <= tmux_1 + 2 * 5,
+            "{n} surfaces: {tmux} tmux runs against {tmux_1} for one"
+        );
+        assert!(
+            rex <= rex_1 + 2 * 3,
+            "{n} surfaces: {rex} rex runs against {rex_1} for one"
+        );
+    }
+}
+
+/// Real surfaces: `tde status` in a tmux pane reads panes and focus from the daemon
+/// and runs no tmux of its own; with no daemon it reads tmux itself (the fallback).
+#[test]
+fn a_surface_reads_the_daemon_and_falls_back_without_one() {
+    let dir = scratch("surface");
+    let fake = Fake::new(&dir);
+
+    // No daemon: the surface reads tmux itself.
+    let o = fake.surface(&["status", "--json"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let own: Vec<_> = fake.calls().into_iter().filter(|c| c.1 == "tmux").collect();
+    assert!(!own.is_empty(), "the fallback reads tmux in-process");
+
+    let (kill, _c) = fake.daemon();
+    let daemon = kill.0.id();
+    for n in [1, 6, 20] {
+        let before = fake.calls().len();
+        let surfaces: Vec<_> = (0..n)
+            .map(|_| fake.surface(&["status", "--json"]).output())
+            .collect();
+        for o in surfaces {
+            let o = o.unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            let bar: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+            assert!(bar.is_object(), "{bar}");
+        }
+        let mine: Vec<_> = fake
+            .calls()
+            .split_off(before)
+            .into_iter()
+            .filter(|(ppid, _, _)| *ppid != daemon)
+            .collect();
+        assert!(mine.is_empty(), "{n} surfaces ran the mux: {mine:?}");
+    }
+}
+
+/// `subscribe` to `panes` gets `changed: panes` when the tree changes, and the
+/// daemon backs off a failing tmux and recovers on its own.
+#[test]
+fn panes_changes_are_announced_and_a_failing_mux_recovers() {
+    use std::time::{Duration, Instant};
+
+    let dir = scratch("changed");
+    let fake = Fake::new(&dir);
+    let (_daemon, mut c) = fake.daemon();
+    assert_eq!(
+        panes(&mut c, Some(tde_proto::ipc::Mux::Tmux)).sessions[0].name,
+        "api"
+    );
+
+    let feed = Client::connect(&fake.socket(), "feed")
+        .unwrap()
+        .subscribe(vec![tde_proto::ipc::Topic::Panes])
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for ch in feed {
+            if tx.send(ch).is_err() {
+                return;
+            }
+        }
+    });
+    fs::write(dir.join("session-name"), "renamed").unwrap();
+    let ch = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a change")
+        .unwrap();
+    assert_eq!(ch.changed, tde_proto::ipc::Topic::Panes);
+    assert_eq!(
+        panes(&mut c, Some(tde_proto::ipc::Mux::Tmux)).sessions[0].name,
+        "renamed"
+    );
+
+    // tmux goes down: the last tree stands, with a warning, and tmux is asked less
+    // and less often.
+    fs::write(dir.join("down"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let r = panes(&mut c, Some(tde_proto::ipc::Mux::Tmux));
+        if r.warnings.iter().any(|w| w.contains("lost server")) {
+            assert_eq!(r.sessions[0].name, "renamed", "the read before stands");
+            break;
+        }
+        assert!(Instant::now() < deadline, "no warning: {r:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let before = fake.calls().len();
+    std::thread::sleep(Duration::from_secs(4));
+    let down: usize = fake
+        .calls()
+        .split_off(before)
+        .iter()
+        .filter(|c| c.1 == "tmux")
+        .count();
+    // Up, a second's refresh runs five commands; down, each read is one failed
+    // command, every 2, 4, 8 seconds.
+    assert!(down <= 3, "{down} tmux runs in 4s while down");
+
+    fs::remove_file(dir.join("down")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let r = panes(&mut c, Some(tde_proto::ipc::Mux::Tmux));
+        if r.warnings.is_empty() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never recovered: {r:?}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}

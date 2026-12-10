@@ -1193,6 +1193,13 @@
           ],
           "description": "The agent running in it, folded from hooks and pushes."
         },
+        "chrome": {
+          "description": "The tde surface that marked this pane as its own (`nav`, `<layout>/<surface>`):\ntde's chrome, never the user's work.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "cwd": {
           "description": "Its working directory, when known. Converted lossily to UTF-8 (bytes that are\nnot UTF-8 become U+FFFD), so it is for display and may not name the directory\nexactly.",
           "type": [
@@ -1201,8 +1208,26 @@
           ]
         },
         "id": {
-          "description": "The pane id, as the multiplexer names it.",
+          "description": "The pane id as the wire names it: `<mux>:<id>` (`tmux:%3`, `rex:<block>`),\nwhat `get context` takes.",
           "type": "string"
+        },
+        "idle": {
+          "description": "Whether nothing runs in it but its own shell.",
+          "type": "boolean"
+        },
+        "item": {
+          "description": "Its tde item id (`pane:<host>:<mux>/<key>`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The name tde shows for it: a Rex block's label, a tmux pane's id.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "process": {
           "description": "The foreground process, when the multiplexer reports one.",
@@ -1212,7 +1237,7 @@
           ]
         },
         "title": {
-          "description": "The pane title.",
+          "description": "The title the program in it set, when it says more than the host or the\ndirectory; empty when none.",
           "type": "string"
         }
       },
@@ -1226,9 +1251,28 @@
     "MuxSession": {
       "description": "A multiplexer session.",
       "properties": {
+        "attached": {
+          "description": "Whether a client is attached.",
+          "type": "boolean"
+        },
+        "changed_at": {
+          "description": "Its last activity, in seconds since the Unix epoch, when it says.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "id": {
           "description": "The session id, as the multiplexer names it.",
           "type": "string"
+        },
+        "item": {
+          "description": "Its tde item id (`session:<host>:<mux>/<key>`), what `tde jump` takes.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "mux": {
           "$ref": "#/$defs/Mux",
@@ -1237,6 +1281,21 @@
         "name": {
           "description": "The session name.",
           "type": "string"
+        },
+        "server": {
+          "description": "The server it is on, when the multiplexer runs more than one: tmux's socket\npath. Absent for this machine's Rex and zellij.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "server_started": {
+          "description": "When its server started, in seconds since the Unix epoch, when it says.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "windows": {
           "description": "Its windows (Rex tabs).",
@@ -1264,6 +1323,22 @@
         "id": {
           "description": "The window id.",
           "type": "string"
+        },
+        "index": {
+          "description": "Its index in the session.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "item": {
+          "description": "Its tde item id (`window:<host>:<mux>/<key>`).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "name": {
           "description": "The window name.",
@@ -1321,6 +1396,13 @@
           "description": "The sessions, across servers.",
           "items": {
             "$ref": "#/$defs/MuxSession"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "description": "What the last read of a multiplexer skipped past (a session that could not be\nlisted), one line each. The rest of the tree is still current.",
+          "items": {
+            "type": "string"
           },
           "type": "array"
         }

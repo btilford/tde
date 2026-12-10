@@ -1,0 +1,272 @@
+//! The mux poller: what a surface reads of one multiplexer server again and again
+//! (its sessions, windows and panes, and which of them are active), read by one
+//! caller at a time, kept for a time to live, and backing off when the server is
+//! slow or failing.
+//!
+//! One implementation, two hosts (ADR "IPC push contract" §7):
+//!
+//! - **The daemon** keeps one [`MuxPoller`] per multiplexer server and answers every
+//!   surface's `get panes` from it, so N surfaces cost about one surface's reads.
+//! - **A surface without a daemon** keeps one per server in-process, at the fallback
+//!   interval, so its own reads in one tick (the nav's rows and its status bar) are
+//!   one read.
+//!
+//! The poller knows nothing of how a server is read: [`MuxPoller::get`] takes the
+//! read as a function, usually [`read_tree`] over a [`Mux`] adapter. The Rex
+//! adapter's own reads also go through [`super::rex_poll`], which batches the block
+//! reads and shares them on disk between processes; this poller sits above it.
+//!
+//! - **No overlap.** A read holds the poller's lock. A caller that finds a read
+//!   running waits for it and takes its answer.
+//! - **Time to live.** An answer stands for the poller's interval; a failed one too,
+//!   so a server that is down is not asked again by every caller.
+//! - **Back-off.** A read slower than [`SLOW`], or failed, doubles the time to live,
+//!   up to [`MAX_BACKOFF`] times. A good, quick read resets it: the poller recovers
+//!   on its own.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use tde_core::{Item, ItemId};
+
+use super::Mux;
+use crate::AdapterError;
+
+/// A read slower than this backs off.
+pub const SLOW: Duration = Duration::from_millis(500);
+
+/// The most the back-off multiplies the interval by.
+pub const MAX_BACKOFF: u32 = 16;
+
+/// One read of a multiplexer server.
+#[derive(Debug, Default)]
+pub struct Tree {
+    /// Its sessions, windows and panes, as [`crate::Adapter::snapshot`] gives them.
+    pub items: Vec<Item>,
+    /// The active window of each session and the active pane of each window
+    /// ([`Mux::active`]); empty when not asked for.
+    pub active: Vec<ItemId>,
+    /// What the read skipped past ([`Mux::warnings`]).
+    pub warnings: Vec<AdapterError>,
+}
+
+/// Read `mux`'s tree: its snapshot, what it skipped, and with `active` which windows
+/// and panes are active. A failed active read is a warning: the tree stands.
+pub fn read_tree(mux: &dyn Mux, active: bool) -> Result<Tree, AdapterError> {
+    let items = mux.snapshot()?;
+    let mut warnings = mux.warnings();
+    let active = if active {
+        mux.active().unwrap_or_else(|e| {
+            warnings.push(e);
+            Vec::new()
+        })
+    } else {
+        Vec::new()
+    };
+    Ok(Tree {
+        items,
+        active,
+        warnings,
+    })
+}
+
+/// What a read gave: the tree, or why there is none.
+pub type Answer = Result<Arc<Tree>, Arc<AdapterError>>;
+
+/// The last read of a [`MuxPoller`].
+#[derive(Debug, Clone)]
+pub struct Polled {
+    /// When it finished, seconds since the Unix epoch.
+    pub at: i64,
+    /// What it gave.
+    pub answer: Answer,
+    /// When it finished, for its time to live.
+    done: Instant,
+    /// Whether this call read it, or took an answer read before.
+    pub fresh: bool,
+}
+
+/// The poller of one multiplexer server. Cheap to share: callers hold it behind an
+/// [`Arc`] or a `static`.
+#[derive(Debug)]
+pub struct MuxPoller {
+    every: Duration,
+    state: Mutex<State>,
+}
+
+#[derive(Debug)]
+struct State {
+    last: Option<Polled>,
+    /// The time to live is `every` times this: 1, doubled per slow or failed read.
+    backoff: u32,
+}
+
+impl MuxPoller {
+    /// A poller whose answers stand for `every`.
+    pub const fn new(every: Duration) -> Self {
+        Self {
+            every,
+            state: Mutex::new(State {
+                last: None,
+                backoff: 1,
+            }),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The last answer if it is younger than its time to live; else `read` it now.
+    /// One caller reads at a time; the others wait and take its answer.
+    pub fn get(&self, read: impl FnOnce() -> Result<Tree, AdapterError>) -> Polled {
+        let mut state = self.lock();
+        let ttl = self.every.saturating_mul(state.backoff);
+        if let Some(last) = &state.last
+            && last.done.elapsed() < ttl
+        {
+            let mut last = last.clone();
+            last.fresh = false;
+            return last;
+        }
+        let started = Instant::now();
+        let answer = read().map(Arc::new).map_err(Arc::new);
+        let took = started.elapsed();
+        state.backoff = if answer.is_err() || took > SLOW {
+            state.backoff.saturating_mul(2).min(MAX_BACKOFF)
+        } else {
+            1
+        };
+        let polled = Polled {
+            at: unix_now(),
+            answer,
+            done: Instant::now(),
+            fresh: true,
+        };
+        state.last = Some(polled.clone());
+        polled
+    }
+
+    /// The last answer, however old, without reading.
+    pub fn last(&self) -> Option<Polled> {
+        self.lock().last.clone().map(|mut p| {
+            p.fresh = false;
+            p
+        })
+    }
+
+    /// How long ago the last read finished; `None` before the first.
+    pub fn age(&self) -> Option<Duration> {
+        self.lock().last.as_ref().map(|p| p.done.elapsed())
+    }
+
+    /// The server changed (a surface switched, opened or closed something): the next
+    /// [`MuxPoller::get`] reads.
+    pub fn changed(&self) {
+        self.lock().last = None;
+    }
+
+    /// The back-off now: the time to live is the interval times this.
+    pub fn backoff(&self) -> u32 {
+        self.lock().backoff
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    fn failed() -> AdapterError {
+        AdapterError::Failed {
+            program: "tmux".into(),
+            code: Some(1),
+            stderr: "lost server".into(),
+        }
+    }
+
+    #[test]
+    fn an_answer_stands_for_the_interval() {
+        let poller = MuxPoller::new(Duration::from_secs(60));
+        let reads = AtomicUsize::new(0);
+        let read = || {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Ok(Tree::default())
+        };
+        assert!(poller.get(read).fresh);
+        for _ in 0..10 {
+            assert!(!poller.get(read).fresh);
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        poller.changed();
+        assert!(poller.get(read).fresh, "a change is read at once");
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn callers_at_once_share_one_read() {
+        let poller = MuxPoller::new(Duration::from_secs(60));
+        let reads = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..20 {
+                s.spawn(|| {
+                    poller.get(|| {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(50));
+                        Ok(Tree::default())
+                    })
+                });
+            }
+        });
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_failing_server_backs_off_and_recovers() {
+        let poller = MuxPoller::new(Duration::ZERO);
+        for want in [2, 4, 8, 16, 16] {
+            let p = poller.get(|| Err(failed()));
+            assert!(p.answer.is_err());
+            assert_eq!(poller.backoff(), want);
+        }
+        // The interval is zero, so every get reads: a good read resets the back-off.
+        let p = poller.get(|| Ok(Tree::default()));
+        assert!(p.answer.is_ok());
+        assert_eq!(poller.backoff(), 1);
+    }
+
+    #[test]
+    fn a_failure_is_answered_from_the_cache_until_it_expires() {
+        let poller = MuxPoller::new(Duration::from_secs(60));
+        let reads = AtomicUsize::new(0);
+        let read = || {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Err(failed())
+        };
+        for _ in 0..5 {
+            let p = poller.get(read);
+            assert!(
+                p.answer
+                    .is_err_and(|e| e.to_string().contains("lost server"))
+            );
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_slow_read_backs_off() {
+        let poller = MuxPoller::new(Duration::ZERO);
+        poller.get(|| {
+            std::thread::sleep(SLOW + Duration::from_millis(20));
+            Ok(Tree::default())
+        });
+        assert_eq!(poller.backoff(), 2);
+    }
+}

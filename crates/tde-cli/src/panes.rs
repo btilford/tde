@@ -1,0 +1,737 @@
+//! The pane tree a surface reads: from the daemon when one answers (`get panes`),
+//! else from a poller of its own (ADR "IPC push contract" §7).
+//!
+//! Both hosts run the same [`MuxPoller`] over the same [`read_tree`]: the daemon one
+//! per multiplexer server, shared by every surface; a surface without a daemon one
+//! per multiplexer in-process, at [`FALLBACK_EVERY`]. So N surfaces connected to the
+//! daemon cost about one surface's reads, and a surface on its own costs what it
+//! did, with its reads in one tick (rows and status bar) shared.
+//!
+//! Only reads move. What acts on a multiplexer (switch, open or close a nav, focus,
+//! toggle) still calls it directly.
+//!
+//! This module also turns a tree into the wire's [`MuxSession`]s and back into
+//! items, so a surface reading from the daemon sees the items it would have read
+//! itself.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use tde_adapters::AdapterError;
+use tde_adapters::mux::poll::{MuxPoller, Tree, read_tree};
+use tde_adapters::mux::{Env, Mux};
+use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile};
+use tde_proto::ipc::{MuxPane, MuxSession, MuxWindow};
+
+/// How long a surface without a daemon keeps a read of its multiplexer: about the
+/// fastest any surface re-reads its rows.
+pub(crate) const FALLBACK_EVERY: Duration = Duration::from_secs(1);
+
+/// What a surface read of its multiplexer.
+#[derive(Debug)]
+pub(crate) struct Read {
+    /// The sessions, windows and panes.
+    pub items: Vec<Item>,
+    /// What the read skipped past.
+    pub warnings: Vec<Arc<AdapterError>>,
+    /// Set when the daemon answered: the active windows and panes, from which the
+    /// current session and focus are known with no read of the multiplexer.
+    pub active: Option<Vec<ItemId>>,
+}
+
+/// The tree of `kind` for a surface: the daemon's when it serves this surface's
+/// server of `kind`, else read through `reader` by this process's own poller.
+pub(crate) fn read(kind: MuxKind, env: &Env, reader: &dyn Mux) -> Result<Read, Arc<AdapterError>> {
+    if let Some(got) = from_daemon(kind, env) {
+        return got;
+    }
+    let polled = in_process(kind).get(|| read_tree(reader, false));
+    let tree = polled.answer?;
+    Ok(Read {
+        items: tree.items.clone(),
+        warnings: shared(&tree),
+        active: None,
+    })
+}
+
+/// The pane the user is in now, for a surface whose own pane is `own`: from the
+/// daemon's tree when it serves this server (the active pane of the active window
+/// of the session `own` is in), else `ask` the multiplexer.
+pub(crate) fn focused(
+    kind: MuxKind,
+    env: &Env,
+    own: Option<ItemId>,
+    ask: impl FnOnce() -> Result<Option<ItemId>, AdapterError>,
+) -> Result<Option<ItemId>, AdapterError> {
+    if matches!(kind, MuxKind::Tmux | MuxKind::Rex)
+        && let Some(own) = &own
+        && let Some(Ok(read)) = from_daemon(kind, env)
+        && let Some(active) = &read.active
+    {
+        return Ok(focus_in(&read.items, active, own));
+    }
+    ask()
+}
+
+/// The session holding `own` in `items`, and its active window's active pane.
+pub(crate) fn focus_in(items: &[Item], active: &[ItemId], own: &ItemId) -> Option<ItemId> {
+    let session = session_of(items, own)?;
+    let window = items.iter().find(|i| {
+        matches!(i.detail, Detail::Window { .. })
+            && i.parents.contains(&session)
+            && active.contains(&i.id)
+    })?;
+    items
+        .iter()
+        .find(|i| {
+            matches!(i.detail, Detail::Pane { .. })
+                && i.parents.contains(&window.id)
+                && active.contains(&i.id)
+        })
+        .map(|i| i.id.clone())
+}
+
+/// The session `pane` is in: its window's parent.
+pub(crate) fn session_of(items: &[Item], pane: &ItemId) -> Option<ItemId> {
+    let parent = |id: &ItemId| {
+        items
+            .iter()
+            .find(|i| &i.id == id)
+            .and_then(|i| i.parents.first().cloned())
+    };
+    parent(&parent(pane)?)
+}
+
+fn shared(tree: &Tree) -> Vec<Arc<AdapterError>> {
+    tree.warnings
+        .iter()
+        .map(|e| Arc::new(clone_error(e)))
+        .collect()
+}
+
+/// An [`AdapterError`] again, for a warning read once and reported on every read
+/// that shares it. An I/O error keeps its kind and text.
+fn clone_error(e: &AdapterError) -> AdapterError {
+    match e {
+        AdapterError::Spawn { program, source } => AdapterError::Spawn {
+            program: program.clone(),
+            source: std::io::Error::new(source.kind(), source.to_string()),
+        },
+        AdapterError::Failed {
+            program,
+            code,
+            stderr,
+        } => AdapterError::Failed {
+            program: program.clone(),
+            code: *code,
+            stderr: stderr.clone(),
+        },
+        other => AdapterError::Parse {
+            adapter: "mux".to_owned(),
+            message: other.to_string(),
+        },
+    }
+}
+
+/// This process's poller of `kind`.
+fn in_process(kind: MuxKind) -> &'static MuxPoller {
+    static POLLERS: [MuxPoller; 3] = [
+        MuxPoller::new(FALLBACK_EVERY),
+        MuxPoller::new(FALLBACK_EVERY),
+        MuxPoller::new(FALLBACK_EVERY),
+    ];
+    &POLLERS[kind_index(kind)]
+}
+
+pub(crate) const fn kind_index(kind: MuxKind) -> usize {
+    match kind {
+        MuxKind::Rex => 0,
+        MuxKind::Tmux => 1,
+        MuxKind::Zellij => 2,
+    }
+}
+
+/// Whether a read failed because the multiplexer is not installed: an empty tree.
+pub(crate) fn missing(e: &AdapterError) -> bool {
+    matches!(e, AdapterError::Spawn { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// The tmux server a tmux client in `env` talks to: the socket in `$TMUX`, else
+/// the default one under `$TMUX_TMPDIR` (or `/tmp`). Its directory resolved, as tmux
+/// resolves it (macOS's `/tmp` is `/private/tmp`), so two spellings compare equal.
+pub(crate) fn tmux_server(env: &Env) -> Option<String> {
+    let path = match env.tmux.as_deref().and_then(|t| t.split(',').next()) {
+        Some(socket) if !socket.is_empty() => std::path::PathBuf::from(socket),
+        _ => {
+            let dir = std::env::var_os("TMUX_TMPDIR")
+                .filter(|d| !d.is_empty())
+                .map_or_else(|| std::path::PathBuf::from("/tmp"), Into::into);
+            dir.join(format!("tmux-{}", uid()?)).join("default")
+        }
+    };
+    let resolved = match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) => {
+            std::fs::canonicalize(dir).map_or(path.clone(), |d| d.join(name))
+        }
+        _ => path,
+    };
+    Some(resolved.display().to_string())
+}
+
+#[cfg(unix)]
+fn uid() -> Option<u32> {
+    Some(nix::unistd::getuid().as_raw())
+}
+
+#[cfg(not(unix))]
+const fn uid() -> Option<u32> {
+    None
+}
+
+/// The server a session of `kind` is on, as [`MuxSession::server`] names it.
+pub(crate) fn server_of(kind: MuxKind, env: &Env) -> Option<String> {
+    match kind {
+        MuxKind::Tmux => tmux_server(env),
+        MuxKind::Rex | MuxKind::Zellij => None,
+    }
+}
+
+// ── The wire ──────────────────────────────────────────────────────────────────
+
+/// The key of an item id of `kind` on `host` from `mux`: what follows
+/// `<kind>:<host>:<mux>/`.
+fn key_of<'a>(id: &'a ItemId, kind: EntityKind, host: &HostId, mux: MuxKind) -> Option<&'a str> {
+    id.as_str()
+        .strip_prefix(&format!("{}:{host}:{}/", kind.name(), mux.name()))
+}
+
+/// A pane's id as the wire names it, `<mux>:<id>`, from its item key: tmux's `%N`,
+/// Rex's block (the key's last part), zellij's terminal number.
+fn wire_pane(mux: MuxKind, key: &str) -> String {
+    let last = key.rsplit('/').next().unwrap_or(key);
+    let id = match mux {
+        MuxKind::Zellij => last.strip_prefix("terminal_").unwrap_or(last),
+        MuxKind::Rex | MuxKind::Tmux => last,
+    };
+    format!("{}:{id}", mux.name())
+}
+
+/// `tree`, read from `mux` on `server`, as the wire's sessions. Each node carries
+/// its item id, so [`from_wire`] gives the items back.
+pub(crate) fn to_wire(mux: MuxKind, server: Option<&str>, tree: &Tree) -> Vec<MuxSession> {
+    let items = &tree.items;
+    let active = |id: &ItemId| tree.active.contains(id);
+    fn children<'a>(
+        items: &'a [Item],
+        parent: &'a ItemId,
+        f: fn(&Detail) -> bool,
+    ) -> impl Iterator<Item = &'a Item> {
+        items
+            .iter()
+            .filter(move |i| f(&i.detail) && i.parents.contains(parent))
+    }
+    items
+        .iter()
+        .filter_map(|s| {
+            let Detail::Session {
+                attached,
+                key,
+                server_started,
+                ..
+            } = &s.detail
+            else {
+                return None;
+            };
+            let session_key = key_of(&s.id, EntityKind::Session, &s.host, mux)?;
+            let windows = children(items, &s.id, |d| matches!(d, Detail::Window { .. }))
+                .filter_map(|w| {
+                    let Detail::Window { index } = w.detail else {
+                        return None;
+                    };
+                    let wkey = key_of(&w.id, EntityKind::Window, &w.host, mux)?;
+                    let panes = children(items, &w.id, |d| matches!(d, Detail::Pane { .. }))
+                        .filter_map(|p| {
+                            let Detail::Pane {
+                                cwd,
+                                command,
+                                chrome,
+                                title,
+                                idle,
+                            } = &p.detail
+                            else {
+                                return None;
+                            };
+                            let pkey = key_of(&p.id, EntityKind::Pane, &p.host, mux)?;
+                            Some(MuxPane {
+                                id: wire_pane(mux, pkey),
+                                title: title.clone().unwrap_or_default(),
+                                process: command.clone(),
+                                cwd: cwd.clone(),
+                                active: active(&p.id),
+                                agent: None,
+                                item: Some(p.id.as_str().to_owned()),
+                                name: Some(p.name.clone()),
+                                chrome: chrome.clone(),
+                                idle: *idle,
+                            })
+                        })
+                        .collect();
+                    Some(MuxWindow {
+                        id: wkey.rsplit('/').next().unwrap_or(wkey).to_owned(),
+                        name: w.name.clone(),
+                        active: active(&w.id),
+                        panes,
+                        item: Some(w.id.as_str().to_owned()),
+                        index: Some(index),
+                    })
+                })
+                .collect();
+            Some(MuxSession {
+                mux: mux.into(),
+                id: key.clone().unwrap_or_else(|| session_key.to_owned()),
+                name: s.name.clone(),
+                windows,
+                item: Some(s.id.as_str().to_owned()),
+                server: server.map(str::to_owned),
+                attached: *attached,
+                server_started: *server_started,
+                changed_at: s.changed_at,
+            })
+        })
+        .collect()
+}
+
+/// The items and active ids of `sessions` (those of `mux` on `server`), as `host`
+/// under `profile`; `None` when a node has no item id (a daemon that sends none).
+pub(crate) fn from_wire(
+    sessions: &[MuxSession],
+    mux: MuxKind,
+    server: Option<&str>,
+    host: &HostId,
+    profile: Profile,
+) -> Option<(Vec<Item>, Vec<ItemId>)> {
+    let mut items = Vec::new();
+    let mut active = Vec::new();
+    let mut panes = Vec::new();
+    let mut windows = Vec::new();
+    let item = |id: &ItemId, name: &str, detail: Detail| {
+        Item::new(id.clone(), name, host.clone(), profile, detail)
+    };
+    for s in sessions
+        .iter()
+        .filter(|s| s.mux.kind() == Some(mux) && s.server.as_deref() == server)
+    {
+        let sid = ItemId::new(s.item.as_deref()?);
+        let session_key = key_of(&sid, EntityKind::Session, host, mux)?;
+        let mut session = item(
+            &sid,
+            &s.name,
+            Detail::Session {
+                mux: mux.name().to_owned(),
+                attached: s.attached,
+                key: (s.id != session_key).then(|| s.id.clone()),
+                server_started: s.server_started,
+            },
+        );
+        session.changed_at = s.changed_at;
+        items.push(session);
+        for w in &s.windows {
+            let wid = ItemId::new(w.item.as_deref()?);
+            if w.active {
+                active.push(wid.clone());
+            }
+            windows.push(
+                item(
+                    &wid,
+                    &w.name,
+                    Detail::Window {
+                        index: w.index.unwrap_or_default(),
+                    },
+                )
+                .child_of(&sid),
+            );
+            for p in &w.panes {
+                let pid = ItemId::new(p.item.as_deref()?);
+                if p.active {
+                    active.push(pid.clone());
+                }
+                let name = p.name.clone().unwrap_or_else(|| p.id.clone());
+                panes.push(
+                    item(
+                        &pid,
+                        &name,
+                        Detail::Pane {
+                            cwd: p.cwd.clone(),
+                            command: p.process.clone(),
+                            chrome: p.chrome.clone(),
+                            title: (!p.title.is_empty()).then(|| p.title.clone()),
+                            idle: p.idle,
+                        },
+                    )
+                    .child_of(&wid),
+                );
+            }
+        }
+    }
+    // In the order the adapters give them: sessions, then windows, then panes.
+    items.append(&mut windows);
+    items.append(&mut panes);
+    Some((items, active))
+}
+
+/// The daemon's tree of `kind`, when one answers and serves this surface's server.
+/// `None` sends the surface to its own poller.
+#[cfg(unix)]
+fn from_daemon(kind: MuxKind, env: &Env) -> Option<Result<Read, Arc<AdapterError>>> {
+    let reply = daemon::panes(kind)?;
+    let server = server_of(kind, env);
+    let failed = |message: String| {
+        Some(Err(Arc::new(AdapterError::Failed {
+            program: kind.name().to_owned(),
+            code: None,
+            stderr: format!("{message} (from tde daemon)"),
+        })))
+    };
+    let reply = match reply {
+        Ok(r) => r,
+        Err(message) => return failed(message),
+    };
+    // A daemon on another tmux server, or one that read nothing for this mux on
+    // ours while sessions of other servers came back, cannot answer for us.
+    if reply
+        .sessions
+        .iter()
+        .any(|s| s.mux.kind() == Some(kind) && s.server.as_deref() != server.as_deref())
+    {
+        return None;
+    }
+    let host = crate::link::local_host().ok()?;
+    let (items, active) = from_wire(
+        &reply.sessions,
+        kind,
+        server.as_deref(),
+        &host,
+        Profile::Personal,
+    )?;
+    // Inside tmux our own session is on our server: a daemon that saw none of it
+    // reads another server (with no sessions on it), not ours.
+    if kind == MuxKind::Tmux && env.tmux.is_some() && items.is_empty() {
+        return None;
+    }
+    let warnings = reply
+        .warnings
+        .into_iter()
+        .map(|w| {
+            Arc::new(AdapterError::Parse {
+                adapter: kind.name().to_owned(),
+                message: w,
+            })
+        })
+        .collect();
+    Some(Ok(Read {
+        items,
+        warnings,
+        active: Some(active),
+    }))
+}
+
+#[cfg(not(unix))]
+fn from_daemon(_kind: MuxKind, _env: &Env) -> Option<Result<Read, Arc<AdapterError>>> {
+    None
+}
+
+/// The surface's connection to the daemon, kept for the life of the process.
+#[cfg(unix)]
+mod daemon {
+    use std::sync::{Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use tde_core::MuxKind;
+    use tde_daemon::{Client, DaemonError};
+    use tde_proto::ipc::{Get, PanesReply, Reply};
+
+    /// How long after a failed connect a surface tries the socket again.
+    const RETRY: Duration = Duration::from_secs(5);
+
+    struct Link {
+        client: Option<Client>,
+        tried: Option<Instant>,
+    }
+
+    static LINK: Mutex<Link> = Mutex::new(Link {
+        client: None,
+        tried: None,
+    });
+
+    /// `get panes` of `kind`: `None` when no daemon answers (or one that does not
+    /// serve panes), else its reply or its failure.
+    pub(super) fn panes(kind: MuxKind) -> Option<Result<PanesReply, String>> {
+        let mut link = LINK.lock().unwrap_or_else(PoisonError::into_inner);
+        if link.client.is_none() {
+            if link.tried.is_some_and(|t| t.elapsed() < RETRY) {
+                return None;
+            }
+            link.tried = Some(Instant::now());
+            let socket = tde_daemon::default_socket_path(&tde_store::state_dir().ok()?);
+            link.client = Client::connect(&socket, "tde surface").ok();
+        }
+        let client = link.client.as_mut()?;
+        match client.get(Get::Panes {
+            mux: Some(kind.into()),
+        }) {
+            Ok(Reply::Panes(r)) => Some(Ok(r)),
+            // An older daemon that does not serve panes: read for ourselves.
+            Err(DaemonError::Failed(f)) if f.code == tde_proto::ipc::ErrorCode::Refused => {
+                link.client = None;
+                None
+            }
+            Err(DaemonError::Failed(f)) => Some(Err(f.message)),
+            Ok(_) | Err(_) => {
+                // Gone or confused: drop the connection and read in-process until it
+                // answers again.
+                link.client = None;
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host() -> HostId {
+        HostId::new("host-a")
+    }
+
+    fn id(s: &str) -> ItemId {
+        ItemId::new(s)
+    }
+
+    fn it(i: &str, name: &str, detail: Detail) -> Item {
+        Item::new(id(i), name, host(), Profile::Personal, detail)
+    }
+
+    fn pane(cwd: &str, command: &str) -> Detail {
+        Detail::Pane {
+            cwd: Some(cwd.into()),
+            command: Some(command.into()),
+            chrome: None,
+            title: None,
+            idle: false,
+        }
+    }
+
+    /// What the tmux adapter reports: sessions keyed by name with their `$N`.
+    fn tmux_tree() -> Tree {
+        let mut api = it(
+            "session:host-a:tmux/api",
+            "api",
+            Detail::Session {
+                mux: "tmux".into(),
+                attached: true,
+                key: Some("$1".into()),
+                server_started: Some(1_699_990_000),
+            },
+        );
+        api.changed_at = Some(1_700_000_000);
+        let notes = it(
+            "session:host-a:tmux/notes daily",
+            "notes daily",
+            Detail::Session {
+                mux: "tmux".into(),
+                attached: false,
+                key: Some("$2".into()),
+                server_started: Some(1_699_990_000),
+            },
+        );
+        let items = vec![
+            api,
+            notes,
+            it("window:host-a:tmux/@1", "nvim", Detail::Window { index: 0 })
+                .child_of(&id("session:host-a:tmux/api")),
+            it(
+                "window:host-a:tmux/@2",
+                "shell",
+                Detail::Window { index: 1 },
+            )
+            .child_of(&id("session:host-a:tmux/api")),
+            it("window:host-a:tmux/@3", "main", Detail::Window { index: 0 })
+                .child_of(&id("session:host-a:tmux/notes daily")),
+            it("pane:host-a:tmux/%1", "%1", pane("/path/to/api", "nvim"))
+                .child_of(&id("window:host-a:tmux/@1")),
+            it(
+                "pane:host-a:tmux/%2",
+                "%2",
+                Detail::Pane {
+                    cwd: Some("/path/to/api/src".into()),
+                    command: Some("tde".into()),
+                    chrome: Some("nav".into()),
+                    title: None,
+                    idle: false,
+                },
+            )
+            .child_of(&id("window:host-a:tmux/@2")),
+            it(
+                "pane:host-a:tmux/%3",
+                "%3",
+                Detail::Pane {
+                    cwd: Some("/path/to/notes".into()),
+                    command: Some("zsh".into()),
+                    chrome: None,
+                    title: Some("Fix the notes".into()),
+                    idle: true,
+                },
+            )
+            .child_of(&id("window:host-a:tmux/@3")),
+        ];
+        Tree {
+            items,
+            active: vec![
+                id("window:host-a:tmux/@2"),
+                id("pane:host-a:tmux/%1"),
+                id("pane:host-a:tmux/%2"),
+                id("window:host-a:tmux/@3"),
+                id("pane:host-a:tmux/%3"),
+            ],
+            warnings: vec![],
+        }
+    }
+
+    /// What the Rex adapter reports: everything keyed by Rex's ids, windows and
+    /// blocks under their session.
+    fn rex_tree() -> Tree {
+        let s = "session:01a2-0001";
+        let w = format!("window:host-a:rex/{s}/window:01a2-0011");
+        let items = vec![
+            it(
+                &format!("session:host-a:rex/{s}"),
+                "api",
+                Detail::Session {
+                    mux: "rex".into(),
+                    attached: false,
+                    key: None,
+                    server_started: None,
+                },
+            ),
+            it(&w, "edit", Detail::Window { index: 0 })
+                .child_of(&id(&format!("session:host-a:rex/{s}"))),
+            it(
+                &format!("pane:host-a:rex/{s}/block:01a2-0111"),
+                "shell",
+                pane("/path/to/api", "nvim"),
+            )
+            .child_of(&id(&w)),
+        ];
+        Tree {
+            items,
+            active: vec![id(&w), id(&format!("pane:host-a:rex/{s}/block:01a2-0111"))],
+            warnings: vec![],
+        }
+    }
+
+    #[test]
+    fn a_tmux_tree_goes_over_the_wire_and_comes_back_the_same() {
+        let tree = tmux_tree();
+        let wire = to_wire(MuxKind::Tmux, Some("/path/to/sock"), &tree);
+        assert_eq!(wire.len(), 2);
+        assert_eq!(wire[0].id, "$1", "tmux's own session id");
+        assert_eq!(wire[0].windows[1].panes[0].id, "tmux:%2");
+        assert_eq!(wire[0].windows[1].panes[0].chrome.as_deref(), Some("nav"));
+        assert!(wire[0].windows[1].active && wire[0].windows[1].panes[0].active);
+        // Through JSON, as the daemon sends it.
+        let json = serde_json::to_string(&wire).expect("json");
+        let wire: Vec<MuxSession> = serde_json::from_str(&json).expect("parse");
+        let (items, active) = from_wire(
+            &wire,
+            MuxKind::Tmux,
+            Some("/path/to/sock"),
+            &host(),
+            Profile::Personal,
+        )
+        .expect("items");
+        assert_eq!(items, tree.items);
+        let mut want = tree.active.clone();
+        want.sort();
+        let mut got = active;
+        got.sort();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_rex_tree_comes_back_the_same_with_block_ids_on_the_wire() {
+        let tree = rex_tree();
+        let wire = to_wire(MuxKind::Rex, None, &tree);
+        assert_eq!(wire[0].id, "session:01a2-0001");
+        assert_eq!(wire[0].windows[0].id, "window:01a2-0011");
+        assert_eq!(wire[0].windows[0].panes[0].id, "rex:block:01a2-0111");
+        let (items, _) =
+            from_wire(&wire, MuxKind::Rex, None, &host(), Profile::Personal).expect("items");
+        assert_eq!(items, tree.items);
+    }
+
+    #[test]
+    fn another_servers_sessions_are_not_ours() {
+        let wire = to_wire(MuxKind::Tmux, Some("/path/to/other"), &tmux_tree());
+        let (items, _) = from_wire(
+            &wire,
+            MuxKind::Tmux,
+            Some("/path/to/sock"),
+            &host(),
+            Profile::Personal,
+        )
+        .expect("read");
+        assert!(items.is_empty());
+    }
+
+    #[test]
+    fn a_node_without_an_item_id_cannot_be_rebuilt() {
+        let mut wire = to_wire(MuxKind::Rex, None, &rex_tree());
+        wire[0].windows[0].panes[0].item = None;
+        assert!(from_wire(&wire, MuxKind::Rex, None, &host(), Profile::Personal).is_none());
+    }
+
+    #[test]
+    fn focus_is_the_active_pane_of_the_active_window_of_our_session() {
+        let tree = tmux_tree();
+        // From %1 (session api, window @1 not active): @2's active pane.
+        assert_eq!(
+            focus_in(&tree.items, &tree.active, &id("pane:host-a:tmux/%1")),
+            Some(id("pane:host-a:tmux/%2"))
+        );
+        assert_eq!(
+            focus_in(&tree.items, &tree.active, &id("pane:host-a:tmux/%3")),
+            Some(id("pane:host-a:tmux/%3"))
+        );
+        assert_eq!(
+            focus_in(&tree.items, &tree.active, &id("pane:host-a:tmux/%9")),
+            None,
+            "a pane the tree does not hold"
+        );
+        assert_eq!(
+            session_of(&tree.items, &id("pane:host-a:tmux/%3")),
+            Some(id("session:host-a:tmux/notes daily"))
+        );
+    }
+
+    #[test]
+    fn wire_pane_ids_name_their_mux() {
+        assert_eq!(wire_pane(MuxKind::Tmux, "%3"), "tmux:%3");
+        assert_eq!(wire_pane(MuxKind::Rex, "session:1/block:2"), "rex:block:2");
+        assert_eq!(wire_pane(MuxKind::Zellij, "work/terminal_2"), "zellij:2");
+    }
+
+    #[test]
+    fn the_tmux_server_is_the_socket_in_tmux_else_the_default() {
+        let inside = Env {
+            tmux: Some("/path/to/sock,12,0".into()),
+            ..Env::default()
+        };
+        assert_eq!(tmux_server(&inside).as_deref(), Some("/path/to/sock"));
+        #[cfg(unix)]
+        assert!(
+            tmux_server(&Env::default()).is_some_and(|s| s.ends_with("/default")),
+            "the default socket"
+        );
+    }
+}

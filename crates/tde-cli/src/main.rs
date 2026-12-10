@@ -19,6 +19,7 @@ mod link;
 mod logos;
 mod nav;
 mod new;
+mod panes;
 mod peek;
 mod project;
 mod rex_panes;
@@ -1543,7 +1544,14 @@ fn local_in(config: &Config, env: Env, warn: &mut dyn FnMut(String)) -> Result<L
     // Read with a deadline; what acts later (attach, send keys, kill) runs as long
     // as it needs.
     let reader = mux::local(kind, read, host_id.clone(), Profile::Personal, env.clone());
-    let (current, installed) = read_mux(reader.as_ref(), &mut items, warn)?;
+    // From the daemon when one serves this server, else through this process's
+    // own poller ([`panes`]).
+    let (current, installed) = read_mux_with(
+        reader.as_ref(),
+        || panes::read(kind, &env, reader.as_ref()),
+        &mut items,
+        warn,
+    )?;
     let mux = mux::local(kind, SystemRunner, host_id, Profile::Personal, env);
     // Each session under the checkout it runs in, a linked worktree's under its main
     // checkout's project, so every surface groups it with its repo.
@@ -1565,8 +1573,29 @@ fn local_in(config: &Config, env: Env, warn: &mut dyn FnMut(String)) -> Result<L
 /// to `warn`, except a multiplexer that is not installed, which is skipped quietly
 /// (the second value is then false). A read that took too long is an error: the
 /// sessions are not gone, only unread, so the caller keeps what it last had.
+#[cfg(test)]
 fn read_mux(
     mux: &dyn mux::Mux,
+    items: &mut Vec<Item>,
+    warn: &mut dyn FnMut(String),
+) -> Result<(Option<ItemId>, bool)> {
+    let read = || {
+        tde_adapters::mux::poll::read_tree(mux, false)
+            .map(|tree| panes::Read {
+                items: tree.items,
+                warnings: tree.warnings.into_iter().map(std::sync::Arc::new).collect(),
+                active: None,
+            })
+            .map_err(std::sync::Arc::new)
+    };
+    read_mux_with(mux, read, items, warn)
+}
+
+/// [`read_mux`] with the tree from `read`: the daemon's, or a poller's. With the
+/// daemon's, the session tde runs in is found in the tree, not asked of tmux.
+fn read_mux_with(
+    mux: &dyn mux::Mux,
+    read: impl FnOnce() -> Result<panes::Read, std::sync::Arc<AdapterError>>,
     items: &mut Vec<Item>,
     warn: &mut dyn FnMut(String),
 ) -> Result<(Option<ItemId>, bool)> {
@@ -1579,21 +1608,30 @@ fn read_mux(
         }
     };
     let mut installed = true;
-    match mux.snapshot() {
-        Ok(found) => items.extend(found),
+    let mut daemon_current = None;
+    match read() {
+        Ok(found) => {
+            if let Some(own) = mux.own_pane().filter(|_| found.active.is_some()) {
+                daemon_current = panes::session_of(&found.items, &own);
+            }
+            items.extend(found.items);
+            for e in found.warnings {
+                // Part of the snapshot unread (zellij reads each session's panes on
+                // its own): the same as all of it.
+                if timed_out(&e) {
+                    anyhow::bail!("{kind}: {e}");
+                }
+                report(&e);
+            }
+        }
         Err(e) if timed_out(&e) => anyhow::bail!("{kind}: {e}"),
         Err(e) => {
             installed = !missing(&e);
             report(&e);
         }
     }
-    for e in mux.warnings() {
-        // Part of the snapshot unread (zellij reads each session's panes on its
-        // own): the same as all of it.
-        if timed_out(&e) {
-            anyhow::bail!("{kind}: {e}");
-        }
-        report(&e);
+    if daemon_current.is_some() {
+        return Ok((daemon_current, installed));
     }
     let current = mux.current().unwrap_or_else(|e| {
         report(&e);

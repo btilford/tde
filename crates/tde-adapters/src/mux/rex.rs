@@ -118,6 +118,9 @@ pub struct Rex<R> {
     env: Env,
     server: Option<String>,
     warnings: Warnings,
+    /// The active window of each session and the focused block of each window, as
+    /// the last snapshot read them, for [`Mux::active`].
+    active: std::sync::Mutex<Vec<ItemId>>,
     /// The reads that poll: listings and blocks, shared with other tde processes
     /// through its cache, if it has one.
     poll: RexPoller,
@@ -135,6 +138,7 @@ impl<R: Runner> Rex<R> {
             env,
             server: None,
             warnings: Warnings::default(),
+            active: std::sync::Mutex::default(),
             poll,
         }
     }
@@ -229,6 +233,12 @@ impl<R: Runner> Rex<R> {
         )
     }
 
+    fn lock_active(&self) -> std::sync::MutexGuard<'_, Vec<ItemId>> {
+        self.active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// One session's windows and their blocks, appended to `items`. Each terminal
     /// block's index in `items` goes to `terminals`, for [`Rex::fill_processes`];
     /// the block focused in the session's active window, if any, to `focused`.
@@ -264,6 +274,11 @@ impl<R: Runner> Rex<R> {
             let window_id = self.ids.id(EntityKind::Window, &key);
             if active.as_deref() == Some(id.as_str()) {
                 focused.extend(json_str(w, &["focused_block_id"]));
+                self.lock_active().push(window_id.clone());
+            }
+            if let Some(b) = json_str(w, &["focused_block_id"]) {
+                self.lock_active()
+                    .push(self.ids.id(EntityKind::Pane, &format!("{session}/{b}")));
             }
             let layers = w.get("layers").and_then(Value::as_array);
             let blocks = layers
@@ -472,6 +487,7 @@ impl<R: Runner + Sync> Adapter for Rex<R> {
 impl<R: Runner + Sync> Rex<R> {
     /// [`Adapter::snapshot`], before its warnings are collected.
     fn read_snapshot(&self) -> Result<Vec<Item>, AdapterError> {
+        self.lock_active().clear();
         let out = self.listing(&["ls", "--json", "--short=false"], false)?;
         let sessions = json_list(&out, &["sessions"], &self.ids)?;
         let mut ids = Vec::with_capacity(sessions.len());
@@ -523,6 +539,10 @@ impl<R: Runner + Sync> Mux for Rex<R> {
 
     fn warnings(&self) -> Vec<AdapterError> {
         self.warnings.take()
+    }
+
+    fn active(&self) -> Result<Vec<ItemId>, AdapterError> {
+        Ok(self.lock_active().clone())
     }
 
     fn current(&self) -> Result<Option<ItemId>, AdapterError> {
@@ -1201,6 +1221,26 @@ mod tests {
         assert_eq!(
             cur,
             Some(ItemId::new("session:host-a:rex/session:01a2-0002"))
+        );
+    }
+
+    #[test]
+    fn active_comes_from_the_last_snapshot_with_no_read_of_its_own() {
+        let rx = rex(listing(""), Env::default());
+        assert!(rx.active().expect("before").is_empty());
+        rx.snapshot().expect("snapshot");
+        let ids: Vec<String> = rx
+            .active()
+            .expect("active")
+            .into_iter()
+            .map(|i| i.as_str().to_owned())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                format!("window:host-a:rex/{S1}/window:01a2-0011"),
+                format!("pane:host-a:rex/{S1}/block:01a2-0111"),
+            ]
         );
     }
 

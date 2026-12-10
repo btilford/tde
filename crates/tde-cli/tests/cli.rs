@@ -59,6 +59,10 @@ fn bin() -> Command {
     // `/tmp`: the user's own. An empty directory has no server, so a test that names
     // no private one reads nothing.
     cmd.env("TMUX_TMPDIR", home.join("tmux"));
+    // Surfaces read panes from a running `tde daemon`, found under
+    // `$XDG_RUNTIME_DIR`: never the user's. No daemon runs here, so they read the
+    // multiplexer themselves.
+    cmd.env("XDG_RUNTIME_DIR", home.join("run"));
     cmd.env("XDG_DATA_HOME", home.join(".local").join("share"));
     // Project sources read the sesh config and zoxide's database: never the user's.
     cmd.env("XDG_CONFIG_HOME", home.join(".config"));

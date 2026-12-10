@@ -10,6 +10,7 @@
 
 pub mod bridge;
 pub mod place;
+pub mod poll;
 pub mod rex;
 pub mod rex_poll;
 pub mod tmux;
@@ -406,6 +407,14 @@ pub trait Mux: Adapter {
     /// nothing until the next snapshot.
     fn warnings(&self) -> Vec<AdapterError> {
         Vec::new()
+    }
+
+    /// The active window of each session and the active pane of each window, for a
+    /// tree that shows them ([`poll::read_tree`]): what [`Mux::focused`] says of every
+    /// session at once, so a surface reading that tree need not ask. Empty where the
+    /// multiplexer cannot say (zellij). Rex answers from its last snapshot.
+    fn active(&self) -> Result<Vec<ItemId>, AdapterError> {
+        Ok(Vec::new())
     }
 }
 

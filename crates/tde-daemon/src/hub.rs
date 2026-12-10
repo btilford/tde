@@ -19,6 +19,27 @@ pub struct Hub {
 struct Inner {
     seq: BTreeMap<Topic, u64>,
     subscribers: Vec<(Vec<Topic>, SyncSender<Changed>)>,
+    /// How many connections follow each topic now ([`Following`]).
+    following: BTreeMap<Topic, usize>,
+}
+
+/// A connection's following of its topics, counted while it is held: dropped when
+/// the feed ends, so [`Hub::follows`] does not wait for the next change to notice.
+#[derive(Debug)]
+pub(crate) struct Following {
+    hub: Hub,
+    topics: Vec<Topic>,
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        let mut inner = self.hub.lock();
+        for t in &self.topics {
+            if let Some(n) = inner.following.get_mut(t) {
+                *n = n.saturating_sub(1);
+            }
+        }
+    }
 }
 
 impl Hub {
@@ -57,6 +78,24 @@ impl Hub {
         let (tx, rx) = sync_channel(SUBSCRIBER_QUEUE);
         self.lock().subscribers.push((topics, tx));
         rx
+    }
+
+    /// Count a connection as following `topics` until the guard is dropped.
+    pub(crate) fn following(&self, topics: &[Topic]) -> Following {
+        let mut inner = self.lock();
+        for t in topics {
+            *inner.following.entry(*t).or_insert(0) += 1;
+        }
+        Following {
+            hub: self.clone(),
+            topics: topics.to_vec(),
+        }
+    }
+
+    /// Whether any connection follows `topic` now: a producer that reads only for
+    /// its followers (the multiplexer poller) asks before reading.
+    pub fn follows(&self, topic: Topic) -> bool {
+        self.lock().following.get(&topic).is_some_and(|n| *n > 0)
     }
 
     /// How many connections follow anything, for tests.
@@ -102,6 +141,19 @@ mod tests {
                 seq: 1
             }
         );
+    }
+
+    #[test]
+    fn follows_counts_the_connections_holding_a_topic() {
+        let hub = Hub::new();
+        assert!(!hub.follows(Topic::Panes));
+        let a = hub.following(&[Topic::Panes, Topic::Agents]);
+        let b = hub.following(&[Topic::Panes]);
+        assert!(hub.follows(Topic::Panes) && hub.follows(Topic::Agents));
+        drop(a);
+        assert!(hub.follows(Topic::Panes) && !hub.follows(Topic::Agents));
+        drop(b);
+        assert!(!hub.follows(Topic::Panes));
     }
 
     #[test]
