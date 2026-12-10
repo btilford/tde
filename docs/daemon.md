@@ -62,12 +62,12 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
      `blocked` or `error` included.
    - `work_item` with `ticket`, and from version 2 an optional absolute `cwd` (the
      asking surface's directory, where the sources run for it): the ticket from the
-     daemon's ticket cache (see [Ticket sources](#ticket-sources)), as `item`. `stale` says why the ticket is an
-     older copy, or why there is none (the sources' errors); `pending` says a source
-     runs for the id now. A ticket not fetched yet is absent and `pending`: the daemon
-     starts the fetch in the background and announces `changed: work_items` when it
-     ends, so ask again then. A pushed ticket of the same id merges with the fetched
-     one: whichever is newer is answered.
+     daemon's ticket cache (see [Ticket sources](#ticket-sources)), as `item`. `stale`
+     says why the ticket is an older copy, or why there is none (the sources' errors);
+     `pending` says a source runs for the id now. A ticket not fetched yet is absent and
+     `pending`: the daemon starts the fetch in the background and announces `changed:
+     work_items` when it ends, so ask again then. A pushed ticket of the same id merges
+     with the fetched one: whichever is newer is answered.
    - `context` with `pane` (`tmux:%3`, `rex:<block>`, `zellij:<id>`): the agent in it
      (a hook's report, or a pushed `agent_status` for that pane, the newer one), and
      the links and notes pushed for that pane; `not_found` when nothing is known about
@@ -85,12 +85,13 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
 3. `subscribe` with `topics` turns the connection into a one-way feed of
    `{"type":"changed","changed":"agents","seq":N}` lines. A line has no payload: read
    again with `get`. `seq` rises by one per change of a topic, so a gap means a missed
-   change. A subscriber more than 64 unread changes behind is not closed: the
-   newer changes are dropped, and it sees the gap in `seq` and re-reads. The client sends nothing more on a feed:
-   anything it sends closes the connection. Use a second connection for `get`. `agents` is announced when the
-   event log changes (checked once a second), `panes` when a multiplexer read gives a
-   different tree, and `work_items`, `checks` and `agents` when a pushed record of
-   theirs is added, replaced, forgotten or expires (see [Pushing](#pushing)).
+   change. A subscriber more than 64 unread changes behind is not closed: the newer
+   changes are dropped, and it sees the gap in `seq` and re-reads. The client sends
+   nothing more on a feed: anything it sends closes the connection. Use a second
+   connection for `get`. `agents` is announced when the event log changes (checked
+   once a second), `panes` when a multiplexer read gives a different tree, and
+   `work_items`, `checks` and `agents` when a pushed record of theirs is added,
+   replaced, forgotten or expires (see [Pushing](#pushing)).
 4. `push` and `forget`: see [Pushing](#pushing).
 
 A surface follows this feed itself: see [Surfaces follow the feed](#surfaces-follow-the-feed).
