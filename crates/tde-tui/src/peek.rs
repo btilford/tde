@@ -143,9 +143,16 @@ pub fn head_lines(
     let quiet = matches!(head.answer, Answer::Pending | Answer::Nothing)
         || (head.kind != EntityKind::Agent && head.answer == Answer::Screen);
     let said_tone = if quiet { Tone::Muted } else { Tone::Plain };
-    // Inline code and strong text in a said answer, carried from line to line.
+    // Inline code and strong text in a said answer, carried from line to line, but
+    // not across a gap: a line that opens with `…`, or follows one cut with `…`,
+    // starts plain.
     let mut open = None;
+    let mut cut = false;
     let mut guide = |text: String| {
+        if cut || text.starts_with('…') {
+            open = None;
+        }
+        cut = text.ends_with('…');
         let mut left = vec![seg("│ ".to_owned(), Tone::Muted)];
         left.extend(styled(&text, said_tone, &mut open));
         NavLine {
@@ -488,7 +495,8 @@ fn first_len(head: &str, r: usize) -> usize {
 /// Whether a said answer ends in a question: what the stalled row's card says
 /// instead of `quiet`.
 pub fn asks(t: &Words) -> bool {
-    question(t.tail.as_deref().unwrap_or(&t.head)).is_some()
+    // Read as the header does: a `?` may be closed by a code or strong mark.
+    question(&mark(t.tail.as_deref().unwrap_or(&t.head))).is_some()
 }
 
 /// A message that ends in a question, split before that last sentence: what comes

@@ -836,3 +836,76 @@ fn wrapping_counts_the_text_without_its_markers() {
         }
     }
 }
+
+/// No tone on the answer's lines after the first that is a syntax class.
+fn classed_after_gap(segs: &[Vec<(String, Tone)>], from: usize) -> Vec<(String, Tone)> {
+    segs.iter()
+        .skip(from)
+        .flatten()
+        .filter(|(_, t)| matches!(t, Tone::Syntax(_)))
+        .cloned()
+        .collect()
+}
+
+/// A span open where the answer is cut does not color what follows the `…`: the
+/// ending of a long answer, and a tail after its head.
+#[test]
+fn a_span_cut_by_the_gap_does_not_color_the_ending() {
+    let h = said(
+        "Run `cargo test --workspace --all-features` first. Then a long middle that \
+         is left out of the header entirely. The end is plain text now.",
+        None,
+    );
+    let segs = answer_segs(&h, 22);
+    let ending = classed_after_gap(&segs, 1);
+    assert!(
+        ending
+            .iter()
+            .all(|(t, _)| !t.contains("plain") && !t.contains("end")),
+        "{segs:?}"
+    );
+    let h = said(
+        "Run `cargo test --workspace --all-features and keep going until it wraps",
+        Some("plain tail"),
+    );
+    let segs = answer_segs(&h, 18);
+    let last = segs.iter().rev().find(|l| !l.is_empty()).expect("a line");
+    assert!(last.iter().all(|(_, t)| *t == Tone::Plain), "{segs:?}");
+    // A span that is whole, wrapped over adjacent lines, still carries.
+    let segs = answer_segs(&said("see `one two three` end", None), 11);
+    assert_eq!(segs[1], [("two three".to_owned(), code())]);
+}
+
+/// The stalled agent's question (the nav-float-question scene): code in its first
+/// lines never colors the question at the end.
+#[test]
+fn the_question_after_code_is_plain() {
+    let h = said(
+        "The flag parser now reads `--profile` before the subcommand, so `tde \
+         --profile work nav` and `tde nav --profile work` agree. The old spelling \
+         `--prof` still works and prints a warning once. Tests cover both orders and \
+         the warning. The changelog entry is written but not committed, since it \
+         names the next version and that is still open. Should I bump the version \
+         to 0.4.0 and commit the changelog with it?",
+        None,
+    );
+    for w in [120, 80, 50] {
+        let segs = answer_segs(&h, w);
+        let last = segs.iter().rev().find(|l| !l.is_empty()).expect("a line");
+        assert!(last.iter().all(|(_, t)| *t == Tone::Plain), "{w}: {segs:?}");
+    }
+}
+
+/// A question closed by a code or strong mark is still a question.
+#[test]
+fn a_question_closed_by_a_mark_is_still_asked() {
+    for q in [
+        "Should I **ship it?**",
+        "Is it `ready?`",
+        "Is it `ready`?",
+        "Done. Ship **it**?",
+    ] {
+        assert!(asks(&Words::from(q)), "{q}");
+    }
+    assert!(!asks(&Words::from("Shipped `it`.")));
+}

@@ -368,13 +368,12 @@ fn a_done_agent_with_a_conversation_gives_the_float_its_answer_and_no_row_text()
     match answer(&n) {
         Some(crate::peek::Answer::Said(t)) => {
             assert!(
-                t.head.starts_with("**Docs are synced.** I started"),
+                t.head.starts_with("**Docs are synced.** I checked"),
                 "{t:?}"
             );
             assert!(t.head.ends_with("nothing is left to do."), "{t:?}");
-            // Strong text keeps its marks for the header to color; table pipes go.
+            // Strong text keeps its marks for the header to color.
             assert!(t.head.contains("**Docs are synced.**"), "{t:?}");
-            assert!(!t.head.contains('|'), "markdown cleaned: {t:?}");
         }
         other => panic!("{other:?}"),
     }

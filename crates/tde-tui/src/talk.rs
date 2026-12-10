@@ -227,8 +227,8 @@ pub fn sample(now: i64) -> (BTreeMap<ItemId, Run>, Vec<Talk>) {
     const DOCS: &str = "ses_3c9d0e1fdocsQx2";
     const CLI: &str = "pi-7a41c2e9-cli";
     const BILLING: &str = "ses_5e2b7a90billQx4";
-    let docs = "**Docs are synced.** I started by listing every route the `v2` router \
-        registers and compared each one with the examples in the API guide. Three \
+    let docs = "**Docs are synced.** I checked the `v2` router first, then listed every \
+        route it registers and compared each one with the examples in the API guide. Three \
         endpoints had changed shape since the last sync: the invoice list now pages \
         with a cursor, the refund call takes an amount in minor units, and the webhook \
         test sends a signed body. I rewrote their examples, ran each against a local \
