@@ -250,19 +250,65 @@ pub struct Block {
     pub changed_at: Option<i64>,
     /// Its directory, for a row the jump opens a session in.
     pub path: Option<String>,
-    /// Under the project lens, a session of the project's that is not the one named
-    /// like it: a worktree or the work in one. It is drawn indented, with the
-    /// worktree glyph, right under the project's own block.
-    pub child: bool,
-    /// The project's own line, leading its children when no session is named like
-    /// it: the project glyph and its name.
-    pub heading: bool,
+    /// Where it sits under its project, under the project lens.
+    pub nest: Nest,
     /// Whether every pane in it is in a directory that is gone: the whole session
     /// is a leftover of a removed worktree.
     pub gone: bool,
 }
 
+/// Where a session block sits under the project lens (story tde-nav-density).
+///
+/// A project's heading line (`▣ api`) is not a block: it is drawn over the blocks
+/// that are [`Nest::Under`] it, so code that walks the blocks ([`visit`]) only
+/// ever meets items, and a heading has no id, no attention and no cursor stop.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Nest {
+    /// A row of its own: not under the project lens, or a project's only session,
+    /// named like it.
+    #[default]
+    Top,
+    /// One of a project's sessions, two columns in under the project's heading.
+    /// `worktree`: not the session named like the project, so it shows the
+    /// worktree glyph.
+    Under {
+        /// The project's name, which its heading shows.
+        project: String,
+        /// Whether it is a worktree's session.
+        worktree: bool,
+    },
+    /// A project's single session, a worktree's: one row, `api ⑂ api-docs-sync`,
+    /// with no heading over it.
+    Joined {
+        /// The project's name, before the worktree glyph.
+        project: String,
+    },
+}
+
+impl Nest {
+    /// The project it is under or joined to.
+    pub fn project(&self) -> Option<&str> {
+        match self {
+            Self::Top => None,
+            Self::Under { project, .. } | Self::Joined { project } => Some(project),
+        }
+    }
+
+    /// The project heading drawn over it: [`Nest::Under`]'s project.
+    pub fn heading(&self) -> Option<&str> {
+        match self {
+            Self::Under { project, .. } => Some(project),
+            _ => None,
+        }
+    }
+}
+
 impl Block {
+    /// Whether it is drawn two columns in, under its project's heading.
+    pub const fn child(&self) -> bool {
+        matches!(self.nest, Nest::Under { .. })
+    }
+
     /// Whether the rows are the cache of a host that is down or still loading: they
     /// show `·` and their age, never a live state.
     pub fn cached(&self) -> bool {
@@ -286,10 +332,15 @@ impl Block {
             .or_else(|| self.session.then_some(State::Idle))
     }
 
-    /// Whether `text` (lowercase) is in its name, an agent's program or its host.
+    /// Whether `text` (lowercase) is in its name, its project's (under the project
+    /// lens), an agent's program or its host.
     fn matches(&self, needle: &str) -> bool {
         needle.is_empty()
             || self.name.to_lowercase().contains(needle)
+            || self
+                .nest
+                .project()
+                .is_some_and(|p| p.to_lowercase().contains(needle))
             || self.host.as_str().to_lowercase().contains(needle)
             || self
                 .agents
@@ -316,13 +367,12 @@ pub struct Group {
 }
 
 impl Group {
-    /// What a header counts: the agents under it, and a session with none as one. A
-    /// project's heading line is a label, not a session: it counts nothing, here
-    /// and in a folded root's words ([`folded_count`]).
+    /// What a header counts: the agents under it, and a session with none as one.
+    /// A project's heading line is not a block ([`Nest`]): it counts nothing.
     pub fn count(&self) -> usize {
         self.blocks
             .iter()
-            .map(|b| b.agents.len().max(usize::from(!b.heading)))
+            .map(|b| b.agents.len().max(1))
             .sum::<usize>()
             + self.groups.iter().map(Self::count).sum::<usize>()
     }
@@ -614,8 +664,7 @@ impl Parts<'_> {
             attention,
             changed_at,
             path: row.and_then(|r| r.path.clone()),
-            child: false,
-            heading: false,
+            nest: Nest::Top,
             gone,
         })
     }
@@ -667,7 +716,7 @@ impl Parts<'_> {
                     ))
                 });
                 if row.kind == EntityKind::Project {
-                    self.nested(row, out)
+                    Self::nested(row, out)
                 } else {
                     out
                 }
@@ -703,30 +752,39 @@ impl Parts<'_> {
             },
             changed_at: row.changed_at,
             path,
-            child: false,
-            heading: false,
+            nest: Nest::Top,
             gone: false,
         }
     }
 
-    /// A project row's session blocks as the project lens draws them: the session
-    /// named like the project first, then the project's other sessions (its
-    /// worktrees, and the work in them) as its children, in their own order. With
-    /// no session of the project's own name, the project's own line leads them, so
-    /// a worktree never reads as a project of its own.
-    fn nested(&self, row: &Row, blocks: Vec<Block>) -> Vec<Block> {
+    /// A project row's session blocks as the project lens draws them (story
+    /// tde-nav-density). A lone session named like the project is a row of its
+    /// own; a lone worktree's session joins the project's name on one row
+    /// (`api ⑂ api-docs-sync`); two or more sit under the project's heading, the
+    /// one named like it first, then the others (its worktrees, and the work in
+    /// them) in their own order. A worktree never reads as a project of its own,
+    /// and never hangs under a session's row.
+    fn nested(row: &Row, blocks: Vec<Block>) -> Vec<Block> {
         let (mut out, mut rest): (Vec<Block>, Vec<Block>) =
             blocks.into_iter().partition(|b| b.name == row.name);
         if rest.is_empty() {
             return out;
         }
-        if out.is_empty() {
-            let mut head = self.lone(row, Vec::new());
-            head.heading = true;
-            out.push(head);
+        if out.is_empty() && rest.len() == 1 {
+            rest[0].nest = Nest::Joined {
+                project: row.name.clone(),
+            };
+            return rest;
+        }
+        let under = |worktree| Nest::Under {
+            project: row.name.clone(),
+            worktree,
+        };
+        for b in &mut out {
+            b.nest = under(false);
         }
         for b in &mut rest {
-            b.child = true;
+            b.nest = under(true);
         }
         out.extend(rest);
         out
@@ -2114,8 +2172,7 @@ impl Nav {
     }
 
     fn block_keys(&self, blocks: Vec<&Block>, out: &mut Vec<LineKey>) {
-        // A project's heading is a label: the cursor steps over it.
-        for b in blocks.into_iter().filter(|b| !b.heading) {
+        for b in blocks {
             out.push(LineKey::Block(b.id.clone()));
             if self.dense || !self.open(b) {
                 continue;
@@ -3313,6 +3370,75 @@ impl Nav {
     pub(crate) fn clamp_scroll(&mut self, len: usize, rows: usize) {
         self.scroll = self.scroll.min(len.saturating_sub(rows));
     }
+
+    /// Scroll `lines` into a body of `rows` rows, the cursor being on line `at`
+    /// and `tall` lines high, and say what the body shows: the breadcrumb of the
+    /// first line's parents when they are scrolled off ([`crumb`]), and how many
+    /// lines show under it. The breadcrumb takes the body's first row and nothing
+    /// more: the cursor's row is kept on screen under it, and the scroll is
+    /// clamped to what the rows left hold.
+    pub(crate) fn window(
+        &mut self,
+        lines: &[NavLine],
+        at: Option<usize>,
+        tall: usize,
+        rows: usize,
+    ) -> (Option<Vec<String>>, usize) {
+        self.follow(at, tall, rows);
+        self.clamp_scroll(lines.len(), rows);
+        // Too short to give a row away, or nothing scrolled off.
+        if rows < 2 || crumb(lines, self.scroll).is_none() {
+            return (None, rows);
+        }
+        let under = rows - 1;
+        self.follow(at, tall, under);
+        self.clamp_scroll(lines.len(), under);
+        crumb(lines, self.scroll).map_or((None, rows), |c| (Some(c.to_vec()), under))
+    }
+}
+
+/// The parents of the first line a body scrolled to `skip` shows, when they are
+/// scrolled off: its host, project and session (`host-b › api › api-refactor`).
+/// Nothing at the top of the list, and nothing over a line that is a root's own
+/// header or a blank between groups: those have no parents.
+pub fn crumb(lines: &[NavLine], skip: usize) -> Option<&[String]> {
+    if skip == 0 {
+        return None;
+    }
+    lines
+        .get(skip)
+        .map(|l| l.parents.as_slice())
+        .filter(|p| !p.is_empty())
+}
+
+/// The breadcrumb's line in `w` columns: dim, its parents joined by `›`, cut from
+/// the left so the nearest parent stays whole. A label: no cursor stop, no click.
+pub fn crumb_line(parents: &[String], w: usize) -> NavLine {
+    NavLine {
+        left: vec![seg(cut_left(&parents.join(" › "), w), Tone::Muted)],
+        ..NavLine::default()
+    }
+}
+
+/// `s` in `w` columns, cut from the left with `…`.
+fn cut_left(s: &str, w: usize) -> String {
+    if s.width() <= w {
+        return s.to_owned();
+    }
+    if w == 0 {
+        return String::new();
+    }
+    let mut kept: Vec<char> = Vec::new();
+    let mut used = 1;
+    for c in s.chars().rev() {
+        let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if used + cw > w {
+            break;
+        }
+        used += cw;
+        kept.push(c);
+    }
+    std::iter::once('…').chain(kept.into_iter().rev()).collect()
 }
 
 /// What a close names: one by its name (`session web`, `claude in web`), up to two
@@ -3404,6 +3530,10 @@ pub struct NavLine {
     /// label, and how deep the row is (a root header 0, each level under it one
     /// more). The indent rule puts that label at column `3 + 2 × depth`.
     pub label: Option<(usize, usize)>,
+    /// The rows it is under, outermost first: its host or group headers, its
+    /// project's heading, its session. The breadcrumb shows them when they are
+    /// scrolled off ([`crumb`]).
+    pub parents: Vec<String>,
 }
 
 impl NavLine {
@@ -3733,6 +3863,7 @@ fn group_lines(
                 .iter()
                 .map(|id| (0, 2, Hit::Fold(id.clone())))
                 .collect(),
+            parents: Vec::new(),
         });
         if !open {
             return;
@@ -3741,7 +3872,15 @@ fn group_lines(
     // Under a header, every row sits one level (two columns) further in.
     let step = if group.label.is_empty() { 0 } else { 2 };
     let mut kids = Vec::new();
+    // A project's heading goes over the first of its sessions that shows, so a
+    // filter that matches only a worktree still says whose it is.
+    let mut heading: Option<&str> = None;
     for b in blocks {
+        let project = b.nest.heading();
+        if let Some(p) = project.filter(|p| heading != Some(*p)) {
+            kids.push(heading_line(g, p, b.cached()));
+        }
+        heading = project;
         block_lines(nav, g, b, w.saturating_sub(step), &mut kids);
     }
     for c in &group.groups {
@@ -3754,6 +3893,19 @@ fn group_lines(
             w.saturating_sub(step),
             &mut kids,
         );
+    }
+    // The header is every line's parent under it, for the breadcrumb: a host by
+    // its name, as the session's host reads.
+    let crumb = match &group.key {
+        SectionKey::Host(h) => h.as_str().to_owned(),
+        _ => group.label.clone(),
+    };
+    if !crumb.is_empty() {
+        for l in &mut kids {
+            if !(l.left.is_empty() && l.right.is_empty()) {
+                l.parents.insert(0, crumb.clone());
+            }
+        }
     }
     out.extend(indented(kids, step));
 }
@@ -3787,15 +3939,14 @@ fn indented(lines: Vec<NavLine>, by: usize) -> Vec<NavLine> {
 /// What a folded root says it hides, in the terms its open header counts in: a
 /// header that counts ([`Group::count`]) gives its agents and its sessions with no
 /// agent, `3 agents, 1 session`, the two adding up to its count; a host's header
-/// counts nothing, so its sessions. A heading line counts in neither.
+/// counts nothing, so its sessions. A project's heading is not a block: it counts
+/// in neither.
 fn folded_count(group: &Group) -> String {
     let (mut agents, mut idle, mut sessions) = (0, 0, 0);
     visit(std::slice::from_ref(group), &mut |b| {
-        if !b.heading {
-            sessions += 1;
-            agents += b.agents.len();
-            idle += usize::from(b.agents.is_empty());
-        }
+        sessions += 1;
+        agents += b.agents.len();
+        idle += usize::from(b.agents.is_empty());
     });
     let plural = crate::view::plural;
     if matches!(group.key, SectionKey::Host(_)) {
@@ -3840,50 +3991,86 @@ const fn attention_state(a: Attention) -> State {
     }
 }
 
-/// A block's lines. A child block ([`Block::child`]) is drawn two columns in, its
-/// click targets moved with it.
+/// A block's lines. A block under its project's heading ([`Nest::Under`]) is
+/// drawn two columns in, its click targets moved with it. Every line but the
+/// block's own head names the block among its parents, for the breadcrumb, and a
+/// nested block's lines name its project before it.
 fn block_lines(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>) {
-    if !b.child {
-        block_body(nav, g, b, w, out);
-        return;
-    }
     let mut lines = Vec::new();
-    block_body(nav, g, b, w.saturating_sub(2), &mut lines);
-    out.extend(indented(lines, 2));
+    let by = if b.child() { 2 } else { 0 };
+    block_body(nav, g, b, w.saturating_sub(by), &mut lines);
+    let head = LineKey::Block(b.id.clone());
+    for l in &mut lines {
+        if l.left.is_empty() && l.right.is_empty() {
+            continue;
+        }
+        if l.key.as_ref() != Some(&head) {
+            l.parents.push(b.name.clone());
+        }
+        if let Some(p) = b.nest.project() {
+            l.parents.insert(0, p.to_owned());
+        }
+    }
+    out.extend(indented(lines, by));
 }
 
-/// The name a block's head shows: a child's after the worktree glyph.
+/// The name a block's head shows: `⑂ name` under its project's heading when it is
+/// a worktree's, `project ⑂ name` joined to its project.
 fn head_name(g: Glyphs, b: &Block) -> String {
-    if b.child {
-        format!("{} {}", g.kind(EntityKind::Worktree), b.name)
-    } else {
-        b.name.clone()
+    let wt = g.kind(EntityKind::Worktree);
+    match &b.nest {
+        Nest::Top
+        | Nest::Under {
+            worktree: false, ..
+        } => b.name.clone(),
+        Nest::Under { worktree: true, .. } => format!("{wt} {}", b.name),
+        Nest::Joined { project } => format!("{project} {wt} {}", b.name),
+    }
+}
+
+/// The head's name in `room` columns: a joined block's project gives way first
+/// (`⑂ api-docs-sync` for `api ⑂ api-docs-sync`), so the session's own name stays
+/// whole where it can. The breadcrumb and the header above still say whose it is.
+fn head_name_in(g: Glyphs, b: &Block, room: usize) -> String {
+    let full = head_name(g, b);
+    match &b.nest {
+        Nest::Joined { .. } if full.width() > room => {
+            format!("{} {}", g.kind(EntityKind::Worktree), b.name)
+        }
+        _ => full,
+    }
+}
+
+/// The columns a row's left part has in a body `w` wide with `right` on it: the
+/// cursor's bar and the gap before the right part taken out.
+fn room_of(w: usize, right: &[Seg]) -> usize {
+    let rw: usize = right.iter().map(|s| s.text.width()).sum();
+    w.saturating_sub(1 + rw + usize::from(rw > 0))
+}
+
+/// A project's heading line, over its sessions ([`Nest::Under`]): the project's
+/// glyph where a session's fold glyph goes, after the cursor bar's column, so its
+/// name starts in the column its sibling sessions' names do. A label: no cursor
+/// stop, no click target, no fold glyph (it never folds).
+fn heading_line(g: Glyphs, project: &str, cached: bool) -> NavLine {
+    NavLine {
+        left: vec![
+            seg(" ", Tone::Plain),
+            seg(
+                format!("{} ", g.kind(EntityKind::Project)),
+                mark_tone(g.kind_color(EntityKind::Project)),
+            ),
+            seg(
+                project.to_owned(),
+                if cached { Tone::Muted } else { Tone::Plain },
+            ),
+        ],
+        label: Some((2, 0)),
+        ..NavLine::default()
     }
 }
 
 fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>) {
-    if b.heading {
-        // Says which project its children are of; their rows say the state. A
-        // label: no cursor stop and no click target.
-        // The project's glyph where a session's fold glyph goes, after the bar's
-        // column, so its name lines up with its sibling sessions' names.
-        out.push(NavLine {
-            left: vec![
-                seg(" ", Tone::Plain),
-                seg(
-                    format!("{} ", g.kind(EntityKind::Project)),
-                    mark_tone(g.kind_color(EntityKind::Project)),
-                ),
-                seg(
-                    b.name.clone(),
-                    if b.cached() { Tone::Muted } else { Tone::Plain },
-                ),
-            ],
-            label: Some((2, 0)),
-            ..NavLine::default()
-        });
-        return;
-    }
     let now = nav.now();
     let key = LineKey::Block(b.id.clone());
     let state = b.shown_state();
@@ -3906,6 +4093,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
                 hit: Some(Hit::Line(key)),
                 spots: Vec::new(),
                 label: Some((1, 0)),
+                parents: Vec::new(),
             });
             return;
         }
@@ -3920,33 +4108,48 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
                 right.push(seg(" stalled", Tone::State(State::Stalled)));
             }
         }
-        if let Some(m) = host_mark(nav, g, b) {
+        let mark = host_mark(nav, g, b);
+        let at_mark = right.len();
+        if let Some(m) = &mark {
             right.push(seg(format!(" {m}"), Tone::Muted));
         }
         let age = age_of(now, lead.map_or(b.changed_at, |a| a.changed_at));
         if !age.is_empty() {
             right.push(seg(format!(" {age:>3}"), Tone::Plain));
         }
-        // Too narrow for both: the session's name before the agent's. The program
-        // (and its `+N`) goes first; the state, its word and the age stay.
-        let name_w = 2 + head_name(g, b).width();
-        let right_w = |r: &[Seg]| r.iter().map(|s| s.text.width()).sum::<usize>();
-        if lead.is_some() && name_w + 1 + right_w(&right) > w.saturating_sub(1) {
+        // Too narrow for all of it: the session's name first (story
+        // tde-nav-density). The agent's program (and its `+N`) goes first, then
+        // the host's name after its sign, then a joined project's name before the
+        // worktree's, then the host's sign; the state, its word and the age stay.
+        let full = head_name(g, b);
+        let fits = |name: &str, r: &[Seg]| 2 + name.width() <= room_of(w, r);
+        let mut at_mark = mark.is_some().then_some(at_mark);
+        if lead.is_some() && !fits(&full, &right) {
             right.remove(0);
+            at_mark = at_mark.map(|m| m - 1);
+        }
+        if let (Some(m), Some(sign)) = (at_mark, mark.as_deref().and_then(|m| m.split(' ').next()))
+            && !fits(&full, &right)
+        {
+            right[m].text = format!(" {sign}");
+        }
+        let name = head_name_in(g, b, room_of(w, &right).saturating_sub(2));
+        if let Some(m) = at_mark
+            && !fits(&name, &right)
+        {
+            right.remove(m);
         }
         out.push(NavLine {
             left: vec![
                 seg(format!("{} ", glyph(state)), tone(state)),
-                seg(
-                    head_name(g, b),
-                    if b.cached() { Tone::Muted } else { Tone::Plain },
-                ),
+                seg(name, if b.cached() { Tone::Muted } else { Tone::Plain }),
             ],
             right,
             key: Some(key.clone()),
             hit: Some(Hit::Line(key)),
             spots: Vec::new(),
             label: Some((1, 0)),
+            parents: Vec::new(),
         });
         return;
     }
@@ -3961,26 +4164,26 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
         } else {
             ""
         };
+        let right = vec![seg(
+            format!(
+                "{word}{}{}",
+                age_of(now, b.changed_at),
+                mark.map(|m| format!(" · {m}")).unwrap_or_default()
+            ),
+            Tone::Muted,
+        )];
+        let name = head_name_in(g, b, room_of(w, &right).saturating_sub(2));
         out.push(NavLine {
             left: vec![
                 seg(format!("{} ", glyph(state)), tone(state)),
-                seg(
-                    head_name(g, b),
-                    if b.cached() { Tone::Muted } else { Tone::Plain },
-                ),
+                seg(name, if b.cached() { Tone::Muted } else { Tone::Plain }),
             ],
-            right: vec![seg(
-                format!(
-                    "{word}{}{}",
-                    age_of(now, b.changed_at),
-                    mark.map(|m| format!(" · {m}")).unwrap_or_default()
-                ),
-                Tone::Muted,
-            )],
+            right,
             key: Some(key.clone()),
             hit: Some(Hit::Line(key.clone())),
             spots: Vec::new(),
             label: Some((1, 0)),
+            parents: Vec::new(),
         });
         if phone {
             let what = b
@@ -3997,13 +4200,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
         return;
     }
     let fold = if open { "▾" } else { "▸" };
-    let mut left = vec![
-        seg(format!("{fold} "), Tone::Muted),
-        seg(
-            head_name(g, b),
-            if b.gone { Tone::Muted } else { Tone::Plain },
-        ),
-    ];
+    let mut left = vec![seg(format!("{fold} "), Tone::Muted)];
     let mut right = Vec::new();
     if nav.here(b) {
         right.push(seg("◀ here", Tone::Accent));
@@ -4029,11 +4226,15 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
             right.push(seg(age_of(now, b.changed_at), Tone::Muted));
         }
     }
-    if !open && b.agents.is_empty() && !b.panes.is_empty() {
-        left.push(seg(
-            format!(" · {}", crate::view::plural(b.panes.len(), "pane", "panes")),
-            Tone::Muted,
-        ));
+    let panes = (!open && b.agents.is_empty() && !b.panes.is_empty())
+        .then(|| format!(" · {}", crate::view::plural(b.panes.len(), "pane", "panes")));
+    let room = room_of(w, &right).saturating_sub(2 + panes.as_ref().map_or(0, |p| p.width()));
+    left.push(seg(
+        head_name_in(g, b, room),
+        if b.gone { Tone::Muted } else { Tone::Plain },
+    ));
+    if let Some(p) = panes {
+        left.push(seg(p, Tone::Muted));
     }
     out.push(NavLine {
         left,
@@ -4042,6 +4243,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
         hit: Some(Hit::Line(key.clone())),
         spots: vec![(0, 2, Hit::Fold(b.id.clone()))],
         label: Some((1, 0)),
+        parents: Vec::new(),
     });
     if phone {
         // The second line of the tap target: who is in it and how it is.
@@ -4107,6 +4309,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
             hit: Some(Hit::Line(key.clone())),
             spots: Vec::new(),
             label: Some((2, 1)),
+            parents: Vec::new(),
         });
     }
     if phone {
@@ -4179,6 +4382,7 @@ fn agent_lines(nav: &Nav, g: Glyphs, b: &Block, a: &Agent, w: usize, out: &mut V
         hit: Some(Hit::Line(key.clone())),
         spots: Vec::new(),
         label: Some((1, 1)),
+        parents: Vec::new(),
     });
     // The card is indented four columns past the cursor's bar.
     let inner = w.saturating_sub(5);

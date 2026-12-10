@@ -389,6 +389,7 @@ pub fn picker_lines(nav: &Nav, w: usize) -> Vec<NavLine> {
             hit: Some(Hit::Lens(i)),
             spots: Vec::new(),
             label: None,
+            parents: Vec::new(),
         });
     }
     out.push(NavLine::default());
@@ -728,15 +729,21 @@ pub fn render_nav(nav: &mut Nav, look: &Look, area: Rect, buf: &mut Buffer) -> O
         && (lines.len() > body_rows || (lines.len() == body_rows && body_rows >= 4))
         && body_rows >= 2;
     let shown_rows = if overflow { body_rows - 1 } else { body_rows };
-    if nav.overlay().is_none() {
-        nav.follow(first, tall, shown_rows);
-        nav.clamp_scroll(lines.len(), shown_rows);
-    }
+    // Scrolled into a block, its parents' line on top (story tde-nav-density).
+    let (crumb, shown_rows) = if nav.overlay().is_none() {
+        nav.window(&lines, first, tall, shown_rows)
+    } else {
+        (None, shown_rows)
+    };
     let skip = if nav.overlay().is_none() {
         nav.scroll()
     } else {
         first.map_or(0, |f| (f + 1).saturating_sub(body_rows))
     };
+    if let Some(c) = &crumb {
+        put(y, &crate::nav::crumb_line(c, bw), false, buf);
+        y += 1;
+    }
     let below: Vec<&NavLine> = lines.iter().skip(skip + shown_rows).collect();
     let more = {
         // The rows under the fold: a root group's header is not one, as it was not

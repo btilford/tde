@@ -105,16 +105,16 @@ fn the_sample_groups_by_host_with_sessions_most_urgent_first() {
             .map(|b| b.name.as_str())
             .collect()
     };
-    // A project's other sessions follow its own (or its heading, `api`, when none
-    // is named like it).
+    // A project's other sessions follow its own. A project's heading is not a
+    // block (story tde-nav-density): host-a's lone `api` worktree is joined to it.
     // old-flags, left in a removed worktree, is under no project: last.
     assert_eq!(
         names(0),
-        ["web", "cli", "api", "api-docs-sync", "infra", "old-flags"]
+        ["web", "cli", "api-docs-sync", "infra", "old-flags"]
     );
     // tools-lint, the linked worktree workmux named `<icon> tools-lint`, is under
     // the tools project by its own name.
-    assert_eq!(names(1), ["api", "api-refactor", "tools", "tools-lint"]);
+    assert_eq!(names(1), ["api-refactor", "tools", "tools-lint"]);
     // Two blocked need you; one stalled (decision 50) and one done and not seen
     // want a look, counted beside it.
     assert_eq!(n.model().need_you, 2);
@@ -209,12 +209,13 @@ fn every_line_fits_at_28_34_50_and_80_columns_in_every_form() {
 fn below_28_columns_names_cut_with_an_ellipsis_and_nothing_overlaps() {
     let mut n = nav().with_dense(true);
     let text = screen(&mut n, 24, 30);
-    // A worktree's session is drawn under its project, two columns in.
-    assert!(text.contains("⑂ api-g…"), "{text}");
+    // A project's lone worktree: the project's name gives way, then the
+    // worktree's is cut.
+    assert!(text.contains("· ⑂ api-gat…"), "{text}");
     // The age stays on the row, after the cut name: nothing overlaps it.
     let row = rows(&text)
         .into_iter()
-        .find(|r| r.contains("api-g"))
+        .find(|r| r.contains("api-gat"))
         .expect("row");
     assert!(row.contains("4m"), "{row}");
     let at36 = screen(&mut nav().with_dense(true), 36, 30);
@@ -259,7 +260,20 @@ fn condensed_is_one_row_per_session_with_no_cards_last_lines_or_blank_rows() {
     let lines = layout(&n, IconSet::Unicode, 30);
     let blocks: usize = n.model().groups.iter().map(|g| g.blocks.len()).sum();
     let headers = n.model().groups.len();
-    assert_eq!(lines.len(), blocks + headers, "{lines:#?}");
+    // And a heading over a project's sessions (host-b's tools): a row, no block.
+    let headings: HashSet<(usize, &str)> = n
+        .model()
+        .groups
+        .iter()
+        .enumerate()
+        .flat_map(|(i, g)| {
+            g.blocks
+                .iter()
+                .filter_map(move |b| Some((i, b.nest.heading()?)))
+        })
+        .collect();
+    assert_eq!(headings.len(), 1);
+    assert_eq!(lines.len(), blocks + headers + headings.len(), "{lines:#?}");
     assert!(lines.iter().all(|l| !l.left.is_empty()), "no blank rows");
     let text = screen(&mut n, 34, 24);
     assert!(!text.contains("Allow"), "no card:\n{text}");
@@ -301,18 +315,20 @@ fn a_blocked_card_shows_its_choices_and_folds_when_its_pane_has_focus() {
     let text = screen(&mut n, 38, 60);
     assert!(text.contains("Allow Bash: rm -rf dist/"), "{text}");
     assert!(!text.contains("dist/?"), "no `?` after a command: {text}");
-    // Too wide for one row at 38 (a child block, four columns in): one per row, as
-    // the agent's menu has them.
+    // Too wide for one row at 34: one per row, as the agent's menu has them. (At
+    // 38 they fit since story tde-nav-density joined api-refactor to its project
+    // on one row, two columns further out than under a heading.)
+    let narrow = screen(&mut n, 34, 60);
     for choice in ["1 Yes", "2 Always (2×)", "3 No"] {
-        let row = text
+        let row = narrow
             .lines()
             .find(|l| l.contains(choice))
-            .unwrap_or_else(|| panic!("no {choice}:\n{text}"));
+            .unwrap_or_else(|| panic!("no {choice}:\n{narrow}"));
         let on_it = ["1 Yes", "2 Always", "3 No"]
             .iter()
             .filter(|c| row.contains(*c))
             .count();
-        assert_eq!(on_it, 1, "one choice per row: {row}\n{text}");
+        assert_eq!(on_it, 1, "one choice per row: {row}\n{narrow}");
     }
     let wide = screen(&mut nav(), 50, 40);
     assert!(wide.contains("1 Yes  2 Always (2×)  3 No"), "{wide}");
@@ -618,7 +634,9 @@ fn cached_rows_show_their_age_loading_and_down_hosts_say_so() {
     let text = screen(&mut n, 34, 60);
     assert!(text.contains("▾ HOST-C            ⋯ loading"), "{text}");
     assert!(text.contains("▾ HOST-D               ✗ down"), "{text}");
-    assert!(text.contains("· ⑂ api-ios-bu… cached 2h"), "{text}");
+    // host-d's api has one worktree: joined to its project, out of room for the
+    // project's name, the worktree's whole (story tde-nav-density).
+    assert!(text.contains("· ⑂ api-ios-build cached 2h"), "{text}");
     let down = n
         .model()
         .groups
@@ -954,10 +972,11 @@ fn last_lines_drop_prompts_rules_and_blank_lines() {
     assert!(last_lines(&[], 3).is_empty());
 }
 
-/// Gate review, story tde-nav-live-noise: a worktree's session is drawn under its
-/// project, not beside it as a project of its own. It follows the project's own
-/// block (or the project's heading when no session is named like it), two columns
-/// in, with the worktree glyph, whatever its recency.
+/// Gate review, story tde-nav-live-noise, re-pointed by tde-nav-density: a
+/// worktree's session is drawn under its project, never beside it as a project of
+/// its own and never under a session's row. Two or more sessions of a project sit
+/// two columns in under the project's heading, the one named like it first,
+/// whatever their recency; a project's lone worktree joins its name on one row.
 #[test]
 fn a_worktree_session_is_drawn_indented_under_its_project() {
     let mut n = nav().with_dense(true);
@@ -970,20 +989,25 @@ fn a_worktree_session_is_drawn_indented_under_its_project() {
             .unwrap_or_else(|| panic!("no {want}:\n{text}"))
     };
     let col = |l: &str, word: &str| l.find(word).expect("word");
-    // tools-lint (3h) is newer than tools (1d), and still comes after it.
-    let (tools, lint) = (at(" tools "), at("tools-lint"));
-    assert_eq!(lint, tools + 1, "{text}");
+    // tools-lint (3h) is newer than tools (1d), and still comes after it: both
+    // under tools' heading, not tools-lint under the tools row.
+    let (head, tools, lint) = (at("▣ tools"), at("○ tools "), at("tools-lint"));
+    assert_eq!((tools, lint), (head + 1, head + 2), "{text}");
     assert!(lines[lint].contains("⑂ tools-lint"), "{}", lines[lint]);
-    // The same state glyph, two columns further in (the lines share their prefix).
+    assert!(!lines[tools].contains('⑂'), "{}", lines[tools]);
+    // Siblings: the same state glyph column, two columns in from the heading's
+    // glyph (the lines share their prefix).
+    assert_eq!(col(lines[lint], "○"), col(lines[tools], "○"), "{text}");
     assert_eq!(
-        col(lines[lint], "○"),
-        col(lines[tools], "○") + 2,
+        col(lines[tools], "○"),
+        col(lines[head], "▣") + 2,
         "two columns in:\n{text}"
     );
-    // No session is named `api` on host-a: the project's heading leads its child.
+    // No session is named `api` on host-a, and it has one worktree: no heading,
+    // one row that says whose it is.
     let docs = at("api-docs-sync");
-    assert!(lines[docs - 1].contains("▣ api"), "{text}");
-    assert!(lines[docs].contains("⑂ api-docs-sync"), "{text}");
+    assert!(lines[docs].contains("api ⑂ api-docs-sync"), "{text}");
+    assert!(!text.contains("▣ api"), "no single-child heading:\n{text}");
     let b = |name: &str| {
         n.model()
             .groups
@@ -993,19 +1017,37 @@ fn a_worktree_session_is_drawn_indented_under_its_project() {
             .cloned()
             .expect("block")
     };
-    assert!(b("tools-lint").child && !b("tools").child);
-    assert!(!b("web").child, "a session named like its project leads");
-    // The heading is a label: the cursor steps over it.
-    let api = n
-        .model()
-        .groups
-        .iter()
-        .flat_map(|g| &g.blocks)
-        .find(|b| b.heading)
-        .expect("a heading")
-        .id
-        .clone();
-    assert!(!n.keys_in_order().contains(&LineKey::Block(api)));
+    assert!(b("tools-lint").child() && b("tools").child());
+    assert_eq!(
+        b("tools-lint").nest,
+        Nest::Under {
+            project: "tools".to_owned(),
+            worktree: true
+        }
+    );
+    assert_eq!(
+        b("api-docs-sync").nest,
+        Nest::Joined {
+            project: "api".to_owned()
+        }
+    );
+    assert_eq!(
+        b("web").nest,
+        Nest::Top,
+        "a lone session named like its project"
+    );
+    // The heading is not a block: the cursor steps over it, and no row's key is
+    // a project's.
+    let keys = n.keys_in_order();
+    assert!(
+        keys.iter()
+            .all(|k| !k.block().as_str().starts_with("project:"))
+    );
+    for l in layout(&n, IconSet::Unicode, 38) {
+        if l.left.iter().any(|s| s.text == "tools") && l.key.is_none() {
+            assert!(l.hit.is_none() && l.spots.is_empty(), "{l:?}");
+        }
+    }
 }
 
 /// Story tde-nav-live-noise: the sample's infra session has the `dev` layout's
@@ -1397,7 +1439,8 @@ fn counted(blocks: Vec<Block>) -> Group {
 }
 
 /// The open count and the folded words agree: agents plus the sessions with no
-/// agent, and a project's heading line in neither.
+/// agent. A project's heading line is not a block (story tde-nav-density), so it
+/// is in neither: the project lens's groups count what they did with headings.
 #[test]
 fn a_folded_roots_words_add_up_to_its_open_count() {
     let n = nav();
@@ -1410,26 +1453,26 @@ fn a_folded_roots_words_add_up_to_its_open_count() {
         .clone();
     let idle: Vec<Block> = all
         .iter()
-        .filter(|b| b.agents.is_empty() && !b.heading)
+        .filter(|b| b.agents.is_empty())
         .take(2)
         .cloned()
         .collect();
-    let heading = all.iter().find(|b| b.heading).expect("a heading").clone();
     // Mixed.
-    let g = counted(vec![
-        heading.clone(),
-        with_agent,
-        idle[0].clone(),
-        idle[1].clone(),
-    ]);
+    let g = counted(vec![with_agent, idle[0].clone(), idle[1].clone()]);
     assert_eq!(g.count(), 3);
     assert_eq!(folded_count(&g), "1 agent, 2 sessions");
     // No agent at all.
-    let g = counted(vec![heading.clone(), idle[0].clone(), idle[1].clone()]);
+    let g = counted(vec![idle[0].clone(), idle[1].clone()]);
     assert_eq!(g.count(), 2);
     assert_eq!(folded_count(&g), "2 sessions");
-    // Only a heading: nothing.
-    assert_eq!(counted(vec![heading]).count(), 0);
+    // A project with a heading (host-b's tools) counts its sessions, not the heading.
+    let tools: Vec<Block> = all
+        .iter()
+        .filter(|b| b.nest.heading() == Some("tools"))
+        .cloned()
+        .collect();
+    assert_eq!(tools.len(), 2, "tools and tools-lint under one heading");
+    assert_eq!(counted(tools).count(), 2);
 }
 
 /// Every row's label column and depth, as `(depth, column, text)`: the column
@@ -3750,4 +3793,329 @@ fn icon_overrides_reach_the_nav_rows() {
         .expect("another agent");
     assert_eq!(agent_segs[other - 1].text, "A ");
     assert_eq!(agent_segs[other - 1].tone, Tone::Muted);
+}
+
+/// Story tde-nav-density: the cursor's line, and how many lines its row takes.
+fn cursor_lines(n: &Nav, lines: &[NavLine]) -> (usize, usize) {
+    let key = n.cursor().cloned();
+    let at = lines
+        .iter()
+        .position(|l| l.key == key)
+        .expect("the cursor's line");
+    let tall = lines.iter().filter(|l| l.key == key).count();
+    (at, tall)
+}
+
+/// Story tde-nav-density, single-child folders: a project with one worktree's
+/// session and none of its own name has no heading row; the session says whose it
+/// is on its own row, in both forms.
+#[test]
+fn a_projects_lone_worktree_joins_its_name_on_one_row() {
+    for dense in [true, false] {
+        let mut n = nav().with_dense(dense);
+        let text = screen(&mut n, 50, 60);
+        for name in [
+            "api-docs-sync",
+            "api-refactor",
+            "api-gateway-tests",
+            "api-ios-build",
+        ] {
+            assert!(
+                text.contains(&format!("api ⑂ {name}")),
+                "{name}, dense {dense}:\n{text}"
+            );
+        }
+        assert!(!text.contains("▣ api"), "dense {dense}:\n{text}");
+    }
+}
+
+/// Story tde-nav-density, alignment: a project's heading starts its name in the
+/// column its sibling sessions' names start in, in both forms; its sessions sit
+/// one level (two columns) further in.
+#[test]
+fn a_headings_name_lines_up_with_its_sibling_sessions_names() {
+    for dense in [true, false] {
+        let n = nav().with_dense(dense);
+        let w = 38;
+        let lines = layout(&n, IconSet::Unicode, w);
+        let body = |want: &str| {
+            lines
+                .iter()
+                .map(|l| l.body(w))
+                .find(|b| b.contains(want))
+                .unwrap_or_else(|| panic!("no {want}"))
+        };
+        // Columns, not bytes: the glyphs are wider in UTF-8 than on screen.
+        let col = |line: &str, word: &str| line[..line.find(word).expect("word")].width();
+        let heading = body("▣ tools");
+        let tools = col(&heading, "tools");
+        // A sibling of the heading under host-b: api-refactor's row, joined.
+        let joined = body("api ⑂ api-refactor");
+        assert_eq!(
+            col(&joined, "api ⑂"),
+            tools,
+            "dense {dense}:\n{heading}\n{joined}"
+        );
+        // web under host-a: the same depth, the same column.
+        let web = body(" web ");
+        assert_eq!(col(&web, "web"), tools, "dense {dense}");
+        let child = body("⑂ tools-lint");
+        assert_eq!(
+            col(&child, "⑂ tools-lint"),
+            tools + 2,
+            "dense {dense}:\n{heading}\n{child}"
+        );
+    }
+}
+
+/// Story tde-nav-density, headings are not items: whatever the lens, every block
+/// the walk meets is a cursor stop, and a heading line has no key, click target or
+/// fold glyph.
+#[test]
+fn a_heading_is_never_an_item() {
+    for lens in Lens::builtins().into_iter().map(|l| l.name) {
+        let mut n = nav().with_dense(true);
+        if n.set_lens(&lens).is_err() {
+            continue;
+        }
+        let mut walked = 0;
+        n.visit_open(&mut |_| walked += 1);
+        let stops = n
+            .keys_in_order()
+            .iter()
+            .filter(|k| matches!(k, LineKey::Block(_)))
+            .count();
+        assert_eq!(walked, stops, "{lens}");
+        for l in layout(&n, IconSet::Unicode, 38) {
+            if l.left.iter().any(|s| s.text == "▣ ") {
+                assert!(
+                    l.key.is_none() && l.hit.is_none() && l.spots.is_empty(),
+                    "{lens}: {l:?}"
+                );
+                assert!(!l.body(38).contains('▾') && !l.body(38).contains('▸'));
+            }
+        }
+    }
+    // The heading's name is no block's: tools' blocks are its two sessions.
+    let n = nav();
+    let mut under = Vec::new();
+    visit(&n.model().groups, &mut |b| {
+        if b.nest.heading() == Some("tools") {
+            under.push((b.name.clone(), b.session));
+        }
+    });
+    assert_eq!(
+        under,
+        [("tools".to_owned(), true), ("tools-lint".to_owned(), true)]
+    );
+}
+
+/// Story tde-nav-density, filter keeps parents: a match on a worktree's session
+/// shows its project's heading over it, a label the cursor never lands on; a
+/// match on the project's name shows its sessions.
+#[test]
+fn a_filter_keeps_the_heading_of_a_matched_worktree() {
+    let mut n = nav();
+    n.key(Key::Char('/'));
+    for c in "lint".chars() {
+        n.key(Key::Char(c));
+    }
+    n.key(Key::Enter);
+    let lines = layout(&n, IconSet::Unicode, 38);
+    let text: Vec<String> = lines.iter().map(|l| l.body(38)).collect();
+    let lint = text
+        .iter()
+        .position(|l| l.contains("⑂ tools-lint"))
+        .expect("the match");
+    assert!(text[lint - 1].contains("▣ tools"), "{text:#?}");
+    assert!(lines[lint - 1].key.is_none(), "a label");
+    assert!(text[lint - 2].contains("HOST-B"), "{text:#?}");
+    assert!(!text.iter().any(|l| l.contains("○ tools ")), "{text:#?}");
+    assert_eq!(
+        n.keys_in_order()
+            .iter()
+            .filter(|k| !matches!(k, LineKey::Group(_)))
+            .count(),
+        1,
+        "the match is the only row"
+    );
+    // The project's own name: both its sessions, under its heading.
+    let mut n = nav().with_dense(true);
+    n.key(Key::Char('/'));
+    for c in "tools".chars() {
+        n.key(Key::Char(c));
+    }
+    n.key(Key::Enter);
+    let text = screen(&mut n, 38, 20);
+    assert!(text.contains("▣ tools"), "{text}");
+    assert!(
+        text.contains("○ tools ") && text.contains("⑂ tools-lint"),
+        "{text}"
+    );
+}
+
+/// Story tde-nav-density, layout width: in a layout's narrow nav (the project
+/// lens, condensed) a session's name keeps its room; what is beside it gives way
+/// first: the agent's program, then the host's name after its sign, then the sign.
+#[test]
+fn a_layouts_narrow_nav_keeps_the_session_names_whole() {
+    let mut n = nav().with_dense(true);
+    n.set_lens("repo-worktree").expect("lens");
+    let text = screen(&mut n, 32, 40);
+    for name in [
+        "api-refactor",
+        "api-docs-sync",
+        "api-gateway-tests",
+        "api-ios-build",
+    ] {
+        let row = text
+            .lines()
+            .find(|l| l.contains(name))
+            .unwrap_or_else(|| panic!("`{name}` cut:\n{text}"));
+        assert!(!row.contains('…'), "{row}\n{text}");
+    }
+    // Wide enough, the host says where a cached row is.
+    let wide = screen(&mut n, 50, 40);
+    assert!(wide.contains("⋯ host-c"), "{wide}");
+    assert!(wide.contains("✗ host-d"), "{wide}");
+}
+
+/// Story tde-nav-density, sticky context: every line knows the rows it is under,
+/// and the breadcrumb shows them when the list is scrolled past them.
+#[test]
+fn every_line_knows_its_parents_for_the_breadcrumb() {
+    let n = nav();
+    let lines = layout(&n, IconSet::Unicode, 38);
+    let find = |pred: &dyn Fn(&NavLine) -> bool| lines.iter().position(pred).expect("a line");
+    let agent =
+        find(&|l: &NavLine| l.key == Some(LineKey::Agent(id(REFACTOR), id(REFACTOR_AGENT))));
+    assert_eq!(lines[agent].parents, ["host-b", "api", "api-refactor"]);
+    // The card under it: the same parents.
+    assert_eq!(lines[agent + 1].parents, ["host-b", "api", "api-refactor"]);
+    // The block's own head: its host and project, not itself.
+    let head = find(&|l: &NavLine| l.key == Some(LineKey::Block(id(REFACTOR))));
+    assert_eq!(lines[head].parents, ["host-b", "api"]);
+    // Under a heading: the heading's project.
+    let lint = find(&|l: &NavLine| l.body(38).contains("⑂ tools-lint"));
+    assert_eq!(lines[lint].parents, ["host-b", "tools"]);
+    assert_eq!(lines[lint - 2].parents, ["host-b"], "the heading's");
+    // A root's own header has none: nothing to pin over it.
+    let root = find(&|l: &NavLine| l.body(38).contains("HOST-B"));
+    assert!(lines[root].parents.is_empty());
+    assert_eq!(crumb(&lines, root), None);
+    assert_eq!(
+        crumb(&lines, 0),
+        None,
+        "at the top, nothing is scrolled off"
+    );
+    assert_eq!(
+        crumb(&lines, agent),
+        Some(
+            ["host-b", "api", "api-refactor"]
+                .map(str::to_owned)
+                .as_slice()
+        )
+    );
+    // Cut from the left: the nearest parent stays whole.
+    let c = crumb_line(&lines[agent].parents, 16).text(16);
+    assert!(c.starts_with('…') && c.ends_with("api-refactor"), "{c}");
+    assert!(c.width() <= 16, "{c}");
+    assert_eq!(
+        crumb_line(&lines[agent].parents, 40).text(40).trim_end(),
+        "host-b › api › api-refactor"
+    );
+}
+
+/// Story tde-nav-density, sticky context: the breadcrumb takes the body's first
+/// row and nothing more. The cursor's row stays on screen under it, the scroll is
+/// clamped to the rows left, and paging steps by the rows that show lines.
+#[test]
+fn the_breadcrumb_takes_one_row_and_keeps_the_cursor_in_view() {
+    let mut n = nav();
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    let mut lines = layout(&n, IconSet::Unicode, 38);
+    lines.insert(0, NavLine::default());
+    let (at, tall) = cursor_lines(&n, &lines);
+    // Not scrolled: no breadcrumb, every row shows lines.
+    let mut top = n.clone();
+    top.cursor = None;
+    assert_eq!(top.window(&lines, None, 1, 10), (None, 10));
+    assert_eq!(top.scroll(), 0);
+    // Scrolled to the agent: when the first line's parents are scrolled off, they
+    // go on top and one row fewer shows lines, the agent's row (and its card)
+    // whole among them. When the first line is a root's header or the blank over
+    // it, nothing is pinned and every row shows lines.
+    let mut pinned = 0;
+    for rows in 5..16 {
+        let mut plain = n.clone();
+        plain.follow(Some(at), tall, rows);
+        plain.clamp_scroll(lines.len(), rows);
+        let mut m = n.clone();
+        let (c, shown) = m.window(&lines, Some(at), tall, rows);
+        let s = m.scroll();
+        assert_eq!(c.as_deref(), crumb(&lines, s), "{rows}");
+        if c.is_some() {
+            pinned += 1;
+            assert_eq!(shown, rows - 1, "{rows}");
+        } else {
+            assert_eq!(shown, rows, "{rows}");
+        }
+        assert!(
+            at >= s && at + tall <= s + shown,
+            "{rows}: {at}+{tall} in {s}..+{shown}"
+        );
+        // The scroll moves by at most the one row the breadcrumb took.
+        assert!(s - plain.scroll() <= 1, "{rows}: {s} vs {}", plain.scroll());
+    }
+    assert!(pinned > 3, "{pinned}");
+    // Scrolled to the bottom: clamped to what the rows under the breadcrumb hold.
+    let mut m = n.clone();
+    let last = lines.len() - 1;
+    let (c, shown) = m.window(&lines, Some(last), 1, 8);
+    assert!(c.is_some());
+    assert_eq!(
+        m.scroll() + shown,
+        lines.len(),
+        "the last line on the last row"
+    );
+    // Too short to give a row away.
+    let mut m = n.clone();
+    assert_eq!(m.window(&lines, Some(at), 1, 1).0, None);
+}
+
+/// Story tde-nav-density, sticky context as drawn: scrolled into host-b's
+/// blocked agent, the body's first row is the breadcrumb, dim and no cursor stop;
+/// the cursor's row shows under it, and paging uses the rows that show lines.
+#[test]
+fn a_scrolled_nav_pins_the_breadcrumb_on_its_first_body_row() {
+    let mut n = nav();
+    on_agent(&mut n, REFACTOR, REFACTOR_AGENT);
+    let h = 16_u16;
+    let text = screen(&mut n, 42, h);
+    let rows: Vec<&str> = text.lines().collect();
+    // Row 0 is the frame, row 1 the lens line: row 2 is the breadcrumb.
+    assert!(rows[2].contains(" › "), "{text}");
+    assert!(rows[2].starts_with("│ host-"), "{text}");
+    assert!(!rows[2].contains('▌'), "not a cursor stop:\n{text}");
+    assert!(
+        rows.iter()
+            .skip(3)
+            .any(|r| r.contains('▌') && r.contains("claude")),
+        "the cursor's row under it:\n{text}"
+    );
+    // A click on the breadcrumb's row hits nothing.
+    assert!(n.hits.iter().all(|(y, ..)| *y != 2), "{:?}", n.hits);
+    // Paging steps by the rows of lines: the body less the mode line, the lens
+    // line, the frame, the `↓ more` row and the breadcrumb.
+    let body = usize::from(h) - 2 - 1 - 1;
+    assert!(
+        n.rows == body - 1 - 1 || n.rows == body - 1,
+        "{} of {body}",
+        n.rows
+    );
+    // The breadcrumb names the first line's parents, as the model says.
+    let mut lines = layout(&n, IconSet::Unicode, 38);
+    lines.insert(0, NavLine::default());
+    let parents = crumb(&lines, n.scroll()).expect("scrolled off").join(" › ");
+    assert!(rows[2].contains(&parents), "{parents}\n{text}");
 }

@@ -98,6 +98,22 @@ Type "/"
 Type "api"
 Shot nav-filter
 
+# Sticky context (story tde-nav-density): stepped down until the list scrolls into
+# a block, the rows it is under are pinned as one dim line on top
+# (`host › project › session`). A filter that matches a worktree keeps its
+# project's heading over it.
+@scene nav-breadcrumb sizes=42 cmd=nav args=--lens host-project
+Type "jjjjjjjjjjjjjjjjjjjj"
+Sleep 300ms
+Shot nav-breadcrumb
+
+@scene nav-filter-parent sizes=42 cmd=nav args=--lens host-project
+Type "/"
+Type "lint"
+Enter
+Sleep 300ms
+Shot nav-filter-parent
+
 # r on an agent row: one line, typed into its pane only on Enter.
 @scene nav-reply sizes=42 cmd=nav args=--lens host-project
 Type "r"
