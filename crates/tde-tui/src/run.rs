@@ -3468,7 +3468,7 @@ mod tests {
         let v = d.nav().peek_view().expect("open");
         assert_eq!(
             v.spot.map(|s| s.head.name.as_str()),
-            Some("api-docs-sync/opencode")
+            Some("api-docs-sync/claude")
         );
     }
 
@@ -3560,7 +3560,7 @@ mod tests {
         );
         assert_eq!(
             mux.calls.last().map(String::as_str),
-            Some("switch opencode in api-docs-sync")
+            Some("switch claude in api-docs-sync")
         );
         // Open, then the nav goes: the float goes with it.
         press(&mut d, "p", &mut mux);
@@ -3733,7 +3733,7 @@ mod tests {
     fn a_go_with_no_origin_kept_promises_no_way_back() {
         let (mut d, _, _) = peek_driver(crate::peek::PeekMode::Inline);
         press(&mut d, "/docs\njo", &mut RecordingMux::sample());
-        assert_eq!(d.nav().status(), Some("went to opencode in api-docs-sync"));
+        assert_eq!(d.nav().status(), Some("went to claude in api-docs-sync"));
     }
 
     /// Off a multiplexer the toggle says why there is no float, and opens nothing.

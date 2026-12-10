@@ -177,7 +177,7 @@ fn slim_rows_are_one_line_with_word_host_and_age() {
     assert!(row.contains("r ?"), "bookmark key on the row: {row}");
     // The next line is another row, not a detail line.
     assert!(!s[y + 1].contains("cl ·"), "{}", s[y + 1]);
-    let (_, done) = line_with(&s, "✓ ◆ api-docs-sync op ");
+    let (_, done) = line_with(&s, "✓ ◆ api-docs-sync cl ");
     assert!(done.contains("done") && done.contains("host-a") && done.contains("9m"));
     // A conversation older than the live window shows once the query reaches it,
     // marked as ended.
@@ -188,15 +188,15 @@ fn slim_rows_are_one_line_with_word_host_and_age() {
 
 #[test]
 fn rich_rows_put_agent_host_and_state_on_a_second_line() {
-    // FinderPhone: `✓ λ api-docs-sync   9m` / `op · laptop · done` (the agent's two-cell slot).
+    // FinderPhone: `✓ λ api-docs-sync   9m` / `cl · laptop · done` (the agent's two-cell slot).
     let mut p = personal();
     type_str(&mut p, "api");
     // The cursor's blocked agent shows its card inline: room for the rows below.
     let s = draw(&mut p, 50, 40);
     let (y, first) = line_with(&s, "✓ ◆ api-docs-sync");
     assert!(first.contains("9m"));
-    assert!(!first.contains(" op "), "agent moves to line two");
-    assert!(s[y + 1].contains("op · host-a · done"), "{}", s[y + 1]);
+    assert!(!first.contains(" cl "), "agent moves to line two");
+    assert!(s[y + 1].contains("cl · host-a · done"), "{}", s[y + 1]);
     let (y, _) = line_with(&s, "· ❯ api-ios-build");
     assert!(
         s[y + 1].contains("session · host-d · cached"),
@@ -845,9 +845,9 @@ fn logos_take_the_labels_two_cells_and_columns_never_shift() {
         };
         assert_eq!(rest(&a), rest(&b), "preview={preview}");
         // Agents without a logo keep their label.
-        let (_, other) = line_with(&sb, "api-docs-sync");
+        let (_, other) = line_with(&sb, "api-gateway-tests");
         if preview {
-            assert!(other.contains("api-docs-sync op "), "{other}");
+            assert!(other.contains("api-gateway-tests pi "), "{other}");
         }
     }
 }
@@ -1307,7 +1307,7 @@ fn the_selected_row_draws_muted_and_status_text_in_text_selected() {
     let (y, _) = line_with(&s, "cl · host-b · blocked");
     assert_eq!(cell_at(&buf, &s, y, "blocked").fg, TuiColor::White);
     // Off the selection the status keeps its color.
-    let (y, _) = line_with(&s, "op · host-a · done");
+    let (y, _) = line_with(&s, "cl · host-a · done");
     assert_eq!(cell_at(&buf, &s, y, "done").fg, TuiColor::Green);
     // The active mode tab reads the same way.
     let (y, _) = line_with(&s, "All 10");

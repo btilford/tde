@@ -244,13 +244,13 @@ fn a_narrow_condensed_row_drops_the_agents_name_before_its_own() {
         .lines()
         .find(|l| l.contains("api-docs-sync"))
         .expect("row");
-    assert!(!docs.contains("opencode") && docs.contains("9m"), "{docs}");
+    assert!(!docs.contains("claude") && docs.contains("9m"), "{docs}");
     let wide = screen(&mut nav().with_dense(true), 50, 40);
     let docs = wide
         .lines()
         .find(|l| l.contains("api-docs-sync"))
         .expect("row");
-    assert!(docs.contains("opencode"), "{docs}");
+    assert!(docs.contains("claude"), "{docs}");
 }
 
 #[test]
@@ -330,7 +330,7 @@ fn under_docs(text: &str) -> String {
     let rows: Vec<&str> = text.lines().collect();
     let at = rows
         .iter()
-        .position(|l| l.contains("opencode") && l.contains("done"))
+        .position(|l| l.contains("claude") && l.contains("done"))
         .expect("the docs row");
     rows[at + 1].to_owned()
 }
@@ -357,7 +357,7 @@ fn a_done_agent_with_a_conversation_gives_the_float_its_answer_and_no_row_text()
     }
     let spot = n.peek_spot().expect("spot");
     assert_eq!(spot.pane, id("pane:host-a:%3"), "the agent's own pane");
-    assert_eq!(spot.head.name, "api-docs-sync/opencode");
+    assert_eq!(spot.head.name, "api-docs-sync/claude");
     // The row is its one line: no answer under it (story tde-nav-float-preview).
     let text = screen(&mut n, 38, 60);
     assert!(!text.contains("Docs are synced"), "{text}");
