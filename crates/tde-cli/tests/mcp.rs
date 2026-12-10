@@ -647,3 +647,76 @@ fn a_session_pushes_again_after_its_daemon_is_restarted() {
     drop(stdin);
     let _ = child.wait();
 }
+
+// ── 2026-07-28 ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_2026_07_28_session_discovers_lists_and_calls_with_no_initialize() {
+    let dir = scratch("modern");
+    with_source(&dir);
+    // The ticket source, and the note push.
+    let mut config = fs::read_to_string(dir.join("config.yaml")).unwrap();
+    config.push_str("mcp:\n  allow_push: true\n  push_kinds: [note]\n");
+    fs::write(dir.join("config.yaml"), config).unwrap();
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "e2e", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    let lines = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": meta}}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {"_meta": meta}}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+            "name": "work_item", "arguments": {"id": "PROJ-2"}, "_meta": meta}}),
+        json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+            "name": "note", "arguments": {"text": "hi"}, "_meta": meta}}),
+        json!({"jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": {"_meta": {
+            "io.modelcontextprotocol/protocolVersion": "1900-01-01",
+            "io.modelcontextprotocol/clientCapabilities": {}}}}),
+        json!({"jsonrpc": "2.0", "id": 6, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "e2e", "version": "1"}}}),
+    ];
+    let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let mut c = tde(&dir, &["mcp", "--no-daemon"]);
+    c.current_dir(&dir).env("TMUX_PANE", FAKE_PANE);
+    let (_, o) = run_with(c, &input);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let stdout = String::from_utf8(o.stdout).unwrap();
+    let out: Vec<Value> = stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(out.len(), lines.len(), "{stdout}");
+    for (i, r) in out.iter().enumerate() {
+        assert_eq!(r["id"], i + 1, "in order: {r}");
+    }
+    let server_info = &out[0]["result"]["_meta"]["io.modelcontextprotocol/serverInfo"];
+    assert_eq!(server_info["name"], "tde", "{}", out[0]);
+    assert_eq!(out[0]["result"]["supportedVersions"], json!(["2026-07-28"]));
+    assert_eq!(out[0]["result"]["resultType"], "complete");
+
+    let names: Vec<&str> = out[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["snapshot", "needs_you", "work_item", "context", "note"]
+    );
+
+    assert_eq!(out[2]["result"]["resultType"], "complete");
+    assert_eq!(structured(&out[2])["item"]["title"], "Counted PROJ-2");
+    // The same label as an initialize session of the same client, in the same pane.
+    assert_eq!(structured(&out[3])["source"], LABEL, "{}", out[3]);
+
+    assert_eq!(out[4]["error"]["code"], -32022, "{}", out[4]);
+    assert_eq!(
+        out[4]["error"]["data"],
+        json!({"supported": ["2026-07-28"], "requested": "1900-01-01"})
+    );
+    // The styles do not mix in one process.
+    assert_eq!(out[5]["error"]["code"], -32022, "{}", out[5]);
+}

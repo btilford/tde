@@ -77,18 +77,40 @@ to 10 seconds, then answers with what it has, still `pending`.
 
 - JSON-RPC 2.0, one message per line on stdin and stdout, at most 256 KiB a line. stdout
   carries protocol only; anything else goes to stderr.
-- `initialize` negotiates the version: the client's when it is one of `2025-11-25`,
-  `2025-06-18` or `2024-11-05`, else `2025-11-25`. `2025-03-26` is not spoken: it
-  requires JSON-RPC batches, which this server refuses, so a client asking for it is
-  offered `2025-11-25`. Then
-  `notifications/initialized`, `ping`, `tools/list` and `tools/call`. Tools answer only
-  after `initialize`.
-- The newer per-request versions (`server/discover`) are not spoken: `server/discover`
-  is an unknown method, so a client that speaks both falls back to `initialize`.
+- Two styles of MCP, and one process serves either. The first request that is an
+  `initialize`, or that carries a per-request version, decides which for the rest of
+  the process.
+- **Handshake** (`2025-11-25`, `2025-06-18`, `2024-11-05`): `initialize` negotiates the
+  version: the client's when it is one of these, else `2025-11-25`. `2025-03-26` is not
+  spoken: it requires JSON-RPC batches, which this server refuses, so a client asking
+  for it is offered `2025-11-25`. Then `notifications/initialized`, `ping`,
+  `tools/list` and `tools/call`. Tools answer only after `initialize`.
+- **Per request** (`2026-07-28`): no `initialize`. Every request carries its version in
+  `params._meta["io.modelcontextprotocol/protocolVersion"]` and its capabilities in
+  `params._meta["io.modelcontextprotocol/clientCapabilities"]`. `server/discover`
+  (optional) lists the versions; `tools/list` and `tools/call` work from the first
+  request. Every result carries `resultType: "complete"` and the server's name in
+  `_meta["io.modelcontextprotocol/serverInfo"]`; `server/discover` and `tools/list`
+  carry `ttlMs: 0` and `cacheScope: "private"`, since what they list follows your
+  config. `ping` is gone in this revision.
 - A protocol fault is a JSON-RPC error: unparsable JSON (`-32700`), not a request, a
   batch, a line too long or a request before `initialize` (`-32600`), an unknown
   method (`-32601`), params of the wrong shape or an unknown tool (`-32602`). A line
-  too long is skipped; the session goes on.
+  too long is skipped; the session goes on. In the per-request style a request without
+  its version or capabilities is `-32602`, and a version this server does not speak is
+  `-32022` with `data: {"supported": ["2026-07-28"], "requested": ...}`.
+
+### Which revision
+
+| Client sends first | The process speaks | Then |
+| ------------------ | ------------------ | ---- |
+| `initialize` | the version `initialize` negotiated | a request with a per-request version: `-32022`, `supported` the negotiated version |
+| a request with `_meta` `io.modelcontextprotocol/protocolVersion` (`server/discover`, `tools/list`, `tools/call`) | `2026-07-28` | `initialize`: `-32022`, `supported: ["2026-07-28"]` |
+| anything else (`ping`, `server/discover` without `_meta`) | not decided yet | `ping` answers `{}`; `server/discover` without a version is an unknown method, so a client that speaks both falls back to `initialize`, as the spec tells it to |
+
+A client that speaks only one style needs nothing: it just works. A client that speaks
+both and probes with `server/discover` first (as the 2026-07-28 stdio transport
+recommends) gets the per-request style.
 
 The protocol is in `crates/tde-mcp`; the reads behind it in `crates/tde-cli/src/mcp.rs`.
 
@@ -128,9 +150,11 @@ not in the table is refused.
 Every push is made under the source `mcp:<agent>/<pane>`, which the agent cannot choose
 or change:
 
-- `<agent>` is the `clientInfo.name` the agent gave in `initialize`, with every
-  character a [source name](daemon.md#pushing) does not allow turned into `_`; `unknown`
-  when it gave none.
+- `<agent>` is the `clientInfo.name` the agent gave in `initialize` (in the
+  per-request style, the `name` in that call's own
+  `_meta["io.modelcontextprotocol/clientInfo"]`), with every character a
+  [source name](daemon.md#pushing) does not allow turned into `_`; `unknown` when it
+  gave none.
 - `<pane>` is the pane `tde mcp` runs in, found the way the hooks find it: `$TMUX_PANE`
   (as `tmux:%3`), else `$ZELLIJ_PANE_ID`, else `$REX_BLOCK`, the innermost winning;
   `none` outside any multiplexer.

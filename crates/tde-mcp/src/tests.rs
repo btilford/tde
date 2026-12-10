@@ -769,3 +769,327 @@ fn the_label_follows_the_client_that_initialized() {
     };
     assert_eq!((a.agent.as_str(), a.pane.as_deref()), ("My_Agent_", None));
 }
+
+// ── 2026-07-28: no handshake, the version on every request ─────────────────────
+
+/// `_meta` of a 2026-07-28 request from a client named `name`.
+fn meta_of(version: &str, name: &str) -> String {
+    format!(
+        r#"{{"io.modelcontextprotocol/protocolVersion":"{version}","io.modelcontextprotocol/clientInfo":{{"name":"{name}","version":"1"}},"io.modelcontextprotocol/clientCapabilities":{{}}}}"#
+    )
+}
+
+/// What every 2026-07-28 result carries in `_meta`.
+fn server_info() -> Value {
+    json!({"io.modelcontextprotocol/serverInfo": {"name": "tde", "version": "0.0.1"}})
+}
+
+#[test]
+fn modern_discover_then_list_then_call_with_no_initialize() {
+    let mut s = server();
+    let m = meta_of("2026-07-28", "test");
+    let r = one(
+        &mut s,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":"discover-1","method":"server/discover","params":{{"_meta":{m}}}}}"#
+        ),
+    );
+    let result = &r["result"];
+    assert_eq!(r["id"], "discover-1", "{r}");
+    assert_eq!(result["resultType"], "complete");
+    assert_eq!(result["supportedVersions"], json!(["2026-07-28"]));
+    assert_eq!(
+        result["capabilities"],
+        json!({"tools": {"listChanged": false}})
+    );
+    assert_eq!(result["_meta"], server_info());
+    assert_eq!(
+        (result["ttlMs"].clone(), result["cacheScope"].clone()),
+        (json!(0), json!("private"))
+    );
+    assert!(
+        result["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("needs_you")
+    );
+    assert!(result.get("protocolVersion").is_none(), "{r}");
+
+    // No discovery needed: a fresh process takes tools/list straight away.
+    let mut s = server();
+    let r = one(
+        &mut s,
+        &format!(r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{"_meta":{m}}}}}"#),
+    );
+    assert_eq!(r["result"]["resultType"], "complete", "{r}");
+    assert_eq!(r["result"]["_meta"], server_info());
+    assert_eq!(r["result"]["ttlMs"], 0);
+    assert_eq!(r["result"]["cacheScope"], "private");
+    assert_eq!(
+        names(r["result"]["tools"].as_array().unwrap()),
+        ["snapshot", "needs_you", "work_item", "context"]
+    );
+    assert_eq!(
+        r["result"]["tools"],
+        tools(),
+        "the same tools as every revision"
+    );
+
+    let r = one(
+        &mut s,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"work_item","arguments":{{"id":"ABC-1"}},"_meta":{m}}}}}"#
+        ),
+    );
+    assert_eq!(
+        r,
+        json!({"jsonrpc": "2.0", "id": 3, "result": {
+            "resultType": "complete",
+            "_meta": server_info(),
+            "content": [{"type": "text", "text": "{\n  \"item\": {\n    \"id\": \"ABC-1\",\n    \"title\": \"Fix it\"\n  }\n}"}],
+            "structuredContent": {"item": {"id": "ABC-1", "title": "Fix it"}},
+        }})
+    );
+    // A tool fault is a tool result here too.
+    let r = one(
+        &mut s,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"context","arguments":{{"pane":"tmux:%9"}},"_meta":{m}}}}}"#
+        ),
+    );
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    assert_eq!(r["result"]["resultType"], "complete");
+    assert_eq!(
+        *s.reads.calls.borrow(),
+        ["work_item ABC-1", "context tmux:%9"]
+    );
+}
+
+#[test]
+fn modern_unsupported_version_names_the_supported_ones() {
+    let mut s = server();
+    let r = one(
+        &mut s,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{"_meta":{}}}}}"#,
+            meta_of("1900-01-01", "test")
+        ),
+    );
+    assert_eq!(
+        r,
+        json!({"jsonrpc": "2.0", "id": 1, "error": {
+            "code": -32022,
+            "message": "Unsupported protocol version",
+            "data": {"supported": ["2026-07-28"], "requested": "1900-01-01"},
+        }})
+    );
+    // An initialization-based version on a request is not a per-request version.
+    let r = one(
+        &mut s,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{{"_meta":{}}}}}"#,
+            meta_of("2025-11-25", "test")
+        ),
+    );
+    assert_eq!(r["error"]["code"], UNSUPPORTED_PROTOCOL_VERSION, "{r}");
+    assert_eq!(r["error"]["data"]["requested"], "2025-11-25");
+    // The client retries with a version it was offered.
+    let r = one(
+        &mut s,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{{"_meta":{}}}}}"#,
+            meta_of("2026-07-28", "test")
+        ),
+    );
+    assert_eq!(r["result"]["resultType"], "complete", "{r}");
+    assert!(s.reads.calls.borrow().is_empty());
+}
+
+#[test]
+fn modern_requests_without_their_version_or_capabilities_are_invalid_params() {
+    let mut s = server();
+    let m = meta_of("2026-07-28", "test");
+    let _ = one(
+        &mut s,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{{"_meta":{m}}}}}"#
+        ),
+    );
+    let cases = [
+        // No version: every request carries its own, nothing is remembered.
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{}}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":20260728,"io.modelcontextprotocol/clientCapabilities":{}}}}"#,
+        // No capabilities, or not an object.
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"snapshot","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":[]}}}"#,
+    ];
+    for line in cases {
+        let r = one(&mut s, line);
+        assert_eq!(r["error"]["code"], INVALID_PARAMS, "{line} -> {r}");
+        assert!(
+            r["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("io.modelcontextprotocol/"),
+            "{r}"
+        );
+    }
+    // ping is gone in 2026-07-28; an unknown method stays an unknown method.
+    for method in ["ping", "resources/list"] {
+        let r = one(
+            &mut s,
+            &format!(r#"{{"jsonrpc":"2.0","id":3,"method":"{method}","params":{{"_meta":{m}}}}}"#),
+        );
+        assert_eq!(
+            r["error"],
+            json!({"code": -32601, "message": format!("method not found: {method}")}),
+            "{r}"
+        );
+    }
+    // A notification is taken without a reply, as before.
+    assert!(session(&mut s, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":2}}\n").is_empty());
+    assert!(s.reads.calls.borrow().is_empty());
+}
+
+#[test]
+fn the_first_style_decides_and_the_other_is_refused() {
+    // Per-request first: a later initialize is refused, naming the per-request
+    // versions, and the session goes on.
+    let mut s = server();
+    let m = meta_of("2026-07-28", "test");
+    let _ = one(
+        &mut s,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{{"_meta":{m}}}}}"#
+        ),
+    );
+    assert_eq!(
+        one(&mut s, INIT),
+        json!({"jsonrpc": "2.0", "id": 1, "error": {
+            "code": -32022,
+            "message": "Unsupported protocol version",
+            "data": {"supported": ["2026-07-28"], "requested": "2025-06-18"},
+        }})
+    );
+    let r = one(
+        &mut s,
+        &format!(r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{"_meta":{m}}}}}"#),
+    );
+    assert_eq!(r["result"]["resultType"], "complete", "{r}");
+
+    // initialize first: a per-request version is refused, naming the version
+    // initialize negotiated, and the session goes on as it was.
+    let mut s = initialized();
+    let r = one(
+        &mut s,
+        &format!(r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{"_meta":{m}}}}}"#),
+    );
+    assert_eq!(
+        r["error"],
+        json!({"code": -32022, "message": "Unsupported protocol version",
+               "data": {"supported": ["2025-06-18"], "requested": "2026-07-28"}}),
+        "{r}"
+    );
+    let r = one(
+        &mut s,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":"d","method":"server/discover","params":{{"_meta":{m}}}}}"#
+        ),
+    );
+    assert_eq!(r["error"]["code"], UNSUPPORTED_PROTOCOL_VERSION, "{r}");
+    let r = one(&mut s, r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#);
+    assert!(
+        r["result"].get("resultType").is_none(),
+        "legacy results unchanged: {r}"
+    );
+    assert_eq!(r["result"]["tools"], tools());
+
+    // Neither yet: a request of neither style does not decide (ping answers, tools
+    // wait), and the per-request style can still begin.
+    let mut s = server();
+    assert_eq!(
+        one(&mut s, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
+        json!({"jsonrpc": "2.0", "id": 1, "result": {}})
+    );
+    let r = one(
+        &mut s,
+        r#"{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{}}"#,
+    );
+    assert_eq!(r["error"]["code"], METHOD_NOT_FOUND, "{r}");
+    let r = one(
+        &mut s,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"server/discover","params":{{"_meta":{m}}}}}"#
+        ),
+    );
+    assert_eq!(
+        r["result"]["supportedVersions"],
+        json!(["2026-07-28"]),
+        "{r}"
+    );
+}
+
+#[test]
+fn modern_pushes_are_gated_and_labeled_by_the_requests_client() {
+    let mut s = Server::new(Canned::default(), "tde", "0.0.1")
+        .with_push(&[McpPushKind::Note], Some("tmux:%3".into()));
+    let call = |s: &mut Server<Canned>, name: &str, args: &str, meta: &str| {
+        one(
+            s,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{name}","arguments":{args},"_meta":{meta}}}}}"#
+            ),
+        )["result"]
+            .clone()
+    };
+    let m = meta_of("2026-07-28", "My Agent!");
+    let r = one(
+        &mut s,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":0,"method":"server/discover","params":{{"_meta":{m}}}}}"#
+        ),
+    );
+    assert!(
+        r["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("mcp:My_Agent_/tmux:%3"),
+        "{r}"
+    );
+    let r = one(
+        &mut s,
+        &format!(r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{"_meta":{m}}}}}"#),
+    );
+    assert_eq!(
+        names(r["result"]["tools"].as_array().unwrap()),
+        ["snapshot", "needs_you", "work_item", "context", "note"]
+    );
+
+    let r = call(&mut s, "note", r#"{"text":"hi"}"#, &m);
+    assert_eq!(
+        r["structuredContent"],
+        json!({"pushed": "note", "source": "mcp:My_Agent_/tmux:%3"}),
+        "{r}"
+    );
+    assert_eq!(r["resultType"], "complete");
+    // Off kinds are refused as under every revision.
+    let r = call(&mut s, "post_status", r#"{"phase":"done"}"#, &m);
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(
+        r["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("post_status is off")
+    );
+    // No clientInfo on the request: unknown, never the name of an earlier request.
+    let bare = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
+    let r = call(&mut s, "note", r#"{"text":"again"}"#, bare);
+    assert_eq!(
+        r["structuredContent"]["source"], "mcp:unknown/tmux:%3",
+        "{r}"
+    );
+    let pushed = s.reads.pushed.borrow();
+    let sources: Vec<&str> = pushed.iter().map(|(s, _)| s.as_str()).collect();
+    assert_eq!(sources, ["mcp:My_Agent_/tmux:%3", "mcp:unknown/tmux:%3"]);
+}
