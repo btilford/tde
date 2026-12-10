@@ -1,0 +1,437 @@
+//! What a pushed record must be before the daemon keeps it: one check shared by the
+//! daemon and `tde push`, which runs it before it sends.
+//!
+//! Names that tde acts on are checked by the rules tde already has, and a bad one
+//! is refused, never rewritten: a ticket id ([`TicketId`]), a branch
+//! ([`branch_name`]), a pane id (`<mux>:<id>`), a working directory (absolute), a URL
+//! (`http` or `https` only). Free text (a note, a label, a message, a ticket's
+//! description) is kept, with terminal control characters and bidirectional
+//! overrides stripped, so nothing pushed can move the cursor, clear a screen or
+//! reorder what a surface shows. A ticket keeps its newlines and tabs (its
+//! description is markdown); every other string is one line.
+//!
+//! A pushed value is data, never a command: none of it is executed, opened or passed
+//! to a shell. A URL is shown, and opened only when the user presses a key for it.
+
+use std::path::Path;
+use std::time::Duration;
+
+use tde_core::names::{TicketId, branch_name};
+use tde_core::ticket::Ticket;
+use tde_proto::ipc::{
+    AgentStatusRecord, CheckRecord, ErrorCode, Failure, LinkRecord, NoteRecord, Record, Target,
+};
+
+/// The longest time to live a push may ask for: 7 days. A longer one is lowered to
+/// it, as the contract says; a record with no `ttl` stays until its source forgets
+/// it or the daemon stops.
+pub const MAX_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// The longest source name, in bytes.
+pub const MAX_SOURCE_BYTES: usize = 64;
+
+/// The longest one-line text (a note, a check's name, a label, a message), in
+/// characters, after stripping.
+pub const MAX_TEXT_CHARS: usize = 512;
+
+/// The longest URL, in bytes.
+pub const MAX_URL_BYTES: usize = 2048;
+
+/// A push, checked: its time to live (capped) and its record, stripped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Checked {
+    /// How long to keep it; `None` keeps it until its source forgets it.
+    pub ttl: Option<Duration>,
+    /// The record, with control characters stripped from its text.
+    pub record: Record,
+}
+
+/// Check a push from `source` with `ttl` seconds: refuse what tde would act on
+/// wrongly, strip what it would only show.
+pub fn check_push(source: &str, ttl: Option<u64>, record: Record) -> Result<Checked, Failure> {
+    check_source(source)?;
+    let ttl = match ttl {
+        Some(0) => return Err(refused("ttl must be at least 1 second")),
+        Some(s) => Some(Duration::from_secs(s).min(MAX_TTL)),
+        None => None,
+    };
+    let record = match record {
+        Record::WorkItem(t) => Record::WorkItem(Box::new(ticket(*t)?)),
+        Record::Check(c) => Record::Check(check(c)?),
+        Record::Link(l) => Record::Link(link(l)?),
+        Record::AgentStatus(a) => Record::AgentStatus(agent(a)?),
+        Record::Note(n) => Record::Note(note(n)?),
+    };
+    Ok(Checked { ttl, record })
+}
+
+/// A source name: 1 to [`MAX_SOURCE_BYTES`] bytes of ASCII letters, digits and
+/// `. _ - : / @ %`, starting with a letter or digit. Enough for `ci-watch` and
+/// `mcp:claude/tmux:%3`, and nothing a terminal or a shell reads specially.
+pub fn check_source(source: &str) -> Result<(), Failure> {
+    let ok = !source.is_empty()
+        && source.len() <= MAX_SOURCE_BYTES
+        && source.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && source.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '@' | '%')
+        });
+    if ok {
+        Ok(())
+    } else {
+        Err(refused(format!(
+            "source {source:?} is not a source name: 1 to {MAX_SOURCE_BYTES} letters, digits \
+             or `._-:/@%`, starting with a letter or digit"
+        )))
+    }
+}
+
+/// Whether `pane` names a pane as the wire does: `<mux>:<id>`, with a multiplexer
+/// tde knows and an id with no control characters.
+pub fn is_pane_id(pane: &str) -> bool {
+    pane.split_once(':').is_some_and(|(mux, id)| {
+        matches!(mux, "rex" | "tmux" | "zellij")
+            && !id.is_empty()
+            && !id.chars().any(char::is_control)
+    })
+}
+
+/// `s` without terminal control characters (C0, DEL, C1) and bidirectional
+/// embeddings, overrides and isolates (U+202A to U+202E, U+2066 to U+2069). With
+/// `lines`, newlines and tabs stay.
+pub fn strip(s: &str, lines: bool) -> String {
+    s.chars()
+        .filter(|&c| {
+            let control = c.is_control() && !(lines && matches!(c, '\n' | '\t'));
+            !control && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect()
+}
+
+fn refused(message: impl Into<String>) -> Failure {
+    Failure::new(ErrorCode::Refused, message)
+}
+
+/// One line of text, stripped, non-empty and at most [`MAX_TEXT_CHARS`].
+fn text(what: &str, s: &str) -> Result<String, Failure> {
+    let s = strip(s, false);
+    let n = s.chars().count();
+    if s.trim().is_empty() {
+        return Err(refused(format!("{what} is empty")));
+    }
+    if n > MAX_TEXT_CHARS {
+        return Err(refused(format!(
+            "{what} is {n} characters, the limit is {MAX_TEXT_CHARS}"
+        )));
+    }
+    Ok(s)
+}
+
+fn optional_text(what: &str, s: Option<String>) -> Result<Option<String>, Failure> {
+    s.map(|s| text(what, &s)).transpose()
+}
+
+/// An `http` or `https` URL, refused otherwise: the only kind a surface opens.
+pub fn check_url(url: &str) -> Result<(), Failure> {
+    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    let http = lower.starts_with("http://") || lower.starts_with("https://");
+    let rest = url.split_once("://").map_or("", |(_, r)| r);
+    if !http || rest.is_empty() {
+        return Err(refused(format!(
+            "url {url:?} is not an http or https URL: only those are shown and opened"
+        )));
+    }
+    if url.len() > MAX_URL_BYTES {
+        return Err(refused(format!(
+            "url is {} bytes, the limit is {MAX_URL_BYTES}",
+            url.len()
+        )));
+    }
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(refused(format!(
+            "url {url:?} has a space or control character"
+        )));
+    }
+    Ok(())
+}
+
+fn branch(name: &str) -> Result<(), Failure> {
+    branch_name(name)
+        .map(drop)
+        .map_err(|e| refused(e.to_string()))
+}
+
+fn ticket_id(id: &str) -> Result<(), Failure> {
+    TicketId::new(id)
+        .map(drop)
+        .map_err(|e| refused(e.to_string()))
+}
+
+fn pane(id: &str) -> Result<(), Failure> {
+    if is_pane_id(id) {
+        Ok(())
+    } else {
+        Err(refused(format!(
+            "pane {id:?} is not a pane id: expected rex:, tmux: or zellij:<id>"
+        )))
+    }
+}
+
+fn target(t: &Target) -> Result<(), Failure> {
+    match t {
+        Target::Ticket { id } => ticket_id(id),
+        Target::Branch { name } => branch(name),
+        Target::Pane { id } => pane(id),
+        _ => Err(refused("a target type this daemon does not know")),
+    }
+}
+
+/// A ticket: its id and URLs are already checked by its type; its text is
+/// stripped, keeping newlines, and the result checked again by the type.
+fn ticket(t: Ticket) -> Result<Ticket, Failure> {
+    fn walk(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::String(s) => *s = strip(s, true),
+            serde_json::Value::Array(a) => a.iter_mut().for_each(walk),
+            serde_json::Value::Object(o) => o.values_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    let mut v = serde_json::to_value(&t).map_err(|e| refused(e.to_string()))?;
+    walk(&mut v);
+    let stripped: Ticket = serde_json::from_value(v)
+        .map_err(|e| refused(format!("not a valid ticket once stripped: {e}")))?;
+    // Stricter than a ticket source, whose links may use any scheme: a pushed
+    // ticket's links are http(s) only, like every other pushed URL.
+    for l in &stripped.links {
+        check_url(l.url.as_str())?;
+    }
+    Ok(stripped)
+}
+
+fn check(c: CheckRecord) -> Result<CheckRecord, Failure> {
+    if let Some(b) = &c.branch {
+        branch(b)?;
+    }
+    if let Some(u) = &c.url {
+        check_url(u)?;
+    }
+    Ok(CheckRecord {
+        name: text("check name", &c.name)?,
+        change: optional_text("change", c.change)?,
+        ..c
+    })
+}
+
+fn link(l: LinkRecord) -> Result<LinkRecord, Failure> {
+    target(&l.target)?;
+    check_url(&l.url)?;
+    Ok(LinkRecord {
+        label: optional_text("label", l.label)?,
+        ..l
+    })
+}
+
+fn agent(a: AgentStatusRecord) -> Result<AgentStatusRecord, Failure> {
+    if let Some(p) = &a.pane {
+        pane(p)?;
+    }
+    if let Some(cwd) = &a.cwd
+        && (!Path::new(cwd).is_absolute() || cwd.chars().any(char::is_control))
+    {
+        return Err(refused(format!(
+            "cwd {cwd:?} is not an absolute path without control characters"
+        )));
+    }
+    Ok(AgentStatusRecord {
+        agent: text("agent", &a.agent)?,
+        message: optional_text("message", a.message)?,
+        session: optional_text("session", a.session)?,
+        ..a
+    })
+}
+
+fn note(n: NoteRecord) -> Result<NoteRecord, Failure> {
+    if let Some(t) = &n.target {
+        target(t)?;
+    }
+    Ok(NoteRecord {
+        text: text("note text", &n.text)?,
+        ..n
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tde_proto::ipc::{AgentPhase, CheckStatus};
+
+    fn refused_by(r: Result<Checked, Failure>) -> String {
+        match r {
+            Err(f) => {
+                assert_eq!(f.code, ErrorCode::Refused);
+                f.message
+            }
+            Ok(c) => panic!("taken: {c:?}"),
+        }
+    }
+
+    fn note_on(target: Target) -> Record {
+        Record::Note(NoteRecord {
+            text: "hi".into(),
+            target: Some(target),
+        })
+    }
+
+    fn a_check() -> CheckRecord {
+        CheckRecord {
+            name: "build".into(),
+            state: CheckStatus::Passed,
+            branch: Some("feature/x".into()),
+            change: None,
+            url: Some("https://example.com/ci/1".into()),
+            at: 1,
+        }
+    }
+
+    #[test]
+    fn sources_are_names() {
+        for ok in ["ci-watch", "mcp:claude/tmux:%3", "sync@my-host", "a"] {
+            check_source(ok).expect("ok");
+        }
+        for bad in ["", "-x", "has space", "a\u{1b}[2J", "a;rm", &"x".repeat(65)] {
+            assert!(check_source(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn ttl_is_capped_and_never_zero() {
+        let n = || {
+            note_on(Target::Branch {
+                name: "main".into(),
+            })
+        };
+        let c = check_push("s", Some(10 * MAX_TTL.as_secs()), n()).expect("ok");
+        assert_eq!(c.ttl, Some(MAX_TTL));
+        assert_eq!(
+            check_push("s", Some(5), n()).expect("ok").ttl,
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(check_push("s", None, n()).expect("ok").ttl, None);
+        refused_by(check_push("s", Some(0), n()));
+    }
+
+    #[test]
+    fn names_tde_acts_on_are_refused_never_rewritten() {
+        let m = refused_by(check_push(
+            "s",
+            None,
+            note_on(Target::Ticket {
+                id: "bad id".into(),
+            }),
+        ));
+        assert!(m.contains("ticket id"), "{m}");
+        let m = refused_by(check_push(
+            "s",
+            None,
+            note_on(Target::Branch {
+                name: "a..b".into(),
+            }),
+        ));
+        assert!(m.contains("branch"), "{m}");
+        refused_by(check_push(
+            "s",
+            None,
+            note_on(Target::Pane {
+                id: "screen:1".into(),
+            }),
+        ));
+        let bad_branch = CheckRecord {
+            branch: Some("x\u{1b}y".into()),
+            ..a_check()
+        };
+        refused_by(check_push("s", None, Record::Check(bad_branch)));
+        let relative = AgentStatusRecord {
+            agent: "claude".into(),
+            phase: AgentPhase::Working,
+            message: None,
+            session: None,
+            pane: Some("tmux:%3".into()),
+            cwd: Some("path/to/project".into()),
+            at: 1,
+        };
+        refused_by(check_push("s", None, Record::AgentStatus(relative)));
+    }
+
+    #[test]
+    fn only_http_urls_are_taken() {
+        for bad in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "ssh://my-host",
+            "https://",
+            "https://example.com/a b",
+        ] {
+            let c = CheckRecord {
+                url: Some(bad.into()),
+                ..a_check()
+            };
+            refused_by(check_push("s", None, Record::Check(c)));
+            let l = Record::Link(LinkRecord {
+                target: Target::Branch {
+                    name: "main".into(),
+                },
+                url: bad.into(),
+                label: None,
+            });
+            refused_by(check_push("s", None, l));
+        }
+        check_push("s", None, Record::Check(a_check())).expect("ok");
+    }
+
+    #[test]
+    fn control_characters_are_stripped_from_text() {
+        let n = Record::Note(NoteRecord {
+            text: "\u{1b}deploy\u{7}\n done\u{202e}!\u{9b}".into(),
+            target: None,
+        });
+        let c = check_push("s", None, n).expect("ok");
+        assert_eq!(
+            c.record,
+            Record::Note(NoteRecord {
+                text: "deploy done!".into(),
+                target: None
+            })
+        );
+        // Nothing left: refused.
+        let n = Record::Note(NoteRecord {
+            text: "\u{1b}\u{7}".into(),
+            target: None,
+        });
+        refused_by(check_push("s", None, n));
+    }
+
+    #[test]
+    fn a_ticket_keeps_its_lines_and_loses_its_escapes() {
+        let t: Ticket = serde_json::from_value(serde_json::json!({
+            "id": "ABC-1",
+            "title": "fix \u{1b}[31mit",
+            "description": "line one\nline\ttwo\u{1b}]8;;x\u{7}",
+        }))
+        .expect("ok");
+        let c = check_push("s", None, Record::WorkItem(Box::new(t))).expect("ok");
+        let Record::WorkItem(t) = c.record else {
+            panic!("not a ticket")
+        };
+        assert_eq!(t.title.as_deref(), Some("fix [31mit"));
+        assert_eq!(t.description.as_deref(), Some("line one\nline\ttwo]8;;x"));
+    }
+
+    #[test]
+    fn long_text_is_refused() {
+        let n = Record::Note(NoteRecord {
+            text: "x".repeat(MAX_TEXT_CHARS + 1),
+            target: None,
+        });
+        refused_by(check_push("s", None, n));
+    }
+}

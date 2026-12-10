@@ -329,3 +329,72 @@ fn a_wedged_daemon_fails_a_short_timeout_fast() {
     );
     held.join().unwrap();
 }
+
+#[test]
+fn pushes_are_kept_announced_and_forgotten_over_the_socket() {
+    use tde_proto::ipc::{CheckRecord, CheckStatus, Op, PushKind, Record};
+    let dir = scratch("push");
+    let sock = dir.join("tde.sock");
+    let server = serve(&sock);
+    let mut feed = Client::connect(&sock, "test")
+        .unwrap()
+        .subscribe(vec![Topic::Checks])
+        .unwrap();
+    let mut c = Client::connect(&sock, "ci-watch").unwrap();
+    let build = |state| {
+        Record::Check(CheckRecord {
+            name: "build".into(),
+            state,
+            branch: Some("main".into()),
+            change: None,
+            url: Some("https://example.com/ci/1".into()),
+            at: 1,
+        })
+    };
+    let push = |record| Op::Push {
+        source: "ci-watch".into(),
+        ttl: Some(600),
+        record,
+    };
+    assert_eq!(
+        c.call(push(build(CheckStatus::Running))).unwrap(),
+        Reply::Pushed { accepted: 1 }
+    );
+    assert_eq!(
+        c.call(push(build(CheckStatus::Passed))).unwrap(),
+        Reply::Pushed { accepted: 1 }
+    );
+    let live = server.pushes().live();
+    assert_eq!(live.len(), 1, "a re-push replaces the source's own record");
+    assert_eq!(live[0].record, build(CheckStatus::Passed));
+    for seq in 1..=2 {
+        let ch = feed.next().unwrap().unwrap();
+        assert_eq!((ch.changed, ch.seq), (Topic::Checks, seq));
+    }
+
+    // A url tde would not open is refused, and nothing changes.
+    let bad = Record::Check(CheckRecord {
+        url: Some("javascript:alert(1)".into()),
+        ..match build(CheckStatus::Failed) {
+            Record::Check(c) => c,
+            _ => unreachable!(),
+        }
+    });
+    match c.call(push(bad)) {
+        Err(DaemonError::Failed(f)) => assert_eq!(f.code, ErrorCode::Refused),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(server.pushes().live()[0].record, build(CheckStatus::Passed));
+
+    assert_eq!(
+        c.call(Op::Forget {
+            source: "ci-watch".into(),
+            kind: Some(PushKind::Check),
+        })
+        .unwrap(),
+        Reply::Forgotten { removed: 1 }
+    );
+    assert!(server.pushes().live().is_empty());
+    let ch = feed.next().unwrap().unwrap();
+    assert_eq!((ch.changed, ch.seq), (Topic::Checks, 3));
+}

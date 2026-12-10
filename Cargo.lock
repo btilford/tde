@@ -2283,6 +2283,7 @@ dependencies = [
  "nix 0.31.4",
  "serde",
  "serde_json",
+ "tde-core",
  "tde-proto",
  "thiserror 2.0.21",
 ]
