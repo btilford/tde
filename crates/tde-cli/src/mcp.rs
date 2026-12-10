@@ -8,13 +8,20 @@
 //!
 //! Direct reads see what the hooks reported, never what was pushed: pushed records
 //! live in the daemon (or wait in its queue for the next one).
+//!
+//! The push tools are off unless `mcp.allow_push` and `mcp.push_kinds` in the config
+//! allow them. A push, unlike a read, does start a daemon when none answers (as `tde
+//! push` does): a record that only waits in a queue shows nowhere. With `--no-daemon`,
+//! or when no daemon can be had, it is queued in the event log as `tde push
+//! --no-daemon` queues it, and the daemon takes it when it runs.
 
 use clap::Args;
 
 /// `tde mcp`.
 #[derive(Debug, Args)]
 pub struct McpArgs {
-    /// Never ask the daemon: read directly, as with none running.
+    /// Never ask the daemon: read directly, as with none running, and queue pushes in
+    /// the event log instead of sending them.
     #[arg(long)]
     no_daemon: bool,
 }
@@ -42,7 +49,7 @@ mod unix {
     use serde_json::Value;
     use tde_adapters::tickets::TicketWork;
     use tde_core::{Config, ProfileFilter};
-    use tde_proto::ipc::{Failure, Get, Reply};
+    use tde_proto::ipc::{Failure, Get, Op, Record, Reply};
 
     use super::McpArgs;
     use crate::daemon_link;
@@ -59,7 +66,17 @@ mod unix {
             config_path: config_path.to_owned(),
             daemon: !args.no_daemon,
         };
-        let mut server = tde_mcp::Server::new(reads, "tde", env!("CARGO_PKG_VERSION"));
+        // A config that cannot be read turns the push tools off, never on.
+        let kinds = match Config::load_from(config_path) {
+            Ok(c) => c.mcp.allowed_kinds(),
+            Err(e) => {
+                eprintln!("tde mcp: the push tools are off, the config is unreadable: {e}");
+                Vec::new()
+            }
+        };
+        let pane = tde_store::event::Panes::from_env(|k| std::env::var(k).ok()).key();
+        let mut server =
+            tde_mcp::Server::new(reads, "tde", env!("CARGO_PKG_VERSION")).with_push(&kinds, pane);
         server
             .serve(io::stdin().lock(), io::stdout().lock())
             .context("tde mcp: stdio")?;
@@ -177,6 +194,49 @@ mod unix {
                 |r| matches!(r, Reply::Context(_)),
                 || crate::daemon::context_reply(pane, &[]),
             )
+        }
+    }
+
+    impl tde_mcp::Pushes for Reads {
+        fn push(&self, source: &str, record: Record) -> Result<(), String> {
+            // The daemon checks again; checking here is the same check, without one.
+            let checked =
+                tde_daemon::validate::check_push(source, None, record).map_err(|f| f.message)?;
+            let op = Op::Push {
+                source: source.to_owned(),
+                ttl: None,
+                record: checked.record,
+            };
+            if self.daemon {
+                match send(&self.config_path, op.clone()) {
+                    Ok(()) => return Ok(()),
+                    Err(Sent::Refused(why)) => return Err(why),
+                    Err(Sent::Unreachable(why)) => {
+                        eprintln!("tde mcp: no daemon takes the push ({why}); queueing it");
+                    }
+                }
+            }
+            crate::push::queue(op).map_err(|e| format!("could not queue the push: {e:#}"))
+        }
+    }
+
+    /// Why a push did not reach the daemon.
+    enum Sent {
+        /// The daemon answered and refused it: not to be queued.
+        Refused(String),
+        /// No daemon answered, or the exchange failed.
+        Unreachable(String),
+    }
+
+    fn send(config_path: &Path, op: Op) -> Result<(), Sent> {
+        use tde_daemon::DaemonError;
+        let mut client = crate::daemon::ensure(config_path, "tde mcp")
+            .map_err(|e| Sent::Unreachable(format!("{e:#}")))?;
+        match client.call(op) {
+            Ok(Reply::Pushed { .. }) => Ok(()),
+            Ok(other) => Err(Sent::Unreachable(format!("unexpected reply: {other:?}"))),
+            Err(DaemonError::Failed(f)) => Err(Sent::Refused(f.message)),
+            Err(e) => Err(Sent::Unreachable(e.to_string())),
         }
     }
 

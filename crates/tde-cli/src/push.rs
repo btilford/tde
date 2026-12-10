@@ -118,14 +118,20 @@ pub fn run(config_path: &std::path::Path, args: &PushArgs) -> Result<ExitCode> {
         record: checked.record,
     };
     if args.no_daemon {
-        let log = EventLog::new(&tde_store::state_dir()?);
-        log.queue_push(&queued(crate::unix_now(), &Request::new(1, op))?)?;
+        queue(op)?;
         crate::emit(&format!(
             "queued {what}{until} in the event log (applied when the daemon reads it)\n"
         ))?;
         return Ok(ExitCode::SUCCESS);
     }
     send(config_path, op, &what, &until)
+}
+
+/// Queue `op` in the event log, for the daemon to take when it runs.
+pub(crate) fn queue(op: Op) -> Result<()> {
+    let log = EventLog::new(&tde_store::state_dir()?);
+    log.queue_push(&queued(crate::unix_now(), &Request::new(1, op))?)?;
+    Ok(())
 }
 
 #[cfg(unix)]

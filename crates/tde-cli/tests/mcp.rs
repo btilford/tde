@@ -12,6 +12,12 @@ use std::process::{Command, Output, Stdio};
 use serde_json::{Value, json};
 use tde_daemon::lock_path;
 
+/// The pane the sessions below claim to run in.
+const FAKE_PANE: &str = "%7";
+
+/// The source every push of these sessions is labeled with: the client is `e2e`.
+const LABEL: &str = "mcp:e2e/tmux:%7";
+
 /// Short paths: the socket's has to fit in ~100 bytes.
 fn scratch(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("mcp-{name}"));
@@ -76,6 +82,7 @@ fn tde(dir: &Path, args: &[&str]) -> Command {
         .env_remove("REX_SESSION")
         .env_remove("REX_BLOCK")
         .env_remove("ZELLIJ")
+        .env_remove("ZELLIJ_PANE_ID")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -117,7 +124,8 @@ fn session(dir: &Path, flags: &[&str], cwd: &Path, calls: &[(&str, Value)]) -> (
     let mut args = vec!["mcp"];
     args.extend_from_slice(flags);
     let mut c = tde(dir, &args);
-    c.current_dir(cwd);
+    // The pane a push is labeled with: a fake, never the real one.
+    c.current_dir(cwd).env("TMUX_PANE", FAKE_PANE);
     let (pid, o) = run_with(c, &input);
     let stdout = String::from_utf8(o.stdout).unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
@@ -311,4 +319,227 @@ fn protocol_errors_do_not_end_the_session() {
     assert_eq!(out[1]["error"]["code"], -32700);
     assert_eq!(out[2]["error"]["code"], -32600, "too long");
     assert_eq!(out[3], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
+}
+
+// ── Push tools ─────────────────────────────────────────────────────────────────
+
+/// A config that allows `kinds`, or (`None`) has no `mcp:` section at all.
+fn with_push(dir: &Path, kinds: Option<&str>) {
+    let text = kinds.map_or(String::new(), |k| {
+        format!("mcp:\n  allow_push: true\n  push_kinds: {k}\n")
+    });
+    fs::write(dir.join("config.yaml"), text).unwrap();
+}
+
+fn tool_names(dir: &Path, flags: &[&str]) -> Vec<String> {
+    let mut args = vec!["mcp"];
+    args.extend_from_slice(flags);
+    let input = format!(
+        "{}\n{}\n{}\n",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "e2e", "version": "1"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+    );
+    let mut c = tde(dir, &args);
+    c.env("TMUX_PANE", FAKE_PANE);
+    let (_, o) = run_with(c, &input);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out: Vec<Value> = String::from_utf8(o.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    out[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// One call of each push tool.
+fn all_pushes() -> Vec<(&'static str, Value)> {
+    vec![
+        ("post_status", json!({"phase": "working"})),
+        (
+            "attach_link",
+            json!({"target": {"type": "pane", "id": "tmux:%7"}, "url": "https://example.com/pr/1"}),
+        ),
+        (
+            "attach_check",
+            json!({"name": "build", "state": "passed", "branch": "main"}),
+        ),
+        (
+            "note",
+            json!({"text": "halfway", "target": {"type": "pane", "id": "tmux:%7"}}),
+        ),
+    ]
+}
+
+/// How many records `source` has in the daemon at `socket`, by forgetting them.
+fn forget(socket: &Path, source: &str) -> u64 {
+    use tde_proto::ipc::{Op, Reply};
+    let mut c = tde_daemon::Client::connect(socket, "mcp-test").unwrap();
+    match c
+        .call(Op::Forget {
+            source: source.to_owned(),
+            kind: None,
+        })
+        .unwrap()
+    {
+        Reply::Forgotten { removed } => u64::from(removed),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn by_default_no_push_tool_is_listed_and_a_call_pushes_nothing() {
+    let dir = scratch("push-off");
+    let socket = dir.join("rt").join("tde").join("tde.sock");
+    // No `mcp:` section at all, then `allow_push` with no kind.
+    for config in [None, Some("[]")] {
+        with_push(&dir, config);
+        assert_eq!(
+            tool_names(&dir, &[]),
+            ["snapshot", "needs_you", "work_item", "context"]
+        );
+        let (_, out) = session(
+            &dir,
+            &[],
+            &dir,
+            &[
+                ("note", json!({"text": "hi"})),
+                ("post_status", json!({"phase": "idle"})),
+            ],
+        );
+        for r in &out[1..] {
+            assert!(tool_error(r).contains("is off"), "{r}");
+        }
+    }
+    fs::write(
+        dir.join("config.yaml"),
+        "mcp:\n  push_kinds: [note, status, link, check]\n",
+    )
+    .unwrap();
+    assert_eq!(tool_names(&dir, &[]).len(), 4, "a kind without allow_push");
+    assert!(!socket.exists(), "a refused push starts no daemon");
+    assert!(!dir.join("state").exists(), "and queues nothing");
+}
+
+#[test]
+fn only_the_allowed_kinds_are_offered() {
+    let dir = scratch("push-some");
+    with_push(&dir, Some("[note, check]"));
+    assert_eq!(
+        tool_names(&dir, &["--no-daemon"]),
+        [
+            "snapshot",
+            "needs_you",
+            "work_item",
+            "context",
+            "attach_check",
+            "note"
+        ]
+    );
+    let (_, out) = session(
+        &dir,
+        &["--no-daemon"],
+        &dir,
+        &[("post_status", json!({"phase": "idle"}))],
+    );
+    assert!(tool_error(&out[1]).contains("post_status is off"));
+}
+
+#[test]
+fn every_allowed_kind_pushes_under_the_label_and_forget_clears_it() {
+    let dir = scratch("push-on");
+    with_push(&dir, Some("[status, link, check, note]"));
+    let socket = dir.join("rt").join("tde").join("tde.sock");
+    let _daemon = Daemon(socket.clone());
+    let o = tde(&dir, &["daemon", "--ensure"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+
+    let (_, out) = session(&dir, &[], &dir, &all_pushes());
+    for r in &out[1..] {
+        assert_eq!(structured(r)["source"], LABEL, "{r}");
+    }
+
+    // Read back through the daemon's `get`: all of it is there, for the pane.
+    let (_, out) = session(&dir, &[], &dir, &[("context", json!({"pane": "tmux:%7"}))]);
+    let ctx = structured(&out[1]);
+    assert_eq!(ctx["agent"]["agent"], "e2e");
+    assert_eq!(ctx["agent"]["phase"], "working");
+    assert_eq!(ctx["links"][0]["url"], "https://example.com/pr/1");
+    assert_eq!(ctx["notes"][0]["text"], "halfway");
+
+    // The source is exactly the label: another name has nothing, the label has the
+    // four records, and once forgotten they are gone.
+    assert_eq!(forget(&socket, "mcp:e2e/tmux:%8"), 0);
+    assert_eq!(forget(&socket, LABEL), 4);
+    let (_, out) = session(&dir, &[], &dir, &[("context", json!({"pane": "tmux:%7"}))]);
+    assert!(
+        tool_error(&out[1]).contains("nothing known about tmux:%7"),
+        "{}",
+        out[1]
+    );
+}
+
+#[test]
+fn a_push_the_daemon_refuses_is_a_tool_error_and_is_not_queued() {
+    let dir = scratch("push-refused");
+    with_push(&dir, Some("[link, note]"));
+    let socket = dir.join("rt").join("tde").join("tde.sock");
+    let _daemon = Daemon(socket.clone());
+    let o = tde(&dir, &["daemon", "--ensure"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let (_, out) = session(
+        &dir,
+        &[],
+        &dir,
+        &[
+            // A link is data: only http and https are taken, never opened or run.
+            (
+                "attach_link",
+                json!({"target": {"type": "pane", "id": "tmux:%7"}, "url": "file:///etc/passwd"}),
+            ),
+            ("note", json!({"text": "x", "source": "ci-watch"})),
+        ],
+    );
+    assert_eq!(out[1]["result"]["isError"], true, "{}", out[1]);
+    assert!(tool_error(&out[2]).contains("unknown argument: source"));
+    assert_eq!(forget(&socket, LABEL), 0);
+}
+
+#[test]
+fn without_a_daemon_a_push_is_queued_for_the_one_that_runs_later() {
+    let dir = scratch("push-queue");
+    with_push(&dir, Some("[note]"));
+    let socket = dir.join("rt").join("tde").join("tde.sock");
+    let (_, out) = session(
+        &dir,
+        &["--no-daemon"],
+        &dir,
+        &[(
+            "note",
+            json!({"text": "later", "target": {"type": "pane", "id": "tmux:%7"}}),
+        )],
+    );
+    assert_eq!(structured(&out[1])["source"], LABEL);
+    assert!(!socket.exists(), "--no-daemon starts no daemon");
+
+    // The daemon takes the queue when it runs, and the note is the label's.
+    let _daemon = Daemon(socket.clone());
+    let o = tde(&dir, &["daemon", "--ensure"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let mut removed = 0;
+    for _ in 0..100 {
+        removed = forget(&socket, LABEL);
+        if removed > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(removed, 1, "the queued note was taken under the label");
 }

@@ -6,11 +6,24 @@ use std::cell::RefCell;
 use serde_json::{Value, json};
 
 use super::*;
+use tde_core::McpPushKind;
+use tde_proto::ipc::{AgentPhase, CheckStatus, Record, Target};
 
 /// Canned answers, and the arguments each read was called with.
 #[derive(Default)]
 struct Canned {
     calls: RefCell<Vec<String>>,
+    pushed: RefCell<Vec<(String, Record)>>,
+}
+
+impl Pushes for Canned {
+    fn push(&self, source: &str, record: Record) -> Result<(), String> {
+        if matches!(&record, Record::Note(n) if n.text == "refuse me") {
+            return Err("the daemon refused it".into());
+        }
+        self.pushed.borrow_mut().push((source.to_owned(), record));
+        Ok(())
+    }
 }
 
 impl Reads for Canned {
@@ -247,9 +260,9 @@ fn unknown_methods_and_tools_are_json_rpc_errors() {
     assert_eq!(
         one(
             &mut s,
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"post_status","arguments":{}}}"#
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"delete_everything","arguments":{}}}"#
         ),
-        json!({"jsonrpc": "2.0", "id": 4, "error": {"code": -32602, "message": "unknown tool: post_status"}})
+        json!({"jsonrpc": "2.0", "id": 4, "error": {"code": -32602, "message": "unknown tool: delete_everything"}})
     );
     // An unknown notification is taken silently.
     assert!(
@@ -440,4 +453,280 @@ fn the_tool_schemas_are_objects_with_their_required_arguments() {
         );
         assert!(t["description"].as_str().is_some_and(|d| !d.is_empty()));
     }
+}
+
+// ── Push tools ─────────────────────────────────────────────────────────────────
+
+const PUSH_TOOLS: [&str; 4] = ["post_status", "attach_link", "attach_check", "note"];
+
+/// A server with the push tools of `kinds` on, in a tmux pane, `INIT`ialized.
+fn pushing(kinds: &[McpPushKind]) -> Server<Canned> {
+    let mut s =
+        Server::new(Canned::default(), "tde", "0.0.1").with_push(kinds, Some("tmux:%3".into()));
+    let _ = one(&mut s, INIT);
+    s
+}
+
+fn listed(s: &mut Server<Canned>) -> Vec<Value> {
+    let r = one(s, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    r["result"]["tools"].as_array().unwrap().clone()
+}
+
+fn names(tools: &[Value]) -> Vec<&str> {
+    tools.iter().map(|t| t["name"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn by_default_no_push_tool_is_listed_and_every_call_is_refused() {
+    let mut s = initialized();
+    assert_eq!(
+        names(&listed(&mut s)),
+        ["snapshot", "needs_you", "work_item", "context"]
+    );
+    for tool in PUSH_TOOLS {
+        let r = call(&mut s, tool, r#"{"text":"hi","phase":"idle"}"#);
+        assert_eq!(r["isError"], true, "{tool}: {r}");
+        assert!(
+            r["content"][0]["text"].as_str().unwrap().contains("is off"),
+            "{r}"
+        );
+    }
+    assert!(s.reads.pushed.borrow().is_empty());
+}
+
+#[test]
+fn allow_push_without_a_kind_lists_and_allows_nothing() {
+    // `with_push` is given what the config allows: nothing.
+    let mut s = pushing(&[]);
+    assert_eq!(names(&listed(&mut s)).len(), 4);
+    let r = call(&mut s, "note", r#"{"text":"hi"}"#);
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(s.reads.pushed.borrow().is_empty());
+}
+
+#[test]
+fn only_the_allowed_kinds_are_listed_and_callable() {
+    let mut s = pushing(&[McpPushKind::Note, McpPushKind::Status]);
+    let tools = listed(&mut s);
+    assert_eq!(
+        names(&tools),
+        [
+            "snapshot",
+            "needs_you",
+            "work_item",
+            "context",
+            "post_status",
+            "note"
+        ]
+    );
+    // The read tools keep their hint; a push tool claims none.
+    for t in &tools {
+        let push = PUSH_TOOLS.contains(&t["name"].as_str().unwrap());
+        assert_eq!(t["annotations"]["readOnlyHint"], !push, "{t}");
+        assert_eq!(t["inputSchema"]["additionalProperties"], false, "{t}");
+    }
+    // Unlisted, but called anyway: refused, nothing pushed.
+    let r = call(
+        &mut s,
+        "attach_link",
+        r#"{"target":{"type":"branch","name":"main"},"url":"https://example.com/"}"#,
+    );
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(
+        r["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("attach_link is off")
+    );
+    assert!(s.reads.pushed.borrow().is_empty());
+    // A name that is no tool at all is still a protocol error.
+    let r = one(
+        &mut s,
+        r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"work_item_push","arguments":{}}}"#,
+    );
+    assert_eq!(r["error"]["code"], INVALID_PARAMS, "{r}");
+}
+
+#[test]
+fn each_allowed_kind_pushes_a_record_under_the_label() {
+    let mut s = pushing(&McpPushKind::ALL);
+    assert_eq!(names(&listed(&mut s)).len(), 8);
+    let label = "mcp:test/tmux:%3";
+    assert_eq!(s.source(), label);
+
+    let r = call(
+        &mut s,
+        "post_status",
+        r#"{"phase":"blocked","message":"may I?","session":"s1"}"#,
+    );
+    assert_eq!(
+        r["structuredContent"],
+        json!({"pushed": "post_status", "source": label})
+    );
+    call(
+        &mut s,
+        "attach_link",
+        r#"{"target":{"type":"ticket","id":"ABC-1"},"url":"https://example.com/x","label":"PR"}"#,
+    );
+    call(
+        &mut s,
+        "attach_check",
+        r#"{"name":"build","state":"failed","branch":"main"}"#,
+    );
+    call(&mut s, "note", r#"{"text":"half done"}"#);
+
+    let pushed = s.reads.pushed.borrow();
+    assert_eq!(pushed.len(), 4);
+    assert!(pushed.iter().all(|(src, _)| src == label));
+    let Record::AgentStatus(a) = &pushed[0].1 else {
+        panic!("{:?}", pushed[0])
+    };
+    assert_eq!(
+        (
+            a.agent.as_str(),
+            a.phase,
+            a.message.as_deref(),
+            a.pane.as_deref(),
+            a.session.as_deref()
+        ),
+        (
+            "test",
+            AgentPhase::Blocked,
+            Some("may I?"),
+            Some("tmux:%3"),
+            Some("s1")
+        )
+    );
+    assert!(a.at > 1_700_000_000);
+    let Record::Link(l) = &pushed[1].1 else {
+        panic!()
+    };
+    assert_eq!(l.target, Target::Ticket { id: "ABC-1".into() });
+    let Record::Check(c) = &pushed[2].1 else {
+        panic!()
+    };
+    assert_eq!((c.name.as_str(), c.state), ("build", CheckStatus::Failed));
+    assert!(c.at > 1_700_000_000);
+    assert_eq!(pushed[3].1.kind(), tde_proto::ipc::PushKind::Note);
+}
+
+#[test]
+fn the_agent_cannot_choose_its_source_or_what_it_is() {
+    let mut s = pushing(&McpPushKind::ALL);
+    for (tool, args) in [
+        ("note", r#"{"text":"x","source":"ci"}"#),
+        ("post_status", r#"{"phase":"idle","agent":"someone-else"}"#),
+        ("post_status", r#"{"phase":"idle","pane":"tmux:%9"}"#),
+        ("attach_check", r#"{"name":"b","state":"passed","at":1}"#),
+    ] {
+        let r = call(&mut s, tool, args);
+        assert_eq!(r["isError"], true, "{tool} {args}: {r}");
+        assert!(
+            r["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("unknown argument")
+        );
+    }
+    assert!(s.reads.pushed.borrow().is_empty());
+}
+
+#[test]
+fn bad_arguments_are_tool_errors_and_push_nothing() {
+    let mut s = pushing(&McpPushKind::ALL);
+    for (tool, args, why) in [
+        ("note", "{}", "missing argument: text"),
+        ("note", r#"{"text":5}"#, "not a note"),
+        (
+            "post_status",
+            r#"{"phase":"stalled"}"#,
+            "not a agent_status",
+        ),
+        (
+            "attach_check",
+            r#"{"name":"b","state":"exploded"}"#,
+            "not a check",
+        ),
+        (
+            "attach_link",
+            r#"{"target":{"type":"galaxy","id":"1"},"url":"https://example.com/"}"#,
+            "not a link",
+        ),
+        (
+            "note",
+            r#"{"text":"x","target":{"type":"galaxy"}}"#,
+            "not a note",
+        ),
+    ] {
+        let r = call(&mut s, tool, args);
+        assert_eq!(r["isError"], true, "{tool} {args}: {r}");
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(why), "{tool} {args}: {text}");
+    }
+    assert!(s.reads.pushed.borrow().is_empty());
+}
+
+#[test]
+fn a_refusal_by_the_daemon_is_shown_to_the_model() {
+    let mut s = pushing(&McpPushKind::ALL);
+    let r = call(&mut s, "note", r#"{"text":"refuse me"}"#);
+    assert_eq!(r["isError"], true, "{r}");
+    assert_eq!(r["content"][0]["text"], "the daemon refused it");
+}
+
+#[test]
+fn the_label_is_a_valid_source_whatever_the_client_calls_itself() {
+    use tde_daemon::validate::check_source;
+    let label = push::source_label;
+    assert_eq!(label(Some("claude"), Some("tmux:%3")), "mcp:claude/tmux:%3");
+    assert_eq!(label(None, None), "mcp:unknown/none");
+    assert_eq!(label(Some(""), Some("")), "mcp:unknown/none");
+    assert_eq!(
+        label(Some("Claude Code"), Some("rex:b 1")),
+        "mcp:Claude_Code/rex:b_1"
+    );
+    assert_eq!(label(Some("é€\n$(x)"), None), "mcp:_____x_/none");
+    // The same inputs, the same label.
+    assert_eq!(label(Some("a"), Some("b")), label(Some("a"), Some("b")));
+    let long = "a".repeat(500);
+    for (agent, pane) in [
+        (Some(long.as_str()), Some("tmux:%3")),
+        (Some(long.as_str()), Some(long.as_str())),
+        (Some("x"), Some(long.as_str())),
+        (Some("\u{1f600}\u{1f600}\u{1f600}"), Some("zellij:12")),
+        (Some("-"), Some("%")),
+    ] {
+        let l = label(agent, pane);
+        assert!(l.len() <= 64, "{l}");
+        check_source(&l).unwrap_or_else(|f| panic!("{l}: {f}"));
+        assert!(l.starts_with("mcp:") && l.contains('/'), "{l}");
+    }
+    // The pane survives a long agent name: it is what tells two agents apart.
+    assert!(label(Some(long.as_str()), Some("tmux:%3")).ends_with("/tmux:%3"));
+    assert_eq!(label(Some(long.as_str()), Some(long.as_str())).len(), 64);
+}
+
+#[test]
+fn the_label_follows_the_client_that_initialized() {
+    let mut s = Server::new(Canned::default(), "tde", "0.0.1").with_push(&McpPushKind::ALL, None);
+    assert_eq!(s.source(), "mcp:unknown/none");
+    let r = one(
+        &mut s,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"My Agent!"}}}"#,
+    );
+    assert_eq!(s.source(), "mcp:My_Agent_/none");
+    assert!(
+        r["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("mcp:My_Agent_/none")
+    );
+    // Without a pane, a status carries none.
+    let _ = one(&mut s, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    call(&mut s, "post_status", r#"{"phase":"done"}"#);
+    let pushed = s.reads.pushed.borrow();
+    let Record::AgentStatus(a) = &pushed[0].1 else {
+        panic!()
+    };
+    assert_eq!((a.agent.as_str(), a.pane.as_deref()), ("My_Agent_", None));
 }

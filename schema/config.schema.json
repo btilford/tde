@@ -922,6 +922,51 @@
         "integer"
       ]
     },
+    "McpConfig": {
+      "additionalProperties": false,
+      "description": "`mcp:` in the config file.",
+      "properties": {
+        "allow_push": {
+          "default": false,
+          "description": "Whether `tde mcp` offers the push tools at all. `false` (the default): it\noffers the read tools only. Even `true` offers nothing until `push_kinds`\nnames a kind.",
+          "type": "boolean"
+        },
+        "push_kinds": {
+          "default": [],
+          "description": "The push tools to offer when `allow_push` is `true`: any of `status`\n(`post_status`), `link` (`attach_link`), `check` (`attach_check`) and `note`\n(`note`). Empty (the default): none.",
+          "items": {
+            "$ref": "#/$defs/McpPushKind"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "McpPushKind": {
+      "description": "A kind of record an MCP client may push, as `mcp.push_kinds` names it.",
+      "oneOf": [
+        {
+          "const": "status",
+          "description": "`post_status`: the agent's own status.",
+          "type": "string"
+        },
+        {
+          "const": "link",
+          "description": "`attach_link`: a link on a ticket, branch or pane.",
+          "type": "string"
+        },
+        {
+          "const": "check",
+          "description": "`attach_check`: a check result.",
+          "type": "string"
+        },
+        {
+          "const": "note",
+          "description": "`note`: a short line.",
+          "type": "string"
+        }
+      ]
+    },
     "Mouse": {
       "description": "`mouse:` in the config file: mouse and touch support, on by default (decision 37).\nThe keyboard always works; this only stops tde capturing the mouse, so the\nterminal keeps plain text selection.",
       "type": "boolean"
@@ -1896,6 +1941,14 @@
         "$ref": "#/$defs/Lens"
       },
       "type": "array"
+    },
+    "mcp": {
+      "$ref": "#/$defs/McpConfig",
+      "default": {
+        "allow_push": false,
+        "push_kinds": []
+      },
+      "description": "`tde mcp`: `mcp.allow_push` and `mcp.push_kinds`, the push tools an agent's MCP\nclient may use. Off by default."
     },
     "mouse": {
       "$ref": "#/$defs/Mouse",

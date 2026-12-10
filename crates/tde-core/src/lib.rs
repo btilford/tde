@@ -38,6 +38,7 @@ pub mod layout;
 pub mod lens;
 pub mod lock;
 pub mod marks;
+pub mod mcp;
 pub mod model;
 pub mod mux;
 pub mod names;
@@ -71,6 +72,7 @@ pub use model::{
 pub use mux::{DefaultMux, MuxKind};
 pub use names::{BranchError, TicketId, TicketIdError, branch_name, sanitize_branch};
 
+pub use mcp::{McpConfig, McpPushKind};
 pub use portal_view::{BookmarksPane, PortalView, ViewLayout, ViewMode, ViewStart};
 pub use preview::{
     Arrangement, KindPreview, Placement, PreviewConfig, PreviewLayout, PreviewPosition, Space,
