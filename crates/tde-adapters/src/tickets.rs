@@ -482,6 +482,12 @@ impl TicketWork {
     /// due, by the sources' `cache_ttl`, as the sidebar does; in the background
     /// unless [`Self::blocking`].
     pub fn cached(&self, id: &TicketId) -> Option<Ticket> {
+        self.cached_at(id).map(|(t, _)| t)
+    }
+
+    /// [`Self::cached`], with when its source last ran: what a pushed ticket of the
+    /// same id is compared with, newest wins. `None` for an entry forced to run again.
+    pub fn cached_at(&self, id: &TicketId) -> Option<(Ticket, Option<Instant>)> {
         self.get(id.clone(), IdOrigin::Argument);
         let st = self.shared.lock();
         let entries: Vec<&Entry> = self
@@ -494,7 +500,7 @@ impl TicketWork {
             .iter()
             .find(|e| e.ticket.is_some() && e.error.is_none())
             .or_else(|| entries.iter().find(|e| e.ticket.is_some()))
-            .and_then(|e| e.ticket.clone())
+            .and_then(|e| e.ticket.clone().map(|t| (t, e.ran)))
     }
 
     fn get(&self, id: TicketId, origin: IdOrigin) -> WorkItem {

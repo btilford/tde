@@ -4,9 +4,9 @@
 ask instead of each reading the event log, the tickets and the multiplexer on its own.
 It is optional: every surface works without it.
 
-Today it answers reads, reads the multiplexers once for every surface, and announces
-changes. Pushes from producers (`tde push`) come later; until then a `push` or `forget`
-request is refused.
+It answers reads, reads the multiplexers once for every surface, takes records that
+producers push (a CI watcher, an issue-sync script: see [Pushing](#pushing)), and
+announces changes.
 
 ## Starting it
 
@@ -57,15 +57,19 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
    Anything else first is refused and the connection closed.
 2. Then `get`:
    - `snapshot`: what `tde snapshot --json` prints.
-   - `needs_you`: the agents waiting on you.
+   - `needs_you`: the agents waiting on you, pushed `agent_status` records that are
+     `blocked` or `error` included.
    - `work_item` with `ticket`: the ticket from the same cache the context sidebar
      uses. A ticket not fetched yet is absent: the daemon starts the fetch in the
      background, so ask again. Sources run only when the cache entry is due, by their
      `cache_ttl`, as in the sidebar. The daemon reads `tickets.sources` when it starts:
-     restart it after changing them.
-   - `context` with `pane` (`tmux:%3`, `rex:<block>`, `zellij:<id>`): the agent in it,
-     or `not_found` when no agent has reported that pane. Anything that is not a pane
-     id is `refused`. The work item, checks, links and notes come with pushes.
+     restart it after changing them. A pushed ticket of the same id merges with the
+     fetched one: whichever is newer is answered.
+   - `context` with `pane` (`tmux:%3`, `rex:<block>`, `zellij:<id>`): the agent in it
+     (a hook's report, or a pushed `agent_status` for that pane, the newer one), and
+     the links and notes pushed for that pane; `not_found` when nothing is known about
+     it. Anything that is not a pane id is `refused`. The work item and checks are not
+     filled in yet: they need the pane's branch.
    - `panes`, optionally with `mux` (`tmux`, `rex`, `zellij`): the session, window
      and pane tree of each multiplexer server, with each pane's process, cwd, title,
      whether it is active, and the agent that reported it (see
@@ -80,9 +84,11 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
    again with `get`. `seq` rises by one per change of a topic, so a gap means a missed
    change. A subscriber more than 64 unread changes behind misses the newer ones and
    sees the gap. The client sends nothing more on a feed: anything it sends closes
-   the connection. Use a second connection for `get`. Two topics are announced:
-   `agents` when the event log changes (checked once a second), and `panes` when a
-   multiplexer read gives a different tree.
+   the connection. Use a second connection for `get`. `agents` is announced when the
+   event log changes (checked once a second), `panes` when a multiplexer read gives a
+   different tree, and `work_items`, `checks` and `agents` when a pushed record of
+   theirs is added, replaced, forgotten or expires (see [Pushing](#pushing)).
+4. `push` and `forget`: see [Pushing](#pushing).
 
 A surface follows this feed itself: see [Surfaces follow the feed](#surfaces-follow-the-feed).
 
@@ -94,6 +100,101 @@ printf '%s\n' \
   '{"v":1,"id":2,"op":"get","what":"needs_you"}' \
   | socat - UNIX-CONNECT:"$XDG_RUNTIME_DIR/tde/tde.sock"
 ```
+
+## Pushing
+
+A producer (a CI watcher, an issue-sync script, any program of yours) pushes records
+into tde instead of tde running it. Any client reads them back from the daemon with
+`get`.
+
+```sh
+echo '{"name":"build","state":"failed","branch":"main","at":1767225600}' \
+  | tde push check --source ci-watch --ttl 1h
+```
+
+`tde push <kind> [--source NAME] [--ttl D] [--no-daemon] < record.json` reads one
+record on stdin, checks it the way the daemon does, and sends it on the socket, starting
+a daemon first if none answers (as `tde daemon --ensure` does). It prints one line
+(`pushed check from ci-watch, for 1h`) and exits 0; a refused record prints the reason
+on stderr and exits 1. `--source` defaults to `tde-push`. On the socket the same push is
+`{"v":1,"id":2,"op":"push","source":"ci-watch","ttl":3600,"kind":"check","data":{...}}`.
+
+| Kind | Record | Announced as | Same record when |
+| ---- | ------ | ------------ | ---------------- |
+| `work_item` | a ticket, in the format a ticket source prints | `work_items` | same id |
+| `check` | `name`, `state` (`pending`, `running`, `passed`, `failed`, `cancelled`), `at`; `branch`, `change`, `url` | `checks` | same name, branch and change |
+| `link` | `target` (a ticket, branch or pane), `url`; `label` | `work_items` | same target and URL |
+| `agent_status` | `agent`, `phase`, `at`; `message`, `session`, `pane`, `cwd` | `agents` | same agent, session and pane |
+| `note` | `text`; `target` | `work_items` | same target |
+
+The schemas are in `schema/ipc/` (`work_item`, `check`, `link`, `agent_status`, `note`).
+
+### Per source
+
+- Records are kept per source. A push replaces the same record of the same source,
+  never another source's: two CI watchers can each report `build` for `main`.
+- `ttl` (seconds on the socket; `30s`, `10m`, `2h` for `tde push`) drops the record
+  when it runs out. Without one it stays until its source forgets it or the daemon
+  stops. Expired records are dropped within a second, and announced.
+- `forget` drops what a source pushed: `{"op":"forget","source":"ci-watch"}`, or only
+  one kind with `"kind":"check"`. The reply says how many records went.
+- Pushed records live in the daemon's memory only: a daemon that stops forgets them.
+  Producers re-push on their next run.
+
+### Limits
+
+| Limit | Value | Past it |
+| ----- | ----- | ------- |
+| Line (one push) | 256 KiB | refused, connection closed |
+| Records per source | 1000 | a new record is refused; replacing one is taken |
+| Sources | 64 | a new source is refused |
+| Pushes and forgets per connection | 50 a second | refused (`slow down`) until the second is over |
+| `ttl` | 7 days | lowered to 7 days |
+| One-line text (note, label, check name, message) | 512 characters | refused |
+| URL | 2048 bytes | refused |
+
+The values are constants in `crates/tde-daemon` (`push.rs`, `session.rs`, `validate.rs`).
+
+### Checks
+
+A record that breaks a rule tde already has is `refused`, never rewritten:
+
+- a ticket id by the ticket id rules, a branch by `git check-ref-format --branch`'s, a
+  pane as `rex:`, `tmux:` or `zellij:<id>`, a `cwd` as an absolute path;
+- a source name: 1 to 64 letters, digits or `._-:/@%`, starting with a letter or digit;
+- an unknown key or value anywhere in the request, as for every request;
+- a URL that is not `http` or `https`, in any kind (a pushed ticket's links too,
+  although a ticket source's may use any scheme).
+
+Text is kept, with terminal control characters (C0, DEL, C1) and bidirectional
+overrides stripped, so nothing pushed can move the cursor, clear the screen or reorder
+a line. A ticket keeps newlines and tabs (its description is markdown); every other
+string becomes one line. Text left empty is refused.
+
+### A pushed value is data, never a command
+
+Nothing pushed is executed, opened, or passed to a shell. A URL is shown, and opened
+only when you press a key for it, and only an `http` or `https` one. Any local process
+of yours can push (the socket is yours alone); each record is labelled with its source,
+so you can see who said it and `forget` it.
+
+### Without a daemon
+
+`tde push --no-daemon` talks to no daemon: it appends the push to
+`events/pushes.ndjson` in the state directory, beside the event log's day files, under a
+lock. The daemon takes that queue when it starts and then once a second, so a queued
+record reaches the surfaces once one runs; its `ttl` counts from when it was queued, so
+one that ran out meanwhile is dropped. The queue holds at most 4 MiB: past that
+`tde push --no-daemon` fails until a daemon takes it.
+
+### Not here yet
+
+- An `ipc.sources` allowlist in the config, to take pushes only from named sources.
+- `tde push` has no `forget`: send `{"op":"forget",...}` on the socket.
+- No surface draws pushed records yet. They are in the daemon's `get` answers
+  (`work_item`, `needs_you`, `context`) for any client, and their changes wake the
+  surfaces that follow the feed; showing them in the nav, sidebar and dashboard is a
+  later story. The pane tree of `get panes` does not carry pushed agents either.
 
 ## The multiplexer cache
 

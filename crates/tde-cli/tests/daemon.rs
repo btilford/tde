@@ -123,6 +123,162 @@ fn ensure_starts_one_daemon_and_reuses_it() {
     );
 }
 
+// ── Pushes: `tde push` and what `get` answers with them ───────────────────────
+
+/// `tde` with `stdin` piped in, on the same scratch environment as [`tde`].
+fn tde_in(dir: &Path, args: &[&str], stdin: &str) -> Output {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let empty = dir.join("empty-path");
+    fs::create_dir_all(&empty).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tde"))
+        .arg("--config")
+        .arg(dir.join("config.yaml"))
+        .args(args)
+        .env("HOME", dir)
+        .env("TDE_STATE_DIR", dir.join("state"))
+        .env("XDG_RUNTIME_DIR", dir.join("rt"))
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("PATH", &empty)
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .env_remove("REX_SESSION")
+        .env_remove("REX_BLOCK")
+        .env_remove("ZELLIJ")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+#[test]
+fn tde_push_starts_a_daemon_and_get_answers_with_what_was_pushed() {
+    let dir = scratch("push");
+    fs::write(dir.join("config.yaml"), "").unwrap();
+    let socket = dir.join("rt").join("tde").join("tde.sock");
+    let _daemon = Daemon(socket.clone());
+
+    let note = r#"{"text":"deploying \u001b[2Jnow","target":{"type":"pane","id":"tmux:%1"}}"#;
+    let o = tde_in(
+        &dir,
+        &["push", "note", "--source", "ci-watch", "--ttl", "10m"],
+        note,
+    );
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert_eq!(text(&o.stdout), "pushed note from ci-watch, for 10m\n");
+    assert!(socket.exists(), "the push started a daemon");
+
+    let ticket = r#"{"id":"ABC-1","title":"From a script"}"#;
+    let o = tde_in(&dir, &["push", "work_item", "--source", "sync"], ticket);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+
+    let mut c = Client::connect(&socket, "test").unwrap();
+    let Reply::Context(ctx) = c
+        .get(Get::Context {
+            pane: "tmux:%1".into(),
+        })
+        .unwrap()
+    else {
+        panic!("not a context")
+    };
+    assert_eq!(ctx.notes.len(), 1);
+    assert_eq!(
+        ctx.notes[0].text, "deploying [2Jnow",
+        "control characters stripped"
+    );
+    let Reply::WorkItem { item: Some(t) } = c
+        .get(Get::WorkItem {
+            ticket: "ABC-1".into(),
+        })
+        .unwrap()
+    else {
+        panic!("no pushed ticket")
+    };
+    assert_eq!(t.title.as_deref(), Some("From a script"));
+
+    // Refused, with the reason and a non-zero exit: nothing is kept.
+    let link = r#"{"target":{"type":"branch","name":"main"},"url":"file:///etc/passwd"}"#;
+    let o = tde_in(&dir, &["push", "link", "--source", "ci-watch"], link);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o.stderr).contains("refused"), "{}", text(&o.stderr));
+    let o = tde_in(&dir, &["push", "note"], r#"{"text":"hi","colour":"red"}"#);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o.stderr).contains("colour"), "{}", text(&o.stderr));
+    let o = tde_in(
+        &dir,
+        &["push", "note", "--source", "bad name"],
+        r#"{"text":"hi"}"#,
+    );
+    assert_eq!(o.status.code(), Some(1));
+}
+
+#[test]
+fn tde_push_no_daemon_queues_in_the_event_log_for_the_next_daemon() {
+    let dir = scratch("pushq");
+    fs::write(dir.join("config.yaml"), "").unwrap();
+    let socket = dir.join("rt").join("tde").join("tde.sock");
+    let _daemon = Daemon(socket.clone());
+
+    let ticket = r#"{"id":"ABC-2","title":"Queued"}"#;
+    let o = tde_in(
+        &dir,
+        &["push", "work_item", "--no-daemon", "--ttl", "1h"],
+        ticket,
+    );
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(text(&o.stdout).starts_with("queued work_item from tde-push"));
+    assert!(!socket.exists(), "--no-daemon starts none");
+    let queue = dir.join("state").join("events").join("pushes.ndjson");
+    assert!(fs::read_to_string(&queue).unwrap().contains("ABC-2"));
+
+    let o = tde(&dir, &["daemon", "--ensure"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let mut c = Client::connect(&socket, "test").unwrap();
+    let Reply::WorkItem { item: Some(t) } = c
+        .get(Get::WorkItem {
+            ticket: "ABC-2".into(),
+        })
+        .unwrap()
+    else {
+        panic!("the queued push was not taken")
+    };
+    assert_eq!(t.title.as_deref(), Some("Queued"));
+    assert_eq!(fs::read_to_string(&queue).unwrap(), "", "taken once");
+
+    // Queued while this daemon runs: taken within a beat of the watcher.
+    let o = tde_in(
+        &dir,
+        &["push", "work_item", "--no-daemon"],
+        r#"{"id":"ABC-3"}"#,
+    );
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let got = c
+            .get(Get::WorkItem {
+                ticket: "ABC-3".into(),
+            })
+            .unwrap();
+        if matches!(got, Reply::WorkItem { item: Some(_) }) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never taken");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 // ── Mux state: one poller per server, shared by every surface ─────────────────
 
 /// Stand-in `tmux`, `rex` and `hostname` on a private PATH. Every `tmux` and `rex`

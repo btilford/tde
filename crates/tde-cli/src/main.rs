@@ -23,6 +23,7 @@ mod new;
 mod panes;
 mod peek;
 mod project;
+mod push;
 mod rex_panes;
 mod setup;
 mod shell;
@@ -108,6 +109,10 @@ enum Command {
     /// everything works without it. `--ensure` starts one in the background unless
     /// one already answers.
     Daemon(daemon::DaemonArgs),
+    /// Push one record (JSON on stdin) to the daemon, which answers `get` with it,
+    /// starting a daemon if none answers. A pushed value is data, never a command:
+    /// it is never executed, opened or passed to a shell.
+    Push(push::PushArgs),
     /// Inspect the config file.
     #[command(subcommand)]
     Config(ConfigCommand),
@@ -574,6 +579,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Keys(ref args) => keys(&config_path()?, args),
         Command::Snapshot(ref args) => snapshot(&config_path()?, args),
         Command::Daemon(ref args) => daemon::run(&config_path()?, args),
+        Command::Push(ref args) => push::run(&config_path()?, args),
         Command::Theme(ref args) => theme(&config_path()?, args),
         Command::Config(ConfigCommand::Schema) => {
             emit(&format!(
