@@ -38,6 +38,18 @@ impl Client {
     /// Refuses a path that is not a socket, or is another user's, and a peer of
     /// another uid.
     pub fn connect(path: &Path, client: &str) -> Result<Self, DaemonError> {
+        Self::connect_within(path, client, REPLY_TIMEOUT)
+    }
+
+    /// [`Client::connect`], waiting at most `timeout` for each reply (`hello`'s
+    /// included) instead of 30 seconds: a surface that has its own way to read
+    /// gives up on a wedged daemon fast. A reply that does not come in time fails
+    /// its request with an I/O error.
+    pub fn connect_within(
+        path: &Path,
+        client: &str,
+        timeout: Duration,
+    ) -> Result<Self, DaemonError> {
         let m = fs::symlink_metadata(path)
             .map_err(DaemonError::io(format!("reading {}", path.display())))?;
         if !m.file_type().is_socket() {
@@ -56,7 +68,7 @@ impl Client {
             });
         }
         stream
-            .set_read_timeout(Some(REPLY_TIMEOUT))
+            .set_read_timeout(Some(timeout))
             .map_err(DaemonError::io("setting a read timeout"))?;
         let writer = stream
             .try_clone()

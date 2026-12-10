@@ -27,6 +27,15 @@ use tde_proto::ipc::{MuxPane, MuxSession, MuxWindow};
 /// fastest any surface re-reads its rows.
 pub(crate) const FALLBACK_EVERY: Duration = Duration::from_secs(1);
 
+/// How often the daemon re-reads a multiplexer server someone asks for.
+pub(crate) const DAEMON_EVERY: Duration = Duration::from_secs(1);
+
+/// The oldest daemon tree a surface takes its focus from, in whole seconds: twice
+/// the daemon's interval, to allow for a read in flight and `at`'s rounding. An
+/// older one is a server the daemon backs off from (slow or failing), and focus
+/// must follow the user's switch at once, so the surface asks the multiplexer.
+const FOCUS_MAX_AGE: i64 = 2 * DAEMON_EVERY.as_secs() as i64;
+
 /// What a surface read of its multiplexer.
 #[derive(Debug)]
 pub(crate) struct Read {
@@ -37,6 +46,9 @@ pub(crate) struct Read {
     /// Set when the daemon answered: the active windows and panes, from which the
     /// current session and focus are known with no read of the multiplexer.
     pub active: Option<Vec<ItemId>>,
+    /// Set when the daemon answered: when it read the tree, seconds since the Unix
+    /// epoch.
+    pub at: Option<i64>,
 }
 
 /// The tree of `kind` for a surface: the daemon's when it serves this surface's
@@ -51,6 +63,7 @@ pub(crate) fn read(kind: MuxKind, env: &Env, reader: &dyn Mux) -> Result<Read, A
         items: tree.items.clone(),
         warnings: shared(&tree),
         active: None,
+        at: None,
     })
 }
 
@@ -61,6 +74,7 @@ pub(crate) fn read_now(reader: &dyn Mux) -> Result<Read, Arc<AdapterError>> {
         items: tree.items,
         warnings: tree.warnings.into_iter().map(Arc::new).collect(),
         active: None,
+        at: None,
     })
 }
 
@@ -76,15 +90,27 @@ pub(crate) fn focused(
     if matches!(kind, MuxKind::Tmux | MuxKind::Rex)
         && let Some(own) = &own
         && let Some(Ok(read)) = from_daemon(kind, env)
-        && let Some(active) = &read.active
-        // A tree with warnings may be the read before a failing one: ask.
-        && read.warnings.is_empty()
-        // Our own pane not in it yet (just opened): ask.
-        && session_of(&read.items, own).is_some()
+        && let Some(focus) = focus_from(&read, own, crate::unix_now())
     {
-        return Ok(focus_in(&read.items, active, own));
+        return Ok(focus);
     }
     ask()
+}
+
+/// The focus a daemon tree gives for `own` at `now`, or `None` when the surface
+/// should ask the multiplexer instead: a tree that is not the daemon's, is older
+/// than [`FOCUS_MAX_AGE`], carries warnings (it may be the read before a failing
+/// one), or does not hold `own` yet (a pane just opened).
+pub(crate) fn focus_from(read: &Read, own: &ItemId, now: i64) -> Option<Option<ItemId>> {
+    let active = read.active.as_ref()?;
+    let at = read.at?;
+    if now.saturating_sub(at) > FOCUS_MAX_AGE
+        || !read.warnings.is_empty()
+        || session_of(&read.items, own).is_none()
+    {
+        return None;
+    }
+    Some(focus_in(&read.items, active, own))
 }
 
 /// The session holding `own` in `items`, and its active window's active pane.
@@ -439,6 +465,7 @@ fn from_daemon(kind: MuxKind, env: &Env) -> Option<Result<Read, Arc<AdapterError
         items,
         warnings,
         active: Some(active),
+        at: Some(reply.at),
     }))
 }
 
@@ -460,6 +487,10 @@ mod daemon {
     /// How long after a failed connect a surface tries the socket again.
     const RETRY: Duration = Duration::from_secs(5);
 
+    /// How long a surface waits for the daemon's answer before reading for itself.
+    /// The connection is held meanwhile, so a wedged daemon must not hold it long.
+    const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+
     struct Link {
         client: Option<Client>,
         tried: Option<Instant>,
@@ -480,7 +511,7 @@ mod daemon {
             }
             link.tried = Some(Instant::now());
             let socket = tde_daemon::default_socket_path(&tde_store::state_dir().ok()?);
-            link.client = Client::connect(&socket, "tde surface").ok();
+            link.client = Client::connect_within(&socket, "tde surface", REPLY_TIMEOUT).ok();
         }
         let client = link.client.as_mut()?;
         match client.get(Get::Panes {
@@ -719,6 +750,51 @@ mod tests {
             session_of(&tree.items, &id("pane:host-a:tmux/%3")),
             Some(id("session:host-a:tmux/notes daily"))
         );
+    }
+
+    #[test]
+    fn focus_comes_from_a_recent_daemon_tree_else_the_mux_is_asked() {
+        let tree = tmux_tree();
+        let daemon = |at: i64| Read {
+            items: tree.items.clone(),
+            warnings: vec![],
+            active: Some(tree.active.clone()),
+            at: Some(at),
+        };
+        let own = id("pane:host-a:tmux/%1");
+        let now = 1_700_000_100;
+        assert_eq!(
+            focus_from(&daemon(now - 1), &own, now),
+            Some(Some(id("pane:host-a:tmux/%2")))
+        );
+        assert_eq!(
+            focus_from(&daemon(now - FOCUS_MAX_AGE), &own, now),
+            Some(Some(id("pane:host-a:tmux/%2")))
+        );
+        // Older: a backed-off server. Ask.
+        assert_eq!(
+            focus_from(&daemon(now - FOCUS_MAX_AGE - 1), &own, now),
+            None
+        );
+        // Warnings: maybe the read before a failure. Ask.
+        let mut warned = daemon(now);
+        warned.warnings.push(Arc::new(AdapterError::Parse {
+            adapter: "tmux".into(),
+            message: "lost server".into(),
+        }));
+        assert_eq!(focus_from(&warned, &own, now), None);
+        // Our pane not in the tree yet. Ask.
+        assert_eq!(
+            focus_from(&daemon(now), &id("pane:host-a:tmux/%9"), now),
+            None
+        );
+        // Not the daemon's tree. Ask.
+        let own_read = Read {
+            active: None,
+            at: None,
+            ..daemon(now)
+        };
+        assert_eq!(focus_from(&own_read, &own, now), None);
     }
 
     #[test]

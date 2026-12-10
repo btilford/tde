@@ -60,7 +60,7 @@ mod unix {
     use std::time::Instant;
 
     use anyhow::{Context, Result};
-    use tde_adapters::mux::poll::{MuxPoller, read_tree};
+    use tde_adapters::mux::poll::{MuxPoller, Tree, read_tree};
     use tde_adapters::mux::{self, Env};
     use tde_adapters::tickets::TicketWork;
     use tde_adapters::{AdapterError, BoundedRunner, LocalHost, SystemRunner};
@@ -83,7 +83,7 @@ mod unix {
 
     /// How often a multiplexer server is read while someone asks for it or follows
     /// `panes`: the time to live of its poller.
-    pub(crate) const PANES_EVERY: Duration = Duration::from_secs(1);
+    pub(crate) const PANES_EVERY: Duration = panes::DAEMON_EVERY;
 
     /// A multiplexer nobody asked about for this long, and nobody follows, is no
     /// longer read.
@@ -250,16 +250,23 @@ mod unix {
     struct Muxes {
         hub: Hub,
         env: Env,
-        host: Option<HostId>,
+        /// Reads one multiplexer's server ([`read_server`]; a stand-in in tests).
+        read: ReadFn,
+        /// Puts the agents in their panes ([`fold_agents`]; none in tests).
+        fold: fn(&mut [MuxSession]),
         watched: [Watched; 3],
     }
+
+    type ReadFn = Box<dyn Fn(MuxKind) -> Result<Tree, AdapterError> + Send + Sync>;
 
     struct Watched {
         kind: MuxKind,
         poller: MuxPoller,
         /// When a surface last asked for it; `None` while none has.
         asked: Mutex<Option<Instant>>,
-        /// What the last read gave, as the wire sends it.
+        /// What the last read gave, as the wire sends it. Held across a read and
+        /// the storing of its view ([`Muxes::refresh`]), so no caller sees a read
+        /// done whose view is not stored yet.
         view: Mutex<View>,
     }
 
@@ -275,6 +282,16 @@ mod unix {
 
     impl Muxes {
         fn new(hub: Hub) -> Self {
+            let env = Env::from_process();
+            let host = LocalHost::new(SystemRunner, Profile::Personal)
+                .host_id()
+                .ok();
+            let read_env = env.clone();
+            let read = Box::new(move |kind| read_server(kind, host.as_ref(), &read_env));
+            Self::with(hub, env, read, fold_agents)
+        }
+
+        fn with(hub: Hub, env: Env, read: ReadFn, fold: fn(&mut [MuxSession])) -> Self {
             let watched = [MuxKind::Rex, MuxKind::Tmux, MuxKind::Zellij].map(|kind| Watched {
                 kind,
                 poller: MuxPoller::new(PANES_EVERY),
@@ -283,10 +300,9 @@ mod unix {
             });
             Self {
                 hub,
-                env: Env::from_process(),
-                host: LocalHost::new(SystemRunner, Profile::Personal)
-                    .host_id()
-                    .ok(),
+                env,
+                read,
+                fold,
                 watched,
             }
         }
@@ -316,7 +332,10 @@ mod unix {
         /// Read `w` if its last read is due, keep what it gave, and announce `panes`
         /// if that differs from before.
         fn refresh(&self, w: &Watched) {
-            let polled = w.poller.get(|| self.read(w.kind));
+            // Taken before the read and held until its view is stored: a caller that
+            // finds the read done (the poller fresh) then waits here for its view.
+            let mut last = lock(&w.view);
+            let polled = w.poller.get(|| (self.read)(w.kind));
             if !polled.fresh {
                 return;
             }
@@ -335,15 +354,14 @@ mod unix {
                 .map(|e| format!("{}: {e}", w.kind));
             match &polled.answer {
                 Ok(_) if partial.is_some() => {
-                    let last = lock(&w.view).clone();
-                    view.sessions = last.sessions;
+                    view.sessions = last.sessions.clone();
                     view.at = last.at;
                     view.error = partial;
                 }
                 Ok(tree) => {
                     let server = panes::server_of(w.kind, &self.env);
                     view.sessions = panes::to_wire(w.kind, server.as_deref(), tree);
-                    fold_agents(&mut view.sessions);
+                    (self.fold)(&mut view.sessions);
                     view.warnings = tree
                         .warnings
                         .iter()
@@ -354,33 +372,18 @@ mod unix {
                 Err(e) if panes::missing(e) => {}
                 Err(e) => {
                     // The read before stands, and says when it was read.
-                    let last = lock(&w.view).clone();
-                    view.sessions = last.sessions;
+                    view.sessions = last.sessions.clone();
                     view.at = last.at;
                     view.error = Some(format!("{}: {e}", w.kind));
                 }
             }
-            let changed = {
-                let mut last = lock(&w.view);
-                let changed = (&last.sessions, &last.warnings, &last.error)
-                    != (&view.sessions, &view.warnings, &view.error);
-                *last = view;
-                changed
-            };
+            let changed = (&last.sessions, &last.warnings, &last.error)
+                != (&view.sessions, &view.warnings, &view.error);
+            *last = view;
+            drop(last);
             if changed {
                 self.hub.notify(Topic::Panes);
             }
-        }
-
-        /// One read of `kind`'s server, within [`PANES_BUDGET`].
-        fn read(&self, kind: MuxKind) -> Result<tde_adapters::mux::poll::Tree, AdapterError> {
-            let host = self.host.clone().ok_or_else(|| AdapterError::Parse {
-                adapter: "host".to_owned(),
-                message: "this machine's host name could not be read".to_owned(),
-            })?;
-            let runner = BoundedRunner::within(PANES_BUDGET);
-            let m = mux::local(kind, runner, host, Profile::Personal, self.env.clone());
-            read_tree(m.as_ref(), true)
         }
 
         /// What `kind` holds now for a surface: read first if the watcher has not
@@ -419,6 +422,17 @@ mod unix {
             }
             Ok(reply)
         }
+    }
+
+    /// One read of `kind`'s server as `host`, within [`PANES_BUDGET`].
+    fn read_server(kind: MuxKind, host: Option<&HostId>, env: &Env) -> Result<Tree, AdapterError> {
+        let host = host.cloned().ok_or_else(|| AdapterError::Parse {
+            adapter: "host".to_owned(),
+            message: "this machine's host name could not be read".to_owned(),
+        })?;
+        let runner = BoundedRunner::within(PANES_BUDGET);
+        let m = mux::local(kind, runner, host, Profile::Personal, env.clone());
+        read_tree(m.as_ref(), true)
     }
 
     fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -657,6 +671,45 @@ mod unix {
             };
             assert_eq!(every_pane_id(&p), ["tmux:%3", "zellij:2"]);
             assert!(every_pane_id(&Panes::default()).is_empty());
+        }
+
+        /// Callers arriving while a read runs wait for it and get its view, never
+        /// the empty one from before it was stored.
+        #[test]
+        fn every_caller_sees_the_read_it_waited_for() {
+            use tde_core::{Detail, EntityKind, Item, ItemId};
+            let read: ReadFn = Box::new(|_| {
+                std::thread::sleep(Duration::from_millis(100));
+                let host = HostId::new("host-a");
+                let session = Item::new(
+                    ItemId::on_host(EntityKind::Session, &host, "tmux/api"),
+                    "api",
+                    host.clone(),
+                    Profile::Personal,
+                    Detail::Session {
+                        mux: "tmux".into(),
+                        attached: false,
+                        key: Some("$1".into()),
+                        server_started: None,
+                    },
+                );
+                Ok(Tree {
+                    items: vec![session],
+                    ..Tree::default()
+                })
+            });
+            // A slow fold widens the gap between the read and its view being stored.
+            let fold = |_: &mut [MuxSession]| std::thread::sleep(Duration::from_millis(100));
+            let muxes = Muxes::with(Hub::new(), Env::default(), read, fold);
+            std::thread::scope(|s| {
+                for _ in 0..16 {
+                    s.spawn(|| {
+                        let v = muxes.view(MuxKind::Tmux);
+                        assert_eq!(v.sessions.len(), 1, "{v:?}");
+                        assert!(v.at > 0, "{v:?}");
+                    });
+                }
+            });
         }
 
         #[test]

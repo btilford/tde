@@ -20,9 +20,13 @@
 //!   running waits for it and takes its answer.
 //! - **Time to live.** An answer stands for the poller's interval; a failed one too,
 //!   so a server that is down is not asked again by every caller.
-//! - **Back-off.** A read slower than [`SLOW`], or failed, doubles the time to live,
-//!   up to [`MAX_BACKOFF`] times. A good, quick read resets it: the poller recovers
-//!   on its own.
+//! - **Back-off.** A failed read doubles the time to live, up to [`MAX_BACKOFF`]
+//!   times; a slow one (over [`SLOW`]) up to [`SLOW_BACKOFF`] times, since its answer
+//!   is good and a surface following focus should not wait long for the next. A
+//!   good, quick read resets it: the poller recovers on its own.
+//! - **No invalidation.** A surface's own write (a switch, a new session) shows at
+//!   the next read, within the time to live. A command that acts on what it reads
+//!   at once reads the multiplexer directly instead.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -37,6 +41,9 @@ pub const SLOW: Duration = Duration::from_millis(500);
 
 /// The most the back-off multiplies the interval by.
 pub const MAX_BACKOFF: u32 = 16;
+
+/// The most a slow but good read multiplies the interval by.
+pub const SLOW_BACKOFF: u32 = 4;
 
 /// One read of a multiplexer server.
 #[derive(Debug, Default)]
@@ -132,8 +139,10 @@ impl MuxPoller {
         let started = Instant::now();
         let answer = read().map(Arc::new).map_err(Arc::new);
         let took = started.elapsed();
-        state.backoff = if answer.is_err() || took > SLOW {
+        state.backoff = if answer.is_err() {
             state.backoff.saturating_mul(2).min(MAX_BACKOFF)
+        } else if took > SLOW {
+            state.backoff.saturating_mul(2).min(SLOW_BACKOFF)
         } else {
             1
         };
@@ -158,12 +167,6 @@ impl MuxPoller {
     /// How long ago the last read finished; `None` before the first.
     pub fn age(&self) -> Option<Duration> {
         self.lock().last.as_ref().map(|p| p.done.elapsed())
-    }
-
-    /// The server changed (a surface switched, opened or closed something): the next
-    /// [`MuxPoller::get`] reads.
-    pub fn changed(&self) {
-        self.lock().last = None;
     }
 
     /// The back-off now: the time to live is the interval times this.
@@ -205,8 +208,19 @@ mod tests {
             assert!(!poller.get(read).fresh);
         }
         assert_eq!(reads.load(Ordering::SeqCst), 1);
-        poller.changed();
-        assert!(poller.get(read).fresh, "a change is read at once");
+    }
+
+    #[test]
+    fn an_expired_answer_is_read_again() {
+        let poller = MuxPoller::new(Duration::from_millis(20));
+        let reads = AtomicUsize::new(0);
+        let read = || {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Ok(Tree::default())
+        };
+        poller.get(read);
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(poller.get(read).fresh);
         assert_eq!(reads.load(Ordering::SeqCst), 2);
     }
 
@@ -261,12 +275,22 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_read_backs_off() {
+    fn a_slow_read_backs_off_at_most_four_times() {
         let poller = MuxPoller::new(Duration::ZERO);
-        poller.get(|| {
+        let slow = || {
             std::thread::sleep(SLOW + Duration::from_millis(20));
             Ok(Tree::default())
-        });
-        assert_eq!(poller.backoff(), 2);
+        };
+        for want in [2, 4, 4] {
+            poller.get(slow);
+            assert_eq!(poller.backoff(), want);
+        }
+        // After failures, a slow but good read comes back down to the slow cap.
+        for _ in 0..4 {
+            poller.get(|| Err(failed()));
+        }
+        assert_eq!(poller.backoff(), MAX_BACKOFF);
+        poller.get(slow);
+        assert_eq!(poller.backoff(), SLOW_BACKOFF);
     }
 }
