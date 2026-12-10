@@ -23,6 +23,11 @@ use crate::validate::{Checked, check_push, check_source};
 /// Replacing a record it holds is always taken.
 pub const MAX_RECORDS_PER_SOURCE: usize = 1000;
 
+/// The most bytes of records one source holds, as JSON: 4 MiB. With
+/// [`MAX_SOURCES`], the most the daemon keeps is 256 MiB at worst, and one producer
+/// cannot take it all. A push that would take a source past it is refused.
+pub const MAX_BYTES_PER_SOURCE: usize = 4 << 20;
+
 /// The most sources the daemon holds records for; a new source past it is refused.
 pub const MAX_SOURCES: usize = 64;
 
@@ -76,6 +81,8 @@ impl Key {
 #[derive(Debug, Clone)]
 struct Entry {
     record: Record,
+    /// Its size as JSON, counted against [`MAX_BYTES_PER_SOURCE`].
+    bytes: usize,
     at: Instant,
     expires: Option<Instant>,
 }
@@ -128,6 +135,7 @@ impl Pushes {
             return Ok(0);
         }
         let at = now.checked_sub(age).unwrap_or(now);
+        let bytes = serde_json::to_vec(&record).map_or(usize::MAX, |v| v.len());
         let expires = ttl.map(|t| now + (t - age));
         let kind = record.kind();
         {
@@ -152,10 +160,26 @@ impl Pushes {
                     ),
                 ));
             }
+            let held: usize = records
+                .iter()
+                .filter(|(k, _)| **k != key)
+                .map(|(_, e)| e.bytes)
+                .sum();
+            if held.saturating_add(bytes) > MAX_BYTES_PER_SOURCE {
+                return Err(Failure::new(
+                    ErrorCode::Refused,
+                    format!(
+                        "source {source} would hold {} bytes of records, the limit is \
+                         {MAX_BYTES_PER_SOURCE}: forget some or push smaller records",
+                        held.saturating_add(bytes)
+                    ),
+                ));
+            }
             records.insert(
                 key,
                 Entry {
                     record,
+                    bytes,
                     at,
                     expires,
                 },
@@ -366,6 +390,40 @@ mod tests {
             .expect("ok");
         p.push("other", None, check("c0", CheckStatus::Failed))
             .expect("ok");
+    }
+
+    #[test]
+    fn a_source_holds_at_most_its_byte_budget() {
+        let small = |n: usize| {
+            Record::Note(NoteRecord {
+                text: "x".into(),
+                target: Some(Target::Ticket {
+                    id: format!("BIG-{n}"),
+                }),
+            })
+        };
+        // A ticket of about 200 KiB: just under the line limit.
+        let ticket = |n: usize| {
+            let t: tde_core::ticket::Ticket = serde_json::from_value(serde_json::json!({
+                "id": format!("BIG-{n}"),
+                "description": "x".repeat(200 << 10),
+            }))
+            .expect("ticket");
+            Record::WorkItem(Box::new(t))
+        };
+        let p = Pushes::new(Hub::new());
+        let fits = MAX_BYTES_PER_SOURCE / (200 << 10);
+        for n in 0..fits {
+            p.push("sync", None, ticket(n)).expect("under the budget");
+        }
+        let f = p.push("sync", None, ticket(fits)).expect_err("over");
+        assert_eq!(f.code, ErrorCode::Refused);
+        assert!(f.message.contains("bytes of records"), "{}", f.message);
+        // Replacing a record counts its new size, not both.
+        p.push("sync", None, ticket(0)).expect("a replacement fits");
+        p.push("sync", None, small(0)).expect("a small record fits");
+        p.push("other", None, ticket(0))
+            .expect("another source has its own");
     }
 
     #[test]

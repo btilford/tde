@@ -49,7 +49,9 @@ pub use follow::{Event, Retry, follow};
 #[cfg(unix)]
 pub use hub::Hub;
 #[cfg(unix)]
-pub use push::{EXPIRE_EVERY, MAX_RECORDS_PER_SOURCE, MAX_SOURCES, Pushed, Pushes, topic};
+pub use push::{
+    EXPIRE_EVERY, MAX_BYTES_PER_SOURCE, MAX_RECORDS_PER_SOURCE, MAX_SOURCES, Pushed, Pushes, topic,
+};
 #[cfg(unix)]
 pub use server::{MAX_CONNECTIONS, Provider, Server};
 

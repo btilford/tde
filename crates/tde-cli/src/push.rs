@@ -121,7 +121,7 @@ pub fn run(config_path: &std::path::Path, args: &PushArgs) -> Result<ExitCode> {
         let log = EventLog::new(&tde_store::state_dir()?);
         log.queue_push(&queued(crate::unix_now(), &Request::new(1, op))?)?;
         crate::emit(&format!(
-            "queued {what}{until} in the event log; a daemon takes it when it starts\n"
+            "queued {what}{until} in the event log (applied when the daemon reads it)\n"
         ))?;
         return Ok(ExitCode::SUCCESS);
     }

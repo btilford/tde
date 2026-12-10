@@ -17,7 +17,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use tde_core::names::{TicketId, branch_name};
-use tde_core::ticket::Ticket;
+use tde_core::ticket::{FieldType, FieldValue, Ticket};
 use tde_proto::ipc::{
     AgentStatusRecord, CheckRecord, ErrorCode, Failure, LinkRecord, NoteRecord, Record, Target,
 };
@@ -89,21 +89,39 @@ pub fn check_source(source: &str) -> Result<(), Failure> {
 /// tde knows and an id with no control characters.
 pub fn is_pane_id(pane: &str) -> bool {
     pane.split_once(':').is_some_and(|(mux, id)| {
-        matches!(mux, "rex" | "tmux" | "zellij")
-            && !id.is_empty()
-            && !id.chars().any(char::is_control)
+        matches!(mux, "rex" | "tmux" | "zellij") && !id.is_empty() && !id.chars().any(is_unsafe)
     })
 }
 
-/// `s` without terminal control characters (C0, DEL, C1) and bidirectional
-/// embeddings, overrides and isolates (U+202A to U+202E, U+2066 to U+2069). With
-/// `lines`, newlines and tabs stay.
+/// A character no pushed name or URL may hold, and that is stripped from text: a
+/// control character (C0, DEL, C1), or an invisible one that reorders or breaks a
+/// line (see [`is_invisible`]).
+pub fn is_unsafe(c: char) -> bool {
+    c.is_control() || is_invisible(c)
+}
+
+/// The bidirectional embeddings, overrides and isolates (U+202A to U+202E, U+2066
+/// to U+2069), the directional marks (U+200E, U+200F, U+061C), and the line and
+/// paragraph separators (U+2028, U+2029): format characters a terminal does not
+/// show, which can reorder what it does or break a line.
+pub const fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{061c}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
+}
+
+/// `s` without the characters of [`is_unsafe`]. With `lines`, newlines and tabs
+/// stay.
 pub fn strip(s: &str, lines: bool) -> String {
     s.chars()
-        .filter(|&c| {
-            let control = c.is_control() && !(lines && matches!(c, '\n' | '\t'));
-            !control && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
+        .filter(|&c| !is_unsafe(c) || (lines && matches!(c, '\n' | '\t')))
         .collect()
 }
 
@@ -146,15 +164,22 @@ pub fn check_url(url: &str) -> Result<(), Failure> {
             url.len()
         )));
     }
-    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if url.chars().any(|c| is_unsafe(c) || c.is_whitespace()) {
         return Err(refused(format!(
-            "url {url:?} has a space or control character"
+            "url {url:?} has a space, control or invisible formatting character"
         )));
     }
     Ok(())
 }
 
 fn branch(name: &str) -> Result<(), Failure> {
+    // `branch_name` refuses controls and whitespace; the invisible format
+    // characters are refused here too.
+    if name.chars().any(is_invisible) {
+        return Err(refused(format!(
+            "branch name {name:?} has an invisible formatting character"
+        )));
+    }
     branch_name(name)
         .map(drop)
         .map_err(|e| refused(e.to_string()))
@@ -185,9 +210,22 @@ fn target(t: &Target) -> Result<(), Failure> {
     }
 }
 
-/// A ticket: its id and URLs are already checked by its type; its text is
-/// stripped, keeping newlines, and the result checked again by the type.
+/// A ticket: its id is checked by its type, and its URLs (links and `url` fields)
+/// as every pushed URL is, before anything is stripped; its text is stripped,
+/// keeping newlines, and the result checked again by the type.
 fn ticket(t: Ticket) -> Result<Ticket, Failure> {
+    // Stricter than a ticket source, whose URLs may use any scheme: a pushed
+    // ticket's are http(s) only, like every other pushed URL.
+    for l in &t.links {
+        check_url(l.url.as_str())?;
+    }
+    for f in t.fields.iter().filter(|f| f.kind == FieldType::Url) {
+        match &f.value {
+            FieldValue::Text(u) => check_url(u)?,
+            FieldValue::List(us) => us.iter().try_for_each(|u| check_url(u))?,
+            FieldValue::Int(_) => {}
+        }
+    }
     fn walk(v: &mut serde_json::Value) {
         match v {
             serde_json::Value::String(s) => *s = strip(s, true),
@@ -200,11 +238,6 @@ fn ticket(t: Ticket) -> Result<Ticket, Failure> {
     walk(&mut v);
     let stripped: Ticket = serde_json::from_value(v)
         .map_err(|e| refused(format!("not a valid ticket once stripped: {e}")))?;
-    // Stricter than a ticket source, whose links may use any scheme: a pushed
-    // ticket's links are http(s) only, like every other pushed URL.
-    for l in &stripped.links {
-        check_url(l.url.as_str())?;
-    }
     Ok(stripped)
 }
 
@@ -236,10 +269,11 @@ fn agent(a: AgentStatusRecord) -> Result<AgentStatusRecord, Failure> {
         pane(p)?;
     }
     if let Some(cwd) = &a.cwd
-        && (!Path::new(cwd).is_absolute() || cwd.chars().any(char::is_control))
+        && (!Path::new(cwd).is_absolute() || cwd.chars().any(is_unsafe))
     {
         return Err(refused(format!(
-            "cwd {cwd:?} is not an absolute path without control characters"
+            "cwd {cwd:?} is not an absolute path without control or invisible \
+             formatting characters"
         )));
     }
     Ok(AgentStatusRecord {
@@ -424,6 +458,103 @@ mod tests {
         };
         assert_eq!(t.title.as_deref(), Some("fix [31mit"));
         assert_eq!(t.description.as_deref(), Some("line one\nline\ttwo]8;;x"));
+    }
+
+    /// Every invisible format character, escaped: none is let into a name or a URL.
+    const INVISIBLE: [char; 13] = [
+        '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}',
+        '\u{2068}', '\u{2069}', '\u{200e}', '\u{200f}', '\u{061c}', '\u{2028}',
+    ];
+
+    #[test]
+    fn invisible_formatting_is_refused_in_names_and_urls() {
+        for c in INVISIBLE.into_iter().chain(['\u{2029}']) {
+            let url = format!("https://example.com/{c}fdp.exe");
+            let link = Record::Link(LinkRecord {
+                target: Target::Branch {
+                    name: "main".into(),
+                },
+                url,
+                label: None,
+            });
+            refused_by(check_push("s", None, link));
+            refused_by(check_push(
+                "s",
+                None,
+                note_on(Target::Pane {
+                    id: format!("tmux:%3{c}"),
+                }),
+            ));
+            refused_by(check_push(
+                "s",
+                None,
+                note_on(Target::Branch {
+                    name: format!("feature/{c}x"),
+                }),
+            ));
+            let cwd = AgentStatusRecord {
+                agent: "claude".into(),
+                phase: AgentPhase::Working,
+                message: None,
+                session: None,
+                pane: None,
+                cwd: Some(format!("/path/to/{c}project")),
+                at: 1,
+            };
+            refused_by(check_push("s", None, Record::AgentStatus(cwd)));
+            assert!(!is_pane_id(&format!("rex:{c}1")));
+        }
+    }
+
+    #[test]
+    fn invisible_formatting_is_stripped_from_text() {
+        for c in INVISIBLE.into_iter().chain(['\u{2029}']) {
+            let n = Record::Note(NoteRecord {
+                text: format!("ab{c}cd"),
+                target: None,
+            });
+            let got = check_push("s", None, n).expect("taken");
+            assert_eq!(
+                got.record,
+                Record::Note(NoteRecord {
+                    text: "abcd".into(),
+                    target: None
+                }),
+                "{c:?}"
+            );
+            assert_eq!(strip(&format!("a\n{c}b"), true), "a\nb");
+        }
+    }
+
+    #[test]
+    fn a_tickets_url_fields_are_http_only() {
+        let with_field = |url: &str| -> Ticket {
+            serde_json::from_value(serde_json::json!({
+                "id": "ABC-1",
+                "fields": [{"name": "doc", "type": "url", "position": 1, "label": "Doc", "value": url}],
+            }))
+            .expect("ticket")
+        };
+        for bad in ["javascript:alert(1)", "https://example.com/\u{202e}x"] {
+            let m = refused_by(check_push(
+                "s",
+                None,
+                Record::WorkItem(Box::new(with_field(bad))),
+            ));
+            assert!(m.contains("url"), "{m}");
+        }
+        check_push(
+            "s",
+            None,
+            Record::WorkItem(Box::new(with_field("https://example.com/doc"))),
+        )
+        .expect("an https field is taken");
+        let link: Ticket = serde_json::from_value(serde_json::json!({
+            "id": "ABC-1",
+            "links": [{"url": "obsidian://open?vault=x"}],
+        }))
+        .expect("ticket");
+        refused_by(check_push("s", None, Record::WorkItem(Box::new(link))));
     }
 
     #[test]

@@ -147,6 +147,7 @@ The schemas are in `schema/ipc/` (`work_item`, `check`, `link`, `agent_status`, 
 | ----- | ----- | ------- |
 | Line (one push) | 256 KiB | refused, connection closed |
 | Records per source | 1000 | a new record is refused; replacing one is taken |
+| Bytes of records per source, as JSON | 4 MiB | refused; a replacement counts its new size only |
 | Sources | 64 | a new source is refused |
 | Pushes and forgets per connection | 50 a second | refused (`slow down`) until the second is over |
 | `ttl` | 7 days | lowered to 7 days |
@@ -163,11 +164,15 @@ A record that breaks a rule tde already has is `refused`, never rewritten:
   pane as `rex:`, `tmux:` or `zellij:<id>`, a `cwd` as an absolute path;
 - a source name: 1 to 64 letters, digits or `._-:/@%`, starting with a letter or digit;
 - an unknown key or value anywhere in the request, as for every request;
-- a URL that is not `http` or `https`, in any kind (a pushed ticket's links too,
-  although a ticket source's may use any scheme).
+- a URL that is not `http` or `https`, in any kind (a pushed ticket's links and `url`
+  fields too, although a ticket source's may use any scheme);
+- a control character, or an invisible formatting character (the bidirectional
+  embeddings, overrides and isolates U+202A to U+202E and U+2066 to U+2069, the marks
+  U+200E, U+200F and U+061C, the separators U+2028 and U+2029), in any of the names
+  above or in a URL.
 
-Text is kept, with terminal control characters (C0, DEL, C1) and bidirectional
-overrides stripped, so nothing pushed can move the cursor, clear the screen or reorder
+Text is kept, with terminal control characters (C0, DEL, C1) and those invisible
+formatting characters stripped, so nothing pushed can move the cursor, clear the screen or reorder
 a line. A ticket keeps newlines and tabs (its description is markdown); every other
 string becomes one line. Text left empty is refused.
 
@@ -180,10 +185,12 @@ so you can see who said it and `forget` it.
 
 ### Without a daemon
 
-`tde push --no-daemon` talks to no daemon: it appends the push to
+`tde push --no-daemon` talks to no daemon and checks the record only on its side: it
+prints `queued ... (applied when the daemon reads it)`, and appends the push to
 `events/pushes.ndjson` in the state directory, beside the event log's day files, under a
-lock. The daemon takes that queue when it starts and then once a second, so a queued
-record reaches the surfaces once one runs; its `ttl` counts from when it was queued, so
+lock. The daemon takes that queue when it starts and then once a second, checks each
+record again (a refusal goes to its log, `daemon.log` for a daemon `--ensure` started),
+and a queued record reaches the surfaces once one runs; its `ttl` counts from when it was queued, so
 one that ran out meanwhile is dropped. The queue holds at most 4 MiB: past that
 `tde push --no-daemon` fails until a daemon takes it.
 
