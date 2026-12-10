@@ -83,8 +83,8 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
    `{"type":"changed","changed":"agents","seq":N}` lines. A line has no payload: read
    again with `get`. `seq` rises by one per change of a topic, so a gap means a missed
    change. A subscriber more than 64 unread changes behind is not closed: the
-   newer changes are dropped, and it sees the gap in `seq` and re-reads. The client sends nothing more on a feed: anything it sends closes
-   the connection. Use a second connection for `get`. `agents` is announced when the
+   newer changes are dropped, and it sees the gap in `seq` and re-reads. The client sends nothing more on a feed:
+   anything it sends closes the connection. Use a second connection for `get`. `agents` is announced when the
    event log changes (checked once a second), `panes` when a multiplexer read gives a
    different tree, and `work_items`, `checks` and `agents` when a pushed record of
    theirs is added, replaced, forgotten or expires (see [Pushing](#pushing)).
@@ -148,7 +148,7 @@ The schemas are in `schema/ipc/` (`work_item`, `check`, `link`, `agent_status`, 
 | Line (one push) | 256 KiB | refused, connection closed |
 | Records per source | 1000 | a new record is refused; replacing one is taken |
 | Bytes of records per source, as JSON | 4 MiB | refused; a replacement counts its new size only |
-| Sources | 64 | a new source takes the place of the source idle longest (the one whose newest record was pushed longest ago); its records go, announced like a forget. A source with a recent push is kept, so a producer that goes quiet without `forget` or a ttl cannot lock others out |
+| Sources | 64 | a new source takes the place of the source idle longest (the one whose newest record was pushed longest ago); its records go, announced like a forget. This keeps ttl-less sources from locking others out, but does not protect any source: a producer that pushes under 64 new source names evicts every source in turn. Only your own user can push, so that is a buggy producer, not an attacker |
 | Pushes and forgets per connection | 50 a second | refused (`slow down`) until the second is over |
 | `ttl` | 7 days | lowered to 7 days |
 | One-line text (note, label, check name, message) | 512 characters | refused |

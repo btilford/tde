@@ -595,7 +595,7 @@ mod unix {
                     let t = crate::nav::timeouts(&config);
                     let now = crate::unix_now();
                     let statuses = crate::nav::statuses().map_err(internal)?;
-                    let agents = needs_you_agents(&statuses, self.pushed_agents(now), now, t);
+                    let agents = needs_you_agents(&statuses, self.pushed_agents(), now, t);
                     Ok(Reply::NeedsYou { agents })
                 }
                 Get::WorkItem { ticket } => {
@@ -635,7 +635,7 @@ mod unix {
                         .filter(|s| every_pane_id(&s.pane).iter().any(|p| p == pane))
                         .max_by_key(|s| s.last)
                         .map(record);
-                    let pushed = clamp_pushed(self.pushes.live(), crate::unix_now());
+                    let pushed = self.pushes.live();
                     let ctx = pane_context(pane, hooked, &pushed).ok_or_else(|| {
                         Failure::new(ErrorCode::NotFound, format!("nothing known about {pane}"))
                     })?;
@@ -662,10 +662,11 @@ mod unix {
             Config::load_from(&self.config_path).map_err(internal)
         }
 
-        /// The pushed agent statuses, the newest per agent, session and pane, with a
-        /// time later than `now` taken as `now`.
-        fn pushed_agents(&self, now: i64) -> Vec<AgentStatusRecord> {
-            clamp_pushed(self.pushes.live(), now)
+        /// The pushed agent statuses, the newest per agent, session and pane. A time
+        /// later than now was taken as now when it was pushed.
+        fn pushed_agents(&self) -> Vec<AgentStatusRecord> {
+            self.pushes
+                .live()
                 .into_iter()
                 .filter_map(|p| match p.record {
                     Record::AgentStatus(a) => Some(a),
@@ -673,18 +674,6 @@ mod unix {
                 })
                 .collect()
         }
-    }
-
-    /// `pushed` with every agent status's `at` no later than `now`: a producer's
-    /// clock is its own, and a time in the future would win over every real report
-    /// of the same pane for as long as it lasts.
-    fn clamp_pushed(mut pushed: Vec<Pushed>, now: i64) -> Vec<Pushed> {
-        for p in &mut pushed {
-            if let Record::AgentStatus(a) = &mut p.record {
-                a.at = a.at.min(now);
-            }
-        }
-        pushed
     }
 
     /// Whether the agent a hook reported (`s`) is the one `a` was pushed for: the
@@ -1217,34 +1206,47 @@ mod unix {
             assert_eq!(got.len(), 2);
         }
 
+        /// A push dated far ahead is stored as now, so a hook's report made after
+        /// the push wins, however much later it is read.
         #[test]
-        fn a_pushed_time_in_the_future_is_taken_as_now() {
-            let now = 1_700_000_000;
-            let at = Instant::now();
-            let pushed = |a| Pushed {
-                source: "ci".into(),
-                record: Record::AgentStatus(a),
-                at,
-            };
-            let early = pushed(pushed_agent(now - 5, AgentPhase::Working));
-            let future = pushed(pushed_agent(now + 86_400, AgentPhase::Blocked));
-            let got = clamp_pushed(vec![early, future], now);
-            let ats: Vec<i64> = got
-                .iter()
-                .filter_map(|p| match &p.record {
-                    Record::AgentStatus(a) => Some(a.at),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(ats, [now - 5, now]);
-            // A hook's report after the clamped time still wins the pane.
+        fn a_pushed_time_in_the_future_never_outranks_a_later_hook_report() {
+            let now = crate::unix_now();
+            let pushes = Pushes::new(Hub::new());
+            let far = pushed_agent(now + 86_400, AgentPhase::Working);
+            pushes
+                .push("ci", None, Record::AgentStatus(far))
+                .expect("push");
+            let live = pushes.live();
+            let kept = live.iter().find_map(|p| match &p.record {
+                Record::AgentStatus(a) => Some(a.at),
+                _ => None,
+            });
+            assert!(kept.is_some_and(|at| at <= crate::unix_now()), "{kept:?}");
+
+            // The hook reports after the push, and the daemon reads later still.
+            let hooked_at = crate::unix_now() + 1;
             let ctx = pane_context(
                 "tmux:%1",
-                Some(pushed_agent(now + 1, AgentPhase::Idle)),
-                &got,
+                Some(pushed_agent(hooked_at, AgentPhase::Idle)),
+                &live,
             )
             .expect("known");
             assert_eq!(ctx.agent.map(|a| a.phase), Some(AgentPhase::Idle));
+
+            // `needs_you`: the hooked agent is blocked after the push, the push is not
+            // newer, so the hook's report stands and the agent counts once.
+            let statuses = hooked_blocked(hooked_at + 30);
+            let t = tde_store::Timeouts::default();
+            let pushed: Vec<_> = live
+                .into_iter()
+                .filter_map(|p| match p.record {
+                    Record::AgentStatus(a) => Some(a),
+                    _ => None,
+                })
+                .collect();
+            let got = needs_you_agents(&statuses, pushed, hooked_at + 60, t);
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert_eq!(got[0].phase, AgentPhase::Blocked);
         }
 
         #[test]
