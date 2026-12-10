@@ -105,7 +105,9 @@ each multiplexer server once for all of them, so twenty surfaces cost about what
   socket under `$TMUX_TMPDIR` or `/tmp`), this machine's Rex server, and zellij. A
   multiplexer is first read when a surface asks for it, then about once a second while
   any surface asked in the last 30 seconds or a connection follows `panes`; then it is
-  left alone. One read runs at a time; a surface asking meanwhile gets that read's answer.
+  left alone. One read runs at a time. A `get panes` is answered at once from the last
+  read, even while a slow one runs; only the first ask, or one after 30 seconds with no
+  ask, waits for a read.
 - **Rex** is read the way the surfaces read it: one listing per session, and every
   terminal block's process and title in one batched `rex do -e` script, with only new or
   expired blocks read again. That cache is on disk and shared with any surface reading

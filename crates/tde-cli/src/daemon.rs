@@ -264,9 +264,12 @@ mod unix {
         poller: MuxPoller,
         /// When a surface last asked for it; `None` while none has.
         asked: Mutex<Option<Instant>>,
-        /// What the last read gave, as the wire sends it. Held across a read and
-        /// the storing of its view ([`Muxes::refresh`]), so no caller sees a read
-        /// done whose view is not stored yet.
+        /// Held across a read and the storing of its view ([`Muxes::refresh`]): a
+        /// caller due for a read waits here for the one in flight and then finds
+        /// its view stored. A caller with a recent view never takes it.
+        refreshing: Mutex<()>,
+        /// What the last read gave, as the wire sends it. Locked only to store or
+        /// clone it, never across a read.
         view: Mutex<View>,
     }
 
@@ -278,6 +281,8 @@ mod unix {
         error: Option<String>,
         /// When it was read, seconds since the Unix epoch; 0 before the first read.
         at: i64,
+        /// When it was stored; `None` before the first read.
+        stored: Option<Instant>,
     }
 
     impl Muxes {
@@ -296,6 +301,7 @@ mod unix {
                 kind,
                 poller: MuxPoller::new(PANES_EVERY),
                 asked: Mutex::new(None),
+                refreshing: Mutex::new(()),
                 view: Mutex::new(View::default()),
             });
             Self {
@@ -332,13 +338,14 @@ mod unix {
         /// Read `w` if its last read is due, keep what it gave, and announce `panes`
         /// if that differs from before.
         fn refresh(&self, w: &Watched) {
-            // Taken before the read and held until its view is stored: a caller that
-            // finds the read done (the poller fresh) then waits here for its view.
-            let mut last = lock(&w.view);
+            // Held until the view is stored: a caller due for a read that waits here
+            // finds this read's view once it gets in.
+            let _refreshing = lock(&w.refreshing);
             let polled = w.poller.get(|| (self.read)(w.kind));
             if !polled.fresh {
                 return;
             }
+            let last = lock(&w.view).clone();
             let mut view = View {
                 at: polled.at,
                 ..View::default()
@@ -379,21 +386,28 @@ mod unix {
             }
             let changed = (&last.sessions, &last.warnings, &last.error)
                 != (&view.sessions, &view.warnings, &view.error);
-            *last = view;
-            drop(last);
+            view.stored = Some(Instant::now());
+            *lock(&w.view) = view;
             if changed {
                 self.hub.notify(Topic::Panes);
             }
         }
 
-        /// What `kind` holds now for a surface: read first if the watcher has not
-        /// kept it current (nobody asked lately).
+        /// What `kind` holds now for a surface. While someone asks, the watcher
+        /// keeps it current, so it is answered at once, even while a read runs: a
+        /// slow multiplexer must not make the surfaces wait past their timeout and
+        /// read it themselves. Only a view never read, or left alone since nobody
+        /// asked for [`PANES_IDLE`], is read first.
         fn view(&self, kind: MuxKind) -> View {
             let w = self.watched(kind);
             *lock(&w.asked) = Some(Instant::now());
-            if w.poller.age().is_none_or(|a| a > PANES_EVERY * 2) {
-                self.refresh(w);
+            {
+                let view = lock(&w.view);
+                if view.stored.is_some_and(|t| t.elapsed() < PANES_IDLE) {
+                    return view.clone();
+                }
             }
+            self.refresh(w);
             lock(&w.view).clone()
         }
 
@@ -709,6 +723,55 @@ mod unix {
                         assert!(v.at > 0, "{v:?}");
                     });
                 }
+            });
+        }
+
+        /// A mux read slower than a surface waits (2 s) must not hold up a `get
+        /// panes` that has a recent tree to answer with.
+        #[test]
+        fn a_recent_tree_is_answered_while_a_slow_read_runs() {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use tde_core::{Detail, EntityKind, Item, ItemId};
+            let reads = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&reads);
+            let read: ReadFn = Box::new(move |_| {
+                if counted.fetch_add(1, Ordering::SeqCst) > 0 {
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+                let host = HostId::new("host-a");
+                Ok(Tree {
+                    items: vec![Item::new(
+                        ItemId::on_host(EntityKind::Session, &host, "tmux/api"),
+                        "api",
+                        host.clone(),
+                        Profile::Personal,
+                        Detail::Session {
+                            mux: "tmux".into(),
+                            attached: false,
+                            key: Some("$1".into()),
+                            server_started: None,
+                        },
+                    )],
+                    ..Tree::default()
+                })
+            });
+            let muxes = Muxes::with(Hub::new(), Env::default(), read, |_| {});
+            assert_eq!(muxes.view(MuxKind::Tmux).sessions.len(), 1);
+            // Past the poller's interval: the next refresh reads, slowly.
+            std::thread::sleep(PANES_EVERY + Duration::from_millis(100));
+            std::thread::scope(|s| {
+                s.spawn(|| muxes.refresh(muxes.watched(MuxKind::Tmux)));
+                std::thread::sleep(Duration::from_millis(200));
+                assert_eq!(reads.load(Ordering::SeqCst), 2, "the slow read runs");
+                let started = Instant::now();
+                let v = muxes.view(MuxKind::Tmux);
+                let took = started.elapsed();
+                assert_eq!(v.sessions.len(), 1, "{v:?}");
+                assert!(took < Duration::from_millis(500), "waited {took:?}");
+                let reply = muxes.panes(&[MuxKind::Tmux]).expect("panes");
+                assert_eq!(reply.sessions.len(), 1);
+                assert!(started.elapsed() < Duration::from_millis(500));
             });
         }
 

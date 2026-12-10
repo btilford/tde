@@ -98,6 +98,10 @@ pub struct Polled {
 #[derive(Debug)]
 pub struct MuxPoller {
     every: Duration,
+    /// Held across a read, so reads never overlap.
+    reading: Mutex<()>,
+    /// Held only to look at or store an answer, never across a read: so
+    /// [`MuxPoller::last`] and [`MuxPoller::age`] answer while a read runs.
     state: Mutex<State>,
 }
 
@@ -113,6 +117,7 @@ impl MuxPoller {
     pub const fn new(every: Duration) -> Self {
         Self {
             every,
+            reading: Mutex::new(()),
             state: Mutex::new(State {
                 last: None,
                 backoff: 1,
@@ -127,18 +132,15 @@ impl MuxPoller {
     /// The last answer if it is younger than its time to live; else `read` it now.
     /// One caller reads at a time; the others wait and take its answer.
     pub fn get(&self, read: impl FnOnce() -> Result<Tree, AdapterError>) -> Polled {
-        let mut state = self.lock();
-        let ttl = self.every.saturating_mul(state.backoff);
-        if let Some(last) = &state.last
-            && last.done.elapsed() < ttl
-        {
-            let mut last = last.clone();
-            last.fresh = false;
+        let _reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+        // A read that ran while this caller waited is its answer.
+        if let Some(last) = self.current() {
             return last;
         }
         let started = Instant::now();
         let answer = read().map(Arc::new).map_err(Arc::new);
         let took = started.elapsed();
+        let mut state = self.lock();
         state.backoff = if answer.is_err() {
             state.backoff.saturating_mul(2).min(MAX_BACKOFF)
         } else if took > SLOW {
@@ -156,7 +158,21 @@ impl MuxPoller {
         polled
     }
 
-    /// The last answer, however old, without reading.
+    /// The last answer if it is younger than its time to live.
+    fn current(&self) -> Option<Polled> {
+        let state = self.lock();
+        let ttl = self.every.saturating_mul(state.backoff);
+        state
+            .last
+            .as_ref()
+            .filter(|last| last.done.elapsed() < ttl)
+            .map(|last| Polled {
+                fresh: false,
+                ..last.clone()
+            })
+    }
+
+    /// The last answer, however old, without reading or waiting for a read.
     pub fn last(&self) -> Option<Polled> {
         self.lock().last.clone().map(|mut p| {
             p.fresh = false;
@@ -240,6 +256,25 @@ mod tests {
             }
         });
         assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_last_answer_is_had_without_waiting_for_a_read() {
+        let poller = MuxPoller::new(Duration::ZERO);
+        poller.get(|| Ok(Tree::default()));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                poller.get(|| {
+                    std::thread::sleep(Duration::from_millis(500));
+                    Ok(Tree::default())
+                })
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            let started = Instant::now();
+            assert!(poller.last().is_some());
+            assert!(poller.age().is_some());
+            assert!(started.elapsed() < Duration::from_millis(200));
+        });
     }
 
     #[test]
