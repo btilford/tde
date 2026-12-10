@@ -27,6 +27,8 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 mod client;
 #[cfg(unix)]
+mod follow;
+#[cfg(unix)]
 mod hub;
 #[cfg(unix)]
 mod line;
@@ -39,6 +41,8 @@ mod session;
 
 #[cfg(unix)]
 pub use client::{Client, Feed, ensure};
+#[cfg(unix)]
+pub use follow::{Event, Retry, follow};
 #[cfg(unix)]
 pub use hub::Hub;
 #[cfg(unix)]

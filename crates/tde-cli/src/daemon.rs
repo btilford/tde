@@ -560,12 +560,10 @@ mod unix {
                     let config = self.config()?;
                     let t = crate::nav::timeouts(&config);
                     let now = crate::unix_now();
-                    let agents = crate::nav::statuses()
-                        .map_err(internal)?
-                        .iter()
-                        .filter(|(_, s)| s.phase != Phase::Ended)
-                        .filter(|(_, s)| s.attention(now, t).needs_you())
-                        .map(|(_, s)| record(s))
+                    let statuses = crate::nav::statuses().map_err(internal)?;
+                    let agents = waiting_on_you(&statuses, now, t)
+                        .into_iter()
+                        .map(record)
                         .collect();
                     Ok(Reply::NeedsYou { agents })
                 }
@@ -630,6 +628,21 @@ mod unix {
         }
     }
 
+    /// The statuses of the agents waiting on you at `now`: the one verdict every
+    /// surface counts `? N need you` by ([`tde_core::Attention::needs_you`]).
+    pub(crate) fn waiting_on_you(
+        statuses: &tde_store::Statuses,
+        now: i64,
+        t: tde_store::Timeouts,
+    ) -> Vec<&Status> {
+        statuses
+            .iter()
+            .map(|(_, s)| s)
+            .filter(|s| s.phase != Phase::Ended)
+            .filter(|s| s.attention(now, t).needs_you())
+            .collect()
+    }
+
     fn internal(e: impl std::fmt::Display) -> Failure {
         Failure::new(ErrorCode::Internal, format!("{e:#}"))
     }
@@ -675,6 +688,119 @@ mod unix {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// Agents in every state, each in a pane of its own: the daemon's `get
+        /// needs_you`, the nav's count, the status line's and the dashboard's are one
+        /// number, because each asks [`tde_core::Attention::needs_you`] of the same
+        /// verdict ([`tde_store::Statuses::attention`]).
+        #[test]
+        fn need_you_is_one_number_on_every_surface() {
+            use tde_core::{Detail, EntityKind, Graph, Item, ItemId, Lenses, NoWork};
+            use tde_store::{BlockKind, Event, Signal, Source, Statuses, Timeouts};
+            use tde_tui::Dash;
+            use tde_tui::nav::NavData;
+
+            let now = 1_700_000_000;
+            let host = HostId::new("host-a");
+            let event = |n: usize, signal: Signal| Event {
+                at: now - 30,
+                agent: "claude".into(),
+                event: "test".into(),
+                session: Some(format!("s{n}")),
+                pane: Panes {
+                    tmux: Some(format!("%{n}")),
+                    ..Panes::default()
+                },
+                cwd: None,
+                signal,
+                source: Source::Hook,
+            };
+            let blocked = |kind| Signal::Blocked {
+                kind,
+                message: Some("may I?".into()),
+            };
+            let events = [
+                event(1, blocked(BlockKind::Approval)),
+                event(2, blocked(BlockKind::Sudo)),
+                event(3, Signal::Failed { message: None }),
+                event(4, Signal::Working),
+                event(5, Signal::Done),
+                event(6, Signal::Idle),
+                event(7, Signal::SessionEnd),
+            ];
+            let statuses = Statuses::fold(&events);
+            let t = Timeouts::default();
+            let want = waiting_on_you(&statuses, now, t).len();
+            assert_eq!(want, 3, "two blocked and one failed, none of the rest");
+
+            // The nav's input: a pane for each, the agent added over it, and the
+            // verdict of the same statuses.
+            let session = ItemId::on_host(EntityKind::Session, &host, "tmux/api");
+            let window = ItemId::on_host(EntityKind::Window, &host, "tmux/@1");
+            let mut items = vec![
+                Item::new(
+                    session.clone(),
+                    "api",
+                    host.clone(),
+                    Profile::Personal,
+                    Detail::Session {
+                        mux: "tmux".into(),
+                        attached: true,
+                        key: None,
+                        server_started: None,
+                    },
+                ),
+                Item::new(
+                    window.clone(),
+                    "agents",
+                    host.clone(),
+                    Profile::Personal,
+                    Detail::Window { index: 0 },
+                )
+                .child_of(&session),
+            ];
+            items.extend((1..=7).map(|n| {
+                Item::new(
+                    ItemId::on_host(EntityKind::Pane, &host, &format!("tmux/%{n}")),
+                    format!("%{n}"),
+                    host.clone(),
+                    Profile::Personal,
+                    Detail::Pane {
+                        cwd: Some("/path/to/api".into()),
+                        command: Some("claude".into()),
+                        chrome: None,
+                        title: None,
+                        idle: false,
+                    },
+                )
+                .child_of(&window)
+            }));
+            crate::nav::add_agents(&mut items, &host, &statuses, now, t);
+            let data = NavData {
+                graph: Graph::build(items).expect("graph"),
+                attention: statuses.attention(&host, now, t),
+                ..NavData::default()
+            };
+
+            let from_status = crate::status::need_you(&Config::default(), data.clone(), now)
+                .expect("status count");
+            assert_eq!(from_status, want, "the status line");
+
+            let mut nav =
+                tde_tui::nav::Nav::new(Lenses::default(), tde_core::lens::NAV_DEFAULT_LENS, now);
+            nav.set_data(data.clone());
+            assert_eq!(nav.need_you(), want, "the nav");
+
+            let mut dash = Dash::new(Lenses::default(), "work-item", now);
+            dash.set_data(&data, &NoWork, None, now);
+            let agents_needing = dash
+                .model()
+                .decisions
+                .iter()
+                .filter(|d| d.id.as_str().starts_with("agent:"))
+                .count();
+            assert_eq!(agents_needing, want, "the dashboard");
+        }
 
         #[test]
         fn every_pane_id_names_the_mux() {

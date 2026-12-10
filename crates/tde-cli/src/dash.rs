@@ -149,6 +149,8 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
         tde_tui::run_dash(driver, &look, &mut mux, mouse, &mut ProcessAttacher).context("dash")?;
         return Ok(ExitCode::SUCCESS);
     }
+    // Wake on the daemon's `changed` lines, instead of the timer alone.
+    crate::feed::start();
     let host = LocalHost::new(SystemRunner, Profile::Personal)
         .host_id()
         .ok();

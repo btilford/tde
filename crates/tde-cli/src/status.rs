@@ -144,6 +144,10 @@ fn follow(
         eprintln!("tde status --follow: needs a terminal (stdin and stdout must be a tty)");
         return Ok(ExitCode::FAILURE);
     }
+    if !args.fake {
+        // Wake on the daemon's `changed` lines, instead of the interval alone.
+        crate::feed::start();
+    }
     let color = std::env::var_os("NO_COLOR").is_none();
     let theme = color.then(|| crate::terminal_theme(config, args.colors));
     let mut last_focus = None;
@@ -167,7 +171,7 @@ fn follow(
 /// `? N need you` from the nav's own count over `data`, on the built-in default
 /// lens: a lens of the same name in config may filter, and the count is of
 /// everything, whatever a view narrows to.
-fn need_you(config: &Config, data: NavData, now: i64) -> Result<usize> {
+pub(crate) fn need_you(config: &Config, data: NavData, now: i64) -> Result<usize> {
     // Read so a broken `lenses:` section still fails here as it does in the nav.
     config.resolved_lenses()?;
     let mut nav = Nav::new(
