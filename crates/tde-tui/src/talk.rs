@@ -189,7 +189,8 @@ pub fn said(
 }
 
 /// `text` without the markdown that reads as noise on one line: code fences, table
-/// pipes and rules, heading marks, and the emphasis and code marks around words.
+/// pipes and rules, heading marks and a lone `*` of emphasis. Inline code and
+/// `**strong**` keep their marks: the header colors them ([`crate::peek`]).
 pub fn clean(text: &str) -> String {
     let unpiped = text.replace('|', " ");
     unpiped
@@ -198,7 +199,19 @@ pub fn clean(text: &str) -> String {
         // A table's rule (`---`, `:--:`) or a heading's marks (`##`).
         .filter(|w| !(w.len() >= 3 && w.chars().all(|c| matches!(c, '-' | ':' | '=' | '+'))))
         .filter(|w| !w.chars().all(|c| c == '#'))
-        .map(|w| w.trim_matches(|c| matches!(c, '*' | '`')))
+        .map(|w| {
+            // `*italic*` reads as noise; `**strong**` is kept for the header.
+            let w = if w.starts_with('*') && !w.starts_with("**") {
+                w.trim_start_matches('*')
+            } else {
+                w
+            };
+            if w.ends_with('*') && !w.ends_with("**") {
+                w.trim_end_matches('*')
+            } else {
+                w
+            }
+        })
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
@@ -214,7 +227,7 @@ pub fn sample(now: i64) -> (BTreeMap<ItemId, Run>, Vec<Talk>) {
     const DOCS: &str = "ses_3c9d0e1fdocsQx2";
     const CLI: &str = "pi-7a41c2e9-cli";
     const BILLING: &str = "ses_5e2b7a90billQx4";
-    let docs = "**Docs are synced.** I started by listing every route the v2 router \
+    let docs = "**Docs are synced.** I started by listing every route the `v2` router \
         registers and compared each one with the examples in the API guide. Three \
         endpoints had changed shape since the last sync: the invoice list now pages \
         with a cursor, the refund call takes an amount in minor units, and the webhook \
@@ -400,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_conversation_shows_its_text_cleaned_or_nothing() {
+    fn a_linked_conversation_shows_its_text_cleaned_keeping_code_and_strong_or_nothing() {
         let mut talks = [talk(
             "claude",
             "a",
@@ -411,7 +424,7 @@ mod tests {
         let runs = one(run("claude", Some("a"), "/path/to/project", 100));
         assert_eq!(
             said(&runs, &talks, &BTreeSet::new())[&ItemId::new("agent:my-host:%1")],
-            Said::Text("Result fn main() {} col val Done ok".into())
+            Said::Text("Result fn main() {} col val **Done** `ok`".into())
         );
         talks[0].said = None;
         assert_eq!(
@@ -456,6 +469,11 @@ mod tests {
         let r = run("claude", None, "/path/to/project", 100);
         let l = links(&one(r), &talks, &known);
         assert_eq!(l[&ItemId::new("agent:my-host:%1")], Link::Newest(0));
+    }
+
+    #[test]
+    fn clean_drops_italics_but_keeps_code_and_strong_marks() {
+        assert_eq!(clean("a *b* and **c** and `d`"), "a b and **c** and `d`");
     }
 
     #[test]

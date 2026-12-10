@@ -367,9 +367,14 @@ fn a_done_agent_with_a_conversation_gives_the_float_its_answer_and_no_row_text()
     on_agent(&mut n, DOCS, DOCS_AGENT);
     match answer(&n) {
         Some(crate::peek::Answer::Said(t)) => {
-            assert!(t.head.starts_with("Docs are synced. I started"), "{t:?}");
+            assert!(
+                t.head.starts_with("**Docs are synced.** I started"),
+                "{t:?}"
+            );
             assert!(t.head.ends_with("nothing is left to do."), "{t:?}");
-            assert!(!t.head.contains("**"), "markdown cleaned: {t:?}");
+            // Strong text keeps its marks for the header to color; table pipes go.
+            assert!(t.head.contains("**Docs are synced.**"), "{t:?}");
+            assert!(!t.head.contains('|'), "markdown cleaned: {t:?}");
         }
         other => panic!("{other:?}"),
     }
@@ -405,7 +410,7 @@ fn a_seen_done_agent_under_the_cursor_gives_the_float_its_conversation_text() {
     n.set_data(d);
     on_agent(&mut n, DOCS, DOCS_AGENT);
     assert!(
-        matches!(answer(&n), Some(crate::peek::Answer::Said(t)) if t.head.starts_with("Docs are synced"))
+        matches!(answer(&n), Some(crate::peek::Answer::Said(t)) if t.head.starts_with("**Docs are synced"))
     );
 }
 

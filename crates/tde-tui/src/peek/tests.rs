@@ -737,3 +737,102 @@ fn a_shells_header_lines_are_muted() {
     );
     assert_eq!(t[1].left[1].tone, Tone::Plain);
 }
+
+/// The segments of the answer's first line, as `(text, tone)`.
+fn answer_segs(h: &Head, w: usize) -> Vec<Vec<(String, Tone)>> {
+    let l = head_lines(h, IconSet::Unicode, None, w);
+    l[1..=ANSWER_LINES]
+        .iter()
+        .map(|n| {
+            n.left[1..]
+                .iter()
+                .map(|s| (s.text.clone(), s.tone))
+                .collect()
+        })
+        .collect()
+}
+
+fn code() -> Tone {
+    Tone::Syntax(crate::highlight::Class::String)
+}
+
+fn strong() -> Tone {
+    Tone::Syntax(crate::highlight::Class::Strong)
+}
+
+/// Inline code and strong text in a said answer carry their syntax class, and
+/// their markers are gone.
+#[test]
+fn inline_code_and_strong_text_carry_a_class_without_their_markers() {
+    let h = said("Run `cargo test` and **commit** it.", None);
+    assert_eq!(
+        answer_segs(&h, 60)[0],
+        [
+            ("Run ".to_owned(), Tone::Plain),
+            ("cargo test".to_owned(), code()),
+            (" and ".to_owned(), Tone::Plain),
+            ("commit".to_owned(), strong()),
+            (" it.".to_owned(), Tone::Plain),
+        ]
+    );
+    let t = text(&head_lines(&h, IconSet::Unicode, None, 60), 60);
+    assert_eq!(t[1].trim_end(), "│ Run cargo test and commit it.");
+}
+
+/// An unmatched backtick or pair of asterisks, an empty span and a mark already in
+/// the text stay literal; adjacent spans stay apart.
+#[test]
+fn unmatched_markers_stay_literal_and_adjacent_spans_stay_apart() {
+    for src in [
+        "it`s odd",
+        "a ** b",
+        "empty `` span",
+        "stray `tick and `code`",
+    ] {
+        let segs = answer_segs(&said(src, None), 60);
+        let joined: String = segs[0].iter().map(|(t, _)| t.as_str()).collect();
+        if src.ends_with("`code`") {
+            // Prose pairs the first two backticks; the last has no mate.
+            assert_eq!(joined, "stray tick and code`");
+        } else {
+            assert_eq!(joined, src, "{src}");
+            assert!(segs[0].iter().all(|(_, t)| *t == Tone::Plain), "{src}");
+        }
+    }
+    let segs = answer_segs(&said("`a` `b` **c** **d**", None), 60);
+    let classed: Vec<_> = segs[0].iter().filter(|(_, t)| *t != Tone::Plain).collect();
+    assert_eq!(classed.len(), 4, "{segs:?}");
+    assert_eq!(classed[0].0, "a");
+    assert_eq!(classed[1].0, "b");
+    let sneaky = answer_segs(&said("x \u{2060}y", None), 60);
+    assert!(sneaky[0].iter().all(|(_, t)| *t == Tone::Plain));
+}
+
+/// Wrapping counts the width of what shows: markers take no columns, so a line that
+/// fits without them is not wrapped, and a span the wrap splits keeps its class on
+/// both lines.
+#[test]
+fn wrapping_counts_the_text_without_its_markers() {
+    // "│ " plus 10 columns: fits only when the backticks are not counted.
+    let h = said("`abcdefgh` ok", None);
+    let t = text(&head_lines(&h, IconSet::Unicode, None, 14), 14);
+    assert_eq!(t[1].trim_end(), "│ abcdefgh ok");
+    assert_eq!(t[2].trim_end(), "│");
+    let h = said("see `one two three` end", None);
+    let segs = answer_segs(&h, 11);
+    assert_eq!(
+        segs[0].last().expect("a segment"),
+        &("one".to_owned(), code()),
+        "{segs:?}"
+    );
+    assert_eq!(segs[1], [("two three".to_owned(), code())]);
+    assert_eq!(segs[2], [("end".to_owned(), Tone::Plain)]);
+    for w in 6..40 {
+        for l in text(&head_lines(&h, IconSet::Unicode, None, w), w) {
+            assert!(
+                unicode_width::UnicodeWidthStr::width(l.as_str()) <= w,
+                "{w}: {l:?}"
+            );
+        }
+    }
+}

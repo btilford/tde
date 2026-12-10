@@ -3509,6 +3509,9 @@ pub enum Tone {
     Button,
     /// A glyph's color from the config (`icons.kinds`, `icons.programs`).
     Color(tde_core::Color),
+    /// A syntax class's color from the theme's `syntax.*` tokens: inline code and
+    /// strong text in the peek header's answer.
+    Syntax(crate::highlight::Class),
 }
 
 /// A glyph's tone: its color from the config, else muted.
