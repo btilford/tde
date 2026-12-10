@@ -459,7 +459,10 @@ mod tests {
         assert_eq!(sources.len(), MAX_SOURCES);
         assert!(sources.contains("late") && sources.contains("s0"));
         assert!(!sources.contains("s1"), "the source idle longest went");
-        assert!(feed.try_iter().count() >= 1, "its records leaving is announced");
+        assert!(
+            feed.try_iter().count() >= 1,
+            "its records leaving is announced"
+        );
         // A source it holds is never evicted by its own pushes.
         p.push("late", None, check("d", CheckStatus::Passed))
             .expect("ok");

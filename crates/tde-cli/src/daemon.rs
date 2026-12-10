@@ -595,16 +595,7 @@ mod unix {
                     let t = crate::nav::timeouts(&config);
                     let now = crate::unix_now();
                     let statuses = crate::nav::statuses().map_err(internal)?;
-                    let mut agents: Vec<AgentStatusRecord> = waiting_on_you(&statuses, now, t)
-                        .into_iter()
-                        .map(record)
-                        .collect();
-                    // Pushed agents waiting on the user: blocked, or failed.
-                    agents.extend(
-                        self.pushed_agents()
-                            .into_iter()
-                            .filter(|a| matches!(a.phase, AgentPhase::Blocked | AgentPhase::Error)),
-                    );
+                    let agents = needs_you_agents(&statuses, self.pushed_agents(now), now, t);
                     Ok(Reply::NeedsYou { agents })
                 }
                 Get::WorkItem { ticket } => {
@@ -644,7 +635,7 @@ mod unix {
                         .filter(|s| every_pane_id(&s.pane).iter().any(|p| p == pane))
                         .max_by_key(|s| s.last)
                         .map(record);
-                    let pushed = self.pushes.live();
+                    let pushed = clamp_pushed(self.pushes.live(), crate::unix_now());
                     let ctx = pane_context(pane, hooked, &pushed).ok_or_else(|| {
                         Failure::new(ErrorCode::NotFound, format!("nothing known about {pane}"))
                     })?;
@@ -671,10 +662,10 @@ mod unix {
             Config::load_from(&self.config_path).map_err(internal)
         }
 
-        /// The pushed agent statuses, the newest per agent, session and pane.
-        fn pushed_agents(&self) -> Vec<AgentStatusRecord> {
-            self.pushes
-                .live()
+        /// The pushed agent statuses, the newest per agent, session and pane, with a
+        /// time later than `now` taken as `now`.
+        fn pushed_agents(&self, now: i64) -> Vec<AgentStatusRecord> {
+            clamp_pushed(self.pushes.live(), now)
                 .into_iter()
                 .filter_map(|p| match p.record {
                     Record::AgentStatus(a) => Some(a),
@@ -682,6 +673,60 @@ mod unix {
                 })
                 .collect()
         }
+    }
+
+    /// `pushed` with every agent status's `at` no later than `now`: a producer's
+    /// clock is its own, and a time in the future would win over every real report
+    /// of the same pane for as long as it lasts.
+    fn clamp_pushed(mut pushed: Vec<Pushed>, now: i64) -> Vec<Pushed> {
+        for p in &mut pushed {
+            if let Record::AgentStatus(a) = &mut p.record {
+                a.at = a.at.min(now);
+            }
+        }
+        pushed
+    }
+
+    /// Whether the agent a hook reported (`s`) is the one `a` was pushed for: the
+    /// same agent, in the same session or the same pane.
+    fn same_agent(s: &Status, a: &AgentStatusRecord) -> bool {
+        s.agent == a.agent
+            && (a.session.is_some() && a.session == s.session
+                || a.pane
+                    .as_ref()
+                    .is_some_and(|p| every_pane_id(&s.pane).contains(p)))
+    }
+
+    /// The agents waiting on the user: those the hooks reported, and those pushed as
+    /// blocked or failed. An agent both hooked and pushed counts once, by whichever
+    /// report is newer.
+    fn needs_you_agents(
+        statuses: &tde_store::Statuses,
+        pushed: Vec<AgentStatusRecord>,
+        now: i64,
+        t: tde_store::Timeouts,
+    ) -> Vec<AgentStatusRecord> {
+        let mut hooked: Vec<&Status> = waiting_on_you(statuses, now, t);
+        let mut agents = Vec::new();
+        for a in pushed {
+            let waiting = matches!(a.phase, AgentPhase::Blocked | AgentPhase::Error);
+            let newer_than_hooks = statuses
+                .iter()
+                .map(|(_, s)| s)
+                .filter(|s| same_agent(s, &a))
+                .all(|s| s.last < a.at);
+            if newer_than_hooks {
+                // The push is the latest word: a hooked report of it is superseded.
+                hooked.retain(|s| !same_agent(s, &a));
+                if waiting {
+                    agents.push(a);
+                }
+            }
+            // Otherwise the hook's report stands and the push is the same agent again.
+        }
+        let mut all: Vec<AgentStatusRecord> = hooked.into_iter().map(record).collect();
+        all.extend(agents);
+        all
     }
 
     /// The fetched ticket or the pushed one, whichever is newer. A fetched entry with
@@ -1115,6 +1160,91 @@ mod unix {
                 pane_context("tmux:%3", Some(agent(20, AgentPhase::Working)), &all).expect("known");
             assert_eq!(ctx.agent.map(|a| a.phase), Some(AgentPhase::Working));
             assert!(pane_context("tmux:%9", None, &all).is_none());
+        }
+
+        fn pushed_agent(at: i64, phase: AgentPhase) -> AgentStatusRecord {
+            AgentStatusRecord {
+                agent: "claude".into(),
+                phase,
+                message: None,
+                session: Some("s1".into()),
+                pane: Some("tmux:%1".into()),
+                cwd: None,
+                at,
+            }
+        }
+
+        fn hooked_blocked(now: i64) -> tde_store::Statuses {
+            use tde_store::{BlockKind, Event, Signal, Source, Statuses};
+            Statuses::fold(&[Event {
+                at: now - 30,
+                agent: "claude".into(),
+                event: "test".into(),
+                session: Some("s1".into()),
+                pane: Panes {
+                    tmux: Some("%1".into()),
+                    ..Panes::default()
+                },
+                cwd: None,
+                signal: Signal::Blocked {
+                    kind: BlockKind::Approval,
+                    message: None,
+                },
+                source: Source::Hook,
+            }])
+        }
+
+        #[test]
+        fn an_agent_both_hooked_and_pushed_needs_you_once() {
+            let now = 1_700_000_000;
+            let t = tde_store::Timeouts::default();
+            let statuses = hooked_blocked(now);
+            assert_eq!(waiting_on_you(&statuses, now, t).len(), 1);
+            // The same agent pushed as blocked too, older or newer than the hook.
+            for at in [now - 100, now - 10] {
+                let pushed = vec![pushed_agent(at, AgentPhase::Blocked)];
+                let got = needs_you_agents(&statuses, pushed, now, t);
+                assert_eq!(got.len(), 1, "pushed at {at}: {got:?}");
+            }
+            // Pushed newer and no longer waiting: it has moved on, and so has the count.
+            let moved = vec![pushed_agent(now - 10, AgentPhase::Working)];
+            assert!(needs_you_agents(&statuses, moved, now, t).is_empty());
+            // A different agent pushed is another one.
+            let mut other = pushed_agent(now - 10, AgentPhase::Blocked);
+            other.session = Some("s2".into());
+            other.pane = Some("tmux:%2".into());
+            let got = needs_you_agents(&statuses, vec![other], now, t);
+            assert_eq!(got.len(), 2);
+        }
+
+        #[test]
+        fn a_pushed_time_in_the_future_is_taken_as_now() {
+            let now = 1_700_000_000;
+            let at = Instant::now();
+            let pushed = |a| Pushed {
+                source: "ci".into(),
+                record: Record::AgentStatus(a),
+                at,
+            };
+            let early = pushed(pushed_agent(now - 5, AgentPhase::Working));
+            let future = pushed(pushed_agent(now + 86_400, AgentPhase::Blocked));
+            let got = clamp_pushed(vec![early, future], now);
+            let ats: Vec<i64> = got
+                .iter()
+                .filter_map(|p| match &p.record {
+                    Record::AgentStatus(a) => Some(a.at),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ats, [now - 5, now]);
+            // A hook's report after the clamped time still wins the pane.
+            let ctx = pane_context(
+                "tmux:%1",
+                Some(pushed_agent(now + 1, AgentPhase::Idle)),
+                &got,
+            )
+            .expect("known");
+            assert_eq!(ctx.agent.map(|a| a.phase), Some(AgentPhase::Idle));
         }
 
         #[test]
