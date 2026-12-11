@@ -46,30 +46,58 @@ fn line(left: Vec<Seg>, right: Vec<Seg>) -> NavLine {
 
 /// The lens line in `w` columns: the lens, and `L` (full), `condensed`, or, with a
 /// filter kept, the filter and how many that need you it hides.
+///
+/// Too narrow for all of it, the filter's text keeps its place: the count shortens
+/// (`· ? 3`, the footer's short form), the `lens ` word goes, then the count, and
+/// only then is the filter cut. Without a filter the `lens ` word goes before the
+/// lens's own name is cut.
 pub fn lens_line(nav: &Nav, w: usize) -> NavLine {
-    let left = vec![seg(format!("lens {}", lens_label(nav.lens())), Tone::Plain)];
+    let label = lens_label(nav.lens());
+    let worded = format!("lens {label}");
+    // Two columns between the sides, so the lens never runs into the filter.
+    let fits = |left: &str, right: usize| left.width() + 2 + right <= w;
     // A filter kept after ⏎ narrows the rows but not the footer's count, which is
     // of everything: the line says what narrows them and how many that need you
     // it hides (`/cli · ? 4 hidden`, the footer's `?`), so the two never seem to
     // disagree. On the phone too, where the right side is otherwise empty.
-    let right = if !nav.filter().is_empty() && nav.input().is_none() {
+    if !nav.filter().is_empty() && nav.input().is_none() {
+        let query = format!("/{}", nav.filter());
         let hidden = nav.need_you_hidden();
-        let count = (hidden > 0).then(|| format!(" · ? {hidden} hidden"));
-        // The lens and the count stay whole; the filter's text is cut to fit.
-        let lw: usize = left.iter().map(|s| s.text.width()).sum();
-        let cw = count.as_deref().map_or(0, UnicodeWidthStr::width);
-        let room = w.saturating_sub(lw + cw + 2);
-        let mut r = vec![seg(cut(&format!("/{}", nav.filter()), room), Tone::Muted)];
+        let counts: Vec<Option<String>> = if hidden > 0 {
+            vec![
+                Some(format!("? {hidden} hidden")),
+                Some(format!("? {hidden}")),
+            ]
+        } else {
+            vec![None]
+        };
+        let count_w = |c: &Option<String>| c.as_deref().map_or(0, |c| 3 + c.width());
+        let qw = query.width();
+        // Widest first: the `lens ` word with the long count, then the short one;
+        // the short count without the word; then no count.
+        let shortest = counts.last().cloned().flatten();
+        let mut tries = counts
+            .iter()
+            .map(|c| (worded.as_str(), c.clone()))
+            .chain([(label.as_str(), shortest), (label.as_str(), None)]);
+        let (left, query, count) = tries
+            .find(|(l, c)| fits(l, qw + count_w(c)))
+            .map(|(l, c)| (l.to_owned(), query.clone(), c))
+            .unwrap_or_else(|| {
+                // Still too narrow: the filter is cut, never below half the line,
+                // and the lens's name is cut to what is left.
+                let room = w.saturating_sub(label.width() + 2).max(qw.min(w / 2));
+                (label.clone(), crate::nav::cut(&query, room), None)
+            });
+        let mut right = vec![seg(query, Tone::Muted)];
         if let Some(c) = count {
-            r.push(seg(" · ".to_owned(), Tone::Muted));
-            r.push(seg(
-                c.trim_start_matches(" · ").to_owned(),
-                Tone::State(tde_core::State::Blocked),
-            ));
+            right.push(seg(" · ".to_owned(), Tone::Muted));
+            right.push(seg(c, Tone::State(tde_core::State::Blocked)));
         }
-        r
-    // The phone's count is in its footer: said once.
-    } else if nav.phone() {
+        return line(vec![seg(left, Tone::Plain)], right);
+    }
+    let right = if nav.phone() {
+        // The phone's count is in its footer: said once.
         Vec::new()
     } else if nav.dense() {
         vec![seg("condensed", Tone::Muted)]
@@ -79,7 +107,14 @@ pub fn lens_line(nav: &Nav, w: usize) -> NavLine {
             Tone::Muted,
         )]
     };
-    line(left, right)
+    let rw: usize = right.iter().map(|s| s.text.width()).sum();
+    // The `lens ` word gives way before the lens's name is cut.
+    let left = if fits(&worded, rw) || rw == 0 && worded.width() <= w {
+        worded
+    } else {
+        label
+    };
+    line(vec![seg(left, Tone::Plain)], right)
 }
 
 fn need_you(nav: &Nav, long: bool) -> Vec<Seg> {

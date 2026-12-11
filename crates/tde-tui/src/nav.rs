@@ -1940,6 +1940,7 @@ impl Nav {
                 head: Head {
                     kind: EntityKind::Pane,
                     name: format!("{}/{command}", block.name),
+                    program: None,
                     state: None,
                     age: String::new(),
                     answer: Answer::Screen,
@@ -1964,6 +1965,7 @@ impl Nav {
                 head: Head {
                     kind: EntityKind::Agent,
                     name: format!("{}/{}", block.name, a.program),
+                    program: Some(a.program.clone()),
                     state: a.state,
                     age: age_of(self.now, a.changed_at),
                     answer,
@@ -1976,6 +1978,7 @@ impl Nav {
             head: Head {
                 kind: EntityKind::Session,
                 name: block.name.clone(),
+                program: None,
                 state: block.shown_state(),
                 age: age_of(self.now, block.changed_at),
                 answer: Answer::Screen,
@@ -4067,6 +4070,18 @@ fn head_name_in(g: Glyphs, b: &Block, room: usize) -> String {
     }
 }
 
+/// A head's `name` ([`head_name_in`]) as pieces: a joined block's `project ⑂` is
+/// parent context, muted like a header's; the session's own name keeps `tone`.
+fn name_segs(g: Glyphs, b: &Block, name: String, tone: Tone) -> Vec<Seg> {
+    if let Nest::Joined { project } = &b.nest {
+        let parent = format!("{project} {} ", g.kind(EntityKind::Worktree));
+        if let Some(own) = name.strip_prefix(&parent) {
+            return vec![seg(parent.clone(), Tone::Muted), seg(own.to_owned(), tone)];
+        }
+    }
+    vec![seg(name, tone)]
+}
+
 /// The columns a row's left part has in a body `w` wide with `right` on it: the
 /// cursor's bar and the gap before the right part taken out.
 fn room_of(w: usize, right: &[Seg]) -> usize {
@@ -4145,8 +4160,9 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
         }
         // Too narrow for all of it: the session's name first (story
         // tde-nav-density). The agent's program (and its `+N`) goes first, then
-        // the host's name after its sign, then a joined project's name before the
-        // worktree's, then the host's sign; the state, its word and the age stay.
+        // the host's name shortens to its end after its sign (`⋯ …t-c`, which host
+        // still told apart), then a joined project's name before the worktree's,
+        // then the host's sign; the state, its word and the age stay.
         let full = head_name(g, b);
         let fits = |name: &str, r: &[Seg]| 2 + name.width() <= room_of(w, r);
         let mut at_mark = mark.is_some().then_some(at_mark);
@@ -4158,6 +4174,16 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
             && !fits(&full, &right)
         {
             right[m].text = format!(" {sign}");
+            // The columns left beside the whole name and ` ⋯`: a hint takes them
+            // after a space, `⋯ c`, and may take the space before the sign too (the
+            // line's own gap is still between them).
+            let spare = room_of(w, &right).saturating_sub(2 + full.width());
+            let host = b.host.to_string();
+            if let Some(hint) = spare.checked_sub(1).and_then(|r| host_hint(&host, r)) {
+                right[m].text = format!(" {sign} {hint}");
+            } else if let Some(hint) = host_hint(&host, spare) {
+                right[m].text = format!("{sign} {hint}");
+            }
         }
         let name = head_name_in(g, b, room_of(w, &right).saturating_sub(2));
         if let Some(m) = at_mark
@@ -4165,11 +4191,11 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
         {
             right.remove(m);
         }
+        let name_tone = if b.cached() { Tone::Muted } else { Tone::Plain };
         out.push(NavLine {
-            left: vec![
-                seg(format!("{} ", glyph(state)), tone(state)),
-                seg(name, if b.cached() { Tone::Muted } else { Tone::Plain }),
-            ],
+            left: std::iter::once(seg(format!("{} ", glyph(state)), tone(state)))
+                .chain(name_segs(g, b, name, name_tone))
+                .collect(),
             right,
             key: Some(key.clone()),
             hit: Some(Hit::Line(key)),
@@ -4199,11 +4225,11 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
             Tone::Muted,
         )];
         let name = head_name_in(g, b, room_of(w, &right).saturating_sub(2));
+        let name_tone = if b.cached() { Tone::Muted } else { Tone::Plain };
         out.push(NavLine {
-            left: vec![
-                seg(format!("{} ", glyph(state)), tone(state)),
-                seg(name, if b.cached() { Tone::Muted } else { Tone::Plain }),
-            ],
+            left: std::iter::once(seg(format!("{} ", glyph(state)), tone(state)))
+                .chain(name_segs(g, b, name, name_tone))
+                .collect(),
             right,
             key: Some(key.clone()),
             hit: Some(Hit::Line(key.clone())),
@@ -4255,7 +4281,9 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
     let panes = (!open && b.agents.is_empty() && !b.panes.is_empty())
         .then(|| format!(" · {}", crate::view::plural(b.panes.len(), "pane", "panes")));
     let room = room_of(w, &right).saturating_sub(2 + panes.as_ref().map_or(0, |p| p.width()));
-    left.push(seg(
+    left.extend(name_segs(
+        g,
+        b,
         head_name_in(g, b, room),
         if b.gone { Tone::Muted } else { Tone::Plain },
     ));
@@ -4341,6 +4369,29 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
     if phone {
         blank(out);
     }
+}
+
+/// A host's name in `w` columns, for a row too narrow for all of it: its end, which
+/// tells hosts of one fleet apart (`host-c` from `host-d`, `web-01` from `web-02`).
+/// Its first label (`my-host` of `my-host.example`), else its last part after a `-`
+/// or `_` (`c`), else that label cut from the left (`…t-c`). `None` under two
+/// columns unless the last part fits.
+fn host_hint(host: &str, w: usize) -> Option<String> {
+    let label = host.split('.').next().unwrap_or(host);
+    if label.width() <= w {
+        return Some(label.to_owned());
+    }
+    let last = label.rsplit(['-', '_']).next().unwrap_or(label);
+    if !last.is_empty() && last.width() <= w && last != label {
+        // The longest end that fits, with its `…`, says more than the part alone.
+        let longer = cut_left(label, w);
+        return Some(if longer.width() > last.width() + 1 {
+            longer
+        } else {
+            last.to_owned()
+        });
+    }
+    (w >= 2).then(|| cut_left(label, w))
 }
 
 /// Where a cached row's host stands, for a lens with no host header to say it:

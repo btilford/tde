@@ -612,6 +612,33 @@ fn the_samples_long_answer_shows_its_outcome_in_the_header() {
     assert!(said.contains("nothing is left to do."), "{t:?}");
 }
 
+/// The sample's long answer shows inline code in the float's header at every width
+/// the float scenes take, 80 columns included: its first line's `v2` falls in the
+/// left-out middle there, so its outcome carries code of its own.
+#[test]
+fn the_samples_long_answer_shows_inline_code_at_80_columns() {
+    let mut n = nav();
+    let mut d = data();
+    (d.runs, d.talks) = crate::talk::sample(FAKE_NOW);
+    n.set_data(d);
+    on_agent(&mut n, DOCS, DOCS_AGENT);
+    let spot = n.peek_spot().expect("spot");
+    for w in 30..=120 {
+        let head = crate::peek::head_lines(&spot.head, IconSet::Unicode, None, w);
+        let code: Vec<&str> = head
+            .iter()
+            .flat_map(|l| &l.left)
+            .filter(|s| matches!(s.tone, Tone::Syntax(crate::highlight::Class::String)))
+            .map(|s| s.text.as_str())
+            .collect();
+        assert!(
+            code.iter().any(|c| c.contains("routes/v2")),
+            "{w}: {code:?} in {:?}",
+            head.iter().map(|l| l.text(w)).collect::<Vec<_>>()
+        );
+    }
+}
+
 /// No row shows an agent's last lines, under the cursor or not; an agent linked to
 /// no conversation gives the float its pane's last lines, from the mirror's read.
 #[test]
@@ -2874,21 +2901,110 @@ fn a_kept_filter_says_how_many_that_need_you_it_hides() {
         "{text}"
     );
     assert!(text.contains(&format!("? {all}")), "{text}");
-    // A long filter is cut, never the lens or the count.
+    // A filter too long for the line: the count and the `lens ` word give way
+    // first, then the filter is cut, the lens's name kept whole beside it.
     let mut n = nav();
     for k in "/refactor-the-api-client-and-its-tests".chars() {
         let _ = n.key(Key::Char(k));
     }
     let _ = n.key(Key::Enter);
     let line = crate::nav_view::lens_line(&n, 38).text(38);
-    assert!(line.starts_with("lens host › project"), "{line}");
-    assert!(line.contains('…'), "{line}");
-    assert!(line.trim_end().ends_with(" hidden"), "{line}");
+    assert!(
+        line.starts_with("host › project  /refactor-the-api"),
+        "{line}"
+    );
+    assert!(line.ends_with('…'), "{line}");
+    assert!(!line.contains("hidden") && !line.contains('?'), "{line}");
     assert!(line.width() <= 38, "{line}");
     // No filter: nothing hidden, the lens key as before.
     let mut n = nav();
     assert_eq!(n.need_you_hidden(), 0);
     assert!(!screen(&mut n, 42, 30).contains("hidden"));
+}
+
+/// The filter's text keeps priority on the lens line (nav-filter-parent-42): as the
+/// line narrows, the hidden count shortens to `? N`, the `lens ` word goes, then the
+/// count, and only then is anything of the filter cut.
+#[test]
+fn the_kept_filter_keeps_priority_over_the_hidden_count() {
+    let mut n = nav();
+    for k in "/lint".chars() {
+        let _ = n.key(Key::Char(k));
+    }
+    let _ = n.key(Key::Enter);
+    let h = n.need_you_hidden();
+    assert!(h > 0, "the filter hides someone who needs you");
+    let at = |w: usize| crate::nav_view::lens_line(&n, w).text(w);
+    assert_eq!(
+        at(60).trim_end(),
+        format!(
+            "lens host › project{}/lint · ? {h} hidden",
+            " ".repeat(60 - 19 - 18)
+        )
+        .trim_end()
+    );
+    // The nav's body at 42 columns: the filter whole, the count short. It was
+    // `/li… · ? 3 hidden`.
+    // The frame and a column of padding each side.
+    let body = 42 - 4;
+    let shown = screen(&mut n.clone(), 42, 30);
+    let gap = " ".repeat(body - 19 - 11);
+    assert!(
+        shown.contains(&format!("│ lens host › project{gap}/lint · ? {h} │")),
+        "{shown}"
+    );
+    assert_eq!(
+        at(body),
+        format!(
+            "lens host › project{}/lint · ? {h}",
+            " ".repeat(body - 19 - 11)
+        )
+    );
+    assert_eq!(
+        at(28),
+        format!("host › project{}/lint · ? {h}", " ".repeat(28 - 14 - 11))
+    );
+    assert_eq!(
+        at(22),
+        format!("host › project{}/lint", " ".repeat(22 - 14 - 5))
+    );
+    // Narrower than the lens and the filter: the lens's name is cut, the filter
+    // stays whole.
+    let narrow = at(12);
+    assert!(narrow.ends_with(" /lint"), "{narrow}");
+    assert!(narrow.starts_with("host"), "{narrow}");
+    for w in 4..80 {
+        let l = at(w);
+        assert!(l.width() <= w, "{w}: {l}");
+        // The filter is whole wherever it and a gap fit in half the line or more.
+        if w >= 12 {
+            assert!(l.contains("/lint"), "{w}: {l}");
+        }
+        // The long count only with the `lens ` word: the word goes first.
+        if l.contains("hidden") {
+            assert!(l.starts_with("lens "), "{w}: {l}");
+        }
+    }
+}
+
+/// Without a filter the `lens ` word gives way before the lens's name is cut
+/// (layout-dev-120 showed `lens project › work…`).
+#[test]
+fn the_lens_word_gives_way_before_the_lens_is_cut() {
+    let n = nav();
+    let hint = n.keys().hint(NavAction::Lens).unwrap_or_default();
+    let label = "host › project";
+    let full = label.width() + 5 + 2 + hint.width();
+    let at = |w: usize| crate::nav_view::lens_line(&n, w).text(w);
+    assert!(at(full).starts_with("lens host › project"), "{}", at(full));
+    for w in full - 5..full {
+        assert!(at(w).starts_with("host › project "), "{w}: {}", at(w));
+        assert!(at(w).trim_end().ends_with(&hint), "{w}: {}", at(w));
+    }
+    // Narrower still: the name is cut, never back to the word.
+    let narrow = at(label.width());
+    assert!(narrow.starts_with("host"), "{narrow}");
+    assert!(narrow.contains('…'), "{narrow}");
 }
 
 const OLD: &str = "session:host-a:tmux/old-flags";
@@ -3835,6 +3951,34 @@ fn a_projects_lone_worktree_joins_its_name_on_one_row() {
     }
 }
 
+/// A joined row's `project ⑂` is parent context, muted like the headers above it;
+/// the session's own name keeps the row's tone, in both forms. Where the project
+/// gives way (`⑂ api-docs-sync`), the name is still the row's.
+#[test]
+fn a_joined_rows_project_is_muted_and_its_name_is_not() {
+    for dense in [true, false] {
+        let n = nav().with_dense(dense);
+        let row = line_of(&n, &LineKey::Block(ItemId::new(DOCS)), 50);
+        let tones: Vec<(&str, Tone)> = row.left.iter().map(|s| (s.text.as_str(), s.tone)).collect();
+        assert!(
+            tones.contains(&("api ⑂ ", Tone::Muted)),
+            "dense {dense}: {tones:?}"
+        );
+        assert!(
+            tones.contains(&("api-docs-sync", Tone::Plain)),
+            "dense {dense}: {tones:?}"
+        );
+        let row = line_of(&n, &LineKey::Block(ItemId::new(DOCS)), 22);
+        assert!(
+            row.left
+                .iter()
+                .any(|s| s.text == "⑂ api-docs-sync" && s.tone == Tone::Plain),
+            "dense {dense}: {:?}",
+            row.left
+        );
+    }
+}
+
 /// Story tde-nav-density, alignment: a project's heading starts its name in the
 /// column its sibling sessions' names start in, in both forms; its sessions sit
 /// one level (two columns) further in.
@@ -3962,7 +4106,8 @@ fn a_filter_keeps_the_heading_of_a_matched_worktree() {
 
 /// Story tde-nav-density, layout width: in a layout's narrow nav (the project
 /// lens, condensed) a session's name keeps its room; what is beside it gives way
-/// first: the agent's program, then the host's name after its sign, then the sign.
+/// first: the agent's program, then the host's name after its sign (to its end,
+/// `⋯ …t-c`), then the sign.
 #[test]
 fn a_layouts_narrow_nav_keeps_the_session_names_whole() {
     let mut n = nav().with_dense(true);
@@ -3978,12 +4123,58 @@ fn a_layouts_narrow_nav_keeps_the_session_names_whole() {
             .lines()
             .find(|l| l.contains(name))
             .unwrap_or_else(|| panic!("`{name}` cut:\n{text}"));
-        assert!(!row.contains('…'), "{row}\n{text}");
+        // Whole: a host's shortened hint may carry a `…`, the name never does.
+        assert!(row.contains(&format!("{name} ")), "{row}\n{text}");
     }
     // Wide enough, the host says where a cached row is.
     let wide = screen(&mut n, 50, 40);
     assert!(wide.contains("⋯ host-c"), "{wide}");
     assert!(wide.contains("✗ host-d"), "{wide}");
+    // Never a lone sign where a hint fits (layout-dev-120 showed a lone `⋯`):
+    // narrower, the host keeps its end, which tells host-c from host-d.
+    let row = |w: usize, name: &str| {
+        layout(&n, IconSet::Unicode, w)
+            .iter()
+            .map(|l| l.body(w))
+            .find(|b| b.contains(name))
+            .expect("the row")
+    };
+    for (w, gateway, ios) in [
+        // The layout's nav (layout-dev-120): the space before the sign gives way.
+        (30, "tests ⋯ c ", "✗ …t-d "),
+        (31, "⋯ c ", "✗ …st-d "),
+        (33, "⋯ …-c ", "✗ host-d "),
+        (35, "⋯ …st-c ", "✗ host-d "),
+        (28, "tests    4m", "✗ d "),
+    ] {
+        assert!(
+            row(w, "api-gateway-tests").contains(gateway),
+            "{w}: {}",
+            row(w, "gateway")
+        );
+        assert!(
+            row(w, "api-ios-build").contains(ios),
+            "{w}: {}",
+            row(w, "ios-build")
+        );
+    }
+}
+
+/// A host's hint in the columns a row has left: its whole first label, the longest
+/// end that fits, its last part, else nothing.
+#[test]
+fn a_hosts_hint_keeps_its_end() {
+    use super::host_hint;
+    assert_eq!(host_hint("my-host.example", 10).as_deref(), Some("my-host"));
+    assert_eq!(host_hint("host-c", 6).as_deref(), Some("host-c"));
+    assert_eq!(host_hint("host-c", 4).as_deref(), Some("…t-c"));
+    assert_eq!(host_hint("host-c", 2).as_deref(), Some("c"));
+    assert_eq!(host_hint("host-c", 1).as_deref(), Some("c"));
+    assert_eq!(host_hint("build-01", 2).as_deref(), Some("01"));
+    assert_eq!(host_hint("build-01", 4).as_deref(), Some("…-01"));
+    assert_eq!(host_hint("devbox", 3).as_deref(), Some("…ox"));
+    assert_eq!(host_hint("devbox", 1), None);
+    assert_eq!(host_hint("host-c", 0), None);
 }
 
 /// Story tde-nav-density, sticky context: every line knows the rows it is under,
@@ -4164,4 +4355,31 @@ fn the_window_never_leaves_a_blank_row_under_the_last_line() {
         }
     }
     assert!(unpinned_at_end > 0, "a case with nothing to pin at the end");
+}
+
+/// The float's header draws an agent's glyph as the nav's row does: its program's
+/// glyph in its program's color (claude's orange), not every agent's grey.
+#[test]
+fn the_peek_headers_agent_glyph_is_the_nav_rows() {
+    let mut n = nav();
+    on_agent(&mut n, DOCS, DOCS_AGENT);
+    let row = line_of(
+        &n,
+        &LineKey::Agent(ItemId::new(DOCS), ItemId::new(DOCS_AGENT)),
+        42,
+    );
+    let program = n.agent_at_cursor().expect("agent").1.program.clone();
+    let (glyph, color) = Glyphs::from(IconSet::Unicode).agent_mark(&program);
+    assert!(color.is_some(), "{program} has a color of its own");
+    let mark = |segs: &[Seg]| {
+        segs.iter()
+            .find(|s| s.text.trim() == glyph)
+            .map(|s| s.tone)
+            .unwrap_or_else(|| panic!("{glyph} in {segs:?}"))
+    };
+    let want = mark(&row.left);
+    assert_eq!(want, crate::nav::mark_tone(color));
+    let spot = n.peek_spot().expect("spot");
+    let head = crate::peek::head_lines(&spot.head, IconSet::Unicode, None, 60);
+    assert_eq!(mark(&head[0].left), want, "{:?}", head[0].left);
 }

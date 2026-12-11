@@ -62,6 +62,7 @@ pub(crate) fn order_json(nav_pid: u32, spot: Option<&Spot>) -> String {
             "pane": s.pane.as_str(),
             "kind": s.head.kind,
             "name": s.head.name,
+            "program": s.head.program,
             "state": s.head.state,
             "age": s.head.age,
             "answer": answer,
@@ -102,6 +103,8 @@ pub(crate) fn parse_order(text: &str) -> Option<(u32, Option<Spot>)> {
             head: Head {
                 kind,
                 name: str_of("name")?,
+                // An order from a build before it: the kind's glyph.
+                program: str_of("program"),
                 state,
                 age: str_of("age").unwrap_or_default(),
                 answer,
@@ -476,6 +479,7 @@ mod tests {
             head: Head {
                 kind: EntityKind::Agent,
                 name: "web/claude".to_owned(),
+                program: Some("claude".to_owned()),
                 state: Some(State::Done),
                 age: "5m".to_owned(),
                 answer,
