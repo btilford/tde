@@ -879,13 +879,14 @@ fn two_spellings_of_one_socket_share_a_poller() {
     let link = dir.join("tmux-link");
     std::os::unix::fs::symlink(parent, &link).unwrap();
     let linked = link.join("norm");
-    for spelling in [&plain, &dotted, &up, &linked] {
+    // Messages name the spelling by number: the paths carry the uid.
+    for (n, spelling) in [&plain, &dotted, &up, &linked].into_iter().enumerate() {
         let r = panes_on(&mut c, Some(Mux::Tmux), Some(spelling));
-        assert_eq!(r.sessions.len(), 1, "{spelling:?}");
+        assert_eq!(r.sessions.len(), 1, "spelling {n}");
         assert_eq!(
             r.sessions[0].server.as_deref(),
             spelling.to_str(),
-            "labelled as asked"
+            "spelling {n} labelled as asked"
         );
     }
     let tmux: Vec<_> = pollers(&mut c)
@@ -893,8 +894,8 @@ fn two_spellings_of_one_socket_share_a_poller() {
         .into_iter()
         .filter(|p| p.mux == Mux::Tmux)
         .collect();
-    assert_eq!(tmux.len(), 1, "one slot: {tmux:?}");
-    assert_eq!(tmux[0].server.as_deref(), plain.to_str(), "{tmux:?}");
+    assert_eq!(tmux.len(), 1, "one slot");
+    assert_eq!(tmux[0].server.as_deref(), plain.to_str());
 
     // A path that does not exist is kept as given: two spellings, two pollers.
     let ghost = fake.tmux_socket("ghost");
