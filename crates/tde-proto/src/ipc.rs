@@ -60,6 +60,10 @@
 //!   poller of its own. It needs `mux`. A request of version 1 or 2 with `server` is
 //!   rejected as an unknown field; without it, the daemon reads the server its own
 //!   environment names, as before.
+//! - 4: `get pollers`, what the daemon's multiplexer pollers hold now, answered as
+//!   `panes` with `pollers`: unlike `get panes` it is not an ask, so it neither
+//!   reads a server nor keeps a poller alive nor evicts one (`tde daemon status`). A
+//!   request of version 3 or before with it is rejected as an unknown value.
 //!
 //! Each type has a JSON Schema, committed under `schema/ipc/` (see [`schemas`]). The
 //! request schema is closed (`unevaluatedProperties: false`); the others are open.
@@ -85,7 +89,7 @@ use tde_core::ticket::Ticket;
 use tde_core::{MuxKind, State};
 
 /// The newest IPC wire version this build speaks.
-pub const IPC_VERSION: u32 = 3;
+pub const IPC_VERSION: u32 = 4;
 
 /// The oldest IPC wire version this build speaks.
 pub const IPC_MIN_VERSION: u32 = 1;
@@ -254,6 +258,13 @@ impl Request {
                 "unknown field `{field}` in version {v} (it is in version {since})"
             ));
         }
+        if let Some((field, value, since)) = req.op.newer_value()
+            && v < since
+        {
+            return Err(format!(
+                "unknown value `{value}` in `{field}` in version {v} (it is in version {since})"
+            ));
+        }
         let mut back = serde_json::to_value(&req).map_err(|e| e.to_string())?;
         let mut sent = sent;
         if req.push_kind() == Some(PushKind::WorkItem) {
@@ -376,6 +387,15 @@ impl Op {
         }
     }
 
+    /// A value this request carries that a version before the one returned does
+    /// not have, and that version: such a request is read only from that version on.
+    fn newer_value(&self) -> Option<(&'static str, &'static str, u32)> {
+        match self {
+            Self::Get { what: Get::Pollers } => Some(("what", "pollers", 4)),
+            _ => None,
+        }
+    }
+
     fn unknown_value(&self) -> Option<&'static str> {
         match self {
             Self::Get {
@@ -434,6 +454,10 @@ pub enum Get {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         server: Option<String>,
     },
+    /// What every multiplexer poller holds now, and the pollers: a [`PanesReply`]
+    /// with `pollers`. Not an ask: no server is read, no poller made, kept alive or
+    /// evicted. Version 4 on.
+    Pollers,
 }
 
 // ── Push records ───────────────────────────────────────────────────────────────
@@ -1091,7 +1115,8 @@ pub struct PanesReply {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
     /// The daemon's multiplexer pollers, one per server asked about: in the reply to
-    /// `get panes` without `mux`, for `tde daemon status`. Absent elsewhere.
+    /// `get pollers` (version 4 on) and to `get panes` without `mux`, for `tde
+    /// daemon status`. Absent elsewhere.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pollers: Vec<PollerRecord>,
 }

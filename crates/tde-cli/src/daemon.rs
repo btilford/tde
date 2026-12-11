@@ -193,13 +193,29 @@ mod unix {
                 return Ok(ExitCode::FAILURE);
             }
         };
-        let reply = match client.get(Get::Panes {
-            mux: None,
-            server: None,
-        })? {
+        // `get pollers` reads what the daemon holds without asking for it: status
+        // must not keep a poller alive, read it, or evict another. A daemon before
+        // version 4 has only `get panes`, which asks for its own servers.
+        let peek = client.ipc() >= 4;
+        let what = if peek {
+            Get::Pollers
+        } else {
+            Get::Panes {
+                mux: None,
+                server: None,
+            }
+        };
+        let reply = match client.get(what)? {
             Reply::Panes(r) => r,
             other => anyhow::bail!("tde daemon: unexpected reply to get panes: {other:?}"),
         };
+        if !peek {
+            eprintln!(
+                "tde daemon: the daemon speaks IPC version {}, before `get pollers`: this \
+                 status read its servers and counts as an ask (restart it to update)",
+                client.ipc()
+            );
+        }
         if json {
             crate::emit(&format!("{}\n", serde_json::to_string_pretty(&reply)?))?;
             return Ok(ExitCode::SUCCESS);
@@ -217,12 +233,20 @@ mod unix {
     pub(super) fn status_text(server: &str, socket: &Path, r: &PanesReply, now: i64) -> String {
         use std::fmt::Write as _;
         let mut out = format!("{server} at {}\n", socket.display());
-        let _ = writeln!(
-            out,
-            "panes: read {}s ago, re-read every {}s while asked for",
-            (now - r.at).max(0),
-            PANES_EVERY.as_secs()
-        );
+        if r.at == 0 {
+            let _ = writeln!(
+                out,
+                "panes: none read yet, re-read every {}s while asked for",
+                PANES_EVERY.as_secs()
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "panes: read {}s ago, re-read every {}s while asked for",
+                (now - r.at).max(0),
+                PANES_EVERY.as_secs()
+            );
+        }
         let mut servers: Vec<(String, Option<String>)> = r
             .sessions
             .iter()
@@ -582,6 +606,33 @@ mod unix {
             Ok(reply)
         }
 
+        /// `get pollers`: what every poller holds now, and the pollers, for `tde daemon
+        /// status`. Not an ask: no poller is made, read, marked asked or evicted.
+        fn held(&self) -> PanesReply {
+            let mut pollers = self.pollers();
+            pollers.sort_by(|a, b| {
+                (panes::kind_index(a.kind), &a.server).cmp(&(panes::kind_index(b.kind), &b.server))
+            });
+            let mut reply = PanesReply {
+                at: 0,
+                sessions: Vec::new(),
+                warnings: Vec::new(),
+                pollers: self.records(),
+            };
+            for w in pollers {
+                let view = lock(&w.view).clone();
+                if let Some(e) = view.error {
+                    reply
+                        .warnings
+                        .push(format!("{e} (showing the read before)"));
+                }
+                reply.at = reply.at.max(view.at);
+                reply.sessions.extend(view.sessions);
+                reply.warnings.extend(view.warnings);
+            }
+            reply
+        }
+
         /// Every poller, as `tde daemon status` shows it: by multiplexer, then server.
         fn records(&self) -> Vec<PollerRecord> {
             let secs = |d: Duration| d.as_secs();
@@ -780,6 +831,7 @@ mod unix {
                         .panes(&kinds, server.as_deref())
                         .map(Reply::Panes)
                 }
+                Get::Pollers => Ok(Reply::Panes(self.muxes.held())),
             }
         }
     }

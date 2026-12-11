@@ -53,7 +53,8 @@ Newline-delimited JSON, one message per line, at most 256 KiB. The message types
 their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
 
 1. The first message is `hello` with the versions the client speaks (this build: 1
-   to 3; version 2 adds `cwd` to `get work_item`, version 3 `server` to `get panes`).
+   to 4; version 2 adds `cwd` to `get work_item`, version 3 `server` to `get panes`,
+   version 4 `get pollers`).
    The daemon
    answers with the version it chose, or closes the connection if none is shared.
    Anything else first is refused and the connection closed.
@@ -85,7 +86,11 @@ their JSON Schemas are in `crates/tde-proto/src/ipc.rs` and `schema/ipc/`.
      for one multiplexer whose read failed with nothing read before, the answer is an
      `internal` error; a later failure keeps the last tree and adds a line to
      `warnings`. Asked for every multiplexer, the reply also lists the daemon's
-     `pollers`.
+     `pollers`. Each `get panes` is an ask: it keeps its pollers alive, and may make
+     one (evicting the idlest at the bound).
+   - `pollers` (version 4 on): what every poller holds now, as a `panes` reply with
+     `pollers`. Not an ask: no server is read, no poller made, kept alive or evicted.
+     `tde daemon status` uses it.
    A connection has 10 seconds to send `hello`, and is closed after 10 minutes with no
    request: reconnect when you need the daemon again. At most 64 connections are open
    at once. A reply that would be over 256 KiB is sent as an `internal` error instead.
@@ -269,8 +274,13 @@ To see the cache:
 ```sh
 tde daemon status          # the servers, their size, and every poller: its server,
                            # last read, interval, last ask and age
-tde daemon status --json   # the whole `get panes` reply, `pollers` included
+tde daemon status --json   # the whole `get pollers` reply
 ```
+
+`tde daemon status` only looks: it reads no multiplexer and does not count as an ask,
+so it neither keeps a poller alive nor evicts one. A daemon before version 4 has no
+`get pollers`; status then falls back to `get panes` of every multiplexer, which asks
+for the daemon's own servers, and says so on stderr.
 
 ## Ticket sources
 

@@ -1393,7 +1393,7 @@
           "type": "integer"
         },
         "pollers": {
-          "description": "The daemon's multiplexer pollers, one per server asked about: in the reply to\n`get panes` without `mux`, for `tde daemon status`. Absent elsewhere.",
+          "description": "The daemon's multiplexer pollers, one per server asked about: in the reply to\n`get pollers` (version 4 on) and to `get panes` without `mux`, for `tde\ndaemon status`. Absent elsewhere.",
           "items": {
             "$ref": "#/$defs/PollerRecord"
           },
