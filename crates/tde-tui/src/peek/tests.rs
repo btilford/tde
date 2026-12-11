@@ -737,3 +737,195 @@ fn a_shells_header_lines_are_muted() {
     );
     assert_eq!(t[1].left[1].tone, Tone::Plain);
 }
+
+/// The segments of the answer's first line, as `(text, tone)`.
+fn answer_segs(h: &Head, w: usize) -> Vec<Vec<(String, Tone)>> {
+    let l = head_lines(h, IconSet::Unicode, None, w);
+    l[1..=ANSWER_LINES]
+        .iter()
+        .map(|n| {
+            n.left[1..]
+                .iter()
+                .map(|s| (s.text.clone(), s.tone))
+                .collect()
+        })
+        .collect()
+}
+
+fn code() -> Tone {
+    Tone::Syntax(crate::highlight::Class::String)
+}
+
+fn strong() -> Tone {
+    Tone::Syntax(crate::highlight::Class::Strong)
+}
+
+/// Inline code and strong text in a said answer carry their syntax class, and
+/// their markers are gone.
+#[test]
+fn inline_code_and_strong_text_carry_a_class_without_their_markers() {
+    let h = said("Run `cargo test` and **commit** it.", None);
+    assert_eq!(
+        answer_segs(&h, 60)[0],
+        [
+            ("Run ".to_owned(), Tone::Plain),
+            ("cargo test".to_owned(), code()),
+            (" and ".to_owned(), Tone::Plain),
+            ("commit".to_owned(), strong()),
+            (" it.".to_owned(), Tone::Plain),
+        ]
+    );
+    let t = text(&head_lines(&h, IconSet::Unicode, None, 60), 60);
+    assert_eq!(t[1].trim_end(), "│ Run cargo test and commit it.");
+}
+
+/// An unmatched backtick or pair of asterisks, an empty span and a mark already in
+/// the text stay literal; adjacent spans stay apart.
+#[test]
+fn unmatched_markers_stay_literal_and_adjacent_spans_stay_apart() {
+    for src in [
+        "it`s odd",
+        "a ** b",
+        "empty `` span",
+        "stray `tick and `code`",
+    ] {
+        let segs = answer_segs(&said(src, None), 60);
+        let joined: String = segs[0].iter().map(|(t, _)| t.as_str()).collect();
+        if src.ends_with("`code`") {
+            // Prose pairs the first two backticks; the last has no mate.
+            assert_eq!(joined, "stray tick and code`");
+        } else {
+            assert_eq!(joined, src, "{src}");
+            assert!(segs[0].iter().all(|(_, t)| *t == Tone::Plain), "{src}");
+        }
+    }
+    let segs = answer_segs(&said("`a` `b` **c** **d**", None), 60);
+    let classed: Vec<_> = segs[0].iter().filter(|(_, t)| *t != Tone::Plain).collect();
+    assert_eq!(classed.len(), 4, "{segs:?}");
+    assert_eq!(classed[0].0, "a");
+    assert_eq!(classed[1].0, "b");
+    let sneaky = answer_segs(&said("x \u{2060}y", None), 60);
+    assert!(sneaky[0].iter().all(|(_, t)| *t == Tone::Plain));
+}
+
+/// Wrapping counts the width of what shows: markers take no columns, so a line that
+/// fits without them is not wrapped, and a span the wrap splits keeps its class on
+/// both lines.
+#[test]
+fn wrapping_counts_the_text_without_its_markers() {
+    // "│ " plus 10 columns: fits only when the backticks are not counted.
+    let h = said("`abcdefgh` ok", None);
+    let t = text(&head_lines(&h, IconSet::Unicode, None, 14), 14);
+    assert_eq!(t[1].trim_end(), "│ abcdefgh ok");
+    assert_eq!(t[2].trim_end(), "│");
+    let h = said("see `one two three` end", None);
+    let segs = answer_segs(&h, 11);
+    assert_eq!(
+        segs[0].last().expect("a segment"),
+        &("one".to_owned(), code()),
+        "{segs:?}"
+    );
+    assert_eq!(segs[1], [("two three".to_owned(), code())]);
+    assert_eq!(segs[2], [("end".to_owned(), Tone::Plain)]);
+    for w in 6..40 {
+        for l in text(&head_lines(&h, IconSet::Unicode, None, w), w) {
+            assert!(
+                unicode_width::UnicodeWidthStr::width(l.as_str()) <= w,
+                "{w}: {l:?}"
+            );
+        }
+    }
+}
+
+/// No tone on the answer's lines after the first that is a syntax class.
+fn classed_after_gap(segs: &[Vec<(String, Tone)>], from: usize) -> Vec<(String, Tone)> {
+    segs.iter()
+        .skip(from)
+        .flatten()
+        .filter(|(_, t)| matches!(t, Tone::Syntax(_)))
+        .cloned()
+        .collect()
+}
+
+/// A span open where the answer is cut does not color what follows the `…`: the
+/// ending of a long answer, and a tail after its head.
+#[test]
+fn a_span_cut_by_the_gap_does_not_color_the_ending() {
+    let h = said(
+        "Run `cargo test --workspace --all-features` first. Then a long middle that \
+         is left out of the header entirely. The end is plain text now.",
+        None,
+    );
+    let segs = answer_segs(&h, 22);
+    let ending = classed_after_gap(&segs, 1);
+    assert!(
+        ending
+            .iter()
+            .all(|(t, _)| !t.contains("plain") && !t.contains("end")),
+        "{segs:?}"
+    );
+}
+
+/// The same for a tail: a matched span the head is cut inside does not color it.
+#[test]
+fn a_span_cut_by_the_gap_does_not_color_the_tail() {
+    let h = said(
+        "Start `one two three four five six seven` x",
+        Some("plain tail"),
+    );
+    // A matched span the head ends inside: its first line is code, the tail's is not.
+    for w in [16, 18] {
+        let segs = answer_segs(&h, w);
+        assert!(
+            segs[0].iter().any(|(_, t)| *t == code()),
+            "{w}: the span is open at the cut: {segs:?}"
+        );
+        let last = segs
+            .iter()
+            .rev()
+            .find(|l| l.iter().any(|(t, _)| !t.is_empty()))
+            .expect("a line");
+        assert!(last.iter().all(|(_, t)| *t == Tone::Plain), "{w}: {segs:?}");
+    }
+    // A span that is whole, wrapped over adjacent lines, still carries.
+    let segs = answer_segs(&said("see `one two three` end", None), 11);
+    assert_eq!(segs[1], [("two three".to_owned(), code())]);
+}
+
+/// The stalled agent's question (the nav-float-question scene): code in its first
+/// lines never colors the question at the end.
+#[test]
+fn the_question_after_code_is_plain() {
+    let h = said(
+        "The flag parser now reads `--profile` before the subcommand, so `tde \
+         --profile work nav` and `tde nav --profile work` agree. The old spelling \
+         `--prof` still works and prints a warning once. Tests cover both orders and \
+         the warning. The changelog entry is written but not committed, since it \
+         names the next version and that is still open. Should I bump the version \
+         to 0.4.0 and commit the changelog with it?",
+        None,
+    );
+    for w in [120, 80, 50] {
+        let segs = answer_segs(&h, w);
+        let last = segs
+            .iter()
+            .rev()
+            .find(|l| l.iter().any(|(t, _)| !t.is_empty()))
+            .expect("a line");
+        assert!(last.iter().all(|(_, t)| *t == Tone::Plain), "{w}: {segs:?}");
+    }
+}
+
+/// A question closed by a code or strong mark is still a question.
+#[test]
+fn a_question_closed_by_a_mark_is_still_asked() {
+    for q in [
+        "Should I **ship it?**",
+        "Is it `ready?`",
+        "Is it `ready`?",
+        "Done. Ship **it**?",
+    ] {
+        assert!(asks(&Words::from(q)), "{q}");
+    }
+    assert!(!asks(&Words::from("Shipped `it`.")));
+}

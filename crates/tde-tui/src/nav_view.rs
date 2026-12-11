@@ -474,6 +474,7 @@ fn style(tone: Tone, look: &Look) -> Style {
             Look::fg(look.theme.accent).add_modifier(Modifier::REVERSED | Modifier::BOLD)
         }
         Tone::Color(c) => Look::fg(c),
+        Tone::Syntax(class) => look.syntax(class),
     }
 }
 

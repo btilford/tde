@@ -143,13 +143,32 @@ pub fn head_lines(
     let quiet = matches!(head.answer, Answer::Pending | Answer::Nothing)
         || (head.kind != EntityKind::Agent && head.answer == Answer::Screen);
     let said_tone = if quiet { Tone::Muted } else { Tone::Plain };
-    let guide = |text: String| NavLine {
-        left: vec![seg("│ ".to_owned(), Tone::Muted), seg(text, said_tone)],
-        ..NavLine::default()
+    // Inline code and strong text in a said answer, carried from line to line, but
+    // not across a gap: a line that opens with `…`, or follows one cut with `…`,
+    // starts plain.
+    let mut open = None;
+    let mut cut = false;
+    let mut guide = |text: String| {
+        if cut || text.starts_with('…') {
+            open = None;
+        }
+        cut = text.ends_with('…');
+        let mut left = vec![seg("│ ".to_owned(), Tone::Muted)];
+        left.extend(styled(&text, said_tone, &mut open));
+        NavLine {
+            left,
+            ..NavLine::default()
+        }
     };
     let room = w.saturating_sub(2);
     let lines: Vec<String> = match &head.answer {
-        Answer::Said(t) => said_lines(t, room),
+        Answer::Said(t) => said_lines(
+            &Words {
+                head: mark(&t.head),
+                tail: t.tail.as_deref().map(mark),
+            },
+            room,
+        ),
         // One line whatever it holds: a newline in a message never makes two.
         // Two lines at most, its end kept: a command's trailing flags matter.
         Answer::Asks(Some(q)) => asks_lines(q, room),
@@ -192,12 +211,103 @@ pub fn head_lines(
     // A fixed height: the mirror under it stays put as the cursor moves between
     // rows whose answers take one line and three.
     let pad = ANSWER_LINES.saturating_sub(lines.len());
-    out.extend(lines.into_iter().map(guide));
+    out.extend(lines.into_iter().map(&mut guide));
     out.extend(std::iter::repeat_with(|| guide(String::new())).take(pad));
     out.push(NavLine {
         left: vec![seg("─".repeat(w), Tone::Muted)],
         ..NavLine::default()
     });
+    out
+}
+
+/// Zero-width stand-ins for the markers of a span, so wrapping and cutting count
+/// only what shows: open and close of inline code, then of strong text.
+const CODE: (char, char) = ('\u{2060}', '\u{2061}');
+const STRONG: (char, char) = ('\u{2062}', '\u{2063}');
+
+fn is_mark(c: char) -> bool {
+    [CODE.0, CODE.1, STRONG.0, STRONG.1].contains(&c)
+}
+
+/// `text` with its inline code and `**strong**` spans (as [`highlight::prose`]
+/// reads them) wrapped in zero-width marks, their backticks and asterisks gone. An
+/// unmatched backtick, an empty span and a mark already in `text` stay literal.
+fn mark(text: &str) -> String {
+    use crate::highlight::Class;
+    let clean: String = text.chars().filter(|c| !is_mark(*c)).collect();
+    let runs = crate::highlight::prose(std::slice::from_ref(&clean))
+        .pop()
+        .unwrap_or_default();
+    let mut out = String::new();
+    for (class, t) in runs {
+        let span = match class {
+            Some(Class::String) => t
+                .strip_prefix('`')
+                .and_then(|r| r.strip_suffix('`'))
+                .map(|i| (i, CODE)),
+            Some(Class::Strong) => t
+                .strip_prefix("**")
+                .and_then(|r| r.strip_suffix("**"))
+                .map(|i| (i, STRONG)),
+            _ => None,
+        };
+        match span {
+            Some((inner, (open, close))) if !inner.is_empty() => {
+                out.push(open);
+                out.push_str(inner);
+                out.push(close);
+            }
+            _ => out.push_str(&t),
+        }
+    }
+    out
+}
+
+/// One wrapped line as segments: plain in `tone`, code and strong in their class.
+/// `open` is the span the line starts in. A line that meets a close before any open
+/// starts inside that span (a wrap or a gap cut its opening off); one with no mark
+/// carries the previous line's span.
+fn styled(line: &str, tone: Tone, open: &mut Option<crate::highlight::Class>) -> Vec<Seg> {
+    use crate::highlight::Class;
+    let class_of = |c: char| {
+        if c == CODE.0 || c == CODE.1 {
+            Class::String
+        } else {
+            Class::Strong
+        }
+    };
+    if let Some(c) = line
+        .chars()
+        .find(|c| is_mark(*c))
+        .filter(|c| *c == CODE.1 || *c == STRONG.1)
+    {
+        *open = Some(class_of(c));
+    }
+    let mut out = Vec::new();
+    let mut text = String::new();
+    let flush = |text: &mut String, open: &Option<Class>, out: &mut Vec<Seg>| {
+        if !text.is_empty() {
+            out.push(Seg {
+                text: std::mem::take(text),
+                tone: open.map_or(tone, Tone::Syntax),
+            });
+        }
+    };
+    for c in line.chars() {
+        if is_mark(c) {
+            flush(&mut text, open, &mut out);
+            *open = (c == CODE.0 || c == STRONG.0).then(|| class_of(c));
+        } else {
+            text.push(c);
+        }
+    }
+    flush(&mut text, open, &mut out);
+    if out.is_empty() {
+        out.push(Seg {
+            text: String::new(),
+            tone,
+        });
+    }
     out
 }
 
@@ -327,11 +437,12 @@ const ABBREVIATIONS: &[&str] = &[
 ];
 
 /// What may follow the mark that ends a sentence: a closing quote or bracket.
-const fn closer(c: char) -> bool {
-    matches!(
-        c,
-        ')' | ']' | '}' | '"' | '\'' | '”' | '’' | '»' | '」' | '』' | '）'
-    )
+fn closer(c: char) -> bool {
+    is_mark(c)
+        || matches!(
+            c,
+            ')' | ']' | '}' | '"' | '\'' | '”' | '’' | '»' | '」' | '』' | '）'
+        )
 }
 
 /// What may trail a question after its `?`: a closing quote or bracket, an emoji
@@ -384,7 +495,8 @@ fn first_len(head: &str, r: usize) -> usize {
 /// Whether a said answer ends in a question: what the stalled row's card says
 /// instead of `quiet`.
 pub fn asks(t: &Words) -> bool {
-    question(t.tail.as_deref().unwrap_or(&t.head)).is_some()
+    // Read as the header does: a `?` may be closed by a code or strong mark.
+    question(&mark(t.tail.as_deref().unwrap_or(&t.head))).is_some()
 }
 
 /// A message that ends in a question, split before that last sentence: what comes
