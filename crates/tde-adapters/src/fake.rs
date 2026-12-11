@@ -823,7 +823,7 @@ fn mockup(b: &mut Builder) {
         "%3",
         "/path/to/src/api",
         AgentRow {
-            program: "opencode",
+            program: "claude",
             message: None,
             state: State::Done,
             changed_at: FAKE_NOW - 9 * MINUTE,
@@ -1381,7 +1381,7 @@ mod tests {
             .collect();
         for want in [
             ("claude", "host-b", Some(State::Blocked)),
-            ("opencode", "host-a", Some(State::Done)),
+            ("claude", "host-a", Some(State::Done)),
             ("pi", "host-c", Some(State::Working)),
         ] {
             assert!(states.contains(&want), "{want:?} not in {states:?}");

@@ -216,7 +216,7 @@ fn a_pane_that_is_not_blocked_keeps_its_numbered_lines() {
 
 fn said(first: &str, tail: Option<&str>) -> Head {
     head(
-        "api-docs-sync/opencode",
+        "api-docs-sync/claude",
         Answer::Said(Words {
             head: first.to_owned(),
             tail: tail.map(str::to_owned),

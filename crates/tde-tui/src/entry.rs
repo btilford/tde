@@ -829,7 +829,7 @@ mod tests {
         assert_eq!(
             agents,
             [
-                ("api-docs-sync", Some("opencode")),
+                ("api-docs-sync", Some("claude")),
                 ("api-gateway-tests", Some("pi")),
                 ("api-refactor", Some("claude")),
             ]

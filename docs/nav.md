@@ -48,6 +48,22 @@ row has the bar (`▌`) in the first column and is drawn bold.
   condensed row, without the program. Close them; the directory is not where the
   session is, and nothing places the session under a project.
 
+- **A project's worktrees** sit under it, never beside it as projects of their own,
+  in a lens whose rows are projects (`host › project`). A project with one session
+  of its own name shows that session's row. One with a single worktree's session
+  shows it on one row, `api ⑂ api-docs-sync`; where that row has no room for both
+  names, the project's goes first (`⑂ api-docs-sync`). Two or more sessions sit two
+  columns in under the project's heading (`▣ tools`): the one named like the project
+  first, then its worktrees (`⑂ tools-lint`). The heading is a label whose name
+  starts where its sibling sessions' names do: no fold glyph, no cursor stop, and it
+  counts nothing. A filter that matches a worktree's session keeps its heading over
+  it, and a filter with the project's name shows its sessions. (In the
+  `project › worktree` lens the project is a header and its worktrees are rows of
+  their own, most urgent first; none of this applies there.)
+- **The name comes first.** Where a row is narrow (a layout's nav), what is beside
+  the session's name gives way before it: the agent's program, then a cached host's
+  name after its sign (`⋯`, `✗`), then the sign.
+
 - **A killed agent has no row.** An agent's state comes from its hooks, and one
   that was killed or crashed sends no `SessionEnd`, so tde also checks its tmux
   pane:
@@ -105,7 +121,7 @@ whatever the status line above it says.
 
 It has two parts:
 
-1. **The header**: the row (`api-docs-sync/opencode`), its state and age, and what
+1. **The header**: the row (`api-docs-sync/claude`), its state and age, and what
    it last said, in up to three lines. That is the agent's **saved conversation**
    when tde knows it (claude, opencode, pi and Hermes stores): its last assistant
    message, with markdown fences, table pipes, heading marks and emphasis removed.
@@ -207,6 +223,13 @@ nav's `--colors`. So the float closes on `p`, `esc`, focus loss, a go,
 `q`, and with a nav that is killed outright.
 
 ## Folds
+
+**Scrolled into a block**, the rows the top line is under (its host, project and
+session, and in an agent's card the agent) are off the screen, so the body's first
+row says them, dimmed, after an arrow: `↑ HOST-A › web › claude`, cut from the left
+when it is too long. It is not a row: the cursor
+skips it and a click on it does nothing. It shows only while those rows are
+scrolled off, and takes the one row.
 
 `space` or `tab` folds and unfolds the row under the cursor, `l` unfolds and `h`
 folds; a click on a fold glyph (`▾`, `▸`) does the same. A session folds to one row.
