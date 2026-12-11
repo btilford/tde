@@ -122,9 +122,20 @@ mod tests {
 
     #[test]
     fn a_daemons_change_wakes_a_surface_at_once_and_a_late_daemon_is_found() {
-        // Short and unique to this process, so concurrent runs do not share a socket
-        // and the path stays well under the ~104-byte limit of a unix socket address.
-        let dir = std::env::temp_dir().join(format!("tde-fw-{}", std::process::id()));
+        // Under the build's `target/tmp` (what `CARGO_TARGET_TMPDIR` is, which cargo
+        // sets for integration tests only; this one is a unit test of a binary crate),
+        // never the system temp dir, which is memory. Short and unique to this
+        // process, so concurrent runs do not share a socket and the path stays well
+        // under the ~104-byte limit of a unix socket address.
+        let target = std::env::current_exe()
+            .expect("the test's own path")
+            .ancestors()
+            .nth(3) // target/<profile>/deps/<exe>
+            .expect("a path under target/")
+            .to_owned();
+        let dir = target
+            .join("tmp")
+            .join(format!("fw-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let sock = dir.join("tde.sock");
         assert!(

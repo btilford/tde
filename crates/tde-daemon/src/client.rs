@@ -115,7 +115,7 @@ impl Client {
         };
         let line = line::encode(&req)
             .map_err(|e| DaemonError::Protocol(format!("encoding a request: {e}")))?;
-        line::send(&mut self.writer, &line).map_err(DaemonError::io("writing to the daemon"))?;
+        line::send(&mut self.writer, &line).map_err(|source| DaemonError::Unsent { source })?;
         loop {
             let value = self.read_value()?;
             // A subscribed connection may interleave changes; this client does not

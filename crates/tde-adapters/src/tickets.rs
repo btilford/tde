@@ -68,6 +68,14 @@ pub const NO_SOURCE: &str = "no ticket source configured";
 /// Why a source gave no ticket.
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
+    /// The directory it was to run in is missing or is not a directory.
+    #[error("cwd {}: {why}", cwd.display())]
+    Cwd {
+        /// The directory.
+        cwd: PathBuf,
+        /// What is wrong with it.
+        why: String,
+    },
     /// The command could not be started.
     #[error("{program}: {source}")]
     Spawn {
@@ -181,6 +189,22 @@ pub fn run_source_in(
     id: &TicketId,
     cwd: Option<&Path>,
 ) -> Result<Ticket, FetchError> {
+    if let Some(dir) = cwd {
+        // Checked first: a spawn that fails in a missing directory says only that
+        // the program was not found, which names the wrong thing.
+        let why = match std::fs::metadata(dir) {
+            Ok(m) if m.is_dir() => None,
+            Ok(_) => Some("not a directory".to_owned()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Some("no such directory".to_owned()),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(why) = why {
+            return Err(FetchError::Cwd {
+                cwd: dir.to_owned(),
+                why,
+            });
+        }
+    }
     let prog = program(source, config_path);
     let name = prog.display().to_string();
     let mut cmd = Command::new(&prog);

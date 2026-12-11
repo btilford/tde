@@ -85,6 +85,36 @@ fn bad_json_a_bad_enum_and_a_failure_are_reported() {
 }
 
 #[test]
+fn a_cwd_that_is_missing_or_not_a_directory_is_the_error_and_names_the_cwd() {
+    let s = source("s", "argv.sh", &["--id", "{id}"]);
+    let cfg = Path::new("/path/to/config.yaml");
+    let dir = scratch();
+    let missing = dir.join("gone");
+    let file = dir.join("a-file");
+    std::fs::write(&file, "x").expect("write");
+    for (cwd, why) in [(&missing, "no such directory"), (&file, "not a directory")] {
+        let e = run_source_in(&s, cfg, &id("DEMO-7"), Some(cwd)).expect_err("refused");
+        assert!(matches!(e, FetchError::Cwd { .. }), "{e}");
+        let text = e.to_string();
+        assert!(text.contains(&cwd.display().to_string()), "{text}");
+        assert!(text.contains(why), "{text}");
+        assert!(
+            !text.contains("argv.sh"),
+            "names the cwd, not the program: {text}"
+        );
+    }
+    // Any other failure shows the io error, not "no such directory": a path through
+    // a file is not NotFound.
+    let under_file = file.join("sub");
+    let e = run_source_in(&s, cfg, &id("DEMO-7"), Some(&under_file)).expect_err("refused");
+    let text = e.to_string();
+    assert!(text.contains(&under_file.display().to_string()), "{text}");
+    assert!(!text.contains("no such directory"), "{text}");
+    // An existing directory runs the source.
+    run_source_in(&s, cfg, &id("DEMO-7"), Some(&dir)).expect("ran");
+}
+
+#[test]
 fn a_slow_source_is_killed_at_its_timeout() {
     let mut s = source("s", "slow.sh", &[]);
     s.timeout = Span(Duration::from_millis(200));

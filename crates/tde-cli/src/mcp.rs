@@ -43,12 +43,14 @@ mod unix {
     use std::io;
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
+    use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
     use anyhow::{Context, Result};
     use serde_json::Value;
     use tde_adapters::tickets::TicketWork;
     use tde_core::{Config, ProfileFilter};
+    use tde_daemon::{Client, DaemonError};
     use tde_proto::ipc::{Failure, Get, Op, Record, Reply};
 
     use super::McpArgs;
@@ -65,6 +67,7 @@ mod unix {
         let reads = Reads {
             config_path: config_path.to_owned(),
             daemon: !args.no_daemon,
+            push_link: Mutex::new(None),
         };
         // A config that cannot be read turns the push tools off, never on.
         let kinds = match Config::load_from(config_path) {
@@ -87,6 +90,10 @@ mod unix {
         config_path: PathBuf,
         /// Ask the daemon first.
         daemon: bool,
+        /// The one connection this session's pushes share, made at the first push: the
+        /// daemon's push rate limit is per connection, so a connection per push would
+        /// never meet it.
+        push_link: Mutex<Option<Client>>,
     }
 
     /// What one ask of the daemon came to.
@@ -208,7 +215,7 @@ mod unix {
                 record: checked.record,
             };
             if self.daemon {
-                match send(&self.config_path, op.clone()) {
+                match self.send(op.clone()) {
                     Ok(()) => return Ok(()),
                     Err(Sent::Refused(why)) => return Err(why),
                     Err(Sent::Unreachable(why)) => {
@@ -221,22 +228,79 @@ mod unix {
     }
 
     /// Why a push did not reach the daemon.
+    #[derive(Debug, PartialEq, Eq)]
     enum Sent {
-        /// The daemon answered and refused it: not to be queued.
+        /// The daemon answered and refused it, or may have applied it: not to be
+        /// queued.
         Refused(String),
-        /// No daemon answered, or the exchange failed.
+        /// No daemon could be had, or the request was never written: queue it.
         Unreachable(String),
     }
 
-    fn send(config_path: &Path, op: Op) -> Result<(), Sent> {
-        use tde_daemon::DaemonError;
-        let mut client = crate::daemon::ensure(config_path, "tde mcp")
-            .map_err(|e| Sent::Unreachable(format!("{e:#}")))?;
-        match client.call(op) {
-            Ok(Reply::Pushed { .. }) => Ok(()),
-            Ok(other) => Err(Sent::Unreachable(format!("unexpected reply: {other:?}"))),
-            Err(DaemonError::Failed(f)) => Err(Sent::Refused(f.message)),
-            Err(e) => Err(Sent::Unreachable(e.to_string())),
+    /// What became of one try on a connection.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Tried {
+        Done,
+        /// The request was never written to a connection made earlier, most likely
+        /// because the daemon went away since: make a new one and try again.
+        Stale,
+        /// The daemon answered, and it was a refusal: the connection is good.
+        Answered(Sent),
+        /// The connection failed: drop it.
+        Lost(Sent),
+    }
+
+    /// Judge the result of `call` on a connection that `reused` or was just made.
+    fn judge(result: Result<Reply, DaemonError>, reused: bool) -> Tried {
+        match result {
+            Ok(Reply::Pushed { .. }) => Tried::Done,
+            // Anything else is a daemon that answered: a refusal, never a queue.
+            Ok(other) => Tried::Answered(Sent::Refused(format!(
+                "the daemon sent an unexpected reply to the push: {other:?}"
+            ))),
+            Err(DaemonError::Failed(f)) => Tried::Answered(Sent::Refused(f.message)),
+            Err(e) if e.unsent() && reused => Tried::Stale,
+            Err(e) if e.unsent() => Tried::Lost(Sent::Unreachable(e.to_string())),
+            // Written, then no answer: the daemon may have applied it, and a queued
+            // copy would apply it twice.
+            Err(e) => Tried::Lost(Sent::Refused(format!(
+                "the push may have reached the daemon, but its answer did not come ({e}); \
+                 not sent again"
+            ))),
+        }
+    }
+
+    impl Reads {
+        /// Send `op` on the session's one connection, made (starting a daemon if none
+        /// answers) at the first push and made again, once, when it has gone stale.
+        fn send(&self, op: Op) -> Result<(), Sent> {
+            let mut slot = self
+                .push_link
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for _ in 0..2 {
+                let reused = slot.is_some();
+                if !reused {
+                    let client = crate::daemon::ensure(&self.config_path, "tde mcp")
+                        .map_err(|e| Sent::Unreachable(format!("{e:#}")))?;
+                    *slot = Some(client);
+                }
+                let Some(client) = slot.as_mut() else {
+                    break;
+                };
+                match judge(client.call(op.clone()), reused) {
+                    Tried::Done => return Ok(()),
+                    Tried::Answered(s) => return Err(s),
+                    Tried::Lost(s) => {
+                        *slot = None;
+                        return Err(s);
+                    }
+                    Tried::Stale => *slot = None,
+                }
+            }
+            Err(Sent::Unreachable(
+                "no daemon connection could be kept".into(),
+            ))
         }
     }
 
@@ -256,5 +320,67 @@ mod unix {
 
     fn internal(e: impl std::fmt::Display) -> Failure {
         Failure::new(tde_proto::ipc::ErrorCode::Internal, format!("{e:#}"))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use tde_proto::ipc::ErrorCode;
+
+        fn io(what: &str) -> DaemonError {
+            DaemonError::Io {
+                what: what.to_owned(),
+                source: io::Error::from(io::ErrorKind::BrokenPipe),
+            }
+        }
+
+        fn unwritten() -> DaemonError {
+            DaemonError::Unsent {
+                source: io::Error::from(io::ErrorKind::BrokenPipe),
+            }
+        }
+
+        #[test]
+        fn a_pushed_reply_is_done() {
+            assert_eq!(judge(Ok(Reply::Pushed { accepted: 1 }), true), Tried::Done);
+        }
+
+        #[test]
+        fn an_unexpected_reply_is_a_refusal_not_a_queue() {
+            let t = judge(Ok(Reply::Forgotten { removed: 1 }), false);
+            let Tried::Answered(Sent::Refused(why)) = t else {
+                panic!("{t:?}");
+            };
+            assert!(why.contains("unexpected reply"), "{why}");
+        }
+
+        #[test]
+        fn a_failure_the_daemon_reports_is_a_refusal() {
+            let f = Failure::new(ErrorCode::Refused, "slow down");
+            assert_eq!(
+                judge(Err(DaemonError::Failed(f)), true),
+                Tried::Answered(Sent::Refused("slow down".into()))
+            );
+        }
+
+        #[test]
+        fn an_error_after_the_write_is_a_refusal_that_says_it_may_have_landed() {
+            for e in [DaemonError::Closed, io("reading from the daemon")] {
+                let t = judge(Err(e), true);
+                let Tried::Lost(Sent::Refused(why)) = t else {
+                    panic!("{t:?}");
+                };
+                assert!(why.contains("may have reached"), "{why}");
+            }
+        }
+
+        #[test]
+        fn a_write_that_failed_retries_on_an_old_connection_and_queues_on_a_new_one() {
+            assert_eq!(judge(Err(unwritten()), true), Tried::Stale);
+            assert!(matches!(
+                judge(Err(unwritten()), false),
+                Tried::Lost(Sent::Unreachable(_))
+            ));
+        }
     }
 }

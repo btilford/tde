@@ -123,6 +123,14 @@ pub enum DaemonError {
         #[source]
         source: std::io::Error,
     },
+    /// A request that could not be written: the daemon never saw it, so sending it
+    /// again on a new connection cannot apply it twice.
+    #[error("writing to the daemon")]
+    Unsent {
+        /// The error.
+        #[source]
+        source: std::io::Error,
+    },
     /// The daemon sent something this client cannot use.
     #[error("tde daemon: {0}")]
     Protocol(String),
@@ -136,6 +144,12 @@ pub enum DaemonError {
 
 #[cfg(unix)]
 impl DaemonError {
+    /// Whether this error is a request that could not be written: the daemon never
+    /// saw it, so sending it again on a new connection cannot apply it twice.
+    pub fn unsent(&self) -> bool {
+        matches!(self, Self::Unsent { .. })
+    }
+
     pub(crate) fn io(what: impl Into<String>) -> impl FnOnce(std::io::Error) -> Self {
         let what = what.into();
         move |source| Self::Io { what, source }

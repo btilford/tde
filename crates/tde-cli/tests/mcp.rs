@@ -543,3 +543,107 @@ fn without_a_daemon_a_push_is_queued_for_the_one_that_runs_later() {
     }
     assert_eq!(removed, 1, "the queued note was taken under the label");
 }
+
+#[test]
+fn one_session_pushes_on_one_connection_so_the_rate_limit_applies() {
+    let dir = scratch("push-rate");
+    with_push(&dir, Some("[note]"));
+    let socket = dir.join("rt").join("tde").join("tde.sock");
+    let _daemon = Daemon(socket.clone());
+    let o = tde(&dir, &["daemon", "--ensure"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // More than the daemon's 50 a second, back to back, in one session.
+    let calls: Vec<(&str, Value)> = (0..400)
+        .map(|i| {
+            (
+                "note",
+                json!({"text": format!("n{i}"), "target": {"type": "pane", "id": "tmux:%7"}}),
+            )
+        })
+        .collect();
+    let (_, out) = session(&dir, &[], &dir, &calls);
+    let refused: Vec<&Value> = out[1..]
+        .iter()
+        .filter(|r| r["result"]["isError"] == true)
+        .collect();
+    assert!(
+        !refused.is_empty(),
+        "a connection per push never meets the limit"
+    );
+    for r in &refused {
+        assert!(tool_error(r).contains("pushes a second"), "{r}");
+    }
+    assert!(forget(&socket, LABEL) > 0);
+}
+
+#[test]
+fn a_session_pushes_again_after_its_daemon_is_restarted() {
+    use std::io::{BufRead, BufReader};
+    use std::time::{Duration, Instant};
+
+    let dir = scratch("push-restart");
+    with_push(&dir, Some("[note]"));
+    let socket = dir.join("rt").join("tde").join("tde.sock");
+    let daemon = Daemon(socket.clone());
+    let o = tde(&dir, &["daemon", "--ensure"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let first = daemon.pid();
+
+    let mut c = tde(&dir, &["mcp"]);
+    c.current_dir(&dir).env("TMUX_PANE", FAKE_PANE);
+    let mut child = c.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |v: Value| -> Value {
+        writeln!(stdin, "{v}").unwrap();
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let note = |id: u32, text: &str| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
+            "name": "note",
+            "arguments": {"text": text, "target": {"type": "pane", "id": "tmux:%7"}},
+        }})
+    };
+    let init = ask(
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "e2e", "version": "1"},
+        }}),
+    );
+    assert_eq!(init["result"]["serverInfo"]["name"], "tde");
+    let r = ask(note(2, "before"));
+    assert!(r["result"].get("isError").is_none(), "{r}");
+
+    // The daemon goes away; the session's connection is now stale.
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(i32::try_from(first).unwrap()),
+        nix::sys::signal::Signal::SIGTERM,
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(i32::try_from(first).unwrap()),
+        None,
+    )
+    .is_ok()
+    {
+        assert!(Instant::now() < deadline, "the daemon did not stop");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // The same session pushes again: a new connection, to a daemon it starts.
+    let r = ask(note(3, "after"));
+    assert!(r["result"].get("isError").is_none(), "{r}");
+    assert_eq!(structured(&r)["source"], LABEL);
+    let second = daemon.pid();
+    assert_ne!(second, first, "a new daemon took the push");
+    assert_eq!(
+        forget(&socket, LABEL),
+        1,
+        "the push landed, once, in the new daemon"
+    );
+    drop(stdin);
+    let _ = child.wait();
+}
