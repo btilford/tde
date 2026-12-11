@@ -77,9 +77,9 @@ to 10 seconds, then answers with what it has, still `pending`.
 
 - JSON-RPC 2.0, one message per line on stdin and stdout, at most 256 KiB a line. stdout
   carries protocol only; anything else goes to stderr.
-- Two styles of MCP, and one process serves either. The first request that is an
-  `initialize`, or that carries a per-request version, decides which for the rest of
-  the process.
+- Two styles of MCP, and one process serves both. Each request picks its own: one
+  that carries a per-request version is answered in the per-request style, an
+  `initialize` begins the handshake. Nothing earlier in the process decides it.
 - **Handshake** (`2025-11-25`, `2025-06-18`, `2024-11-05`): `initialize` negotiates the
   version: the client's when it is one of these, else `2025-11-25`. `2025-03-26` is not
   spoken: it requires JSON-RPC batches, which this server refuses, so a client asking
@@ -97,16 +97,24 @@ to 10 seconds, then answers with what it has, still `pending`.
   batch, a line too long or a request before `initialize` (`-32600`), an unknown
   method (`-32601`), params of the wrong shape or an unknown tool (`-32602`). A line
   too long is skipped; the session goes on. In the per-request style a request without
-  its version or capabilities is `-32602`, and a version this server does not speak is
-  `-32022` with `data: {"supported": ["2026-07-28"], "requested": ...}`.
+  its version or capabilities is `-32602` (so is `server/discover` with no `_meta`),
+  and a version this server does not speak is `-32022` with
+  `data: {"supported": ["2026-07-28"], "requested": ...}`.
 
 ### Which revision
 
-| Client sends first | The process speaks | Then |
-| ------------------ | ------------------ | ---- |
-| `initialize` | the version `initialize` negotiated | a request with a per-request version: `-32022`, `supported` the negotiated version |
-| a request with `_meta` `io.modelcontextprotocol/protocolVersion` (`server/discover`, `tools/list`, `tools/call`) | `2026-07-28` | `initialize`: `-32022`, `supported: ["2026-07-28"]` |
-| anything else (`ping`, `server/discover` without `_meta`) | not decided yet | `ping` answers `{}`; `server/discover` without a version is an unknown method, so a client that speaks both falls back to `initialize`, as the spec tells it to |
+Each request is answered in the style it is written in, whatever came before it in
+the process. The 2026-07-28 revision asks this of a server: it "MUST NOT rely on prior
+requests over the same connection to establish context", and a server that speaks both
+revisions "MAY serve both eras concurrently on the same endpoint or process".
+
+| The request | Is answered |
+| ----------- | ----------- |
+| carries `_meta` `io.modelcontextprotocol/protocolVersion` (or another per-request key) | in the per-request style, on its own: `server/discover`, `tools/list`, `tools/call` |
+| `initialize` | by the handshake, the first time; a second `initialize` is `-32600` |
+| `tools/list` or `tools/call` with no per-request `_meta` | in the version `initialize` negotiated; before any `initialize`, `-32600` |
+| `ping` | `{}` |
+| `server/discover` with no per-request `_meta` | `-32602`: its version is required, so a client that speaks both falls back to `initialize`, as the spec tells it to |
 
 A client that speaks only one style needs nothing: it just works. A client that speaks
 both and probes with `server/discover` first (as the 2026-07-28 stdio transport

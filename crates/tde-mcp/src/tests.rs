@@ -250,13 +250,14 @@ fn unknown_methods_and_tools_are_json_rpc_errors() {
         ),
         json!({"jsonrpc": "2.0", "id": 3, "error": {"code": -32601, "message": "method not found: resources/list"}})
     );
-    // The per-request versions' probe: unknown here, so a client that speaks both
-    // falls back to initialize.
+    // The per-request versions' probe without its `_meta`: malformed (the spec:
+    // a request missing a required field is -32602), so a client that speaks both
+    // falls back to initialize on it.
     let r = one(
         &mut s,
         r#"{"jsonrpc":"2.0","id":"d","method":"server/discover","params":{}}"#,
     );
-    assert_eq!(r["error"]["code"], METHOD_NOT_FOUND, "{r}");
+    assert_eq!(r["error"]["code"], INVALID_PARAMS, "{r}");
     assert_eq!(
         one(
             &mut s,
@@ -915,10 +916,14 @@ fn modern_requests_without_their_version_or_capabilities_are_invalid_params() {
             r#"{{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{{"_meta":{m}}}}}"#
         ),
     );
+    // No `_meta` at all: nothing is remembered from the request before, so this is
+    // a request of the handshake style, and no initialize has run.
+    let r = one(&mut s, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    assert_eq!(r["error"]["code"], INVALID_REQUEST, "{r}");
     let cases = [
         // No version: every request carries its own, nothing is remembered.
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{}}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/clientInfo":{"name":"x"}}}}"#,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":20260728,"io.modelcontextprotocol/clientCapabilities":{}}}}"#,
         // No capabilities, or not an object.
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
@@ -953,70 +958,128 @@ fn modern_requests_without_their_version_or_capabilities_are_invalid_params() {
 }
 
 #[test]
-fn the_first_style_decides_and_the_other_is_refused() {
-    // Per-request first: a later initialize is refused, naming the per-request
-    // versions, and the session goes on.
-    let mut s = server();
-    let m = meta_of("2026-07-28", "test");
-    let _ = one(
-        &mut s,
-        &format!(
-            r#"{{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{{"_meta":{m}}}}}"#
-        ),
-    );
-    assert_eq!(
-        one(&mut s, INIT),
-        json!({"jsonrpc": "2.0", "id": 1, "error": {
-            "code": -32022,
-            "message": "Unsupported protocol version",
-            "data": {"supported": ["2026-07-28"], "requested": "2025-06-18"},
-        }})
-    );
-    let r = one(
-        &mut s,
-        &format!(r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{"_meta":{m}}}}}"#),
-    );
-    assert_eq!(r["result"]["resultType"], "complete", "{r}");
-
-    // initialize first: a per-request version is refused, naming the version
-    // initialize negotiated, and the session goes on as it was.
+fn legacy_then_modern_each_request_is_served_in_its_own_style() {
+    // initialize first: a later per-request version is served statelessly, not
+    // refused with the negotiated version.
     let mut s = initialized();
-    let r = one(
-        &mut s,
-        &format!(r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{"_meta":{m}}}}}"#),
-    );
-    assert_eq!(
-        r["error"],
-        json!({"code": -32022, "message": "Unsupported protocol version",
-               "data": {"supported": ["2025-06-18"], "requested": "2026-07-28"}}),
-        "{r}"
-    );
+    let m = meta_of("2026-07-28", "test");
     let r = one(
         &mut s,
         &format!(
             r#"{{"jsonrpc":"2.0","id":"d","method":"server/discover","params":{{"_meta":{m}}}}}"#
         ),
     );
-    assert_eq!(r["error"]["code"], UNSUPPORTED_PROTOCOL_VERSION, "{r}");
-    let r = one(&mut s, r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#);
+    assert_eq!(
+        r["result"]["supportedVersions"],
+        json!(["2026-07-28"]),
+        "{r}"
+    );
+    assert_eq!(r["result"]["resultType"], "complete", "{r}");
+    let r = one(
+        &mut s,
+        &format!(r#"{{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{"_meta":{m}}}}}"#),
+    );
+    assert_eq!(r["result"]["resultType"], "complete", "{r}");
+    assert_eq!(r["result"]["_meta"], server_info());
+    assert_eq!(r["result"]["tools"], tools());
+    // A per-request version this server does not speak names the per-request ones,
+    // never the version initialize negotiated.
+    let r = one(
+        &mut s,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{{"_meta":{}}}}}"#,
+            meta_of("1900-01-01", "test")
+        ),
+    );
+    assert_eq!(
+        r["error"],
+        json!({"code": -32022, "message": "Unsupported protocol version",
+               "data": {"supported": ["2026-07-28"], "requested": "1900-01-01"}}),
+        "{r}"
+    );
+    // The handshake session goes on as it was: legacy results, legacy shape.
+    let r = one(&mut s, r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#);
     assert!(
         r["result"].get("resultType").is_none(),
         "legacy results unchanged: {r}"
     );
     assert_eq!(r["result"]["tools"], tools());
+    let r = call(&mut s, "work_item", r#"{"id":"ABC-1"}"#);
+    assert!(r.get("resultType").is_none(), "{r}");
+    assert_eq!(r["structuredContent"]["item"]["id"], "ABC-1");
+    assert_eq!(
+        one(&mut s, r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#),
+        json!({"jsonrpc": "2.0", "id": 5, "result": {}})
+    );
+    // A second initialize is still refused: the handshake runs once.
+    let r = one(&mut s, INIT);
+    assert_eq!(r["error"]["code"], INVALID_REQUEST, "{r}");
+}
 
-    // Neither yet: a request of neither style does not decide (ping answers, tools
-    // wait), and the per-request style can still begin.
+#[test]
+fn modern_then_legacy_initialize_is_answered_by_the_handshake() {
+    // Per-request first: a later initialize is answered as in a fresh process, and
+    // both styles go on being served.
+    let mut s = server();
+    let m = meta_of("2026-07-28", "test");
+    let r = one(
+        &mut s,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{{"_meta":{m}}}}}"#
+        ),
+    );
+    assert_eq!(r["result"]["resultType"], "complete", "{r}");
+    // Without initialize, a request with no version of its own has none: refused.
+    let r = one(&mut s, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    assert_eq!(r["error"]["code"], INVALID_REQUEST, "{r}");
+    let r = one(&mut s, INIT);
+    assert_eq!(r["result"]["protocolVersion"], "2025-06-18", "{r}");
+    assert_eq!(
+        r["result"]["serverInfo"],
+        json!({"name": "tde", "version": "0.0.1"})
+    );
+    let r = one(&mut s, r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#);
+    assert!(r["result"].get("resultType").is_none(), "{r}");
+    assert_eq!(r["result"]["tools"], tools());
+    let r = one(
+        &mut s,
+        &format!(r#"{{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{{"_meta":{m}}}}}"#),
+    );
+    assert_eq!(r["result"]["resultType"], "complete", "{r}");
+
+    // An initialize that also carries a per-request version is still a handshake.
+    let mut s = server();
+    let r = one(
+        &mut s,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-11-25","capabilities":{{}},"_meta":{m}}}}}"#
+        ),
+    );
+    assert_eq!(r["result"]["protocolVersion"], "2025-11-25", "{r}");
+
+    // Neither yet: a request of neither style decides nothing (ping answers,
+    // server/discover without its `_meta` is invalid params), and either style can
+    // still begin.
     let mut s = server();
     assert_eq!(
         one(&mut s, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
         json!({"jsonrpc": "2.0", "id": 1, "result": {}})
     );
-    let r = one(
-        &mut s,
+    for line in [
         r#"{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{}}"#,
-    );
-    assert_eq!(r["error"]["code"], METHOD_NOT_FOUND, "{r}");
+        r#"{"jsonrpc":"2.0","id":2,"method":"server/discover"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{"_meta":{}}}"#,
+    ] {
+        let r = one(&mut s, line);
+        assert_eq!(r["error"]["code"], INVALID_PARAMS, "{line} -> {r}");
+        assert!(
+            r["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("io.modelcontextprotocol/protocolVersion"),
+            "{r}"
+        );
+    }
     let r = one(
         &mut s,
         &format!(
@@ -1027,6 +1090,72 @@ fn the_first_style_decides_and_the_other_is_refused() {
         r["result"]["supportedVersions"],
         json!(["2026-07-28"]),
         "{r}"
+    );
+    assert!(s.reads.calls.borrow().is_empty());
+}
+
+#[test]
+fn a_hostile_client_name_on_a_request_is_cleaned_like_initializes() {
+    use tde_daemon::validate::check_source;
+    let hostile = format!(
+        "evil\u{7}\n\u{1b}[31m$(rm -rf ~)\u{0}{}",
+        "x".repeat(100_000)
+    );
+    let meta = json!({
+        META_PROTOCOL_VERSION: "2026-07-28",
+        META_CLIENT_CAPABILITIES: {},
+        META_CLIENT_INFO: {"name": hostile, "version": "1"},
+    });
+    let mut s = Server::new(Canned::default(), "tde", "0.0.1")
+        .with_push(&McpPushKind::ALL, Some("tmux:%3".into()));
+    for (id, (name, args)) in [
+        ("note", json!({"text": "hi"})),
+        ("post_status", json!({"phase": "done"})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let line = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                          "params": {"name": name, "arguments": args, "_meta": meta}});
+        let r = one(&mut s, &line.to_string());
+        assert_eq!(r["result"]["resultType"], "complete", "{r}");
+        assert!(r["result"].get("isError").is_none(), "{r}");
+    }
+    let line = json!({"jsonrpc": "2.0", "id": 9, "method": "server/discover",
+                      "params": {"_meta": meta}});
+    let instructions = one(&mut s, &line.to_string())["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // The same name through initialize, on a fresh process.
+    let mut legacy = Server::new(Canned::default(), "tde", "0.0.1")
+        .with_push(&McpPushKind::ALL, Some("tmux:%3".into()));
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                      "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                                 "clientInfo": {"name": hostile, "version": "1"}}});
+    let _ = one(&mut legacy, &init.to_string());
+    let expected = legacy.source();
+
+    let pushed = s.reads.pushed.borrow();
+    assert_eq!(pushed.len(), 2);
+    for (source, _) in pushed.iter() {
+        assert_eq!(*source, expected, "the same label as through initialize");
+        assert!(source.len() <= 64, "{source}");
+        check_source(source).unwrap_or_else(|f| panic!("{source}: {f}"));
+        assert!(!source.chars().any(char::is_control), "{source:?}");
+        assert!(source.ends_with("/tmux:%3"), "{source}");
+    }
+    let Record::AgentStatus(a) = &pushed[1].1 else {
+        panic!("{:?}", pushed[1].1)
+    };
+    assert_eq!(a.agent, push::source_agent(Some(&hostile)));
+    assert!(a.agent.len() <= 32, "{}", a.agent);
+    assert!(!a.agent.chars().any(char::is_control), "{:?}", a.agent);
+    assert!(instructions.contains(&expected), "{instructions}");
+    assert!(
+        !instructions.chars().any(char::is_control),
+        "{instructions:?}"
     );
 }
 
