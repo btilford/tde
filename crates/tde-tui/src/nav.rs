@@ -4193,15 +4193,22 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
             && !fits(&full, &right)
         {
             right[m].text = format!(" {sign}");
-            // The columns left beside the whole name and ` ⋯`: a hint takes them
-            // after a space, `⋯ …t-c`, and may take the space before the sign too
-            // (the line's own gap is still between them).
+            // The columns left beside the whole name and ` ⋯`. The hint's ladder:
+            // `⋯ …st-c`, `⋯ …t-c`, `⋯ …c` after a space (which may take the space
+            // before the sign too; the line's own gap is still between them), then,
+            // as a last resort, the host's last character against the sign, `⋯c`.
+            // The sign goes alone only where not even that fits.
             let spare = room_of(w, &right).saturating_sub(2 + full.width());
             let host = b.host.to_string();
+            let end = host_end(&host);
             if let Some(hint) = spare.checked_sub(1).and_then(|r| host_hint(&host, r)) {
                 right[m].text = format!(" {sign} {hint}");
             } else if let Some(hint) = host_hint(&host, spare) {
                 right[m].text = format!("{sign} {hint}");
+            } else if let Some(end) = end.as_ref().filter(|e| e.width() <= spare) {
+                right[m].text = format!(" {sign}{end}");
+            } else if let Some(end) = end.as_ref().filter(|e| e.width() <= spare + 1) {
+                right[m].text = format!("{sign}{end}");
             }
         }
         let name = head_name_in(g, b, room_of(w, &right).saturating_sub(2));
@@ -4401,6 +4408,13 @@ fn host_hint(host: &str, w: usize) -> Option<String> {
     }
     // One form when cut, always led by `…`: a bare end (`c`) reads as a key.
     (w >= 2).then(|| cut_left(label, w))
+}
+
+/// A host's last character (`c` of `host-c`): the last resort of a host's hint,
+/// set against its sign (`⋯c`) where not even `…c` fits.
+fn host_end(host: &str) -> Option<String> {
+    let label = host.split('.').next().unwrap_or(host);
+    label.chars().last().map(String::from)
 }
 
 /// Where a cached row's host stands, for a lens with no host header to say it:

@@ -4151,8 +4151,10 @@ fn a_layouts_narrow_nav_keeps_the_session_names_whole() {
         // Where it is needed, the space before the sign gives way.
         (31, "tests ⋯ …c ", "✗ …st-d "),
         // The layout's nav (layout-dev-120): no room for `…c` beside the longest
-        // name, so its sign alone; the shorter one keeps `…t-d`.
-        (30, "tests   ⋯  4m", "✗ …t-d "),
+        // name, so the last resort, its host's last character against the sign.
+        (30, "tests  ⋯c ", "✗ …t-d "),
+        (29, "tests ⋯c ", "✗ …-d "),
+        // The name whole and no room for a sign: the mark goes, never the name.
         (27, "tests   4m", "build ✗ …d "),
     ] {
         assert!(
@@ -4166,10 +4168,44 @@ fn a_layouts_narrow_nav_keeps_the_session_names_whole() {
             row(w, "ios-build")
         );
     }
+    // Narrower still, the shorter name keeps `✗d` beside it.
+    assert!(
+        row(25, "api-ios-build").contains("build ✗d "),
+        "{}",
+        row(25, "ios-build")
+    );
+}
+
+/// No condensed row ends in a lone loading or down sign (story criterion 3): at
+/// the layout nav's width (layout-dev-120 and -180 draw it 30 columns wide) and at
+/// every width where the sign shows, the host's hint is beside it.
+#[test]
+fn no_condensed_row_shows_a_lone_host_sign() {
+    let mut n = nav().with_dense(true);
+    n.set_lens("repo-worktree").expect("lens");
+    let mut signs = 0;
+    for w in 20..60 {
+        for l in layout(&n, IconSet::Unicode, w) {
+            for s in &l.right {
+                let t = s.text.trim();
+                for sign in ["⋯", "✗"] {
+                    if let Some(rest) = t.strip_prefix(sign) {
+                        signs += usize::from(w == 30);
+                        assert!(!rest.trim().is_empty(), "{w}: a lone {sign}: {}", l.body(w));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        signs, 2,
+        "both cached rows carry a sign at the layout's width"
+    );
 }
 
 /// A host's hint in the columns a row has left: its whole first label, else its
-/// longest end that fits after a `…`, else nothing.
+/// longest end that fits after a `…`, else nothing; the row then sets the host's
+/// last character against its sign.
 #[test]
 fn a_hosts_hint_keeps_its_end() {
     use super::host_hint;
@@ -4182,6 +4218,10 @@ fn a_hosts_hint_keeps_its_end() {
     // One form: never a bare end, which reads as a key.
     assert_eq!(host_hint("host-c", 1), None);
     assert_eq!(host_hint("host-c", 0), None);
+    // Under that, the ladder's last resort: the last character, set against the
+    // sign (`⋯c`).
+    assert_eq!(super::host_end("host-c").as_deref(), Some("c"));
+    assert_eq!(super::host_end("my-host.example").as_deref(), Some("t"));
 }
 
 /// Story tde-nav-density, sticky context: every line knows the rows it is under,
