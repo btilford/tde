@@ -47,9 +47,9 @@ fn line(left: Vec<Seg>, right: Vec<Seg>) -> NavLine {
 /// The lens line in `w` columns: the lens, and `L` (full), `condensed`, or, with a
 /// filter kept, the filter and how many that need you it hides.
 ///
-/// Too narrow for all of it, the filter's text keeps its place: the count shortens
-/// (`· ? 3`, the footer's short form), the `lens ` word goes, then the count, and
-/// only then is the filter cut. Without a filter the `lens ` word goes before the
+/// Too narrow for all of it, the filter's text keeps its place: the `lens ` word
+/// goes, the count shortens (`· ? 3`), then goes, and only then is the filter
+/// cut. Without a filter the `lens ` word goes before the
 /// lens's own name is cut.
 pub fn lens_line(nav: &Nav, w: usize) -> NavLine {
     let label = lens_label(nav.lens());
@@ -73,13 +73,14 @@ pub fn lens_line(nav: &Nav, w: usize) -> NavLine {
         };
         let count_w = |c: &Option<String>| c.as_deref().map_or(0, |c| 3 + c.width());
         let qw = query.width();
-        // Widest first: the `lens ` word with the long count, then the short one;
-        // the short count without the word; then no count.
-        let shortest = counts.last().cloned().flatten();
-        let mut tries = counts
-            .iter()
-            .map(|c| (worded.as_str(), c.clone()))
-            .chain([(label.as_str(), shortest), (label.as_str(), None)]);
+        // Widest first: the `lens ` word goes first; then the long count shortens
+        // (a bare `? 3` reads like the footer's count, so it is the later step);
+        // then no count.
+        let longest = counts.first().cloned().flatten();
+        let mut tries = [(worded.as_str(), longest)]
+            .into_iter()
+            .chain(counts.iter().map(|c| (label.as_str(), c.clone())))
+            .chain([(label.as_str(), None)]);
         let (left, query, count) = tries
             .find(|(l, c)| fits(l, qw + count_w(c)))
             .map(|(l, c)| (l.to_owned(), query.clone(), c))

@@ -508,6 +508,30 @@ mod tests {
         assert_eq!(parse_order("{\"nav_pid\": 7"), None, "half a file");
     }
 
+    /// An order without the agent's program (one a build before it wrote), or with
+    /// it null, still reads: the header falls back to the kind's glyph.
+    #[test]
+    fn an_order_without_a_program_still_reads() {
+        let s = spot(Answer::Screen);
+        let written: Value = serde_json::from_str(&order_json(42, Some(&s))).expect("json");
+        assert_eq!(written["spot"]["program"], "claude");
+        let mut without = written.clone();
+        without["spot"]
+            .as_object_mut()
+            .expect("an object")
+            .remove("program");
+        let mut null = written;
+        null["spot"]["program"] = Value::Null;
+        for v in [without, null] {
+            let (pid, spot) = parse_order(&v.to_string()).expect("it reads");
+            let spot = spot.expect("a spot");
+            assert_eq!(pid, 42);
+            assert_eq!(spot.head.program, None, "{v}");
+            assert_eq!(spot.head.name, s.head.name);
+            assert_eq!(spot.head.answer, Answer::Screen);
+        }
+    }
+
     fn geo(id: &str, left: u32, right: u32) -> Geo {
         Geo {
             id: id.to_owned(),

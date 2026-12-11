@@ -2923,8 +2923,9 @@ fn a_kept_filter_says_how_many_that_need_you_it_hides() {
 }
 
 /// The filter's text keeps priority on the lens line (nav-filter-parent-42): as the
-/// line narrows, the hidden count shortens to `? N`, the `lens ` word goes, then the
-/// count, and only then is anything of the filter cut.
+/// line narrows, the `lens ` word goes first, then the hidden count shortens to
+/// `? N` (bare, it reads like the footer's count, so it is the later step), then
+/// the count goes, and only then is anything of the filter cut.
 #[test]
 fn the_kept_filter_keeps_priority_over_the_hidden_count() {
     let mut n = nav();
@@ -2935,34 +2936,33 @@ fn the_kept_filter_keeps_priority_over_the_hidden_count() {
     let h = n.need_you_hidden();
     assert!(h > 0, "the filter hides someone who needs you");
     let at = |w: usize| crate::nav_view::lens_line(&n, w).text(w);
+    let long = format!("/lint · ? {h} hidden");
+    let short = format!("/lint · ? {h}");
     assert_eq!(
-        at(60).trim_end(),
+        at(60),
         format!(
-            "lens host › project{}/lint · ? {h} hidden",
-            " ".repeat(60 - 19 - 18)
+            "lens host › project{}{long}",
+            " ".repeat(60 - 19 - long.width())
         )
-        .trim_end()
     );
-    // The nav's body at 42 columns: the filter whole, the count short. It was
-    // `/li… · ? 3 hidden`.
-    // The frame and a column of padding each side.
+    // The nav's body at 42 columns (the frame and a column of padding each side):
+    // the word gone, the filter and the long count whole. It was
+    // `lens host › project  /li… · ? 3 hidden`.
     let body = 42 - 4;
     let shown = screen(&mut n.clone(), 42, 30);
-    let gap = " ".repeat(body - 19 - 11);
+    let gap = " ".repeat(body - 14 - long.width());
     assert!(
-        shown.contains(&format!("│ lens host › project{gap}/lint · ? {h} │")),
+        shown.contains(&format!("│ host › project{gap}{long} │")),
         "{shown}"
     );
-    assert_eq!(
-        at(body),
-        format!(
-            "lens host › project{}/lint · ? {h}",
-            " ".repeat(body - 19 - 11)
-        )
-    );
+    assert_eq!(at(body), format!("host › project{gap}{long}"));
+    // Narrower: the count shortens, then goes.
     assert_eq!(
         at(28),
-        format!("host › project{}/lint · ? {h}", " ".repeat(28 - 14 - 11))
+        format!(
+            "host › project{}{short}",
+            " ".repeat(28 - 14 - short.width())
+        )
     );
     assert_eq!(
         at(22),
@@ -2980,9 +2980,13 @@ fn the_kept_filter_keeps_priority_over_the_hidden_count() {
         if w >= 12 {
             assert!(l.contains("/lint"), "{w}: {l}");
         }
-        // The long count only with the `lens ` word: the word goes first.
-        if l.contains("hidden") {
-            assert!(l.starts_with("lens "), "{w}: {l}");
+        // The word goes first: with it, the count is always the long one; the
+        // short count only without it.
+        if l.starts_with("lens ") {
+            assert!(l.ends_with(&long), "{w}: {l}");
+        }
+        if l.ends_with(&short) {
+            assert!(!l.starts_with("lens "), "{w}: {l}");
         }
     }
 }
@@ -4130,8 +4134,9 @@ fn a_layouts_narrow_nav_keeps_the_session_names_whole() {
     let wide = screen(&mut n, 50, 40);
     assert!(wide.contains("⋯ host-c"), "{wide}");
     assert!(wide.contains("✗ host-d"), "{wide}");
-    // Never a lone sign where a hint fits (layout-dev-120 showed a lone `⋯`):
-    // narrower, the host keeps its end, which tells host-c from host-d.
+    // Never a lone sign where `…` and one character fit (layout-dev-120 showed
+    // a lone `⋯`): narrower, the host keeps its end in one form, always led by
+    // `…`, which tells host-c from host-d.
     let row = |w: usize, name: &str| {
         layout(&n, IconSet::Unicode, w)
             .iter()
@@ -4140,12 +4145,15 @@ fn a_layouts_narrow_nav_keeps_the_session_names_whole() {
             .expect("the row")
     };
     for (w, gateway, ios) in [
-        // The layout's nav (layout-dev-120): the space before the sign gives way.
-        (30, "tests ⋯ c ", "✗ …t-d "),
-        (31, "⋯ c ", "✗ …st-d "),
-        (33, "⋯ …-c ", "✗ host-d "),
         (35, "⋯ …st-c ", "✗ host-d "),
-        (28, "tests    4m", "✗ d "),
+        (33, "⋯ …-c ", "✗ host-d "),
+        (32, "  ⋯ …c ", "✗ host-d "),
+        // Where it is needed, the space before the sign gives way.
+        (31, "tests ⋯ …c ", "✗ …st-d "),
+        // The layout's nav (layout-dev-120): no room for `…c` beside the longest
+        // name, so its sign alone; the shorter one keeps `…t-d`.
+        (30, "tests   ⋯  4m", "✗ …t-d "),
+        (27, "tests   4m", "build ✗ …d "),
     ] {
         assert!(
             row(w, "api-gateway-tests").contains(gateway),
@@ -4160,20 +4168,19 @@ fn a_layouts_narrow_nav_keeps_the_session_names_whole() {
     }
 }
 
-/// A host's hint in the columns a row has left: its whole first label, the longest
-/// end that fits, its last part, else nothing.
+/// A host's hint in the columns a row has left: its whole first label, else its
+/// longest end that fits after a `…`, else nothing.
 #[test]
 fn a_hosts_hint_keeps_its_end() {
     use super::host_hint;
     assert_eq!(host_hint("my-host.example", 10).as_deref(), Some("my-host"));
     assert_eq!(host_hint("host-c", 6).as_deref(), Some("host-c"));
     assert_eq!(host_hint("host-c", 4).as_deref(), Some("…t-c"));
-    assert_eq!(host_hint("host-c", 2).as_deref(), Some("c"));
-    assert_eq!(host_hint("host-c", 1).as_deref(), Some("c"));
-    assert_eq!(host_hint("build-01", 2).as_deref(), Some("01"));
+    assert_eq!(host_hint("host-c", 2).as_deref(), Some("…c"));
     assert_eq!(host_hint("build-01", 4).as_deref(), Some("…-01"));
     assert_eq!(host_hint("devbox", 3).as_deref(), Some("…ox"));
-    assert_eq!(host_hint("devbox", 1), None);
+    // One form: never a bare end, which reads as a key.
+    assert_eq!(host_hint("host-c", 1), None);
     assert_eq!(host_hint("host-c", 0), None);
 }
 

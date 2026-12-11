@@ -349,7 +349,7 @@ fn styled(line: &str, tone: Tone, open: &mut Option<crate::highlight::Class>) ->
 /// what is asked, its end is the `?` to answer.
 fn said_lines(t: &Words, room: usize) -> Vec<(String, bool)> {
     // Each line with whether it was cut: a word longer than the line.
-    let all = |s: &str, r: usize| wrap_cut(s, r);
+    let all = |s: &str, r: usize| crate::nav::wrap_cut(s, r);
     let text = |ls: &[(String, bool)]| ls.iter().map(|l| l.0.clone()).collect::<Vec<_>>();
     if t.tail.is_none() {
         let whole = all(&t.head, room);
@@ -442,37 +442,6 @@ fn after_cuts(lines: Vec<(String, bool)>, gap: Option<usize>) -> Vec<(String, bo
             let after = cut || gap == Some(i);
             cut = c;
             (l, after)
-        })
-        .collect()
-}
-
-/// [`crate::nav::wrap`] with no line limit, each line with whether it was cut: only
-/// a word longer than `w` is.
-fn wrap_cut(text: &str, w: usize) -> Vec<(String, bool)> {
-    use unicode_width::UnicodeWidthStr;
-    let mut lines: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    for word in text.split_whitespace() {
-        let next = if cur.is_empty() {
-            word.to_owned()
-        } else {
-            format!("{cur} {word}")
-        };
-        if next.width() <= w || cur.is_empty() {
-            cur = next;
-        } else {
-            lines.push(std::mem::take(&mut cur));
-            cur = word.to_owned();
-        }
-    }
-    if !cur.is_empty() {
-        lines.push(cur);
-    }
-    lines
-        .into_iter()
-        .map(|l| {
-            let cut = l.width() > w;
-            (crate::nav::cut(&l, w), cut)
         })
         .collect()
 }

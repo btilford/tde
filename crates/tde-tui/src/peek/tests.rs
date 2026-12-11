@@ -965,3 +965,50 @@ fn a_replys_own_ellipsis_is_not_a_gap() {
     );
     assert!(!lines[0].1, "{lines:?}");
 }
+
+/// Which lines said_lines marks as following a gap: the ending after a left-out
+/// middle, and the line after a question's middle cut. No other line is marked:
+/// not the first, not a line the ending simply wraps onto.
+#[test]
+fn said_lines_marks_the_line_after_each_gap() {
+    let words = |head: &str, tail: Option<&str>| Words {
+        head: head.to_owned(),
+        tail: tail.map(str::to_owned),
+    };
+    // A long answer, its middle left out: the ending's first line.
+    let lines = said_lines(
+        &words(
+            "First line here. A middle that is left out of the header. The end.",
+            None,
+        ),
+        20,
+    );
+    assert_eq!(
+        lines,
+        [
+            ("First line here. A".to_owned(), false),
+            ("…The end.".to_owned(), true),
+        ]
+    );
+    // A question after the first line: the ending opens after a gap, and the
+    // question's second line only wraps on from its first.
+    let q = "Intro words. Should I bump the version to the next minor release and \
+             commit the changelog with it as well today?";
+    let lines = said_lines(&words(q, None), 24);
+    let flags: Vec<bool> = lines.iter().map(|l| l.1).collect();
+    assert_eq!(flags, [false, true, false], "{lines:?}");
+    assert!(lines[1].0.starts_with('…'), "{lines:?}");
+    // A question too long for the lines left, its middle cut: the line after the
+    // tail's gap, and the line after the middle cut.
+    let ask = "Should I bump the version to the next minor release and commit the \
+               changelog with it as well today?";
+    let lines = said_lines(&words("Done here.", Some(ask)), 24);
+    assert_eq!(
+        lines,
+        [
+            ("Done here.".to_owned(), false),
+            ("…Should I bump the…".to_owned(), true),
+            ("with it as well today?".to_owned(), true),
+        ]
+    );
+}

@@ -3697,6 +3697,30 @@ fn agent_word(a: &Agent) -> String {
 /// Wrap `text` into lines of at most `w` columns, at most `max` of them, the last
 /// cut with `…`.
 pub(crate) fn wrap(text: &str, w: usize, max: usize) -> Vec<String> {
+    let mut lines = greedy_lines(text, w);
+    if lines.len() > max {
+        let rest = lines[max - 1..].join(" ");
+        lines.truncate(max - 1);
+        lines.push(rest);
+    }
+    lines.into_iter().map(|l| cut(&l, w)).collect()
+}
+
+/// [`wrap`] with no line limit, each line with whether it was cut: only a word
+/// longer than `w` is.
+pub(crate) fn wrap_cut(text: &str, w: usize) -> Vec<(String, bool)> {
+    greedy_lines(text, w)
+        .into_iter()
+        .map(|l| {
+            let was_cut = l.width() > w;
+            (cut(&l, w), was_cut)
+        })
+        .collect()
+}
+
+/// `text`'s words joined by one space into lines of `w` columns, before any cut: a
+/// word longer than `w` has a line of its own.
+fn greedy_lines(text: &str, w: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut cur = String::new();
     for word in text.split_whitespace() {
@@ -3715,12 +3739,7 @@ pub(crate) fn wrap(text: &str, w: usize, max: usize) -> Vec<String> {
     if !cur.is_empty() {
         lines.push(cur);
     }
-    if lines.len() > max {
-        let rest = lines[max - 1..].join(" ");
-        lines.truncate(max - 1);
-        lines.push(rest);
-    }
-    lines.into_iter().map(|l| cut(&l, w)).collect()
+    lines
 }
 
 /// The most rows a permission card's question takes before it says to read the rest
@@ -4175,8 +4194,8 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
         {
             right[m].text = format!(" {sign}");
             // The columns left beside the whole name and ` ⋯`: a hint takes them
-            // after a space, `⋯ c`, and may take the space before the sign too (the
-            // line's own gap is still between them).
+            // after a space, `⋯ …t-c`, and may take the space before the sign too
+            // (the line's own gap is still between them).
             let spare = room_of(w, &right).saturating_sub(2 + full.width());
             let host = b.host.to_string();
             if let Some(hint) = spare.checked_sub(1).and_then(|r| host_hint(&host, r)) {
@@ -4373,24 +4392,14 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
 
 /// A host's name in `w` columns, for a row too narrow for all of it: its end, which
 /// tells hosts of one fleet apart (`host-c` from `host-d`, `web-01` from `web-02`).
-/// Its first label (`my-host` of `my-host.example`), else its last part after a `-`
-/// or `_` (`c`), else that label cut from the left (`…t-c`). `None` under two
-/// columns unless the last part fits.
+/// Its first label (`my-host` of `my-host.example`), else that label cut from the
+/// left, always led by `…` (`…t-c`). `None` under two columns: `…` and one more.
 fn host_hint(host: &str, w: usize) -> Option<String> {
     let label = host.split('.').next().unwrap_or(host);
     if label.width() <= w {
         return Some(label.to_owned());
     }
-    let last = label.rsplit(['-', '_']).next().unwrap_or(label);
-    if !last.is_empty() && last.width() <= w && last != label {
-        // The longest end that fits, with its `…`, says more than the part alone.
-        let longer = cut_left(label, w);
-        return Some(if longer.width() > last.width() + 1 {
-            longer
-        } else {
-            last.to_owned()
-        });
-    }
+    // One form when cut, always led by `…`: a bare end (`c`) reads as a key.
     (w >= 2).then(|| cut_left(label, w))
 }
 
