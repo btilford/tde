@@ -235,7 +235,9 @@ each multiplexer server once for all of them, so twenty surfaces cost about what
   servers are each served from their own poller. The daemon reads another server with
   `tmux -S <path>` or `rex -S <server>`, passed as arguments, never through a shell; the
   server its own environment names it reads as before, and a client that names none
-  (before version 3) gets that one. A poller is made and first read when a surface asks
+  (before version 3) gets that one. Two spellings of one tmux socket path that exists
+  (`/a/./b`, `/a/c/../b`, a link to the directory) share one poller, and each asker gets
+  the sessions under its own spelling; a Rex server name is taken as given. A poller is made and first read when a surface asks
   for it, then read about once a second while any surface asked for it in the last 30
   seconds or a connection follows `panes`; then it is dropped. At most 16 are kept: a
   new one past that evicts the one asked about longest ago. One read per poller runs at

@@ -356,8 +356,12 @@ mod unix {
 
     struct Watched {
         kind: MuxKind,
-        /// The server it reads, as [`MuxSession::server`] names it.
+        /// The server it reads, as [`MuxSession::server`] names it: spelled as the
+        /// client that made it spelled it.
         server: Option<String>,
+        /// What it is found by: `server` as [`server_key`] gives it, so two
+        /// spellings of one tmux socket share this poller.
+        key: Option<String>,
         /// Whether that is the server this daemon's environment names, read without
         /// naming it.
         own: bool,
@@ -419,12 +423,11 @@ mod unix {
         fn ask(&self, kind: MuxKind, server: Option<&str>) -> (Arc<Watched>, Option<Instant>) {
             let own = self.own[panes::kind_index(kind)].as_deref();
             let server = server.or(own);
+            let key = server_key(kind, server);
+            let own_key = server_key(kind, own);
             let mut pollers = lock(&self.pollers);
             let now = Instant::now();
-            if let Some(w) = pollers
-                .iter()
-                .find(|w| w.kind == kind && w.server.as_deref() == server)
-            {
+            if let Some(w) = pollers.iter().find(|w| w.kind == kind && w.key == key) {
                 let before = lock(&w.asked).replace(now);
                 return (Arc::clone(w), before);
             }
@@ -440,7 +443,8 @@ mod unix {
             let w = Arc::new(Watched {
                 kind,
                 server: server.map(str::to_owned),
-                own: server == own,
+                own: key == own_key,
+                key,
                 made: now,
                 poller: MuxPoller::new(PANES_EVERY),
                 asked: Mutex::new(Some(now)),
@@ -455,10 +459,10 @@ mod unix {
         /// asked for, without asking.
         #[cfg(test)]
         fn watched(&self, kind: MuxKind) -> Arc<Watched> {
-            let own = self.own[panes::kind_index(kind)].as_deref();
+            let own = server_key(kind, self.own[panes::kind_index(kind)].as_deref());
             self.pollers()
                 .into_iter()
-                .find(|w| w.kind == kind && w.server.as_deref() == own)
+                .find(|w| w.kind == kind && w.key == own)
                 .expect("asked for")
         }
 
@@ -587,7 +591,14 @@ mod unix {
                 pollers: Vec::new(),
             };
             for &kind in kinds {
-                let view = self.view(kind, server);
+                let mut view = self.view(kind, server);
+                if let Some(asked) = server {
+                    // The poller may have been made under another spelling of this
+                    // server: the asker finds its sessions under its own.
+                    for s in &mut view.sessions {
+                        s.server = Some(asked.to_owned());
+                    }
+                }
                 if let Some(e) = &view.error {
                     if kinds.len() == 1 && view.sessions.is_empty() {
                         return Err(Failure::new(ErrorCode::Internal, e.clone()));
@@ -682,6 +693,21 @@ mod unix {
             _ => mux::local(kind, runner, host, Profile::Personal, env),
         };
         read_tree(m.as_ref(), true)
+    }
+
+    /// What a poller of `kind` on `server` is found by. A tmux server is a socket
+    /// path: one that exists is canonical, so `/a/./b`, `/a/c/../b` and a link to `/a/b`
+    /// share a poller. Anything else (a Rex server, a path that does not exist yet) is
+    /// as given.
+    fn server_key(kind: MuxKind, server: Option<&str>) -> Option<String> {
+        let server = server?;
+        if kind == MuxKind::Tmux
+            && let Ok(path) = std::fs::canonicalize(server)
+            && let Some(path) = path.to_str()
+        {
+            return Some(path.to_owned());
+        }
+        Some(server.to_owned())
     }
 
     fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

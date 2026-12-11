@@ -858,6 +858,75 @@ fn daemon_status_does_not_ask() {
     assert!(pollers(&mut c).pollers.iter().any(|p| p.mux == Mux::Rex));
 }
 
+/// Two spellings of one tmux socket path share one poller; each asker finds the
+/// sessions under its own spelling. A Rex server name is never rewritten.
+#[test]
+fn two_spellings_of_one_socket_share_a_poller() {
+    use tde_proto::ipc::Mux;
+
+    let dir = scratch("spellings");
+    let fake = Fake::new(&dir);
+    let (_kill, mut c) = fake.daemon();
+    let plain = fake.tmux_socket("norm");
+    // The path exists (a socket in real life; a file is enough to resolve it).
+    fs::write(&plain, "").unwrap();
+    let parent = plain.parent().unwrap();
+    let dotted = parent.join(".").join("norm");
+    let up = parent
+        .join("..")
+        .join(parent.file_name().unwrap())
+        .join("norm");
+    let link = dir.join("tmux-link");
+    std::os::unix::fs::symlink(parent, &link).unwrap();
+    let linked = link.join("norm");
+    for spelling in [&plain, &dotted, &up, &linked] {
+        let r = panes_on(&mut c, Some(Mux::Tmux), Some(spelling));
+        assert_eq!(r.sessions.len(), 1, "{spelling:?}");
+        assert_eq!(
+            r.sessions[0].server.as_deref(),
+            spelling.to_str(),
+            "labelled as asked"
+        );
+    }
+    let tmux: Vec<_> = pollers(&mut c)
+        .pollers
+        .into_iter()
+        .filter(|p| p.mux == Mux::Tmux)
+        .collect();
+    assert_eq!(tmux.len(), 1, "one slot: {tmux:?}");
+    assert_eq!(tmux[0].server.as_deref(), plain.to_str(), "{tmux:?}");
+
+    // A path that does not exist is kept as given: two spellings, two pollers.
+    let ghost = fake.tmux_socket("ghost");
+    let ghost_up = parent
+        .join("..")
+        .join(parent.file_name().unwrap())
+        .join("ghost");
+    panes_on(&mut c, Some(Mux::Tmux), Some(&ghost));
+    panes_on(&mut c, Some(Mux::Tmux), Some(&ghost_up));
+    let n = pollers(&mut c)
+        .pollers
+        .iter()
+        .filter(|p| p.mux == Mux::Tmux)
+        .count();
+    assert_eq!(n, 3);
+
+    // Rex server names are names, never paths: as given.
+    for name in ["my-host", "./my-host"] {
+        let _ = c.get(Get::Panes {
+            mux: Some(Mux::Rex),
+            server: Some(name.to_owned()),
+        });
+    }
+    let rex: Vec<_> = pollers(&mut c)
+        .pollers
+        .into_iter()
+        .filter(|p| p.mux == Mux::Rex)
+        .filter_map(|p| p.server)
+        .collect();
+    assert_eq!(rex, ["./my-host", "my-host"]);
+}
+
 /// What the daemon refuses of `server`: one without `mux`, one zellij cannot have,
 /// and one that is not a socket path or a Rex server. A surface sending none of
 /// these is still answered.
