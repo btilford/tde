@@ -79,7 +79,7 @@ fn binds_private_and_answers_hello_and_get() {
     assert_eq!(pid.trim(), std::process::id().to_string());
 
     let mut c = Client::connect(&sock, "test").unwrap();
-    assert_eq!(c.ipc(), 3, "the newest both speak");
+    assert_eq!(c.ipc(), 4, "the newest both speak");
     assert!(c.server().starts_with("tde "), "{}", c.server());
     let Reply::NeedsYou { agents } = c.get(Get::NeedsYou).unwrap() else {
         panic!("not needs_you")
