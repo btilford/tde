@@ -79,7 +79,7 @@ fn binds_private_and_answers_hello_and_get() {
     assert_eq!(pid.trim(), std::process::id().to_string());
 
     let mut c = Client::connect(&sock, "test").unwrap();
-    assert_eq!(c.ipc(), 2, "the newest both speak");
+    assert_eq!(c.ipc(), 3, "the newest both speak");
     assert!(c.server().starts_with("tde "), "{}", c.server());
     let Reply::NeedsYou { agents } = c.get(Get::NeedsYou).unwrap() else {
         panic!("not needs_you")
@@ -301,7 +301,13 @@ fn a_provider_panic_gives_its_slot_back() {
     let _server = serve(&sock);
     for _ in 0..=MAX_CONNECTIONS {
         let mut c = Client::connect(&sock, "test").unwrap();
-        assert!(c.get(Get::Panes { mux: None }).is_err());
+        assert!(
+            c.get(Get::Panes {
+                mux: None,
+                server: None
+            })
+            .is_err()
+        );
     }
     std::thread::sleep(Duration::from_millis(200));
     Client::connect(&sock, "test").unwrap();

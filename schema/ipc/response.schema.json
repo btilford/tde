@@ -1283,7 +1283,7 @@
           "type": "string"
         },
         "server": {
-          "description": "The server it is on, when the multiplexer runs more than one: tmux's socket\npath. Absent for this machine's Rex and zellij.",
+          "description": "The server it is on, when the multiplexer runs more than one: tmux's socket\npath, or the Rex server `$REX_SERVER` names. Absent for this machine's\ndefault Rex server and for zellij.",
           "type": [
             "string",
             "null"
@@ -1392,6 +1392,13 @@
           "format": "int64",
           "type": "integer"
         },
+        "pollers": {
+          "description": "The daemon's multiplexer pollers, one per server asked about: in the reply to\n`get panes` without `mux`, for `tde daemon status`. Absent elsewhere.",
+          "items": {
+            "$ref": "#/$defs/PollerRecord"
+          },
+          "type": "array"
+        },
         "sessions": {
           "description": "The sessions, across servers.",
           "items": {
@@ -1410,6 +1417,58 @@
       "required": [
         "at",
         "sessions"
+      ],
+      "type": "object"
+    },
+    "PollerRecord": {
+      "description": "One of the daemon's multiplexer pollers: what it reads and how often.",
+      "properties": {
+        "age": {
+          "description": "Seconds since the daemon made it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "asked": {
+          "description": "Seconds since a client last asked for it; absent if none has.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "every_ms": {
+          "description": "Milliseconds an answer stands now, its back-off included.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mux": {
+          "$ref": "#/$defs/Mux",
+          "description": "The multiplexer."
+        },
+        "read": {
+          "description": "Seconds since its last read finished; absent before the first.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "server": {
+          "description": "The server it reads, as [`MuxSession::server`] names it; absent for one\nwith a single server.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mux",
+        "age",
+        "every_ms"
       ],
       "type": "object"
     },

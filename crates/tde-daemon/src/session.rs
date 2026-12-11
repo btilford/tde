@@ -265,8 +265,8 @@ mod tests {
             panic!("{got:?}")
         };
         // The newest both speak: this build's newest.
-        assert_eq!(r.v, 2);
-        assert!(matches!(r.result, Ok(Some(Reply::Hello { ipc: 2, .. }))));
+        assert_eq!(r.v, 3);
+        assert!(matches!(r.result, Ok(Some(Reply::Hello { ipc: 3, .. }))));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! While there is none, the caller reads for itself: every caller has its own way.
 
 #[cfg(unix)]
-pub(crate) use unix::{forget, get, get_with};
+pub(crate) use unix::{forget, get_with};
 
 #[cfg(unix)]
 mod unix {
@@ -33,16 +33,11 @@ mod unix {
         tried: None,
     });
 
-    /// `what`, asked of the daemon: `None` when none answers (not connected, or
-    /// tried too lately to try again), else its reply or its failure. A connection
-    /// that broke or answered out of turn is dropped and `None` returned; a failure
-    /// the daemon reported keeps it.
-    pub(crate) fn get(what: Get) -> Option<Result<Reply, tde_proto::ipc::Failure>> {
-        get_with(|_| what)
-    }
-
-    /// [`get`], with the question made for the version the connection chose: a
-    /// field newer than it is left out.
+    /// A question made by `what` for the version the connection chose (a field
+    /// newer than it is left out), asked of the daemon: `None` when none answers
+    /// (not connected, or tried too lately to try again), else its reply or its
+    /// failure. A connection that broke or answered out of turn is dropped and
+    /// `None` returned; a failure the daemon reported keeps it.
     pub(crate) fn get_with(
         what: impl FnOnce(u32) -> Get,
     ) -> Option<Result<Reply, tde_proto::ipc::Failure>> {

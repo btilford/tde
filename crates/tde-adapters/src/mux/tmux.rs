@@ -54,7 +54,9 @@ pub struct Tmux<R> {
     ids: Ids,
     profile: Profile,
     env: Env,
-    socket: Option<String>,
+    /// The flag and value naming its server (`-L <name>` or `-S <path>`); none for
+    /// the one `$TMUX` or the default names.
+    socket: Option<(&'static str, String)>,
 }
 
 impl<R: Runner> Tmux<R> {
@@ -73,14 +75,26 @@ impl<R: Runner> Tmux<R> {
     /// Tests use this so they never reach a user's running tmux.
     #[must_use]
     pub fn on_socket(mut self, name: impl Into<String>) -> Self {
-        self.socket = Some(name.into());
+        self.socket = Some(("-L", name.into()));
+        self
+    }
+
+    /// Talk to the server at socket `path` (`tmux -S <path>`), whatever `$TMUX`
+    /// names: how the daemon reads a surface's server. tde does not run inside a
+    /// server it reaches this way, so it has no current pane there.
+    #[must_use]
+    pub fn on_socket_path(mut self, path: impl Into<String>) -> Self {
+        self.socket = Some(("-S", path.into()));
+        self.env.tmux = None;
+        self.env.tmux_pane = None;
+        self.env.tmux_client = None;
         self
     }
 
     fn tmux(&self, args: &[&str]) -> Result<String, AdapterError> {
         let mut full: Vec<&str> = Vec::with_capacity(args.len() + 2);
-        if let Some(s) = &self.socket {
-            full.extend(["-L", s.as_str()]);
+        if let Some((flag, s)) = &self.socket {
+            full.extend([*flag, s.as_str()]);
         }
         full.extend_from_slice(args);
         self.runner.stdout("tmux", &full)
@@ -342,8 +356,8 @@ impl<R: Runner> Tmux<R> {
             id.to_owned()
         };
         let mut argv = vec!["tmux".to_owned()];
-        if let Some(s) = &self.socket {
-            argv.extend(["-L".to_owned(), s.clone()]);
+        if let Some((flag, s)) = &self.socket {
+            argv.extend([(*flag).to_owned(), s.clone()]);
         }
         argv.extend(["attach-session".to_owned(), "-t".to_owned(), session]);
         Ok(Attach::new(argv))
@@ -1383,6 +1397,24 @@ mod tests {
             })
             .expect_err("id-like");
         assert!(matches!(err, AdapterError::BadName { .. }), "{err}");
+    }
+
+    #[test]
+    fn a_socket_path_prefixes_every_call_and_drops_the_current_pane() {
+        let r = FixtureRunner::new()
+            .with(
+                "tmux -S /path/to/tmux-1000/x list-panes -a -F #{window_active}|~|#{pane_active}|~|#{window_id}|~|#{pane_id}",
+                CommandOutput::ok("1|~|1|~|@1|~|%1\n"),
+            );
+        let env = Env {
+            tmux: Some("/path/to/tmux-1000/default,1,0".into()),
+            tmux_pane: Some("%9".into()),
+            ..Env::default()
+        };
+        let t = tmux(r, env).on_socket_path("/path/to/tmux-1000/x");
+        assert_eq!(t.active().expect("active").len(), 2);
+        assert_eq!(t.own_pane(), None, "not inside that server");
+        assert_eq!(t.current().expect("current"), None);
     }
 
     #[test]
