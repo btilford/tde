@@ -201,9 +201,10 @@ pub fn tools(kinds: &[McpPushKind]) -> Vec<Value> {
         .collect()
 }
 
-/// What the agent is: from `initialize`, and from the environment it runs in.
+/// What the agent is: from the client's own name, and from the environment it runs in.
 pub struct Who<'a> {
-    /// The `clientInfo.name`, sanitized.
+    /// The client's name (`initialize`'s `clientInfo.name`, or the request's
+    /// `_meta["io.modelcontextprotocol/clientInfo"].name`), sanitized.
     pub agent: &'a str,
     /// This agent's pane as `<mux>:<id>`, when it runs in one.
     pub pane: Option<&'a str>,
