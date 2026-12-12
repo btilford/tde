@@ -64,17 +64,18 @@ fn req(id: u64, op: Op) -> Request {
 
 #[test]
 fn version_and_limits() {
-    assert_eq!(IPC_VERSION, 3);
-    assert_eq!(SUPPORTED, VersionRange::new(1, 3));
+    assert_eq!(IPC_VERSION, 4);
+    assert_eq!(SUPPORTED, VersionRange::new(1, 4));
     assert_eq!(MAX_LINE_BYTES, 262_144);
     assert_eq!(MAX_SAFE_INTEGER, 9_007_199_254_740_991);
     assert!(check_version(1).is_ok());
     assert!(check_version(2).is_ok());
     assert!(check_version(3).is_ok());
-    let err = check_version(4).expect_err("mismatch");
+    assert!(check_version(4).is_ok());
+    let err = check_version(5).expect_err("mismatch");
     assert_eq!(
         err.to_string(),
-        "unsupported IPC version 4: this build speaks 1..=3"
+        "unsupported IPC version 5: this build speaks 1..=4"
     );
 }
 
@@ -97,14 +98,15 @@ fn version_ranges_negotiate_to_the_newest_in_common() {
         Ok(1),
         "an older client is met at its version"
     );
-    assert_eq!(negotiate(r(1, 9)), Ok(3), "a newer client steps down");
+    assert_eq!(negotiate(r(1, 9)), Ok(4), "a newer client steps down");
     assert_eq!(negotiate(r(0, 1)), Ok(1));
     assert_eq!(negotiate(r(1, 2)), Ok(2), "a version 2 client is met at 2");
-    let err = negotiate(r(4, 5)).expect_err("too new");
-    assert_eq!(err.theirs, r(4, 5));
+    assert_eq!(negotiate(r(1, 3)), Ok(3), "a version 3 client is met at 3");
+    let err = negotiate(r(5, 6)).expect_err("too new");
+    assert_eq!(err.theirs, r(5, 6));
     assert_eq!(
         err.to_string(),
-        "unsupported IPC version 4..=5: this build speaks 1..=3"
+        "unsupported IPC version 5..=6: this build speaks 1..=4"
     );
     let f = Failure::from(err);
     assert_eq!(f.code, ErrorCode::VersionMismatch);
@@ -113,7 +115,7 @@ fn version_ranges_negotiate_to_the_newest_in_common() {
 #[test]
 fn hello() {
     pin(
-        r#"{"v":1,"id":1,"op":"hello","client":"ci-watch","ipc":{"min":1,"max":3}}"#,
+        r#"{"v":1,"id":1,"op":"hello","client":"ci-watch","ipc":{"min":1,"max":4}}"#,
         &req(1, Op::hello("ci-watch")),
     );
     pin(
@@ -273,6 +275,62 @@ fn get_panes() {
         schema.is_valid(&json!({"v":3,"op":"get","what":"panes","mux":"rex","server":"my-host"}))
     );
     assert!(!schema.is_valid(&json!({"v":3,"op":"get","what":"panes","mux":"rex","server":7})));
+}
+
+#[test]
+fn get_pollers() {
+    // Version 4: what the pollers hold, without asking.
+    pin(
+        r#"{"v":4,"id":7,"op":"get","what":"pollers"}"#,
+        &Request {
+            v: 4,
+            ..req(7, Op::Get { what: Get::Pollers })
+        },
+    );
+    // Before version 4 there is no `pollers`: refused, never read as `panes`.
+    for v in [1, 2, 3] {
+        let err = serde_json::from_str::<Request>(&format!(
+            r#"{{"v":{v},"id":7,"op":"get","what":"pollers"}}"#
+        ))
+        .expect_err("pollers before version 4");
+        assert!(
+            err.to_string().contains(&format!(
+                "unknown value `pollers` in `what` in version {v} (it is in version 4)"
+            )),
+            "{err}"
+        );
+    }
+    // It takes nothing else.
+    assert!(
+        serde_json::from_str::<Request>(r#"{"v":4,"op":"get","what":"pollers","mux":"tmux"}"#)
+            .is_err()
+    );
+    let schema = committed("request");
+    assert!(schema.is_valid(&json!({"v":4,"op":"get","what":"pollers"})));
+    assert!(!schema.is_valid(&json!({"v":4,"op":"get","what":"pollers","mux":"tmux"})));
+    // Its answer is a `panes` reply, which every version reads.
+    pin(
+        r#"{"v":4,"id":7,"ok":true,"result":{"type":"panes","at":0,"sessions":[],"pollers":[{"mux":"tmux","server":"/path/to/tmux-1000/default","age":40,"read":1,"asked":12,"every_ms":1000}]}}"#,
+        &Response {
+            v: 4,
+            ..Response::reply(
+                Some(7),
+                Reply::Panes(PanesReply {
+                    at: 0,
+                    sessions: Vec::new(),
+                    warnings: Vec::new(),
+                    pollers: vec![PollerRecord {
+                        mux: Mux::Tmux,
+                        server: Some("/path/to/tmux-1000/default".into()),
+                        age: 40,
+                        read: Some(1),
+                        asked: Some(12),
+                        every_ms: 1000,
+                    }],
+                }),
+            )
+        },
+    );
 }
 
 #[test]

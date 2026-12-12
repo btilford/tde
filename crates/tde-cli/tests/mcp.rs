@@ -717,6 +717,11 @@ fn a_2026_07_28_session_discovers_lists_and_calls_with_no_initialize() {
         out[4]["error"]["data"],
         json!({"supported": ["2026-07-28"], "requested": "1900-01-01"})
     );
-    // The styles do not mix in one process.
-    assert_eq!(out[5]["error"]["code"], -32022, "{}", out[5]);
+    // Each request picks its style: an initialize after per-request traffic is
+    // answered by the handshake, as in a fresh process.
+    assert_eq!(
+        out[5]["result"]["protocolVersion"], "2025-11-25",
+        "{}",
+        out[5]
+    );
 }

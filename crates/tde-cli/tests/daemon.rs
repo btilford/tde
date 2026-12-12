@@ -718,7 +718,9 @@ fn surfaces_on_two_tmux_sockets_are_served_by_the_daemon() {
     let o = fake.tde(&["daemon", "status"]).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let out = String::from_utf8_lossy(&o.stdout);
-    assert!(out.contains("pollers: 4 of at most 16"), "{out}");
+    // The two sockets asked about. Status asks none, so it adds no poller of the
+    // daemon's own Rex or zellij (before `get pollers` it asked them: 4).
+    assert!(out.contains("pollers: 2 of at most 16"), "{out}");
     for line in [
         format!("tmux ({}): read", own.display()),
         format!("tmux ({}): read", other.display()),
@@ -728,7 +730,7 @@ fn surfaces_on_two_tmux_sockets_are_served_by_the_daemon() {
     let o = fake.tde(&["daemon", "status", "--json"]).output().unwrap();
     let json: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     let pollers = json["pollers"].as_array().expect("pollers");
-    assert_eq!(pollers.len(), 4, "{json}");
+    assert_eq!(pollers.len(), 2, "{json}");
     assert!(
         pollers
             .iter()
@@ -775,6 +777,155 @@ fn pollers_are_bounded_with_the_idlest_evicted() {
     let before = reads(&fake);
     panes_on(&mut c, Some(Mux::Tmux), Some(&servers[0]));
     assert!(reads(&fake) > before, "an evicted server is read anew");
+}
+
+fn pollers(c: &mut Client) -> tde_proto::ipc::PanesReply {
+    match c.get(Get::Pollers).unwrap() {
+        Reply::Panes(r) => r,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `tde daemon status` (and `get pollers` under it) is not an ask: at the bound, any
+/// number of them make no poller, read no server, refresh no `asked` and evict
+/// nothing.
+#[test]
+fn daemon_status_does_not_ask() {
+    use tde_proto::ipc::Mux;
+
+    let dir = scratch("status-peek");
+    let fake = Fake::new(&dir);
+    let (_kill, mut c) = fake.daemon();
+    assert!(c.ipc() >= 4, "{}", c.ipc());
+    // A fresh daemon holds nothing, and status makes nothing.
+    let o = fake.tde(&["daemon", "status"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("panes: none read yet"), "{out}");
+    assert!(out.contains("pollers: 0 of at most 16"), "{out}");
+    assert!(pollers(&mut c).pollers.is_empty());
+
+    let servers: Vec<PathBuf> = (0..16)
+        .map(|n| fake.tmux_socket(&format!("s{n}")))
+        .collect();
+    for s in &servers {
+        assert_eq!(panes_on(&mut c, Some(Mux::Tmux), Some(s)).sessions.len(), 1);
+    }
+    let named = |r: &tde_proto::ipc::PanesReply| -> Vec<String> {
+        r.pollers.iter().filter_map(|p| p.server.clone()).collect()
+    };
+    let before = pollers(&mut c);
+    assert_eq!(
+        before.pollers.len(),
+        16,
+        "at the bound: {:?}",
+        before.pollers
+    );
+    assert_eq!(before.sessions.len(), 16, "what each holds");
+    // Let every ask age, so a status that asked would show as a fresh one.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    for _ in 0..5 {
+        for args in [&["daemon", "status"][..], &["daemon", "status", "--json"]] {
+            let o = fake.tde(args).output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            assert!(
+                o.stderr.is_empty(),
+                "{}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+        }
+        let _ = pollers(&mut c);
+    }
+    let after = pollers(&mut c);
+    assert_eq!(
+        named(&after),
+        named(&before),
+        "nothing evicted, nothing made"
+    );
+    for p in &after.pollers {
+        assert_eq!(p.mux, Mux::Tmux, "no poller of the daemon's own: {p:?}");
+        assert!(p.asked >= Some(2), "status refreshed an ask: {p:?}");
+    }
+    // The daemon's own servers were never read: status asked none of them.
+    let own: Vec<_> = fake
+        .calls()
+        .into_iter()
+        .filter(|(_, prog, args)| prog == "rex" || args.ends_with(" default"))
+        .collect();
+    assert!(own.is_empty(), "{own:?}");
+    // `get panes` of every multiplexer still asks, as before.
+    let _ = panes(&mut c, None);
+    assert!(pollers(&mut c).pollers.iter().any(|p| p.mux == Mux::Rex));
+}
+
+/// Two spellings of one tmux socket path share one poller; each asker finds the
+/// sessions under its own spelling. A Rex server name is never rewritten.
+#[test]
+fn two_spellings_of_one_socket_share_a_poller() {
+    use tde_proto::ipc::Mux;
+
+    let dir = scratch("spellings");
+    let fake = Fake::new(&dir);
+    let (_kill, mut c) = fake.daemon();
+    let plain = fake.tmux_socket("norm");
+    // The path exists (a socket in real life; a file is enough to resolve it).
+    fs::write(&plain, "").unwrap();
+    let parent = plain.parent().unwrap();
+    let dotted = parent.join(".").join("norm");
+    let up = parent
+        .join("..")
+        .join(parent.file_name().unwrap())
+        .join("norm");
+    let link = dir.join("tmux-link");
+    std::os::unix::fs::symlink(parent, &link).unwrap();
+    let linked = link.join("norm");
+    // Messages name the spelling by number: the paths carry the uid.
+    for (n, spelling) in [&plain, &dotted, &up, &linked].into_iter().enumerate() {
+        let r = panes_on(&mut c, Some(Mux::Tmux), Some(spelling));
+        assert_eq!(r.sessions.len(), 1, "spelling {n}");
+        assert_eq!(
+            r.sessions[0].server.as_deref(),
+            spelling.to_str(),
+            "spelling {n} labelled as asked"
+        );
+    }
+    let tmux: Vec<_> = pollers(&mut c)
+        .pollers
+        .into_iter()
+        .filter(|p| p.mux == Mux::Tmux)
+        .collect();
+    assert_eq!(tmux.len(), 1, "one slot");
+    assert_eq!(tmux[0].server.as_deref(), plain.to_str());
+
+    // A path that does not exist is kept as given: two spellings, two pollers.
+    let ghost = fake.tmux_socket("ghost");
+    let ghost_up = parent
+        .join("..")
+        .join(parent.file_name().unwrap())
+        .join("ghost");
+    panes_on(&mut c, Some(Mux::Tmux), Some(&ghost));
+    panes_on(&mut c, Some(Mux::Tmux), Some(&ghost_up));
+    let n = pollers(&mut c)
+        .pollers
+        .iter()
+        .filter(|p| p.mux == Mux::Tmux)
+        .count();
+    assert_eq!(n, 3);
+
+    // Rex server names are names, never paths: as given.
+    for name in ["my-host", "./my-host"] {
+        let _ = c.get(Get::Panes {
+            mux: Some(Mux::Rex),
+            server: Some(name.to_owned()),
+        });
+    }
+    let rex: Vec<_> = pollers(&mut c)
+        .pollers
+        .into_iter()
+        .filter(|p| p.mux == Mux::Rex)
+        .filter_map(|p| p.server)
+        .collect();
+    assert_eq!(rex, ["./my-host", "my-host"]);
 }
 
 /// What the daemon refuses of `server`: one without `mux`, one zellij cannot have,

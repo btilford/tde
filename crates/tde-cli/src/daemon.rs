@@ -193,13 +193,29 @@ mod unix {
                 return Ok(ExitCode::FAILURE);
             }
         };
-        let reply = match client.get(Get::Panes {
-            mux: None,
-            server: None,
-        })? {
+        // `get pollers` reads what the daemon holds without asking for it: status
+        // must not keep a poller alive, read it, or evict another. A daemon before
+        // version 4 has only `get panes`, which asks for its own servers.
+        let peek = client.ipc() >= 4;
+        let what = if peek {
+            Get::Pollers
+        } else {
+            Get::Panes {
+                mux: None,
+                server: None,
+            }
+        };
+        let reply = match client.get(what)? {
             Reply::Panes(r) => r,
             other => anyhow::bail!("tde daemon: unexpected reply to get panes: {other:?}"),
         };
+        if !peek {
+            eprintln!(
+                "tde daemon: the daemon speaks IPC version {}, before `get pollers`: this \
+                 status read its servers and counts as an ask (restart it to update)",
+                client.ipc()
+            );
+        }
         if json {
             crate::emit(&format!("{}\n", serde_json::to_string_pretty(&reply)?))?;
             return Ok(ExitCode::SUCCESS);
@@ -217,12 +233,20 @@ mod unix {
     pub(super) fn status_text(server: &str, socket: &Path, r: &PanesReply, now: i64) -> String {
         use std::fmt::Write as _;
         let mut out = format!("{server} at {}\n", socket.display());
-        let _ = writeln!(
-            out,
-            "panes: read {}s ago, re-read every {}s while asked for",
-            (now - r.at).max(0),
-            PANES_EVERY.as_secs()
-        );
+        if r.at == 0 {
+            let _ = writeln!(
+                out,
+                "panes: none read yet, re-read every {}s while asked for",
+                PANES_EVERY.as_secs()
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "panes: read {}s ago, re-read every {}s while asked for",
+                (now - r.at).max(0),
+                PANES_EVERY.as_secs()
+            );
+        }
         let mut servers: Vec<(String, Option<String>)> = r
             .sessions
             .iter()
@@ -332,8 +356,12 @@ mod unix {
 
     struct Watched {
         kind: MuxKind,
-        /// The server it reads, as [`MuxSession::server`] names it.
+        /// The server it reads, as [`MuxSession::server`] names it: spelled as the
+        /// client that made it spelled it.
         server: Option<String>,
+        /// What it is found by: `server` as [`server_key`] gives it, so two
+        /// spellings of one tmux socket share this poller.
+        key: Option<String>,
         /// Whether that is the server this daemon's environment names, read without
         /// naming it.
         own: bool,
@@ -395,12 +423,11 @@ mod unix {
         fn ask(&self, kind: MuxKind, server: Option<&str>) -> (Arc<Watched>, Option<Instant>) {
             let own = self.own[panes::kind_index(kind)].as_deref();
             let server = server.or(own);
+            let key = server_key(kind, server);
+            let own_key = server_key(kind, own);
             let mut pollers = lock(&self.pollers);
             let now = Instant::now();
-            if let Some(w) = pollers
-                .iter()
-                .find(|w| w.kind == kind && w.server.as_deref() == server)
-            {
+            if let Some(w) = pollers.iter().find(|w| w.kind == kind && w.key == key) {
                 let before = lock(&w.asked).replace(now);
                 return (Arc::clone(w), before);
             }
@@ -416,7 +443,8 @@ mod unix {
             let w = Arc::new(Watched {
                 kind,
                 server: server.map(str::to_owned),
-                own: server == own,
+                own: key == own_key,
+                key,
                 made: now,
                 poller: MuxPoller::new(PANES_EVERY),
                 asked: Mutex::new(Some(now)),
@@ -431,10 +459,10 @@ mod unix {
         /// asked for, without asking.
         #[cfg(test)]
         fn watched(&self, kind: MuxKind) -> Arc<Watched> {
-            let own = self.own[panes::kind_index(kind)].as_deref();
+            let own = server_key(kind, self.own[panes::kind_index(kind)].as_deref());
             self.pollers()
                 .into_iter()
-                .find(|w| w.kind == kind && w.server.as_deref() == own)
+                .find(|w| w.kind == kind && w.key == own)
                 .expect("asked for")
         }
 
@@ -563,7 +591,14 @@ mod unix {
                 pollers: Vec::new(),
             };
             for &kind in kinds {
-                let view = self.view(kind, server);
+                let mut view = self.view(kind, server);
+                if let Some(asked) = server {
+                    // The poller may have been made under another spelling of this
+                    // server: the asker finds its sessions under its own.
+                    for s in &mut view.sessions {
+                        s.server = Some(asked.to_owned());
+                    }
+                }
                 if let Some(e) = &view.error {
                     if kinds.len() == 1 && view.sessions.is_empty() {
                         return Err(Failure::new(ErrorCode::Internal, e.clone()));
@@ -580,6 +615,33 @@ mod unix {
                 reply.pollers = self.records();
             }
             Ok(reply)
+        }
+
+        /// `get pollers`: what every poller holds now, and the pollers, for `tde daemon
+        /// status`. Not an ask: no poller is made, read, marked asked or evicted.
+        fn held(&self) -> PanesReply {
+            let mut pollers = self.pollers();
+            pollers.sort_by(|a, b| {
+                (panes::kind_index(a.kind), &a.server).cmp(&(panes::kind_index(b.kind), &b.server))
+            });
+            let mut reply = PanesReply {
+                at: 0,
+                sessions: Vec::new(),
+                warnings: Vec::new(),
+                pollers: self.records(),
+            };
+            for w in pollers {
+                let view = lock(&w.view).clone();
+                if let Some(e) = view.error {
+                    reply
+                        .warnings
+                        .push(format!("{e} (showing the read before)"));
+                }
+                reply.at = reply.at.max(view.at);
+                reply.sessions.extend(view.sessions);
+                reply.warnings.extend(view.warnings);
+            }
+            reply
         }
 
         /// Every poller, as `tde daemon status` shows it: by multiplexer, then server.
@@ -631,6 +693,21 @@ mod unix {
             _ => mux::local(kind, runner, host, Profile::Personal, env),
         };
         read_tree(m.as_ref(), true)
+    }
+
+    /// What a poller of `kind` on `server` is found by. A tmux server is a socket
+    /// path: one that exists is canonical, so `/a/./b`, `/a/c/../b` and a link to `/a/b`
+    /// share a poller. Anything else (a Rex server, a path that does not exist yet) is
+    /// as given.
+    fn server_key(kind: MuxKind, server: Option<&str>) -> Option<String> {
+        let server = server?;
+        if kind == MuxKind::Tmux
+            && let Ok(path) = std::fs::canonicalize(server)
+            && let Some(path) = path.to_str()
+        {
+            return Some(path.to_owned());
+        }
+        Some(server.to_owned())
     }
 
     fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -780,6 +857,7 @@ mod unix {
                         .panes(&kinds, server.as_deref())
                         .map(Reply::Panes)
                 }
+                Get::Pollers => Ok(Reply::Panes(self.muxes.held())),
             }
         }
     }

@@ -1107,6 +1107,19 @@
             "what"
           ],
           "type": "object"
+        },
+        {
+          "description": "What every multiplexer poller holds now, and the pollers: a [`PanesReply`]\nwith `pollers`. Not an ask: no server is read, no poller made, kept alive or\nevicted. Version 4 on.",
+          "properties": {
+            "what": {
+              "const": "pollers",
+              "type": "string"
+            }
+          },
+          "required": [
+            "what"
+          ],
+          "type": "object"
         }
       ],
       "properties": {

@@ -9,9 +9,11 @@
 //!
 //! # Protocol
 //!
-//! Two styles, and one process serves either: the first request that is an
-//! `initialize`, or that carries a per-request version, decides which, for the rest
-//! of the process (the spec's "dual-era" server, the era scoped to the stdio process).
+//! Two styles, and one process serves both (the spec's "dual-era" server): each
+//! request picks its own. A request carrying a per-request version is served on its
+//! own by the per-request style, whatever came before it; an `initialize` begins the
+//! handshake style, whatever came before it, and the version it negotiates is kept
+//! for the requests without a per-request version that follow.
 //!
 //! The initialization-based MCP versions ([`PROTOCOL_VERSIONS`], newest first):
 //! `initialize` negotiates the version (the client's when this server speaks it, else
@@ -19,8 +21,9 @@
 //! `tools/list` and `tools/call` work once `initialize` is done. No batches (a JSON
 //! array is an invalid request), so `2025-03-26` is not spoken: it is the one version
 //! that requires taking batches, and a client asking for it is offered the newest.
-//! `server/discover` without a per-request version is an unknown method: a client
-//! that speaks both falls back to `initialize` on it, as the spec tells it to.
+//! `server/discover` without a per-request version is [`INVALID_PARAMS`] (it exists
+//! only in the per-request style, where its `_meta` is required): a client that
+//! speaks both falls back to `initialize` on it, as the spec tells it to.
 //!
 //! The per-request versions ([`MODERN_PROTOCOL_VERSIONS`], `2026-07-28`): no
 //! handshake. Every request carries its version in
@@ -33,9 +36,10 @@
 //! list results carry `ttlMs: 0` and `cacheScope: "private"` (they depend on the
 //! user's config). `ping` is gone in this revision, and is an unknown method.
 //!
-//! Mixing the styles in one process is refused with
-//! [`UNSUPPORTED_PROTOCOL_VERSION`], naming the versions the process speaks: an
-//! `initialize` after a per-request one, or a per-request version after `initialize`.
+//! The styles do not lock each other out: a per-request version after `initialize`
+//! is served statelessly (the spec: servers MUST NOT rely on prior requests for the
+//! protocol version), and an `initialize` after per-request traffic begins the
+//! handshake as in a fresh process. Only a second `initialize` is refused.
 //!
 //! A protocol fault (unparsable JSON, an unknown method or tool, params of the
 //! wrong shape) is a JSON-RPC error. A fault of the tool (a bad pane or ticket id,
@@ -193,7 +197,9 @@ pub struct Server<R> {
     reads: R,
     name: String,
     version: String,
-    era: Era,
+    /// The version `initialize` negotiated, once it has run: the version of every
+    /// later request that carries none of its own.
+    negotiated: Option<&'static str>,
     /// The push tools on, in the order they are listed.
     push_kinds: Vec<McpPushKind>,
     /// The pane this agent runs in, as `<mux>:<id>`.
@@ -209,7 +215,7 @@ impl<R: Reads + Pushes> Server<R> {
             reads,
             name: name.into(),
             version: version.into(),
-            era: Era::Undecided,
+            negotiated: None,
             push_kinds: Vec::new(),
             pane: None,
             client: None,
@@ -317,24 +323,23 @@ impl<R: Reads + Pushes> Server<R> {
         method: &str,
         params: Option<&Map<String, Value>>,
     ) -> Result<Value, RpcError> {
-        let per_request = meta(params).and_then(|m| m.get(META_PROTOCOL_VERSION));
-        match (self.era, per_request) {
-            (Era::Modern, _) => return self.modern_call(method, params),
-            (Era::Undecided, Some(_)) => {
-                self.era = Era::Modern;
-                return self.modern_call(method, params);
-            }
-            // A per-request version in a session that `initialize` began: the styles
-            // do not mix.
-            (Era::Legacy(spoken), Some(asked)) => {
-                return Err(unsupported(&[spoken], &version_text(asked)));
-            }
-            (Era::Legacy(_) | Era::Undecided, None) => {}
+        // Each request picks its style: `initialize` the handshake, a per-request
+        // version the per-request style. Nothing earlier decides it.
+        if method == "initialize" {
+            return self.initialize(params).map_err(RpcError::from);
+        }
+        if meta(params).is_some_and(is_per_request) {
+            return self.modern_call(method, params);
         }
         match method {
-            "initialize" => self.initialize(params).map_err(RpcError::from),
             "ping" => Ok(json!({})),
-            "tools/list" | "tools/call" if self.era == Era::Undecided => Err(RpcError::from((
+            // Only in the per-request style, where `_meta` is required: without it
+            // the request is malformed.
+            "server/discover" => Err(RpcError::from((
+                INVALID_PARAMS,
+                format!("server/discover: params._meta[\"{META_PROTOCOL_VERSION}\"] is required"),
+            ))),
+            "tools/list" | "tools/call" if self.negotiated.is_none() => Err(RpcError::from((
                 INVALID_REQUEST,
                 "not initialized: send initialize first".to_owned(),
             ))),
@@ -355,15 +360,6 @@ impl<R: Reads + Pushes> Server<R> {
         method: &str,
         params: Option<&Map<String, Value>>,
     ) -> Result<Value, RpcError> {
-        if method == "initialize" {
-            // The other style: refused, naming the versions this session speaks, as the
-            // spec asks of an error to `initialize`.
-            let asked = params
-                .and_then(|p| p.get("protocolVersion"))
-                .map(version_text)
-                .unwrap_or_default();
-            return Err(unsupported(MODERN_PROTOCOL_VERSIONS, &asked));
-        }
         let meta = meta(params);
         let asked = meta.and_then(|m| m.get(META_PROTOCOL_VERSION)).ok_or((
             INVALID_PARAMS,
@@ -453,7 +449,7 @@ impl<R: Reads + Pushes> Server<R> {
     }
 
     fn initialize(&mut self, params: Option<&Map<String, Value>>) -> Result<Value, Fault> {
-        if self.era != Era::Undecided {
+        if self.negotiated.is_some() {
             return Err((INVALID_REQUEST, "already initialized".to_owned()));
         }
         let asked = params
@@ -469,7 +465,7 @@ impl<R: Reads + Pushes> Server<R> {
             .iter()
             .find(|v| **v == asked)
             .unwrap_or(&PROTOCOL_VERSIONS[0]);
-        self.era = Era::Legacy(version);
+        self.negotiated = Some(version);
         self.client = params
             .and_then(|p| p.get("clientInfo"))
             .and_then(|c| c.get("name"))
@@ -562,18 +558,6 @@ fn tool_error(why: &str) -> Value {
 /// A JSON-RPC error code and message.
 type Fault = (i64, String);
 
-/// Which style this session speaks: decided by the first `initialize` or per-request
-/// version, for the rest of the process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Era {
-    /// Neither yet.
-    Undecided,
-    /// `initialize` negotiated this version.
-    Legacy(&'static str),
-    /// Every request carries its version.
-    Modern,
-}
-
 /// A JSON-RPC error, with the `data` some carry.
 #[derive(Debug)]
 struct RpcError {
@@ -611,9 +595,17 @@ fn unsupported(supported: &[&str], requested: &str) -> RpcError {
     }
 }
 
-/// A version as the client sent it, as text: a string as is, any other value as JSON.
-fn version_text(v: &Value) -> String {
-    v.as_str().map_or_else(|| v.to_string(), str::to_owned)
+/// Whether `_meta` is a per-request one: it carries any of the per-request keys
+/// (the version, the capabilities, the client), so a request missing one of the
+/// required ones is invalid params and not a request of the handshake style.
+fn is_per_request(meta: &Map<String, Value>) -> bool {
+    [
+        META_PROTOCOL_VERSION,
+        META_CLIENT_CAPABILITIES,
+        META_CLIENT_INFO,
+    ]
+    .iter()
+    .any(|k| meta.contains_key(*k))
 }
 
 /// `params._meta`, when it is an object.
