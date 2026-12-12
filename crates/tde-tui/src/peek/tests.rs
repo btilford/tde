@@ -7,6 +7,7 @@ fn head(name: &str, answer: Answer) -> Head {
     Head {
         kind: EntityKind::Agent,
         name: name.to_owned(),
+        program: None,
         state: Some(State::Done),
         age: "5m".to_owned(),
         answer,
@@ -246,7 +247,7 @@ fn fits(h: &Head, w: usize) {
     // drawn line would hide an overflow behind.
     let room = w.saturating_sub(2);
     let own = match &h.answer {
-        Answer::Said(t) => said_lines(t, room),
+        Answer::Said(t) => said_lines(t, room).into_iter().map(|l| l.0).collect(),
         Answer::Asks(Some(q)) => asks_lines(q, room),
         _ => Vec::new(),
     };
@@ -928,4 +929,86 @@ fn a_question_closed_by_a_mark_is_still_asked() {
         assert!(asks(&Words::from(q)), "{q}");
     }
     assert!(!asks(&Words::from("Shipped `it`.")));
+}
+
+/// What resets a span is a gap said_lines reports, not a `…` in the text: a reply's
+/// own `…`, at the start of a line or at the end of one, keeps the span open.
+#[test]
+fn a_replys_own_ellipsis_is_not_a_gap() {
+    const { assert!(ANSWER_LINES >= 3, "three lines to show") };
+    // Its second line opens with the reply's own `…`, inside the span.
+    let segs = answer_segs(&said("see `one …two three four` end", None), 12);
+    assert_eq!(segs[1], [("…two three".to_owned(), code())], "{segs:?}");
+    assert_eq!(segs[2][0], ("four".to_owned(), code()), "{segs:?}");
+    // Its first line ends with one, inside the span.
+    let segs = answer_segs(&said("see `one… two three four` end", None), 12);
+    assert_eq!(segs[1], [("two three".to_owned(), code())], "{segs:?}");
+    // A reply that opens with `…` is not cut either: nothing is marked.
+    let lines = said_lines(
+        &Words {
+            head: "…and then `x` runs".to_owned(),
+            tail: None,
+        },
+        40,
+    );
+    assert_eq!(lines, [("…and then `x` runs".to_owned(), false)]);
+    // A real gap still resets: the ending of a long answer follows one.
+    let long = Words {
+        head: "First line here. A middle that is left out of the header. The end.".to_owned(),
+        tail: None,
+    };
+    let lines = said_lines(&long, 20);
+    assert!(lines[0].0.starts_with("First"), "{lines:?}");
+    assert!(
+        lines.iter().skip(1).any(|l| l.1),
+        "a gap is reported: {lines:?}"
+    );
+    assert!(!lines[0].1, "{lines:?}");
+}
+
+/// Which lines said_lines marks as following a gap: the ending after a left-out
+/// middle, and the line after a question's middle cut. No other line is marked:
+/// not the first, not a line the ending simply wraps onto.
+#[test]
+fn said_lines_marks_the_line_after_each_gap() {
+    let words = |head: &str, tail: Option<&str>| Words {
+        head: head.to_owned(),
+        tail: tail.map(str::to_owned),
+    };
+    // A long answer, its middle left out: the ending's first line.
+    let lines = said_lines(
+        &words(
+            "First line here. A middle that is left out of the header. The end.",
+            None,
+        ),
+        20,
+    );
+    assert_eq!(
+        lines,
+        [
+            ("First line here. A".to_owned(), false),
+            ("…The end.".to_owned(), true),
+        ]
+    );
+    // A question after the first line: the ending opens after a gap, and the
+    // question's second line only wraps on from its first.
+    let q = "Intro words. Should I bump the version to the next minor release and \
+             commit the changelog with it as well today?";
+    let lines = said_lines(&words(q, None), 24);
+    let flags: Vec<bool> = lines.iter().map(|l| l.1).collect();
+    assert_eq!(flags, [false, true, false], "{lines:?}");
+    assert!(lines[1].0.starts_with('…'), "{lines:?}");
+    // A question too long for the lines left, its middle cut: the line after the
+    // tail's gap, and the line after the middle cut.
+    let ask = "Should I bump the version to the next minor release and commit the \
+               changelog with it as well today?";
+    let lines = said_lines(&words("Done here.", Some(ask)), 24);
+    assert_eq!(
+        lines,
+        [
+            ("Done here.".to_owned(), false),
+            ("…Should I bump the…".to_owned(), true),
+            ("with it as well today?".to_owned(), true),
+        ]
+    );
 }

@@ -233,7 +233,7 @@ pub fn sample(now: i64) -> (BTreeMap<ItemId, Run>, Vec<Talk>) {
         with a cursor, the refund call takes an amount in minor units, and the webhook \
         test sends a signed body. I rewrote their examples, ran each against a local \
         server and fixed two typos on the way. Outcome: all 42 examples pass against \
-        the v2 routes, and nothing is left to do.";
+        `routes/v2`, and nothing is left to do.";
     let cli = "The flag parser now reads `--profile` before the subcommand, so `tde \
         --profile work nav` and `tde nav --profile work` agree. The old spelling \
         `--prof` still works and prints a warning once. Tests cover both orders and \

@@ -79,6 +79,9 @@ pub struct Head {
     pub kind: EntityKind,
     /// Its name: `web/claude`, `api/zsh`, `notes`.
     pub name: String,
+    /// An agent's program (`claude`): its glyph and color are the nav row's
+    /// ([`tde_core::Glyphs::agent_mark`]), not every agent's.
+    pub program: Option<String>,
     /// Its state, when it has one.
     pub state: Option<State>,
     /// Its age, `5m`, or empty.
@@ -121,16 +124,18 @@ pub fn head_lines(
     if !head.age.is_empty() {
         right.push(seg(head.age.clone(), Tone::Plain));
     }
-    // A row with no state starts at its kind's glyph, flush with the rest.
+    // A row with no state starts at its kind's glyph, flush with the rest. An
+    // agent's is its program's, in the color the nav's row draws it in.
+    let (kind_glyph, kind_color) = match (&head.program, head.kind) {
+        (Some(p), EntityKind::Agent) => g.agent_mark(p),
+        _ => (g.kind(head.kind), g.kind_color(head.kind)),
+    };
     let glyph = head.state.map(|s| seg(format!("{} ", g.state(s)), tone));
     let mut out = vec![NavLine {
         left: glyph
             .into_iter()
             .chain([
-                seg(
-                    format!("{} ", g.kind(head.kind)),
-                    crate::nav::mark_tone(g.kind_color(head.kind)),
-                ),
+                seg(format!("{kind_glyph} "), crate::nav::mark_tone(kind_color)),
                 seg(head.name.clone(), Tone::Header),
             ])
             .collect(),
@@ -144,15 +149,14 @@ pub fn head_lines(
         || (head.kind != EntityKind::Agent && head.answer == Answer::Screen);
     let said_tone = if quiet { Tone::Muted } else { Tone::Plain };
     // Inline code and strong text in a said answer, carried from line to line, but
-    // not across a gap: a line that opens with `…`, or follows one cut with `…`,
-    // starts plain.
+    // not across a gap: a line that follows something left out starts plain. For a
+    // said answer [`said_lines`] says which lines do, so a reply that opens with a
+    // `…` of its own keeps its span.
     let mut open = None;
-    let mut cut = false;
-    let mut guide = |text: String| {
-        if cut || text.starts_with('…') {
+    let mut guide = |(text, after_gap): (String, bool)| {
+        if after_gap {
             open = None;
         }
-        cut = text.ends_with('…');
         let mut left = vec![seg("│ ".to_owned(), Tone::Muted)];
         left.extend(styled(&text, said_tone, &mut open));
         NavLine {
@@ -161,7 +165,7 @@ pub fn head_lines(
         }
     };
     let room = w.saturating_sub(2);
-    let lines: Vec<String> = match &head.answer {
+    let lines: Vec<(String, bool)> = match &head.answer {
         Answer::Said(t) => said_lines(
             &Words {
                 head: mark(&t.head),
@@ -169,6 +173,39 @@ pub fn head_lines(
             },
             room,
         ),
+        _ => cut_gaps(other_lines(head, screen, room)),
+    };
+    // A fixed height: the mirror under it stays put as the cursor moves between
+    // rows whose answers take one line and three.
+    let pad = ANSWER_LINES.saturating_sub(lines.len());
+    out.extend(lines.into_iter().map(&mut guide));
+    out.extend(std::iter::repeat_with(|| guide((String::new(), false))).take(pad));
+    out.push(NavLine {
+        left: vec![seg("─".repeat(w), Tone::Muted)],
+        ..NavLine::default()
+    });
+    out
+}
+
+/// Each line with whether it follows a gap, for an answer that is not said:
+/// where its text was cut, a line ending in `…` or opening with it.
+fn cut_gaps(lines: Vec<String>) -> Vec<(String, bool)> {
+    let mut cut = false;
+    lines
+        .into_iter()
+        .map(|l| {
+            let after_gap = cut || l.starts_with('…');
+            cut = l.ends_with('…');
+            (l, after_gap)
+        })
+        .collect()
+}
+
+/// The lines of an answer that is not [`Answer::Said`], in `room` columns.
+fn other_lines(head: &Head, screen: Option<&[String]>, room: usize) -> Vec<String> {
+    match &head.answer {
+        // Read by said_lines.
+        Answer::Said(_) => Vec::new(),
         // One line whatever it holds: a newline in a message never makes two.
         // Two lines at most, its end kept: a command's trailing flags matter.
         Answer::Asks(Some(q)) => asks_lines(q, room),
@@ -207,17 +244,7 @@ pub fn head_lines(
         ),
         Answer::Pending => vec!["⋯".to_owned()],
         Answer::Nothing => vec!["nothing said yet".to_owned()],
-    };
-    // A fixed height: the mirror under it stays put as the cursor moves between
-    // rows whose answers take one line and three.
-    let pad = ANSWER_LINES.saturating_sub(lines.len());
-    out.extend(lines.into_iter().map(&mut guide));
-    out.extend(std::iter::repeat_with(|| guide(String::new())).take(pad));
-    out.push(NavLine {
-        left: vec![seg("─".repeat(w), Tone::Muted)],
-        ..NavLine::default()
-    });
-    out
+    }
 }
 
 /// Zero-width stand-ins for the markers of a span, so wrapping and cutting count
@@ -320,13 +347,14 @@ fn styled(line: &str, tone: Tone, open: &mut Option<crate::highlight::Class>) ->
 /// and the ending is left out, and there is none when nothing is. A question longer
 /// than the lines left keeps its start and its end, the middle cut: its start says
 /// what is asked, its end is the `?` to answer.
-fn said_lines(t: &Words, room: usize) -> Vec<String> {
-    use crate::nav::wrap;
-    let all = |s: &str, r: usize| wrap(s, r, usize::MAX);
+fn said_lines(t: &Words, room: usize) -> Vec<(String, bool)> {
+    // Each line with whether it was cut: a word longer than the line.
+    let all = |s: &str, r: usize| crate::nav::wrap_cut(s, r);
+    let text = |ls: &[(String, bool)]| ls.iter().map(|l| l.0.clone()).collect::<Vec<_>>();
     if t.tail.is_none() {
         let whole = all(&t.head, room);
         if whole.len() <= ANSWER_LINES {
-            return whole;
+            return after_cuts(whole, None);
         }
     }
     let ending = t.tail.as_deref().unwrap_or(&t.head);
@@ -346,10 +374,14 @@ fn said_lines(t: &Words, room: usize) -> Vec<String> {
                 // Its start, then its end: the middle is what is left out. Its
                 // first line may carry a `…` at each end: one column less.
                 let last = q.pop().unwrap_or_default();
-                q = all(q.join(" ").as_str(), r.saturating_sub(1).max(1));
+                q = all(text(&q).join(" ").as_str(), r.saturating_sub(1).max(1));
                 q.truncate(k.saturating_sub(1));
-                if let Some(l) = q.last_mut().filter(|l| !l.ends_with('…')) {
-                    l.push('…');
+                if let Some(l) = q.last_mut() {
+                    if !l.0.ends_with('…') {
+                        l.0.push('…');
+                    }
+                    // The middle is left out after it.
+                    l.1 = true;
                 }
                 q.push(last);
             }
@@ -382,20 +414,36 @@ fn said_lines(t: &Words, room: usize) -> Vec<String> {
     // lies between its first line and the ending.
     let gap = t.tail.is_some() || {
         let bare = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-        let opens = end.first().map_or("", |l| l.trim_end_matches('…'));
+        let opens = end.first().map_or("", |l| l.0.trim_end_matches('…'));
         !bare(&t.head[first_len..]).starts_with(&bare(opens))
     };
     // A first line cut inside a word already marks the gap.
-    let marked = first.first().is_some_and(|l| l.ends_with('…'));
+    let marked = first.first().is_some_and(|l| l.0.ends_with('…'));
+    let at = first.len();
     let mut out = first;
-    out.extend(end.into_iter().enumerate().map(|(i, l)| {
+    out.extend(end.into_iter().enumerate().map(|(i, (l, c))| {
         if i == 0 && gap && !marked && !l.starts_with('…') {
-            format!("…{l}")
+            (format!("…{l}"), c)
         } else {
-            l
+            (l, c)
         }
     }));
-    out
+    after_cuts(out, gap.then_some(at))
+}
+
+/// Lines with whether each was cut, as lines with whether each follows a gap: the
+/// line after a cut one, and the line at `gap`, the ending after what is left out.
+fn after_cuts(lines: Vec<(String, bool)>, gap: Option<usize>) -> Vec<(String, bool)> {
+    let mut cut = false;
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(i, (l, c))| {
+            let after = cut || gap == Some(i);
+            cut = c;
+            (l, after)
+        })
+        .collect()
 }
 
 /// Whether `c`, at byte `i` of `t`, ends a sentence: `.`, `!` or `?` and a space,
