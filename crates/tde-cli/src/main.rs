@@ -34,6 +34,7 @@ mod status;
 mod ticket;
 mod worktree;
 mod worktree_new;
+mod worktree_snapshot;
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
