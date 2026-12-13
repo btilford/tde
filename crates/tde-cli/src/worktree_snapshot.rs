@@ -135,6 +135,42 @@ fn note_id(worktree: &tde_store::Worktree) -> String {
     )
 }
 
+/// Quote for a POSIX shell: single quotes, with `'` written as `'\''`. The resume
+/// block is meant to be pasted into a terminal, so a path or branch name must never
+/// be read as shell syntax.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// A YAML double-quoted scalar, so a value cannot end the string or add a key.
+fn yaml_str(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Text for a single markdown line or wikilink: control characters (newlines
+/// included) and the brackets that would close a `[[link]]` become spaces.
+fn one_line(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() || c == '[' || c == ']' {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 /// Lowercase, with anything but ASCII letters, digits, `-` and `_` turned into `-`,
 /// so a feature or repo name can never put a path separator in the file name.
 fn slugify(s: &str) -> String {
@@ -208,7 +244,10 @@ fn build_note(worktree: &tde_store::Worktree, events: &[tde_store::Event], now: 
     ));
     note.push_str("source: tde\n");
     if let Some(ref wi) = worktree.work_item {
-        note.push_str(&format!("work_item: \"[[{wi}]]\"\n"));
+        note.push_str(&format!(
+            "work_item: {}\n",
+            yaml_str(&format!("[[{}]]", one_line(wi)))
+        ));
     }
     note.push_str(&format!("updated: {today}\n"));
     note.push_str("---\n\n");
@@ -216,7 +255,8 @@ fn build_note(worktree: &tde_store::Worktree, events: &[tde_store::Event], now: 
     // Title.
     note.push_str(&format!(
         "# Snapshot: {} ({})\n\n",
-        worktree.feature, worktree.repo
+        one_line(&worktree.feature),
+        one_line(&worktree.repo)
     ));
 
     // What was done.
@@ -280,13 +320,13 @@ fn build_note(worktree: &tde_store::Worktree, events: &[tde_store::Event], now: 
     note.push_str(&format!("- **Worktree record:** id `{}`\n", worktree.id));
     note.push_str(&format!("- **Path:** `{}`\n", worktree.path.display()));
     if let Some(ref branch) = worktree.branch {
-        note.push_str(&format!("- **Branch:** `{branch}`\n"));
+        note.push_str(&format!("- **Branch:** `{}`\n", one_line(branch)));
         if let Some(ref base) = worktree.base {
-            note.push_str(&format!("- **Base:** `{base}`\n"));
+            note.push_str(&format!("- **Base:** `{}`\n", one_line(base)));
         }
     }
     if let Some(ref wi) = worktree.work_item {
-        note.push_str(&format!("- **Work item:** [[{wi}]]\n"));
+        note.push_str(&format!("- **Work item:** [[{}]]\n", one_line(wi)));
     }
     note.push_str("- **Commits and MR:** link from the work item note\n");
     note.push_str("- **Metrics:** event log in tde state directory\n");
@@ -295,9 +335,12 @@ fn build_note(worktree: &tde_store::Worktree, events: &[tde_store::Event], now: 
     note.push_str("\n## Resume\n\n");
     note.push_str("To resume work on this task:\n\n");
     note.push_str("```bash\n");
-    note.push_str(&format!("cd {}\n", worktree.path.display()));
+    note.push_str(&format!(
+        "cd -- {}\n",
+        sh_quote(&worktree.path.to_string_lossy())
+    ));
     if let Some(ref branch) = worktree.branch {
-        note.push_str(&format!("git checkout {}\n", branch));
+        note.push_str(&format!("git switch -- {}\n", sh_quote(branch)));
     }
     note.push_str("```\n\n");
 
@@ -410,8 +453,27 @@ mod tests {
         let wt = sample_worktree();
         let note = build_note(&wt, &[], 1_700_000_000);
         assert!(note.contains("## Resume"));
-        assert!(note.contains("cd /path/to/test-feature"));
-        assert!(note.contains("git checkout feat/test-feature"));
+        assert!(note.contains("cd -- '/path/to/test-feature'\n"));
+        assert!(note.contains("git switch -- 'feat/test-feature'\n"));
+    }
+
+    #[test]
+    fn hostile_names_stay_inert() {
+        let mut wt = sample_worktree();
+        wt.path = PathBuf::from("/p/x'; rm -rf ~; '");
+        wt.branch = Some("b$(id)".to_owned());
+        wt.work_item = Some("w\"\ninjected: true]]".to_owned());
+        let note = build_note(&wt, &[], 1_700_000_000);
+        assert!(
+            note.contains(r#"cd -- '/p/x'\''; rm -rf ~; '\'''"#),
+            "{note}"
+        );
+        assert!(note.contains("git switch -- 'b$(id)'\n"), "{note}");
+        assert!(!note.contains("\ninjected: true"), "{note}");
+        assert!(
+            note.contains(r#"work_item: "[[w\" injected: true  ]]""#),
+            "{note}"
+        );
     }
 
     #[test]
@@ -419,7 +481,8 @@ mod tests {
         let wt = sample_worktree();
         let note = build_note(&wt, &[], 1_700_000_000);
         assert!(note.contains("## Links"));
-        assert!(note.contains("[[tde-snapshots]]"));
+        assert!(note.contains("- **Work item:** [[tde-snapshots]]\n"));
+        assert!(note.contains("work_item: \"[[tde-snapshots]]\"\n"));
         assert!(note.contains("- **Branch:** `feat/test-feature`\n"));
         assert!(note.contains("- **Base:** `master`\n"));
         assert!(note.contains("**Worktree record:**"));
