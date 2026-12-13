@@ -1,17 +1,45 @@
 //! Targeted edits of YAML text: set one key, or append items to one list, and leave
-//! every other line as it was, comments included.
+//! every other line as it was, comments and line endings included.
 //!
 //! This is not a YAML parser. It walks block mappings by indentation, which is the
-//! shape `tde config init` writes and people keep. Anything else (a flow mapping on
-//! the way to the key, a key inside a list item) is reported, not guessed at, and the
-//! caller re-checks every result with the real loader before using it.
+//! shape `tde config init` writes and people keep. Anything else on the way to the key
+//! (a flow mapping, an anchor, alias or tag, a key inside a list item, a flow value
+//! over several lines) is reported, not guessed at, and the caller re-checks every
+//! result with the real loader before using it.
 
 /// Why an edit could not be made in place.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum EditError {
-    /// The key at this depth of the path has its value on its own line (a flow
-    /// mapping or list, or a scalar), so a key below it cannot be reached by lines.
-    Inline { depth: usize },
+    /// The key at this depth of the path is not followed by an indented block of
+    /// keys: its line holds a value (a scalar, a flow mapping or list), or an anchor
+    /// (`&a`), alias (`*a`) or tag (`!t`). A key below it cannot be reached by lines.
+    NotABlock { depth: usize },
+    /// The key at this depth holds a flow mapping or list written over several lines,
+    /// which cannot be replaced without re-rendering it.
+    MultiLineFlow { depth: usize },
+    /// A line at this depth starts with the key and a `:` that no space or tab
+    /// follows (`key:#c`, `key:value`), which YAML does not read as that key.
+    NotAKey { depth: usize, line: usize },
+}
+
+impl std::fmt::Display for EditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotABlock { .. } => f.write_str(
+                "it holds its value on its own line (a flow mapping or list, an anchor, \
+                 alias or tag), so a key under it cannot be edited without rewriting it",
+            ),
+            Self::MultiLineFlow { .. } => f.write_str(
+                "its value is a flow mapping or list over several lines, which cannot be \
+                 replaced without rewriting it",
+            ),
+            Self::NotAKey { line, .. } => write!(
+                f,
+                "line {line} has no space or tab after its `:`, so YAML does not read it \
+                 as a key"
+            ),
+        }
+    }
 }
 
 /// One line's key, when it is a `key:` line.
@@ -32,6 +60,11 @@ fn is_content(line: &str) -> bool {
     !t.is_empty() && !t.starts_with('#')
 }
 
+/// Whether what follows a `:` ends a key there: nothing, a space or a tab.
+fn ends_key(after: &str) -> bool {
+    after.chars().next().is_none_or(|n| n == ' ' || n == '\t')
+}
+
 fn key_line(line: &str) -> Option<KeyLine> {
     let indent = indent_of(line);
     let rest = &line[indent..];
@@ -44,7 +77,7 @@ fn key_line(line: &str) -> Option<KeyLine> {
         _ => {
             let colon = rest
                 .char_indices()
-                .find(|&(i, c)| c == ':' && rest[i + 1..].chars().next().is_none_or(|n| n == ' '))?
+                .find(|&(i, c)| c == ':' && ends_key(&rest[i + 1..]))?
                 .0;
             let key = &rest[..colon];
             if key.contains(" #") || key.contains(['{', '[', ',']) {
@@ -55,7 +88,7 @@ fn key_line(line: &str) -> Option<KeyLine> {
     };
     let rest_after = &rest[after..];
     let colon = rest_after.find(':')?;
-    if !rest_after[..colon].trim().is_empty() {
+    if !rest_after[..colon].trim().is_empty() || !ends_key(&rest_after[colon + 1..]) {
         return None;
     }
     Some(KeyLine {
@@ -104,12 +137,31 @@ fn block_end(lines: &[String], i: usize, indent: usize) -> usize {
     last
 }
 
-/// The line of `key` among the content lines of `lines[from..to]` at `indent`.
-fn find(lines: &[String], from: usize, to: usize, indent: usize, key: &str) -> Option<usize> {
-    (from..to).find(|&j| {
-        is_content(&lines[j])
-            && key_line(&lines[j]).is_some_and(|k| k.indent == indent && k.key == key)
-    })
+/// The line of `key` among the content lines of `lines[from..to]` at `indent`. A line
+/// there that starts `key:` with no space after the colon is an error, not a miss:
+/// adding the key again would only make a duplicate.
+fn find(
+    lines: &[String],
+    (from, to): (usize, usize),
+    indent: usize,
+    key: &str,
+    depth: usize,
+) -> Result<Option<usize>, EditError> {
+    for (j, l) in lines.iter().enumerate().take(to).skip(from) {
+        if !is_content(l) || indent_of(l) != indent {
+            continue;
+        }
+        if key_line(l).is_some_and(|k| k.key == key) {
+            return Ok(Some(j));
+        }
+        if l[indent..]
+            .strip_prefix(key)
+            .is_some_and(|r| r.starts_with(':') && !ends_key(&r[1..]))
+        {
+            return Err(EditError::NotAKey { depth, line: j + 1 });
+        }
+    }
+    Ok(None)
 }
 
 /// A key as written: bare when nothing could misread it, else double-quoted.
@@ -128,8 +180,7 @@ pub(crate) fn key_text(k: &str) -> String {
     }
 }
 
-/// `segs` as nested keys from `indent`, the last one holding `last` (its value lines,
-/// the first of which goes on the key's own line when `inline`).
+/// `segs` as nested keys from `indent`, the last one holding `value`.
 fn nested(segs: &[&str], indent: usize, value: &Value<'_>) -> Vec<String> {
     let mut out = Vec::new();
     for (d, s) in segs.iter().enumerate() {
@@ -169,17 +220,109 @@ fn items_at(items: &[Vec<String>], indent: usize) -> Vec<String> {
     out
 }
 
-fn join(lines: &[String], newline: bool) -> String {
-    let mut s = lines.join("\n");
-    if newline && !s.is_empty() {
-        s.push('\n');
+/// Whether a flow value (`[` or `{` first) closes on its line, outside quotes.
+fn flow_closes(v: &str) -> bool {
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    for c in v.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None => match c {
+                '"' | '\'' => quote = Some(c),
+                '[' | '{' => depth += 1,
+                ']' | '}' => depth -= 1,
+                _ => {}
+            },
+        }
     }
-    s
+    depth <= 0
+}
+
+/// The text as lines, each with its own line ending, so a line that is not edited
+/// comes back byte for byte (CRLF, LF, or a mix). New lines take the file's first
+/// line ending.
+struct Doc {
+    lines: Vec<String>,
+    /// Each line's ending: `"\n"`, `"\r\n"`, or `""` for a last line without one.
+    ends: Vec<&'static str>,
+    /// The ending new lines get.
+    eol: &'static str,
+}
+
+impl Doc {
+    fn new(text: &str) -> Self {
+        let mut lines = Vec::new();
+        let mut ends = Vec::new();
+        for l in text.split_inclusive('\n') {
+            if let Some(l) = l.strip_suffix("\r\n") {
+                lines.push(l.to_owned());
+                ends.push("\r\n");
+            } else if let Some(l) = l.strip_suffix('\n') {
+                lines.push(l.to_owned());
+                ends.push("\n");
+            } else {
+                lines.push(l.to_owned());
+                ends.push("");
+            }
+        }
+        let eol = ends
+            .first()
+            .copied()
+            .filter(|e| !e.is_empty())
+            .unwrap_or("\n");
+        Self { lines, ends, eol }
+    }
+
+    /// Insert `add` before line `at`.
+    fn insert(&mut self, at: usize, add: Vec<String>) {
+        if add.is_empty() {
+            return;
+        }
+        // A last line without an ending gets one once something follows it.
+        if at == self.lines.len()
+            && let Some(e) = self.ends.last_mut()
+            && e.is_empty()
+        {
+            *e = self.eol;
+        }
+        let n = add.len();
+        self.lines.splice(at..at, add);
+        self.ends.splice(at..at, std::iter::repeat_n(self.eol, n));
+    }
+
+    /// Remove the content lines of `from..=to`, keeping comments and blank lines:
+    /// the block a new value replaces loses its items, never its comments.
+    fn drop_content(&mut self, from: usize, to: usize) {
+        for j in (from..=to).rev() {
+            if is_content(&self.lines[j]) {
+                self.lines.remove(j);
+                let e = self.ends.remove(j);
+                // The file's last line keeps having no ending, if it had none.
+                if j == self.lines.len()
+                    && e.is_empty()
+                    && let Some(last) = self.ends.last_mut()
+                {
+                    *last = "";
+                }
+            }
+        }
+    }
+
+    fn text(&self) -> String {
+        let mut out = String::new();
+        for (l, e) in self.lines.iter().zip(&self.ends) {
+            out.push_str(l);
+            out.push_str(e);
+        }
+        out
+    }
 }
 
 /// Set the key at `segs` to `value`, written on the key's line (a scalar, or a flow
 /// list or mapping). A missing key is added at the end of its parent, with any missing
-/// parents; a key whose value was a block has that block replaced.
+/// parents; a key whose value was a block has that block's content lines replaced (its
+/// comments stay, below the key).
 pub(crate) fn set(text: &str, segs: &[&str], value: &str) -> Result<String, EditError> {
     edit(text, segs, &Value::Inline(value))
 }
@@ -195,85 +338,84 @@ pub(crate) fn append(
 }
 
 fn edit(text: &str, segs: &[&str], value: &Value<'_>) -> Result<String, EditError> {
-    let newline = text.ends_with('\n') || text.is_empty();
-    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let (mut from, mut to) = (0, lines.len());
+    let mut doc = Doc::new(text);
+    let (mut from, mut to) = (0, doc.lines.len());
     let mut indent = 0;
     for (d, seg) in segs.iter().enumerate() {
         let last = d + 1 == segs.len();
-        let Some(i) = find(&lines, from, to, indent, seg) else {
+        let Some(i) = find(&doc.lines, (from, to), indent, seg, d)? else {
             // Not there: add it (and its missing parents) after the parent's last line.
             let at = if d == 0 {
-                if lines.last().is_some_and(|l| !l.trim().is_empty()) {
-                    lines.push(String::new());
+                if doc.lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                    doc.insert(doc.lines.len(), vec![String::new()]);
                 }
-                lines.len()
+                doc.lines.len()
             } else {
                 (from..to)
                     .rev()
-                    .find(|&j| is_content(&lines[j]))
+                    .find(|&j| is_content(&doc.lines[j]))
                     .map_or(from, |j| j + 1)
             };
-            let add = nested(&segs[d..], indent, value);
-            lines.splice(at..at, add);
-            return Ok(join(&lines, newline));
+            doc.insert(at, nested(&segs[d..], indent, value));
+            return Ok(doc.text());
         };
-        let k = key_line(&lines[i]).ok_or(EditError::Inline { depth: d })?;
-        let head = lines[i][..k.value_at].to_owned();
-        let (val, comment) = split_comment(&lines[i][k.value_at..]);
+        let k = key_line(&doc.lines[i]).ok_or(EditError::NotABlock { depth: d })?;
+        let head = doc.lines[i][..k.value_at].to_owned();
+        let (val, comment) = split_comment(&doc.lines[i][k.value_at..]);
         let (val, comment) = (val.to_owned(), comment.to_owned());
-        let end = block_end(&lines, i, k.indent);
+        if val.starts_with(['[', '{']) && !flow_closes(&val) {
+            return Err(EditError::MultiLineFlow { depth: d });
+        }
+        let end = block_end(&doc.lines, i, k.indent);
         match value {
             Value::Inline(v) if last => {
-                lines[i] = format!("{head} {v}{comment}");
-                lines.drain(i + 1..=end);
-                return Ok(join(&lines, newline));
+                doc.lines[i] = format!("{head} {v}{comment}");
+                if end > i {
+                    doc.drop_content(i + 1, end);
+                }
+                return Ok(doc.text());
             }
             Value::Items(items) if last => {
-                let at = match val.as_str() {
-                    "" | "[]" | "~" | "null" => {
-                        lines[i] = format!("{head}{comment}");
-                        if end > i {
-                            // Block items already: add after the last one, at its indent.
-                            let item_indent = (i + 1..=end)
-                                .find(|&j| is_content(&lines[j]))
-                                .map_or(k.indent + 2, |j| indent_of(&lines[j]));
-                            let add = items_at(items, item_indent);
-                            lines.splice(end + 1..end + 1, add);
-                            return Ok(join(&lines, newline));
-                        }
-                        i + 1
-                    }
-                    _ => return Err(EditError::Inline { depth: d }),
-                };
-                lines.splice(at..at, items_at(items, k.indent + 2));
-                return Ok(join(&lines, newline));
+                if !matches!(val.as_str(), "" | "[]" | "~" | "null") {
+                    return Err(EditError::NotABlock { depth: d });
+                }
+                doc.lines[i] = format!("{head}{comment}");
+                if end > i {
+                    // Block items already: add after the last one, at its indent.
+                    let item_indent = (i + 1..=end)
+                        .find(|&j| is_content(&doc.lines[j]))
+                        .map_or(k.indent + 2, |j| indent_of(&doc.lines[j]));
+                    doc.insert(end + 1, items_at(items, item_indent));
+                } else {
+                    doc.insert(i + 1, items_at(items, k.indent + 2));
+                }
+                return Ok(doc.text());
             }
             _ => {}
         }
         match val.as_str() {
             "" => {}
             "{}" | "~" | "null" => {
-                lines[i] = format!("{head}{comment}");
-                lines.drain(i + 1..=end);
-                let add = nested(&segs[d + 1..], k.indent + 2, value);
-                lines.splice(i + 1..i + 1, add);
-                return Ok(join(&lines, newline));
+                doc.lines[i] = format!("{head}{comment}");
+                if end > i {
+                    doc.drop_content(i + 1, end);
+                }
+                doc.insert(i + 1, nested(&segs[d + 1..], k.indent + 2, value));
+                return Ok(doc.text());
             }
-            _ => return Err(EditError::Inline { depth: d }),
+            _ => return Err(EditError::NotABlock { depth: d }),
         }
         if end == i {
-            let add = nested(&segs[d + 1..], k.indent + 2, value);
-            lines.splice(i + 1..i + 1, add);
-            return Ok(join(&lines, newline));
+            doc.insert(i + 1, nested(&segs[d + 1..], k.indent + 2, value));
+            return Ok(doc.text());
         }
         from = i + 1;
         to = end + 1;
         indent = (from..to)
-            .find(|&j| is_content(&lines[j]))
-            .map_or(k.indent + 2, |j| indent_of(&lines[j]));
+            .find(|&j| is_content(&doc.lines[j]))
+            .map_or(k.indent + 2, |j| indent_of(&doc.lines[j]));
     }
-    Ok(join(&lines, newline))
+    Ok(doc.text())
 }
 
 #[cfg(test)]
@@ -345,7 +487,7 @@ nav:
         let text = "icons: {set: nerd, agents: text}\n";
         assert_eq!(
             set(text, &["icons", "set"], "\"ascii\""),
-            Err(EditError::Inline { depth: 0 })
+            Err(EditError::NotABlock { depth: 0 })
         );
     }
 
@@ -402,5 +544,80 @@ nav:
         assert_eq!(key_text("dev"), "dev");
         assert_eq!(key_text("no"), "\"no\"");
         assert_eq!(key_text("d d"), "\"d d\"");
+    }
+
+    #[test]
+    fn crlf_endings_stay_and_new_lines_take_them() {
+        let crlf = DOC.replace('\n', "\r\n");
+        let out = set(&crlf, &["keys", "preset"], "\"fzf\"").expect("set");
+        assert_eq!(out, crlf.replace("preset: \"vi\"", "preset: \"fzf\""));
+        let out = set(&crlf, &["nav", "status_line"], "\"never\"").expect("set");
+        assert!(
+            out.ends_with("nav:\r\n  share: \"all\"\r\n  status_line: \"never\"\r\n"),
+            "{out:?}"
+        );
+        assert!(!out.replace("\r\n", "").contains('\n'), "{out:?}");
+        // A mix: each untouched line keeps its own ending.
+        let mixed = "a: 1\r\nb: 2\nc: 3\r\n";
+        assert_eq!(
+            set(mixed, &["b"], "5").expect("set"),
+            "a: 1\r\nb: 5\nc: 3\r\n"
+        );
+    }
+
+    #[test]
+    fn a_last_line_without_a_newline_stays_so_unless_a_line_follows() {
+        assert_eq!(set("a: 1\nb: 2", &["b"], "3").expect("set"), "a: 1\nb: 3");
+        assert_eq!(set("a: 1", &["b"], "3").expect("set"), "a: 1\n\nb: 3\n");
+    }
+
+    #[test]
+    fn a_replaced_block_keeps_its_comments() {
+        let text = "panes:\n  # the nav\n  - nav\n  # the shell\n  - shell\nmouse: true\n";
+        let out = set(text, &["panes"], "[]").expect("set");
+        assert_eq!(out, "panes: []\n  # the nav\n  # the shell\nmouse: true\n");
+    }
+
+    #[test]
+    fn a_tab_after_the_colon_is_a_key() {
+        let text = "keys:\n  preset:\tvi\n";
+        assert_eq!(
+            set(text, &["keys", "preset"], "\"fzf\"").expect("set"),
+            "keys:\n  preset: \"fzf\"\n"
+        );
+    }
+
+    #[test]
+    fn a_colon_with_nothing_after_it_is_not_taken_for_the_key() {
+        let text = "keys:\n  preset:#c\n";
+        assert_eq!(
+            set(text, &["keys", "preset"], "\"fzf\""),
+            Err(EditError::NotAKey { depth: 1, line: 2 })
+        );
+    }
+
+    #[test]
+    fn a_flow_value_over_several_lines_is_refused() {
+        let text = "keys:\n  dash: [\"a d\",\n    \"g d\"]  # mine\n";
+        assert_eq!(
+            set(text, &["keys", "dash"], "[]"),
+            Err(EditError::MultiLineFlow { depth: 1 })
+        );
+        let text = "icons: {set: nerd,\n  agents: text}\n";
+        assert_eq!(
+            set(text, &["icons", "set"], "\"ascii\""),
+            Err(EditError::MultiLineFlow { depth: 0 })
+        );
+    }
+
+    #[test]
+    fn an_anchor_or_tag_on_the_way_is_not_a_block() {
+        for text in ["keys: &k\n  preset: vi\n", "keys: !!map\n  preset: vi\n"] {
+            assert_eq!(
+                set(text, &["keys", "preset"], "\"fzf\""),
+                Err(EditError::NotABlock { depth: 0 }),
+                "{text}"
+            );
+        }
     }
 }

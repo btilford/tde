@@ -4,10 +4,14 @@
 //!   is none (decision 55), and edits only the keys a section owns, line by line, so
 //!   your comments and every other key stay as they were ([`crate::yaml_edit`]). Each
 //!   edit is loaded back with the strict loader and must change that key and nothing
-//!   else, or it is not made.
-//! - It shows the diff and writes only after you confirm (`--yes` skips the question,
-//!   `--dry-run` stops after the diff). With no terminal there is nobody to answer, so
-//!   it refuses unless one of those is given, and then every question takes its default.
+//!   else, or it is not made. A key the editor cannot reach without rewriting its
+//!   parent (a flow mapping, an anchor or a tag on the way) is refused, never
+//!   re-rendered.
+//! - It shows the diff, and the agent hooks it would install, and does either only
+//!   after you confirm (`--yes` skips the question, `--dry-run` stops after the list).
+//!   With no terminal (stdin and stdout) there is nobody to answer, so it refuses
+//!   unless one of those is given; then every question keeps the current value and no
+//!   hooks are installed. Nothing to change: nothing is written.
 //! - A symlinked `config.yaml` (stow) is never replaced: it says where the link points
 //!   and offers to write through it, print the YAML, or skip.
 //! - It writes `config.yaml` only, never `config.d/` (decision 56).
@@ -16,6 +20,7 @@
 //!   and then runs every section when it has a terminal. An update finds the file and
 //!   asks nothing. `tde configure <section>` re-runs one section on demand.
 
+use std::fmt;
 use std::io::{self, BufRead, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -23,6 +28,7 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::{Args, ValueEnum};
 use serde_json::{Map, Value};
+use tde_adapters::runner::on_path;
 use tde_core::Config;
 use tde_core::config_example::SCHEMA_URL;
 
@@ -85,60 +91,61 @@ pub struct ConfigureArgs {
     #[arg(value_enum)]
     section: Option<Section>,
     /// Do not ask before writing (and write through a symlink). With no terminal,
-    /// every question takes its default.
+    /// every question keeps the current value and no hooks are installed.
     #[arg(long, short = 'y')]
     yes: bool,
-    /// Show the diff and stop: nothing is written and no hooks are installed. With no
-    /// terminal, every question takes its default.
+    /// Show the diff and the hooks it would install, and stop: nothing is written and
+    /// no hooks are installed. With no terminal, every question keeps the current value.
     #[arg(long)]
     dry_run: bool,
 }
 
+/// How one run of `tde configure` goes.
+#[derive(Debug, Default, Clone, Copy)]
+struct Options<'a> {
+    /// One section, or every one.
+    section: Option<Section>,
+    /// Write (and install the hooks) without asking.
+    yes: bool,
+    /// Show what would change and stop.
+    dry_run: bool,
+    /// `tde setup --home DIR`: agent hooks go under it.
+    home: Option<&'a Path>,
+}
+
 pub fn run(args: &ConfigureArgs, path: &Path) -> Result<ExitCode> {
-    configure(path, args.section, args.yes, args.dry_run, None)
+    configure(
+        path,
+        Options {
+            section: args.section,
+            yes: args.yes,
+            dry_run: args.dry_run,
+            home: None,
+        },
+    )
 }
 
 /// Every section, from `tde setup [--home DIR]` on a first install (it checks for a
 /// terminal). Agent hooks then go under `home` too.
 pub fn first_install(path: &Path, home: Option<&Path>) -> Result<ExitCode> {
-    configure(path, None, false, false, home)
+    configure(
+        path,
+        Options {
+            home,
+            ..Options::default()
+        },
+    )
 }
 
-/// The agents `tde setup` knows: the agent, its name, its program, where hooks go.
-const AGENTS: [(Agent, &str, &str, &str); 4] = [
-    (
-        Agent::Claude,
-        "claude",
-        "claude",
-        "merge hooks into ~/.claude/settings.json",
-    ),
-    (
-        Agent::Opencode,
-        "opencode",
-        "opencode",
-        "a plugin in ~/.config/opencode/plugins/",
-    ),
-    (
-        Agent::Pi,
-        "pi",
-        "pi",
-        "an extension in ~/.pi/agent/extensions/",
-    ),
-    (
-        Agent::Hermes,
-        "hermes",
-        "hermes",
-        "a hooks: block in ~/.hermes/config.yaml",
-    ),
-];
+/// Where an agent's hooks go, for the list shown before anything is installed.
+fn hook_target(agent: Agent, home: Option<&Path>) -> String {
+    match home.map(Path::to_owned).or_else(dirs::home_dir) {
+        Some(h) => shown(&agent.target(&h, home.is_some())),
+        None => format!("the {} config in your home directory", agent.name()),
+    }
+}
 
-fn configure(
-    path: &Path,
-    section: Option<Section>,
-    yes: bool,
-    dry_run: bool,
-    home: Option<&Path>,
-) -> Result<ExitCode> {
+fn configure(path: &Path, opts: Options<'_>) -> Result<ExitCode> {
     let (through, old) = match locate(path)? {
         Located::Found { through, old } => (through, old),
         Located::Dangling(message) => {
@@ -146,17 +153,19 @@ fn configure(
             return Ok(ExitCode::FAILURE);
         }
     };
-    let terminal = io::stdin().is_terminal();
-    if !terminal && !yes && !dry_run {
+    // Both, as for `tde setup`: with stdout redirected the questions would be asked
+    // where nobody can read them.
+    let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+    if !terminal && !opts.yes && !opts.dry_run {
         eprintln!(
-            "tde: configure asks questions, and stdin is not a terminal, so there is nobody \
-             to answer them: nothing written. Run it in a terminal, or pass --dry-run to see \
-             what the defaults would write, or --yes to write them."
+            "tde: configure asks questions, and stdin or stdout is not a terminal, so there \
+             is nobody to answer them: nothing written. Run it in a terminal, or pass \
+             --dry-run to see what the defaults would write, or --yes to write them."
         );
         return Ok(ExitCode::FAILURE);
     }
     let base = old.clone().unwrap_or_else(Config::example);
-    let mut draft = match Draft::new(base, path) {
+    let mut draft = match Draft::new(base.clone(), path) {
         Ok(d) => d,
         Err(e) => {
             eprintln!(
@@ -176,9 +185,12 @@ fn configure(
         draft: &mut draft,
         ask: Ask { input },
         first_run,
+        home: opts.home,
         hooks: Vec::new(),
     };
-    let sections: Vec<Section> = section.map_or_else(|| Section::ALL.to_vec(), |s| vec![s]);
+    let sections: Vec<Section> = opts
+        .section
+        .map_or_else(|| Section::ALL.to_vec(), |s| vec![s]);
     println!(
         "tde configure: {}. Enter keeps the answer in brackets; q at a choice, or Ctrl-D, \
          quits with nothing written.",
@@ -186,14 +198,27 @@ fn configure(
     );
     for (n, s) in sections.iter().enumerate() {
         println!("\n── {}/{} {} ──", n + 1, sections.len(), s.name());
-        if wiz.section(*s).is_err() {
-            println!("quit: nothing written");
-            return Ok(ExitCode::SUCCESS);
+        match wiz.section(*s) {
+            Ok(()) => {}
+            Err(Stop::Quit) => {
+                println!("quit: nothing written");
+                return Ok(ExitCode::SUCCESS);
+            }
+            Err(Stop::NoAnswer(why)) => {
+                eprintln!("tde: {why}. Nothing written.");
+                return Ok(ExitCode::FAILURE);
+            }
         }
     }
     let hooks = wiz.hooks;
     let mut ask = wiz.ask;
-    let new = draft.finished();
+    // An existing file no answer changed stays byte for byte: not even the modeline is
+    // added on its own. A new file is always the init file, modeline and all.
+    let new = if old.is_none() || draft.text != base {
+        draft.finished()
+    } else {
+        base
+    };
     let changed = old.as_deref() != Some(new.as_str());
 
     if !changed && hooks.is_empty() {
@@ -210,28 +235,65 @@ fn configure(
             unified_diff(old.as_deref().unwrap_or(""), &new, &shown(path))
         );
     }
-    if dry_run {
-        for (_, name, _, _) in AGENTS.iter().filter(|a| hooks.contains(&a.0)) {
-            println!("would run `tde setup {name}`");
+    if !hooks.is_empty() {
+        println!("\nAgent hooks to install (`tde setup <agent>`):");
+        for a in &hooks {
+            println!("  {}: {}", a.name(), hook_target(*a, opts.home));
         }
+    }
+    if opts.dry_run {
         println!("dry run: nothing written");
+        if !hooks.is_empty() {
+            println!("dry run: no hooks installed");
+        }
         return Ok(ExitCode::SUCCESS);
     }
-    if changed {
-        match decide(&mut ask, through.as_ref(), path, yes) {
-            Ok(Decision::Write) => save(path, through.as_ref(), old.as_deref(), &new)?,
-            Ok(Decision::Print) => print!("{new}"),
-            Ok(Decision::Skip) => println!("{}: not written", shown(path)),
-            Err(Quit) => {
-                println!("quit: nothing written");
-                return Ok(ExitCode::SUCCESS);
+    let what = Pending {
+        changed,
+        hooks: !hooks.is_empty(),
+    };
+    let decision = match decide(&mut ask, through.as_ref(), path, opts.yes, what) {
+        Ok(d) => d,
+        Err(Stop::Quit) => {
+            println!("quit: nothing written");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Err(Stop::NoAnswer(why)) => {
+            eprintln!("tde: {why}. Nothing written.");
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    match decision {
+        Decision::Write => {
+            if changed {
+                save(path, through.as_ref(), old.as_deref(), &new)?;
             }
+        }
+        Decision::Print => {
+            print!("{new}");
+            if what.hooks {
+                println!("hooks: none installed");
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Decision::Skip => {
+            if changed {
+                println!("{}: not written", shown(path));
+            }
+            if what.hooks {
+                println!("hooks: none installed");
+            }
+            return Ok(ExitCode::SUCCESS);
         }
     }
     let mut code = ExitCode::SUCCESS;
-    for (agent, name, _, _) in AGENTS.iter().filter(|a| hooks.contains(&a.0)) {
+    for agent in hooks {
+        let name = agent.name();
         println!("\ntde setup {name}");
-        match setup::run(&SetupArgs::install(*agent, home.map(Path::to_owned)), None) {
+        match setup::run(
+            &SetupArgs::install(agent, opts.home.map(Path::to_owned)),
+            None,
+        ) {
             Ok(c) if c == ExitCode::SUCCESS => {}
             Ok(c) => code = c,
             Err(e) => {
@@ -243,44 +305,71 @@ fn configure(
     Ok(code)
 }
 
+/// What is waiting for the one confirmation: a config write, hook installs, or both.
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    changed: bool,
+    hooks: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 enum Decision {
+    /// Write the config (when it changed) and install the hooks.
     Write,
+    /// Print the YAML; install nothing.
     Print,
+    /// Write nothing, install nothing.
     Skip,
 }
 
+/// The one question before anything is written or installed. The default is always
+/// to change nothing.
 fn decide(
     ask: &mut Ask,
     through: Option<&Through>,
     path: &Path,
     yes: bool,
-) -> Result<Decision, Quit> {
+    what: Pending,
+) -> Result<Decision, Stop> {
     if yes {
         return Ok(Decision::Write);
     }
-    if let Some(t) = through {
+    if let (Some(t), true) = (through, what.changed) {
         println!("It is a link, so writing goes into {}.", shown(&t.write_to));
-        let a = ask.choose(
-            "w write through the link, p print the YAML, n skip",
-            &["w", "p", "n"],
-            "n",
-        )?;
+        let prompt = if what.hooks {
+            "w write through the link and install the hooks, p print the YAML (no hooks), \
+             n skip both"
+        } else {
+            "w write through the link, p print the YAML, n skip"
+        };
+        let a = ask.choose(prompt, &["w", "p", "n"], "n")?;
         return Ok(match a.as_str() {
             "w" => Decision::Write,
             "p" => Decision::Print,
             _ => Decision::Skip,
         });
     }
-    Ok(if ask.yes_no(&format!("Write {}?", shown(path)), false)? {
+    let question = match (what.changed, what.hooks) {
+        (true, true) => format!("Write {} and install these hooks?", shown(path)),
+        (true, false) => format!("Write {}?", shown(path)),
+        _ => "Install these hooks?".to_owned(),
+    };
+    Ok(if ask.yes_no(&question, false)? {
         Decision::Write
     } else {
         Decision::Skip
     })
 }
 
-/// The user quit: nothing is written.
-#[derive(Debug)]
-struct Quit;
+/// Why the questions stopped.
+#[derive(Debug, PartialEq, Eq)]
+enum Stop {
+    /// The user quit: nothing is written.
+    Quit,
+    /// A question has no answer to take: no terminal, and its default is not one of
+    /// the choices. Nothing is written.
+    NoAnswer(String),
+}
 
 /// Questions on stdin, or (`input` is `None`, no terminal) every default.
 struct Ask {
@@ -288,7 +377,7 @@ struct Ask {
 }
 
 impl Ask {
-    fn text(&mut self, prompt: &str, default: &str) -> Result<String, Quit> {
+    fn text(&mut self, prompt: &str, default: &str) -> Result<String, Stop> {
         let Some(input) = self.input.as_mut() else {
             println!("{prompt} {default}  (no terminal: the default)");
             return Ok(default.to_owned());
@@ -303,7 +392,7 @@ impl Ask {
         match input.read_line(&mut line) {
             Ok(0) | Err(_) => {
                 println!();
-                Err(Quit)
+                Err(Stop::Quit)
             }
             Ok(_) => {
                 let t = line.trim();
@@ -312,34 +401,75 @@ impl Ask {
         }
     }
 
-    /// One of `options` (a unique start of one will do); `q` quits.
-    fn choose(&mut self, prompt: &str, options: &[&str], default: &str) -> Result<String, Quit> {
-        let prompt = format!("{prompt} ({})", options.join(", "));
+    /// One of `options` (a unique start of one will do); `q` quits. A `default` that
+    /// is not one of them is not offered: at a terminal Enter asks again, and with no
+    /// terminal there is no answer, which is an error rather than a loop.
+    fn choose(&mut self, prompt: &str, options: &[&str], default: &str) -> Result<String, Stop> {
+        let list = options.join(", ");
+        let prompt = format!("{prompt} ({list})");
+        let default = if options.contains(&default) {
+            default
+        } else if self.input.is_none() {
+            return Err(Stop::NoAnswer(format!(
+                "{prompt}: the current value {default:?} is none of them, and with no \
+                 terminal nobody can choose; set it in config.yaml"
+            )));
+        } else {
+            ""
+        };
         loop {
             let a = self.text(&prompt, default)?;
             if a == "q" {
-                return Err(Quit);
+                return Err(Stop::Quit);
             }
-            let hits: Vec<&&str> = options.iter().filter(|o| o.starts_with(&a)).collect();
             if let Some(exact) = options.iter().find(|o| **o == a) {
                 return Ok((*exact).to_owned());
             }
-            if let [one] = hits.as_slice() {
+            let hits: Vec<&&str> = options.iter().filter(|o| o.starts_with(&a)).collect();
+            if let ([one], false) = (hits.as_slice(), a.is_empty()) {
                 return Ok((**one).to_owned());
             }
-            println!("  one of: {}", options.join(", "));
+            println!("  one of: {list}");
         }
     }
 
-    fn yes_no(&mut self, prompt: &str, default: bool) -> Result<bool, Quit> {
+    fn yes_no(&mut self, prompt: &str, default: bool) -> Result<bool, Stop> {
         loop {
             let a = self.text(&format!("{prompt} (y/n)"), if default { "y" } else { "n" })?;
             match a.to_ascii_lowercase().as_str() {
                 "y" | "yes" => return Ok(true),
                 "n" | "no" => return Ok(false),
-                "q" => return Err(Quit),
+                "q" => return Err(Stop::Quit),
                 _ => println!("  y or n"),
             }
+        }
+    }
+}
+
+/// Why an answer was not written into the draft.
+#[derive(Debug, PartialEq, Eq)]
+enum Refused {
+    /// The loader rejects the value, or the edited text.
+    Invalid(String),
+    /// The edit loads, but changes some other setting too.
+    Spills,
+    /// The editor cannot reach `key` without rewriting it.
+    Unreachable { key: String, why: EditError },
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(e) => f.write_str(e),
+            Self::Spills => f.write_str(
+                "editing it in place would change other settings; set it in config.yaml \
+                 by hand",
+            ),
+            Self::Unreachable { key, why } => write!(
+                f,
+                "`{key}`: {why}. Set it in config.yaml by hand (configure never rewrites \
+                 a block, so its comments stay)"
+            ),
         }
     }
 }
@@ -367,53 +497,53 @@ impl Draft {
     }
 
     /// `expected` as the loader would give it back: defaults filled in.
-    fn normalize(expected: Value) -> Result<Value, String> {
-        let c: Config = serde_json::from_value(expected).map_err(|e| e.to_string())?;
-        serde_json::to_value(c).map_err(|e| e.to_string())
+    fn normalize(expected: Value) -> Result<Value, Refused> {
+        let invalid = |e: serde_json::Error| Refused::Invalid(e.to_string());
+        let c: Config = serde_json::from_value(expected).map_err(invalid)?;
+        serde_json::to_value(c).map_err(invalid)
     }
 
     /// Take `text` if it loads to `expected` and nothing else.
-    fn accept(&mut self, text: String, expected: Value, what: &str) -> Result<bool, String> {
+    fn accept(&mut self, text: String, expected: Value) -> Result<(), Refused> {
         let expected = Self::normalize(expected)?;
-        let got = Config::parse(&text, &self.path).map_err(|e| e.to_string())?;
-        let got = serde_json::to_value(got).map_err(|e| e.to_string())?;
+        let got = Config::parse(&text, &self.path).map_err(|e| Refused::Invalid(e.to_string()))?;
+        let got = serde_json::to_value(got).map_err(|e| Refused::Invalid(e.to_string()))?;
         if got != expected {
-            return Err(format!(
-                "editing {what} in place would change other settings; set it by hand"
-            ));
+            return Err(Refused::Spills);
         }
         self.text = text;
         self.json = got;
-        Ok(true)
+        Ok(())
+    }
+
+    /// The key the editor stopped at, for the message.
+    fn unreachable(segs: &[&str], why: EditError) -> Refused {
+        let depth = match why {
+            EditError::NotABlock { depth }
+            | EditError::MultiLineFlow { depth }
+            | EditError::NotAKey { depth, .. } => depth,
+        };
+        Refused::Unreachable {
+            key: segs[..=depth.min(segs.len() - 1)].join("."),
+            why,
+        }
     }
 
     /// Set the key at `segs`. `Ok(false)`: it already had that value.
-    fn set(&mut self, segs: &[&str], v: Value) -> Result<bool, String> {
+    fn set(&mut self, segs: &[&str], v: Value) -> Result<bool, Refused> {
         if self.get(segs) == Some(&v) {
             return Ok(false);
         }
         let mut expected = self.json.clone();
         put(&mut expected, segs, v.clone());
-        let what = segs.join(".");
-        let text = match yaml_edit::set(&self.text, segs, &inline(&v)) {
-            Ok(t) => t,
-            // A flow mapping on the way: write that whole mapping on its line.
-            Err(EditError::Inline { depth }) => {
-                let sub = &segs[..=depth];
-                let whole = sub
-                    .iter()
-                    .try_fold(&expected, |v, s| v.get(s))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                yaml_edit::set(&self.text, sub, &inline(&whole))
-                    .map_err(|_| format!("{what} cannot be edited in place; set it by hand"))?
-            }
-        };
-        self.accept(text, expected, &what)
+        let text = yaml_edit::set(&self.text, segs, &inline(&v))
+            .map_err(|e| Self::unreachable(segs, e))?;
+        self.accept(text, expected)?;
+        Ok(true)
     }
 
     /// Add `items` (maps) to the list at `segs`.
-    fn append(&mut self, segs: &[&str], items: &[Value]) -> Result<bool, String> {
+    fn append(&mut self, segs: &[&str], items: &[Value]) -> Result<(), Refused> {
         let mut expected = self.json.clone();
         let mut list = self
             .get(segs)
@@ -421,36 +551,37 @@ impl Draft {
             .cloned()
             .unwrap_or_default();
         list.extend(items.iter().cloned());
-        put(&mut expected, segs, Value::Array(list.clone()));
+        put(&mut expected, segs, Value::Array(list));
         let lines: Vec<Vec<String>> = items.iter().map(block_item).collect();
-        let what = segs.join(".");
-        let text = match yaml_edit::append(&self.text, segs, &lines) {
-            Ok(t) => t,
-            Err(EditError::Inline { .. }) => {
-                yaml_edit::set(&self.text, segs, &inline(&Value::Array(list)))
-                    .map_err(|_| format!("{what} cannot be edited in place; set it by hand"))?
-            }
-        };
-        self.accept(text, expected, &what)
+        let text =
+            yaml_edit::append(&self.text, segs, &lines).map_err(|e| Self::unreachable(segs, e))?;
+        self.accept(text, expected)
     }
 
-    /// The text to write: with the schema modeline on its first line.
+    /// The text to write: with the schema modeline on its first line, in the file's
+    /// own line ending.
     fn finished(&self) -> String {
         const MODELINE: &str = "# yaml-language-server: $schema=";
         if self.text.starts_with(MODELINE) {
             return self.text.clone();
         }
-        let rest: Vec<&str> = self
+        let eol = if self
             .text
-            .lines()
+            .split('\n')
+            .next()
+            .is_some_and(|l| l.ends_with('\r'))
+            && self.text.contains('\n')
+        {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let rest: String = self
+            .text
+            .split_inclusive('\n')
             .filter(|l| !l.starts_with(MODELINE))
             .collect();
-        let mut out = format!("{MODELINE}{SCHEMA_URL}\n");
-        out.push_str(&rest.join("\n"));
-        if !rest.is_empty() {
-            out.push('\n');
-        }
-        out
+        format!("{MODELINE}{SCHEMA_URL}{eol}{rest}")
     }
 }
 
@@ -516,27 +647,20 @@ fn block_item(v: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Whether `name` is a file in a `PATH` directory.
-fn on_path(name: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|d| {
-        d.join(name).is_file() || (cfg!(windows) && d.join(format!("{name}.exe")).is_file())
-    })
-}
-
 struct Wizard<'a> {
     draft: &'a mut Draft,
     ask: Ask,
     /// No file yet, or the untouched default file: detected values become defaults.
     first_run: bool,
-    /// The agents to run `tde setup` for after the write.
+    /// `tde setup --home DIR`, where the hooks go; else your home.
+    home: Option<&'a Path>,
+    /// The agents you said yes to: `tde setup <agent>` runs for each, once the one
+    /// confirmation is answered yes.
     hooks: Vec<Agent>,
 }
 
 impl Wizard<'_> {
-    fn section(&mut self, s: Section) -> Result<(), Quit> {
+    fn section(&mut self, s: Section) -> Result<(), Stop> {
         match s {
             Section::Multiplexer => self.multiplexer(),
             Section::Hosts => {
@@ -580,7 +704,7 @@ impl Wizard<'_> {
             .to_owned()
     }
 
-    fn multiplexer(&mut self) -> Result<(), Quit> {
+    fn multiplexer(&mut self) -> Result<(), Stop> {
         let found: Vec<&str> = ["tmux", "rex", "zellij"]
             .into_iter()
             .filter(|m| on_path(m))
@@ -595,8 +719,11 @@ impl Wizard<'_> {
             }
         );
         let cur = self.current(&["default_mux"]);
+        // On a first run someone at a terminal is offered what is installed. With no
+        // terminal nobody is asked, so the documented default stays.
+        let asked = self.ask.input.is_some();
         let default = match found.first() {
-            Some(f) if self.first_run && !found.contains(&cur.as_str()) => (*f).to_owned(),
+            Some(f) if asked && self.first_run && !found.contains(&cur.as_str()) => (*f).to_owned(),
             _ => cur,
         };
         let a = self
@@ -606,7 +733,7 @@ impl Wizard<'_> {
         Ok(())
     }
 
-    fn layout(&mut self) -> Result<(), Quit> {
+    fn layout(&mut self) -> Result<(), Stop> {
         let panes: Vec<Value> = match self.draft.get(&["layouts", "dev", "panes"]) {
             Some(Value::Array(p)) => p.clone(),
             _ => tde_core::layout::built_in()
@@ -673,11 +800,12 @@ impl Wizard<'_> {
         Ok(())
     }
 
-    fn hooks(&mut self) -> Result<(), Quit> {
+    fn hooks(&mut self) -> Result<(), Stop> {
         println!(
             "tde reads agent state from hooks, never the screen. `tde setup <agent>` merges \
              them in and keeps every other tool's hooks; `tde setup <agent> --uninstall` \
-             takes them out again. Nothing here goes into config.yaml."
+             takes them out again. Nothing here goes into config.yaml, and nothing is \
+             installed until you confirm, with the diff."
         );
         if self.ask.input.is_none() {
             println!(
@@ -685,13 +813,17 @@ impl Wizard<'_> {
             );
             return Ok(());
         }
-        for (agent, name, program, place) in AGENTS {
-            let found = on_path(program);
-            let note = if found { "" } else { ", not found on PATH" };
-            if self
-                .ask
-                .yes_no(&format!("{name} ({place}{note}): install?"), found)?
-                && !self.hooks.contains(&agent)
+        for agent in Agent::ALL {
+            let note = if on_path(agent.name()) {
+                ""
+            } else {
+                ", not found on PATH"
+            };
+            let place = hook_target(agent, self.home);
+            if self.ask.yes_no(
+                &format!("{} ({place}{note}): install its hooks?", agent.name()),
+                false,
+            )? && !self.hooks.contains(&agent)
             {
                 self.hooks.push(agent);
             }
@@ -699,7 +831,7 @@ impl Wizard<'_> {
         Ok(())
     }
 
-    fn keys(&mut self) -> Result<(), Quit> {
+    fn keys(&mut self) -> Result<(), Stop> {
         let cur = self.current(&["keys", "preset"]);
         let a = self
             .ask
@@ -778,7 +910,7 @@ impl Wizard<'_> {
         Ok(())
     }
 
-    fn theme(&mut self) -> Result<(), Quit> {
+    fn theme(&mut self) -> Result<(), Stop> {
         // `icons: nerd`, or a map whose `set` is the glyph set.
         let segs: &[&str] = if self.draft.get(&["icons"]).is_some_and(Value::is_object) {
             &["icons", "set"]
@@ -800,7 +932,7 @@ impl Wizard<'_> {
         Ok(())
     }
 
-    fn groups(&mut self) -> Result<(), Quit> {
+    fn groups(&mut self) -> Result<(), Stop> {
         let names: Vec<String> = self
             .draft
             .get(&["groups"])
@@ -853,7 +985,7 @@ impl Wizard<'_> {
             }
             let item = serde_json::json!({"name": name, "path": dirs});
             match self.draft.append(&["groups"], &[item]) {
-                Ok(_) => println!("  groups: added {name}"),
+                Ok(()) => println!("  groups: added {name}"),
                 Err(m) => println!("  groups: not changed: {m}"),
             }
         }
@@ -864,14 +996,20 @@ impl Wizard<'_> {
 mod tests {
     use super::*;
 
-    fn wizard_on(text: &str, answers: &str) -> (Draft, Result<Vec<Agent>, Quit>) {
+    fn answers(a: &str) -> Ask {
+        Ask {
+            input: Some(Box::new(io::Cursor::new(a.to_owned()))),
+        }
+    }
+
+    fn wizard_on(text: &str, answers_: &str) -> (Draft, Result<Vec<Agent>, Stop>) {
         let mut draft =
             Draft::new(text.to_owned(), Path::new("/path/to/config.yaml")).expect("loads");
-        let input: Box<dyn BufRead> = Box::new(io::Cursor::new(answers.to_owned()));
         let mut wiz = Wizard {
             draft: &mut draft,
-            ask: Ask { input: Some(input) },
+            ask: answers(answers_),
             first_run: false,
+            home: Some(Path::new("/path/to/home")),
             hooks: Vec::new(),
         };
         let r = Section::ALL
@@ -955,16 +1093,153 @@ mod tests {
     }
 
     #[test]
-    fn a_flow_mapping_is_rewritten_whole() {
-        let text = "icons: {set: nerd, agents: text}\n";
+    fn a_key_under_a_flow_mapping_is_refused_never_re_rendered() {
+        let text = "icons: {set: nerd, agents: text}  # mine\n";
         let mut d = Draft::new(text.to_owned(), Path::new("x")).expect("loads");
+        let r = d.set(&["icons", "set"], Value::String("ascii".into()));
+        let Err(e @ Refused::Unreachable { .. }) = r else {
+            panic!("{r:?}");
+        };
+        assert!(e.to_string().contains("`icons`"), "{e}");
+        assert!(e.to_string().contains("by hand"), "{e}");
+        assert_eq!(d.text, text);
+        // An anchor on the way is the same.
+        let text = "keys: &k\n  preset: vi\n";
+        let mut d = Draft::new(text.to_owned(), Path::new("x")).expect("loads");
+        assert!(matches!(
+            d.set(&["keys", "preset"], Value::String("fzf".into())),
+            Err(Refused::Unreachable { .. })
+        ));
+        assert_eq!(d.text, text);
+        // And a flow list `groups` is not rewritten to add one.
+        let text = "groups: [{name: a, path: [~/a]}]\n";
+        let mut d = Draft::new(text.to_owned(), Path::new("x")).expect("loads");
+        let item = serde_json::json!({"name": "b", "path": ["~/b"]});
+        assert!(matches!(
+            d.append(&["groups"], &[item]),
+            Err(Refused::Unreachable { .. })
+        ));
+        assert_eq!(d.text, text);
+    }
+
+    #[test]
+    fn a_crlf_file_keeps_its_line_endings() {
+        let text = "# mine\r\nicons: unicode  # fonts\r\nmouse: false\r\n";
+        let mut d = Draft::new(text.to_owned(), Path::new("x")).expect("loads");
+        assert_eq!(d.set(&["icons"], Value::String("ascii".into())), Ok(true));
         assert_eq!(
-            d.set(&["icons", "set"], Value::String("ascii".into())),
-            Ok(true)
+            d.finished(),
+            format!(
+                "# yaml-language-server: $schema={SCHEMA_URL}\r\n# mine\r\n\
+                 icons: \"ascii\"  # fonts\r\nmouse: false\r\n"
+            )
         );
-        let c = Config::parse(&d.text, Path::new("x")).expect("loads");
-        assert_eq!(c.icons.set, tde_core::IconSet::Ascii);
-        assert_eq!(c.icons.agents, tde_core::AgentIconMode::Text);
+    }
+
+    #[test]
+    fn no_terminal_and_a_default_that_is_no_choice_is_an_error_not_a_loop() {
+        let mut ask = Ask { input: None };
+        assert!(matches!(
+            ask.choose("pick", &["a", "b"], "c"),
+            Err(Stop::NoAnswer(_))
+        ));
+        assert_eq!(ask.choose("pick", &["a", "b"], "b"), Ok("b".to_owned()));
+        // At a terminal Enter asks again; an answer then counts.
+        let mut ask = answers("\nb\n");
+        assert_eq!(ask.choose("pick", &["a", "b"], "c"), Ok("b".to_owned()));
+    }
+
+    #[test]
+    fn with_no_terminal_the_multiplexer_keeps_the_documented_default() {
+        let example = Config::example();
+        let mut draft = Draft::new(example.clone(), Path::new("x")).expect("loads");
+        let mut wiz = Wizard {
+            draft: &mut draft,
+            ask: Ask { input: None },
+            first_run: true,
+            home: None,
+            hooks: Vec::new(),
+        };
+        // Whatever is on this PATH, nobody was asked.
+        wiz.section(Section::Multiplexer).expect("no stop");
+        assert_eq!(draft.text, example);
+    }
+
+    #[test]
+    fn hooks_default_to_none_and_only_a_yes_adds_one() {
+        let (_, r) = wizard_on(&Config::example(), &"\n".repeat(20));
+        assert_eq!(r, Ok(Vec::new()));
+        // multiplexer, layout (3), then claude y, opencode Enter, pi n, hermes y.
+        let (_, r) = wizard_on(&Config::example(), "\n\n\n\ny\n\nn\ny\n\n\n\n\n\n");
+        assert_eq!(r, Ok(vec![Agent::Claude, Agent::Hermes]));
+    }
+
+    fn link() -> Through {
+        Through::for_test("/path/to/dotfiles/config.yaml")
+    }
+
+    #[test]
+    fn the_one_confirmation_covers_the_write_and_the_hooks() {
+        let p = Path::new("/path/to/config.yaml");
+        let both = Pending {
+            changed: true,
+            hooks: true,
+        };
+        let hooks_only = Pending {
+            changed: false,
+            hooks: true,
+        };
+        // Enter is no: nothing written, nothing installed.
+        for w in [both, hooks_only] {
+            assert_eq!(
+                decide(&mut answers("\n"), None, p, false, w),
+                Ok(Decision::Skip)
+            );
+            assert_eq!(
+                decide(&mut answers("y\n"), None, p, false, w),
+                Ok(Decision::Write)
+            );
+        }
+        assert_eq!(
+            decide(&mut answers(""), None, p, true, both),
+            Ok(Decision::Write)
+        );
+        assert_eq!(
+            decide(&mut answers(""), None, p, false, both),
+            Err(Stop::Quit)
+        );
+    }
+
+    #[test]
+    fn a_link_offers_write_print_or_skip() {
+        let p = Path::new("/path/to/config.yaml");
+        let w = Pending {
+            changed: true,
+            hooks: true,
+        };
+        let t = link();
+        for (a, want) in [
+            ("w\n", Decision::Write),
+            ("p\n", Decision::Print),
+            ("n\n", Decision::Skip),
+            ("\n", Decision::Skip),
+            ("x\nw\n", Decision::Write),
+        ] {
+            assert_eq!(
+                decide(&mut answers(a), Some(&t), p, false, w),
+                Ok(want),
+                "{a:?}"
+            );
+        }
+        assert_eq!(
+            decide(&mut answers("q\n"), Some(&t), p, false, w),
+            Err(Stop::Quit)
+        );
+        // `--yes` writes through the link without asking.
+        assert_eq!(
+            decide(&mut answers(""), Some(&t), p, true, w),
+            Ok(Decision::Write)
+        );
     }
 
     #[test]

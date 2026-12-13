@@ -29,6 +29,33 @@ pub enum Agent {
     Pi,
 }
 
+impl Agent {
+    /// Every agent, in the order `tde configure` asks about them.
+    pub(crate) const ALL: [Self; 4] = [Self::Claude, Self::Opencode, Self::Pi, Self::Hermes];
+
+    /// Its name on the command line, which is also its program's name.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Hermes => "hermes",
+            Self::Opencode => "opencode",
+            Self::Pi => "pi",
+        }
+    }
+
+    /// The file `tde setup <agent>` writes its hooks into, under `home` (`explicit`:
+    /// given with `--home`, which wins over `$CLAUDE_CONFIG_DIR`). Hermes also writes
+    /// its allowlist beside it.
+    pub(crate) fn target(self, home: &Path, explicit: bool) -> PathBuf {
+        match self {
+            Self::Claude => claude_settings(home, explicit),
+            Self::Hermes => hermes_dir(home).join("config.yaml"),
+            Self::Opencode => home.join(plugin::OPENCODE.path),
+            Self::Pi => home.join(plugin::PI.path),
+        }
+    }
+}
+
 #[derive(Debug, Args)]
 pub struct SetupArgs {
     /// The agent to set up. Without one, this is the first-install step: it writes the
@@ -86,8 +113,8 @@ pub fn run(args: &SetupArgs, config: Option<&Path>) -> Result<ExitCode> {
         }
         Some(Agent::Claude) => run_claude(args, &home),
         Some(Agent::Hermes) => run_hermes(args, &home),
-        Some(Agent::Opencode) => run_plugin(args, &home, plugin::OPENCODE),
-        Some(Agent::Pi) => run_plugin(args, &home, plugin::PI),
+        Some(a @ Agent::Opencode) => run_plugin(args, &a.target(&home, true), plugin::OPENCODE),
+        Some(a @ Agent::Pi) => run_plugin(args, &a.target(&home, true), plugin::PI),
     }
 }
 
@@ -277,7 +304,7 @@ fn claude_settings(home: &Path, explicit_home: bool) -> PathBuf {
 }
 
 fn run_claude(args: &SetupArgs, home: &Path) -> Result<ExitCode> {
-    let path = claude_settings(home, args.home.is_some());
+    let path = Agent::Claude.target(home, args.home.is_some());
     let old = read_opt(&path)?;
     let at = || shown(&path);
     if args.status {
@@ -331,9 +358,13 @@ fn hermes_cli(hermes_home: &Path, args: &[&str]) -> io::Result<std::process::Out
         .output()
 }
 
+fn hermes_dir(home: &Path) -> PathBuf {
+    home.join(".hermes")
+}
+
 fn run_hermes(args: &SetupArgs, home: &Path) -> Result<ExitCode> {
-    let dir = home.join(".hermes");
-    let config = dir.join("config.yaml");
+    let dir = hermes_dir(home);
+    let config = Agent::Hermes.target(home, true);
     let allow = dir.join("shell-hooks-allowlist.json");
     let at = |p: &Path| shown(p);
     let Some(old) = read_opt(&config)? else {
@@ -409,15 +440,14 @@ fn run_hermes(args: &SetupArgs, home: &Path) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_plugin(args: &SetupArgs, home: &Path, p: Plugin) -> Result<ExitCode> {
-    let path = home.join(p.path);
-    let old = read_opt(&path)?;
+fn run_plugin(args: &SetupArgs, path: &Path, p: Plugin) -> Result<ExitCode> {
+    let old = read_opt(path)?;
     let bin = match &args.bin {
         Some(b) => b.clone(),
         None => this_binary()?,
     };
     let found = p.found(old.as_deref(), &bin);
-    let at = shown(&path);
+    let at = shown(path);
     if args.status {
         let word = match found {
             Found::Missing => "not installed",
@@ -443,12 +473,12 @@ fn run_plugin(args: &SetupArgs, home: &Path, p: Plugin) -> Result<ExitCode> {
         }
         (Found::Missing, true) => println!("{at}: not installed, nothing to remove"),
         (_, true) => {
-            fs::remove_file(&path).with_context(|| format!("removing {at}"))?;
+            fs::remove_file(path).with_context(|| format!("removing {at}"))?;
             println!("removed {at}");
         }
         (_, false) => {
-            let changed = write_if_changed(&path, old.as_deref(), &p.render(&bin))?;
-            done(&path, changed, "installed");
+            let changed = write_if_changed(path, old.as_deref(), &p.render(&bin))?;
+            done(path, changed, "installed");
         }
     }
     Ok(ExitCode::SUCCESS)

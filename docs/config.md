@@ -46,7 +46,9 @@ With a file already there, `init` refuses unless you say what to do:
 `--preserve` and `--force` first save `config.yaml.bak-<UTC time>` beside the file (a
 `-1`, `-2` ... is added if that name is taken), show a unified diff, and ask. With no
 terminal and no `--yes`, `init` refuses and says so; it never guesses. The write goes
-through a temp file and a rename.
+through a temp file and a rename. If the file changed on disk between the read and the
+write (you edited it while `init` or `configure` waited for an answer), nothing is
+written and it says to run the command again: your edits are never overwritten.
 
 - **A file the loader rejects** (unknown or duplicate keys) is never merged: `init`
   stops, writes nothing, and prints the `file:line:column` errors. `--preserve` also
@@ -83,7 +85,7 @@ in this order; with one, only that one, as often as you like.
 | `multiplexer` (`mux`) | The multiplexer to use outside one; says which of tmux, Rex and zellij are on the PATH | `default_mux` |
 | `hosts` | Nothing yet: tde reads no hosts from the config until `tde host` exists | nothing |
 | `layout` | Whether `tde layout apply dev` opens the context sidebar; the nav's status line; the preview layout | `layouts.dev.panes` (only when you change it), `nav.status_line`, `preview.layout` |
-| `hooks` (`agent-hooks`) | For each of claude, opencode, pi and hermes: install its status hooks? | nothing in `config.yaml`: runs `tde setup <agent>` |
+| `hooks` (`agent-hooks`) | For each of claude, opencode, pi and hermes: install its status hooks, and in which file? Enter is no | nothing in `config.yaml`: runs `tde setup <agent>`, after the confirmation |
 | `keys` | The preset, the multiplexer prefix, and tde's sub-prefix (the `a` in `a n`, `a a`, `a c`, `a d`) | `keys.preset`, `keys.prefix`, `keys.nav_toggle`, `keys.attention`, `keys.context_toggle`, `keys.dash` |
 | `theme` | The icon set | `icons` (or `icons.set` when `icons` is a map) |
 | `groups` | New groups, each a name and its directories | appends to `groups` |
@@ -92,31 +94,60 @@ in this order; with one, only that one, as often as you like.
 Enter keeps the answer in brackets (the current value). `q` at a choice, or Ctrl-D at
 any question, quits with nothing written.
 
+Not asked yet, and why:
+
+- **How the nav starts** (full or collapsed): there is no config key for it yet, so
+  there is nothing to write. `nav.share` and `nav.status_line` are the nav's settings
+  today, and the layout section asks about the second.
+- **Theme colors** (`theme:` tokens): many tokens, across status, text, borders and
+  syntax, fit a line prompt poorly and want to be seen while chosen. Set them in
+  `config.yaml` and check them with `tde theme --check`; the section says so.
+- **Hosts and dispatch**: tde reads no hosts from the config until `tde host` exists,
+  and filling idle capacity has no setting until the dashboard's Dispatch tab. Both
+  sections say so and set nothing.
+
+How it behaves:
+
 - **It edits, it does not re-render.** It starts from your `config.yaml`, or from what
   `tde config init` writes when there is none, and changes only the lines of the keys
-  you answered differently. Your comments, your other keys and their order stay as they
-  were. Each edit is loaded back with the strict loader and must change that key and
-  nothing else; if it would not (a value the loader rejects, a key inside a flow
-  mapping it cannot reach), that one answer is dropped and said so. A file that does not
-  load is not edited at all: fix it first (`tde config check`).
-- **It shows the diff and asks.** Nothing is written until you confirm. `--yes` skips
-  the question, `--dry-run` stops after the diff. The previous file is saved as
-  `config.yaml.bak-<UTC time>` first, and the write goes through a temp file and a
-  rename, as for `init`. The written file starts with the
-  `# yaml-language-server: $schema=` modeline, added if yours has none.
-- **No terminal, no questions.** With stdin not a terminal it refuses and writes
-  nothing, unless `--dry-run` or `--yes` is given; then every question takes its
-  default, which keeps the current value, so `--yes` changes nothing you set. Agent
-  hooks are never installed without a terminal.
+  you answered differently. Your comments, your other keys, their order and the file's
+  line endings (LF or CRLF) stay as they were. Comments always survive: a block that a
+  new value replaces keeps its comment lines, below the key. Each edit is loaded back
+  with the strict loader and must change that key and nothing else; if it would not (a
+  value the loader rejects), that one answer is dropped and said so. A key the editor
+  cannot reach line by line is refused the same way, never rewritten: a key under a
+  flow mapping (`icons: {set: nerd}`), under an anchor, alias or tag (`keys: &k`), a
+  flow value written over several lines, or a `key:` with no space after the colon.
+  The message names the key to set by hand. A file that does not load is not edited at
+  all: fix it first (`tde config check`).
+- **Nothing to change, nothing written.** When every answer keeps the current value
+  and no hooks were chosen, it says `nothing to change` and leaves the file alone; it
+  does not add the modeline on its own.
+- **One confirmation, for everything.** It shows the diff and lists the agent hooks it
+  would install (agent and file), then asks once: `Write <file>?`, `Write <file> and
+  install these hooks?`, or `Install these hooks?`. Enter is no, and no writes nothing
+  and installs nothing. `--yes` skips the question; `--dry-run` stops after the diff
+  and the list. The previous file is saved as `config.yaml.bak-<UTC time>` first, and
+  the write goes through a temp file and a rename, as for `init`, refusing if the file
+  changed meanwhile. A written file starts with the `# yaml-language-server: $schema=`
+  modeline, added if yours has none.
+- **No terminal, no questions.** With stdin or stdout not a terminal (`tde configure >
+  file` too) it refuses and writes nothing, unless `--dry-run` or `--yes` is given; then
+  every question keeps the current value, so `--yes` changes nothing you set. That
+  includes `default_mux` on a first run: the documented default stays, whatever is on
+  the PATH, because nobody was asked. A choice whose current value is not one of its
+  options stops the run with an error instead. Agent hooks are never installed without
+  a terminal.
 - **A symlink** (stow) is never replaced. It says where the link points, shows the diff,
-  then offers `w` write through the link, `p` print the YAML (to copy into your
-  dotfiles yourself), or `n` skip. `--yes` writes through it. A link to nothing is an
-  error, as for `init`.
+  then offers `w` write through the link (and install the listed hooks), `p` print the
+  YAML (to copy into your dotfiles yourself; no hooks), or `n` skip both. `--yes` writes
+  through the link without asking, as `tde config init --yes` does. A link to nothing is
+  an error, as for `init`.
 - **Only `config.yaml`.** `config.d/` is never read, written or deleted (decision 56). A
   drop-in that sets the same key still wins over what `configure` wrote.
-- **Agent hooks go through `tde setup <agent>`**, after the config is written (or
-  skipped), for the agents you said yes to. That merges tde's hooks into the agent's
-  config and keeps every other tool's; `tde setup <agent> --uninstall` takes them out.
+- **Agent hooks go through `tde setup <agent>`**, after the confirmation and the config
+  write, for the agents you said yes to. That merges tde's hooks into the agent's config
+  and keeps every other tool's; `tde setup <agent> --uninstall` takes them out.
 
 ### First install, never on update
 
