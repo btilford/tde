@@ -92,60 +92,44 @@ fn record_one(
     } else {
         pane
     };
+    // At `done`, snapshot the worktree in the background: the agent is never
+    // blocked, and a snapshot that fails cannot break it.
+    let snapshot_cwd = (h.signal == Signal::Done).then(|| h.cwd.clone()).flatten();
     log.append(&Event {
         at,
         agent: agent.to_owned(),
         event: event.to_owned(),
-        session: h.session.clone(),
-        pane: pane.clone(),
-        cwd: h.cwd.clone(),
-        signal: h.signal.clone(),
+        session: h.session,
+        pane,
+        cwd: h.cwd,
+        signal: h.signal,
         source: Source::Hook,
     })?;
-
-    // At `done`, trigger a background snapshot for the matching worktree.
-    // This runs `tde worktree snapshot` asynchronously so the agent is never
-    // blocked. Errors are silently dropped — the agent must not break.
-    if h.signal == Signal::Done {
-        spawn_snapshot(&h.cwd, &pane);
+    if let Some(dir) = snapshot_cwd {
+        spawn_snapshot(&dir);
     }
-
     Ok(())
 }
 
-/// Spawn a background `tde worktree snapshot` for this hook's worktree.
-fn spawn_snapshot(cwd: &Option<String>, _pane: &Panes) {
-    // Find the tde binary and spawn `tde worktree snapshot` in the session's
-    // cwd so the snapshot resolver can match the worktree to the directory.
-    let snap_bin = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("tde")))
-        .or_else(|| {
-            std::env::var("PATH").ok().and_then(|path_var| {
-                std::env::split_paths(&path_var)
-                    .map(|p| p.join("tde"))
-                    .find(|p| p.exists())
-            })
-        });
-
-    if let Some(ref snap_bin) = snap_bin {
-        let mut builder = std::process::Command::new(snap_bin);
-        builder
-            .args(["worktree", "snapshot", "--sink", "vault"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-
-        // Set the working directory to the session's cwd so the snapshot
-        // resolver can match the worktree by directory.
-        if let Some(dir) = cwd {
-            builder.current_dir(dir);
-        }
-
-        // Drop the child immediately — the background process is fire-and-forget.
-        // We don't wait for it so the agent is never blocked.
-        let _ = builder.spawn();
+/// Spawn a background `tde worktree snapshot` in the session's cwd, where it finds
+/// its worktree. Only when a vault inbox is configured (`TDE_SNAPSHOT_DIR`):
+/// without one there is nothing to write, so no process starts on every turn.
+fn spawn_snapshot(dir: &str) {
+    if std::env::var_os("TDE_SNAPSHOT_DIR").is_none_or(|d| d.is_empty()) {
+        return;
     }
+    // This process is `tde hook`, so its own executable is the tde to run.
+    let Ok(tde) = std::env::current_exe() else {
+        return;
+    };
+    // Fire and forget: the child is not waited for.
+    let _ = std::process::Command::new(tde)
+        .args(["worktree", "snapshot", "--sink", "vault"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 fn rex_stream(log: &EventLog) -> anyhow::Result<()> {

@@ -181,3 +181,31 @@ is left exactly as it is, named on stderr, and `repair` exits 1.
 one short database transaction; a record that changed in between is skipped, printed
 as `skipped`, and `repair` exits 1. A `--forget` that names no record is an error. `--dry-run` prints the same lines prefixed with `would`, changes nothing,
 and takes no write lock.
+
+## `tde worktree snapshot [WORKTREE|WORK-ITEM] [--sink S] [--output PATH|CMD] [--force] [--dry-run]`
+
+Writes a markdown summary note for a worktree, so closing it loses nothing: the
+turns its agents finished, the ones still in progress, its branch and base, the work
+item, and how to resume. The note links to the work item; it does not copy commits,
+the MR or metrics. The worktree is the record id or work-item slug given, else the
+record whose path holds the current directory.
+
+Sinks:
+
+- **vault** (default): `<id>.md` in `--output`, else in `$TDE_SNAPSHOT_DIR`. With
+  neither set it writes nothing and exits 0, so it is safe to leave on.
+- **directory**: the same file in `--output` (required).
+- **command**: the note on the stdin of `sh -c <--output>` (required).
+- **off**: nothing.
+
+The note id is `snapshot-<feature>-<repo>`, so running it again replaces the same
+note; `--force` keeps the old one and writes `<id>-1.md` beside it. Errors exit 1.
+
+When `TDE_SNAPSHOT_DIR` is set, `tde hook` runs `tde worktree snapshot` in the
+background each time an agent reports `done`, in the agent's directory. The agent
+never waits for it, and a snapshot that fails does not reach it.
+
+```console
+$ TDE_SNAPSHOT_DIR=/path/to/vault/Inbox tde worktree snapshot 3 --dry-run
+would write /path/to/vault/Inbox/snapshot-big-change-api.md (812 bytes)
+```
