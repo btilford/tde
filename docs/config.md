@@ -332,13 +332,28 @@ Every tde key from a pane sits behind one sub-prefix, `prefix a` (the first key 
 | `d` | the dashboard (`keys.dash`) |
 | `o` | observe: kept for `tde observe`, not bound yet |
 | `a` | the next item that needs you (`keys.attention`) |
+| `b` | back to the nav after a go (`tde nav --back`) |
 | `?` | every key (`tde keys` in a pager) |
 
 In tmux, `prefix a` opens tde's own which-key along the bottom
 (`tde keys --which-key`): it lists the keys above, waits for one, and the bind line
 replays it in the `tde-nav` table, so typing `prefix a n` without looking works the
-same. `Esc` cancels. The which-key leaves the key in the tmux option `@tde-key` for
-the replay. In Rex a key that starts a sequence cannot also run an action, so Rex
+same. `Esc` cancels. Every key the export binds in the `tde-nav` table, the
+configured ones included, is one the which-key lists and replays. If
+`tde keys --which-key` fails (a config error, say), the strip stays open with the
+error until you press `Esc`.
+
+The which-key hands the key back through a tmux user option,
+`@tde-key-<client pid>`: tmux has no per-client options, so the bind line names
+one per client, and unsets it before and after the replay. Two clients pressing
+`prefix a` at the same time each read their own.
+
+This needs **tmux 3.4 or later**: `send-keys -K`, which replays the key through
+the key table, arrived in 3.4 (`display-popup -B` in 3.3); verified with tmux 3.8.
+On an older tmux, change the `prefix a` line to `bind-key a switch-client -T tde-nav`:
+the keys after it still work, without the which-key.
+
+In Rex a key that starts a sequence cannot also run an action, so Rex
 gets the sequences (`ctrl+b>a>p`, `ctrl+b>a>'>x` ...) and no which-key of tde's;
 `prefix a ?` runs the action `tde_keys`, which your `keys.lua` defines to run
 `tde keys` in a float.

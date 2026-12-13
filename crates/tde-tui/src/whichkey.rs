@@ -20,6 +20,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
+use crate::bindfiles::SubEntry;
 use crate::keys::Key;
 use crate::view::{Look, fit, width};
 
@@ -42,13 +43,13 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WhichKey {
     sub: Key,
-    entries: Vec<(Key, &'static str, bool)>,
+    entries: Vec<SubEntry>,
     note: Option<String>,
 }
 
 impl WhichKey {
     /// The which-key for `entries` after `sub` ([`crate::bindfiles::Exports::sub_entries`]).
-    pub const fn new(sub: Key, entries: Vec<(Key, &'static str, bool)>) -> Self {
+    pub const fn new(sub: Key, entries: Vec<SubEntry>) -> Self {
         Self {
             sub,
             entries,
@@ -57,7 +58,7 @@ impl WhichKey {
     }
 
     /// The entries: key, label, and whether it does anything yet.
-    pub fn entries(&self) -> &[(Key, &'static str, bool)] {
+    pub fn entries(&self) -> &[SubEntry] {
         &self.entries
     }
 
@@ -67,10 +68,10 @@ impl WhichKey {
         if matches!(key, Key::Esc | Key::Ctrl('c' | 'g')) {
             return Outcome::Cancel;
         }
-        match self.entries.iter().find(|(k, _, _)| *k == key) {
-            Some((k, _, true)) => Outcome::Chosen(*k),
-            Some((k, label, false)) => {
-                self.note = Some(format!("{k} {label}: not there yet"));
+        match self.entries.iter().find(|e| e.key == key) {
+            Some(e) if e.live => Outcome::Chosen(e.key),
+            Some(e) => {
+                self.note = Some(format!("{} {}: not there yet", e.key, e.label));
                 Outcome::Continue
             }
             None => {
@@ -87,18 +88,19 @@ impl WhichKey {
         let mut out = Vec::new();
         for chunk in self.entries.chunks(per) {
             let mut line = vec![Span::raw(" ")];
-            for (k, label, on) in chunk {
-                let key_style = if *on {
+            for e in chunk {
+                let on = e.live;
+                let key_style = if on {
                     look.accent().add_modifier(Modifier::BOLD)
                 } else {
                     look.muted()
                 };
-                let text_style = if *on { Style::new() } else { look.muted() };
-                let k = k.to_string();
-                let label = if *on {
-                    (*label).to_owned()
+                let text_style = if on { Style::new() } else { look.muted() };
+                let k = e.key.to_string();
+                let label = if on {
+                    e.label.to_owned()
                 } else {
-                    format!("{label} (not yet)")
+                    format!("{} (not yet)", e.label)
                 };
                 let cell = vec![
                     Span::styled(format!(" {k:<2} "), key_style),
@@ -181,18 +183,19 @@ mod tests {
 
     fn sample() -> WhichKey {
         let c = Key::Char;
+        let e = |key, label, live| SubEntry { key, label, live };
         WhichKey::new(
             c('a'),
             vec![
-                (c('p'), "portal", true),
-                (c('\''), "jump to mark", true),
-                (c(':'), "command line", true),
-                (c('n'), "toggle nav", true),
-                (c('c'), "toggle context", true),
-                (c('d'), "dashboard", true),
-                (c('o'), "observe", false),
-                (c('a'), "next needs you", true),
-                (c('?'), "all keys", true),
+                e(c('p'), "portal", true),
+                e(c('\''), "jump to mark", true),
+                e(c(':'), "command line", true),
+                e(c('n'), "toggle nav", true),
+                e(c('c'), "toggle context", true),
+                e(c('d'), "dashboard", true),
+                e(c('o'), "observe", false),
+                e(c('a'), "next needs you", true),
+                e(c('?'), "all keys", true),
             ],
         )
     }

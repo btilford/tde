@@ -1279,15 +1279,11 @@ impl Exports {
         all.push(("tde cmd".to_owned(), self.command.clone()));
         // Rex binds the sub-prefix's own keys as sequences of their own; tmux binds
         // them in the table the nav toggle's first key already opens.
-        if mux == "rex" {
-            for (k, _, on) in self.sub_entries() {
-                let shipped = SUB_KEYS.iter().any(|(c, _)| Key::Char(*c) == k);
-                if on
-                    && shipped
-                    && let Some(sub) = self.sub_prefix()
-                {
-                    all.push(("tde sub-prefix".to_owned(), vec![sub, k]));
-                }
+        if mux == "rex"
+            && let Some(sub) = self.sub_prefix()
+        {
+            for s in SUB_KEYS.iter().filter(|s| self.sub_key_live(s.kind)) {
+                all.push(("tde sub-prefix".to_owned(), vec![sub, Key::Char(s.key)]));
             }
         }
         if mux == "tmux" && !self.command.is_empty() {
@@ -1750,22 +1746,58 @@ pub fn export_rex_jump(prefix: &[Key], jump: &[Vec<Key>]) -> String {
 /// The tmux command `prefix a b` runs: back to the nav the last go left.
 const BACK_RUN: &str = "run-shell -b \"tde nav --back --client '#{client_name}'\"";
 
-/// The tmux user option `tde keys --which-key` leaves the chosen key in, as the
-/// hex code `send-keys -H` reads, so no key needs quoting. Unset on cancel.
-pub const WHICH_KEY_OPTION: &str = "@tde-key";
+/// The tmux key table the nav toggle's first key (the sub-prefix) opens: every
+/// key tde binds after `prefix a` is bound in it, and the which-key replays into it.
+pub const NAV_TABLE: &str = "tde-nav";
+
+/// The tmux user options `tde keys --which-key` leaves the chosen key in: this
+/// prefix, then the pid of the client that pressed the sub-prefix, so two clients
+/// never read each other's key (tmux has no client-scoped options). The bind line
+/// unsets it on the way in and after the replay.
+pub const WHICH_KEY_OPTION: &str = "@tde-key-";
+
+/// A key as the which-key leaves it for the replay: the argument(s) after
+/// `send-keys -K`, read by tmux after the option is substituted into the command.
+/// A printable ASCII character is its hex code (`-H 27`), so no character needs
+/// quoting; any other key is its tmux name, quoted (`'C-d'`, `"M-'"`): `send-keys
+/// -H 04` would not match a `C-d` bind. `None` for a key tde never binds.
+pub fn which_key_replay(k: Key) -> Option<String> {
+    match k {
+        Key::Other => None,
+        Key::Char(c) if c.is_ascii_graphic() => Some(format!("-H {:x}", u32::from(c))),
+        k => {
+            let name = to_tmux(k);
+            Some(if name.contains('\'') {
+                format!("\"{name}\"")
+            } else {
+                format!("'{name}'")
+            })
+        }
+    }
+}
 
 /// What the sub-prefix key runs in tmux (decision 46, P13): a borderless strip
 /// along the bottom running `tde keys --which-key`, which waits for one key and
-/// leaves it in [`WHICH_KEY_OPTION`]. `display-popup` holds the rest of the line
-/// until the popup closes, so the key is then replayed in the `tde-nav` table,
-/// exactly as if it had been typed after the prefix key: the table's binds stay
-/// the one place each key is defined.
-fn which_key_bind() -> String {
+/// leaves it in this client's [`WHICH_KEY_OPTION`]. `display-popup` holds the rest
+/// of the list until the popup closes, so the key is then replayed in the
+/// [`NAV_TABLE`] table, exactly as if it had been typed after the prefix key: the
+/// table's binds stay the one place each key is defined.
+///
+/// The outer `run-shell -C` expands `#{client_pid}` once, into every option name;
+/// `##{` survives that as `#{`, for the inner `if-shell -F` and `run-shell -C` to
+/// read the value after the popup closed. `-EE` keeps the popup open when `tde
+/// keys --which-key` fails, so its error stays on screen; a cancel exits 0 and
+/// closes it.
+fn which_key_action() -> String {
+    let opt = format!("{WHICH_KEY_OPTION}#{{client_pid}}");
+    // The option's value, read after the popup: `##{` is `#{` once expanded.
+    let value = format!("##{{{opt}}}");
     format!(
-        "set-option -gu {WHICH_KEY_OPTION} \\; \
-         display-popup -B -E -w 100% -h {WHICH_KEY_ROWS} -y S \"tde keys --which-key\" \\; \
-         if-shell -F \"#{{{WHICH_KEY_OPTION}}}\" \
-         \"switch-client -T tde-nav ; run-shell -C \\\"send-keys -K -H #{{{WHICH_KEY_OPTION}}}\\\"\""
+        "run-shell -C \"set-option -gu {opt} ; \
+         display-popup -B -EE -w 100% -h {WHICH_KEY_ROWS} -y S \
+         'tde keys --which-key --tmux-option {opt}' ; \
+         if-shell -F '{value}' 'switch-client -T {NAV_TABLE} ; \
+         run-shell -C \\\"send-keys -K {value} ; set-option -gu {opt}\\\"'\""
     )
 }
 
@@ -1775,7 +1807,7 @@ pub const WHICH_KEY_ROWS: u16 = 10;
 
 /// The `.tmux.conf` lines that show or hide the nav on `prefix <keys>` (decision
 /// 42): one key binds it in the prefix table; two keys bind the first to tde's
-/// which-key ([`which_key_bind`]), which replays the next key in a `tde-nav`
+/// which-key ([`which_key_action`]), which replays the next key in a `tde-nav`
 /// table, and the second key in that table. They run `tde nav --toggle` for the client
 /// that pressed the key, and `b` in that table runs `tde nav --back` (unless the
 /// toggle's own second key is `b`). Empty `keys` prints nothing.
@@ -1809,17 +1841,25 @@ pub fn export_tmux_nav(keys: &[Key]) -> Result<String, KeyError> {
                 out,
                 "bind-key {} {}",
                 tmux_key_arg(*first),
-                which_key_bind()
+                which_key_action()
             );
-            let _ = writeln!(out, "bind-key -T tde-nav {} {run}", tmux_key_arg(*second));
+            let _ = writeln!(
+                out,
+                "bind-key -T {NAV_TABLE} {} {run}",
+                tmux_key_arg(*second)
+            );
             // `b` beside it goes back to the nav a go (`o`) left (`tde nav --back`).
-            if *second != Key::Char('b') {
+            if let Some(back) = nav_back_key(keys) {
                 let _ = writeln!(
                     out,
-                    "# tde nav: prefix {} b goes back to the nav after a go (`tde nav --back`).",
+                    "# tde nav: prefix {} {back} goes back to the nav after a go (`tde nav --back`).",
                     format_keys(&keys[..1])
                 );
-                let _ = writeln!(out, "bind-key -T tde-nav b {BACK_RUN}");
+                let _ = writeln!(
+                    out,
+                    "bind-key -T {NAV_TABLE} {} {BACK_RUN}",
+                    tmux_key_arg(back)
+                );
             }
         }
         _ => return Err(KeyError::Sequence(format_keys(keys))),
@@ -1869,21 +1909,38 @@ pub fn export_tmux_attention(nav: &[Key], keys: &[Key]) -> Result<String, KeyErr
         }
         [first, second] => {
             let _ = writeln!(out, "{note}");
-            let table = if nav.len() == 2 && nav[0] == *first {
-                "tde-nav"
-            } else {
+            let table = attention_table(nav, keys).unwrap_or_else(|| {
                 let _ = writeln!(
                     out,
                     "bind-key {} switch-client -T tde-attention",
                     tmux_key_arg(*first)
                 );
                 "tde-attention"
-            };
+            });
             let _ = writeln!(out, "bind-key -T {table} {} {popup}", tmux_key_arg(*second));
         }
         _ => return Err(KeyError::Sequence(format_keys(keys))),
     }
     Ok(out)
+}
+
+/// The key table a two-key attention bind goes in when the nav toggle already
+/// opened its first key: [`NAV_TABLE`] (the default `a a` beside `a n`). `None`
+/// when it needs a table of its own.
+fn attention_table(nav: &[Key], keys: &[Key]) -> Option<&'static str> {
+    match (nav, keys) {
+        ([n, _], [first, _]) if n == first => Some(NAV_TABLE),
+        _ => None,
+    }
+}
+
+/// The key a two-key nav toggle's table binds to `tde nav --back`: `b`, unless the
+/// toggle's own second key is `b`.
+fn nav_back_key(nav: &[Key]) -> Option<Key> {
+    match nav {
+        [_, second] if *second != Key::Char('b') => Some(Key::Char('b')),
+        _ => None,
+    }
 }
 
 /// The `keys.lua` line that opens the portal on the first item that needs you, on
@@ -1917,7 +1974,7 @@ fn dash_table(nav: &[Key], attention: &[Key], keys: &[Key]) -> Option<&'static s
         return None;
     };
     if nav.len() == 2 && nav[0] == *first {
-        Some("tde-nav")
+        Some(NAV_TABLE)
     } else if attention.len() == 2 && attention[0] == *first {
         Some("tde-attention")
     } else {
@@ -1990,7 +2047,7 @@ fn context_table(
         return None;
     };
     [
-        (nav, "tde-nav"),
+        (nav, NAV_TABLE),
         (attention, "tde-attention"),
         (dash, "tde-dash"),
     ]
@@ -2096,21 +2153,83 @@ pub fn export_rex_cmd(prefix: &[Key], keys: &[Key]) -> String {
     )
 }
 
+/// What one of tde's own keys after the sub-prefix opens ([`SUB_KEYS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubKind {
+    /// The portal (`tde portal`), when `keys.launch` binds it.
+    Portal,
+    /// A mark, then its letter (`tde jump <letter>`), when `keys.jump` binds it.
+    Mark,
+    /// The command line (`tde cmd --open`).
+    Command,
+    /// `tde observe`, which is not there yet.
+    Observe,
+    /// Every key (`tde keys` in a pager or float).
+    Keys,
+}
+
+/// One of tde's own keys after the sub-prefix: the key, which-key's label for it,
+/// and what it opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubKey {
+    /// The key after the sub-prefix.
+    pub key: char,
+    /// What which-key, `tde keys` and the export comments call it.
+    pub label: &'static str,
+    /// What it opens.
+    pub kind: SubKind,
+}
+
 /// The keys tde binds after the sub-prefix besides its configured ones (decision
-/// 46, P13), each with what it opens: `p` the portal, `'` a mark, `:` the command
-/// line, `?` every key, and `o` observe, which has no command yet and so no bind.
-/// A configured two-key bind that shares the sub-prefix may not use them.
-pub const SUB_KEYS: [(char, &str); 5] = [
-    ('p', "portal"),
-    ('\'', "jump to mark"),
-    (':', "command line"),
-    ('o', "observe"),
-    ('?', "all keys"),
+/// 46, P13), in which-key's order: the first [`SUB_KEYS_LEAD`] come before the
+/// configured keys, the rest after. A configured two-key bind that shares the
+/// sub-prefix may not use them ([`Exports::check_sub_keys`]).
+pub const SUB_KEYS: [SubKey; 5] = [
+    SubKey {
+        key: 'p',
+        label: "portal",
+        kind: SubKind::Portal,
+    },
+    SubKey {
+        key: '\'',
+        label: "jump to mark",
+        kind: SubKind::Mark,
+    },
+    SubKey {
+        key: ':',
+        label: "command line",
+        kind: SubKind::Command,
+    },
+    SubKey {
+        key: 'o',
+        label: "observe",
+        kind: SubKind::Observe,
+    },
+    SubKey {
+        key: '?',
+        label: "all keys",
+        kind: SubKind::Keys,
+    },
 ];
 
-/// Whether `tde observe` exists to bind `prefix a o` to. Until it ships, the
-/// export prints a comment instead and which-key shows the key as not yet there.
-pub const OBSERVE_SHIPPED: bool = false;
+/// How many of [`SUB_KEYS`] which-key shows before the configured keys (SurfKeys:
+/// `p ' :` on the first row).
+const SUB_KEYS_LEAD: usize = 3;
+
+/// One key after the sub-prefix as which-key and `tde keys` list it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubEntry {
+    /// The key after the sub-prefix.
+    pub key: Key,
+    /// What it does.
+    pub label: &'static str,
+    /// Whether the export binds it: a key that is not live is listed muted and
+    /// does nothing.
+    pub live: bool,
+}
+
+/// The label of the nav's back key in the [`NAV_TABLE`] table.
+const BACK_LABEL: &str = "back to the nav";
 
 impl Exports {
     /// The sub-prefix key (decision 46): the first of a two-key nav toggle, whose
@@ -2122,68 +2241,201 @@ impl Exports {
         }
     }
 
-    /// What follows the sub-prefix, in which-key's order (SurfKeys): each key,
-    /// its label, and whether it does anything yet.
-    pub fn sub_entries(&self) -> Vec<(Key, &'static str, bool)> {
-        let Some(sub) = self.sub_prefix() else {
+    /// Whether the export binds one of [`SUB_KEYS`].
+    const fn sub_key_live(&self, kind: SubKind) -> bool {
+        match kind {
+            SubKind::Portal => !self.launch.is_empty(),
+            SubKind::Mark => !self.jump.is_empty(),
+            SubKind::Command => !self.command.is_empty(),
+            // `tde observe` is not there yet. When it ships: true here, and a bind
+            // in `tmux_sub_action` and `rex_sub_action` instead of the comment.
+            SubKind::Observe => false,
+            SubKind::Keys => true,
+        }
+    }
+
+    /// The configured keys the export binds in the [`NAV_TABLE`] table, each with
+    /// its label: the nav toggle's second key, the attention, dashboard and
+    /// context keys that share its first key, and the nav's back key `b`. The
+    /// table choice is the export's own ([`attention_table`], [`dash_table`],
+    /// [`context_table`], [`nav_back_key`]), so the which-key lists exactly what
+    /// tmux binds there.
+    fn nav_table_keys(&self) -> Vec<(Key, &'static str)> {
+        let [_, toggle] = self.nav_toggle.as_slice() else {
             return Vec::new();
         };
-        let second = |keys: &[Key]| match keys {
-            [first, k] if *first == sub => Some(*k),
+        let in_nav = |table: Option<&str>, keys: &[Key]| match keys {
+            [_, k] if table == Some(NAV_TABLE) => Some(*k),
             _ => None,
         };
-        let c = Key::Char;
-        let mut out = vec![
-            (c('p'), "portal", !self.launch.is_empty()),
-            (c('\''), "jump to mark", !self.jump.is_empty()),
-            (c(':'), "command line", !self.command.is_empty()),
-        ];
-        out.extend(second(&self.nav_toggle).map(|k| (k, "toggle nav", true)));
-        out.extend(second(&self.context_toggle).map(|k| (k, "toggle context", true)));
-        out.extend(second(&self.dash).map(|k| (k, "dashboard", true)));
-        out.push((c('o'), "observe", OBSERVE_SHIPPED));
-        out.extend(second(&self.attention).map(|k| (k, "next needs you", true)));
-        out.push((c('?'), "all keys", true));
+        let mut out = vec![(*toggle, "toggle nav")];
+        out.extend(
+            in_nav(
+                context_table(
+                    &self.nav_toggle,
+                    &self.attention,
+                    &self.dash,
+                    &self.context_toggle,
+                ),
+                &self.context_toggle,
+            )
+            .map(|k| (k, "toggle context")),
+        );
+        out.extend(
+            in_nav(
+                dash_table(&self.nav_toggle, &self.attention, &self.dash),
+                &self.dash,
+            )
+            .map(|k| (k, "dashboard")),
+        );
+        out.extend(
+            in_nav(
+                attention_table(&self.nav_toggle, &self.attention),
+                &self.attention,
+            )
+            .map(|k| (k, "next needs you")),
+        );
+        // A configured key on `b` is bound after the back key, so it wins in tmux.
+        if let Some(b) = nav_back_key(&self.nav_toggle)
+            && !out.iter().any(|(k, _)| *k == b)
+        {
+            out.push((b, BACK_LABEL));
+        }
         out
+    }
+
+    /// Everything after the sub-prefix, in which-key's order (SurfKeys): tde's own
+    /// keys ([`SUB_KEYS`]) around the configured keys of the [`NAV_TABLE`] table.
+    /// Every key the export binds in that table is here and live, so which-key
+    /// replays every one of them. Empty when the nav toggle is one key.
+    pub fn sub_entries(&self) -> Vec<SubEntry> {
+        if self.sub_prefix().is_none() {
+            return Vec::new();
+        }
+        let own = |s: &SubKey| SubEntry {
+            key: Key::Char(s.key),
+            label: s.label,
+            live: self.sub_key_live(s.kind),
+        };
+        let (lead, tail) = SUB_KEYS.split_at(SUB_KEYS_LEAD);
+        lead.iter()
+            .map(own)
+            .chain(
+                self.nav_table_keys()
+                    .into_iter()
+                    .map(|(key, label)| SubEntry {
+                        key,
+                        label,
+                        live: true,
+                    }),
+            )
+            .chain(tail.iter().map(own))
+            .collect()
+    }
+
+    /// The sub-prefix's own keys ([`SUB_KEYS`]) are tde's: a configured two-key
+    /// bind that starts with the sub-prefix may not take one (decision 46), and
+    /// every key in the [`NAV_TABLE`] table must be one the which-key can replay
+    /// ([`which_key_replay`]). The error names the config key.
+    pub fn check_sub_keys(&self) -> Result<(), String> {
+        let Some(sub) = self.sub_prefix() else {
+            return Ok(());
+        };
+        for (name, keys) in [
+            ("keys.nav_toggle", &self.nav_toggle),
+            ("keys.attention", &self.attention),
+            ("keys.dash", &self.dash),
+            ("keys.context_toggle", &self.context_toggle),
+        ] {
+            let [first, second] = keys.as_slice() else {
+                continue;
+            };
+            if *first != sub {
+                continue;
+            }
+            if let Some(own) = SUB_KEYS.iter().find(|s| Key::Char(s.key) == *second) {
+                return Err(format!(
+                    "{name}: {} is the sub-prefix's {} key",
+                    format_keys(keys),
+                    own.label
+                ));
+            }
+            if which_key_replay(*second).is_none() {
+                return Err(format!(
+                    "{name}: {} cannot be replayed by the which-key after prefix {sub}",
+                    format_keys(keys)
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
+/// The tmux command one of [`SUB_KEYS`] runs in the [`NAV_TABLE`] table, `None`
+/// for one with nothing to run yet.
+fn tmux_sub_action(kind: SubKind) -> Option<String> {
+    match kind {
+        SubKind::Portal => Some(sized_popup("tde · portal", "'tde portal'", "'tde portal'")),
+        SubKind::Mark => Some("switch-client -T tde-jump".to_owned()),
+        SubKind::Command => {
+            Some("run-shell -b \"tde cmd --open --client '#{client_name}'\"".to_owned())
+        }
+        SubKind::Observe => None,
+        SubKind::Keys => Some(sized_popup(
+            "tde · keys",
+            "'tde keys | less -S'",
+            "'tde keys | less -S'",
+        )),
+    }
+}
+
+/// The header comment of the sub-prefix's lines, from [`SUB_KEYS`]: the keys the
+/// export binds, each with its label.
+fn sub_header(e: &Exports, sub: Key, lead: &str) -> String {
+    let keys: Vec<String> = SUB_KEYS
+        .iter()
+        .filter(|s| e.sub_key_live(s.kind))
+        .map(|s| format!("{} {}", s.key, s.label))
+        .collect();
+    format!(
+        "{lead} tde sub-prefix: prefix {sub} then {}.\n",
+        keys.join(", ")
+    )
+}
+
+/// The comment for each of [`SUB_KEYS`] the export does not bind yet.
+fn sub_not_yet(sub: Key, lead: &str) -> String {
+    let mut out = String::new();
+    for s in SUB_KEYS.iter().filter(|s| s.kind == SubKind::Observe) {
+        let _ = writeln!(
+            out,
+            "{lead} tde {}: prefix {sub} {} is kept for `tde {}`, which is not there yet.",
+            s.label, s.key, s.label
+        );
+    }
+    out
+}
+
 /// The `.tmux.conf` lines for the keys after the sub-prefix that are not config
-/// keys of their own ([`SUB_KEYS`]), in the `tde-nav` table the which-key replays
-/// into. Nothing when the nav toggle is one key.
+/// keys of their own ([`SUB_KEYS`]), in the [`NAV_TABLE`] table the which-key
+/// replays into. Nothing when the nav toggle is one key.
 pub fn export_tmux_sub(exports: &Exports) -> String {
     let Some(sub) = exports.sub_prefix() else {
         return String::new();
     };
-    let mut out = format!(
-        "# tde sub-prefix: prefix {sub} then p portal, ' mark, : command line, ? every key.\n"
-    );
-    if !exports.launch.is_empty() {
-        let popup = sized_popup("tde · portal", "'tde portal'", "'tde portal'");
-        let _ = writeln!(out, "bind-key -T tde-nav p {popup}");
+    let mut out = sub_header(exports, sub, "#");
+    for s in &SUB_KEYS {
+        if exports.sub_key_live(s.kind)
+            && let Some(action) = tmux_sub_action(s.kind)
+        {
+            let _ = writeln!(
+                out,
+                "bind-key -T {NAV_TABLE} {} {action}",
+                tmux_key_arg(Key::Char(s.key))
+            );
+        }
     }
-    if !exports.jump.is_empty() {
-        let _ = writeln!(
-            out,
-            "bind-key -T tde-nav {} switch-client -T tde-jump",
-            tmux_key_arg(Key::Char('\''))
-        );
-    }
-    if !exports.command.is_empty() {
-        let _ = writeln!(
-            out,
-            "bind-key -T tde-nav : run-shell -b \"tde cmd --open --client '#{{client_name}}'\""
-        );
-    }
-    let keys = sized_popup("tde · keys", "'tde keys | less -S'", "'tde keys | less -S'");
-    let _ = writeln!(out, "bind-key -T tde-nav ? {keys}");
-    if !OBSERVE_SHIPPED {
-        let _ = writeln!(
-            out,
-            "# tde observe: prefix {sub} o is kept for `tde observe`, which is not there yet."
-        );
-    }
-    out
+    out + &sub_not_yet(sub, "#")
 }
 
 /// The `keys.lua` lines for the same keys ([`export_tmux_sub`]): sequences after
@@ -2196,51 +2448,45 @@ pub fn export_rex_sub(prefix: &[Key], exports: &Exports) -> String {
     };
     let mut head: Vec<String> = prefix.iter().map(|k| to_rex(*k)).collect();
     head.push(to_rex(sub));
-    let seq = |k: char| {
-        let mut s = head.clone();
-        s.push(to_rex(Key::Char(k)));
-        s.join(">")
-    };
-    let mut out = format!(
-        "-- tde sub-prefix: prefix {sub} then p portal, ' mark, : command line, ? every key.\n"
-    );
-    if !exports.launch.is_empty() {
-        let _ = writeln!(out, "rex.bind(\"{}\", \"tde_portal\")", seq('p'));
-    }
-    if !exports.jump.is_empty() {
-        for c in mark_letters() {
-            let action = if c.is_ascii_uppercase() {
-                format!("tde_jump_upper_{}", c.to_ascii_lowercase())
-            } else {
-                format!("tde_jump_{c}")
-            };
-            let _ = writeln!(
-                out,
-                "rex.bind(\"{}>{}\", \"{action}\") -- tde jump {c}",
-                seq('\''),
-                to_rex(Key::Char(c))
-            );
+    let mut out = sub_header(exports, sub, "--");
+    for s in SUB_KEYS.iter().filter(|s| exports.sub_key_live(s.kind)) {
+        let mut seq = head.clone();
+        seq.push(to_rex(Key::Char(s.key)));
+        let seq = seq.join(">");
+        match s.kind {
+            SubKind::Portal => {
+                let _ = writeln!(out, "rex.bind(\"{seq}\", \"tde_portal\")");
+            }
+            SubKind::Mark => {
+                for c in mark_letters() {
+                    let action = if c.is_ascii_uppercase() {
+                        format!("tde_jump_upper_{}", c.to_ascii_lowercase())
+                    } else {
+                        format!("tde_jump_{c}")
+                    };
+                    let _ = writeln!(
+                        out,
+                        "rex.bind(\"{seq}>{}\", \"{action}\") -- tde jump {c}",
+                        to_rex(Key::Char(c))
+                    );
+                }
+            }
+            SubKind::Command => {
+                let _ = writeln!(
+                    out,
+                    "rex.bind(\"{seq}\", \"tde_cmd\") -- tde cmd: the command line"
+                );
+            }
+            SubKind::Keys => {
+                let _ = writeln!(
+                    out,
+                    "rex.bind(\"{seq}\", \"tde_keys\") -- tde keys in a float"
+                );
+            }
+            SubKind::Observe => {}
         }
     }
-    if !exports.command.is_empty() {
-        let _ = writeln!(
-            out,
-            "rex.bind(\"{}\", \"tde_cmd\") -- tde cmd: the command line",
-            seq(':')
-        );
-    }
-    let _ = writeln!(
-        out,
-        "rex.bind(\"{}\", \"tde_keys\") -- tde keys in a float",
-        seq('?')
-    );
-    if !OBSERVE_SHIPPED {
-        let _ = writeln!(
-            out,
-            "-- tde observe: prefix {sub} o is kept for `tde observe`, which is not there yet."
-        );
-    }
-    out
+    out + &sub_not_yet(sub, "--")
 }
 
 /// The collisions as `tde keys --check` prints them: one line per tde key and
@@ -2710,7 +2956,9 @@ mod followup_tests {
         assert_eq!(popups, 6, "{t}");
         assert_eq!(t.matches("if-shell -F").count(), popups + 1, "{t}");
         assert!(
-            t.contains(&format!("if-shell -F \"#{{{WHICH_KEY_OPTION}}}\"")),
+            t.contains(&format!(
+                "if-shell -F '##{{{WHICH_KEY_OPTION}#{{client_pid}}}}'"
+            )),
             "{t}"
         );
         assert_eq!(NARROW_CLIENT, "#{e|<|:#{client_width},60}");
@@ -2974,7 +3222,7 @@ mod jump_tests {
         let labels: Vec<String> = e
             .sub_entries()
             .iter()
-            .map(|(key, label, _)| format!("{key} {label}"))
+            .map(|s| format!("{} {}", s.key, s.label))
             .collect();
         assert_eq!(
             labels,
@@ -2985,10 +3233,19 @@ mod jump_tests {
                 "n toggle nav",
                 "c toggle context",
                 "d dashboard",
-                "o observe",
                 "a next needs you",
+                "b back to the nav",
+                "o observe",
                 "? all keys",
             ]
+        );
+        // The header comment is generated from the labels, not retyped.
+        assert!(
+            export_tmux_sub(&e).starts_with(
+                "# tde sub-prefix: prefix a then p portal, ' jump to mark, : command line, ? all keys.\n"
+            ),
+            "{}",
+            export_tmux_sub(&e)
         );
         let t = export_tmux_sub(&e);
         assert!(t.contains("bind-key -T tde-nav p if-shell"), "{t}");
@@ -3028,6 +3285,94 @@ mod jump_tests {
         assert_eq!(export_tmux_sub(&one), "");
     }
 
+    /// The keys `tmux_text` binds in the [`NAV_TABLE`] table, read back from it.
+    fn nav_table_bound(e: &Exports) -> Vec<Key> {
+        let t = e.tmux_text("").expect("tmux");
+        t.lines()
+            .map(words)
+            .filter(|w| w.len() > 3 && w[0] == "bind-key" && w[1] == "-T" && w[2] == NAV_TABLE)
+            .map(|w| tmux_key(&w[3]).unwrap_or_else(|| panic!("key {:?}", w[3])))
+            .collect()
+    }
+
+    #[test]
+    fn every_key_the_export_binds_in_the_nav_table_is_replayed_by_the_which_key() {
+        use crate::whichkey::{Outcome, WhichKey};
+        let k = |s: &str| parse_keys(s).expect("keys");
+        // The defaults, and a configuration that moves the dashboard to a C-d and
+        // the attention key to `a x`: keys only the config names.
+        let defaults = Exports {
+            launch: vec![k("C-s")],
+            jump: vec![k("'")],
+            nav_toggle: k("a n"),
+            attention: k("a a"),
+            dash: k("a d"),
+            context_toggle: k("a c"),
+            command: k(":"),
+            ..Exports::default()
+        };
+        let configured = Exports {
+            attention: k("a x"),
+            dash: k("a C-d"),
+            ..defaults.clone()
+        };
+        for e in [defaults, configured.clone()] {
+            let bound = nav_table_bound(&e);
+            let sub = e.sub_prefix().expect("sub-prefix");
+            let entries = e.sub_entries();
+            for key in &bound {
+                let mut w = WhichKey::new(sub, entries.clone());
+                assert_eq!(w.key(*key), Outcome::Chosen(*key), "{key} in {entries:?}");
+                assert!(which_key_replay(*key).is_some(), "{key}");
+            }
+            // And nothing live in the which-key that the table does not bind.
+            for entry in entries.iter().filter(|s| s.live) {
+                assert!(bound.contains(&entry.key), "{entry:?} not in {bound:?}");
+            }
+            assert!(
+                bound.contains(&Key::Char('b')),
+                "the nav's back key: {bound:?}"
+            );
+        }
+        let bound = nav_table_bound(&configured);
+        assert!(bound.contains(&Key::Char('x')), "{bound:?}");
+        assert!(bound.contains(&Key::Ctrl('d')), "{bound:?}");
+        assert!(configured.check_sub_keys().is_ok());
+    }
+
+    #[test]
+    fn the_which_key_replays_a_character_as_hex_and_any_other_key_by_its_tmux_name() {
+        assert_eq!(which_key_replay(Key::Char('n')).as_deref(), Some("-H 6e"));
+        assert_eq!(which_key_replay(Key::Char('\'')).as_deref(), Some("-H 27"));
+        assert_eq!(which_key_replay(Key::Char(';')).as_deref(), Some("-H 3b"));
+        // `send-keys -K -H 04` does not reach a `C-d` bind: the name does.
+        assert_eq!(which_key_replay(Key::Ctrl('d')).as_deref(), Some("'C-d'"));
+        assert_eq!(which_key_replay(Key::Alt('\'')).as_deref(), Some("\"M-'\""));
+        assert_eq!(which_key_replay(Key::Char(' ')).as_deref(), Some("'Space'"));
+        assert_eq!(which_key_replay(Key::F(5)).as_deref(), Some("'F5'"));
+        assert_eq!(which_key_replay(Key::Other), None);
+    }
+
+    #[test]
+    fn a_configured_key_after_the_sub_prefix_may_not_take_one_of_tde_s_own() {
+        let k = |s: &str| parse_keys(s).expect("keys");
+        let e = Exports {
+            nav_toggle: k("a n"),
+            dash: k("a p"),
+            ..Exports::default()
+        };
+        assert_eq!(
+            e.check_sub_keys(),
+            Err("keys.dash: a p is the sub-prefix's portal key".to_owned())
+        );
+        // Under another first key it is not after the sub-prefix at all.
+        let e = Exports {
+            dash: k("g p"),
+            ..e
+        };
+        assert_eq!(e.check_sub_keys(), Ok(()));
+    }
+
     #[test]
     fn the_nav_toggle_exports_as_a_key_table_for_two_keys() {
         let keys = parse_keys("a n").expect("keys");
@@ -3037,12 +3382,20 @@ mod jump_tests {
             .lines()
             .find(|l| l.starts_with("bind-key a "))
             .expect("which-key bind");
+        // One option per client, named by its pid in the outer `run-shell -C`; the
+        // popup stays open on a failure (`-EE`) so its error can be read.
         assert!(
-            a.contains("display-popup -B -E") && a.contains("\"tde keys --which-key\""),
+            a.starts_with("bind-key a run-shell -C \"set-option -gu @tde-key-#{client_pid} ; "),
             "{a}"
         );
         assert!(
-            a.contains("switch-client -T tde-nav") && a.contains("send-keys -K -H #{@tde-key}"),
+            a.contains("display-popup -B -EE ")
+                && a.contains("'tde keys --which-key --tmux-option @tde-key-#{client_pid}'"),
+            "{a}"
+        );
+        assert!(
+            a.contains("if-shell -F '##{@tde-key-#{client_pid}}' 'switch-client -T tde-nav ; ")
+                && a.contains("send-keys -K ##{@tde-key-#{client_pid}} ; "),
             "{a}"
         );
         assert!(
