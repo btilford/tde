@@ -2022,6 +2022,14 @@ fn pane_line(pane: &crate::entry::PaneInfo, look: &Look) -> Vec<Span<'static>> {
     l
 }
 
+/// The actions menu's hint for the send-to-agent chord (decision 57 as amended):
+/// the menu opens on `a` and sends on `a`, so `a a` from normal mode is one chord.
+fn send_chord_hint(portal: &Portal) -> Option<String> {
+    portal
+        .menu_chord(Action::Send)
+        .map(|c| format!(" chord: {c} sends to the agent"))
+}
+
 /// The key bound to the actions menu, normal mode first, for panel titles.
 fn actions_key(portal: &Portal) -> Option<String> {
     let map = portal.keymap();
@@ -2068,6 +2076,10 @@ fn side_panel(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize)
                 }
                 p.hits.push((0, p.lines.len(), w, 1, Hit::Menu(i)));
                 p.lines.push(l);
+            }
+            if let Some(hint) = send_chord_hint(portal) {
+                p.lines.push(Vec::new());
+                p.lines.push(vec![Span::styled(hint, look.muted())]);
             }
         }
         Some(Overlay::Overwrite { path, .. }) => {
@@ -2289,6 +2301,11 @@ fn sheet(portal: &Portal, look: &Look, overlay: Option<&Overlay>, w: usize) -> P
         }
         p.lines.push(line);
         p.lines.push(Vec::new());
+    }
+    if matches!(overlay, Some(Overlay::Actions { .. }))
+        && let Some(hint) = send_chord_hint(portal)
+    {
+        p.lines.push(vec![Span::styled(hint, look.muted())]);
     }
     p
 }

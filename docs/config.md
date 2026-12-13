@@ -254,6 +254,13 @@ keys:
     p: tde:preview
 ```
 
+Send to agent has no key of its own: it is `a` in the actions menu, so **`a a`** from
+normal mode is one chord (open the menu, then send). The `?` list shows it as `a a`
+beside the action, and the actions menu says so under its items.
+
+Rename is **`R`** in the portal (and `r` in the actions menu). Plain `r` replies
+wherever an agent's card is open (below): one letter, one meaning on every surface.
+
 No preset binds `C-h`, `C-j`, `C-k` or `C-l` (decision 57). Navigator plugins such as
 vim-tmux-navigator bind them in the multiplexer's root table and pass them only to
 vim, so tde never receives them.
@@ -268,7 +275,7 @@ a digit is typed):
 | Key | Does |
 |---|---|
 | `1`-`9` | answer that choice: the digit alone, with no Enter |
-| `r` | a one-line reply, sent with Enter on `⏎` and never before. Only on a question whose screen shows no numbered menu: a line and Enter into a menu would pick an answer, so a permission card takes digits only. On these rows `r` replies instead of renaming; rename stays in the actions menu (`a`) |
+| `r` | a one-line reply, sent with Enter on `⏎` and never before. Only on a question whose screen shows no numbered menu: a line and Enter into a menu would pick an answer, so a permission card takes digits only. Rename is `R`, and `r` in the actions menu (`a`) |
 | `esc`, `C-c` | cancel the reply, a choice waiting for its second press, or an answer being checked. With nothing to cancel they do what they always do |
 | `⏎` | jump to the agent's pane |
 
@@ -309,6 +316,37 @@ need you`, `1 of 1 to look at`, then `2 of 3 need you`). In the nav a filter doe
 the walk started. `tde keys export` prints `prefix a a` for it (`keys.attention`,
 default `a a`), sharing the `a` key table with the nav toggle `prefix a n`, in both tmux
 and Rex. It is a suggestion: tde never writes your bind files.
+
+### The sub-prefix: `prefix a`
+
+Every tde key from a pane sits behind one sub-prefix, `prefix a` (the first key of
+`keys.nav_toggle`), so the bare prefix letters stay with tmux and Rex. After it:
+
+| Key | Opens |
+| --- | --- |
+| `p` | the portal (`tde portal`) |
+| `'` | a mark: then its letter (`tde jump <letter>`) |
+| `:` | the command line (`tde cmd --open`) |
+| `n` | the nav, shown or hidden (`keys.nav_toggle`) |
+| `c` | the context sidebar (`keys.context_toggle`) |
+| `d` | the dashboard (`keys.dash`) |
+| `o` | observe: kept for `tde observe`, not bound yet |
+| `a` | the next item that needs you (`keys.attention`) |
+| `?` | every key (`tde keys` in a pager) |
+
+In tmux, `prefix a` opens tde's own which-key along the bottom
+(`tde keys --which-key`): it lists the keys above, waits for one, and the bind line
+replays it in the `tde-nav` table, so typing `prefix a n` without looking works the
+same. `Esc` cancels. The which-key leaves the key in the tmux option `@tde-key` for
+the replay. In Rex a key that starts a sequence cannot also run an action, so Rex
+gets the sequences (`ctrl+b>a>p`, `ctrl+b>a>'>x` ...) and no which-key of tde's;
+`prefix a ?` runs the action `tde_keys`, which your `keys.lua` defines to run
+`tde keys` in a float.
+
+`p`, `'`, `:`, `o` and `?` are the sub-prefix's own: a two-key `keys.attention`,
+`keys.dash` or `keys.context_toggle` that starts with the sub-prefix may not use them.
+With a one-key `keys.nav_toggle` there is no sub-prefix and no which-key. The bare
+`prefix C-s`, `prefix '` and `prefix :` binds stay as they were.
 
 ### The dashboard key
 

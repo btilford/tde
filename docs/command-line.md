@@ -18,7 +18,8 @@ tde cmd --verbs                           # the verb table below, as markdown
 ## `prefix :` and `prefix M-:`
 
 `tde keys export tmux` and `tde keys export rex` bind `prefix :` to the command line,
-the same key in both for muscle memory:
+the same key in both for muscle memory, and `prefix a :` behind the
+[sub-prefix](config.md#the-sub-prefix-prefix-a) too:
 
 ```
 # tde command line: prefix : opens it along the bottom (`tde cmd --open`); tmux's own prompt moves to prefix M-:.

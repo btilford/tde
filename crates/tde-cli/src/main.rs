@@ -202,6 +202,15 @@ struct KeysArgs {
     /// tmux .tmux.conf to check. Defaults to keys.tmux in the config.
     #[arg(long, value_name = "PATH", requires = "check")]
     tmux: Option<PathBuf>,
+    /// tde's which-key after the sub-prefix (`prefix a`): wait for one key and leave
+    /// it in the tmux option `@tde-key` for the bind line to replay. What the
+    /// `prefix a` line from `tde keys export tmux` runs.
+    #[arg(long, conflicts_with = "check")]
+    which_key: bool,
+    /// With --which-key: the documented default keys, not the config's (for
+    /// screenshots).
+    #[arg(long, requires = "which_key")]
+    fake: bool,
     #[command(subcommand)]
     command: Option<KeysCommand>,
 }
@@ -1199,6 +1208,27 @@ fn export_keys(config_path: &Path, config: &Config) -> Result<(bindfiles::Export
             );
         }
     }
+    // The sub-prefix's own keys (decision 46): `p`, `'`, `:`, `o` and `?` after the
+    // nav toggle's first key are tde's, so no configured bind in that table takes one.
+    if let [sub, _] = nav_toggle.as_slice() {
+        for (name, keys) in [
+            ("keys.nav_toggle", &nav_toggle),
+            ("keys.attention", &attention),
+            ("keys.dash", &dash),
+            ("keys.context_toggle", &context_toggle),
+        ] {
+            if let [first, tde_tui::keys::Key::Char(c)] = keys.as_slice()
+                && first == sub
+                && let Some((_, what)) = bindfiles::SUB_KEYS.iter().find(|(k, _)| k == c)
+            {
+                anyhow::bail!(
+                    "{}: {name}: {} is the sub-prefix's {what} key",
+                    config_path.display(),
+                    tde_tui::keys::format_keys(keys)
+                );
+            }
+        }
+    }
     Ok((
         bindfiles::Exports {
             launch,
@@ -1234,8 +1264,73 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
     if args.check {
         return check_keys(config_path, &config, &keymap, args);
     }
-    emit(&(render_keys(&keymap) + &render_nav_keys(&nav_keys)))?;
+    if args.which_key {
+        let config = if args.fake { Config::default() } else { config };
+        return which_key(config_path, &config);
+    }
+    let sub = export_keys(config_path, &config)
+        .map(|(e, _)| render_sub_keys(&e))
+        .unwrap_or_default();
+    emit(&(render_keys(&keymap) + &render_nav_keys(&nav_keys) + &sub))?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// The keys after the sub-prefix (decision 46), as which-key shows them.
+fn render_sub_keys(e: &bindfiles::Exports) -> String {
+    let Some(sub) = e.sub_prefix() else {
+        return String::new();
+    };
+    let mut out = format!("\nAFTER PREFIX {sub}     WHAT\n");
+    for (k, label, on) in e.sub_entries() {
+        let note = if on { "" } else { " (not yet)" };
+        let _ = writeln!(out, "{:<18} {label}{note}", format!("{sub} {k}"));
+    }
+    out
+}
+
+/// `tde keys --which-key`: show which-key, then leave the chosen key, as the hex
+/// code `send-keys -H` reads, in the tmux option the bind line replays it from.
+fn which_key(config_path: &Path, config: &Config) -> Result<ExitCode> {
+    use std::io::IsTerminal as _;
+    let (e, _) = export_keys(config_path, config)?;
+    let Some(sub) = e.sub_prefix() else {
+        eprintln!("tde keys --which-key: keys.nav_toggle is one key, so there is no sub-prefix");
+        return Ok(ExitCode::FAILURE);
+    };
+    if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
+        eprintln!("tde keys --which-key: needs a terminal (stdin and stdout must be a tty)");
+        return Ok(ExitCode::FAILURE);
+    }
+    let look = Look::new(terminal_theme(config, None), terminal_glyphs(config, None));
+    let chosen = tde_tui::run_which_key(
+        tde_tui::whichkey::WhichKey::new(sub, e.sub_entries()),
+        &look,
+    )?;
+    let option = bindfiles::WHICH_KEY_OPTION;
+    match chosen.and_then(which_key_hex) {
+        Some(hex) if std::env::var_os("TMUX").is_some() => {
+            let ok = std::process::Command::new("tmux")
+                .args(["set-option", "-g", option, &hex])
+                .status()
+                .is_ok_and(|s| s.success());
+            if !ok {
+                eprintln!("tde keys --which-key: tmux set-option {option} failed");
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        // Outside tmux there is no table to replay into: say the key instead.
+        Some(_) => println!("{}", chosen.map(|k| k.to_string()).unwrap_or_default()),
+        None => {}
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A key as `send-keys -H` reads it: the hex code of one ASCII character.
+fn which_key_hex(k: tde_tui::keys::Key) -> Option<String> {
+    match k {
+        tde_tui::keys::Key::Char(c) if c.is_ascii_graphic() => Some(format!("{:x}", u32::from(c))),
+        _ => None,
+    }
 }
 
 /// The nav's actions and their keys (`keys.nav`).

@@ -3133,6 +3133,8 @@ fn exported_popup_conditions_pick_the_size_in_real_tmux() {
             let rest = &out[at + m.len()..];
             &rest[..rest.find('"').expect("closing quote")]
         })
+        // The which-key's replay tests its own option, not the width.
+        .filter(|c| c.contains("client_width"))
         .collect();
     assert!(conds.len() >= 4, "launch, view, attention, dash: {conds:?}");
     conds.sort_unstable();
@@ -6250,8 +6252,8 @@ fn keys_export_puts_the_nav_toggle_next_to_the_portal() {
     let out = stdout(&o);
     let portal = out.find("bind-key C-s ").expect("portal bind");
     let nav = out
-        .find("bind-key a switch-client -T tde-nav")
-        .expect("nav bind");
+        .find("bind-key a set-option -gu @tde-key")
+        .expect("which-key bind");
     let jump = out.find("tde-jump").expect("jump");
     assert!(portal < nav && nav < jump, "{out}");
     assert!(out.contains("tde nav --toggle --client"), "{out}");
@@ -6316,7 +6318,7 @@ fn keys_export_binds_prefix_a_d_to_the_dashboard_and_reports_a_clash() {
     assert!(o.status.success(), "{}", stderr(&o));
     let out = stdout(&o);
     // `a d` shares the nav's `a` table with `a n` and `a a`: one bind of `a`.
-    assert_eq!(out.matches("bind-key a switch-client").count(), 1, "{out}");
+    assert_eq!(out.matches("bind-key a ").count(), 1, "{out}");
     let line = out
         .lines()
         .find(|l| l.starts_with("bind-key -T tde-nav d "))
@@ -6396,7 +6398,10 @@ fn keys_export_built_in_view_keys_give_way_to_the_config() {
     fs::write(&p, "keys:\n  nav_toggle: [\"S n\"]\n").expect("write");
     let out = export(&p);
     assert!(!out.contains("--view sessions"), "{out}");
-    assert!(out.contains("bind-key S switch-client -T tde-nav"), "{out}");
+    assert!(
+        out.contains("bind-key S set-option -gu @tde-key") && out.contains("tde keys --which-key"),
+        "{out}"
+    );
     assert!(
         out.contains("# tde: the built-in sessions view has no bind: S is in keys.nav_toggle."),
         "{out}"
