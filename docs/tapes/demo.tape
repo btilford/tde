@@ -148,6 +148,26 @@ Sleep 2s
 Ctrl+C
 Sleep 800ms
 
+## Configure: one question, the diff, and nothing written until you say so (tde-configure)
+Hide
+Type "tde config init >/dev/null && clear"
+Enter
+Show
+Type "tde configure theme"
+Sleep 500ms
+Enter
+Sleep 1.5s
+Type "unicode"
+Sleep 400ms
+Enter
+Sleep 2.5s
+Type "n"
+Enter
+Sleep 1.5s
+Type "clear"
+Enter
+Sleep 300ms
+
 ## Agent status: hooks merged into the agent's own config (tde-hook-status)
 Type "tde setup claude"
 Sleep 500ms

@@ -8,7 +8,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, IsTerminal as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -17,7 +17,7 @@ use clap::{Args, ValueEnum};
 use tde_adapters::setup::plugin::{self, Found, Plugin};
 use tde_adapters::setup::{Report, claude, hermes};
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Agent {
     /// Claude Code: hooks in ~/.claude/settings.json.
     Claude,
@@ -54,6 +54,19 @@ pub struct SetupArgs {
     bin: Option<String>,
 }
 
+impl SetupArgs {
+    /// `tde setup <agent> [--home DIR]`: install its hooks, for `tde configure`.
+    pub(crate) const fn install(agent: Agent, home: Option<PathBuf>) -> Self {
+        Self {
+            agent: Some(agent),
+            status: false,
+            uninstall: false,
+            home,
+            bin: None,
+        }
+    }
+}
+
 /// `config` is the global `--config` / `TDE_CONFIG`, used only by the no-agent form.
 pub fn run(args: &SetupArgs, config: Option<&Path>) -> Result<ExitCode> {
     let home = match &args.home {
@@ -69,13 +82,32 @@ pub fn run(args: &SetupArgs, config: Option<&Path>) -> Result<ExitCode> {
                 (None, Some(p)) => p.to_owned(),
                 (None, None) => tde_core::Config::default_path()?,
             };
-            crate::config_init::first_install(&path)
+            first_install(&path, args.home.as_deref())
         }
         Some(Agent::Claude) => run_claude(args, &home),
         Some(Agent::Hermes) => run_hermes(args, &home),
         Some(Agent::Opencode) => run_plugin(args, &home, plugin::OPENCODE),
         Some(Agent::Pi) => run_plugin(args, &home, plugin::PI),
     }
+}
+
+/// Write the default config when there is none; on a first install (the file is new)
+/// with a terminal, go on to `tde configure`. An update finds the file and asks nothing.
+fn first_install(path: &Path, home: Option<&Path>) -> Result<ExitCode> {
+    let existed = fs::symlink_metadata(path).is_ok();
+    let code = crate::config_init::first_install(path)?;
+    if existed || !path.exists() || code != ExitCode::SUCCESS {
+        return Ok(code);
+    }
+    if io::stdin().is_terminal() && io::stdout().is_terminal() {
+        println!("\nFirst install: a few questions to fill in the config.");
+        return crate::configure::first_install(path, home);
+    }
+    println!(
+        "Run `tde configure` in a terminal to answer a few questions and fill it in \
+         (`tde configure <section>` asks about one)."
+    );
+    Ok(code)
 }
 
 fn read_opt(path: &Path) -> Result<Option<String>> {

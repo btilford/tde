@@ -1,7 +1,8 @@
 # Config
 
-tde reads `config.yaml` plus drop-ins from `config.d/` beside it. The only command that
-writes `config.yaml` is `tde config init`, and nothing ever writes `config.d/`.
+tde reads `config.yaml` plus drop-ins from `config.d/` beside it. The only commands that
+write `config.yaml` are `tde config init` and [`tde configure`](#tde-configure), and
+nothing ever writes `config.d/`.
 `tde config path` prints the path, `tde config check` loads and validates,
 `tde config show [--origin]` prints the effective config, `tde config schema` prints the
 JSON Schema, and `tde config example` prints the documented defaults.
@@ -70,6 +71,59 @@ the link (on macOS `/tmp` is one). That is only ever safe: `--yes` writes throug
 
 The modeline at the top of the example points at the schema URL in
 `schema/schemastore-entry.json` (a placeholder until the schema has a public home).
+
+## `tde configure`
+
+`tde configure [section]` asks a few questions and fills in `config.yaml`, so a first
+install works without reading the rest of this page. With no section it asks every one,
+in this order; with one, only that one, as often as you like.
+
+| Section | Asks | Sets |
+| ------- | ---- | ---- |
+| `multiplexer` (`mux`) | The multiplexer to use outside one; says which of tmux, Rex and zellij are on the PATH | `default_mux` |
+| `hosts` | Nothing yet: tde reads no hosts from the config until `tde host` exists | nothing |
+| `layout` | Whether `tde layout apply dev` opens the context sidebar; the nav's status line; the preview layout | `layouts.dev.panes` (only when you change it), `nav.status_line`, `preview.layout` |
+| `hooks` (`agent-hooks`) | For each of claude, opencode, pi and hermes: install its status hooks? | nothing in `config.yaml`: runs `tde setup <agent>` |
+| `keys` | The preset, the multiplexer prefix, and tde's sub-prefix (the `a` in `a n`, `a a`, `a c`, `a d`) | `keys.preset`, `keys.prefix`, `keys.nav_toggle`, `keys.attention`, `keys.context_toggle`, `keys.dash` |
+| `theme` | The icon set | `icons` (or `icons.set` when `icons` is a map) |
+| `groups` | New groups, each a name and its directories | appends to `groups` |
+| `dispatch` | Nothing yet: filling idle capacity (decision 48) arrives with the dashboard's Dispatch tab | nothing |
+
+Enter keeps the answer in brackets (the current value). `q` at a choice, or Ctrl-D at
+any question, quits with nothing written.
+
+- **It edits, it does not re-render.** It starts from your `config.yaml`, or from what
+  `tde config init` writes when there is none, and changes only the lines of the keys
+  you answered differently. Your comments, your other keys and their order stay as they
+  were. Each edit is loaded back with the strict loader and must change that key and
+  nothing else; if it would not (a value the loader rejects, a key inside a flow
+  mapping it cannot reach), that one answer is dropped and said so. A file that does not
+  load is not edited at all: fix it first (`tde config check`).
+- **It shows the diff and asks.** Nothing is written until you confirm. `--yes` skips
+  the question, `--dry-run` stops after the diff. The previous file is saved as
+  `config.yaml.bak-<UTC time>` first, and the write goes through a temp file and a
+  rename, as for `init`. The written file starts with the
+  `# yaml-language-server: $schema=` modeline, added if yours has none.
+- **No terminal, no questions.** With stdin not a terminal it refuses and writes
+  nothing, unless `--dry-run` or `--yes` is given; then every question takes its
+  default, which keeps the current value, so `--yes` changes nothing you set. Agent
+  hooks are never installed without a terminal.
+- **A symlink** (stow) is never replaced. It says where the link points, shows the diff,
+  then offers `w` write through the link, `p` print the YAML (to copy into your
+  dotfiles yourself), or `n` skip. `--yes` writes through it. A link to nothing is an
+  error, as for `init`.
+- **Only `config.yaml`.** `config.d/` is never read, written or deleted (decision 56). A
+  drop-in that sets the same key still wins over what `configure` wrote.
+- **Agent hooks go through `tde setup <agent>`**, after the config is written (or
+  skipped), for the agents you said yes to. That merges tde's hooks into the agent's
+  config and keeps every other tool's; `tde setup <agent> --uninstall` takes them out.
+
+### First install, never on update
+
+`tde setup` with no agent (what `mise run install` runs) is the first-install step. When
+it writes a new config and has a terminal, it goes straight on to `tde configure`, every
+section. Without a terminal it says to run `tde configure`. When the file already
+exists, which is every update, it leaves the file alone and asks nothing.
 
 ## Drop-ins and merge rules
 

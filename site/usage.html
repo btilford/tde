@@ -41,17 +41,19 @@
 <tr><td><code>tde push &lt;kind&gt;</code></td><td>Push a record (JSON on stdin) from a script: a ticket, check, link, agent status or note, per <code>--source</code>, with an optional <code>--ttl</code>; <code>--no-daemon</code> queues it in the event log</td><td><a href="@REPO@/blob/master/docs/daemon.md#pushing">daemon</a></td></tr>
 <tr><td><code>tde mcp</code></td><td>Read-only MCP server on stdio for a coding agent's MCP config: <code>snapshot</code>, <code>needs_you</code>, <code>work_item</code>, <code>context</code>; asks the daemon when one runs, reads directly when none does; <code>--no-daemon</code> never asks</td><td><a href="@REPO@/blob/master/docs/mcp.md">mcp</a></td></tr>
 <tr><td><code>tde config</code></td><td><code>path</code>, <code>check</code>, <code>show</code>, <code>schema</code>, <code>example</code>, <code>init</code></td><td><a href="@REPO@/blob/master/docs/config.md">config</a></td></tr>
+<tr><td><code>tde configure [section]</code></td><td>A few questions that fill in <code>config.yaml</code>: multiplexer, hosts, layout, agent hooks, keys, theme, groups, dispatch; shows the diff and writes after you confirm</td><td><a href="@REPO@/blob/master/docs/config.md#tde-configure">config</a></td></tr>
 <tr><td><code>tde setup</code>, <code>doctor</code>, <code>keys</code>, <code>shell</code>, <code>theme</code></td><td>Install, check, bind keys, shell integration, theme lint</td><td><a href="install.html">install</a></td></tr>
 </table>
 
 <h2 id="config">Config</h2>
 <p>tde reads <code>~/.config/tde/config.yaml</code> plus drop-ins in <code>config.d/</code>
-(override with <code>--config</code> or <code>TDE_CONFIG</code>). The only command that writes
-<code>config.yaml</code> is <code>tde config init</code>, and nothing writes <code>config.d/</code>.</p>
+(override with <code>--config</code> or <code>TDE_CONFIG</code>). The only commands that write
+<code>config.yaml</code> are <code>tde config init</code> and <code>tde configure</code>, and nothing writes <code>config.d/</code>.</p>
 <pre><code>tde config path      # where tde reads
 tde config check     # load and validate; never writes
 tde config show      # the effective config
-tde config example   # every key at its default, documented</code></pre>
+tde config example   # every key at its default, documented
+tde configure        # a few questions; shows the diff, writes after you confirm</code></pre>
 <p>See <a href="@REPO@/blob/master/docs/config.md">docs/config.md</a> and
 <a href="@REPO@/blob/master/docs/config.example.yaml">config.example.yaml</a>.</p>
 

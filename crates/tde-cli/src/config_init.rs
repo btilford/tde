@@ -1,6 +1,6 @@
 //! `tde config init`: write the documented default config (story tde-config-init).
 //!
-//! This is the only place tde writes `config.yaml`. It reads and writes that one file:
+//! With `tde configure`, the only places tde writes `config.yaml`. It reads and writes that one file:
 //! `config.d/` is never read here, written or deleted (decision 56).
 //!
 //! - No file: write the example, creating the folder.
@@ -68,11 +68,11 @@ pub fn first_install(path: &Path) -> Result<ExitCode> {
 }
 
 /// Where the config really lives when a link is in the way.
-struct Through {
+pub(crate) struct Through {
     /// What to tell the user, one line.
-    note: String,
+    pub(crate) note: String,
     /// Where the write lands.
-    write_to: PathBuf,
+    pub(crate) write_to: PathBuf,
     /// A symlinked folder holds the file (stow folds a whole directory when nothing
     /// conflicts), so the backup must not be written beside it.
     folded: bool,
@@ -100,28 +100,35 @@ fn folded_ancestor(path: &Path) -> Option<(PathBuf, Result<PathBuf, PathBuf>)> {
     None
 }
 
-fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<ExitCode> {
-    let lenient = existing == Existing::Skip;
+/// What [`locate`] found at the config path.
+pub(crate) enum Located {
+    /// The file can be read (or is absent and can be created). `through` is set when a
+    /// link is in the way; `old` is the file's text, `None` when there is no file.
+    Found {
+        through: Option<Through>,
+        old: Option<String>,
+    },
+    /// A link to nothing: the message to print. Nothing can be written.
+    Dangling(String),
+}
+
+/// Resolve the links around `path` and read it. Shared by `tde config init` and
+/// `tde configure`, so both say the same thing about stow links.
+pub(crate) fn locate(path: &Path) -> Result<Located> {
     let mut through: Option<Through> = None;
     let mut real = path.to_owned();
     if let Some((anc, resolved)) = folded_ancestor(path) {
         let resolved = match resolved {
             Ok(r) => r,
             Err(target) => {
-                eprintln!(
+                return Ok(Located::Dangling(format!(
                     "tde: {} is a symlink to {}, which does not exist (a stow package not \
                      installed?), so {} cannot be written. Fix or remove the link, then run \
                      again, or print the YAML with `tde config example`.",
                     shown(&anc),
                     shown(&target),
                     shown(path)
-                );
-                // The first-install step must not abort `mise run install`.
-                return Ok(if lenient {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::FAILURE
-                });
+                )));
             }
         };
         real = resolved.join(path.strip_prefix(&anc).unwrap_or(path));
@@ -152,13 +159,61 @@ fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<Exi
         Err(e) if e.kind() == io::ErrorKind::NotFound && !is_link => None,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let t = through.as_ref().map_or(path, |t| t.write_to.as_path());
-            eprintln!(
+            return Ok(Located::Dangling(format!(
                 "tde: {} is a symlink to {}, which does not exist (a stow package not \
                  installed?). Fix or remove the link, then run again, or print the YAML \
                  with `tde config example`.",
                 shown(path),
                 shown(t)
-            );
+            )));
+        }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", shown(path))),
+    };
+    Ok(Located::Found { through, old })
+}
+
+/// Write `new` to the config at `path`, through `through` when a link is in the way.
+/// With an `old` file, it is first saved as `config.yaml.bak-<time>` (beside the link,
+/// or in the state directory when a symlinked folder holds the file); with none, the
+/// folder is created. The write goes through a temp file and a rename.
+pub(crate) fn save(
+    path: &Path,
+    through: Option<&Through>,
+    old: Option<&str>,
+    new: &str,
+) -> Result<()> {
+    let write_to = through.map_or(path, |t| t.write_to.as_path());
+    let ctx = || format!("writing {}", shown(write_to));
+    let Some(old) = old else {
+        if let Some(dir) = write_to.parent() {
+            fs::create_dir_all(dir).with_context(ctx)?;
+        }
+        replace(write_to, new, None).with_context(ctx)?;
+        println!("wrote {}", shown(write_to));
+        return Ok(());
+    };
+    let perms = fs::metadata(write_to).ok().map(|m| m.permissions());
+    let backup = if through.is_some_and(|t| t.folded) {
+        // Beside the file would be inside the linked tree (a dotfiles repo).
+        let dir = tde_store::state_dir()?.join("config-backups");
+        fs::create_dir_all(&dir).with_context(ctx)?;
+        backup_path(&dir.join("config.yaml"))
+    } else {
+        backup_path(path)
+    };
+    write_new(&backup, old, perms.as_ref()).with_context(ctx)?;
+    println!("saved the previous file as {}", shown(&backup));
+    replace(write_to, new, perms.as_ref()).with_context(ctx)?;
+    println!("wrote {}", shown(write_to));
+    Ok(())
+}
+
+fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<ExitCode> {
+    let lenient = existing == Existing::Skip;
+    let (through, old) = match locate(path)? {
+        Located::Found { through, old } => (through, old),
+        Located::Dangling(message) => {
+            eprintln!("{message}");
             // The first-install step must not abort `mise run install`.
             return Ok(if lenient {
                 ExitCode::SUCCESS
@@ -166,7 +221,6 @@ fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<Exi
                 ExitCode::FAILURE
             });
         }
-        Err(e) => return Err(e).with_context(|| format!("reading {}", shown(path))),
     };
 
     let Some(old) = old else {
@@ -250,21 +304,7 @@ fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<Exi
         None => {}
     }
 
-    let write_to = through.as_ref().map_or(path, |t| t.write_to.as_path());
-    let ctx = || format!("writing {}", shown(write_to));
-    let perms = fs::metadata(write_to).ok().map(|m| m.permissions());
-    let backup = if through.as_ref().is_some_and(|t| t.folded) {
-        // Beside the file would be inside the linked tree (a dotfiles repo).
-        let dir = tde_store::state_dir()?.join("config-backups");
-        fs::create_dir_all(&dir).with_context(ctx)?;
-        backup_path(&dir.join("config.yaml"))
-    } else {
-        backup_path(path)
-    };
-    write_new(&backup, &old, perms.as_ref()).with_context(ctx)?;
-    println!("saved the previous file as {}", shown(&backup));
-    replace(write_to, &new, perms.as_ref()).with_context(ctx)?;
-    println!("wrote {}", shown(write_to));
+    save(path, through.as_ref(), Some(&old), &new)?;
     Ok(ExitCode::SUCCESS)
 }
 
