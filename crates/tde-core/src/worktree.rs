@@ -40,6 +40,24 @@ pub struct WorktreeConfig {
     /// are inferred from branches by `tickets.id_patterns` only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<BranchTemplate>,
+    /// Where `tde worktree snapshot` writes its notes for the default `vault` sink,
+    /// for example a vault's inbox folder. A leading `~` is the home directory; a
+    /// relative path is relative to this file. `--output` and `$TDE_SNAPSHOT_DIR`
+    /// win over it. Unset: the vault sink writes nothing and `tde hook` starts no
+    /// snapshot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot_dir: Option<String>,
+}
+
+impl WorktreeConfig {
+    /// `snapshot_dir`, resolved against the config file at `config_path`. `None` when
+    /// unset or empty.
+    pub fn snapshot_dir(&self, config_path: &Path) -> Option<PathBuf> {
+        self.snapshot_dir
+            .as_deref()
+            .filter(|d| !d.is_empty())
+            .map(|d| crate::config::resolve_config_path(d, config_path))
+    }
 }
 
 /// The default path template.

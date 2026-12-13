@@ -571,7 +571,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     };
     match cli.command {
         Command::Portal(ref args) | Command::P(ref args) => portal(&config_path()?, args),
-        Command::Hook(ref args) => Ok(hook::run(args)),
+        Command::Hook(ref args) => Ok(hook::run(args, cli.config.as_deref())),
         Command::Setup(ref args) => setup::run(args, cli.config.as_deref()),
         Command::Shell(ShellCommand::Init { shell }) => {
             emit(&shell::init(shell))?;

@@ -79,10 +79,7 @@ pub struct RepairArgs {
 
 pub fn run(cmd: &WorktreeCommand, config_path: &Path) -> Result<ExitCode> {
     match cmd {
-        WorktreeCommand::Snapshot(args) => {
-            crate::worktree_snapshot::run(args);
-            Ok(ExitCode::SUCCESS)
-        }
+        WorktreeCommand::Snapshot(args) => crate::worktree_snapshot::run(args, config_path),
         // `new` opens the database itself, and not at all for a dry run.
         WorktreeCommand::New(args) => crate::worktree_new::run(args, config_path),
         WorktreeCommand::Ls(args) => with_ctx(config_path, |ctx, _| ls(ctx, args)),

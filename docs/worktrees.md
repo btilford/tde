@@ -184,28 +184,47 @@ and takes no write lock.
 
 ## `tde worktree snapshot [WORKTREE|WORK-ITEM] [--sink S] [--output PATH|CMD] [--force] [--dry-run]`
 
-Writes a markdown summary note for a worktree, so closing it loses nothing: the
-turns its agents finished, the ones still in progress, its branch and base, the work
-item, and how to resume. The note links to the work item; it does not copy commits,
-the MR or metrics. The worktree is the record id or work-item slug given, else the
-record whose path holds the current directory.
+Writes a markdown summary note for a worktree, so closing it loses nothing:
+
+- **What was done**: the turns its agents finished, per session (agent and pane,
+  how many, first and last time).
+- **What is in progress**: the sessions whose latest state is not finished (a turn
+  done, idle, or the session closed), with that state and when.
+- **What is next**: finish each of those sessions, plus what `git status` says is
+  left: uncommitted changes, unpushed commits, a branch with no upstream. Git is
+  read only for a worktree on this host.
+- **Links**: the record, path, branch and base, the work item as `[[link]]`, the
+  `git log --oneline <base>..<branch>` command for its commits, and the event log
+  the counts come from. Commits and metrics are linked, not copied.
+- **Resume**: a shell block (`cd`, `git switch`) and a one-line prompt to paste to
+  an agent.
+
+The target is a record id, or a work item: every record linked to it, one note per
+repo. With neither, the record whose path holds the current directory. Events are
+read from the last 30 days of the event log.
 
 Sinks:
 
-- **vault** (default): `<id>.md` in `--output`, else in `$TDE_SNAPSHOT_DIR`. With
-  neither set it writes nothing and exits 0, so it is safe to leave on.
+- **vault** (default): `<id>.md` in `--output`, else `$TDE_SNAPSHOT_DIR`, else
+  `worktree.snapshot_dir` from the config (see [config.md](config.md#worktrees)).
+  With none set it writes nothing and exits 0, so it is safe to leave on.
 - **directory**: the same file in `--output` (required).
-- **command**: the note on the stdin of `sh -c <--output>` (required).
+- **command**: the note on the stdin of `--output` (required), run by `sh -c`
+  (`cmd /C` on Windows).
 - **off**: nothing.
 
-The note id is `snapshot-<feature>-<repo>`, so running it again replaces the same
-note; `--force` keeps the old one and writes `<id>-1.md` beside it. Errors exit 1.
+The note id is `snapshot-<feature>-<repo>-<host>`, so running it again replaces the
+same note, and the same feature on two machines makes two notes. `--force` keeps the
+old one and writes `<id>-1.md` beside it. A failure exits 1; with several repos, the
+others are still written.
 
-When `TDE_SNAPSHOT_DIR` is set, `tde hook` runs `tde worktree snapshot` in the
-background each time an agent reports `done`, in the agent's directory. The agent
-never waits for it, and a snapshot that fails does not reach it.
+When `TDE_SNAPSHOT_DIR` or `worktree.snapshot_dir` is set, `tde hook` runs
+`tde worktree snapshot` in the background each time an agent reports `done`, in the
+agent's directory. The agent never waits for it, and a snapshot that fails does not
+reach it. A config that does not load starts no snapshot. Worktree cleanup will run
+it too, once that command exists.
 
 ```console
 $ TDE_SNAPSHOT_DIR=/path/to/vault/Inbox tde worktree snapshot 3 --dry-run
-would write /path/to/vault/Inbox/snapshot-big-change-api.md (812 bytes)
+would write /path/to/vault/Inbox/snapshot-big-change-api-my-host.md (1406 bytes)
 ```

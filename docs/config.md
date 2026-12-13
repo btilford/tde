@@ -898,6 +898,11 @@ With the default, a feature that spans several repos is one directory with one
 worktree per repo inside it. An unknown placeholder is a config error. The commands
 that read it are in [worktrees.md](worktrees.md).
 
+`worktree.snapshot_dir` is where `tde worktree snapshot` writes its notes (a vault's
+inbox, say). `~` is the home directory and a relative path is relative to the config
+file. Unset, a snapshot writes nothing unless `--output` or `$TDE_SNAPSHOT_DIR` names
+a directory; see `tde worktree snapshot` in [worktrees.md](worktrees.md).
+
 ### Names: what is rewritten and what is rejected
 
 Three kinds of name reach a path, a git ref or a command argument. Each has its own
