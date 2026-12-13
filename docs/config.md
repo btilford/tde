@@ -779,6 +779,23 @@ mcp:
   push_kinds: [status, note]
 ```
 
+## Observe
+
+`observe.sources` adds sources of your own to `tde observe`, beside the ones adapters
+find (journald, docker, coolify, traefik, netdata). Each has a unique `name`, a `kind`
+(`logs`, the default, or `metrics`), optional `targets` it is offered for (empty:
+every target), a shell `command` with `{target}` and `{host}` filled in quoted, and an
+optional `tool` shown on its row. Drop-ins merge the list by `name`. See
+[observe.md](observe.md#your-own-sources).
+
+```yaml
+observe:
+  sources:
+    - name: nginx access log
+      targets: [api]
+      command: ssh {host} tail -F /var/log/nginx/{target}.log | lnav
+```
+
 ## Layouts
 
 `layouts:` adds named layouts for `tde layout apply <name>`, or replaces the built-in

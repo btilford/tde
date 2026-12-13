@@ -13,6 +13,7 @@
 //! - [`history`]: the History view's grouping, sort, filters and week strip (decision 58).
 //! - [`keys`]: key and mouse settings (decisions 20, 37).
 //! - [`nav_share`]: what the navs in every session share, so they act as one nav.
+//! - [`observe`]: `tde observe`'s sources and the shell commands they open (P7).
 //! - [`actions`]: the multiplexer actions surfaces call, behind a trait.
 //! - [`names`]: branch names and ticket ids, checked before they reach a path or an argument.
 //! - [`bookmarks`]: bookmarks as vim marks, from config and the per-machine state file (decision 33).
@@ -43,6 +44,7 @@ pub mod model;
 pub mod mux;
 pub mod names;
 pub mod nav_share;
+pub mod observe;
 pub mod paths;
 pub mod portal_view;
 pub mod preview;
@@ -73,6 +75,7 @@ pub use mux::{DefaultMux, MuxKind};
 pub use names::{BranchError, TicketId, TicketIdError, branch_name, sanitize_branch};
 
 pub use mcp::{McpConfig, McpPushKind};
+pub use observe::{ObserveConfig, ObserveSourceConfig, SignalKind};
 pub use portal_view::{BookmarksPane, PortalView, ViewLayout, ViewMode, ViewStart};
 pub use preview::{
     Arrangement, KindPreview, Placement, PreviewConfig, PreviewLayout, PreviewPosition, Space,

@@ -26,6 +26,7 @@ use crate::lens::{GroupDef, Lens, Lenses};
 use crate::mcp::McpConfig;
 use crate::mux::DefaultMux;
 use crate::nav_share::NavConfig;
+use crate::observe::ObserveConfig;
 use crate::portal_view::PortalView;
 use crate::preview::PreviewConfig;
 use crate::projects::ProjectsConfig;
@@ -96,6 +97,9 @@ pub struct Config {
     /// `tde mcp`: `mcp.allow_push` and `mcp.push_kinds`, the push tools an agent's MCP
     /// client may use. Off by default.
     pub mcp: McpConfig,
+    /// `tde observe`: `observe.sources`, sources of logs and metrics of your own,
+    /// beside the ones adapters find.
+    pub observe: ObserveConfig,
 }
 
 /// Display settings that more than one surface reads.
@@ -209,6 +213,11 @@ impl Config {
             message: format!("{}: {e}", path.display()),
         })?;
         self.projects
+            .validate()
+            .map_err(|message| ConfigError::Merge {
+                message: format!("{}: {message}", path.display()),
+            })?;
+        self.observe
             .validate()
             .map_err(|message| ConfigError::Merge {
                 message: format!("{}: {message}", path.display()),

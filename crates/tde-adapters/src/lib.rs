@@ -15,6 +15,8 @@
 //! - [`conversations`]: saved claude, pi, opencode and Hermes conversations, their
 //!   metadata cache, and folding a running agent into its conversation.
 //! - [`logos`]: agent logos found in their local installs, and SVGs rasterized and cached.
+//! - [`observe`]: the logs and metrics sources of `tde observe` on a host, found
+//!   in one bounded probe.
 //! - [`fake::Fake`]: the mockup data, for tests, demos and the benchmark.
 //! - [`setup`]: `tde setup <agent>`, merging status hooks into agents' configs.
 //! - [`projects`]: repos under roots, zoxide, the sesh config, and the project preview.
@@ -27,6 +29,7 @@ pub mod git;
 pub mod host;
 pub mod logos;
 pub mod mux;
+pub mod observe;
 pub mod projects;
 pub mod runner;
 pub mod setup;

@@ -9240,3 +9240,126 @@ fn link_ties_a_checkout_to_a_work_item_from_any_directory_in_it() {
         stderr(&outside)
     );
 }
+
+/// `tde observe --print` writes the command for the first source and opens
+/// nothing: logs first, `--metrics` for metrics (story tde-observe).
+#[test]
+fn observe_print_writes_the_command_only() {
+    let dir = scratch("observe-print");
+    let config = dir.join("config.yaml");
+    let o = tde_with(
+        &config,
+        &["observe", "--fake", "--host", "my-host", "api", "--print"],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        stdout(&o),
+        "ssh my-host journalctl -u api.service -f -o json \
+         | jq -c '{t: .__REALTIME_TIMESTAMP, m: .MESSAGE}' | lnav\n"
+    );
+    let o = tde_with(
+        &config,
+        &[
+            "observe",
+            "--fake",
+            "--host",
+            "my-host",
+            "api",
+            "--metrics",
+            "--print",
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).ends_with("| vd -f json\n"), "{}", stdout(&o));
+    assert!(!config.exists(), "observe never writes the config");
+}
+
+/// The SurfEmpty states, as `--print` says them: a down host, and a target no
+/// adapter knows. Both exit 1 and print no command.
+#[test]
+fn observe_print_says_why_there_is_no_source() {
+    let dir = scratch("observe-empty");
+    let config = dir.join("config.yaml");
+    let o = tde_with(
+        &config,
+        &[
+            "observe", "--fake", "--down", "--host", "my-host", "api", "--print",
+        ],
+    );
+    assert!(!o.status.success());
+    assert_eq!(stdout(&o), "");
+    assert!(
+        stderr(&o).contains("my-host is down: ssh:"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(stderr(&o).contains("tde keeps no list"), "{}", stderr(&o));
+
+    let o = tde_with(
+        &config,
+        &["observe", "--fake", "--host", "my-host", "thing", "--print"],
+    );
+    assert!(!o.status.success());
+    assert_eq!(stdout(&o), "");
+    assert!(
+        stderr(&o).contains("No sources for \"thing\"")
+            && stderr(&o).contains("(journald, docker, coolify)"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+/// `observe.sources` from the config is offered beside the adapters' sources, with
+/// the target and host filled in quoted; a down host still prints it.
+#[test]
+fn observe_print_uses_the_config_sources() {
+    let dir = scratch("observe-config");
+    let config = dir.join("config.yaml");
+    fs::write(
+        &config,
+        "observe:\n  sources:\n    - name: app log\n      targets: [api]\n      \
+         command: ssh {host} tail -F /var/log/{target}.log | lnav\n",
+    )
+    .expect("write config");
+    // The sample host down: only the config's source is left, and it needs none.
+    let down = [
+        "observe", "--fake", "--down", "--host", "my-host", "api", "--print",
+    ];
+    let o = tde_with(&config, &down);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), "ssh my-host tail -F /var/log/api.log | lnav\n");
+    assert!(stderr(&o).contains("my-host is down"), "{}", stderr(&o));
+    // Not offered for a target it does not list.
+    let o = tde_with(
+        &config,
+        &[
+            "observe", "--fake", "--down", "--host", "my-host", "web", "--print",
+        ],
+    );
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("my-host is down"), "{}", stderr(&o));
+}
+
+/// A target or host that ssh or a shell would misread is refused before anything
+/// runs; without a terminal the picker says so and points at `--print`.
+#[test]
+fn observe_refuses_options_and_needs_a_terminal() {
+    let dir = scratch("observe-refuse");
+    let config = dir.join("config.yaml");
+    let o = tde_with(
+        &config,
+        &["observe", "--fake", "--host=-oProxyCommand=x", "api"],
+    );
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("starts with `-`"), "{}", stderr(&o));
+    let o = tde_with(&config, &["observe", "--fake", "api;reboot", "--print"]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("use letters, digits"), "{}", stderr(&o));
+    let o = tde_with(&config, &["observe", "--fake", "api"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("--print prints the command"),
+        "{}",
+        stderr(&o)
+    );
+}

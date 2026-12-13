@@ -1003,6 +1003,58 @@
         }
       ]
     },
+    "ObserveConfig": {
+      "additionalProperties": false,
+      "description": "`observe:` in the config file.",
+      "properties": {
+        "sources": {
+          "description": "Sources of your own, listed beside the ones adapters find (journald, docker,\ncoolify, traefik, netdata). Each is a shell command line with `{target}` and\n`{host}` filled in, quoted.",
+          "items": {
+            "$ref": "#/$defs/ObserveSourceConfig"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ObserveSourceConfig": {
+      "additionalProperties": false,
+      "description": "One source of your own in `observe.sources`.",
+      "properties": {
+        "command": {
+          "description": "The command line, run with `sh -c` in the pane. `{target}` is the target and\n`{host}` the `--host` value (`localhost` without one), each shell-quoted.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SignalKind",
+          "default": "logs",
+          "description": "`logs` (the default) or `metrics`: the section it is listed under, and what\n`--logs` and `--metrics` keep."
+        },
+        "name": {
+          "description": "The source's name, unique; a drop-in with the same name replaces it.",
+          "type": "string"
+        },
+        "targets": {
+          "description": "The targets it is offered for, for example `[api, web]`. Empty (the\ndefault): every target.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tool": {
+          "description": "The tool it opens, shown at the end of its row, for example `lnav`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "command"
+      ],
+      "type": "object"
+    },
     "PathTemplate": {
       "default": "~/worktrees/{feature}/{repo}",
       "description": "A path with the placeholders {feature}, {repo}, {branch}, {host} and {ticket}. A leading ~ is the home directory.",
@@ -1277,6 +1329,21 @@
         {
           "const": "bottom",
           "description": "The bottom edge, full width.",
+          "type": "string"
+        }
+      ]
+    },
+    "SignalKind": {
+      "description": "What a source shows: logs or metrics.",
+      "oneOf": [
+        {
+          "const": "logs",
+          "description": "A stream of log lines.",
+          "type": "string"
+        },
+        {
+          "const": "metrics",
+          "description": "Numbers over time.",
           "type": "string"
         }
       ]
@@ -1969,6 +2036,11 @@
         "status_line": "auto"
       },
       "description": "The nav: `nav.share`, whether the navs in every session act as one."
+    },
+    "observe": {
+      "$ref": "#/$defs/ObserveConfig",
+      "default": {},
+      "description": "`tde observe`: `observe.sources`, sources of logs and metrics of your own,\nbeside the ones adapters find."
     },
     "preview": {
       "$ref": "#/$defs/PreviewConfig",

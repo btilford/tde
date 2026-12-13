@@ -680,3 +680,22 @@ Sleep 500ms
 Type "clear"
 Enter
 Sleep 300ms
+
+## Observe: the sources of a service, and the command tde writes for each (tde-observe)
+Type "tde observe api --host my-host --fake"
+Sleep 500ms
+Enter
+Sleep 2s
+Type "jj"
+Sleep 1.5s
+Type "e"
+Sleep 800ms
+Type " -q"
+Sleep 1.2s
+Escape
+Sleep 500ms
+Type "q"
+Sleep 500ms
+Type "clear"
+Enter
+Sleep 300ms

@@ -21,6 +21,8 @@
 //! - [`nav`] and [`nav_view`]: the nav sidebar (surface P1, decisions 38, 42).
 //! - [`dash`] and [`dash_view`]: the dashboard (story tde-dashboard-overview): cards
 //!   of the `work-item` lens, the summary line and the tabs.
+//! - [`observe`] and [`observe_view`]: `tde observe`, the sources of a service's
+//!   logs and metrics and the command each one opens (decision P7).
 //! - [`cmdline`] and [`cmdline_view`]: the command line, its completion, history and
 //!   `:send`'s send guard (decision 22, P4), for `tde cmd` and the `:` of the portal
 //!   and the nav.
@@ -55,6 +57,8 @@ pub mod keys;
 pub mod mode;
 pub mod nav;
 pub mod nav_view;
+pub mod observe;
+pub mod observe_view;
 pub mod peek;
 pub mod portal;
 pub mod preview;
@@ -84,7 +88,7 @@ pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
 pub use renderer::{Ansi, Renderer};
 pub use run::{
     DashDriver, DashFeed, Exit, Feed, NavDriver, Options, Order, follow_line, run, run_cmd,
-    run_context, run_dash, run_date_picker, run_follow, run_key_menu, run_nav, run_which_key,
-    terminal_cols, terminal_size,
+    run_context, run_dash, run_date_picker, run_follow, run_key_menu, run_nav, run_observe,
+    run_which_key, terminal_cols, terminal_size,
 };
 pub use view::{Look, render};

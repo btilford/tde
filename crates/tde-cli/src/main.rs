@@ -23,6 +23,7 @@ mod logos;
 mod mcp;
 mod nav;
 mod new;
+mod observe;
 mod panes;
 mod peek;
 mod project;
@@ -136,6 +137,10 @@ enum Command {
     /// Open the dashboard: a card for each work item, sorted by what needs you,
     /// with counts, quota and hosts on one summary line. Full screen.
     Dash(dash::DashArgs),
+    /// Logs and metrics of a service in a pane: pick a source (journald, docker,
+    /// coolify, traefik, netdata, or your own `observe.sources`), see the command
+    /// tde writes for it, then open it beside, in a new tab, copy or edit it.
+    Observe(observe::ObserveArgs),
     /// Print the status bar: one line with the focused work item, its MR and stack,
     /// and how many things need you. Never sets the tmux or Rex status line.
     Status(status::StatusArgs),
@@ -645,6 +650,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Layout(ref args) => layout::run(&config_path()?, args),
         Command::Nav(ref args) => nav::run(&config_path()?, args),
         Command::Dash(ref args) => dash::run(&config_path()?, args),
+        Command::Observe(ref args) => observe::run(&config_path()?, args),
         Command::Date(ref args) => date::run(&config_path()?, args),
         Command::Conversation(ref cmd) => conversation::run(cmd, &config_path()?),
         Command::Ticket(ticket::TicketCommand::Schema) => {

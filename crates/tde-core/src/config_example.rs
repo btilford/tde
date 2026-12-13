@@ -414,6 +414,15 @@ const EXAMPLES: &[(&str, &str)] = &[
     path: ~/notes
     startup_command: nvim .        # typed into a new session's first pane",
     ),
+    (
+        "observe.sources",
+        "sources:
+  - name: nginx access log         # unique; shown on its row
+    kind: logs                     # logs or metrics
+    targets: [api, web]            # offered for these targets; empty: every target
+    command: ssh {host} tail -F /var/log/nginx/{target}.log | lnav
+    tool: lnav                     # shown at the end of the row",
+    ),
     ("projects.ignore", "ignore: [scratch-*, \"*-old\"]"),
     ("projects.roots", "roots: [~/src, ~/work]"),
     (
