@@ -20,6 +20,8 @@ tde observe api --print --source coolify # or the first whose row matches these 
 tde observe api --host my-host --fresh   # forget the last list kept for my-host
 tde observe api --full                   # the phone's layout
 tde observe api --fake --host my-host    # the built-in sample host
+tde observe api --env prod               # start on prod's hosted providers; E steps on
+tde observe api --env staging --project my-project   # another GCP project
 ```
 
 ```text
@@ -54,6 +56,7 @@ tde observe api --fake --host my-host    # the built-in sample host
 | `y` | copy it (OSC 52, which reaches your clipboard through ssh and tmux) |
 | `e` | edit it first: `⏎` opens it beside, `C-t` in a new tab, `Esc` cancels |
 | `/` | search the sources; from a target nothing matched, every source |
+| `E` | the next environment of the [hosted providers](#hosted-providers): all, then each in turn |
 | `?` | where the sources come from, and why the host is down when it is |
 | `C-r` | ask the host again |
 | `Esc` `q` | close |
@@ -104,6 +107,7 @@ asks kills the probe too, so no ssh is left running after tde exits.
 | traefik | the same container: the request rate of its routers named by the target, over the last hour from a Prometheus server on the host | `ssh … 'docker exec -- <prometheus> wget … /api/v1/query?query=…' \| jq … \| vd -f jsonl` (`curl` for a unit) |
 | traefik | else, when the proxy's Prometheus metrics are on: the same, over 10 seconds | `ssh … 'sh -c "docker exec -- <proxy> wget … /metrics; sleep 10; …"' \| jq -cRs … \| vd -f jsonl` |
 | netdata | a `netdata` container or unit: the current values of the charts whose id names the target | `curl … /api/v1/allmetrics?format=json \| jq … \| vd -f jsonl` |
+| netdata | the same: its dashboard, `http://<host>:19999/` | the browser (`xdg-open`, `open`) |
 | config | `observe.sources` | your command |
 
 A compose service name counts as a container's name, so `api` finds a container
@@ -174,6 +178,231 @@ observe:
 ```
 
 They need no probe, so they stay when the host is down, and are not greyed.
+
+## Hosted providers
+
+`observe.providers` in the config adds hosted log and metric providers. tde stores
+nothing of theirs: it writes the command of the provider's own CLI, or of `curl`
+against its API where no CLI reads logs, and the pane runs it. A provider is offered
+only when the config names it; tde never looks for credentials.
+
+```yaml
+observe:
+  envs:                            # defaults per env, merged under its providers
+    prod:
+      profile: prod                # CloudWatch takes it (Dash0 sets its own)
+      region: us-east-1
+      project: my-project          # GCP takes it
+      service: /ecs/{target}-{env} # every kind takes it
+    staging:
+      profile: staging
+      project: my-project-staging
+  providers:
+    - name: aws-prod               # unique; drop-ins replace by name
+      kind: cloudwatch
+      env: prod                    # on its rows; the picker's E steps to it
+      targets: [api, web]          # default: every target
+      services: {web: /aws/lambda/frontend}   # one target's own name
+      dashboard_url: https://console.aws.amazon.com/cloudwatch/home#dashboards/dashboard/api-prod
+    - name: aws-staging
+      kind: cloudwatch
+      env: staging
+    - name: gcp-prod
+      kind: gcp
+      env: prod
+    - name: datadog
+      kind: datadog
+      env: prod                    # the env: tag
+      site: datadoghq.eu           # DD_SITE; default datadoghq.com
+      metric: trace.http.request.hits   # optional: a metrics row
+    - name: dash0                  # Dash0 (dash0.com), not Datadog
+      kind: dash0
+      env: prod                    # deployment.environment.name
+      region: eu-west-1            # or url:; default: the dash0 CLI's
+      profile: dash0-prod          # the dash0 CLI's --profile; default: DASH0_PROFILE, its active one
+      dataset: prod-data           # default: the CLI's (DASH0_DATASET, its profile)
+      auth_env: DASH0_PROD_TOKEN   # default DASH0_AUTH_TOKEN
+      metric: http_server_request_duration_seconds_count   # optional: its rate
+    - name: kibana
+      kind: elasticsearch
+      env: prod
+      url: https://es.example.com:9200
+      ui_url: https://kibana.example.com
+      data_view: logs-view         # the data view Discover opens on
+      index: logs-*
+      auth_env: ES_API_KEY         # the variable's name, never the key
+```
+
+Every key but `name` and `kind` is optional, and a key the kind does not read is an
+error that names the provider. Two providers of one kind differ by `env` (and
+whatever else): prod and staging side by side. In each section their rows follow
+the host's, under a heading of their own, `LOGS · hosted · runs on this machine`, as
+`<kind> <env> · <what>`.
+
+**Defaults per env.** `observe.envs` maps an env to keys its providers share:
+`service`, `profile`, `region`, `project`, `tenant`, `workspace`, `account`,
+`site` and `dataset`. Each is merged under every provider whose `env` names it, and
+only where the kind reads that key: `profile` reaches CloudWatch only (a Dash0
+provider sets its own CLI profile), `project` GCP,
+`account` New Relic, `dataset` Dash0, `service` every kind. `region` reaches
+CloudWatch, and Dash0 only when it is one of Dash0's regions and the Dash0 provider
+sets no `url`. A provider's own key wins. An env in `observe.envs` that
+no provider names is an error, so a typo is not silently ignored.
+
+**Picking an env.** Every env's rows are built. `--env NAME` starts the picker on
+NAME (its providers, and those that name none); `E` steps to the next env, in the
+order listed, then to all. With `--print`, `--env` keeps NAME's alone. An `--env` no
+provider names is said on stderr. `--project ID` replaces `project` for the `gcp`
+providers only (the one kind where "project" is the provider's own word); the other
+kinds name theirs in the config (`tenant`, `workspace`, `account`). The provider is
+checked again after that, as the config is.
+
+| `kind` | Reads | Writes | Default fields |
+|---|---|---|---|
+| `cloudwatch` | `profile`, `region` | `aws logs tail --follow --since 10m --format short [--profile …] [--region …] -- <service> \| lnav`, the service being the log group; the log group in the CloudWatch console | |
+| `gcp` | `project`, `service_field`, `env_field` | `gcloud beta logging tail '<filter>' \| lnav` (Logging's tail is beta), and the last hour with `gcloud logging read '<filter>' --freshness=1h --format=json \| jq \| lnav`; the Logs Explorer on the filter | `resource.labels.service_name`, `labels.env` |
+| `datadog` | `site` (default `datadoghq.com`), `index`, `metric` | the Logs API's search of the last 15 minutes (`service:"api" env:"prod"`) with curl, `\| jq \| lnav`; `metric`'s average over the last hour, `\| vd`; the Log Explorer in the browser | the `service:` and `env:` tags |
+| `dash0` | `profile` (the CLI's `--profile`), `region` or `url` (default: the CLI's, `DASH0_API_URL` or its profile), `dataset`, `service_field`, `env_field`, `auth_env` (`DASH0_AUTH_TOKEN`), `metric` | `dash0 logs query [--profile …] [--api-url …] [--dataset …] --filter '<JSON>' --from now-15m --limit 1000 -o json \| jq \| lnav`; with `metric` (needs `region` or `url`, and a static token), `sum(rate(<metric>{service_name="api",deployment_environment_name="prod"}[5m]))` over the last hour from the Prometheus API with curl, `\| vd`; the logs explorer in the browser | `service.name`, `deployment.environment.name` |
+| `elasticsearch`, `opensearch` | `url` (needed), `ui_url`, `data_view`, `index` (`logs-*`), `service_field`, `env_field`, `auth_env` | `curl … <url>/<index>/_search` of the last 15 minutes, newest 500, `\| jq \| lnav`; with `ui_url`, Kibana's (or Dashboards') Discover with the query | `service.name`, `service.environment` |
+| `loki` | `url` (default: logcli's, `LOKI_ADDR`), `tenant` (`--org-id`), `ui_url` (Grafana), `datasource`, `service_field`, `env_field` | `logcli query --tail '{service_name="api",env="prod"}' \| lnav`; with `ui_url`, Grafana's Explore on the same query | `service_name`, `env` |
+| `azure` | `workspace` (needed), `index` (the table, `AppTraces`), `service_field`, `env_field` | `az monitor log-analytics query --workspace … --analytics-query '<KQL>' \| jq \| lnav`, the last 15 minutes | `AppRoleName`, none |
+| `splunk` | `url` (the management port, needed), `index`, `service_field`, `env_field`, `auth_env` (`SPLUNK_TOKEN`) | `curl … <url>/services/search/v2/jobs/export` of the last 15 minutes, `\| jq \| lnav` | `service`, `env` |
+| `newrelic` | `account` (needed, digits), `service_field`, `env_field` | `newrelic nrql query` of the service's logs (last 15 minutes) `\| jq \| lnav`, and its transactions a minute over the last hour `\| vd` | `service.name`, `environment` |
+
+Every kind also reads `dashboard_url`: a dashboard of your own (CloudWatch, GCP,
+Grafana) for that provider's env, opened in the browser from a `dashboard` row.
+
+`env` filters only where the kind has an env field (or `env_field` names one): Azure
+has none by default, and CloudWatch scopes by `profile`, `region` and the log group,
+so there `env` is a label and `{env}` in `service`. `{env}` in `service` on a
+provider with no `env` is an error. A `service` that starts with `-` is refused, so
+no CLI reads it as an option, and `aws logs tail` gets `--` before the log group.
+
+**Datadog's site.** `site` takes `DD_SITE`'s values: `datadoghq.com` (the default),
+`us3.datadoghq.com`, `us5.datadoghq.com`, `datadoghq.eu`, `ap1.datadoghq.com`,
+`ap2.datadoghq.com` and `ddog-gov.com`. The API is `api.<site>`; the app is the site
+itself where it starts with a region (`https://us3.datadoghq.com`), else
+`app.<site>` (`https://app.datadoghq.eu`).
+
+**Dash0 is not Datadog.** `kind: dash0` is [Dash0](https://www.dash0.com/), the
+OpenTelemetry-native platform; `kind: datadog` is Datadog. Dash0's logs come from its
+own CLI, `dash0` ([dash0hq/dash0-cli](https://github.com/dash0hq/dash0-cli)), which
+filters on OpenTelemetry resource attributes: `service.name` for the service and
+`deployment.environment.name` for the env, unless `service_field` and `env_field`
+name others. The filter is the CLI's JSON form, the one Dash0's UI copies, so a
+service name lands inside a JSON string. `logs query` reads the last 15 minutes
+once; it has no follow mode. `--limit 1000` raises the CLI's default of 50 (its
+docs give no maximum), and the CLI's adaptive sampling (`--precision`) is left at
+the server's default. Its OTLP/JSON goes through jq to one plain line a record,
+`<time> <level> [<service>] <body>`, which lnav's generic format reads: the time to
+the millisecond, the level from `severityText` (else `severityNumber`), the body's
+string (else its JSON).
+
+`region` names the API, as Dash0's API reference lists them: `eu-west-1`,
+`eu-central-1`, `us-east-1` and `us-west-2` are `https://api.<region>.aws.dash0.com`,
+`europe-west4` is `https://api.europe-west4.gcp.dash0.com`. `url` names any other
+(it must be https: the token goes with every call), and a provider sets one or the
+other. With neither, the CLI's own `DASH0_API_URL` or profile stands, and there is
+no metric row. `dataset` is the dataset's slug, not its display name; without it,
+the CLI's `DASH0_DATASET` or profile picks it, and for the metric the token's
+default dataset. `profile` picks the CLI's profile for the logs row (`--profile`;
+without it, `DASH0_PROFILE`, else the active one): its URL, token and dataset,
+under any of `region`, `url`, `dataset` and `auth_env`. The logs explorer is the
+app's `/goto/logs` link, carrying the same filter, the last 15 minutes and the
+dataset (left out when it is `default`, as the CLI does), on `https://app.dash0.com` (for
+every region) or, with `url`, on `app.` and the host's last two labels, as the CLI
+derives it; a `url` on an IP address or `localhost` has no browser row. `metric`
+must be a Prometheus metric name (a counter: Dash0 names OpenTelemetry metrics the
+Prometheus way, `http.server.request.duration` as
+`http_server_request_duration_seconds_count`), and the attributes are labels with
+every other character as `_` and a run of `_` as one (`service.name` is
+`service_name`). The window is the last hour in unix seconds, worked out by the
+pane's `sh` (`$(date +%s)`).
+
+**Dash0's metric needs a static token.** curl reads only the variable (`auth_env`,
+else `DASH0_AUTH_TOKEN`), never a CLI profile, so a `dash0 login` (OAuth) profile is
+not enough for it: with the variable unset or empty, the row says so and does not
+call the API. Set it to a static `auth_…` token from Dash0's settings.
+
+**Where they run.** On this machine, never through `--host`'s ssh, whatever the
+host: the credentials (an AWS profile, `gcloud auth login`, `az login`, the New Relic
+CLI's profile, an API key in your environment) are on the workstation. A host that
+is down does not grey them. Two CLIs need more than themselves: `gcloud beta logging
+tail` needs the `beta` component and the `grpcio` Python package (`pip install
+grpcio`, in gcloud's Python), and `az monitor log-analytics query` is in the
+`log-analytics` extension, which `az` may prompt to install the first time (in a
+pane, answer there, or install it first with `az extension add --name
+log-analytics`).
+
+**Keys and tokens.** A key never enters a command, the config, `--print`'s output or
+the last list (which holds a host's names only, never a provider's). Datadog reads
+`DD_API_KEY` and `DD_APP_KEY`; the Dash0 CLI reads `DASH0_AUTH_TOKEN` itself (or
+its profile's token, after `dash0 login`), and an `auth_env` of another name is
+handed to it in its environment by the pane's `sh` when it is set and not empty
+(`(if [ -n "$DASH0_PROD_TOKEN" ]; then export DASH0_AUTH_TOKEN="$DASH0_PROD_TOKEN";
+fi; dash0 logs query …)`, so an unset one leaves the profile's token), never as
+`--auth-token`; Dash0's metric reads the same variable
+for its `Authorization: Bearer` header; Elasticsearch (`Authorization: ApiKey`), OpenSearch
+(`Authorization: Basic`, the base64 of `user:password`) and Splunk (`Authorization:
+Bearer`) read the variable `auth_env` names. The pane's `sh` reads the variable and
+hands curl the header on its standard input, `printf 'DD-API-KEY: %s\n' "$DD_API_KEY"
+| curl -H @- …`, so the key is in neither the command line nor curl's arguments. An
+unset variable sends an empty header, and the provider says so in the pane. A `url`
+that gets a key (Splunk's, Dash0's, or one with `auth_env`) must be https, except to this
+machine (`localhost`, `127.0.0.1`, `[::1]`); Datadog's is always https. Every curl
+call runs with `--globoff`, so `[` `]` `{` `}` in a URL are never read as a range.
+
+**Missing programs.** A provider's row needs its program (`aws`, `gcloud`, `curl`,
+`dash0`, `logcli`, `az`, `newrelic`) on this machine's `PATH`, checked each run. Without it the
+row is greyed, its tool reads `aws not on PATH`, and `⏎` says how to install it.
+`jq` and `lnav` are not checked, as for the host's rows.
+
+**In the browser.** A row whose tool is `browser ↗` opens its URL in the browser with
+`⏎` or `t`, and the picker stays: CloudWatch's log group, GCP's Logs Explorer,
+Datadog's Log Explorer, Dash0's logs explorer, Kibana's or Dashboards' Discover, Grafana's Explore, a
+`dashboard_url`, and netdata's dashboard. The opener is `open` on macOS and
+`xdg-open` elsewhere, run with the URL as its one argument, no shell, and it opens
+only an `http(s)` URL with no space or control character (a `file:` URL or a path
+would run what it names); a row with any other URL is greyed and says why. Its
+command line is what `y` and `--print` give. netdata's dashboard is
+`http://<host>:19999/`, the host as ssh names it without its user, so that name must
+resolve here and the port be reachable.
+
+- Kibana: `<ui_url>/app/discover#/?_g=(time:…)&_a=(index:'<data_view>',query:…)`.
+  `data_view` is the data view's id (in its URL in Kibana, or Stack Management),
+  not its name: Discover's URL takes no other. Without it, Discover opens on the
+  default data view.
+- OpenSearch Dashboards: the data explorer's Discover, 2.11 and later,
+  `<ui_url>/app/data-explorer/discover#?_a=(…metadata:(indexPattern:'<data_view>',view:discover))&_g=(…)&_q=(…query:…)`,
+  `data_view` being the index pattern's id. Older Dashboards redirect `/app/discover`
+  but not this form.
+- Grafana (Loki's `ui_url`): `<ui_url>/explore?schemaVersion=1&panes=<JSON>`, the
+  query over the last 15 minutes, on `datasource` (the Loki data source's uid) when
+  set, else Grafana's default data source.
+- Dash0: `https://app.dash0.com/goto/logs?dataset=<dataset>&filter=<JSON>&from=now-15m&to=now`,
+  the link the Dash0 CLI prints for `logs query`.
+- CloudWatch: the log group's page in the console, in `region` when set.
+- GCP: `https://console.cloud.google.com/logs/query;query=<filter>?project=<project>`.
+
+**Quoting.** Every value from the config or a flag is checked first: `env`,
+`project`, `tenant`, `workspace`, `profile` and `targets` as a target is; `region` as
+an AWS region, `account` as digits, `site` against Datadog's list, Dash0's
+`region` against its list and `dataset` as a slug; URLs as `http(s)`
+with no quote, space, backslash or `user@` before the host; ids, index patterns,
+field names and variable names by their own narrow rules. Then each lands quoted
+twice: as a string of the query language it is in (LogQL, KQL, SPL, NRQL, a Logging
+filter, JSON, a Datadog query, a PromQL string, rison in a Kibana URL), and as one shell word. In KQL
+a field segment that is not an identifier is bracketed (`['service-name']`). A
+service name may hold anything printable but a leading `-`.
+
+**Not built.** CloudWatch metrics (`get-metric-data` needs a namespace, a metric,
+dimensions and a time window the shell would have to work out per platform), GCP and
+Azure metrics (no CLI reads a time series without a resource id or a monitoring
+query); link those with `dashboard_url`. A follow mode for the API kinds (Datadog,
+Dash0, Elasticsearch, Splunk, New Relic): their rows read the last 15 minutes once; reopen
+for newer lines. A config shape per kind (a tagged enum, so a kind's keys are the
+schema's): the keys are checked by `tde` instead. `observe.sources` covers anything
+else with your own command.
 
 ## The last list
 
@@ -274,10 +503,8 @@ characters removed, in the picker and on `--print`'s stderr.
 
 ## Not built yet
 
-- **Netdata in the browser** (board SurfObserve's `browser ↗`): tde has no portable
-  way to open a URL (no `xdg-open`, `open` or `start` helper), and a pane on a remote
-  host could not reach the browser anyway, so the netdata source opens its values in
-  visidata. No history either: the values are the latest, not a range.
+- **Netdata's history**: its values row is the latest values, not a range; its
+  dashboard row opens the browser for that.
 - **The request rate over the last hour without Prometheus** (board SurfObserve):
   that needs a store of samples, which is observability data tde does not keep. A
   host with no Prometheus server gets the rate over 10 seconds, labelled so.

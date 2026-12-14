@@ -17,6 +17,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod provider;
+
+pub use provider::{EnvDefaults, ProviderConfig, ProviderKind};
+
 /// `observe:` in the config file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -26,6 +30,18 @@ pub struct ObserveConfig {
     /// `{host}` filled in, quoted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<ObserveSourceConfig>,
+    /// Hosted log and metric providers (CloudWatch, GCP, Datadog, Dash0,
+    /// Elasticsearch/Kibana, OpenSearch, Loki, Azure Monitor, Splunk, New Relic):
+    /// each a kind and the scope of its queries (env, project, region, profile,
+    /// index, service names). tde writes the provider CLI's command; it runs on
+    /// this machine, where the credentials are.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<ProviderConfig>,
+    /// Defaults per environment, merged under each provider whose `env` names
+    /// it: `{prod: {profile: prod, region: us-east-1}}`. A provider's own key
+    /// wins, and a provider takes only the keys its kind reads.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub envs: std::collections::BTreeMap<String, EnvDefaults>,
 }
 
 /// One source of your own in `observe.sources`.
@@ -99,6 +115,8 @@ pub enum Origin {
     Netdata,
     /// `observe.sources` in the config.
     Config,
+    /// A hosted provider of `observe.providers`.
+    Provider(ProviderKind),
 }
 
 impl Origin {
@@ -111,6 +129,7 @@ impl Origin {
             Self::Traefik => "traefik",
             Self::Netdata => "netdata",
             Self::Config => "config",
+            Self::Provider(kind) => kind.name(),
         }
     }
 }
@@ -131,19 +150,42 @@ pub struct Source {
     /// What it is about, searched with the rest: the unit, the container, or the
     /// target a derived or configured source was made for.
     pub subject: String,
+    /// The environment of a provider's source (`prod`), which `--env` and the
+    /// picker's env key pick by. `None`: every environment.
+    pub env: Option<String>,
+    /// A URL that `⏎` opens in the browser instead of running the command in a
+    /// pane (the command is the opener's, for `y` and `--print`).
+    pub url: Option<String>,
+    /// The program the command needs on this machine's `PATH` (`aws`), for the
+    /// sources tde runs here: a provider's, a browser row's.
+    pub needs: Option<String>,
+    /// Why it cannot run here, set by the caller when [`Source::needs`] is not
+    /// on `PATH`: `aws is not on PATH: install …`. Such a row is greyed.
+    pub missing: Option<String>,
 }
 
 impl Source {
+    /// Whether it is shown when the picker (or `--print`) is on environment
+    /// `want`: a source of no environment always is, and every source with no
+    /// `want`.
+    pub fn in_env(&self, want: Option<&str>) -> bool {
+        match (want, self.env.as_deref()) {
+            (Some(want), Some(have)) => want == have,
+            _ => true,
+        }
+    }
+
     /// The text a search matches: the adapter, the kind, the label, the tool and the
     /// subject, lowercased.
     pub fn haystack(&self) -> String {
         format!(
-            "{} {} {} {} {}",
+            "{} {} {} {} {} {}",
             self.origin.name(),
             self.kind.word(),
             self.label,
             self.tool,
-            self.subject
+            self.subject,
+            self.env.as_deref().unwrap_or_default()
         )
         .to_lowercase()
     }
@@ -476,6 +518,7 @@ impl Discovery {
             if has_netdata {
                 adapters.push(Origin::Netdata.name());
                 sources.push(netdata(host, target, viewer));
+                sources.push(netdata_browser(host, target));
             }
             // After netdata, as board SurfObserve lists the metrics.
             sources.extend(rate);
@@ -575,6 +618,10 @@ fn journal(host: Option<&str>, label: String, unit: &str, select: &[&str]) -> So
             sh_quote(JOURNAL_JQ)
         ),
         subject: unit.to_owned(),
+        env: None,
+        url: None,
+        needs: None,
+        missing: None,
     }
 }
 
@@ -633,6 +680,10 @@ pub fn docker(host: Option<&str>, container: &str, service: &str, coolify: bool)
             )
         ),
         subject,
+        env: None,
+        url: None,
+        needs: None,
+        missing: None,
     }
 }
 
@@ -654,6 +705,10 @@ pub fn traefik(host: Option<&str>, proxy: &str, target: &str) -> Source {
             sh_quote(&filter)
         ),
         subject: target.to_owned(),
+        env: None,
+        url: None,
+        needs: None,
+        missing: None,
     }
 }
 
@@ -671,7 +726,12 @@ pub enum Viewer {
 /// them as JSON lines; the plain table prints `fields` of each, tab-separated, in
 /// `less -S`. `slurp` reads jq's input as one raw string (`-Rs`). Returns the tool
 /// the row shows and the pipeline's tail.
-fn view(program: &str, fields: &[&str], slurp: bool, viewer: Viewer) -> (&'static str, String) {
+pub(crate) fn view(
+    program: &str,
+    fields: &[&str],
+    slurp: bool,
+    viewer: Viewer,
+) -> (&'static str, String) {
     let raw = if slurp { "Rs" } else { "" };
     match viewer {
         Viewer::Visidata => (
@@ -736,7 +796,33 @@ pub fn netdata(host: Option<&str>, target: &str, viewer: Viewer) -> Source {
             )
         ),
         subject: target.to_owned(),
+        env: None,
+        url: None,
+        needs: None,
+        missing: None,
     }
+}
+
+/// The netdata agent's dashboard in the browser (board SurfObserve's
+/// `browser ↗`): `http://<host>:19999/`, the host as ssh names it without its
+/// user, or `localhost`. It opens on this machine, so the host's name must
+/// resolve here and its port 19999 be reachable; the command is the opener's.
+pub fn netdata_browser(host: Option<&str>, target: &str) -> Source {
+    let name = host
+        .map(|h| h.rsplit('@').next().unwrap_or(h))
+        .unwrap_or(LOCAL_HOST);
+    let name = if name.contains(':') {
+        format!("[{name}]")
+    } else {
+        name.to_owned()
+    };
+    provider::browser_row(
+        Origin::Netdata,
+        SignalKind::Metrics,
+        format!("{} · dashboard", host.unwrap_or(THIS_MACHINE)),
+        target,
+        format!("http://{name}:19999/"),
+    )
 }
 
 /// How far apart, in seconds, the two samples of traefik's request counters are
@@ -802,6 +888,10 @@ pub fn traefik_rate(
         tool: tool.to_owned(),
         command: format!("{} | {view}", on_host(host, &["sh", "-c", &twice])),
         subject: target.to_owned(),
+        env: None,
+        url: None,
+        needs: None,
+        missing: None,
     }
 }
 
@@ -818,7 +908,7 @@ pub enum Prometheus {
 const PROMETHEUS_API: &str = "http://127.0.0.1:9090/api/v1/query";
 
 /// `s` percent-encoded for a URL's query: every byte but `A-Z a-z 0-9 - . _ ~`.
-fn url_encode(s: &str) -> String {
+pub(crate) fn url_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
@@ -873,6 +963,10 @@ pub fn prometheus_rate(
         tool: tool.to_owned(),
         command: format!("{ask} | {view}"),
         subject: target.to_owned(),
+        env: None,
+        url: None,
+        needs: None,
+        missing: None,
     }
 }
 
@@ -901,14 +995,36 @@ impl ObserveSourceConfig {
             tool: self.tool.clone().unwrap_or_default(),
             command,
             subject: target.to_owned(),
+            env: None,
+            url: None,
+            needs: None,
+            missing: None,
         }
     }
 }
 
 impl ObserveConfig {
     /// The checks a schema cannot express: names unique and not empty, commands not
-    /// empty.
+    /// empty, providers' keys and values ([`ProviderConfig::check`]).
     pub fn validate(&self) -> Result<(), String> {
+        for (env, defaults) in &self.envs {
+            check_word("an env in observe.envs", env)?;
+            defaults
+                .check()
+                .map_err(|e| format!("observe.envs.{env}: {e}"))?;
+            if !self.providers.iter().any(|p| p.env.as_ref() == Some(env)) {
+                return Err(format!(
+                    "observe.envs.{env}: no provider in observe.providers has env {env}"
+                ));
+            }
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for p in self.resolved_providers() {
+            p.check()?;
+            if !names.insert(p.name.clone()) {
+                return Err(format!("observe.providers: {:?} is listed twice", p.name));
+            }
+        }
         let mut seen = std::collections::BTreeSet::new();
         for s in &self.sources {
             if s.name.trim().is_empty() {
@@ -922,6 +1038,38 @@ impl ObserveConfig {
             }
         }
         Ok(())
+    }
+
+    /// The providers, each with its env's defaults (`observe.envs`) merged
+    /// under its own keys.
+    pub fn resolved_providers(&self) -> Vec<ProviderConfig> {
+        self.providers
+            .iter()
+            .map(|p| match p.env.as_ref().and_then(|e| self.envs.get(e)) {
+                Some(defaults) => p.with_defaults(defaults),
+                None => p.clone(),
+            })
+            .collect()
+    }
+
+    /// The providers' sources offered for `target`, every environment's (the
+    /// picker and `--print` keep one with [`Source::in_env`]), in the order
+    /// listed, with `--project` over the GCP providers' `project`. Each provider
+    /// is checked again after that ([`ProviderConfig::check`]); the error names
+    /// it.
+    pub fn provider_sources(
+        &self,
+        target: &str,
+        project: Option<&str>,
+        viewer: Viewer,
+    ) -> Result<Vec<Source>, String> {
+        let mut out = Vec::new();
+        for p in self.resolved_providers() {
+            if p.offers(target) {
+                out.extend(p.sources(target, project, viewer)?);
+            }
+        }
+        Ok(out)
     }
 
     /// The sources of the config offered for `target`, in the order listed.
@@ -1670,6 +1818,8 @@ mod tests {
                     tool: None,
                 },
             ],
+            providers: Vec::new(),
+            envs: std::collections::BTreeMap::new(),
         };
         assert!(cfg.validate().is_ok());
         let api = cfg.sources_for("api", Some("my-host"));
@@ -1696,12 +1846,149 @@ mod tests {
         };
         let twice = ObserveConfig {
             sources: vec![s("a", "x"), s("a", "y")],
+            ..ObserveConfig::default()
         };
         assert!(twice.validate().is_err());
         let empty = ObserveConfig {
             sources: vec![s("a", " ")],
+            ..ObserveConfig::default()
         };
         assert!(empty.validate().is_err());
+        let p = |name: &str| ProviderConfig {
+            name: name.to_owned(),
+            ..provider::sample()[0].clone()
+        };
+        let providers = ObserveConfig {
+            providers: vec![p("aws"), p("aws")],
+            ..ObserveConfig::default()
+        };
+        assert_eq!(
+            providers.validate(),
+            Err("observe.providers: \"aws\" is listed twice".to_owned())
+        );
+    }
+
+    #[test]
+    fn every_env_s_providers_are_offered_and_in_env_keeps_one() {
+        let cfg = ObserveConfig {
+            providers: provider::sample(),
+            ..ObserveConfig::default()
+        };
+        let all = cfg
+            .provider_sources("api", None, Viewer::Visidata)
+            .expect("sources");
+        assert!(all.iter().any(|s| s.env.as_deref() == Some("staging")));
+        assert!(all.iter().any(|s| s.env.as_deref() == Some("prod")));
+        let prod: Vec<_> = all.iter().filter(|s| s.in_env(Some("prod"))).collect();
+        assert!(!prod.is_empty());
+        assert!(
+            prod.iter().all(|s| s.env.as_deref() == Some("prod")),
+            "{prod:?}"
+        );
+        let host = journald(Some("my-host"), "api.service");
+        assert!(host.in_env(Some("prod")), "a host's source has no env");
+    }
+
+    fn with_envs() -> ObserveConfig {
+        let mut gcp = ProviderConfig::new("gcp-prod", ProviderKind::Gcp);
+        gcp.env = Some("prod".to_owned());
+        let mut aws = ProviderConfig::new("aws-prod", ProviderKind::Cloudwatch);
+        aws.env = Some("prod".to_owned());
+        aws.region = Some("eu-west-1".to_owned());
+        let mut staging = ProviderConfig::new("aws-staging", ProviderKind::Cloudwatch);
+        staging.env = Some("staging".to_owned());
+        let prod = EnvDefaults {
+            service: Some("/ecs/{target}-{env}".to_owned()),
+            profile: Some("prod".to_owned()),
+            region: Some("us-east-1".to_owned()),
+            project: Some("my-project".to_owned()),
+            ..EnvDefaults::default()
+        };
+        ObserveConfig {
+            providers: vec![gcp, aws, staging],
+            envs: [("prod".to_owned(), prod)].into(),
+            ..ObserveConfig::default()
+        }
+    }
+
+    #[test]
+    fn env_defaults_merge_under_the_providers_of_that_env() {
+        let cfg = with_envs();
+        assert_eq!(cfg.validate(), Ok(()));
+        let p = cfg.resolved_providers();
+        // GCP takes the project and the service, not the AWS keys.
+        assert_eq!(p[0].project.as_deref(), Some("my-project"));
+        assert_eq!(p[0].profile, None);
+        assert_eq!(p[0].service_for("api"), "/ecs/api-prod");
+        // CloudWatch takes the profile; its own region wins.
+        assert_eq!(p[1].profile.as_deref(), Some("prod"));
+        assert_eq!(p[1].region.as_deref(), Some("eu-west-1"));
+        assert_eq!(p[1].project, None);
+        // Another env's provider takes none of them.
+        assert_eq!(p[2].profile, None);
+        assert_eq!(p[2].service, None);
+    }
+
+    #[test]
+    fn env_defaults_are_checked_and_must_name_a_provider_s_env() {
+        let mut cfg = with_envs();
+        cfg.envs.insert("prd".to_owned(), EnvDefaults::default());
+        assert_eq!(
+            cfg.validate(),
+            Err("observe.envs.prd: no provider in observe.providers has env prd".to_owned())
+        );
+        let mut cfg = with_envs();
+        if let Some(d) = cfg.envs.get_mut("prod") {
+            d.region = Some("US EAST".to_owned());
+        }
+        assert!(cfg.validate().is_err());
+        let mut cfg = with_envs();
+        if let Some(d) = cfg.envs.get_mut("prod") {
+            d.region = Some("US_EAST".to_owned());
+        }
+        assert!(
+            cfg.validate()
+                .is_err_and(|e| e.contains("not an AWS region")),
+            "a word, but no AWS region, even where no provider takes it"
+        );
+    }
+
+    #[test]
+    fn project_flag_reaches_gcp_only_and_is_checked_again() {
+        let mut cfg = with_envs();
+        let mut nr = ProviderConfig::new("nr", ProviderKind::Newrelic);
+        nr.account = Some("1234567".to_owned());
+        cfg.providers.push(nr);
+        let all = cfg
+            .provider_sources("api", Some("other-project"), Viewer::Plain)
+            .expect("sources");
+        let gcp: Vec<_> = all.iter().filter(|s| s.origin.name() == "gcp").collect();
+        assert!(
+            gcp[0].command.contains("--project=other-project"),
+            "{gcp:?}"
+        );
+        let nr = all
+            .iter()
+            .find(|s| s.origin.name() == "newrelic")
+            .expect("newrelic");
+        assert!(nr.command.contains("--accountId 1234567"), "{}", nr.command);
+        // A flag that would not pass the check is refused, not written.
+        assert!(
+            cfg.provider_sources("api", Some("a b"), Viewer::Plain)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn netdata_s_dashboard_opens_in_the_browser_on_the_host_s_name() {
+        let s = netdata_browser(Some("ops@my-host"), "api");
+        assert_eq!(s.url.as_deref(), Some("http://my-host:19999/"));
+        assert_eq!(s.tool, "browser ↗");
+        assert_eq!(s.label, "ops@my-host · dashboard");
+        assert_eq!(
+            netdata_browser(None, "api").url.as_deref(),
+            Some("http://localhost:19999/")
+        );
     }
 
     #[test]

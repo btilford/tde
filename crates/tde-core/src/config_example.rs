@@ -423,6 +423,45 @@ const EXAMPLES: &[(&str, &str)] = &[
     command: ssh {host} tail -F /var/log/nginx/{target}.log | lnav
     tool: lnav                     # shown at the end of the row",
     ),
+    (
+        "observe.envs",
+        "envs:
+  prod:                            # merged under every provider with env: prod
+    profile: prod                  # CloudWatch's AWS CLI profile
+    region: us-east-1
+    project: my-project            # GCP's
+    service: /ecs/{target}-{env}   # every kind's; a provider's own key wins
+providers:                         # an env here must be some provider's
+  - {name: aws-prod, kind: cloudwatch, env: prod}",
+    ),
+    (
+        "observe.providers",
+        "providers:
+  - name: aws-prod                 # unique; drop-ins replace by name
+    kind: cloudwatch               # cloudwatch gcp datadog dash0 elasticsearch opensearch loki azure splunk newrelic
+    env: prod                      # shown on its rows; tde observe --env prod
+    service: /ecs/{target}-{env}   # the log group; default {target}
+    services: {web: /aws/lambda/frontend}   # per target, over service
+    profile: prod                  # default: the AWS CLI's
+    region: us-east-1
+    dashboard_url: https://console.aws.amazon.com/cloudwatch/home#dashboards/dashboard/api-prod
+  - name: gcp-prod
+    kind: gcp
+    env: prod                      # project from observe.envs.prod
+  - name: elastic-staging
+    kind: elasticsearch
+    env: staging
+    url: https://es.example.com:9200
+    ui_url: https://kibana.example.com   # adds an open-in-Kibana row
+    index: logs-*
+    auth_env: ES_API_KEY           # the variable's name, never the key
+  - name: dash0-prod               # Dash0 (dash0.com), not Datadog
+    kind: dash0
+    env: prod                      # deployment.environment.name
+    region: eu-west-1              # or url:; default: the dash0 CLI's
+    dataset: prod-data             # default: the CLI's, else the token's
+    metric: http_server_request_duration_seconds_count   # its rate over 1h",
+    ),
     ("projects.ignore", "ignore: [scratch-*, \"*-old\"]"),
     ("projects.roots", "roots: [~/src, ~/work]"),
     (

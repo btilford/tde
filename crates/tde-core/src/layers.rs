@@ -40,6 +40,7 @@ pub const NAMED_LISTS: &[&str] = &[
     "bookmarks",
     "projects.entries",
     "observe.sources",
+    "observe.providers",
 ];
 
 /// The name of the drop-in directory, beside `config.yaml`.

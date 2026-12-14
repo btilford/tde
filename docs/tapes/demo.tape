@@ -725,6 +725,21 @@ Type "clear"
 Enter
 Sleep 300ms
 
+## Observe: hosted providers by env, CloudWatch to Kibana (tde-observe)
+Type "tde observe api --host my-host --fake --env prod"
+Sleep 500ms
+Enter
+Sleep 2s
+Type "jjj"
+Sleep 1.5s
+Type "E"
+Sleep 1.5s
+Type "q"
+Sleep 500ms
+Type "clear"
+Enter
+Sleep 300ms
+
 ## Observe: a down host keeps its last list, greyed, with its age (tde-observe)
 Type "tde observe api --host my-host --fake --down"
 Sleep 500ms
