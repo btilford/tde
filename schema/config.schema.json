@@ -1034,6 +1034,13 @@
       "additionalProperties": false,
       "description": "`observe:` in the config file.",
       "properties": {
+        "providers": {
+          "description": "Hosted log and metric providers (CloudWatch, GCP, Datadog,\nElasticsearch/Kibana, OpenSearch, Loki, Azure Monitor, Splunk, New Relic):\neach a kind and the scope of its queries (env, project, region, profile,\nindex, service names). tde writes the provider CLI's command; it runs on\nthis machine, where the credentials are.",
+          "items": {
+            "$ref": "#/$defs/ProviderConfig"
+          },
+          "type": "array"
+        },
         "sources": {
           "description": "Sources of your own, listed beside the ones adapters find (journald, docker,\ncoolify, traefik, netdata). Each is a shell command line with `{target}` and\n`{host}` filled in, quoted.",
           "items": {
@@ -1304,6 +1311,173 @@
         }
       },
       "type": "object"
+    },
+    "ProviderConfig": {
+      "additionalProperties": false,
+      "description": "One provider in `observe.providers`: a kind and the scope of its queries. Every\nkey but `name` and `kind` is optional; which ones a kind reads is in\ndocs/observe.md, and a key the kind does not read is an error.",
+      "properties": {
+        "auth_env": {
+          "description": "The name of the environment variable that holds the API key or token\n(never the key): Elasticsearch `ApiKey`, OpenSearch `Basic`, Splunk\n`Bearer` (default `SPLUNK_TOKEN`). Datadog always reads `DD_API_KEY` and\n`DD_APP_KEY`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "env": {
+          "description": "The environment it reads, for example `prod`: shown on its rows, picked\nwith `tde observe --env`, filled in for `{env}` in `service`, and a filter\nin the query (Datadog's `env:` tag, `env_field` elsewhere). Two providers of\none kind can differ only by it (prod and staging).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "env_field": {
+          "description": "The field that names the environment, as `service_field`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "description": "Elasticsearch and OpenSearch: the index pattern (default `logs-*`). Splunk:\nthe index. Datadog: the log index. Azure: the table (default `AppTraces`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/ProviderKind",
+          "description": "`cloudwatch`, `gcp`, `datadog`, `elasticsearch`, `opensearch`, `loki`,\n`azure`, `splunk` or `newrelic`."
+        },
+        "metric": {
+          "description": "Datadog: a metric to chart over the last hour for the service, for\nexample `trace.http.request.hits`. Without it, no metrics row.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The provider's name, unique; a drop-in with the same name replaces it.",
+          "type": "string"
+        },
+        "profile": {
+          "description": "CloudWatch: the AWS CLI profile. Default: the CLI's (`AWS_PROFILE`, else\n`default`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "description": "The project it reads: GCP's project id, Loki's tenant (`X-Scope-OrgID`),\nAzure's Log Analytics workspace id, New Relic's account id. `tde observe\n--project` overrides it. Default: the CLI's own (GCP's current project).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "region": {
+          "description": "CloudWatch: the AWS region. Default: the profile's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "description": "The provider's name for a target: a CloudWatch log group, a service tag or\nfield. `{target}` and `{env}` are filled in. Default: `{target}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service_field": {
+          "description": "The field that names the service, when not the kind's usual one (see\ndocs/observe.md): `service.name`, `resource.labels.service_name`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "services": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The provider's name for some targets, over `service`: `{api: /ecs/api-v2}`.",
+          "type": "object"
+        },
+        "targets": {
+          "description": "The targets it is offered for, for example `[api, web]`. Empty (the\ndefault): every target.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ui_url": {
+          "description": "The web UI's base URL, for a row that opens it in the browser: Kibana,\nOpenSearch Dashboards, Datadog's app (default: `url` with `api.` made\n`app.`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "The API's base URL: Elasticsearch, OpenSearch and Splunk (its management\nport, `https://splunk.example.com:8089`) need it; Datadog's defaults to\n`https://api.datadoghq.com`, Loki's to logcli's (`LOKI_ADDR`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ProviderKind": {
+      "description": "The kinds of provider tde writes commands for.",
+      "oneOf": [
+        {
+          "const": "cloudwatch",
+          "description": "AWS CloudWatch Logs, through the AWS CLI (`aws logs tail`).",
+          "type": "string"
+        },
+        {
+          "const": "gcp",
+          "description": "Google Cloud Logging, through the Google Cloud CLI (`gcloud logging`).",
+          "type": "string"
+        },
+        {
+          "const": "datadog",
+          "description": "Datadog, through its Logs API with curl: it has no CLI that reads logs.",
+          "type": "string"
+        },
+        {
+          "const": "elasticsearch",
+          "description": "Elasticsearch, through its `_search` API with curl; Kibana's Discover in\nthe browser when `ui_url` is set.",
+          "type": "string"
+        },
+        {
+          "const": "opensearch",
+          "description": "OpenSearch, as Elasticsearch; OpenSearch Dashboards' Discover when\n`ui_url` is set.",
+          "type": "string"
+        },
+        {
+          "const": "loki",
+          "description": "Grafana Loki, through `logcli`.",
+          "type": "string"
+        },
+        {
+          "const": "azure",
+          "description": "Azure Monitor Logs, through the Azure CLI (`az monitor log-analytics query`).",
+          "type": "string"
+        },
+        {
+          "const": "splunk",
+          "description": "Splunk, through its search REST API with curl.",
+          "type": "string"
+        },
+        {
+          "const": "newrelic",
+          "description": "New Relic, through the New Relic CLI (`newrelic nrql query`).",
+          "type": "string"
+        }
+      ]
     },
     "Section": {
       "description": "A core section that a group can hold, by name.",

@@ -17,6 +17,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod provider;
+
+pub use provider::{ProviderConfig, ProviderKind, Scope};
+
 /// `observe:` in the config file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -26,6 +30,13 @@ pub struct ObserveConfig {
     /// `{host}` filled in, quoted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<ObserveSourceConfig>,
+    /// Hosted log and metric providers (CloudWatch, GCP, Datadog,
+    /// Elasticsearch/Kibana, OpenSearch, Loki, Azure Monitor, Splunk, New Relic):
+    /// each a kind and the scope of its queries (env, project, region, profile,
+    /// index, service names). tde writes the provider CLI's command; it runs on
+    /// this machine, where the credentials are.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<ProviderConfig>,
 }
 
 /// One source of your own in `observe.sources`.
@@ -85,7 +96,7 @@ impl SignalKind {
 }
 
 /// Where a source came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Origin {
     /// A systemd unit's journal.
     Journald,
@@ -98,7 +109,10 @@ pub enum Origin {
     /// A netdata agent's charts for the target.
     Netdata,
     /// `observe.sources` in the config.
+    #[default]
     Config,
+    /// A hosted provider of `observe.providers`.
+    Provider(ProviderKind),
 }
 
 impl Origin {
@@ -111,12 +125,13 @@ impl Origin {
             Self::Traefik => "traefik",
             Self::Netdata => "netdata",
             Self::Config => "config",
+            Self::Provider(kind) => kind.name(),
         }
     }
 }
 
 /// One source: where it came from, what it shows, and the command that opens it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Source {
     /// The adapter that found it, or the config.
     pub origin: Origin,
@@ -131,6 +146,18 @@ pub struct Source {
     /// What it is about, searched with the rest: the unit, the container, or the
     /// target a derived or configured source was made for.
     pub subject: String,
+    /// The environment of a provider's source (`prod`), which `--env` and the
+    /// picker's env key pick by. `None`: every environment.
+    pub env: Option<String>,
+    /// A URL that `⏎` opens in the browser instead of running the command in a
+    /// pane (the command is the opener's, for `y` and `--print`).
+    pub url: Option<String>,
+    /// The program the command needs on this machine's `PATH` (`aws`), for the
+    /// sources tde runs here: a provider's, a browser row's.
+    pub needs: Option<String>,
+    /// Why it cannot run here, set by the caller when [`Source::needs`] is not
+    /// on `PATH`: `aws is not on PATH: install …`. Such a row is greyed.
+    pub missing: Option<String>,
 }
 
 impl Source {
@@ -138,12 +165,13 @@ impl Source {
     /// subject, lowercased.
     pub fn haystack(&self) -> String {
         format!(
-            "{} {} {} {} {}",
+            "{} {} {} {} {} {}",
             self.origin.name(),
             self.kind.word(),
             self.label,
             self.tool,
-            self.subject
+            self.subject,
+            self.env.as_deref().unwrap_or_default()
         )
         .to_lowercase()
     }
@@ -476,6 +504,7 @@ impl Discovery {
             if has_netdata {
                 adapters.push(Origin::Netdata.name());
                 sources.push(netdata(host, target, viewer));
+                sources.push(netdata_browser(host, target));
             }
             // After netdata, as board SurfObserve lists the metrics.
             sources.extend(rate);
@@ -575,6 +604,7 @@ fn journal(host: Option<&str>, label: String, unit: &str, select: &[&str]) -> So
             sh_quote(JOURNAL_JQ)
         ),
         subject: unit.to_owned(),
+        ..Source::default()
     }
 }
 
@@ -633,6 +663,7 @@ pub fn docker(host: Option<&str>, container: &str, service: &str, coolify: bool)
             )
         ),
         subject,
+        ..Source::default()
     }
 }
 
@@ -654,6 +685,7 @@ pub fn traefik(host: Option<&str>, proxy: &str, target: &str) -> Source {
             sh_quote(&filter)
         ),
         subject: target.to_owned(),
+        ..Source::default()
     }
 }
 
@@ -671,7 +703,12 @@ pub enum Viewer {
 /// them as JSON lines; the plain table prints `fields` of each, tab-separated, in
 /// `less -S`. `slurp` reads jq's input as one raw string (`-Rs`). Returns the tool
 /// the row shows and the pipeline's tail.
-fn view(program: &str, fields: &[&str], slurp: bool, viewer: Viewer) -> (&'static str, String) {
+pub(crate) fn view(
+    program: &str,
+    fields: &[&str],
+    slurp: bool,
+    viewer: Viewer,
+) -> (&'static str, String) {
     let raw = if slurp { "Rs" } else { "" };
     match viewer {
         Viewer::Visidata => (
@@ -736,7 +773,30 @@ pub fn netdata(host: Option<&str>, target: &str, viewer: Viewer) -> Source {
             )
         ),
         subject: target.to_owned(),
+        ..Source::default()
     }
+}
+
+/// The netdata agent's dashboard in the browser (board SurfObserve's
+/// `browser ↗`): `http://<host>:19999/`, the host as ssh names it without its
+/// user, or `localhost`. It opens on this machine, so the host's name must
+/// resolve here and its port 19999 be reachable; the command is the opener's.
+pub fn netdata_browser(host: Option<&str>, target: &str) -> Source {
+    let name = host
+        .map(|h| h.rsplit('@').next().unwrap_or(h))
+        .unwrap_or(LOCAL_HOST);
+    let name = if name.contains(':') {
+        format!("[{name}]")
+    } else {
+        name.to_owned()
+    };
+    provider::browser(
+        Origin::Netdata,
+        SignalKind::Metrics,
+        format!("{} · dashboard", host.unwrap_or(THIS_MACHINE)),
+        target,
+        format!("http://{name}:19999/"),
+    )
 }
 
 /// How far apart, in seconds, the two samples of traefik's request counters are
@@ -802,6 +862,7 @@ pub fn traefik_rate(
         tool: tool.to_owned(),
         command: format!("{} | {view}", on_host(host, &["sh", "-c", &twice])),
         subject: target.to_owned(),
+        ..Source::default()
     }
 }
 
@@ -818,7 +879,7 @@ pub enum Prometheus {
 const PROMETHEUS_API: &str = "http://127.0.0.1:9090/api/v1/query";
 
 /// `s` percent-encoded for a URL's query: every byte but `A-Z a-z 0-9 - . _ ~`.
-fn url_encode(s: &str) -> String {
+pub(crate) fn url_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
@@ -873,6 +934,7 @@ pub fn prometheus_rate(
         tool: tool.to_owned(),
         command: format!("{ask} | {view}"),
         subject: target.to_owned(),
+        ..Source::default()
     }
 }
 
@@ -901,14 +963,22 @@ impl ObserveSourceConfig {
             tool: self.tool.clone().unwrap_or_default(),
             command,
             subject: target.to_owned(),
+            ..Source::default()
         }
     }
 }
 
 impl ObserveConfig {
     /// The checks a schema cannot express: names unique and not empty, commands not
-    /// empty.
+    /// empty, providers' keys and values ([`ProviderConfig::check`]).
     pub fn validate(&self) -> Result<(), String> {
+        let mut names = std::collections::BTreeSet::new();
+        for p in &self.providers {
+            p.check()?;
+            if !names.insert(p.name.as_str()) {
+                return Err(format!("observe.providers: {:?} is listed twice", p.name));
+            }
+        }
         let mut seen = std::collections::BTreeSet::new();
         for s in &self.sources {
             if s.name.trim().is_empty() {
@@ -922,6 +992,16 @@ impl ObserveConfig {
             }
         }
         Ok(())
+    }
+
+    /// The providers' sources offered for `target` under `scope` (`--env`,
+    /// `--project`), in the order listed.
+    pub fn provider_sources(&self, target: &str, scope: Scope<'_>, viewer: Viewer) -> Vec<Source> {
+        self.providers
+            .iter()
+            .filter(|p| p.offers(target, scope))
+            .flat_map(|p| p.sources(target, scope, viewer))
+            .collect()
     }
 
     /// The sources of the config offered for `target`, in the order listed.
@@ -1670,6 +1750,7 @@ mod tests {
                     tool: None,
                 },
             ],
+            providers: Vec::new(),
         };
         assert!(cfg.validate().is_ok());
         let api = cfg.sources_for("api", Some("my-host"));
@@ -1696,12 +1777,61 @@ mod tests {
         };
         let twice = ObserveConfig {
             sources: vec![s("a", "x"), s("a", "y")],
+            ..ObserveConfig::default()
         };
         assert!(twice.validate().is_err());
         let empty = ObserveConfig {
             sources: vec![s("a", " ")],
+            ..ObserveConfig::default()
         };
         assert!(empty.validate().is_err());
+        let p = |name: &str| ProviderConfig {
+            name: name.to_owned(),
+            ..provider::sample()[0].clone()
+        };
+        let providers = ObserveConfig {
+            providers: vec![p("aws"), p("aws")],
+            ..ObserveConfig::default()
+        };
+        assert_eq!(
+            providers.validate(),
+            Err("observe.providers: \"aws\" is listed twice".to_owned())
+        );
+    }
+
+    #[test]
+    fn providers_are_offered_by_target_and_env() {
+        let cfg = ObserveConfig {
+            providers: provider::sample(),
+            ..ObserveConfig::default()
+        };
+        let all = cfg.provider_sources("api", Scope::default(), Viewer::Visidata);
+        assert!(all.iter().any(|s| s.env.as_deref() == Some("staging")));
+        let prod = cfg.provider_sources(
+            "api",
+            Scope {
+                env: Some("prod"),
+                project: None,
+            },
+            Viewer::Visidata,
+        );
+        assert!(!prod.is_empty());
+        assert!(
+            prod.iter().all(|s| s.env.as_deref() == Some("prod")),
+            "{prod:?}"
+        );
+    }
+
+    #[test]
+    fn netdata_s_dashboard_opens_in_the_browser_on_the_host_s_name() {
+        let s = netdata_browser(Some("ops@my-host"), "api");
+        assert_eq!(s.url.as_deref(), Some("http://my-host:19999/"));
+        assert_eq!(s.tool, "browser ↗");
+        assert_eq!(s.label, "ops@my-host · dashboard");
+        assert_eq!(
+            netdata_browser(None, "api").url.as_deref(),
+            Some("http://localhost:19999/")
+        );
     }
 
     #[test]

@@ -629,6 +629,7 @@ esac"#,
                 "docker db container",
                 "traefik access log api.* hosts",
                 "netdata my-host · api values",
+                "netdata my-host · dashboard",
                 "traefik request rate api.*, over 10s",
             ]
         );
@@ -638,7 +639,7 @@ esac"#,
             .iter()
             .filter(|s| s.kind == SignalKind::Metrics)
             .collect();
-        assert_eq!(metrics.len(), 2);
+        assert_eq!(metrics.len(), 3, "values, dashboard, request rate");
     }
 
     #[test]

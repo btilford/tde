@@ -35,7 +35,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use tde_core::observe::{Source, THIS_MACHINE};
+use tde_core::observe::{Origin, Source, THIS_MACHINE};
 use tde_core::text::clean_line;
 use tde_core::ticket::printable;
 use tde_core::{SignalKind, State};
@@ -61,9 +61,11 @@ fn top(o: &Observe, look: &Look, w: usize) -> Spans {
     } else {
         (
             vec![Span::styled("tde · observe", bold())],
-            vec![Span::raw(printable(&match o.host() {
-                Some(h) => format!("{} · {h}", o.target()),
-                None => o.target().to_owned(),
+            vec![Span::raw(printable(&match (o.host(), o.env()) {
+                (Some(h), Some(e)) => format!("{} · {h} · {e}", o.target()),
+                (Some(h), None) => format!("{} · {h}", o.target()),
+                (None, Some(e)) => format!("{} · {e}", o.target()),
+                (None, None) => o.target().to_owned(),
             }))],
         )
     };
@@ -139,7 +141,14 @@ fn row(s: &Source, focused: bool, greyed: bool, short: bool, look: &Look, w: usi
         Span::raw(" "),
         Span::styled(printable(label), name),
     ];
-    let right = if s.tool.is_empty() || short {
+    let right = if short {
+        Vec::new()
+    } else if let Some(program) = s.missing.as_ref().and(s.needs.as_ref()) {
+        vec![Span::styled(
+            printable(&format!("{program} not on PATH")),
+            look.muted(),
+        )]
+    } else if s.tool.is_empty() {
         Vec::new()
     } else {
         vec![Span::styled(printable(&s.tool), look.muted())]
@@ -278,6 +287,7 @@ fn body(o: &Observe, look: &Look, w: usize, room: usize) -> Vec<Spans> {
     // Rows, with a section heading where the kind changes, scrolled to the cursor.
     let mut rows: Vec<(Option<usize>, Spans)> = Vec::new();
     let mut last = None;
+    let mut hosted = false;
     for (i, r) in visible.iter().enumerate() {
         let s = r.source;
         if last != Some(s.kind) {
@@ -299,6 +309,16 @@ fn body(o: &Observe, look: &Look, w: usize, room: usize) -> Vec<Spans> {
             };
             rows.push((None, vec![Span::styled(printable(&heading), bold())]));
             last = Some(s.kind);
+            hosted = false;
+        }
+        // A section's hosted providers follow its host's sources, under their own
+        // muted line: they run here, whatever the host.
+        if matches!(s.origin, Origin::Provider(_)) && !hosted {
+            hosted = true;
+            rows.push((
+                None,
+                vec![Span::styled(" hosted · runs on this machine", look.muted())],
+            ));
         }
         rows.push((Some(i), row(s, i == o.cursor(), r.greyed, false, look, w)));
     }
@@ -519,9 +539,19 @@ fn help(o: &Observe, look: &Look, w: usize) -> Vec<Spans> {
         ),
         ("          on the host, else two samples 10s apart", false),
         (
-            "netdata   a netdata container or unit: the target's values",
+            "netdata   a netdata container or unit: the target's values,",
             false,
         ),
+        ("          and its dashboard in the browser", false),
+        (
+            "hosted    observe.providers: CloudWatch, GCP, Datadog, Elastic,",
+            false,
+        ),
+        (
+            "          OpenSearch, Loki, Azure, Splunk, New Relic; their CLI",
+            false,
+        ),
+        ("          runs on this machine, never over ssh", false),
         ("", false),
         (
             "Asked in one run, over ssh with --host. tde keeps the names it",
@@ -574,14 +604,17 @@ fn footer(o: &Observe, look: &Look, w: usize) -> Spans {
         // Board SurfEmpty: a down host's footer only closes; retry and copy are in
         // the body, and why it is down is on the right.
         Input::Normal if down.is_some() => (" NOR ", vec![(k(ObserveAction::Quit), "close")]),
-        Input::Normal => (
-            " NOR ",
-            vec![
+        Input::Normal => {
+            let mut keys = vec![
                 (k(ObserveAction::Search), "search"),
                 (k(ObserveAction::Retry), "retry"),
-                (k(ObserveAction::Quit), "close"),
-            ],
-        ),
+            ];
+            if !o.envs().is_empty() {
+                keys.push((k(ObserveAction::Env), "env"));
+            }
+            keys.push((k(ObserveAction::Quit), "close"));
+            (" NOR ", keys)
+        }
         Input::Search if o.full() => (" INS ", own(&[("esc", "normal")])),
         Input::Search => (
             " INS ",
@@ -860,6 +893,30 @@ mod tests {
             vec!["journald", "netdata"],
         ));
         o
+    }
+
+    #[test]
+    fn hosted_providers_follow_the_host_s_rows_labelled_by_env() {
+        let providers = tde_core::observe::provider::sample();
+        let own = tde_core::ObserveConfig {
+            providers: providers.clone(),
+            ..tde_core::ObserveConfig::default()
+        }
+        .provider_sources("api", tde_core::observe::Scope::default(), Viewer::Visidata);
+        let mut o = Observe::new("api", Some("my-host"), None, own)
+            .with_envs(tde_core::observe::provider::envs(&providers), Some("prod"));
+        o.answer(up(
+            vec![journald(Some("my-host"), "api.service")],
+            vec!["journald"],
+        ));
+        let t = text(&o, 100, 40);
+        assert!(t.contains("api · my-host · prod"), "{t}");
+        assert!(t.contains("hosted · runs on this machine"), "{t}");
+        assert!(t.contains("cloudwatch prod · /ecs/api-prod, follow"), "{t}");
+        assert!(t.contains("elasticsearch prod · Kibana Discover"), "{t}");
+        assert!(t.contains("browser ↗"), "{t}");
+        assert!(!t.contains("staging"), "--env prod: {t}");
+        assert!(t.contains("E env"), "{t}");
     }
 
     #[test]

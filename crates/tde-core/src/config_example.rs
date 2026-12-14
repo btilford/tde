@@ -423,6 +423,24 @@ const EXAMPLES: &[(&str, &str)] = &[
     command: ssh {host} tail -F /var/log/nginx/{target}.log | lnav
     tool: lnav                     # shown at the end of the row",
     ),
+    (
+        "observe.providers",
+        "providers:
+  - name: aws-prod                 # unique; drop-ins replace by name
+    kind: cloudwatch               # cloudwatch gcp datadog elasticsearch opensearch loki azure splunk newrelic
+    env: prod                      # shown on its rows; tde observe --env prod
+    service: /ecs/{target}-{env}   # the log group; default {target}
+    services: {web: /aws/lambda/frontend}   # per target, over service
+    profile: prod                  # default: the AWS CLI's
+    region: us-east-1
+  - name: elastic-staging
+    kind: elasticsearch
+    env: staging
+    url: https://es.example.com:9200
+    ui_url: https://kibana.example.com   # adds an open-in-Kibana row
+    index: logs-*
+    auth_env: ES_API_KEY           # the variable's name, never the key",
+    ),
     ("projects.ignore", "ignore: [scratch-*, \"*-old\"]"),
     ("projects.roots", "roots: [~/src, ~/work]"),
     (

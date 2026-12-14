@@ -841,6 +841,10 @@ pub fn run_observe(
                 _ => continue,
             };
             match request {
+                // The browser leaves the picker where it was.
+                Some(Request::Open(crate::observe::Place::Browser, url)) => {
+                    picker.say(open(crate::observe::Place::Browser, &url));
+                }
                 Some(Request::Open(place, command)) => match open(place, &command) {
                     Ok(_) => break,
                     Err(e) => picker.say(Err(e)),

@@ -946,9 +946,36 @@ observe:
       command: ssh {host} tail -F /var/log/nginx/{target}.log | lnav
 ```
 
+`observe.providers` adds hosted log and metric providers: CloudWatch, Google Cloud
+Logging, Datadog, Elasticsearch (and Kibana), OpenSearch (and Dashboards), Grafana
+Loki, Azure Monitor, Splunk and New Relic. Each has a unique `name` and a `kind`;
+everything else is optional, with the provider CLI's own defaults: `env` (shown on
+its rows, picked with `tde observe --env`), `targets`, `service` (the provider's
+name for a target, `{target}` and `{env}` filled in; default `{target}`), `services`
+(per-target overrides), `project`, `profile`, `region`, `url`, `ui_url`, `index`,
+`service_field`, `env_field`, `auth_env` (the name of the variable holding a key,
+never the key) and `metric`. A key the kind does not read is an error. Drop-ins
+merge the list by `name`. See [observe.md](observe.md#hosted-providers) for what
+each kind reads and the command it writes.
+
+```yaml
+observe:
+  providers:
+    - name: aws-prod
+      kind: cloudwatch
+      env: prod
+      service: /ecs/{target}-{env}
+      profile: prod
+      region: us-east-1
+    - name: aws-staging
+      kind: cloudwatch
+      env: staging
+      service: /ecs/{target}-{env}
+```
+
 `keys.observe` rebinds the picker's normal-mode keys, one key to an `observe:` action
-(`observe:open`, `observe:tab`, `observe:copy`, `observe:edit`, `observe:retry` and the
-rest; `tde keys` lists them), or `none` to unbind one. The search line and the edited
+(`observe:open`, `observe:tab`, `observe:copy`, `observe:edit`, `observe:retry`,
+`observe:env` and the rest; `tde keys` lists them), or `none` to unbind one. The search line and the edited
 command keep their keys. A sequence, an unknown action or the multiplexer prefix is
 refused, as in `keys.nav`.
 

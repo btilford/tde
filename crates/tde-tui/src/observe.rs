@@ -50,13 +50,15 @@ pub enum ObserveAction {
     Help,
     /// Ask the host again.
     Retry,
+    /// The next environment of the providers (`--env`): all, then each in turn.
+    Env,
     /// Close the picker.
     Quit,
 }
 
 impl ObserveAction {
     /// Every action, in `tde keys` order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Down,
         Self::Up,
         Self::Top,
@@ -68,6 +70,7 @@ impl ObserveAction {
         Self::Search,
         Self::Help,
         Self::Retry,
+        Self::Env,
         Self::Quit,
     ];
 
@@ -85,6 +88,7 @@ impl ObserveAction {
             Self::Search => "observe:search",
             Self::Help => "observe:help",
             Self::Retry => "observe:retry",
+            Self::Env => "observe:env",
             Self::Quit => "observe:quit",
         }
     }
@@ -103,6 +107,7 @@ impl ObserveAction {
             Self::Search => "search the sources",
             Self::Help => "where the sources come from",
             Self::Retry => "ask the host again",
+            Self::Env => "next environment of the providers",
             Self::Quit => "close",
         }
     }
@@ -142,6 +147,7 @@ impl Default for ObserveKeys {
                 (c('/'), A::Search),
                 (c('?'), A::Help),
                 (Key::Ctrl('r'), A::Retry),
+                (c('E'), A::Env),
                 (Key::Esc, A::Quit),
                 (c('q'), A::Quit),
             ]),
@@ -183,6 +189,8 @@ pub enum Place {
     Beside,
     /// A new tab (a tmux window, a Rex tab).
     Tab,
+    /// The browser, for a source with a URL: the command is the URL.
+    Browser,
 }
 
 /// What a key asks the caller to do.
@@ -276,6 +284,8 @@ pub struct Observe {
     closed: bool,
     full: bool,
     keys: ObserveKeys,
+    env: Option<String>,
+    envs: Vec<String>,
 }
 
 impl Observe {
@@ -303,7 +313,28 @@ impl Observe {
             closed: false,
             full: false,
             keys: ObserveKeys::default(),
+            env: None,
+            envs: Vec::new(),
         }
+    }
+
+    /// The providers' environments, which the env key steps through, and the one
+    /// shown first (`--env`; `None`: all).
+    #[must_use]
+    pub fn with_envs(mut self, envs: Vec<String>, env: Option<&str>) -> Self {
+        self.envs = envs;
+        self.env = env.map(str::to_owned);
+        self
+    }
+
+    /// The providers' environments.
+    pub fn envs(&self) -> &[String] {
+        &self.envs
+    }
+
+    /// The environment shown, `None` for all.
+    pub fn env(&self) -> Option<&str> {
+        self.env.as_deref()
     }
 
     /// The phone's layout (`--full`, board SurfPhoneMore): one column, rows to
@@ -436,21 +467,26 @@ impl Observe {
         self.query.trim() == self.target
     }
 
-    /// Every row, found then own, kept to the kind asked for. What the probe found
-    /// is greyed while the host is down: it is the last list.
+    /// Every row, found then own, kept to the kind asked for and the environment
+    /// shown. What the probe found is greyed while the host is down: it is the
+    /// last list. A source whose program is not on `PATH` is greyed too.
     fn all_rows(&self) -> Vec<Row<'_>> {
         let down = matches!(self.phase, Phase::Down { .. });
         let found = self.found.iter().map(|source| Row {
             source,
-            greyed: down,
+            greyed: down || source.missing.is_some(),
         });
         let own = self.own.iter().map(|source| Row {
             source,
-            greyed: false,
+            greyed: source.missing.is_some(),
         });
         found
             .chain(own)
             .filter(|r| self.kind.is_none_or(|k| r.source.kind == k))
+            .filter(|r| match (&self.env, &r.source.env) {
+                (Some(want), Some(have)) => want == have,
+                _ => true,
+            })
             .collect()
     }
 
@@ -573,16 +609,40 @@ impl Observe {
             }
             A::Help => self.help = true,
             A::Retry => return Some(Request::Retry),
+            A::Env => self.next_env(),
             A::Quit => self.closed = true,
         }
         None
     }
 
+    /// Show the next environment: all, then each of the providers' in turn.
+    fn next_env(&mut self) {
+        if self.envs.is_empty() {
+            self.message = Some(Err("no provider names an env".to_owned()));
+            return;
+        }
+        let at = self
+            .env
+            .as_ref()
+            .and_then(|e| self.envs.iter().position(|x| x == e));
+        self.env = match at {
+            None => self.envs.first().cloned(),
+            Some(i) => self.envs.get(i + 1).cloned(),
+        };
+        self.message = Some(Ok(format!("env: {}", self.env.as_deref().unwrap_or("all"))));
+        self.clamp();
+    }
+
     /// Whether the selected source is greyed, saying so on the footer when it is:
-    /// a down host's last list is shown, not opened.
+    /// a down host's last list is shown, not opened, and a source whose program
+    /// is missing says how to get it.
     fn refused(&mut self) -> bool {
         if !self.selected_greyed() {
             return false;
+        }
+        if let Some(why) = self.selected().and_then(|s| s.missing.clone()) {
+            self.message = Some(Err(why));
+            return true;
         }
         let host = self
             .host
@@ -597,10 +657,14 @@ impl Observe {
         true
     }
 
-    /// Open the selected command in `place`, unless its host is down.
+    /// Open the selected command in `place`, unless its host is down; a source
+    /// with a URL opens it in the browser instead.
     fn open(&mut self, place: Place) -> Option<Request> {
         if self.refused() {
             return None;
+        }
+        if let Some(url) = self.selected().and_then(|s| s.url.clone()) {
+            return Some(Request::Open(Place::Browser, url));
         }
         self.command().map(|c| Request::Open(place, c))
     }
@@ -698,6 +762,86 @@ impl Observe {
 pub(crate) mod tests {
     use super::*;
     use tde_core::observe::{Viewer, docker, journald, netdata};
+
+    /// A picker over the host's sources and the sample providers.
+    fn with_providers() -> Observe {
+        let providers = tde_core::observe::provider::sample();
+        let own = tde_core::ObserveConfig {
+            providers: providers.clone(),
+            ..tde_core::ObserveConfig::default()
+        }
+        .provider_sources("api", tde_core::observe::Scope::default(), Viewer::Visidata);
+        let mut o = Observe::new("api", Some("my-host"), None, own)
+            .with_envs(tde_core::observe::provider::envs(&providers), None);
+        o.answer(up(
+            vec![journald(Some("my-host"), "api.service")],
+            vec!["journald"],
+        ));
+        o
+    }
+
+    #[test]
+    fn the_env_key_steps_through_the_providers_environments() {
+        let mut o = with_providers();
+        let n = o.visible().len();
+        assert!(
+            o.visible()
+                .iter()
+                .any(|s| s.env.as_deref() == Some("staging"))
+        );
+        o.key(Key::Char('E'));
+        assert_eq!(o.env(), Some("prod"));
+        assert_eq!(o.message(), Some(&Ok("env: prod".to_owned())));
+        let prod = o.visible();
+        assert!(prod.len() < n);
+        assert!(prod.iter().all(|s| s.env.as_deref() != Some("staging")));
+        assert!(
+            prod.iter().any(|s| s.origin.name() == "journald"),
+            "the host's stay"
+        );
+        o.key(Key::Char('E'));
+        assert_eq!(o.env(), Some("staging"));
+        o.key(Key::Char('E'));
+        assert_eq!(o.env(), None, "back to all");
+        assert_eq!(o.visible().len(), n);
+    }
+
+    #[test]
+    fn a_url_row_opens_in_the_browser() {
+        let mut o = with_providers();
+        o.key(Key::Char('/'));
+        for c in " kibana".chars() {
+            o.key(Key::Char(c));
+        }
+        o.key(Key::Enter);
+        let url = o
+            .selected()
+            .and_then(|s| s.url.clone())
+            .expect("the Kibana row");
+        assert_eq!(o.key(Key::Enter), Some(Request::Open(Place::Browser, url)));
+    }
+
+    #[test]
+    fn a_missing_program_greys_its_row_and_says_how_to_get_it() {
+        let mut aws = tde_core::observe::provider::sample()[0].sources(
+            "api",
+            tde_core::observe::Scope::default(),
+            Viewer::Plain,
+        );
+        aws[0].missing = Some("aws is not on PATH: install the AWS CLI".to_owned());
+        let mut o = Observe::new("api", None, None, aws);
+        o.answer(up(Vec::new(), Vec::new()));
+        assert!(o.selected_greyed());
+        assert_eq!(o.key(Key::Enter), None);
+        assert_eq!(
+            o.message(),
+            Some(&Err("aws is not on PATH: install the AWS CLI".to_owned()))
+        );
+        assert!(
+            matches!(o.key(Key::Char('y')), Some(Request::Copy(_))),
+            "still copied"
+        );
+    }
 
     /// What a probe that answered says.
     pub(crate) fn up(sources: Vec<Source>, adapters: Vec<&'static str>) -> Found {

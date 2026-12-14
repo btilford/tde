@@ -9724,7 +9724,7 @@ fn observe_print_writes_the_command_only() {
     );
     // The others are listed on stderr, numbered for --source.
     assert!(
-        stderr(&o).contains("5 sources; printed the first")
+        stderr(&o).contains("6 sources; printed the first")
             && stderr(&o).contains("   3  logs traefik access log api.* hosts"),
         "{}",
         stderr(&o)
@@ -9749,7 +9749,7 @@ fn observe_print_writes_the_command_only() {
     );
     assert!(!o.status.success());
     assert_eq!(stdout(&o), "");
-    assert!(stderr(&o).contains("there are 5 sources"), "{}", stderr(&o));
+    assert!(stderr(&o).contains("there are 6 sources"), "{}", stderr(&o));
     let o = tde_with(
         &config,
         &[
@@ -9854,6 +9854,68 @@ fn observe_print_uses_the_config_sources() {
     );
     assert!(!o.status.success());
     assert!(stderr(&o).contains("my-host is down"), "{}", stderr(&o));
+}
+
+/// `observe.providers` adds hosted providers' rows, kept to `--env`, with
+/// `--project` over the config's: commands for this machine, never through ssh,
+/// and no key in them. A bad provider is a config error naming it.
+#[test]
+fn observe_print_writes_the_providers_commands() {
+    let dir = scratch("observe-providers");
+    let config = dir.join("config.yaml");
+    fs::write(
+        &config,
+        "observe:\n  providers:\n\
+         \x20   - name: aws-prod\n      kind: cloudwatch\n      env: prod\n\
+         \x20     service: /ecs/{target}-{env}\n      region: us-east-1\n\
+         \x20   - name: gcp-staging\n      kind: gcp\n      env: staging\n\
+         \x20     project: my-project\n\
+         \x20   - name: dd\n      kind: datadog\n      env: staging\n",
+    )
+    .expect("write config");
+    let print = |extra: &[&str]| {
+        let mut args = vec![
+            "observe", "--fake", "--down", "--fresh", "--host", "my-host", "api", "--print",
+        ];
+        args.extend(extra);
+        tde_with(&config, &args)
+    };
+    let o = print(&["--env", "prod"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        stdout(&o),
+        "aws logs tail /ecs/api-prod --follow --since 10m --format short --region us-east-1 | lnav\n"
+    );
+    let o = print(&["--env", "staging", "--project", "other-project"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stdout(&o).starts_with("gcloud beta logging tail ")
+            && stdout(&o).contains("--project=other-project"),
+        "{}",
+        stdout(&o)
+    );
+    let o = print(&["--env", "staging", "--source", "datadog"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stdout(&o).contains("\"$DD_API_KEY\"") && !stdout(&o).contains("ssh"),
+        "{}",
+        stdout(&o)
+    );
+    let o = print(&["--env", "prod;id"]);
+    assert!(!o.status.success());
+    // A provider that reads a key its kind does not: an error naming it.
+    fs::write(
+        &config,
+        "observe:\n  providers:\n    - name: aws\n      kind: cloudwatch\n      index: x\n",
+    )
+    .expect("write config");
+    let o = tde_with(&config, &["observe", "--fake", "api", "--print"]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("observe.providers[aws]: cloudwatch does not read `index`"),
+        "{}",
+        stderr(&o)
+    );
 }
 
 /// A target or host that ssh or a shell would misread is refused before anything

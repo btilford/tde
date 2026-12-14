@@ -75,6 +75,14 @@ pub struct ObserveArgs {
     /// list is from 2h ago, or none with --fresh.
     #[arg(long, requires = "fake", hide = true)]
     down: bool,
+    /// Only the providers of this environment (`observe.providers`' `env`), and
+    /// those that name none; the picker starts on it, and `E` steps to the others.
+    #[arg(long, value_name = "ENV")]
+    env: Option<String>,
+    /// The project the providers read, over the config's: GCP's project, Loki's
+    /// tenant, Azure's workspace, New Relic's account.
+    #[arg(long, value_name = "PROJECT")]
+    project: Option<String>,
     /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
     /// from COLORTERM and TERM.
     #[arg(long, value_enum, value_name = "DEPTH")]
@@ -114,6 +122,70 @@ fn viewer(fake: bool) -> Viewer {
     } else {
         Viewer::Plain
     }
+}
+
+/// Whether `name` is a program in one of `path`'s directories.
+fn in_path(path: Option<&std::ffi::OsStr>, name: &str) -> bool {
+    path.is_some_and(|p| std::env::split_paths(p).any(|d| d.join(name).is_file()))
+}
+
+/// How to get `program`, for a row that needs it.
+fn install_hint(program: &str) -> &'static str {
+    tde_core::observe::ProviderKind::ALL
+        .into_iter()
+        .find(|k| k.program() == program)
+        .map_or(
+            if program == "xdg-open" {
+                "install xdg-utils"
+            } else {
+                "install it"
+            },
+            |k| k.install_hint(),
+        )
+}
+
+/// Mark each source whose program is not in `path` (`PATH`), with how to get it:
+/// the picker greys it and says so instead of opening a pane that fails.
+fn mark_missing(sources: &mut [Source], path: Option<&std::ffi::OsStr>) {
+    for s in sources {
+        if let Some(program) = &s.needs
+            && !in_path(path, program)
+        {
+            s.missing = Some(format!(
+                "{program} is not on PATH: {}",
+                install_hint(program)
+            ));
+        }
+    }
+}
+
+/// [`mark_missing`] on what the probe found.
+fn marked(mut found: Found) -> Found {
+    let path = std::env::var_os("PATH");
+    match &mut found {
+        Found::Up { sources, .. } | Found::Last { sources, .. } => {
+            mark_missing(sources, path.as_deref());
+        }
+        Found::Down(_) | Found::Unread { .. } => {}
+    }
+    found
+}
+
+/// Open `url` in the browser on this machine, detached: no shell, the URL one
+/// argument ([`tde_core::observe::provider::open_url_argv`]).
+fn open_browser(url: &str) -> Result<String, String> {
+    let argv = tde_core::observe::provider::open_url_argv(url);
+    let Some((program, args)) = argv.split_first() else {
+        return Err("no browser opener".to_owned());
+    };
+    std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| "opened in the browser".to_owned())
+        .map_err(|e| format!("{program}: {e}"))
 }
 
 /// How old the sample host's last list is when it is down.
@@ -379,11 +451,17 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
         eprintln!("tde observe: {e}");
         return Ok(ExitCode::FAILURE);
     }
-    if let Some(h) = &args.host
-        && let Err(e) = check_word("host", h)
-    {
-        eprintln!("tde observe: {e}");
-        return Ok(ExitCode::FAILURE);
+    for (what, v) in [
+        ("host", &args.host),
+        ("--env", &args.env),
+        ("--project", &args.project),
+    ] {
+        if let Some(v) = v
+            && let Err(e) = check_word(what, v)
+        {
+            eprintln!("tde observe: {e}");
+            return Ok(ExitCode::FAILURE);
+        }
     }
     // The config's own sources count with the sample too: they need no host.
     let config = Config::load_from(config_path)?;
@@ -396,7 +474,34 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
     };
     let host = args.host.clone();
     let target = args.target.clone();
-    let own = config.observe.sources_for(&target, host.as_deref());
+    let mut own = config.observe.sources_for(&target, host.as_deref());
+    // Hosted providers: the config's, and in the sample's picker the sample's, so
+    // the tapes show them (`--fake --print` stays the sample host's alone). They
+    // run on this machine, whatever --host is.
+    let mut providers = config.observe.providers.clone();
+    if args.fake && !args.print {
+        providers.extend(tde_core::observe::provider::sample());
+    }
+    let envs = tde_core::observe::provider::envs(&providers);
+    if let Some(e) = &args.env
+        && !envs.contains(e)
+    {
+        eprintln!("tde observe: --env {e}: no provider in observe.providers names it");
+    }
+    let scope = tde_core::observe::Scope {
+        env: args.env.as_deref(),
+        project: args.project.as_deref(),
+    };
+    own.extend(
+        tde_core::ObserveConfig {
+            providers,
+            ..tde_core::ObserveConfig::default()
+        }
+        .provider_sources(&target, scope, viewer(args.fake)),
+    );
+    if !args.fake {
+        mark_missing(&mut own, std::env::var_os("PATH").as_deref());
+    }
     let keys = ObserveKeys::from_config(&config.keys)
         .map_err(|e| anyhow::anyhow!("{}: keys.observe: {e}", config_path.display()))?;
     let (fake, down, fresh) = (args.fake, args.down, args.fresh);
@@ -423,12 +528,12 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
         if fake {
             fake_probe(host.as_deref(), &target, down, fresh)
         } else {
-            last.probe(
+            marked(last.probe(
                 &BoundedRunner::within(PROBE_BUDGET).cancelled_by(cancel.clone()),
                 host.as_deref(),
                 &target,
                 viewer,
-            )
+            ))
         }
     };
 
@@ -511,7 +616,8 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
     );
     let picker = Observe::new(&args.target, args.host.as_deref(), kind, own)
         .with_keys(keys)
-        .with_full(args.full);
+        .with_full(args.full)
+        .with_envs(envs, args.env.as_deref());
     let mut opened = None;
     let mut open = |place: Place, command: &str| -> Result<String, String> {
         if fake {
@@ -521,6 +627,7 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
         match place {
             Place::Beside => open_beside(command),
             Place::Tab => open_tab(&config, command),
+            Place::Browser => open_browser(command),
         }
     };
     tde_tui::run_observe(picker, &look, probe, PROBE_DEADLINE, &mut open)?;
@@ -528,6 +635,7 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
         let to = match place {
             Place::Beside => "a pane beside",
             Place::Tab => "a new tab",
+            Place::Browser => "the browser",
         };
         println!("tde observe --fake: would open in {to}: {command}");
     }
@@ -555,9 +663,15 @@ mod tests {
             "{all:?}"
         );
         let metrics = printable_sources(&found, &[], "api", Some(SignalKind::Metrics));
-        assert_eq!(metrics.len(), 2, "netdata, then traefik's request rate");
-        assert!(metrics.iter().all(|m| m.command.ends_with("| vd -f jsonl")));
-        assert!(metrics[1].label.starts_with("request rate"), "{metrics:?}");
+        assert_eq!(
+            metrics.len(),
+            3,
+            "netdata's values and dashboard, then traefik's request rate"
+        );
+        assert!(metrics[0].command.ends_with("| vd -f jsonl"));
+        assert_eq!(metrics[1].url.as_deref(), Some("http://my-host:19999/"));
+        assert!(metrics[2].command.ends_with("| vd -f jsonl"));
+        assert!(metrics[2].label.starts_with("request rate"), "{metrics:?}");
     }
 
     #[test]
@@ -583,7 +697,7 @@ mod tests {
         let own = vec![journald(Some("my-host"), "api-own.service")];
         let all = printable_sources(&found, &own, "api", None);
         assert_eq!(all[0].label, "api-own.service, follow", "{all:?}");
-        assert_eq!(all.len(), 6, "own, then the last list: {all:?}");
+        assert_eq!(all.len(), 7, "own, then the last list: {all:?}");
         assert_eq!(
             empty_message(&found, "thing", Some("my-host")),
             "my-host is down: ssh: connect to host my-host port 22: No route to host\n\
@@ -822,7 +936,7 @@ mod tests {
     fn source_picks_by_number_or_by_words() {
         let found = fake_probe(Some("my-host"), "api", false, false);
         let all = printable_sources(&found, &[], "api", None);
-        assert_eq!(all.len(), 5, "{all:?}");
+        assert_eq!(all.len(), 6, "{all:?}");
         assert_eq!(pick(&all, None).expect("first"), all.first());
         assert_eq!(pick(&all, Some("2")).expect("second"), all.get(1));
         let traefik = pick(&all, Some("traefik")).expect("by words").expect("one");
@@ -838,6 +952,66 @@ mod tests {
         assert!(
             list.contains("   4  metrics netdata my-host · api values\n"),
             "{list}"
+        );
+    }
+
+    /// A provider's program missing from `PATH` (a scratch directory of stub
+    /// programs, never a real CLI) greys its row and says how to get it.
+    #[test]
+    fn a_missing_program_is_marked_with_how_to_get_it() {
+        let dir = scratch("path");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("curl"), "#!/bin/sh\nexit 1\n").expect("stub");
+        let cfg = tde_core::ObserveConfig {
+            providers: tde_core::observe::provider::sample(),
+            ..tde_core::ObserveConfig::default()
+        };
+        let mut sources =
+            cfg.provider_sources("api", tde_core::observe::Scope::default(), Viewer::Plain);
+        let path = std::ffi::OsString::from(&dir);
+        mark_missing(&mut sources, Some(&path));
+        let aws = sources
+            .iter()
+            .find(|s| s.needs.as_deref() == Some("aws"))
+            .expect("cloudwatch");
+        assert_eq!(
+            aws.missing.as_deref(),
+            Some("aws is not on PATH: install the AWS CLI v2 (https://aws.amazon.com/cli/)")
+        );
+        assert!(
+            sources
+                .iter()
+                .filter(|s| s.needs.as_deref() == Some("curl"))
+                .all(|s| s.missing.is_none()),
+            "{sources:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Providers print like any source, and never with a key in the command.
+    #[test]
+    fn providers_print_after_the_host_s_sources_without_secrets() {
+        let found = fake_probe(Some("my-host"), "api", false, false);
+        let own = tde_core::ObserveConfig {
+            providers: tde_core::observe::provider::sample(),
+            ..tde_core::ObserveConfig::default()
+        }
+        .provider_sources(
+            "api",
+            tde_core::observe::Scope {
+                env: Some("staging"),
+                project: None,
+            },
+            Viewer::Plain,
+        );
+        let all = printable_sources(&found, &own, "api", None);
+        let dd = pick(&all, Some("datadog staging"))
+            .expect("by words")
+            .expect("one");
+        assert!(dd.command.contains("\"$DD_API_KEY\""), "{}", dd.command);
+        assert!(
+            all.iter().all(|s| s.env.as_deref() != Some("prod")),
+            "--env staging: {all:?}"
         );
     }
 
