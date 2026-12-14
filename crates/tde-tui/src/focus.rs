@@ -11,6 +11,13 @@
 //! ╰───────────────────────────╯
 //! ```
 //!
+//! Where sections share their edges, so that no frame of their own can show the
+//! focus, the focused one has a [`gutter`] instead: `▌` in `border.focus` down its
+//! first column (the date picker's input, presets and month), or on its heading
+//! (the dashboard's list and phone, below 120 columns: `NEEDS A DECISION` and
+//! `WORK ITEMS`), its name or heading in the focused title's style and, with
+//! `bg.focus` set, its inside on the fill ([`FocusStyle::fill_only`]).
+//!
 //! The fill never covers a span that brings its own background: the selected row's
 //! `bg.selected` (or its reverse video) stays distinct on top of `bg.focus`.
 
@@ -31,7 +38,7 @@ pub struct FocusStyle {
     /// Patched onto the title's spans.
     pub title: Style,
     /// The background inside the frame: `bg.focus` when focused and set, else none.
-    pub background: Style,
+    pub fill: Style,
 }
 
 impl FocusStyle {
@@ -40,7 +47,7 @@ impl FocusStyle {
         if !focused {
             return Self::plain(Look::fg(theme.text_muted));
         }
-        let background = if theme.has_focus_fill() {
+        let fill = if theme.has_focus_fill() {
             Style::new().bg(tui_color(theme.bg_focus))
         } else {
             // `default` (and the attributes that are not a color) draw no fill.
@@ -49,7 +56,18 @@ impl FocusStyle {
         Self {
             border: Look::fg(theme.border_focus),
             title: Look::fg(theme.border_focus).add_modifier(Modifier::BOLD),
-            background,
+            fill,
+        }
+    }
+
+    /// A section whose edges are shared with its neighbours (the date picker's):
+    /// the edges stay `text.muted` whatever has the focus, and only the inside
+    /// shows it, on `bg.focus` when `focused` and that is set. Name the section
+    /// with [`Self::title`] of [`Self::of`].
+    pub fn fill_only(theme: &Theme, focused: bool) -> Self {
+        Self {
+            fill: Self::of(theme, focused).fill,
+            ..Self::plain(Look::fg(theme.text_muted))
         }
     }
 
@@ -59,14 +77,14 @@ impl FocusStyle {
         Self {
             border,
             title: Style::new(),
-            background: Style::new(),
+            fill: Style::new(),
         }
     }
 
     /// `spans` on the fill: each span without a background of its own takes it.
     /// Reverse video counts as a background of its own (the default selected row).
     pub fn on_fill(&self, spans: Spans) -> Spans {
-        let Some(bg) = self.background.bg else {
+        let Some(bg) = self.fill.bg else {
             return spans;
         };
         spans
@@ -114,6 +132,36 @@ impl FocusStyle {
     pub fn bottom(&self, w: usize) -> Spans {
         bottom(self.border, w)
     }
+}
+
+/// The gutter of a section's rows where no frame shows the focus: `▌` in
+/// `border.focus` down the left of the focused section, a space elsewhere, so the
+/// rows do not move when the focus does.
+pub(crate) fn gutter(theme: &Theme, focused: bool) -> Span<'static> {
+    if focused {
+        Span::styled("▌", Look::fg(theme.border_focus))
+    } else {
+        Span::raw(" ")
+    }
+}
+
+/// `line` with its first column, a space, made the [`gutter`]. A line that does not
+/// start with a space gets the gutter in front.
+pub(crate) fn with_gutter(theme: &Theme, focused: bool, line: Spans) -> Spans {
+    let mut out = vec![gutter(theme, focused)];
+    let mut rest = line.into_iter();
+    match rest.next() {
+        Some(first) if first.content.starts_with(' ') => {
+            let tail = first.content[1..].to_owned();
+            if !tail.is_empty() {
+                out.push(Span::styled(tail, first.style));
+            }
+        }
+        Some(first) => out.push(first),
+        None => {}
+    }
+    out.extend(rest);
+    out
 }
 
 /// A top edge in `edge`: `╭─ title ──── right ─╮`, `w` wide. The title and the
@@ -176,7 +224,7 @@ mod tests {
         let p = FocusStyle::plain(edge);
         assert_eq!(p.border, edge);
         assert_eq!(p.title, Style::new());
-        assert_eq!(p.background, Style::new());
+        assert_eq!(p.fill, Style::new());
         assert_eq!(
             FocusStyle::of(&Theme::default(), false),
             FocusStyle::plain(Look::fg(Theme::default().text_muted))
@@ -193,20 +241,20 @@ mod tests {
         let off = FocusStyle::of(&theme, false);
         assert_eq!(off.border, Look::fg(theme.text_muted));
         assert_eq!(off.title, Style::new());
-        assert_eq!(off.background, Style::new());
+        assert_eq!(off.fill, Style::new());
     }
 
     #[test]
     fn the_fill_is_absent_by_default_and_spares_a_selected_row() {
         let theme = Theme::default();
-        assert_eq!(FocusStyle::of(&theme, true).background.bg, None);
+        assert_eq!(FocusStyle::of(&theme, true).fill.bg, None);
         let theme = Theme {
             bg_focus: Color::Indexed(236),
             ..Theme::default()
         };
         let on = FocusStyle::of(&theme, true);
-        assert_eq!(on.background.bg, Some(TuiColor::Indexed(236)));
-        assert_eq!(FocusStyle::of(&theme, false).background.bg, None);
+        assert_eq!(on.fill.bg, Some(TuiColor::Indexed(236)));
+        assert_eq!(FocusStyle::of(&theme, false).fill.bg, None);
         let look = Look::new(theme.clone(), tde_core::IconSet::Unicode);
         let spans = on.on_fill(vec![
             Span::raw("plain"),
@@ -231,6 +279,38 @@ mod tests {
         let spans =
             FocusStyle::of(&theme, true).on_fill(vec![Span::styled("row", look.selected())]);
         assert_eq!(spans[0].style.bg, Some(TuiColor::Blue));
+    }
+
+    #[test]
+    fn fill_only_keeps_muted_edges_and_the_fill() {
+        let theme = Theme {
+            bg_focus: Color::Indexed(236),
+            ..Theme::default()
+        };
+        let on = FocusStyle::fill_only(&theme, true);
+        assert_eq!(on.border, Look::fg(theme.text_muted));
+        assert_eq!(on.title, Style::new());
+        assert_eq!(on.fill.bg, Some(TuiColor::Indexed(236)));
+        assert_eq!(
+            FocusStyle::fill_only(&theme, false),
+            FocusStyle::plain(Look::fg(theme.text_muted))
+        );
+    }
+
+    #[test]
+    fn the_gutter_takes_the_leading_space_and_is_a_space_when_unfocused() {
+        let theme = Theme::default();
+        let line = with_gutter(&theme, true, vec![Span::raw(" > x"), Span::raw("y")]);
+        let text: String = line.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "▌> xy");
+        assert_eq!(line[0].style.fg, Some(tui_color(theme.border_focus)));
+        let line = with_gutter(&theme, false, vec![Span::raw(" > x")]);
+        let text: String = line.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, " > x");
+        // No leading space: the gutter goes in front.
+        let line = with_gutter(&theme, true, vec![Span::raw("ab")]);
+        let text: String = line.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "▌ab");
     }
 
     #[test]

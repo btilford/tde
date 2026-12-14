@@ -41,6 +41,13 @@ Type "v"
 Sleep 300ms
 Shot dash-list
 
+# Below 120 the entries and the cards share one frame: the focused section's heading
+# has `▌` and border.focus. Tab takes the focus to the entries.
+@scene dash-narrow-focus sizes=80,50 cmd=dash
+Tab
+Sleep 300ms
+Shot dash-narrow-decisions
+
 # --full, the phone (boards SurfPhone, SurfPhoneMore): what needs you first, its
 # choices as buttons to tap, then the cards as two-line rows.
 @scene dash-phone sizes=50 cmd=dash args=--full

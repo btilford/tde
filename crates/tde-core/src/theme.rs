@@ -541,8 +541,9 @@ pub struct Theme {
     pub bg_selected: Color,
     /// `bg.focus`: the background of the focused section, inside its frame. `default`
     /// (the default) draws no fill, so a light or dark 16-color palette looks right;
-    /// the frame in `border.focus` marks the section either way. Needs a 256-color or
-    /// truecolor terminal: [`Theme::for_depth`] drops it on 16 colors.
+    /// the frame in `border.focus` marks the section either way. A 256-color slot or
+    /// an RGB color needs a 256-color or truecolor terminal: [`Theme::for_depth`]
+    /// drops it on 16 colors, and keeps an ANSI color.
     pub bg_focus: Color,
     /// `text.selected`: every text on the selected row's fill (and the active mode
     /// tab). Muted and status colors give way to it there, since a palette color on
@@ -729,11 +730,13 @@ impl Theme {
     /// is yellow. Glyph and word still tell stalled from working, which is yellow
     /// too.
     ///
-    /// `bg.focus` is the exception: it needs a 256-color or truecolor terminal and is
-    /// dropped (no fill) on a 16-color one, whatever it is set to. A subtle fill has
-    /// no 16-color equivalent (`color236` is nearest black, `color238` and up bright
-    /// black), and muted text, which is dim there, does not read on bright black.
-    /// RGB colors are left as they are at every depth, like every other token's.
+    /// `bg.focus` is the exception: a 256-color slot or an RGB color is dropped (no
+    /// fill) on a 16-color terminal rather than taken to the nearest ANSI color. A
+    /// subtle fill has no 16-color equivalent (`color236` is nearest black, `color238`
+    /// and up bright black), and muted text, which is dim there, does not read on
+    /// bright black. An ANSI color (`0` to `15`) is the user's explicit choice of a
+    /// palette color, which a 16-color terminal draws as well as any: it is kept.
+    /// Every other token's RGB color is left as it is at every depth.
     #[must_use]
     pub fn for_depth(mut self, depth: ColorDepth) -> Self {
         if depth > ColorDepth::Ansi16 {
@@ -761,8 +764,11 @@ impl Theme {
             down(self.text_muted)
         };
         self.bg_selected = down(self.bg_selected);
-        // No subtle fill on 16 colors (see above): no fill at all.
-        self.bg_focus = Color::Default;
+        // No subtle fill on 16 colors (see above): an ANSI color stays, a 256-color
+        // slot or an RGB color is no fill at all.
+        if matches!(self.bg_focus, Color::Indexed(_) | Color::Rgb(_)) {
+            self.bg_focus = Color::Default;
+        }
         self.text_selected = down(self.text_selected);
         self.syntax_comment = if self.syntax_comment == DEFAULT_MUTED {
             Color::Dim
@@ -1118,8 +1124,9 @@ pub struct StatusColors {
 #[serde(default, deny_unknown_fields)]
 pub struct BorderColors {
     /// The focused section's frame and title (the dashboard's cards and column,
-    /// configure's panes, the date picker's section names), the portal's rule under
-    /// its tabs and the `NORMAL` badge. Default blue (ANSI 4).
+    /// configure's panes, the date picker's section names and the `▌` down the
+    /// focused section, the headings of the narrow dashboard's sections), the
+    /// portal's rule under its tabs and the `NORMAL` badge. Default blue (ANSI 4).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub focus: Option<Color>,
 }
@@ -1146,8 +1153,9 @@ pub struct BgColors {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected: Option<Color>,
     /// The background of the focused section, inside its frame. Default `default`:
-    /// no fill. Needs a 256-color or truecolor terminal (no fill on 16 colors). A
-    /// dark grey such as `color236` or `"#1e2030"` suits a dark palette.
+    /// no fill. A 256-color slot or an RGB color needs a 256-color or truecolor
+    /// terminal (no fill on 16 colors); an ANSI color (0 to 15) is kept. A dark grey
+    /// such as `color236` or `"#1e2030"` suits a dark palette.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub focus: Option<Color>,
 }
@@ -1748,13 +1756,15 @@ mod tests {
     }
 
     #[test]
-    fn bg_focus_needs_256_colors_and_is_no_fill_on_16() {
+    fn bg_focus_slots_and_rgb_need_256_colors_an_ansi_color_is_kept_on_16() {
         let rgb = Color::Rgb(Rgb(0x1e, 0x20, 0x30));
         for (set, at256, at16) in [
             (Color::Indexed(236), Color::Indexed(236), Color::Default),
             (Color::Indexed(250), Color::Indexed(250), Color::Default),
             (rgb, rgb, Color::Default),
-            (Color::Ansi(4), Color::Ansi(4), Color::Default),
+            // A palette color the user chose: 16 colors draw it.
+            (Color::Ansi(4), Color::Ansi(4), Color::Ansi(4)),
+            (Color::Ansi(8), Color::Ansi(8), Color::Ansi(8)),
             (Color::Default, Color::Default, Color::Default),
         ] {
             let theme = Theme {
@@ -1773,7 +1783,11 @@ mod tests {
             );
             let sixteen = theme.for_depth(ColorDepth::Ansi16);
             assert_eq!(sixteen.bg_focus, at16, "{set}");
-            assert!(!sixteen.has_focus_fill());
+            assert_eq!(
+                sixteen.has_focus_fill(),
+                matches!(at16, Color::Ansi(_)),
+                "{set}"
+            );
         }
     }
 

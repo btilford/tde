@@ -33,7 +33,7 @@ use unicode_width::UnicodeWidthStr as _;
 use crate::card::{Card, CardKind, Phase, press_again};
 use crate::dash::{Columns, Dash, DashCard, DashHit, DashTab, DashView, Decision, Side, columns};
 use crate::entry::HostStatus;
-use crate::focus::{FocusStyle, bottom, side, top};
+use crate::focus::{self, FocusStyle, bottom, side, top};
 use crate::keys::{Action, format_keys};
 use crate::status_bar::{Tone, duration, quota_tone};
 use crate::view::{Look, age, badge, fit, spread, width};
@@ -701,19 +701,64 @@ fn entry(dash: &Dash, d: &Decision, look: &Look, w: usize, phone: bool) -> Drawn
     out
 }
 
-/// A section heading of the column: `? NEEDS YOU   3`.
-fn heading(g: Span<'static>, text: &str, n: usize, look: &Look, w: usize) -> Spans {
+/// A section heading of the column: `? NEEDS YOU   3`. With `focused` (the phone,
+/// where no frame says which section has the focus) it is a [`section_heading`]'s
+/// style: `▌` and `border.focus` on the focused section's, muted on the other's.
+fn heading(
+    g: Span<'static>,
+    text: &str,
+    n: usize,
+    focused: Option<bool>,
+    look: &Look,
+    w: usize,
+) -> Spans {
     let left = vec![
-        Span::raw(" "),
+        focused.map_or_else(|| Span::raw(" "), |on| focus::gutter(&look.theme, on)),
         g,
         Span::raw(" "),
-        Span::styled(text.to_owned(), look.muted().add_modifier(Modifier::BOLD)),
+        Span::styled(text.to_owned(), heading_style(focused, look)),
     ];
     spread(left, vec![Span::raw(format!("{n}"))], w)
 }
 
+/// A heading's text: bold and muted, or in the focused title's style when its
+/// section has the focus.
+fn heading_style(focused: Option<bool>, look: &Look) -> Style {
+    if focused == Some(true) {
+        FocusStyle::of(&look.theme, true).title
+    } else {
+        look.muted().add_modifier(Modifier::BOLD)
+    }
+}
+
+/// The heading of a section of the list or the phone, where the sections share one
+/// frame and Tab moves the focus between them: `▌NEEDS A DECISION   3`. The focused
+/// section's has `▌` and its title in `border.focus`, bold; the other's is muted.
+fn section_heading(text: &str, n: usize, focused: bool, look: &Look, w: usize) -> Spans {
+    let left = vec![
+        focus::gutter(&look.theme, focused),
+        Span::styled(text.to_owned(), heading_style(Some(focused), look)),
+    ];
+    spread(left, vec![Span::styled(format!("{n} "), look.muted())], w)
+}
+
+/// `lines` padded to `w` and on the fill, when `fr` has one: the focused section of
+/// the list or the phone as a panel.
+fn on_fill(lines: &mut [Spans], fr: &FocusStyle, w: usize) {
+    if fr.fill.bg.is_none() {
+        return;
+    }
+    for line in lines {
+        let mut l = fit(std::mem::take(line), w);
+        let n = width(&l);
+        l.push(Span::raw(" ".repeat(w.saturating_sub(n))));
+        *line = fr.on_fill(l);
+    }
+}
+
 /// The entries that need a decision, in at most `room` lines `w` wide: needs you,
-/// then errors, each under its heading (with `headings`) and with the focused entry
+/// then errors, each under its heading (with `headings`; `Some(focused)` marks them
+/// as the focused section's or not, see [`heading`]) and with the focused entry
 /// on screen. What does not fit is `+N more` at the bottom of its section, never an
 /// entry cut off. Room is kept for the errors' heading and a line under it.
 fn decision_lines(
@@ -721,7 +766,7 @@ fn decision_lines(
     look: &Look,
     w: usize,
     room: usize,
-    headings: bool,
+    headings: Option<Option<bool>>,
     phone: bool,
 ) -> Drawn {
     let m = dash.model();
@@ -752,7 +797,7 @@ fn decision_lines(
     })
     .filter(|(_, _, e)| !e.is_empty())
     .collect();
-    let head = usize::from(headings);
+    let head = usize::from(headings.is_some());
     let picked = dash.picked_entry().map(|d| d.id.clone());
     for (i, (level, title, entries)) in sections.iter().enumerate() {
         // Room for what follows: a blank line, a heading, one line.
@@ -765,9 +810,9 @@ fn decision_lines(
         if left < head + 1 {
             continue;
         }
-        if headings {
+        if let Some(focused) = headings {
             let n = m.decision_counts.get(*level);
-            out.push(heading(glyph(*level, look), title, n, look, w));
+            out.push(heading(glyph(*level, look), title, n, focused, look, w));
         }
         let drawn: Vec<Drawn> = entries
             .iter()
@@ -829,7 +874,7 @@ fn decisions(dash: &Dash, look: &Look, w: usize, h: usize) -> Drawn {
     ));
     let body = h.saturating_sub(2);
     // A column of air each side of the entries.
-    let lines = decision_lines(dash, look, inner.saturating_sub(2), body, true, false);
+    let lines = decision_lines(dash, look, inner.saturating_sub(2), body, Some(None), false);
     for i in 0..body {
         let mut l = vec![Span::raw(" ")];
         l.extend(lines.lines.get(i).cloned().unwrap_or_default());
@@ -927,7 +972,7 @@ fn no_cards(dash: &Dash, look: &Look, w: usize, room: usize, phone: bool) -> Opt
     let mut out = Drawn::default();
     if !dash.model().decisions.is_empty() {
         let budget = room.saturating_sub(empty.len());
-        let entries = decision_lines(dash, look, w.saturating_sub(2), budget, true, phone);
+        let entries = decision_lines(dash, look, w.saturating_sub(2), budget, Some(None), phone);
         out.hits.extend(
             entries
                 .hits
@@ -1281,24 +1326,63 @@ fn card_rows(dash: &Dash, look: &Look, w: usize, room: usize, phone: bool) -> Dr
     out
 }
 
-/// The body of the list, the grid and the phone: the entries that need a decision
-/// first (at most two thirds of `room` when there are cards), then the cards.
+/// The body of the list, the grid and the phone, below the summary: the entries that
+/// need a decision first (at most two thirds of `room` when there are cards), then
+/// the cards. Tab moves the focus between those two sections, which share one frame,
+/// so each says whether it has it: the list heads both with a [`section_heading`]
+/// (`NEEDS A DECISION`, then `WORK ITEMS`), the phone styles its `NEEDS YOU` and
+/// `ERRORS` headings the same way and heads the cards with `WORK ITEMS`. The headings
+/// take the blank lines that stood there, so nothing moves; the focused section is
+/// on `bg.focus` when that is set. The first line is the one under the summary.
 fn stacked_body(dash: &Dash, look: &Look, w: usize, room: usize, phone: bool) -> Drawn {
     let mut out = Drawn::default();
-    let cards = !dash.model().cards.is_empty();
-    if !dash.model().decisions.is_empty() {
-        let budget = if cards { room * 2 / 3 } else { room };
-        // A column of air on the right of the entries, which end in their age.
-        out.extend(
-            decision_lines(dash, look, w.saturating_sub(1), budget, phone, phone),
-            0,
-        );
-        if cards {
-            out.push(Vec::new());
-        }
+    let m = dash.model();
+    let on_decisions = dash.side() == Side::Decisions;
+    let section = |on: bool| FocusStyle::of(&look.theme, on);
+    let has_decisions = !m.decisions.is_empty();
+    if has_decisions && !phone {
+        out.push(section_heading(
+            "NEEDS A DECISION",
+            m.decisions.len(),
+            on_decisions,
+            look,
+            w,
+        ));
+    } else {
+        out.push(Vec::new());
     }
-    let left = room.saturating_sub(out.lines.len());
-    out.extend(card_rows(dash, look, w, left, phone), 0);
+    let room = room.saturating_sub(1);
+    if has_decisions {
+        let budget = room * 2 / 3;
+        let headings = phone.then_some(Some(on_decisions));
+        // A column of air on the right of the entries, which end in their age.
+        let mut entries = decision_lines(dash, look, w.saturating_sub(1), budget, headings, phone);
+        let fr = section(on_decisions);
+        if phone {
+            on_fill(&mut entries.lines, &fr, w);
+        } else {
+            // The heading above is the section's too.
+            on_fill(&mut out.lines, &fr, w);
+            on_fill(&mut entries.lines, &fr, w);
+        }
+        out.extend(entries, 0);
+        out.push(section_heading(
+            "WORK ITEMS",
+            m.cards.len(),
+            !on_decisions,
+            look,
+            w,
+        ));
+    }
+    let left = (room + 1).saturating_sub(out.lines.len());
+    let mut cards = card_rows(dash, look, w, left, phone);
+    let fr = section(!on_decisions);
+    if has_decisions {
+        let at = out.lines.len() - 1;
+        on_fill(&mut out.lines[at..], &fr, w);
+        on_fill(&mut cards.lines, &fr, w);
+    }
+    out.extend(cards, 0);
     out
 }
 
@@ -1333,10 +1417,10 @@ fn render_stacked(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer) -> Hit
     let mut sum = vec![Span::raw(" ")];
     sum.extend(summary(dash, look, inner.saturating_sub(2)));
     body.push(sum);
-    body.push(Vec::new());
     // Rows between the head and the footer, the frame's edges not counted.
     let room = h.saturating_sub(2 + body.lines.len() + 2);
-    if let Some(empty) = no_cards(dash, look, inner, room, false) {
+    if let Some(empty) = no_cards(dash, look, inner, room.saturating_sub(1), false) {
+        body.push(Vec::new());
         body.extend(empty, 0);
     } else {
         body.extend(stacked_body(dash, look, inner, room, false), 0);
@@ -1465,9 +1549,9 @@ fn render_phone(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer) -> Hits 
     let mut sum = vec![Span::raw(" ")];
     sum.extend(summary(dash, look, inner.saturating_sub(2)));
     body.push(sum);
-    body.push(Vec::new());
     let room = h.saturating_sub(2 + body.lines.len() + 2);
-    if let Some(empty) = no_cards(dash, look, inner, room, true) {
+    if let Some(empty) = no_cards(dash, look, inner, room.saturating_sub(1), true) {
+        body.push(Vec::new());
         body.extend(empty, 0);
     } else {
         body.extend(stacked_body(dash, look, inner, room, true), 0);

@@ -307,7 +307,7 @@ struct ThemeArgs {
     /// Fail if text.muted or status.quiet is hard to read on the terminal background
     /// (dim is an estimate), or text.selected on bg.selected (the selected row's
     /// muted and status text), and warn about tokens that resolve to nearly the
-    /// same color.
+    /// same color. bg.focus is checked only when this terminal draws its fill.
     #[arg(long)]
     check: bool,
     /// A palette JSON (wallust colors.json or the flat shape) to resolve ANSI colors
@@ -1989,8 +1989,20 @@ fn theme(config_path: &Path, args: &ThemeArgs) -> Result<ExitCode> {
     };
 
     if args.check {
-        let findings = theme.check_with(&palette, &config.theme.set_names());
-        for w in theme.similar(&palette) {
+        let mut findings = theme.check_with(&palette, &config.theme.set_names());
+        let mut similar = theme.similar(&palette);
+        // bg.focus is checked only where it is drawn: a terminal that draws no fill
+        // for it (a 256-color slot or RGB on 16 colors) has nothing to read on it.
+        let depth = tde_core::ColorDepth::from_env();
+        if theme.has_focus_fill() && !theme.clone().for_depth(depth).has_focus_fill() {
+            findings.retain(|f| f.bg != "bg.focus");
+            similar.retain(|w| w.a != "bg.focus" && w.b != "bg.focus");
+            eprintln!(
+                "tde theme: note: bg.focus not checked: this terminal draws no fill for it \
+                 (16 colors; a 256-color slot or RGB needs 256 colors or truecolor)"
+            );
+        }
+        for w in similar {
             eprintln!("tde theme: warning: {w} (palette {palette_name})");
         }
         // tde's own defaults that read poorly on this palette are warnings: only a

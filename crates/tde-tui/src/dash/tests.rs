@@ -405,7 +405,8 @@ fn the_list_at_50_columns() {
     assert!(lines[0].starts_with("╭─ tde · dashboard ─"), "{text}");
     assert!(lines[1].contains("[Overview] Review Dispatch"), "{text}");
     assert!(lines[2].contains("? 3 need you"), "{text}");
-    // What needs a decision comes first, then the cards.
+    // What needs a decision comes first, then the cards, each under its heading.
+    assert!(lines[3].starts_with("│ NEEDS A DECISION"), "{text}");
     assert!(lines[4].starts_with("│ ? λ claude host-b"), "{text}");
     let card = lines
         .iter()
@@ -420,7 +421,9 @@ fn the_list_at_50_columns() {
         text.contains("○ api rate limits") && text.contains("no session"),
         "{text}"
     );
-    assert!(!text.contains("NEEDS A DECISION"), "{text}");
+    assert!(lines[card - 1].starts_with("│▌WORK ITEMS"), "{text}");
+    // No decision column: the heading is not a frame.
+    assert!(!text.contains("─ NEEDS A DECISION"), "{text}");
     assert!(lines[38].contains("⏎ open  jk move"), "{text}");
     assert!(lines[39].starts_with('╰'), "{text}");
 }
@@ -1023,7 +1026,7 @@ fn v_cycles_cards_list_and_grid_and_below_120_list_and_grid() {
         row.contains("api: iOS build") && row.contains("cli: UI parity"),
         "{text}"
     );
-    assert!(!text.contains("NEEDS A DECISION"), "{text}");
+    assert!(!text.contains("─ NEEDS A DECISION"), "{text}");
     // Below 120: the list and the grid only.
     let mut d = dash_of(&sample());
     let mut seen = Vec::new();
@@ -1374,4 +1377,106 @@ fn bg_focus_fills_inside_the_focused_frame_only() {
     assert_eq!(buf[(card, 6)].bg, TuiColor::Reset);
     assert_eq!(buf[(card, 4)].bg, TuiColor::Reset);
     assert_eq!(buf[(other + 3, 6)].bg, TuiColor::Reset);
+}
+
+/// The dash drawn `w` by `h` in `theme`, as a buffer and its text.
+fn drawn_in(d: &mut Dash, theme: Theme, w: u16, h: u16) -> (Buffer, Vec<String>) {
+    let area = Rect::new(0, 0, w, h);
+    let mut buf = Buffer::empty(area);
+    render_dash(d, &Look::new(theme, IconSet::Unicode), area, &mut buf);
+    let text = (0..h)
+        .map(|y| {
+            (0..w)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect();
+    (buf, text)
+}
+
+/// The row of the first line containing `needle`.
+fn row_of(text: &[String], needle: &str) -> u16 {
+    let y = text
+        .iter()
+        .position(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no {needle:?} in\n{}", text.join("\n")));
+    u16::try_from(y).unwrap_or(0)
+}
+
+/// Below 120 (the list at 80, the phone at 50) the sections share one frame, so
+/// each heading says which has the focus: `▌` and border.focus, bold, on the
+/// focused one's, muted on the other's. Tab swaps them and nothing moves.
+#[test]
+fn below_120_the_focused_sections_heading_is_marked_and_nothing_moves() {
+    use ratatui::style::{Color as TuiColor, Modifier};
+    let theme = Theme::default();
+    let focus = crate::view::tui_color(theme.border_focus);
+    let muted = crate::view::tui_color(theme.text_muted);
+    for (full, w, h, decisions) in [
+        (false, 80, 30, "NEEDS A DECISION"),
+        (true, 50, 40, "NEEDS YOU"),
+    ] {
+        let mut d = dash_of(&sample()).with_full(full);
+        let (buf, before) = drawn_in(&mut d, theme.clone(), w, h);
+        let at = |text: &[String], n: &str| {
+            let y = row_of(text, n);
+            let x = text[usize::from(y)].chars().position(|c| n.starts_with(c));
+            (u16::try_from(x.unwrap_or(0)).unwrap_or(0), y)
+        };
+        let heads = |buf: &Buffer, text: &[String]| {
+            let (dx, dy) = at(text, decisions);
+            let (cx, cy) = at(text, "WORK ITEMS");
+            (
+                (buf[(1, dy)].symbol().to_owned(), buf[(dx, dy)].fg),
+                (buf[(1, cy)].symbol().to_owned(), buf[(cx, cy)].fg),
+                buf[(cx, cy)].modifier.contains(Modifier::BOLD),
+            )
+        };
+        assert_eq!(d.side(), Side::Cards, "{full}");
+        let (dec, cards, bold) = heads(&buf, &before);
+        assert_eq!(dec, (" ".to_owned(), muted), "{full}");
+        assert_eq!(cards, ("▌".to_owned(), focus), "{full}");
+        assert!(bold, "{full}");
+        // No bg.focus: no fill anywhere.
+        let y = row_of(&before, "WORK ITEMS");
+        assert_eq!(buf[(5, y)].bg, TuiColor::Reset);
+        d.key(Key::Tab);
+        assert_eq!(d.side(), Side::Decisions, "{full}");
+        let (buf, after) = drawn_in(&mut d, theme.clone(), w, h);
+        let (dec, cards, _) = heads(&buf, &after);
+        assert_eq!(dec, ("▌".to_owned(), focus), "{full}");
+        assert_eq!(cards, (" ".to_owned(), muted), "{full}");
+        // The same rows: the headings took lines that were blank.
+        for n in [decisions, "WORK ITEMS", "api v2 routes", "api-refactor"] {
+            assert_eq!(row_of(&before, n), row_of(&after, n), "{full}: {n}");
+        }
+        assert_eq!(before.len(), after.len());
+    }
+}
+
+#[test]
+fn below_120_bg_focus_fills_the_focused_section() {
+    use ratatui::style::Color as TuiColor;
+    let theme = Theme {
+        bg_focus: tde_core::Color::Indexed(236),
+        ..Theme::default()
+    };
+    let fill = TuiColor::Indexed(236);
+    for (full, w, h) in [(false, 80, 30), (true, 50, 40)] {
+        let mut d = dash_of(&sample()).with_full(full);
+        let (buf, text) = drawn_in(&mut d, theme.clone(), w, h);
+        let cards = row_of(&text, "WORK ITEMS");
+        let entry = row_of(&text, "api-refactor");
+        // The cards have the focus: their heading and rows are filled to the edge.
+        assert_eq!(buf[(1, cards)].bg, fill, "{full}");
+        assert_eq!(buf[(w - 2, cards + 1)].bg, fill, "{full}");
+        assert_eq!(buf[(0, cards)].bg, TuiColor::Reset, "never the frame");
+        assert_eq!(buf[(w - 2, entry)].bg, TuiColor::Reset, "{full}");
+        d.key(Key::Tab);
+        let (buf, _) = drawn_in(&mut d, theme.clone(), w, h);
+        assert_eq!(buf[(w - 2, entry)].bg, fill, "{full}");
+        assert_eq!(buf[(1, cards)].bg, TuiColor::Reset, "{full}");
+    }
 }

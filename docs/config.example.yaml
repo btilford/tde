@@ -332,16 +332,18 @@ status:
 #   # `bg.*` tokens.
 #   bg:
 #     # The background of the focused section, inside its frame. Default `default`:
-#     # no fill. Needs a 256-color or truecolor terminal (no fill on 16 colors). A
-#     # dark grey such as `color236` or `"#1e2030"` suits a dark palette.
+#     # no fill. A 256-color slot or an RGB color needs a 256-color or truecolor
+#     # terminal (no fill on 16 colors); an ANSI color (0 to 15) is kept. A dark grey
+#     # such as `color236` or `"#1e2030"` suits a dark palette.
 #     focus:
 #     # The selected row.
 #     selected:
 #   # `border.*` tokens.
 #   border:
 #     # The focused section's frame and title (the dashboard's cards and column,
-#     # configure's panes, the date picker's section names), the portal's rule under
-#     # its tabs and the `NORMAL` badge. Default blue (ANSI 4).
+#     # configure's panes, the date picker's section names and the `▌` down the
+#     # focused section, the headings of the narrow dashboard's sections), the
+#     # portal's rule under its tabs and the `NORMAL` badge. Default blue (ANSI 4).
 #     focus:
 #   # `mark`: a bookmark's mark letter (default: yellow).
 #   mark:
