@@ -19,6 +19,7 @@ mod hook;
 mod install_check;
 mod keys_menu;
 mod layout;
+mod lineage;
 mod link;
 mod logos;
 mod mcp;
@@ -51,7 +52,7 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use project::{PersistedFrecency, PreviewSource};
 use tde_adapters::fake::{FAKE_NOW, mockup_visits, sample_startups};
-use tde_adapters::mux::{self, Env, MuxBridge};
+use tde_adapters::mux::{self, Env};
 use tde_adapters::{Adapter, AdapterError, Fake, LocalHost, SystemRunner};
 use tde_core::config::resolve_config_path;
 use tde_core::history_state::HistoryMarks;
@@ -600,6 +601,9 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    // What a session or pane tde creates names as its parent agent: the one the
+    // status log has in this process's pane.
+    tde_adapters::mux::set_agent_of_pane(lineage::agent_of_pane);
     // Resolved only by the commands that read the config, so `tde config schema`
     // and the stubs work with no home directory at all.
     let config_path = || -> Result<PathBuf> {
@@ -831,7 +835,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     let mut bridge = live_mux.map(|m| {
         let cwd =
             std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
-        MuxBridge::new(m, &items, cwd)
+        lineage::bridge(m, &items, cwd)
             .with_home(conversation::home())
             .with_current(current.clone())
             .with_startups(startups)

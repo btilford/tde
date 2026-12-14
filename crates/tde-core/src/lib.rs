@@ -22,6 +22,7 @@
 //! - [`projects`]: where projects come from (roots, zoxide, sesh) and the project preview data.
 //! - [`tz`]: the local time zone from the system tz database, DST-correct.
 //! - [`work`]: work items for the context sidebar, behind a source trait (decision 43).
+//! - [`spawn`]: spawn lineage, `TDE_SPAWN_PARENT` and its placement on the graph.
 
 pub mod actions;
 pub mod agents;
@@ -50,6 +51,7 @@ pub mod paths;
 pub mod portal_view;
 pub mod preview;
 pub mod projects;
+pub mod spawn;
 pub mod status;
 pub mod text;
 pub mod theme;

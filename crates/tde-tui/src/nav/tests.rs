@@ -4430,3 +4430,100 @@ fn the_peek_headers_agent_glyph_is_the_nav_rows() {
     let head = crate::peek::head_lines(&spot.head, IconSet::Unicode, None, 60);
     assert_eq!(mark(&head[0].left), want, "{:?}", head[0].left);
 }
+
+/// The lineage lens on the sample's spawns: both profiles, so billing-fix shows.
+fn lineage_nav() -> Nav {
+    let graph = Graph::build(Fake::nav().snapshot().expect("snapshot")).expect("valid model");
+    let spawned_by = tde_core::spawn::resolve(
+        &graph,
+        &tde_core::HostId::new("host-a"),
+        &tde_adapters::fake::sample_spawns(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    );
+    let mut n = Nav::new(Lenses::default(), "lineage", FAKE_NOW);
+    n.set_data(NavData {
+        graph,
+        spawned_by,
+        ..NavData::default()
+    });
+    n
+}
+
+fn shown_names(n: &Nav) -> Vec<String> {
+    layout(n, IconSet::Unicode, 60)
+        .iter()
+        .map(|l| l.text(60))
+        .collect()
+}
+
+/// A block with a spawn chain under it opens by default so the chain shows, and
+/// folding it hides the whole chain below it: its lines and its cursor stops.
+#[test]
+fn folding_a_lineage_node_hides_what_it_spawned() {
+    let mut n = lineage_nav();
+    let has = |n: &Nav, name: &str| {
+        shown_names(n)
+            .iter()
+            .any(|l| l.split_whitespace().any(|w| w == name))
+    };
+    let infra = n
+        .model
+        .groups
+        .iter()
+        .flat_map(|g| &g.blocks)
+        .find(|b| b.name == "infra")
+        .expect("infra")
+        .clone();
+    assert!(infra.spawned, "billing-fix follows it");
+    assert!(n.open(&infra), "open by default, though it runs no agent");
+    assert!(has(&n, "billing-fix"));
+    let stop = LineKey::Block(infra.id.clone());
+    assert!(n.keys_in_order().contains(&stop));
+    let bill_stops = |n: &Nav| {
+        n.keys_in_order()
+            .iter()
+            .filter(|k| matches!(k, LineKey::Block(id) if id.as_str().ends_with("/billing-fix")))
+            .count()
+    };
+    assert_eq!(bill_stops(&n), 1);
+
+    n.cursor = Some(stop);
+    n.key(Key::Char('h'));
+    assert!(!n.open(&infra), "folded");
+    assert!(has(&n, "infra"), "the folded node itself stays");
+    assert!(!has(&n, "billing-fix"), "{:#?}", shown_names(&n));
+    assert_eq!(bill_stops(&n), 0, "no cursor stop under a fold");
+    // Unfolded again, the chain is back.
+    n.key(Key::Char('l'));
+    assert!(has(&n, "billing-fix"));
+}
+
+/// A long inferred name is cut before its `~`: the mark survives at the
+/// sidebar's 42 columns, at every depth of the tree.
+#[test]
+fn an_inferred_mark_survives_a_cut_name() {
+    let mut n = lineage_nav();
+    let long = "a-very-long-session-name-that-cannot-fit-the-sidebar";
+    for g in &mut n.model.groups {
+        for b in &mut g.blocks {
+            if b.name == "cli" {
+                assert!(b.inferred, "the sample infers cli");
+                b.name = long.to_owned();
+            }
+        }
+    }
+    for w in [42, 34, 28] {
+        let lines = layout(&n, IconSet::Unicode, w);
+        let line = lines
+            .iter()
+            .find(|l| l.left.iter().any(|s| s.text.starts_with("a-very")))
+            .unwrap_or_else(|| panic!("no row at {w}"));
+        let text = line.text(w);
+        assert!(text.width() <= w, "{text}");
+        assert!(text.trim_end().ends_with(" ~"), "at {w}: {text:?}");
+        assert!(!text.contains(long), "cut at {w}: {text:?}");
+        let mark = line.left.last().expect("segments");
+        assert_eq!((mark.text.as_str(), mark.tone), (" ~", Tone::Muted));
+    }
+}

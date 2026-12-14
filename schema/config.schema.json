@@ -998,6 +998,11 @@
           "const": "group",
           "description": "Your own groups from `groups:`. Only as a header.",
           "type": "string"
+        },
+        {
+          "const": "parent",
+          "description": "What spawned it ([`crate::spawn`]): the root of its spawn chain (a session,\nor for an agent an agent), which heads the whole chain with its own row\nfirst. Only as a header. As the last header, the rows under it are the tree\nin order, each with its [`Row::depth`]. A parent that has ended still heads\nwhat it spawned, marked gone; a root that spawned nothing, and anything with\nno recorded parent, is under \"top level\".",
+          "type": "string"
         }
       ]
     },

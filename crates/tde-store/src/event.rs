@@ -151,6 +151,15 @@ impl Panes {
         self.rex.is_none() && self.tmux.is_none() && self.zellij.is_none()
     }
 
+    /// The pane it names in `kind`.
+    pub fn get(&self, kind: tde_core::MuxKind) -> Option<&str> {
+        match kind {
+            tde_core::MuxKind::Tmux => self.tmux.as_deref(),
+            tde_core::MuxKind::Rex => self.rex.as_deref(),
+            tde_core::MuxKind::Zellij => self.zellij.as_deref(),
+        }
+    }
+
     /// The innermost pane as `<mux>:<id>`: the one the agent actually draws in.
     /// Rex wraps the others, so tmux and zellij win when nested inside it.
     pub fn key(&self) -> Option<String> {

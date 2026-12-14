@@ -25,7 +25,7 @@ use tde_core::{Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile, Switc
 use super::rex_poll::{BlockInfo, BlockRef, RexCache, RexPoller};
 use super::{
     Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Screen, Warnings, check_name, json_list,
-    json_str, place,
+    json_str, place, spawn,
 };
 use crate::{Adapter, AdapterError, Runner};
 
@@ -572,6 +572,10 @@ impl<R: Runner + Sync> Mux for Rex<R> {
         Ok(block.map(|b| self.ids.id(EntityKind::Pane, &format!("{session}/{b}"))))
     }
 
+    fn spawn_parent(&self) -> tde_core::spawn::SpawnParent {
+        self.env.spawn_parent()
+    }
+
     fn own_pane(&self) -> Option<ItemId> {
         let session = self.env.rex_session.as_deref()?;
         let block = self.env.rex_block.as_deref()?;
@@ -610,6 +614,8 @@ impl<R: Runner + Sync> Mux for Rex<R> {
         check_name(MuxKind::Rex, &new.name)?;
         self.changing(|| {
             let mut args = vec!["new", &new.name, "--cwd", &new.cwd, "--json"];
+            let parent = spawn::assignment(&self.env);
+            args.extend(parent.iter().flat_map(|p| ["--env", p.as_str()]));
             if let Some(argv) = new.command.as_ref().filter(|a| !a.is_empty()) {
                 // The program and its arguments as they are: no shell reads them.
                 args.push("--");
@@ -633,6 +639,8 @@ impl<R: Runner + Sync> Mux for Rex<R> {
         let session = session.map(|s| self.ids.session(s)).transpose()?;
         self.changing(|| {
             let mut args = vec!["run", "--cwd", cwd, "--focus=false", "--json"];
+            let parent = spawn::assignment(&self.env);
+            args.extend(parent.iter().flat_map(|p| ["--env", p.as_str()]));
             if let Some(s) = session {
                 args.extend(["-s", s]);
             }

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use clap::Args;
 use tde_adapters::fake::{FAKE_NOW, FakeWork};
-use tde_adapters::mux::{self, Env, MuxBridge};
+use tde_adapters::mux::{self, Env};
 use tde_adapters::{LocalHost, SystemRunner};
 use tde_core::{
     Config, EntityKind, Graph, HostId, MuxActions, NoWork, Profile, ProfileFilter, WorkItemSource,
@@ -158,7 +158,9 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
     let found = local_with(&config, &mut |_| {})?;
     let cwd =
         std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
-    let mut bridge = found.mux.map(|m| MuxBridge::new(m, &found.items, cwd));
+    let mut bridge = found
+        .mux
+        .map(|m| crate::lineage::bridge(m, &found.items, cwd));
     let kind = mux::detect(
         &Env::from_process(),
         config.default_mux.kind(),

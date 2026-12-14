@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tde_adapters::conversations::{
     self, AgentKind, Cache, Conversation, Conversations, Live, Stores, cache, transcript,
 };
-use tde_adapters::mux::{Launched, MuxBridge, shell_line};
+use tde_adapters::mux::{Launched, shell_line};
 use tde_adapters::{LocalHost, SystemRunner};
 use tde_core::{Config, Detail, EntityKind, HostId, Item, ItemId, MuxActions, Profile, Target};
 use tde_store::hermes::{Launch, Launches};
@@ -736,7 +736,7 @@ fn resume(args: &ResumeArgs, config_path: &std::path::Path) -> Result<ExitCode> 
     };
     items.push(item);
     let cwd = std::env::current_dir().map_or_else(|_| ".".to_owned(), |d| d.display().to_string());
-    let mut bridge = MuxBridge::new(mux, &items, cwd)
+    let mut bridge = crate::lineage::bridge(mux, &items, cwd)
         .with_home(home())
         .with_current(current)
         .on_launch(record_launch);

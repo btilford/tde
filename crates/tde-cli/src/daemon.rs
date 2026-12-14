@@ -68,7 +68,7 @@ mod unix {
     use tde_adapters::mux::tmux::Tmux;
     use tde_adapters::mux::{self, Env, Rex};
     use tde_adapters::tickets::{Held, TicketWork};
-    use tde_adapters::{AdapterError, BoundedRunner, LocalHost, SystemRunner};
+    use tde_adapters::{AdapterError, BoundedRunner};
     use tde_core::{Config, HostId, MuxKind, Profile, ProfileFilter, TicketId};
     use tde_daemon::validate::{check_mux_server, is_pane_id};
     use tde_daemon::{Client, DaemonError, Hub, Provider, Pushed, Pushes, Server};
@@ -343,6 +343,10 @@ mod unix {
         read: ReadFn,
         /// Puts the agents in their panes ([`fold_agents`]; none in tests).
         fold: fn(&mut [MuxSession]),
+        /// Told the sessions a read found that the read before did not: where
+        /// spawn lineage infers a parent for one tde did not make
+        /// ([`crate::lineage::Infer`]; none in tests).
+        infer: InferFn,
         /// How long a poller may go unasked before it is no longer read and is
         /// dropped ([`PANES_IDLE`]; shorter in tests).
         idle: Duration,
@@ -353,6 +357,8 @@ mod unix {
     }
 
     type ReadFn = Box<dyn Fn(MuxKind, Option<&str>) -> Result<Tree, AdapterError> + Send + Sync>;
+
+    type InferFn = Box<dyn Fn(MuxKind, Option<&str>, &[MuxSession]) + Send + Sync>;
 
     struct Watched {
         kind: MuxKind,
@@ -395,14 +401,15 @@ mod unix {
     impl Muxes {
         fn new(hub: Hub) -> Self {
             let env = Env::from_process();
-            let host = LocalHost::new(SystemRunner, Profile::Personal)
-                .host_id()
-                .ok();
+            let host = crate::lineage::local_host();
+            let infer = crate::lineage::Infer::new(host.clone(), env.clone());
             let read_env = env.clone();
             let read = Box::new(move |kind, server: Option<&str>| {
                 read_server(kind, server, host.as_ref(), &read_env)
             });
-            Self::with(hub, &env, read, fold_agents)
+            let mut muxes = Self::with(hub, &env, read, fold_agents);
+            muxes.infer = Box::new(move |kind, server, new| infer.sessions(kind, server, new));
+            muxes
         }
 
         fn with(hub: Hub, env: &Env, read: ReadFn, fold: fn(&mut [MuxSession])) -> Self {
@@ -412,6 +419,7 @@ mod unix {
                     .map(|kind| panes::server_of(kind, env)),
                 read,
                 fold,
+                infer: Box::new(|_, _, _| {}),
                 idle: PANES_IDLE,
                 max: MAX_POLLERS,
                 pollers: Mutex::new(Vec::new()),
@@ -527,6 +535,15 @@ mod unix {
                 Ok(tree) => {
                     view.sessions = panes::to_wire(w.kind, w.server.as_deref(), tree);
                     (self.fold)(&mut view.sessions);
+                    // The first read a session is in: before the daemon restarted
+                    // counts as never, and a kept row makes that harmless.
+                    let new: Vec<MuxSession> = view
+                        .sessions
+                        .iter()
+                        .filter(|s| !last.sessions.iter().any(|l| l.id == s.id))
+                        .cloned()
+                        .collect();
+                    (self.infer)(w.kind, named, &new);
                     view.warnings = tree
                         .warnings
                         .iter()
@@ -1282,6 +1299,59 @@ mod unix {
                     });
                 }
             });
+        }
+
+        /// Spawn lineage infers a parent once per session: on the first read it is
+        /// in, never again while the daemon runs.
+        #[test]
+        fn only_sessions_new_to_a_read_are_inferred() {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use tde_core::{Detail, EntityKind, Item, ItemId};
+            let session = |name: &str, key: &str| {
+                let host = HostId::new("host-a");
+                Item::new(
+                    ItemId::on_host(EntityKind::Session, &host, &format!("tmux/{name}")),
+                    name,
+                    host.clone(),
+                    Profile::Personal,
+                    Detail::Session {
+                        mux: "tmux".into(),
+                        attached: false,
+                        key: Some(key.into()),
+                        server_started: None,
+                    },
+                )
+            };
+            let reads = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&reads);
+            let read: ReadFn = Box::new(move |_, _| {
+                let mut items = vec![session("api", "$1")];
+                if counted.fetch_add(1, Ordering::SeqCst) > 0 {
+                    items.push(session("web", "$2"));
+                }
+                Ok(Tree {
+                    items,
+                    ..Tree::default()
+                })
+            });
+            let seen = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+            let told = Arc::clone(&seen);
+            let mut muxes = Muxes::with(Hub::new(), &Env::default(), read, |_| {});
+            muxes.infer = Box::new(move |kind, server, new| {
+                assert_eq!((kind, server), (MuxKind::Tmux, None));
+                lock(&told).push(new.iter().map(|s| s.id.clone()).collect());
+            });
+            muxes.view(MuxKind::Tmux, None);
+            std::thread::sleep(PANES_EVERY + Duration::from_millis(100));
+            muxes.refresh(&muxes.watched(MuxKind::Tmux));
+            std::thread::sleep(PANES_EVERY + Duration::from_millis(100));
+            muxes.refresh(&muxes.watched(MuxKind::Tmux));
+            assert_eq!(reads.load(Ordering::SeqCst), 3);
+            assert_eq!(
+                *lock(&seen),
+                [vec!["$1".to_owned()], vec!["$2".to_owned()], Vec::new()]
+            );
         }
 
         /// A mux read slower than a surface waits (2 s) must not hold up a `get

@@ -69,6 +69,9 @@ pub struct NavData {
     /// What each pane's shell hooks said, by pane item: the shell, and the program
     /// it last started. A pane row reads `fish mise` from it.
     pub shells: BTreeMap<ItemId, PaneShell>,
+    /// What spawned each session and agent, placed on the graph
+    /// ([`tde_core::spawn::resolve`]), for the `lineage` lens.
+    pub spawned_by: BTreeMap<ItemId, tde_core::spawn::SpawnedBy>,
 }
 
 /// A pane's shell, from its hooks ([`tde_store`]'s `ShellCommand`): the shell's
@@ -255,6 +258,15 @@ pub struct Block {
     /// Whether every pane in it is in a directory that is gone: the whole session
     /// is a leftover of a removed worktree.
     pub gone: bool,
+    /// How far down its spawn chain it is under the lineage lens
+    /// ([`tde_core::lens::Row::depth`]): each step is two columns in.
+    pub depth: usize,
+    /// Whether rows of its spawn chain follow it, deeper ([`Block::depth`]): it
+    /// opens by default so they show, and folding it hides them.
+    pub spawned: bool,
+    /// Whether its place under the lineage lens is inferred (the daemon read it from
+    /// the session's environment, tde did not record it): a dim `~` after its name.
+    pub inferred: bool,
 }
 
 /// Where a session block sits under the project lens (story tde-nav-density).
@@ -439,6 +451,7 @@ pub(crate) fn inputs(graph: &Graph, data: &NavData) -> Inputs {
     Inputs {
         attention,
         tags: conversation_tags(graph, data),
+        spawned_by: data.spawned_by.clone(),
     }
 }
 
@@ -666,6 +679,9 @@ impl Parts<'_> {
             path: row.and_then(|r| r.path.clone()),
             nest: Nest::Top,
             gone,
+            depth: 0,
+            spawned: false,
+            inferred: false,
         })
     }
 
@@ -754,6 +770,9 @@ impl Parts<'_> {
             path,
             nest: Nest::Top,
             gone: false,
+            depth: 0,
+            spawned: false,
+            inferred: false,
         }
     }
 
@@ -793,7 +812,15 @@ impl Parts<'_> {
     fn group(&self, s: &Section) -> Group {
         let mut blocks: Vec<Block> = Vec::new();
         for row in &s.rows {
-            for b in self.blocks_of(row) {
+            for mut b in self.blocks_of(row) {
+                if row.depth > 0 || matches!(s.key, SectionKey::Gone(_)) {
+                    b.depth = row.depth;
+                    b.inferred = self
+                        .data
+                        .spawned_by
+                        .get(&row.id)
+                        .is_some_and(|by| by.inferred);
+                }
                 // A session reached through two rows of one header shows once, with
                 // the agents of both.
                 if let Some(have) = blocks.iter_mut().find(|h| h.id == b.id) {
@@ -808,6 +835,10 @@ impl Parts<'_> {
                 }
             }
         }
+        for i in 0..blocks.len() {
+            let next = blocks.get(i + 1).map_or(0, |n| n.depth);
+            blocks[i].spawned = next > blocks[i].depth;
+        }
         let host_status = match &s.key {
             SectionKey::Host(h) => Some(self.status(h)),
             _ => None,
@@ -815,6 +846,8 @@ impl Parts<'_> {
         let label = match &s.key {
             SectionKey::Host(h) => h.as_str().to_uppercase(),
             SectionKey::Status(a) => a.label().to_uppercase(),
+            // Said in the state column, dim, as a gone session is.
+            SectionKey::Gone(name) => name.clone(),
             _ => s.label.clone(),
         };
         Group {
@@ -2055,6 +2088,7 @@ impl Nav {
             SectionKey::Host(h) => format!("host/{h}"),
             SectionKey::Status(a) => format!("status/{}", a.label()),
             SectionKey::Group(name) => format!("group/{name}"),
+            SectionKey::Gone(label) => format!("gone/{label}"),
             SectionKey::Ungrouped => format!("none/{}", group.label),
         };
         Some(ItemId::new(format!("group:{}/{key}", self.lens)))
@@ -2089,7 +2123,24 @@ impl Nav {
         self.folds
             .get(&block.id)
             .copied()
-            .unwrap_or(!block.agents.is_empty() && !block.cached())
+            .unwrap_or((!block.agents.is_empty() || block.spawned) && !block.cached())
+    }
+
+    /// `blocks` without those a folded block of their spawn chain hides: what
+    /// follows a folded block, deeper than it. While a filter is typed nothing is
+    /// hidden, as no group is.
+    fn unfolded<'b>(&self, blocks: impl IntoIterator<Item = &'b Block>) -> Vec<&'b Block> {
+        let filtering = !self.filter().is_empty();
+        let mut under: Option<usize> = None;
+        let mut out = Vec::new();
+        for b in blocks {
+            if under.is_some_and(|d| b.depth > d) {
+                continue;
+            }
+            under = (!filtering && b.spawned && !self.open(b)).then_some(b.depth);
+            out.push(b);
+        }
+        out
     }
 
     /// Whether focus is in `block`.
@@ -2140,7 +2191,8 @@ impl Nav {
                     shown.push(b);
                 }
             });
-            self.block_keys(std::mem::take(&mut shown), &mut out);
+            let shown = self.unfolded(std::mem::take(&mut shown));
+            self.block_keys(shown, &mut out);
         }
         out
     }
@@ -3795,7 +3847,7 @@ fn group_lines(
     w: usize,
     out: &mut Vec<NavLine>,
 ) {
-    let blocks: Vec<&Block> = group.blocks.iter().filter(|b| b.matches(needle)).collect();
+    let blocks: Vec<&Block> = nav.unfolded(group.blocks.iter().filter(|b| b.matches(needle)));
     let shown_below = group.groups.iter().any(|c| has_match(c, needle));
     if blocks.is_empty() && !shown_below && !(needle.is_empty() && group.host_status.is_some()) {
         return;
@@ -3826,6 +3878,8 @@ fn group_lines(
             )],
             (SectionKey::Status(_), _) => vec![seg(group.count().to_string(), Tone::Muted)],
             (SectionKey::Host(_), _) => Vec::new(),
+            // A parent that has ended: dim, `gone` where a session's state goes.
+            (SectionKey::Gone(_), _) => vec![seg("gone", Tone::Muted)],
             _ => vec![seg(group.count().to_string(), Tone::Muted)],
         };
         // Folded, the header says what it hides in words, as a folded block does
@@ -3859,14 +3913,19 @@ fn group_lines(
                 mark_tone(g.kind_color(EntityKind::Host)),
             ));
         }
-        left.push(seg(group.label.clone(), Tone::Header));
+        let tone = if matches!(group.key, SectionKey::Gone(_)) {
+            Tone::Muted
+        } else {
+            Tone::Header
+        };
+        left.push(seg(group.label.clone(), tone));
         if !open {
             left.push(seg(format!(" · {}", folded_count(group)), Tone::Muted));
         }
         let key = fold.clone().map(LineKey::Group);
         let label = left
             .iter()
-            .position(|s| s.tone == Tone::Header)
+            .rposition(|s| s.text == group.label)
             .map(|at| (at, 0));
         out.push(NavLine {
             label,
@@ -4009,7 +4068,7 @@ const fn attention_state(a: Attention) -> State {
 /// nested block's lines name its project before it.
 fn block_lines(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>) {
     let mut lines = Vec::new();
-    let by = if b.child() { 2 } else { 0 };
+    let by = if b.child() { 2 } else { 0 } + 2 * b.depth;
     block_body(nav, g, b, w.saturating_sub(by), &mut lines);
     let head = LineKey::Block(b.id.clone());
     for l in &mut lines {
@@ -4047,29 +4106,54 @@ fn head_name(g: Glyphs, b: &Block) -> String {
     }
 }
 
+/// After the name of a block whose lineage is inferred ([`Block::inferred`]), dim.
+/// Added where the name is drawn ([`name_segs`]); never part of the name.
+const INFERRED: &str = " ~";
+
+/// The columns the inferred mark takes after `b`'s name.
+fn mark_width(b: &Block) -> usize {
+    if b.inferred { INFERRED.width() } else { 0 }
+}
+
+/// The columns `b`'s whole head name takes, its inferred mark included.
+fn head_width(g: Glyphs, b: &Block) -> usize {
+    head_name(g, b).width() + mark_width(b)
+}
+
 /// The head's name in `room` columns: a joined block's project gives way first
 /// (`⑂ api-docs-sync` for `api ⑂ api-docs-sync`), so the session's own name stays
 /// whole where it can. The breadcrumb and the header above still say whose it is.
 fn head_name_in(g: Glyphs, b: &Block, room: usize) -> String {
+    // The inferred mark keeps its cells: the name gives way before it does.
+    let room = room.saturating_sub(mark_width(b));
     let full = head_name(g, b);
-    match &b.nest {
+    let name = match &b.nest {
         Nest::Joined { .. } if full.width() > room => {
             format!("{} {}", g.kind(EntityKind::Worktree), b.name)
         }
         _ => full,
+    };
+    if b.inferred && name.width() > room {
+        cut(&name, room)
+    } else {
+        name
     }
 }
 
 /// A head's `name` ([`head_name_in`]) as pieces: a joined block's `project ⑂` is
 /// parent context, muted like a header's; the session's own name keeps `tone`.
 fn name_segs(g: Glyphs, b: &Block, name: String, tone: Tone) -> Vec<Seg> {
+    let mut out = vec![seg(name.clone(), tone)];
     if let Nest::Joined { project } = &b.nest {
         let parent = format!("{project} {} ", g.kind(EntityKind::Worktree));
         if let Some(own) = name.strip_prefix(&parent) {
-            return vec![seg(parent.clone(), Tone::Muted), seg(own.to_owned(), tone)];
+            out = vec![seg(parent.clone(), Tone::Muted), seg(own.to_owned(), tone)];
         }
     }
-    vec![seg(name, tone)]
+    if b.inferred {
+        out.push(seg(INFERRED, Tone::Muted));
+    }
+    out
 }
 
 /// The columns a row's left part has in a body `w` wide with `right` on it: the
@@ -4116,9 +4200,13 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
         if b.gone {
             // A leftover: what to do with it, not who ran in it. Never `claude gone`.
             let age = age_of(now, b.changed_at);
-            let word = gone_word(2 + head_name(g, b).width(), age.width() + 1, w);
+            let word = gone_word(2 + head_width(g, b), age.width() + 1, w);
+            let mut left = vec![seg("  ", Tone::Muted), seg(head_name(g, b), Tone::Muted)];
+            if b.inferred {
+                left.push(seg(INFERRED, Tone::Muted));
+            }
             out.push(NavLine {
-                left: vec![seg("  ", Tone::Muted), seg(head_name(g, b), Tone::Muted)],
+                left,
                 right: vec![seg(format!("{word} {age:>3}"), Tone::Muted)],
                 key: Some(key.clone()),
                 hit: Some(Hit::Line(key)),
@@ -4154,7 +4242,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
         // still told apart), then a joined project's name before the worktree's,
         // then the host's sign; the state, its word and the age stay.
         let full = head_name(g, b);
-        let fits = |name: &str, r: &[Seg]| 2 + name.width() <= room_of(w, r);
+        let fits = |name: &str, r: &[Seg]| 2 + name.width() + mark_width(b) <= room_of(w, r);
         let mut at_mark = mark.is_some().then_some(at_mark);
         if lead.is_some() && !fits(&full, &right) {
             right.remove(0);
@@ -4169,7 +4257,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
             // before the sign too; the line's own gap is still between them), then,
             // as a last resort, the host's last character against the sign, `⋯c`.
             // The sign goes alone only where not even that fits.
-            let spare = room_of(w, &right).saturating_sub(2 + full.width());
+            let spare = room_of(w, &right).saturating_sub(2 + full.width() + mark_width(b));
             let host = b.host.to_string();
             let end = host_end(&host);
             if let Some(hint) = spare.checked_sub(1).and_then(|r| host_hint(&host, r)) {
@@ -4257,7 +4345,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
         // Every pane in it is in a removed worktree: a leftover to close, whatever
         // its agents last said. The name says which, so it stays whole.
         let age = age_of(now, b.changed_at);
-        let word = gone_word(2 + head_name(g, b).width(), age.width() + 1, w);
+        let word = gone_word(2 + head_width(g, b), age.width() + 1, w);
         right.push(seg(format!("{word} {age}"), Tone::Muted));
     } else if phone {
         // Under a host header the host is said once, by the header.

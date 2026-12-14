@@ -19,10 +19,12 @@
 //! - [`frecency`]: how often and how recently items were opened, `frecency.json`.
 //! - [`observe`]: `tde observe`'s last list of a host's sources, names only.
 //! - [`worktree`]: worktree records in the SQLite database `tde.db`.
+//! - [`lineage`]: spawn lineage, in the same database.
 
 pub mod event;
 pub mod frecency;
 pub mod hermes;
+pub mod lineage;
 pub mod observe;
 mod private;
 pub mod rex;

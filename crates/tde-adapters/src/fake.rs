@@ -155,6 +155,43 @@ pub fn sample_startups() -> crate::mux::Startups {
     .into()
 }
 
+/// The sample's spawn lineage ([`tde_core::spawn`]), for the `lineage` lens under
+/// `--fake`: a chain, infra spawned from api-docs-sync's agent pane and
+/// billing-fix from infra; cli from web, inferred (the daemon read it from the
+/// session's environment); and site-deploy, inferred too, from a session that has
+/// since ended. The sample has no tmux server, so its rows keep no pid. Every
+/// other session is at the top level.
+pub fn sample_spawns() -> Vec<tde_core::spawn::Spawn> {
+    use tde_core::spawn::{NodeKind, Spawn, SpawnParent};
+    let row = |child: &str, session: Option<&str>, pane: Option<&str>| Spawn {
+        host: "host-a".to_owned(),
+        mux: Some(tde_core::MuxKind::Tmux),
+        server_pid: None,
+        child: NodeKind::Session,
+        child_id: child.to_owned(),
+        parent: SpawnParent {
+            session: session.map(str::to_owned),
+            pane: pane.map(str::to_owned),
+            agent: None,
+            name: None,
+        },
+        created_at: FAKE_NOW - HOUR,
+        inferred: false,
+    };
+    vec![
+        row("infra", None, Some("%3")),
+        row("billing-fix", Some("infra"), None),
+        Spawn {
+            inferred: true,
+            ..row("cli", Some("web"), None)
+        },
+        Spawn {
+            inferred: true,
+            ..row("site-deploy", Some("$98"), Some("%98"))
+        },
+    ]
+}
+
 /// Open history for the mockup, as `(item, visits, last visit)`: what a frecency
 /// store would hold after a few days of use. The portal has no store yet (a later
 /// story persists it), so demos and tests seed an in-memory one from this.

@@ -74,6 +74,9 @@ pub struct MuxBridge {
     checkouts: Vec<(String, ItemId)>,
     /// Told about every agent tde starts in a pane.
     on_launch: Option<LaunchHook>,
+    /// Told about every session and pane tde creates, with what it was spawned
+    /// from ([`super::spawn_record`]).
+    on_spawn: Option<SpawnHook>,
     /// The command to type into a session tde creates, by the session's name and the
     /// directory it starts in (sesh's `startup_command`).
     startups: Startups,
@@ -84,6 +87,9 @@ pub type Startups = HashMap<(String, String), String>;
 
 /// What [`MuxBridge::on_launch`] calls.
 type LaunchHook = Box<dyn FnMut(&Launched)>;
+
+/// What [`MuxBridge::on_spawn`] calls.
+type SpawnHook = Box<dyn FnMut(&tde_core::spawn::Spawn)>;
 
 /// How to resume one saved conversation.
 #[derive(Debug, Clone)]
@@ -273,6 +279,7 @@ impl MuxBridge {
             current: None,
             checkouts,
             on_launch: None,
+            on_spawn: None,
             startups: HashMap::new(),
         }
     }
@@ -332,6 +339,26 @@ impl MuxBridge {
         self
     }
 
+    /// Call `f` with the lineage row of every session and pane this bridge creates
+    /// (portal create, a resumed conversation's pane or session), so the caller can
+    /// keep it.
+    #[must_use]
+    pub fn on_spawn(mut self, f: impl FnMut(&tde_core::spawn::Spawn) + 'static) -> Self {
+        self.on_spawn = Some(Box::new(f));
+        self
+    }
+
+    fn spawned(&mut self, child: &ItemId) {
+        if let Some(f) = self.on_spawn.as_mut() {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+            if let Some(row) = super::spawn_record(self.mux.as_ref(), child, now) {
+                f(&row);
+            }
+        }
+    }
+
     /// Resume a saved conversation: switch to its live pane, or open one running its
     /// resume command, where its repo's work is:
     ///
@@ -372,6 +399,7 @@ impl MuxBridge {
         match self.mux.open_pane(target.as_ref(), &dir, argv) {
             Ok(pane) => {
                 self.own.insert(pane.clone());
+                self.spawned(&pane);
                 if let Some(line) = &line {
                     self.mux.send(&pane, line).map_err(|e| {
                         MuxError::Failed(format!(
@@ -420,6 +448,7 @@ impl MuxBridge {
             })
             .map_err(error)?;
         self.own.insert(id.clone());
+        self.spawned(&id);
         self.sessions.insert(session.clone(), id.clone());
         if let Some(line) = &line {
             self.mux.send(&id, line).map_err(|e| {
@@ -522,6 +551,7 @@ impl MuxBridge {
             })
             .map_err(error)?;
         self.own.insert(id.clone());
+        self.spawned(&id);
         self.sessions.insert(name.to_owned(), id.clone());
         if let Some(command) = self.startups.get(&(name.to_owned(), cwd.to_owned())) {
             // Typed into the shell the session starts with, as sesh does, so the
@@ -843,6 +873,10 @@ mod tests {
     use tde_core::{Attach, Detail, HostId, Profile};
 
     use super::*;
+
+    /// What tde puts in a session or window it creates from `inside()`: the
+    /// session and pane of `$TMUX` and `$TMUX_PANE`.
+    const PARENT: &str = r#"TDE_SPAWN_PARENT={"session":"$0","pane":"%1"}"#;
     use crate::mux::{Env, Tmux};
     use crate::{CommandOutput, FixtureRunner};
 
@@ -1028,6 +1062,8 @@ mod tests {
             "api",
             "-c",
             "/path/to/api",
+            "-e",
+            PARENT,
         ];
         let r = FixtureRunner::new()
             .with(&key(&new), CommandOutput::ok("api\n"))
@@ -1048,6 +1084,8 @@ mod tests {
             "web",
             "-c",
             "/path/to/web",
+            "-e",
+            PARENT,
         ];
         let r = FixtureRunner::new()
             .with(&key(&["switch-client", "-t", "=notes_daily"]), ok())
@@ -1091,8 +1129,10 @@ mod tests {
 
     #[test]
     fn new_session_starts_in_the_target_directory_or_the_fallback() {
-        let new = |name: &str, cwd: &str| {
-            key(&[
+        // Inside tmux the session is spawned from `inside()`'s pane; outside, from
+        // nothing, so no `-e`.
+        let new = |name: &str, cwd: &str, inside: bool| {
+            let mut args = vec![
                 "new-session",
                 "-d",
                 "-P",
@@ -1102,12 +1142,19 @@ mod tests {
                 name,
                 "-c",
                 cwd,
-            ])
+            ];
+            if inside {
+                args.extend(["-e", PARENT]);
+            }
+            key(&args)
         };
         let r = FixtureRunner::new()
-            .with(&new("w1", "/path/to/api"), CommandOutput::ok("w1\n"))
+            .with(&new("w1", "/path/to/api", true), CommandOutput::ok("w1\n"))
             .with(&key(&["switch-client", "-t", "=w1"]), ok())
-            .with(&new("w2", "/path/to/here"), CommandOutput::ok("w2\n"))
+            .with(
+                &new("w2", "/path/to/here", false),
+                CommandOutput::ok("w2\n"),
+            )
             .with(&key(&["has-session", "-t", "=w2"]), ok());
         let mut b = bridge(r.clone(), inside());
         assert_eq!(
@@ -1152,6 +1199,8 @@ mod tests {
             name,
             "-c",
             dir,
+            "-e",
+            PARENT,
         ]);
         let t = format!("={name}:");
         let r = FixtureRunner::new()
@@ -1283,6 +1332,8 @@ mod tests {
             "web",
             "-c",
             "/path/to/web",
+            "-e",
+            PARENT,
         ]);
         let r = FixtureRunner::new().with(&new, CommandOutput::ok("web\n"));
         let tmux = Tmux::new(r, HostId::new("host-a"), Profile::Personal, inside());
@@ -1448,6 +1499,8 @@ mod tests {
                     "notes_daily",
                     "-c",
                     "/path/to/here",
+                    "-e",
+                    PARENT,
                 ]),
                 CommandOutput::ok("notes_daily\n"),
             )
@@ -1765,6 +1818,8 @@ mod tests {
                     "web",
                     "-c",
                     "/",
+                    "-e",
+                    PARENT,
                 ]),
                 "web\n",
             )
@@ -1928,6 +1983,8 @@ mod tests {
             "notes_daily",
             "-c",
             "/path/to/here",
+            "-e",
+            PARENT,
         ]);
         let r = FixtureRunner::new()
             .with(&key(&["kill-session", "-t", "=notes_daily"]), ok())
@@ -2034,6 +2091,8 @@ mod tests {
                 "#{pane_id}",
                 "-c",
                 cwd,
+                "-e",
+                PARENT,
                 "-t",
                 "=api:",
             ];
@@ -2138,6 +2197,8 @@ mod tests {
             "#{pane_id}",
             "-c",
             "/path/to/src/api/crates/core",
+            "-e",
+            PARENT,
             "-t",
             "=api:",
         ]);
@@ -2183,6 +2244,8 @@ mod tests {
             &name,
             "-c",
             "/path/to/src/billing",
+            "-e",
+            PARENT,
         ]);
         let pane = format!("={name}:");
         let r = FixtureRunner::new()
@@ -2219,6 +2282,8 @@ mod tests {
             &name,
             "-c",
             "/path/to/web",
+            "-e",
+            PARENT,
         ];
         let pane = format!("={name}:");
         let r = FixtureRunner::new()
@@ -2449,6 +2514,8 @@ mod tests {
                 name,
                 "-c",
                 "/path/to/web",
+                "-e",
+                PARENT,
             ])
         };
         let typed = |name: &str, id: &str| {
@@ -2575,6 +2642,8 @@ mod tests {
             "#{pane_id}",
             "-c",
             "/path/to/api",
+            "-e",
+            PARENT,
             "-t",
             "=api:",
             "pi",

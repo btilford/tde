@@ -20,7 +20,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use clap::Args;
 use tde_adapters::fake::{FAKE_MOVED_ON_AGENT, FAKE_MOVED_ON_MESSAGE, FAKE_NOW, FAKE_SLOW_AGENT};
-use tde_adapters::mux::{self, Env, MuxBridge};
+use tde_adapters::mux::{self, Env};
 use tde_adapters::{Adapter, Fake, LocalHost, Runner, SystemRunner};
 use tde_core::history_state::HistoryMarks;
 use tde_core::{
@@ -151,6 +151,14 @@ pub(crate) fn fake_data(filter: ProfileFilter) -> Result<NavData, String> {
     let graph = Graph::build(items).map_err(|e| e.to_string())?.view(filter);
     // The sample's conversations, their answers cut as a store's read cuts them.
     let (runs, talks) = tde_tui::talk::sample(FAKE_NOW);
+    let agents = crate::lineage::agent_sessions(&runs);
+    let spawned_by = tde_core::spawn::resolve(
+        &graph,
+        &HostId::new("host-a"),
+        &tde_adapters::fake::sample_spawns(),
+        &BTreeMap::new(),
+        &agents,
+    );
     let talks = talks
         .into_iter()
         .map(crate::conversation::as_stored)
@@ -163,6 +171,7 @@ pub(crate) fn fake_data(filter: ProfileFilter) -> Result<NavData, String> {
         talked: runs.keys().cloned().collect(),
         runs,
         talks,
+        spawned_by,
         ..NavData::default()
     })
 }
@@ -429,6 +438,9 @@ pub(crate) fn live_data(
         }
     }
     let graph = Graph::build(items).map_err(|e| e.to_string())?.view(filter);
+    let spawned_by = host.map_or_else(BTreeMap::new, |host| {
+        crate::lineage::spawned_by(&graph, host, &crate::lineage::agent_sessions(&runs))
+    });
     let marks = if runs.is_empty() {
         HistoryMarks::default()
     } else {
@@ -445,6 +457,7 @@ pub(crate) fn live_data(
         talked,
         marks,
         shells,
+        spawned_by,
     })
 }
 
@@ -768,7 +781,9 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     let found = local_with(&config, &mut |_| {})?;
     let cwd =
         std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
-    let mut bridge = found.mux.map(|m| MuxBridge::new(m, &found.items, cwd));
+    let mut bridge = found
+        .mux
+        .map(|m| crate::lineage::bridge(m, &found.items, cwd));
     let focus = match (kind, &host) {
         (Some(k), Some(h)) => Some(mux::local_shared(
             k,
@@ -1173,6 +1188,80 @@ mod tests {
             nav: NavArgs,
         }
         Cli::try_parse_from(std::iter::once("nav").chain(argv.iter().copied())).map(|c| c.nav)
+    }
+
+    /// The lineage lens on `--fake`: a chain reads as a tree under its root, the
+    /// root's own row first and indented a step per generation; an inferred
+    /// placement carries a dim `~`; a parent that has ended is a dim header with
+    /// `gone` where a state goes; and nothing placed shows again at the top level.
+    #[test]
+    fn the_lineage_lens_on_the_sample_reads_as_a_tree() {
+        let lenses = Config::default().resolved_lenses().expect("lenses");
+        let mut nav = Nav::new(lenses, "lineage", 0);
+        nav.set_data(fake_data(ProfileFilter::ALL).expect("sample"));
+        let lines = tde_tui::nav::layout(&nav, tde_core::IconSet::Unicode, 60);
+        let text: Vec<String> = lines.iter().map(|l| l.text(60)).collect();
+        let all = text.join("\n");
+        let at = |name: &str| {
+            text.iter()
+                .position(|l| l.split_whitespace().any(|w| w == name))
+                .unwrap_or_else(|| panic!("{name} missing:\n{all}"))
+        };
+        let indent = |i: usize| text[i].len() - text[i].trim_start().len();
+        // The root's header, then its own row, then the chain, each further in.
+        let (root, own, infra, bill) = (
+            text.iter()
+                .position(|l| l.trim_start().starts_with("▾ api-docs-sync")),
+            text.iter().rposition(|l| l.contains("api-docs-sync")),
+            at("infra"),
+            at("billing-fix"),
+        );
+        let (root, own) = (root.expect("a header"), own.expect("its row"));
+        assert!(root < own && own < infra && infra < bill, "{all}");
+        assert!(
+            indent(own) < indent(infra) && indent(infra) < indent(bill),
+            "{all}"
+        );
+        assert_eq!(
+            text.iter().filter(|l| l.contains("infra")).count(),
+            1,
+            "a parent mid-chain is not a header of its own:\n{all}"
+        );
+        // cli's place is inferred.
+        assert!(text[at("cli")].contains("cli ~"), "{all}");
+        assert!(!text[infra].contains('~'), "{all}");
+        // The ended parent: dim, `gone` on the right.
+        let gone = text
+            .iter()
+            .position(|l| l.contains("$98"))
+            .unwrap_or_else(|| panic!("no gone header:\n{all}"));
+        assert!(text[gone].trim_end().ends_with("gone"), "{all}");
+        let seg = lines[gone]
+            .left
+            .iter()
+            .find(|s| s.text.contains("$98"))
+            .expect("label");
+        assert_eq!(seg.tone, tde_tui::nav::Tone::Muted);
+        // Nothing placed is drawn again under the top level.
+        let top = text
+            .iter()
+            .position(|l| l.contains("top level"))
+            .unwrap_or_else(|| panic!("no top level:\n{all}"));
+        for name in [
+            "api-docs-sync",
+            "infra",
+            "billing-fix",
+            "web",
+            "cli",
+            "site-deploy",
+        ] {
+            assert!(
+                !text[top..]
+                    .iter()
+                    .any(|l| l.split_whitespace().any(|w| w == name)),
+                "{name} again at the top level:\n{all}"
+            );
+        }
     }
 
     /// `nav.start: condensed` opens condensed; `--no-dense` and the phone's `--full`

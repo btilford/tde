@@ -267,3 +267,10 @@ Sleep 300ms
 Type "p"
 Sleep 900ms
 Shot nav-float-16-colors
+
+# Spawn lineage (story tde-spawn-lineage): each spawn chain as a tree under its
+# root. api-docs-sync › infra › billing-fix (nested); web › cli, inferred (`~`);
+# site-deploy, inferred, under a parent that has ended (dim, `gone`); every other
+# session at the top level. 42 is the sidebar, 120 a wide terminal.
+@scene nav-lineage sizes=42,120 cmd=nav args=--lens lineage
+Shot nav-lineage

@@ -1,7 +1,8 @@
 # The nav sidebar
 
 `tde nav` is a narrow pane (34 columns in a layout) that lists every host, session
-and agent, grouped by a lens (`L` or `:lens` switches). `--dense` (or `z`) shows one
+and agent, grouped by a lens (`L` or `:lens` switches; `lineage` shows what spawned
+each session, [lineage.md](lineage.md)). `--dense` (or `z`) shows one
 row per session (`nav.start: condensed` in the config opens it that way, and
 `--no-dense` opens it full anyway); `--full` is the phone's layout, with two-line rows
 to tap, never condensed.

@@ -55,6 +55,9 @@ impl Server {
             ])
             .arg(cwd)
             .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env_remove("TDE_SPAWN_PARENT")
+            .envs(scratch_home())
             .status()
             .expect("run tmux")
             .success();
@@ -93,6 +96,24 @@ impl Drop for Server {
             let _ = std::fs::remove_file(p);
         }
     }
+}
+
+/// The environment a private server hands its panes: a scratch home, config and
+/// tde state, never the user's, whatever a pane runs.
+fn scratch_home() -> Vec<(&'static str, PathBuf)> {
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("tmux-home");
+    let vars = [
+        ("HOME", home.clone()),
+        ("TDE_STATE_DIR", home.join("state")),
+        ("XDG_CONFIG_HOME", home.join("config")),
+        ("XDG_STATE_HOME", home.join("xdg-state")),
+        ("XDG_DATA_HOME", home.join("data")),
+        ("XDG_RUNTIME_DIR", home.join("run")),
+    ];
+    for (_, dir) in &vars {
+        std::fs::create_dir_all(dir).expect("scratch home");
+    }
+    vars.into()
 }
 
 fn scratch() -> PathBuf {
@@ -1086,4 +1107,195 @@ fn killing_by_the_sessions_own_id_kills_that_one_on_a_private_server() {
         .map(|s| s.name.as_str())
         .collect();
     assert_eq!(names, ["seed"], "the one asked about (now `old`) is gone");
+}
+
+/// A session tde creates from a pane carries `TDE_SPAWN_PARENT` in its session
+/// environment, where the daemon reads it back; a raw `tmux new-session` that
+/// left the creating client's `TMUX_PANE` there is placed by that pane; one with
+/// neither says nothing. The server pid and the session's `$N` are what a lineage
+/// row keeps.
+#[test]
+fn spawn_lineage_reads_back_from_the_session_environment_on_a_private_server() {
+    use tde_core::spawn::SpawnParent;
+    let dir = scratch();
+    let Some(server) = Server::start(&dir) else {
+        return;
+    };
+    let cwd = dir.to_str().expect("utf-8").to_owned();
+    // As if run from pane %9 of session $0 of some tmux.
+    let from_pane = Env {
+        tmux: Some("/path/to/socket,1,0".to_owned()),
+        tmux_pane: Some("%9".to_owned()),
+        ..Env::default()
+    };
+    let t = server.adapter(from_pane);
+    let id = t
+        .create(&NewSession {
+            name: "child".to_owned(),
+            cwd: cwd.clone(),
+            command: None,
+        })
+        .expect("create");
+    let key = t.session_key(&id).expect("a $N id");
+    assert!(key.starts_with('$'), "not a $N id");
+    assert_eq!(
+        t.spawned_from(&key),
+        Some(SpawnParent {
+            session: Some("$0".to_owned()),
+            pane: Some("%9".to_owned()),
+            agent: None,
+            // `$0` is this server's first session: its name, read while it is there.
+            name: Some("seed".to_owned()),
+        })
+    );
+    let pid = server.tmux(&["display-message", "-p", "#{pid}"]);
+    assert_eq!(t.server_pid(), pid.trim().parse().ok());
+    let row = tde_adapters::mux::spawn_record(&t, &id, 7).expect("a row");
+    assert_eq!(row.child_id, key);
+    assert_eq!(row.server_pid, t.server_pid());
+    assert_eq!(row.parent.pane.as_deref(), Some("%9"));
+
+    let new_id = |args: &[&str]| {
+        let mut full = vec!["new-session", "-d", "-P", "-F", "#{session_id}"];
+        full.extend_from_slice(args);
+        let id = server.tmux(&full).trim().to_owned();
+        assert!(id.starts_with('$'), "not a session id: {id:?}");
+        id
+    };
+    let raw = new_id(&["-s", "raw", "-e", "TMUX_PANE=%0"]);
+    let outside = server.adapter(Env::default());
+    assert_eq!(
+        outside.spawned_from(&raw),
+        Some(SpawnParent {
+            pane: Some("%0".to_owned()),
+            name: Some("seed".to_owned()),
+            ..SpawnParent::default()
+        })
+    );
+    // A creating pane that has ended: placed by its id, with no name to read.
+    let late = new_id(&["-s", "late", "-e", "TMUX_PANE=%999"]);
+    assert_eq!(
+        outside.spawned_from(&late),
+        Some(SpawnParent {
+            pane: Some("%999".to_owned()),
+            ..SpawnParent::default()
+        })
+    );
+    let plain = new_id(&["-s", "plain"]);
+    assert_eq!(outside.spawned_from(&plain), None);
+    // Created outside any multiplexer: no `-e`, so nothing to read back.
+    let id = outside
+        .create(&NewSession {
+            name: "top".to_owned(),
+            cwd,
+            command: None,
+        })
+        .expect("create");
+    let key = outside.session_key(&id).expect("a $N id");
+    assert_eq!(outside.spawned_from(&key), None);
+}
+
+/// Sessions made by hand inside one another, with tmux copying both variables
+/// into each new session (`update-environment "TDE_SPAWN_PARENT TMUX_PANE"`): A,
+/// then B made by tde from A's pane, then C made raw from B's pane. C's copy of
+/// `TDE_SPAWN_PARENT` is B's own (it names A), so the creating pane must win and
+/// place C under B, not one level too high under A. When both name the same pane
+/// the variable is kept, for the agent it names.
+#[test]
+fn the_creating_pane_wins_over_a_copied_parent_variable_on_a_private_server() {
+    use tde_core::spawn::SpawnParent;
+    let dir = scratch();
+    let Some(server) = Server::start(&dir) else {
+        return;
+    };
+    let cwd = dir.to_str().expect("utf-8").to_owned();
+    // A is the server's first session, `seed` ($0); B is made by tde from its pane.
+    let a_pane = server
+        .tmux(&["display-message", "-p", "-t", "=seed:", "#{pane_id}"])
+        .trim()
+        .to_owned();
+    let in_a = Env {
+        tmux: Some("/path/to/socket,1,0".to_owned()),
+        tmux_pane: Some(a_pane.clone()),
+        ..Env::default()
+    };
+    let b = server
+        .adapter(in_a)
+        .create(&NewSession {
+            name: "b".to_owned(),
+            cwd,
+            command: None,
+        })
+        .expect("create b");
+    let outside = server.adapter(Env::default());
+    assert_eq!(b.as_str(), "session:host-a:tmux/b");
+    let b_value = server.tmux(&["show-environment", "-t", "=b", "TDE_SPAWN_PARENT"]);
+    let b_value = b_value.trim().to_owned();
+    assert!(b_value.contains(&a_pane), "B names A's pane: {b_value}");
+    let b_pane = server
+        .tmux(&["display-message", "-p", "-t", "=b:", "#{pane_id}"])
+        .trim()
+        .to_owned();
+    // C: made raw from B's pane, both variables copied in.
+    let c = server
+        .tmux(&[
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{session_id}",
+            "-s",
+            "c",
+            "-e",
+            &format!("TMUX_PANE={b_pane}"),
+            "-e",
+            &b_value,
+        ])
+        .trim()
+        .to_owned();
+    assert_eq!(
+        outside.spawned_from(&c),
+        Some(SpawnParent {
+            pane: Some(b_pane.clone()),
+            name: Some("b".to_owned()),
+            ..SpawnParent::default()
+        }),
+        "C is B's child, not A's"
+    );
+    // A launcher that sets the variable from the pane it runs in: same pane, so
+    // the variable's agent is kept.
+    let named = format!(r#"TDE_SPAWN_PARENT={{"pane":"{b_pane}","agent":"parent-agent"}}"#);
+    let d = server
+        .tmux(&[
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{session_id}",
+            "-s",
+            "d",
+            "-e",
+            &format!("TMUX_PANE={b_pane}"),
+            "-e",
+            &named,
+        ])
+        .trim()
+        .to_owned();
+    let p = outside.spawned_from(&d).expect("placed");
+    assert_eq!(p.pane.as_deref(), Some(b_pane.as_str()));
+    assert_eq!(p.agent.as_deref(), Some("parent-agent"));
+}
+
+/// `spawned_from` takes a `$N` id only: an empty or name target would be read by
+/// tmux as some other session.
+#[test]
+fn spawned_from_refuses_anything_but_a_session_id_on_a_private_server() {
+    let dir = scratch();
+    let Some(server) = Server::start(&dir) else {
+        return;
+    };
+    server.tmux(&["new-session", "-d", "-s", "raw", "-e", "TMUX_PANE=%4"]);
+    let t = server.adapter(Env::default());
+    assert_eq!(t.spawned_from(""), None);
+    assert_eq!(t.spawned_from("raw"), None);
 }

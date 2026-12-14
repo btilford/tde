@@ -50,7 +50,7 @@ fn record(args: &HookArgs, config: Option<&Path>) -> anyhow::Result<()> {
     } else {
         read_capped(io::stdin().lock())?
     };
-    record_one(
+    let session = record_one(
         &log,
         &args.agent,
         &args.event,
@@ -58,7 +58,15 @@ fn record(args: &HookArgs, config: Option<&Path>) -> anyhow::Result<()> {
         Panes::from_env(|k| std::env::var(k).ok()),
         unix_now(),
         config,
-    )
+    )?;
+    // An agent started in a session tde (or a launcher) spawned inherits
+    // `TDE_SPAWN_PARENT`: its hooks say which agent spawned it.
+    if let Some(session) = session {
+        let raw = std::env::var(tde_core::spawn::SPAWN_PARENT_ENV).ok();
+        let tmux = std::env::var("TMUX").ok();
+        crate::lineage::record_agent(&session, raw.as_deref(), tmux.as_deref());
+    }
+    Ok(())
 }
 
 /// The largest payload tde parses. Status needs a few small fields; anything bigger
@@ -77,9 +85,10 @@ fn read_capped(r: impl io::Read) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// Decode and append one event. An event tde ignores writes nothing and is not an
-/// error. When the signal is `Done`, spawns a background snapshot for the
-/// matching worktree.
+/// Decode and append one event, and return the agent session it names, for its
+/// lineage: none for Hermes, whose hooks run in its gateway's environment, and
+/// none for an event tde ignores, which writes nothing and is not an error. When
+/// the signal is `Done`, spawns a background snapshot for the matching worktree.
 fn record_one(
     log: &EventLog,
     agent: &str,
@@ -88,17 +97,16 @@ fn record_one(
     pane: Panes,
     at: i64,
     config: Option<&Path>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<String>> {
     let payload: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
     let Some(h) = signal::from_hook(agent, event, &payload) else {
-        return Ok(());
+        return Ok(None);
     };
-    // Hermes hooks run in the gateway: any pane variable there is the gateway's.
-    let pane = if agent == "hermes" {
-        Panes::default()
-    } else {
-        pane
-    };
+    // Hermes hooks run in the gateway: any pane variable there is the gateway's,
+    // and so is any `TDE_SPAWN_PARENT`.
+    let in_gateway = agent == "hermes";
+    let lineage = h.session.clone().filter(|_| !in_gateway);
+    let pane = if in_gateway { Panes::default() } else { pane };
     // At `done`, snapshot the worktree in the background: the agent is never
     // blocked, and a snapshot that fails cannot break it.
     let snapshot_cwd = (h.signal == Signal::Done).then(|| h.cwd.clone()).flatten();
@@ -115,7 +123,7 @@ fn record_one(
     if let Some(dir) = snapshot_cwd {
         spawn_snapshot(&dir, config);
     }
-    Ok(())
+    Ok(lineage)
 }
 
 /// Spawn a background `tde worktree snapshot` in the session's cwd, where it finds
@@ -190,6 +198,37 @@ mod tests {
         assert_eq!(read_capped(&exact[..]).expect("read").len(), max);
         let big = vec![b' '; max + 10];
         assert!(read_capped(&big[..]).expect("read").is_empty());
+    }
+
+    #[test]
+    fn an_event_names_its_agent_session_for_lineage_except_from_hermes() {
+        let dir = std::env::temp_dir().join(format!("tde-cli-hook-lineage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let log = EventLog::new(&dir);
+        let payload = r#"{"session_id":"child"}"#;
+        let claude = record_one(&log, "claude", "Stop", payload, Panes::default(), 1, None);
+        assert_eq!(claude.expect("record").as_deref(), Some("child"));
+        let hermes = record_one(
+            &log,
+            "hermes",
+            "on_stream_start",
+            payload,
+            Panes::default(),
+            2,
+            None,
+        );
+        assert_eq!(hermes.expect("record"), None);
+        let ignored = record_one(
+            &log,
+            "claude",
+            "PreCompact",
+            payload,
+            Panes::default(),
+            3,
+            None,
+        );
+        assert_eq!(ignored.expect("ignored"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

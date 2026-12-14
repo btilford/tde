@@ -31,7 +31,7 @@
 //! # Config
 //!
 //! `lenses:` and `groups:` in `config.yaml` are lists of named entries, so `config.d/`
-//! drop-ins merge them by name. The six built-in lenses are always there; an entry in
+//! drop-ins merge them by name. The seven built-in lenses are always there; an entry in
 //! `lenses:` with a built-in's name replaces it, and any other name adds a lens.
 //! [`Lenses::resolve`] is the checked, merged set.
 
@@ -44,6 +44,7 @@ use thiserror::Error;
 
 use crate::kind::{EntityKind, State};
 use crate::model::{Detail, Graph, HostId, Item, ItemId, Profile, remote_key};
+use crate::spawn::{Parent, SpawnedBy};
 
 /// How urgent a row is, most urgent first. The derived order is the sort order.
 #[derive(
@@ -140,6 +141,13 @@ pub enum Level {
     Status,
     /// Your own groups from `groups:`. Only as a header.
     Group,
+    /// What spawned it ([`crate::spawn`]): the root of its spawn chain (a session,
+    /// or for an agent an agent), which heads the whole chain with its own row
+    /// first. Only as a header. As the last header, the rows under it are the tree
+    /// in order, each with its [`Row::depth`]. A parent that has ended still heads
+    /// what it spawned, marked gone; a root that spawned nothing, and anything with
+    /// no recorded parent, is under "top level".
+    Parent,
 }
 
 impl Level {
@@ -154,6 +162,7 @@ impl Level {
             Self::Agent => "agent",
             Self::Status => "status",
             Self::Group => "group",
+            Self::Parent => "parent",
         }
     }
 
@@ -166,7 +175,7 @@ impl Level {
             Self::WorkItem => Some(EntityKind::WorkItem),
             Self::Session => Some(EntityKind::Session),
             Self::Agent => Some(EntityKind::Agent),
-            Self::Status | Self::Group => None,
+            Self::Status | Self::Group | Self::Parent => None,
         }
     }
 
@@ -181,6 +190,7 @@ impl Level {
             Self::Agent => "no agent",
             Self::Status => "no status",
             Self::Group => "ungrouped",
+            Self::Parent => "top level",
         }
     }
 }
@@ -397,9 +407,10 @@ impl Lens {
         }
     }
 
-    /// The six lenses tde ships, in picker order. `work-item` (one card per work
-    /// item, no headers) is what `tde dash` shows. It is last and has no picker key,
-    /// so the other five keep theirs and a config lens on `6` still loads.
+    /// The seven lenses tde ships, in picker order. `lineage` (parent session over
+    /// the sessions it spawned) has no picker key, so a config lens on `6` still
+    /// loads. `work-item` (one card per work item, no headers) is what `tde dash`
+    /// shows. It is last and has no picker key either.
     pub fn builtins() -> Vec<Self> {
         use Level as L;
         vec![
@@ -408,6 +419,10 @@ impl Lens {
             Self::new("work-item-session", '3', &[L::WorkItem, L::Session]),
             Self::new("repo-worktree", '4', &[L::Project, L::Worktree]),
             Self::new("group-session", '5', &[L::Group, L::Session]),
+            Self {
+                key: None,
+                ..Self::new("lineage", ' ', &[L::Parent, L::Session])
+            },
             Self {
                 name: "work-item".to_owned(),
                 key: None,
@@ -599,6 +614,8 @@ pub struct Inputs {
     pub attention: BTreeMap<ItemId, Attention>,
     /// The tags on items, for `groups:` entries that match by tag.
     pub tags: BTreeMap<ItemId, BTreeSet<String>>,
+    /// What spawned each item, for the `parent` level ([`crate::spawn::resolve`]).
+    pub spawned_by: BTreeMap<ItemId, SpawnedBy>,
 }
 
 /// What a header is, and how it sorts and compares.
@@ -612,6 +629,8 @@ pub enum SectionKey {
     Status(Attention),
     /// A group from `groups:`, by name.
     Group(String),
+    /// A parent that has ended, as its row named it.
+    Gone(String),
     /// Rows with no header at this level.
     Ungrouped,
 }
@@ -632,6 +651,10 @@ pub struct Row {
     pub attention: Attention,
     /// The latest activity of the item and everything under it.
     pub changed_at: Option<i64>,
+    /// How far down its spawn chain it is, when the lens's last header is
+    /// `parent`: 0 for the chain's root (or the first live item under a parent that
+    /// has ended), 1 for what it spawned, and so on. 0 under any other lens.
+    pub depth: usize,
 }
 
 /// A header and what is under it: rows, or the next level's sections.
@@ -700,6 +723,7 @@ impl Lens {
             return view;
         };
         let ix = Index::new(graph, inputs);
+        let tree = headers.last() == Some(&Level::Parent);
         let mut members: Vec<(Vec<SectionKey>, Row)> = Vec::new();
         for leaf in graph.items().filter(|i| i.kind() == kind) {
             for path in ix.paths(headers, leaf, groups) {
@@ -718,6 +742,7 @@ impl Lens {
                     host: host.cloned().unwrap_or_else(|| leaf.host.clone()),
                     attention,
                     changed_at,
+                    depth: if tree { ix.lineage(leaf).0.len() } else { 0 },
                 };
                 members.push((path, row));
             }
@@ -768,6 +793,12 @@ fn nest(
 ) -> (Vec<Section>, Vec<Row>) {
     if depth == headers.len() {
         let mut rows: Vec<Row> = members.into_iter().map(|(_, r)| r).collect();
+        // Under a parent header the rows are its spawn tree, read top down: each
+        // item before what it spawned, siblings by name.
+        if headers.last() == Some(&Level::Parent) {
+            rows.sort_by_cached_key(|r| ix.tree_key(r));
+            return (Vec::new(), rows);
+        }
         rows.sort_by(|a, b| {
             (a.attention, Reverse(a.changed_at), &a.name, &a.id).cmp(&(
                 b.attention,
@@ -843,6 +874,9 @@ struct Index<'a> {
     up: BTreeMap<&'a ItemId, Vec<&'a ItemId>>,
     /// The work items that track an item.
     tracked_by: BTreeMap<&'a ItemId, Vec<&'a ItemId>>,
+    /// The live items something was spawned from, with the kind of what they
+    /// spawned: a session that only an agent was placed under spawned no session.
+    spawned_from: BTreeSet<(&'a ItemId, EntityKind)>,
 }
 
 impl<'a> Index<'a> {
@@ -867,13 +901,67 @@ impl<'a> Index<'a> {
                 }
             }
         }
+        let spawned_from = inputs
+            .spawned_by
+            .iter()
+            .filter_map(|(child, s)| match &s.parent {
+                Parent::Item(id) if graph.get(id).is_some() => Some((id, graph.get(child)?.kind())),
+                _ => None,
+            })
+            .collect();
         Self {
             graph,
             inputs,
             down,
             up,
             tracked_by,
+            spawned_from,
         }
+    }
+
+    /// The live items `item` descends from by spawn, its chain's root first, and
+    /// the label of the parent that ended above them, if the chain stops at one.
+    fn lineage(&self, item: &Item) -> (Vec<&'a Item>, Option<String>) {
+        let mut chain: Vec<&'a Item> = Vec::new();
+        let mut seen: BTreeSet<&ItemId> = BTreeSet::from([&item.id]);
+        let mut at = &item.id;
+        let mut gone = None;
+        while let Some(by) = self.inputs.spawned_by.get(at) {
+            match &by.parent {
+                Parent::Item(id) => match self.graph.get(id) {
+                    // A loop in the rows: stop where it closes.
+                    Some(p) if seen.insert(&p.id) => {
+                        chain.push(p);
+                        at = &p.id;
+                    }
+                    Some(_) => break,
+                    None => {
+                        gone = Some(id.to_string());
+                        break;
+                    }
+                },
+                Parent::Gone(label) => {
+                    gone = Some(label.clone());
+                    break;
+                }
+            }
+        }
+        chain.reverse();
+        (chain, gone)
+    }
+
+    /// Where a row sorts in its spawn tree: the names (then ids) down its chain.
+    fn tree_key(&self, row: &Row) -> Vec<(String, ItemId)> {
+        let chain = self
+            .graph
+            .get(&row.id)
+            .map(|i| self.lineage(i).0)
+            .unwrap_or_default();
+        chain
+            .into_iter()
+            .map(|i| (i.name.to_lowercase(), i.id.clone()))
+            .chain(std::iter::once((row.name.to_lowercase(), row.id.clone())))
+            .collect()
     }
 
     fn walk(&self, start: &Item, edges: &BTreeMap<&'a ItemId, Vec<&'a ItemId>>) -> Vec<&'a Item> {
@@ -1014,6 +1102,18 @@ impl<'a> Index<'a> {
                 .map(SectionKey::Host)
                 .collect(),
             Level::Status => vec![SectionKey::Status(self.rollup(leaf, host).0)],
+            // The root of its spawn chain heads the whole tree, the root's own row
+            // first under it; a root that spawned nothing is at the top level.
+            Level::Parent => match self.lineage(leaf) {
+                (_, Some(label)) => vec![SectionKey::Gone(label)],
+                (chain, None) => match chain.first() {
+                    Some(root) => vec![SectionKey::Item(root.id.clone())],
+                    None if self.spawned_from.contains(&(&leaf.id, leaf.kind())) => {
+                        vec![SectionKey::Item(leaf.id.clone())]
+                    }
+                    None => Vec::new(),
+                },
+            },
             Level::Group => groups
                 .iter()
                 .filter(|g| self.in_group(leaf, g))
@@ -1102,6 +1202,7 @@ impl<'a> Index<'a> {
             SectionKey::Host(h) => h.to_string(),
             SectionKey::Status(a) => a.label().to_owned(),
             SectionKey::Group(name) => name.clone(),
+            SectionKey::Gone(label) => format!("{label} (gone)"),
             SectionKey::Ungrouped => level.none_label().to_owned(),
         }
     }
@@ -1118,6 +1219,7 @@ impl<'a> Index<'a> {
         let name = label.to_lowercase();
         match key {
             SectionKey::Ungrouped => (9, 0, 0, name),
+            SectionKey::Gone(_) => (1, 0, 0, name),
             SectionKey::Status(a) => (0, *a as i64, 0, name),
             SectionKey::Group(n) => {
                 let pos = groups.iter().position(|g| &g.name == n);
@@ -1227,8 +1329,11 @@ mod tests {
     #[test]
     fn builtins_are_valid_and_have_distinct_keys() {
         let set = Lenses::resolve(&[], &[]).expect("builtins");
-        assert_eq!(set.all().len(), 6);
+        assert_eq!(set.all().len(), 7);
         assert_eq!(set.default_lens().name, "repo-worktree");
+        let lineage = set.get("lineage").expect("lineage");
+        assert_eq!(lineage.group_by, [Level::Parent, Level::Session]);
+        assert_eq!(lineage.key, None);
         assert_eq!(set.get("work-item").map(|l| l.layout), Some(Layout::Cards));
         assert_eq!(set.get("work-item").and_then(|l| l.key), None);
         for (i, key) in ['1', '2', '3', '4', '5'].into_iter().enumerate() {
@@ -1298,7 +1403,7 @@ mod tests {
         mine.group_by = vec![Level::Project];
         mine.key = None;
         let set = Lenses::resolve(&[mine.clone()], &[]).expect("ok");
-        assert_eq!(set.all().len(), 6);
+        assert_eq!(set.all().len(), 7);
         assert_eq!(set.get("host-project"), Some(&mine));
         assert!(set.by_key('1').is_none());
     }

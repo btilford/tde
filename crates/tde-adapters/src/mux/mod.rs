@@ -13,6 +13,7 @@ pub mod place;
 pub mod poll;
 pub mod rex;
 pub mod rex_poll;
+pub mod spawn;
 pub mod tmux;
 pub mod zellij;
 
@@ -23,6 +24,7 @@ use crate::{Adapter, AdapterError, Runner};
 pub use bridge::{Launched, MuxBridge, Startups, shell_line};
 pub use place::Float;
 pub use rex::Rex;
+pub use spawn::{set_agent_of_pane, spawn_record, tmux_var_pid};
 pub use tmux::Tmux;
 pub use zellij::Zellij;
 
@@ -429,6 +431,37 @@ pub trait Mux: Adapter {
     /// multiplexer cannot say (zellij). Rex answers from its last snapshot.
     fn active(&self) -> Result<Vec<ItemId>, AdapterError> {
         Ok(Vec::new())
+    }
+
+    /// What a session or pane this adapter creates is spawned from: the value of
+    /// `TDE_SPAWN_PARENT` it puts in the child's environment ([`Env::spawn_parent`]).
+    fn spawn_parent(&self) -> tde_core::spawn::SpawnParent {
+        tde_core::spawn::SpawnParent::default()
+    }
+
+    /// The pid of the server this adapter talks to, where ids are numbered per
+    /// server and reused after a restart (tmux). `None` elsewhere, or when it
+    /// cannot say.
+    fn server_pid(&self) -> Option<u32> {
+        None
+    }
+
+    /// The id a session keeps across a rename, as a spawn row names it: tmux's
+    /// `$N`. By default the key of the session's item id.
+    fn session_key(&self, session: &ItemId) -> Option<String> {
+        let marker = format!(":{}/", self.kind().name());
+        let (_, key) = session.as_str().split_once(&marker)?;
+        Some(key.to_owned())
+    }
+
+    /// Where a session not made by tde says it was spawned from, read from its own
+    /// environment the first time it is seen: `TDE_SPAWN_PARENT`, else a
+    /// `TMUX_PANE` the creating client left in it. `session` is the session's key
+    /// ([`Mux::session_key`]). `None` where the multiplexer cannot say (Rex,
+    /// zellij).
+    fn spawned_from(&self, session: &str) -> Option<tde_core::spawn::SpawnParent> {
+        let _ = session;
+        None
     }
 }
 

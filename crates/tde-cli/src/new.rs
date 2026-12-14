@@ -120,6 +120,7 @@ pub fn run(args: &NewArgs, config_path: &Path) -> Result<ExitCode> {
         cwd: cwd_str,
         command: (!args.command.is_empty()).then(|| args.command.clone()),
     })?;
+    crate::lineage::record_created(m.as_ref(), &id);
     let _ = writeln!(
         out,
         "started session {name} in {} on {kind}{shown_cmd}",
