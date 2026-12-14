@@ -50,6 +50,7 @@ pub mod configure_view;
 pub mod context;
 pub mod context_driver;
 pub mod context_view;
+pub mod custom;
 pub mod cycle;
 pub mod dash;
 pub mod dash_view;

@@ -100,6 +100,7 @@ takes. The table is generated from the code (`tde cmd --verbs`).
 | `:sort` | sort History | `:sort started` | `tde portal --view` | portal |
 | `:link` | link this checkout to a work item (no id: show the link) | `:link API-142` | `tde link` | context, tde cmd |
 | `:unlink` | remove this checkout's link | `:unlink` | `tde unlink` | context, tde cmd |
+| `:run` | run one of your actions on the row or the pane | `:run lazygit` | `tde run` | portal, nav, tde cmd, context |
 | `:q` `:quit` `:close` | close | `:q` | `tde portal` | portal, nav, tde cmd, context |
 <!-- verbs:end -->
 
@@ -202,7 +203,7 @@ agents) are read on a worker: until they arrive the line's right side says
 `sessions ⠹`, and past the verb the rows' place says `⠹ reading the sessions…`
 rather than that a target names nothing. The rows fill in when they arrive, the
 typed line kept. A line run before then that acts on a target or on the
-multiplexer (`:send`, `:kill`, `:rename`, `:switch`, `:yank`, `:keys`) says the
+multiplexer (`:send`, `:kill`, `:rename`, `:switch`, `:yank`, `:keys`, `:run`) says the
 sessions are still loading and does nothing; other verbs run at once. A read that
 fails says `targets not read: …` on the line.
 `tde cmd LINE`, run from a shell, reads the targets first, as before.
@@ -266,6 +267,14 @@ Completion only reads, and only one directory at a time:
 
 Under `--fake`, completion lists an invented sample tree (`src/`, `docs/`,
 `Cargo.toml` and so on) and reads nothing on disk.
+
+## `:run <name> [target]`
+
+Runs one of your [actions](actions.md) (`actions:` in the config) through
+`tde run`. Without a target it runs on the cursor's row in the portal and the nav,
+on the pane the context sidebar shows, and on the pane `tde cmd` was opened from.
+`Tab` completes the names. An action that does not apply says why on the line
+(`review: not for api: {mr} has no value here`) and runs nothing.
 
 ## History
 

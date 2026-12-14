@@ -90,6 +90,8 @@ pub enum Request {
     },
     /// Run a multiplexer key chosen in the `?` menu.
     MuxKey(MuxKey),
+    /// Open one of your actions, prepared for its row. The portal closes after.
+    Open(tde_core::custom_actions::Prepared),
     /// `--multi`: the selection is the answer. The portal closes after.
     Accept(Vec<Target>),
     /// Switch to the session of a conversation's project, or create it in the
@@ -411,6 +413,10 @@ impl std::fmt::Debug for Clock {
 /// The portal.
 #[derive(Debug)]
 pub struct Portal {
+    /// Your actions (`actions:`), and those the actions menu offers for the
+    /// cursor's row, read when the menu opens.
+    actions: crate::custom::Actions,
+    offered: Vec<crate::custom::Offered>,
     entries: Entries,
     mode: Mode,
     input: InputMode,
@@ -582,6 +588,8 @@ impl Portal {
     /// bookmarks pane ([`Portal::with_bookmarks_pane`] turns it on).
     pub fn new(entries: Entries, now: i64) -> Self {
         let mut p = Self {
+            actions: crate::custom::Actions::default(),
+            offered: Vec::new(),
             marks: marks_of(&entries),
             entries,
             mode: Mode::All,
@@ -1626,6 +1634,7 @@ impl Portal {
                     self.history.reload();
                     self.refresh();
                 }
+                self.offered = self.offer();
                 self.overlay = Some(Overlay::Actions { cursor: 0 });
             }
             Action::Help => {
@@ -1837,9 +1846,63 @@ impl Portal {
 
     fn run_menu(&mut self, i: usize) -> Outcome {
         self.overlay = None;
-        match self.menu().get(i) {
+        let menu = self.menu();
+        match menu.get(i) {
             Some((_, a, _)) => self.act(*a),
-            None => Outcome::Continue,
+            None => match self.offered.get(i - menu.len()).map(|o| o.name.clone()) {
+                Some(name) => self.run_action(&name),
+                None => Outcome::Continue,
+            },
+        }
+    }
+
+    /// The actions menu's items: [`Portal::menu`], then your actions that apply to
+    /// the cursor's row ([`crate::custom::Offered`]), as `(key, label)`.
+    pub fn menu_items(&self) -> Vec<(Option<char>, String)> {
+        let mut items: Vec<(Option<char>, String)> = self
+            .menu()
+            .into_iter()
+            .map(|(k, _, l)| (Some(k), l))
+            .collect();
+        if self.mode != Mode::History {
+            items.extend(self.offered.iter().map(|o| (o.key, o.name.clone())));
+        }
+        items
+    }
+
+    /// Your actions that apply to the cursor's row, keyed past the menu's own.
+    fn offer(&self) -> Vec<crate::custom::Offered> {
+        if self.actions.is_empty() || self.mode == Mode::History {
+            return Vec::new();
+        }
+        let Some(e) = self.cursor_entry() else {
+            return Vec::new();
+        };
+        let taken: Vec<char> = self.menu().iter().map(|(k, _, _)| *k).collect();
+        let cx = self.actions.probed(crate::custom::context_of(e));
+        self.actions.offered(&cx, &taken)
+    }
+
+    /// Open your action `name` on the cursor's row, or say why it does not apply.
+    fn run_action(&mut self, name: &str) -> Outcome {
+        let def = match tde_core::custom_actions::find(&self.actions.defs, name) {
+            Ok(d) => d,
+            Err(e) => {
+                self.flash = Some(e.to_string());
+                return Outcome::Continue;
+            }
+        };
+        let Some(e) = self.cursor_entry() else {
+            self.flash = Some(format!(":run {name}: no row to run it on"));
+            return Outcome::Continue;
+        };
+        let cx = self.actions.probed(crate::custom::context_of(e));
+        match def.prepare(&cx) {
+            Ok(p) => Outcome::Run(Request::Open(p)),
+            Err(why) => {
+                self.flash = Some(format!("{name}: not for {}: {why}", e.name));
+                Outcome::Continue
+            }
         }
     }
 
@@ -1870,7 +1933,7 @@ impl Portal {
         };
         match overlay {
             Overlay::Actions { cursor } => {
-                let menu = self.menu();
+                let menu = self.menu_items();
                 let n = menu.len();
                 let cursor = match key {
                     Key::Esc | Key::Char('q') => return Outcome::Continue,
@@ -1880,7 +1943,7 @@ impl Portal {
                     Key::Char('k') | Key::Up | Key::Ctrl('p') | Key::BackTab => {
                         (cursor + n - 1) % n
                     }
-                    Key::Char(c) => match menu.iter().position(|(k, _, _)| *k == c) {
+                    Key::Char(c) => match menu.iter().position(|(k, _)| *k == Some(c)) {
                         Some(i) => return self.run_menu(i),
                         None => cursor,
                     },
@@ -2049,6 +2112,13 @@ impl Portal {
         };
         match parsed.verb.name {
             "q" => Outcome::Quit,
+            "run" => match parsed.words.first() {
+                Some(name) => self.run_action(&name.clone()),
+                None => {
+                    self.flash = Some("which action? :run <name> (tde run lists them)".to_owned());
+                    Outcome::Continue
+                }
+            },
             "switch" | "kill" | "yank" if !parsed.words.is_empty() => self.on_targets(&parsed),
             "switch" => self.act(Action::Switch),
             "kill" => self.act(Action::Kill),
@@ -2168,6 +2238,14 @@ impl Portal {
         self
     }
 
+    /// Your actions (`actions:`), which the actions menu offers for the row they
+    /// apply to and `:run <name>` runs on the cursor's row.
+    #[must_use]
+    pub fn with_actions(mut self, actions: crate::custom::Actions) -> Self {
+        self.actions = actions;
+        self
+    }
+
     /// Keep the command line's history in this file (tde's state directory), shared
     /// with the nav and `tde cmd`.
     #[must_use]
@@ -2192,6 +2270,12 @@ impl Portal {
     /// selection (else the cursor's row) as `@sel`.
     pub fn cmd_ctx(&self) -> cmdline::Ctx {
         let mut ctx = cmdline::Ctx::new(Surface::Portal, self.now);
+        ctx.actions = self
+            .actions
+            .defs
+            .iter()
+            .map(|a| (a.name.clone(), a.run.as_str().to_owned()))
+            .collect();
         ctx.scope = cmdline::Scope {
             rows: cmdline::rows_of(&self.entries.rows),
             selection: self

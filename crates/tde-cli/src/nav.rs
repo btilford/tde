@@ -136,6 +136,12 @@ pub(crate) struct FakeSource {
 }
 
 impl NavSource for FakeSource {
+    fn run_action(&self, name: &str, target: &ItemId) -> Result<String, String> {
+        Ok(format!(
+            "would run tde run {name} --target {target} (sample data)"
+        ))
+    }
+
     fn snapshot(&self) -> Result<NavData, String> {
         self.stagger.wait(0);
         fake_data(self.filter)
@@ -203,6 +209,9 @@ pub(crate) struct LiveSource {
     /// What each snapshot says of the multiplexer, for the keys' bridge
     /// ([`SnappedBridge`]).
     pub(crate) seen: Option<SeenMux>,
+    /// The config file `:run` hands to `tde run` ([`crate::run_action::launch`]).
+    /// None where no line runs actions.
+    pub(crate) run_from: Option<std::path::PathBuf>,
 }
 
 /// An agent whose conversation is read: its status key, its program, and its turn
@@ -311,6 +320,13 @@ pub(crate) fn talk_wants(
 }
 
 impl NavSource for LiveSource {
+    fn run_action(&self, name: &str, target: &ItemId) -> Result<String, String> {
+        let Some(path) = &self.run_from else {
+            return Err(format!(":run {name}: actions do not run from here"));
+        };
+        crate::run_action::launch(path, name, target.as_str(), false)
+    }
+
     fn snapshot(&self) -> Result<NavData, String> {
         let mut problems = Vec::new();
         let found =
@@ -770,7 +786,8 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         .with_keys(keys)
         .with_dense(opens_dense(args, &config))
         .with_phone(args.full)
-        .with_cmd_history(crate::cmd::shared_history(args.fake));
+        .with_cmd_history(crate::cmd::shared_history(args.fake))
+        .with_actions(crate::run_action::names(&config));
     let opts = Options {
         mouse: config.mouse.on(),
         fake: args.fake,
@@ -841,6 +858,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         cursor: std::sync::Mutex::new(None),
         status: status_line.then(|| (config_path.to_owned(), std::sync::Mutex::new(None))),
         seen: Some(seen),
+        run_from: Some(config_path.to_owned()),
     });
     // One capture source for every pane's preview state.
     let shared = Shared(Arc::new(PreviewSource::of(

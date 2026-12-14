@@ -49,6 +49,8 @@ pub enum Arg {
     Tmux,
     /// A path, relative to the row's directory (`%`), `~/…` or `/…`.
     Path,
+    /// One of your actions (`actions:`): its name.
+    Action,
 }
 
 impl Arg {
@@ -375,6 +377,16 @@ pub const VERBS: &[Verb] = &[
         arg: Arg::None,
         surfaces: &[Context, Cmd],
         waits: false,
+    },
+    Verb {
+        name: "run",
+        aliases: &[],
+        about: "run one of your actions on the row or the pane",
+        example: ":run lazygit",
+        cli: Cli::Tde(&["run"]),
+        arg: Arg::Action,
+        surfaces: &[Portal, Nav, Cmd, Context],
+        waits: true,
     },
     Verb {
         name: "q",
@@ -797,6 +809,6 @@ mod tests {
         let names: Vec<&str> = matching(Surface::Cmd, "s").iter().map(|v| v.name).collect();
         assert_eq!(names, ["send", "switch"]);
         let names: Vec<&str> = matching(Surface::Nav, "").iter().map(|v| v.name).collect();
-        assert_eq!(names, ["lens", "keys", "prune", "q"]);
+        assert_eq!(names, ["lens", "keys", "prune", "run", "q"]);
     }
 }

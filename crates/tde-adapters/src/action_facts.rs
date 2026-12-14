@@ -49,6 +49,47 @@ impl<R: Runner> Facts for GitFacts<R> {
     }
 }
 
+/// [`Facts`] for the sample data (`--fake`): a directory under `/path/to/src/` or
+/// `/path/to/work/` is a checkout of its first part, on `main` (`feat/login` for
+/// `web`), with an `origin` on GitHub (`src`) or GitLab (`work`); `api` has the
+/// change request 36 and `web` 12. Anything else, and a deleted directory, is in no
+/// checkout.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SampleFacts;
+
+impl Facts for SampleFacts {
+    fn checkout(&self, dir: &str) -> Option<Checkout> {
+        let (root, forge) = [
+            ("/path/to/src/", "https://github.com/example/"),
+            ("/path/to/work/", "https://gitlab.example.com/work/"),
+        ]
+        .into_iter()
+        .find(|(root, _)| dir.starts_with(root))?;
+        if dir.ends_with(" (deleted)") {
+            return None;
+        }
+        let name = dir[root.len()..]
+            .split('/')
+            .next()
+            .filter(|n| !n.is_empty())?;
+        let top = format!("{root}{name}");
+        Some(Checkout {
+            worktree: top.clone(),
+            main: top,
+            branch: Some(if name == "web" { "feat/login" } else { "main" }.to_owned()),
+            remote: Some(format!("{forge}{name}.git")),
+        })
+    }
+
+    fn change(&self, dir: &str) -> Option<String> {
+        match dir.rsplit('/').next()? {
+            "api" => Some("36".to_owned()),
+            "web" => Some("12".to_owned()),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

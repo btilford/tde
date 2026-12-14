@@ -195,6 +195,8 @@ struct World {
     now: i64,
     kind: Option<MuxKind>,
     lenses: Vec<(String, String)>,
+    /// The actions' names and commands, for `:run`'s completion.
+    actions: Vec<(String, String)>,
     /// A switch with no client to move: how to attach the terminal, once the line
     /// has closed.
     attach: Option<Attach>,
@@ -296,6 +298,7 @@ impl World {
             now: if fake { FAKE_NOW } else { unix_now() },
             kind: None,
             lenses,
+            actions: crate::run_action::names(config),
             attach: None,
             loading: true,
         }
@@ -665,6 +668,33 @@ impl Executor<'_> {
     }
 }
 
+impl Executor<'_> {
+    /// `:run <name> [@target]`: `tde run` on the target, else the pane the line was
+    /// opened from ([`crate::run_action::launch`]). The line closes once it opens.
+    fn run_action(&mut self, line: &Line, scope: &Scope) -> Ran {
+        let Some(name) = line.words.first() else {
+            return Ran::said(
+                "which action? :run <name> (tde run lists them)".to_owned(),
+                true,
+            );
+        };
+        let target = line
+            .words
+            .get(1)
+            .cloned()
+            .or_else(|| scope.focused.as_ref().map(|f| f.target.name.clone()))
+            .unwrap_or_else(|| "@pane".to_owned());
+        match crate::run_action::launch(&self.world.config_path, name, &target, self.world.fake) {
+            Ok(said) if self.world.fake => Ran::said(said, false),
+            Ok(_) => Ran {
+                close: true,
+                ..Ran::default()
+            },
+            Err(e) => Ran::said(e, true),
+        }
+    }
+}
+
 impl Exec for Executor<'_> {
     fn run_line(&mut self, line: &Line, scope: &Scope) -> Ran {
         // A verb that acts on a target, or on what the multiplexer is, waits for the
@@ -686,6 +716,7 @@ impl Exec for Executor<'_> {
             "mode" | "lens" => self.open_surface(line),
             "tmux" => self.tmux(line),
             "keys" => self.keys(line),
+            "run" => self.run_action(line, scope),
             "new" | "cd" | "link" | "unlink" => {
                 let mut args = vec![line.verb.name];
                 args.extend(line.words.iter().map(String::as_str));
@@ -818,6 +849,7 @@ pub fn run(config_path: &Path, args: &CmdArgs) -> Result<ExitCode> {
     targets.start();
     let mut ctx = Ctx::new(Surface::Cmd, world.now);
     ctx.lenses = world.lenses.clone();
+    ctx.actions = world.actions.clone();
     let history = if args.fake {
         History::in_memory(&[":lens status", ":send @api-refactor \"go on\""])
     } else {

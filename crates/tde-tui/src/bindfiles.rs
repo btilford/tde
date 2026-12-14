@@ -1205,7 +1205,13 @@ pub struct Exports {
     /// The command line's key, `:` (decision 22): `prefix :` in Rex and tmux alike.
     /// In tmux, tmux's own prompt moves to `prefix M-:`.
     pub command: Vec<Key>,
+    /// Your actions that have a `key`, bound after `prefix <sub> x` ([`ACTIONS_TABLE`]).
+    pub actions: Vec<(String, Key)>,
 }
+
+/// The tmux key table `prefix <sub> x` switches to: one bind per action with a
+/// `key`, each running `tde run <name>` on the pane it was pressed in.
+pub const ACTIONS_TABLE: &str = "tde-actions";
 
 /// The key tmux's own command prompt moves to when tde takes `prefix :`.
 pub const TMUX_PROMPT: Key = Key::Alt(':');
@@ -2190,6 +2196,9 @@ pub enum SubKind {
     Command,
     /// `tde observe`, which asks for the service.
     Observe,
+    /// Your actions (`actions:`), then the action's `key` (`tde run <name>`), when
+    /// one has a key.
+    Actions,
     /// Every key, searchable (`tde keys --menu` in a popup or float).
     Keys,
 }
@@ -2210,7 +2219,7 @@ pub struct SubKey {
 /// 46, P13), in which-key's order: the first [`SUB_KEYS_LEAD`] come before the
 /// configured keys, the rest after. A configured two-key bind that shares the
 /// sub-prefix may not use them ([`Exports::check_sub_keys`]).
-pub const SUB_KEYS: [SubKey; 5] = [
+pub const SUB_KEYS: [SubKey; 6] = [
     SubKey {
         key: 'p',
         label: "portal",
@@ -2230,6 +2239,11 @@ pub const SUB_KEYS: [SubKey; 5] = [
         key: 'o',
         label: "observe",
         kind: SubKind::Observe,
+    },
+    SubKey {
+        key: 'x',
+        label: "actions",
+        kind: SubKind::Actions,
     },
     SubKey {
         key: '?',
@@ -2273,6 +2287,7 @@ impl Exports {
             SubKind::Portal => !self.launch.is_empty(),
             SubKind::Mark => !self.jump.is_empty(),
             SubKind::Command => !self.command.is_empty(),
+            SubKind::Actions => !self.actions.is_empty(),
             SubKind::Observe | SubKind::Keys => true,
         }
     }
@@ -2341,6 +2356,10 @@ impl Exports {
             live: self.sub_key_live(s.kind),
         };
         let (lead, tail) = SUB_KEYS.split_at(SUB_KEYS_LEAD);
+        // With no action keyed, `x` is not shown at all: there is nothing to come.
+        let tail = tail
+            .iter()
+            .filter(|s| s.kind != SubKind::Actions || self.sub_key_live(s.kind));
         lead.iter()
             .map(own)
             .chain(
@@ -2352,7 +2371,7 @@ impl Exports {
                         live: true,
                     }),
             )
-            .chain(tail.iter().map(own))
+            .chain(tail.map(own))
             .collect()
     }
 
@@ -2410,8 +2429,24 @@ fn tmux_sub_action(kind: SubKind) -> Option<String> {
             "'tde observe --full'",
             "'tde observe'",
         )),
+        SubKind::Actions => Some(format!("switch-client -T {ACTIONS_TABLE}")),
         SubKind::Keys => Some(key_menu_action()),
     }
+}
+
+/// The tmux bind of one action's key in [`ACTIONS_TABLE`]: `tde run` on the pane the
+/// keys were pressed in, left running (`-b`) so its popup or split opens on its own.
+/// An action's name is letters, digits, `-` and `_`, so it needs no quoting.
+fn tmux_action_bind(name: &str, key: Key) -> String {
+    format!(
+        "bind-key -T {ACTIONS_TABLE} {} run-shell -b \"tde run {name} --target '#{{pane_id}}'\"",
+        tmux_key_arg(key)
+    )
+}
+
+/// The Rex action name `prefix <sub> x <key>` names for action `name`.
+fn rex_action_name(name: &str) -> String {
+    format!("tde_run_{}", name.replace('-', "_"))
 }
 
 /// What `prefix a ?` runs in tmux: the key menu (`tde keys --menu`, P5) in a
@@ -2471,6 +2506,9 @@ pub fn export_tmux_sub(exports: &Exports) -> String {
             );
         }
     }
+    for (name, key) in &exports.actions {
+        let _ = writeln!(out, "{}", tmux_action_bind(name, *key));
+    }
     out
 }
 
@@ -2527,10 +2565,43 @@ pub fn export_rex_sub(prefix: &[Key], exports: &Exports) -> String {
                 );
                 out.push_str(REX_OBSERVE_ACTION);
             }
+            SubKind::Actions => {
+                for (name, key) in &exports.actions {
+                    let _ = writeln!(
+                        out,
+                        "rex.bind(\"{seq}>{}\", \"{}\") -- tde run {name}",
+                        to_rex(*key),
+                        rex_action_name(name)
+                    );
+                }
+                out.push_str(REX_RUN_ACTION);
+            }
         }
     }
     out
 }
+
+/// How to define the `tde_run_<name>` actions `prefix a x <key>` names in Rex, as a
+/// comment after their binds, like [`REX_KEYS_ACTION`]: each opens a floating layer
+/// running `tde run <name> --here`, on the layer's own directory.
+pub const REX_RUN_ACTION: &str = "\
+-- each tde_run_<name> is yours to define in keys.lua; for an action named lazygit:
+-- rex.action({
+--   name = \"tde_run_lazygit\",
+--   title = \"tde: run lazygit\",
+--   run = function(ctx)
+--     rex.session.new_layer({
+--       bounds = { 0.1, 0.15, 0.8, 0.7 },
+--       focus = true,
+--       layout = { block = {
+--         flavor = \"com.superlogical.terminal.shell\",
+--         label = \"tde · lazygit\",
+--         options = { command = { \"tde\", \"run\", \"lazygit\", \"--here\" } },
+--       } },
+--     })
+--   end,
+-- })
+";
 
 /// The `tde_observe` action `prefix a o` names in Rex, as a comment after its
 /// bind, like [`REX_KEYS_ACTION`]: `tde observe` in a floating layer the size of
@@ -2824,6 +2895,7 @@ mod prefix_tests {
             dash: keys("a d"),
             context_toggle: keys("a c"),
             command: vec![Key::Char(':')],
+            actions: Vec::new(),
         }
     }
 
@@ -3028,6 +3100,7 @@ mod followup_tests {
             dash: keys("a d"),
             context_toggle: keys("a c"),
             command: vec![Key::Char(':')],
+            actions: Vec::new(),
         }
     }
 
@@ -3444,7 +3517,7 @@ mod jump_tests {
             ..Exports::default()
         };
         let configured = Exports {
-            attention: k("a x"),
+            attention: k("a z"),
             dash: k("a C-d"),
             ..defaults.clone()
         };
@@ -3467,7 +3540,7 @@ mod jump_tests {
             );
         }
         let bound = nav_table_bound(&configured);
-        assert!(bound.contains(&Key::Char('x')), "{bound:?}");
+        assert!(bound.contains(&Key::Char('z')), "{bound:?}");
         assert!(bound.contains(&Key::Ctrl('d')), "{bound:?}");
         assert!(configured.check_sub_keys().is_ok());
     }
@@ -3679,6 +3752,7 @@ mod jump_tests {
             dash: parse_keys("a d").expect("keys"),
             context_toggle: parse_keys("a c").expect("keys"),
             command: Vec::new(),
+            actions: Vec::new(),
         };
         let by = |mux: &str| -> Vec<String> {
             e.prefix_keys(mux, &parse_keys("C-b").expect("prefix"))
@@ -3710,5 +3784,55 @@ mod jump_tests {
                 .iter()
                 .any(|(by, k)| by == "keys.dash" && *k == parse_keys("D").expect("key"))
         );
+    }
+
+    #[test]
+    fn prefix_a_x_then_an_actions_key_runs_it_and_shows_only_with_one() {
+        let k = |s: &str| parse_keys(s).expect("keys");
+        let plain = Exports {
+            nav_toggle: k("a n"),
+            ..Exports::default()
+        };
+        assert!(
+            plain.sub_entries().iter().all(|e| e.key != Key::Char('x')),
+            "no action keyed: x is not offered"
+        );
+        assert!(!export_tmux_sub(&plain).contains(ACTIONS_TABLE));
+        // `x` is the sub-prefix's own key, actions or not.
+        let taken = Exports {
+            attention: k("a x"),
+            ..plain.clone()
+        };
+        assert!(taken.check_sub_keys().is_err());
+        let e = Exports {
+            actions: vec![
+                ("lazygit".to_owned(), Key::Char('g')),
+                ("pr-review".to_owned(), Key::Char('r')),
+            ],
+            ..plain
+        };
+        assert!(
+            e.sub_entries()
+                .iter()
+                .any(|s| s.key == Key::Char('x') && s.live && s.label == "actions")
+        );
+        let t = export_tmux_sub(&e);
+        assert!(
+            t.contains("bind-key -T tde-nav x switch-client -T tde-actions\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains(
+                "bind-key -T tde-actions r run-shell -b \"tde run pr-review --target '#{pane_id}'\"\n"
+            ),
+            "{t}"
+        );
+        let r = export_rex_sub(&k("C-b"), &e);
+        assert!(
+            r.contains("rex.bind(\"ctrl+b>a>x>r\", \"tde_run_pr_review\") -- tde run pr-review"),
+            "{r}"
+        );
+        assert!(r.contains(REX_RUN_ACTION), "{r}");
+        assert!(REX_RUN_ACTION.lines().all(|l| l.starts_with("-- ")));
     }
 }

@@ -2730,8 +2730,9 @@ fn the_nav_line_completes_lenses_and_refuses_other_verbs() {
     }
     n.key(Key::Enter);
     assert!(
-        n.status()
-            .is_some_and(|s| s.starts_with(":send is not a nav command (:lens, :keys, :prune, :q)")),
+        n.status().is_some_and(
+            |s| s.starts_with(":send is not a nav command (:lens, :keys, :prune, :run, :q)")
+        ),
         "{:?}",
         n.status()
     );
@@ -4566,4 +4567,31 @@ fn an_inferred_mark_survives_a_cut_name() {
         let mark = line.left.last().expect("segments");
         assert_eq!((mark.text.as_str(), mark.tone), (" ~", Tone::Muted));
     }
+}
+
+#[test]
+fn run_on_the_command_line_asks_for_the_action_on_the_cursors_row() {
+    let mut n = nav().with_actions(vec![("lazygit".to_owned(), "lazygit".to_owned())]);
+    assert!(
+        n.cmd_ctx()
+            .actions
+            .iter()
+            .any(|(name, _)| name == "lazygit"),
+        "completes the actions"
+    );
+    for k in ":run lazygit".chars() {
+        n.key(Key::Char(k));
+    }
+    match n.key(Key::Enter) {
+        NavOutcome::Run(NavRequest::Run { name, target }) => {
+            assert_eq!(name, "lazygit");
+            assert!(!target.id.as_str().is_empty());
+        }
+        other => panic!("{other:?}"),
+    }
+    for k in ":run".chars() {
+        n.key(Key::Char(k));
+    }
+    assert!(matches!(n.key(Key::Enter), NavOutcome::Continue));
+    assert!(n.status().is_some_and(|s| s.contains("which action")));
 }

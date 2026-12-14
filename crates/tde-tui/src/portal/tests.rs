@@ -1376,3 +1376,73 @@ fn parts_loading_show_until_every_one_is_in() {
     )]);
     assert!(!p.loading());
 }
+
+fn with_actions(p: Portal) -> Portal {
+    let defs = tde_core::Config::parse(
+        "actions:\n  - name: lazygit\n    run: lazygit -p {worktree}\n    when: {in: repo}\n    key: g\n  - name: notes\n    run: nvim {file}\n",
+        std::path::Path::new("/path/to/config.yaml"),
+    )
+    .expect("valid")
+    .actions;
+    let mut p = p.with_actions(crate::custom::Actions {
+        defs: std::sync::Arc::new(defs),
+        facts: std::sync::Arc::new(tde_adapters::action_facts::SampleFacts),
+    });
+    // To a row on this machine in a sample checkout: a remote one is not probed.
+    let at = p
+        .visible()
+        .position(|e| {
+            e.host_status == crate::HostStatus::Local
+                && e.path
+                    .as_deref()
+                    .is_some_and(|d| d.starts_with("/path/to/src/"))
+        })
+        .expect("a local row in a checkout");
+    for _ in 0..at {
+        p.handle(Key::Down);
+    }
+    p
+}
+
+#[test]
+fn the_actions_menu_offers_your_actions_that_apply_and_runs_one_by_its_key() {
+    let mut p = with_actions(portal());
+    p.handle(Key::Tab);
+    assert_eq!(p.overlay(), Some(&Overlay::Actions { cursor: 0 }));
+    let items = p.menu_items();
+    assert_eq!(items.len(), MENU.len() + 1, "notes has no file: {items:?}");
+    assert_eq!(items.last(), Some(&(Some('g'), "lazygit".to_owned())));
+    let row = cursor_name(&p);
+    match p.handle(Key::Char('g')) {
+        Outcome::Run(Request::Open(prep)) => {
+            assert_eq!(prep.name, "lazygit");
+            assert!(
+                prep.line.starts_with("lazygit -p '/path/to/"),
+                "{row}: {}",
+                prep.line
+            );
+        }
+        other => panic!("{row}: {other:?}"),
+    }
+    assert_eq!(p.overlay(), None);
+}
+
+#[test]
+fn run_on_the_command_line_opens_an_action_or_says_why_it_is_hidden() {
+    let mut p = with_actions(portal());
+    assert!(matches!(
+        p.command(":run lazygit"),
+        Outcome::Run(Request::Open(_))
+    ));
+    assert_eq!(p.command(":run notes"), Outcome::Continue);
+    let flash = p.flash().unwrap_or_default().to_owned();
+    assert!(flash.contains("notes: not for"), "{flash}");
+    assert!(flash.contains("{file} has no value here"), "{flash}");
+    assert_eq!(p.command(":run nosuch"), Outcome::Continue);
+    assert!(p.flash().is_some_and(|f| f.contains("nosuch")));
+    // Without actions the menu is the built-in one.
+    let mut plain = portal();
+    plain.handle(Key::Esc);
+    plain.handle(Key::Tab);
+    assert_eq!(plain.menu_items().len(), MENU.len());
+}

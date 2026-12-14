@@ -322,6 +322,10 @@ fn carry_out(
                     .map_err(|e| e.to_string()),
             )
         }
+        Request::Open(p) => match mux.open(p) {
+            Ok(s) => Done::switched(s),
+            Err(e) => Done::msg(Err(format!("{}: {e}", p.name))),
+        },
         Request::MuxKey(k) => match mux.run_key(k) {
             Ok(()) => Done::closed(None),
             Err(e) => Done::msg(Err(format!("{}: {e}", k.keys))),
@@ -1866,7 +1870,9 @@ impl NavDriver {
         };
         let who = match &req {
             crate::nav::NavRequest::Send { target, .. } => target.name.clone(),
-            crate::nav::NavRequest::Jump(t) | crate::nav::NavRequest::Go(t) => t.name.clone(),
+            crate::nav::NavRequest::Jump(t)
+            | crate::nav::NavRequest::Go(t)
+            | crate::nav::NavRequest::Run { target: t, .. } => t.name.clone(),
             crate::nav::NavRequest::Peek | crate::nav::NavRequest::Close(_) => String::new(),
         };
         let result = match verdict.refusal(&who) {
@@ -1908,6 +1914,7 @@ impl NavDriver {
                 kept.map_err(|e| format!("went to {}, but back will not return: {e}", t.name))
             }
             NavRequest::Peek => self.toggle_peek(),
+            NavRequest::Run { name, target } => self.source.run_action(name, &target.id).map(drop),
             NavRequest::Close(list) => {
                 // Each one in turn; one that fails does not stop the rest.
                 let mut failed = Vec::new();
