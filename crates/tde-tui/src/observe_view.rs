@@ -535,14 +535,17 @@ fn help(o: &Observe, look: &Look, w: usize) -> Vec<Spans> {
         ),
         ("          and its dashboard in the browser", false),
         (
-            "hosted    observe.providers: CloudWatch, GCP, Datadog, Elastic,",
+            "hosted    observe.providers: CloudWatch, GCP, Datadog, Dash0,",
             false,
         ),
         (
-            "          OpenSearch, Loki, Azure, Splunk, New Relic; their CLI",
+            "          Elastic, OpenSearch, Loki, Azure, Splunk, New Relic;",
             false,
         ),
-        ("          runs on this machine, never over ssh", false),
+        (
+            "          their CLI runs on this machine, never over ssh",
+            false,
+        ),
         ("", false),
         (
             "Asked in one run, over ssh with --host. tde keeps the names it",

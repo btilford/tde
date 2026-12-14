@@ -227,7 +227,7 @@ nav:
 #   #   providers:                         # an env here must be some provider's
 #   #     - {name: aws-prod, kind: cloudwatch, env: prod}
 #   envs:
-#   # Hosted log and metric providers (CloudWatch, GCP, Datadog,
+#   # Hosted log and metric providers (CloudWatch, GCP, Datadog, Dash0,
 #   # Elasticsearch/Kibana, OpenSearch, Loki, Azure Monitor, Splunk, New Relic):
 #   # each a kind and the scope of its queries (env, project, region, profile,
 #   # index, service names). tde writes the provider CLI's command; it runs on
@@ -235,7 +235,7 @@ nav:
 #   # Example:
 #   #   providers:
 #   #     - name: aws-prod                 # unique; drop-ins replace by name
-#   #       kind: cloudwatch               # cloudwatch gcp datadog elasticsearch opensearch loki azure splunk newrelic
+#   #       kind: cloudwatch               # cloudwatch gcp datadog dash0 elasticsearch opensearch loki azure splunk newrelic
 #   #       env: prod                      # shown on its rows; tde observe --env prod
 #   #       service: /ecs/{target}-{env}   # the log group; default {target}
 #   #       services: {web: /aws/lambda/frontend}   # per target, over service
@@ -252,6 +252,12 @@ nav:
 #   #       ui_url: https://kibana.example.com   # adds an open-in-Kibana row
 #   #       index: logs-*
 #   #       auth_env: ES_API_KEY           # the variable's name, never the key
+#   #     - name: dash0-prod               # Dash0 (dash0.com), not Datadog
+#   #       kind: dash0
+#   #       env: prod                      # deployment.environment.name
+#   #       region: eu-west-1              # or url:; default: the dash0 CLI's
+#   #       dataset: prod-data             # default: the CLI's, else the token's
+#   #       metric: http_server_request_duration_seconds_count   # its rate over 1h
 #   providers:
 #   # Sources of your own, listed beside the ones adapters find (journald, docker,
 #   # coolify, traefik, netdata). Each is a shell command line with `{target}` and

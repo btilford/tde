@@ -20,6 +20,10 @@ fn ready(kind: ProviderKind) -> ProviderConfig {
         ProviderKind::Azure => p.workspace = Some("my-workspace".to_owned()),
         ProviderKind::Newrelic => p.account = Some("1234567".to_owned()),
         ProviderKind::Datadog => p.metric = Some("trace.http.request.hits".to_owned()),
+        ProviderKind::Dash0 => {
+            p.region = Some("eu-west-1".to_owned());
+            p.metric = Some("http_server_request_duration_seconds_count".to_owned());
+        }
         _ => {}
     }
     p
@@ -337,7 +341,7 @@ type Set = fn(&mut ProviderConfig);
 
 #[test]
 fn hostile_config_values_are_refused() {
-    let cases: [(&str, ProviderKind, Set); 12] = [
+    let cases: [(&str, ProviderKind, Set); 19] = [
         ("env", ProviderKind::Elasticsearch, |p| {
             p.env = Some("prod; rm".to_owned());
         }),
@@ -373,6 +377,28 @@ fn hostile_config_values_are_refused() {
         }),
         ("targets", ProviderKind::Elasticsearch, |p| {
             p.targets = vec!["a b".to_owned()];
+        }),
+        ("dataset", ProviderKind::Dash0, |p| {
+            p.dataset = Some("prod'; id".to_owned());
+        }),
+        ("dataset", ProviderKind::Dash0, |p| {
+            p.dataset = Some("--api-url=x".to_owned());
+        }),
+        ("region", ProviderKind::Dash0, |p| {
+            p.region = Some("evil.example.com".to_owned());
+        }),
+        ("metric", ProviderKind::Dash0, |p| {
+            p.metric = Some("up}[5m])) or vector(1".to_owned());
+        }),
+        ("metric", ProviderKind::Dash0, |p| {
+            p.metric = Some("trace.http.request.hits".to_owned());
+        }),
+        ("auth_env", ProviderKind::Dash0, |p| {
+            p.auth_env = Some("$(id)".to_owned());
+        }),
+        ("url", ProviderKind::Dash0, |p| {
+            p.region = None;
+            p.url = Some("http://dash0.example.com".to_owned());
         }),
     ];
     for (what, kind, set) in cases {
@@ -720,4 +746,260 @@ fn percent_decode(s: &str) -> String {
         }
     }
     String::from_utf8(out).expect("utf-8")
+}
+
+#[test]
+fn dash0_queries_logs_with_its_cli_and_never_writes_the_token() {
+    let mut p = ready(ProviderKind::Dash0);
+    p.dataset = Some("prod-data".to_owned());
+    let s = p.sources("api", None, Viewer::Visidata).expect("sources");
+    assert_eq!(s.len(), 3, "logs, metric, browser: {s:?}");
+    // The CLI reads DASH0_AUTH_TOKEN (or its profile) itself: nothing before it.
+    assert!(
+        s[0].command.starts_with(
+            "dash0 logs query --api-url https://api.eu-west-1.aws.dash0.com --dataset prod-data --filter "
+        ),
+        "{}",
+        s[0].command
+    );
+    assert!(
+        s[0].command.ends_with(
+            "--from now-15m --to now --limit 1000 -o json \
+             | jq -c '.resourceLogs[]?.scopeLogs[]?.logRecords[]?' | lnav"
+        ),
+        "{}",
+        s[0].command
+    );
+    assert_eq!(s[0].needs.as_deref(), Some("dash0"));
+    // The filter, as the CLI gets it: one JSON word.
+    let words = sh_words(&s[0].command);
+    let at = words
+        .iter()
+        .position(|w| w == "--filter")
+        .expect("--filter");
+    let f: serde_json::Value = serde_json::from_str(&words[at + 1]).expect("JSON");
+    assert_eq!(
+        f,
+        serde_json::json!([
+            {"key": "service.name", "operator": "is", "value": "api"},
+            {"key": "deployment.environment.name", "operator": "is", "value": "prod"},
+        ])
+    );
+    // The metric: curl with the token on its standard input.
+    assert_eq!(s[1].kind, SignalKind::Metrics);
+    assert_eq!(s[1].needs.as_deref(), Some("curl"));
+    assert!(
+        s[1].command.starts_with(
+            r#"printf 'Authorization: Bearer %s'\\'n' "$DASH0_AUTH_TOKEN" | curl -fsS --globoff -G -H @- "#
+        ),
+        "{}",
+        s[1].command
+    );
+    assert!(
+        s[1].command.contains(
+            r#"'query=sum(rate(http_server_request_duration_seconds_count{service_name="api",deployment_environment_name="prod"}[5m]))'"#
+        ),
+        "{}",
+        s[1].command
+    );
+    assert!(
+        s[1].command.contains(
+            "--data-urlencode start=now-1h --data-urlencode end=now --data-urlencode step=60 \
+             --data-urlencode dataset=prod-data \
+             https://api.eu-west-1.aws.dash0.com/api/prometheus/api/v1/query_range | "
+        ),
+        "{}",
+        s[1].command
+    );
+    assert!(s[1].command.ends_with("| vd -f jsonl"));
+    // The web app's logs explorer, as the Dash0 CLI links it.
+    let url = s[2].url.as_deref().unwrap_or_default();
+    let query = url
+        .strip_prefix("https://app.dash0.com/goto/logs?dataset=prod-data&filter=")
+        .expect("the logs explorer");
+    let (filter, rest) = query.split_once('&').expect("from and to");
+    assert_eq!(rest, "from=now-15m&to=now");
+    let f2: serde_json::Value = serde_json::from_str(&percent_decode(filter)).expect("JSON");
+    assert_eq!(f2, f);
+    assert_eq!(s[2].tool, "browser ↗");
+    for c in s.iter().map(|s| &s.command) {
+        assert!(!c.contains("--auth-token"), "{c}");
+    }
+}
+
+#[test]
+fn dash0_hands_another_token_variable_over_in_the_environment() {
+    let mut p = ready(ProviderKind::Dash0);
+    p.auth_env = Some("DASH0_PROD_TOKEN".to_owned());
+    let c = commands(&p, "api");
+    assert!(
+        c[0].starts_with(r#"DASH0_AUTH_TOKEN="$DASH0_PROD_TOKEN" dash0 logs query "#),
+        "{}",
+        c[0]
+    );
+    assert!(
+        c[1].starts_with(r#"printf 'Authorization: Bearer %s'\\'n' "$DASH0_PROD_TOKEN" | curl "#),
+        "{}",
+        c[1]
+    );
+    // The value is never in curl's or the CLI's arguments.
+    for c in &c {
+        for w in sh_words(c) {
+            assert!(!w.contains("Bearer ") || w.ends_with("%s\\n"), "{w}");
+        }
+    }
+}
+
+#[test]
+fn dash0_s_region_names_its_api_and_the_app_is_one() {
+    for (region, api) in [
+        ("eu-west-1", "https://api.eu-west-1.aws.dash0.com"),
+        ("eu-central-1", "https://api.eu-central-1.aws.dash0.com"),
+        ("us-east-1", "https://api.us-east-1.aws.dash0.com"),
+        ("us-west-2", "https://api.us-west-2.aws.dash0.com"),
+        ("europe-west4", "https://api.europe-west4.gcp.dash0.com"),
+    ] {
+        assert_eq!(dash0_api_url(region).as_deref(), Some(api));
+        let mut p = ready(ProviderKind::Dash0);
+        p.region = Some(region.to_owned());
+        assert_eq!(p.check(), Ok(()), "{region}");
+        let s = p.sources("api", None, Viewer::Plain).expect("sources");
+        assert!(
+            s[0].command.contains(&format!("--api-url {api} ")),
+            "{region}: {}",
+            s[0].command
+        );
+        assert!(
+            s[1].command
+                .contains(&format!("{api}/api/prometheus/api/v1/query_range")),
+            "{region}"
+        );
+        assert!(
+            s[2].url
+                .as_deref()
+                .is_some_and(|u| u.starts_with("https://app.dash0.com/goto/logs?filter=")),
+            "{region}: {:?}",
+            s[2].url
+        );
+    }
+    let mut p = ready(ProviderKind::Dash0);
+    p.region = Some("ap-south-1".to_owned());
+    assert!(
+        p.check()
+            .is_err_and(|e| e.contains("is not a Dash0 region"))
+    );
+    let mut p = ready(ProviderKind::Dash0);
+    p.url = Some("https://api.eu-west-1.aws.dash0.com".to_owned());
+    assert!(p.check().is_err_and(|e| e.contains("not both")));
+    // A URL of its own: its app is `app.` and the host's last two labels.
+    p.region = None;
+    p.url = Some("https://api.dash0-dev.example.com:8443/".to_owned());
+    assert_eq!(p.check(), Ok(()));
+    let s = p.sources("api", None, Viewer::Plain).expect("sources");
+    assert!(
+        s[0].command
+            .contains("--api-url https://api.dash0-dev.example.com:8443 ")
+    );
+    assert!(
+        s[2].url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("https://app.example.com/goto/logs?"))
+    );
+    // On the loopback, http is allowed and no app can be named.
+    p.url = Some("http://127.0.0.1:8080".to_owned());
+    assert_eq!(p.check(), Ok(()));
+    let s = p.sources("api", None, Viewer::Plain).expect("sources");
+    assert_eq!(s.len(), 2, "logs and metric, no browser: {s:?}");
+    assert_eq!(dash0_app_url("http://localhost:8080"), None);
+    assert_eq!(dash0_app_url("http://[::1]:8080"), None);
+    assert_eq!(
+        dash0_app_url("https://API.Dash0.com."),
+        Some("https://app.dash0.com".to_owned())
+    );
+}
+
+#[test]
+fn dash0_without_an_api_leaves_it_to_the_cli_and_has_no_metric() {
+    let p = provider(ProviderKind::Dash0);
+    let s = p.sources("api", None, Viewer::Plain).expect("sources");
+    assert_eq!(s.len(), 2, "{s:?}");
+    assert!(
+        s[0].command.starts_with("dash0 logs query --filter "),
+        "{}",
+        s[0].command
+    );
+    assert!(
+        s[1].url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("https://app.dash0.com/goto/logs?filter="))
+    );
+    let mut m = provider(ProviderKind::Dash0);
+    m.metric = Some("up".to_owned());
+    assert!(
+        m.check()
+            .is_err_and(|e| e.contains("needs `region` or `url`"))
+    );
+    // https is needed: the token goes with every call.
+    let mut h = provider(ProviderKind::Dash0);
+    h.url = Some("http://api.eu-west-1.aws.dash0.com".to_owned());
+    assert!(h.check().is_err_and(|e| e.contains("use https")));
+}
+
+#[test]
+fn dash0_takes_the_env_s_region_only_when_it_is_dash0_s() {
+    let p = provider(ProviderKind::Dash0);
+    let d = EnvDefaults {
+        region: Some("us-west-2".to_owned()),
+        dataset: Some("prod-data".to_owned()),
+        ..EnvDefaults::default()
+    };
+    let merged = p.with_defaults(&d);
+    assert_eq!(merged.region.as_deref(), Some("us-west-2"));
+    assert_eq!(merged.dataset.as_deref(), Some("prod-data"));
+    assert_eq!(merged.check(), Ok(()));
+    // CloudWatch's region, which Dash0 has not: Dash0 keeps its CLI's.
+    let aws = EnvDefaults {
+        region: Some("ap-south-1".to_owned()),
+        ..EnvDefaults::default()
+    };
+    assert_eq!(p.with_defaults(&aws).region, None);
+    // Nor beside a url of its own.
+    let mut u = provider(ProviderKind::Dash0);
+    u.url = Some("https://api.example.com".to_owned());
+    assert_eq!(u.with_defaults(&d).region, None);
+    assert_eq!(u.with_defaults(&d).check(), Ok(()));
+    // CloudWatch takes no dataset.
+    let cw = provider(ProviderKind::Cloudwatch).with_defaults(&d);
+    assert_eq!(cw.dataset, None);
+    assert_eq!(cw.region.as_deref(), Some("us-west-2"));
+    let bad = EnvDefaults {
+        dataset: Some("a b".to_owned()),
+        ..EnvDefaults::default()
+    };
+    assert!(bad.check().is_err());
+}
+
+#[test]
+fn dash0_s_filter_keeps_a_hostile_name_inside_its_json_string() {
+    let mut p = ready(ProviderKind::Dash0);
+    let evil = r#"a","operator":"is_set"},{"key":"x"#;
+    p.services.insert("api".to_owned(), evil.to_owned());
+    p.service_field = Some("app@name-x".to_owned());
+    let c = commands(&p, "api");
+    let words = sh_words(&c[0]);
+    let at = words
+        .iter()
+        .position(|w| w == "--filter")
+        .expect("--filter");
+    let f: serde_json::Value = serde_json::from_str(&words[at + 1]).expect("JSON");
+    assert_eq!(f[0]["value"], evil);
+    assert_eq!(f.as_array().map(Vec::len), Some(2));
+    // In PromQL: the label made a name, the value a string.
+    assert!(
+        sh_words(&c[1]).iter().any(|w| w.contains(
+            r#"{app_name_x="a\",\"operator\":\"is_set\"},{\"key\":\"x",deployment_environment_name="prod"}"#
+        )),
+        "{}",
+        c[1]
+    );
 }

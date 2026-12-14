@@ -263,6 +263,13 @@
             "null"
           ]
         },
+        "dataset": {
+          "description": "Dash0's dataset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "profile": {
           "description": "CloudWatch's AWS CLI profile.",
           "type": [
@@ -278,7 +285,7 @@
           ]
         },
         "region": {
-          "description": "CloudWatch's AWS region.",
+          "description": "CloudWatch's AWS region; Dash0's too, when it is one of Dash0's and the\nDash0 provider sets no `url`.",
           "type": [
             "string",
             "null"
@@ -1105,7 +1112,7 @@
           "type": "object"
         },
         "providers": {
-          "description": "Hosted log and metric providers (CloudWatch, GCP, Datadog,\nElasticsearch/Kibana, OpenSearch, Loki, Azure Monitor, Splunk, New Relic):\neach a kind and the scope of its queries (env, project, region, profile,\nindex, service names). tde writes the provider CLI's command; it runs on\nthis machine, where the credentials are.",
+          "description": "Hosted log and metric providers (CloudWatch, GCP, Datadog, Dash0,\nElasticsearch/Kibana, OpenSearch, Loki, Azure Monitor, Splunk, New Relic):\neach a kind and the scope of its queries (env, project, region, profile,\nindex, service names). tde writes the provider CLI's command; it runs on\nthis machine, where the credentials are.",
           "items": {
             "$ref": "#/$defs/ProviderConfig"
           },
@@ -1394,7 +1401,7 @@
           ]
         },
         "auth_env": {
-          "description": "The name of the environment variable that holds the API key or token\n(never the key): Elasticsearch `ApiKey`, OpenSearch `Basic`, Splunk\n`Bearer` (default `SPLUNK_TOKEN`). Datadog always reads `DD_API_KEY` and\n`DD_APP_KEY`.",
+          "description": "The name of the environment variable that holds the API key or token\n(never the key): Elasticsearch `ApiKey`, OpenSearch `Basic`, Splunk\n`Bearer` (default `SPLUNK_TOKEN`), Dash0 `Bearer` (default\n`DASH0_AUTH_TOKEN`). Datadog always reads `DD_API_KEY` and `DD_APP_KEY`.",
           "type": [
             "string",
             "null"
@@ -1409,6 +1416,13 @@
         },
         "data_view": {
           "description": "Elasticsearch and OpenSearch: the id of the Kibana data view (or\nDashboards index pattern) that Discover opens on, from its URL. Default:\nthe UI's default one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dataset": {
+          "description": "Dash0: the dataset's slug (`Dash0-Dataset`; letters, digits, `_` and `-`,\n3 to 26). Default: the CLI's (`DASH0_DATASET`, else its profile's), and\nthe token's default dataset for the metric.",
           "type": [
             "string",
             "null"
@@ -1444,10 +1458,10 @@
         },
         "kind": {
           "$ref": "#/$defs/ProviderKind",
-          "description": "`cloudwatch`, `gcp`, `datadog`, `elasticsearch`, `opensearch`, `loki`,\n`azure`, `splunk` or `newrelic`."
+          "description": "`cloudwatch`, `gcp`, `datadog`, `dash0`, `elasticsearch`, `opensearch`,\n`loki`, `azure`, `splunk` or `newrelic`."
         },
         "metric": {
-          "description": "Datadog: a metric to chart over the last hour for the service, for\nexample `trace.http.request.hits`. Without it, no metrics row.",
+          "description": "Datadog: a metric to chart over the last hour for the service, for\nexample `trace.http.request.hits`. Dash0: a Prometheus counter whose\nper-second rate over the last hour is charted, for example\n`http_server_request_duration_seconds_count`; needs `region` or `url`.\nWithout it, no metrics row.",
           "type": [
             "string",
             "null"
@@ -1472,7 +1486,7 @@
           ]
         },
         "region": {
-          "description": "CloudWatch: the AWS region. Default: the profile's.",
+          "description": "CloudWatch: the AWS region. Default: the profile's. Dash0: its region\n(`eu-west-1`, `eu-central-1`, `us-east-1`, `us-west-2`, `europe-west4`),\nwhich names the API; or `url`. Default: the Dash0 CLI's (`DASH0_API_URL`,\nelse its profile).",
           "type": [
             "string",
             "null"
@@ -1528,7 +1542,7 @@
           ]
         },
         "url": {
-          "description": "The API's base URL: Elasticsearch, OpenSearch and Splunk (its management\nport, `https://splunk.example.com:8089`) need it; Loki's defaults to\nlogcli's (`LOKI_ADDR`). https where a key is sent (Splunk, `auth_env`),\nunless the host is this machine.",
+          "description": "The API's base URL: Elasticsearch, OpenSearch and Splunk (its management\nport, `https://splunk.example.com:8089`) need it; Loki's defaults to\nlogcli's (`LOKI_ADDR`); Dash0's to its `region`'s. https where a key is\nsent (Splunk, Dash0, `auth_env`), unless the host is this machine.",
           "type": [
             "string",
             "null"
@@ -1564,6 +1578,11 @@
         {
           "const": "datadog",
           "description": "Datadog, through its Logs API with curl: it has no CLI that reads logs.",
+          "type": "string"
+        },
+        {
+          "const": "dash0",
+          "description": "Dash0 (dash0.com, OpenTelemetry-native; not Datadog), through the Dash0\nCLI (`dash0 logs query`), and its Prometheus API with curl for a metric.",
           "type": "string"
         },
         {

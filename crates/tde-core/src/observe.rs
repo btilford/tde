@@ -30,7 +30,7 @@ pub struct ObserveConfig {
     /// `{host}` filled in, quoted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<ObserveSourceConfig>,
-    /// Hosted log and metric providers (CloudWatch, GCP, Datadog,
+    /// Hosted log and metric providers (CloudWatch, GCP, Datadog, Dash0,
     /// Elasticsearch/Kibana, OpenSearch, Loki, Azure Monitor, Splunk, New Relic):
     /// each a kind and the scope of its queries (env, project, region, profile,
     /// index, service names). tde writes the provider CLI's command; it runs on

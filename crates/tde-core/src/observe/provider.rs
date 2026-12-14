@@ -1,10 +1,11 @@
 //! Hosted log and metric providers for `tde observe` (`observe.providers`):
-//! CloudWatch Logs, Google Cloud Logging, Datadog, Elasticsearch and OpenSearch
-//! (with Kibana or Dashboards), Grafana Loki, Azure Monitor, Splunk and New Relic.
+//! CloudWatch Logs, Google Cloud Logging, Datadog, Dash0, Elasticsearch and
+//! OpenSearch (with Kibana or Dashboards), Grafana Loki, Azure Monitor, Splunk and
+//! New Relic.
 //!
 //! Principle 7 holds here as on a host: tde stores no log line and no metric. It
-//! writes the command of the provider's own CLI (`aws`, `gcloud`, `logcli`, `az`,
-//! `newrelic`), or of `curl` against the provider's API where there is no CLI that
+//! writes the command of the provider's own CLI (`aws`, `gcloud`, `dash0`,
+//! `logcli`, `az`, `newrelic`), or of `curl` against the provider's API where there is no CLI that
 //! reads logs (Datadog, Elasticsearch, Splunk), and the pane runs it. A provider
 //! is offered only when the config names it: tde never guesses credentials.
 //!
@@ -42,6 +43,9 @@ pub enum ProviderKind {
     Gcp,
     /// Datadog, through its Logs API with curl: it has no CLI that reads logs.
     Datadog,
+    /// Dash0 (dash0.com, OpenTelemetry-native; not Datadog), through the Dash0
+    /// CLI (`dash0 logs query`), and its Prometheus API with curl for a metric.
+    Dash0,
     /// Elasticsearch, through its `_search` API with curl; Kibana's Discover in
     /// the browser when `ui_url` is set.
     Elasticsearch,
@@ -60,10 +64,11 @@ pub enum ProviderKind {
 
 impl ProviderKind {
     /// Every kind, in the order the docs list them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Cloudwatch,
         Self::Gcp,
         Self::Datadog,
+        Self::Dash0,
         Self::Elasticsearch,
         Self::Opensearch,
         Self::Loki,
@@ -78,6 +83,7 @@ impl ProviderKind {
             Self::Cloudwatch => "cloudwatch",
             Self::Gcp => "gcp",
             Self::Datadog => "datadog",
+            Self::Dash0 => "dash0",
             Self::Elasticsearch => "elasticsearch",
             Self::Opensearch => "opensearch",
             Self::Loki => "loki",
@@ -93,6 +99,7 @@ impl ProviderKind {
             Self::Cloudwatch => "aws",
             Self::Gcp => "gcloud",
             Self::Datadog | Self::Elasticsearch | Self::Opensearch | Self::Splunk => "curl",
+            Self::Dash0 => "dash0",
             Self::Loki => "logcli",
             Self::Azure => "az",
             Self::Newrelic => "newrelic",
@@ -107,6 +114,15 @@ impl ProviderKind {
             Self::Cloudwatch => &["profile", "region"],
             Self::Gcp => &["project", "service_field", "env_field"],
             Self::Datadog => &["site", "index", "metric"],
+            Self::Dash0 => &[
+                "region",
+                "url",
+                "dataset",
+                "service_field",
+                "env_field",
+                "auth_env",
+                "metric",
+            ],
             Self::Elasticsearch | Self::Opensearch => &[
                 "url",
                 "ui_url",
@@ -145,7 +161,7 @@ impl ProviderKind {
     const fn service_field(self) -> &'static str {
         match self {
             Self::Gcp => "resource.labels.service_name",
-            Self::Elasticsearch | Self::Opensearch | Self::Newrelic => "service.name",
+            Self::Elasticsearch | Self::Opensearch | Self::Newrelic | Self::Dash0 => "service.name",
             Self::Loki => "service_name",
             Self::Azure => "AppRoleName",
             Self::Cloudwatch | Self::Datadog | Self::Splunk => "service",
@@ -160,6 +176,7 @@ impl ProviderKind {
             Self::Elasticsearch | Self::Opensearch => Some("service.environment"),
             Self::Loki | Self::Splunk => Some("env"),
             Self::Newrelic => Some("environment"),
+            Self::Dash0 => Some("deployment.environment.name"),
             Self::Azure | Self::Cloudwatch | Self::Datadog => None,
         }
     }
@@ -170,6 +187,7 @@ impl ProviderKind {
             Self::Cloudwatch => "install the AWS CLI v2 (https://aws.amazon.com/cli/)",
             Self::Gcp => "install the Google Cloud CLI (https://cloud.google.com/sdk/docs/install)",
             Self::Datadog | Self::Elasticsearch | Self::Opensearch | Self::Splunk => "install curl",
+            Self::Dash0 => "install the Dash0 CLI (https://github.com/dash0hq/dash0-cli)",
             Self::Loki => "install logcli (https://grafana.com/docs/loki/latest/query/logcli/)",
             Self::Azure => "install the Azure CLI (https://aka.ms/installazurecli)",
             Self::Newrelic => {
@@ -202,6 +220,48 @@ pub fn datadog_hosts(site: &str) -> (String, String) {
     (format!("https://api.{site}"), ui)
 }
 
+/// The Dash0 regions `region` takes, and the cloud each is in: the API of one is
+/// `https://api.<region>.<cloud>.dash0.com`, as Dash0's API reference lists them.
+pub const DASH0_REGIONS: [(&str, &str); 5] = [
+    ("eu-west-1", "aws"),
+    ("eu-central-1", "aws"),
+    ("us-east-1", "aws"),
+    ("us-west-2", "aws"),
+    ("europe-west4", "gcp"),
+];
+
+/// The base URL of Dash0's API in `region`, or `None` for a region Dash0 does
+/// not list.
+pub fn dash0_api_url(region: &str) -> Option<String> {
+    DASH0_REGIONS
+        .iter()
+        .find(|(r, _)| *r == region)
+        .map(|(r, cloud)| format!("https://api.{r}.{cloud}.dash0.com"))
+}
+
+/// The Dash0 web app for an API base URL, as the Dash0 CLI derives it: `app.`
+/// and the host's last two labels (`api.us-west-2.aws.dash0.com` gives
+/// `https://app.dash0.com`). `None` for a host with one label or an IP address,
+/// where no app can be named.
+pub fn dash0_app_url(api: &str) -> Option<String> {
+    let (_, authority) = after_scheme(api)?;
+    if authority.starts_with('[') {
+        return None;
+    }
+    let host = authority.split(':').next().unwrap_or(authority);
+    let host = host.trim_end_matches('.');
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return None;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    match labels.as_slice() {
+        [.., a, b] if !a.is_empty() && !b.is_empty() => {
+            Some(format!("https://app.{a}.{b}").to_ascii_lowercase())
+        }
+        _ => None,
+    }
+}
+
 /// One provider in `observe.providers`: a kind and the scope of its queries. Every
 /// key but `name` and `kind` is optional; which ones a kind reads is in
 /// docs/observe.md, and a key the kind does not read is an error.
@@ -210,8 +270,8 @@ pub fn datadog_hosts(site: &str) -> (String, String) {
 pub struct ProviderConfig {
     /// The provider's name, unique; a drop-in with the same name replaces it.
     pub name: String,
-    /// `cloudwatch`, `gcp`, `datadog`, `elasticsearch`, `opensearch`, `loki`,
-    /// `azure`, `splunk` or `newrelic`.
+    /// `cloudwatch`, `gcp`, `datadog`, `dash0`, `elasticsearch`, `opensearch`,
+    /// `loki`, `azure`, `splunk` or `newrelic`.
     pub kind: ProviderKind,
     /// The environment it reads, for example `prod`: shown on its rows, picked
     /// with `tde observe --env`, filled in for `{env}` in `service`, a filter in
@@ -249,7 +309,10 @@ pub struct ProviderConfig {
     /// `default`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// CloudWatch: the AWS region. Default: the profile's.
+    /// CloudWatch: the AWS region. Default: the profile's. Dash0: its region
+    /// (`eu-west-1`, `eu-central-1`, `us-east-1`, `us-west-2`, `europe-west4`),
+    /// which names the API; or `url`. Default: the Dash0 CLI's (`DASH0_API_URL`,
+    /// else its profile).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
     /// Datadog: the site, as `DD_SITE` names it (`datadoghq.com`,
@@ -260,8 +323,8 @@ pub struct ProviderConfig {
     pub site: Option<String>,
     /// The API's base URL: Elasticsearch, OpenSearch and Splunk (its management
     /// port, `https://splunk.example.com:8089`) need it; Loki's defaults to
-    /// logcli's (`LOKI_ADDR`). https where a key is sent (Splunk, `auth_env`),
-    /// unless the host is this machine.
+    /// logcli's (`LOKI_ADDR`); Dash0's to its `region`'s. https where a key is
+    /// sent (Splunk, Dash0, `auth_env`), unless the host is this machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// The web UI's base URL, for a row that opens it in the browser: Kibana,
@@ -281,6 +344,11 @@ pub struct ProviderConfig {
     /// the index. Datadog: the log index. Azure: the table (default `AppTraces`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<String>,
+    /// Dash0: the dataset's slug (`Dash0-Dataset`; letters, digits, `_` and `-`,
+    /// 3 to 26). Default: the CLI's (`DASH0_DATASET`, else its profile's), and
+    /// the token's default dataset for the metric.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset: Option<String>,
     /// The field that names the service, when not the kind's usual one (see
     /// docs/observe.md): `service.name`, `resource.labels.service_name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -290,12 +358,15 @@ pub struct ProviderConfig {
     pub env_field: Option<String>,
     /// The name of the environment variable that holds the API key or token
     /// (never the key): Elasticsearch `ApiKey`, OpenSearch `Basic`, Splunk
-    /// `Bearer` (default `SPLUNK_TOKEN`). Datadog always reads `DD_API_KEY` and
-    /// `DD_APP_KEY`.
+    /// `Bearer` (default `SPLUNK_TOKEN`), Dash0 `Bearer` (default
+    /// `DASH0_AUTH_TOKEN`). Datadog always reads `DD_API_KEY` and `DD_APP_KEY`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_env: Option<String>,
     /// Datadog: a metric to chart over the last hour for the service, for
-    /// example `trace.http.request.hits`. Without it, no metrics row.
+    /// example `trace.http.request.hits`. Dash0: a Prometheus counter whose
+    /// per-second rate over the last hour is charted, for example
+    /// `http_server_request_duration_seconds_count`; needs `region` or `url`.
+    /// Without it, no metrics row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metric: Option<String>,
     /// A dashboard of your own for this provider (a CloudWatch, GCP or Grafana
@@ -316,7 +387,8 @@ pub struct EnvDefaults {
     /// CloudWatch's AWS CLI profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// CloudWatch's AWS region.
+    /// CloudWatch's AWS region; Dash0's too, when it is one of Dash0's and the
+    /// Dash0 provider sets no `url`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
     /// GCP's project id.
@@ -334,6 +406,9 @@ pub struct EnvDefaults {
     /// Datadog's site.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
+    /// Dash0's dataset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset: Option<String>,
 }
 
 impl EnvDefaults {
@@ -354,6 +429,7 @@ impl EnvDefaults {
         check_region(self.region.as_deref())?;
         check_account(self.account.as_deref())?;
         check_site(self.site.as_deref())?;
+        check_dataset(self.dataset.as_deref())?;
         if let Some(n) = &self.service {
             check_service(n)?;
         }
@@ -388,6 +464,25 @@ fn check_site(s: Option<&str>) -> Result<(), String> {
             "site {s:?} is not a Datadog site: {}",
             DATADOG_SITES.join(", ")
         )),
+        _ => Ok(()),
+    }
+}
+
+/// `dataset`, when set, is a Dash0 dataset's slug: `[a-zA-Z0-9_-]{3,26}`, as
+/// Dash0's API takes it, and not starting with `-`.
+fn check_dataset(d: Option<&str>) -> Result<(), String> {
+    match d {
+        Some(d)
+            if !(3..=26).contains(&d.len())
+                || d.starts_with('-')
+                || !d
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')) =>
+        {
+            Err(format!(
+                "dataset {d:?} is not a Dash0 dataset's slug (3 to 26 letters, digits, _ and -)"
+            ))
+        }
         _ => Ok(()),
     }
 }
@@ -531,6 +626,23 @@ fn metric(s: &str) -> bool {
         && s.len() <= 200
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'))
+}
+
+/// Whether `s` is a Prometheus metric name: `[a-zA-Z_:][a-zA-Z0-9_:]*`.
+fn prom_metric(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '_' | ':'))
+        && s.len() <= 200
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':'))
+}
+
+/// An OpenTelemetry attribute as Dash0's PromQL names it: every character that
+/// is no letter, digit or `_` becomes `_` (`service.name` is `service_name`).
+/// `f` passed [`field`], so it starts with no digit.
+fn prom_label(f: &str) -> String {
+    f.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
 }
 
 /// Whether `s` is a Datadog tag value tde writes unquoted in a metric query.
@@ -710,6 +822,7 @@ impl ProviderConfig {
             data_view: None,
             datasource: None,
             index: None,
+            dataset: None,
             service_field: None,
             env_field: None,
             auth_env: None,
@@ -733,6 +846,7 @@ impl ProviderConfig {
             ("data_view", self.data_view.is_some()),
             ("datasource", self.datasource.is_some()),
             ("index", self.index.is_some()),
+            ("dataset", self.dataset.is_some()),
             ("service_field", self.service_field.is_some()),
             ("env_field", self.env_field.is_some()),
             ("auth_env", self.auth_env.is_some()),
@@ -760,6 +874,7 @@ impl ProviderConfig {
             "workspace",
             "account",
             "site",
+            "dataset",
         ]
         .iter()
         .map(|k| self.reads(k))
@@ -772,11 +887,20 @@ impl ProviderConfig {
             (&mut p.workspace, &d.workspace),
             (&mut p.account, &d.account),
             (&mut p.site, &d.site),
+            (&mut p.dataset, &d.dataset),
         ];
         for ((slot, from), reads) in slots.into_iter().zip(reads) {
             if reads && slot.is_none() {
                 slot.clone_from(from);
             }
+        }
+        // The env's region is CloudWatch's first: Dash0 takes it only when it is
+        // one of Dash0's, and never beside its own `url`.
+        if p.kind == ProviderKind::Dash0
+            && self.region.is_none()
+            && (self.url.is_some() || p.region.as_deref().and_then(dash0_api_url).is_none())
+        {
+            p.region = None;
         }
         if p.service.is_none() {
             p.service.clone_from(&d.service);
@@ -784,12 +908,13 @@ impl ProviderConfig {
         p
     }
 
-    /// Whether it sends a key or token with its API calls: Splunk always, and
+    /// Whether it sends a key or token with its API calls: Splunk and Dash0
+    /// always, and
     /// Elasticsearch and OpenSearch with `auth_env`. Datadog does too, always to
     /// its site over https.
     fn sends_key(&self) -> bool {
         match self.kind {
-            ProviderKind::Splunk => true,
+            ProviderKind::Splunk | ProviderKind::Dash0 => true,
             ProviderKind::Elasticsearch | ProviderKind::Opensearch => self.auth_env.is_some(),
             _ => false,
         }
@@ -830,6 +955,10 @@ impl ProviderConfig {
         check_region(self.region.as_deref()).map_err(at)?;
         check_account(self.account.as_deref()).map_err(at)?;
         check_site(self.site.as_deref()).map_err(at)?;
+        check_dataset(self.dataset.as_deref()).map_err(at)?;
+        if kind == ProviderKind::Dash0 {
+            self.check_dash0().map_err(at)?;
+        }
         for t in &self.targets {
             check_word("a target", t).map_err(at)?;
         }
@@ -901,6 +1030,7 @@ impl ProviderConfig {
             )));
         }
         if let Some(m) = &self.metric
+            && kind != ProviderKind::Dash0
             && !metric(m)
         {
             return Err(at(format!("metric {m:?}: use letters, digits, _ and .")));
@@ -917,6 +1047,44 @@ impl ProviderConfig {
             check_word("a target in services", t).map_err(at)?;
         }
         Ok(())
+    }
+
+    /// Dash0's own rules: a region Dash0 lists, not both `region` and `url`, a
+    /// Prometheus metric name, and an API to ask for it.
+    fn check_dash0(&self) -> Result<(), String> {
+        if let Some(r) = &self.region
+            && dash0_api_url(r).is_none()
+        {
+            let names: Vec<&str> = DASH0_REGIONS.iter().map(|(r, _)| *r).collect();
+            return Err(format!(
+                "region {r:?} is not a Dash0 region: {} (or set `url`)",
+                names.join(", ")
+            ));
+        }
+        if self.region.is_some() && self.url.is_some() {
+            return Err("dash0 takes `region` or `url`, not both".to_owned());
+        }
+        if let Some(m) = &self.metric {
+            if !prom_metric(m) {
+                return Err(format!(
+                    "metric {m:?} is not a Prometheus metric name (letters, digits, _ and :)"
+                ));
+            }
+            if self.dash0_api().is_none() {
+                return Err("dash0's `metric` needs `region` or `url`".to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// Dash0's API base URL: `url`, else `region`'s. `None` leaves it to the
+    /// Dash0 CLI (`DASH0_API_URL`, else its profile).
+    fn dash0_api(&self) -> Option<String> {
+        match (&self.url, &self.region) {
+            (Some(u), _) => Some(base(u).to_owned()),
+            (None, Some(r)) => dash0_api_url(r),
+            (None, None) => None,
+        }
     }
 
     /// Whether it is offered for `target`. Every environment's are: the picker
@@ -983,6 +1151,7 @@ impl ProviderConfig {
             ProviderKind::Cloudwatch => p.cloudwatch(&service),
             ProviderKind::Gcp => p.gcp(&service),
             ProviderKind::Datadog => p.datadog(&service, viewer),
+            ProviderKind::Dash0 => p.dash0(&service, viewer),
             ProviderKind::Elasticsearch | ProviderKind::Opensearch => p.search(&service),
             ProviderKind::Loki => p.loki(&service),
             ProviderKind::Azure => vec![p.azure(&service)],
@@ -1211,6 +1380,122 @@ impl ProviderConfig {
         }
         let url = format!("{ui}/logs?query={}", url_encode(&query));
         out.push(self.ui_row(SignalKind::Logs, "Log Explorer", url));
+        out
+    }
+
+    /// Dash0's filter for the service and env, as the Dash0 CLI's `--filter`
+    /// takes it in JSON and the web app's `filter` parameter does:
+    /// `[{"key":"service.name","operator":"is","value":"api"}, …]`. JSON, so
+    /// no value can end its string.
+    fn dash0_filter(&self, service: &str) -> String {
+        let mut f = vec![serde_json::json!({
+            "key": self.service_field(),
+            "operator": "is",
+            "value": service,
+        })];
+        if let Some((env, field)) = self.env_filter() {
+            f.push(serde_json::json!({"key": field, "operator": "is", "value": env}));
+        }
+        serde_json::Value::Array(f).to_string()
+    }
+
+    /// Dash0: the service's logs of the last [`LOOKBACK`] with `dash0 logs
+    /// query` (OTLP/JSON, each log record a line) in lnav; with `metric`, its
+    /// summed per-second rate over the last hour from the Prometheus API with
+    /// curl; and the web app's logs explorer in the browser.
+    ///
+    /// The token never enters a command: the CLI reads `DASH0_AUTH_TOKEN` (or its
+    /// profile) itself, and `auth_env` other than that is handed over in the
+    /// CLI's environment by the pane's `sh`; curl gets it on its standard input.
+    fn dash0(&self, service: &str, viewer: Viewer) -> Vec<Source> {
+        let api = self.dash0_api();
+        let filter = self.dash0_filter(service);
+        let token = self.auth_env.as_deref().unwrap_or("DASH0_AUTH_TOKEN");
+        let env = if token == "DASH0_AUTH_TOKEN" {
+            String::new()
+        } else {
+            format!("DASH0_AUTH_TOKEN=\"${token}\" ")
+        };
+        let from = format!("now-{LOOKBACK}");
+        let mut argv = vec!["dash0", "logs", "query"];
+        if let Some(a) = &api {
+            argv.extend(["--api-url", a]);
+        }
+        if let Some(d) = &self.dataset {
+            argv.extend(["--dataset", d]);
+        }
+        argv.extend([
+            "--filter", &filter, "--from", &from, "--to", "now", "--limit", "1000", "-o", "json",
+        ]);
+        let mut out = vec![self.row(
+            SignalKind::Logs,
+            format!("{} {service}, last {LOOKBACK}", self.service_field()),
+            "lnav + jq",
+            format!(
+                "{env}{} | jq -c '.resourceLogs[]?.scopeLogs[]?.logRecords[]?' | lnav",
+                on_host(None, &argv)
+            ),
+        )];
+        if let (Some(m), Some(a)) = (&self.metric, &api) {
+            let mut matchers = format!("{}={}", prom_label(self.service_field()), dquote(service));
+            if let Some((env, field)) = self.env_filter() {
+                matchers.push_str(&format!(",{}={}", prom_label(field), dquote(env)));
+            }
+            let q = format!("query=sum(rate({m}{{{matchers}}}[5m]))");
+            let keys = headers_from_env(&[("Authorization: Bearer", token)]);
+            let dataset = self.dataset.as_ref().map(|d| format!("dataset={d}"));
+            let endpoint = format!("{a}/api/prometheus/api/v1/query_range");
+            let mut ask = vec![
+                "curl",
+                "-fsS",
+                "--globoff",
+                "-G",
+                "-H",
+                "@-",
+                "--data-urlencode",
+                &q,
+                "--data-urlencode",
+                "start=now-1h",
+                "--data-urlencode",
+                "end=now",
+                "--data-urlencode",
+                "step=60",
+            ];
+            if let Some(d) = &dataset {
+                ask.extend(["--data-urlencode", d]);
+            }
+            ask.push(&endpoint);
+            let rows = ".data.result[] | .values[] | {time: (.[0] | floor | todate), value: .[1]}";
+            let (tool, tail) = view(rows, &["time", "value"], false, viewer);
+            let mut row = self.row(
+                SignalKind::Metrics,
+                format!("rate({m}), last 1h"),
+                tool,
+                format!("{keys}{} | {tail}", on_host(None, &ask)),
+            );
+            row.needs = Some("curl".to_owned());
+            out.push(row);
+        }
+        let app = match &api {
+            Some(a) => dash0_app_url(a),
+            None => Some("https://app.dash0.com".to_owned()),
+        };
+        if let Some(app) = app {
+            let mut params = String::new();
+            if let Some(d) = &self.dataset {
+                params.push_str(&format!("dataset={}&", url_encode(d)));
+            }
+            params.push_str(&format!(
+                "filter={}&from={}&to=now",
+                url_encode(&filter),
+                url_encode(&from)
+            ));
+            out.push(self.ui_row(
+                SignalKind::Logs,
+                "Dash0 logs",
+                format!("{app}/goto/logs?{params}"),
+            ));
+        }
         out
     }
 
@@ -1485,8 +1770,8 @@ pub fn envs(providers: &[ProviderConfig]) -> Vec<String> {
 }
 
 /// The sample providers of `--fake`, for the tapes: CloudWatch (with a
-/// dashboard) in prod, Datadog in staging, and Elasticsearch with Kibana in prod,
-/// for the target `api`.
+/// dashboard) in prod, Datadog and Dash0 in staging, and Elasticsearch with
+/// Kibana in prod, for the target `api`.
 /// Placeholders only.
 pub fn sample() -> Vec<ProviderConfig> {
     let p = |name: &str, kind, env: &str| ProviderConfig {
@@ -1506,6 +1791,11 @@ pub fn sample() -> Vec<ProviderConfig> {
             ..p("aws-prod", ProviderKind::Cloudwatch, "prod")
         },
         p("datadog-staging", ProviderKind::Datadog, "staging"),
+        ProviderConfig {
+            region: Some("eu-west-1".to_owned()),
+            dataset: Some("staging".to_owned()),
+            ..p("dash0-staging", ProviderKind::Dash0, "staging")
+        },
         ProviderConfig {
             url: Some("https://es.example.com:9200".to_owned()),
             ui_url: Some("https://kibana.example.com".to_owned()),

@@ -947,20 +947,21 @@ observe:
 ```
 
 `observe.providers` adds hosted log and metric providers: CloudWatch, Google Cloud
-Logging, Datadog, Elasticsearch (and Kibana), OpenSearch (and Dashboards), Grafana
+Logging, Datadog, Dash0 (`kind: dash0`, dash0.com; not Datadog), Elasticsearch (and Kibana), OpenSearch (and Dashboards), Grafana
 Loki (and Grafana), Azure Monitor, Splunk and New Relic. Each has a unique `name` and
 a `kind`; everything else is optional, with the provider CLI's own defaults: `env`
 (shown on its rows, picked with `tde observe --env`), `targets`, `service` (the
 provider's name for a target, `{target}` and `{env}` filled in; default
 `{target}`), `services` (per-target overrides), `dashboard_url`, and the kind's own:
 `project` (GCP), `tenant` (Loki), `workspace` (Azure), `account` (New Relic),
-`profile` and `region` (CloudWatch), `site` (Datadog), `url`, `ui_url`, `data_view`,
+`profile` and `region` (CloudWatch), `site` (Datadog), `region` and `dataset`
+(Dash0), `url`, `ui_url`, `data_view`,
 `datasource`, `index`, `service_field`, `env_field`, `auth_env` (the name of the
 variable holding a key, never the key) and `metric`. A key the kind does not read is
 an error. Drop-ins merge the list by `name`.
 
 `observe.envs` holds defaults per env (`service`, `profile`, `region`, `project`,
-`tenant`, `workspace`, `account`, `site`), merged under every provider whose `env`
+`tenant`, `workspace`, `account`, `site`, `dataset`), merged under every provider whose `env`
 names it, where the kind reads the key; a provider's own key wins. See
 [observe.md](observe.md#hosted-providers) for what each kind reads and the command
 it writes.

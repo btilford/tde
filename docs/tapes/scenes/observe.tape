@@ -48,8 +48,8 @@ Shot observe-full-down
 Shot observe-none
 
 # Hosted providers (observe.providers; the sample's: CloudWatch and Elasticsearch
-# in prod, Datadog in staging) follow the host's rows, labelled by env. --env prod
-# keeps prod's; jjj selects CloudWatch's `aws logs tail`.
+# in prod, Datadog and Dash0 in staging) follow the host's rows, labelled by env.
+# --env prod keeps prod's; jjj selects CloudWatch's `aws logs tail`.
 @scene observe-providers sizes=120 cmd=observe args=--host my-host --env prod api
 Type "jjj"
 Shot observe-providers
