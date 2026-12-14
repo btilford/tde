@@ -1017,7 +1017,7 @@ fn dash0_s_filter_keeps_a_hostile_name_inside_its_json_string() {
 }
 
 #[test]
-fn dash0_takes_a_cli_profile_of_its_own_or_the_env_s() {
+fn dash0_takes_a_cli_profile_of_its_own_never_the_env_s() {
     let mut p = ready(ProviderKind::Dash0);
     p.profile = Some("staging".to_owned());
     assert_eq!(p.check(), Ok(()));
@@ -1027,13 +1027,15 @@ fn dash0_takes_a_cli_profile_of_its_own_or_the_env_s() {
         "{}",
         c[0]
     );
-    // The env's profile reaches it too, under its own.
+    // The env's profile is the AWS CLI's: Dash0 never takes it, CloudWatch does.
     let d = EnvDefaults {
         profile: Some("prod".to_owned()),
         ..EnvDefaults::default()
     };
     let merged = provider(ProviderKind::Dash0).with_defaults(&d);
-    assert_eq!(merged.profile.as_deref(), Some("prod"));
+    assert_eq!(merged.profile, None);
+    let aws = provider(ProviderKind::Cloudwatch).with_defaults(&d);
+    assert_eq!(aws.profile.as_deref(), Some("prod"));
     assert_eq!(p.with_defaults(&d).profile.as_deref(), Some("staging"));
     for bad in ["--api-url=x", "a b", "p;id", ""] {
         let mut b = ready(ProviderKind::Dash0);

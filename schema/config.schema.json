@@ -271,7 +271,7 @@
           ]
         },
         "profile": {
-          "description": "CloudWatch's AWS CLI profile, and Dash0's CLI profile: one name for both,\nso a provider sets its own where they differ.",
+          "description": "CloudWatch's AWS CLI profile. A Dash0 provider never takes it: its CLI\nprofile is set on the provider itself.",
           "type": [
             "string",
             "null"

@@ -427,7 +427,7 @@ const EXAMPLES: &[(&str, &str)] = &[
         "observe.envs",
         "envs:
   prod:                            # merged under every provider with env: prod
-    profile: prod                  # CloudWatch's and Dash0's CLI profile
+    profile: prod                  # CloudWatch's AWS CLI profile
     region: us-east-1
     project: my-project            # GCP's
     service: /ecs/{target}-{env}   # every kind's; a provider's own key wins

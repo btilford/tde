@@ -190,7 +190,7 @@ only when the config names it; tde never looks for credentials.
 observe:
   envs:                            # defaults per env, merged under its providers
     prod:
-      profile: prod                # CloudWatch and Dash0 take it
+      profile: prod                # CloudWatch takes it (Dash0 sets its own)
       region: us-east-1
       project: my-project          # GCP takes it
       service: /ecs/{target}-{env} # every kind takes it
@@ -242,8 +242,8 @@ the host's, under a heading of their own, `LOGS · hosted · runs on this machin
 **Defaults per env.** `observe.envs` maps an env to keys its providers share:
 `service`, `profile`, `region`, `project`, `tenant`, `workspace`, `account`,
 `site` and `dataset`. Each is merged under every provider whose `env` names it, and
-only where the kind reads that key: `profile` reaches CloudWatch and Dash0 (one
-name for both CLIs: a provider sets its own where they differ), `project` GCP,
+only where the kind reads that key: `profile` reaches CloudWatch only (a Dash0
+provider sets its own CLI profile), `project` GCP,
 `account` New Relic, `dataset` Dash0, `service` every kind. `region` reaches
 CloudWatch, and Dash0 only when it is one of Dash0's regions and the Dash0 provider
 sets no `url`. A provider's own key wins. An env in `observe.envs` that

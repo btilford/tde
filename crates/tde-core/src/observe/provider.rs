@@ -407,8 +407,8 @@ pub struct EnvDefaults {
     /// The providers' name for a target, as a provider's `service`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
-    /// CloudWatch's AWS CLI profile, and Dash0's CLI profile: one name for both,
-    /// so a provider sets its own where they differ.
+    /// CloudWatch's AWS CLI profile. A Dash0 provider never takes it: its CLI
+    /// profile is set on the provider itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// CloudWatch's AWS region; Dash0's too, when it is one of Dash0's and the
@@ -936,6 +936,11 @@ impl ProviderConfig {
             && (self.url.is_some() || p.region.as_deref().and_then(dash0_api_url).is_none())
         {
             p.region = None;
+        }
+        // The env's profile names an AWS CLI profile; a Dash0 CLI profile is set on
+        // the provider itself, so one env can hold both without them clashing.
+        if p.kind == ProviderKind::Dash0 && self.profile.is_none() {
+            p.profile = None;
         }
         if p.service.is_none() {
             p.service.clone_from(&d.service);
