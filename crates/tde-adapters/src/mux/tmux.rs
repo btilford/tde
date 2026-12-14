@@ -722,7 +722,6 @@ impl<R: Runner> Mux for Tmux<R> {
     }
 }
 
-/// Whether a session key is tmux's own `$N` id rather than a name.
 impl<R: Runner> Tmux<R> {
     /// The name of the session a `$N` session id or `%N` pane id is in, on this
     /// adapter's server. `None` for anything else, or when it has ended.
@@ -738,6 +737,7 @@ impl<R: Runner> Tmux<R> {
     }
 }
 
+/// Whether a session key is tmux's own `$N` id rather than a name.
 fn is_session_id(key: &str) -> bool {
     key.strip_prefix('$')
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
