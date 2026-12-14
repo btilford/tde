@@ -97,9 +97,14 @@ How it gets there:
 
 | Multiplexer | Session | Pane |
 | --- | --- | --- |
-| tmux | `new-session -e` (tmux 3.2+), in the session environment | `new-window -e` |
+| tmux | `new-session -e`, in the session environment | `new-window -e` |
 | Rex | `rex new --env` | `rex run --env` |
 | zellij | the environment of `zellij attach --create-background`, whose server inherits it | not set (tde opens no zellij panes) |
+
+tmux takes `-e` from 3.2. On an older tmux tde leaves it out (tmux would refuse
+the whole command), so what tde makes there carries no variable: a session is
+placed only as one tde did not make ([below](#sessions-tde-did-not-make)), and an
+agent started in it names no parent agent.
 
 This covers every spawn tde makes: the portal's new session, `tde new`, a resumed
 conversation (`tde conversation resume`, `⏎` on a saved conversation) and anything
@@ -123,9 +128,15 @@ The daemon places a session it sees for the first time (in a read of its
 multiplexer cache, [daemon.md](daemon.md#the-multiplexer-cache)) from the session's
 own environment, and marks the row **inferred**:
 
-1. `TDE_SPAWN_PARENT`, set by an outside launcher;
-2. else `TMUX_PANE`. tmux never puts that in a session's environment itself, so one
-   there is the creating client's pane.
+1. `TMUX_PANE`. tmux never puts that in a session's environment itself, so one
+   there is the creating client's pane;
+2. else `TDE_SPAWN_PARENT`, set by an outside launcher.
+
+The pane wins because a `TDE_SPAWN_PARENT` copied in beside it (the
+`update-environment` line below copies both) is the creating pane's own session's
+value: it names where *that* session came from, one level too high. When both name
+the same pane, as a launcher that sets the variable from its own pane does, the
+variable is kept for the agent it names.
 
 Only tmux keeps a session environment tde can read back. A Rex or zellij session
 tde did not make, and a tmux session with neither variable, has no row and shows at

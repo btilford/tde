@@ -12,6 +12,7 @@
 //! [`AdapterError::SessionGone`], never by falling back to a name.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use tde_core::{
     Attach, Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile, Switched, marks,
@@ -61,6 +62,9 @@ pub struct Tmux<R> {
     /// The flag and value naming its server (`-L <name>` or `-S <path>`); none for
     /// the one `$TMUX` or the default names.
     socket: Option<(&'static str, String)>,
+    /// Whether `new-session` and `new-window` take `-e` (tmux 3.2+), asked once
+    /// ([`Tmux::takes_env`]).
+    takes_env: OnceLock<bool>,
 }
 
 impl<R: Runner> Tmux<R> {
@@ -72,6 +76,7 @@ impl<R: Runner> Tmux<R> {
             profile,
             env,
             socket: None,
+            takes_env: OnceLock::new(),
         }
     }
 
@@ -93,6 +98,25 @@ impl<R: Runner> Tmux<R> {
         self.env.tmux_pane = None;
         self.env.tmux_client = None;
         self
+    }
+
+    /// Whether this tmux takes `-e` on `new-session` and `new-window` (3.2+), from
+    /// `tmux -V`, asked once. An older one fails the whole command on it, so a
+    /// spawn there carries no `TDE_SPAWN_PARENT` and lineage falls back to what
+    /// the daemon infers. A version tde cannot read (`master`, a failed call) is
+    /// taken as new.
+    fn takes_env(&self) -> bool {
+        *self.takes_env.get_or_init(|| {
+            self.runner
+                .stdout("tmux", &["-V"])
+                .map_or(true, |v| takes_env(&v))
+        })
+    }
+
+    /// `-e TDE_SPAWN_PARENT=<json>` for a session or window created from here,
+    /// when there is a parent to name and this tmux takes it.
+    fn parent_env(&self) -> Option<String> {
+        spawn::assignment(&self.env).filter(|_| self.takes_env())
     }
 
     fn tmux(&self, args: &[&str]) -> Result<String, AdapterError> {
@@ -475,9 +499,12 @@ impl<R: Runner> Mux for Tmux<R> {
         Some(out.trim().to_owned()).filter(|id| is_session_id(id))
     }
 
-    /// The session's environment: `TDE_SPAWN_PARENT`, else `TMUX_PANE`, which tmux
-    /// never sets in a session environment itself, so one there is the creating
-    /// client's (its `update-environment` names it).
+    /// The session's environment: `TMUX_PANE`, which tmux never sets in a session
+    /// environment itself, so one there is the creating client's pane (its
+    /// `update-environment` names it); else `TDE_SPAWN_PARENT`. The pane wins: a
+    /// `TDE_SPAWN_PARENT` copied in beside it is the creating pane's own session's
+    /// value, naming where *that* session came from, one level too high. When both
+    /// name the same pane, the variable says more (the agent) and is kept.
     fn spawned_from(&self, session: &str) -> Option<SpawnParent> {
         // Only a `$N` id: an empty target is tmux's newest session, never the
         // one asked about.
@@ -486,16 +513,20 @@ impl<R: Runner> Mux for Tmux<R> {
         }
         let out = self.list(&["show-environment", "-t", session]).ok()?;
         let var = |name: &str| lines(&out).find_map(|l| l.strip_prefix(name)?.strip_prefix('='));
-        let mut p = var(tde_core::spawn::SPAWN_PARENT_ENV)
-            .and_then(SpawnParent::parse)
-            .or_else(|| {
-                var("TMUX_PANE")
-                    .filter(|p| p.starts_with('%'))
-                    .map(|p| SpawnParent {
-                        pane: Some(p.to_owned()),
-                        ..SpawnParent::default()
-                    })
-            })?;
+        let pane = var("TMUX_PANE").filter(|p| p.starts_with('%'));
+        let named = var(tde_core::spawn::SPAWN_PARENT_ENV).and_then(SpawnParent::parse);
+        let mut p = match (pane, named) {
+            (Some(pane), Some(named)) if named.pane.as_deref() != Some(pane) => SpawnParent {
+                pane: Some(pane.to_owned()),
+                ..SpawnParent::default()
+            },
+            (_, Some(named)) => named,
+            (Some(pane), None) => SpawnParent {
+                pane: Some(pane.to_owned()),
+                ..SpawnParent::default()
+            },
+            (None, None) => return None,
+        };
         // The parent's name while it is still there to ask.
         if p.name.is_none() {
             let target = p.session.clone().or_else(|| p.pane.clone());
@@ -541,7 +572,7 @@ impl<R: Runner> Mux for Tmux<R> {
             &cwd,
         ];
         // What it was spawned from, in its session environment (tmux 3.2+).
-        let parent = spawn::assignment(&self.env);
+        let parent = self.parent_env();
         args.extend(parent.iter().flat_map(|p| ["-e", p.as_str()]));
         let argv = new
             .command
@@ -566,7 +597,7 @@ impl<R: Runner> Mux for Tmux<R> {
         let cwd = place::tmux_literal(cwd);
         let argv = place::tmux_argv(argv);
         let mut args = vec!["new-window", "-P", "-F", "#{pane_id}", "-c", &cwd];
-        let parent = spawn::assignment(&self.env);
+        let parent = self.parent_env();
         args.extend(parent.iter().flat_map(|p| ["-e", p.as_str()]));
         let target;
         let key = match session {
@@ -932,6 +963,29 @@ fn non_empty(s: &str) -> Option<String> {
 fn stat_tpgid(stat: &str) -> Option<&str> {
     let (_, rest) = stat.rsplit_once(')')?;
     rest.split_whitespace().nth(5)
+}
+
+/// Whether `tmux -V`'s answer (`tmux 3.4`, `tmux 3.2a`, `tmux next-3.6`,
+/// `tmux openbsd-7.5`) is 3.2 or later: what `-e` on `new-session` and `new-window`
+/// needs. One that names no version (`tmux master`) is taken as new.
+fn takes_env(version: &str) -> bool {
+    let v = version
+        .trim()
+        .strip_prefix("tmux ")
+        .unwrap_or(version.trim());
+    let v = v.rsplit('-').next().unwrap_or(v);
+    let mut parts = v.split('.');
+    let major = parts.next().and_then(|m| m.parse::<u32>().ok());
+    let minor: String = parts
+        .next()
+        .unwrap_or("0")
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    match (major, minor.parse::<u32>()) {
+        (Some(major), Ok(minor)) => (major, minor) >= (3, 2),
+        _ => true,
+    }
 }
 
 #[cfg(test)]
@@ -1493,6 +1547,81 @@ mod tests {
             };
             let err = t.create(&new).expect_err("flag-like");
             assert!(matches!(err, AdapterError::BadName { .. }), "{err}");
+        }
+    }
+
+    /// tmux before 3.2 fails `new-session -e` and `new-window -e` outright: there a
+    /// session or window tde creates carries no `TDE_SPAWN_PARENT`, and lineage
+    /// falls back to what the daemon infers. 3.2 and later get it.
+    #[test]
+    fn the_parent_variable_is_passed_only_to_tmux_3_2_and_later() {
+        let parent = r#"TDE_SPAWN_PARENT={"session":"$0","pane":"%1"}"#;
+        let new = |with: bool| {
+            let mut args = vec![
+                "new-session",
+                "-d",
+                "-P",
+                "-F",
+                "#{session_name}",
+                "-s",
+                "web",
+                "-c",
+                "/path/to/web",
+            ];
+            if with {
+                args.extend(["-e", parent]);
+            }
+            key(&args)
+        };
+        let window = |with: bool| {
+            let mut args = vec!["new-window", "-P", "-F", "#{pane_id}", "-c", "/path/to/web"];
+            if with {
+                args.extend(["-e", parent]);
+            }
+            key(&args)
+        };
+        for (version, with) in [
+            ("tmux 3.1c\n", false),
+            ("tmux 2.9a\n", false),
+            ("tmux 3.2a\n", true),
+            ("tmux next-3.6\n", true),
+        ] {
+            // Only the command lines this version should run are answered.
+            let r = FixtureRunner::new()
+                .with(&key(&["-V"]), CommandOutput::ok(version))
+                .with(&new(with), CommandOutput::ok("web\n"))
+                .with(&window(with), CommandOutput::ok("%5\n"));
+            let t = tmux(r, inside("%1"));
+            let id = t
+                .create(&NewSession {
+                    name: "web".to_owned(),
+                    cwd: "/path/to/web".to_owned(),
+                    command: None,
+                })
+                .unwrap_or_else(|e| panic!("{version}: {e}"));
+            assert_eq!(id.as_str(), "session:host-a:tmux/web");
+            let pane = t
+                .open_pane(None, "/path/to/web", &[])
+                .unwrap_or_else(|e| panic!("{version}: {e}"));
+            assert_eq!(pane.as_str(), "pane:host-a:tmux/%5");
+        }
+    }
+
+    #[test]
+    fn tmux_versions_read_as_taking_e_from_3_2() {
+        for (v, takes) in [
+            ("tmux 3.4", true),
+            ("tmux 3.2", true),
+            ("tmux 3.2a", true),
+            ("tmux 3.1c", false),
+            ("tmux 3.0", false),
+            ("tmux 2.9a", false),
+            ("tmux next-3.6", true),
+            ("tmux openbsd-7.5", true),
+            ("tmux master", true),
+            ("", true),
+        ] {
+            assert_eq!(takes_env(v), takes, "{v:?}");
         }
     }
 

@@ -1195,6 +1195,97 @@ fn spawn_lineage_reads_back_from_the_session_environment_on_a_private_server() {
     assert_eq!(outside.spawned_from(&key), None);
 }
 
+/// Sessions made by hand inside one another, with tmux copying both variables
+/// into each new session (`update-environment "TDE_SPAWN_PARENT TMUX_PANE"`): A,
+/// then B made by tde from A's pane, then C made raw from B's pane. C's copy of
+/// `TDE_SPAWN_PARENT` is B's own (it names A), so the creating pane must win and
+/// place C under B, not one level too high under A. When both name the same pane
+/// the variable is kept, for the agent it names.
+#[test]
+fn the_creating_pane_wins_over_a_copied_parent_variable_on_a_private_server() {
+    use tde_core::spawn::SpawnParent;
+    let dir = scratch();
+    let Some(server) = Server::start(&dir) else {
+        return;
+    };
+    let cwd = dir.to_str().expect("utf-8").to_owned();
+    // A is the server's first session, `seed` ($0); B is made by tde from its pane.
+    let a_pane = server
+        .tmux(&["display-message", "-p", "-t", "=seed:", "#{pane_id}"])
+        .trim()
+        .to_owned();
+    let in_a = Env {
+        tmux: Some("/path/to/socket,1,0".to_owned()),
+        tmux_pane: Some(a_pane.clone()),
+        ..Env::default()
+    };
+    let b = server
+        .adapter(in_a)
+        .create(&NewSession {
+            name: "b".to_owned(),
+            cwd,
+            command: None,
+        })
+        .expect("create b");
+    let outside = server.adapter(Env::default());
+    let b_key = outside.session_key(&b).expect("a $N id");
+    let b_value = server.tmux(&["show-environment", "-t", &b_key, "TDE_SPAWN_PARENT"]);
+    let b_value = b_value.trim().to_owned();
+    assert!(b_value.contains(&a_pane), "B names A's pane: {b_value}");
+    let b_pane = server
+        .tmux(&["display-message", "-p", "-t", "=b:", "#{pane_id}"])
+        .trim()
+        .to_owned();
+    // C: made raw from B's pane, both variables copied in.
+    let c = server
+        .tmux(&[
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{session_id}",
+            "-s",
+            "c",
+            "-e",
+            &format!("TMUX_PANE={b_pane}"),
+            "-e",
+            &b_value,
+        ])
+        .trim()
+        .to_owned();
+    assert_eq!(
+        outside.spawned_from(&c),
+        Some(SpawnParent {
+            pane: Some(b_pane.clone()),
+            name: Some("b".to_owned()),
+            ..SpawnParent::default()
+        }),
+        "C is B's child, not A's"
+    );
+    // A launcher that sets the variable from the pane it runs in: same pane, so
+    // the variable's agent is kept.
+    let named = format!(r#"TDE_SPAWN_PARENT={{"pane":"{b_pane}","agent":"parent-agent"}}"#);
+    let d = server
+        .tmux(&[
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{session_id}",
+            "-s",
+            "d",
+            "-e",
+            &format!("TMUX_PANE={b_pane}"),
+            "-e",
+            &named,
+        ])
+        .trim()
+        .to_owned();
+    let p = outside.spawned_from(&d).expect("placed");
+    assert_eq!(p.pane.as_deref(), Some(b_pane.as_str()));
+    assert_eq!(p.agent.as_deref(), Some("parent-agent"));
+}
+
 /// `spawned_from` takes a `$N` id only: an empty or name target would be read by
 /// tmux as some other session.
 #[test]
