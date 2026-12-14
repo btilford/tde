@@ -237,6 +237,23 @@ Type "clear"
 Enter
 Sleep 300ms
 
+## Lineage lens: each spawn chain as a tree under its root, ~ inferred, an ended parent gone (tde-spawn-lineage)
+Type "tde nav --fake --lens lineage"
+Sleep 500ms
+Enter
+Sleep 2.5s
+Type "jj"
+Sleep 800ms
+Type "h"
+Sleep 1.2s
+Type " "
+Sleep 1.2s
+Type "q"
+Sleep 300ms
+Type "clear"
+Enter
+Sleep 300ms
+
 ## Preview float: p peeks beside the nav and follows the cursor, the card still answers (tde-nav-float-preview)
 Type "tde nav --fake --lens host-project"
 Sleep 500ms
