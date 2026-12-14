@@ -49,6 +49,13 @@ pub fn spinner(glyphs: Glyphs, elapsed: Duration, motion: bool) -> &'static str 
     frames[i]
 }
 
+/// Whether `s` shows a frame of the turning braille spinner, whichever frame: a
+/// spinner drawn by the process's clock ([`spinner_now`]) may be on any of them.
+#[cfg(test)]
+pub(crate) fn shows_spinner(s: &str) -> bool {
+    BRAILLE.iter().any(|f| s.contains(f))
+}
+
 /// When the spinners of this process started: what [`spinner_now`] and
 /// [`Redraw`] turn by, so every spinner on screen turns on the same frame.
 fn epoch() -> Instant {

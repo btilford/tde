@@ -4353,10 +4353,7 @@ mod tests {
             let mut d = dash_loading(full, view);
             let s = dash_at(&mut d, w, 24);
             assert!(s.contains("reading the hosts…"), "{what}: {s}");
-            assert!(
-                s.contains('⠋') || s.contains('⠙') || s.contains('⠹'),
-                "{what}: a spinner: {s}"
-            );
+            assert!(crate::section::shows_spinner(&s), "{what}: a spinner: {s}");
             assert!(!s.contains("the agents"), "{what}: {s}");
         }
     }
