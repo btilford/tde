@@ -732,6 +732,32 @@ pub fn run_date_picker(
     result
 }
 
+/// Run tde's which-key until a key is chosen or it is cancelled (`tde keys
+/// --which-key`): the key to replay after the sub-prefix, or `None`.
+pub fn run_which_key(mut which: crate::whichkey::WhichKey, look: &Look) -> io::Result<Option<Key>> {
+    let mut terminal = start(false)?;
+    let result = (|| -> io::Result<Option<Key>> {
+        loop {
+            terminal.draw(|f| {
+                let area = f.area();
+                crate::whichkey::render_which_key(&which, look, area, f.buffer_mut());
+            })?;
+            if event::poll(TICK)?
+                && let Event::Key(k) = event::read()?
+                && k.kind == KeyEventKind::Press
+            {
+                match which.key(decode(k)) {
+                    crate::whichkey::Outcome::Continue => {}
+                    crate::whichkey::Outcome::Cancel => return Ok(None),
+                    crate::whichkey::Outcome::Chosen(key) => return Ok(Some(key)),
+                }
+            }
+        }
+    })();
+    stop(false)?;
+    result
+}
+
 /// Decide whether agent logos are drawn and, if so, upload each one. Runs in raw
 /// mode, before the first frame. `look: None` keeps the caller's look (text labels,
 /// or logos already set with [`Look::with_slots`]).

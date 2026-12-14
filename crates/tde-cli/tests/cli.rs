@@ -473,6 +473,45 @@ fn keys_lists_every_action_with_its_keys() {
 }
 
 #[test]
+fn keys_lists_menu_chords_and_every_key_after_the_sub_prefix() {
+    let dir = scratch("keys-list-sub");
+    let o = tde_with(&dir.join("config.yaml"), &["keys"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    // Send has no key of its own: its NORMAL column is the `a a` chord, as in the
+    // portal's `?` list (decision 57 as amended).
+    let send = out
+        .lines()
+        .find(|l| l.starts_with("tde:send "))
+        .expect("send");
+    assert!(send.contains(" a a "), "{send}");
+    // `prefix a b` (back to the nav) is listed after the sub-prefix too.
+    assert!(out.contains("AFTER PREFIX a"), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("a b ") && l.contains("back to the nav")),
+        "{out}"
+    );
+}
+
+#[test]
+fn keys_says_why_the_sub_prefix_keys_are_missing_and_fails() {
+    let dir = scratch("keys-list-sub-conflict");
+    let p = dir.join("config.yaml");
+    fs::write(&p, "keys:\n  dash: [\"a p\"]\n").expect("write");
+    let o = tde_with(&p, &["keys"]);
+    assert!(!o.status.success());
+    // The rest is still listed; the error says what to fix.
+    assert!(stdout(&o).contains("tde:send"), "{}", stdout(&o));
+    assert!(!stdout(&o).contains("AFTER PREFIX"), "{}", stdout(&o));
+    assert!(
+        stderr(&o).contains("keys.dash: a p is the sub-prefix's portal key"),
+        "{}",
+        stderr(&o)
+    );
+}
+
+#[test]
 fn keys_follow_the_config_and_refuse_the_prefix() {
     let dir = scratch("keys-config");
     let p = dir.join("config.yaml");
@@ -3222,6 +3261,8 @@ fn exported_popup_conditions_pick_the_size_in_real_tmux() {
             let rest = &out[at + m.len()..];
             &rest[..rest.find('"').expect("closing quote")]
         })
+        // The which-key's replay tests its own option, not the width.
+        .filter(|c| c.contains("client_width"))
         .collect();
     assert!(conds.len() >= 4, "launch, view, attention, dash: {conds:?}");
     conds.sort_unstable();
@@ -6339,8 +6380,8 @@ fn keys_export_puts_the_nav_toggle_next_to_the_portal() {
     let out = stdout(&o);
     let portal = out.find("bind-key C-s ").expect("portal bind");
     let nav = out
-        .find("bind-key a switch-client -T tde-nav")
-        .expect("nav bind");
+        .find("bind-key a run-shell -C \"set-option -gu @tde-key-")
+        .expect("which-key bind");
     let jump = out.find("tde-jump").expect("jump");
     assert!(portal < nav && nav < jump, "{out}");
     assert!(out.contains("tde nav --toggle --client"), "{out}");
@@ -6405,7 +6446,7 @@ fn keys_export_binds_prefix_a_d_to_the_dashboard_and_reports_a_clash() {
     assert!(o.status.success(), "{}", stderr(&o));
     let out = stdout(&o);
     // `a d` shares the nav's `a` table with `a n` and `a a`: one bind of `a`.
-    assert_eq!(out.matches("bind-key a switch-client").count(), 1, "{out}");
+    assert_eq!(out.matches("bind-key a ").count(), 1, "{out}");
     let line = out
         .lines()
         .find(|l| l.starts_with("bind-key -T tde-nav d "))
@@ -6485,7 +6526,11 @@ fn keys_export_built_in_view_keys_give_way_to_the_config() {
     fs::write(&p, "keys:\n  nav_toggle: [\"S n\"]\n").expect("write");
     let out = export(&p);
     assert!(!out.contains("--view sessions"), "{out}");
-    assert!(out.contains("bind-key S switch-client -T tde-nav"), "{out}");
+    assert!(
+        out.contains("bind-key S run-shell -C \"set-option -gu @tde-key-")
+            && out.contains("tde keys --which-key"),
+        "{out}"
+    );
     assert!(
         out.contains("# tde: the built-in sessions view has no bind: S is in keys.nav_toggle."),
         "{out}"

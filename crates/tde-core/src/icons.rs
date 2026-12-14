@@ -737,6 +737,15 @@ mod tests {
     }
 
     #[test]
+    fn blocked_is_a_question_mark_in_unicode_and_a_hand_in_nerd_font() {
+        // Decision 47: `?` stays the key-menu key, so the Nerd Font default never
+        // draws blocked as `?`; the plain sets keep it (a question for you).
+        assert_eq!(IconSet::Unicode.state(State::Blocked), "?");
+        assert_eq!(IconSet::Nerd.state(State::Blocked), "\u{f256}");
+        assert_ne!(IconSet::Nerd.state(State::Blocked), "?");
+    }
+
+    #[test]
     fn unicode_states_match_decision_39() {
         let got: Vec<_> = State::ALL
             .iter()

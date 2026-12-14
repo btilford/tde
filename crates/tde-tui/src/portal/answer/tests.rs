@@ -704,7 +704,8 @@ fn rows_with_no_blocked_agent_keep_their_keys() {
         p.handle(Key::Char('j'));
     }
     assert!(p.card_shown().is_none());
-    p.handle(Key::Char('r'));
+    // Rename is `R` (P14); `r` is the card's reply only.
+    p.handle(Key::Char('R'));
     assert!(matches!(
         p.overlay(),
         Some(Overlay::Prompt {

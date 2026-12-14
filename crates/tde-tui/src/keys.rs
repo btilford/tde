@@ -449,7 +449,9 @@ const VI_NORMAL: &[Spec] = &[
     ("space", Action::Toggle),
     ("x", Action::Kill),
     ("X", Action::KillNow),
-    ("r", Action::Rename),
+    // `r` replies wherever an agent's card is open; rename is `R` and the menu's
+    // `r` (P14).
+    ("R", Action::Rename),
     ("b", Action::Mark),
     ("e", Action::Edit),
     ("y", Action::CopyPath),

@@ -308,7 +308,8 @@ fn rename_prompts_with_the_name_and_returns_the_new_one() {
         p.handle(Key::Char('j'));
     }
     let old = cursor_name(&p);
-    p.handle(Key::Char('r'));
+    // Rename is `R` (P14): `r` is reply wherever an agent's card is open.
+    p.handle(Key::Char('R'));
     let Some(Overlay::Prompt {
         kind: PromptKind::Rename,
         text,
@@ -493,7 +494,7 @@ fn an_agent_row_renames_its_session() {
         .nth(p.cursor())
         .and_then(|e| e.session.clone())
         .expect("session");
-    p.handle(Key::Char('r'));
+    p.handle(Key::Char('R'));
     p.handle(Key::Ctrl('u'));
     typed(&mut p, "new-name");
     match p.handle(Key::Enter) {
@@ -1254,4 +1255,25 @@ fn colon_e_completes_from_the_samples_tree_under_fake() {
     );
     let (_, file) = edit_of(p.handle(Key::Enter));
     assert!(file.is_some_and(|f| f.ends_with("src/main.rs")));
+}
+
+#[test]
+fn send_to_agent_is_listed_as_the_a_a_chord_in_the_key_menu() {
+    // Decision 57, amended: the menu opens on `a` and sends on `a`, so `a a` is a
+    // deliberate chord, listed in `?` (send has no key of its own).
+    let p = portal();
+    let send = p
+        .help_items()
+        .into_iter()
+        .find(|h| h.what == Action::Send.what())
+        .expect("send in the key menu");
+    assert_eq!(send.keys, "a a");
+    assert_eq!(p.menu_chord(Action::Send).as_deref(), Some("a a"));
+    // Rename keeps its own key, `R`, and is not listed as a chord.
+    let rename = p
+        .help_items()
+        .into_iter()
+        .find(|h| h.what == Action::Rename.what())
+        .expect("rename");
+    assert_eq!(rename.keys, "R");
 }

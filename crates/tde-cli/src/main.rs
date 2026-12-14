@@ -203,6 +203,21 @@ struct KeysArgs {
     /// tmux .tmux.conf to check. Defaults to keys.tmux in the config.
     #[arg(long, value_name = "PATH", requires = "check")]
     tmux: Option<PathBuf>,
+    /// tde's which-key after the sub-prefix (`prefix a`): wait for one key, then
+    /// leave it in the tmux option --tmux-option names for the bind line to replay,
+    /// or print it. What the `prefix a` line from `tde keys export tmux` runs.
+    #[arg(long, conflicts_with = "check")]
+    which_key: bool,
+    /// With --which-key: the tmux user option to leave the chosen key in (the bind
+    /// line passes `@tde-key-<client pid>`, one per client).
+    #[arg(long, value_name = "OPTION", requires = "which_key")]
+    tmux_option: Option<String>,
+    /// With --which-key: ignore the config file and show the built-in default keys.
+    /// The media tapes add `--fake` to every scene's command so screenshots never
+    /// show this machine's config; for `tde keys` that means the defaults, since
+    /// keys have no sample data.
+    #[arg(long, requires = "which_key")]
+    fake: bool,
     #[command(subcommand)]
     command: Option<KeysCommand>,
 }
@@ -1200,20 +1215,23 @@ fn export_keys(config_path: &Path, config: &Config) -> Result<(bindfiles::Export
             );
         }
     }
-    Ok((
-        bindfiles::Exports {
-            launch,
-            views,
-            jump,
-            nav_toggle,
-            attention,
-            dash,
-            context_toggle,
-            // `prefix :` in Rex and tmux alike (decision 22): not a config key.
-            command: vec![tde_tui::keys::Key::Char(':')],
-        },
-        yielded,
-    ))
+    let exports = bindfiles::Exports {
+        launch,
+        views,
+        jump,
+        nav_toggle,
+        attention,
+        dash,
+        context_toggle,
+        // `prefix :` in Rex and tmux alike (decision 22): not a config key.
+        command: vec![tde_tui::keys::Key::Char(':')],
+    };
+    // The sub-prefix's own keys (decision 46) are tde's, and every key after it
+    // must be one the which-key can replay.
+    exports
+        .check_sub_keys()
+        .map_err(|e| anyhow::anyhow!("{}: {e}", config_path.display()))?;
+    Ok((exports, yielded))
 }
 
 fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
@@ -1235,7 +1253,88 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
     if args.check {
         return check_keys(config_path, &config, &keymap, args);
     }
-    emit(&(render_keys(&keymap) + &render_nav_keys(&nav_keys)))?;
+    if args.which_key {
+        let config = if args.fake { Config::default() } else { config };
+        return which_key(config_path, &config, args.tmux_option.as_deref());
+    }
+    // An export error (a sub-prefix key a configured bind takes) is the config's
+    // to fix: list the rest, then say so and fail, as `tde keys export` does.
+    let (sub, failed) = match export_keys(config_path, &config) {
+        Ok((e, _)) => (render_sub_keys(&e), None),
+        Err(e) => (String::new(), Some(e)),
+    };
+    emit(&(render_keys(&keymap) + &render_nav_keys(&nav_keys) + &sub))?;
+    if let Some(e) = failed {
+        eprintln!("tde keys: {e:#}");
+        return Ok(ExitCode::FAILURE);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The keys after the sub-prefix (decision 46), as which-key shows them.
+fn render_sub_keys(e: &bindfiles::Exports) -> String {
+    let Some(sub) = e.sub_prefix() else {
+        return String::new();
+    };
+    let mut out = format!("\nAFTER PREFIX {sub}     WHAT\n");
+    for entry in e.sub_entries() {
+        let note = if entry.live { "" } else { " (not yet)" };
+        let _ = writeln!(
+            out,
+            "{:<18} {}{note}",
+            format!("{sub} {}", entry.key),
+            entry.label
+        );
+    }
+    out
+}
+
+/// `tde keys --which-key`: show which-key, then leave the chosen key, as
+/// [`bindfiles::which_key_replay`] writes it, in the tmux option `option` the bind
+/// line replays it from. Without `option` the key is printed instead.
+fn which_key(config_path: &Path, config: &Config, option: Option<&str>) -> Result<ExitCode> {
+    use std::io::IsTerminal as _;
+    let (e, _) = export_keys(config_path, config)?;
+    let Some(sub) = e.sub_prefix() else {
+        eprintln!("tde keys --which-key: keys.nav_toggle is one key, so there is no sub-prefix");
+        return Ok(ExitCode::FAILURE);
+    };
+    if let Some(o) = option
+        && !o.starts_with('@')
+    {
+        eprintln!("tde keys --which-key: --tmux-option {o}: a tmux user option starts with @");
+        return Ok(ExitCode::FAILURE);
+    }
+    if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
+        eprintln!("tde keys --which-key: needs a terminal (stdin and stdout must be a tty)");
+        return Ok(ExitCode::FAILURE);
+    }
+    let look = Look::new(terminal_theme(config, None), terminal_glyphs(config, None));
+    let chosen = tde_tui::run_which_key(
+        tde_tui::whichkey::WhichKey::new(sub, e.sub_entries()),
+        &look,
+    )?;
+    let Some(key) = chosen else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    // Every key in the table replays: `Exports::check_sub_keys` refused any other.
+    let Some(replay) = bindfiles::which_key_replay(key) else {
+        eprintln!("tde keys --which-key: {key} cannot be replayed");
+        return Ok(ExitCode::FAILURE);
+    };
+    let Some(option) = option else {
+        // No option to leave it in (outside the bind line): say the key instead.
+        println!("{key}");
+        return Ok(ExitCode::SUCCESS);
+    };
+    let ok = std::process::Command::new("tmux")
+        .args(["set-option", "-g", option, &replay])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        eprintln!("tde keys --which-key: tmux set-option {option} failed");
+        return Ok(ExitCode::FAILURE);
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1274,6 +1373,17 @@ fn render_keys(keymap: &Keymap) -> String {
             vec!["—".to_owned()]
         } else {
             hk
+        };
+        // An action with no normal key of its own is the actions key, then its
+        // letter in the menu, as the portal's `?` list shows it: `a a` sends to the
+        // agent (decision 57 as amended).
+        let n = if n.is_empty() {
+            let menu = tde_tui::portal::MENU.iter().map(|(k, a, _)| (*k, *a));
+            tde_tui::portal::menu_chord(keymap, menu, *a)
+                .into_iter()
+                .collect()
+        } else {
+            n
         };
         let _ = writeln!(
             out,

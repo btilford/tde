@@ -24,6 +24,7 @@
 //! - [`cmdline`] and [`cmdline_view`]: the command line, its completion, history and
 //!   `:send`'s send guard (decision 22, P4), for `tde cmd` and the `:` of the portal
 //!   and the nav.
+//! - [`whichkey`]: tde's which-key after the sub-prefix, for `tde keys --which-key`.
 //! - [`worker`]: a read on a worker thread with a deadline, for the nav's snapshots.
 //! - [`run()`]: the terminal loop, mouse included (decision 37).
 //! - [`attach`]: attaching the terminal when a switch outside the multiplexer has no
@@ -61,6 +62,7 @@ pub mod status_bar;
 pub mod talk;
 pub mod view;
 pub mod wake;
+pub mod whichkey;
 pub mod worker;
 
 pub use context::{Follow, Sidebar, Tab};
@@ -79,6 +81,7 @@ pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
 pub use renderer::{Ansi, Renderer};
 pub use run::{
     DashDriver, DashFeed, Exit, Feed, NavDriver, Options, Order, follow_line, run, run_cmd,
-    run_context, run_dash, run_date_picker, run_follow, run_nav, terminal_cols, terminal_size,
+    run_context, run_dash, run_date_picker, run_follow, run_nav, run_which_key, terminal_cols,
+    terminal_size,
 };
 pub use view::{Look, render};

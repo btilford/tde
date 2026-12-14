@@ -178,6 +178,21 @@ pub const MENU: [(char, Action, &str); 9] = [
     (':', Action::Command, "command line"),
 ];
 
+/// `action` as a chord through an actions menu: `keymap`'s normal-mode actions key,
+/// then the action's letter in `menu` (`a a` for send to agent in [`MENU`],
+/// decision 57 as amended). `None` when the action is not in the menu or the menu
+/// has no normal-mode key. The portal's `?` list and `tde keys` both list it.
+pub fn menu_chord(
+    keymap: &Keymap,
+    menu: impl IntoIterator<Item = (char, Action)>,
+    action: Action,
+) -> Option<String> {
+    let open = keymap.keys_for(Context::Normal, Action::Actions);
+    let open = open.first()?;
+    let (letter, _) = menu.into_iter().find(|(_, a)| *a == action)?;
+    Some(format!("{open} {letter}"))
+}
+
 /// The actions menu of a History row: its own list, not the session actions that
 /// mean nothing for a saved conversation. A letter is the key History binds to the
 /// action where it has one (`D`, `p`, `t`, `o`, `E`), so the menu teaches the keys.
@@ -1616,6 +1631,13 @@ impl Portal {
                         }
                     }
                 }
+                // An action with no key of its own is the actions key, then its
+                // letter in the menu: `a a` sends to the agent (decision 57).
+                if keys.is_empty()
+                    && let Some(chord) = self.menu_chord(*a)
+                {
+                    keys.push(chord);
+                }
                 if keys.is_empty() {
                     continue;
                 }
@@ -1641,6 +1663,18 @@ impl Portal {
             });
         }
         out
+    }
+
+    /// `action` as a chord through the actions menu, the normal-mode actions key and
+    /// then the action's letter in the menu (`a a` for send to agent, decision 57
+    /// as amended). `None` when the action is not in the menu or the menu has no
+    /// normal-mode key.
+    pub fn menu_chord(&self, action: Action) -> Option<String> {
+        menu_chord(
+            &self.keymap,
+            self.menu().into_iter().map(|(k, a, _)| (k, a)),
+            action,
+        )
     }
 
     /// The actions menu for the cursor row: History's own list in History, else
