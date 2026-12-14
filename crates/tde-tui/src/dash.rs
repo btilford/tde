@@ -30,6 +30,7 @@ use crate::card::{Answers, Card, CardKind, Choice, Guard, Phase, Press, Reach, c
 use crate::entry::HostStatus;
 use crate::keys::{Action, Context, Key, Keymap, Lookup};
 use crate::nav::NavData;
+use crate::section::{Load, Status};
 use crate::status_bar::Quota;
 
 /// The dashboard's tabs, in bar order.
@@ -654,6 +655,33 @@ pub enum DashOutcome {
     Send(DashSend),
 }
 
+/// Where the parts the dashboard reads on workers stand
+/// ([`crate::run::DashDriver`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DashLoad {
+    /// The snapshot: the cards, the decisions, the counts and the hosts.
+    pub agents: Status,
+    /// The quota, when a source reports one: `None` where none does.
+    pub quota: Option<Status>,
+}
+
+impl Default for DashLoad {
+    /// Waiting for the first snapshot, with no quota source.
+    fn default() -> Self {
+        Self {
+            agents: Load::loading(),
+            quota: None,
+        }
+    }
+}
+
+impl DashLoad {
+    /// Whether any part is still on its first read.
+    pub fn loading(&self) -> bool {
+        self.agents.is_loading() || self.quota.as_ref().is_some_and(Load::is_loading)
+    }
+}
+
 /// The dashboard's state: the model, the tab, what has focus, and the answers.
 #[derive(Debug, Clone)]
 pub struct Dash {
@@ -679,6 +707,8 @@ pub struct Dash {
     /// When the shown snapshot was read.
     updated: Option<i64>,
     loaded: bool,
+    /// Where each part read on a worker stands.
+    load: DashLoad,
     status: Option<String>,
     /// The dashboard's chords (`gt`, `]a`), from the shared keymap.
     keymap: Keymap,
@@ -718,6 +748,7 @@ impl Dash {
             now,
             updated: None,
             loaded: false,
+            load: DashLoad::default(),
             status: None,
             keymap: Keymap::dash(),
             pending: Vec::new(),
@@ -766,6 +797,7 @@ impl Dash {
         self.model = DashModel::build(data, &self.lenses, &self.lens, source, quota);
         self.updated = Some(at);
         self.loaded = true;
+        self.load.agents = Load::Ready(());
         let kept = self
             .focus
             .as_ref()
@@ -813,6 +845,22 @@ impl Dash {
     /// Whether a snapshot has arrived.
     pub const fn loaded(&self) -> bool {
         self.loaded
+    }
+
+    /// Where each part read on a worker stands: what is still loading draws a
+    /// spinner in its place.
+    pub fn set_load(&mut self, load: DashLoad) {
+        self.load = load;
+    }
+
+    /// Where each part stands.
+    pub const fn load(&self) -> &DashLoad {
+        &self.load
+    }
+
+    /// The quota, read on its own worker: shown from the next frame.
+    pub const fn set_quota(&mut self, quota: Option<Quota>) {
+        self.model.quota = quota;
     }
 
     /// Say `status` on the footer, or clear it.

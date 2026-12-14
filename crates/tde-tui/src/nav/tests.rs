@@ -662,6 +662,20 @@ fn no_row_shows_last_lines_and_an_unlinked_agent_gives_the_float_its_screen() {
 }
 
 #[test]
+fn before_the_first_snapshot_the_nav_says_it_reads_the_hosts_with_its_spinner() {
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    let text = screen(&mut n, 34, 20);
+    assert!(text.contains("⋯ reading the hosts…"), "{text}");
+    n.set_spin("⠹");
+    let text = screen(&mut n, 34, 20);
+    assert!(text.contains("⠹ reading the hosts…"), "{text}");
+    n.set_data(data());
+    let text = screen(&mut n, 34, 60);
+    assert!(!text.contains("reading the hosts"), "{text}");
+    assert!(text.contains("▾ HOST-C            ⠹ loading"), "{text}");
+}
+
+#[test]
 fn cached_rows_show_their_age_loading_and_down_hosts_say_so() {
     let mut n = nav();
     let text = screen(&mut n, 34, 60);

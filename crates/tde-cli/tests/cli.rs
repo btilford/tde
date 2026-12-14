@@ -9457,7 +9457,10 @@ fn dash_fake_draws_cards_and_answers_its_keys() {
     let Some(t) = PrivateTmux::start_sized("dash", &dash_cmd(&dir, "--fake"), 180) else {
         return;
     };
-    let screen = t.wait_for("%0", "NEEDS A DECISION");
+    // The column's frame is drawn before the snapshot: wait for its entries, and
+    // for the quota, which is read on its own.
+    t.wait_for("%0", "NEEDS YOU");
+    let screen = t.wait_for("%0", "62%");
     // Nerd glyphs by default: the words and counts, not the marks.
     assert!(
         screen.contains("3 need you") && screen.contains("1 stalled"),
@@ -9504,6 +9507,27 @@ fn dash_fake_draws_cards_and_answers_its_keys() {
     t.wait_for("%0", "CLOSED");
 }
 
+/// The dashboard draws its frame before the snapshot: the column, a spinner where
+/// the cards go and in the summary; the cards, then the quota, as they arrive
+/// (`--fake-delay`).
+#[cfg(unix)]
+#[test]
+fn dash_draws_before_its_parts_arrive_and_fills_in() {
+    let dir = scratch("dash-load");
+    let Some(t) =
+        PrivateTmux::start_sized("dashload", &dash_cmd(&dir, "--fake --fake-delay 2000"), 180)
+    else {
+        return;
+    };
+    let first = t.wait_for("%0", "reading the hosts");
+    assert!(first.contains("NEEDS A DECISION"), "{first}");
+    assert!(first.contains("reading the agents"), "{first}");
+    assert!(!first.contains("62%"), "{first}");
+    let screen = t.wait_for("%0", "│▌story · in-progress · size M");
+    assert!(screen.contains("3 need you"), "{screen}");
+    t.wait_for("%0", "62%");
+}
+
 /// The decision column in a private tmux: Tab focuses it, the approver's choices
 /// are read off its (sample) pane, `1` answers it after the fresh read, `]a` walks
 /// the entries, `v` switches the view. `--full` at 50 columns puts what needs you
@@ -9515,7 +9539,7 @@ fn dash_fake_answers_from_the_decision_column() {
     let Some(t) = PrivateTmux::start_sized("dasha", &dash_cmd(&dir, "--fake"), 180) else {
         return;
     };
-    t.wait_for("%0", "NEEDS A DECISION");
+    t.wait_for("%0", "NEEDS YOU");
     t.tmux(&["send-keys", "-t", "%0", "Tab"]);
     // Focused, with its choices read: the footer offers the digits.
     let screen = t.wait_for("%0", "1-3 answer");

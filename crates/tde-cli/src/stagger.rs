@@ -15,6 +15,13 @@ pub(crate) struct Stagger {
     delay: Duration,
 }
 
+impl Default for Stagger {
+    /// No delay: the sample comes at once.
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
 impl Stagger {
     /// Parts `delay_ms` apart, from now. `None` or zero: no wait at all.
     pub(crate) fn new(delay_ms: Option<u64>) -> Self {

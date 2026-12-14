@@ -25,11 +25,12 @@ use tde_core::{
 use tde_tui::attach::ProcessAttacher;
 use tde_tui::nav::{NavData, NavSource, find_lens};
 use tde_tui::preview::PreviewState;
-use tde_tui::{Dash, DashDriver, DashFeed, DashTab, Look, NoMux, RecordingMux};
+use tde_tui::{Dash, DashDriver, DashFeed, DashTab, Look, NoMux, QuotaRead, RecordingMux};
 
+use crate::ProfileArg;
 use crate::nav::{FakeSource, LiveSource, Shared};
 use crate::project::PreviewSource;
-use crate::{ProfileArg, local_with};
+use crate::stagger::Stagger;
 
 #[derive(Debug, Args)]
 pub struct DashArgs {
@@ -51,6 +52,10 @@ pub struct DashArgs {
     /// With --fake: the sample with no work items, for the empty state.
     #[arg(long, requires = "fake", hide = true)]
     empty: bool,
+    /// With --fake: the sample's parts arrive this many milliseconds apart, to see
+    /// the dashboard load.
+    #[arg(long, value_name = "MS", requires = "fake", hide = true)]
+    fake_delay: Option<u64>,
     /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
     /// from COLORTERM and TERM.
     #[arg(long, value_enum, value_name = "DEPTH")]
@@ -89,6 +94,7 @@ impl NavSource for EmptySource {
     fn blocked_on(&self, agent: &tde_core::ItemId) -> tde_tui::card::Read {
         FakeSource {
             filter: self.filter,
+            stagger: Stagger::default(),
         }
         .blocked_on(agent)
     }
@@ -118,7 +124,8 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
     let look = Look::new(
         crate::terminal_theme(&config, args.colors),
         crate::terminal_glyphs(&config, args.colors),
-    );
+    )
+    .with_motion(config.ui.motion);
     let filter = args
         .profile
         .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
@@ -133,15 +140,20 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
     // A tap is how the phone answers: `--full` always takes the mouse.
     let mouse = args.full || config.mouse.on();
     if args.fake {
+        let stagger = Stagger::new(args.fake_delay);
         let source: Arc<dyn NavSource> = if args.empty {
             Arc::new(EmptySource { filter })
         } else {
-            Arc::new(FakeSource { filter })
+            Arc::new(FakeSource { filter, stagger })
         };
+        let quota: QuotaRead = Arc::new(move || {
+            stagger.wait(1);
+            Ok(Some(crate::status::FAKE_QUOTA))
+        });
         let feed = DashFeed {
             source,
             work: Box::new(|g: &Graph| Box::new(FakeWork::new(g)) as Box<dyn WorkItemSource>),
-            quota: Some(crate::status::FAKE_QUOTA),
+            quota: Some(quota),
         };
         let screens = || PreviewState::with(PreviewSource::Sample);
         let driver = DashDriver::new(dash, feed, screens);
@@ -154,18 +166,11 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
     let host = LocalHost::new(SystemRunner, Profile::Personal)
         .host_id()
         .ok();
-    // The bridge carries out `⏎`, the way the nav's does.
-    let found = local_with(&config, &mut |_| {})?;
-    let cwd =
-        std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
-    let mut bridge = found
-        .mux
-        .map(|m| crate::lineage::bridge(m, &found.items, cwd));
-    let kind = mux::detect(
-        &Env::from_process(),
-        config.default_mux.kind(),
-        &SystemRunner,
-    );
+    let env = Env::from_process();
+    let kind = mux::detect(&env, config.default_mux.kind(), &SystemRunner);
+    // The bridge carries out `⏎`, the way the nav's does: filled in by the first
+    // snapshot, read on a worker.
+    let mut bridge = crate::nav::unread_bridge(kind, host.as_ref(), &env);
     // One capture source for every pane's screen: the choices an entry offers.
     let shared = Shared(Arc::new(PreviewSource::of(
         false,

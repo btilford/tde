@@ -1558,6 +1558,9 @@ pub struct Nav {
     unread: HashSet<ItemId>,
     reach: Reach,
     loading: bool,
+    /// The spinner's frame for what is loading: the first snapshot, a host still
+    /// loading. Turned by the loop ([`Nav::set_spin`]).
+    spin: &'static str,
     /// The rows on screen and what a click on each hits: `(y, x0, x1, hit)`.
     hits: Vec<(usize, usize, usize, Hit)>,
     /// How many body rows the last frame had, for paging and scrolling.
@@ -1625,6 +1628,7 @@ impl Nav {
             unread: HashSet::new(),
             reach: Reach::default(),
             loading: true,
+            spin: "⋯",
             hits: Vec::new(),
             rows: 0,
             cycle: Cycle::default(),
@@ -1835,6 +1839,12 @@ impl Nav {
     /// Whether no snapshot has arrived yet.
     pub const fn loading(&self) -> bool {
         self.loading
+    }
+
+    /// The spinner's frame to draw what is loading with
+    /// ([`crate::section::spinner`]).
+    pub const fn set_spin(&mut self, frame: &'static str) {
+        self.spin = frame;
     }
 
     /// Now.
@@ -3817,11 +3827,11 @@ pub fn layout(nav: &Nav, g: impl Into<Glyphs>, w: usize) -> Vec<NavLine> {
     }
     if out.is_empty() {
         let msg = if nav.loading() {
-            "⋯ loading"
+            format!("{} reading the hosts…", nav.spin)
         } else if !needle.is_empty() {
-            "no session matches"
+            "no session matches".to_owned()
         } else {
-            "nothing to show"
+            "nothing to show".to_owned()
         };
         out.push(NavLine {
             left: vec![seg(msg, Tone::Muted)],
@@ -3871,7 +3881,9 @@ fn group_lines(
             left.push(seg(" ", Tone::Plain));
         }
         let mut right = match (&group.key, group.host_status) {
-            (_, Some(HostStatus::Loading)) => vec![seg("⋯ loading", Tone::Muted)],
+            (_, Some(HostStatus::Loading)) => {
+                vec![seg(format!("{} loading", nav.spin), Tone::Muted)]
+            }
             (_, Some(HostStatus::Down)) => vec![seg(
                 format!("{} down", g.state(State::Error)),
                 Tone::State(State::Error),

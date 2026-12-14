@@ -88,7 +88,7 @@ pub use configure_view::render_configure;
 pub use context::{ContextLoad, Follow, Sidebar, Tab};
 pub use context_driver::{ContextDriver, ContextSnap, ContextSource, Showing};
 pub use context_view::render_context;
-pub use dash::{Dash, DashModel, DashOutcome, DashTab, DashView};
+pub use dash::{Dash, DashLoad, DashModel, DashOutcome, DashTab, DashView};
 pub use dash_view::render_dash;
 pub use datepicker::{DatePicker, Outcome as PickOutcome};
 pub use datepicker_view::render_date_picker;
@@ -101,7 +101,7 @@ pub use preview::{Previews, SamplePreviews, Want};
 pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
 pub use renderer::{Ansi, Renderer};
 pub use run::{
-    DashDriver, DashFeed, Exit, NavDriver, Options, Order, follow_line, run, run_cmd,
+    DashDriver, DashFeed, Exit, NavDriver, Options, Order, QuotaRead, follow_line, run, run_cmd,
     run_configure, run_context, run_dash, run_date_picker, run_follow, run_key_menu, run_nav,
     run_observe, run_which_key, terminal_cols, terminal_size,
 };

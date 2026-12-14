@@ -1101,6 +1101,8 @@ pub struct NavDriver {
     bar: Option<(BarFetch, Option<Instant>)>,
     /// What the daemon's feed wakes the loop with ([`crate::wake`]).
     listener: Listener,
+    /// When the driver started: what the spinner turns by.
+    born: Instant,
 }
 
 /// The status line's worker ([`NavDriver::with_status_line`]).
@@ -1181,6 +1183,7 @@ impl NavDriver {
             share: None,
             bar: None,
             listener: Listener::process(),
+            born: Instant::now(),
         }
     }
 
@@ -1780,6 +1783,8 @@ pub fn run_nav(
             if let Some(a) = driver.take_attach() {
                 return Ok(((), Some(a)));
             }
+            let spin = crate::section::spinner(look.icons, driver.born.elapsed(), look.motion);
+            driver.nav_mut().set_spin(spin);
             terminal.draw(|f| {
                 let area = f.area();
                 if let Some((x, y)) =
@@ -1788,7 +1793,13 @@ pub fn run_nav(
                     f.set_cursor_position(Position::new(x, y));
                 }
             })?;
-            if !driver.listener.poll(driver.wait())? {
+            // The spinner turns while the first snapshot is read.
+            let wait = if look.motion && driver.nav().loading() {
+                crate::section::SPIN.min(driver.wait())
+            } else {
+                driver.wait()
+            };
+            if !driver.listener.poll(wait)? {
                 continue;
             }
             let ev = event::read()?;
@@ -1943,9 +1954,14 @@ pub struct DashFeed {
     /// The work items behind the cards. Read on the UI thread when a snapshot
     /// arrives, so it must not block.
     pub work: WorkFor,
-    /// The agent quota, when a source reports one.
-    pub quota: Option<crate::status_bar::Quota>,
+    /// Where the agent quota is read, on a worker of its own, when a source
+    /// reports one.
+    pub quota: Option<QuotaRead>,
 }
+
+/// Reads the agent quota: `Ok(None)` when the source has none now.
+pub type QuotaRead =
+    std::sync::Arc<dyn Fn() -> Result<Option<crate::status_bar::Quota>, String> + Send + Sync>;
 
 /// How often the dashboard reads a new snapshot.
 const DASH_RELOAD: Duration = Duration::from_secs(5);
@@ -1959,8 +1975,9 @@ pub struct DashDriver {
     /// multiplexer bridge ([`MuxActions::refresh`]), as the nav does.
     fresh: Option<Vec<tde_core::Item>>,
     feed: DashFeed,
-    snap: crate::worker::Fetch<Result<crate::nav::NavData, String>>,
-    snapped: Option<Instant>,
+    snap: crate::section::Section<crate::nav::NavData>,
+    /// The quota, read on its own worker so a slow source never holds the cards.
+    quota: Option<crate::section::Section<Option<crate::status_bar::Quota>>>,
     screens: Screens,
     /// A choice waiting for its fresh read.
     pending: Option<crate::card::Recheck<crate::dash::DashSend>>,
@@ -1990,13 +2007,17 @@ impl DashDriver {
         screens: impl Fn() -> crate::preview::PreviewState + 'static,
     ) -> Self {
         let src = std::sync::Arc::clone(&feed.source);
-        let snap = crate::worker::Fetch::new(move || src.snapshot(), NAV_DEADLINE);
+        let snap = crate::section::Section::new("the agents", move || src.snapshot(), NAV_DEADLINE);
+        let quota = feed
+            .quota
+            .clone()
+            .map(|read| crate::section::Section::new("the quota", move || read(), NAV_DEADLINE));
         Self {
             dash,
             fresh: None,
             feed,
             snap,
-            snapped: None,
+            quota,
             screens: Screens::new(screens),
             pending: None,
             recheck: crate::card::RECHECK,
@@ -2041,31 +2062,51 @@ impl DashDriver {
     pub fn pump(&mut self) {
         let now = self.feed.source.now();
         self.dash.set_now(now);
-        if let Some(r) = self.snap.poll() {
-            match r {
-                Ok(d) => {
+        let quota = self
+            .quota
+            .as_mut()
+            .and_then(|q| {
+                q.poll();
+                q.value().copied()
+            })
+            .flatten();
+        if self.quota.as_ref().is_some_and(|q| q.value().is_some()) {
+            self.dash.set_quota(quota);
+        }
+        if self.snap.poll() {
+            match self.snap.load() {
+                crate::section::Load::Ready(d) => {
                     self.fresh = Some(d.graph.items().cloned().collect());
                     let work = (self.feed.work)(&d.graph);
-                    self.dash.set_data(&d, work.as_ref(), self.feed.quota, now);
+                    self.dash.set_data(d, work.as_ref(), quota, now);
                     self.screens.invalidate_all();
-                    if let Some(p) = d.problem {
-                        self.dash.set_status(Some(p));
+                    if let Some(p) = &d.problem {
+                        self.dash.set_status(Some(p.clone()));
                     }
                 }
-                Err(e) => self.dash.set_status(Some(e)),
+                crate::section::Load::Stale(_, e) | crate::section::Load::Failed(e) => {
+                    self.dash.set_status(Some(e.clone()));
+                }
+                crate::section::Load::Loading { .. } => {}
             }
         }
         // The daemon said something changed: read again now (see `NavDriver::pump`).
         if self.listener.woke() {
-            self.snapped = None;
+            self.snap.soon();
         }
-        if self
-            .snapped
-            .is_none_or(|t| t.elapsed() >= self.listener.every(DASH_RELOAD))
-            && self.snap.start()
+        let every = self.listener.every(DASH_RELOAD);
+        if self.snap.due(every) {
+            self.snap.start();
+        }
+        if let Some(q) = self.quota.as_mut()
+            && q.due(every)
         {
-            self.snapped = Some(Instant::now());
+            q.start();
         }
+        self.dash.set_load(crate::dash::DashLoad {
+            agents: self.snap.status(),
+            quota: self.quota.as_ref().map(crate::section::Section::status),
+        });
         let choices = self.dash.wants_choices();
         let wanted = choices.iter().map(|(_, p)| p.clone()).collect();
         self.screens.keep(&wanted);
@@ -2083,7 +2124,14 @@ impl DashDriver {
 
     /// How long the loop may wait for an event: soon while a read is out.
     pub fn wait(&self) -> Duration {
-        if self.pending.is_some() || self.snap.busy() || self.screens.busy() {
+        if self.pending.is_some()
+            || self.snap.busy()
+            || self
+                .quota
+                .as_ref()
+                .is_some_and(crate::section::Section::busy)
+            || self.screens.busy()
+        {
             Duration::from_millis(60)
         } else {
             TICK
@@ -2199,7 +2247,13 @@ pub fn run_dash(
                 let area = f.area();
                 crate::dash_view::render_dash(driver.dash_mut(), look, area, f.buffer_mut());
             })?;
-            if !driver.listener.poll(driver.wait())? {
+            // A spinner turns while a part loads.
+            let wait = if look.motion() && driver.dash().load().loading() {
+                crate::section::SPIN
+            } else {
+                driver.wait()
+            };
+            if !driver.listener.poll(wait)? {
                 continue;
             }
             let outcome = match event::read()? {
@@ -4030,5 +4084,124 @@ mod tests {
         assert_eq!(source.reads(), 1, "no change, no read");
         wake.notify();
         assert!(reads_within_two_seconds(&source, 2, || d.pump()));
+    }
+
+    /// A source held until the test lets it go.
+    struct Held(std::sync::Mutex<bool>, std::sync::Condvar);
+
+    impl Held {
+        fn new() -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self(
+                std::sync::Mutex::new(false),
+                std::sync::Condvar::new(),
+            ))
+        }
+        fn wait(&self) {
+            let mut open = self.0.lock().expect("lock");
+            while !*open {
+                open = self.1.wait(open).expect("wait");
+            }
+        }
+        fn open(&self) {
+            *self.0.lock().expect("lock") = true;
+            self.1.notify_all();
+        }
+    }
+
+    /// The sample's snapshot, behind a gate.
+    struct HeldSample(std::sync::Arc<Held>);
+
+    impl crate::nav::NavSource for HeldSample {
+        fn snapshot(&self) -> Result<crate::nav::NavData, String> {
+            use tde_adapters::Adapter as _;
+            self.0.wait();
+            let items = tde_adapters::Fake::sample()
+                .snapshot()
+                .map_err(|e| e.to_string())?;
+            Ok(crate::nav::NavData {
+                graph: tde_core::Graph::build(items).map_err(|e| e.to_string())?,
+                ..crate::nav::NavData::default()
+            })
+        }
+        fn now(&self) -> i64 {
+            0
+        }
+    }
+
+    fn dash_screen(d: &mut DashDriver) -> String {
+        let (w, h) = (180, 30);
+        let area = ratatui::layout::Rect::new(0, 0, w, h);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        let look = Look::new(tde_core::Theme::default(), tde_core::IconSet::Unicode);
+        crate::dash_view::render_dash(d.dash_mut(), &look, area, &mut buf);
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf[(x, y)].symbol().to_owned())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_dashboard_draws_its_frame_first_and_each_part_as_it_arrives() {
+        let (agents, quota) = (Held::new(), Held::new());
+        let q = std::sync::Arc::clone(&quota);
+        let feed = DashFeed {
+            source: std::sync::Arc::new(HeldSample(std::sync::Arc::clone(&agents))),
+            work: Box::new(|_: &tde_core::Graph| {
+                Box::new(tde_core::NoWork) as Box<dyn tde_core::WorkItemSource>
+            }),
+            quota: Some(std::sync::Arc::new(move || {
+                q.wait();
+                Ok(Some(crate::status_bar::Quota {
+                    percent: 62,
+                    resets_in: None,
+                }))
+            })),
+        };
+        let dash = crate::dash::Dash::new(tde_core::Lenses::default(), "work-item", 0);
+        let mut d = DashDriver::new(dash, feed, crate::preview::PreviewState::default)
+            .with_wake(std::sync::Arc::new(Wake::new()));
+        let t = Instant::now();
+        d.pump();
+        assert!(t.elapsed() < Duration::from_millis(100), "pump never waits");
+        assert!(d.dash().load().loading());
+        let s = dash_screen(&mut d);
+        assert!(s.contains("tde · dashboard"), "{s}");
+        assert!(s.contains("reading the hosts…"), "the cards' place: {s}");
+        assert!(s.contains("NEEDS A DECISION"), "the column's frame: {s}");
+        assert!(s.contains("reading the agents…"), "{s}");
+        let turning = |s: &str| {
+            s.split("quota ")
+                .nth(1)
+                .and_then(|r| r.chars().next())
+                .is_some_and(|c| ('⠀'..='⣿').contains(&c))
+        };
+        assert!(turning(&s), "the quota's spinner: {s}");
+
+        // The snapshot comes: the cards and counts, while the quota still loads.
+        agents.open();
+        let until = |d: &mut DashDriver, ok: &dyn Fn(&DashDriver) -> bool| {
+            for _ in 0..400 {
+                d.pump();
+                if ok(d) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("never came");
+        };
+        until(&mut d, &|d| d.dash().loaded());
+        let s = dash_screen(&mut d);
+        assert!(!s.contains("reading the"), "{s}");
+        assert!(s.contains("need you"), "the counts: {s}");
+        assert!(turning(&s) && !s.contains("62%"), "{s}");
+
+        quota.open();
+        until(&mut d, &|d| !d.dash().load().loading());
+        let s = dash_screen(&mut d);
+        assert!(s.contains("62%"), "{s}");
     }
 }

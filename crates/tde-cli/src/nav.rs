@@ -20,7 +20,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use clap::Args;
 use tde_adapters::fake::{FAKE_MOVED_ON_AGENT, FAKE_MOVED_ON_MESSAGE, FAKE_NOW, FAKE_SLOW_AGENT};
-use tde_adapters::mux::{self, Env};
+use tde_adapters::mux::{self, Env, MuxBridge};
 use tde_adapters::{Adapter, Fake, LocalHost, Runner, SystemRunner};
 use tde_core::history_state::HistoryMarks;
 use tde_core::{
@@ -37,6 +37,7 @@ use tde_tui::{Look, NavDriver, NoMux, Options, RecordingMux};
 
 use crate::project::PreviewSource;
 use crate::split;
+use crate::stagger::Stagger;
 use crate::{ProfileArg, local_with, unix_now};
 
 /// Which side of the window `--toggle` opens the nav on.
@@ -95,6 +96,10 @@ pub struct NavArgs {
     /// Show the built-in sample data instead of this machine.
     #[arg(long)]
     fake: bool,
+    /// With --fake: the sample's snapshot arrives this many milliseconds late, to
+    /// see the nav load.
+    #[arg(long, value_name = "MS", requires = "fake", hide = true)]
+    fake_delay: Option<u64>,
     /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
     /// from COLORTERM and TERM.
     #[arg(long, value_enum, value_name = "DEPTH")]
@@ -128,10 +133,13 @@ pub(crate) const MARK: &str = tde_core::marks::NAV;
 /// The sample data: the nav boards' hosts, sessions and agents, at the sample clock.
 pub(crate) struct FakeSource {
     pub(crate) filter: ProfileFilter,
+    /// When the first snapshot arrives (`--fake-delay`).
+    pub(crate) stagger: Stagger,
 }
 
 impl NavSource for FakeSource {
     fn snapshot(&self) -> Result<NavData, String> {
+        self.stagger.wait(0);
         fake_data(self.filter)
     }
 
@@ -742,7 +750,8 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         crate::terminal_theme(&config, args.colors),
         crate::terminal_glyphs(&config, args.colors),
     )
-    .with_logos(crate::logos::plan(&config, config_path, args.fake));
+    .with_logos(crate::logos::plan(&config, config_path, args.fake))
+    .with_motion(config.ui.motion);
     let filter = args
         .profile
         .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
@@ -757,7 +766,10 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         fake: args.fake,
     };
     if args.fake {
-        let source = Arc::new(FakeSource { filter });
+        let source = Arc::new(FakeSource {
+            filter,
+            stagger: Stagger::new(args.fake_delay),
+        });
         let screens = || PreviewState::with(PreviewSource::Sample);
         // The sample has no panes to split: the nav draws the float itself.
         let driver = NavDriver::new(nav, source, screens, true).with_peek(PeekMode::Inline);
@@ -777,13 +789,9 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     let own_tmux_pane = (kind == Some(MuxKind::Tmux))
         .then(|| env.tmux_pane.clone())
         .flatten();
-    // The bridge acts for the keys (jump, reply), the way the portal's does.
-    let found = local_with(&config, &mut |_| {})?;
-    let cwd =
-        std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
-    let mut bridge = found
-        .mux
-        .map(|m| crate::lineage::bridge(m, &found.items, cwd));
+    // The bridge acts for the keys (jump, reply), the way the portal's does. Not
+    // read here: the first snapshot, on a worker, fills it in.
+    let mut bridge = unread_bridge(kind, host.as_ref(), &env);
     let focus = match (kind, &host) {
         (Some(k), Some(h)) => Some(mux::local_shared(
             k,
@@ -861,6 +869,28 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     }
     ran?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// A bridge to this machine's multiplexer for a surface's keys, made without
+/// reading it: the surface hands it each snapshot its worker reads
+/// ([`tde_core::MuxActions::refresh`]), the first included, so the terminal starts
+/// before any multiplexer answers. `None` outside every multiplexer.
+pub(crate) fn unread_bridge(
+    kind: Option<MuxKind>,
+    host: Option<&HostId>,
+    env: &Env,
+) -> Option<MuxBridge> {
+    let (kind, host) = (kind?, host?);
+    let cwd =
+        std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
+    let mux = mux::local(
+        kind,
+        SystemRunner,
+        host.clone(),
+        Profile::Personal,
+        env.clone(),
+    );
+    Some(crate::lineage::bridge(mux, &[], cwd))
 }
 
 /// Whether the nav opens condensed: `--dense`, or `nav.start: condensed` unless
