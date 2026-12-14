@@ -71,6 +71,7 @@ pub mod observe;
 pub mod observe_view;
 pub mod peek;
 pub mod portal;
+pub mod portal_feed;
 pub mod preview;
 pub mod rank;
 pub mod renderer;
@@ -102,7 +103,7 @@ pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
 pub use renderer::{Ansi, Renderer};
 pub use run::{
     DashDriver, DashFeed, Exit, NavDriver, Options, Order, QuotaRead, follow_line, run, run_cmd,
-    run_configure, run_context, run_dash, run_date_picker, run_follow, run_key_menu, run_nav,
-    run_observe, run_which_key, terminal_cols, terminal_size,
+    run_configure, run_context, run_dash, run_date_picker, run_fed, run_follow, run_key_menu,
+    run_nav, run_observe, run_which_key, terminal_cols, terminal_size,
 };
 pub use view::{Look, render};

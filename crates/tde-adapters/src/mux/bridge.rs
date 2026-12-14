@@ -318,6 +318,30 @@ impl MuxBridge {
         self
     }
 
+    /// [`MuxBridge::with_startups`] for a bridge made before the projects were read.
+    pub fn set_startups(&mut self, startups: Startups) {
+        self.startups = startups;
+    }
+
+    /// The multiplexer's keys from `bindings` read elsewhere (a worker of the
+    /// portal's), kept to run one: [`MuxActions::keys`] without the read.
+    pub fn keys_from(&mut self, bindings: Vec<Binding>) -> Vec<MuxKey> {
+        // The `?` menu lists what a keyboard can press: root and prefix, no mouse.
+        self.bindings = bindings
+            .into_iter()
+            .filter(|b| matches!(b.table, KeyTable::Root | KeyTable::Prefix) && !b.is_mouse())
+            .collect();
+        let mux = self.kind().name();
+        self.bindings
+            .iter()
+            .map(|b| MuxKey {
+                mux: mux.to_owned(),
+                keys: b.keys.clone(),
+                action: b.command.clone(),
+            })
+            .collect()
+    }
+
     /// Resume conversations that have no directory in `home`.
     #[must_use]
     pub fn with_home(mut self, home: Option<String>) -> Self {
@@ -718,23 +742,8 @@ impl MuxActions for MuxBridge {
     }
 
     fn keys(&mut self) -> Vec<MuxKey> {
-        // The `?` menu lists what a keyboard can press: root and prefix, no mouse.
-        self.bindings = self
-            .mux
-            .bindings()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|b| matches!(b.table, KeyTable::Root | KeyTable::Prefix) && !b.is_mouse())
-            .collect();
-        let mux = self.kind().name();
-        self.bindings
-            .iter()
-            .map(|b| MuxKey {
-                mux: mux.to_owned(),
-                keys: b.keys.clone(),
-                action: b.command.clone(),
-            })
-            .collect()
+        let bindings = self.mux.bindings().unwrap_or_default();
+        self.keys_from(bindings)
     }
 
     fn run_key(&mut self, key: &MuxKey) -> Result<(), MuxError> {

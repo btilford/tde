@@ -364,17 +364,39 @@ fn stop(mouse: bool) -> io::Result<()> {
 /// Run the portal full screen until it closes. The terminal is restored on every
 /// path out, panics included ([`Restore`], then ratatui's panic hook).
 pub fn run(
-    mut portal: Portal,
+    portal: Portal,
     look: &Look,
     mux: &mut dyn MuxActions,
     opts: Options,
     attacher: &mut dyn Attacher,
 ) -> io::Result<Exit> {
-    // A card's digits answer only where the multiplexer types a key with no Enter.
-    portal.set_reach(crate::card::Reach {
+    run_fed(
+        portal,
+        look,
+        &mut crate::portal_feed::Ready(mux),
+        opts,
+        attacher,
+    )
+}
+
+/// How often the loop pumps a feed whose sources are still out.
+const FEED_TICK: Duration = Duration::from_millis(50);
+
+/// [`run`] with rows that arrive while it runs ([`crate::portal_feed`]): the first
+/// frame is drawn at once, before any source has answered, and each one that
+/// answers is fed in. The loop draws when something changed, or a spinner turned
+/// (`ui.motion`); a source that never answers draws nothing more with motion off.
+pub fn run_fed(
+    mut portal: Portal,
+    look: &Look,
+    feed: &mut dyn crate::portal_feed::PortalFeed,
+    opts: Options,
+    attacher: &mut dyn Attacher,
+) -> io::Result<Exit> {
+    let reach = |mux: &dyn MuxActions| crate::card::Reach {
         keys: mux.types_keys(),
         reply: mux.sends(),
-    });
+    };
     let restore = Restore {
         out: io::stdout(),
         mouse: opts.mouse,
@@ -390,20 +412,32 @@ pub fn run(
     let look = logo_look.as_ref().unwrap_or(look);
     let mut last_click: Option<(u16, u16, Instant)> = None;
     let mut last_tick = Instant::now();
+    let mut redraw = Redraw::new();
     let result = (|| -> io::Result<(Exit, Option<Attach>)> {
+        // A card's digits answer only where the multiplexer types a key with no
+        // Enter; asked again whenever a source arrives (the multiplexer among them).
+        portal.set_reach(reach(feed.mux()));
         loop {
+            if feed.pump(&mut portal) {
+                portal.set_reach(reach(feed.mux()));
+                redraw.mark();
+            }
             // An answer whose fresh read came back still blocked on the same message
             // goes out now; a refusal has already said why.
             if let Some(req) = portal.checked() {
-                let done = carry_out(&req, mux, opts, None);
+                let done = carry_out(&req, feed.mux(), opts, None);
                 portal.finish(&req, done.result);
+                redraw.mark();
             }
-            terminal.draw(|f| {
-                let area = f.area();
-                if let Some((x, y)) = render(&mut portal, look, area, f.buffer_mut()) {
-                    f.set_cursor_position(Position::new(x, y));
-                }
-            })?;
+            let spinning = portal.loading();
+            if redraw.due(look.motion(), spinning) {
+                terminal.draw(|f| {
+                    let area = f.area();
+                    if let Some((x, y)) = render(&mut portal, look, area, f.buffer_mut()) {
+                        f.set_cursor_position(Position::new(x, y));
+                    }
+                })?;
+            }
             // A portal with a clock looks again now and then, so a row ages out of
             // the live window and `(ended 12m)` moves while it sits open.
             // Steady input does not hold it back: the tick is due by time, not by
@@ -412,18 +446,33 @@ pub fn run(
                 .ticking()
                 .then(|| CLOCK_TICK.saturating_sub(last_tick.elapsed()));
             if tick_left == Some(Duration::ZERO) {
-                portal.tick();
+                redraw.mark_if(portal.tick());
                 last_tick = Instant::now();
                 continue;
             }
             // A preview being read arrives with no key, and a live screen is read
-            // again when it is due: wake for whichever comes first.
-            if let Some(wait) = wake_in(portal.preview_busy(), portal.preview_due(), tick_left)
+            // again when it is due: wake for whichever comes first. A source still
+            // out is pumped every FEED_TICK, and a spinner turns on its frame.
+            let previewing = portal.preview_busy() || portal.preview_due().is_some();
+            let fed = feed
+                .loading()
+                .then(|| Redraw::wait(FEED_TICK, look.motion(), spinning));
+            let wait = [
+                wake_in(portal.preview_busy(), portal.preview_due(), tick_left),
+                fed,
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            if let Some(wait) = wait
                 && !event::poll(wait)?
             {
+                // A preview may have come in: draw it.
+                redraw.mark_if(previewing);
                 continue;
             }
             let ev = event::read()?;
+            redraw.mark();
             active
                 .uploads
                 .on_event(&ev, Instant::now(), &mut io::stdout())?;
@@ -464,7 +513,7 @@ pub fn run(
                         let _ = execute!(io::stdout(), DisableBracketedPaste);
                     }
                     let read = portal.blocked_reader();
-                    let done = carry_out(&req, mux, opts, read.as_ref());
+                    let done = carry_out(&req, feed.mux(), opts, read.as_ref());
                     if matches!(req, Request::Edit { .. }) && !opts.fake {
                         // The editor had the terminal; take it back.
                         resume(opts.mouse)?;

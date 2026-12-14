@@ -3277,6 +3277,51 @@ fn portal_cmd(dir: &std::path::Path, args: &str) -> String {
     )
 }
 
+/// The portal is drawn before its rows are read, the search line usable at once:
+/// `--fake-delay` holds each source back, the header shows a chip per source, and
+/// what is typed meanwhile stays as the rows arrive.
+#[cfg(unix)]
+#[test]
+fn portal_draws_at_once_and_fills_in_by_source() {
+    let dir = scratch("portal-load");
+    let Some(t) = PrivateTmux::start_sized("pload", &portal_cmd(&dir, "--fake-delay 1500"), 130)
+    else {
+        return;
+    };
+    let first = t.wait_for("%0", "sessions ");
+    assert!(first.contains("tde · portal"), "{first}");
+    assert!(first.contains("history "), "{first}");
+    assert!(
+        first.contains("history: loading…") || first.contains("still loading"),
+        "{first}"
+    );
+    t.tmux(&["send-keys", "-t", "%0", "api"]);
+    t.wait_for("%0", "/ api");
+    // Every source in: the chips go, the query stays, the matches are there.
+    let done = t.wait_for("%0", "api-refactor");
+    assert!(done.contains("/ api"), "{done}");
+    let mut screen = String::new();
+    for _ in 0..100 {
+        screen = t.tmux(&["capture-pane", "-p", "-t", "%0"]);
+        let head = screen
+            .lines()
+            .find(|l| l.contains("tde · portal"))
+            .unwrap_or("");
+        if !head.contains("history ") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let head = screen
+        .lines()
+        .find(|l| l.contains("tde · portal"))
+        .unwrap_or("");
+    assert!(!head.contains("history "), "the chips go:\n{screen}");
+    assert!(screen.contains("/ api"), "{screen}");
+    t.tmux(&["send-keys", "-t", "%0", "C-c"]);
+    t.wait_for("%0", "CLOSED");
+}
+
 #[cfg(unix)]
 #[test]
 fn portal_bookmarks_view_starts_in_normal_mode_and_esc_closes_it() {

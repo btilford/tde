@@ -163,6 +163,7 @@ impl Portal {
     #[must_use]
     pub fn with_attention(mut self) -> Self {
         self.start_attention();
+        self.attention_wait = true;
         self
     }
 

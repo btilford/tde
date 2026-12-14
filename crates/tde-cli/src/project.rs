@@ -20,7 +20,7 @@ use tde_store::FrecencyStore;
 use tde_tui::{Frecency, MemoryFrecency, Previews};
 
 /// What discovering projects gives beyond their items.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Found {
     /// zoxide's score by project, to seed frecency.
     pub scores: Vec<(ItemId, f64)>,
@@ -36,6 +36,20 @@ pub fn add(
     items: &mut Vec<Item>,
     warn: &mut dyn FnMut(String),
 ) -> Result<Found> {
+    let (found, more) = discover(config, config_path, warn)?;
+    // A worktree or project the session links made is discovery's too: its copy wins.
+    projects::link::yield_to(items, &more);
+    items.extend(more);
+    Ok(found)
+}
+
+/// [`add`]'s read, on its own: the projects of this machine, and what ranks and
+/// starts them. For the portal, which reads it on a worker.
+pub fn discover(
+    config: &Config,
+    config_path: &Path,
+    warn: &mut dyn FnMut(String),
+) -> Result<(Found, Vec<Item>)> {
     let host = LocalHost::new(SystemRunner, Profile::Personal).host_id()?;
     let home = dirs::home_dir();
     let found = projects::discover(
@@ -51,13 +65,13 @@ pub fn add(
     for w in found.warnings {
         warn(w);
     }
-    // A worktree or project the session links made is discovery's too: its copy wins.
-    projects::link::yield_to(items, &found.items);
-    items.extend(found.items);
-    Ok(Found {
-        scores: found.scores,
-        startups: found.startups,
-    })
+    Ok((
+        Found {
+            scores: found.scores,
+            startups: found.startups,
+        },
+        found.items,
+    ))
 }
 
 #[derive(Debug, Subcommand)]

@@ -452,6 +452,50 @@ pub(crate) fn add(
     }
 }
 
+/// What [`read`] found on `host`: the saved conversations, and the agents running
+/// now, to merge into the items once the panes are known ([`merge`]).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Found {
+    pub(crate) items: Vec<Item>,
+    pub(crate) live: Vec<Live>,
+    /// What could not be read; the rest still loads.
+    pub(crate) warnings: Vec<String>,
+}
+
+/// [`add`]'s reads, on their own: for the portal, which reads them on a worker
+/// while the panes are read on another.
+pub(crate) fn read(host: &HostId, timeouts: tde_store::Timeouts) -> Found {
+    let mut found = Found::default();
+    let mut warn = |w: String| found.warnings.push(w);
+    let Some(src) = source(host.clone(), false, &mut warn) else {
+        return found;
+    };
+    let mut items = Vec::new();
+    match tde_adapters::Adapter::snapshot(&src) {
+        Ok(f) => items.extend(f),
+        Err(e) => warn(e.to_string()),
+    }
+    for e in src.warnings() {
+        warn(e.to_string());
+    }
+    let live = match live(host, timeouts) {
+        Ok(live) => live,
+        Err(e) => {
+            warn(format!("{e:#}"));
+            Vec::new()
+        }
+    };
+    found.items = items;
+    found.live = live;
+    found
+}
+
+/// [`read`]'s conversations into `items`, the live ones on their panes.
+pub(crate) fn merge(items: &mut Vec<Item>, found: &Found) {
+    items.extend(found.items.iter().cloned());
+    conversations::merge_live(items, &found.live);
+}
+
 /// The agents running now, from the last day of the event log: those with a
 /// session id and a state other than ended.
 fn live(host: &HostId, timeouts: tde_store::Timeouts) -> Result<Vec<Live>> {

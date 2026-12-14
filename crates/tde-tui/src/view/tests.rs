@@ -1820,3 +1820,34 @@ fn a_long_title_is_cut_after_a_word_and_never_pushes_out_the_gone_mark() {
         "{head}"
     );
 }
+
+#[test]
+fn the_first_frame_draws_before_any_row_with_a_chip_for_each_source() {
+    use crate::portal_feed::Part;
+    use crate::section::Load;
+    let mut p = Portal::new(Entries::default(), FAKE_NOW);
+    p.set_parts(vec![
+        Part::new("sessions", Load::Ready(())),
+        Part::new("history", Load::loading()),
+        Part::new("projects", Load::Failed("no roots".into())),
+    ]);
+    let screen = draw(&mut p, 100, 24);
+    let (_, head) = line_with(&screen, "╭─ tde");
+    assert!(head.contains("sessions ✓"), "{head}");
+    assert!(
+        head.contains("history ⠋") || head.contains("history ⠙"),
+        "{head}"
+    );
+    assert!(head.contains("projects ✗"), "{head}");
+    line_with(&screen, "██░ 2/3 · 0 of 0");
+    line_with(&screen, "history is still loading. More may appear.");
+    assert!(
+        !screen.iter().any(|l| l.contains("GETTING STARTED")),
+        "what is missing is not known yet"
+    );
+    // Once every source is in, the chips go.
+    p.set_parts(vec![Part::new("history", Load::Ready(()))]);
+    let screen = draw(&mut p, 100, 24);
+    let (_, head) = line_with(&screen, "╭─ tde");
+    assert!(!head.contains("history"), "{head}");
+}

@@ -452,6 +452,13 @@ pub fn render(
             look.accent().add_modifier(Modifier::BOLD),
         ));
     }
+    // While a source is out, how many are in: the count below may still grow.
+    if let Some(bar) = crate::portal_feed::bar(look, portal.parts()) {
+        right.push(Span::styled(
+            format!("{bar} · "),
+            look.state(State::Working),
+        ));
+    }
     right.push(Span::styled(
         format!("{} of {total} ", portal.shown()),
         look.muted(),
@@ -822,6 +829,10 @@ fn header(portal: &Portal, look: &Look, w: usize) -> Vec<Span<'static>> {
     let hosts = vec![Span::raw(plural(e.hosts.len(), "host", "hosts"))];
     let live = (portal.mode() == Mode::Agents && portal.query().trim().is_empty())
         .then(|| vec![Span::styled(live_counts(portal), look.muted())]);
+    // A chip for each source of the rows still out, while one is; the narrow
+    // header drops those already in.
+    let chips = crate::portal_feed::chips(look, portal.parts(), true);
+    let chips_short = crate::portal_feed::chips(look, portal.parts(), false);
     let build = |long: bool| {
         let mut left = vec![
             Span::raw("╭─ "),
@@ -832,10 +843,12 @@ fn header(portal: &Portal, look: &Look, w: usize) -> Vec<Span<'static>> {
         }
         left.push(Span::raw(" "));
         let mut parts = Vec::new();
-        if long || alerts.is_empty() {
+        // No hosts yet: the sessions are still loading, and their chip says so.
+        if !e.hosts.is_empty() && (long || (alerts.is_empty() && chips.is_empty())) {
             parts.push(hosts.clone());
         }
         parts.extend(live.iter().cloned());
+        parts.extend(if long { &chips } else { &chips_short }.iter().cloned());
         parts.extend(alerts.iter().cloned());
         let mut right = vec![Span::raw(" ")];
         right.extend(join(parts, &sep));
@@ -1361,11 +1374,12 @@ fn body(
         ));
         out.push((Vec::new(), None));
     }
-    let loading: Vec<String> = portal
+    let mut loading: Vec<String> = portal
         .entries()
         .hosts_with(HostStatus::Loading)
         .map(|h| h.id.to_string())
         .collect();
+    loading.extend(crate::portal_feed::loading_names(portal.parts()));
 
     if portal.shown() == 0 {
         out.extend(
@@ -2674,6 +2688,10 @@ fn rich(
 /// The first-run block (decision 40): what is missing, with what fixes it. Each line
 /// hides once its item exists, and the block with the last of them.
 fn getting_started(portal: &Portal, look: &Look) -> Vec<Vec<Span<'static>>> {
+    // What is missing is not known until every source is in.
+    if portal.loading() {
+        return Vec::new();
+    }
     let e = portal.entries();
     let mut items: Vec<(EntityKind, &str)> = Vec::new();
     if !e.has_bookmarks {
@@ -2735,8 +2753,10 @@ fn empty_state(portal: &Portal, look: &Look, loading: &[String]) -> Vec<Vec<Span
         Vec::new(),
     ];
     // In insert, the tab capitals are typed, so the hint starts with `esc`.
-    // With nothing anywhere, the first-run block is the next step.
+    // With nothing anywhere, the first-run block is the next step, or the sources
+    // still loading.
     if portal.entries().rows.is_empty() {
+        out.extend(still_loading(look, loading));
         return out;
     }
     let esc = if portal.input() == InputMode::Insert {
@@ -2774,22 +2794,34 @@ fn empty_state(portal: &Portal, look: &Look, loading: &[String]) -> Vec<Vec<Span
             "search Projects, to start a new session".to_owned(),
         ));
     }
-    if !loading.is_empty() {
-        out.push(Vec::new());
-        let verb = if loading.len() == 1 { "is" } else { "are" };
-        out.push(vec![
-            indent(),
+    out.extend(still_loading(look, loading));
+    out
+}
+
+/// `⠹ sessions and history are still loading. More may appear.`, after a blank
+/// line; nothing when nothing is.
+fn still_loading(look: &Look, loading: &[String]) -> Vec<Vec<Span<'static>>> {
+    if loading.is_empty() {
+        return Vec::new();
+    }
+    let verb = if loading.len() == 1 { "is" } else { "are" };
+    let names = match loading {
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [] => String::new(),
+    };
+    vec![
+        Vec::new(),
+        vec![
+            Span::raw("        "),
+            // Still: the header's chips are what turns.
             Span::styled(look.icons.state(State::Working), look.state(State::Working)),
             Span::styled(
-                format!(
-                    " {} {verb} still loading. More may appear.",
-                    loading.join(" and ")
-                ),
+                format!(" {names} {verb} still loading. More may appear."),
                 look.muted(),
             ),
-        ]);
-    }
-    out
+        ],
+    ]
 }
 
 #[cfg(test)]

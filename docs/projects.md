@@ -61,6 +61,20 @@ projects:
       startup_command: nvim .
 ```
 
+## While the portal loads
+
+The portal draws at once, its search line ready for keys, and reads its rows on
+workers: the multiplexer's sessions (with the agents' statuses on their panes),
+History's saved conversations, the projects (with zoxide), then the bookmarks,
+resolved once every other source is in. Each source fills in as it answers and the
+rows re-rank around what you typed; the cursor stays on its row. The header has a
+chip for each source while any is out (`sessions ⠹ · history ⠹ · projects ✓`, `✗`
+for one that failed), the search line counts the sources in (`██░░ 2/4`), and the
+list ends with `history: loading…` for each. The first-run tips wait until all are
+in. Keys that act on a session say `the sessions are still loading` until the
+multiplexer has answered. What a source could not read is printed when the portal
+closes. `ui.motion: false` stills the spinners ([Motion](config.md#motion)).
+
 ## Roots
 
 A root is scanned for directories that hold `.git` (a directory, or the file a linked
