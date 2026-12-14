@@ -13,7 +13,8 @@
 //! - [`graphics`]: agent logos with kitty graphics in a two-cell slot, the probe that
 //!   decides, and the text labels they fall back to.
 //! - [`bindfiles`]: reading multiplexer bind files, for `tde keys`.
-//! - [`context`] and [`context_view`]: the context sidebar (surface P2, decision 43).
+//! - [`context`] and [`context_view`]: the context sidebar (surface P2, decision 43);
+//!   [`context_driver`] reads its parts on workers.
 //! - [`datepicker`] and [`datepicker_view`]: the date picker, a reusable popup over
 //!   [`tde_core::daterange`] (decision 58).
 //! - [`card`]: the inline card of a blocked agent and its send guard, shared by the
@@ -33,6 +34,8 @@
 //!   SurfConfigure): the sections, the questions of one, and a live preview of the
 //!   YAML diff.
 //! - [`worker`]: a read on a worker thread with a deadline, for the nav's snapshots.
+//! - [`section`]: a part of a surface that loads on its own, its spinner while it
+//!   loads and why it failed.
 //! - [`run()`]: the terminal loop, mouse included (decision 37).
 //! - [`attach`]: attaching the terminal when a switch outside the multiplexer has no
 //!   client to move.
@@ -45,6 +48,7 @@ pub mod cmdline_view;
 pub mod configure;
 pub mod configure_view;
 pub mod context;
+pub mod context_driver;
 pub mod context_view;
 pub mod cycle;
 pub mod dash;
@@ -71,6 +75,7 @@ pub mod preview;
 pub mod rank;
 pub mod renderer;
 pub mod run;
+pub mod section;
 pub mod status_bar;
 pub mod talk;
 pub mod view;
@@ -80,9 +85,10 @@ pub mod worker;
 
 pub use configure::{Configure, Drafter};
 pub use configure_view::render_configure;
-pub use context::{Follow, Sidebar, Tab};
+pub use context::{ContextLoad, Follow, Sidebar, Tab};
+pub use context_driver::{ContextDriver, ContextSnap, ContextSource, Showing};
 pub use context_view::render_context;
-pub use dash::{Dash, DashModel, DashOutcome, DashTab, DashView};
+pub use dash::{Dash, DashLoad, DashModel, DashOutcome, DashTab, DashView};
 pub use dash_view::render_dash;
 pub use datepicker::{DatePicker, Outcome as PickOutcome};
 pub use datepicker_view::render_date_picker;
@@ -95,7 +101,7 @@ pub use preview::{Previews, SamplePreviews, Want};
 pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
 pub use renderer::{Ansi, Renderer};
 pub use run::{
-    DashDriver, DashFeed, Exit, Feed, NavDriver, Options, Order, follow_line, run, run_cmd,
+    DashDriver, DashFeed, Exit, NavDriver, Options, Order, QuotaRead, follow_line, run, run_cmd,
     run_configure, run_context, run_dash, run_date_picker, run_follow, run_key_menu, run_nav,
     run_observe, run_which_key, terminal_cols, terminal_size,
 };

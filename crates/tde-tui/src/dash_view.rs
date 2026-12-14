@@ -22,6 +22,8 @@
 //! the cards are a list in one frame ([`crate::dash::columns`]). Every color is a
 //! theme token and every mark a glyph of the icon set.
 
+use std::time::Duration;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -35,6 +37,7 @@ use crate::dash::{Columns, Dash, DashCard, DashHit, DashTab, DashView, Decision,
 use crate::entry::HostStatus;
 use crate::focus::{self, FocusStyle, bottom, side, top};
 use crate::keys::{Action, format_keys};
+use crate::section::{Load, loading_spans, progress, spinner, spinner_now, status_spans};
 use crate::status_bar::{Tone, duration, quota_tone};
 use crate::view::{Look, age, badge, fit, spread, width};
 
@@ -146,6 +149,25 @@ pub fn summary(dash: &Dash, look: &Look, w: usize) -> Spans {
 fn summary_at(dash: &Dash, look: &Look, d: &Detail) -> Spans {
     let m = dash.model();
     let mut out = Vec::new();
+    // No snapshot of the hosts yet: no counts to give, only that they are read
+    // (`⠹ reading the hosts…`, or `hosts ⠹` where words do not fit).
+    if !dash.loaded() {
+        let st = &dash.load().hosts;
+        if d.words {
+            out.extend(status_spans(look, "the hosts", st).unwrap_or_default());
+        } else {
+            out.push(Span::styled("hosts ", look.muted()));
+            out.push(match st {
+                Load::Failed(_) => {
+                    Span::styled(look.icons.state(State::Error), look.state(State::Error))
+                }
+                _ => Span::styled(
+                    spinner(look.icons, st.elapsed(), look.motion()),
+                    look.state(State::Working),
+                ),
+            });
+        }
+    }
     for (i, (level, long, short)) in [
         (Attention::NeedsYou, "need you", "need you"),
         (Attention::Working, "working", ""),
@@ -155,6 +177,7 @@ fn summary_at(dash: &Dash, look: &Look, d: &Detail) -> Spans {
     ]
     .into_iter()
     .enumerate()
+    .filter(|_| dash.loaded())
     {
         let n = m.counts.get(level);
         let s = state_of(level);
@@ -169,6 +192,17 @@ fn summary_at(dash: &Dash, look: &Look, d: &Detail) -> Spans {
             format!("{} {n} {label}", look.icons.state(s))
         };
         out.push(Span::styled(text, style));
+    }
+    if d.quota
+        && m.quota.is_none()
+        && let Some(Load::Loading { since }) = &dash.load().quota
+    {
+        out.push(sep(look));
+        out.push(Span::styled("quota ", look.muted()));
+        out.push(Span::styled(
+            spinner(look.icons, since.elapsed(), look.motion()),
+            look.state(State::Working),
+        ));
     }
     if d.quota
         && let Some(q) = m.quota
@@ -205,10 +239,24 @@ fn summary_at(dash: &Dash, look: &Look, d: &Detail) -> Spans {
         } else {
             "●"
         };
+        // Hosts still loading: how many have answered, `██░ 2/3`.
+        let loading = m
+            .hosts
+            .iter()
+            .filter(|h| h.status == HostStatus::Loading)
+            .count();
+        if loading > 0 && d.words {
+            let total = m.hosts.len();
+            out.push(Span::raw(" "));
+            out.push(Span::styled(
+                progress(look.icons, total - loading, total, total.min(5)),
+                look.muted(),
+            ));
+        }
         for h in &m.hosts {
             let (g, st) = match h.status {
                 HostStatus::Local | HostStatus::Up => (dot, State::Done),
-                HostStatus::Loading => (look.icons.state(State::Working), State::Working),
+                HostStatus::Loading => (spinner_now(look.icons, look.motion()), State::Working),
                 HostStatus::Down => (look.icons.state(State::Error), State::Error),
             };
             out.push(Span::raw(" "));
@@ -771,6 +819,15 @@ fn decision_lines(
 ) -> Drawn {
     let m = dash.model();
     let mut out = Drawn::default();
+    if !dash.loaded() {
+        if room > 0 {
+            out.push(
+                status_spans(look, "the hosts", &dash.load().hosts)
+                    .unwrap_or_else(|| loading_spans(look, "the hosts", Duration::ZERO)),
+            );
+        }
+        return out;
+    }
     if m.decisions.is_empty() {
         if room > 0 {
             out.push(vec![
@@ -960,10 +1017,12 @@ fn no_cards(dash: &Dash, look: &Look, w: usize, room: usize, phone: bool) -> Opt
         return Some(lines(placeholder(dash.tab(), look)));
     }
     if !dash.loaded() {
-        return Some(lines(vec![
-            Vec::new(),
-            vec![Span::styled("   ⋯ reading the hosts", look.muted())],
-        ]));
+        let mut row = vec![Span::raw("   ")];
+        row.extend(
+            status_spans(look, "the hosts", &dash.load().hosts)
+                .unwrap_or_else(|| loading_spans(look, "the hosts", Duration::ZERO)),
+        );
+        return Some(lines(vec![Vec::new(), row]));
     }
     if !dash.model().cards.is_empty() {
         return None;
@@ -1223,6 +1282,23 @@ fn render_wide(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer, across: u
     put(buf, area, 0, h.saturating_sub(1), footer(dash, look, w), w);
     let top_y = 4;
     let body_h = h.saturating_sub(top_y + 2);
+    // The decision column takes a quarter at 3 across, a third at 2.
+    let dec_w = w / (across + 1);
+    let card_w = (w - dec_w) / across;
+    let dec_w = w - card_w * across;
+    if !dash.loaded() {
+        // Both halves are drawn while the first snapshot is read, each saying so.
+        if let Some(body) = no_cards(dash, look, w - dec_w, body_h, false) {
+            for (i, l) in body.lines.into_iter().take(body_h).enumerate() {
+                put(buf, area, 0, top_y + i, l, w - dec_w);
+            }
+        }
+        let col = decisions(dash, look, dec_w, CARD_HEIGHT.min(body_h));
+        for (j, l) in col.lines.into_iter().enumerate() {
+            put(buf, area, w - dec_w, top_y + j, l, dec_w);
+        }
+        return hits;
+    }
     if let Some(body) = no_cards(dash, look, w, body_h, false) {
         hits.extend(
             body.hits
@@ -1235,10 +1311,6 @@ fn render_wide(dash: &Dash, look: &Look, area: Rect, buf: &mut Buffer, across: u
         }
         return hits;
     }
-    // The decision column takes a quarter at 3 across, a third at 2.
-    let dec_w = w / (across + 1);
-    let card_w = (w - dec_w) / across;
-    let dec_w = w - card_w * across;
     let cards = &dash.model().cards;
     let focus = dash.focused().filter(|_| dash.side() == Side::Cards);
     let fit_rows = body_h / CARD_HEIGHT;

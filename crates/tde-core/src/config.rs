@@ -82,7 +82,7 @@ pub struct Config {
     /// Per-agent settings: `agents.<name>.logo` points at a PNG, SVG or `.icns` to
     /// draw as that agent's logo.
     pub agents: AgentsConfig,
-    /// Display settings shared by every surface: `ui.week_start`.
+    /// Display settings shared by every surface: `ui.week_start`, `ui.motion`.
     pub ui: UiConfig,
     /// The History view's defaults: `history.group`, `history.sort` and
     /// `history.window`.
@@ -104,12 +104,25 @@ pub struct Config {
 }
 
 /// Display settings that more than one surface reads.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiConfig {
     /// The first day of the week in the date picker and in "this week": `monday`
     /// (the default), `sunday` or `saturday`.
     pub week_start: WeekStart,
+    /// Whether a section still loading turns its spinner (`true`, the default).
+    /// `false` draws a still glyph instead, and the surface redraws no more often
+    /// than its data changes.
+    pub motion: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            week_start: WeekStart::default(),
+            motion: true,
+        }
+    }
 }
 
 /// A config file that could not be read or parsed.
@@ -607,5 +620,12 @@ mod tests {
         assert_eq!(c.ui.week_start, WeekStart::Sunday);
         assert!(parse("ui:\n  week_start: friday\n").is_err());
         assert!(parse("ui:\n  weekstart: monday\n").is_err());
+    }
+
+    #[test]
+    fn motion_is_on_unless_turned_off() {
+        assert!(parse("").expect("empty").ui.motion);
+        assert!(!parse("ui:\n  motion: false\n").expect("valid").ui.motion);
+        assert!(parse("ui:\n  motion: sometimes\n").is_err());
     }
 }

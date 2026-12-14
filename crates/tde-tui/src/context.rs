@@ -24,6 +24,50 @@ use tde_core::{
 };
 
 use crate::keys::Key;
+use crate::section::{Load, Status};
+
+/// Where each part the sidebar reads stands, while its loop reads them on workers
+/// ([`crate::context_driver::ContextDriver`]). All ready by default: a sidebar
+/// handed its data directly shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextLoad {
+    /// The panes and agents: where focus is and who works there.
+    pub panes: Status,
+    /// The work-item source: the ticket shown.
+    pub ticket: Status,
+    /// The agents' todo lists, from the event log.
+    pub todos: Status,
+    /// The focused branch's change and stack.
+    pub branch: Status,
+}
+
+impl Default for ContextLoad {
+    fn default() -> Self {
+        Self {
+            panes: Load::Ready(()),
+            ticket: Load::Ready(()),
+            todos: Load::Ready(()),
+            branch: Load::Ready(()),
+        }
+    }
+}
+
+impl ContextLoad {
+    /// Each part, with what its spinner says it reads.
+    pub const fn parts(&self) -> [(&'static str, &Status); 4] {
+        [
+            ("the panes", &self.panes),
+            ("the ticket", &self.ticket),
+            ("the todo lists", &self.todos),
+            ("the branch", &self.branch),
+        ]
+    }
+
+    /// Whether any part is still on its first read.
+    pub fn loading(&self) -> bool {
+        self.parts().iter().any(|(_, s)| s.is_loading())
+    }
+}
 
 /// The sidebar's tabs, in bar order.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -345,6 +389,8 @@ pub struct Sidebar {
     cmd_problem: Option<String>,
     /// The focused branch's own links: its MR or PR and its stack.
     branch: Vec<Reference>,
+    /// Where each part read on a worker stands.
+    load: ContextLoad,
 }
 
 impl Sidebar {
@@ -375,7 +421,19 @@ impl Sidebar {
             command: None,
             cmd_problem: None,
             branch: Vec::new(),
+            load: ContextLoad::default(),
         }
+    }
+
+    /// Where each part read on a worker stands: what is still loading draws a
+    /// spinner in its place.
+    pub fn set_load(&mut self, load: ContextLoad) {
+        self.load = load;
+    }
+
+    /// Where each part stands.
+    pub const fn load(&self) -> &ContextLoad {
+        &self.load
     }
 
     /// The `:` line's history, shared with the other surfaces.

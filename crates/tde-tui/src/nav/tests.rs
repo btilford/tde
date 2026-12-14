@@ -662,6 +662,46 @@ fn no_row_shows_last_lines_and_an_unlinked_agent_gives_the_float_its_screen() {
 }
 
 #[test]
+fn before_the_first_snapshot_the_nav_says_it_reads_the_hosts_with_its_spinner() {
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    let text = screen(&mut n, 34, 20);
+    assert!(text.contains("⋯ reading the hosts…"), "{text}");
+    assert!(text.contains("⋯ need you"), "no count yet, not 0: {text}");
+    assert!(!text.contains("? ⋯"), "no `?`, the help key's mark: {text}");
+    n.set_spin("⠹");
+    let text = screen(&mut n, 34, 20);
+    assert!(text.contains("⠹ reading the hosts…"), "{text}");
+    assert!(text.contains("⠹ need you"), "{text}");
+    n.set_data(data());
+    let text = screen(&mut n, 34, 60);
+    assert!(!text.contains("reading the hosts"), "{text}");
+    assert!(text.contains("▾ HOST-C            ⠹ loading"), "{text}");
+}
+
+#[test]
+fn a_first_snapshot_that_fails_stops_the_spinner_and_says_why() {
+    let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
+    assert!(n.loading() && n.spinning());
+    n.set_failed("tmux: no server running".to_owned());
+    assert!(!n.loading(), "no longer loading");
+    assert!(!n.spinning(), "its spinner stops");
+    let text = screen(&mut n, 40, 20);
+    assert!(
+        text.contains("✗ the hosts: tmux: no server running"),
+        "{text}"
+    );
+    assert!(!text.contains("reading the hosts"), "{text}");
+    assert!(text.contains("- need you"), "no count, no spinner: {text}");
+    // A later read that answers: the rows, and the failure is gone.
+    n.set_data(data());
+    assert_eq!(n.failed(), None);
+    // A failure after rows arrived keeps them: the body says nothing of it.
+    n.set_failed("timed out".to_owned());
+    assert_eq!(n.failed(), None);
+    assert!(!screen(&mut n, 40, 60).contains("the hosts:"));
+}
+
+#[test]
 fn cached_rows_show_their_age_loading_and_down_hosts_say_so() {
     let mut n = nav();
     let text = screen(&mut n, 34, 60);

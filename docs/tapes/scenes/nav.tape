@@ -9,6 +9,11 @@
 @scene nav-full sizes=42 cmd=nav
 Shot nav-full
 
+# Before the first snapshot (`--fake-delay`): the frame, and a spinner where the
+# rows go.
+@scene nav-loading sizes=42 cmd=nav args=--fake-delay 3000
+Shot nav-loading
+
 # The scenes that walk the rows run on the host lens (`--lens host-project`), whose
 # first rows they step through; the nav opens on repo-worktree (nav-full above).
 @scene nav-full-steps sizes=42 cmd=nav args=--lens host-project

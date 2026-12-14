@@ -14,23 +14,27 @@ use std::collections::HashSet;
 use std::io::{self, IsTerminal as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use clap::Args;
 use serde_json::Value;
 use tde_adapters::fake::{FAKE_NOW, FAKE_TODO_HOOKS, FAKE_TODO_PANE};
-use tde_adapters::mux::{self, Env, MuxBridge};
+use tde_adapters::mux::{self, Env};
 use tde_adapters::tickets::Pin;
-use tde_adapters::{Adapter, Fake, FakeWork, LocalHost, Runner as _, SystemRunner};
+use tde_adapters::{Adapter, BoundedRunner, Fake, FakeWork, LocalHost, Runner as _, SystemRunner};
 use tde_core::{
-    Check, Config, EntityKind, Graph, HostId, ItemId, Locus, MuxKind, NoWork, Profile,
-    ProfileFilter, TicketId, WorkItemSource,
+    Config, EntityKind, Graph, HostId, ItemId, Locus, MuxKind, NoWork, Profile, ProfileFilter,
+    TicketId,
 };
 use tde_store::{Event, EventLog, Panes, Source, Todos, signal};
-use tde_tui::context::{PaneKey, resolve_target};
-use tde_tui::{Feed, Follow, Look, Sidebar, Tab};
+use tde_tui::context::PaneKey;
+use tde_tui::context_driver::{ContextSnap, ContextSource, TodoLists, Work};
+use tde_tui::{ContextDriver, Follow, Look, Showing, Sidebar, Tab};
 
 use crate::split;
+use crate::stagger::{FakeDelay, Stagger};
 use crate::{ProfileArg, local_with, unix_now};
 
 /// The tmux pane option that marks a pane as running the sidebar, for `--toggle`.
@@ -73,6 +77,8 @@ pub struct ContextArgs {
     /// Show the built-in sample data instead of this machine.
     #[arg(long)]
     fake: bool,
+    #[command(flatten)]
+    delay: FakeDelay,
     /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
     /// from COLORTERM and TERM.
     #[arg(long, value_enum, value_name = "DEPTH")]
@@ -124,60 +130,272 @@ pub(crate) fn fake_focus() -> ItemId {
     ItemId::on_host(EntityKind::Pane, &HostId::new("host-b"), FAKE_TODO_PANE)
 }
 
-/// What the loop reads: the bridge for focus, the source, the todo lists.
-struct CliFeed {
-    bridge: Option<MuxBridge>,
-    source: Box<dyn WorkItemSource>,
-    todos: Todos,
-    /// The host whose event log `todos` folds: this machine (host-b for --fake).
-    host: Option<HostId>,
-    config: Option<Config>,
-    filter: ProfileFilter,
-    fake: bool,
-    /// What the last snapshot could not read, for the status line.
-    snapshot_problem: Option<String>,
-    /// Why the last focus read failed, for the status line.
-    focus_problem: Option<String>,
-    /// The config file, to read the ticket links again after `:link`.
-    config_path: PathBuf,
-    /// Whether the work item comes from the ticket sources by the pane's checkout
-    /// (not pinned, sources configured): only then does a link change what shows.
-    by_checkout: bool,
+/// The todo lists of the event log folded in `todos`, for panes of `host`: the
+/// event log is this machine's, so another host's pane has none here.
+fn todo_lists(todos: Todos, host: Option<HostId>) -> TodoLists {
+    Arc::new(move |key: &PaneKey| {
+        if host.as_ref() == Some(&key.host) {
+            todos.get(&key.key)
+        } else {
+            Vec::new()
+        }
+    })
 }
 
-impl CliFeed {
+/// This machine, read on the sidebar's workers.
+struct LiveContext {
+    config: Config,
+    filter: ProfileFilter,
+    env: Env,
+    /// This host and its multiplexer, read once, by the first worker that needs
+    /// them ([`LiveContext::here`]): nothing is read before the first frame.
+    here: OnceLock<Here>,
+    /// What `--ticket`, `--branch` or `--worktree` pinned.
+    pin: Option<Pin>,
+    /// The config file, to read the ticket links again after `:link`.
+    config_path: PathBuf,
+}
+
+/// This host and the multiplexer the sidebar runs in.
+#[derive(Debug)]
+struct Here {
+    /// This machine, whose event log the todo lists come from, or why its name
+    /// could not be read.
+    host: Result<HostId, String>,
+    /// The multiplexer ([`mux::detect`]), `None` outside every one.
+    kind: Option<MuxKind>,
+}
+
+/// How long one focus read may take: what the multiplexer is asked twice a second.
+/// A wedged one then fails the read, which the next one tries again, instead of
+/// holding the focus worker for good.
+const FOCUS_BUDGET: Duration = Duration::from_secs(2);
+
+/// How long finding this host and its multiplexer may take, once.
+const HERE_BUDGET: Duration = Duration::from_secs(2);
+
+impl LiveContext {
+    /// Whether the work item comes from the ticket sources by the pane's checkout
+    /// (not pinned, sources configured): only then does a link change what shows.
+    fn by_checkout(&self) -> bool {
+        self.pin.is_none() && !self.config.tickets.sources.is_empty()
+    }
+
+    /// This host and its multiplexer: read by the first worker to ask, within
+    /// [`HERE_BUDGET`]; the others wait for it.
+    fn here(&self) -> &Here {
+        self.here.get_or_init(|| {
+            let read = BoundedRunner::within(HERE_BUDGET);
+            Here {
+                host: LocalHost::new(read.clone(), Profile::Personal)
+                    .host_id()
+                    .map_err(|e| format!("this host's name: {e:#}")),
+                kind: mux::detect(&self.env, self.config.default_mux.kind(), &read),
+            }
+        })
+    }
+
+    /// This host, if its name was read.
+    fn host(&self) -> Option<&HostId> {
+        self.here().host.as_ref().ok()
+    }
+
+    /// The multiplexer, for one read on its own time budget: `None` outside every
+    /// one, or with no host name to build its ids.
+    fn mux(&self, runner: BoundedRunner) -> Option<Box<dyn mux::Mux>> {
+        let here = self.here();
+        let (kind, host) = (here.kind?, here.host.as_ref().ok()?);
+        Some(mux::local(
+            kind,
+            runner,
+            host.clone(),
+            Profile::Personal,
+            self.env.clone(),
+        ))
+    }
+
+    /// Whether the sidebar runs in tmux, as far as is known: once found, what was
+    /// found; before, whether `$TMUX` is set.
+    fn in_tmux(&self) -> bool {
+        self.here
+            .get()
+            .map_or(self.env.tmux.is_some(), |h| h.kind == Some(MuxKind::Tmux))
+    }
+}
+
+impl ContextSource for LiveContext {
+    fn snapshot(&self) -> Result<ContextSnap, String> {
+        let mut problems = Vec::new();
+        if let Err(e) = &self.here().host {
+            problems.push(e.clone());
+        }
+        let mut found =
+            local_with(&self.config, &mut |w| problems.push(w)).map_err(|e| format!("{e:#}"))?;
+        // The agents in the panes from the status log, so a stalled one shows here
+        // as it does in the nav and the portal.
+        if let Some(host) = self.host() {
+            match crate::nav::statuses() {
+                Ok(s) => crate::nav::add_agents(
+                    &mut found.items,
+                    host,
+                    &s,
+                    unix_now(),
+                    crate::nav::timeouts(&self.config),
+                ),
+                Err(e) => problems.push(format!("{e:#}")),
+            }
+        }
+        let graph = Graph::build(found.items).map_err(|e| e.to_string())?;
+        Ok(ContextSnap {
+            graph: graph.view(self.filter),
+            problem: problems.into_iter().next(),
+        })
+    }
+
+    /// Asked of the multiplexer within [`FOCUS_BUDGET`].
+    fn focus(&self) -> Result<Option<ItemId>, String> {
+        let Some(m) = self.mux(BoundedRunner::within(FOCUS_BUDGET)) else {
+            return Ok(None);
+        };
+        let own = m.own_pane();
+        let focused = crate::panes::focused(m.kind(), &self.env, own.clone(), || m.focused())
+            .map_err(|e| format!("{}: {e}", m.kind()))?;
+        // On the sidebar itself: keep showing the pane the user came from.
+        Ok(focused.filter(|f| Some(f) != own.as_ref()))
+    }
+
+    /// From the environment: never blocks. Asked once a focus read answered, so
+    /// the multiplexer is known by then.
+    fn own_pane(&self) -> Option<ItemId> {
+        let here = self.here.get()?;
+        let (kind, host) = (here.kind?, here.host.as_ref().ok()?);
+        mux::local(
+            kind,
+            SystemRunner,
+            host.clone(),
+            Profile::Personal,
+            self.env.clone(),
+        )
+        .own_pane()
+    }
+
+    fn work(&self) -> Result<Work, String> {
+        if self.pin.is_some() || !self.config.tickets.sources.is_empty() {
+            let setup = crate::ticket::setup(&self.config, &self.config_path, None);
+            Ok(Box::new(
+                crate::ticket::work(setup).pinned(self.pin.clone()),
+            ))
+        } else {
+            Ok(Box::new(NoWork))
+        }
+    }
+
+    fn todos(&self) -> Result<TodoLists, String> {
+        // Today's file and yesterday's: a todo list older than that is stale.
+        let dir = tde_store::state_dir().map_err(|e| format!("{e:#}"))?;
+        let events = EventLog::new(&dir)
+            .read_recent(2)
+            .map_err(|e| format!("reading the event log: {e:#}"))?;
+        Ok(todo_lists(Todos::fold(&events), self.host().cloned()))
+    }
+
+    fn branch(&self, at: &Locus) -> Vec<tde_core::Reference> {
+        at.worktree
+            .as_deref()
+            .map(|dir| branch_links(&crate::status::branch_info(dir)))
+            .unwrap_or_default()
+    }
+
+    fn now(&self) -> i64 {
+        unix_now()
+    }
+
     /// `:link [<id>]` and `:unlink` for the checkout at `at`.
-    fn link(&mut self, line: &tde_tui::cmdline::Line, at: &Locus) -> Result<String, String> {
+    fn command(&self, line: &tde_tui::cmdline::Line, at: &Locus) -> Result<String, String> {
+        if !matches!(line.verb.name, "link" | "unlink") {
+            return Err(format!(":{} is not a context command", line.verb.name));
+        }
         let Some(dir) = at.worktree.as_deref() else {
             return Err("this pane has no directory: nothing to link".to_owned());
         };
-        if self.fake {
-            let what = format!("{} {}", line.verb.name, line.rest);
-            return Ok(format!(
-                "would {} (sample data: nothing stored)",
-                what.trim_end()
-            ));
-        }
         let said = match (line.verb.name, line.words.first()) {
             ("link", Some(id)) => crate::link::set(dir, id),
             ("link", None) => crate::link::show(dir),
             _ => crate::link::remove(dir),
         }
         .map_err(|e| format!("{e:#}"))?;
-        if line.verb.name == "link" && line.words.is_empty() {
+        if line.verb.name == "link" && line.words.is_empty() || self.by_checkout() {
             return Ok(said);
         }
-        match &self.config {
-            Some(config) if self.by_checkout => {
-                let setup = crate::ticket::setup(config, &self.config_path, None);
-                self.source = Box::new(crate::ticket::work(setup));
-                Ok(said)
-            }
-            _ if self.by_checkout => Ok(said),
-            _ => Ok(format!(
-                "{said} · no ticket sources in the config, so nothing shows"
-            )),
+        Ok(format!(
+            "{said} · no ticket sources in the config, so nothing shows"
+        ))
+    }
+}
+
+/// The built-in sample, its parts arriving as `--fake-delay` says.
+struct FakeContext {
+    filter: ProfileFilter,
+    stagger: Stagger,
+}
+
+impl FakeContext {
+    fn graph(&self) -> Result<Graph, String> {
+        let items = Fake::sample().snapshot().map_err(|e| e.to_string())?;
+        Ok(Graph::build(items)
+            .map_err(|e| e.to_string())?
+            .view(self.filter))
+    }
+}
+
+impl ContextSource for FakeContext {
+    fn snapshot(&self) -> Result<ContextSnap, String> {
+        self.stagger.wait(0);
+        Ok(ContextSnap {
+            graph: self.graph()?,
+            problem: None,
+        })
+    }
+
+    /// The mockup's focused pane, always.
+    fn focus(&self) -> Result<Option<ItemId>, String> {
+        Ok(Some(fake_focus()))
+    }
+
+    fn work(&self) -> Result<Work, String> {
+        self.stagger.wait(1);
+        Ok(Box::new(FakeWork::new(&self.graph()?)))
+    }
+
+    fn todos(&self) -> Result<TodoLists, String> {
+        self.stagger.wait(2);
+        Ok(todo_lists(
+            Todos::fold(&fake_todo_events()),
+            Some(HostId::new("host-b")),
+        ))
+    }
+
+    /// The sample's checkouts are invented: no git, no forge.
+    fn branch(&self, _: &Locus) -> Vec<tde_core::Reference> {
+        Vec::new()
+    }
+
+    fn now(&self) -> i64 {
+        FAKE_NOW
+    }
+
+    fn command(&self, line: &tde_tui::cmdline::Line, at: &Locus) -> Result<String, String> {
+        if !matches!(line.verb.name, "link" | "unlink") {
+            return Err(format!(":{} is not a context command", line.verb.name));
         }
+        if at.worktree.is_none() {
+            return Err("this pane has no directory: nothing to link".to_owned());
+        }
+        let what = format!("{} {}", line.verb.name, line.rest);
+        Ok(format!(
+            "would {} (sample data: nothing stored)",
+            what.trim_end()
+        ))
     }
 }
 
@@ -210,118 +428,6 @@ fn branch_links(info: &crate::status::BranchInfo) -> Vec<tde_core::Reference> {
     out
 }
 
-impl Feed for CliFeed {
-    fn branch(&self, at: &Locus) -> Vec<tde_core::Reference> {
-        // The sample's checkouts are invented: no git, no forge.
-        if self.fake {
-            return Vec::new();
-        }
-        at.worktree
-            .as_deref()
-            .map(|dir| branch_links(&crate::status::branch_info(dir)))
-            .unwrap_or_default()
-    }
-
-    fn command(&mut self, line: &tde_tui::cmdline::Line, at: &Locus) -> Result<String, String> {
-        match line.verb.name {
-            "link" | "unlink" => self.link(line, at),
-            other => Err(format!(":{other} is not a context command")),
-        }
-    }
-
-    fn focus(&mut self) -> Option<ItemId> {
-        let bridge = self.bridge.as_ref()?;
-        let focused = match crate::panes::focused(
-            bridge.kind(),
-            &tde_adapters::mux::Env::from_process(),
-            bridge.own_pane(),
-            || bridge.focused(),
-        ) {
-            Ok(f) => {
-                self.focus_problem = None;
-                f?
-            }
-            Err(e) => {
-                self.focus_problem = Some(format!("{}: {e}", bridge.kind()));
-                return None;
-            }
-        };
-        // On the sidebar itself: keep showing the pane the user came from.
-        (Some(&focused) != bridge.own_pane().as_ref()).then_some(focused)
-    }
-
-    fn snapshot(&mut self) -> Option<Graph> {
-        let mut problems = Vec::new();
-        let config = self.config.as_ref()?;
-        let found = local_with(config, &mut |w| problems.push(w));
-        // The agents in the panes from the status log, so a stalled one shows here
-        // as it does in the nav and the portal.
-        let found = found.map(|mut l| {
-            if let Some(host) = &self.host {
-                match crate::nav::statuses() {
-                    Ok(s) => crate::nav::add_agents(
-                        &mut l.items,
-                        host,
-                        &s,
-                        unix_now(),
-                        crate::nav::timeouts(config),
-                    ),
-                    Err(e) => problems.push(format!("{e:#}")),
-                }
-            }
-            l
-        });
-        let graph = found
-            .map_err(|e| format!("{e:#}"))
-            .and_then(|l| Graph::build(l.items).map_err(|e| e.to_string()));
-        match graph {
-            Ok(g) => {
-                self.snapshot_problem = problems.into_iter().next();
-                Some(g.view(self.filter))
-            }
-            Err(e) => {
-                self.snapshot_problem = Some(e);
-                None
-            }
-        }
-    }
-
-    fn reload(&mut self) {
-        if self.fake {
-            return;
-        }
-        // Today's file and yesterday's: a todo list older than that is stale.
-        if let Ok(dir) = tde_store::state_dir()
-            && let Ok(events) = EventLog::new(&dir).read_recent(2)
-        {
-            self.todos = Todos::fold(&events);
-        }
-    }
-
-    fn source(&self) -> &dyn WorkItemSource {
-        self.source.as_ref()
-    }
-
-    fn todos(&self, key: &PaneKey) -> Vec<Check> {
-        // The event log is this machine's: another host's pane has none here.
-        if self.host.as_ref() == Some(&key.host) {
-            self.todos.get(&key.key)
-        } else {
-            Vec::new()
-        }
-    }
-
-    fn status(&self) -> Option<String> {
-        self.focus_problem
-            .clone()
-            .or_else(|| self.snapshot_problem.clone())
-    }
-
-    fn now(&self) -> i64 {
-        if self.fake { FAKE_NOW } else { unix_now() }
-    }
-}
-
 pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
     if args.toggle {
         let config = Config::load_from(config_path)?;
@@ -334,94 +440,50 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     let config = Config::load_from(config_path)?;
-    // `--toggle` marks the pane it opens; on the way out the mark goes with the
-    // sidebar, so the pane, if it outlives it, is never taken for one.
     let env = Env::from_process();
-    let own_tmux_pane = (mux::detect(&env, config.default_mux.kind(), &SystemRunner)
-        == Some(MuxKind::Tmux))
-    .then_some(env.tmux_pane)
-    .flatten();
     let look = Look::new(
         crate::terminal_theme(&config, args.colors),
         crate::terminal_glyphs(&config, args.colors),
     )
-    .with_logos(crate::logos::plan(&config, config_path, args.fake));
+    .with_logos(crate::logos::plan(&config, config_path, args.fake))
+    .with_motion(config.ui.motion);
     let filter = args
         .profile
         .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
     let follow = Follow::parse(&args.follow);
-    let (graph, mut feed) = if args.fake {
-        let graph = Graph::build(Fake::sample().snapshot()?)?.view(filter);
-        let source = Box::new(FakeWork::new(&graph));
-        (
-            graph,
-            CliFeed {
-                bridge: None,
-                source,
-                todos: Todos::fold(&fake_todo_events()),
-                host: Some(HostId::new("host-b")),
-                config: None,
-                filter,
-                fake: true,
-                snapshot_problem: None,
-                focus_problem: None,
-                config_path: config_path.to_owned(),
-                by_checkout: false,
-            },
-        )
-    } else {
-        // Problems found now go to the status line too, not over the screen.
-        let mut problems = Vec::new();
-        let found = local_with(&config, &mut |w| problems.push(w))?;
-        let host = LocalHost::new(SystemRunner, Profile::Personal)
-            .host_id()
-            .ok();
-        let cwd =
-            std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
-        let bridge = found
-            .mux
-            .map(|m| crate::lineage::bridge(m, &found.items, cwd));
-        let graph = Graph::build(found.items)?.view(filter);
-        let by_checkout = pin.is_none() && !config.tickets.sources.is_empty();
-        let source: Box<dyn WorkItemSource> = if pin.is_some() || !config.tickets.sources.is_empty()
-        {
-            let setup = crate::ticket::setup(&config, config_path, None);
-            Box::new(crate::ticket::work(setup).pinned(pin.as_ref().map(|(p, _)| p.clone())))
-        } else {
-            Box::new(NoWork)
-        };
-        (
-            graph,
-            CliFeed {
-                bridge,
-                source,
-                todos: Todos::default(),
-                host,
-                config: Some(config),
-                filter,
-                fake: false,
-                snapshot_problem: problems.into_iter().next(),
-                focus_problem: None,
-                config_path: config_path.to_owned(),
-                by_checkout,
-            },
-        )
+    let showing = match (&pin, follow) {
+        (Some(_), _) => Showing::Pinned,
+        (None, Follow::Target(t)) => Showing::Target(t),
+        (None, Follow::Focus) => Showing::Focus,
     };
-    let first = match &follow {
-        _ if pin.is_some() => None,
-        Follow::Target(t) => Some(
-            resolve_target(&graph, t)
-                .with_context(|| format!("--follow: no pane or session named `{t}`"))?,
-        ),
-        Follow::Focus if args.fake => Some(fake_focus()),
-        Follow::Focus => feed.focus().or_else(|| own_pane(&feed)),
-    };
-    let target = match (&pin, &follow) {
+    let target = match (&pin, &showing) {
         (Some((_, label)), _) => Some(label.clone()),
-        (None, Follow::Target(t)) => Some(t.clone()),
-        (None, Follow::Focus) => None,
+        (None, Showing::Target(t)) => Some(t.clone()),
+        (None, _) => None,
     };
-    let mut sidebar = Sidebar::new(graph, feed.now())
+    // Nothing is read here, not even the hostname or which multiplexer this is:
+    // the sidebar draws at once, and its workers read the panes, the ticket, the
+    // todo lists and the branch.
+    let mut live = None;
+    let source: Arc<dyn ContextSource> = if args.fake {
+        Arc::new(FakeContext {
+            filter,
+            stagger: args.delay.stagger(),
+        })
+    } else {
+        let l = Arc::new(LiveContext {
+            config,
+            filter,
+            env: env.clone(),
+            here: OnceLock::new(),
+            pin: pin.map(|(p, _)| p),
+            config_path: config_path.to_owned(),
+        });
+        live = Some(Arc::clone(&l));
+        l
+    };
+    let now = source.now();
+    let mut sidebar = Sidebar::new(Graph::default(), now)
         .with_cmd_history(crate::cmd::shared_history(args.fake))
         .with_full(args.full)
         .following(target);
@@ -432,10 +494,12 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         // Wake on the daemon's `changed` lines, instead of the timer alone.
         crate::feed::start();
     }
-    let live = matches!(follow, Follow::Focus) && !args.fake && pin.is_none();
-    let ran = tde_tui::run_context(sidebar, &look, &mut feed, first, live).context("context");
-    if let Some(pane) = own_tmux_pane {
-        let _ = SystemRunner.stdout("tmux", &["set-option", "-p", "-u", "-t", &pane, MARK]);
+    let driver = ContextDriver::new(sidebar, source, showing);
+    let ran = tde_tui::run_context(driver, &look).context("context");
+    // `--toggle` marks the pane it opens; on the way out the mark goes with the
+    // sidebar, so the pane, if it outlives it, is never taken for one.
+    if let Some(pane) = live.filter(|l| l.in_tmux()).and(env.tmux_pane.as_deref()) {
+        let _ = SystemRunner.stdout("tmux", &["set-option", "-p", "-u", "-t", pane, MARK]);
     }
     ran?;
     Ok(ExitCode::SUCCESS)
@@ -546,12 +610,6 @@ fn pin(args: &ContextArgs) -> Result<Option<(Pin, String)>> {
     Ok(None)
 }
 
-/// With focus on the sidebar at start, the sidebar's own pane, so it shows where
-/// it runs until focus moves.
-fn own_pane(feed: &CliFeed) -> Option<ItemId> {
-    feed.bridge.as_ref()?.own_pane()
-}
-
 #[cfg(test)]
 mod tests {
     /// The branch's rows: its change with its state when not open and its pipeline
@@ -622,44 +680,39 @@ mod tests {
         assert!(got[0].ticked.is_some());
     }
 
-    fn feed() -> CliFeed {
-        CliFeed {
-            bridge: None,
-            source: Box::new(NoWork),
-            todos: Todos::fold(&fake_todo_events()),
-            host: Some(HostId::new("host-b")),
-            config: None,
-            filter: ProfileFilter::ALL,
-            fake: true,
-            snapshot_problem: None,
-            focus_problem: None,
-            config_path: PathBuf::from("/path/to/config.yaml"),
-            by_checkout: false,
-        }
-    }
-
     #[test]
     fn todo_lists_belong_to_the_host_whose_log_was_read() {
-        let f = feed();
+        let lists = todo_lists(
+            Todos::fold(&fake_todo_events()),
+            Some(HostId::new("host-b")),
+        );
         let key = |host: &str| PaneKey {
             host: HostId::new(host),
             key: format!("rex:{FAKE_TODO_PANE}"),
         };
-        assert_eq!(f.todos(&key("host-b")).len(), 2);
-        assert!(
-            f.todos(&key("host-c")).is_empty(),
-            "same pane id, other host"
-        );
+        assert_eq!(lists(&key("host-b")).len(), 2);
+        assert!(lists(&key("host-c")).is_empty(), "same pane id, other host");
     }
 
     #[test]
-    fn problems_reach_the_status_line_focus_first() {
-        let mut f = feed();
-        assert_eq!(f.status(), None);
-        f.snapshot_problem = Some("tmux: no server running".into());
-        assert_eq!(f.status().as_deref(), Some("tmux: no server running"));
-        f.focus_problem = Some("tmux: lost the client".into());
-        assert_eq!(f.status().as_deref(), Some("tmux: lost the client"));
+    fn the_sample_says_what_a_link_would_do_and_stores_nothing() {
+        let f = FakeContext {
+            filter: ProfileFilter::ALL,
+            stagger: Stagger::new(None),
+        };
+        let line = tde_tui::cmdline::parse(tde_tui::cmdline::Surface::Context, "link API-150")
+            .expect("parse")
+            .expect("a line");
+        let here = Locus {
+            worktree: Some(PathBuf::from("/path/to/api")),
+            branch: None,
+        };
+        assert_eq!(
+            f.command(&line, &here).as_deref(),
+            Ok("would link API-150 (sample data: nothing stored)")
+        );
+        assert!(f.command(&line, &Locus::default()).is_err());
+        assert_eq!(f.focus(), Ok(Some(fake_focus())));
     }
 
     #[test]

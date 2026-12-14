@@ -15,15 +15,15 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 use ratatui::layout::Position;
-use tde_core::{Attach, Check, Graph, ItemId, Locus, MuxActions, Switched, Target, WorkItemSource};
+use tde_core::{Attach, Graph, ItemId, MuxActions, Switched, Target, WorkItemSource};
 
 use crate::attach::Attacher;
-use crate::context::{PaneKey, Sidebar};
 use crate::context_view::render_context;
 use crate::graphics::LateReply;
 use crate::graphics::term::Uploads;
 use crate::keys::Key;
 use crate::portal::{Outcome, Portal, Request};
+use crate::section::{Load, Redraw, Section, spinner_now};
 use crate::view::{Look, render};
 use crate::wake::{Listener, Wake};
 
@@ -508,61 +508,25 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
-/// What the context sidebar's loop reads on each tick: the focused pane, fresh
-/// snapshots, the work item source and the agents' todo lists.
-pub trait Feed {
-    /// The pane to show now. `None` keeps the one shown: focus is on the sidebar
-    /// itself, or the multiplexer cannot say.
-    fn focus(&mut self) -> Option<ItemId>;
-    /// A fresh graph, for a pane the sidebar's graph does not have. `None` keeps it.
-    fn snapshot(&mut self) -> Option<Graph>;
-    /// Re-read what changes while the sidebar is open (the todo lists).
-    fn reload(&mut self);
-    /// Where work items come from.
-    fn source(&self) -> &dyn WorkItemSource;
-    /// The agent checks of one pane. Empty for a host whose event log this feed
-    /// does not read.
-    fn todos(&self, key: &PaneKey) -> Vec<Check>;
-    /// A problem to show in the status line, for example a snapshot that failed.
-    /// Never printed: the sidebar owns the screen.
-    fn status(&self) -> Option<String> {
-        None
-    }
-    /// Now, in seconds since the Unix epoch.
-    fn now(&self) -> i64;
-    /// The links of the branch checked out at `at`: its MR or PR and its stack,
-    /// which the Links tab shows with or without a work item. None by default.
-    fn branch(&self, at: &Locus) -> Vec<tde_core::Reference> {
-        let _ = at;
-        Vec::new()
-    }
-    /// Run a `:` line the sidebar cannot answer itself (`:link`, `:unlink`) for the
-    /// checkout at `at`: what it said, or the problem.
-    fn command(&mut self, line: &crate::cmdline::Line, at: &Locus) -> Result<String, String> {
-        let _ = at;
-        Err(format!(":{} is not available here", line.verb.name))
-    }
-}
-
 /// How often the sidebar asks where focus is.
-const TICK: Duration = Duration::from_millis(500);
+pub(crate) const TICK: Duration = Duration::from_millis(500);
 
 /// How often a portal with a clock re-reads it.
 const CLOCK_TICK: Duration = Duration::from_secs(15);
 /// How often it re-reads todo lists (and, following focus, the panes) with focus
 /// unchanged.
-const RELOAD: Duration = Duration::from_secs(5);
+pub(crate) const RELOAD: Duration = Duration::from_secs(5);
 
 /// The least time between two reloads the daemon's changes wake the sidebar for. A
 /// busy daemon announces many changes a second; each reload reads a snapshot on the
 /// render thread, which is the thread that reads keys.
-const WOKEN_RELOAD: Duration = Duration::from_millis(500);
+pub(crate) const WOKEN_RELOAD: Duration = Duration::from_millis(500);
 
 /// Spaces out the reloads the daemon's changes ask for: a change that comes too soon
 /// after the last reload is kept, and is acted on once the gap is over (at the next
 /// tick), so the sidebar is never more than [`WOKEN_RELOAD`] plus a tick behind.
 #[derive(Debug)]
-struct WokenReloads {
+pub(crate) struct WokenReloads {
     gap: Duration,
     last: Option<Instant>,
     /// A change came in the gap and is still to be read.
@@ -570,7 +534,7 @@ struct WokenReloads {
 }
 
 impl WokenReloads {
-    const fn new(gap: Duration) -> Self {
+    pub(crate) const fn new(gap: Duration) -> Self {
         Self {
             gap,
             last: None,
@@ -579,7 +543,7 @@ impl WokenReloads {
     }
 
     /// Whether to reload now, given whether a change `woke` the loop at `now`.
-    fn due(&mut self, woke: bool, now: Instant) -> bool {
+    pub(crate) fn due(&mut self, woke: bool, now: Instant) -> bool {
         self.waiting |= woke;
         if self.waiting && self.last.is_none_or(|t| now.duration_since(t) >= self.gap) {
             self.waiting = false;
@@ -591,32 +555,12 @@ impl WokenReloads {
     }
 }
 
-/// Show `id` (a pane or session) in `sidebar`, with what `feed` has now. The graph
-/// is re-read when `refresh` is set or it does not have `id`.
-pub fn show(sidebar: &mut Sidebar, feed: &mut dyn Feed, id: Option<&ItemId>, refresh: bool) {
-    let missing = id.is_some_and(|id| sidebar.graph().get(id).is_none());
-    if (refresh || missing)
-        && let Some(g) = feed.snapshot()
-    {
-        sidebar.set_graph(g);
-    }
-    feed.reload();
-    sidebar.set_now(feed.now());
-    let feed: &dyn Feed = feed;
-    sidebar.show(id, feed.source(), &|k| feed.todos(k));
-    sidebar.set_branch(feed.branch(sidebar.locus()));
-    sidebar.set_status(feed.status());
-}
-
-/// Run the context sidebar full screen until it closes. With `follow`, it asks
-/// `feed` where focus is every tick and shows that pane (no multiplexer hooks are
-/// installed); otherwise it stays on `first`.
+/// Run the context sidebar full screen until it closes. Its frame is drawn at
+/// once; the panes, the ticket, the todo lists and the branch fill in as their
+/// workers answer ([`crate::context_driver`]), a spinner in each place until then.
 pub fn run_context(
-    mut sidebar: Sidebar,
+    mut driver: crate::context_driver::ContextDriver,
     look: &Look,
-    feed: &mut dyn Feed,
-    first: Option<ItemId>,
-    follow: bool,
 ) -> io::Result<()> {
     let mut terminal = start(false)?;
     // A paste into the `:` line arrives as one event, never as keys.
@@ -624,21 +568,23 @@ pub fn run_context(
     let mut active = logos(look);
     let logo_look = active.look.take();
     let look = logo_look.as_ref().unwrap_or(look);
-    let mut shown = first;
-    let mut listener = Listener::process();
-    show(&mut sidebar, feed, shown.as_ref(), false);
-    let mut reloaded = Instant::now();
-    let mut woken = WokenReloads::new(WOKEN_RELOAD);
+    let mut redraw = Redraw::new();
     let result = (|| -> io::Result<()> {
         loop {
-            terminal.draw(|f| {
-                let area = f.area();
-                if let Some((x, y)) = render_context(&sidebar, look, area, f.buffer_mut()) {
-                    f.set_cursor_position(Position::new(x, y));
-                }
-            })?;
-            if listener.poll(TICK)? {
+            redraw.mark_if(driver.pump());
+            if redraw.due(look.motion(), driver.loading()) {
+                terminal.draw(|f| {
+                    let area = f.area();
+                    if let Some((x, y)) =
+                        render_context(driver.sidebar(), look, area, f.buffer_mut())
+                    {
+                        f.set_cursor_position(Position::new(x, y));
+                    }
+                })?;
+            }
+            if driver.poll(Redraw::wait(driver.wait(), look.motion(), driver.loading()))? {
                 let ev = event::read()?;
+                redraw.mark();
                 active
                     .uploads
                     .on_event(&ev, Instant::now(), &mut io::stdout())?;
@@ -646,48 +592,14 @@ pub fn run_context(
                     && !late_key(&mut active.late, &k)
                     && k.kind == KeyEventKind::Press
                 {
-                    sidebar.key(decode(k));
+                    driver.sidebar_mut().key(decode(k));
                 }
                 if let Event::Paste(text) = &ev {
-                    sidebar.paste(text);
+                    driver.sidebar_mut().paste(text);
                 }
-                if sidebar.closed() {
+                if driver.sidebar().closed() {
                     return Ok(());
                 }
-            }
-            if let Some(line) = sidebar.take_command() {
-                let at = sidebar.locus().clone();
-                let said = feed.command(&line, &at);
-                sidebar.said(said);
-                // A link changes which work item the pane has: look again.
-                show(&mut sidebar, feed, shown.as_ref(), false);
-            }
-            if sidebar.take_refresh() {
-                feed.source().refresh();
-            }
-            let now_focus = if follow { feed.focus() } else { None };
-            // The daemon said something changed: the panes and agents are read again
-            // now, not at the next reload.
-            // Spaced out: a change in the gap is read at the end of it.
-            let woke = woken.due(listener.woke(), Instant::now());
-            if now_focus.is_some() && now_focus != shown {
-                shown = now_focus;
-                show(&mut sidebar, feed, shown.as_ref(), woke);
-                reloaded = Instant::now();
-            } else if feed.source().changed() {
-                // A ticket fetched in the background, or a refresh: look again.
-                show(&mut sidebar, feed, shown.as_ref(), woke);
-                if woke {
-                    reloaded = Instant::now();
-                }
-            } else if woke || reloaded.elapsed() >= listener.every(RELOAD) {
-                // Panes change what they run and new ones appear: re-read them too.
-                // A fresh snapshot also clears a problem that has gone away.
-                show(&mut sidebar, feed, shown.as_ref(), true);
-                reloaded = Instant::now();
-            } else {
-                // A focus read that failed, or recovered, shows on this tick.
-                sidebar.set_status(feed.status());
             }
         }
     })();
@@ -1040,7 +952,7 @@ const NAV_FOCUS: Duration = Duration::from_millis(500);
 /// How often the nav's status line is read: as often as the status bar reads its own.
 const NAV_BAR: Duration = Duration::from_secs(3);
 /// How long a snapshot or focus read may take before the nav says it is slow.
-const NAV_DEADLINE: Duration = Duration::from_secs(5);
+pub(crate) const NAV_DEADLINE: Duration = Duration::from_secs(5);
 
 /// One preview state per pane, read on workers: a state keeps only the live screen
 /// it was last asked for, and a surface reads several at once. The nav and the
@@ -1307,18 +1219,21 @@ impl NavDriver {
 
     /// Take in what another nav wrote, if anything changed since this one last
     /// wrote or read it. Called every [`NAV_FOCUS`] from [`NavDriver::pump`].
-    pub fn read_shared(&mut self) {
+    /// Returns whether it changed anything.
+    pub fn read_shared(&mut self) -> bool {
         let Some(share) = self.share.as_mut() else {
-            return;
+            return false;
         };
         share.read = Some(Instant::now());
         let Some(found) = tde_core::nav_share::NavShared::load(&share.path) else {
-            return;
+            return false;
         };
-        if share.last.as_ref() != Some(&found) {
-            self.nav.apply_shared(&found);
-            share.last = Some(found);
+        if share.last.as_ref() == Some(&found) {
+            return false;
         }
+        self.nav.apply_shared(&found);
+        share.last = Some(found);
+        true
     }
 
     /// After the user's key, click or paste: write what this nav shares, if the
@@ -1436,11 +1351,28 @@ impl NavDriver {
         &mut self.nav
     }
 
+    /// Which reads are out: one that answers, or starts, is a change to draw.
+    fn busy(&self) -> [bool; 5] {
+        [
+            self.snap.busy(),
+            self.focus.busy(),
+            self.screens.busy(),
+            self.last.busy(),
+            self.pending.is_some(),
+        ]
+    }
+
     /// Take in what the workers answered and start the reads that are due. Never
-    /// waits on a read.
-    pub fn pump(&mut self) {
+    /// waits on a read. Returns whether anything shown may have changed: the loop
+    /// draws only then, or for a spinner.
+    pub fn pump(&mut self) -> bool {
+        let busy = self.busy();
+        let status = self.nav.status().map(str::to_owned);
+        let told = self.debounce.told().cloned();
+        let mut changed = false;
         self.nav.set_now(self.source.now());
         if let Some(r) = self.snap.poll() {
+            changed = true;
             match r {
                 Ok(d) => {
                     self.problem = d.problem.clone();
@@ -1449,10 +1381,15 @@ impl NavDriver {
                     self.screens.invalidate_all();
                     self.last.invalidate();
                 }
-                Err(e) => self.problem = Some(e),
+                Err(e) => {
+                    // The first snapshot failed: not loading any more, and why.
+                    self.nav.set_failed(e.clone());
+                    self.problem = Some(e);
+                }
             }
         }
         if let Some(Ok(Some(f))) = self.focus.poll() {
+            changed |= self.nav.focus() != Some(&f);
             // Focus moved off the nav (another pane or window of its session): the
             // float closes, as on a focus report, for a tmux with focus-events off.
             // Only a read asked once the float was open: one asked before says where
@@ -1491,11 +1428,12 @@ impl NavDriver {
             .as_ref()
             .is_some_and(|s| s.read.is_none_or(|t| t.elapsed() >= NAV_FOCUS))
         {
-            self.read_shared();
+            changed |= self.read_shared();
         }
         if let Some((fetch, started)) = self.bar.as_mut() {
             // A read that fails keeps the line shown: the next one tries again.
             if let Some(Ok(bar)) = fetch.poll() {
+                changed |= self.nav.bar() != bar.as_ref();
                 self.nav.set_bar(bar);
             }
             if started.is_none_or(|t| t.elapsed() >= self.listener.every(NAV_BAR)) && fetch.start()
@@ -1529,6 +1467,10 @@ impl NavDriver {
                 None => {}
             }
         }
+        changed
+            || busy != self.busy()
+            || status.as_deref() != self.nav.status()
+            || told != self.debounce.told().cloned()
     }
 
     /// The float follows the cursor: the row it rests on is told to it once it has
@@ -1857,29 +1799,44 @@ pub fn run_nav(
     let logo_look = active.look.take();
     let look = logo_look.as_ref().unwrap_or(look);
     let mut last_click: Option<(u16, u16, Instant)> = None;
+    let mut redraw = Redraw::new();
     let result = (|| -> io::Result<((), Option<Attach>)> {
         loop {
-            driver.pump();
+            redraw.mark_if(driver.pump());
             // Actions go to what this snapshot shows, never a session that once had
             // a row's name.
             if let Some(items) = driver.fresh.take() {
                 mux.refresh(&items);
             }
+            let checking = driver.checking();
             driver.settle(mux);
+            redraw.mark_if(checking != driver.checking());
             if let Some(a) = driver.take_attach() {
                 return Ok(((), Some(a)));
             }
-            terminal.draw(|f| {
-                let area = f.area();
-                if let Some((x, y)) =
-                    crate::nav_view::render_nav_peek(driver.nav_mut(), look, area, f.buffer_mut())
-                {
-                    f.set_cursor_position(Position::new(x, y));
-                }
-            })?;
-            if !driver.listener.poll(driver.wait())? {
+            // The spinner turns while the first snapshot, or a host, is read.
+            let spinning = driver.nav().spinning();
+            if redraw.due(look.motion(), spinning) {
+                driver
+                    .nav_mut()
+                    .set_spin(spinner_now(look.icons, look.motion()));
+                terminal.draw(|f| {
+                    let area = f.area();
+                    if let Some((x, y)) = crate::nav_view::render_nav_peek(
+                        driver.nav_mut(),
+                        look,
+                        area,
+                        f.buffer_mut(),
+                    ) {
+                        f.set_cursor_position(Position::new(x, y));
+                    }
+                })?;
+            }
+            let wait = Redraw::wait(driver.wait(), look.motion(), spinning);
+            if !driver.listener.poll(wait)? {
                 continue;
             }
+            redraw.mark();
             let ev = event::read()?;
             active
                 .uploads
@@ -2032,9 +1989,14 @@ pub struct DashFeed {
     /// The work items behind the cards. Read on the UI thread when a snapshot
     /// arrives, so it must not block.
     pub work: WorkFor,
-    /// The agent quota, when a source reports one.
-    pub quota: Option<crate::status_bar::Quota>,
+    /// Where the agent quota is read, on a worker of its own, when a source
+    /// reports one.
+    pub quota: Option<QuotaRead>,
 }
+
+/// Reads the agent quota: `Ok(None)` when the source has none now.
+pub type QuotaRead =
+    std::sync::Arc<dyn Fn() -> Result<Option<crate::status_bar::Quota>, String> + Send + Sync>;
 
 /// How often the dashboard reads a new snapshot.
 const DASH_RELOAD: Duration = Duration::from_secs(5);
@@ -2048,8 +2010,9 @@ pub struct DashDriver {
     /// multiplexer bridge ([`MuxActions::refresh`]), as the nav does.
     fresh: Option<Vec<tde_core::Item>>,
     feed: DashFeed,
-    snap: crate::worker::Fetch<Result<crate::nav::NavData, String>>,
-    snapped: Option<Instant>,
+    snap: Section<crate::nav::NavData>,
+    /// The quota, read on its own worker so a slow source never holds the cards.
+    quota: Option<Section<Option<crate::status_bar::Quota>>>,
     screens: Screens,
     /// A choice waiting for its fresh read.
     pending: Option<crate::card::Recheck<crate::dash::DashSend>>,
@@ -2079,13 +2042,17 @@ impl DashDriver {
         screens: impl Fn() -> crate::preview::PreviewState + 'static,
     ) -> Self {
         let src = std::sync::Arc::clone(&feed.source);
-        let snap = crate::worker::Fetch::new(move || src.snapshot(), NAV_DEADLINE);
+        let snap = Section::new("the hosts", move || src.snapshot(), NAV_DEADLINE);
+        let quota = feed
+            .quota
+            .clone()
+            .map(|read| Section::new("the quota", move || read(), NAV_DEADLINE));
         Self {
             dash,
             fresh: None,
             feed,
             snap,
-            snapped: None,
+            quota,
             screens: Screens::new(screens),
             pending: None,
             recheck: crate::card::RECHECK,
@@ -2125,36 +2092,75 @@ impl DashDriver {
         &mut self.dash
     }
 
+    /// Which reads are out: one that answers, or starts, is a change to draw.
+    fn busy(&self) -> [bool; 4] {
+        [
+            self.snap.busy(),
+            self.quota.as_ref().is_some_and(Section::busy),
+            self.screens.busy(),
+            self.pending.is_some(),
+        ]
+    }
+
     /// Take in what the workers answered and start the reads that are due. Never
-    /// waits on a read.
-    pub fn pump(&mut self) {
+    /// waits on a read. Returns whether anything shown may have changed: the loop
+    /// draws only then, or for a spinner.
+    pub fn pump(&mut self) -> bool {
+        let busy = self.busy();
+        let status = self.dash.status().map(str::to_owned);
+        let before = self.dash.load().clone();
         let now = self.feed.source.now();
         self.dash.set_now(now);
-        if let Some(r) = self.snap.poll() {
-            match r {
-                Ok(d) => {
+        let mut changed = false;
+        if let Some(q) = self.quota.as_mut()
+            && q.poll()
+        {
+            changed = true;
+            if let Some(v) = q.value() {
+                self.dash.set_quota(*v);
+            }
+        }
+        let quota = self
+            .quota
+            .as_ref()
+            .and_then(Section::value)
+            .copied()
+            .flatten();
+        if self.snap.poll() {
+            changed = true;
+            match self.snap.load() {
+                Load::Ready(d) => {
                     self.fresh = Some(d.graph.items().cloned().collect());
                     let work = (self.feed.work)(&d.graph);
-                    self.dash.set_data(&d, work.as_ref(), self.feed.quota, now);
+                    self.dash.set_data(d, work.as_ref(), quota, now);
                     self.screens.invalidate_all();
-                    if let Some(p) = d.problem {
-                        self.dash.set_status(Some(p));
+                    if let Some(p) = &d.problem {
+                        self.dash.set_status(Some(p.clone()));
                     }
                 }
-                Err(e) => self.dash.set_status(Some(e)),
+                Load::Stale(_, e) | Load::Failed(e) => {
+                    self.dash.set_status(Some(e.clone()));
+                }
+                Load::Loading { .. } => {}
             }
         }
         // The daemon said something changed: read again now (see `NavDriver::pump`).
         if self.listener.woke() {
-            self.snapped = None;
+            self.snap.soon();
         }
-        if self
-            .snapped
-            .is_none_or(|t| t.elapsed() >= self.listener.every(DASH_RELOAD))
-            && self.snap.start()
+        let every = self.listener.every(DASH_RELOAD);
+        if self.snap.due(every) {
+            self.snap.start();
+        }
+        if let Some(q) = self.quota.as_mut()
+            && q.due(every)
         {
-            self.snapped = Some(Instant::now());
+            q.start();
         }
+        self.dash.set_load(crate::dash::DashLoad {
+            hosts: self.snap.status(),
+            quota: self.quota.as_ref().map(Section::status),
+        });
         let choices = self.dash.wants_choices();
         let wanted = choices.iter().map(|(_, p)| p.clone()).collect();
         self.screens.keep(&wanted);
@@ -2168,11 +2174,15 @@ impl DashDriver {
                 None => {}
             }
         }
+        changed
+            || busy != self.busy()
+            || status.as_deref() != self.dash.status()
+            || before != *self.dash.load()
     }
 
     /// How long the loop may wait for an event: soon while a read is out.
     pub fn wait(&self) -> Duration {
-        if self.pending.is_some() || self.snap.busy() || self.screens.busy() {
+        if self.busy().contains(&true) {
             Duration::from_millis(60)
         } else {
             TICK
@@ -2275,22 +2285,33 @@ pub fn run_dash(
     let mut terminal = start(mouse)?;
     // A paste arrives as one event, never as keys: a pasted digit must not answer.
     execute!(io::stdout(), EnableBracketedPaste)?;
+    let mut redraw = Redraw::new();
     let result = (|| -> io::Result<((), Option<Attach>)> {
         loop {
-            driver.pump();
+            redraw.mark_if(driver.pump());
             // Actions go to what this snapshot shows, never a session that once had
             // a row's name.
             if let Some(items) = driver.fresh.take() {
                 mux.refresh(&items);
             }
+            let checking = driver.checking();
             driver.settle(mux);
-            terminal.draw(|f| {
-                let area = f.area();
-                crate::dash_view::render_dash(driver.dash_mut(), look, area, f.buffer_mut());
-            })?;
-            if !driver.listener.poll(driver.wait())? {
+            redraw.mark_if(checking != driver.checking());
+            // A spinner turns while a part, or a host, loads.
+            let spinning = driver.dash().spinning();
+            if redraw.due(look.motion(), spinning) {
+                terminal.draw(|f| {
+                    let area = f.area();
+                    crate::dash_view::render_dash(driver.dash_mut(), look, area, f.buffer_mut());
+                })?;
+            }
+            if !driver
+                .listener
+                .poll(Redraw::wait(driver.wait(), look.motion(), spinning))?
+            {
                 continue;
             }
+            redraw.mark();
             let outcome = match event::read()? {
                 Event::Key(k) if k.kind == KeyEventKind::Press => driver.dash_mut().key(decode(k)),
                 Event::Paste(_) => {
@@ -4018,7 +4039,11 @@ mod tests {
 
     /// Pump `pump` until `source` has read `n` times, or two seconds pass: far less
     /// than the safety interval a followed surface waits otherwise.
-    fn reads_within_two_seconds(source: &Counting, n: usize, mut pump: impl FnMut()) -> bool {
+    fn reads_within_two_seconds(
+        source: &Counting,
+        n: usize,
+        mut pump: impl FnMut() -> bool,
+    ) -> bool {
         let end = Instant::now() + Duration::from_secs(2);
         while source.reads() < n && Instant::now() < end {
             pump();
@@ -4119,5 +4144,217 @@ mod tests {
         assert_eq!(source.reads(), 1, "no change, no read");
         wake.notify();
         assert!(reads_within_two_seconds(&source, 2, || d.pump()));
+    }
+
+    /// A source held until the test lets it go.
+    struct Held(std::sync::Mutex<bool>, std::sync::Condvar);
+
+    impl Held {
+        fn new() -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self(
+                std::sync::Mutex::new(false),
+                std::sync::Condvar::new(),
+            ))
+        }
+        fn wait(&self) {
+            let mut open = self.0.lock().expect("lock");
+            while !*open {
+                open = self.1.wait(open).expect("wait");
+            }
+        }
+        fn open(&self) {
+            *self.0.lock().expect("lock") = true;
+            self.1.notify_all();
+        }
+    }
+
+    /// The sample's snapshot, behind a gate.
+    struct HeldSample(std::sync::Arc<Held>);
+
+    impl crate::nav::NavSource for HeldSample {
+        fn snapshot(&self) -> Result<crate::nav::NavData, String> {
+            use tde_adapters::Adapter as _;
+            self.0.wait();
+            let items = tde_adapters::Fake::sample()
+                .snapshot()
+                .map_err(|e| e.to_string())?;
+            Ok(crate::nav::NavData {
+                graph: tde_core::Graph::build(items).map_err(|e| e.to_string())?,
+                ..crate::nav::NavData::default()
+            })
+        }
+        fn now(&self) -> i64 {
+            0
+        }
+    }
+
+    fn dash_screen(d: &mut DashDriver) -> String {
+        let (w, h) = (180, 30);
+        let area = ratatui::layout::Rect::new(0, 0, w, h);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        let look = Look::new(tde_core::Theme::default(), tde_core::IconSet::Unicode);
+        crate::dash_view::render_dash(d.dash_mut(), &look, area, &mut buf);
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf[(x, y)].symbol().to_owned())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_dashboard_draws_its_frame_first_and_each_part_as_it_arrives() {
+        let (agents, quota) = (Held::new(), Held::new());
+        let q = std::sync::Arc::clone(&quota);
+        let feed = DashFeed {
+            source: std::sync::Arc::new(HeldSample(std::sync::Arc::clone(&agents))),
+            work: Box::new(|_: &tde_core::Graph| {
+                Box::new(tde_core::NoWork) as Box<dyn tde_core::WorkItemSource>
+            }),
+            quota: Some(std::sync::Arc::new(move || {
+                q.wait();
+                Ok(Some(crate::status_bar::Quota {
+                    percent: 62,
+                    resets_in: None,
+                }))
+            })),
+        };
+        let dash = crate::dash::Dash::new(tde_core::Lenses::default(), "work-item", 0);
+        let mut d = DashDriver::new(dash, feed, crate::preview::PreviewState::default)
+            .with_wake(std::sync::Arc::new(Wake::new()));
+        let t = Instant::now();
+        d.pump();
+        assert!(t.elapsed() < Duration::from_millis(100), "pump never waits");
+        assert!(d.dash().load().loading());
+        let s = dash_screen(&mut d);
+        assert!(s.contains("tde · dashboard"), "{s}");
+        assert!(s.contains("reading the hosts…"), "the cards' place: {s}");
+        assert!(s.contains("NEEDS A DECISION"), "the column's frame: {s}");
+        assert!(!s.contains("the agents"), "one name for one read: {s}");
+        let turning = |s: &str| {
+            s.split("quota ")
+                .nth(1)
+                .and_then(|r| r.chars().next())
+                .is_some_and(|c| ('⠀'..='⣿').contains(&c))
+        };
+        assert!(turning(&s), "the quota's spinner: {s}");
+
+        // The snapshot comes: the cards and counts, while the quota still loads.
+        agents.open();
+        let until = |d: &mut DashDriver, ok: &dyn Fn(&DashDriver) -> bool| {
+            for _ in 0..400 {
+                d.pump();
+                if ok(d) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("never came");
+        };
+        until(&mut d, &|d| d.dash().loaded());
+        let s = dash_screen(&mut d);
+        assert!(!s.contains("reading the"), "{s}");
+        assert!(s.contains("need you"), "the counts: {s}");
+        assert!(s.contains("hosts ███░ 3/4"), "hosts answered so far: {s}");
+        assert!(d.dash().spinning(), "a host still loads: its spinner turns");
+        assert!(turning(&s) && !s.contains("62%"), "{s}");
+
+        quota.open();
+        until(&mut d, &|d| !d.dash().load().loading());
+        let s = dash_screen(&mut d);
+        assert!(s.contains("62%"), "{s}");
+    }
+
+    /// A source whose every snapshot fails.
+    struct Failing;
+
+    impl crate::nav::NavSource for Failing {
+        fn snapshot(&self) -> Result<crate::nav::NavData, String> {
+            Err("tmux: no server running".into())
+        }
+        fn now(&self) -> i64 {
+            0
+        }
+    }
+
+    #[test]
+    fn a_first_snapshot_that_fails_ends_the_loading_state_and_the_spinner() {
+        let nav = crate::nav::Nav::new(tde_core::Lenses::default(), "host-project", 0);
+        let mut d = NavDriver::new(
+            nav,
+            std::sync::Arc::new(Failing),
+            crate::preview::PreviewState::default,
+            false,
+        )
+        .with_wake(std::sync::Arc::new(Wake::new()));
+        assert!(d.nav().spinning());
+        for _ in 0..400 {
+            d.pump();
+            if !d.nav().loading() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!d.nav().loading(), "still loading after a failed read");
+        assert!(!d.nav().spinning(), "the spinner stops");
+        assert_eq!(d.nav().failed(), Some("tmux: no server running"));
+        assert_eq!(d.nav().status(), Some("tmux: no server running"));
+        // Nothing changes while nothing answers: no redraw with motion off.
+        let mut redraw = Redraw::new();
+        assert!(redraw.due(false, d.nav().spinning()));
+        redraw.mark_if(d.pump());
+        assert!(!redraw.due(false, d.nav().spinning()));
+    }
+
+    fn dash_loading(full: bool, view: bool) -> DashDriver {
+        let feed = DashFeed {
+            source: std::sync::Arc::new(HeldSample(Held::new())),
+            work: Box::new(|_: &tde_core::Graph| {
+                Box::new(tde_core::NoWork) as Box<dyn tde_core::WorkItemSource>
+            }),
+            quota: None,
+        };
+        let mut dash =
+            crate::dash::Dash::new(tde_core::Lenses::default(), "work-item", 0).with_full(full);
+        if view {
+            dash.key(crate::keys::Key::Char('v'));
+        }
+        let mut d = DashDriver::new(dash, feed, crate::preview::PreviewState::default)
+            .with_wake(std::sync::Arc::new(Wake::new()));
+        d.pump();
+        d
+    }
+
+    fn dash_at(d: &mut DashDriver, w: u16, h: u16) -> String {
+        let area = ratatui::layout::Rect::new(0, 0, w, h);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        let look = Look::new(tde_core::Theme::default(), tde_core::IconSet::Unicode);
+        crate::dash_view::render_dash(d.dash_mut(), &look, area, &mut buf);
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf[(x, y)].symbol().to_owned())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_narrow_list_and_phone_dashboards_show_spinners_while_they_load() {
+        for (what, full, view, w) in [
+            ("narrow", false, false, 80),
+            ("the list (v)", false, true, 120),
+            ("the grid (v at 80)", false, true, 80),
+            ("the phone", true, false, 50),
+        ] {
+            let mut d = dash_loading(full, view);
+            let s = dash_at(&mut d, w, 24);
+            assert!(s.contains("reading the hosts…"), "{what}: {s}");
+            assert!(crate::section::shows_spinner(&s), "{what}: a spinner: {s}");
+            assert!(!s.contains("the agents"), "{what}: {s}");
+        }
     }
 }

@@ -346,51 +346,6 @@ fn a_problem_shows_above_the_hints_and_clears() {
     assert!(s.closed(), "c hides");
 }
 
-/// A feed whose focus read fails until it recovers.
-struct Flaky {
-    graph: Graph,
-    work: FakeWork,
-    failing: bool,
-}
-
-impl crate::run::Feed for Flaky {
-    fn focus(&mut self) -> Option<ItemId> {
-        None
-    }
-    fn snapshot(&mut self) -> Option<Graph> {
-        Some(self.graph.clone())
-    }
-    fn reload(&mut self) {}
-    fn source(&self) -> &dyn WorkItemSource {
-        &self.work
-    }
-    fn todos(&self, _: &PaneKey) -> Vec<Check> {
-        Vec::new()
-    }
-    fn now(&self) -> i64 {
-        FAKE_NOW
-    }
-    fn status(&self) -> Option<String> {
-        self.failing.then(|| "tmux: lost the client".to_owned())
-    }
-}
-
-#[test]
-fn a_fresh_show_takes_the_feeds_status_and_clears_it() {
-    let g = graph();
-    let mut feed = Flaky {
-        work: FakeWork::new(&g),
-        graph: g.clone(),
-        failing: true,
-    };
-    let mut s = Sidebar::new(g, FAKE_NOW);
-    crate::run::show(&mut s, &mut feed, Some(&refactor_pane()), true);
-    assert_eq!(s.status(), Some("tmux: lost the client"));
-    feed.failing = false;
-    crate::run::show(&mut s, &mut feed, Some(&refactor_pane()), true);
-    assert_eq!(s.status(), None);
-}
-
 #[test]
 fn a_plain_shell_says_so_in_the_empty_state() {
     let g = Graph::build(vec![

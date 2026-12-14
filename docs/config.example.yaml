@@ -461,8 +461,12 @@ status:
 #   #         fields: {points: planning, reviewer: review}         # a field into a group
 #   sources:
 
-# Display settings shared by every surface: `ui.week_start`.
+# Display settings shared by every surface: `ui.week_start`, `ui.motion`.
 ui:
+  # Whether a section still loading turns its spinner (`true`, the default).
+  # `false` draws a still glyph instead, and the surface redraws no more often
+  # than its data changes.
+  motion: true
   # The first day of the week in the date picker and in "this week": `monday`
   # (the default), `sunday` or `saturday`.
   # Values: monday, sunday, saturday

@@ -34,6 +34,7 @@ mod rex_panes;
 mod setup;
 mod shell;
 mod split;
+mod stagger;
 mod status;
 mod ticket;
 mod worktree;

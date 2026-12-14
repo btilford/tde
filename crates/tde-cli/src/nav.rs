@@ -20,7 +20,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use clap::Args;
 use tde_adapters::fake::{FAKE_MOVED_ON_AGENT, FAKE_MOVED_ON_MESSAGE, FAKE_NOW, FAKE_SLOW_AGENT};
-use tde_adapters::mux::{self, Env};
+use tde_adapters::mux::{self, Env, MuxBridge};
 use tde_adapters::{Adapter, Fake, LocalHost, Runner, SystemRunner};
 use tde_core::history_state::HistoryMarks;
 use tde_core::{
@@ -33,10 +33,11 @@ use tde_tui::card::Blocked;
 use tde_tui::nav::{Nav, NavData, NavKeys, NavSource, find_lens};
 use tde_tui::peek::PeekMode;
 use tde_tui::preview::PreviewState;
-use tde_tui::{Look, NavDriver, NoMux, Options, RecordingMux};
+use tde_tui::{Look, NavDriver, Options, RecordingMux};
 
 use crate::project::PreviewSource;
 use crate::split;
+use crate::stagger::{FakeDelay, Stagger};
 use crate::{ProfileArg, local_with, unix_now};
 
 /// Which side of the window `--toggle` opens the nav on.
@@ -95,6 +96,8 @@ pub struct NavArgs {
     /// Show the built-in sample data instead of this machine.
     #[arg(long)]
     fake: bool,
+    #[command(flatten)]
+    delay: FakeDelay,
     /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
     /// from COLORTERM and TERM.
     #[arg(long, value_enum, value_name = "DEPTH")]
@@ -128,10 +131,13 @@ pub(crate) const MARK: &str = tde_core::marks::NAV;
 /// The sample data: the nav boards' hosts, sessions and agents, at the sample clock.
 pub(crate) struct FakeSource {
     pub(crate) filter: ProfileFilter,
+    /// When the first snapshot arrives (`--fake-delay`).
+    pub(crate) stagger: Stagger,
 }
 
 impl NavSource for FakeSource {
     fn snapshot(&self) -> Result<NavData, String> {
+        self.stagger.wait(0);
         fake_data(self.filter)
     }
 
@@ -194,6 +200,9 @@ pub(crate) struct LiveSource {
     /// outside the nav, which the line keeps while focus is on the nav. None where
     /// no line is drawn.
     pub(crate) status: Option<(std::path::PathBuf, std::sync::Mutex<Option<ItemId>>)>,
+    /// What each snapshot says of the multiplexer, for the keys' bridge
+    /// ([`SnappedBridge`]).
+    pub(crate) seen: Option<SeenMux>,
 }
 
 /// An agent whose conversation is read: its status key, its program, and its turn
@@ -305,8 +314,17 @@ impl NavSource for LiveSource {
     fn snapshot(&self) -> Result<NavData, String> {
         let mut problems = Vec::new();
         let found =
-            local_with(&self.config, &mut |w| problems.push(w)).map_err(|e| format!("{e:#}"))?;
-        let mut items = found.items;
+            local_with(&self.config, &mut |w| problems.push(w)).map_err(|e| format!("{e:#}"));
+        if let Some(seen) = &self.seen {
+            note_mux(
+                seen,
+                found
+                    .as_ref()
+                    .map(|f| f.mux.is_some())
+                    .map_err(String::as_str),
+            );
+        }
+        let mut items = found?.items;
         // The nav's own pane is where you are reading this: not a row. It stays in
         // the snapshot as tde's own (chrome), which no row shows, so a close knows
         // that its session holds this nav and that tmux keeps the session for it.
@@ -742,7 +760,8 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         crate::terminal_theme(&config, args.colors),
         crate::terminal_glyphs(&config, args.colors),
     )
-    .with_logos(crate::logos::plan(&config, config_path, args.fake));
+    .with_logos(crate::logos::plan(&config, config_path, args.fake))
+    .with_motion(config.ui.motion);
     let filter = args
         .profile
         .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
@@ -757,7 +776,10 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         fake: args.fake,
     };
     if args.fake {
-        let source = Arc::new(FakeSource { filter });
+        let source = Arc::new(FakeSource {
+            filter,
+            stagger: args.delay.stagger(),
+        });
         let screens = || PreviewState::with(PreviewSource::Sample);
         // The sample has no panes to split: the nav draws the float itself.
         let driver = NavDriver::new(nav, source, screens, true).with_peek(PeekMode::Inline);
@@ -767,9 +789,12 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     }
     // Wake on the daemon's `changed` lines, instead of the timers alone.
     crate::feed::start();
-    let host = LocalHost::new(SystemRunner, Profile::Personal)
+    // Read before the first frame, but cheap: the hostname, and the environment
+    // (a tmux `display-message` only when both TMUX and ZELLIJ are set).
+    let host_read = LocalHost::new(SystemRunner, Profile::Personal)
         .host_id()
-        .ok();
+        .map_err(|e| format!("{e:#}"));
+    let host = host_read.as_ref().ok().cloned();
     let env = Env::from_process();
     let kind = mux::detect(&env, config.default_mux.kind(), &SystemRunner);
     // `--toggle` marks the pane it opens; on the way out the mark goes with the nav,
@@ -777,13 +802,10 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     let own_tmux_pane = (kind == Some(MuxKind::Tmux))
         .then(|| env.tmux_pane.clone())
         .flatten();
-    // The bridge acts for the keys (jump, reply), the way the portal's does.
-    let found = local_with(&config, &mut |_| {})?;
-    let cwd =
-        std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
-    let mut bridge = found
-        .mux
-        .map(|m| crate::lineage::bridge(m, &found.items, cwd));
+    // The bridge acts for the keys (jump, reply), the way the portal's does. Not
+    // read here: the first snapshot, on a worker, says whether the multiplexer is
+    // there, and hands it its sessions.
+    let (mut bridge, seen) = unread_bridge(kind, host_read.as_ref().map_err(String::as_str), &env);
     let focus = match (kind, &host) {
         (Some(k), Some(h)) => Some(mux::local_shared(
             k,
@@ -818,6 +840,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         talks: Some(TalkCache::default()),
         cursor: std::sync::Mutex::new(None),
         status: status_line.then(|| (config_path.to_owned(), std::sync::Mutex::new(None))),
+        seen: Some(seen),
     });
     // One capture source for every pane's preview state.
     let shared = Shared(Arc::new(PreviewSource::of(
@@ -850,17 +873,194 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     if let Some(own) = own {
         driver = driver.with_origin(move || keep_origin(&own).map_err(|e| format!("{e:#}")));
     }
-    let mut no_mux = NoMux;
-    let mux: &mut dyn MuxActions = match bridge.as_mut() {
-        Some(b) => b,
-        None => &mut no_mux,
-    };
-    let ran = tde_tui::run_nav(driver, &look, mux, opts, &mut ProcessAttacher).context("nav");
+    let ran =
+        tde_tui::run_nav(driver, &look, &mut bridge, opts, &mut ProcessAttacher).context("nav");
     if let Some(pane) = own_tmux_pane {
         let _ = SystemRunner.stdout("tmux", &["set-option", "-p", "-u", "-t", &pane, MARK]);
     }
     ran?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// What a surface's snapshots have said of this machine's multiplexer: what its
+/// keys may act on. Written by the snapshot worker ([`LiveSource::snapshot`]),
+/// read by the bridge ([`SnappedBridge`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum MuxSeen {
+    /// No snapshot has answered yet.
+    #[default]
+    Unread,
+    /// The last snapshot read the multiplexer: it is installed.
+    Installed,
+    /// The last snapshot found none to read: not installed, or none configured.
+    Missing,
+    /// The surface cannot reach the multiplexer at all, and why.
+    Failed(String),
+}
+
+/// Shared between the snapshot worker and the bridge.
+pub(crate) type SeenMux = Arc<std::sync::Mutex<MuxSeen>>;
+
+/// Note what a snapshot said of the multiplexer: installed or not when it read
+/// one, and, for a first snapshot that failed, why the keys cannot act yet.
+pub(crate) fn note_mux(seen: &SeenMux, read: Result<bool, &str>) {
+    let mut s = seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match read {
+        Ok(true) => *s = MuxSeen::Installed,
+        Ok(false) => *s = MuxSeen::Missing,
+        // A read that fails after one answered says nothing new of the multiplexer.
+        Err(why) if *s == MuxSeen::Unread => {
+            *s = MuxSeen::Failed(format!("the hosts could not be read: {why}"));
+        }
+        Err(_) => {}
+    }
+}
+
+/// The bridge to this machine's multiplexer for a surface's keys, made without
+/// reading it: the terminal starts before any multiplexer answers. Its keys act only
+/// once a snapshot, read on a worker, has found the multiplexer installed; until
+/// then they say "still reading the hosts", and "no multiplexer available" once one
+/// found none. Each snapshot is handed on ([`MuxActions::refresh`]), the first
+/// included.
+pub(crate) struct SnappedBridge {
+    seen: SeenMux,
+    /// `None` with no multiplexer here, or this host's name unread.
+    bridge: Option<MuxBridge>,
+    /// Why the keys can never act here, whatever a snapshot says: this host's name
+    /// could not be read, so no id of its multiplexer can be made.
+    never: Option<String>,
+}
+
+impl SnappedBridge {
+    /// The bridge, if a snapshot found the multiplexer: else why not.
+    fn ready(&mut self) -> Result<&mut MuxBridge, tde_core::MuxError> {
+        use tde_core::MuxError;
+        let seen = self
+            .seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(why) = &self.never {
+            return Err(MuxError::Unsupported(why.clone()));
+        }
+        match (seen, self.bridge.as_mut()) {
+            (MuxSeen::Failed(why), _) => Err(MuxError::Unsupported(why)),
+            (MuxSeen::Unread, _) => Err(MuxError::Unsupported(
+                "still reading the hosts: try again in a moment".to_owned(),
+            )),
+            (MuxSeen::Missing, _) | (MuxSeen::Installed, None) => Err(MuxError::NoMux),
+            (MuxSeen::Installed, Some(b)) => Ok(b),
+        }
+    }
+}
+
+impl MuxActions for SnappedBridge {
+    fn switch(
+        &mut self,
+        target: &tde_core::Target,
+    ) -> Result<tde_core::Switched, tde_core::MuxError> {
+        self.ready()?.switch(target)
+    }
+
+    fn new_session(
+        &mut self,
+        target: &tde_core::Target,
+        name: &str,
+    ) -> Result<tde_core::Switched, tde_core::MuxError> {
+        self.ready()?.new_session(target, name)
+    }
+
+    fn rename(&mut self, target: &tde_core::Target, name: &str) -> Result<(), tde_core::MuxError> {
+        self.ready()?.rename(target, name)
+    }
+
+    fn kill(&mut self, target: &tde_core::Target) -> Result<(), tde_core::MuxError> {
+        self.ready()?.kill(target)
+    }
+
+    fn refresh(&mut self, items: &[Item]) {
+        if let Ok(b) = self.ready() {
+            b.refresh(items);
+        }
+    }
+
+    fn close_pane(&mut self, target: &tde_core::Target) -> Result<(), tde_core::MuxError> {
+        self.ready()?.close_pane(target)
+    }
+
+    fn send(&mut self, target: &tde_core::Target, text: &str) -> Result<(), tde_core::MuxError> {
+        self.ready()?.send(target, text)
+    }
+
+    fn type_keys(
+        &mut self,
+        target: &tde_core::Target,
+        text: &str,
+    ) -> Result<(), tde_core::MuxError> {
+        self.ready()?.type_keys(target, text)
+    }
+
+    /// What this kind of multiplexer can do, known before it is read: a key it
+    /// cannot type then says why when pressed.
+    fn types_keys(&self) -> bool {
+        self.bridge.as_ref().is_some_and(MuxActions::types_keys)
+    }
+
+    fn sends(&self) -> bool {
+        self.bridge.as_ref().is_none_or(MuxActions::sends)
+    }
+
+    fn keys(&mut self) -> Vec<tde_core::MuxKey> {
+        self.ready().map(MuxActions::keys).unwrap_or_default()
+    }
+
+    fn run_key(&mut self, key: &tde_core::MuxKey) -> Result<(), tde_core::MuxError> {
+        self.ready()?.run_key(key)
+    }
+}
+
+/// [`SnappedBridge`] for this machine: `kind` from [`mux::detect`] (`None`: no
+/// multiplexer here), `host` this host's name or why it could not be read, which the
+/// keys then say. Returns the bridge and what the snapshot worker writes to.
+pub(crate) fn unread_bridge(
+    kind: Option<MuxKind>,
+    host: Result<&HostId, &str>,
+    env: &Env,
+) -> (SnappedBridge, SeenMux) {
+    let seen: SeenMux = Arc::default();
+    let mut never = None;
+    let bridge = match (kind, host) {
+        (None, _) => {
+            note_mux(&seen, Ok(false));
+            None
+        }
+        (Some(_), Err(why)) => {
+            never = Some(format!("this host's name could not be read: {why}"));
+            None
+        }
+        (Some(kind), Ok(host)) => {
+            let cwd = std::env::current_dir()
+                .map_or_else(|_| String::from("."), |d| d.display().to_string());
+            let mux = mux::local(
+                kind,
+                SystemRunner,
+                host.clone(),
+                Profile::Personal,
+                env.clone(),
+            );
+            Some(crate::lineage::bridge(mux, &[], cwd))
+        }
+    };
+    (
+        SnappedBridge {
+            seen: Arc::clone(&seen),
+            bridge,
+            never,
+        },
+        seen,
+    )
 }
 
 /// Whether the nav opens condensed: `--dense`, or `nav.start: condensed` unless
@@ -1179,6 +1379,76 @@ fn open_nav(
 mod tests {
     use super::*;
     use tde_store::{Event, Panes, Source, signal::Signal};
+
+    fn target() -> tde_core::Target {
+        tde_core::Target {
+            id: ItemId::new("session:my-host:tmux/api"),
+            name: "api".to_owned(),
+            path: None,
+        }
+    }
+
+    /// What a key says through `bridge` now.
+    fn said(bridge: &mut SnappedBridge) -> String {
+        match bridge.switch(&target()) {
+            Ok(_) => "switched".to_owned(),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    #[test]
+    fn the_bridge_acts_only_once_a_snapshot_found_the_multiplexer() {
+        let host = HostId::new("my-host");
+        let (mut b, seen) = unread_bridge(Some(MuxKind::Tmux), Ok(&host), &Env::default());
+        assert_eq!(
+            said(&mut b),
+            "still reading the hosts: try again in a moment"
+        );
+        assert!(
+            b.types_keys(),
+            "what tmux can do is known before it is read"
+        );
+        // The first snapshot found no tmux: never a spawn of it.
+        note_mux(&seen, Ok(false));
+        assert_eq!(said(&mut b), "no multiplexer available");
+        assert!(b.keys().is_empty());
+        note_mux(&seen, Ok(true));
+        assert!(b.ready().is_ok(), "installed: the keys act");
+        // A later snapshot that fails says nothing new of the multiplexer.
+        note_mux(&seen, Err("timed out"));
+        assert!(b.ready().is_ok());
+    }
+
+    #[test]
+    fn a_first_snapshot_that_fails_says_why_the_keys_cannot_act() {
+        let host = HostId::new("my-host");
+        let (mut b, seen) = unread_bridge(Some(MuxKind::Tmux), Ok(&host), &Env::default());
+        note_mux(&seen, Err("tmux: timed out"));
+        assert_eq!(said(&mut b), "the hosts could not be read: tmux: timed out");
+        note_mux(&seen, Ok(true));
+        assert!(b.ready().is_ok());
+    }
+
+    #[test]
+    fn no_multiplexer_or_no_host_name_is_said_never_a_silent_tmux() {
+        let (mut none, _) = unread_bridge(None, Ok(&HostId::new("my-host")), &Env::default());
+        assert_eq!(said(&mut none), "no multiplexer available");
+        let (mut nameless, seen) = unread_bridge(
+            Some(MuxKind::Tmux),
+            Err("hostname: not found"),
+            &Env::default(),
+        );
+        assert_eq!(
+            said(&mut nameless),
+            "this host's name could not be read: hostname: not found"
+        );
+        // A snapshot cannot give it a name: it keeps saying why.
+        note_mux(&seen, Ok(true));
+        assert_eq!(
+            said(&mut nameless),
+            "this host's name could not be read: hostname: not found"
+        );
+    }
 
     fn nav_args(argv: &[&str]) -> Result<NavArgs, clap::Error> {
         use clap::Parser;

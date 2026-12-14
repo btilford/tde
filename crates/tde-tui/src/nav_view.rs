@@ -119,6 +119,17 @@ pub fn lens_line(nav: &Nav, w: usize) -> NavLine {
 }
 
 fn need_you(nav: &Nav, long: bool) -> Vec<Seg> {
+    // Before the first snapshot there is no count to give, not a zero: the
+    // spinner while it is read, a dash once it failed. No `?`, which is the help key.
+    if nav.loading() || nav.failed().is_some() {
+        let mark = if nav.loading() { nav.spin() } else { "-" };
+        let text = if long {
+            format!("{mark} need you")
+        } else {
+            mark.to_owned()
+        };
+        return vec![seg(text, Tone::Muted)];
+    }
     let n = nav.need_you();
     let tone = if n > 0 {
         Tone::State(tde_core::State::Blocked)
