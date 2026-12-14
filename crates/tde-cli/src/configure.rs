@@ -5,8 +5,10 @@
 //!   screen ([`tde_tui::run_configure`], board SurfConfigure: the sections, the
 //!   questions of one, and a live preview of the YAML diff; `b` goes back to any
 //!   section and every answer is kept until the end), and a line prompt, for
-//!   `--plain`, `--yes`, a terminal under 60 columns or 16 rows, and no terminal at
-//!   all. Both end in the same one confirmation and the same write.
+//!   `--plain`, `--yes`, and a terminal under 60 columns or 16 rows. With no terminal
+//!   nothing is asked (answers are never read from a pipe): only `--dry-run` and
+//!   `--yes` run, every question keeping its current value. Both front ends end in the
+//!   same one confirmation and the same write.
 //! - It starts from the file as it is, or from what `tde config init` writes when there
 //!   is none (decision 55), and edits only the keys a section owns, line by line, so
 //!   your comments and every other key stay as they were ([`crate::yaml_edit`]). Each
@@ -110,8 +112,8 @@ pub struct ConfigureArgs {
     #[arg(value_enum)]
     section: Option<Section>,
     /// Do not ask before writing (and write through a symlink). Asks on a line
-    /// prompt. With no terminal, every question keeps the current value and no hooks
-    /// are installed.
+    /// prompt. With no terminal nothing is asked (answers are not read from a pipe):
+    /// every question keeps the current value and no hooks are installed.
     #[arg(long, short = 'y')]
     yes: bool,
     /// Show the diff and the hooks it would install, and stop: nothing is written and
@@ -215,9 +217,10 @@ fn configure(path: &Path, opts: Options<'_>) -> Result<ExitCode> {
     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
     if !terminal && !opts.yes && !opts.dry_run {
         eprintln!(
-            "tde: configure asks questions, and stdin or stdout is not a terminal, so there \
-             is nobody to answer them: nothing written. Run it in a terminal, or pass \
-             --dry-run to see what the defaults would write, or --yes to write them."
+            "tde: configure asks questions, and stdin or stdout is not a terminal: nothing \
+             written. Answers are not read from a pipe. Run it in a terminal, or pass \
+             --dry-run (show what keeping every current value would write) or --yes \
+             (write it; no hooks are installed)."
         );
         return Ok(ExitCode::FAILURE);
     }
@@ -240,12 +243,7 @@ fn configure(path: &Path, opts: Options<'_>) -> Result<ExitCode> {
         home: opts.home,
         found: on_path,
     };
-    let sections: Vec<Section> = opts
-        .section
-        .map_or_else(|| Section::ALL.to_vec(), |s| vec![s]);
-    let questions = Form {
-        sections: sections.iter().map(|s| build(*s, &draft, &ctx)).collect(),
-    };
+    let questions = form_of(opts.section, &draft, &ctx);
 
     let (hooks, mut ask, chosen) = if full_screen {
         let live = Live {
@@ -270,22 +268,18 @@ fn configure(path: &Path, opts: Options<'_>) -> Result<ExitCode> {
         )
         .context("configure")?;
         let chosen = match done.outcome() {
-            Outcome::Quit | Outcome::Open => {
+            Outcome::Quit | Outcome::Asking => {
                 println!("quit: nothing written");
                 return Ok(ExitCode::SUCCESS);
             }
             Outcome::Write => Some(Decision::Write),
             Outcome::Print => Some(Decision::Print),
             Outcome::Skip => Some(Decision::Skip),
-            Outcome::Done => None,
+            Outcome::DryRunReviewed => None,
         };
-        let mut hooks = Vec::new();
-        for s in &questions.sections {
-            let a = apply(&mut draft, s, done.answers(), &ctx);
-            for n in a.notes.iter().filter(|n| n.refused) {
-                println!("  {}", n.text);
-            }
-            hooks.extend(a.hooks);
+        let (hooks, refused) = apply_all(&mut draft, &questions, done.answers(), &ctx);
+        for r in refused {
+            println!("  {r}");
         }
         (hooks, Ask { input: None }, chosen)
     } else {
@@ -436,12 +430,7 @@ fn sample(args: &ConfigureArgs) -> Result<ExitCode> {
         home: None,
         found: |p| matches!(p, "tmux" | "claude" | "opencode" | "hermes"),
     };
-    let sections: Vec<Section> = args
-        .section
-        .map_or_else(|| Section::ALL.to_vec(), |s| vec![s]);
-    let questions = Form {
-        sections: sections.iter().map(|s| build(*s, &draft, &ctx)).collect(),
-    };
+    let questions = form_of(args.section, &draft, &ctx);
     let live = Live {
         base: &draft,
         form: &questions,
@@ -484,13 +473,7 @@ struct Live<'a> {
 impl Drafter for Live<'_> {
     fn preview(&self, answers: &Answers) -> form::Preview {
         let mut d = self.base.clone();
-        let mut notes = Vec::new();
-        let mut hooks: Vec<Agent> = Vec::new();
-        for s in &self.form.sections {
-            let a = apply(&mut d, s, answers, self.ctx);
-            notes.extend(a.notes.into_iter().filter(|n| n.refused).map(|n| n.text));
-            hooks.extend(a.hooks);
-        }
+        let (hooks, notes) = apply_all(&mut d, self.form, answers, self.ctx);
         let new = if d.text == self.base_text {
             self.base_text.to_owned()
         } else {
@@ -581,22 +564,117 @@ fn icons_segs(draft: &Draft) -> &'static [&'static str] {
     }
 }
 
-/// A question's key path, for the ones that set one key.
-fn segs_of<'a>(id: &'a str, draft: &Draft) -> Vec<&'a str> {
-    if id == "icons" {
-        return icons_segs(draft).to_vec();
-    }
-    id.split('.').collect()
-}
-
 /// The theme tokens the theme section asks about, as `theme.<token>`.
 fn theme_tokens() -> Vec<&'static str> {
     Theme::default().tokens().iter().map(|(n, _)| *n).collect()
 }
 
+/// Every question configure asks. The form knows a question by its id (a string,
+/// as the full-screen form is generic); [`apply`] reads it back with
+/// [`Q::from_id`], so an id no question has is refused, never written as a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Q {
+    /// `default_mux`.
+    DefaultMux,
+    /// `nav.start`.
+    NavStart,
+    /// Whether the `dev` layout has the context sidebar (`layouts.dev.panes`).
+    LayoutContext,
+    /// `nav.status_line`.
+    StatusLine,
+    /// `preview.layout`.
+    PreviewLayout,
+    /// The agents whose hooks to install; nothing in the config.
+    Hooks,
+    /// `keys.preset`.
+    KeysPreset,
+    /// `keys.prefix`.
+    KeysPrefix,
+    /// tde's sub-prefix, the first key of the toggles in [`SUB`].
+    KeysSub,
+    /// `icons`, or `icons.set` when `icons` is a map.
+    Icons,
+    /// `theme.<token>`.
+    Theme(&'static str),
+    /// New entries for `groups`.
+    Groups,
+}
+
+impl Q {
+    /// Every question but the theme tokens.
+    const FIXED: [Self; 11] = [
+        Self::DefaultMux,
+        Self::NavStart,
+        Self::LayoutContext,
+        Self::StatusLine,
+        Self::PreviewLayout,
+        Self::Hooks,
+        Self::KeysPreset,
+        Self::KeysPrefix,
+        Self::KeysSub,
+        Self::Icons,
+        Self::Groups,
+    ];
+
+    /// Its id in the form.
+    fn id(self) -> String {
+        match self {
+            Self::DefaultMux => "default_mux".to_owned(),
+            Self::NavStart => "nav.start".to_owned(),
+            Self::LayoutContext => "layout.context".to_owned(),
+            Self::StatusLine => "nav.status_line".to_owned(),
+            Self::PreviewLayout => "preview.layout".to_owned(),
+            Self::Hooks => "hooks".to_owned(),
+            Self::KeysPreset => "keys.preset".to_owned(),
+            Self::KeysPrefix => "keys.prefix".to_owned(),
+            Self::KeysSub => "keys.sub".to_owned(),
+            Self::Icons => "icons".to_owned(),
+            Self::Theme(token) => format!("theme.{token}"),
+            Self::Groups => "groups".to_owned(),
+        }
+    }
+
+    /// The question with this id, if configure asks one.
+    fn from_id(id: &str) -> Option<Self> {
+        Self::FIXED.into_iter().find(|q| q.id() == id).or_else(|| {
+            let token = id.strip_prefix("theme.")?;
+            theme_tokens()
+                .into_iter()
+                .find(|t| *t == token)
+                .map(Self::Theme)
+        })
+    }
+
+    /// The one key it sets to the answer, for the questions that set one key.
+    fn key(self, draft: &Draft) -> Option<Vec<&'static str>> {
+        Some(match self {
+            Self::DefaultMux => vec!["default_mux"],
+            Self::NavStart => vec!["nav", "start"],
+            Self::StatusLine => vec!["nav", "status_line"],
+            Self::PreviewLayout => vec!["preview", "layout"],
+            Self::KeysPreset => vec!["keys", "preset"],
+            Self::KeysPrefix => vec!["keys", "prefix"],
+            Self::Icons => icons_segs(draft).to_vec(),
+            Self::Theme(token) => std::iter::once("theme").chain(token.split('.')).collect(),
+            Self::LayoutContext | Self::Hooks | Self::KeysSub | Self::Groups => return None,
+        })
+    }
+}
+
+/// Whether `groups` has one named `name`.
+fn group_exists(draft: &Draft, name: &str) -> bool {
+    draft
+        .get(&["groups"])
+        .and_then(Value::as_array)
+        .is_some_and(|g| {
+            g.iter()
+                .any(|g| g.get("name").and_then(Value::as_str) == Some(name))
+        })
+}
+
 /// A choice of these values, defaulting to the current one (or to nothing, when it
 /// is none of them).
-fn choice(id: &str, label: &str, values: &[&str], notes: &[(&str, String)], cur: &str) -> Question {
+fn choice(q: Q, label: &str, values: &[&str], notes: &[(&str, String)], cur: &str) -> Question {
     let options = values
         .iter()
         .map(|v| {
@@ -613,7 +691,7 @@ fn choice(id: &str, label: &str, values: &[&str], notes: &[(&str, String)], cur:
     } else {
         Answer::Keep
     };
-    Question::new(id, label, Kind::Choice { options }, default)
+    Question::new(q.id(), label, Kind::Choice { options }, default)
 }
 
 fn listed(names: &[String]) -> String {
@@ -621,6 +699,14 @@ fn listed(names: &[String]) -> String {
         "none".to_owned()
     } else {
         names.join(", ")
+    }
+}
+
+/// The questions of `section`, or of every section, from the config as it is.
+fn form_of(section: Option<Section>, draft: &Draft, ctx: &Ctx<'_>) -> Form {
+    let sections = section.map_or_else(|| Section::ALL.to_vec(), |s| vec![s]);
+    Form {
+        sections: sections.iter().map(|s| build(*s, draft, ctx)).collect(),
     }
 }
 
@@ -670,7 +756,7 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
                 found.iter().map(|f| (*f, "found".to_owned())).collect();
             out.questions.push(
                 choice(
-                    "default_mux",
+                    Q::DefaultMux,
                     "multiplexer",
                     &["tmux", "rex", "zellij", "none"],
                     &notes,
@@ -714,7 +800,7 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
             ));
             out.questions.push(
                 choice(
-                    "nav.start",
+                    Q::NavStart,
                     "nav opens",
                     &["full", "condensed"],
                     &[],
@@ -728,7 +814,7 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
             );
             out.questions.push(
                 Question::new(
-                    "layout.context",
+                    Q::LayoutContext.id(),
                     "context sidebar",
                     Kind::YesNo,
                     Answer::Yes(has_ctx),
@@ -738,7 +824,7 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
             );
             out.questions.push(
                 choice(
-                    "nav.status_line",
+                    Q::StatusLine,
                     "status line",
                     &["auto", "always", "never"],
                     &[],
@@ -748,7 +834,7 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
             );
             out.questions.push(
                 choice(
-                    "preview.layout",
+                    Q::PreviewLayout,
                     "preview",
                     &["auto", "columns", "rows"],
                     &[],
@@ -782,7 +868,7 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
                 .collect();
             out.questions.push(
                 Question::new(
-                    "hooks",
+                    Q::Hooks.id(),
                     "Install them for:",
                     Kind::Checks { items },
                     Answer::Checks(Vec::new()),
@@ -797,34 +883,38 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
             out.title = "KEYS · tde's keys beside your multiplexer's".to_owned();
             out.questions.push(
                 choice(
-                    "keys.preset",
+                    Q::KeysPreset,
                     "preset",
                     &["vi", "fzf"],
                     &[],
                     &cur(&["keys", "preset"]),
                 )
                 .short("")
+                .quiet_at(Answer::Pick("vi".to_owned()))
                 .help("Keymap to start from"),
             );
             out.questions.push(
                 Question::new(
-                    "keys.prefix",
+                    Q::KeysPrefix.id(),
                     "prefix",
                     Kind::Text { one_word: true },
                     Answer::Text(cur(&["keys", "prefix"])),
                 )
-                .short("prefix")
+                // The board's `prefix a` is tde's sub-prefix; the multiplexer's is said
+                // only when it is not tmux's default.
+                .short("")
+                .quiet_at(Answer::Text("C-b".to_owned()))
                 .help("Your multiplexer's prefix, which tde never binds (C-b, C-a, M-space)"),
             );
             match sub_prefix(&sub_lists(draft)) {
                 Some(sub) => out.questions.push(
                     Question::new(
-                        "keys.sub",
+                        Q::KeysSub.id(),
                         "sub-prefix",
                         Kind::Text { one_word: true },
                         Answer::Text(sub),
                     )
-                    .short("sub")
+                    .short("prefix")
                     .help(
                         "tde's sub-prefix: the key after the prefix for the nav, \
                              attention, context and dash",
@@ -846,7 +936,7 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
             );
             out.questions.push(
                 choice(
-                    "icons",
+                    Q::Icons,
                     "icons",
                     &["nerd", "unicode", "ascii"],
                     &[],
@@ -858,13 +948,10 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
             for token in theme_tokens() {
                 let segs: Vec<&str> = std::iter::once("theme").chain(token.split('.')).collect();
                 let now = draft.get(&segs).and_then(Value::as_str).map(str::to_owned);
-                let mut choices: Vec<String> = Vec::new();
-                // Unset is offered only while it is unset: the editor sets keys, it
-                // never deletes one.
-                match &now {
-                    None => choices.push(String::new()),
-                    Some(c) => choices.push(c.clone()),
-                }
+                // Unset (`""`, drawn `default`) first, always: a token set before goes
+                // back to the default by losing its line. Then the value it has.
+                let mut choices: Vec<String> = vec![String::new()];
+                choices.extend(now.clone());
                 for c in ANSI_NAMES.iter().chain(["default", "dim"].iter()) {
                     if now.as_deref() != Some(*c) {
                         choices.push((*c).to_owned());
@@ -875,21 +962,21 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
                 }
                 out.questions.push(
                     Question::new(
-                        format!("theme.{token}"),
+                        Q::Theme(token).id(),
                         token,
                         Kind::Color { choices },
                         Answer::Color(now),
                     )
                     .help(format!(
-                        "theme.{token}: h l through the 16 ANSI colors, or i to type color0 \
-                         to color255 or #rrggbb"
+                        "theme.{token}: h l through default and the 16 ANSI colors, or i to \
+                         type color0 to color255 or #rrggbb"
                     ))
                     .full_screen_only(),
                 );
             }
             out.outro.push(if ctx.full_screen {
-                "Unset tokens keep the 16-ANSI-color default. To unset one again, delete its \
-                 line. Check them with `tde theme --check`."
+                "Unset tokens keep the 16-ANSI-color default; `default` unsets one again \
+                 (its line goes). Check them with `tde theme --check`."
                     .to_owned()
             } else {
                 "Colors: run `tde configure theme` full screen to pick them with a swatch, or \
@@ -915,7 +1002,7 @@ fn build(s: Section, draft: &Draft, ctx: &Ctx<'_>) -> form::Section {
             ));
             out.questions.push(
                 Question::new(
-                    "groups",
+                    Q::Groups.id(),
                     "New groups:",
                     Kind::Entries {
                         fields: vec!["name".to_owned(), "directories, comma-separated".to_owned()],
@@ -982,9 +1069,16 @@ fn apply(draft: &mut Draft, s: &form::Section, answers: &Answers, ctx: &Ctx<'_>)
         let Some(a) = answers.get(&q.id) else {
             continue;
         };
-        match (q.id.as_str(), a) {
+        let Some(which) = Q::from_id(&q.id) else {
+            out.refuse(format!(
+                "{}: not changed: configure asks no such question",
+                q.id
+            ));
+            continue;
+        };
+        match (which, a) {
             (_, Answer::Keep) => {}
-            ("layout.context", Answer::Yes(want)) => {
+            (Q::LayoutContext, Answer::Yes(want)) => {
                 let panes = dev_panes(draft);
                 let has = panes
                     .iter()
@@ -1007,7 +1101,7 @@ fn apply(draft: &mut Draft, s: &form::Section, answers: &Answers, ctx: &Ctx<'_>)
                     out.said(&segs.join("."), draft.set(&segs, Value::Array(new)));
                 }
             }
-            ("hooks", Answer::Checks(names)) => {
+            (Q::Hooks, Answer::Checks(names)) => {
                 // Without a terminal nobody chose: none installed, whatever was given.
                 if ctx.asked {
                     out.hooks.extend(
@@ -1017,17 +1111,10 @@ fn apply(draft: &mut Draft, s: &form::Section, answers: &Answers, ctx: &Ctx<'_>)
                     );
                 }
             }
-            ("keys.prefix", Answer::Text(t)) => {
-                if t.split_whitespace().count() == 1 {
-                    out.said(
-                        "keys.prefix",
-                        draft.set(&["keys", "prefix"], Value::String(t.clone())),
-                    );
-                } else {
-                    out.refuse("keys.prefix: not changed: one key, no spaces".to_owned());
-                }
+            (Q::KeysPrefix, Answer::Text(t)) if t.split_whitespace().count() != 1 => {
+                out.refuse("keys.prefix: not changed: one key, no spaces".to_owned());
             }
-            ("keys.sub", Answer::Text(a)) => {
+            (Q::KeysSub, Answer::Text(a)) => {
                 let lists = sub_lists(draft);
                 let Some(sub) = sub_prefix(&lists) else {
                     continue;
@@ -1056,19 +1143,12 @@ fn apply(draft: &mut Draft, s: &form::Section, answers: &Answers, ctx: &Ctx<'_>)
                     );
                 }
             }
-            ("groups", Answer::Entries(entries)) => {
+            (Q::Groups, Answer::Entries(entries)) => {
                 for e in entries {
                     let (Some(name), Some(dirs)) = (e.first(), e.get(1)) else {
                         continue;
                     };
-                    let exists = draft
-                        .get(&["groups"])
-                        .and_then(Value::as_array)
-                        .is_some_and(|g| {
-                            g.iter()
-                                .any(|g| g.get("name") == Some(&Value::String(name.clone())))
-                        });
-                    if exists {
+                    if group_exists(draft, name) {
                         out.refuse(format!("{name}: already a group"));
                         continue;
                     }
@@ -1092,14 +1172,54 @@ fn apply(draft: &mut Draft, s: &form::Section, answers: &Answers, ctx: &Ctx<'_>)
                     }
                 }
             }
-            (id, Answer::Pick(v) | Answer::Color(Some(v))) => {
-                let segs = segs_of(id, draft);
-                out.said(&segs.join("."), draft.set(&segs, Value::String(v.clone())));
+            // A color back at `default`: the token's line goes.
+            (Q::Theme(_), Answer::Color(None)) => {
+                if let Some(segs) = which.key(draft) {
+                    out.said(&segs.join("."), draft.remove(&segs));
+                }
             }
-            _ => {}
+            (
+                Q::DefaultMux
+                | Q::NavStart
+                | Q::StatusLine
+                | Q::PreviewLayout
+                | Q::KeysPreset
+                | Q::Icons,
+                Answer::Pick(v),
+            )
+            | (Q::KeysPrefix, Answer::Text(v))
+            | (Q::Theme(_), Answer::Color(Some(v))) => {
+                if let Some(segs) = which.key(draft) {
+                    out.said(&segs.join("."), draft.set(&segs, Value::String(v.clone())));
+                }
+            }
+            (_, a) => out.refuse(format!(
+                "{}: not changed: {} is no answer to it",
+                q.id,
+                a.brief()
+            )),
         }
     }
     out
+}
+
+/// Every section's answers written into `draft`: the agents whose hooks to install,
+/// and why any answer could not be written. The full-screen form's preview, and its
+/// end.
+fn apply_all(
+    draft: &mut Draft,
+    questions: &Form,
+    answers: &Answers,
+    ctx: &Ctx<'_>,
+) -> (Vec<Agent>, Vec<String>) {
+    let mut hooks = Vec::new();
+    let mut refused = Vec::new();
+    for s in &questions.sections {
+        let a = apply(draft, s, answers, ctx);
+        refused.extend(a.notes.into_iter().filter(|n| n.refused).map(|n| n.text));
+        hooks.extend(a.hooks);
+    }
+    (hooks, refused)
 }
 
 /// One section on the line prompt: ask each question, then apply the answers and say
@@ -1122,14 +1242,11 @@ fn plain_section(
                 let default = match d {
                     Answer::Pick(v) => v.clone(),
                     // Not one of the options: the current value, for the message.
-                    _ => {
-                        let segs = segs_of(&q.id, draft);
-                        draft
-                            .get(&segs)
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_owned()
-                    }
+                    _ => Q::from_id(&q.id)
+                        .and_then(|w| w.key(draft))
+                        .and_then(|segs| draft.get(&segs).and_then(Value::as_str))
+                        .unwrap_or("")
+                        .to_owned(),
                 };
                 Answer::Pick(ask.choose(prompt, &values, &default)?)
             }
@@ -1183,14 +1300,7 @@ fn plain_groups(ask: &mut Ask, draft: &Draft) -> Result<Vec<Vec<String>>, Stop> 
         if name.is_empty() {
             return Ok(entries);
         }
-        let exists = draft
-            .get(&["groups"])
-            .and_then(Value::as_array)
-            .is_some_and(|g| {
-                g.iter()
-                    .any(|g| g.get("name") == Some(&Value::String(name.clone())))
-            })
-            || entries.iter().any(|e| e.first() == Some(&name));
+        let exists = group_exists(draft, &name) || entries.iter().any(|e| e.first() == Some(&name));
         if exists {
             println!("  {name}: already a group");
             continue;
@@ -1441,6 +1551,26 @@ impl Draft {
         put(&mut expected, segs, v.clone());
         let text = yaml_edit::set(&self.text, segs, &inline(&v))
             .map_err(|e| Self::unreachable(segs, e))?;
+        self.accept(text, expected)?;
+        Ok(true)
+    }
+
+    /// Unset the key at `segs`: its line goes (with the comment lines just above it,
+    /// and a parent it leaves empty), so the loader's default applies again.
+    /// `Ok(false)`: it was not set.
+    fn remove(&mut self, segs: &[&str]) -> Result<bool, Refused> {
+        if self.get(segs).is_none_or(Value::is_null) {
+            return Ok(false);
+        }
+        let mut expected = self.json.clone();
+        put(&mut expected, segs, Value::Null);
+        let text = yaml_edit::remove(&self.text, segs).map_err(|e| Self::unreachable(segs, e))?;
+        if text == self.text {
+            return Err(Refused::Invalid(format!(
+                "`{}` is not set on a line of its own",
+                segs.join(".")
+            )));
+        }
         self.accept(text, expected)?;
         Ok(true)
     }
@@ -1842,13 +1972,14 @@ mod tests {
             Draft::new(text.to_owned(), Path::new("/path/to/config.yaml")).expect("loads");
         let mut ctx = ctx(true, false);
         ctx.full_screen = true;
-        let questions = Form {
-            sections: Section::ALL
-                .iter()
-                .map(|s| build(*s, &draft, &ctx))
-                .collect(),
-        };
+        let questions = form_of(None, &draft, &ctx);
         let mut c = Configure::new(questions.clone(), false);
+        press(&mut c, keys);
+        let (hooks, _) = apply_all(&mut draft, &questions, c.answers(), &ctx);
+        (draft, c, hooks)
+    }
+
+    fn press(c: &mut Configure, keys: &str) {
         for ch in keys.chars() {
             c.key(match ch {
                 '\n' => tde_tui::Key::Enter,
@@ -1856,11 +1987,138 @@ mod tests {
                 ch => tde_tui::Key::Char(ch),
             });
         }
-        let mut hooks = Vec::new();
-        for s in &questions.sections {
-            hooks.extend(apply(&mut draft, s, c.answers(), &ctx).hooks);
+    }
+
+    #[test]
+    fn every_question_built_is_one_apply_knows_and_an_unknown_id_is_refused() {
+        let draft = Draft::new(Config::example(), Path::new("x")).expect("loads");
+        let mut ctx = ctx(true, false);
+        ctx.full_screen = true;
+        let questions = form_of(None, &draft, &ctx);
+        for q in questions.sections.iter().flat_map(|s| &s.questions) {
+            assert_eq!(Q::from_id(&q.id).map(Q::id), Some(q.id.clone()));
         }
-        (draft, c, hooks)
+        assert_eq!(Q::from_id("theme.nope"), None);
+        let s = form::Section {
+            name: "x".into(),
+            arg: "x".into(),
+            title: "X".into(),
+            intro: vec![],
+            questions: vec![Question::new(
+                "nav.nope",
+                "nope",
+                Kind::YesNo,
+                Answer::Yes(true),
+            )],
+            outro: vec![],
+        };
+        let mut d = draft.clone();
+        let a = apply(&mut d, &s, &s_answers(&s), &ctx);
+        assert!(
+            a.notes
+                .iter()
+                .any(|n| n.refused && n.text.contains("no such question"))
+        );
+        assert_eq!(d.text, draft.text);
+        // An answer of the wrong kind is refused too, never written.
+        let s = form::Section {
+            questions: vec![Question::new(
+                "nav.start",
+                "x",
+                Kind::YesNo,
+                Answer::Yes(true),
+            )],
+            ..s
+        };
+        let a = apply(&mut d, &s, &s_answers(&s), &ctx);
+        assert!(
+            a.notes
+                .iter()
+                .any(|n| n.refused && n.text.contains("no answer to it"))
+        );
+        assert_eq!(d.text, draft.text);
+    }
+
+    fn s_answers(s: &form::Section) -> Answers {
+        Form {
+            sections: vec![s.clone()],
+        }
+        .defaults()
+    }
+
+    #[test]
+    fn a_theme_color_set_goes_back_to_default_and_its_line_goes() {
+        let example = Config::example();
+        let draft = Draft::new(example.clone(), Path::new("x")).expect("loads");
+        let mut ctx = ctx(true, false);
+        ctx.full_screen = true;
+        let questions = form_of(Some(Section::Theme), &draft, &ctx);
+        // status.blocked: type a color, then h back to default (unset).
+        let mut c = Configure::new(questions.clone(), false);
+        press(&mut c, "jibright-red\n");
+        let mut d = draft.clone();
+        apply_all(&mut d, &questions, c.answers(), &ctx);
+        assert!(d.text.contains("blocked: \"bright-red\""), "{}", d.text);
+        // From the file with it set, the form offers default first, and it unsets.
+        let set = Draft::new(d.text.clone(), Path::new("x")).expect("loads");
+        let questions = form_of(Some(Section::Theme), &set, &ctx);
+        let mut c = Configure::new(questions.clone(), false);
+        press(&mut c, "jh");
+        assert_eq!(c.answer("theme.status.blocked"), &Answer::Color(None));
+        let mut d = set.clone();
+        let (_, refused) = apply_all(&mut d, &questions, c.answers(), &ctx);
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(d.text, example);
+        let cfg = Config::parse(&d.text, Path::new("x")).expect("loads");
+        assert_eq!(cfg.theme.status.blocked, None);
+    }
+
+    #[test]
+    fn a_crlf_file_with_a_commented_token_unsets_it_and_keeps_the_rest() {
+        let text = "# mine\r\ntheme:\r\n  accent: blue\r\n  # loud\r\n  status:\r\n    \
+                    blocked: red\r\nmouse: false\r\n";
+        let mut d = Draft::new(text.to_owned(), Path::new("x")).expect("loads");
+        assert_eq!(d.remove(&["theme", "status", "blocked"]), Ok(true));
+        assert_eq!(
+            d.text,
+            "# mine\r\ntheme:\r\n  accent: blue\r\nmouse: false\r\n"
+        );
+        // Not set: nothing to do.
+        assert_eq!(d.remove(&["theme", "status", "blocked"]), Ok(false));
+        // Set in a flow mapping: refused, never re-rendered.
+        let text = "theme: {accent: blue}\n";
+        let mut d = Draft::new(text.to_owned(), Path::new("x")).expect("loads");
+        assert!(matches!(
+            d.remove(&["theme", "accent"]),
+            Err(Refused::Unreachable { .. })
+        ));
+        assert_eq!(d.text, text);
+    }
+
+    #[test]
+    fn the_section_list_reads_like_the_board() {
+        let draft = Draft::new(Config::example(), Path::new("x")).expect("loads");
+        let ctx = Ctx {
+            found: |p| p == "tmux",
+            full_screen: true,
+            ..ctx(true, false)
+        };
+        let c = Configure::new(form_of(None, &draft, &ctx), false);
+        let at = |arg: &str| {
+            let i = c
+                .form()
+                .sections
+                .iter()
+                .position(|s| s.arg == arg)
+                .expect("a section");
+            c.summary(i)
+        };
+        assert_eq!(at("multiplexer"), "tmux (found)");
+        assert_eq!(at("hosts"), "nothing yet");
+        assert_eq!(at("layout"), "nav full, ctx on");
+        assert_eq!(at("keys"), "prefix a");
+        assert_eq!(at("theme"), "ANSI 16, icons nerd");
+        assert_eq!(at("dispatch"), "nothing yet");
     }
 
     #[test]

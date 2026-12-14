@@ -93,21 +93,31 @@ in this order; with one, only that one, as often as you like.
 
 ### Full screen or a line prompt
 
+![tde configure at 120 columns, on the agent hooks](screenshots/configure-hooks-120.png)
+
 In a terminal of at least 60 columns and 16 rows it opens full screen (the
 SurfConfigure board): the sections with their progress on the left (`✓` answered,
 `◔` the one shown, `○` not yet), the questions of one in the middle, and on the right a
 live preview of the YAML diff the answers would write, with the agent hooks they would
-install and any answer that cannot be written. Under 120 columns the section list
-goes (the title and the mode line still say which step), and under 80 the preview
-moves below the questions.
+install and any answer that cannot be written. Each section's line in the list sums up
+its answers as the board does: `tmux (found)` (the multiplexer, and whether it is on
+the PATH), `nav full, ctx on`, `prefix a` (tde's sub-prefix; the multiplexer's prefix
+is added only when it is not `C-b`, the preset only when it is not `vi`), and for the
+theme the colors the answers need (`ANSI 16`; `256 colors` once one is `color16` or
+above; `custom RGB` once one is `#rrggbb`) and the icon set. Hosts and dispatch say
+`nothing yet`. Under 120 columns the section list goes: a one-line strip of its marks
+(`3/9 layout ✓✓◔○○○○○○`) heads the questions instead, and under 80 the preview moves
+below the questions.
 
 | Keys | |
 | ---- | - |
 | `j` `k` | the row |
-| `h` `l` | the previous or next value (a choice, on or off, a color) |
+| `g` `G` | the first or last row |
+| `h` `l` | the previous or next value (a choice, on or off, a color; `default` unsets a color) |
 | `space` | check an agent's hooks, or the next value |
-| `i` | type a value: a key, a color (`color0` to `color255`, `"#rrggbb"`) |
-| `a` `x` | add a group (its name, then its directories), remove one added |
+| `i` `e` | type a value: a key, a color (`color0` to `color255`, `"#rrggbb"`) |
+| `a` | add a group: its name, then its directories |
+| `x` `d` | remove a group added |
 | `⏎` | the next section |
 | `b` | back a section; `1` to `9` go to that section, `Tab` opens the section list |
 | `C-d` `C-u` | scroll the preview |
@@ -128,8 +138,12 @@ with `tde theme --check`. It is used:
 - with `--plain`;
 - with `--yes`, which is for scripts and asks no confirmation, so it has no review to
   show;
-- in a terminal under 60 columns or 16 rows, too small for the form;
-- with no terminal at all (only with `--dry-run` or `--yes`, see below).
+- in a terminal under 60 columns or 16 rows, too small for the form.
+
+With no terminal it asks nothing at all: answers are never read from a pipe, so
+`printf 'zellij\n' | tde configure` refuses like any other run without a terminal. Only
+`--dry-run` and `--yes` run there, with every question at its current value (see
+below).
 
 On the line prompt Enter keeps the answer in brackets (the current value). `q` at a
 choice, or Ctrl-D at any question, quits with nothing written.
@@ -142,8 +156,6 @@ Not asked yet, and why:
 - **Hosts and dispatch**: tde reads no hosts from the config until `tde host` exists,
   and filling idle capacity has no setting until the dashboard's Dispatch tab. Both
   sections say so and set nothing.
-- **Unsetting a color**: configure sets keys, it never deletes one, so a `theme:` token
-  you set is changed but not unset here. Delete its line to go back to the default.
 
 How it behaves:
 
@@ -159,6 +171,12 @@ How it behaves:
   flow value written over several lines, or a `key:` with no space after the colon.
   The message names the key to set by hand. A file that does not load is not edited at
   all: fix it first (`tde config check`).
+- **A color back at `default` loses its line.** The theme's colors always offer
+  `default` first (unset: the 16-ANSI-color default applies). Choosing it for a token
+  the file sets removes the token's line, with the comment lines directly above it, and
+  a `status:` or `theme:` it leaves with no key goes the same way, so the file never
+  keeps an empty `theme:`. It is refused, like a set, where the editor cannot reach the
+  key line by line.
 - **Nothing to change, nothing written.** When every answer keeps the current value
   and no hooks were chosen, it says `nothing to change` and leaves the file alone; it
   does not add the modeline on its own.
@@ -172,7 +190,8 @@ How it behaves:
   changed meanwhile. A written file starts with the `# yaml-language-server: $schema=`
   modeline, added if yours has none.
 - **No terminal, no questions.** With stdin or stdout not a terminal (`tde configure >
-  file` too) it refuses and writes nothing, unless `--dry-run` or `--yes` is given; then
+  file`, or answers piped in) it refuses and writes nothing, unless `--dry-run` or
+  `--yes` is given; then
   every question keeps the current value, so `--yes` changes nothing you set. That
   includes `default_mux` on a first run: the documented default stays, whatever is on
   the PATH, because nobody was asked. A choice whose current value is not one of its
@@ -892,8 +911,9 @@ dir; `none` gives each nav its own. See
 
 `nav.start` is how `tde nav` opens: `full` (the default, decision 42: session blocks
 with their agents, cards and last output) or `condensed` (one row per session, what
-`--dense` gives). `z` switches either way once it is open, and `--dense` opens it
-condensed whatever `nav.start` says. The nav `prefix a n` opens reads it too.
+`--dense` gives). `tde configure` asks it (decision 44). `z` switches either way once it
+is open; `--dense` opens it condensed and `--no-dense` full, whatever `nav.start` says.
+The phone's `--full` is never condensed. The nav `prefix a n` opens reads it too.
 
 ## MCP
 

@@ -990,7 +990,7 @@
         "start": {
           "$ref": "#/$defs/NavStart",
           "default": "full",
-          "description": "How `tde nav` opens: `full` (the default: session blocks with their agents,\ncards and last output) or `condensed` (one row per session). `z` switches\neither way, and `tde nav --dense` opens condensed whatever this says."
+          "description": "How `tde nav` opens: `full` (the default: session blocks with their agents,\ncards and last output) or `condensed` (one row per session). `z` switches\neither way; `tde nav --dense` opens condensed and `--no-dense` (or the phone's\n`--full`) full, whatever this says. Asked by `tde configure` (decision 44);\nthe default is decision 42's."
         },
         "status_line": {
           "$ref": "#/$defs/StatusLine",
@@ -1020,7 +1020,7 @@
       "oneOf": [
         {
           "const": "full",
-          "description": "Session blocks with their agents, cards and last output (decision 42).",
+          "description": "Session blocks with their agents, cards and last output: the default\n(decision 42). Decision 44 has `tde configure` ask it.",
           "type": "string"
         },
         {

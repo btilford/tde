@@ -20,8 +20,8 @@
 //!
 //! | Where | Keys |
 //! |---|---|
-//! | questions | `j` `k` row, `h` `l` choose, `space` toggle, `i` type, `a` add, `x` remove, `⏎` next section, `b` back, `1`-`9` a section, `Tab` the section list |
-//! | section list | `j` `k` move, `⏎` open, `Esc` or `Tab` back to the questions |
+//! | questions | `j` `k` row, `g` `G` first or last row, `h` `l` choose, `space` toggle, `i` or `e` type, `a` add, `x` or `d` remove, `⏎` next section, `b` back, `1`-`9` a section, `Tab` the section list |
+//! | section list | `j` `k` move, `g` `G` first or last, `⏎` or `l` open, `Esc`, `Tab` or `h` back to the questions |
 //! | review | `w` write, `p` print the YAML, `n` skip, `b` back |
 //! | typing (INS) | type, `⏎` take it, `Esc` drop it, `C-u` clear |
 //! | anywhere | `C-d` `C-u` scroll the preview, `?` these keys, `q` (or `C-c`, even typing) quit with nothing written |
@@ -137,8 +137,11 @@ pub struct Question {
     /// Its starting answer: the current value.
     pub default: Answer,
     /// For the section list: `Some("")` names the answer alone, `Some("nav")` as
-    /// `nav full`; `None` leaves it out.
+    /// `nav full` (named answers come first); `None` leaves it out.
     pub short: Option<String>,
+    /// Left out of the section list while its answer is this: a default not worth
+    /// saying (the multiplexer prefix while it is `C-b`).
+    pub quiet: Option<Answer>,
     /// Asked only full screen: a line prompt skips it and keeps the current value
     /// (the theme colors, which want to be seen while chosen).
     pub full_screen_only: bool,
@@ -159,6 +162,7 @@ impl Question {
             kind,
             default,
             short: None,
+            quiet: None,
             full_screen_only: false,
         }
     }
@@ -174,6 +178,13 @@ impl Question {
     /// Name its answer in the section list: `""` alone, `"nav"` as `nav full`.
     pub fn short(mut self, short: impl Into<String>) -> Self {
         self.short = Some(short.into());
+        self
+    }
+
+    #[must_use]
+    /// Leave it out of the section list while its answer is `a`.
+    pub fn quiet_at(mut self, a: Answer) -> Self {
+        self.quiet = Some(a);
         self
     }
 
@@ -252,8 +263,8 @@ pub trait Drafter {
 /// How the form ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// Still asking.
-    Open,
+    /// Not ended: still asking.
+    Asking,
     /// `q`: nothing written, nothing installed.
     Quit,
     /// Write the config (and install the hooks).
@@ -262,8 +273,8 @@ pub enum Outcome {
     Print,
     /// Write nothing, install nothing.
     Skip,
-    /// A dry run, reviewed: show the diff, write nothing.
-    Done,
+    /// A dry run, reviewed to the end: show the diff, write nothing.
+    DryRunReviewed,
 }
 
 /// A row the cursor can be on.
@@ -351,7 +362,7 @@ impl Configure {
             status: None,
             scroll: 0,
             dry_run,
-            outcome: Outcome::Open,
+            outcome: Outcome::Asking,
         }
     }
 
@@ -370,14 +381,14 @@ impl Configure {
         self.answers.get(id).unwrap_or(&Answer::Keep)
     }
 
-    /// How it ended, or [`Outcome::Open`].
+    /// How it ended, or [`Outcome::Asking`] while it has not.
     pub const fn outcome(&self) -> Outcome {
         self.outcome
     }
 
     /// Whether it ended.
     pub fn closed(&self) -> bool {
-        self.outcome != Outcome::Open
+        self.outcome != Outcome::Asking
     }
 
     /// A dry run: the review writes nothing.
@@ -471,29 +482,69 @@ impl Configure {
         rows
     }
 
-    /// A section's line in the list: its answers, short.
+    /// A section's line in the list: its answers, short. Colors are summed up as one
+    /// palette first (`ANSI 16`), then the answers named (`nav full`), then the bare
+    /// ones; a choice adds its note (`tmux (found)`).
     pub fn summary(&self, section: usize) -> String {
         let Some(s) = self.form.sections.get(section) else {
             return String::new();
         };
-        let parts: Vec<String> = s
+        if s.questions.is_empty() {
+            return "nothing yet".to_owned();
+        }
+        let mut parts: Vec<String> = self.palette(s).into_iter().collect();
+        let mut bare: Vec<String> = Vec::new();
+        for q in &s.questions {
+            let Some(short) = q.short.as_deref() else {
+                continue;
+            };
+            let a = self.answer(&q.id);
+            if q.quiet.as_ref() == Some(a) {
+                continue;
+            }
+            let mut said = a.brief();
+            if let (Kind::Choice { options }, Answer::Pick(v)) = (&q.kind, a)
+                && let Some(o) = options.iter().find(|o| o.value == *v)
+                && !o.note.is_empty()
+            {
+                said = format!("{said} ({})", o.note);
+            }
+            if short.is_empty() {
+                bare.push(said);
+            } else {
+                parts.push(format!("{short} {said}"));
+            }
+        }
+        parts.extend(bare);
+        parts.join(", ")
+    }
+
+    /// The colors a section's [`Kind::Color`] answers need: `ANSI 16` while every
+    /// one is unset or one of the 16 (or `default`, `dim`, `inverse`), `256 colors`
+    /// once one is `color16` or above, `custom RGB` once one is `#rrggbb`.
+    fn palette(&self, s: &Section) -> Option<String> {
+        let colors: Vec<&Question> = s
             .questions
             .iter()
-            .filter_map(|q| {
-                let short = q.short.as_deref()?;
-                let a = self.answer(&q.id).brief();
-                Some(if short.is_empty() {
-                    a
-                } else {
-                    format!("{short} {a}")
-                })
-            })
+            .filter(|q| matches!(q.kind, Kind::Color { .. }))
             .collect();
-        if parts.is_empty() && s.questions.is_empty() {
-            "nothing yet".to_owned()
-        } else {
-            parts.join(", ")
+        if colors.is_empty() {
+            return None;
         }
+        let depth = colors
+            .iter()
+            .filter_map(|q| match self.answer(&q.id) {
+                Answer::Color(Some(c)) => c.parse::<tde_core::Color>().ok(),
+                _ => None,
+            })
+            .map(|c| match c {
+                tde_core::Color::Rgb(_) => 2,
+                tde_core::Color::Indexed(_) => 1,
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0);
+        Some(["ANSI 16", "256 colors", "custom RGB"][depth].to_owned())
     }
 
     fn question(&self, qi: usize) -> Option<&Question> {
@@ -617,7 +668,7 @@ impl Configure {
         match (self.dry_run, key) {
             (_, Key::Char('j') | Key::Down) => self.scroll += 1,
             (_, Key::Char('k') | Key::Up) => self.scroll = self.scroll.saturating_sub(1),
-            (true, Key::Enter | Key::Char('n' | 'w')) => self.outcome = Outcome::Done,
+            (true, Key::Enter | Key::Char('n' | 'w')) => self.outcome = Outcome::DryRunReviewed,
             (true, Key::Char('p')) => self.outcome = Outcome::Print,
             (false, Key::Char('w')) => self.outcome = Outcome::Write,
             (false, Key::Char('p')) => self.outcome = Outcome::Print,
@@ -911,6 +962,7 @@ mod tests {
                 '\n' => Key::Enter,
                 '\x1b' => Key::Esc,
                 '\t' => Key::Tab,
+                'U' => Key::Ctrl('u'),
                 ch => Key::Char(ch),
             });
         }
@@ -935,7 +987,34 @@ mod tests {
         assert_eq!(c.answer("default_mux"), &Answer::Pick("tmux".into()));
         assert_eq!(c.section_index(), 0);
         assert_eq!(c.steps(), 4);
-        assert_eq!(c.summary(0), "tmux");
+        assert_eq!(c.summary(0), "tmux (found)");
+    }
+
+    #[test]
+    fn summaries_add_a_choices_note_leave_quiet_defaults_out_and_sum_up_colors() {
+        let mut f = form();
+        f.sections[2].questions[0] = f.sections[2].questions[0]
+            .clone()
+            .short("")
+            .quiet_at(Answer::Text("C-b".into()));
+        let mut c = Configure::new(f, false);
+        // zellij has no note; the prefix at C-b is not said; one color, unset.
+        keys(&mut c, "l");
+        assert_eq!(c.summary(0), "zellij");
+        assert_eq!(c.summary(2), "ANSI 16");
+        keys(&mut c, "3iUC-a\n");
+        assert_eq!(c.summary(2), "ANSI 16, C-a");
+        keys(&mut c, "GiUcolor208\n");
+        assert_eq!(c.summary(2), "256 colors, C-a");
+        keys(&mut c, "iU#102030\n");
+        assert_eq!(c.summary(2), "custom RGB, C-a");
+        // A color named among the 16 is still ANSI 16.
+        keys(&mut c, "iUred\n");
+        assert_eq!(c.summary(2), "ANSI 16, C-a");
+        // A section with no questions has nothing yet.
+        let mut empty = form();
+        empty.sections[1].questions.clear();
+        assert_eq!(Configure::new(empty, false).summary(1), "nothing yet");
     }
 
     #[test]
@@ -1046,10 +1125,10 @@ mod tests {
         assert_eq!(c.outcome(), Outcome::Quit);
         let mut c = Configure::new(form(), true);
         keys(&mut c, "4w");
-        assert_eq!(c.outcome(), Outcome::Done);
+        assert_eq!(c.outcome(), Outcome::DryRunReviewed);
         let mut c = Configure::new(form(), false);
         keys(&mut c, "4\n");
-        assert_eq!(c.outcome(), Outcome::Open);
+        assert_eq!(c.outcome(), Outcome::Asking);
         keys(&mut c, "n");
         assert_eq!(c.outcome(), Outcome::Skip);
     }
@@ -1059,6 +1138,6 @@ mod tests {
         let mut c = Configure::new(form(), false);
         keys(&mut c, "?q");
         assert!(!c.help_open());
-        assert_eq!(c.outcome(), Outcome::Open);
+        assert_eq!(c.outcome(), Outcome::Asking);
     }
 }

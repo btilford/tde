@@ -21,3 +21,4 @@ status-line-120 os
 cmd-send-preview-120
 history-120
 history-date-picker-120
+configure-hooks-120

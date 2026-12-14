@@ -6453,6 +6453,7 @@ mod configure {
         let err = stderr(&o);
         assert!(err.contains("not a terminal"), "{err}");
         assert!(err.contains("--dry-run") && err.contains("--yes"), "{err}");
+        assert!(err.contains("not read from a pipe"), "{err}");
         assert!(!path.exists());
         fs::write(&path, "icons: ascii\n").expect("write");
         let o = run(&path, &["keys"]);

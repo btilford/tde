@@ -12,8 +12,8 @@
 //! ```
 //!
 //! At 120 columns and wider the three panes sit side by side. Narrower, the section
-//! list goes (the question pane's title and mode line still say which step), and
-//! under 80 columns the preview moves under the questions. Every color is a theme
+//! list goes: a one-line strip of its marks (`3/9 layout ✓✓◔○○○○○○`) heads the
+//! questions instead, and under 80 columns the preview moves under them. Every color is a theme
 //! token; the theme section adds a swatch drawn with the theme its answers make.
 
 use ratatui::buffer::Buffer;
@@ -242,6 +242,10 @@ fn questions_pane(
     let n = c.section_index() + 1;
     let title = vec![bold(format!("{n} · {}", step_name(c, c.section_index())))];
     let mut body: Vec<Spans> = Vec::new();
+    // Without the section list, a strip of its marks says where this step is.
+    if alone {
+        body.push(fit(strip(c, look), iw));
+    }
     let mut at: Option<(usize, usize)> = None;
     match c.section() {
         Some(s) => {
@@ -316,6 +320,30 @@ fn questions_pane(
         .filter(|(y, _)| *y < room)
         .and_then(|(y, x)| Some((u16::try_from(x.min(iw)).ok()?, u16::try_from(y + 1).ok()?)));
     (frame(title, body, footer, edge, w, h), cursor)
+}
+
+/// The section list on one line, for a pane without it: `3/9 layout ✓✓◔○○○○○○`,
+/// each step's mark as the list draws it.
+fn strip(c: &Configure, look: &Look) -> Spans {
+    let here = c.section_index();
+    let mut out = vec![
+        Span::raw(" "),
+        bold(format!("{}/{}", here + 1, c.steps())),
+        Span::raw(" "),
+        muted(look, step_name(c, here)),
+        Span::raw(" "),
+    ];
+    for i in 0..c.steps() {
+        let (state, style) = if i == here {
+            (State::Working, look.state(State::Working))
+        } else if c.is_done(i) {
+            (State::Done, look.state(State::Done))
+        } else {
+            (State::Idle, look.muted())
+        };
+        out.push(Span::styled(look.icons.state(state).to_owned(), style));
+    }
+    out
 }
 
 fn indent(lines: Vec<Spans>) -> Vec<Spans> {
@@ -798,10 +826,12 @@ fn preview_footer(c: &Configure, look: &Look) -> Vec<Spans> {
 fn help(look: &Look, area: Rect, buf: &mut Buffer) {
     const KEYS: &[(&str, &str)] = &[
         ("j k", "move between rows"),
+        ("g G", "the first or last row"),
         ("h l", "choose: the previous or next value"),
         ("space", "toggle a check, or the next value"),
-        ("i", "type a value (a key, a color)"),
-        ("a  x", "add or remove a new group"),
+        ("i e", "type a value (a key, a color)"),
+        ("a", "add a new group"),
+        ("x d", "remove a group added"),
         ("⏎", "next section"),
         ("b", "back a section; answers are kept"),
         ("1-9", "go to that section"),
@@ -1001,6 +1031,12 @@ mod tests {
         let mut c = Configure::new(form(), false);
         let s = screen(&mut c, 100, 24);
         assert!(s[0].starts_with("╭─ 1 · multiplexer"), "{}", s.join("\n"));
+        // The list's marks, on one line, say where this step is.
+        assert!(s[1].contains("1/4 multiplexer ◔○○○"), "{}", s.join("\n"));
+        c.key(Key::Enter);
+        let s = screen(&mut c, 60, 30);
+        assert!(s[1].contains("2/4 agent hooks ✓◔○○"), "{}", s.join("\n"));
+        c.key(Key::Char('b'));
         let s = screen(&mut c, 60, 30);
         assert!(s[0].starts_with("╭─ 1 · multiplexer"), "{}", s.join("\n"));
         assert!(
@@ -1036,5 +1072,8 @@ mod tests {
         let all = screen(&mut c, 150, 30).join("\n");
         assert!(all.contains("keys · tde configure"), "{all}");
         assert!(all.contains("back a section"), "{all}");
+        for k in ["g G", "i e", "x d"] {
+            assert!(all.contains(k), "{k}: {all}");
+        }
     }
 }
