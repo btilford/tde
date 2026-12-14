@@ -383,16 +383,17 @@ With a one-key `keys.nav_toggle` there is no sub-prefix and no which-key. The ba
 
 ### The key menu: `tde keys --menu`
 
-`prefix a ?` opens every key in one searchable list, grouped **TDE**, **tmux** and
-**Rex** (in tmux a popup, 80% x 70%, the whole window below 60 columns; in Rex the
-float your `tde_keys` action opens). `:keys` in `tde cmd` opens it in the same place
+`prefix a ?` opens every key in one searchable list, grouped **TDE** and the current
+multiplexer, **tmux** or **Rex** (in tmux a popup, 80% x 70%, the whole window below
+60 columns; in Rex the float your `tde_keys` action opens). `:keys` in `tde cmd` opens it in the same place
 (`tde keys --menu --float`); a line run from a shell (`tde cmd ':keys'`) prints the
 `tde keys` list instead. Run `tde keys --menu` from a shell to open it there.
 
 - **TDE**: the keys after `prefix a`, the portal's keys (the actions menu's chords,
   `a a`, included) and the nav's, with each action's name on the right.
-- **tmux** and **Rex**: the running multiplexer's root and prefix tables (`tmux
-  list-keys`, `rex keymap`), so a plugin's binds are there. A tmux key reads as its
+- **tmux** or **Rex**: only the multiplexer tde runs in, or outside one the config's
+  `default_mux` (zellij and `none` list tde's keys alone). Its root and prefix tables
+  (`tmux list-keys`, `rex keymap`), so a plugin's binds are there. A tmux key reads as its
   note (`tmux list-keys -N`, which `bind-key -N` sets: `prefix % Split window
   horizontally`) with the command on the right; a key with no note, and every Rex
   key, reads as its command. Outside the multiplexer, the bind file

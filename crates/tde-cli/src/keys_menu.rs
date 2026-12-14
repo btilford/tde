@@ -145,8 +145,7 @@ pub fn run(config_path: &Path, config: Config, args: &KeysArgs) -> Result<ExitCo
     }
 }
 
-/// The menu: the TDE group, then a group for tmux and one for Rex, the multiplexer
-/// tde runs in first.
+/// The menu: the TDE group, then the current multiplexer's group.
 fn build(sources: &Sources<'_>, keymap: &Keymap, nav: &NavKeys) -> Built {
     // A config the export refuses still lists the rest, and says why at the top.
     let (exports, export_error) = match export_keys(sources.config_path, sources.config) {
@@ -159,12 +158,9 @@ fn build(sources: &Sources<'_>, keymap: &Keymap, nav: &NavKeys) -> Built {
         from: String::new(),
     }];
     let mut read = Vec::new();
-    for source in [Source::Tmux, Source::Rex] {
+    if let Some(source) = mux_source(sources) {
         let from = mux_group(sources, source, &mut entries, &mut read);
         groups.push(Group { source, from });
-    }
-    if sources.live_kind() == Some(MuxKind::Rex) {
-        groups.swap(1, 2);
     }
     let mut menu = KeyMenu::new(groups, entries);
     if let Some(e) = export_error {
@@ -174,6 +170,21 @@ fn build(sources: &Sources<'_>, keymap: &Keymap, nav: &NavKeys) -> Built {
         menu,
         read,
         exports,
+    }
+}
+
+/// Whose keys the menu lists besides tde's: the multiplexer tde runs in, else the
+/// config's `default_mux`. Only the current one: the other's keys do nothing here.
+/// zellij and `none` have no group (zellij's keys are not read yet).
+fn mux_source(sources: &Sources<'_>) -> Option<Source> {
+    let kind = match sources.live {
+        Ok(Some(m)) => Some(m.kind()),
+        _ => sources.config.default_mux.kind(),
+    };
+    match kind? {
+        MuxKind::Tmux => Some(Source::Tmux),
+        MuxKind::Rex => Some(Source::Rex),
+        _ => None,
     }
 }
 
@@ -379,5 +390,54 @@ fn read_file(source: Source, path: &PathBuf) -> Result<bindfiles::MuxBinds> {
     } else {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         bindfiles::read_tmux(path, home.as_deref()).map_err(anyhow::Error::msg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tde_core::DefaultMux;
+
+    fn source_for(default_mux: DefaultMux) -> Option<Source> {
+        let config = Config {
+            default_mux,
+            ..Config::default()
+        };
+        let live: LiveMux = Ok(None);
+        mux_source(&Sources {
+            config_path: Path::new("config.yaml"),
+            config: &config,
+            fake: false,
+            live: &live,
+        })
+    }
+
+    #[test]
+    fn outside_a_multiplexer_only_default_mux_has_a_group() {
+        assert_eq!(source_for(DefaultMux::Tmux), Some(Source::Tmux));
+        assert_eq!(source_for(DefaultMux::Rex), Some(Source::Rex));
+        assert_eq!(source_for(DefaultMux::Zellij), None);
+        assert_eq!(source_for(DefaultMux::None), None);
+    }
+
+    #[test]
+    fn the_fake_menu_lists_tde_and_one_multiplexer() {
+        let config = Config::default();
+        let live: LiveMux = Ok(None);
+        let sources = Sources {
+            config_path: Path::new("config.yaml"),
+            config: &config,
+            fake: true,
+            live: &live,
+        };
+        let keymap = Keymap::from_config(&config.keys).expect("keymap");
+        let nav = NavKeys::from_config(&config.keys).expect("nav");
+        let built = build(&sources, &keymap, &nav);
+        let shown: Vec<Source> = built.menu.groups().iter().map(|g| g.source).collect();
+        assert_eq!(shown, vec![Source::Tde, Source::Tmux]);
+        assert!(
+            built.menu.entries().iter().all(|e| e.source != Source::Rex),
+            "no Rex keys outside Rex"
+        );
     }
 }

@@ -12,7 +12,7 @@
 //! │ TDE                                                                      │
 //! │  no match in TDE keys                                                    │
 //! │                                                                          │
-//! │  INS  ⏎ run it  C-y copy the binding  esc normal  groups: TDE tmux Rex   │
+//! │  INS  ⏎ run it  C-y copy the binding  esc normal  groups: TDE tmux       │
 //! ╰──────────────────────────────────────────────────────────────────────────╯
 //! ```
 //!
@@ -560,6 +560,11 @@ impl KeyMenu {
     /// Every entry.
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// The groups, in the order shown.
+    pub fn groups(&self) -> &[Group] {
+        &self.groups
     }
 
     /// What is typed.

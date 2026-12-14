@@ -209,8 +209,8 @@ struct KeysArgs {
     /// or print it. What the `prefix a` line from `tde keys export tmux` runs.
     #[arg(long, conflicts_with = "check", group = "surface")]
     which_key: bool,
-    /// Every key, searchable, grouped TDE, tmux and Rex: tmux's and Rex's from the
-    /// running multiplexer, else from keys.tmux and keys.rex. Enter runs a key where
+    /// Every key, searchable: tde's, then the current multiplexer's (tmux or Rex; outside
+    /// one, default_mux's), read live, else from keys.tmux or keys.rex. Enter runs a key where
     /// it can, `C-y` copies its binding. What `prefix a ?` opens. Not on a terminal,
     /// it prints the `tde keys` list instead.
     #[arg(long, conflicts_with_all = ["check", "which_key"], group = "surface")]
