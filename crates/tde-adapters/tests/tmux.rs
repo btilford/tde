@@ -1116,7 +1116,7 @@ fn spawn_lineage_reads_back_from_the_session_environment_on_a_private_server() {
         })
         .expect("create");
     let key = t.session_key(&id).expect("a $N id");
-    assert!(key.starts_with('$'), "{key}");
+    assert!(key.starts_with('$'), "not a $N id");
     assert_eq!(
         t.spawned_from(&key),
         Some(SpawnParent {
