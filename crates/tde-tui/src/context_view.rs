@@ -24,6 +24,7 @@ use tde_core::{Check, CheckState, RefGroup, State};
 use unicode_width::UnicodeWidthStr;
 
 use crate::context::{Sidebar, Tab, tally};
+use crate::section::status_spans;
 use crate::view::{Look, age, fit, hints, spread, width};
 
 type Spans = Vec<Span<'static>>;
@@ -503,6 +504,36 @@ fn empty(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
     out
 }
 
+/// A line for each part still loading (its spinner) or that never arrived (why).
+fn unsettled(s: &Sidebar, look: &Look) -> Vec<Spans> {
+    s.load()
+        .parts()
+        .iter()
+        .filter_map(|(what, st)| status_spans(look, what, st))
+        .map(|l| {
+            let mut row = vec![Span::raw("  ")];
+            row.extend(l);
+            row
+        })
+        .collect()
+}
+
+/// No tab to show: while a part is loading, a spinner for each one that is, and no
+/// empty state yet (the ticket may still come); after, why any part failed above
+/// the empty state.
+fn no_tab(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
+    let rest = unsettled(s, look);
+    if rest.is_empty() {
+        return empty(s, look, w);
+    }
+    let mut out = vec![Vec::new()];
+    out.extend(rest);
+    if !s.load().loading() {
+        out.extend(empty(s, look, w));
+    }
+    out
+}
+
 /// The tab bar, `w` columns wide: every tab's whole label, on as many rows as they
 /// need. A tab never wraps inside its label and none is cut or hidden, so at the
 /// 42-column default the last ones go on a second row instead of ending in `Rev…`.
@@ -937,19 +968,29 @@ pub fn render_context(
     buf.set_line(area.x, area.y, &top, area.width);
 
     let (head, body): (Vec<Spans>, Vec<Spans>) = match s.tab() {
-        None => (Vec::new(), empty(s, look, iw)),
+        None => (Vec::new(), no_tab(s, look, iw)),
         Some(t) => (
             tab_bar(s, look, iw)
                 .into_iter()
                 .chain(std::iter::once(Vec::new()))
                 .collect(),
-            match t {
-                Tab::Ticket => ticket(s, look, iw),
-                Tab::Checks => checks(s, look, iw),
-                Tab::Plan => plan(s, look, iw),
-                Tab::Links => links(s, look, iw),
-                Tab::Agents => agents(s, look, iw),
-                Tab::Group(name) => group_tab(s, &name, look, iw),
+            {
+                let mut body = match t {
+                    Tab::Ticket => ticket(s, look, iw),
+                    Tab::Checks => checks(s, look, iw),
+                    Tab::Plan => plan(s, look, iw),
+                    Tab::Links => links(s, look, iw),
+                    Tab::Agents => agents(s, look, iw),
+                    Tab::Group(name) => group_tab(s, &name, look, iw),
+                };
+                // What has not arrived yet, under what has: a todo list adds
+                // checks, the branch adds links.
+                let rest = unsettled(s, look);
+                if !rest.is_empty() {
+                    body.push(Vec::new());
+                    body.extend(rest);
+                }
+                body
             },
         ),
     };

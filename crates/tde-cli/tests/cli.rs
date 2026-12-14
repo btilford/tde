@@ -2992,6 +2992,35 @@ fn context_fake_draws_tabs_and_cycles_them_with_brackets() {
     t.wait_for("%0", "[Ticket]");
 }
 
+/// The sidebar draws at once and fills in as each part arrives: with the sample's
+/// parts held back (`--fake-delay`), the first frame has the frame and a spinner
+/// for each part, and no ticket.
+#[cfg(unix)]
+#[test]
+fn context_draws_before_its_parts_arrive_and_fills_in() {
+    let dir = scratch("context-load");
+    let Some(t) = PrivateTmux::start("load", &context_cmd(&dir, "--fake --fake-delay 2000")) else {
+        return;
+    };
+    let first = t.wait_for("%0", "reading the ticket");
+    assert!(first.contains("tde · context"), "{first}");
+    assert!(!first.contains("Move v1 handlers"), "{first}");
+    let screen = t.wait_for("%0", "Move v1 handlers to v2 routes");
+    assert!(screen.contains("[Ticket]"), "{screen}");
+    // The todo lists come last: then nothing is left loading.
+    for _ in 0..50 {
+        let s = t.tmux(&["capture-pane", "-p", "-t", "%0"]);
+        if !s.contains("reading") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!(
+        "still loading:\n{}",
+        t.tmux(&["capture-pane", "-p", "-t", "%0"])
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn context_follows_the_focused_pane_of_a_private_tmux() {

@@ -15,10 +15,9 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 use ratatui::layout::Position;
-use tde_core::{Attach, Check, Graph, ItemId, Locus, MuxActions, Switched, Target, WorkItemSource};
+use tde_core::{Attach, Graph, ItemId, MuxActions, Switched, Target, WorkItemSource};
 
 use crate::attach::Attacher;
-use crate::context::{PaneKey, Sidebar};
 use crate::context_view::render_context;
 use crate::graphics::LateReply;
 use crate::graphics::term::Uploads;
@@ -508,61 +507,25 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
-/// What the context sidebar's loop reads on each tick: the focused pane, fresh
-/// snapshots, the work item source and the agents' todo lists.
-pub trait Feed {
-    /// The pane to show now. `None` keeps the one shown: focus is on the sidebar
-    /// itself, or the multiplexer cannot say.
-    fn focus(&mut self) -> Option<ItemId>;
-    /// A fresh graph, for a pane the sidebar's graph does not have. `None` keeps it.
-    fn snapshot(&mut self) -> Option<Graph>;
-    /// Re-read what changes while the sidebar is open (the todo lists).
-    fn reload(&mut self);
-    /// Where work items come from.
-    fn source(&self) -> &dyn WorkItemSource;
-    /// The agent checks of one pane. Empty for a host whose event log this feed
-    /// does not read.
-    fn todos(&self, key: &PaneKey) -> Vec<Check>;
-    /// A problem to show in the status line, for example a snapshot that failed.
-    /// Never printed: the sidebar owns the screen.
-    fn status(&self) -> Option<String> {
-        None
-    }
-    /// Now, in seconds since the Unix epoch.
-    fn now(&self) -> i64;
-    /// The links of the branch checked out at `at`: its MR or PR and its stack,
-    /// which the Links tab shows with or without a work item. None by default.
-    fn branch(&self, at: &Locus) -> Vec<tde_core::Reference> {
-        let _ = at;
-        Vec::new()
-    }
-    /// Run a `:` line the sidebar cannot answer itself (`:link`, `:unlink`) for the
-    /// checkout at `at`: what it said, or the problem.
-    fn command(&mut self, line: &crate::cmdline::Line, at: &Locus) -> Result<String, String> {
-        let _ = at;
-        Err(format!(":{} is not available here", line.verb.name))
-    }
-}
-
 /// How often the sidebar asks where focus is.
-const TICK: Duration = Duration::from_millis(500);
+pub(crate) const TICK: Duration = Duration::from_millis(500);
 
 /// How often a portal with a clock re-reads it.
 const CLOCK_TICK: Duration = Duration::from_secs(15);
 /// How often it re-reads todo lists (and, following focus, the panes) with focus
 /// unchanged.
-const RELOAD: Duration = Duration::from_secs(5);
+pub(crate) const RELOAD: Duration = Duration::from_secs(5);
 
 /// The least time between two reloads the daemon's changes wake the sidebar for. A
 /// busy daemon announces many changes a second; each reload reads a snapshot on the
 /// render thread, which is the thread that reads keys.
-const WOKEN_RELOAD: Duration = Duration::from_millis(500);
+pub(crate) const WOKEN_RELOAD: Duration = Duration::from_millis(500);
 
 /// Spaces out the reloads the daemon's changes ask for: a change that comes too soon
 /// after the last reload is kept, and is acted on once the gap is over (at the next
 /// tick), so the sidebar is never more than [`WOKEN_RELOAD`] plus a tick behind.
 #[derive(Debug)]
-struct WokenReloads {
+pub(crate) struct WokenReloads {
     gap: Duration,
     last: Option<Instant>,
     /// A change came in the gap and is still to be read.
@@ -570,7 +533,7 @@ struct WokenReloads {
 }
 
 impl WokenReloads {
-    const fn new(gap: Duration) -> Self {
+    pub(crate) const fn new(gap: Duration) -> Self {
         Self {
             gap,
             last: None,
@@ -579,7 +542,7 @@ impl WokenReloads {
     }
 
     /// Whether to reload now, given whether a change `woke` the loop at `now`.
-    fn due(&mut self, woke: bool, now: Instant) -> bool {
+    pub(crate) fn due(&mut self, woke: bool, now: Instant) -> bool {
         self.waiting |= woke;
         if self.waiting && self.last.is_none_or(|t| now.duration_since(t) >= self.gap) {
             self.waiting = false;
@@ -591,32 +554,12 @@ impl WokenReloads {
     }
 }
 
-/// Show `id` (a pane or session) in `sidebar`, with what `feed` has now. The graph
-/// is re-read when `refresh` is set or it does not have `id`.
-pub fn show(sidebar: &mut Sidebar, feed: &mut dyn Feed, id: Option<&ItemId>, refresh: bool) {
-    let missing = id.is_some_and(|id| sidebar.graph().get(id).is_none());
-    if (refresh || missing)
-        && let Some(g) = feed.snapshot()
-    {
-        sidebar.set_graph(g);
-    }
-    feed.reload();
-    sidebar.set_now(feed.now());
-    let feed: &dyn Feed = feed;
-    sidebar.show(id, feed.source(), &|k| feed.todos(k));
-    sidebar.set_branch(feed.branch(sidebar.locus()));
-    sidebar.set_status(feed.status());
-}
-
-/// Run the context sidebar full screen until it closes. With `follow`, it asks
-/// `feed` where focus is every tick and shows that pane (no multiplexer hooks are
-/// installed); otherwise it stays on `first`.
+/// Run the context sidebar full screen until it closes. Its frame is drawn at
+/// once; the panes, the ticket, the todo lists and the branch fill in as their
+/// workers answer ([`crate::context_driver`]), a spinner in each place until then.
 pub fn run_context(
-    mut sidebar: Sidebar,
+    mut driver: crate::context_driver::ContextDriver,
     look: &Look,
-    feed: &mut dyn Feed,
-    first: Option<ItemId>,
-    follow: bool,
 ) -> io::Result<()> {
     let mut terminal = start(false)?;
     // A paste into the `:` line arrives as one event, never as keys.
@@ -624,20 +567,16 @@ pub fn run_context(
     let mut active = logos(look);
     let logo_look = active.look.take();
     let look = logo_look.as_ref().unwrap_or(look);
-    let mut shown = first;
-    let mut listener = Listener::process();
-    show(&mut sidebar, feed, shown.as_ref(), false);
-    let mut reloaded = Instant::now();
-    let mut woken = WokenReloads::new(WOKEN_RELOAD);
     let result = (|| -> io::Result<()> {
         loop {
+            driver.pump();
             terminal.draw(|f| {
                 let area = f.area();
-                if let Some((x, y)) = render_context(&sidebar, look, area, f.buffer_mut()) {
+                if let Some((x, y)) = render_context(driver.sidebar(), look, area, f.buffer_mut()) {
                     f.set_cursor_position(Position::new(x, y));
                 }
             })?;
-            if listener.poll(TICK)? {
+            if driver.poll(driver.wait(look.motion()))? {
                 let ev = event::read()?;
                 active
                     .uploads
@@ -646,48 +585,20 @@ pub fn run_context(
                     && !late_key(&mut active.late, &k)
                     && k.kind == KeyEventKind::Press
                 {
-                    sidebar.key(decode(k));
+                    driver.sidebar_mut().key(decode(k));
                 }
                 if let Event::Paste(text) = &ev {
-                    sidebar.paste(text);
+                    driver.sidebar_mut().paste(text);
                 }
-                if sidebar.closed() {
+                if driver.sidebar().closed() {
                     return Ok(());
                 }
             }
-            if let Some(line) = sidebar.take_command() {
-                let at = sidebar.locus().clone();
-                let said = feed.command(&line, &at);
-                sidebar.said(said);
-                // A link changes which work item the pane has: look again.
-                show(&mut sidebar, feed, shown.as_ref(), false);
+            if let Some(line) = driver.sidebar_mut().take_command() {
+                driver.command(&line);
             }
-            if sidebar.take_refresh() {
-                feed.source().refresh();
-            }
-            let now_focus = if follow { feed.focus() } else { None };
-            // The daemon said something changed: the panes and agents are read again
-            // now, not at the next reload.
-            // Spaced out: a change in the gap is read at the end of it.
-            let woke = woken.due(listener.woke(), Instant::now());
-            if now_focus.is_some() && now_focus != shown {
-                shown = now_focus;
-                show(&mut sidebar, feed, shown.as_ref(), woke);
-                reloaded = Instant::now();
-            } else if feed.source().changed() {
-                // A ticket fetched in the background, or a refresh: look again.
-                show(&mut sidebar, feed, shown.as_ref(), woke);
-                if woke {
-                    reloaded = Instant::now();
-                }
-            } else if woke || reloaded.elapsed() >= listener.every(RELOAD) {
-                // Panes change what they run and new ones appear: re-read them too.
-                // A fresh snapshot also clears a problem that has gone away.
-                show(&mut sidebar, feed, shown.as_ref(), true);
-                reloaded = Instant::now();
-            } else {
-                // A focus read that failed, or recovered, shows on this tick.
-                sidebar.set_status(feed.status());
+            if driver.sidebar_mut().take_refresh() {
+                driver.refresh();
             }
         }
     })();
@@ -1040,7 +951,7 @@ const NAV_FOCUS: Duration = Duration::from_millis(500);
 /// How often the nav's status line is read: as often as the status bar reads its own.
 const NAV_BAR: Duration = Duration::from_secs(3);
 /// How long a snapshot or focus read may take before the nav says it is slow.
-const NAV_DEADLINE: Duration = Duration::from_secs(5);
+pub(crate) const NAV_DEADLINE: Duration = Duration::from_secs(5);
 
 /// One preview state per pane, read on workers: a state keeps only the live screen
 /// it was last asked for, and a surface reads several at once. The nav and the
