@@ -4,8 +4,11 @@
 //! `observe.sources` in the config. The picker shows the command the selected source
 //! opens; `⏎` opens it in a pane beside this one, `t` in a new tab, `y` copies it and
 //! `e` edits it first. `--print` prints one source's command (the first, or the one
-//! `--source` picks) and opens nothing. tde writes the command and keeps nothing
-//! (principle 7).
+//! `--source` picks) and opens nothing. tde writes the command, and keeps no log
+//! line or metric (principle 7): only the names the last probe of a host found
+//! ([`tde_store::observe`], one list per host, the target picking from it), so a
+//! down host still shows its last list, greyed. `--fresh` forgets the host's list
+//! and shows none.
 //!
 //! Every command is a POSIX shell line, run with `sh`: on Windows, which has no
 //! `sh`, `tde observe` says so and stops, except with the sample (`--fake`).
@@ -17,14 +20,15 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::Args;
-use tde_adapters::observe::{FAKE_PROBE, Found, discover, parse};
+use tde_adapters::observe::{FAKE_PROBE, Found, parse, read, up};
 use tde_adapters::{BoundedRunner, Cancel, CancelOnDrop, LocalHost, SystemRunner};
 use tde_core::layout::Side;
-use tde_core::observe::{Source, THIS_MACHINE, Viewer, check_word};
+use tde_core::observe::{Source, THIS_MACHINE, Viewer, ago, check_word};
 use tde_core::text::clean_line;
 use tde_core::{Config, Profile, SignalKind};
+use tde_store::observe as kept;
 use tde_tui::Look;
-use tde_tui::observe::{Observe, Place};
+use tde_tui::observe::{Observe, ObserveKeys, Place};
 
 use crate::split::{self, Panes as _, Split};
 
@@ -58,7 +62,17 @@ pub struct ObserveArgs {
     /// Use the built-in sample host instead of asking a real one.
     #[arg(long)]
     fake: bool,
-    /// With --fake: the sample host does not answer, for the empty state.
+    /// Forget the last list kept for this host, and show none if the host is
+    /// down. tde keeps a host's last list of sources (names only, never a
+    /// log or a metric) so a down host still shows them, greyed.
+    #[arg(long)]
+    fresh: bool,
+    /// The phone's layout: one column, rows to tap and a button to open, the
+    /// search line typing from the start.
+    #[arg(long, conflicts_with = "print")]
+    full: bool,
+    /// With --fake: the sample host does not answer, for the empty state. Its last
+    /// list is from 2h ago, or none with --fresh.
     #[arg(long, requires = "fake", hide = true)]
     down: bool,
     /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
@@ -102,32 +116,122 @@ fn viewer(fake: bool) -> Viewer {
     }
 }
 
-/// What the sample host says: its sources, or that it is down.
-fn fake_probe(host: Option<&str>, target: &str, down: bool) -> Found {
+/// How old the sample host's last list is when it is down.
+const FAKE_AGE: i64 = 2 * 3600;
+
+/// What the sample host says: its sources, or that it is down, with its last list
+/// from [`FAKE_AGE`] ago unless `fresh`. The sample never reads or writes the
+/// state directory.
+fn fake_probe(host: Option<&str>, target: &str, down: bool, fresh: bool) -> Found {
     if down {
         let name = host.unwrap_or(tde_core::observe::LOCAL_HOST);
-        return Found::Down(format!(
-            "ssh: connect to host {name} port 22: No route to host"
-        ));
+        let why = format!("ssh: connect to host {name} port 22: No route to host");
+        if fresh {
+            return Found::Down(why);
+        }
+        let (found, _) = read(FAKE_PROBE);
+        let (sources, _) = found.sources(host, target, Viewer::Visidata);
+        return Found::Last {
+            why,
+            sources,
+            age: FAKE_AGE,
+        };
     }
     parse(FAKE_PROBE, host, target, Viewer::Visidata)
 }
 
+/// Where the last lists are kept, and whether to read them: a down host shows the
+/// one kept for it, kept to the target as it is shown. Built once, shared by every
+/// try of the probe.
+#[derive(Debug, Clone)]
+struct Last {
+    /// The state directory; `None` when there is none (no home).
+    dir: Option<std::path::PathBuf>,
+    /// `--fresh`: no last list is shown this run.
+    fresh: bool,
+}
+
+impl Last {
+    /// Ask the host, keep what it found, and on failure stand in the last list.
+    /// A list is a convenience, never what the picker needs to work, but one that
+    /// cannot be kept or read is said: kept on the answer's note (the footer, or
+    /// stderr), unread in the down state.
+    ///
+    /// A probe whose docker failed (`problems`) is kept with the containers of the
+    /// list before it, so a docker hiccup does not wipe them from the list a down
+    /// host shows later.
+    fn probe(
+        &self,
+        runner: &dyn tde_adapters::Runner,
+        host: Option<&str>,
+        target: &str,
+        viewer: Viewer,
+    ) -> Found {
+        match tde_adapters::observe::probe(runner, host) {
+            Ok((found, problems)) => {
+                let note = self.dir.as_deref().and_then(|dir| {
+                    let before = if problems.is_empty() {
+                        None
+                    } else {
+                        kept::load(dir, host).ok().flatten()
+                    };
+                    let keep = match before {
+                        Some((before, _)) => found.clone().with_containers_of(before),
+                        None => found.clone(),
+                    };
+                    kept::save(dir, host, &keep, crate::unix_now())
+                        .err()
+                        .map(|e| {
+                            clean_line(&format!(
+                                "the list could not be kept for when the host is down: {e}"
+                            ))
+                        })
+                });
+                let mut answer = up(&found, problems, host, target, viewer);
+                if let Found::Up { note: n, .. } = &mut answer {
+                    *n = note;
+                }
+                answer
+            }
+            Err(why) => {
+                let Some(dir) = self.dir.as_deref().filter(|_| !self.fresh) else {
+                    return Found::Down(why);
+                };
+                match kept::load(dir, host) {
+                    Ok(Some((found, at))) => Found::Last {
+                        why,
+                        sources: found.sources(host, target, viewer).0,
+                        age: tde_core::observe::age(crate::unix_now(), at),
+                    },
+                    Ok(None) => Found::Down(why),
+                    Err(e) => Found::Unread {
+                        why,
+                        error: clean_line(&e.to_string()),
+                    },
+                }
+            }
+        }
+    }
+}
+
 /// The sources `--print` chooses from, logs first: what the probe found, then the
-/// config's, kept to the target's word and the kind asked for.
+/// config's, kept to the target's word and the kind asked for. A down host's last
+/// list comes after the config's, which need no host.
 fn printable_sources(
     found: &Found,
     own: &[Source],
     target: &str,
     kind: Option<SignalKind>,
 ) -> Vec<Source> {
-    let probed: &[Source] = match found {
-        Found::Up { sources, .. } => sources,
-        Found::Down(_) => &[],
+    let (before, after): (&[Source], &[Source]) = match found {
+        Found::Up { sources, .. } => (sources, &[]),
+        Found::Down(_) | Found::Unread { .. } => (&[], &[]),
+        Found::Last { sources, .. } => (&[], sources),
     };
-    let mut out: Vec<Source> = probed
+    let mut out: Vec<Source> = before
         .iter()
         .chain(own)
+        .chain(after)
         .filter(|s| kind.is_none_or(|k| s.kind == k))
         .filter(|s| s.matches(target))
         .cloned()
@@ -182,8 +286,18 @@ fn empty_message(found: &Found, target: &str, host: Option<&str>) -> String {
     let name = host.unwrap_or(THIS_MACHINE);
     match found {
         Found::Down(why) => format!(
-            "{name} is down: {}\nSources need the host, and tde keeps no list of them.",
+            "{name} is down: {}\nSources need the host, and there is no earlier list of them.",
             clean_line(why)
+        ),
+        Found::Last { why, age, .. } => format!(
+            "{name} is down: {}\nThe last list, from {}, has no source for \"{target}\".",
+            clean_line(why),
+            ago(*age)
+        ),
+        Found::Unread { why, error } => format!(
+            "{name} is down: {}\nSources need the host, and the last list could not be read: {}",
+            clean_line(why),
+            clean_line(error)
         ),
         Found::Up {
             adapters, problems, ..
@@ -283,17 +397,33 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
     let host = args.host.clone();
     let target = args.target.clone();
     let own = config.observe.sources_for(&target, host.as_deref());
-    let (fake, down) = (args.fake, args.down);
+    let keys = ObserveKeys::from_config(&config.keys)
+        .map_err(|e| anyhow::anyhow!("{}: keys.observe: {e}", config_path.display()))?;
+    let (fake, down, fresh) = (args.fake, args.down, args.fresh);
     let viewer = viewer(fake);
+    let last = Last {
+        dir: if fake {
+            None
+        } else {
+            tde_store::state_dir().ok()
+        },
+        fresh,
+    };
+    if fresh
+        && let Some(dir) = &last.dir
+        && let Err(e) = kept::forget(dir, host.as_deref())
+    {
+        eprintln!("tde observe: --fresh: {e}");
+    }
     // Stops the probe's ssh on every way out of here, so quitting while a slow
     // host is asked leaves nothing running.
     let cancel = Cancel::new();
     let _stop = CancelOnDrop(cancel.clone());
     let probe = move || -> Found {
         if fake {
-            fake_probe(host.as_deref(), &target, down)
+            fake_probe(host.as_deref(), &target, down, fresh)
         } else {
-            discover(
+            last.probe(
                 &BoundedRunner::within(PROBE_BUDGET).cancelled_by(cancel.clone()),
                 host.as_deref(),
                 &target,
@@ -312,14 +442,31 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         };
-        if let Found::Down(why) = &found
-            && chosen.is_some()
-        {
-            let name = args.host.as_deref().unwrap_or(THIS_MACHINE);
-            eprintln!(
+        let name = args.host.as_deref().unwrap_or(THIS_MACHINE);
+        match (&found, chosen) {
+            (Found::Up { note: Some(n), .. }, _) => eprintln!("tde observe: {}", clean_line(n)),
+            (Found::Down(why), Some(_)) => eprintln!(
                 "tde observe: {name} is down ({}); printing your own source",
                 clean_line(why)
-            );
+            ),
+            (Found::Unread { why, error }, Some(_)) => eprintln!(
+                "tde observe: {name} is down ({}), and the last list could not be read ({}); \
+                 printing your own source",
+                clean_line(why),
+                clean_line(error)
+            ),
+            (Found::Last { why, age, sources }, Some(s)) => {
+                let from = if sources.iter().any(|l| l == s) {
+                    format!("from the last list, {}", ago(*age))
+                } else {
+                    "your own source".to_owned()
+                };
+                eprintln!(
+                    "tde observe: {name} is down ({}); printing {from}",
+                    clean_line(why)
+                );
+            }
+            _ => {}
         }
         if sources.len() > 1 && args.source.is_none() {
             eprintln!(
@@ -362,7 +509,9 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
         crate::terminal_theme(&config, args.colors),
         crate::terminal_glyphs(&config, args.colors),
     );
-    let picker = Observe::new(&args.target, args.host.as_deref(), kind, own);
+    let picker = Observe::new(&args.target, args.host.as_deref(), kind, own)
+        .with_keys(keys)
+        .with_full(args.full);
     let mut opened = None;
     let mut open = |place: Place, command: &str| -> Result<String, String> {
         if fake {
@@ -397,7 +546,7 @@ mod tests {
 
     #[test]
     fn print_picks_logs_first_and_keeps_the_kind() {
-        let found = fake_probe(Some("my-host"), "api", false);
+        let found = fake_probe(Some("my-host"), "api", false, false);
         let all = printable_sources(&found, &[], "api", None);
         assert!(
             all[0]
@@ -406,13 +555,14 @@ mod tests {
             "{all:?}"
         );
         let metrics = printable_sources(&found, &[], "api", Some(SignalKind::Metrics));
-        assert_eq!(metrics.len(), 1);
-        assert!(metrics[0].command.contains("vd -f jsonl"));
+        assert_eq!(metrics.len(), 2, "netdata, then traefik's request rate");
+        assert!(metrics.iter().all(|m| m.command.ends_with("| vd -f jsonl")));
+        assert!(metrics[1].label.starts_with("request rate"), "{metrics:?}");
     }
 
     #[test]
     fn a_down_host_prints_only_the_config_s_sources() {
-        let found = fake_probe(Some("my-host"), "api", true);
+        let found = fake_probe(Some("my-host"), "api", true, true);
         let own = vec![journald(Some("my-host"), "api.service")];
         assert_eq!(printable_sources(&found, &own, "api", None).len(), 1);
         assert!(printable_sources(&found, &[], "api", None).is_empty());
@@ -420,8 +570,246 @@ mod tests {
     }
 
     #[test]
+    fn a_down_host_s_last_list_prints_after_the_config_s_sources() {
+        let found = fake_probe(Some("my-host"), "api", true, false);
+        let Found::Last {
+            age, ref sources, ..
+        } = found
+        else {
+            panic!("a last list: {found:?}");
+        };
+        assert_eq!(age, FAKE_AGE);
+        assert!(!sources.is_empty());
+        let own = vec![journald(Some("my-host"), "api-own.service")];
+        let all = printable_sources(&found, &own, "api", None);
+        assert_eq!(all[0].label, "api-own.service, follow", "{all:?}");
+        assert_eq!(all.len(), 6, "own, then the last list: {all:?}");
+        assert_eq!(
+            empty_message(&found, "thing", Some("my-host")),
+            "my-host is down: ssh: connect to host my-host port 22: No route to host\n\
+             The last list, from 2h ago, has no source for \"thing\"."
+        );
+    }
+
+    /// The kept list end to end, with a runner that answers once and then fails:
+    /// the second probe stands in the first's list, aged; `--fresh` shows none.
+    #[test]
+    fn a_kept_list_stands_in_for_a_down_host() {
+        use tde_adapters::{CommandOutput, FixtureRunner};
+        let dir = std::env::temp_dir().join(format!("tde-cli-observe-last-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (program, args) = tde_adapters::observe::probe_argv(Some("my-host"));
+        let line = format!("{program} {}", args.join(" "));
+        let ok = FixtureRunner::new().with(&line, CommandOutput::ok(FAKE_PROBE));
+        let down = FixtureRunner::new().with(
+            &line,
+            CommandOutput {
+                code: Some(255),
+                stdout: String::new(),
+                stderr: "ssh: connect to host my-host port 22: No route to host\n".to_owned(),
+            },
+        );
+        let last = Last {
+            dir: Some(dir.clone()),
+            fresh: false,
+        };
+        // Nothing kept yet: plainly down.
+        assert!(matches!(
+            last.probe(&down, Some("my-host"), "api", Viewer::Plain),
+            Found::Down(_)
+        ));
+        let Found::Up { sources: then, .. } =
+            last.probe(&ok, Some("my-host"), "api", Viewer::Plain)
+        else {
+            panic!("up");
+        };
+        let Found::Last { sources, age, why } =
+            last.probe(&down, Some("my-host"), "api", Viewer::Plain)
+        else {
+            panic!("the last list");
+        };
+        assert_eq!(sources, then, "rebuilt the same");
+        assert!((0..60).contains(&age), "{age}");
+        assert!(why.contains("No route to host"), "{why}");
+        // The list is the host's: another target picks from it, and finds
+        // nothing of its own in it. --fresh shows none.
+        let Found::Last { sources: web, .. } =
+            last.probe(&down, Some("my-host"), "web", Viewer::Plain)
+        else {
+            panic!("the host's list");
+        };
+        assert!(
+            !web.is_empty() && web.iter().all(|s| !s.matches("web")),
+            "{web:?}"
+        );
+        let fresh = Last {
+            dir: Some(dir.clone()),
+            fresh: true,
+        };
+        assert!(matches!(
+            fresh.probe(&down, Some("my-host"), "api", Viewer::Plain),
+            Found::Down(_)
+        ));
+        // What is kept is names, never a command.
+        let kept = std::fs::read_to_string(kept::path_in(&dir, Some("my-host"))).expect("kept");
+        assert!(
+            kept.contains("\"api.service\"") && !kept.contains("journalctl"),
+            "{kept}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A runner whose one answer for the probe of `my-host` is `stdout`, or ssh
+    /// failing when `None`.
+    fn runner(stdout: Option<&str>) -> tde_adapters::FixtureRunner {
+        use tde_adapters::CommandOutput;
+        let (program, args) = tde_adapters::observe::probe_argv(Some("my-host"));
+        let line = format!("{program} {}", args.join(" "));
+        tde_adapters::FixtureRunner::new().with(
+            &line,
+            match stdout {
+                Some(out) => CommandOutput::ok(out),
+                None => CommandOutput {
+                    code: Some(255),
+                    stdout: String::new(),
+                    stderr: "ssh: connect to host my-host port 22: No route to host\n".to_owned(),
+                },
+            },
+        )
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("tde-cli-observe-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// A probe whose docker failed keeps the earlier list's containers: a docker
+    /// hiccup never wipes them from what a down host shows.
+    #[test]
+    fn a_degraded_probe_keeps_the_containers_it_could_not_list() {
+        let dir = scratch("degraded");
+        let last = Last {
+            dir: Some(dir.clone()),
+            fresh: false,
+        };
+        let docker_down = "@tde-journald\napi.service loaded active running API\n\
+                           @tde-journald-user\n@tde-docker\n\
+                           Cannot connect to the Docker daemon at unix:///var/run/docker.sock.\n\
+                           @tde-docker-exit 1\n@tde-end\n";
+        assert!(matches!(
+            last.probe(
+                &runner(Some(FAKE_PROBE)),
+                Some("my-host"),
+                "api",
+                Viewer::Plain
+            ),
+            Found::Up { note: None, .. }
+        ));
+        let Found::Up { problems, .. } = last.probe(
+            &runner(Some(docker_down)),
+            Some("my-host"),
+            "api",
+            Viewer::Plain,
+        ) else {
+            panic!("up");
+        };
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        let (list, _) = kept::load(&dir, Some("my-host"))
+            .expect("read")
+            .expect("kept");
+        assert_eq!(list.units, ["api.service"], "the new units");
+        assert_eq!(list.containers.len(), 3, "the earlier containers: {list:?}");
+        assert_eq!(list.traefik_metrics.len(), 1);
+        let Found::Last { sources, .. } =
+            last.probe(&runner(None), Some("my-host"), "api", Viewer::Plain)
+        else {
+            panic!("the last list");
+        };
+        assert!(
+            sources.iter().any(|s| s.label == "api-app container (api)"),
+            "{sources:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A list that cannot be read is said in the down state, not taken for none;
+    /// one that cannot be kept is said on the answer's note.
+    #[test]
+    fn a_list_that_cannot_be_read_or_kept_is_said() {
+        let dir = scratch("unread");
+        let last = Last {
+            dir: Some(dir.clone()),
+            fresh: false,
+        };
+        std::fs::create_dir_all(dir.join(kept::DIR)).expect("dir");
+        std::fs::write(kept::path_in(&dir, Some("my-host")), "{ not json\u{1b}[2J").expect("write");
+        let found = last.probe(&runner(None), Some("my-host"), "api", Viewer::Plain);
+        let Found::Unread { ref why, ref error } = found else {
+            panic!("unread: {found:?}");
+        };
+        assert!(why.contains("No route to host"), "{why}");
+        assert!(error.contains("not a list of tde observe"), "{error}");
+        assert!(tde_core::text::is_clean(error), "{error:?}");
+        assert!(
+            empty_message(&found, "api", Some("my-host"))
+                .contains("the last list could not be read"),
+            "{}",
+            empty_message(&found, "api", Some("my-host"))
+        );
+        // A state directory that is a file: nothing can be kept, and the answer
+        // says so once.
+        let file = dir.join("a-file");
+        std::fs::write(&file, "").expect("write");
+        let blocked = Last {
+            dir: Some(file),
+            fresh: false,
+        };
+        let Found::Up {
+            note: Some(note), ..
+        } = blocked.probe(
+            &runner(Some(FAKE_PROBE)),
+            Some("my-host"),
+            "api",
+            Viewer::Plain,
+        )
+        else {
+            panic!("up with a note");
+        };
+        assert!(note.starts_with("the list could not be kept"), "{note}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An edited time: the oldest there is, or one in the future, is shown sanely.
+    #[test]
+    fn an_edited_time_is_never_an_overflow() {
+        let dir = scratch("times");
+        let last = Last {
+            dir: Some(dir.clone()),
+            fresh: false,
+        };
+        let (found, _) = tde_adapters::observe::read(FAKE_PROBE);
+        for (at, want) in [
+            (i64::MIN, i64::MAX),
+            (crate::unix_now() + 86_400, 0),
+            (i64::MAX, 0),
+        ] {
+            kept::save(&dir, Some("my-host"), &found, at).expect("save");
+            let Found::Last { age, .. } =
+                last.probe(&runner(None), Some("my-host"), "api", Viewer::Plain)
+            else {
+                panic!("the last list");
+            };
+            assert_eq!(age, want, "{at}");
+        }
+        assert_eq!(ago(i64::MAX), "over a year ago");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn no_source_names_the_adapters_asked() {
-        let found = fake_probe(Some("my-host"), "thing", false);
+        let found = fake_probe(Some("my-host"), "thing", false, false);
         assert!(printable_sources(&found, &[], "thing", None).is_empty());
         assert_eq!(
             empty_message(&found, "thing", Some("my-host")),
@@ -432,9 +820,9 @@ mod tests {
 
     #[test]
     fn source_picks_by_number_or_by_words() {
-        let found = fake_probe(Some("my-host"), "api", false);
+        let found = fake_probe(Some("my-host"), "api", false, false);
         let all = printable_sources(&found, &[], "api", None);
-        assert_eq!(all.len(), 4, "{all:?}");
+        assert_eq!(all.len(), 5, "{all:?}");
         assert_eq!(pick(&all, None).expect("first"), all.first());
         assert_eq!(pick(&all, Some("2")).expect("second"), all.get(1));
         let traefik = pick(&all, Some("traefik")).expect("by words").expect("one");
@@ -459,6 +847,7 @@ mod tests {
             sources: Vec::new(),
             adapters: Vec::new(),
             problems: vec!["docker: permission denied".to_owned()],
+            note: None,
         };
         assert_eq!(
             empty_message(&found, "api", None),

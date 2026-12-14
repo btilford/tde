@@ -792,7 +792,8 @@ pub fn run_key_menu(menu: &mut crate::keymenu::KeyMenu, look: &Look) -> io::Resu
 /// tab and says what it did; a command opened closes the picker, a failure is shown
 /// on its footer and it stays, so `open` must never print while the picker holds the
 /// screen. `y` copies with OSC 52. A probe still running when it closes is the
-/// caller's to stop (its runner's cancel): nothing here waits on it.
+/// caller's to stop (its runner's cancel): nothing here waits on it. The phone's
+/// layout (`--full`) takes the mouse: a tap selects a row or opens with the button.
 pub fn run_observe(
     mut picker: crate::observe::Observe,
     look: &Look,
@@ -803,7 +804,9 @@ pub fn run_observe(
     use crate::observe::Request;
     let mut fetch = crate::worker::Fetch::new(probe, deadline);
     fetch.start();
-    let mut terminal = start(false)?;
+    let mouse = picker.full();
+    let mut terminal = start(mouse)?;
+    let mut hits = Vec::new();
     let result = (|| -> io::Result<()> {
         while !picker.closed() {
             if let Some(found) = fetch.poll() {
@@ -813,18 +816,31 @@ pub fn run_observe(
             }
             terminal.draw(|f| {
                 let area = f.area();
-                crate::observe_view::render_observe(&picker, look, area, f.buffer_mut());
+                hits = crate::observe_view::render_observe(&picker, look, area, f.buffer_mut());
             })?;
             if !event::poll(FOLLOW_TICK)? {
                 continue;
             }
-            let Event::Key(k) = event::read()? else {
-                continue;
+            let request = match event::read()? {
+                Event::Key(k) if k.kind == KeyEventKind::Press => picker.key(decode(k)),
+                Event::Mouse(m) if mouse => match m.kind {
+                    MouseEventKind::Down(MouseButton::Left) => hits
+                        .iter()
+                        .find(|(y, _)| *y == m.row)
+                        .and_then(|(_, hit)| picker.tap(*hit)),
+                    MouseEventKind::ScrollDown => {
+                        picker.scroll(true);
+                        None
+                    }
+                    MouseEventKind::ScrollUp => {
+                        picker.scroll(false);
+                        None
+                    }
+                    _ => None,
+                },
+                _ => continue,
             };
-            if k.kind != KeyEventKind::Press {
-                continue;
-            }
-            match picker.key(decode(k)) {
+            match request {
                 Some(Request::Open(place, command)) => match open(place, &command) {
                     Ok(_) => break,
                     Err(e) => picker.say(Err(e)),
@@ -846,7 +862,7 @@ pub fn run_observe(
         }
         Ok(())
     })();
-    stop(false)?;
+    stop(mouse)?;
     result
 }
 

@@ -3,7 +3,12 @@
 `tde observe` opens the logs or metrics of a service in a pane, without remembering
 the command (decision P7, story tde-observe). It finds the sources a host has, shows
 the command it wrote for the one you pick, and opens it beside you. tde writes the
-command and the pane runs it; tde keeps nothing (principle 7).
+command and the pane runs it.
+
+Principle 7, "show, do not store", is about observability data: tde never keeps a
+log line or a metric, and opens a tool for them instead. It does not forbid tde
+keeping its own discovery: the names the last probe of a host found are kept, so a
+down host still shows its sources ([the last list](#the-last-list)).
 
 ```sh
 tde observe api                     # sources of `api` on this machine
@@ -12,12 +17,14 @@ tde observe api --logs              # logs only (--metrics: metrics only)
 tde observe api --host my-host --print   # print the first source's command, open nothing
 tde observe api --print --source 2       # print the second (stderr lists them, numbered)
 tde observe api --print --source coolify # or the first whose row matches these words
+tde observe api --host my-host --fresh   # forget the last list kept for my-host
+tde observe api --full                   # the phone's layout
 tde observe api --fake --host my-host    # the built-in sample host
 ```
 
 ```text
 ╭─ tde · observe ─────────────────────────────────────────── api · my-host ─╮
-│ / api                                                              4 of 8 │
+│ / api                                                              5 of 9 │
 │                                                                           │
 │ LOGS · api on my-host                                                     │
 │ ▌≡ journald api.service, follow                                      lnav │
@@ -26,6 +33,7 @@ tde observe api --fake --host my-host    # the built-in sample host
 │                                                                           │
 │ METRICS                                                                   │
 │  ≈ netdata my-host · api values                                  visidata │
+│  ≈ traefik request rate api.*, over 10s                          visidata │
 │                                                                           │
 │ THE COMMAND · tde writes it, the pane runs it                             │
 │ $ ssh -- my-host 'journalctl -u api.service -f -o json' \                 │
@@ -46,15 +54,20 @@ tde observe api --fake --host my-host    # the built-in sample host
 | `y` | copy it (OSC 52, which reaches your clipboard through ssh and tmux) |
 | `e` | edit it first: `⏎` opens it beside, `C-t` in a new tab, `Esc` cancels |
 | `/` | search the sources; from a target nothing matched, every source |
-| `?` | where the sources come from |
+| `?` | where the sources come from, and why the host is down when it is |
 | `C-r` | ask the host again |
 | `Esc` `q` | close |
+
+These are normal mode's keys, and `keys.observe` in the config rebinds them: one key
+to an `observe:` action, or `none` to unbind one (`tde keys` lists the actions, and
+[config.md](config.md#observe) has an example). The help (`?`) is left with the keys
+of `observe:help` and `observe:quit` as bound there. The search line (`⏎` or `Esc`
+back, `C-u` clear) and the edited command (`⏎`, `C-t`, `Esc`) keep their keys.
 
 Opening a command closes the picker. The pane runs it with `sh -c`, never your login
 shell, so the quoting is POSIX whatever your shell is. Outside tmux and Rex there is
 no pane to open: the picker says so on its footer, and `y` or `--print` give you the
-command. zellij has no new tab yet. The keys are fixed for now; they are not in
-`keys` of the config.
+command. zellij has no new tab yet.
 
 Windows has no `sh`, which both the probe and the commands need, so there
 `tde observe` says so and stops (`--fake` still draws the sample).
@@ -85,9 +98,11 @@ asks kills the probe too, so no ssh is left running after tde exits.
 | Adapter | Finds | Opens |
 |---|---|---|
 | journald | every service unit `systemctl list-units` lists, and the login user's (`systemctl --user`), labelled `(user)` | `journalctl -u <unit> -f -o json \| jq … \| lnav` (`--user-unit` for a user's) |
-| docker | every container `docker ps` lists | `docker logs -f --tail 500 <container> \| lnav` |
+| docker | every container `docker ps` lists | `docker logs -f --tail 500 -- <container> \| lnav` |
 | coolify | containers labelled `coolify.managed=true` | as docker |
 | traefik | a container of the `traefik` image: its access log, kept to `<target>.*` hosts | `docker logs … \| jq -cR 'fromjson? \| select(…)' \| lnav` |
+| traefik | the same container: the request rate of its routers named by the target, over the last hour from a Prometheus server on the host | `ssh … 'docker exec -- <prometheus> wget … /api/v1/query?query=…' \| jq … \| vd -f jsonl` (`curl` for a unit) |
+| traefik | else, when the proxy's Prometheus metrics are on: the same, over 10 seconds | `ssh … 'sh -c "docker exec -- <proxy> wget … /metrics; sleep 10; …"' \| jq -cRs … \| vd -f jsonl` |
 | netdata | a `netdata` container or unit: the current values of the charts whose id names the target | `curl … /api/v1/allmetrics?format=json \| jq … \| vd -f jsonl` |
 | config | `observe.sources` | your command |
 
@@ -95,6 +110,34 @@ A compose service name counts as a container's name, so `api` finds a container
 Coolify named `api-app` for its service `api`. traefik and netdata are offered only
 for a target a unit or container names. The traefik source expects traefik's access
 log in JSON (`accessLog.format: json`); lines that are not JSON are skipped.
+
+The request rate is kept to the routers (and services) named by the target: one
+whose name starts with it (`api@docker`, `api-app@docker`), or one the target's
+containers define in their labels (`traefik.http.routers.<name>.rule`, read from
+`docker ps`). Coolify names its routers by an id (`http-0-<id>`), not the service, so
+for its apps the labels are what find them.
+
+**Over the last hour**, when the probe finds a Prometheus server on the host: a
+container of the `prometheus` image, else a `prometheus.service` unit. The command
+asks its HTTP API at `127.0.0.1:9090` (inside the container with `docker exec -- …
+wget`, on the host with `curl`) for
+`sum by (router, code) (rate(traefik_router_requests_total{router=~"…"}[1h]))`, and
+jq gives one row per router and status code with its requests a second. tde keeps
+nothing for it: the history is Prometheus's. That server must scrape traefik; when it
+does not, the rows are empty. The row says `last 1h`.
+
+**Over 10 seconds** otherwise, from traefik's own Prometheus endpoint, which the
+probe finds in the proxy's arguments (`docker inspect`): `--metrics.prometheus` (or
+any of its options) turns it on, on the entry point `--metrics.prometheus.entrypoint`
+names (`traefik` by default), at that entry point's `--entrypoints.<name>.address`
+(`:8080` for `traefik`). The command reads `/metrics` on `127.0.0.1`, or on the
+address the entry point is bound to when it names one (`192.0.2.5:8082`), after
+checking that it is an address. A traefik configured from a file, not flags, gets no
+10-second rate. The endpoint has counters, not rates, so the command reads it twice,
+10 seconds apart, inside the container (`docker exec -- <proxy> wget`, which the
+traefik image has), in one ssh connection; jq then gives one row per router or
+service and status code, with its requests a second over those 10 seconds and its
+total. The row says `over 10s`.
 
 The netdata source reads `/api/v1/allmetrics`, which holds the latest value of every
 chart, and keeps the charts whose id has a name starting with the target
@@ -104,8 +147,8 @@ and units. It is a snapshot; reopen it, or reload in visidata, for newer values.
 The commands need `jq` and `lnav` on this machine, and `journalctl`, `docker` or
 `curl` on the host; tde does not check those, and the pane shows what is missing.
 Metrics open in visidata (`vd`) when it is on this machine's `PATH`, checked each time
-`tde observe` runs; without it the netdata rows are a plain table (`jq -r … @tsv |
-less -S`), with the row's tool shown as `jq + less`.
+`tde observe` runs; without it the netdata and request-rate rows are a plain table
+(`jq -r … @tsv | less -S`), with the row's tool shown as `jq + less`.
 
 A docker that is installed but fails (most often `permission denied` on its socket,
 for a user not in the `docker` group) is not taken for one with no containers: the
@@ -130,19 +173,70 @@ observe:
       tool: lnav                   # shown at the end of the row
 ```
 
-They need no probe, so they stay when the host is down.
+They need no probe, so they stay when the host is down, and are not greyed.
+
+## The last list
+
+Each time a host answers, tde keeps what it found: the names of its units,
+containers (and the traefik routers their labels define) and traefik's metrics
+address, in a small JSON file per host, `observe/<host>.json` under tde's state
+directory (`$TDE_STATE_DIR`, else `$XDG_STATE_HOME/tde`, else
+`~/.local/state/tde`). The list is the host's, whatever the target: a probe finds
+everything a host runs, and the target picks from it when it is shown. The directory
+is readable by you only (0700) and each file too (0600), written whole by rename
+through a new temporary file, so a reader never sees half of one. It holds no
+command, no log line and no metric: the commands are rebuilt from the names each
+run, and a name with a control character, or one that starts with `-`, is dropped on
+reading, as from the host.
+
+The file's name is the host with every byte but lowercase letters, digits, `.`, `_`
+and `-` written `%XX`, so it is a valid name everywhere and a file system that ignores
+case (macOS, Windows) never folds `My-Host` onto `my-host`; a name too long for a
+file system is cut and ends in a hash of the host. The file records its host, and a
+file whose host is not the one asked for is an error, never another host's list.
+
+A probe whose docker failed (`permission denied`) keeps the containers of the list
+before it, so a docker hiccup does not wipe them from what a down host shows later.
+A list that cannot be kept (a full disk, a read-only state directory) is said once,
+on the footer, or on `--print`'s stderr. Files named `<host>+<target>.json`, kept
+per target by earlier builds, are never read; delete them.
+
+When the host is down, that list stands in (board SurfEmpty): `The last list is
+from 2h ago, and every source is greyed.` A greyed source cannot be opened or edited,
+since its host is not there; `y` copies every command shown anyway, one a line, for
+when the host is back.
+
+`--fresh` forgets the host's list before asking, and shows none if the host is
+down. Deleting the `observe/` directory forgets every host. `--fake`
+never reads or writes it: its sample host, `--down`, has a last list from 2h ago, or
+none with `--fresh`.
+
+## The phone layout
+
+`--full` draws board SurfPhoneMore: the whole screen in one frame titled `tde` and
+`observe`, the search line taking the keys from the start (`Esc` for normal mode),
+the sources without sections or tools, the command in two lines (its first stage cut
+to fit, then its last), and a `[ Open in a pane ]` button. It takes the mouse: a tap
+selects a source, the button opens it beside, and the wheel moves. A down host's
+greyed list has no button.
 
 ## When there is nothing to show
 
 - **The host is down** (ssh failed or did not answer in time): `✗ my-host is down`,
-  ssh's reason, and `C-r` to ask again. tde keeps no list of a host's sources, so it
-  has none from earlier to show; your own sources are still listed, and `y` copies
-  them anyway.
+  how old [the last list](#the-last-list) is, and `C-r retry   y copy the commands
+  anyway`, as board SurfEmpty has it. ssh's reason is not in the body: it is on the
+  right of the footer, whose keys are only `esc close`, and in full behind `?`.
+  Retry stays in the body, where the board puts it, and in `?`. The last list and
+  your own sources are listed, the last list greyed, and `y` copies their commands
+  anyway. With no last list (never asked, or `--fresh`) it says there is no earlier
+  list; with one that cannot be read (an edited or damaged file), it says so and
+  why: `the last list could not be read: …`.
 - **No source for the target**: `No sources for "thing"`, and which adapters answered.
   `/` searches every source the host has, and `?` shows how to add your own.
 
 `--print` says the same on stderr and exits 1. With the host down, it still prints
-your first own source for the target, if there is one.
+your first own source for the target, else the last list's first, and says which on
+stderr.
 
 ## Safety
 
@@ -166,21 +260,28 @@ puts a backslash inside single quotes, so it reads the same when the login shell
 fish. `{target}` and `{host}` in your own sources need no second quoting: the
 characters they may hold mean nothing to any shell.
 
+The request rate runs a short list on the host (two samples and a sleep), so its
+line is quoted three times: each word, then the line as `sh -c`'s one argument, then
+all of that as ssh's command word. The proxy's name stays one argument of
+`docker exec` whatever it holds. A container's name always follows `--` (`docker
+logs`, `docker exec`, `docker inspect`), and a unit or container whose name starts
+with `-` is dropped, so no name is read as an option. Router names from labels are
+kept to letters, digits, `_` and `-` before they go into a regex; the Prometheus
+query is URL-encoded into one word.
+
 What a host prints back (ssh's error, docker's) is shown on one line with control
 characters removed, in the picker and on `--print`'s stderr.
 
 ## Not built yet
 
-- **The last list of a down host** (board SurfEmpty). Open question for the
-  maintainer: the board shows a down host's sources "from 2h ago", greyed, which
-  needs tde to store the list from an earlier run. That conflicts with principle 7
-  (show, do not store), so tde shows no list and says it keeps none. Either the board
-  or the principle has to give.
-- **Request rate from traefik** (board SurfObserve's second metric): it needs
-  traefik's metrics endpoint, which the probe does not look for.
-- **Netdata in the browser**: the netdata source opens the values in visidata, not a
-  browser, since a pane cannot open one on every system. No history either: the
-  values are the latest, not a range.
-- **`tde observe --full`** (board SurfPhoneMore): the picker draws at 50 columns,
-  but there is no phone layout with a button yet.
-- **Configurable keys** (`keys.observe`) and the `prefix t o` key.
+- **Netdata in the browser** (board SurfObserve's `browser ↗`): tde has no portable
+  way to open a URL (no `xdg-open`, `open` or `start` helper), and a pane on a remote
+  host could not reach the browser anyway, so the netdata source opens its values in
+  visidata. No history either: the values are the latest, not a range.
+- **The request rate over the last hour without Prometheus** (board SurfObserve):
+  that needs a store of samples, which is observability data tde does not keep. A
+  host with no Prometheus server gets the rate over 10 seconds, labelled so.
+- **The `prefix a o` key**: decision P13 put observe at `prefix t o`; decision 46
+  moved every tde pane key behind `prefix a`, and `prefix a o` comes with the
+  sub-prefix keys, on their own branch. `tde keys export` prints no observe line yet.
+- **A new tab in zellij.**

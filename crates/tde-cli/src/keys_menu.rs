@@ -110,7 +110,9 @@ pub fn run(config_path: &Path, config: Config, args: &KeysArgs) -> Result<ExitCo
     }
     // Not on a terminal (piped, say): the list, for a pager.
     if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
-        return keys_list(config_path, &config, &keymap, &nav);
+        let observe = tde_tui::observe::ObserveKeys::from_config(&config.keys)
+            .with_context(|| format!("{}: keys.observe", config_path.display()))?;
+        return keys_list(config_path, &config, &keymap, &nav, &observe);
     }
     let live = if args.fake { Ok(None) } else { env_mux() };
     let sources = Sources {

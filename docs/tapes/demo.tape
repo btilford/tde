@@ -714,6 +714,25 @@ Type " -q"
 Sleep 1.2s
 Escape
 Sleep 500ms
+Type "G"
+Sleep 2s
+Type "q"
+Sleep 500ms
+Type "clear"
+Enter
+Sleep 300ms
+
+## Observe: a down host keeps its last list, greyed, with its age (tde-observe)
+Type "tde observe api --host my-host --fake --down"
+Sleep 500ms
+Enter
+Sleep 2.5s
+Type "j"
+Sleep 1s
+Type "?"
+Sleep 1.5s
+Type "?"
+Sleep 500ms
 Type "q"
 Sleep 500ms
 Type "clear"

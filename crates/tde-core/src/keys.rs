@@ -75,6 +75,11 @@ pub struct KeysConfig {
     /// `a`, `c`, sharing the `a` table with `nav_toggle`. One or two keys; empty
     /// prints no lines.
     pub context_toggle: Vec<String>,
+    /// `tde observe`'s keys added over its defaults: one key to an `observe:`
+    /// action, for example `o: observe:open`, or `none` to unbind it. Run `tde keys`
+    /// for the names. The search line and the edited command keep their keys.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub observe: BTreeMap<String, String>,
     /// Rex's `keys.lua`, for `tde keys --check`. Relative to the config file's
     /// directory; `~` is the home directory. Read only.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -99,6 +104,7 @@ impl Default for KeysConfig {
             attention: vec!["a a".to_owned()],
             dash: vec!["a d".to_owned()],
             context_toggle: vec!["a c".to_owned()],
+            observe: BTreeMap::new(),
             rex: None,
             tmux: None,
         }

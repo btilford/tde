@@ -201,10 +201,287 @@ pub enum Found {
         /// the empty state names it, so an adapter that could not answer is not
         /// mistaken for one that has nothing.
         problems: Vec<String>,
+        /// What tde could not do with the answer, one line (the list could not be
+        /// kept for a down host): said once, on the footer or stderr.
+        note: Option<String>,
     },
     /// The host could not be reached, or the probe could not run: why, one line,
     /// with no control characters.
     Down(String),
+    /// The host could not be reached, but an earlier probe of it for this target
+    /// left its list (board SurfEmpty): the sources it had then, shown greyed, and
+    /// how old the list is.
+    Last {
+        /// Why the host could not be reached, as [`Found::Down`] says it.
+        why: String,
+        /// The sources of the last list, rebuilt from what it found.
+        sources: Vec<Source>,
+        /// How long ago the list was made, in seconds; never negative.
+        age: i64,
+    },
+    /// The host could not be reached, and the list kept from an earlier probe
+    /// could not be read (an edited or damaged file): both reasons, one line each.
+    Unread {
+        /// Why the host could not be reached, as [`Found::Down`] says it.
+        why: String,
+        /// Why the kept list could not be read.
+        error: String,
+    },
+}
+
+/// `2h ago`, `9m ago`, `just now`: how old a last list is, as board SurfEmpty says
+/// it. A list from the future (a clock set back, an edited file) is `just now`;
+/// past a year it is `over a year ago`, however far.
+pub fn ago(secs: i64) -> String {
+    match secs.max(0) {
+        s if s < 60 => "just now".to_owned(),
+        s if s < 3600 => format!("{}m ago", s / 60),
+        s if s < 86_400 => format!("{}h ago", s / 3600),
+        s if s < 365 * 86_400 => format!("{}d ago", s / 86_400),
+        _ => "over a year ago".to_owned(),
+    }
+}
+
+/// How old a list made at `at` is at `now`, in seconds: never negative and never
+/// an overflow, whatever an edited file says.
+pub fn age(now: i64, at: i64) -> i64 {
+    now.saturating_sub(at).max(0)
+}
+
+/// One container a probe found.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Container {
+    /// Its name.
+    pub name: String,
+    /// Its image, `traefik:v3`.
+    pub image: String,
+    /// Whether Coolify manages it (`coolify.managed=true`).
+    pub coolify: bool,
+    /// Its compose service, empty when it has none.
+    pub service: String,
+    /// The traefik routers and services its labels define
+    /// (`traefik.http.routers.<name>.rule`): Coolify names them by an id, not by
+    /// the service, so its request rate is found by these.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub traefik_names: Vec<String>,
+}
+
+/// A traefik proxy whose Prometheus metrics are on (`--metrics.prometheus`), and
+/// the port of the entry point that serves `/metrics` inside its container.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TraefikMetrics {
+    /// The proxy's container.
+    pub proxy: String,
+    /// The port `/metrics` is served on, inside the container.
+    pub port: u16,
+    /// The address its entry point is bound to, when it names one
+    /// (`192.0.2.5:8082`): an IP address or a host name. Empty for every address
+    /// (`:8082`, `0.0.0.0:8082`), read on `127.0.0.1`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub address: String,
+}
+
+impl TraefikMetrics {
+    /// The URL of `/metrics` inside the proxy's container.
+    pub fn url(&self) -> String {
+        let host = match self.address.as_str() {
+            "" => "127.0.0.1".to_owned(),
+            a if a.contains(':') => format!("[{a}]"),
+            a => a.to_owned(),
+        };
+        format!("http://{host}:{}/metrics", self.port)
+    }
+}
+
+/// Whether `a` is an address a URL can hold bare: an IP address, or a host name of
+/// letters, digits, `.` and `-` that does not start with `-`. Empty is not one.
+pub fn bind_address(a: &str) -> bool {
+    a.parse::<std::net::IpAddr>().is_ok()
+        || (!a.is_empty()
+            && !a.starts_with(['-', '.'])
+            && a.len() <= 253
+            && a.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')))
+}
+
+/// Whether `n` is a router or service name tde puts in a regex and a command:
+/// letters, digits, `_` and `-`, not starting with `-`.
+fn traefik_name(n: &str) -> bool {
+    !n.is_empty()
+        && !n.starts_with('-')
+        && n.len() <= 128
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+}
+
+/// What a probe found on a host, before it becomes sources: names, and nothing
+/// a unit or container logged or measured. This is all tde keeps of a host between
+/// runs (principle 7 covers observability data, not tde's own discovery), so a
+/// down host still shows its last list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Discovery {
+    /// The system's service units, `api.service`.
+    pub units: Vec<String>,
+    /// The login user's service units (`systemctl --user`).
+    pub user_units: Vec<String>,
+    /// Every container `docker ps` listed.
+    pub containers: Vec<Container>,
+    /// The traefik proxies that serve metrics.
+    pub traefik_metrics: Vec<TraefikMetrics>,
+}
+
+/// Whether a docker image is `name`'s: `traefik:v3`, `netdata/netdata:stable`,
+/// `registry.example.com/traefik`.
+pub fn image_is(image: &str, name: &str) -> bool {
+    let path = image.split(':').next().unwrap_or(image);
+    path.rsplit('/').any(|part| part == name)
+}
+
+impl Discovery {
+    /// Only the names that are safe in a command tde prints: no control character
+    /// and no bidi mark anywhere, units that are `.service` units, and no name
+    /// that starts with `-` (an option to the program it is given to). A probe's
+    /// output and a kept list from disk both pass through here, so neither can
+    /// bring a name into a command that `--print` would write to the terminal.
+    pub fn cleaned(mut self) -> Self {
+        use crate::text::is_clean;
+        let unit = |u: &String| {
+            u.ends_with(".service") && is_clean(u) && !u.contains(' ') && !u.starts_with('-')
+        };
+        self.units.retain(unit);
+        self.user_units.retain(unit);
+        self.containers.retain(|c| {
+            !c.name.is_empty()
+                && !c.name.contains(' ')
+                && !c.name.starts_with('-')
+                && [&c.name, &c.image, &c.service].iter().all(|s| is_clean(s))
+        });
+        for c in &mut self.containers {
+            c.traefik_names.retain(|n| traefik_name(n));
+        }
+        let names: Vec<String> = self.containers.iter().map(|c| c.name.clone()).collect();
+        self.traefik_metrics.retain(|t| {
+            t.port > 0
+                && names.contains(&t.proxy)
+                && (t.address.is_empty() || bind_address(&t.address))
+        });
+        self
+    }
+
+    /// Keep the containers of `before` (and its proxies' metrics) when this probe's
+    /// docker could not answer: a host whose docker failed still has them, and a
+    /// list kept without them would lose them for a down host.
+    #[must_use]
+    pub fn with_containers_of(mut self, before: Self) -> Self {
+        self.containers = before.containers;
+        self.traefik_metrics = before.traefik_metrics;
+        self
+    }
+
+    /// The Prometheus server on the host, if there is one: a container whose image
+    /// is `prometheus`, else a `prometheus.service` unit.
+    pub fn prometheus(&self) -> Option<Prometheus> {
+        self.containers
+            .iter()
+            .find(|c| image_is(&c.image, "prometheus"))
+            .map(|c| Prometheus::Container(c.name.clone()))
+            .or_else(|| {
+                self.units
+                    .iter()
+                    .any(|u| u == "prometheus.service")
+                    .then_some(Prometheus::Unit)
+            })
+    }
+
+    /// The traefik routers and services the labels of `target`'s containers
+    /// define: one whose name or compose service is named by `target`.
+    pub fn traefik_names_for(&self, target: &str) -> Vec<String> {
+        let t = target.to_lowercase();
+        let mut out: Vec<String> = Vec::new();
+        for c in &self.containers {
+            let named = [&c.name, &c.service]
+                .iter()
+                .any(|n| starts_a_name(&n.to_lowercase(), &t));
+            if named {
+                for n in &c.traefik_names {
+                    if !out.contains(n) {
+                        out.push(n.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The sources it makes on `host` for `target`, and the adapters that had
+    /// something: units, then containers, then traefik's and netdata's, which are
+    /// kept to the target and offered only when a unit or a container names it.
+    /// `viewer` is where the metrics rows go.
+    pub fn sources(
+        &self,
+        host: Option<&str>,
+        target: &str,
+        viewer: Viewer,
+    ) -> (Vec<Source>, Vec<&'static str>) {
+        let mut adapters = Vec::new();
+        if !self.units.is_empty() || !self.user_units.is_empty() {
+            adapters.push(Origin::Journald.name());
+        }
+        if !self.containers.is_empty() {
+            adapters.push(Origin::Docker.name());
+        }
+        if self.containers.iter().any(|c| c.coolify) {
+            adapters.push(Origin::Coolify.name());
+        }
+        let mut sources: Vec<Source> = self.units.iter().map(|u| journald(host, u)).collect();
+        sources.extend(self.user_units.iter().map(|u| journald_user(host, u)));
+        sources.extend(
+            self.containers
+                .iter()
+                .map(|c| docker(host, &c.name, &c.service, c.coolify)),
+        );
+        // traefik and netdata are offered for a service the host runs: one a unit
+        // or a container already names. A target nothing names has no requests or
+        // charts.
+        let known = sources.iter().any(|s| s.matches(target));
+        if known {
+            let mut rate = None;
+            if let Some(proxy) = self
+                .containers
+                .iter()
+                .find(|c| image_is(&c.image, "traefik"))
+            {
+                adapters.push(Origin::Traefik.name());
+                sources.push(traefik(host, &proxy.name, target));
+                let names = self.traefik_names_for(target);
+                // The last hour from a Prometheus server on the host, else two
+                // samples of the proxy's own counters.
+                rate = match self.prometheus() {
+                    Some(p) => Some(prometheus_rate(host, &p, target, &names, viewer)),
+                    None => self
+                        .traefik_metrics
+                        .iter()
+                        .find(|m| m.proxy == proxy.name)
+                        .map(|m| traefik_rate(host, m, target, &names, viewer)),
+                };
+            }
+            let has_netdata = self
+                .containers
+                .iter()
+                .any(|c| image_is(&c.image, "netdata"))
+                || self.units.iter().any(|u| u == "netdata.service");
+            if has_netdata {
+                adapters.push(Origin::Netdata.name());
+                sources.push(netdata(host, target, viewer));
+            }
+            // After netdata, as board SurfObserve lists the metrics.
+            sources.extend(rate);
+        }
+        (sources, adapters)
+    }
 }
 
 /// Characters a word passes through a shell unquoted, in sh and in fish alike.
@@ -344,7 +621,15 @@ pub fn docker(host: Option<&str>, container: &str, service: &str, coolify: bool)
             "{} 2>&1 | lnav",
             on_host(
                 host,
-                &["docker", "logs", "-f", "--tail", DOCKER_TAIL, container]
+                &[
+                    "docker",
+                    "logs",
+                    "-f",
+                    "--tail",
+                    DOCKER_TAIL,
+                    "--",
+                    container
+                ]
             )
         ),
         subject,
@@ -364,7 +649,7 @@ pub fn traefik(host: Option<&str>, proxy: &str, target: &str) -> Source {
             "{} 2>&1 | jq -cR {} | lnav",
             on_host(
                 host,
-                &["docker", "logs", "-f", "--tail", DOCKER_TAIL, proxy]
+                &["docker", "logs", "-f", "--tail", DOCKER_TAIL, "--", proxy]
             ),
             sh_quote(&filter)
         ),
@@ -382,33 +667,58 @@ pub enum Viewer {
     Plain,
 }
 
+/// Rows of JSON objects that the jq `program` makes, in `viewer`: visidata reads
+/// them as JSON lines; the plain table prints `fields` of each, tab-separated, in
+/// `less -S`. `slurp` reads jq's input as one raw string (`-Rs`). Returns the tool
+/// the row shows and the pipeline's tail.
+fn view(program: &str, fields: &[&str], slurp: bool, viewer: Viewer) -> (&'static str, String) {
+    let raw = if slurp { "Rs" } else { "" };
+    match viewer {
+        Viewer::Visidata => (
+            "visidata",
+            format!("jq -c{raw} {} | vd -f jsonl", sh_quote(program)),
+        ),
+        Viewer::Plain => {
+            let cols = fields
+                .iter()
+                .map(|f| format!(".{f}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            (
+                "jq + less",
+                format!(
+                    "jq -r{raw} {} | less -S",
+                    sh_quote(&format!("{program} | [{cols}] | @tsv"))
+                ),
+            )
+        }
+    }
+}
+
+/// A jq regex that finds `target` at the start of a name, as [`Source::matches`]
+/// reads one: at the start or after a mark. `target` must pass [`check_word`]:
+/// a `.` is the only character it lets through that a regex reads specially, and
+/// `\\.` in the jq string is `\.` to the regex.
+fn name_regex(target: &str) -> String {
+    format!("(^|[^a-z0-9]){}", target.replace('.', r"\\."))
+}
+
 /// The netdata agent's current values, one row per dimension of every chart whose
 /// id has a name starting with `target` (`cgroup_api.cpu`, `systemd_api.mem`), as
 /// [`Source::matches`] reads a name. Read from `/api/v1/allmetrics`, which holds
 /// each chart's latest value, so the rows are numbers, not chart metadata.
 /// `target` must pass [`check_word`]: it goes into a jq regex.
 pub fn netdata(host: Option<&str>, target: &str, viewer: Viewer) -> Source {
-    // A `.` in the target is the only character check_word lets through that a
-    // regex reads specially. `\\.` in the jq string is `\.` to the regex.
-    let re = target.replace('.', r"\\.");
     let rows = format!(
-        r#"to_entries[] | select(.key | test("(^|[^a-z0-9]){re}"; "i")) | .value as $c | $c.dimensions | to_entries[] | {{chart: $c.name, dimension: .value.name, value: .value.value, units: $c.units}}"#
+        r#"to_entries[] | select(.key | test("{}"; "i")) | .value as $c | $c.dimensions | to_entries[] | {{chart: $c.name, dimension: .value.name, value: .value.value, units: $c.units}}"#,
+        name_regex(target)
     );
-    let (tool, view) = match viewer {
-        Viewer::Visidata => (
-            "visidata",
-            format!("jq -c {} | vd -f jsonl", sh_quote(&rows)),
-        ),
-        Viewer::Plain => (
-            "jq + less",
-            format!(
-                "jq -r {} | less -S",
-                sh_quote(&format!(
-                    "{rows} | [.chart, .dimension, .value, .units] | @tsv"
-                ))
-            ),
-        ),
-    };
+    let (tool, view) = view(
+        &rows,
+        &["chart", "dimension", "value", "units"],
+        false,
+        viewer,
+    );
     Source {
         origin: Origin::Netdata,
         kind: SignalKind::Metrics,
@@ -425,6 +735,143 @@ pub fn netdata(host: Option<&str>, target: &str, viewer: Viewer) -> Source {
                 ]
             )
         ),
+        subject: target.to_owned(),
+    }
+}
+
+/// How far apart, in seconds, the two samples of traefik's request counters are
+/// that a request rate is worked out from.
+pub const RATE_SECONDS: u32 = 10;
+
+/// What the request-rate command prints between its two samples.
+const NEXT_SAMPLE: &str = "@tde-next";
+
+/// A jq regex for the routers and services a rate is kept to: one whose name
+/// starts with `target` ([`name_regex`]), or one of `names`, the routers and
+/// services the target's containers define in their labels (Coolify's, named by an
+/// id), before their `@provider`. `names` pass `traefik_name`: no regex syntax.
+fn rate_regex(target: &str, names: &[String]) -> String {
+    let mut re = name_regex(target);
+    if !names.is_empty() {
+        re.push_str(&format!("|^({})@", names.join("|")));
+    }
+    re
+}
+
+/// The request rate of traefik's routers and services named by `target`
+/// ([`rate_regex`]: by name, or by the routers its containers' labels define), per
+/// status code, in requests a second. traefik's Prometheus endpoint has counters,
+/// not rates, and tde keeps no history, so the command reads the counters twice,
+/// [`RATE_SECONDS`] apart, on the host in one ssh connection
+/// (`docker exec -- <proxy> wget … /metrics` on the entry point's address), and jq
+/// works out the rate from the two. `target` must pass [`check_word`]: it goes into
+/// a jq regex.
+pub fn traefik_rate(
+    host: Option<&str>,
+    metrics: &TraefikMetrics,
+    target: &str,
+    names: &[String],
+    viewer: Viewer,
+) -> Source {
+    let url = metrics.url();
+    let sample = on_host(
+        None,
+        &["docker", "exec", "--", &metrics.proxy, "wget", "-qO-", &url],
+    );
+    let secs = RATE_SECONDS.to_string();
+    // One shell line for the host, its words quoted, run there by `sh -c`; on_host
+    // quotes it again for ssh.
+    let twice = format!(
+        "{sample}; echo {NEXT_SAMPLE}; {}; {sample}",
+        on_host(None, &["sleep", &secs])
+    );
+    let rows = format!(
+        r#"def samples: [splits("\n") | capture("^traefik_(?<kind>router|service)_requests_total[{{](?<labels>[^}}]*)[}}] (?<n>[^ ]+)") | (.labels | [scan("([a-z_]+)=\"([^\"]*)\"") | {{key: .[0], value: .[1]}}] | from_entries) as $l | {{kind, name: (if .kind == "router" then $l.router else $l.service end), code: $l.code, n: (.n | tonumber)}}]; def total($s; $k): [$s[] | select(.kind == $k.kind and .name == $k.name and .code == $k.code) | .n] | add // 0; split("{NEXT_SAMPLE}\n") | (.[0] | samples) as $a | ((.[1] // "") | samples) as $b | $b | map({{kind, name, code}}) | unique[] | select(.name // "" | test("{re}"; "i")) | . as $k | {{kind, name, code, per_second: ((total($b; $k) - total($a; $k)) / {secs}), total: total($b; $k)}}"#,
+        re = rate_regex(target, names)
+    );
+    let (tool, view) = view(
+        &rows,
+        &["kind", "name", "code", "per_second", "total"],
+        true,
+        viewer,
+    );
+    Source {
+        origin: Origin::Traefik,
+        kind: SignalKind::Metrics,
+        label: format!("request rate {target}.*, over {secs}s"),
+        tool: tool.to_owned(),
+        command: format!("{} | {view}", on_host(host, &["sh", "-c", &twice])),
+        subject: target.to_owned(),
+    }
+}
+
+/// A Prometheus server on a host, found by the probe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Prometheus {
+    /// In a container, by name: asked with `docker exec -- <name> wget`.
+    Container(String),
+    /// A `prometheus.service` unit: asked with `curl` on the host.
+    Unit,
+}
+
+/// Where Prometheus serves its HTTP API, inside its container or on its host.
+const PROMETHEUS_API: &str = "http://127.0.0.1:9090/api/v1/query";
+
+/// `s` percent-encoded for a URL's query: every byte but `A-Z a-z 0-9 - . _ ~`.
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The PromQL that gives the last hour's request rate of the routers named by
+/// `target` ([`rate_regex`], as RE2 reads it, anchored and case-insensitive) or
+/// listed in `names`, per router and status code. `target` must pass
+/// [`check_word`]: a `.` is the only character in it a regex reads, escaped here.
+pub fn prometheus_query(target: &str, names: &[String]) -> String {
+    let mut re = format!("(?i)(.*[^a-z0-9])?{}.*", target.replace('.', r"\\."));
+    if !names.is_empty() {
+        re.push_str(&format!("|({})@.*", names.join("|")));
+    }
+    format!(r#"sum by (router, code) (rate(traefik_router_requests_total{{router=~"{re}"}}[1h]))"#)
+}
+
+/// The request rate over the last hour of traefik's routers named by `target`,
+/// per status code, from the Prometheus server `prometheus` on the host: an
+/// instant query of `rate(…[1h])` on its HTTP API ([`prometheus_query`]). tde
+/// keeps nothing: Prometheus has the history. It needs that server to scrape
+/// traefik's metrics; when it does not, the rows are empty.
+pub fn prometheus_rate(
+    host: Option<&str>,
+    prometheus: &Prometheus,
+    target: &str,
+    names: &[String],
+    viewer: Viewer,
+) -> Source {
+    let url = format!(
+        "{PROMETHEUS_API}?query={}",
+        url_encode(&prometheus_query(target, names))
+    );
+    let ask = match prometheus {
+        Prometheus::Container(name) => {
+            on_host(host, &["docker", "exec", "--", name, "wget", "-qO-", &url])
+        }
+        Prometheus::Unit => on_host(host, &["curl", "-fsS", &url]),
+    };
+    let rows = ".data.result[] | {router: .metric.router, code: .metric.code, per_second: (.value[1] | tonumber)}";
+    let (tool, view) = view(rows, &["router", "code", "per_second"], false, viewer);
+    Source {
+        origin: Origin::Traefik,
+        kind: SignalKind::Metrics,
+        label: format!("request rate {target}.*, last 1h"),
+        tool: tool.to_owned(),
+        command: format!("{ask} | {view}"),
         subject: target.to_owned(),
     }
 }
@@ -574,7 +1021,7 @@ mod tests {
         assert_eq!(d.label, "api container");
         assert_eq!(
             d.command,
-            "ssh -- my-host 'docker logs -f --tail 500 api' 2>&1 | lnav"
+            "ssh -- my-host 'docker logs -f --tail 500 -- api' 2>&1 | lnav"
         );
         let c = docker(None, "api-app", "api", true);
         assert_eq!(c.origin, Origin::Coolify);
@@ -588,7 +1035,7 @@ mod tests {
         let t = traefik(Some("my-host"), "proxy", "api");
         assert_eq!(
             t.command,
-            "ssh -- my-host 'docker logs -f --tail 500 proxy' 2>&1 | jq -cR \
+            "ssh -- my-host 'docker logs -f --tail 500 -- proxy' 2>&1 | jq -cR \
              'fromjson? | select((.RequestHost // \"\") | startswith(\"api.\"))' | lnav"
         );
         let n = netdata(Some("my-host"), "api", Viewer::Visidata);
@@ -621,11 +1068,24 @@ mod tests {
     /// make the shell do more than split (an unquoted `;`, `|`, `&`, `$`, a
     /// backtick, a redirect, a glob): a line that holds one would run it.
     fn sh_words(line: &str) -> Vec<String> {
+        let mut commands = sh_commands(line, false);
+        assert_eq!(commands.len(), 1, "one command in {line}");
+        commands.remove(0)
+    }
+
+    /// [`sh_words`] for a list of commands: `; ` between them is the one piece of
+    /// syntax let through, and only when `list` says so.
+    fn sh_commands(line: &str, list: bool) -> Vec<Vec<String>> {
+        let mut commands = Vec::new();
         let mut words = Vec::new();
         let mut word: Option<String> = None;
         let mut chars = line.chars();
         while let Some(c) = chars.next() {
             match c {
+                ';' if list => {
+                    words.extend(word.take());
+                    commands.push(std::mem::take(&mut words));
+                }
                 ' ' | '\t' => {
                     if let Some(w) = word.take() {
                         words.push(w);
@@ -652,7 +1112,8 @@ mod tests {
             }
         }
         words.extend(word);
-        words
+        commands.push(words);
+        commands
     }
 
     const HOSTILE: [&str; 9] = [
@@ -724,6 +1185,457 @@ mod tests {
         }
         assert!(!dir.join("p.service").exists(), "nothing ran");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn metrics(proxy: &str, port: u16) -> TraefikMetrics {
+        TraefikMetrics {
+            proxy: proxy.to_owned(),
+            port,
+            address: String::new(),
+        }
+    }
+
+    #[test]
+    fn traefik_s_request_rate_samples_twice_in_one_ssh() {
+        let r = traefik_rate(
+            Some("my-host"),
+            &metrics("proxy", 8082),
+            "api",
+            &[],
+            Viewer::Visidata,
+        );
+        assert_eq!(r.kind, SignalKind::Metrics);
+        assert_eq!(r.origin, Origin::Traefik);
+        assert_eq!(r.label, "request rate api.*, over 10s");
+        assert_eq!(r.tool, "visidata");
+        let (remote, view) = r.command.split_once(" | ").expect("a pipe");
+        assert!(view.starts_with("jq -cRs '"), "{view}");
+        assert!(view.ends_with("| vd -f jsonl"), "{view}");
+        // Here: ssh, its `--`, the host and one command word.
+        let here = sh_words(remote);
+        assert_eq!(here[..3], ["ssh", "--", "my-host"], "{remote}");
+        assert_eq!(here.len(), 4, "{here:?}");
+        // There: `sh -c` and the line with both samples.
+        let there = sh_words(&here[3]);
+        assert_eq!(
+            there,
+            [
+                "sh",
+                "-c",
+                "docker exec -- proxy wget -qO- http://127.0.0.1:8082/metrics; echo @tde-next; \
+                 sleep 10; docker exec -- proxy wget -qO- http://127.0.0.1:8082/metrics"
+            ]
+        );
+        let plain = traefik_rate(None, &metrics("proxy", 8080), "api.v2", &[], Viewer::Plain);
+        assert!(plain.command.starts_with("sh -c "), "{}", plain.command);
+        assert!(
+            plain.command.ends_with("@tsv' | less -S"),
+            "{}",
+            plain.command
+        );
+        assert!(
+            plain.command.contains(r"api'\\''\\'.v2"),
+            "{}",
+            plain.command
+        );
+    }
+
+    /// A proxy named by a hostile host survives the three shells the rate command
+    /// goes through: the pane's, the host's login shell, and the `sh -c` there.
+    #[test]
+    fn a_hostile_proxy_name_is_one_word_in_the_rate_command() {
+        for name in HOSTILE {
+            let r = traefik_rate(
+                Some("my-host"),
+                &metrics(name, 8080),
+                "api",
+                &[],
+                Viewer::Visidata,
+            );
+            let (remote, _) = r.command.split_once(" | ").expect("a pipe");
+            let here = sh_words(remote);
+            assert_eq!(here.len(), 4, "{remote}");
+            let there = sh_words(&here[3]);
+            assert_eq!(there[..2], ["sh", "-c"], "{name:?}");
+            // The line `sh -c` runs: a sample, a marker, a sleep, a sample.
+            let line = &there[2];
+            let sample = [
+                "docker",
+                "exec",
+                "--",
+                name,
+                "wget",
+                "-qO-",
+                "http://127.0.0.1:8080/metrics",
+            ];
+            assert_eq!(
+                sh_commands(line, true),
+                [
+                    sample.to_vec(),
+                    vec!["echo", "@tde-next"],
+                    vec!["sleep", "10"],
+                    sample.to_vec()
+                ],
+                "{name:?}: {line}"
+            );
+        }
+    }
+
+    /// The rate's jq, run on two samples of traefik's counters, when jq is here:
+    /// one row per router or service named by the target and status code, the
+    /// difference over the interval.
+    #[cfg(unix)]
+    #[test]
+    fn the_rate_is_the_counters_difference_over_the_interval() {
+        if std::process::Command::new("jq")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let r = traefik_rate(None, &metrics("proxy", 8080), "api", &[], Viewer::Visidata);
+        let from = r.command.find("| jq ").expect("jq") + 2;
+        let to = r.command.rfind(" | vd").expect("vd");
+        let jq = &r.command[from..to];
+        let sample = |n: u32| {
+            format!(
+                "# TYPE traefik_service_requests_total counter\n\
+                 traefik_service_requests_total{{code=\"200\",method=\"GET\",protocol=\"http\",service=\"api-app@docker\"}} {n}\n\
+                 traefik_service_requests_total{{code=\"200\",method=\"GET\",protocol=\"http\",service=\"web@docker\"}} {n}\n\
+                 traefik_router_requests_total{{code=\"200\",method=\"GET\",protocol=\"http\",router=\"api@docker\",service=\"api-app@docker\"}} {n}\n"
+            )
+        };
+        let input = format!("{}@tde-next\n{}", sample(100), sample(150));
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", jq])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("sh");
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(input.as_bytes())
+            .expect("write");
+        let out = child.wait_with_output().expect("jq");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "{\"kind\":\"router\",\"name\":\"api@docker\",\"code\":\"200\",\"per_second\":5,\"total\":150}\n\
+             {\"kind\":\"service\",\"name\":\"api-app@docker\",\"code\":\"200\",\"per_second\":5,\"total\":150}\n"
+        );
+    }
+
+    #[test]
+    fn a_discovery_keeps_only_clean_names_and_known_proxies() {
+        let d = Discovery {
+            units: vec![
+                "api.service".to_owned(),
+                "x\u{1b}[2J.service".to_owned(),
+                "api\u{202e}.service".to_owned(),
+                "api.socket".to_owned(),
+            ],
+            user_units: vec!["sync.service".to_owned()],
+            containers: vec![
+                Container {
+                    name: "proxy".to_owned(),
+                    image: "traefik:v3".to_owned(),
+                    ..Container::default()
+                },
+                Container {
+                    name: "bad".to_owned(),
+                    image: "app\u{7}".to_owned(),
+                    ..Container::default()
+                },
+                Container {
+                    name: "-api".to_owned(),
+                    image: "app:1".to_owned(),
+                    ..Container::default()
+                },
+                Container {
+                    name: "api".to_owned(),
+                    image: "app:1".to_owned(),
+                    traefik_names: vec![
+                        "http-0-abc".to_owned(),
+                        "-x".to_owned(),
+                        "a|b".to_owned(),
+                        "a\u{1b}".to_owned(),
+                    ],
+                    ..Container::default()
+                },
+            ],
+            traefik_metrics: vec![
+                metrics("proxy", 8080),
+                metrics("bad", 8080),
+                metrics("-api", 8080),
+                TraefikMetrics {
+                    address: "x;y".to_owned(),
+                    ..metrics("proxy", 8080)
+                },
+            ],
+        }
+        .cleaned();
+        assert_eq!(d.units, ["api.service"]);
+        assert_eq!(d.user_units, ["sync.service"]);
+        assert_eq!(
+            d.containers
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["proxy", "api"],
+            "no control character, no leading -"
+        );
+        assert_eq!(d.containers[1].traefik_names, ["http-0-abc"]);
+        assert_eq!(d.traefik_metrics, [metrics("proxy", 8080)]);
+        let (sources, adapters) = d.sources(Some("my-host"), "api", Viewer::Visidata);
+        assert_eq!(adapters, ["journald", "docker", "traefik"]);
+        assert!(sources.iter().any(|s| s.label.starts_with("request rate")));
+    }
+
+    #[test]
+    fn a_last_list_s_age_reads_short() {
+        assert_eq!(ago(5), "just now");
+        assert_eq!(ago(-5), "just now");
+        assert_eq!(ago(9 * 60), "9m ago");
+        assert_eq!(ago(2 * 3600 + 59), "2h ago");
+        assert_eq!(ago(3 * 86_400), "3d ago");
+        assert_eq!(ago(400 * 86_400), "over a year ago");
+        assert_eq!(ago(i64::MAX), "over a year ago");
+        // An edited file's time: never an overflow, never a negative age.
+        assert_eq!(age(1_000, i64::MIN), i64::MAX);
+        assert_eq!(ago(age(1_000, i64::MIN)), "over a year ago");
+        assert_eq!(age(1_000, 5_000), 0, "from the future");
+        assert_eq!(ago(age(1_000, 5_000)), "just now");
+        assert_eq!(age(i64::MIN, i64::MAX), 0);
+    }
+
+    #[test]
+    fn a_unit_or_container_starting_with_a_dash_is_never_an_option() {
+        let d = Discovery {
+            units: vec!["-x.service".to_owned(), "api.service".to_owned()],
+            containers: vec![Container {
+                name: "--privileged".to_owned(),
+                image: "app:1".to_owned(),
+                ..Container::default()
+            }],
+            ..Discovery::default()
+        }
+        .cleaned();
+        assert_eq!(d.units, ["api.service"]);
+        assert!(d.containers.is_empty());
+        // A container name is after `--` wherever it is an argument.
+        assert!(docker(None, "api", "", false).command.contains(" -- api"));
+        assert!(traefik(None, "proxy", "api").command.contains(" -- proxy"));
+    }
+
+    #[test]
+    fn the_metrics_url_follows_the_entry_point_s_address() {
+        assert_eq!(metrics("p", 8082).url(), "http://127.0.0.1:8082/metrics");
+        let at = |a: &str| TraefikMetrics {
+            address: a.to_owned(),
+            ..metrics("p", 8082)
+        };
+        assert_eq!(at("192.0.2.5").url(), "http://192.0.2.5:8082/metrics");
+        assert_eq!(at("2001:db8::1").url(), "http://[2001:db8::1]:8082/metrics");
+        assert_eq!(at("traefik").url(), "http://traefik:8082/metrics");
+        for bad in ["", "-x", "a b", "x;y", "a/b", "$(x)"] {
+            assert!(!bind_address(bad), "{bad:?}");
+        }
+        let r = traefik_rate(None, &at("192.0.2.5"), "api", &[], Viewer::Visidata);
+        assert!(
+            r.command
+                .contains("wget -qO- http://192.0.2.5:8082/metrics"),
+            "{}",
+            r.command
+        );
+    }
+
+    /// Coolify names a router by an id: the rate is kept to the routers the
+    /// target's containers define in their labels, as well as to the target's name.
+    #[test]
+    fn coolify_s_routers_are_found_by_their_containers_labels() {
+        let d = Discovery {
+            containers: vec![
+                Container {
+                    name: "proxy".to_owned(),
+                    image: "traefik:v3".to_owned(),
+                    coolify: true,
+                    ..Container::default()
+                },
+                Container {
+                    name: "abc123-api".to_owned(),
+                    image: "app:1".to_owned(),
+                    coolify: true,
+                    service: "api".to_owned(),
+                    traefik_names: vec!["http-0-abc123".to_owned(), "https-0-abc123".to_owned()],
+                },
+                Container {
+                    name: "web".to_owned(),
+                    image: "web:1".to_owned(),
+                    traefik_names: vec!["http-0-web".to_owned()],
+                    ..Container::default()
+                },
+            ],
+            traefik_metrics: vec![metrics("proxy", 8082)],
+            ..Discovery::default()
+        };
+        assert_eq!(
+            d.traefik_names_for("api"),
+            ["http-0-abc123", "https-0-abc123"]
+        );
+        assert!(d.traefik_names_for("thing").is_empty());
+        let (sources, _) = d.sources(Some("my-host"), "api", Viewer::Visidata);
+        let rate = sources
+            .iter()
+            .find(|s| s.label.starts_with("request rate"))
+            .expect("a rate");
+        assert!(
+            rate.command
+                .contains("(^|[^a-z0-9])api|^(http-0-abc123|https-0-abc123)@"),
+            "{}",
+            rate.command
+        );
+        assert!(!rate.command.contains("http-0-web"), "{}", rate.command);
+    }
+
+    /// The rate's jq keeps a router Coolify named by an id, when jq is here.
+    #[cfg(unix)]
+    #[test]
+    fn the_rate_keeps_a_router_named_by_its_labels() {
+        if std::process::Command::new("jq")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let names = vec!["http-0-abc123".to_owned()];
+        let r = traefik_rate(
+            None,
+            &metrics("proxy", 8080),
+            "api",
+            &names,
+            Viewer::Visidata,
+        );
+        let from = r.command.find("| jq ").expect("jq") + 2;
+        let to = r.command.rfind(" | vd").expect("vd");
+        let jq = &r.command[from..to];
+        let sample = |n: u32| {
+            format!(
+                "traefik_router_requests_total{{code=\"200\",router=\"http-0-abc123@docker\",service=\"x\"}} {n}\n\
+                 traefik_router_requests_total{{code=\"200\",router=\"http-0-web@docker\",service=\"y\"}} {n}\n"
+            )
+        };
+        let input = format!("{}@tde-next\n{}", sample(10), sample(30));
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", jq])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("sh");
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(input.as_bytes())
+            .expect("write");
+        let out = child.wait_with_output().expect("jq");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "{\"kind\":\"router\",\"name\":\"http-0-abc123@docker\",\"code\":\"200\",\"per_second\":2,\"total\":30}\n"
+        );
+    }
+
+    /// With a Prometheus server on the host, the rate is its last hour, asked on
+    /// its HTTP API: the query URL-encoded, one word on the far side of ssh.
+    #[test]
+    fn a_prometheus_server_gives_the_last_hour() {
+        let names = vec!["http-0-abc123".to_owned()];
+        assert_eq!(
+            prometheus_query("api.v2", &names),
+            r#"sum by (router, code) (rate(traefik_router_requests_total{router=~"(?i)(.*[^a-z0-9])?api\\.v2.*|(http-0-abc123)@.*"}[1h]))"#
+        );
+        let p = Prometheus::Container("prom".to_owned());
+        let r = prometheus_rate(Some("my-host"), &p, "api", &names, Viewer::Visidata);
+        assert_eq!(r.label, "request rate api.*, last 1h");
+        assert_eq!(r.origin, Origin::Traefik);
+        assert_eq!(r.kind, SignalKind::Metrics);
+        let (remote, view) = r.command.split_once(" | ").expect("a pipe");
+        assert!(view.starts_with("jq -c '.data.result[]"), "{view}");
+        let here = sh_words(remote);
+        assert_eq!(here[..3], ["ssh", "--", "my-host"], "{remote}");
+        assert_eq!(here.len(), 4, "{here:?}");
+        let there = sh_words(&here[3]);
+        assert_eq!(there[..6], ["docker", "exec", "--", "prom", "wget", "-qO-"]);
+        assert_eq!(there.len(), 7, "{there:?}");
+        let url = &there[6];
+        assert!(
+            url.starts_with("http://127.0.0.1:9090/api/v1/query?query=sum%20by%20%28router"),
+            "{url}"
+        );
+        assert!(
+            url.chars()
+                .all(|c| c.is_ascii_alphanumeric() || ":/?=%-._~".contains(c)),
+            "{url}"
+        );
+        // A unit: curl on the host.
+        let u = prometheus_rate(None, &Prometheus::Unit, "api", &[], Viewer::Plain);
+        let (local, _) = u.command.split_once(" | ").expect("a pipe");
+        let words = sh_words(local);
+        assert_eq!(words[..2], ["curl", "-fsS"], "{local}");
+        assert_eq!(words.len(), 3);
+        // A hostile container name is one word after `--`.
+        for name in HOSTILE {
+            let r = prometheus_rate(
+                Some("my-host"),
+                &Prometheus::Container(name.to_owned()),
+                "api",
+                &[],
+                Viewer::Visidata,
+            );
+            let (remote, _) = r.command.split_once(" | ").expect("a pipe");
+            let here = sh_words(remote);
+            assert_eq!(here.len(), 4, "{remote}");
+            let there = sh_words(&here[3]);
+            assert_eq!(there[..4], ["docker", "exec", "--", name], "{name:?}");
+        }
+    }
+
+    #[test]
+    fn the_probe_s_prometheus_replaces_the_ten_second_sample() {
+        let mut d = Discovery {
+            units: vec!["api.service".to_owned()],
+            containers: vec![Container {
+                name: "proxy".to_owned(),
+                image: "traefik:v3".to_owned(),
+                ..Container::default()
+            }],
+            traefik_metrics: vec![metrics("proxy", 8082)],
+            ..Discovery::default()
+        };
+        let rate = |d: &Discovery| {
+            d.sources(None, "api", Viewer::Visidata)
+                .0
+                .into_iter()
+                .find(|s| s.label.starts_with("request rate"))
+                .map(|s| s.label)
+        };
+        assert_eq!(rate(&d).as_deref(), Some("request rate api.*, over 10s"));
+        d.units.push("prometheus.service".to_owned());
+        assert_eq!(d.prometheus(), Some(Prometheus::Unit));
+        assert_eq!(rate(&d).as_deref(), Some("request rate api.*, last 1h"));
+        d.containers.push(Container {
+            name: "prom".to_owned(),
+            image: "prom/prometheus:v2".to_owned(),
+            ..Container::default()
+        });
+        assert_eq!(
+            d.prometheus(),
+            Some(Prometheus::Container("prom".to_owned()))
+        );
     }
 
     #[test]

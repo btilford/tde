@@ -9656,7 +9656,7 @@ fn observe_print_writes_the_command_only() {
     );
     // The others are listed on stderr, numbered for --source.
     assert!(
-        stderr(&o).contains("4 sources; printed the first")
+        stderr(&o).contains("5 sources; printed the first")
             && stderr(&o).contains("   3  logs traefik access log api.* hosts"),
         "{}",
         stderr(&o)
@@ -9670,7 +9670,7 @@ fn observe_print_writes_the_command_only() {
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(
         stdout(&o),
-        "ssh -- my-host 'docker logs -f --tail 500 api-app' 2>&1 | lnav\n"
+        "ssh -- my-host 'docker logs -f --tail 500 -- api-app' 2>&1 | lnav\n"
     );
     assert_eq!(stderr(&o), "");
     let o = tde_with(
@@ -9681,7 +9681,7 @@ fn observe_print_writes_the_command_only() {
     );
     assert!(!o.status.success());
     assert_eq!(stdout(&o), "");
-    assert!(stderr(&o).contains("there are 4 sources"), "{}", stderr(&o));
+    assert!(stderr(&o).contains("there are 5 sources"), "{}", stderr(&o));
     let o = tde_with(
         &config,
         &[
@@ -9709,7 +9709,7 @@ fn observe_print_says_why_there_is_no_source() {
     let o = tde_with(
         &config,
         &[
-            "observe", "--fake", "--down", "--host", "my-host", "api", "--print",
+            "observe", "--fake", "--down", "--fresh", "--host", "my-host", "api", "--print",
         ],
     );
     assert!(!o.status.success());
@@ -9719,7 +9719,29 @@ fn observe_print_says_why_there_is_no_source() {
         "{}",
         stderr(&o)
     );
-    assert!(stderr(&o).contains("tde keeps no list"), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("there is no earlier list of them"),
+        "{}",
+        stderr(&o)
+    );
+    // Without --fresh the sample's last list, from 2h ago, stands in.
+    let o = tde_with(
+        &config,
+        &[
+            "observe", "--fake", "--down", "--host", "my-host", "api", "--print",
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        stdout(&o).starts_with("ssh -- my-host 'journalctl -u api.service"),
+        "{}",
+        stdout(&o)
+    );
+    assert!(
+        stderr(&o).contains("my-host is down (ssh: connect to host my-host port 22: No route to host); printing from the last list, 2h ago"),
+        "{}",
+        stderr(&o)
+    );
 
     let o = tde_with(
         &config,
@@ -9788,4 +9810,99 @@ fn observe_refuses_options_and_needs_a_terminal() {
         "{}",
         stderr(&o)
     );
+}
+
+/// The last list end to end, through a stand-in `ssh` that runs the probe here
+/// with stand-in `systemctl` and `docker`, then fails: the first run keeps the
+/// names it found in the state directory, the second shows them for the down host,
+/// and `--fresh` forgets them. No real host is asked.
+#[cfg(unix)]
+#[test]
+fn observe_keeps_a_down_host_s_last_list_and_fresh_forgets_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = scratch("observe-last");
+    let bin_dir = dir.join("bin");
+    fs::create_dir_all(&bin_dir).expect("bin");
+    let stub = |name: &str, body: &str| {
+        let p = bin_dir.join(name);
+        fs::write(&p, format!("#!/bin/sh\n{body}\n")).expect("stub");
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod");
+    };
+    // ssh: up while the flag file is there, else the host is down.
+    let up = dir.join("up");
+    stub(
+        "ssh",
+        &format!(
+            "[ -e {} ] || {{ echo 'ssh: connect to host my-host port 22: No route to host' >&2; exit 255; }}\n\
+             while [ \"$1\" != -- ]; do shift; done\nshift 2\nexec sh -c \"$*\"",
+            up.display()
+        ),
+    );
+    stub(
+        "systemctl",
+        r#"[ "$1" = --user ] || echo "api.service loaded active running API""#,
+    );
+    stub("docker", "exit 0");
+    let state = dir.join("state");
+    let path = format!("{}:/usr/bin:/bin", bin_dir.display());
+    let run = |extra: &[&str]| {
+        let mut cmd = bin();
+        cmd.arg("--config")
+            .arg(dir.join("config.yaml"))
+            .args(["observe", "--host", "my-host", "api", "--print"])
+            .args(extra)
+            .env_remove("TDE_CONFIG")
+            .env("TDE_STATE_DIR", &state)
+            .env("PATH", &path);
+        cmd.output().expect("run tde")
+    };
+    fs::write(&up, "").expect("up");
+    let o = run(&[]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let first = stdout(&o);
+    assert!(
+        first.starts_with("ssh -- my-host 'journalctl -u api.service"),
+        "{first}"
+    );
+    let kept: Vec<_> = fs::read_dir(state.join("observe"))
+        .expect("observe dir")
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(kept, ["my-host.json"]);
+    let text = fs::read_to_string(state.join("observe/my-host.json")).expect("kept");
+    assert!(
+        text.contains("api.service") && !text.contains("journalctl"),
+        "{text}"
+    );
+
+    fs::remove_file(&up).expect("down");
+    let o = run(&[]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stdout(&o), first, "the last list's command");
+    assert!(
+        stderr(&o).contains("my-host is down (ssh: connect to host my-host port 22: No route to host); printing from the last list, just now"),
+        "{}",
+        stderr(&o)
+    );
+    let o = run(&["--fresh"]);
+    assert!(!o.status.success());
+    assert_eq!(stdout(&o), "");
+    assert!(
+        stderr(&o).contains("there is no earlier list of them"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!state.join("observe/my-host.json").exists(), "forgotten");
+
+    // A list that cannot be read is said, not taken for none.
+    fs::write(state.join("observe/my-host.json"), "{ nope").expect("corrupt");
+    let o = run(&[]);
+    assert!(!o.status.success());
+    assert!(
+        stderr(&o).contains("the last list could not be read"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!stderr(&o).contains("no earlier list"), "{}", stderr(&o));
 }
