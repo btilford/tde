@@ -285,8 +285,8 @@ impl<'a> Live<'a> {
     }
 
     /// Where a row's parent is now. The parent's multiplexer is the child's; an
-    /// agent's row names the multiplexer of no one, so its session and pane are
-    /// looked for in every one.
+    /// agent's row names `tmux` when its parent was in tmux, else no multiplexer,
+    /// and then its session and pane are looked for in every one.
     ///
     /// `same_server` is false for an agent row from another tmux server: only its
     /// parent agent can be found, never a session or pane by its reused id.
