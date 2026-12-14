@@ -1,16 +1,19 @@
 //! The terminal side of the graphics probe: write the query, read the answer.
 //! Needs raw mode (no echo, no line buffering); [`mod@crate::run`] and `tde doctor` set it.
 //!
-//! The probe reads standard input itself, before the event loop starts, so bytes
-//! typed while it waits (at most [`TIMEOUT`], and only when the query runs) are read
-//! with the reply and dropped: they cannot be handed back to the terminal's input
-//! queue. A reply that comes after the timeout reaches the event loop as keys;
-//! [`super::LateReply`] swallows those.
+//! The probe reads standard input itself, so bytes typed while it waits (at most
+//! [`TIMEOUT`], and only when the query runs) are read with the reply. They cannot
+//! be handed back to the terminal's input queue: the probe keeps them apart from
+//! the reply ([`Probe::typed`]) and the surface replays them as keys
+//! ([`typed_events`]). A reply that comes after the timeout reaches the event loop
+//! as keys; [`super::LateReply`] swallows those.
 
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
-use super::{Reply, query};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+use super::{Reply, final_reply, parse_reply, query};
 
 /// How long to wait for the device attributes reply that ends the probe. Local
 /// terminals answer in a few milliseconds; ssh and tmux add a little.
@@ -23,6 +26,8 @@ pub struct Probe {
     pub reply: Reply,
     /// The wait ended at [`TIMEOUT`], not at a complete reply.
     pub timed_out: bool,
+    /// What was read that is not the reply: keys typed while the probe waited.
+    pub typed: Vec<u8>,
 }
 
 /// Send the query (through tmux passthrough when `tmux`) and read the reply from
@@ -33,63 +38,192 @@ pub fn probe(tmux: bool) -> Probe {
         return Probe {
             reply: Reply::None,
             timed_out: false,
+            typed: Vec::new(),
         };
     }
     read_reply(TIMEOUT)
+}
+
+/// One read of standard input, as [`read_with`] takes it.
+#[derive(Debug)]
+pub(crate) enum Read {
+    /// These bytes came.
+    Bytes(Vec<u8>),
+    /// Nothing came in the time left.
+    Quiet,
+    /// The input ended, or failed: nothing more will come.
+    End,
+}
+
+/// Read until a complete reply or `timeout`, with `next` reading what comes within
+/// the time it is given. The bytes that are not the reply are kept as typed.
+pub(crate) fn read_with(timeout: Duration, mut next: impl FnMut(Duration) -> Read) -> Probe {
+    let start = Instant::now();
+    let mut got = Vec::new();
+    let end = |got: Vec<u8>, timed_out: bool| {
+        let reply = final_reply(&got);
+        Probe {
+            reply,
+            timed_out,
+            typed: not_reply(&got),
+        }
+    };
+    loop {
+        if let Some(r) = parse_reply(&got) {
+            return Probe {
+                reply: r,
+                timed_out: false,
+                typed: not_reply(&got),
+            };
+        }
+        let Some(left) = timeout.checked_sub(start.elapsed()) else {
+            return end(got, true);
+        };
+        match next(left) {
+            Read::Bytes(b) => got.extend_from_slice(&b),
+            Read::Quiet => return end(got, true),
+            Read::End => return end(got, false),
+        }
+    }
 }
 
 #[cfg(unix)]
 fn read_reply(timeout: Duration) -> Probe {
     use std::os::fd::AsFd as _;
 
-    use super::{final_reply, parse_reply};
-
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
     let stdin = io::stdin();
     let fd = stdin.as_fd();
-    let start = Instant::now();
-    let mut got = Vec::new();
     let mut buf = [0u8; 256];
-    let done = |reply| Probe {
-        reply,
-        timed_out: false,
-    };
-    let gave_up = |got: &[u8]| Probe {
-        reply: final_reply(got),
-        timed_out: true,
-    };
-    loop {
-        if let Some(r) = parse_reply(&got) {
-            return done(r);
-        }
-        let Some(left) = timeout.checked_sub(start.elapsed()) else {
-            return gave_up(&got);
-        };
+    read_with(timeout, |left| {
         let wait = Timespec::try_from(left).unwrap_or(Timespec {
             tv_sec: 0,
             tv_nsec: 0,
         });
-        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
-        match poll(&mut fds, Some(&wait)) {
-            Ok(0) => return gave_up(&got),
-            Ok(_) => match rustix::io::read(fd, &mut buf) {
-                Ok(0) | Err(_) => return done(final_reply(&got)),
-                Ok(n) => got.extend_from_slice(&buf[..n]),
-            },
-            Err(rustix::io::Errno::INTR) => {}
-            Err(_) => return done(final_reply(&got)),
+        loop {
+            let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+            return match poll(&mut fds, Some(&wait)) {
+                Ok(0) => Read::Quiet,
+                Ok(_) => match rustix::io::read(fd, &mut buf) {
+                    Ok(0) | Err(_) => Read::End,
+                    Ok(n) => Read::Bytes(buf[..n].to_vec()),
+                },
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(_) => Read::End,
+            };
         }
-    }
+    })
 }
 
 #[cfg(not(unix))]
-fn read_reply(_: Duration) -> Probe {
+fn read_reply(timeout: Duration) -> Probe {
     // No non-blocking read of the console without unsafe code: assume no reply.
-    Probe {
-        reply: Reply::None,
-        timed_out: false,
+    read_with(timeout, |_| Read::End)
+}
+
+/// `bytes` without the probe's replies: the graphics reply (`ESC _ G … ESC \`) and
+/// the device attributes (`ESC [ ? … c`), a cut-off one at the end included (the
+/// rest of it comes late, as keys [`super::LateReply`] swallows).
+fn not_reply(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &bytes[i..];
+        if rest.starts_with(b"\x1b_G") {
+            match rest.windows(2).position(|w| w == b"\x1b\\") {
+                Some(end) => i += end + 2,
+                None => break,
+            }
+            continue;
+        }
+        if rest.starts_with(b"\x1b[?") {
+            match rest[3..].iter().position(|b| b.is_ascii_alphabetic()) {
+                Some(end) => i += 3 + end + 1,
+                None => break,
+            }
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
     }
+    out
+}
+
+/// Keys typed while the probe read standard input, as the event loop would have
+/// read them: printable characters, Enter, Tab, Backspace, Esc, control and Alt
+/// keys, and the arrows, Home, End, Delete and the page keys. A sequence it does
+/// not know is dropped whole, never typed as its characters.
+pub fn typed_events(bytes: &[u8]) -> Vec<Event> {
+    let key = |code, mods| Event::Key(KeyEvent::new(code, mods));
+    let none = KeyModifiers::NONE;
+    let text = String::from_utf8_lossy(bytes);
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        match c {
+            '\x1b' => match chars.get(i) {
+                None => out.push(key(KeyCode::Esc, none)),
+                Some('[' | 'O') => {
+                    // CSI or SS3: parameters, then the final byte.
+                    let start = i + 1;
+                    let Some(end) = chars[start..]
+                        .iter()
+                        .position(|c| ('@'..='~').contains(c))
+                        .map(|n| start + n)
+                    else {
+                        break;
+                    };
+                    let params: String = chars[start..end].iter().collect();
+                    let code = match (chars[end], params.as_str()) {
+                        ('A', _) => Some(KeyCode::Up),
+                        ('B', _) => Some(KeyCode::Down),
+                        ('C', _) => Some(KeyCode::Right),
+                        ('D', _) => Some(KeyCode::Left),
+                        ('H', _) | ('~', "1" | "7") => Some(KeyCode::Home),
+                        ('F', _) | ('~', "4" | "8") => Some(KeyCode::End),
+                        ('Z', _) => Some(KeyCode::BackTab),
+                        ('~', "3") => Some(KeyCode::Delete),
+                        ('~', "5") => Some(KeyCode::PageUp),
+                        ('~', "6") => Some(KeyCode::PageDown),
+                        _ => None,
+                    };
+                    let mods = if chars[end] == 'Z' {
+                        KeyModifiers::SHIFT
+                    } else {
+                        none
+                    };
+                    out.extend(code.map(|c| key(c, mods)));
+                    i = end + 1;
+                }
+                Some(&next) => {
+                    // Alt and a key.
+                    i += 1;
+                    out.push(key(KeyCode::Char(next), KeyModifiers::ALT));
+                }
+            },
+            '\r' | '\n' => out.push(key(KeyCode::Enter, none)),
+            '\t' => out.push(key(KeyCode::Tab, none)),
+            '\x7f' | '\x08' => out.push(key(KeyCode::Backspace, none)),
+            '\x01'..='\x1a' => {
+                let letter = char::from(b'a' - 1 + u8::try_from(c).unwrap_or(1));
+                out.push(key(KeyCode::Char(letter), KeyModifiers::CONTROL));
+            }
+            c if c.is_control() => {}
+            c => {
+                let mods = if c.is_uppercase() {
+                    KeyModifiers::SHIFT
+                } else {
+                    none
+                };
+                out.push(key(KeyCode::Char(c), mods));
+            }
+        }
+    }
+    out
 }
 
 /// The upload sequence, kept to send again: after `$EDITOR` gives the terminal
@@ -170,8 +304,6 @@ pub fn slot_pixels() -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-
     use super::*;
 
     #[test]
@@ -212,5 +344,69 @@ mod tests {
                 .expect("event")
         );
         assert!(out.is_empty());
+    }
+
+    fn bytes(chunks: &[&str]) -> impl FnMut(Duration) -> Read {
+        let mut chunks: std::collections::VecDeque<Vec<u8>> =
+            chunks.iter().map(|c| c.as_bytes().to_vec()).collect();
+        move |_| chunks.pop_front().map_or(Read::Quiet, Read::Bytes)
+    }
+
+    #[test]
+    fn keys_typed_while_the_probe_reads_are_kept_apart_from_the_reply() {
+        let p = read_with(
+            TIMEOUT,
+            bytes(&["ab", "c\x1b[A", "\x1b_Gi=31;OK\x1b\\d\x1b[?62;4c"]),
+        );
+        assert_eq!(p.reply, Reply::Ok);
+        assert!(!p.timed_out);
+        assert_eq!(p.typed, b"abc\x1b[Ad");
+        let keys: Vec<KeyCode> = typed_events(&p.typed)
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Key(k) => Some(k.code),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                KeyCode::Char('a'),
+                KeyCode::Char('b'),
+                KeyCode::Char('c'),
+                KeyCode::Up,
+                KeyCode::Char('d')
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reply_cut_off_at_the_timeout_is_not_typed() {
+        let p = read_with(TIMEOUT, bytes(&["x", "\x1b_Gi=31;O"]));
+        assert!(p.timed_out);
+        assert_eq!(p.typed, b"x");
+        let p = read_with(TIMEOUT, bytes(&["\x1b[?62;4"]));
+        assert!(p.typed.is_empty());
+    }
+
+    #[test]
+    fn typed_bytes_decode_as_the_event_loop_reads_them() {
+        let k = |code, m| Event::Key(KeyEvent::new(code, m));
+        let none = KeyModifiers::NONE;
+        assert_eq!(
+            typed_events(b"\r\t\x7f\x03\x1bxA\x1b[3~\x1b[Z\x1b[99q\x1b"),
+            [
+                k(KeyCode::Enter, none),
+                k(KeyCode::Tab, none),
+                k(KeyCode::Backspace, none),
+                k(KeyCode::Char('c'), KeyModifiers::CONTROL),
+                k(KeyCode::Char('x'), KeyModifiers::ALT),
+                k(KeyCode::Char('A'), KeyModifiers::SHIFT),
+                k(KeyCode::Delete, none),
+                k(KeyCode::BackTab, KeyModifiers::SHIFT),
+                k(KeyCode::Esc, none),
+            ]
+        );
+        assert_eq!(typed_events("é".as_bytes()), [k(KeyCode::Char('é'), none)]);
     }
 }

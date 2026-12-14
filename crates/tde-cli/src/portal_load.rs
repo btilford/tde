@@ -21,17 +21,18 @@ use tde_core::{
     ProfileFilter,
 };
 use tde_store::{Statuses, Timeouts};
-use tde_tui::portal_feed::{Part, Pending, PortalFeed};
+use tde_tui::portal_feed::{Part, PortalFeed, Source, Unanswered};
 use tde_tui::section::{Load, Section};
 use tde_tui::worker::Fetch;
 use tde_tui::{Entries, NoMux, Portal, RecordingMux};
 
-use crate::project::{self, PersistedFrecency, Problems};
+use crate::project::{self, MuxSlot, PersistedFrecency, Problems};
 use crate::stagger::Stagger;
 use crate::{FAKE_HISTORY, LocalRead, conversation, nav, read_local, unix_now};
 
-/// How long a source may read before it is shown as stalled. It keeps its spinner
-/// and its answer still lands; the deadline only frees nothing up.
+/// How long a source may read before it is shown as not answering: its chip and
+/// its tab take the stalled glyph and the list says it is still waited for. Nothing
+/// is cancelled; an answer that comes after the deadline still lands.
 const DEADLINE: Duration = Duration::from_secs(30);
 
 /// The multiplexer's part: its items, the session tde runs in, and which one it is.
@@ -78,18 +79,27 @@ pub(crate) struct Feed {
     has_marks: bool,
     bridge: Option<MuxBridge>,
     fake_mux: Option<RecordingMux>,
-    pending: Pending,
+    unanswered: Unanswered,
     no_mux: NoMux,
     env: Env,
     cwd: String,
     startups: Startups,
     /// The frecency file, read again with zoxide's scores once the projects are in.
     frecency_path: Option<PathBuf>,
+    /// What went wrong writing visits: one list for the frecency the portal opened
+    /// with and the one that replaces it once zoxide's scores are in.
     problems: Option<Problems>,
+    /// The frecency file's warning was said already (when the portal opened).
+    frecency_warned: bool,
+    /// Where the previews' pane captures learn the multiplexer, once the sessions
+    /// say which one runs (installed); they show loading until then.
+    previews: Option<MuxSlot>,
     stores: Option<tde_adapters::conversations::Stores>,
     warnings: Vec<String>,
-    /// Whether the parts have been shown once.
-    primed: bool,
+    /// Whether the parts have been handed to the portal once (the first frame).
+    parts_shown: bool,
+    /// The sources shown as past their deadline.
+    stalled: Vec<Source>,
 }
 
 impl std::fmt::Debug for Feed {
@@ -160,7 +170,7 @@ impl Feed {
         let projects = delayed(3, &PROJECT_KINDS);
         let mut feed = Self::with(
             Section::new(
-                "the sessions",
+                Source::Sessions.what(),
                 move || {
                     Ok(Sessions {
                         items: sessions(),
@@ -180,7 +190,7 @@ impl Feed {
                 DEADLINE,
             ),
             Section::new(
-                "History",
+                Source::History.what(),
                 move || {
                     Ok(conversation::Found {
                         items: history(),
@@ -190,7 +200,7 @@ impl Feed {
                 DEADLINE,
             ),
             Section::new(
-                "the projects",
+                Source::Projects.what(),
                 move || {
                     Ok(Projects {
                         items: projects(),
@@ -224,7 +234,7 @@ impl Feed {
         let timeouts = nav::timeouts(config);
         let c = Arc::clone(config);
         let sessions = Section::new(
-            "the sessions",
+            Source::Sessions.what(),
             move || {
                 let mut warnings = Vec::new();
                 let LocalRead {
@@ -259,13 +269,13 @@ impl Feed {
         );
         let h = host.clone();
         let history = Section::new(
-            "History",
+            Source::History.what(),
             move || Ok(conversation::read(&h, timeouts)),
             DEADLINE,
         );
         let c = Arc::clone(config);
         let projects = Section::new(
-            "the projects",
+            Source::Projects.what(),
             move || {
                 let mut warnings = Vec::new();
                 let (found, items) = project::discover(&c, &config_path, &mut |w| warnings.push(w))
@@ -311,7 +321,7 @@ impl Feed {
             has_marks: false,
             bridge: None,
             fake_mux: None,
-            pending: Pending,
+            unanswered: Unanswered,
             no_mux: NoMux,
             env: Env::from_process(),
             cwd: std::env::current_dir()
@@ -319,9 +329,12 @@ impl Feed {
             startups: Startups::new(),
             frecency_path: None,
             problems: None,
+            frecency_warned: false,
+            previews: None,
             stores: None,
             warnings: Vec::new(),
-            primed: false,
+            parts_shown: false,
+            stalled: Vec::new(),
         }
     }
 
@@ -337,6 +350,21 @@ impl Feed {
         std::mem::take(&mut self.warnings)
     }
 
+    /// The frecency the portal opened with writes its problems to `problems`, and
+    /// its file's warning was said already when `warned`: the one made once the
+    /// projects are in writes to the same list and does not say it again.
+    pub(crate) fn with_frecency(mut self, problems: Problems, warned: bool) -> Self {
+        self.problems = Some(problems);
+        self.frecency_warned = warned;
+        self
+    }
+
+    /// The previews' multiplexer, set once the sessions say which one runs.
+    pub(crate) fn with_previews(mut self, slot: MuxSlot) -> Self {
+        self.previews = Some(slot);
+        self
+    }
+
     /// What went wrong writing visits.
     pub(crate) const fn problems(&self) -> Option<&Problems> {
         self.problems.as_ref()
@@ -350,6 +378,40 @@ impl Feed {
             || self.projects.is_loading())
     }
 
+    /// The sources of items that failed, by name: the bookmarks are not resolved
+    /// against what is left.
+    fn items_failed(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if matches!(self.sessions.load(), Load::Failed(_)) {
+            out.push(Source::Sessions.name());
+        }
+        if matches!(self.agents.load(), Load::Failed(_)) {
+            out.push("agents");
+        }
+        if matches!(self.history.load(), Load::Failed(_)) {
+            out.push(Source::History.name());
+        }
+        if matches!(self.projects.load(), Load::Failed(_)) {
+            out.push(Source::Projects.name());
+        }
+        out
+    }
+
+    /// The sources past their deadline, the agents with the sessions.
+    fn stalled_now(&self) -> Vec<Source> {
+        let mut out = Vec::new();
+        if self.sessions.stalled() || (!self.sessions.is_loading() && self.agents.stalled()) {
+            out.push(Source::Sessions);
+        }
+        if self.history.stalled() {
+            out.push(Source::History);
+        }
+        if self.projects.stalled() {
+            out.push(Source::Projects);
+        }
+        out
+    }
+
     /// Where each source stands, for the chips. The agents count with the
     /// sessions: their statuses go on its panes.
     fn parts(&self) -> Vec<Part> {
@@ -358,17 +420,23 @@ impl Feed {
             (s, _) => s,
         };
         let mut parts = vec![
-            Part::new("sessions", sessions),
-            Part::new("history", self.history.status()),
-            Part::new("projects", self.projects.status()),
+            Part::new(Source::Sessions, sessions),
+            Part::new(Source::History, self.history.status()),
+            Part::new(Source::Projects, self.projects.status()),
         ];
         if self.has_marks {
-            let marks = if self.items_in() {
+            let failed = self.items_failed();
+            let marks = if !self.items_in() {
+                Load::loading()
+            } else if failed.is_empty() {
                 Load::Ready(())
             } else {
-                Load::loading()
+                Load::Failed(format!("not resolved: {} did not load", failed.join(", ")))
             };
-            parts.push(Part::new("bookmarks", marks));
+            parts.push(Part::new(Source::Bookmarks, marks));
+        }
+        for p in &mut parts {
+            p.stalled = self.stalled.contains(&p.source);
         }
         parts
     }
@@ -403,10 +471,18 @@ impl Feed {
             if let Some(why) = self.sessions.load().problem() {
                 self.warnings.push(format!("sessions: {why}"));
             }
+            if let Some(slot) = &self.previews {
+                slot.set(None, self.host.clone());
+            }
             return;
         };
         self.warnings.extend(s.warnings);
         portal.set_current(s.current.clone());
+        // The previews capture panes through the multiplexer the sessions were read
+        // from, an installed one, or none.
+        if let Some(slot) = &self.previews {
+            slot.set(s.kind, self.host.clone());
+        }
         let Some(kind) = s.kind else {
             return;
         };
@@ -453,10 +529,15 @@ impl Feed {
             b.set_startups(self.startups.clone());
         }
         // Frecency is the file plus zoxide's scores, which came with the projects.
+        // Its visit problems go to the same list as the first one's, and the file's
+        // warning is said once.
         if let Some(path) = &self.frecency_path {
-            let (frecency, problems, warning) = PersistedFrecency::load(path, p.found.scores);
-            self.warnings.extend(warning);
-            self.problems = Some(problems);
+            let problems = self.problems.get_or_insert_with(Problems::default).clone();
+            let (frecency, warning) = PersistedFrecency::load_into(path, p.found.scores, problems);
+            if !self.frecency_warned {
+                self.frecency_warned = warning.is_some();
+                self.warnings.extend(warning);
+            }
             portal.set_frecency(frecency);
         }
     }
@@ -464,10 +545,14 @@ impl Feed {
 
 impl PortalFeed for Feed {
     fn pump(&mut self, portal: &mut Portal) -> bool {
+        // What changes the drawing without changing the rows: the `?` menu's keys,
+        // a source going past its deadline, the first frame's parts.
+        let mut redraw = false;
         if let Some(keys) = self.keys.as_mut().and_then(Fetch::poll)
             && let Some(b) = self.bridge.as_mut()
         {
             portal.set_mux_keys(b.keys_from(keys));
+            redraw = true;
         }
         let mut changed = false;
         if self.sessions.poll() {
@@ -500,34 +585,43 @@ impl PortalFeed for Feed {
             self.arrived_projects(portal);
             changed = true;
         }
-        if !self.primed {
+        let stalled = self.stalled_now();
+        if stalled != self.stalled {
+            self.stalled = stalled;
+            redraw = true;
+        }
+        if !self.parts_shown {
             // The first frame: every source shown loading.
-            self.primed = true;
-            portal.set_parts(self.parts());
-            if !changed {
-                return true;
-            }
+            self.parts_shown = true;
+            redraw = true;
         }
         if !changed {
-            // The spinners still turn: the parts' times are the same.
-            return false;
+            if redraw {
+                portal.set_parts(self.parts());
+            }
+            // Otherwise the spinners still turn: the parts' times are the same.
+            return redraw;
         }
         let mut items = self.items();
-        let all_in = self.items_in();
         // Bookmarks resolve against every item: a bookmark whose target moved would
-        // land on the wrong row against only some of them.
-        let marks = all_in.then(|| {
+        // land on the wrong row against only some of them. With a source failed,
+        // they stay as they are (pointing where they were stored), and the portal's
+        // own marks are not replaced, so nothing derived from part of the items is
+        // ever written back.
+        if self.items_in() {
             if self.fake {
                 items.extend(self.sample_marks.iter().cloned());
-                None
-            } else {
+            } else if self.items_failed().is_empty() {
                 let mut m: Marks = portal.marks().clone();
                 m.resolve(&items);
                 let made = m.items(&items, &self.host);
                 items.extend(made);
-                Some(m)
+                portal.set_marks(m);
+            } else {
+                let made = portal.marks().items(&items, &self.host);
+                items.extend(made);
             }
-        });
+        }
         prune(&mut items);
         if let Some(b) = self.bridge.as_mut() {
             b.refresh(&items);
@@ -535,9 +629,6 @@ impl PortalFeed for Feed {
         match Graph::build(items) {
             Ok(g) => portal.set_entries(Entries::build(&g.view(self.filter))),
             Err(e) => self.warnings.push(format!("{e}")),
-        }
-        if let Some(Some(m)) = marks {
-            portal.set_marks(m);
         }
         portal.set_parts(self.parts());
         true
@@ -551,7 +642,7 @@ impl PortalFeed for Feed {
         // installed (or the read failed), they say there is none.
         match self.bridge.as_mut() {
             Some(b) => b,
-            None if self.sessions.is_loading() => &mut self.pending,
+            None if self.sessions.is_loading() => &mut self.unanswered,
             None => &mut self.no_mux,
         }
     }
@@ -569,6 +660,14 @@ mod tests {
 
     /// A source the test lets answer.
     fn gated<T: Send + 'static>(what: &str) -> (Section<T>, Sender<Result<T, String>>) {
+        gated_within(what, DEADLINE)
+    }
+
+    /// [`gated`], shown as not answering after `deadline`.
+    fn gated_within<T: Send + 'static>(
+        what: &str,
+        deadline: Duration,
+    ) -> (Section<T>, Sender<Result<T, String>>) {
         let (tx, rx): (_, Receiver<Result<T, String>>) = channel();
         let rx = Mutex::new(rx);
         let s = Section::new(
@@ -579,9 +678,47 @@ mod tests {
                     .recv()
                     .map_err(|e| e.to_string())?
             },
-            DEADLINE,
+            deadline,
         );
         (s, tx)
+    }
+
+    /// Four gated sources on host-a, not fake: the sources answer what the test
+    /// sends.
+    struct Gates {
+        s: Sender<Result<Sessions, String>>,
+        a: Sender<Result<Agents, String>>,
+        h: Sender<Result<conversation::Found, String>>,
+        p: Sender<Result<Projects, String>>,
+    }
+
+    fn gated_feed(deadline: Duration) -> (Feed, Gates) {
+        let (s, s_tx) = gated_within::<Sessions>("the sessions", deadline);
+        let (a, a_tx) = gated_within::<Agents>("the agents", deadline);
+        let (h, h_tx) = gated_within::<conversation::Found>("History", deadline);
+        let (p, p_tx) = gated_within::<Projects>("the projects", deadline);
+        let feed = Feed::with(s, a, h, p, HostId::new("host-a"), ProfileFilter::ALL);
+        let gates = Gates {
+            s: s_tx,
+            a: a_tx,
+            h: h_tx,
+            p: p_tx,
+        };
+        (feed, gates)
+    }
+
+    /// The sample's sessions answer; the projects answer `projects`; the rest
+    /// answer nothing found.
+    fn answer(g: &Gates, projects: Result<Projects, String>) {
+        let all = sample();
+        g.s.send(Ok(Sessions {
+            items: of_kinds(&all, &SESSION_KINDS),
+            ..Sessions::default()
+        }))
+        .expect("send");
+        g.a.send(Ok(Agents::default())).expect("send");
+        g.h.send(Ok(conversation::Found::default())).expect("send");
+        g.p.send(projects).expect("send");
     }
 
     fn pump_until(feed: &mut Feed, portal: &mut Portal, done: impl Fn(&Portal) -> bool) {
@@ -676,8 +813,8 @@ mod tests {
             name: "main".into(),
             path: None,
         };
-        let e = feed.mux().switch(&t).expect_err("pending");
-        assert_eq!(e.to_string(), tde_tui::portal_feed::STILL_LOADING);
+        let e = feed.mux().switch(&t).expect_err("still loading");
+        assert_eq!(e, tde_core::MuxError::StillLoading);
         assert!(feed.loading());
     }
 
@@ -707,5 +844,164 @@ mod tests {
         want.sort();
         got.sort();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn the_sample_fed_whole_counts_what_the_sample_built_at_once_counts() {
+        // The tab counts once every source is in, with no query: what `tde portal
+        // --fake` counted when it built its rows at once.
+        let mut feed = Feed::fake(Stagger::default(), ProfileFilter::ALL);
+        let marks = Marks::from_items(&sample());
+        let mut fed = Portal::new(Entries::default(), tde_adapters::fake::FAKE_NOW).with_marks(
+            marks.clone(),
+            None,
+            &[],
+        );
+        pump_until(&mut feed, &mut fed, |p| {
+            !p.parts().is_empty() && !p.loading()
+        });
+        let whole = Graph::build(sample()).expect("sample");
+        let built = Portal::new(
+            Entries::build(&whole.view(ProfileFilter::ALL)),
+            tde_adapters::fake::FAKE_NOW,
+        )
+        .with_marks(marks, None, &[]);
+        for mode in tde_tui::Mode::ALL {
+            assert_eq!(fed.count(mode), built.count(mode), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_multiplexers_keys_arriving_redraw_the_open_key_menu() {
+        let (mut feed, _gates) = gated_feed(DEADLINE);
+        let mut portal = Portal::new(Entries::default(), tde_adapters::fake::FAKE_NOW);
+        assert!(feed.pump(&mut portal), "the first frame");
+        assert!(!feed.pump(&mut portal), "nothing came");
+        let m = mux::local(
+            MuxKind::Tmux,
+            SystemRunner,
+            HostId::new("host-a"),
+            Profile::Personal,
+            Env::default(),
+        );
+        feed.bridge = Some(MuxBridge::new(m, &[], "/path/to/here"));
+        let mut keys = Fetch::new(
+            || {
+                vec![Binding {
+                    table: mux::KeyTable::Prefix,
+                    keys: "C-b c".into(),
+                    command: "new-window".into(),
+                    args: Vec::new(),
+                    note: String::new(),
+                    repeat: false,
+                }]
+            },
+            DEADLINE,
+        );
+        keys.start();
+        feed.keys = Some(keys);
+        let mut drew = false;
+        for _ in 0..400 {
+            if feed.pump(&mut portal) {
+                drew = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            drew,
+            "the keys arriving are a change: the `?` menu shows them"
+        );
+        assert!(!feed.pump(&mut portal), "and only once");
+    }
+
+    #[test]
+    fn a_source_past_its_deadline_is_shown_as_not_answering_and_still_lands() {
+        let (mut feed, gates) = gated_feed(Duration::from_millis(30));
+        let mut portal = Portal::new(Entries::default(), tde_adapters::fake::FAKE_NOW);
+        assert!(feed.pump(&mut portal));
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(feed.pump(&mut portal), "going stalled is a change to draw");
+        let stalled: Vec<Source> = portal
+            .parts()
+            .iter()
+            .filter(|p| p.stalled)
+            .map(|p| p.source)
+            .collect();
+        assert_eq!(
+            stalled,
+            [Source::Sessions, Source::History, Source::Projects]
+        );
+        assert!(!feed.pump(&mut portal), "said once");
+        assert!(portal.loading(), "still waited for");
+        // A late answer still lands.
+        answer(&gates, Ok(Projects::default()));
+        pump_until(&mut feed, &mut portal, |p| !p.loading());
+        assert!(portal.parts().iter().all(|p| !p.stalled));
+        assert!(!portal.entries().rows.is_empty());
+    }
+
+    /// A bookmark stored on a session id that is gone, named as a session that is
+    /// there: resolving moves it to that session.
+    fn moved_mark(items: &[Item]) -> (Marks, String) {
+        let session = items
+            .iter()
+            .find(|i| i.kind() == EntityKind::Session)
+            .expect("a session");
+        let marks = Marks::new(
+            &[],
+            vec![tde_core::StateMark {
+                name: session.name.clone(),
+                target: "session:host-a/gone".to_owned(),
+                key: Some('z'),
+                auto: false,
+            }],
+        )
+        .0;
+        (marks, session.id.to_string())
+    }
+
+    fn marks_after(projects: Result<Projects, String>) -> (Portal, String) {
+        let (mut feed, gates) = gated_feed(DEADLINE);
+        feed = feed.with_marks(true);
+        let (marks, now_at) = moved_mark(&sample());
+        let mut portal = Portal::new(Entries::default(), tde_adapters::fake::FAKE_NOW).with_marks(
+            marks,
+            None,
+            &[],
+        );
+        answer(&gates, projects);
+        pump_until(&mut feed, &mut portal, |p| {
+            !p.parts().is_empty() && !p.loading()
+        });
+        (portal, now_at)
+    }
+
+    #[test]
+    fn bookmarks_resolve_once_every_source_is_in() {
+        let (portal, now_at) = marks_after(Ok(Projects::default()));
+        let m = &portal.marks().all()[0];
+        assert_eq!(portal.marks().target(m), now_at);
+        assert!(
+            tde_tui::portal_feed::failures(portal.parts()).is_empty(),
+            "{:?}",
+            portal.parts()
+        );
+    }
+
+    #[test]
+    fn bookmarks_are_not_resolved_against_part_of_the_items() {
+        // The projects failed: the bookmarks stay as stored, and the portal (which
+        // writes them back) never holds a target found among what is left.
+        let (portal, _) = marks_after(Err("no roots".into()));
+        let m = &portal.marks().all()[0];
+        assert_eq!(portal.marks().target(m), "session:host-a/gone");
+        assert_eq!(
+            tde_tui::portal_feed::failures(portal.parts()),
+            [
+                "projects: no roots",
+                "bookmarks: not resolved: projects did not load"
+            ]
+        );
     }
 }

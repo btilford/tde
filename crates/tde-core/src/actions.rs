@@ -112,6 +112,10 @@ pub enum MuxError {
     /// The multiplexer reported an error.
     #[error("{0}")]
     Failed(String),
+    /// The multiplexer is still being read (a surface drawn before its sessions
+    /// arrived): nothing was done, and the same action works in a moment.
+    #[error("the sessions are still loading: try again in a moment")]
+    StillLoading,
 }
 
 /// The multiplexer actions surfaces need.

@@ -331,6 +331,9 @@ pub struct Configure {
     /// Since when a preview has been drafting on a worker ([`Configure::to_draft`]),
     /// while one is: the preview pane spins.
     drafting: Option<std::time::Instant>,
+    /// Why the last draft could not be made (the drafter panicked, or its worker
+    /// stopped): the pane says so instead of spinning. Cleared by the next draft.
+    draft_failed: Option<String>,
     /// The section shown; `form.sections.len()` is the review.
     section: usize,
     row: usize,
@@ -357,6 +360,7 @@ impl Configure {
             preview: None,
             dirty: true,
             drafting: None,
+            draft_failed: None,
             section: 0,
             row: 0,
             focus: Focus::Questions,
@@ -471,9 +475,22 @@ impl Configure {
     /// pane stops spinning; an older one is shown meanwhile.
     pub fn drafted(&mut self, preview: Preview, last: bool) {
         self.preview = Some(preview);
+        self.draft_failed = None;
         if last && !self.dirty {
             self.drafting = None;
         }
+    }
+
+    /// The draft could not be made, and why: the pane stops spinning and says so.
+    /// The last preview, if any, stays under it; a changed answer drafts again.
+    pub fn draft_failed(&mut self, why: impl Into<String>) {
+        self.draft_failed = Some(why.into());
+        self.drafting = None;
+    }
+
+    /// Why the last draft could not be made, until one is.
+    pub fn draft_failure(&self) -> Option<&str> {
+        self.draft_failed.as_deref()
     }
 
     /// Since when the preview has been drafting, while it is.

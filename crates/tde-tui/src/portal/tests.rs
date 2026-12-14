@@ -1361,14 +1361,18 @@ fn rows_that_arrive_re_rank_around_the_query_and_keep_the_cursor_on_its_row() {
 
 #[test]
 fn parts_loading_show_until_every_one_is_in() {
+    use crate::portal_feed::Source;
     use crate::section::Load;
     let mut p = portal();
     assert!(!p.loading());
     p.set_parts(vec![
-        Part::new("sessions", Load::Ready(())),
-        Part::new("history", Load::loading()),
+        Part::new(Source::Sessions, Load::Ready(())),
+        Part::new(Source::History, Load::loading()),
     ]);
     assert!(p.loading());
-    p.set_parts(vec![Part::new("history", Load::Failed("no store".into()))]);
+    p.set_parts(vec![Part::new(
+        Source::History,
+        Load::Failed("no store".into()),
+    )]);
     assert!(!p.loading());
 }

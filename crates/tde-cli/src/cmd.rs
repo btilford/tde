@@ -281,7 +281,7 @@ impl World {
         let mux: Box<dyn MuxActions> = if fake {
             Box::new(RecordingMux::sample())
         } else {
-            Box::new(tde_tui::portal_feed::Pending)
+            Box::new(tde_tui::portal_feed::Unanswered)
         };
         Self {
             scope: Scope::default(),
@@ -667,12 +667,11 @@ impl Executor<'_> {
 
 impl Exec for Executor<'_> {
     fn run_line(&mut self, line: &Line, scope: &Scope) -> Ran {
-        let acts = matches!(
-            line.verb.name,
-            "send" | "kill" | "rename" | "switch" | "yank"
-        );
-        if acts && self.world.loading {
-            return Ran::said(tde_tui::portal_feed::STILL_LOADING, true);
+        // A verb that acts on a target, or on what the multiplexer is, waits for the
+        // sessions: run now it would act on what is not known yet (`:keys` would
+        // list keys here, and open the menu a moment later).
+        if line.verb.waits && self.world.loading {
+            return Ran::said(tde_core::MuxError::StillLoading.to_string(), true);
         }
         match line.verb.name {
             "q" => Ran {
@@ -818,7 +817,11 @@ pub fn run(config_path: &Path, args: &CmdArgs) -> Result<ExitCode> {
         let config = config.clone();
         Box::new(move || read_world(&config).map_err(|e| format!("{e:#}")))
     };
-    let mut targets = Section::new("the sessions", reader, READ_DEADLINE);
+    let mut targets = Section::new(
+        tde_tui::portal_feed::Source::Sessions.what(),
+        reader,
+        READ_DEADLINE,
+    );
     targets.start();
     let mut ctx = Ctx::new(Surface::Cmd, world.now);
     ctx.lenses = world.lenses.clone();
@@ -830,14 +833,19 @@ pub fn run(config_path: &Path, args: &CmdArgs) -> Result<ExitCode> {
     let mut cmd = CmdLine::new(ctx, history);
     cmd.loading = Some(std::time::Instant::now());
     // The pane `--open` made grows and shrinks with the line; any other terminal is
-    // left its own size. Which one this is takes a tmux call: on a worker too.
+    // left its own size. Which one this is takes tmux calls (whether this pane runs
+    // tmux or zellij inside it, then the pane's mark): on a worker too, bounded.
     let env = Env::from_process();
-    let own_read = (!args.fake && mux::detect(&env, None, &SystemRunner) == Some(MuxKind::Tmux))
+    let own_read = (!args.fake)
         .then(|| env.tmux_pane.clone())
         .flatten()
         .map(|p| {
             let mut f = Fetch::new(
                 move || {
+                    let run = tde_adapters::BoundedRunner::within(READ_DEADLINE);
+                    if mux::detect(&Env::from_process(), None, &run) != Some(MuxKind::Tmux) {
+                        return None;
+                    }
                     split::Tmux::current()
                         .run(&["display-message", "-p", "-t", &p, &format!("#{{{MARK}}}")])
                         .is_ok_and(|v| v.trim() == "1")

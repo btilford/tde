@@ -665,6 +665,18 @@ fn preview_pane(c: &Configure, look: &Look, w: usize, h: usize) -> Vec<Spans> {
             ),
         ]);
         head.push(Vec::new());
+    } else if let Some(why) = c.draft_failure() {
+        let text = format!(
+            "{} the preview could not be drafted: {why}",
+            look.icons.state(State::Error)
+        );
+        for l in wrap(&text, w.saturating_sub(2).max(1), 4) {
+            head.push(vec![
+                Span::raw(" "),
+                Span::styled(l, look.state(State::Error)),
+            ]);
+        }
+        head.push(Vec::new());
     }
     if let Some(p) = c.preview() {
         head.push(vec![Span::raw(format!(" {}", p.path))]);
@@ -1083,6 +1095,24 @@ mod tests {
         assert!(!s.contains("drafting the preview"), "{s}");
         assert!(c.drafting().is_none());
         assert!(c.to_draft().is_none(), "nothing changed since");
+    }
+
+    #[test]
+    fn a_draft_that_failed_says_why_and_stops_spinning() {
+        let mut c = Configure::new(form(), false);
+        c.to_draft().expect("the first draft is asked for");
+        c.draft_failed("the drafter panicked: boom");
+        assert!(c.drafting().is_none(), "no spinner left turning");
+        let s = raw_screen(&c, 150, 24);
+        assert!(s.contains("✗ the preview could not be drafted:"), "{s}");
+        assert!(s.contains("panicked: boom"), "{s}");
+        assert!(!s.contains("drafting the preview"), "{s}");
+        // A changed answer drafts again, and a draft that comes clears it.
+        c.key(Key::Char('l'));
+        let again = c.to_draft().expect("asked again");
+        c.drafted(Fixed.preview(&again), true);
+        assert!(c.draft_failure().is_none());
+        assert!(!raw_screen(&c, 150, 24).contains("could not be drafted"));
     }
 
     #[test]

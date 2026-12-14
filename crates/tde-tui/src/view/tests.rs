@@ -1823,13 +1823,13 @@ fn a_long_title_is_cut_after_a_word_and_never_pushes_out_the_gone_mark() {
 
 #[test]
 fn the_first_frame_draws_before_any_row_with_a_chip_for_each_source() {
-    use crate::portal_feed::Part;
+    use crate::portal_feed::{Part, Source};
     use crate::section::Load;
     let mut p = Portal::new(Entries::default(), FAKE_NOW);
     p.set_parts(vec![
-        Part::new("sessions", Load::Ready(())),
-        Part::new("history", Load::loading()),
-        Part::new("projects", Load::Failed("no roots".into())),
+        Part::new(Source::Sessions, Load::Ready(())),
+        Part::new(Source::History, Load::loading()),
+        Part::new(Source::Projects, Load::Failed("no roots".into())),
     ]);
     let screen = draw(&mut p, 100, 24);
     let (_, head) = line_with(&screen, "╭─ tde");
@@ -1840,14 +1840,112 @@ fn the_first_frame_draws_before_any_row_with_a_chip_for_each_source() {
     );
     assert!(head.contains("projects ✗"), "{head}");
     line_with(&screen, "██░ 2/3 · 0 of 0");
-    line_with(&screen, "history is still loading. More may appear.");
+    // What is being read leads; whether anything is there is said after.
+    let (lead, _) = line_with(&screen, "loading history…");
+    let (then, _) = line_with(&screen, "Nothing here yet.");
+    assert!(lead < then);
+    let (_, tabs) = line_with(&screen, "Sessions 0");
+    assert!(
+        tabs.contains("History ⠋") || tabs.contains("History ⠙"),
+        "the tab waits for its source: {tabs}"
+    );
     assert!(
         !screen.iter().any(|l| l.contains("GETTING STARTED")),
         "what is missing is not known yet"
     );
     // Once every source is in, the chips go.
-    p.set_parts(vec![Part::new("history", Load::Ready(()))]);
+    p.set_parts(vec![Part::new(Source::History, Load::Ready(()))]);
     let screen = draw(&mut p, 100, 24);
     let (_, head) = line_with(&screen, "╭─ tde");
     assert!(!head.contains("history"), "{head}");
+}
+
+#[test]
+fn while_sources_load_the_empty_list_says_so_and_never_that_nothing_matches() {
+    use crate::portal_feed::{Part, Source};
+    use crate::section::Load;
+    let mut p = personal().with_bookmarks_pane(BookmarksPane::Auto);
+    p.set_parts(vec![
+        Part::new(Source::Sessions, Load::Ready(())),
+        Part::new(Source::History, Load::loading()),
+        Part::new(Source::Projects, Load::loading()),
+        Part::new(Source::Bookmarks, Load::loading()),
+    ]);
+    for c in "zzqx".chars() {
+        p.handle(Key::Char(c));
+    }
+    let screen = draw(&mut p, 120, 30);
+    assert!(
+        !screen
+            .iter()
+            .any(|l| l.contains("Nothing matches \"zzqx\"\u{20}") && !l.contains("yet")),
+        "{}",
+        screen.join("\n")
+    );
+    let (lead, l) = line_with(&screen, "loading history, projects and bookmarks…");
+    assert!(l.contains('⠋') || l.contains('⠙') || l.contains('⠹'), "{l}");
+    let (then, _) = line_with(&screen, "Nothing matches \"zzqx\" yet.");
+    assert!(lead < then);
+    // The bookmarks pane waits with their chip and their tab: a spinner, not
+    // "None yet" and not the rows pinned so far.
+    let (_, side) = line_with(&screen, "reading the bookmarks…");
+    assert!(!side.contains("None yet"), "{side}");
+    assert!(
+        !screen.iter().any(|l| l.contains("'a ")),
+        "{}",
+        screen.join("\n")
+    );
+    let (_, head) = line_with(&screen, "╭─ tde");
+    assert!(head.contains("bookmarks "), "{head}");
+    // In, they agree: the chips go and the pane lists them.
+    p.set_parts(vec![Part::new(Source::Bookmarks, Load::Ready(()))]);
+    let screen = draw(&mut p, 120, 30);
+    let (_, head) = line_with(&screen, "╭─ tde");
+    assert!(!head.contains("bookmarks"), "{head}");
+    assert!(
+        screen.iter().any(|l| l.contains("'a ")),
+        "{}",
+        screen.join("\n")
+    );
+}
+
+#[test]
+fn a_source_past_its_deadline_says_it_is_still_waited_for() {
+    use crate::portal_feed::{Part, Source};
+    use crate::section::Load;
+    let mut p = Portal::new(Entries::default(), FAKE_NOW);
+    p.set_parts(vec![
+        Part::new(Source::Sessions, Load::Ready(())),
+        Part::new(Source::History, Load::loading()).stalled(true),
+    ]);
+    let screen = draw(&mut p, 100, 24);
+    line_with(&screen, "history has not answered yet; still waiting");
+    let (_, tabs) = line_with(&screen, "Sessions 0");
+    let g = Look::new(Theme::default(), IconSet::Unicode)
+        .icons
+        .state(State::Stalled);
+    assert!(tabs.contains(&format!("History {g}")), "{tabs}");
+}
+
+#[test]
+fn at_50_columns_the_sources_still_out_are_counted_in_the_header() {
+    use crate::portal_feed::{Part, Source};
+    use crate::section::Load;
+    let mut p = Portal::new(Entries::default(), FAKE_NOW);
+    p.set_parts(vec![
+        Part::new(Source::Sessions, Load::Ready(())),
+        Part::new(Source::History, Load::loading()),
+        Part::new(Source::Projects, Load::loading()),
+        Part::new(Source::Bookmarks, Load::loading()),
+    ]);
+    for c in "api".chars() {
+        p.handle(Key::Char(c));
+    }
+    let screen = draw(&mut p, 50, 24);
+    let (_, head) = line_with(&screen, "╭─ tde");
+    assert!(
+        head.contains(" 1/4"),
+        "a compact count, never chips cut short: {head}"
+    );
+    assert!(!head.contains('…'), "{head}");
 }

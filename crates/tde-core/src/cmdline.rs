@@ -94,6 +94,10 @@ pub struct Verb {
     pub arg: Arg,
     /// Where it can be typed.
     pub surfaces: &'static [Surface],
+    /// It needs the sessions read first: it acts on a target, or on what the
+    /// multiplexer is. A line drawn before they arrive (`tde cmd`) refuses it and
+    /// says why, rather than run it on what is not known yet.
+    pub waits: bool,
 }
 
 impl Verb {
@@ -120,6 +124,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["send"]),
         arg: Arg::TargetsText,
         surfaces: &[Portal, Cmd],
+        waits: true,
     },
     Verb {
         name: "new",
@@ -129,6 +134,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["new"]),
         arg: Arg::Text,
         surfaces: &[Portal, Cmd],
+        waits: false,
     },
     Verb {
         name: "kill",
@@ -138,6 +144,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["kill"]),
         arg: Arg::Targets,
         surfaces: &[Portal, Cmd],
+        waits: true,
     },
     Verb {
         name: "rename",
@@ -147,6 +154,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["rename"]),
         arg: Arg::TargetName,
         surfaces: &[Portal, Cmd],
+        waits: true,
     },
     Verb {
         name: "switch",
@@ -156,6 +164,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["switch"]),
         arg: Arg::Targets,
         surfaces: &[Portal, Cmd],
+        waits: true,
     },
     Verb {
         name: "mode",
@@ -165,6 +174,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["portal", "--mode"]),
         arg: Arg::Mode,
         surfaces: &[Portal, Cmd],
+        waits: false,
     },
     Verb {
         name: "lens",
@@ -174,6 +184,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["nav", "--lens"]),
         arg: Arg::Lens,
         surfaces: &[Nav, Cmd],
+        waits: false,
     },
     Verb {
         name: "cd",
@@ -183,6 +194,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["cd"]),
         arg: Arg::Text,
         surfaces: &[Cmd],
+        waits: false,
     },
     Verb {
         name: "yank",
@@ -192,6 +204,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["yank"]),
         arg: Arg::Targets,
         surfaces: &[Portal, Cmd],
+        waits: true,
     },
     Verb {
         name: "tmux",
@@ -201,6 +214,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tmux,
         arg: Arg::Tmux,
         surfaces: &[Cmd],
+        waits: false,
     },
     Verb {
         name: "keys",
@@ -210,6 +224,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["keys", "--menu"]),
         arg: Arg::None,
         surfaces: &[Portal, Nav, Cmd],
+        waits: true,
     },
     Verb {
         name: "prune",
@@ -219,6 +234,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["nav"]),
         arg: Arg::None,
         surfaces: &[Nav],
+        waits: false,
     },
     Verb {
         name: "edit",
@@ -228,6 +244,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["portal"]),
         arg: Arg::Path,
         surfaces: &[Portal],
+        waits: false,
     },
     Verb {
         name: "bookmark",
@@ -237,6 +254,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["bookmark"]),
         arg: Arg::None,
         surfaces: &[Portal],
+        waits: false,
     },
     Verb {
         name: "project",
@@ -246,6 +264,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["switch"]),
         arg: Arg::None,
         surfaces: &[Portal],
+        waits: false,
     },
     Verb {
         name: "copy-id",
@@ -255,6 +274,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["conversation", "show"]),
         arg: Arg::None,
         surfaces: &[Portal],
+        waits: false,
     },
     Verb {
         name: "copy-resume",
@@ -264,6 +284,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["conversation", "resume", "--print"]),
         arg: Arg::None,
         surfaces: &[Portal],
+        waits: false,
     },
     Verb {
         name: "hide",
@@ -273,6 +294,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["portal"]),
         arg: Arg::None,
         surfaces: &[Portal],
+        waits: false,
     },
     Verb {
         name: "pin",
@@ -282,6 +304,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["portal"]),
         arg: Arg::None,
         surfaces: &[Portal],
+        waits: false,
     },
     Verb {
         name: "tag",
@@ -291,6 +314,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["portal"]),
         arg: Arg::Text,
         surfaces: &[Portal],
+        waits: false,
     },
     Verb {
         name: "export",
@@ -300,6 +324,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["portal"]),
         arg: Arg::Text,
         surfaces: &[Portal],
+        waits: false,
     },
     Verb {
         name: "filter",
@@ -309,6 +334,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["portal", "--view"]),
         arg: Arg::Text,
         surfaces: &[Portal],
+        waits: false,
     },
     Verb {
         name: "group",
@@ -318,6 +344,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["portal", "--view"]),
         arg: Arg::Group,
         surfaces: &[Portal],
+        waits: false,
     },
     Verb {
         name: "sort",
@@ -327,6 +354,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["portal", "--view"]),
         arg: Arg::Sort,
         surfaces: &[Portal],
+        waits: false,
     },
     Verb {
         name: "link",
@@ -336,6 +364,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["link"]),
         arg: Arg::Text,
         surfaces: &[Context, Cmd],
+        waits: false,
     },
     Verb {
         name: "unlink",
@@ -345,6 +374,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["unlink"]),
         arg: Arg::None,
         surfaces: &[Context, Cmd],
+        waits: false,
     },
     Verb {
         name: "q",
@@ -354,6 +384,7 @@ pub const VERBS: &[Verb] = &[
         cli: Cli::Tde(&["portal"]),
         arg: Arg::None,
         surfaces: &[Portal, Nav, Cmd, Context],
+        waits: false,
     },
 ];
 
@@ -614,6 +645,38 @@ pub fn markdown() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The docs' list of the verbs `tde cmd` refuses while its targets load is the
+    /// verb table's [`Verb::waits`], so neither can drift from the other.
+    #[test]
+    fn the_docs_name_the_verbs_that_wait_for_the_sessions() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/command-line.md");
+        let doc = std::fs::read_to_string(path).unwrap_or_default();
+        let section = doc
+            .split_once("### While the targets load")
+            .and_then(|(_, rest)| rest.split("\n#").next())
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let sentence = section
+            .split_once("acts on a target")
+            .and_then(|(_, rest)| rest.split_once("says the sessions are still loading"))
+            .map(|(list, _)| list)
+            .unwrap_or_default();
+        let mut named: Vec<&str> = sentence
+            .split('`')
+            .filter_map(|w| w.strip_prefix(':'))
+            .collect();
+        let mut want: Vec<&str> = VERBS.iter().filter(|v| v.waits).map(|v| v.name).collect();
+        named.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(
+            named, want,
+            "docs/command-line.md, \"While the targets load\": name the verbs whose \
+             `waits` is set"
+        );
+    }
 
     #[test]
     fn the_committed_verb_table_is_current() {

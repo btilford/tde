@@ -74,5 +74,10 @@ Type "api"
 Shot portal-loading
 Sleep 3s
 Shot portal-loading-sessions
-Sleep 3.5s
+Sleep 5s
 Shot portal-loading-done
+
+# History while it loads: its tab spins in place of its count, and the list says
+# what is being read rather than that there is nothing.
+@scene loading-history sizes=120,50 args=--fake-delay 4000 --mode history
+Shot portal-loading-history-mode

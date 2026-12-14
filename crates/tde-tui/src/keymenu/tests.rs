@@ -497,3 +497,58 @@ fn a_read_that_failed_says_why_in_its_group() {
     );
     assert!(s.contains("not read: timed out"), "{s}");
 }
+
+#[test]
+fn keys_that_land_take_their_groups_place_and_nothing_above_moves() {
+    let keys = KeysConfig::default();
+    let keymap = Keymap::from_config(&keys).expect("keymap");
+    let nav = NavKeys::from_config(&keys).expect("nav keys");
+    let g = |source| Group {
+        source,
+        from: String::new(),
+    };
+    let tmux = || live_entries(Source::Tmux, &sample_bindings(Source::Tmux), true);
+    let tde = || tde_entries(&keymap, &nav, Some(&exports()));
+    // A one-key query that, with every key there at once, ranks tmux's group first
+    // (a tmux key is bound to it) while tde's still has matches.
+    let query = ["[", "c", "z", "s"]
+        .into_iter()
+        .find(|q| {
+            let mut whole = KeyMenu::new(vec![g(Source::Tde), g(Source::Tmux)], {
+                let mut e = tde();
+                e.extend(tmux());
+                e
+            });
+            typed(&mut whole, q);
+            let shown = whole.shown();
+            shown.first().is_some_and(|e| e.source == Source::Tmux)
+                && shown.iter().any(|e| e.source == Source::Tde)
+        })
+        .expect("a query tmux's group ranks first for");
+    let mut m = KeyMenu::new(vec![g(Source::Tde), g(Source::Tmux)], tde());
+    m.loading(Source::Tmux, "tmux list-keys");
+    typed(&mut m, query);
+    m.key(Key::Down);
+    let on = m.current().map(|e| e.keys.clone());
+    let before = screen(&m, 100, 200);
+    let tde_rows: Vec<&str> = before
+        .lines()
+        .take_while(|l| !l.contains("TMUX") && !l.contains("tmux ·"))
+        .collect();
+    assert!(before.contains("reading tmux list-keys"), "{before}");
+    m.fill(Source::Tmux, tmux(), "from tmux list-keys");
+    let after = screen(&m, 100, 200);
+    let lines: Vec<&str> = after.lines().collect();
+    // The search line's count changes, and the key column may widen; every tde
+    // row above the tmux group stays on its line.
+    let words = |l: &str| l.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (i, l) in tde_rows.iter().enumerate().skip(2) {
+        assert_eq!(words(lines[i]), words(l), "line {i} moved:\n{after}");
+    }
+    assert_eq!(m.current().map(|e| e.keys.clone()), on, "the cursor stays");
+    assert_eq!(m.shown().first().map(|e| e.source), Some(Source::Tde));
+    // The next key orders afresh: tmux's bound key first.
+    m.key(Key::Backspace);
+    typed(&mut m, query);
+    assert_eq!(m.shown().first().map(|e| e.source), Some(Source::Tmux));
+}

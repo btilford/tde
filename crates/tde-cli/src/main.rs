@@ -782,18 +782,22 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     } else {
         LocalHost::new(SystemRunner, Profile::Personal).host_id()?
     };
-    let (now, frecency) = if args.fake {
+    // The frecency file, said once here if it does not read; the one the feed makes
+    // with zoxide's scores records its visit problems in the same list.
+    let (now, frecency, frecency_problems) = if args.fake {
         (
             FAKE_NOW,
             PersistedFrecency::in_memory(MemoryFrecency::from_visits(mockup_visits())),
+            None,
         )
     } else {
-        let (frecency, _, warning) =
+        let (frecency, problems, warning) =
             PersistedFrecency::load(&project::frecency_path()?, Vec::new());
+        let warned = warning.is_some();
         if let Some(w) = warning {
             eprintln!("tde: {w}");
         }
-        (unix_now(), frecency)
+        (unix_now(), frecency, Some((problems, warned)))
     };
     // Bookmarks: the sample data carries its own; on this machine they are the
     // config's plus the state file's, written back by the portal, and resolved once
@@ -805,6 +809,15 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         (marks, Some(bookmark::state_path()?), notices)
     };
     let has_marks = !marks.all().is_empty();
+    // Pane captures go through a multiplexer handle of their own, on the preview
+    // worker, once the sessions (read on a worker, an installed multiplexer only)
+    // say which one runs. `--fake` captures nothing and runs no preview command.
+    let (preview_source, preview_mux) = if args.fake {
+        (PreviewSource::Sample, None)
+    } else {
+        let (source, slot) = PreviewSource::later();
+        (source, Some(slot))
+    };
     let mut feed = if args.fake {
         portal_load::Feed::fake(args.delay.stagger(), filter)
     } else {
@@ -816,6 +829,12 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         )
     }
     .with_marks(has_marks);
+    if let Some((problems, warned)) = frecency_problems {
+        feed = feed.with_frecency(problems, warned);
+    }
+    if let Some(slot) = preview_mux {
+        feed = feed.with_previews(slot);
+    }
     // History's export reads each conversation whole from its agent's store; with
     // the sample data it reads none, and the files go to a temp dir of this process.
     // The agents' homes are guarded either way. It learns the conversations when
@@ -841,21 +860,6 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     };
     let keymap = Keymap::from_config(&config.keys)
         .with_context(|| format!("{}: keys", config_path.display()))?;
-    // Pane captures go through a multiplexer handle of their own, on the preview
-    // worker. `--fake` captures nothing and runs no preview command.
-    let preview_source = if args.fake {
-        PreviewSource::Sample
-    } else {
-        PreviewSource::of(
-            false,
-            mux::detect(
-                &Env::from_process(),
-                config.default_mux.kind(),
-                &SystemRunner,
-            ),
-            host,
-        )
-    };
     let mut preview_config = config.preview.clone();
     if args.fake {
         for k in [

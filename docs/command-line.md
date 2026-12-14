@@ -201,9 +201,10 @@ The line takes keys from its first frame. The targets (this machine's panes and
 agents) are read on a worker: until they arrive the line's right side says
 `sessions ⠹`, and past the verb the rows' place says `⠹ reading the sessions…`
 rather than that a target names nothing. The rows fill in when they arrive, the
-typed line kept. A line run before then that acts on a target (`:send`, `:kill`,
-`:rename`, `:switch`, `:yank`) says the sessions are still loading and does nothing;
-other verbs run at once. A read that fails says `targets not read: …` on the line.
+typed line kept. A line run before then that acts on a target or on the
+multiplexer (`:send`, `:kill`, `:rename`, `:switch`, `:yank`, `:keys`) says the
+sessions are still loading and does nothing; other verbs run at once. A read that
+fails says `targets not read: …` on the line.
 `tde cmd LINE`, run from a shell, reads the targets first, as before.
 
 ## `:e [path]`

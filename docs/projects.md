@@ -69,10 +69,19 @@ History's saved conversations, the projects (with zoxide), then the bookmarks,
 resolved once every other source is in. Each source fills in as it answers and the
 rows re-rank around what you typed; the cursor stays on its row. The header has a
 chip for each source while any is out (`sessions ⠹ · history ⠹ · projects ✓`, `✗`
-for one that failed), the search line counts the sources in (`██░░ 2/4`), and the
-list ends with `history: loading…` for each. The first-run tips wait until all are
-in. Keys that act on a session say `the sessions are still loading` until the
-multiplexer has answered. What a source could not read is printed when the portal
+for one that failed), each tab shows a spinner in place of its count until its
+source is in (`History ⠹`), the search line counts the sources in (`██░░ 2/4`), and
+the list ends with `history: loading…` for each. Below 60 columns the header counts
+them instead of its chips (`⠹ 2/4`). With no row to show yet, the list leads with
+what is being read (`⠹ loading history and projects…`) and says that nothing
+matches only once every source is in. The bookmarks pane spins with the bookmarks'
+chip until they are resolved. A source that has not answered in 30 seconds shows
+the stalled glyph in its chip and tab, and the list says it is still waited for; its
+answer still lands when it comes. When a source fails, the bookmarks are not resolved
+against the rest: they stay as stored, and their chip says why (`bookmarks ✗`). The
+first-run tips wait until all are in. Keys that act on a session say `the sessions
+are still loading` until the multiplexer has answered, and pane previews show
+loading until then. What a source could not read is printed when the portal
 closes. `ui.motion: false` stills the spinners ([Motion](config.md#motion)).
 
 ## Roots

@@ -581,11 +581,40 @@ impl KeyMenu {
             g.from = from.into();
         }
         let on = self.shown.get(self.cursor).copied();
+        // The groups stay in the order they are drawn: the new keys take the place
+        // their group's spinner had, so nothing above it moves (a one-key query would
+        // otherwise rank a group bound to it first). The next key orders afresh.
+        let drawn = self.drawn_order();
         self.entries.extend(entries);
         self.refilter();
+        let entries = &self.entries;
+        self.shown.sort_by_key(|&i| {
+            drawn
+                .iter()
+                .position(|&s| s == entries[i].source)
+                .unwrap_or(usize::MAX)
+        });
         if let Some(c) = on.and_then(|i| self.shown.iter().position(|&j| j == i)) {
             self.cursor = c;
         }
+    }
+
+    /// The groups in the order the body draws them: those with entries shown, in
+    /// their order, then the rest (no match, or still being read) in the groups'.
+    fn drawn_order(&self) -> Vec<Source> {
+        let mut out: Vec<Source> = Vec::new();
+        for &i in &self.shown {
+            let s = self.entries[i].source;
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+        for g in &self.groups {
+            if !out.contains(&g.source) {
+                out.push(g.source);
+            }
+        }
+        out
     }
 
     /// Every entry.

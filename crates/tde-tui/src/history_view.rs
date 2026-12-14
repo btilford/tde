@@ -367,6 +367,37 @@ fn row(portal: &Portal, e: &Entry, sel: Sel, look: &Look, iw: usize) -> Spans {
 
 fn empty(portal: &Portal, look: &Look) -> Vec<Spans> {
     let h = portal.history();
+    // History still being read, or failed: say so, not that there is none.
+    let history = crate::portal_feed::Source::History;
+    if let Some(p) = portal.parts().iter().find(|p| p.source == history) {
+        let mut line = vec![Span::raw("  ")];
+        match &p.status {
+            crate::section::Load::Loading { .. } if p.stalled => {
+                line.push(Span::styled(
+                    look.icons.state(tde_core::State::Stalled),
+                    look.state(tde_core::State::Stalled),
+                ));
+                line.push(Span::styled(
+                    format!(" {} has not answered yet; still waiting", history.what()),
+                    look.muted(),
+                ));
+                return vec![line];
+            }
+            crate::section::Load::Loading { since } => {
+                line.extend(crate::section::loading_spans(
+                    look,
+                    history.what(),
+                    since.elapsed(),
+                ));
+                return vec![line];
+            }
+            crate::section::Load::Failed(why) => {
+                line.extend(crate::section::failed_spans(look, history.what(), why));
+                return vec![line];
+            }
+            crate::section::Load::Ready(()) | crate::section::Load::Stale((), _) => {}
+        }
+    }
     if portal.count(crate::mode::Mode::History) == 0 {
         return vec![
             vec![Span::styled("  No saved conversations yet.", look.muted())],

@@ -3330,10 +3330,8 @@ fn portal_draws_at_once_and_fills_in_by_source() {
     let first = t.wait_for("%0", "sessions ");
     assert!(first.contains("tde · portal"), "{first}");
     assert!(first.contains("history "), "{first}");
-    assert!(
-        first.contains("history: loading…") || first.contains("still loading"),
-        "{first}"
-    );
+    assert!(first.contains("loading sessions, history"), "{first}");
+    assert!(!first.contains("Nothing matches"), "{first}");
     t.tmux(&["send-keys", "-t", "%0", "api"]);
     t.wait_for("%0", "/ api");
     // Every source in: the chips go, the query stays, the matches are there.

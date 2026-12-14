@@ -96,7 +96,16 @@ struct Built {
     read: Vec<LiveKeys>,
     exports: Option<Exports>,
     /// The group whose live keys are still to be read, and what reads them.
-    deferred: Option<(Source, &'static str)>,
+    deferred: Option<Deferred>,
+}
+
+/// A group whose keys a worker reads: which one, the command that lists them
+/// (`tmux list-keys`), and the multiplexer that runs it.
+#[derive(Debug, Clone, Copy)]
+struct Deferred {
+    source: Source,
+    list: &'static str,
+    kind: MuxKind,
 }
 
 /// How long the live read of the keys may take: a wedged multiplexer then says why
@@ -187,13 +196,10 @@ pub fn run(config_path: &Path, config: Config, args: &KeysArgs) -> Result<ExitCo
     .with_motion(config.ui.motion);
     // TDE's group is drawn at once; the multiplexer's keys (`tmux list-keys`, `rex
     // keymap`) are read on a worker, the group spinning until they arrive.
-    let mut reading = built.deferred.map(|(source, list)| {
+    let mut reading = built.deferred.map(|Deferred { source, list, kind }| {
         let mut s = match sources.delay {
             Some(stagger) => Section::new(list, sample_reader(source, stagger), READ_BUDGET * 2),
-            None => {
-                let kind = sources.live_kind().unwrap_or(MuxKind::Tmux);
-                Section::new(list, live_reader(kind), READ_BUDGET * 2)
-            }
+            None => Section::new(list, live_reader(kind), READ_BUDGET * 2),
         };
         s.start();
         (source, list, s)
@@ -283,8 +289,8 @@ fn build(sources: &Sources<'_>, keymap: &Keymap, nav: &NavKeys) -> Built {
         groups.push(Group { source, from });
     }
     let mut menu = KeyMenu::new(groups, entries);
-    if let Some((source, list)) = deferred {
-        menu.loading(source, list);
+    if let Some(d) = deferred {
+        menu.loading(d.source, d.list);
     }
     if let Some(e) = export_error {
         menu.say(format!("the sub-prefix keys are not listed: {e}"));
@@ -318,7 +324,7 @@ fn mux_group(
     source: Source,
     entries: &mut Vec<Entry>,
     read: &mut Vec<LiveKeys>,
-    deferred: &mut Option<(Source, &'static str)>,
+    deferred: &mut Option<Deferred>,
 ) -> String {
     let keys = &sources.config.keys;
     let (kind, file, list, inside, key) = match source {
@@ -332,7 +338,7 @@ fn mux_group(
         ),
     };
     if sources.fake && sources.delay.is_some() {
-        *deferred = Some((source, list));
+        *deferred = Some(Deferred { source, list, kind });
         return String::new();
     }
     if sources.fake {
@@ -342,7 +348,7 @@ fn mux_group(
     }
     if sources.live_kind() == Some(kind) {
         if sources.defer && matches!(sources.live, Ok(Some(_))) {
-            *deferred = Some((source, list));
+            *deferred = Some(Deferred { source, list, kind });
             return String::new();
         }
         let got = match sources.live {
