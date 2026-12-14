@@ -11,8 +11,8 @@
 //! ╰──────────────────────────────────────────────────────────────────────────╯
 //! ```
 //!
-//! Three columns, two below 60 columns (P15). A key with nothing behind it yet
-//! (`o` until `tde observe` ships) is drawn muted and does nothing.
+//! Three columns, two below 60 columns (P15). A key the export does not bind (`p`
+//! with no `keys.launch`, say) is drawn muted and does nothing.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -187,13 +187,13 @@ mod tests {
         WhichKey::new(
             c('a'),
             vec![
-                e(c('p'), "portal", true),
+                e(c('p'), "portal", false),
                 e(c('\''), "jump to mark", true),
                 e(c(':'), "command line", true),
                 e(c('n'), "toggle nav", true),
                 e(c('c'), "toggle context", true),
                 e(c('d'), "dashboard", true),
-                e(c('o'), "observe", false),
+                e(c('o'), "observe", true),
                 e(c('a'), "next needs you", true),
                 e(c('?'), "all keys", true),
             ],
@@ -233,8 +233,8 @@ mod tests {
     #[test]
     fn a_key_not_there_yet_or_not_in_the_grid_says_so_and_waits() {
         let mut w = sample();
-        assert_eq!(w.key(Key::Char('o')), Outcome::Continue);
-        assert!(screen(&w, 100, 10).contains("o observe: not there yet"));
+        assert_eq!(w.key(Key::Char('p')), Outcome::Continue);
+        assert!(screen(&w, 100, 10).contains("p portal: not there yet"));
         assert_eq!(w.key(Key::Char('z')), Outcome::Continue);
         assert!(screen(&w, 100, 10).contains("z: not a tde key after prefix a"));
     }
@@ -252,7 +252,8 @@ mod tests {
             row.contains("jump to mark") && row.contains("command line"),
             "{wide}"
         );
-        assert!(wide.contains("observe (not yet)"), "{wide}");
+        assert!(wide.contains("portal (not yet)"), "{wide}");
+        assert!(!wide.contains("observe (not yet)"), "{wide}");
         let narrow = screen(&w, 50, 10);
         let row = narrow
             .lines()

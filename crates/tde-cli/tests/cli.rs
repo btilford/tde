@@ -9958,6 +9958,23 @@ fn observe_print_says_why_there_is_no_source() {
     );
 }
 
+/// `tde observe` with no target asks for one on a terminal (`prefix a o` runs it
+/// bare); with `--print`, or off a terminal, there is no one to ask.
+#[test]
+fn observe_without_a_target_needs_a_terminal_to_ask() {
+    let dir = scratch("observe-no-target");
+    let config = dir.join("config.yaml");
+    for args in [
+        &["observe", "--fake", "--print"][..],
+        &["observe", "--fake"][..],
+    ] {
+        let o = tde_with(&config, args);
+        assert!(!o.status.success(), "{args:?}");
+        assert_eq!(stdout(&o), "");
+        assert!(stderr(&o).contains("give a TARGET"), "{}", stderr(&o));
+    }
+}
+
 /// `observe.sources` from the config is offered beside the adapters' sources, with
 /// the target and host filled in quoted; a down host still prints it.
 #[test]

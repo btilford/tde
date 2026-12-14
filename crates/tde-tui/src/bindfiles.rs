@@ -2188,7 +2188,7 @@ pub enum SubKind {
     Mark,
     /// The command line (`tde cmd --open`).
     Command,
-    /// `tde observe`, which is not there yet.
+    /// `tde observe`, which asks for the service.
     Observe,
     /// Every key, searchable (`tde keys --menu` in a popup or float).
     Keys,
@@ -2273,10 +2273,7 @@ impl Exports {
             SubKind::Portal => !self.launch.is_empty(),
             SubKind::Mark => !self.jump.is_empty(),
             SubKind::Command => !self.command.is_empty(),
-            // `tde observe` is not there yet. When it ships: true here, and a bind
-            // in `tmux_sub_action` and `rex_sub_action` instead of the comment.
-            SubKind::Observe => false,
-            SubKind::Keys => true,
+            SubKind::Observe | SubKind::Keys => true,
         }
     }
 
@@ -2398,7 +2395,9 @@ impl Exports {
 }
 
 /// The tmux command one of [`SUB_KEYS`] runs in the [`NAV_TABLE`] table, `None`
-/// for one with nothing to run yet.
+/// for one with nothing to run. `tde observe` runs bare, so it asks for the service,
+/// in a popup sized like the portal's, the phone's layout (`--full`) when the popup
+/// is the whole window.
 fn tmux_sub_action(kind: SubKind) -> Option<String> {
     match kind {
         SubKind::Portal => Some(sized_popup("tde · portal", "'tde portal'", "'tde portal'")),
@@ -2406,7 +2405,11 @@ fn tmux_sub_action(kind: SubKind) -> Option<String> {
         SubKind::Command => {
             Some("run-shell -b \"tde cmd --open --client '#{client_name}'\"".to_owned())
         }
-        SubKind::Observe => None,
+        SubKind::Observe => Some(sized_popup(
+            "tde · observe",
+            "'tde observe --full'",
+            "'tde observe'",
+        )),
         SubKind::Keys => Some(key_menu_action()),
     }
 }
@@ -2449,19 +2452,6 @@ fn sub_header(e: &Exports, sub: Key, lead: &str) -> String {
     )
 }
 
-/// The comment for each of [`SUB_KEYS`] the export does not bind yet.
-fn sub_not_yet(sub: Key, lead: &str) -> String {
-    let mut out = String::new();
-    for s in SUB_KEYS.iter().filter(|s| s.kind == SubKind::Observe) {
-        let _ = writeln!(
-            out,
-            "{lead} tde {}: prefix {sub} {} is kept for `tde {}`, which is not there yet.",
-            s.label, s.key, s.label
-        );
-    }
-    out
-}
-
 /// The `.tmux.conf` lines for the keys after the sub-prefix that are not config
 /// keys of their own ([`SUB_KEYS`]), in the [`NAV_TABLE`] table the which-key
 /// replays into. Nothing when the nav toggle is one key.
@@ -2481,7 +2471,7 @@ pub fn export_tmux_sub(exports: &Exports) -> String {
             );
         }
     }
-    out + &sub_not_yet(sub, "#")
+    out
 }
 
 /// The `keys.lua` lines for the same keys ([`export_tmux_sub`]): sequences after
@@ -2530,11 +2520,40 @@ pub fn export_rex_sub(prefix: &[Key], exports: &Exports) -> String {
                 );
                 out.push_str(REX_KEYS_ACTION);
             }
-            SubKind::Observe => {}
+            SubKind::Observe => {
+                let _ = writeln!(
+                    out,
+                    "rex.bind(\"{seq}\", \"tde_observe\") -- tde observe in a float"
+                );
+                out.push_str(REX_OBSERVE_ACTION);
+            }
         }
     }
-    out + &sub_not_yet(sub, "--")
+    out
 }
+
+/// The `tde_observe` action `prefix a o` names in Rex, as a comment after its
+/// bind, like [`REX_KEYS_ACTION`]: `tde observe` in a floating layer the size of
+/// the portal's float. It asks for the service, and `⏎` on a source opens it in a
+/// pane beside.
+pub const REX_OBSERVE_ACTION: &str = "\
+-- tde_observe is yours to define in keys.lua, exactly this:
+-- rex.action({
+--   name = \"tde_observe\",
+--   title = \"tde: observe a service\",
+--   run = function(ctx)
+--     rex.session.new_layer({
+--       bounds = { 0.1, 0.15, 0.8, 0.7 },
+--       focus = true,
+--       layout = { block = {
+--         flavor = \"com.superlogical.terminal.shell\",
+--         label = \"tde · observe\",
+--         options = { command = { \"tde\", \"observe\" } },
+--       } },
+--     })
+--   end,
+-- })
+";
 
 /// The `tde_keys` action `prefix a ?` names in Rex, as a comment after its bind:
 /// tde never writes `keys.lua`, so the action is the user's to define, and this is
@@ -2942,7 +2961,7 @@ mod prefix_tests {
         let own = defaults().own("rex", &keys("C-b"));
         let found = prefix_collisions(&ex, &own, &b);
         // `ctrl+b>a` is under `a n`, `a a`, `a d`, `a c` and the sub-prefix's own
-        // `a p`, `a '`, `a :` and `a ?`; `a x` is under none.
+        // `a p`, `a '`, `a :`, `a o` and `a ?`; `a x` is under none.
         let by: Vec<&str> = found.iter().map(|c| c.by.as_str()).collect();
         assert_eq!(
             by,
@@ -2951,6 +2970,7 @@ mod prefix_tests {
                 "keys.attention",
                 "keys.dash",
                 "keys.context_toggle",
+                "tde sub-prefix",
                 "tde sub-prefix",
                 "tde sub-prefix",
                 "tde sub-prefix",
@@ -3019,14 +3039,14 @@ mod followup_tests {
             assert!(!t.contains(&format!("#{{{op}:")), "{op}: {t}");
         }
         // One popup per launch key, view, attention, dash, and the sub-prefix's
-        // portal: each sizes by the one numeric condition. The key menu's popup
+        // portal and observe: each sizes by the one numeric condition. The key menu's popup
         // sizes by it inside its `run-shell -C`, for width and height. The only
         // other `if-shell`s are the which-key's and the key menu's replays, which
         // test their own option.
         let popups = t
             .matches(&format!("if-shell -F \"{NARROW_CLIENT}\""))
             .count();
-        assert_eq!(popups, 5, "{t}");
+        assert_eq!(popups, 6, "{t}");
         assert_eq!(
             t.matches(&format!("#{{?{NARROW_CLIENT},")).count(),
             2,
@@ -3320,7 +3340,7 @@ mod jump_tests {
         // The header comment is generated from the labels, not retyped.
         assert!(
             export_tmux_sub(&e).starts_with(
-                "# tde sub-prefix: prefix a then p portal, ' jump to mark, : command line, ? all keys.\n"
+                "# tde sub-prefix: prefix a then p portal, ' jump to mark, : command line, o observe, ? all keys.\n"
             ),
             "{}",
             export_tmux_sub(&e)
@@ -3348,9 +3368,15 @@ mod jump_tests {
             "{t}"
         );
         assert!(!t.contains("less -S"), "{t}");
-        // `tde observe` is not there yet: a comment, never a bind to nothing.
-        assert!(!t.contains("bind-key -T tde-nav o "), "{t}");
-        assert!(t.contains("prefix a o is kept for `tde observe`"), "{t}");
+        // `o` runs `tde observe` bare, which asks for the service, in a popup sized
+        // like the portal's: the phone's layout when the popup is the whole window.
+        assert!(t.contains("bind-key -T tde-nav o if-shell"), "{t}");
+        assert!(
+            t.contains("-T 'tde · observe' 'tde observe --full'\" \"display-popup"),
+            "{t}"
+        );
+        assert!(t.contains("-T 'tde · observe' 'tde observe'\"\n"), "{t}");
+        assert!(!t.contains("is kept for"), "{t}");
         let r = export_rex_sub(&k("C-b"), &e);
         assert!(
             r.contains("rex.bind(\"ctrl+b>a>p\", \"tde_portal\")"),
@@ -3362,6 +3388,16 @@ mod jump_tests {
         );
         assert!(r.contains("rex.bind(\"ctrl+b>a>:\", \"tde_cmd\")"), "{r}");
         assert!(r.contains("rex.bind(\"ctrl+b>a>?\", \"tde_keys\")"), "{r}");
+        assert!(
+            r.contains("rex.bind(\"ctrl+b>a>o\", \"tde_observe\")"),
+            "{r}"
+        );
+        assert!(r.contains(REX_OBSERVE_ACTION), "{r}");
+        assert!(
+            REX_OBSERVE_ACTION.lines().all(|l| l.starts_with("-- ")),
+            "every line a Lua comment: {REX_OBSERVE_ACTION}"
+        );
+        assert!(REX_OBSERVE_ACTION.contains("command = { \"tde\", \"observe\" }"));
         // The action it names is the user's, and the export says exactly what to add.
         assert!(r.contains(REX_KEYS_ACTION), "{r}");
         assert!(
@@ -3652,7 +3688,8 @@ mod jump_tests {
         };
         // tmux: the nav's `a` holds the table; Rex binds each whole sequence.
         assert_eq!(by("tmux"), ["keys.nav_toggle"]);
-        // Rex: with no launch, jump or command key, the sub-prefix adds only `a ?`.
+        // Rex: with no launch, jump or command key, the sub-prefix adds only `a o`
+        // and `a ?`.
         assert_eq!(
             by("rex"),
             [
@@ -3660,6 +3697,7 @@ mod jump_tests {
                 "keys.attention",
                 "keys.dash",
                 "keys.context_toggle",
+                "tde sub-prefix",
                 "tde sub-prefix"
             ]
         );

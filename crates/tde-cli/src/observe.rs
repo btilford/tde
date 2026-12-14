@@ -37,9 +37,10 @@ pub struct ObserveArgs {
     /// The service to observe, as a unit, a container or a compose service names it,
     /// for example `api`. It matches a name that starts with it, or a part of one
     /// after `-`, `_`, `.` or `@`: `api` finds `api.service` and `api-gateway`,
-    /// not `rapid.service`.
+    /// not `rapid.service`. Without one, tde observe asks for it on the terminal
+    /// (what `prefix a o` runs).
     #[arg(value_name = "TARGET")]
-    target: String,
+    target: Option<String>,
     /// The host it runs on, as ssh names it (an alias from ~/.ssh/config, or
     /// user@host). Default: this machine.
     #[arg(long, value_name = "HOST")]
@@ -453,6 +454,17 @@ fn open_tab(config: &Config, command: &str) -> Result<String, String> {
         .map_err(|e| format!("opened in {pane}, but {e}"))
 }
 
+/// The target, asked for on the terminal when the command line gives none (the
+/// `prefix a o` bind runs `tde observe` bare). `None` when nothing is typed: the
+/// user changed their mind.
+fn ask_target() -> Result<Option<String>> {
+    eprint!("observe which service? ");
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    let line = line.trim();
+    Ok((!line.is_empty()).then(|| line.to_owned()))
+}
+
 pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
     if cfg!(windows) && !args.fake {
         eprintln!(
@@ -461,7 +473,19 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
         );
         return Ok(ExitCode::FAILURE);
     }
-    if let Err(e) = check_word("target", &args.target) {
+    let target = match &args.target {
+        Some(t) => t.clone(),
+        // With --print, or off a terminal, there is no one to ask.
+        None if args.print || !(io::stdin().is_terminal() && io::stderr().is_terminal()) => {
+            eprintln!("tde observe: give a TARGET, the service to observe (for example `api`)");
+            return Ok(ExitCode::FAILURE);
+        }
+        None => match ask_target()? {
+            Some(t) => t,
+            None => return Ok(ExitCode::SUCCESS),
+        },
+    };
+    if let Err(e) = check_word("target", &target) {
         eprintln!("tde observe: {e}");
         return Ok(ExitCode::FAILURE);
     }
@@ -487,7 +511,6 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
         None
     };
     let host = args.host.clone();
-    let target = args.target.clone();
     let mut own = config.observe.sources_for(&target, host.as_deref());
     let (hosted, envs) = match hosted(
         &config.observe,
@@ -540,6 +563,7 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
     // host is asked leaves nothing running.
     let cancel = Cancel::new();
     let _stop = CancelOnDrop(cancel.clone());
+    let shown = target.clone();
     let probe = move || -> Found {
         if fake {
             fake_probe(host.as_deref(), &target, down, fresh)
@@ -557,7 +581,7 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
         // The picker starts on --env and steps to the others; --print keeps it.
         own.retain(|s| s.in_env(args.env.as_deref()));
         let found = probe();
-        let sources = printable_sources(&found, &own, &args.target, kind);
+        let sources = printable_sources(&found, &own, &shown, kind);
         let chosen = match pick(&sources, args.source.as_deref()) {
             Ok(s) => s,
             Err(e) => {
@@ -615,7 +639,7 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
             None => {
                 eprintln!(
                     "tde observe: {}",
-                    empty_message(&found, &args.target, args.host.as_deref())
+                    empty_message(&found, &shown, args.host.as_deref())
                 );
                 ExitCode::FAILURE
             }
@@ -632,7 +656,7 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
         crate::terminal_theme(&config, args.colors),
         crate::terminal_glyphs(&config, args.colors),
     );
-    let picker = Observe::new(&args.target, args.host.as_deref(), kind, own)
+    let picker = Observe::new(&shown, args.host.as_deref(), kind, own)
         .with_keys(keys)
         .with_full(args.full)
         .with_envs(envs, args.env.as_deref());

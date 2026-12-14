@@ -149,8 +149,8 @@ fn the_tde_group_has_the_sub_prefix_the_portal_and_the_nav() {
     assert_eq!(portal.run, Run::Sub(Key::Char('p')));
     assert_eq!(
         find("prefix a o").map(|e| e.run),
-        Some(Run::None),
-        "observe is not there yet"
+        Some(Run::Sub(Key::Char('o'))),
+        "observe is live"
     );
     // The send-to-agent chord (decision 57 as amended).
     assert!(tde.iter().any(|e| e.keys == "a a"), "{tde:?}");

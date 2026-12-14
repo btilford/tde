@@ -503,7 +503,7 @@ Every tde key from a pane sits behind one sub-prefix, `prefix a` (the first key 
 | `n` | the nav, shown or hidden (`keys.nav_toggle`) |
 | `c` | the context sidebar (`keys.context_toggle`) |
 | `d` | the dashboard (`keys.dash`) |
-| `o` | observe: kept for `tde observe`, not bound yet |
+| `o` | observe a service: asks which, then `tde observe` ([observe.md](observe.md#from-a-pane-prefix-a-o)) |
 | `a` | the next item that needs you (`keys.attention`) |
 | `b` | back to the nav after a go (`tde nav --back`) |
 | `?` | every key, searchable ([the key menu](#the-key-menu-tde-keys---menu), `tde keys --menu`) |
@@ -548,6 +548,9 @@ rex.action({
   end,
 })
 ```
+
+`prefix a o` runs the action `tde_observe` the same way, printed after its bind: the
+same float, `label = "tde · observe"`, running `{ "tde", "observe" }`.
 
 `p`, `'`, `:`, `o` and `?` are the sub-prefix's own: a two-key `keys.attention`,
 `keys.dash` or `keys.context_toggle` that starts with the sub-prefix may not use them.
