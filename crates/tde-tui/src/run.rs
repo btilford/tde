@@ -2622,7 +2622,7 @@ pub fn run_dash(
 /// targets read on a worker arrive through [`crate::cmdline::Exec::pump`], a
 /// spinner on the line until then (`cmd.loading`). The loop draws on a key, an
 /// arrival, or a spinner's frame (`ui.motion`). `resize` sizes the line's own
-/// pane, called again whenever something arrives (the pane itself may be what did).
+/// pane, called again whenever something arrives.
 pub fn run_cmd(
     cmd: &mut crate::cmdline::CmdLine,
     look: &Look,

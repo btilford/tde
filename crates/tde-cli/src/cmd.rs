@@ -33,7 +33,6 @@ use tde_core::{
 use tde_tui::card::BlockedOn;
 use tde_tui::cmdline::{self, CmdLine, Ctx, Exec, History, Line, Ran, Scope, Surface, TargetRow};
 use tde_tui::section::{Load, Section};
-use tde_tui::worker::Fetch;
 use tde_tui::{Entries, Look, NoMux, RecordingMux};
 
 use crate::{nav, split, unix_now};
@@ -60,6 +59,11 @@ pub struct CmdArgs {
     /// target when a line names none. --open passes it.
     #[arg(long, value_name = "PANE")]
     pane: Option<String>,
+    /// This terminal is the pane --open made: the line grows and shrinks it. Said
+    /// by --open on the command line rather than read back from the pane's mark,
+    /// which --open sets only after the pane, and the line in it, has started.
+    #[arg(long, hide = true, conflicts_with_all = ["open", "fake", "line"])]
+    sized: bool,
     /// Use the built-in sample data and a recording multiplexer.
     #[arg(long)]
     fake: bool,
@@ -431,10 +435,6 @@ struct Reads {
     world: Section<WorldRead>,
     /// The pane the line was opened from, as `--pane` named it.
     pane: Option<String>,
-    /// Whether this pane is the one `--open` made (a tmux `display-message`), so the
-    /// line sizes it; told to the resize through `own`.
-    own_read: Option<Fetch<Option<String>>>,
-    own: std::rc::Rc<std::cell::RefCell<Option<String>>>,
     /// What could not be read, said once the line has closed.
     warnings: Vec<String>,
 }
@@ -707,13 +707,6 @@ impl Exec for Executor<'_> {
             return false;
         };
         let mut changed = false;
-        if let Some(own) = r.own_read.as_mut()
-            && let Some(p) = own.poll()
-        {
-            *r.own.borrow_mut() = p;
-            r.own_read = None;
-            changed = true;
-        }
         if r.world.poll() {
             changed = true;
             cmd.loading = None;
@@ -832,34 +825,11 @@ pub fn run(config_path: &Path, args: &CmdArgs) -> Result<ExitCode> {
     };
     let mut cmd = CmdLine::new(ctx, history);
     cmd.loading = Some(std::time::Instant::now());
-    // The pane `--open` made grows and shrinks with the line; any other terminal is
-    // left its own size. Which one this is takes tmux calls (whether this pane runs
-    // tmux or zellij inside it, then the pane's mark): on a worker too, bounded.
-    let env = Env::from_process();
-    let own_read = (!args.fake)
-        .then(|| env.tmux_pane.clone())
-        .flatten()
-        .map(|p| {
-            let mut f = Fetch::new(
-                move || {
-                    let run = tde_adapters::BoundedRunner::within(READ_DEADLINE);
-                    if mux::detect(&Env::from_process(), None, &run) != Some(MuxKind::Tmux) {
-                        return None;
-                    }
-                    split::Tmux::current()
-                        .run(&["display-message", "-p", "-t", &p, &format!("#{{{MARK}}}")])
-                        .is_ok_and(|v| v.trim() == "1")
-                        .then(|| p.clone())
-                },
-                READ_DEADLINE,
-            );
-            f.start();
-            f
-        });
-    let own = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
-    let own_pane = std::rc::Rc::clone(&own);
+    // The pane `--open` made grows and shrinks with the line (`--sized`, this
+    // process's `$TMUX_PANE`); any other terminal is left its own size.
+    let own = args.sized.then(|| Env::from_process().tmux_pane).flatten();
     let mut resize = |h: usize| {
-        if let Some(p) = own_pane.borrow().as_ref() {
+        if let Some(p) = &own {
             let rows = h.clamp(1, tde_tui::cmdline_view::MAX_HEIGHT).to_string();
             let _ = split::Tmux::current().run(&["resize-pane", "-t", p, "-y", &rows]);
         }
@@ -870,8 +840,6 @@ pub fn run(config_path: &Path, args: &CmdArgs) -> Result<ExitCode> {
         reads: Some(Reads {
             world: targets,
             pane: args.pane.clone(),
-            own_read,
-            own,
             warnings: Vec::new(),
         }),
     };
@@ -906,7 +874,7 @@ fn open(args: &CmdArgs, config_path: &Path) -> Result<ExitCode> {
         .run(&["display-message", "-p", "-t", &window, "#{pane_id}"])?
         .trim()
         .to_owned();
-    let argv = split::tde_argv(config_path, &["cmd", "--pane", &focused])?;
+    let argv = split::tde_argv(config_path, &["cmd", "--sized", "--pane", &focused])?;
     let at = split::Split {
         side: Side::Bottom,
         size: 1,
