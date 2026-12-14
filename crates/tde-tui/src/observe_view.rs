@@ -25,7 +25,9 @@
 //! ```
 //!
 //! A down host and a target no adapter knows draw the SurfEmpty states instead of
-//! the list; a down host's last list follows its state, greyed. `--full` draws the
+//! the list; a down host's last list follows its state, greyed. As the board has
+//! it, a down host's body holds no raw error: why it is down is on the footer, and
+//! behind `?`. `--full` draws the
 //! phone's layout (board SurfPhoneMore) instead, and says what a tap hits. Every
 //! color is a theme token.
 
@@ -34,10 +36,11 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use tde_core::observe::{Source, THIS_MACHINE};
+use tde_core::text::clean_line;
 use tde_core::ticket::printable;
 use tde_core::{SignalKind, State};
 
-use crate::observe::{Hit, Input, Observe, ObserveAction, Phase};
+use crate::observe::{Hit, Input, Kept, Observe, ObserveAction, Phase};
 use crate::view::{Look, badge, fit, spread, width};
 
 type Spans = Vec<Span<'static>>;
@@ -246,9 +249,9 @@ fn wrap(text: &str, w: usize, style: Style) -> Vec<Spans> {
 /// The list, its sections and the command, or what stands in for them.
 fn body(o: &Observe, look: &Look, w: usize, room: usize) -> Vec<Spans> {
     if o.help() {
-        return help(look);
+        return help(o, look, w);
     }
-    let visible = o.visible();
+    let visible = o.rows();
     let host = o.host().unwrap_or(THIS_MACHINE);
     let mut out: Vec<Spans> = Vec::new();
     match o.phase() {
@@ -260,8 +263,8 @@ fn body(o: &Observe, look: &Look, w: usize, room: usize) -> Vec<Spans> {
             )]);
             return out;
         }
-        Phase::Down { why, age } => {
-            out.extend(down(o, why, *age, look, w));
+        Phase::Down { last, .. } => {
+            out.extend(down(o, last, look, w));
             if visible.is_empty() {
                 return out;
             }
@@ -275,7 +278,8 @@ fn body(o: &Observe, look: &Look, w: usize, room: usize) -> Vec<Spans> {
     // Rows, with a section heading where the kind changes, scrolled to the cursor.
     let mut rows: Vec<(Option<usize>, Spans)> = Vec::new();
     let mut last = None;
-    for (i, s) in visible.iter().enumerate() {
+    for (i, r) in visible.iter().enumerate() {
+        let s = r.source;
         if last != Some(s.kind) {
             if last.is_some() {
                 rows.push((None, Vec::new()));
@@ -296,10 +300,7 @@ fn body(o: &Observe, look: &Look, w: usize, room: usize) -> Vec<Spans> {
             rows.push((None, vec![Span::styled(printable(&heading), bold())]));
             last = Some(s.kind);
         }
-        rows.push((
-            Some(i),
-            row(s, i == o.cursor(), o.greyed(s), false, look, w),
-        ));
+        rows.push((Some(i), row(s, i == o.cursor(), r.greyed, false, look, w)));
     }
     let command = o.command().unwrap_or_default();
     let cmd_lines = match o.input() {
@@ -339,7 +340,7 @@ fn body(o: &Observe, look: &Look, w: usize, room: usize) -> Vec<Spans> {
             ("esc".to_owned(), "cancel"),
         ],
         // A down host's greyed source is only copied.
-        _ if o.selected().is_some_and(|s| o.greyed(s)) => {
+        _ if o.selected_greyed() => {
             vec![(
                 k(ObserveAction::Copy),
                 "copy the commands, for when it is back",
@@ -362,9 +363,10 @@ fn body(o: &Observe, look: &Look, w: usize, room: usize) -> Vec<Spans> {
     out
 }
 
-/// SurfEmpty's down host: what failed, how old the last list is (or that there is
-/// none), and the keys.
-fn down(o: &Observe, why: &str, age: Option<i64>, look: &Look, w: usize) -> Vec<Spans> {
+/// SurfEmpty's down host: that it is down, how old the last list is (or that
+/// there is none, or that it could not be read), and the keys. Why it is down is on
+/// the footer and behind `?`, not here: the board's body holds no raw error.
+fn down(o: &Observe, last: &Kept, look: &Look, w: usize) -> Vec<Spans> {
     let host = o.host().unwrap_or(THIS_MACHINE);
     let mut keys = vec![Span::raw("  ")];
     let retry = o.keys().hint(ObserveAction::Retry);
@@ -387,13 +389,16 @@ fn down(o: &Observe, why: &str, age: Option<i64>, look: &Look, w: usize) -> Vec<
         ],
         Vec::new(),
     ];
-    out.extend(wrap(&printable(why), w, look.muted()));
-    let said = match age {
-        Some(age) => format!(
+    let said = match last {
+        Kept::Age(age) => format!(
             "Sources need the host. The last list is from {}, and every source is greyed.",
-            tde_core::observe::ago(age)
+            tde_core::observe::ago(*age)
         ),
-        None => "Sources need the host, and there is no earlier list of them.".to_owned(),
+        Kept::None => "Sources need the host, and there is no earlier list of them.".to_owned(),
+        Kept::Unread(e) => format!(
+            "Sources need the host, and the last list could not be read: {}",
+            printable(&clean_line(e))
+        ),
     };
     out.extend(wrap(&said, w, Style::new()));
     out.push(Vec::new());
@@ -466,8 +471,35 @@ fn none(
     out
 }
 
-/// Where the sources come from (`?`).
-fn help(look: &Look) -> Vec<Spans> {
+/// The key that leaves the help: `?`'s own, else close's, as `keys.observe` binds
+/// them.
+fn back_key(o: &Observe) -> String {
+    let k = o.keys().hint(ObserveAction::Help);
+    if k.is_empty() {
+        o.keys().hint(ObserveAction::Quit)
+    } else {
+        k
+    }
+}
+
+/// Where the sources come from (`?`), and why the host is down when it is.
+fn help(o: &Observe, look: &Look, w: usize) -> Vec<Spans> {
+    let mut out: Vec<Spans> = Vec::new();
+    if let Phase::Down { why, .. } = o.phase() {
+        let host = o.host().unwrap_or(THIS_MACHINE);
+        out.push(vec![Span::styled(
+            format!("  WHY {} IS DOWN", printable(host).to_uppercase()),
+            bold(),
+        )]);
+        out.extend(wrap(&printable(&clean_line(why)), w, look.muted()));
+        out.push(Vec::new());
+    }
+    let retry = o.keys().hint(ObserveAction::Retry);
+    let again = if retry.is_empty() {
+        "--fresh forgets the last list.".to_owned()
+    } else {
+        format!("{retry} asks again; --fresh forgets the last list.")
+    };
     let text = [
         ("WHERE THE SOURCES COME FROM", true),
         ("", false),
@@ -482,9 +514,10 @@ fn help(look: &Look) -> Vec<Spans> {
             false,
         ),
         (
-            "          and its request rate when its metrics are on",
+            "          and its request rate: the last hour from Prometheus",
             false,
         ),
+        ("          on the host, else two samples 10s apart", false),
         (
             "netdata   a netdata container or unit: the target's values",
             false,
@@ -498,7 +531,7 @@ fn help(look: &Look) -> Vec<Spans> {
             "found, never a log or a metric, so a down host shows its last list.",
             false,
         ),
-        ("C-r asks again; --fresh forgets the last list.", false),
+        (again.as_str(), false),
         ("", false),
         ("ADD YOUR OWN in the config, observe.sources:", true),
         ("  - name: nginx access log", false),
@@ -513,25 +546,17 @@ fn help(look: &Look) -> Vec<Spans> {
             false,
         ),
         ("", false),
-        ("esc back", false),
     ];
-    text.iter()
-        .map(|(t, head)| {
-            let style = if *head { bold() } else { Style::new() };
-            vec![Span::styled(format!("  {t}"), style)]
-        })
-        .map(|l| {
-            if l.first().is_some_and(|s| s.content.trim() == "esc back") {
-                vec![
-                    Span::raw("  "),
-                    Span::styled("esc", look.accent()),
-                    Span::raw(" back"),
-                ]
-            } else {
-                l
-            }
-        })
-        .collect()
+    out.extend(text.iter().map(|(t, head)| {
+        let style = if *head { bold() } else { Style::new() };
+        vec![Span::styled(format!("  {t}"), style)]
+    }));
+    out.push(vec![
+        Span::raw("  "),
+        Span::styled(back_key(o), look.accent()),
+        Span::raw(" back"),
+    ]);
+    out
 }
 
 /// The mode line: the mode, then a message or the keys of the mode.
@@ -540,8 +565,15 @@ fn footer(o: &Observe, look: &Look, w: usize) -> Spans {
     let own = |pairs: &[(&str, &'static str)]| -> Vec<(String, &'static str)> {
         pairs.iter().map(|(k, w)| ((*k).to_owned(), *w)).collect()
     };
+    let down = match o.phase() {
+        Phase::Down { why, .. } => Some(why),
+        _ => None,
+    };
     let (mode, keys): (&str, Vec<(String, &str)>) = match o.input() {
-        Input::Normal if o.help() => (" NOR ", own(&[("esc", "back")])),
+        Input::Normal if o.help() => (" NOR ", vec![(back_key(o), "back")]),
+        // Board SurfEmpty: a down host's footer only closes; retry and copy are in
+        // the body, and why it is down is on the right.
+        Input::Normal if down.is_some() => (" NOR ", vec![(k(ObserveAction::Quit), "close")]),
         Input::Normal => (
             " NOR ",
             vec![
@@ -559,10 +591,13 @@ fn footer(o: &Observe, look: &Look, w: usize) -> Spans {
     };
     let keys: Vec<(String, &str)> = keys.into_iter().filter(|(k, _)| !k.is_empty()).collect();
     let mut left = vec![badge(mode, look.theme.accent)];
-    let right = match o.message() {
-        Some(Ok(m)) => vec![Span::styled(printable(m), look.state(State::Done))],
-        Some(Err(m)) => vec![Span::styled(printable(m), look.state(State::Error))],
-        None => Vec::new(),
+    let right = match (o.message(), down) {
+        (Some(Ok(m)), _) => vec![Span::styled(printable(m), look.state(State::Done))],
+        (Some(Err(m)), _) => vec![Span::styled(printable(m), look.state(State::Error))],
+        (None, Some(why)) if !o.help() => {
+            vec![Span::styled(printable(&clean_line(why)), look.muted())]
+        }
+        (None, _) => Vec::new(),
     };
     for (k, what) in keys {
         left.push(Span::raw("  "));
@@ -697,7 +732,7 @@ fn render_phone(o: &Observe, look: &Look, area: Rect, buf: &mut Buffer) -> Vec<(
     let mut only_state = false;
     match o.phase() {
         _ if o.help() => {
-            lines.extend(help(look).into_iter().map(|l| (l, None)));
+            lines.extend(help(o, look, inner).into_iter().map(|l| (l, None)));
             only_state = true;
         }
         Phase::Looking if visible.is_empty() => {
@@ -710,12 +745,8 @@ fn render_phone(o: &Observe, look: &Look, area: Rect, buf: &mut Buffer) -> Vec<(
             ));
             only_state = true;
         }
-        Phase::Down { why, age } => {
-            lines.extend(
-                down(o, why, *age, look, inner)
-                    .into_iter()
-                    .map(|l| (l, None)),
-            );
+        Phase::Down { last, .. } => {
+            lines.extend(down(o, last, look, inner).into_iter().map(|l| (l, None)));
             lines.push((Vec::new(), None));
             only_state = visible.is_empty();
         }
@@ -738,14 +769,14 @@ fn render_phone(o: &Observe, look: &Look, area: Rect, buf: &mut Buffer) -> Vec<(
                 .map(|l| vec![Span::raw(printable(&l))])
                 .collect(),
         };
-        let openable = o.selected().is_some_and(|s| !o.greyed(s));
+        let openable = o.selected().is_some() && !o.selected_greyed();
         // A gap, the command, a gap, the button.
         let after = 1 + cmd.len() + if openable { 2 } else { 0 };
         let fit_rows = room.saturating_sub(lines.len() + after).max(1);
         let first = o.cursor().saturating_sub(fit_rows.saturating_sub(1));
-        for (i, s) in visible.iter().enumerate().skip(first).take(fit_rows) {
+        for (i, r) in o.rows().iter().enumerate().skip(first).take(fit_rows) {
             lines.push((
-                row(s, i == o.cursor(), o.greyed(s), true, look, inner),
+                row(r.source, i == o.cursor(), r.greyed, true, look, inner),
                 Some(Hit::Row(i)),
             ));
         }
@@ -859,10 +890,33 @@ mod tests {
     fn a_down_host_and_an_unknown_target_draw_the_empty_states() {
         let mut o = Observe::new("api", Some("my-host"), None, Vec::new());
         o.down("ssh: connect to host my-host port 22: No route to host".to_owned());
-        let t = text(&o, 60, 16);
+        let t = text(&o, 100, 16);
         assert!(t.contains("✗ my-host is down"), "{t}");
         assert!(t.contains("C-r retry"), "{t}");
         assert!(!t.contains("copy the commands anyway"), "{t}");
+        // Board SurfEmpty: no raw error in the body; the footer only closes, and
+        // says why on its right.
+        let footer = t.lines().find(|l| l.contains("NOR")).expect("a footer");
+        assert!(footer.contains("NOR   esc close"), "{footer}");
+        assert!(
+            !footer.contains("search") && !footer.contains("retry"),
+            "{footer}"
+        );
+        assert!(footer.contains("No route to host"), "{footer}");
+        assert_eq!(
+            t.lines().filter(|l| l.contains("No route to host")).count(),
+            1,
+            "only on the footer\n{t}"
+        );
+        // Behind `?`: why it is down.
+        o.key(crate::keys::Key::Char('?'));
+        let t = text(&o, 100, 34);
+        assert!(t.contains("WHY MY-HOST IS DOWN"), "{t}");
+        assert!(
+            t.contains("ssh: connect to host my-host port 22: No route to host"),
+            "{t}"
+        );
+        assert!(t.contains("? back"), "{t}");
 
         let mut o = Observe::new("thing", Some("my-host"), None, Vec::new());
         o.answer(up(
@@ -880,6 +934,7 @@ mod tests {
             sources: Vec::new(),
             adapters: Vec::new(),
             problems: vec!["docker: permission denied".to_owned()],
+            note: None,
         });
         let t = text(&o, 60, 16);
         assert!(t.contains("Nothing answered on my-host."), "{t}");
@@ -943,6 +998,20 @@ mod tests {
             text(&o, 100, 20).contains("there is no earlier list of them"),
             "{}",
             text(&o, 100, 20)
+        );
+        // A list that could not be read says so, cleaned, not "no earlier list".
+        o.answer(Found::Unread {
+            why: "no route".to_owned(),
+            error: "observe/my-host.json: not a list\u{1b}[2J".to_owned(),
+        });
+        let t = text(&o, 100, 20);
+        assert!(
+            t.contains("the last list could not be read: observe/my-host.json: not a list"),
+            "{t}"
+        );
+        assert!(
+            !t.contains("no earlier list") && !t.contains('\u{1b}'),
+            "{t}"
         );
     }
 

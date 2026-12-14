@@ -1391,36 +1391,42 @@ fn tmux_set_option(option: &str, value: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// One surface's actions and their keys, as `tde keys` lists them: a heading,
+/// one line per action (its name, its keys, what it does), then `note`.
+fn render_action_keys<A: Copy>(
+    heading: &str,
+    actions: &[A],
+    row: impl Fn(A) -> (&'static str, Vec<String>, &'static str),
+    note: &str,
+) -> String {
+    let mut out = format!("\n{:<20} {:<18} {}\n", heading, "KEYS", "WHAT");
+    for a in actions {
+        let (name, keys, what) = row(*a);
+        let _ = writeln!(out, "{:<20} {:<18} {}", name, keys.join("  "), what);
+    }
+    out.push_str(note);
+    out.push('\n');
+    out
+}
+
 /// The nav's actions and their keys (`keys.nav`).
 fn render_nav_keys(keys: &tde_tui::nav::NavKeys) -> String {
-    let mut out = format!("\n{:<20} {:<18} {}\n", "NAV", "KEYS", "WHAT");
-    for a in tde_tui::nav::NavAction::ALL {
-        let _ = writeln!(
-            out,
-            "{:<20} {:<18} {}",
-            a.name(),
-            keys.keys_for(a).join("  "),
-            a.what()
-        );
-    }
-    out.push_str("In the nav, 1-3 answer a blocked agent's card.\n");
-    out
+    render_action_keys(
+        "NAV",
+        &tde_tui::nav::NavAction::ALL,
+        |a| (a.name(), keys.keys_for(a), a.what()),
+        "In the nav, 1-3 answer a blocked agent's card.",
+    )
 }
 
 /// `tde observe`'s actions and their keys (`keys.observe`).
 fn render_observe_keys(keys: &tde_tui::observe::ObserveKeys) -> String {
-    let mut out = format!("\n{:<20} {:<18} {}\n", "OBSERVE", "KEYS", "WHAT");
-    for a in tde_tui::observe::ObserveAction::ALL {
-        let _ = writeln!(
-            out,
-            "{:<20} {:<18} {}",
-            a.name(),
-            keys.keys_for(a).join("  "),
-            a.what()
-        );
-    }
-    out.push_str("In tde observe, the search line and the edited command keep their keys.\n");
-    out
+    render_action_keys(
+        "OBSERVE",
+        &tde_tui::observe::ObserveAction::ALL,
+        |a| (a.name(), keys.keys_for(a), a.what()),
+        "In tde observe, the search line and the edited command keep their keys.",
+    )
 }
 
 /// Every action with its normal and insert keys, and History's own.

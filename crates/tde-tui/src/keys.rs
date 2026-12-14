@@ -197,6 +197,78 @@ pub fn format_keys(keys: &[Key]) -> String {
         .join(" ")
 }
 
+/// One surface's single keys, each to an action: its defaults, then the config's
+/// over them (`keys.nav`, `keys.observe`). Shared by the nav ([`crate::nav::NavKeys`])
+/// and `tde observe` ([`crate::observe::ObserveKeys`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyTable<A> {
+    map: Vec<(Key, A)>,
+}
+
+impl<A: Copy + Eq> KeyTable<A> {
+    /// A table of these keys, first match wins.
+    pub fn new(map: Vec<(Key, A)>) -> Self {
+        Self { map }
+    }
+
+    /// Put the config's keys over the table: a key spec to an action's name, or to
+    /// `none` to unbind it. A sequence, an unknown action or the multiplexer
+    /// `prefix` is refused.
+    pub fn configure(
+        &mut self,
+        overrides: &std::collections::BTreeMap<String, String>,
+        prefix: &str,
+        from_name: impl Fn(&str) -> Option<A>,
+    ) -> Result<(), KeyError> {
+        let prefix = parse_keys(prefix)?;
+        for (spec, name) in overrides {
+            let k = parse_keys(spec)?;
+            if k.starts_with(&prefix) {
+                return Err(KeyError::Prefix {
+                    keys: spec.clone(),
+                    prefix: format_keys(&prefix),
+                });
+            }
+            let [key] = k.as_slice() else {
+                return Err(KeyError::Sequence(spec.clone()));
+            };
+            self.map.retain(|(have, _)| have != key);
+            if name != "none" {
+                let a = from_name(name).ok_or_else(|| KeyError::UnknownAction(name.clone()))?;
+                self.map.push((*key, a));
+            }
+        }
+        Ok(())
+    }
+
+    /// The action on `key`.
+    pub fn action(&self, key: Key) -> Option<A> {
+        self.map.iter().find(|(k, _)| *k == key).map(|(_, a)| *a)
+    }
+
+    /// The keys of `action`, as `tde keys` writes them.
+    pub fn keys_for(&self, action: A) -> Vec<String> {
+        self.map
+            .iter()
+            .filter(|(_, a)| *a == action)
+            .map(|(k, _)| k.to_string())
+            .collect()
+    }
+
+    /// The first key of `action`, for a hint on screen: `⏎`, `space`, `esc`,
+    /// `C-r`. `None` when it has none.
+    pub fn hint(&self, action: A) -> Option<String> {
+        self.map
+            .iter()
+            .find(|(_, a)| *a == action)
+            .map(|(k, _)| match k {
+                Key::Enter => "⏎".to_owned(),
+                Key::Char(' ') => "space".to_owned(),
+                other => other.to_string(),
+            })
+    }
+}
+
 /// A chord of plain characters as vim writes it, `gt` rather than `g t`; named keys
 /// (`space`, `C-k`) keep their spaces.
 fn compact(keys: String) -> String {

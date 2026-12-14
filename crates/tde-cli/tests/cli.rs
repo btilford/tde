@@ -9670,7 +9670,7 @@ fn observe_print_writes_the_command_only() {
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(
         stdout(&o),
-        "ssh -- my-host 'docker logs -f --tail 500 api-app' 2>&1 | lnav\n"
+        "ssh -- my-host 'docker logs -f --tail 500 -- api-app' 2>&1 | lnav\n"
     );
     assert_eq!(stderr(&o), "");
     let o = tde_with(
@@ -9869,8 +9869,8 @@ fn observe_keeps_a_down_host_s_last_list_and_fresh_forgets_it() {
         .filter_map(Result::ok)
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(kept, ["my-host+api.json"]);
-    let text = fs::read_to_string(state.join("observe/my-host+api.json")).expect("kept");
+    assert_eq!(kept, ["my-host.json"]);
+    let text = fs::read_to_string(state.join("observe/my-host.json")).expect("kept");
     assert!(
         text.contains("api.service") && !text.contains("journalctl"),
         "{text}"
@@ -9893,8 +9893,16 @@ fn observe_keeps_a_down_host_s_last_list_and_fresh_forgets_it() {
         "{}",
         stderr(&o)
     );
+    assert!(!state.join("observe/my-host.json").exists(), "forgotten");
+
+    // A list that cannot be read is said, not taken for none.
+    fs::write(state.join("observe/my-host.json"), "{ nope").expect("corrupt");
+    let o = run(&[]);
+    assert!(!o.status.success());
     assert!(
-        !state.join("observe/my-host+api.json").exists(),
-        "forgotten"
+        stderr(&o).contains("the last list could not be read"),
+        "{}",
+        stderr(&o)
     );
+    assert!(!stderr(&o).contains("no earlier list"), "{}", stderr(&o));
 }

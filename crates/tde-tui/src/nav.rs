@@ -35,7 +35,7 @@ use crate::card::{Answers, Press};
 pub use crate::card::{Card, CardKind, Choice, Guard, Reach, card, parse_choices};
 use crate::cycle::{Cycle, Dir};
 use crate::entry::{Entries, Entry, HostStatus, PaneInfo, RowKind};
-use crate::keys::{Key, KeyError, format_keys, parse_keys};
+use crate::keys::{Key, KeyError, KeyTable};
 
 /// What the nav's source reads on its worker: one snapshot of everything shown.
 #[derive(Debug, Clone, Default)]
@@ -1279,7 +1279,7 @@ impl NavAction {
 /// a card and are not rebound.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavKeys {
-    map: Vec<(Key, NavAction)>,
+    map: KeyTable<NavAction>,
     /// Two keys in a row (`]` then `a`), for the attention cycle: the first key is
     /// held until the second says what it was. A key bound alone (`keys.nav`)
     /// shadows a chord that starts with it.
@@ -1291,7 +1291,7 @@ impl Default for NavKeys {
         use NavAction as A;
         let c = Key::Char;
         Self {
-            map: vec![
+            map: KeyTable::new(vec![
                 (c('j'), A::Down),
                 (Key::Down, A::Down),
                 (c('k'), A::Up),
@@ -1323,7 +1323,7 @@ impl Default for NavKeys {
                 (c('?'), A::Help),
                 (c('q'), A::Quit),
                 (Key::Ctrl('c'), A::Quit),
-            ],
+            ]),
             chords: vec![
                 (c(']'), c('a'), A::AttentionNext),
                 (c('['), c('a'), A::AttentionPrev),
@@ -1337,31 +1337,14 @@ impl NavKeys {
     /// multiplexer prefix is refused, like the portal's keys.
     pub fn from_config(config: &KeysConfig) -> Result<Self, KeyError> {
         let mut keys = Self::default();
-        let prefix = parse_keys(&config.prefix)?;
-        for (spec, name) in &config.nav {
-            let k = parse_keys(spec)?;
-            if k.starts_with(&prefix) {
-                return Err(KeyError::Prefix {
-                    keys: spec.clone(),
-                    prefix: format_keys(&prefix),
-                });
-            }
-            let [key] = k.as_slice() else {
-                return Err(KeyError::Sequence(spec.clone()));
-            };
-            keys.map.retain(|(have, _)| have != key);
-            if name != "none" {
-                let a = NavAction::from_name(name)
-                    .ok_or_else(|| KeyError::UnknownAction(name.clone()))?;
-                keys.map.push((*key, a));
-            }
-        }
+        keys.map
+            .configure(&config.nav, &config.prefix, NavAction::from_name)?;
         Ok(keys)
     }
 
     /// The action on `key`.
     pub fn action(&self, key: Key) -> Option<NavAction> {
-        self.map.iter().find(|(k, _)| *k == key).map(|(_, a)| *a)
+        self.map.action(key)
     }
 
     /// The action a key starts when a second key follows, if `key` is not bound
@@ -1381,35 +1364,23 @@ impl NavKeys {
     /// The keys of `action`, as `tde keys` writes them: a chord is its two keys with
     /// a space, `] a`.
     pub fn keys_for(&self, action: NavAction) -> Vec<String> {
-        let single = self
-            .map
-            .iter()
-            .filter(|(_, a)| *a == action)
-            .map(|(k, _)| k.to_string());
+        let single = self.map.keys_for(action);
         let chords = self
             .chords
             .iter()
             .filter(|(f, _, a)| *a == action && self.action(*f).is_none())
             .map(|(f, s, _)| format!("{f} {s}"));
-        single.chain(chords).collect()
+        single.into_iter().chain(chords).collect()
     }
 
     /// The first key of `action`, for a hint: a chord is written close, `]a`.
     pub fn hint(&self, action: NavAction) -> Option<String> {
-        self.map
-            .iter()
-            .find(|(_, a)| *a == action)
-            .map(|(k, _)| match k {
-                Key::Enter => "⏎".to_owned(),
-                Key::Char(' ') => "space".to_owned(),
-                other => other.to_string(),
-            })
-            .or_else(|| {
-                self.chords
-                    .iter()
-                    .find(|(f, _, a)| *a == action && self.action(*f).is_none())
-                    .map(|(f, s, _)| format!("{f}{s}"))
-            })
+        self.map.hint(action).or_else(|| {
+            self.chords
+                .iter()
+                .find(|(f, _, a)| *a == action && self.action(*f).is_none())
+                .map(|(f, s, _)| format!("{f}{s}"))
+        })
     }
 }
 

@@ -82,7 +82,7 @@ impl FrecencyStore {
             source,
         };
         if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir).map_err(io_err)?;
+            crate::private::private_dir(dir).map_err(io_err)?;
         }
         let _lock = Lock::take(&self.path)?;
         let mut visits = read(&self.path)?;
@@ -100,11 +100,7 @@ impl FrecencyStore {
             path: self.path.clone(),
             message: e.to_string(),
         })?;
-        let tmp = self
-            .path
-            .with_extension(format!("json.{}.tmp", std::process::id()));
-        fs::write(&tmp, text + "\n").map_err(io_err)?;
-        fs::rename(&tmp, &self.path).map_err(io_err)?;
+        crate::private::write_private(&self.path, (text + "\n").as_bytes()).map_err(io_err)?;
         self.visits = visits;
         Ok(())
     }

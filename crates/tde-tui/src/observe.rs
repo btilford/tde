@@ -11,6 +11,7 @@
 //! |---|---|
 //! | any | `C-c` close |
 //! | normal | `j` `k` move, `⏎` open in a pane beside, `t` in a new tab, `y` copy, `e` edit first, `/` search, `?` where sources come from, `C-r` look again, `Esc` `q` close; rebound with `keys.observe` ([`ObserveKeys`]) |
+//! | help | the keys of `?` and close (`keys.observe`) go back |
 //! | search | type to filter, `⏎` or `Esc` back to normal, `C-u` clear |
 //! | edit | type, `←` `→` `Home` `End` move, `⏎` open beside, `C-t` open in a new tab, `Esc` drop the edit |
 //!
@@ -22,7 +23,7 @@ use tde_core::keys::KeysConfig;
 use tde_core::observe::{Found, Source};
 use unicode_width::UnicodeWidthChar as _;
 
-use crate::keys::{Key, KeyError, format_keys, parse_keys};
+use crate::keys::{Key, KeyError, KeyTable};
 
 /// `tde observe`'s normal-mode actions, which `keys.observe` binds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -115,7 +116,7 @@ impl ObserveAction {
 /// each. The search line and the edited command keep their own keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObserveKeys {
-    map: Vec<(Key, ObserveAction)>,
+    map: KeyTable<ObserveAction>,
 }
 
 impl Default for ObserveKeys {
@@ -123,7 +124,7 @@ impl Default for ObserveKeys {
         use ObserveAction as A;
         let c = Key::Char;
         Self {
-            map: vec![
+            map: KeyTable::new(vec![
                 (c('j'), A::Down),
                 (Key::Down, A::Down),
                 (Key::Ctrl('n'), A::Down),
@@ -143,7 +144,7 @@ impl Default for ObserveKeys {
                 (Key::Ctrl('r'), A::Retry),
                 (Key::Esc, A::Quit),
                 (c('q'), A::Quit),
-            ],
+            ]),
         }
     }
 }
@@ -153,53 +154,25 @@ impl ObserveKeys {
     /// the multiplexer prefix is refused, like the nav's keys.
     pub fn from_config(config: &KeysConfig) -> Result<Self, KeyError> {
         let mut keys = Self::default();
-        let prefix = parse_keys(&config.prefix)?;
-        for (spec, name) in &config.observe {
-            let k = parse_keys(spec)?;
-            if k.starts_with(&prefix) {
-                return Err(KeyError::Prefix {
-                    keys: spec.clone(),
-                    prefix: format_keys(&prefix),
-                });
-            }
-            let [key] = k.as_slice() else {
-                return Err(KeyError::Sequence(spec.clone()));
-            };
-            keys.map.retain(|(have, _)| have != key);
-            if name != "none" {
-                let a = ObserveAction::from_name(name)
-                    .ok_or_else(|| KeyError::UnknownAction(name.clone()))?;
-                keys.map.push((*key, a));
-            }
-        }
+        keys.map
+            .configure(&config.observe, &config.prefix, ObserveAction::from_name)?;
         Ok(keys)
     }
 
     /// The action on `key`.
     pub fn action(&self, key: Key) -> Option<ObserveAction> {
-        self.map.iter().find(|(k, _)| *k == key).map(|(_, a)| *a)
+        self.map.action(key)
     }
 
     /// The keys of `action`, as `tde keys` writes them.
     pub fn keys_for(&self, action: ObserveAction) -> Vec<String> {
-        self.map
-            .iter()
-            .filter(|(_, a)| *a == action)
-            .map(|(k, _)| k.to_string())
-            .collect()
+        self.map.keys_for(action)
     }
 
     /// The first key of `action`, for a hint on screen: `⏎`, `esc`, `C-r`. Empty
     /// when it has none.
     pub fn hint(&self, action: ObserveAction) -> String {
-        self.map
-            .iter()
-            .find(|(_, a)| *a == action)
-            .map(|(k, _)| match k {
-                Key::Enter => "⏎".to_owned(),
-                other => other.to_string(),
-            })
-            .unwrap_or_default()
+        self.map.hint(action).unwrap_or_default()
     }
 }
 
@@ -236,14 +209,34 @@ pub enum Phase {
         /// One line for each adapter that could not answer.
         problems: Vec<String>,
     },
-    /// The host could not be reached: why, and how old the last list is, in
-    /// seconds, when one was kept and is shown greyed.
+    /// The host could not be reached: why, and what became of its last list.
     Down {
         /// Why, one line.
         why: String,
-        /// The last list's age; `None` when there is none.
-        age: Option<i64>,
+        /// The last list: shown greyed with its age, none, or unreadable.
+        last: Kept,
     },
+}
+
+/// A down host's last list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kept {
+    /// None was kept (or `--fresh` forgot it).
+    None,
+    /// Shown greyed; made this many seconds ago.
+    Age(i64),
+    /// One was kept but could not be read: why, one line.
+    Unread(String),
+}
+
+/// One row of the list: a source, and whether it is greyed (from a down host's
+/// last list: shown, not opened).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row<'a> {
+    /// The source.
+    pub source: &'a Source,
+    /// Whether it is from a down host's last list.
+    pub greyed: bool,
 }
 
 /// What a tap on the phone layout hits ([`crate::observe_view::render_observe`]).
@@ -349,9 +342,13 @@ impl Observe {
                 sources,
                 adapters,
                 problems,
+                note,
             } => {
                 self.found = sources;
                 self.phase = Phase::Up { adapters, problems };
+                if let Some(note) = note {
+                    self.message = Some(Err(note));
+                }
                 self.clamp();
             }
             Found::Down(why) => self.down(why),
@@ -359,7 +356,15 @@ impl Observe {
                 self.found = sources;
                 self.phase = Phase::Down {
                     why,
-                    age: Some(age),
+                    last: Kept::Age(age),
+                };
+                self.clamp();
+            }
+            Found::Unread { why, error } => {
+                self.found.clear();
+                self.phase = Phase::Down {
+                    why,
+                    last: Kept::Unread(error),
                 };
                 self.clamp();
             }
@@ -369,13 +374,11 @@ impl Observe {
     /// The host could not be reached, and there is no last list to show.
     pub fn down(&mut self, why: String) {
         self.found.clear();
-        self.phase = Phase::Down { why, age: None };
+        self.phase = Phase::Down {
+            why,
+            last: Kept::None,
+        };
         self.clamp();
-    }
-
-    /// Whether `s` is from a down host's last list: greyed, not opened.
-    pub fn greyed(&self, s: &Source) -> bool {
-        matches!(self.phase, Phase::Down { .. }) && self.found.iter().any(|f| std::ptr::eq(f, s))
     }
 
     /// Looking again ([`Request::Retry`]).
@@ -433,24 +436,48 @@ impl Observe {
         self.query.trim() == self.target
     }
 
-    /// Every source, found then own, kept to the kind asked for.
-    pub fn all(&self) -> Vec<&Source> {
-        self.found
-            .iter()
-            .chain(&self.own)
-            .filter(|s| self.kind.is_none_or(|k| s.kind == k))
+    /// Every row, found then own, kept to the kind asked for. What the probe found
+    /// is greyed while the host is down: it is the last list.
+    fn all_rows(&self) -> Vec<Row<'_>> {
+        let down = matches!(self.phase, Phase::Down { .. });
+        let found = self.found.iter().map(|source| Row {
+            source,
+            greyed: down,
+        });
+        let own = self.own.iter().map(|source| Row {
+            source,
+            greyed: false,
+        });
+        found
+            .chain(own)
+            .filter(|r| self.kind.is_none_or(|k| r.source.kind == k))
             .collect()
     }
 
-    /// The sources the query keeps, logs first, then metrics, each in found order.
-    pub fn visible(&self) -> Vec<&Source> {
-        let mut out: Vec<&Source> = self
-            .all()
+    /// Every source, found then own, kept to the kind asked for.
+    pub fn all(&self) -> Vec<&Source> {
+        self.all_rows().into_iter().map(|r| r.source).collect()
+    }
+
+    /// The rows the query keeps, logs first, then metrics, each in found order.
+    pub fn rows(&self) -> Vec<Row<'_>> {
+        let mut out: Vec<Row<'_>> = self
+            .all_rows()
             .into_iter()
-            .filter(|s| s.matches(&self.query))
+            .filter(|r| r.source.matches(&self.query))
             .collect();
-        out.sort_by_key(|s| s.kind);
+        out.sort_by_key(|r| r.source.kind);
         out
+    }
+
+    /// The sources the query keeps, as [`Observe::rows`] orders them.
+    pub fn visible(&self) -> Vec<&Source> {
+        self.rows().into_iter().map(|r| r.source).collect()
+    }
+
+    /// Whether the selected row is greyed.
+    pub fn selected_greyed(&self) -> bool {
+        self.rows().get(self.cursor).is_some_and(|r| r.greyed)
     }
 
     /// The index of the selected row in [`Observe::visible`].
@@ -511,9 +538,9 @@ impl Observe {
     fn normal(&mut self, key: Key) -> Option<Request> {
         use ObserveAction as A;
         if self.help {
-            if matches!(key, Key::Esc | Key::Char('?' | 'q'))
-                || matches!(self.keys.action(key), Some(A::Help | A::Quit))
-            {
+            // The help is left by the keys that open it and close the picker, as
+            // `keys.observe` binds them: an unbound `q` stays unbound here.
+            if matches!(self.keys.action(key), Some(A::Help | A::Quit)) {
                 self.help = false;
             }
             return None;
@@ -554,7 +581,7 @@ impl Observe {
     /// Whether the selected source is greyed, saying so on the footer when it is:
     /// a down host's last list is shown, not opened.
     fn refused(&mut self) -> bool {
-        if !self.selected().is_some_and(|s| self.greyed(s)) {
+        if !self.selected_greyed() {
             return false;
         }
         let host = self
@@ -678,6 +705,7 @@ pub(crate) mod tests {
             sources,
             adapters,
             problems: Vec::new(),
+            note: None,
         }
     }
 
@@ -797,7 +825,7 @@ pub(crate) mod tests {
             o.phase(),
             &Phase::Down {
                 why: "no route to host".to_owned(),
-                age: None
+                last: Kept::None
             }
         );
         assert_eq!(o.visible().len(), 1);
@@ -822,12 +850,12 @@ pub(crate) mod tests {
             o.phase(),
             &Phase::Down {
                 why: "no route to host".to_owned(),
-                age: Some(7200)
+                last: Kept::Age(7200)
             }
         );
-        let visible = o.visible();
-        assert_eq!(visible.len(), 2, "own.service is not the target");
-        assert!(visible.iter().all(|s| o.greyed(s)));
+        let rows = o.rows();
+        assert_eq!(rows.len(), 2, "own.service is not the target");
+        assert!(rows.iter().all(|r| r.greyed));
         // A greyed source is not opened or edited: the footer says why.
         assert_eq!(o.key(Key::Enter), None);
         assert_eq!(
@@ -853,8 +881,8 @@ pub(crate) mod tests {
             o.key(Key::Char(c));
         }
         o.key(Key::Esc);
-        let own = o.selected().expect("own");
-        assert!(!o.greyed(own));
+        assert_eq!(o.selected().expect("own").label, "own.service, follow");
+        assert!(!o.selected_greyed());
         assert!(matches!(
             o.key(Key::Enter),
             Some(Request::Open(Place::Beside, _))
@@ -864,7 +892,7 @@ pub(crate) mod tests {
             vec![journald(Some("my-host"), "api.service")],
             vec!["journald"],
         ));
-        assert!(o.all().iter().all(|s| !o.greyed(s)));
+        assert!(o.rows().iter().all(|r| !r.greyed));
     }
 
     #[test]
@@ -934,5 +962,61 @@ pub(crate) mod tests {
         o.key(Key::Esc);
         assert!(!o.help());
         assert!(!o.closed());
+    }
+
+    /// The help is left by the keymap's keys, not by `Esc`, `?` and `q` whatever
+    /// `keys.observe` says.
+    #[test]
+    fn help_follows_keys_observe() {
+        let mut cfg = KeysConfig::default();
+        for k in ["esc", "q", "?"] {
+            cfg.observe.insert(k.into(), "none".into());
+        }
+        cfg.observe.insert("h".into(), "observe:help".into());
+        cfg.observe.insert("x".into(), "observe:quit".into());
+        let mut o = picker().with_keys(ObserveKeys::from_config(&cfg).expect("keys"));
+        o.key(Key::Char('?'));
+        assert!(!o.help(), "? unbound");
+        o.key(Key::Char('h'));
+        assert!(o.help());
+        for k in [Key::Esc, Key::Char('q'), Key::Char('?')] {
+            o.key(k);
+            assert!(o.help(), "{k:?} is unbound");
+        }
+        o.key(Key::Char('x'));
+        assert!(!o.help() && !o.closed(), "quit leaves the help first");
+        o.key(Key::Char('h'));
+        o.key(Key::Char('h'));
+        assert!(!o.help());
+    }
+
+    #[test]
+    fn a_list_that_could_not_be_kept_or_read_says_so() {
+        let mut o = Observe::new("api", Some("my-host"), None, Vec::new());
+        o.answer(Found::Up {
+            sources: vec![journald(Some("my-host"), "api.service")],
+            adapters: vec!["journald"],
+            problems: Vec::new(),
+            note: Some("the list could not be kept: disk full".to_owned()),
+        });
+        assert_eq!(
+            o.message(),
+            Some(&Err("the list could not be kept: disk full".to_owned()))
+        );
+        // Said once: the next key clears it.
+        o.key(Key::Char('j'));
+        assert_eq!(o.message(), None);
+        o.answer(Found::Unread {
+            why: "no route".to_owned(),
+            error: "not a list".to_owned(),
+        });
+        assert_eq!(
+            o.phase(),
+            &Phase::Down {
+                why: "no route".to_owned(),
+                last: Kept::Unread("not a list".to_owned())
+            }
+        );
+        assert!(o.visible().is_empty());
     }
 }

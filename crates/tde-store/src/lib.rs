@@ -24,6 +24,7 @@ pub mod event;
 pub mod frecency;
 pub mod hermes;
 pub mod observe;
+mod private;
 pub mod rex;
 pub mod signal;
 pub mod status;
