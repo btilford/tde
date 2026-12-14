@@ -645,6 +645,39 @@ fn preview_pane(c: &Configure, look: &Look, w: usize, h: usize) -> Vec<Spans> {
     ];
     let mut body: Vec<Spans> = Vec::new();
     let footer = preview_footer(c, look);
+    // Drafted on a worker: a spinner until the latest answers' draft is in, over
+    // the last one meanwhile.
+    if let Some(since) = c.drafting() {
+        let what = if c.preview().is_some() {
+            "drafting the preview again"
+        } else {
+            "drafting the preview"
+        };
+        head.push(vec![
+            Span::raw(" "),
+            Span::styled(
+                crate::section::spinner(look.icons, since.elapsed(), look.motion()),
+                look.state(State::Working),
+            ),
+            muted(
+                look,
+                format!(" {what}{}", crate::section::ellipsis(look.icons)),
+            ),
+        ]);
+        head.push(Vec::new());
+    } else if let Some(why) = c.draft_failure() {
+        let text = format!(
+            "{} the preview could not be drafted: {why}",
+            look.icons.state(State::Error)
+        );
+        for l in wrap(&text, w.saturating_sub(2).max(1), 4) {
+            head.push(vec![
+                Span::raw(" "),
+                Span::styled(l, look.state(State::Error)),
+            ]);
+        }
+        head.push(Vec::new());
+    }
     if let Some(p) = c.preview() {
         head.push(vec![Span::raw(format!(" {}", p.path))]);
         if let Some(l) = &p.link {
@@ -1028,6 +1061,58 @@ mod tests {
                     .to_owned()
             })
             .collect()
+    }
+
+    /// Drawn without the drafter: what the first frame shows while the worker drafts.
+    fn raw_screen(c: &Configure, w: u16, h: u16) -> String {
+        let look = Look::new(Theme::default(), IconSet::Unicode).with_motion(false);
+        let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+        render_configure(c, &look, buf.area, &mut buf);
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_form_draws_at_once_and_the_preview_spins_until_its_draft_is_in() {
+        let mut c = Configure::new(form(), false);
+        let first = c.to_draft().expect("the first draft is asked for");
+        let s = raw_screen(&c, 150, 24);
+        assert!(s.contains("[tmux]"), "the questions are there: {s}");
+        assert!(s.contains("drafting the preview…"), "{s}");
+        assert!(!s.contains("default_mux: \"tmux\""), "{s}");
+        // An answer changes while the first draft runs: the first one shows, and the
+        // pane keeps spinning for the second.
+        c.key(Key::Char('l'));
+        let second = c.to_draft().expect("a change asks again");
+        c.drafted(Fixed.preview(&first), false);
+        let s = raw_screen(&c, 150, 24);
+        assert!(s.contains("drafting the preview again…"), "{s}");
+        assert!(s.contains("+ default_mux: \"tmux\""), "{s}");
+        c.drafted(Fixed.preview(&second), true);
+        let s = raw_screen(&c, 150, 24);
+        assert!(!s.contains("drafting the preview"), "{s}");
+        assert!(c.drafting().is_none());
+        assert!(c.to_draft().is_none(), "nothing changed since");
+    }
+
+    #[test]
+    fn a_draft_that_failed_says_why_and_stops_spinning() {
+        let mut c = Configure::new(form(), false);
+        c.to_draft().expect("the first draft is asked for");
+        c.draft_failed("the drafter panicked: boom");
+        assert!(c.drafting().is_none(), "no spinner left turning");
+        let s = raw_screen(&c, 150, 24);
+        assert!(s.contains("✗ the preview could not be drafted:"), "{s}");
+        assert!(s.contains("panicked: boom"), "{s}");
+        assert!(!s.contains("drafting the preview"), "{s}");
+        // A changed answer drafts again, and a draft that comes clears it.
+        c.key(Key::Char('l'));
+        let again = c.to_draft().expect("asked again");
+        c.drafted(Fixed.preview(&again), true);
+        assert!(c.draft_failure().is_none());
+        assert!(!raw_screen(&c, 150, 24).contains("could not be drafted"));
     }
 
     #[test]

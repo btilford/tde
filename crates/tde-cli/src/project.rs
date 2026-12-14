@@ -20,7 +20,7 @@ use tde_store::FrecencyStore;
 use tde_tui::{Frecency, MemoryFrecency, Previews};
 
 /// What discovering projects gives beyond their items.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Found {
     /// zoxide's score by project, to seed frecency.
     pub scores: Vec<(ItemId, f64)>,
@@ -36,6 +36,20 @@ pub fn add(
     items: &mut Vec<Item>,
     warn: &mut dyn FnMut(String),
 ) -> Result<Found> {
+    let (found, more) = discover(config, config_path, warn)?;
+    // A worktree or project the session links made is discovery's too: its copy wins.
+    projects::link::yield_to(items, &more);
+    items.extend(more);
+    Ok(found)
+}
+
+/// [`add`]'s read, on its own: the projects of this machine, and what ranks and
+/// starts them. For the portal, which reads it on a worker.
+pub fn discover(
+    config: &Config,
+    config_path: &Path,
+    warn: &mut dyn FnMut(String),
+) -> Result<(Found, Vec<Item>)> {
     let host = LocalHost::new(SystemRunner, Profile::Personal).host_id()?;
     let home = dirs::home_dir();
     let found = projects::discover(
@@ -51,13 +65,13 @@ pub fn add(
     for w in found.warnings {
         warn(w);
     }
-    // A worktree or project the session links made is discovery's too: its copy wins.
-    projects::link::yield_to(items, &found.items);
-    items.extend(found.items);
-    Ok(Found {
-        scores: found.scores,
-        startups: found.startups,
-    })
+    Ok((
+        Found {
+            scores: found.scores,
+            startups: found.startups,
+        },
+        found.items,
+    ))
 }
 
 #[derive(Debug, Subcommand)]
@@ -167,6 +181,17 @@ impl PersistedFrecency {
     /// not replaced: the result then keeps visits in memory only, and says why.
     pub fn load(path: &Path, scores: Vec<(ItemId, f64)>) -> (Self, Problems, Option<String>) {
         let problems = Problems::default();
+        let (f, warning) = Self::load_into(path, scores, problems.clone());
+        (f, problems, warning)
+    }
+
+    /// [`PersistedFrecency::load`], its visit problems recorded in `problems`: the
+    /// list of a frecency it replaces, so none recorded before is lost.
+    pub fn load_into(
+        path: &Path,
+        scores: Vec<(ItemId, f64)>,
+        problems: Problems,
+    ) -> (Self, Option<String>) {
         let (store, memory, warning) = match FrecencyStore::load(path) {
             Ok(store) => {
                 let memory = MemoryFrecency::from_visits(
@@ -203,9 +228,8 @@ impl PersistedFrecency {
                 store,
                 memory,
                 zoxide,
-                problems: problems.clone(),
+                problems,
             },
-            problems,
             warning,
         )
     }
@@ -240,8 +264,8 @@ const PREVIEW_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 pub enum PreviewSource {
     /// This machine, capturing through its multiplexer when it has one.
     System {
-        /// The multiplexer to capture panes through.
-        mux: Option<Arc<dyn tde_adapters::mux::Mux + Send + Sync>>,
+        /// The multiplexer to capture panes through, once it is known.
+        mux: MuxSlot,
     },
     /// The sample data's.
     Sample,
@@ -250,11 +274,61 @@ pub enum PreviewSource {
 impl std::fmt::Debug for PreviewSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::System { mux } => f
-                .debug_struct("System")
-                .field("mux", &mux.as_ref().map(|m| m.kind()))
-                .finish(),
+            Self::System { mux } => f.debug_struct("System").field("mux", mux).finish(),
             Self::Sample => f.write_str("Sample"),
+        }
+    }
+}
+
+/// A multiplexer to capture panes through.
+type SharedMux = Arc<dyn tde_adapters::mux::Mux + Send + Sync>;
+
+/// The multiplexer the previews capture panes through, set once: at once where it
+/// is known, or by the portal's feed when its sessions say which one runs (an
+/// installed one, read on a worker). A capture asked for before then waits for it
+/// on the preview's worker, so the preview shows loading meanwhile.
+#[derive(Clone, Default)]
+pub struct MuxSlot(Arc<std::sync::OnceLock<Option<SharedMux>>>);
+
+impl std::fmt::Debug for MuxSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.get() {
+            None => f.write_str("unknown"),
+            Some(m) => write!(f, "{:?}", m.as_ref().map(|m| m.kind())),
+        }
+    }
+}
+
+/// How long a capture waits for the multiplexer to be known.
+const SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl MuxSlot {
+    /// The multiplexer is `kind` (none: no capture), on `host`. Only the first call
+    /// counts.
+    pub fn set(&self, kind: Option<tde_core::MuxKind>, host: tde_core::HostId) {
+        let _ = self.0.set(kind.map(|k| {
+            tde_adapters::mux::local_shared(
+                k,
+                PREVIEW_RUNNER_LIVE,
+                host,
+                Profile::Personal,
+                tde_adapters::mux::Env::from_process(),
+            )
+        }));
+    }
+
+    /// The multiplexer once it is known, waiting up to `within` for it (on a
+    /// worker, never the UI thread). `None`: still not known.
+    fn wait(&self, within: std::time::Duration) -> Option<&Option<SharedMux>> {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(m) = self.0.get() {
+                return Some(m);
+            }
+            if start.elapsed() >= within {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
 }
@@ -266,17 +340,16 @@ impl PreviewSource {
         if fake {
             return Self::Sample;
         }
-        Self::System {
-            mux: kind.map(|k| {
-                tde_adapters::mux::local_shared(
-                    k,
-                    PREVIEW_RUNNER_LIVE,
-                    host,
-                    Profile::Personal,
-                    tde_adapters::mux::Env::from_process(),
-                )
-            }),
-        }
+        let mux = MuxSlot::default();
+        mux.set(kind, host);
+        Self::System { mux }
+    }
+
+    /// This machine, its multiplexer set later through the slot returned: by the
+    /// portal's feed, once its sessions are read.
+    pub fn later() -> (Self, MuxSlot) {
+        let mux = MuxSlot::default();
+        (Self::System { mux: mux.clone() }, mux)
     }
 }
 
@@ -295,10 +368,11 @@ impl Previews for PreviewSource {
 
     fn screen(&self, target: &ItemId) -> Result<String, String> {
         match self {
-            Self::System { mux: Some(m) } => {
-                m.capture(target).map(|s| s.text).map_err(|e| e.to_string())
-            }
-            Self::System { mux: None } => Err("no multiplexer to capture from".to_owned()),
+            Self::System { mux } => match mux.wait(SLOT_WAIT) {
+                Some(Some(m)) => m.capture(target).map(|s| s.text).map_err(|e| e.to_string()),
+                Some(None) => Err("no multiplexer to capture from".to_owned()),
+                None => Err(tde_core::MuxError::StillLoading.to_string()),
+            },
             Self::Sample => tde_tui::SamplePreviews.screen(target),
         }
     }

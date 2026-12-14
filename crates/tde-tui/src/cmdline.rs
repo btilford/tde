@@ -945,6 +945,12 @@ impl Ran {
 pub trait Exec {
     /// Run `line` against `scope`.
     fn run_line(&mut self, line: &Line, scope: &Scope) -> Ran;
+    /// Take in what its workers read since the last call (the targets, say) into
+    /// `cmd`. Never waits. Returns whether anything changed, so the line redraws.
+    fn pump(&mut self, cmd: &mut CmdLine) -> bool {
+        let _ = cmd;
+        false
+    }
 }
 
 /// `tde cmd`'s state: the line, its history and completion, and what the last
@@ -959,6 +965,9 @@ pub struct CmdLine {
     pub ctx: Ctx,
     /// What the last command said, until the next key types.
     pub said: crate::cmdline_view::Said,
+    /// Since when the targets have been loading, while they are: the line takes
+    /// keys at once and its target rows fill in when they arrive.
+    pub loading: Option<std::time::Instant>,
 }
 
 impl CmdLine {
@@ -969,7 +978,31 @@ impl CmdLine {
             history,
             ctx,
             said: crate::cmdline_view::Said::default(),
+            loading: None,
         }
+    }
+
+    /// What completion shows, with `spin` (the spinner's frame) where the targets
+    /// go while they are still loading: on the line's right, and over it in place
+    /// of the rows (or of "names nothing") once a target is typed.
+    pub fn completion_spinning(&self, spin: &str) -> Completion {
+        let mut comp = self.completion();
+        if self.loading.is_none() {
+            return comp;
+        }
+        if comp.count.is_none() {
+            comp.count = Some(format!("sessions {spin}"));
+        }
+        let unread = |p: &str| p.contains("names nothing") || p.starts_with("no target");
+        if comp.problem.as_deref().is_some_and(unread) {
+            comp.problem = None;
+        }
+        // Past the verb, with no rows yet: the targets are what is missing.
+        let past_verb = self.edit.text().trim_start().contains(char::is_whitespace);
+        if past_verb && comp.cands.is_empty() && comp.problem.is_none() {
+            comp.header = Some(format!("{spin} reading the sessions…"));
+        }
+        comp
     }
 
     /// What completion shows for the line as it stands.

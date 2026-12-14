@@ -1334,3 +1334,45 @@ fn the_key_menu_finds_a_capital_key_by_typing_it() {
         "lowercase-only matches too: {in_history_lower:?}"
     );
 }
+
+#[test]
+fn rows_that_arrive_re_rank_around_the_query_and_keep_the_cursor_on_its_row() {
+    let full = portal();
+    let all = full.entries().clone();
+    // The sessions first: every row but the projects and conversations.
+    let mut first = all.clone();
+    first
+        .rows
+        .retain(|r| !matches!(r.row, RowKind::Project | RowKind::Conversation));
+    let mut p = Portal::new(Entries::default(), tde_adapters::fake::FAKE_NOW);
+    assert_eq!(p.shown(), 0, "the first frame has no rows, and takes keys");
+    typed(&mut p, "a");
+    p.set_entries(first);
+    assert_eq!(p.query(), "a");
+    p.handle(Key::Down);
+    let on = cursor_name(&p);
+    assert!(!on.is_empty());
+    let before = p.shown();
+    p.set_entries(all);
+    assert_eq!(p.query(), "a", "the query stays");
+    assert_eq!(cursor_name(&p), on, "the cursor stays on its row");
+    assert!(p.shown() > before, "the new rows are ranked in");
+}
+
+#[test]
+fn parts_loading_show_until_every_one_is_in() {
+    use crate::portal_feed::Source;
+    use crate::section::Load;
+    let mut p = portal();
+    assert!(!p.loading());
+    p.set_parts(vec![
+        Part::new(Source::Sessions, Load::Ready(())),
+        Part::new(Source::History, Load::loading()),
+    ]);
+    assert!(p.loading());
+    p.set_parts(vec![Part::new(
+        Source::History,
+        Load::Failed("no store".into()),
+    )]);
+    assert!(!p.loading());
+}

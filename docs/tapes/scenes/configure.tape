@@ -39,3 +39,10 @@ Shot configure-review
 @scene configure-help sizes=120 cmd=configure
 Type "?"
 Shot configure-help
+
+# Loading (`--fake-delay`): the form at once, the preview pane spinning until the
+# first draft is in.
+@scene configure-loading sizes=120 cmd=configure args=--fake-delay 4000
+Shot configure-loading
+Sleep 3s
+Shot configure-loaded

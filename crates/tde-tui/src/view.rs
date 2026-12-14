@@ -38,6 +38,7 @@ use crate::portal::{
     Subject,
 };
 use crate::preview::{Preview, Shown};
+use crate::section::{Load, spinner_now};
 
 /// A theme color as ratatui draws it. ANSI colors stay ANSI, so the terminal's
 /// palette (Ghostty, Rex, wallust) decides the RGB.
@@ -71,6 +72,18 @@ pub fn tui_color(c: Color) -> TuiColor {
     }
 }
 
+/// A logo plan being read on a thread: set once it is read, and seen by every
+/// surface drawn with the look, one that closed before it was ready included.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LaterPlan(pub(crate) std::sync::Arc<std::sync::OnceLock<Plan>>);
+
+impl LaterPlan {
+    /// The plan, once it is read.
+    pub(crate) fn get(&self) -> Option<&Plan> {
+        self.0.get()
+    }
+}
+
 /// The styles the portal draws with, resolved once from the theme.
 #[derive(Debug, Clone)]
 pub struct Look {
@@ -80,6 +93,8 @@ pub struct Look {
     pub(crate) slots: Slots,
     /// The logos to upload when the terminal starts, if any.
     pub(crate) logos: Option<Plan>,
+    /// The logos, still being read on a worker ([`Look::with_logos_later`]).
+    pub(crate) logos_later: Option<LaterPlan>,
     /// Whether a section still loading turns its spinner (`ui.motion`).
     pub(crate) motion: bool,
 }
@@ -93,6 +108,7 @@ impl Look {
             icons: icons.into(),
             slots: Slots::EMPTY,
             logos: None,
+            logos_later: None,
             motion: true,
         }
     }
@@ -116,6 +132,27 @@ impl Look {
     #[must_use]
     pub fn with_logos(mut self, plan: Plan) -> Self {
         self.logos = Some(plan);
+        self
+    }
+
+    /// Draw agent logos where the terminal can, once `read` has found them: it runs
+    /// on a thread of its own (reading the environment and each logo, an SVG
+    /// rasterized, is slow), and the surface draws text labels until it is done.
+    #[must_use]
+    pub fn with_logos_later(mut self, read: impl FnOnce() -> Plan + Send + 'static) -> Self {
+        let later = LaterPlan::default();
+        let cell = std::sync::Arc::clone(&later.0);
+        let spawned = std::thread::Builder::new()
+            .name("tde-logos".to_owned())
+            .spawn(move || {
+                // A read that panics draws text labels, never a surface left waiting.
+                let plan = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read))
+                    .unwrap_or_default();
+                let _ = cell.set(plan);
+            });
+        if spawned.is_ok() {
+            self.logos_later = Some(later);
+        }
         self
     }
 
@@ -341,6 +378,10 @@ pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
 /// The width of the actions pane that takes the preview's place (decision 32).
 const SIDE_MIN: usize = 80;
 
+/// Below this many columns the sources still out are counted (`⠹ 2/4`) in the
+/// header, in place of their chips and of the search line's bar.
+const NARROW_FEED: usize = 60;
+
 /// The narrowest window that shows the bookmarks pane beside the results.
 const PANE_MIN: usize = 100;
 
@@ -450,6 +491,16 @@ pub fn render(
         right.push(Span::styled(
             format!("{chosen} selected · "),
             look.accent().add_modifier(Modifier::BOLD),
+        ));
+    }
+    // While a source is out, how many are in: the count below may still grow. A
+    // narrow screen has it in the header instead, in place of the chips.
+    if iw >= NARROW_FEED
+        && let Some(bar) = crate::portal_feed::bar(look, portal.parts(), false)
+    {
+        right.push(Span::styled(
+            format!("{bar} · "),
+            look.state(State::Working),
         ));
     }
     right.push(Span::styled(
@@ -822,7 +873,17 @@ fn header(portal: &Portal, look: &Look, w: usize) -> Vec<Span<'static>> {
     let hosts = vec![Span::raw(plural(e.hosts.len(), "host", "hosts"))];
     let live = (portal.mode() == Mode::Agents && portal.query().trim().is_empty())
         .then(|| vec![Span::styled(live_counts(portal), look.muted())]);
-    let build = |long: bool| {
+    // A chip for each source of the rows still out, while one is; the narrow
+    // header drops those already in.
+    let chips = crate::portal_feed::chips(look, portal.parts(), true);
+    let chips_short = crate::portal_feed::chips(look, portal.parts(), false);
+    // Where even those do not fit: how many sources are in, `⠹ 2/4`.
+    let compact: Vec<Vec<Span<'static>>> = crate::portal_feed::bar(look, portal.parts(), true)
+        .map(|b| vec![Span::styled(b, look.state(State::Working))])
+        .into_iter()
+        .collect();
+    let narrow = w < NARROW_FEED + 2;
+    let build = |long: bool, fewer: bool| {
         let mut left = vec![
             Span::raw("╭─ "),
             Span::styled("tde", look.accent().add_modifier(Modifier::BOLD)),
@@ -832,19 +893,33 @@ fn header(portal: &Portal, look: &Look, w: usize) -> Vec<Span<'static>> {
         }
         left.push(Span::raw(" "));
         let mut parts = Vec::new();
-        if long || alerts.is_empty() {
+        // No hosts yet: the sessions are still loading, and their chip says so.
+        if !e.hosts.is_empty() && (long || (alerts.is_empty() && chips.is_empty())) {
             parts.push(hosts.clone());
         }
         parts.extend(live.iter().cloned());
+        let shown = if fewer {
+            &compact
+        } else if long {
+            &chips
+        } else {
+            &chips_short
+        };
+        parts.extend(shown.iter().cloned());
         parts.extend(alerts.iter().cloned());
         let mut right = vec![Span::raw(" ")];
         right.extend(join(parts, &sep));
         right.push(Span::raw(" ─╮"));
         (left, right)
     };
-    let (mut left, mut right) = build(true);
-    if width(&left) + width(&right) + 1 > w {
-        (left, right) = build(false);
+    let fits = |(l, r): &(Vec<Span<'static>>, Vec<Span<'static>>)| width(l) + width(r) < w;
+    let (mut left, mut right) = build(true, narrow);
+    if !fits(&(left.clone(), right.clone())) {
+        (left, right) = build(false, narrow);
+    }
+    // The chips cut short would hide what is still out: the count stays instead.
+    if !fits(&(left.clone(), right.clone())) && !narrow {
+        (left, right) = build(false, true);
     }
     let fill = w.saturating_sub(width(&left) + width(&right));
     left.push(Span::raw("─".repeat(fill)));
@@ -917,7 +992,9 @@ fn tabs(
                 (false, Some(k)) => look.icons.kind(k).to_owned(),
                 _ => m.label().to_owned(),
             };
-            let n = portal.count(m).to_string();
+            // A tab whose source is still out shows a spinner in place of its count.
+            let n = crate::portal_feed::pending_mark(look, portal.parts(), m)
+                .map_or_else(|| portal.count(m).to_string(), str::to_owned);
             if m == portal.mode() {
                 // In brackets, so it never reads as the selected row's fill; the
                 // same width as the plain tab, so nothing moves.
@@ -1361,7 +1438,7 @@ fn body(
         ));
         out.push((Vec::new(), None));
     }
-    let loading: Vec<String> = portal
+    let hosts_loading: Vec<String> = portal
         .entries()
         .hosts_with(HostStatus::Loading)
         .map(|h| h.id.to_string())
@@ -1369,13 +1446,40 @@ fn body(
 
     if portal.shown() == 0 {
         out.extend(
-            empty_state(portal, look, &loading)
+            empty_state(portal, look, &hosts_loading)
                 .into_iter()
                 .map(|l| (l, None)),
         );
         return out;
     }
 
+    // At the foot of the list: each host and each source still out.
+    let ell = crate::section::ellipsis(look.icons);
+    let mut loading: Vec<(&'static str, Style, String)> = hosts_loading
+        .iter()
+        .map(|h| {
+            (
+                look.icons.state(State::Working),
+                look.state(State::Working),
+                format!("{h}: loading{ell}"),
+            )
+        })
+        .collect();
+    for p in portal.parts().iter().filter(|p| p.status.is_loading()) {
+        loading.push(if p.stalled {
+            (
+                look.icons.state(State::Stalled),
+                look.state(State::Stalled),
+                format!("{}: not answered yet, still waiting", p.name()),
+            )
+        } else {
+            (
+                spinner_now(look.icons, look.motion()),
+                look.state(State::Working),
+                format!("{}: loading{ell}", p.name()),
+            )
+        });
+    }
     let rows: Vec<Entry> = portal.visible().cloned().collect();
     let cursor = portal.cursor();
     // The phone has no preview: the cursor's blocked agent shows its card inline
@@ -1468,17 +1572,15 @@ fn body(
             return out;
         }
     }
-    if !loading.is_empty() {
-        for h in loading {
-            out.push((
-                vec![
-                    Span::raw("   "),
-                    Span::styled(look.icons.state(State::Working), look.state(State::Working)),
-                    Span::styled(format!(" {h}: loading…"), look.muted()),
-                ],
-                None,
-            ));
-        }
+    for (glyph, style, what) in loading {
+        out.push((
+            vec![
+                Span::raw("   "),
+                Span::styled(glyph, style),
+                Span::styled(format!(" {what}"), look.muted()),
+            ],
+            None,
+        ));
     }
     out
 }
@@ -1550,6 +1652,20 @@ fn bookmarks_panel(portal: &Portal, look: &Look) -> Panel {
         "BOOKMARKS",
         Style::new().add_modifier(Modifier::BOLD),
     )]);
+    // Until the bookmarks are resolved against every source, what they point at is
+    // not known: a spinner, as their chip and tab show.
+    let out = portal
+        .parts()
+        .iter()
+        .find(|p| p.source == crate::portal_feed::Source::Bookmarks);
+    if let Some(Load::Loading { since }) = out.map(|p| &p.status) {
+        p.lines.push(crate::section::loading_spans(
+            look,
+            crate::portal_feed::Source::Bookmarks.what(),
+            since.elapsed(),
+        ));
+        return p;
+    }
     let marked: Vec<_> = portal.entries().rows.iter().filter(|e| e.pinned).collect();
     if marked.is_empty() {
         p.lines.push(vec![Span::styled(
@@ -2674,6 +2790,10 @@ fn rich(
 /// The first-run block (decision 40): what is missing, with what fixes it. Each line
 /// hides once its item exists, and the block with the last of them.
 fn getting_started(portal: &Portal, look: &Look) -> Vec<Vec<Span<'static>>> {
+    // What is missing is not known until every source is in.
+    if portal.loading() {
+        return Vec::new();
+    }
     let e = portal.entries();
     let mut items: Vec<(EntityKind, &str)> = Vec::new();
     if !e.has_bookmarks {
@@ -2715,8 +2835,59 @@ fn getting_started(portal: &Portal, look: &Look) -> Vec<Vec<Span<'static>>> {
     out
 }
 
+/// No rows while sources of them are still out: what is being read leads
+/// (`⠹ loading sessions, history and projects…`), and whether anything matches is
+/// said only once they are in.
+fn empty_while_loading(portal: &Portal, look: &Look) -> Option<Vec<Vec<Span<'static>>>> {
+    use crate::portal_feed::{and_list, loading_names, stalled_names};
+    let out_now = loading_names(portal.parts());
+    let stalled = stalled_names(portal.parts());
+    if out_now.is_empty() && stalled.is_empty() {
+        return None;
+    }
+    let indent = || Span::raw("        ");
+    let mut out = vec![Vec::new()];
+    if !out_now.is_empty() {
+        out.push(vec![
+            indent(),
+            Span::styled(
+                spinner_now(look.icons, look.motion()),
+                look.state(State::Working),
+            ),
+            Span::raw(format!(
+                " loading {}{}",
+                and_list(&out_now),
+                crate::section::ellipsis(look.icons)
+            )),
+        ]);
+    }
+    if !stalled.is_empty() {
+        let verb = if stalled.len() == 1 { "has" } else { "have" };
+        out.push(vec![
+            indent(),
+            Span::styled(look.icons.state(State::Stalled), look.state(State::Stalled)),
+            Span::raw(format!(
+                " {} {verb} not answered yet; still waiting",
+                and_list(&stalled)
+            )),
+        ]);
+    }
+    out.push(Vec::new());
+    let q = portal.query().trim();
+    let said = if q.is_empty() {
+        "Nothing here yet.".to_owned()
+    } else {
+        format!("Nothing matches \"{q}\" yet.")
+    };
+    out.push(vec![indent(), Span::styled(said, look.muted())]);
+    Some(out)
+}
+
 /// No rows (decision 40): say what found nothing, and offer the next step.
 fn empty_state(portal: &Portal, look: &Look, loading: &[String]) -> Vec<Vec<Span<'static>>> {
+    if let Some(out) = empty_while_loading(portal, look) {
+        return out;
+    }
     let mode = portal.mode();
     let q = portal.query().trim();
     let indent = || Span::raw("        ");
@@ -2735,8 +2906,10 @@ fn empty_state(portal: &Portal, look: &Look, loading: &[String]) -> Vec<Vec<Span
         Vec::new(),
     ];
     // In insert, the tab capitals are typed, so the hint starts with `esc`.
-    // With nothing anywhere, the first-run block is the next step.
+    // With nothing anywhere, the first-run block is the next step, or the hosts
+    // still loading.
     if portal.entries().rows.is_empty() {
+        out.extend(still_loading(look, loading));
         return out;
     }
     let esc = if portal.input() == InputMode::Insert {
@@ -2774,22 +2947,30 @@ fn empty_state(portal: &Portal, look: &Look, loading: &[String]) -> Vec<Vec<Span
             "search Projects, to start a new session".to_owned(),
         ));
     }
-    if !loading.is_empty() {
-        out.push(Vec::new());
-        let verb = if loading.len() == 1 { "is" } else { "are" };
-        out.push(vec![
-            indent(),
+    out.extend(still_loading(look, loading));
+    out
+}
+
+/// `◔ host-c and host-d are still loading. More may appear.`, after a blank line;
+/// nothing when nothing is.
+fn still_loading(look: &Look, loading: &[String]) -> Vec<Vec<Span<'static>>> {
+    if loading.is_empty() {
+        return Vec::new();
+    }
+    let verb = if loading.len() == 1 { "is" } else { "are" };
+    let names = crate::portal_feed::and_list(loading);
+    vec![
+        Vec::new(),
+        vec![
+            Span::raw("        "),
+            // Still: the header's chips are what turns.
             Span::styled(look.icons.state(State::Working), look.state(State::Working)),
             Span::styled(
-                format!(
-                    " {} {verb} still loading. More may appear.",
-                    loading.join(" and ")
-                ),
+                format!(" {names} {verb} still loading. More may appear."),
                 look.muted(),
             ),
-        ]);
-    }
-    out
+        ],
+    ]
 }
 
 #[cfg(test)]

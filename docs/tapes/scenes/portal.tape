@@ -64,3 +64,20 @@ Shot portal-agents-live
 @scene agents-search sizes=120 args=--mode agents
 Type "rate"
 Shot portal-agents-search
+
+# Loading (`--fake-delay`): drawn at once with the search line usable, a chip per
+# source in the header. The sources land at 4s (sessions), 6s (their agents), 8s
+# (History) and 10s (projects, then the bookmarks); what was typed stays, and the
+# last shot has every source in.
+@scene loading sizes=120,80,50 args=--fake-delay 4000
+Type "api"
+Shot portal-loading
+Sleep 3s
+Shot portal-loading-sessions
+Sleep 5s
+Shot portal-loading-done
+
+# History while it loads: its tab spins in place of its count, and the list says
+# what is being read rather than that there is nothing.
+@scene loading-history sizes=120,50 args=--fake-delay 4000 --mode history
+Shot portal-loading-history-mode

@@ -28,6 +28,7 @@ use crate::entry::{Entries, Entry, RowKind};
 use crate::history::HistoryState;
 use crate::keys::{Action, Context, Group, Key, Keymap, Lookup, format_keys};
 use crate::mode::Mode;
+use crate::portal_feed::Part;
 use crate::preview::{Preview, PreviewState, Previews, Want};
 use crate::rank::{Frecency, MemoryFrecency, Search, Signals, rank};
 
@@ -468,6 +469,11 @@ pub struct Portal {
     card: answer::CardState,
     /// The attention cycle's walk ([`cycle`]).
     cycle: Cycle,
+    /// The sources the rows come from, while they load ([`crate::portal_feed`]).
+    parts: Vec<Part>,
+    /// `--attention` with no key pressed yet: each new set of rows walks to the
+    /// first that needs you again, since it may have just arrived.
+    attention_wait: bool,
 }
 
 /// [`Frecency`] plus `Debug`, so [`Portal`] can derive it.
@@ -620,9 +626,120 @@ impl Portal {
             hits: Vec::new(),
             card: answer::CardState::default(),
             cycle: Cycle::default(),
+            parts: Vec::new(),
+            attention_wait: false,
         };
         p.refresh();
         p
+    }
+
+    /// Take in a new set of rows: a source arrived ([`crate::portal_feed`]). The
+    /// query, the mode and the row the user moved the cursor to stay; the rows
+    /// re-rank around them. A cursor no one moved stays on the first row. The
+    /// bookmarks given with [`Portal::with_marks`] mark the new rows.
+    pub fn set_entries(&mut self, entries: Entries) {
+        // A cursor on the first row of an unscrolled list was put there by no one:
+        // it stays on the first row, whatever arrives above what was first. Only a
+        // cursor the user moved stays on its row.
+        let at_head = self.cursor == 0 && self.top == 0;
+        let keep = self
+            .cursor_entry()
+            .filter(|_| !at_head)
+            .map(|e| e.id.clone());
+        let anchor = self
+            .anchor
+            .and_then(|a| self.order.get(a))
+            .map(|&i| self.entries.rows[i].id.clone());
+        let top = self
+            .order
+            .get(self.top)
+            .map(|&i| self.entries.rows[i].id.clone());
+        self.entries = entries;
+        self.order.clear();
+        self.apply_marks();
+        self.refresh();
+        let at = |p: &Self, id: &ItemId| p.order.iter().position(|&i| p.entries.rows[i].id == *id);
+        if let Some(c) = keep.as_ref().and_then(|id| at(self, id)) {
+            self.cursor = c;
+        } else if at_head {
+            self.cursor = 0;
+        }
+        // The first row drawn stays where it was, so rows arriving below do not
+        // scroll the list; the view still keeps the cursor in sight.
+        if let Some(t) = top.as_ref().and_then(|id| at(self, id)) {
+            self.top = t.min(self.cursor);
+        }
+        self.anchor = anchor.as_ref().and_then(|id| at(self, id));
+        if self.anchor.is_none() && self.input == InputMode::Visual {
+            self.input = InputMode::Normal;
+        }
+        self.previews.invalidate();
+        if self.attention_wait {
+            self.start_attention();
+        }
+    }
+
+    /// Where each source of the rows stands, for the header's chips.
+    pub fn set_parts(&mut self, parts: Vec<Part>) {
+        self.parts = parts;
+    }
+
+    /// The sources of the rows and where each stands: empty once all are in, or
+    /// for a portal given its rows whole.
+    pub fn parts(&self) -> &[Part] {
+        &self.parts
+    }
+
+    /// Whether a source of the rows is still loading.
+    pub fn loading(&self) -> bool {
+        self.parts.iter().any(|p| p.status.is_loading())
+    }
+
+    /// Replace the frecency, once what seeds it (zoxide's scores) has arrived.
+    pub fn set_frecency(&mut self, frecency: impl Frecency + std::fmt::Debug + 'static) {
+        self.frecency = Box::new(frecency);
+        self.refresh();
+    }
+
+    /// The session the portal was opened from, once the multiplexer has said.
+    pub fn set_current(&mut self, current: Option<ItemId>) {
+        self.current = current;
+        self.refresh();
+    }
+
+    /// The projects' startup commands, once the projects have arrived.
+    pub fn set_startups(&mut self, startups: HashMap<(String, String), String>) {
+        self.startups = startups;
+    }
+
+    /// The agents whose done result has been seen, once the event log is read.
+    pub fn set_viewed(&mut self, viewed: HashSet<ItemId>) {
+        self.viewed = viewed;
+        self.refresh();
+    }
+
+    /// The multiplexer's keys for the `?` menu, once they are read.
+    pub fn set_mux_keys(&mut self, keys: Vec<MuxKey>) {
+        self.mux_keys = keys;
+    }
+
+    /// A new exporter, once the conversations it exports have arrived. The export
+    /// directory stays.
+    pub fn set_exporter(&mut self, exporter: impl Exporter + 'static) {
+        self.exporter = Some(Box::new(exporter));
+    }
+
+    /// The bookmarks, resolved against the rows once every source is in. Written
+    /// where [`Portal::with_marks`] said.
+    pub fn set_marks(&mut self, marks: Marks) {
+        self.marks = marks;
+        self.apply_marks();
+        self.refresh();
+    }
+
+    /// The bookmarks as they stand, made or removed in the portal included.
+    pub const fn marks(&self) -> &Marks {
+        &self.marks
     }
 
     /// With History's zone (for days and the date filter), first day of the week
@@ -1546,6 +1663,8 @@ impl Portal {
 
     /// Handle one key.
     pub fn handle(&mut self, key: Key) -> Outcome {
+        // A key of the user's: the attention walk no longer follows new rows.
+        self.attention_wait = false;
         if key == Key::Ctrl('c') {
             // C-c cancels a reply, an answer being checked or one waiting for its
             // second press; with none of them it closes.

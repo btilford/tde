@@ -438,3 +438,117 @@ fn a_bind_file_lists_its_prefix_table_and_root_keys() {
     let e = file_entries(Source::Rex, &rex, "keys.lua");
     assert!(e.iter().any(|e| e.keys == "prefix |"), "{e:?}");
 }
+
+#[test]
+fn the_multiplexer_group_spins_until_its_keys_arrive_and_the_query_stays() {
+    let keys = KeysConfig::default();
+    let keymap = Keymap::from_config(&keys).expect("keymap");
+    let nav = NavKeys::from_config(&keys).expect("nav keys");
+    let entries = tde_entries(&keymap, &nav, Some(&exports()));
+    let g = |source| Group {
+        source,
+        from: String::new(),
+    };
+    let mut m = KeyMenu::new(vec![g(Source::Tde), g(Source::Tmux)], entries);
+    m.loading(Source::Tmux, "tmux list-keys");
+    assert!(m.is_loading());
+    // The first frame: tde's keys, and a spinner where tmux's go.
+    let s = screen(&m, 100, 40);
+    assert!(s.contains("tmux ⠋ · ") || s.contains("tmux ⠙ · "), "{s}");
+    // Its place in the list, below tde's keys.
+    let s = screen(&m, 100, 200);
+    assert!(s.contains("reading tmux list-keys"), "{s}");
+    typed(&mut m, "s");
+    m.key(Key::Down);
+    let on = m.current().map(|e| e.keys.clone());
+    assert!(on.is_some());
+    m.fill(
+        Source::Tmux,
+        live_entries(Source::Tmux, &sample_bindings(Source::Tmux), true),
+        "from tmux list-keys",
+    );
+    assert!(!m.is_loading());
+    assert_eq!(m.query(), "s");
+    assert_eq!(m.current().map(|e| e.keys.clone()), on, "the cursor stays");
+    let s = screen(&m, 100, 200);
+    assert!(s.contains("from tmux list-keys"), "{s}");
+    assert!(!s.contains("reading tmux"), "{s}");
+}
+
+#[test]
+fn a_read_that_failed_says_why_in_its_group() {
+    let keys = KeysConfig::default();
+    let keymap = Keymap::from_config(&keys).expect("keymap");
+    let nav = NavKeys::from_config(&keys).expect("nav keys");
+    let g = |source| Group {
+        source,
+        from: String::new(),
+    };
+    let mut m = KeyMenu::new(
+        vec![g(Source::Tde), g(Source::Rex)],
+        tde_entries(&keymap, &nav, Some(&exports())),
+    );
+    m.loading(Source::Rex, "rex keymap");
+    m.fill(Source::Rex, Vec::new(), "not read: timed out");
+    let s = screen(&m, 120, 200);
+    assert!(
+        s.contains("no rex keys read") || s.contains("no Rex keys read"),
+        "{s}"
+    );
+    assert!(s.contains("not read: timed out"), "{s}");
+}
+
+#[test]
+fn keys_that_land_take_their_groups_place_and_nothing_above_moves() {
+    let keys = KeysConfig::default();
+    let keymap = Keymap::from_config(&keys).expect("keymap");
+    let nav = NavKeys::from_config(&keys).expect("nav keys");
+    let g = |source| Group {
+        source,
+        from: String::new(),
+    };
+    let tmux = || live_entries(Source::Tmux, &sample_bindings(Source::Tmux), true);
+    let tde = || tde_entries(&keymap, &nav, Some(&exports()));
+    // A one-key query that, with every key there at once, ranks tmux's group first
+    // (a tmux key is bound to it) while tde's still has matches.
+    let query = ["[", "c", "z", "s"]
+        .into_iter()
+        .find(|q| {
+            let mut whole = KeyMenu::new(vec![g(Source::Tde), g(Source::Tmux)], {
+                let mut e = tde();
+                e.extend(tmux());
+                e
+            });
+            typed(&mut whole, q);
+            let shown = whole.shown();
+            shown.first().is_some_and(|e| e.source == Source::Tmux)
+                && shown.iter().any(|e| e.source == Source::Tde)
+        })
+        .expect("a query tmux's group ranks first for");
+    let mut m = KeyMenu::new(vec![g(Source::Tde), g(Source::Tmux)], tde());
+    m.loading(Source::Tmux, "tmux list-keys");
+    typed(&mut m, query);
+    m.key(Key::Down);
+    let on = m.current().map(|e| e.keys.clone());
+    let before = screen(&m, 100, 200);
+    let tde_rows: Vec<&str> = before
+        .lines()
+        .take_while(|l| !l.contains("TMUX") && !l.contains("tmux ·"))
+        .collect();
+    assert!(before.contains("reading tmux list-keys"), "{before}");
+    m.fill(Source::Tmux, tmux(), "from tmux list-keys");
+    let after = screen(&m, 100, 200);
+    let lines: Vec<&str> = after.lines().collect();
+    // The search line's count changes, and the key column may widen; every tde
+    // row above the tmux group stays on its line.
+    let words = |l: &str| l.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (i, l) in tde_rows.iter().enumerate().skip(2) {
+        assert_eq!(words(lines[i]), words(l), "line {i} moved:\n{after}");
+    }
+    assert_eq!(m.current().map(|e| e.keys.clone()), on, "the cursor stays");
+    assert_eq!(m.shown().first().map(|e| e.source), Some(Source::Tde));
+    // The next key orders afresh: tmux's bound key first.
+    m.key(Key::Backspace);
+    typed(&mut m, query);
+    assert_eq!(m.shown().first().map(|e| e.source), Some(Source::Tmux));
+}

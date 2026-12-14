@@ -109,6 +109,13 @@ above; `custom RGB` once one is `#rrggbb`) and the icon set. Hosts and dispatch 
 (`3/9 layout ✓✓◔○○○○○○`) heads the questions instead, and under 80 the preview moves
 below the questions.
 
+The preview is drafted on a worker, so the form draws and takes keys at once. Until
+the draft of the latest answers is in, the preview pane says `⠹ drafting the
+preview…` (`drafting the preview again…` over the last draft, after a change).
+Answers changed while a draft runs are drafted next, once. A draft that fails says
+`✗ the preview could not be drafted: …` in the pane, and the next change drafts
+again.
+
 | Keys | |
 | ---- | - |
 | `j` `k` | the row |
@@ -577,6 +584,15 @@ multiplexer, **tmux** or **Rex** (in tmux a popup, 80% x 70%, the whole window b
   the group line says `view only, not in tmux` (or Rex). A group with neither says
   so.
 
+The menu draws at once with the TDE group. The running multiplexer's keys are read on
+a worker: until they arrive its group shows `⠹ reading tmux list-keys…` in its place
+and a spinner beside the count on the search line, and what you type meanwhile stays.
+When they arrive they take that place: the rows above do not move and the cursor
+stays on its key (the next key you type orders the groups afresh).
+A read that fails, or takes more than five seconds, says why on the group line
+(`not read: …`). In Rex, `Enter` on a `prefix a` key needs those keys: chosen before
+they arrive it says so and runs nothing.
+
 Type to filter: every word must match the keys, the command or the description. The
 search is smart case, as in vim and fzf: `a` matches `a` and `A`, while `A` finds only
 the capital, and a query that is one key (`A`, `C-s`, `]`) lists the entries bound to
@@ -935,6 +951,15 @@ icons:
   an unknown kind or state, is a config error that names the key.
 - **Logos** drawn as images keep their own colors; `agents.<name>.logo` still says
   which image.
+- **Logos come after the first frame.** The portal, the nav and the context sidebar
+  draw text labels at once. Finding the logos (and rasterizing an SVG) runs on a
+  worker; once it is done, between two frames, tde asks the terminal whether it
+  draws images, uploads them, and redraws with them. The question stays on the
+  surface's own thread because the terminal answers on standard input, which the
+  surface reads too: it waits at most 400 ms, keys typed meanwhile are kept apart
+  from the reply and handed to the surface as if read after it, and a reply that
+  comes later is not taken as keys. Every surface drawn after the logos are found
+  gets them, one that closed before then included.
 
 ## Motion
 

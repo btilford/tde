@@ -488,3 +488,28 @@ fn colon_e_with_no_row_or_no_directory_says_so() {
     ctx.edit = None;
     assert!(complete("e Car", &ctx).problem.is_some());
 }
+
+#[test]
+fn while_the_targets_load_the_line_spins_where_they_go_and_fills_in_after() {
+    let mut c = Ctx::new(Surface::Cmd, 1000);
+    c.lenses = ctx().lenses;
+    let mut cmd = CmdLine::new(c, History::in_memory(&[]));
+    cmd.loading = Some(std::time::Instant::now());
+    cmd.edit = LineEdit::with("send @api go");
+    let comp = cmd.completion_spinning("⠹");
+    assert_eq!(comp.count.as_deref(), Some("sessions ⠹"));
+    assert_eq!(comp.problem, None, "not \"names nothing\": not read yet");
+    assert_eq!(comp.header.as_deref(), Some("⠹ reading the sessions…"));
+    // A target still being typed, too.
+    cmd.edit = LineEdit::with("send @api");
+    let comp = cmd.completion_spinning("⠹");
+    assert_eq!(comp.header.as_deref(), Some("⠹ reading the sessions…"));
+    cmd.edit = LineEdit::with("send @api go");
+    // The targets arrive: the rows are there, and the spinner goes.
+    cmd.ctx.scope = scope();
+    cmd.loading = None;
+    let comp = cmd.completion_spinning("⠹");
+    assert_ne!(comp.count.as_deref(), Some("sessions ⠹"));
+    assert!(comp.problem.is_none());
+    assert!(!comp.cands.is_empty());
+}

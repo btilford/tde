@@ -19,8 +19,8 @@ use tde_core::{Attach, Graph, ItemId, MuxActions, Switched, Target, WorkItemSour
 
 use crate::attach::Attacher;
 use crate::context_view::render_context;
-use crate::graphics::LateReply;
 use crate::graphics::term::Uploads;
+use crate::graphics::{LateReply, Plan};
 use crate::keys::Key;
 use crate::portal::{Outcome, Portal, Request};
 use crate::section::{Load, Redraw, Section, spinner_now};
@@ -364,17 +364,39 @@ fn stop(mouse: bool) -> io::Result<()> {
 /// Run the portal full screen until it closes. The terminal is restored on every
 /// path out, panics included ([`Restore`], then ratatui's panic hook).
 pub fn run(
-    mut portal: Portal,
+    portal: Portal,
     look: &Look,
     mux: &mut dyn MuxActions,
     opts: Options,
     attacher: &mut dyn Attacher,
 ) -> io::Result<Exit> {
-    // A card's digits answer only where the multiplexer types a key with no Enter.
-    portal.set_reach(crate::card::Reach {
+    run_fed(
+        portal,
+        look,
+        &mut crate::portal_feed::Ready(mux),
+        opts,
+        attacher,
+    )
+}
+
+/// How often the loop pumps a feed whose sources are still out.
+const FEED_TICK: Duration = Duration::from_millis(50);
+
+/// [`run`] with rows that arrive while it runs ([`crate::portal_feed`]): the first
+/// frame is drawn at once, before any source has answered, and each one that
+/// answers is fed in. The loop draws when something changed, or a spinner turned
+/// (`ui.motion`); a source that never answers draws nothing more with motion off.
+pub fn run_fed(
+    mut portal: Portal,
+    look: &Look,
+    feed: &mut dyn crate::portal_feed::PortalFeed,
+    opts: Options,
+    attacher: &mut dyn Attacher,
+) -> io::Result<Exit> {
+    let reach = |mux: &dyn MuxActions| crate::card::Reach {
         keys: mux.types_keys(),
         reply: mux.sends(),
-    });
+    };
     let restore = Restore {
         out: io::stdout(),
         mouse: opts.mouse,
@@ -385,25 +407,40 @@ pub fn run(
     // A paste arrives as one event, never as keys: a pasted Enter must not send a
     // reply, and a digit after it must not answer a card.
     execute!(io::stdout(), EnableBracketedPaste)?;
-    let mut active = logos(look);
-    let logo_look = active.look.take();
-    let look = logo_look.as_ref().unwrap_or(look);
+    let base = look;
+    let mut logos = Logos::new(base);
     let mut last_click: Option<(u16, u16, Instant)> = None;
     let mut last_tick = Instant::now();
+    let mut redraw = Redraw::new();
     let result = (|| -> io::Result<(Exit, Option<Attach>)> {
+        // A card's digits answer only where the multiplexer types a key with no
+        // Enter; asked again whenever a source arrives (the multiplexer among them).
+        portal.set_reach(reach(feed.mux()));
         loop {
+            // Agent logos take the labels' place once the first frame is up.
+            redraw.mark_if(logos.update(base));
+            let look = logos.look.as_ref().unwrap_or(base);
+            if feed.pump(&mut portal) {
+                portal.set_reach(reach(feed.mux()));
+                redraw.mark();
+            }
             // An answer whose fresh read came back still blocked on the same message
             // goes out now; a refusal has already said why.
             if let Some(req) = portal.checked() {
-                let done = carry_out(&req, mux, opts, None);
+                let done = carry_out(&req, feed.mux(), opts, None);
                 portal.finish(&req, done.result);
+                redraw.mark();
             }
-            terminal.draw(|f| {
-                let area = f.area();
-                if let Some((x, y)) = render(&mut portal, look, area, f.buffer_mut()) {
-                    f.set_cursor_position(Position::new(x, y));
-                }
-            })?;
+            let spinning = portal.loading();
+            if redraw.due(look.motion(), spinning) {
+                terminal.draw(|f| {
+                    let area = f.area();
+                    if let Some((x, y)) = render(&mut portal, look, area, f.buffer_mut()) {
+                        f.set_cursor_position(Position::new(x, y));
+                    }
+                })?;
+            }
+            logos.drawn = true;
             // A portal with a clock looks again now and then, so a row ages out of
             // the live window and `(ended 12m)` moves while it sits open.
             // Steady input does not hold it back: the tick is due by time, not by
@@ -412,23 +449,43 @@ pub fn run(
                 .ticking()
                 .then(|| CLOCK_TICK.saturating_sub(last_tick.elapsed()));
             if tick_left == Some(Duration::ZERO) {
-                portal.tick();
+                redraw.mark_if(portal.tick());
                 last_tick = Instant::now();
                 continue;
             }
             // A preview being read arrives with no key, and a live screen is read
-            // again when it is due: wake for whichever comes first.
-            if let Some(wait) = wake_in(portal.preview_busy(), portal.preview_due(), tick_left)
-                && !event::poll(wait)?
-            {
+            // again when it is due: wake for whichever comes first. A source still
+            // out is pumped every FEED_TICK, and a spinner turns on its frame.
+            let previewing = portal.preview_busy() || portal.preview_due().is_some();
+            let fed = feed
+                .loading()
+                .then(|| Redraw::wait(FEED_TICK, look.motion(), spinning));
+            let wait = [
+                wake_in(portal.preview_busy(), portal.preview_due(), tick_left),
+                fed,
+                logos.waiting().then_some(FEED_TICK),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            let Some((ev, replayed)) = logos.active.next(|| match wait {
+                Some(wait) => event::poll(wait),
+                None => Ok(true),
+            })?
+            else {
+                // A preview may have come in: draw it.
+                redraw.mark_if(previewing);
                 continue;
-            }
-            let ev = event::read()?;
-            active
+            };
+            redraw.mark();
+            logos
+                .active
                 .uploads
                 .on_event(&ev, Instant::now(), &mut io::stdout())?;
             let outcome = match ev {
-                Event::Key(k) if late_key(&mut active.late, &k) => Outcome::Continue,
+                Event::Key(k) if !replayed && late_key(&mut logos.active.late, &k) => {
+                    Outcome::Continue
+                }
                 Event::Key(k) if k.kind == KeyEventKind::Press => portal.handle(decode(k)),
                 Event::Paste(text) => {
                     portal.paste(&text);
@@ -464,14 +521,14 @@ pub fn run(
                         let _ = execute!(io::stdout(), DisableBracketedPaste);
                     }
                     let read = portal.blocked_reader();
-                    let done = carry_out(&req, mux, opts, read.as_ref());
+                    let done = carry_out(&req, feed.mux(), opts, read.as_ref());
                     if matches!(req, Request::Edit { .. }) && !opts.fake {
                         // The editor had the terminal; take it back.
                         resume(opts.mouse)?;
                         execute!(io::stdout(), EnableBracketedPaste)?;
                         // Back on a fresh alternate screen: kitty and Ghostty drop
                         // the images of the old one.
-                        active.uploads.send(&mut io::stdout())?;
+                        logos.active.uploads.send(&mut io::stdout())?;
                         terminal.clear()?;
                     }
                     if done.close && done.result.is_ok() {
@@ -565,12 +622,14 @@ pub fn run_context(
     let mut terminal = start(false)?;
     // A paste into the `:` line arrives as one event, never as keys.
     execute!(io::stdout(), EnableBracketedPaste)?;
-    let mut active = logos(look);
-    let logo_look = active.look.take();
-    let look = logo_look.as_ref().unwrap_or(look);
+    let base = look;
+    let mut logos = Logos::new(base);
     let mut redraw = Redraw::new();
     let result = (|| -> io::Result<()> {
         loop {
+            // Agent logos take the labels' place once the first frame is up.
+            redraw.mark_if(logos.update(base));
+            let look = logos.look.as_ref().unwrap_or(base);
             redraw.mark_if(driver.pump());
             if redraw.due(look.motion(), driver.loading()) {
                 terminal.draw(|f| {
@@ -582,14 +641,16 @@ pub fn run_context(
                     }
                 })?;
             }
-            if driver.poll(Redraw::wait(driver.wait(), look.motion(), driver.loading()))? {
-                let ev = event::read()?;
+            logos.drawn = true;
+            let wait = logos.cap(Redraw::wait(driver.wait(), look.motion(), driver.loading()));
+            if let Some((ev, replayed)) = logos.active.next(|| driver.poll(wait))? {
                 redraw.mark();
-                active
+                logos
+                    .active
                     .uploads
                     .on_event(&ev, Instant::now(), &mut io::stdout())?;
                 if let Event::Key(k) = ev
-                    && !late_key(&mut active.late, &k)
+                    && (replayed || !late_key(&mut logos.active.late, &k))
                     && k.kind == KeyEventKind::Press
                 {
                     driver.sidebar_mut().key(decode(k));
@@ -609,12 +670,33 @@ pub fn run_context(
 }
 
 /// What [`logos`] leaves the event loop: the look to draw with, the uploads to
-/// send again when the terminal may have dropped them, and the filter for a
-/// graphics reply that comes after the probe gave up.
+/// send again when the terminal may have dropped them, the filter for a graphics
+/// reply that comes after the probe gave up, and the keys typed while it read.
+#[derive(Default)]
 struct Active {
     look: Option<Look>,
     uploads: Uploads,
     late: LateReply,
+    /// Keys typed while the probe read standard input, to replay before any read.
+    typed: std::collections::VecDeque<Event>,
+}
+
+impl Active {
+    /// The next event, and whether it is a replayed one: a key typed while the
+    /// probe read standard input first, else one read once `ready` says one waits
+    /// (`ready` waits as the loop does). `None`: nothing came.
+    fn next(
+        &mut self,
+        ready: impl FnOnce() -> io::Result<bool>,
+    ) -> io::Result<Option<(Event, bool)>> {
+        if let Some(ev) = self.typed.pop_front() {
+            return Ok(Some((ev, true)));
+        }
+        if !ready()? {
+            return Ok(None);
+        }
+        Ok(Some((event::read()?, false)))
+    }
 }
 
 /// Run the date picker full screen until it closes: the range chosen, or `Cancelled`.
@@ -673,18 +755,41 @@ pub fn run_which_key(mut which: crate::whichkey::WhichKey, look: &Look) -> io::R
 /// Run the key menu (`tde keys --menu`) until it closes: the entry to run, or
 /// `None`. `C-y` copies the entry's binding with OSC 52 and the menu stays open.
 pub fn run_key_menu(menu: &mut crate::keymenu::KeyMenu, look: &Look) -> io::Result<Option<usize>> {
+    run_key_menu_fed(menu, look, &mut |_| false)
+}
+
+/// [`run_key_menu`] with a group still being read: `pump` takes in what arrived
+/// (never waiting) and says whether anything changed. The menu draws at once, the
+/// group shows a spinner until its keys arrive, and the loop draws only on a
+/// change, a key, or a spinner's frame (`ui.motion`).
+pub fn run_key_menu_fed(
+    menu: &mut crate::keymenu::KeyMenu,
+    look: &Look,
+    pump: &mut dyn FnMut(&mut crate::keymenu::KeyMenu) -> bool,
+) -> io::Result<Option<usize>> {
     use crate::keymenu::Outcome as O;
     let mut terminal = start(false)?;
+    let mut redraw = Redraw::new();
     let result = (|| -> io::Result<Option<usize>> {
         loop {
-            terminal.draw(|f| {
-                let area = f.area();
-                crate::keymenu::render_key_menu(menu, look, area, f.buffer_mut());
-            })?;
-            if event::poll(TICK)?
+            redraw.mark_if(pump(menu));
+            let spinning = menu.is_loading();
+            if redraw.due(look.motion(), spinning) {
+                terminal.draw(|f| {
+                    let area = f.area();
+                    crate::keymenu::render_key_menu(menu, look, area, f.buffer_mut());
+                })?;
+            }
+            let wait = if spinning {
+                Redraw::wait(FEED_TICK, look.motion(), true)
+            } else {
+                TICK
+            };
+            if event::poll(wait)?
                 && let Event::Key(k) = event::read()?
                 && k.kind == KeyEventKind::Press
             {
+                redraw.mark();
                 match menu.key(decode(k)) {
                     O::Continue => {}
                     O::Close => return Ok(None),
@@ -784,52 +889,225 @@ pub fn run_observe(
 
 /// Run `tde configure` full screen until it ends: written, printed, skipped or
 /// quit. Nothing is written here; the caller reads [`crate::Configure::outcome`] and
-/// the answers once the terminal is back.
+/// the answers once the terminal is back. The preview (the answers
+/// applied to a copy of the config, and its diff) is drafted on a worker: the form
+/// draws and takes keys at once, and the preview pane spins until the draft of the
+/// latest answers is in. Answers changed while a draft runs are drafted next, once,
+/// whatever came between. The draft is pure work on the config in memory, so the
+/// form waits for the one running (if any) when it closes.
 pub fn run_configure(
     mut form: crate::Configure,
-    drafter: &dyn crate::Drafter,
+    drafter: &(dyn crate::Drafter + Sync),
     look: &Look,
 ) -> io::Result<crate::Configure> {
+    use std::sync::mpsc::{self, TryRecvError};
     let mut terminal = start(false)?;
-    let result = (|| -> io::Result<()> {
-        while !form.closed() {
-            form.refresh(drafter);
-            terminal.draw(|f| {
-                let area = f.area();
-                if let Some((x, y)) = crate::render_configure(&form, look, area, f.buffer_mut()) {
-                    f.set_cursor_position(Position::new(x, y));
+    // Whatever happens in the loop, the terminal is put back before it is said.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        std::thread::scope(|scope| -> io::Result<()> {
+            let (ask, asked) = mpsc::channel::<(u64, crate::configure::Answers)>();
+            let (tell, told) = mpsc::channel::<(u64, Result<crate::configure::Preview, String>)>();
+            scope.spawn(move || {
+                while let Ok(mut job) = asked.recv() {
+                    // Only the latest answers: the ones in between are stale already.
+                    while let Ok(newer) = asked.try_recv() {
+                        job = newer;
+                    }
+                    if tell.send((job.0, draft(drafter, &job.1))).is_err() {
+                        break;
+                    }
                 }
-            })?;
-            if event::poll(TICK)?
-                && let Event::Key(k) = event::read()?
-                && k.kind == KeyEventKind::Press
-            {
-                form.key(decode(k));
+            });
+            let mut asked_for = 0u64;
+            let mut redraw = Redraw::new();
+            while !form.closed() {
+                if let Some(answers) = form.to_draft() {
+                    asked_for += 1;
+                    if ask.send((asked_for, answers)).is_err() {
+                        form.draft_failed("the drafting worker stopped");
+                    }
+                    redraw.mark();
+                }
+                loop {
+                    match told.try_recv() {
+                        Ok((n, Ok(preview))) => form.drafted(preview, n == asked_for),
+                        Ok((_, Err(why))) => {
+                            form.draft_failed(why);
+                            // A panic's hook put the terminal back: take it again.
+                            resume(false)?;
+                            terminal.clear()?;
+                        }
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => {
+                            if form.drafting().is_some() {
+                                form.draft_failed("the drafting worker stopped");
+                            }
+                            break;
+                        }
+                    }
+                    redraw.mark();
+                }
+                let spinning = form.drafting().is_some();
+                if redraw.due(look.motion(), spinning) {
+                    terminal.draw(|f| {
+                        let area = f.area();
+                        if let Some((x, y)) =
+                            crate::render_configure(&form, look, area, f.buffer_mut())
+                        {
+                            f.set_cursor_position(Position::new(x, y));
+                        }
+                    })?;
+                }
+                let wait = if spinning {
+                    Redraw::wait(FEED_TICK, look.motion(), true)
+                } else {
+                    TICK
+                };
+                if event::poll(wait)? {
+                    let ev = event::read()?;
+                    redraw.mark();
+                    if let Event::Key(k) = ev
+                        && k.kind == KeyEventKind::Press
+                    {
+                        form.key(decode(k));
+                    }
+                }
             }
-        }
-        Ok(())
-    })();
+            drop(ask);
+            // The last draft, if the form closed before it came: the review reads it.
+            while form.drafting().is_some() {
+                match told.recv() {
+                    Ok((n, Ok(preview))) => form.drafted(preview, n == asked_for),
+                    Ok((_, Err(why))) => form.draft_failed(why),
+                    Err(_) => form.draft_failed("the drafting worker stopped"),
+                }
+            }
+            Ok(())
+        })
+    }));
     stop(false)?;
-    result.map(|()| form)
+    match result {
+        Ok(r) => r.map(|()| form),
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+/// Draft the preview of `answers`. A drafter that panics is a draft that failed,
+/// and why: the form says so instead of waiting on it for good.
+fn draft(
+    drafter: &(dyn crate::Drafter + Sync),
+    answers: &crate::configure::Answers,
+) -> Result<crate::configure::Preview, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drafter.preview(answers))).map_err(
+        |panic| {
+            let why = panic
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "it stopped".to_owned());
+            format!("the drafter panicked: {why}")
+        },
+    )
+}
+
+/// Agent logos, carried out after a surface's first frame: the surface draws text
+/// labels at once, and its logos take their place when they are ready. One for each
+/// loop (the portal, the context sidebar, the nav): [`Logos::update`] each turn,
+/// draw with its `look` (or the base look until then), and read events through
+/// [`Active::next`].
+///
+/// Reading them (the environment, each logo, an SVG rasterized) runs on a worker
+/// ([`Look::with_logos_later`]); every surface drawn with the look sees its result,
+/// one that closed before it was ready included. The terminal probe and the uploads
+/// stay on the loop's thread: the probe writes a query and reads the reply from
+/// standard input (up to [`crate::graphics::term::TIMEOUT`]), which nothing else may
+/// read at the same time, so it runs between frames, before the next event is read.
+/// Keys typed while it read are replayed ([`Active::typed`]); a reply that comes
+/// after the probe gave up is swallowed by [`late_key`].
+struct Logos {
+    /// A plan already read ([`Look::with_logos`]).
+    now: Option<Plan>,
+    /// A plan still being read.
+    later: Option<crate::view::LaterPlan>,
+    /// Whether the first frame is drawn: nothing happens before it.
+    pub(crate) drawn: bool,
+    /// What the probe and the uploads left the loop.
+    active: Active,
+    /// The look that draws the logos, once they are uploaded.
+    look: Option<Look>,
+}
+
+impl Logos {
+    fn new(look: &Look) -> Self {
+        Self {
+            now: look.logos.clone(),
+            later: look.logos_later.clone(),
+            drawn: false,
+            active: Active::default(),
+            look: None,
+        }
+    }
+
+    /// Whether a plan is still to come: the loop wakes every [`FEED_TICK`] for it.
+    fn waiting(&self) -> bool {
+        self.later.is_some() || (self.now.is_some() && !self.drawn)
+    }
+
+    /// `wait`, no longer than [`FEED_TICK`] while a plan is still to come, and no
+    /// wait at all while typed keys wait to be replayed.
+    fn cap(&self, wait: Duration) -> Duration {
+        if !self.active.typed.is_empty() {
+            Duration::ZERO
+        } else if self.waiting() {
+            wait.min(FEED_TICK)
+        } else {
+            wait
+        }
+    }
+
+    /// Take the logos in once they are ready (probe, upload, the look that draws
+    /// them). Whether the look changed, so the loop draws.
+    fn update(&mut self, base: &Look) -> bool {
+        let Some(mut active) = self.ready(base) else {
+            return false;
+        };
+        self.look = active.look.take();
+        self.active = active;
+        true
+    }
+
+    /// Once the first frame is drawn and the plan is in: probe, upload, and the
+    /// look that draws them. `None` until then, and after.
+    fn ready(&mut self, look: &Look) -> Option<Active> {
+        if !self.drawn {
+            return None;
+        }
+        let plan = match self.now.take() {
+            Some(p) => p,
+            None => {
+                let p = self.later.as_ref()?.get()?.clone();
+                self.later = None;
+                p
+            }
+        };
+        Some(logos(look, &plan))
+    }
 }
 
 /// Decide whether agent logos are drawn and, if so, upload each one. Runs in raw
-/// mode, before the first frame. `look: None` keeps the caller's look (text labels,
-/// or logos already set with [`Look::with_slots`]).
-fn logos(look: &Look) -> Active {
-    let mut active = Active {
-        look: None,
-        uploads: Uploads::default(),
-        late: LateReply::default(),
-    };
-    let Some(plan) = look.logos.as_ref().filter(|p| !p.logos.is_empty()) else {
+/// mode, after the first frame ([`Logos`]). `look: None` keeps the caller's look
+/// (text labels, or logos already set with [`Look::with_slots`]).
+fn logos(look: &Look, plan: &Plan) -> Active {
+    let mut active = Active::default();
+    if plan.logos.is_empty() {
         return active;
-    };
+    }
     let decision = crate::graphics::decide(plan.mode, &plan.env, || {
         let p = crate::graphics::term::probe(plan.env.tmux);
         if p.timed_out {
             active.late = LateReply::armed(Instant::now());
         }
+        active.typed = crate::graphics::term::typed_events(&p.typed).into();
         p.reply
     });
     if !decision.image {
@@ -1795,13 +2073,15 @@ pub fn run_nav(
     // with `focus-events on`; with it off, the focus poll still sees a move to
     // another pane or window of the nav's session.
     let _ = execute!(io::stdout(), EnableFocusChange);
-    let mut active = logos(look);
-    let logo_look = active.look.take();
-    let look = logo_look.as_ref().unwrap_or(look);
+    let base = look;
+    let mut logos = Logos::new(base);
     let mut last_click: Option<(u16, u16, Instant)> = None;
     let mut redraw = Redraw::new();
     let result = (|| -> io::Result<((), Option<Attach>)> {
         loop {
+            // Agent logos take the labels' place once the first frame is up.
+            redraw.mark_if(logos.update(base));
+            let look = logos.look.as_ref().unwrap_or(base);
             redraw.mark_if(driver.pump());
             // Actions go to what this snapshot shows, never a session that once had
             // a row's name.
@@ -1832,17 +2112,20 @@ pub fn run_nav(
                     }
                 })?;
             }
-            let wait = Redraw::wait(driver.wait(), look.motion(), spinning);
-            if !driver.listener.poll(wait)? {
+            logos.drawn = true;
+            let wait = logos.cap(Redraw::wait(driver.wait(), look.motion(), spinning));
+            let Some((ev, replayed)) = logos.active.next(|| driver.listener.poll(wait))? else {
                 continue;
-            }
+            };
             redraw.mark();
-            let ev = event::read()?;
-            active
+            logos
+                .active
                 .uploads
                 .on_event(&ev, Instant::now(), &mut io::stdout())?;
             let outcome = match ev {
-                Event::Key(k) if late_key(&mut active.late, &k) => NavOutcome::Continue,
+                Event::Key(k) if !replayed && late_key(&mut logos.active.late, &k) => {
+                    NavOutcome::Continue
+                }
                 Event::Key(k) if k.kind == KeyEventKind::Press => driver.nav_mut().key(decode(k)),
                 Event::Paste(text) => {
                     driver.paste(&text);
@@ -2335,10 +2618,11 @@ pub fn run_dash(
     close_then_attach(restore, result, attacher)
 }
 
-/// Run `tde cmd`'s line in this terminal until it closes: `Esc`, `⏎` on an empty
-/// line, or a command that closes it. `resize` is told the lines the command line
-/// wants whenever that changes (its pane grows for completion and shrinks after);
-/// the terminal's own size is what is drawn.
+/// Run `tde cmd`'s line until it closes. The line takes keys from its first frame;
+/// targets read on a worker arrive through [`crate::cmdline::Exec::pump`], a
+/// spinner on the line until then (`cmd.loading`). The loop draws on a key, an
+/// arrival, or a spinner's frame (`ui.motion`). `resize` sizes the line's own
+/// pane, called again whenever something arrives.
 pub fn run_cmd(
     cmd: &mut crate::cmdline::CmdLine,
     look: &Look,
@@ -2354,28 +2638,42 @@ pub fn run_cmd(
     let mut terminal = start(false)?;
     execute!(io::stdout(), EnableBracketedPaste)?;
     let mut wanted = 0;
+    let mut redraw = Redraw::new();
     let result = (|| -> io::Result<()> {
         loop {
-            let comp = cmd.completion();
-            let w = usize::from(terminal.size()?.width);
-            let h = crate::cmdline_view::height(&cmd.edit, &comp, &cmd.said, look, w);
-            if h != wanted {
-                wanted = h;
-                resize(h);
+            if exec.pump(cmd) {
+                redraw.mark();
+                wanted = 0;
             }
-            terminal.draw(|f| {
-                let area = f.area();
-                let (x, y) = crate::cmdline_view::render(
-                    &cmd.edit,
-                    &comp,
-                    &cmd.said,
-                    look,
-                    area,
-                    f.buffer_mut(),
-                    cmd.ctx.now,
-                );
-                f.set_cursor_position(Position::new(x, y));
-            })?;
+            let spinning = cmd.loading.is_some();
+            if redraw.due(look.motion(), spinning) {
+                let spin = spinner_now(look.icons, look.motion());
+                let comp = cmd.completion_spinning(spin);
+                let w = usize::from(terminal.size()?.width);
+                let h = crate::cmdline_view::height(&cmd.edit, &comp, &cmd.said, look, w);
+                if h != wanted {
+                    wanted = h;
+                    resize(h);
+                }
+                terminal.draw(|f| {
+                    let area = f.area();
+                    let (x, y) = crate::cmdline_view::render(
+                        &cmd.edit,
+                        &comp,
+                        &cmd.said,
+                        look,
+                        area,
+                        f.buffer_mut(),
+                        cmd.ctx.now,
+                    );
+                    f.set_cursor_position(Position::new(x, y));
+                })?;
+            }
+            let wait = Redraw::wait(FEED_TICK, look.motion(), spinning);
+            if !event::poll(if spinning { wait } else { TICK })? {
+                continue;
+            }
+            redraw.mark();
             match event::read()? {
                 Event::Key(k) if k.kind == KeyEventKind::Press => {
                     if !cmd.key(decode(k), exec) {
@@ -2383,6 +2681,7 @@ pub fn run_cmd(
                     }
                 }
                 Event::Paste(text) => cmd.paste(&text),
+                // A resize redraws.
                 _ => {}
             }
         }
@@ -2395,6 +2694,105 @@ pub fn run_cmd(
 mod tests {
     use super::*;
     use crate::fake_mux::{NoMux, RecordingMux};
+
+    /// Logos read on a worker wait for the first frame and never block it: before
+    /// the frame nothing happens, a plan still being read is waited for with
+    /// FEED_TICK polls, and a plan with no logos probes nothing.
+    #[test]
+    fn logos_come_after_the_first_frame_and_never_block_it() {
+        let (tx, rx) = std::sync::mpsc::channel::<std::sync::mpsc::Sender<()>>();
+        let base = Look::new(tde_core::Theme::default(), tde_core::IconSet::Unicode)
+            .with_logos_later(move || {
+                // Held until the test lets it go: a wedged read.
+                let (go, wait) = std::sync::mpsc::channel();
+                let _ = tx.send(go);
+                let _ = wait.recv();
+                Plan::default()
+            });
+        // A surface that closes before the plan is read takes nothing with it.
+        drop(Logos::new(&base));
+        let mut logos = Logos::new(&base);
+        assert!(logos.waiting());
+        assert!(
+            logos.ready(&base).is_none(),
+            "nothing before the first frame"
+        );
+        logos.drawn = true;
+        assert!(
+            logos.ready(&base).is_none(),
+            "still being read: labels stay"
+        );
+        assert_eq!(logos.cap(Duration::from_secs(5)), FEED_TICK);
+        let go = rx.recv().expect("the worker runs");
+        go.send(()).expect("let it finish");
+        let t = Instant::now();
+        let active = loop {
+            if let Some(a) = logos.ready(&base) {
+                break a;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "never arrived");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(active.look.is_none(), "no logos: the labels stay");
+        assert!(!logos.waiting());
+        assert_eq!(logos.cap(Duration::from_secs(5)), Duration::from_secs(5));
+        // A later surface on the same look gets the plan too, once its first frame
+        // is up.
+        let mut later = Logos::new(&base);
+        assert!(later.waiting());
+        later.drawn = true;
+        assert!(later.update(&base), "the plan was there already");
+        assert!(!later.waiting());
+    }
+
+    #[test]
+    fn a_drafter_that_panics_is_a_draft_that_failed() {
+        struct Boom;
+        impl crate::Drafter for Boom {
+            fn preview(&self, _: &crate::configure::Answers) -> crate::configure::Preview {
+                panic!("no config here");
+            }
+        }
+        let answers = crate::configure::Answers::default();
+        let why = draft(&Boom, &answers).expect_err("it panicked");
+        assert_eq!(why, "the drafter panicked: no config here");
+    }
+
+    #[test]
+    fn keys_typed_during_the_probe_are_read_first_and_marked_replayed() {
+        let mut active = Active::default();
+        let k = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        active.typed = crate::graphics::term::typed_events(b"ab").into();
+        let mut asked = 0;
+        for want in ['a', 'b'] {
+            let got = active
+                .next(|| {
+                    asked += 1;
+                    Ok(false)
+                })
+                .expect("next");
+            assert_eq!(got, Some((k(want), true)));
+        }
+        assert_eq!(asked, 0, "no read while keys wait to be replayed");
+        let got = active
+            .next(|| {
+                asked += 1;
+                Ok(false)
+            })
+            .expect("next");
+        assert_eq!(got, None);
+        assert_eq!(asked, 1, "then the loop waits as before");
+        let mut logos = Logos::new(&Look::new(
+            tde_core::Theme::default(),
+            tde_core::IconSet::Unicode,
+        ));
+        logos.active.typed.push_back(k('c'));
+        assert_eq!(
+            logos.cap(Duration::from_secs(5)),
+            Duration::ZERO,
+            "a key to replay: no wait"
+        );
+    }
 
     #[test]
     fn woken_reloads_are_spaced_and_none_is_lost() {

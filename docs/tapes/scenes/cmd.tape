@@ -26,6 +26,14 @@ Enter
 Sleep 2.5s
 Shot cmd-guard-skip
 
+# Loading (`--fake-delay`): the line takes keys at once; while the targets are read
+# it spins where their rows go, then fills them in.
+@scene cmd-loading sizes=120,50 cmd=cmd args=--fake-delay 4000
+Type ":send @a"
+Shot cmd-loading
+Sleep 3s
+Shot cmd-loaded
+
 # The portal's `:` is the same line: its completion stands over the mode line.
 @scene portal-cmd sizes=120,50
 Escape

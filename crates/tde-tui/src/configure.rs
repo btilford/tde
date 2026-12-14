@@ -328,6 +328,12 @@ pub struct Configure {
     answers: Answers,
     preview: Option<Preview>,
     dirty: bool,
+    /// Since when a preview has been drafting on a worker ([`Configure::to_draft`]),
+    /// while one is: the preview pane spins.
+    drafting: Option<std::time::Instant>,
+    /// Why the last draft could not be made (the drafter panicked, or its worker
+    /// stopped): the pane says so instead of spinning. Cleared by the next draft.
+    draft_failed: Option<String>,
     /// The section shown; `form.sections.len()` is the review.
     section: usize,
     row: usize,
@@ -353,6 +359,8 @@ impl Configure {
             answers,
             preview: None,
             dirty: true,
+            drafting: None,
+            draft_failed: None,
             section: 0,
             row: 0,
             focus: Focus::Questions,
@@ -449,6 +457,45 @@ impl Configure {
     /// The row the cursor is on.
     pub fn cursor(&self) -> Option<Row> {
         self.rows().get(self.row).copied()
+    }
+
+    /// The answers to draft a preview of, when one changed since the last: the
+    /// caller drafts them on a worker and hands the preview to [`Configure::drafted`].
+    /// The pane spins until then.
+    pub fn to_draft(&mut self) -> Option<Answers> {
+        if !self.dirty {
+            return None;
+        }
+        self.dirty = false;
+        self.drafting.get_or_insert_with(std::time::Instant::now);
+        Some(self.answers.clone())
+    }
+
+    /// A drafted preview. `last`: it is of the latest answers handed out, so the
+    /// pane stops spinning; an older one is shown meanwhile.
+    pub fn drafted(&mut self, preview: Preview, last: bool) {
+        self.preview = Some(preview);
+        self.draft_failed = None;
+        if last && !self.dirty {
+            self.drafting = None;
+        }
+    }
+
+    /// The draft could not be made, and why: the pane stops spinning and says so.
+    /// The last preview, if any, stays under it; a changed answer drafts again.
+    pub fn draft_failed(&mut self, why: impl Into<String>) {
+        self.draft_failed = Some(why.into());
+        self.drafting = None;
+    }
+
+    /// Why the last draft could not be made, until one is.
+    pub fn draft_failure(&self) -> Option<&str> {
+        self.draft_failed.as_deref()
+    }
+
+    /// Since when the preview has been drafting, while it is.
+    pub const fn drafting(&self) -> Option<std::time::Instant> {
+        self.drafting
     }
 
     /// Ask the drafter again when an answer changed since it last said.

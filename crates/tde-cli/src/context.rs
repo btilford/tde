@@ -445,7 +445,7 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         crate::terminal_theme(&config, args.colors),
         crate::terminal_glyphs(&config, args.colors),
     )
-    .with_logos(crate::logos::plan(&config, config_path, args.fake))
+    .with_logos_later(crate::logos::plan_later(&config, config_path, args.fake))
     .with_motion(config.ui.motion);
     let filter = args
         .profile

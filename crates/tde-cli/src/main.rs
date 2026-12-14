@@ -28,6 +28,7 @@ mod new;
 mod observe;
 mod panes;
 mod peek;
+mod portal_load;
 mod project;
 mod push;
 mod rex_panes;
@@ -52,7 +53,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use project::{PersistedFrecency, PreviewSource};
-use tde_adapters::fake::{FAKE_NOW, mockup_visits, sample_startups};
+use tde_adapters::fake::{FAKE_NOW, mockup_visits};
 use tde_adapters::mux::{self, Env};
 use tde_adapters::{Adapter, AdapterError, Fake, LocalHost, SystemRunner};
 use tde_core::config::resolve_config_path;
@@ -67,8 +68,7 @@ use tde_tui::attach::ProcessAttacher;
 use tde_tui::bindfiles::MuxBinds;
 use tde_tui::keys::{Context as KeyContext, parse_keys};
 use tde_tui::{
-    Action, Entries, Keymap, Look, MemoryFrecency, Mode, NoMux, Options, Portal, RecordingMux,
-    bindfiles,
+    Action, Entries, Keymap, Look, MemoryFrecency, Mode, Options, Portal, RecordingMux, bindfiles,
 };
 
 #[derive(Debug, Parser)]
@@ -244,6 +244,8 @@ struct KeysArgs {
     /// data.
     #[arg(long, requires = "surface")]
     fake: bool,
+    #[command(flatten)]
+    delay: stagger::FakeDelay,
     #[command(subcommand)]
     command: Option<KeysCommand>,
 }
@@ -340,6 +342,8 @@ struct PortalArgs {
     /// Show the built-in sample data instead of this machine.
     #[arg(long)]
     fake: bool,
+    #[command(flatten)]
+    delay: stagger::FakeDelay,
     /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
     /// from COLORTERM and TERM.
     #[arg(long, value_enum, value_name = "DEPTH")]
@@ -764,101 +768,78 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         terminal_theme(&config, args.colors),
         terminal_glyphs(&config, args.colors),
     )
-    .with_logos(logos::plan(&config, config_path, args.fake));
-    // This machine: its multiplexer's items, its saved conversations and its
-    // projects. Frecency is the file under the state directory plus zoxide's scores.
-    let (items, current, live_mux, now, frecency, viewed, startups, problems) = if args.fake {
-        let mut items = Fake::sample().snapshot()?;
-        // A history to browse: invented, older than the live window, so the other
-        // modes' default lists are the mockup's.
-        let host = tde_core::HostId::new("host-a");
-        items.extend(
-            tde_adapters::conversations::history_sample(FAKE_HISTORY)
-                .iter()
-                .map(|c| c.to_item(&host, Profile::Personal)),
-        );
-        (
-            items,
-            None,
-            None,
-            FAKE_NOW,
-            PersistedFrecency::in_memory(MemoryFrecency::from_visits(mockup_visits())),
-            HashSet::new(),
-            sample_startups(),
-            None,
-        )
-    } else {
-        let Local {
-            mut items,
-            current,
-            mux,
-        } = local(&config)?;
-        // The agents in the panes, from their hooks' status log: what each is
-        // blocked on is its card (story tde-blocked-card), as in the nav.
-        let host_id = LocalHost::new(SystemRunner, Profile::Personal).host_id()?;
-        match nav::statuses() {
-            Ok(s) => nav::add_agents(&mut items, &host_id, &s, unix_now(), nav::timeouts(&config)),
-            Err(e) => eprintln!("tde: {e:#}"),
-        }
-        conversation::add(&mut items, nav::timeouts(&config), &mut |w| {
-            eprintln!("tde: {w}")
-        });
-        let found = project::add(&config, config_path, &mut items, &mut |w| {
-            eprintln!("tde: {w}");
-        })?;
-        let (frecency, problems, warning) =
-            PersistedFrecency::load(&project::frecency_path()?, found.scores);
-        if let Some(w) = warning {
-            eprintln!("tde: {w}");
-        }
-        let host = LocalHost::new(SystemRunner, Profile::Personal);
-        (
-            items,
-            current,
-            mux,
-            unix_now(),
-            frecency,
-            viewed_agents(&host.host_id()?)?,
-            found.startups,
-            Some(problems),
-        )
-    };
+    .with_logos_later(logos::plan_later(&config, config_path, args.fake));
     let filter = args
         .profile
         .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));
-    // Built before the graph takes the items: the bridge resolves agents to their
-    // panes from them.
-    let live_kind = live_mux.as_ref().map(|m| m.kind());
-    // The projects' startup commands go to the multiplexer, which runs one in a new
-    // session, and to the portal, whose project preview shows it. `--fake` has no
-    // multiplexer to run them: its preview shows the sample's.
-    let preview_startups = startups.clone();
-    let mut bridge = live_mux.map(|m| {
-        let cwd =
-            std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
-        lineage::bridge(m, &items, cwd)
-            .with_home(conversation::home())
-            .with_current(current.clone())
-            .with_startups(startups)
-            .on_launch(conversation::record_launch)
-    });
-    // Bookmarks: the sample data carries its own; on this machine they are the
-    // config's plus the state file's, written back by the portal.
-    let (marks, marks_path, notices, items) = if args.fake {
-        (Marks::from_items(&items), None, Vec::new(), items)
+    // The portal is drawn before any of its rows are read: each source (the
+    // multiplexer, the agents' statuses, History, the projects, then the bookmarks
+    // resolved against them) is read on a worker and fed in as it answers
+    // ([`portal_load`]). What stays here is small files: the frecency file (zoxide's
+    // scores join it with the projects), the bookmarks and History's state.
+    let host = if args.fake {
+        tde_core::HostId::new("host-a")
     } else {
-        let (mut marks, notices) = bookmark::load(&config)?;
-        marks.resolve(&items);
-        let host = LocalHost::new(SystemRunner, Profile::Personal).host_id()?;
-        let mut items = items;
-        let made = marks.items(&items, &host);
-        items.extend(made);
-        (marks, Some(bookmark::state_path()?), notices, items)
+        LocalHost::new(SystemRunner, Profile::Personal).host_id()?
     };
+    // The frecency file, said once here if it does not read; the one the feed makes
+    // with zoxide's scores records its visit problems in the same list.
+    let (now, frecency, frecency_problems) = if args.fake {
+        (
+            FAKE_NOW,
+            PersistedFrecency::in_memory(MemoryFrecency::from_visits(mockup_visits())),
+            None,
+        )
+    } else {
+        let (frecency, problems, warning) =
+            PersistedFrecency::load(&project::frecency_path()?, Vec::new());
+        let warned = warning.is_some();
+        if let Some(w) = warning {
+            eprintln!("tde: {w}");
+        }
+        (unix_now(), frecency, Some((problems, warned)))
+    };
+    // Bookmarks: the sample data carries its own; on this machine they are the
+    // config's plus the state file's, written back by the portal, and resolved once
+    // every source is in.
+    let (marks, marks_path, notices) = if args.fake {
+        (Marks::from_items(&portal_load::sample()), None, Vec::new())
+    } else {
+        let (marks, notices) = bookmark::load(&config)?;
+        (marks, Some(bookmark::state_path()?), notices)
+    };
+    let has_marks = !marks.all().is_empty();
+    // Pane captures go through a multiplexer handle of their own, on the preview
+    // worker, once the sessions (read on a worker, an installed multiplexer only)
+    // say which one runs. `--fake` captures nothing and runs no preview command.
+    let (preview_source, preview_mux) = if args.fake {
+        (PreviewSource::Sample, None)
+    } else {
+        let (source, slot) = PreviewSource::later();
+        (source, Some(slot))
+    };
+    let mut feed = if args.fake {
+        portal_load::Feed::fake(args.delay.stagger(), filter)
+    } else {
+        portal_load::Feed::live(
+            &std::sync::Arc::new(config.clone()),
+            config_path.to_path_buf(),
+            host.clone(),
+            filter,
+        )
+    }
+    .with_marks(has_marks);
+    if let Some((problems, warned)) = frecency_problems {
+        feed = feed.with_frecency(problems, warned);
+    }
+    if let Some(slot) = preview_mux {
+        feed = feed.with_previews(slot);
+    }
     // History's export reads each conversation whole from its agent's store; with
     // the sample data it reads none, and the files go to a temp dir of this process.
-    // The agents' homes are guarded either way.
-    let exporter = conversation::Exporter::of(&items, conversation::stores(), !args.fake);
+    // The agents' homes are guarded either way. It learns the conversations when
+    // History arrives.
+    let exporter = conversation::Exporter::of(&[], conversation::stores(), !args.fake);
     let mut history_notice: Option<String> = None;
     let (history_marks, history_path, export_dir) = if args.fake {
         (
@@ -877,20 +858,8 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         });
         (marks, Some(path), tde_store::data_dir()?.join("exports"))
     };
-    let graph = Graph::build(items)?.view(filter);
     let keymap = Keymap::from_config(&config.keys)
         .with_context(|| format!("{}: keys", config_path.display()))?;
-    // Pane captures go through a multiplexer handle of their own, on the preview
-    // worker. `--fake` captures nothing and runs no preview command.
-    let preview_source = if args.fake {
-        PreviewSource::Sample
-    } else {
-        PreviewSource::of(
-            false,
-            live_kind,
-            LocalHost::new(SystemRunner, Profile::Personal).host_id()?,
-        )
-    };
     let mut preview_config = config.preview.clone();
     if args.fake {
         for k in [
@@ -904,15 +873,6 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
             k.command = None;
         }
     }
-    let mut fake_mux = RecordingMux::sample();
-    let mut no_mux = NoMux;
-    let mux: &mut dyn MuxActions = if args.fake {
-        &mut fake_mux
-    } else if let Some(bridge) = bridge.as_mut() {
-        bridge
-    } else {
-        &mut no_mux
-    };
     // An answer from a card goes out only after a fresh read of its agent: the
     // event log itself here, the sample world (a moment later) with --fake.
     let blocked_on = move |agent: &ItemId| -> tde_tui::card::Read {
@@ -922,15 +882,12 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
             nav::blocked_now(agent)
         }
     };
-    let portal = Portal::new(Entries::build(&graph), now)
+    let portal = Portal::new(Entries::default(), now)
         .with_blocked_on(blocked_on)
         .with_live_window(config.agents.live_window.secs())
         .with_frecency(frecency)
         .with_previews(preview_source)
         .with_preview_config(preview_config)
-        .with_current(current)
-        .with_viewed(viewed)
-        .with_startups(preview_startups)
         .with_mode(tui_mode(view.mode))
         .with_bookmarks_pane(view.pane())
         .with_marks(marks, marks_path, &notices)
@@ -939,7 +896,11 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         .with_exporter(exporter, export_dir)
         .with_keymap(keymap)
         .with_multi(args.multi)
-        .with_mux_keys(mux.keys())
+        .with_mux_keys(if args.fake {
+            RecordingMux::sample().keys()
+        } else {
+            Vec::new()
+        })
         .with_cmd_history(cmd::shared_history(args.fake));
     // History reads days in the local zone; the demo data in UTC, so the pictures
     // are the same on every machine.
@@ -978,19 +939,66 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         mouse: config.mouse.on(),
         fake: args.fake,
     };
-    let say_problems = || {
-        for p in problems.iter().flat_map(project::Problems::take) {
+    // What the sources could not read, and what went wrong writing visits: said
+    // once the terminal is back. An attach replaces this process, so they are said
+    // before it runs.
+    let say_problems = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let said = std::rc::Rc::clone(&say_problems);
+    let say = move || {
+        for p in said.borrow_mut().drain(..) {
             eprintln!("tde: {p}");
         }
     };
-    // An attach replaces this process: the problems are said before it runs.
-    let mut attacher = SayFirst(say_problems, ProcessAttacher);
-    let exit = tde_tui::run(portal, &look, mux, opts, &mut attacher).context("portal")?;
+    let mut attacher = SayFirst(say, ProcessAttacher);
+    let exit = {
+        let mut sayer = SayingFeed {
+            feed: &mut feed,
+            out: std::rc::Rc::clone(&say_problems),
+        };
+        tde_tui::run_fed(portal, &look, &mut sayer, opts, &mut attacher).context("portal")
+    };
     (attacher.0)();
+    say_rest(&mut feed);
+    let exit = exit?;
     if let Some(targets) = exit.accepted {
         emit(&render_selection(&targets, args.json)?)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The portal's feed, its warnings and visit problems copied out as they arrive, so
+/// an attach (which replaces this process) can say them first.
+struct SayingFeed<'a> {
+    feed: &'a mut portal_load::Feed,
+    out: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+}
+
+impl tde_tui::portal_feed::PortalFeed for SayingFeed<'_> {
+    fn pump(&mut self, portal: &mut Portal) -> bool {
+        let changed = self.feed.pump(portal);
+        let mut out = self.out.borrow_mut();
+        out.extend(self.feed.warnings());
+        if let Some(p) = self.feed.problems() {
+            out.extend(p.take());
+        }
+        changed
+    }
+    fn mux(&mut self) -> &mut dyn MuxActions {
+        self.feed.mux()
+    }
+    fn loading(&self) -> bool {
+        self.feed.loading()
+    }
+}
+
+/// What the feed has left to say after the portal closed.
+fn say_rest(feed: &mut portal_load::Feed) {
+    for w in feed.warnings() {
+        eprintln!("tde: {w}");
+    }
+    for p in feed.problems().iter().flat_map(|p| p.take()) {
+        eprintln!("tde: {p}");
+    }
 }
 
 /// An [`Attacher`](tde_tui::attach::Attacher) that runs `.0` before it attaches.
@@ -1770,17 +1778,50 @@ fn local_in(
     shared: bool,
     warn: &mut dyn FnMut(String),
 ) -> Result<Local> {
+    let LocalRead {
+        items,
+        current,
+        mux: kind,
+        host,
+    } = read_local(config, env.clone(), shared, warn)?;
+    let mux = kind.map(|kind| mux::local(kind, SystemRunner, host, Profile::Personal, env));
+    Ok(Local {
+        items,
+        current,
+        mux,
+    })
+}
+
+/// [`Local`] as a worker reads it: the multiplexer by kind (a [`mux::Mux`] stays on
+/// the thread that made it), with the host it runs on.
+#[derive(Debug, Clone)]
+pub(crate) struct LocalRead {
+    pub(crate) items: Vec<Item>,
+    pub(crate) current: Option<ItemId>,
+    /// The multiplexer, when one is installed.
+    pub(crate) mux: Option<tde_core::MuxKind>,
+    pub(crate) host: tde_core::HostId,
+}
+
+/// [`local_in`]'s reads, on any thread.
+pub(crate) fn read_local(
+    config: &Config,
+    env: Env,
+    shared: bool,
+    warn: &mut dyn FnMut(String),
+) -> Result<LocalRead> {
     let read = tde_adapters::BoundedRunner::within(SNAPSHOT_BUDGET);
     let host = LocalHost::new(read.clone(), Profile::Personal);
     let mut items = host.snapshot()?;
+    let host_id = host.host_id()?;
     let Some(kind) = mux::detect(&env, config.default_mux.kind(), &read) else {
-        return Ok(Local {
+        return Ok(LocalRead {
             items,
             current: None,
             mux: None,
+            host: host_id,
         });
     };
-    let host_id = host.host_id()?;
     // Read with a deadline; what acts later (attach, send keys, kill) runs as long
     // as it needs.
     let reader = mux::local(
@@ -1804,7 +1845,6 @@ fn local_in(
         &mut items,
         warn,
     )?;
-    let mux = mux::local(kind, SystemRunner, host_id, Profile::Personal, env);
     // Each session under the checkout it runs in, a linked worktree's under its main
     // checkout's project, so every surface groups it with its repo.
     static REPOS: std::sync::OnceLock<tde_adapters::projects::link::RepoCache> =
@@ -1814,10 +1854,11 @@ fn local_in(
         REPOS.get_or_init(Default::default),
         &mut items,
     );
-    Ok(Local {
+    Ok(LocalRead {
         items,
         current,
-        mux: installed.then_some(mux),
+        mux: installed.then_some(kind),
+        host: host_id,
     })
 }
 

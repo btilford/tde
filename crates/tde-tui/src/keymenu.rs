@@ -539,6 +539,8 @@ pub struct KeyMenu {
     note: Option<String>,
     /// The entries the query keeps, in the order shown.
     shown: Vec<usize>,
+    /// The groups whose keys are still being read, what reads them, and since when.
+    loading: Vec<(Source, String, std::time::Instant)>,
 }
 
 impl KeyMenu {
@@ -552,9 +554,67 @@ impl KeyMenu {
             insert: true,
             note: None,
             shown: Vec::new(),
+            loading: Vec::new(),
         };
         m.refilter();
         m
+    }
+
+    /// `source`'s keys are being read by `what` (`tmux list-keys`): its group shows
+    /// a spinner until [`KeyMenu::fill`].
+    pub fn loading(&mut self, source: Source, what: impl Into<String>) {
+        self.loading
+            .push((source, what.into(), std::time::Instant::now()));
+    }
+
+    /// Whether a group's keys are still being read.
+    pub fn is_loading(&self) -> bool {
+        !self.loading.is_empty()
+    }
+
+    /// `source`'s keys have been read: `entries` join the menu under its group,
+    /// which says `from` (where they came from, or why none were read). What is
+    /// typed and the entry under the cursor stay.
+    pub fn fill(&mut self, source: Source, entries: Vec<Entry>, from: impl Into<String>) {
+        self.loading.retain(|(s, _, _)| *s != source);
+        if let Some(g) = self.groups.iter_mut().find(|g| g.source == source) {
+            g.from = from.into();
+        }
+        let on = self.shown.get(self.cursor).copied();
+        // The groups stay in the order they are drawn: the new keys take the place
+        // their group's spinner had, so nothing above it moves (a one-key query would
+        // otherwise rank a group bound to it first). The next key orders afresh.
+        let drawn = self.drawn_order();
+        self.entries.extend(entries);
+        self.refilter();
+        let entries = &self.entries;
+        self.shown.sort_by_key(|&i| {
+            drawn
+                .iter()
+                .position(|&s| s == entries[i].source)
+                .unwrap_or(usize::MAX)
+        });
+        if let Some(c) = on.and_then(|i| self.shown.iter().position(|&j| j == i)) {
+            self.cursor = c;
+        }
+    }
+
+    /// The groups in the order the body draws them: those with entries shown, in
+    /// their order, then the rest (no match, or still being read) in the groups'.
+    fn drawn_order(&self) -> Vec<Source> {
+        let mut out: Vec<Source> = Vec::new();
+        for &i in &self.shown {
+            let s = self.entries[i].source;
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+        for g in &self.groups {
+            if !out.contains(&g.source) {
+                out.push(g.source);
+            }
+        }
+        out
     }
 
     /// Every entry.
@@ -806,6 +866,12 @@ impl KeyMenu {
                 lines.push(Vec::new());
             }
             lines.push(heading(g));
+            if let Some((_, what, since)) = self.loading.iter().find(|(s, _, _)| *s == g.source) {
+                let mut l = vec![Span::raw(" ")];
+                l.extend(crate::section::loading_spans(look, what, since.elapsed()));
+                lines.push(l);
+                continue;
+            }
             let have = self.entries.iter().any(|e| e.source == g.source);
             let say = if !have {
                 format!(" no {} keys read", g.source.name())
@@ -890,10 +956,21 @@ pub fn render_key_menu(m: &KeyMenu, look: &Look, area: Rect, buf: &mut Buffer) {
         w,
     ));
     let total = m.entries.len();
-    let count = vec![Span::styled(
+    let mut count = Vec::new();
+    // A group still being read shows a spinner here too: its own place in the list
+    // is below every other group's keys.
+    for (source, _, since) in &m.loading {
+        count.push(Span::styled(format!("{} ", source.name()), look.muted()));
+        count.push(Span::styled(
+            crate::section::spinner(look.icons, since.elapsed(), look.motion()),
+            look.state(tde_core::State::Working),
+        ));
+        count.push(Span::styled(" · ", look.muted()));
+    }
+    count.push(Span::styled(
         format!("{} of {total}   ", m.shown.len()),
         look.muted(),
-    )];
+    ));
     let q = if m.query.is_empty() {
         Span::styled("type to filter…".to_owned(), look.muted())
     } else {
