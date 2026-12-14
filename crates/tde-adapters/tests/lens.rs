@@ -341,7 +341,7 @@ fn a_custom_lens_filters_and_can_skip_headers() {
         layout: Layout::Cards,
     };
     let set = Lenses::resolve(&[by_host], &[]).expect("valid");
-    assert_eq!(set.all().len(), 7);
+    assert_eq!(set.all().len(), 8, "seven built-ins and one more");
     let v = set
         .apply("needs-attention", &personal(), &Inputs::default())
         .expect("lens");

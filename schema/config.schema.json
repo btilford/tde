@@ -998,6 +998,11 @@
           "const": "group",
           "description": "Your own groups from `groups:`. Only as a header.",
           "type": "string"
+        },
+        {
+          "const": "parent",
+          "description": "What spawned it ([`crate::spawn`]): the session, or for an agent the agent,\nit was started from. Only as a header. A parent that has ended still heads its\nchildren, marked gone; what has no recorded parent is under \"top level\".",
+          "type": "string"
         }
       ]
     },

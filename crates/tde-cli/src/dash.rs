@@ -158,7 +158,9 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
     let found = local_with(&config, &mut |_| {})?;
     let cwd =
         std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
-    let mut bridge = found.mux.map(|m| MuxBridge::new(m, &found.items, cwd));
+    let mut bridge = found
+        .mux
+        .map(|m| MuxBridge::new(m, &found.items, cwd).on_spawn(crate::lineage::record));
     let kind = mux::detect(
         &Env::from_process(),
         config.default_mux.kind(),

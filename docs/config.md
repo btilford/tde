@@ -744,7 +744,7 @@ alone. It exits 1 on a collision.
 ## Lenses
 
 A lens is a `group_by` path (headers, then the kind of row), a `filter` and a
-`layout`. The nav, the dashboard and `:lens` share one set. Six are built in:
+`layout`. The nav, the dashboard and `:lens` share one set. Seven are built in:
 
 | Lens | Picker key | Shows |
 | --- | --- | --- |
@@ -753,6 +753,7 @@ A lens is a `group_by` path (headers, then the kind of row), a `filter` and a
 | `work-item-session` | `3` | work-item headers over sessions |
 | `repo-worktree` | `4` | project headers over worktrees (the nav's default) |
 | `group-session` | `5` | your `groups:` over sessions |
+| `lineage` | none | the session each session was spawned from over the sessions it spawned ([lineage.md](lineage.md)) |
 | `work-item` | none | one card per work item, layout `cards` (`tde dash`'s default, [dash.md](dash.md#the-lens)) |
 
 A lens of your own named `repo-worktree` replaces the built-in, so the nav opens on
@@ -762,7 +763,12 @@ yours narrows the nav, never that count.
 `--lens` and `:lens` take a name or, when only one lens starts with it, its first
 word (`status`, `repo`). `work-item` is a name of its own, so `work-item-session` is
 named in full. An entry in `lenses:` with a built-in's name replaces it; any other
-name adds a lens. `work-item` has no picker key, so a lens of yours can use `6`.
+name adds a lens. `lineage` and `work-item` have no picker key, so a lens of yours
+can use `6`.
+
+The levels of `group_by` are `host`, `project`, `worktree`, `work_item`, `session`
+and `agent`, which can name the rows, and the header-only `status` (attention),
+`group` (your `groups:`) and `parent` (what spawned the row: [lineage.md](lineage.md)).
 The nav's lens picker leaves out lenses laid out as `cards`, `work-item` and any of
 yours: they are the dashboard's. `tde nav --lens` and `:lens` still name them.
 

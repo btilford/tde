@@ -510,13 +510,13 @@ mod tests {
         )
         .expect("valid");
         let set = config.resolved_lenses().expect("resolves");
-        assert_eq!(set.all().len(), 7, "six built-ins and one more");
+        assert_eq!(set.all().len(), 8, "seven built-ins and one more");
         assert_eq!(set.by_key('m').map(|l| l.name.as_str()), Some("mine"));
         assert_eq!(set.groups().len(), 1);
 
         assert_eq!(
             Config::default().resolved_lenses().expect("ok").all().len(),
-            6
+            7
         );
         let (line, _, message) =
             parse_err("lenses:\n  - name: x\n    group_by: [host]\n    sort: age\n");

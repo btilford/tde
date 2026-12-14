@@ -249,7 +249,11 @@ impl World {
         let cwd =
             std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
         let bridge: Box<dyn MuxActions> = match mux {
-            Some(m) => Box::new(MuxBridge::new(m, &items, cwd).with_current(current)),
+            Some(m) => Box::new(
+                MuxBridge::new(m, &items, cwd)
+                    .with_current(current)
+                    .on_spawn(crate::lineage::record),
+            ),
             None => Box::new(NoMux),
         };
         let entries = Entries::build(&Graph::build(items)?);

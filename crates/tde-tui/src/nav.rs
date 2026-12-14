@@ -69,6 +69,9 @@ pub struct NavData {
     /// What each pane's shell hooks said, by pane item: the shell, and the program
     /// it last started. A pane row reads `fish mise` from it.
     pub shells: BTreeMap<ItemId, PaneShell>,
+    /// What spawned each session and agent, placed on the graph
+    /// ([`tde_core::spawn::resolve`]), for the `lineage` lens.
+    pub spawned_by: BTreeMap<ItemId, tde_core::spawn::SpawnedBy>,
 }
 
 /// A pane's shell, from its hooks ([`tde_store`]'s `ShellCommand`): the shell's
@@ -439,6 +442,7 @@ pub(crate) fn inputs(graph: &Graph, data: &NavData) -> Inputs {
     Inputs {
         attention,
         tags: conversation_tags(graph, data),
+        spawned_by: data.spawned_by.clone(),
     }
 }
 
@@ -2055,6 +2059,7 @@ impl Nav {
             SectionKey::Host(h) => format!("host/{h}"),
             SectionKey::Status(a) => format!("status/{}", a.label()),
             SectionKey::Group(name) => format!("group/{name}"),
+            SectionKey::Gone(label) => format!("gone/{label}"),
             SectionKey::Ungrouped => format!("none/{}", group.label),
         };
         Some(ItemId::new(format!("group:{}/{key}", self.lens)))

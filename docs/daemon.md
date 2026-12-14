@@ -271,6 +271,10 @@ each multiplexer server once for all of them, so twenty surfaces cost about what
   machine's default Rex server), when the daemon's tree is of another server. `tde jump` always reads the multiplexer at once, so it finds a
   session created just before.
 
+- **Spawn lineage.** A session a read finds that the read before did not (every one,
+  on the first read after the daemon starts) is placed by its environment when tde did
+  not record where it was spawned from: [lineage.md](lineage.md#sessions-tde-did-not-make).
+
 To see the cache:
 
 ```sh

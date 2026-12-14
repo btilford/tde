@@ -31,7 +31,7 @@
 //! # Config
 //!
 //! `lenses:` and `groups:` in `config.yaml` are lists of named entries, so `config.d/`
-//! drop-ins merge them by name. The six built-in lenses are always there; an entry in
+//! drop-ins merge them by name. The seven built-in lenses are always there; an entry in
 //! `lenses:` with a built-in's name replaces it, and any other name adds a lens.
 //! [`Lenses::resolve`] is the checked, merged set.
 
@@ -44,6 +44,7 @@ use thiserror::Error;
 
 use crate::kind::{EntityKind, State};
 use crate::model::{Detail, Graph, HostId, Item, ItemId, Profile, remote_key};
+use crate::spawn::{Parent, SpawnedBy};
 
 /// How urgent a row is, most urgent first. The derived order is the sort order.
 #[derive(
@@ -140,6 +141,10 @@ pub enum Level {
     Status,
     /// Your own groups from `groups:`. Only as a header.
     Group,
+    /// What spawned it ([`crate::spawn`]): the session, or for an agent the agent,
+    /// it was started from. Only as a header. A parent that has ended still heads its
+    /// children, marked gone; what has no recorded parent is under "top level".
+    Parent,
 }
 
 impl Level {
@@ -154,6 +159,7 @@ impl Level {
             Self::Agent => "agent",
             Self::Status => "status",
             Self::Group => "group",
+            Self::Parent => "parent",
         }
     }
 
@@ -166,7 +172,7 @@ impl Level {
             Self::WorkItem => Some(EntityKind::WorkItem),
             Self::Session => Some(EntityKind::Session),
             Self::Agent => Some(EntityKind::Agent),
-            Self::Status | Self::Group => None,
+            Self::Status | Self::Group | Self::Parent => None,
         }
     }
 
@@ -181,6 +187,7 @@ impl Level {
             Self::Agent => "no agent",
             Self::Status => "no status",
             Self::Group => "ungrouped",
+            Self::Parent => "top level",
         }
     }
 }
@@ -397,9 +404,10 @@ impl Lens {
         }
     }
 
-    /// The six lenses tde ships, in picker order. `work-item` (one card per work
-    /// item, no headers) is what `tde dash` shows. It is last and has no picker key,
-    /// so the other five keep theirs and a config lens on `6` still loads.
+    /// The seven lenses tde ships, in picker order. `lineage` (parent session over
+    /// the sessions it spawned) has no picker key, so a config lens on `6` still
+    /// loads. `work-item` (one card per work item, no headers) is what `tde dash`
+    /// shows. It is last and has no picker key either.
     pub fn builtins() -> Vec<Self> {
         use Level as L;
         vec![
@@ -408,6 +416,10 @@ impl Lens {
             Self::new("work-item-session", '3', &[L::WorkItem, L::Session]),
             Self::new("repo-worktree", '4', &[L::Project, L::Worktree]),
             Self::new("group-session", '5', &[L::Group, L::Session]),
+            Self {
+                key: None,
+                ..Self::new("lineage", ' ', &[L::Parent, L::Session])
+            },
             Self {
                 name: "work-item".to_owned(),
                 key: None,
@@ -599,6 +611,8 @@ pub struct Inputs {
     pub attention: BTreeMap<ItemId, Attention>,
     /// The tags on items, for `groups:` entries that match by tag.
     pub tags: BTreeMap<ItemId, BTreeSet<String>>,
+    /// What spawned each item, for the `parent` level ([`crate::spawn::resolve`]).
+    pub spawned_by: BTreeMap<ItemId, SpawnedBy>,
 }
 
 /// What a header is, and how it sorts and compares.
@@ -612,6 +626,8 @@ pub enum SectionKey {
     Status(Attention),
     /// A group from `groups:`, by name.
     Group(String),
+    /// A parent that has ended, as its row named it.
+    Gone(String),
     /// Rows with no header at this level.
     Ungrouped,
 }
@@ -1014,6 +1030,14 @@ impl<'a> Index<'a> {
                 .map(SectionKey::Host)
                 .collect(),
             Level::Status => vec![SectionKey::Status(self.rollup(leaf, host).0)],
+            Level::Parent => match self.inputs.spawned_by.get(&leaf.id).map(|s| &s.parent) {
+                Some(Parent::Item(id)) if self.graph.get(id).is_some() => {
+                    vec![SectionKey::Item(id.clone())]
+                }
+                Some(Parent::Item(id)) => vec![SectionKey::Gone(id.to_string())],
+                Some(Parent::Gone(label)) => vec![SectionKey::Gone(label.clone())],
+                None => Vec::new(),
+            },
             Level::Group => groups
                 .iter()
                 .filter(|g| self.in_group(leaf, g))
@@ -1102,6 +1126,7 @@ impl<'a> Index<'a> {
             SectionKey::Host(h) => h.to_string(),
             SectionKey::Status(a) => a.label().to_owned(),
             SectionKey::Group(name) => name.clone(),
+            SectionKey::Gone(label) => format!("{label} (gone)"),
             SectionKey::Ungrouped => level.none_label().to_owned(),
         }
     }
@@ -1118,6 +1143,7 @@ impl<'a> Index<'a> {
         let name = label.to_lowercase();
         match key {
             SectionKey::Ungrouped => (9, 0, 0, name),
+            SectionKey::Gone(_) => (1, 0, 0, name),
             SectionKey::Status(a) => (0, *a as i64, 0, name),
             SectionKey::Group(n) => {
                 let pos = groups.iter().position(|g| &g.name == n);
@@ -1227,8 +1253,11 @@ mod tests {
     #[test]
     fn builtins_are_valid_and_have_distinct_keys() {
         let set = Lenses::resolve(&[], &[]).expect("builtins");
-        assert_eq!(set.all().len(), 6);
+        assert_eq!(set.all().len(), 7);
         assert_eq!(set.default_lens().name, "repo-worktree");
+        let lineage = set.get("lineage").expect("lineage");
+        assert_eq!(lineage.group_by, [Level::Parent, Level::Session]);
+        assert_eq!(lineage.key, None);
         assert_eq!(set.get("work-item").map(|l| l.layout), Some(Layout::Cards));
         assert_eq!(set.get("work-item").and_then(|l| l.key), None);
         for (i, key) in ['1', '2', '3', '4', '5'].into_iter().enumerate() {
@@ -1298,7 +1327,7 @@ mod tests {
         mine.group_by = vec![Level::Project];
         mine.key = None;
         let set = Lenses::resolve(&[mine.clone()], &[]).expect("ok");
-        assert_eq!(set.all().len(), 6);
+        assert_eq!(set.all().len(), 7);
         assert_eq!(set.get("host-project"), Some(&mine));
         assert!(set.by_key('1').is_none());
     }

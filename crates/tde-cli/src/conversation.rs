@@ -739,7 +739,8 @@ fn resume(args: &ResumeArgs, config_path: &std::path::Path) -> Result<ExitCode> 
     let mut bridge = MuxBridge::new(mux, &items, cwd)
         .with_home(home())
         .with_current(current)
-        .on_launch(record_launch);
+        .on_launch(record_launch)
+        .on_spawn(crate::lineage::record);
     let switched = bridge
         .switch(&target)
         .with_context(|| format!("resuming {}", c.name()))?;

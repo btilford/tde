@@ -19,6 +19,7 @@ mod hook;
 mod install_check;
 mod keys_menu;
 mod layout;
+mod lineage;
 mod link;
 mod logos;
 mod mcp;
@@ -600,6 +601,9 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    // What a session or pane tde creates names as its parent agent: the one the
+    // status log has in this process's pane.
+    tde_adapters::mux::set_agent_of_pane(lineage::agent_of_pane);
     // Resolved only by the commands that read the config, so `tde config schema`
     // and the stubs work with no home directory at all.
     let config_path = || -> Result<PathBuf> {
@@ -836,6 +840,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
             .with_current(current.clone())
             .with_startups(startups)
             .on_launch(conversation::record_launch)
+            .on_spawn(lineage::record)
     });
     // Bookmarks: the sample data carries its own; on this machine they are the
     // config's plus the state file's, written back by the portal.

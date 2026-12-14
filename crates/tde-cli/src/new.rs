@@ -120,6 +120,9 @@ pub fn run(args: &NewArgs, config_path: &Path) -> Result<ExitCode> {
         cwd: cwd_str,
         command: (!args.command.is_empty()).then(|| args.command.clone()),
     })?;
+    if let Some(row) = tde_adapters::mux::spawn_record(m.as_ref(), &id, crate::unix_now()) {
+        crate::lineage::record(&row);
+    }
     let _ = writeln!(
         out,
         "started session {name} in {} on {kind}{shown_cmd}",

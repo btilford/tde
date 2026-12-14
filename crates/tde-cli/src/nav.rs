@@ -151,6 +151,17 @@ pub(crate) fn fake_data(filter: ProfileFilter) -> Result<NavData, String> {
     let graph = Graph::build(items).map_err(|e| e.to_string())?.view(filter);
     // The sample's conversations, their answers cut as a store's read cuts them.
     let (runs, talks) = tde_tui::talk::sample(FAKE_NOW);
+    let agents = runs
+        .iter()
+        .filter_map(|(agent, run)| Some((agent.clone(), run.session.clone()?)))
+        .collect();
+    let spawned_by = tde_core::spawn::resolve(
+        &graph,
+        &HostId::new("host-a"),
+        &tde_adapters::fake::sample_spawns(),
+        &BTreeMap::new(),
+        &agents,
+    );
     let talks = talks
         .into_iter()
         .map(crate::conversation::as_stored)
@@ -163,6 +174,7 @@ pub(crate) fn fake_data(filter: ProfileFilter) -> Result<NavData, String> {
         talked: runs.keys().cloned().collect(),
         runs,
         talks,
+        spawned_by,
         ..NavData::default()
     })
 }
@@ -429,6 +441,13 @@ pub(crate) fn live_data(
         }
     }
     let graph = Graph::build(items).map_err(|e| e.to_string())?.view(filter);
+    let spawned_by = host.map_or_else(BTreeMap::new, |host| {
+        let agents = runs
+            .iter()
+            .filter_map(|(agent, run)| Some((agent.clone(), run.session.clone()?)))
+            .collect();
+        crate::lineage::spawned_by(&graph, host, &agents)
+    });
     let marks = if runs.is_empty() {
         HistoryMarks::default()
     } else {
@@ -445,6 +464,7 @@ pub(crate) fn live_data(
         talked,
         marks,
         shells,
+        spawned_by,
     })
 }
 
@@ -768,7 +788,9 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     let found = local_with(&config, &mut |_| {})?;
     let cwd =
         std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
-    let mut bridge = found.mux.map(|m| MuxBridge::new(m, &found.items, cwd));
+    let mut bridge = found
+        .mux
+        .map(|m| MuxBridge::new(m, &found.items, cwd).on_spawn(crate::lineage::record));
     let focus = match (kind, &host) {
         (Some(k), Some(h)) => Some(mux::local_shared(
             k,

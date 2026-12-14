@@ -102,7 +102,9 @@ pub fn jump(config: &Config, config_path: &std::path::Path, args: &JumpArgs) -> 
     let mut bridge = mux.map(|m| {
         let cwd =
             std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
-        tde_adapters::mux::MuxBridge::new(m, &items, cwd).with_startups(startups)
+        tde_adapters::mux::MuxBridge::new(m, &items, cwd)
+            .with_startups(startups)
+            .on_spawn(crate::lineage::record)
     });
     let mut none = NoMux;
     let mux: &mut dyn MuxActions = match bridge.as_mut() {

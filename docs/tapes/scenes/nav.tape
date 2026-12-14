@@ -267,3 +267,9 @@ Sleep 300ms
 Type "p"
 Sleep 900ms
 Shot nav-float-16-colors
+
+# Spawn lineage (story tde-spawn-lineage): the sample's spawns as parent › child.
+# infra under api-docs-sync, cli under web, site-deploy under a parent that has
+# ended; every other session at the top level.
+@scene nav-lineage sizes=42 cmd=nav args=--lens lineage
+Shot nav-lineage
