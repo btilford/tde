@@ -23,7 +23,7 @@ use ratatui::text::{Line, Span};
 use tde_core::{Color, State, Theme};
 
 use crate::configure::{Answer, Configure, Focus, Kind, Preview, Question, Row};
-use crate::dash_view::{bottom, side, top};
+use crate::focus::FocusStyle;
 use crate::nav::wrap;
 use crate::view::{Look, badge, fit, pad, spread, width};
 
@@ -117,27 +117,24 @@ fn draw(buf: &mut Buffer, x: u16, y: u16, lines: &[Spans]) {
     }
 }
 
-/// A framed pane `w` by `h`: the body cut to fit above the footer.
-fn frame(
+/// A framed pane `w` by `h`: the body cut to fit above the footer, in the focused
+/// frame or not ([`crate::focus`]).
+fn framed_pane(
     title: Spans,
     body: Vec<Spans>,
     footer: Vec<Spans>,
-    edge: Style,
+    fr: FocusStyle,
     w: usize,
     h: usize,
 ) -> Vec<Spans> {
     let room = h.saturating_sub(2 + footer.len());
-    let mut out = vec![top(title, Vec::new(), edge, w)];
+    let mut out = vec![fr.top(title, Vec::new(), w)];
     let n = body.len().min(room);
-    out.extend(body.into_iter().take(room).map(|l| side(l, edge, w)));
-    out.extend((n..room).map(|_| side(Vec::new(), edge, w)));
-    out.extend(footer.into_iter().map(|l| side(l, edge, w)));
-    out.push(bottom(edge, w));
+    out.extend(body.into_iter().take(room).map(|l| fr.side(l, w)));
+    out.extend((n..room).map(|_| fr.side(Vec::new(), w)));
+    out.extend(footer.into_iter().map(|l| fr.side(l, w)));
+    out.push(fr.bottom(w));
     out
-}
-
-fn edge(look: &Look, focused: bool) -> Style {
-    if focused { look.accent() } else { look.muted() }
 }
 
 fn bold(s: impl Into<String>) -> Span<'static> {
@@ -219,11 +216,11 @@ fn sections_pane(c: &Configure, look: &Look, w: usize, h: usize) -> Vec<Spans> {
         )]);
     }
     let title = vec![bold("tde"), muted(look, " · configure")];
-    frame(
+    framed_pane(
         title,
         body,
         Vec::new(),
-        edge(look, matches!(c.focus(), Focus::Sections(_))),
+        FocusStyle::of(&look.theme, matches!(c.focus(), Focus::Sections(_))),
         w,
         h,
     )
@@ -314,12 +311,12 @@ fn questions_pane(
         )));
     }
     let footer = vec![hints(c, look), mode_line(c, look, alone)];
-    let edge = edge(look, c.focus() == Focus::Questions);
+    let fr = FocusStyle::of(&look.theme, c.focus() == Focus::Questions);
     let room = h.saturating_sub(2 + footer.len());
     let cursor = at
         .filter(|(y, _)| *y < room)
         .and_then(|(y, x)| Some((u16::try_from(x.min(iw)).ok()?, u16::try_from(y + 1).ok()?)));
-    (frame(title, body, footer, edge, w, h), cursor)
+    (framed_pane(title, body, footer, fr, w, h), cursor)
 }
 
 /// The section list on one line, for a pane without it: `3/9 layout ✓✓◔○○○○○○`,
@@ -692,7 +689,15 @@ fn preview_pane(c: &Configure, look: &Look, w: usize, h: usize) -> Vec<Spans> {
     let scroll = c.scroll().min(body.len().saturating_sub(room));
     let mut lines = head;
     lines.extend(body.into_iter().skip(scroll));
-    frame(vec![bold("PREVIEW")], lines, footer, look.muted(), w, h)
+    // The preview is never focused: it scrolls with the keys of the question pane.
+    framed_pane(
+        vec![bold("PREVIEW")],
+        lines,
+        footer,
+        FocusStyle::of(&look.theme, false),
+        w,
+        h,
+    )
 }
 
 fn diff_lines(p: &Preview, look: &Look) -> Vec<Spans> {
@@ -768,9 +773,7 @@ fn swatch_lines(p: &Preview, look: &Look, iw: usize) -> Vec<Spans> {
             "●",
             Look::fg(sw.theme.selection).add_modifier(Modifier::BOLD),
         ),
-        Span::raw(" chosen  "),
-        Span::styled("───", Look::fg(sw.theme.border_focus)),
-        Span::raw(" focus"),
+        Span::raw(" chosen"),
     ];
     let code = vec![
         Span::raw(" "),
@@ -786,7 +789,7 @@ fn swatch_lines(p: &Preview, look: &Look, iw: usize) -> Vec<Spans> {
         Span::raw(" } "),
         Span::styled("// note", sw.syntax(crate::highlight::Class::Comment)),
     ];
-    vec![
+    let mut out = vec![
         vec![
             bold(" SWATCH"),
             muted(look, " · these colors, as tde draws them"),
@@ -796,7 +799,50 @@ fn swatch_lines(p: &Preview, look: &Look, iw: usize) -> Vec<Spans> {
         selected,
         fit(others, iw),
         fit(code, iw),
-    ]
+    ];
+    out.extend(focus_swatch(&sw, iw));
+    out
+}
+
+/// A focused section beside an unfocused one, drawn with the swatch's theme: the
+/// frame and title in `border.focus`, the inside on `bg.focus`, a selected row on
+/// it; the other frame muted.
+fn focus_swatch(sw: &Look, iw: usize) -> Vec<Spans> {
+    const BOX: usize = 18;
+    let boxes = [
+        (FocusStyle::of(&sw.theme, true), "focused"),
+        (FocusStyle::of(&sw.theme, false), "other"),
+    ];
+    let body = || {
+        vec![
+            Span::raw(" text "),
+            Span::styled("muted", sw.muted()),
+            Span::raw(" "),
+        ]
+    };
+    let row = || -> Spans {
+        let mut l = vec![Span::raw(" ")];
+        l.extend(crate::view::select(
+            vec![Span::raw(" selected")],
+            sw,
+            BOX - 3,
+        ));
+        l
+    };
+    let mut lines: Vec<Spans> = vec![Vec::new(); 4];
+    for (fr, name) in boxes {
+        let parts = [
+            fr.top(vec![bold(name)], Vec::new(), BOX),
+            fr.side(body(), BOX),
+            fr.side(row(), BOX),
+            fr.bottom(BOX),
+        ];
+        for (l, part) in lines.iter_mut().zip(parts) {
+            l.push(Span::raw(" "));
+            l.extend(part);
+        }
+    }
+    lines.into_iter().map(|l| fit(l, iw)).collect()
 }
 
 fn preview_footer(c: &Configure, look: &Look) -> Vec<Spans> {
@@ -851,11 +897,12 @@ fn help(look: &Look, area: Rect, buf: &mut Buffer) {
             ]
         }))
         .collect();
-    let lines = frame(
+    let lines = framed_pane(
         vec![bold("keys"), muted(look, " · tde configure")],
         body,
         Vec::new(),
-        look.accent(),
+        // An overlay, not a section: its frame is the accent, as before.
+        FocusStyle::plain(look.accent()),
         w,
         h,
     );
@@ -1063,6 +1110,140 @@ mod tests {
         c.key(Key::Char('4'));
         let all = screen(&mut c, 150, 30).join("\n");
         assert!(all.contains("dry run: nothing is written"), "{all}");
+    }
+
+    fn buffer(c: &mut Configure, theme: Theme, w: u16, h: u16) -> Buffer {
+        c.refresh(&Fixed);
+        let look = Look::new(theme, IconSet::Unicode);
+        let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+        render_configure(c, &look, buf.area, &mut buf);
+        buf
+    }
+
+    /// The left edge of each pane on the top row.
+    fn corners(buf: &Buffer) -> Vec<u16> {
+        (0..buf.area.width)
+            .filter(|&x| buf[(x, 0)].symbol() == "╭")
+            .collect()
+    }
+
+    #[test]
+    fn the_focused_pane_is_framed_in_border_focus_and_the_preview_never_is() {
+        use ratatui::style::Color as TuiColor;
+        let theme = Theme::default();
+        let focus = crate::view::tui_color(theme.border_focus);
+        let muted = crate::view::tui_color(theme.text_muted);
+        let mut c = Configure::new(form(), false);
+        let buf = buffer(&mut c, theme.clone(), 150, 24);
+        let xs = corners(&buf);
+        assert_eq!(xs.len(), 3);
+        let (sections, questions, preview) = (xs[0], xs[1], xs[2]);
+        // The questions have the focus: frame and title in border.focus, bold.
+        assert_eq!(buf[(questions, 0)].fg, focus);
+        assert_eq!(buf[(questions, 3)].fg, focus, "its side");
+        assert_eq!(buf[(questions + 3, 0)].fg, focus, "its title");
+        assert!(buf[(questions + 3, 0)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buf[(sections, 0)].fg, muted);
+        assert_eq!(buf[(preview, 0)].fg, muted);
+        assert_eq!(buf[(questions + 2, 3)].bg, TuiColor::Reset, "no fill");
+        // Tab: the section list has it.
+        c.key(Key::Tab);
+        let buf = buffer(&mut c, theme, 150, 24);
+        assert_eq!(buf[(sections, 0)].fg, focus);
+        assert_eq!(buf[(questions, 0)].fg, muted);
+        assert_eq!(buf[(preview, 0)].fg, muted);
+    }
+
+    #[test]
+    fn bg_focus_fills_inside_the_focused_pane_only() {
+        use ratatui::style::Color as TuiColor;
+        let theme = Theme {
+            bg_focus: Color::Indexed(236),
+            bg_selected: Color::Ansi(4),
+            ..Theme::default()
+        };
+        let mut c = Configure::new(form(), false);
+        c.key(Key::Tab);
+        let buf = buffer(&mut c, theme, 150, 24);
+        let xs = corners(&buf);
+        let (sections, questions) = (xs[0], xs[1]);
+        let fill = TuiColor::Indexed(236);
+        assert_eq!(buf[(sections + 2, 1)].bg, fill, "inside");
+        assert_eq!(buf[(questions - 2, 20)].bg, fill, "a blank line");
+        assert_eq!(buf[(sections, 1)].bg, TuiColor::Reset, "not the edge");
+        assert_eq!(
+            buf[(questions + 2, 1)].bg,
+            TuiColor::Reset,
+            "not the others"
+        );
+    }
+
+    #[test]
+    fn the_theme_swatch_shows_a_focused_and_an_unfocused_frame() {
+        use ratatui::style::Color as TuiColor;
+        let theme = Theme {
+            bg_focus: Color::Indexed(236),
+            ..Theme::default()
+        };
+        let mut c = Configure::new(form(), false);
+        c.key(Key::Char('3'));
+        // The swatch draws the answers' theme: the default one here.
+        let all = screen(&mut c, 150, 34).join("\n");
+        assert!(all.contains("╭─ focused "), "{all}");
+        assert!(all.contains("╭─ other "), "{all}");
+        let buf = buffer(&mut c, theme, 150, 34);
+        let at = |needle: &str| {
+            (0..buf.area.height)
+                .find_map(|y| {
+                    let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+                    let i = row.find(needle)?;
+                    Some((u16::try_from(row[..i].chars().count()).ok()?, y))
+                })
+                .unwrap_or_else(|| panic!("no {needle}"))
+        };
+        let (x, y) = at("╭─ focused ");
+        let focus = crate::view::tui_color(Theme::default().border_focus);
+        assert_eq!(buf[(x, y)].fg, focus);
+        let (ox, oy) = at("╭─ other ");
+        assert_eq!(
+            buf[(ox, oy)].fg,
+            crate::view::tui_color(Theme::default().text_muted)
+        );
+        // The swatch's own theme is the answers' (default: no fill), whatever the
+        // screen's is.
+        assert_eq!(buf[(x + 2, y + 1)].bg, TuiColor::Reset);
+    }
+
+    #[test]
+    fn the_swatch_selected_row_stays_distinct_on_the_focus_fill() {
+        use ratatui::style::Color as TuiColor;
+        let sw = Look::new(
+            Theme {
+                bg_focus: Color::Indexed(236),
+                ..Theme::default()
+            },
+            IconSet::Unicode,
+        );
+        let lines = focus_swatch(&sw, 60);
+        assert_eq!(lines.len(), 4);
+        let cell = |line: &Spans, text: &str| {
+            line.iter()
+                .find(|s| s.content.contains(text))
+                .map(|s| s.style)
+                .unwrap_or_else(|| panic!("no {text} in {line:?}"))
+        };
+        // The focused box: text on the fill, the selected row reversed on it.
+        assert_eq!(cell(&lines[1], "text").bg, Some(TuiColor::Indexed(236)));
+        let chosen = cell(&lines[2], "selected");
+        assert_eq!(chosen, chosen.patch(sw.selected()));
+        assert!(chosen.add_modifier.contains(Modifier::REVERSED));
+        // The other box has no fill.
+        let other: Vec<_> = lines[1]
+            .iter()
+            .filter(|s| s.content.contains("text"))
+            .collect();
+        assert_eq!(other.len(), 2);
+        assert_eq!(other[1].style.bg, None);
     }
 
     #[test]

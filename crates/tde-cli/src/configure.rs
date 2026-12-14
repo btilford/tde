@@ -125,7 +125,8 @@ pub struct ConfigureArgs {
     #[arg(long)]
     plain: bool,
     /// Show the full-screen form on sample data: a first install, tmux on the PATH,
-    /// the config behind a stow link. Nothing is read, written or installed.
+    /// the config behind a stow link. Only the config's theme and icons are used, for
+    /// the look; nothing is written or installed.
     #[arg(long, conflicts_with_all = ["yes", "plain"])]
     fake: bool,
 }
@@ -150,7 +151,7 @@ const FULL_SCREEN: (u16, u16) = (60, 16);
 
 pub fn run(args: &ConfigureArgs, path: &Path) -> Result<ExitCode> {
     if args.fake {
-        return sample(args);
+        return sample(args, path);
     }
     configure(
         path,
@@ -413,9 +414,11 @@ fn configure(path: &Path, opts: Options<'_>) -> Result<ExitCode> {
 }
 
 /// `--fake`: the full-screen form on a first install, for screenshots and a look
-/// around. The config path, the PATH and the stow link are made up; nothing is read
-/// from this machine, and nothing is written or installed.
-fn sample(args: &ConfigureArgs) -> Result<ExitCode> {
+/// around. The config path, the PATH, the stow link and the answers are made up, and
+/// nothing is written or installed. Only the look (theme and glyphs) is the config's
+/// at `config_path` (`--config`, `TDE_CONFIG`, or the default path), so a theme can
+/// be seen, or captured, on the form.
+fn sample(args: &ConfigureArgs, config_path: &Path) -> Result<ExitCode> {
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         eprintln!("tde configure --fake: needs a terminal (stdin and stdout must be a tty)");
         return Ok(ExitCode::FAILURE);
@@ -444,10 +447,8 @@ fn sample(args: &ConfigureArgs) -> Result<ExitCode> {
         ),
         new_file: true,
     };
-    let look = Look::new(
-        crate::terminal_theme(&Config::default(), None),
-        crate::terminal_glyphs(&Config::default(), None),
-    );
+    let (theme, glyphs) = sample_look(config_path, None)?;
+    let look = Look::new(theme, glyphs);
     tde_tui::run_configure(
         Configure::new(questions.clone(), args.dry_run),
         &live,
@@ -456,6 +457,17 @@ fn sample(args: &ConfigureArgs) -> Result<ExitCode> {
     .context("configure")?;
     println!("sample: nothing written");
     Ok(ExitCode::SUCCESS)
+}
+
+/// `--fake`'s look: the theme and glyphs of the config at `path`, as a terminal of
+/// `colors` (or the one guessed from the environment) draws them. Nothing else of
+/// that config is used.
+fn sample_look(path: &Path, colors: Option<crate::ColorsArg>) -> Result<(Theme, tde_core::Glyphs)> {
+    let config = Config::load_from(path)?;
+    Ok((
+        crate::terminal_theme(&config, colors),
+        crate::terminal_glyphs(&config, colors),
+    ))
 }
 
 /// The full-screen form's preview: the answers applied to a copy of the config.
@@ -1684,6 +1696,35 @@ fn block_item(v: &Value) -> Vec<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn fake_takes_only_the_look_of_the_config() {
+        let dir = std::env::temp_dir().join(format!("tde-cli-fake-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("config.yaml");
+        std::fs::write(
+            &path,
+            "icons:\n  set: ascii\ntheme:\n  bg:\n    focus: color236\n",
+        )
+        .expect("write");
+        let (theme, glyphs) = sample_look(&path, Some(crate::ColorsArg::Indexed256)).expect("look");
+        assert_eq!(theme.bg_focus, tde_core::Color::Indexed(236));
+        assert_eq!(glyphs, tde_core::IconSet::Ascii);
+        // No file: the default look.
+        let none = sample_look(
+            &dir.join("missing.yaml"),
+            Some(crate::ColorsArg::Indexed256),
+        )
+        .expect("look");
+        assert_eq!(none.0.bg_focus, tde_core::Color::Default);
+        assert_eq!(
+            std::fs::read_dir(&dir).expect("dir").count(),
+            1,
+            "nothing written"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn answers(a: &str) -> Ask {
         Ask {
             input: Some(Box::new(io::Cursor::new(a.to_owned()))),
@@ -2241,7 +2282,7 @@ mod tests {
             "{:?}",
             s.outro
         );
-        assert_eq!(s.questions.len(), 21);
+        assert_eq!(s.questions.len(), 22);
     }
 
     #[test]

@@ -5,19 +5,23 @@
 //! ╭─ Date ──────────────────────────────────────╮
 //! │ > since mon▏                                │
 //! │ = Mon 16 – Thu 19 Nov                       │
-//! │──────────────┬──────────────────────────────│
-//! │ Today        │   ‹ November 2026 ›          │
-//! │ Yesterday    │  Mo Tu We Th Fr Sa Su        │
-//! │▸This week    │                       1      │
-//! │ Last week    │   2  3  4  5  6  7  8        │
-//! │ ...          │ ...                          │
+//! ├─ Presets ────┬─ Month ──────────────────────┤
+//! │▌ Today       │       ‹ November 2026 ›      │
+//! │▌ Yesterday   │  Mo Tu We Th Fr Sa Su        │
+//! │▌▸This week   │                     1        │
+//! │▌ Last week   │   2  3  4  5  6  7  8        │
+//! │▌ ...         │ ...                          │
 //! │ j k move  Tab grid  / type  Enter apply  Esc│
 //! ╰─────────────────────────────────────────────╯
 //! ```
 //!
 //! Every color is a theme token: the marked range is the selected fill, today is
 //! bold and underlined in the accent, the cursor is the selection token reversed, a
-//! problem with the text is the error status color.
+//! problem with the text is the error status color. Each section (input, presets,
+//! month; Tab moves the focus) is named in the edge above it; the focused one's name
+//! is in `border.focus`, bold, its rows have `▌` in `border.focus` down their first
+//! column (above: the presets), and its inside is on `bg.focus` when that is set.
+//! The edges are `text.muted` throughout.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -28,6 +32,7 @@ use tde_core::daterange::{self, Date, Preset, Range, month_name};
 use unicode_width::UnicodeWidthStr;
 
 use crate::datepicker::{DatePicker, Focus, TimeField};
+use crate::focus::{self, FocusStyle};
 use crate::view::{Look, fit, hints, pad, pad_left, width};
 
 type Spans = Vec<Span<'static>>;
@@ -39,7 +44,7 @@ pub const HEIGHT: u16 = 15;
 /// Narrowest the popup is drawn: presets, rule and a month grid.
 const MIN_WIDTH: u16 = 41;
 
-/// Presets column: a marker, the label and a space.
+/// Presets column: the gutter, a marker and the label (`Last 30 days` fills it).
 const PRESETS: usize = 14;
 /// A grid cell: a space and two digits.
 const CELL: usize = 3;
@@ -69,42 +74,84 @@ pub fn render_date_picker(p: &DatePicker, look: &Look, area: Rect, buf: &mut Buf
         );
         y += 1;
     };
-    let side = |body: Spans| -> Spans {
-        let body = fit(body, iw);
-        let gap = iw.saturating_sub(width(&body));
-        let mut line = vec![Span::raw("│")];
-        line.extend(body);
-        line.push(Span::raw(" ".repeat(gap)));
-        line.push(Span::raw("│"));
-        line
+    // Three sections take the focus in turn (Tab): the input, the presets and the
+    // month. Each has a name in the edge above it: `Date` in the top edge (the input
+    // owns the top of the popup), `Presets` and `Month` in the rule under the input.
+    // The focused section's name is in `border.focus`, bold, the others muted; its
+    // rows have `▌` in `border.focus` down their first column, and its inside is on
+    // `bg.focus` when that is set. Every edge, the rule and the column between
+    // presets and month stay muted: they are shared, so coloring part of them drew
+    // open, ambiguous shapes. The hints belong to no section.
+    let focus = p.focus();
+    let theme = &look.theme;
+    let edge = look.muted();
+    let label = |name: &str, focused: bool| -> Span<'static> {
+        let style = if focused {
+            FocusStyle::of(theme, true).title
+        } else {
+            look.muted()
+        };
+        Span::styled(name.to_owned(), style)
+    };
+    // A section's rows: the gutter in their first column, on the fill when focused.
+    let rows = |section: Focus, line: Spans| -> Spans {
+        let on = focus == section;
+        FocusStyle::fill_only(theme, on).on_fill(focus::with_gutter(theme, on, line))
     };
 
-    let title = " Date ";
     put(
-        vec![
-            Span::raw("╭─"),
-            Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
-            Span::raw(format!(
-                "{}╮",
-                "─".repeat(iw.saturating_sub(title.width() + 1))
-            )),
-        ],
+        focus::top(
+            vec![label("Date", focus == Focus::Input)],
+            Vec::new(),
+            edge,
+            w,
+        ),
         buf,
     );
-
-    put(side(input_line(p, look)), buf);
-    put(side(preview_line(p, look)), buf);
-    let rule = format!("├{}┬{}┤", "─".repeat(PRESETS), "─".repeat(iw - PRESETS - 1));
-    put(vec![Span::styled(rule, look.muted())], buf);
+    put(
+        focus::side(rows(Focus::Input, pad_to(input_line(p, look), iw)), edge, w),
+        buf,
+    );
+    put(
+        focus::side(
+            rows(Focus::Input, pad_to(preview_line(p, look), iw)),
+            edge,
+            w,
+        ),
+        buf,
+    );
+    let grid_w = iw - PRESETS - 1;
+    // `├─ Presets ────┬─ Month ─────┤`: each name heads the column under it, the
+    // `┬` over the `│` between them, measured from what is drawn.
+    let mut rule = vec![Span::styled("├", edge)];
+    rule.extend(named_edge(
+        label("Presets", focus == Focus::Presets),
+        PRESETS,
+        edge,
+    ));
+    rule.push(Span::styled("┬", edge));
+    rule.extend(named_edge(
+        label("Month", focus == Focus::Grid),
+        grid_w,
+        edge,
+    ));
+    rule.push(Span::styled("┤", edge));
+    put(rule, buf);
 
     let presets = preset_rows(p, look);
-    let grid = grid_rows(p, look, iw - PRESETS - 1);
+    let grid = grid_rows(p, look, grid_w - 1);
     for i in 0..9 {
-        let mut row: Spans = presets.get(i).cloned().unwrap_or_default();
-        row.push(Span::raw(" ".repeat(PRESETS.saturating_sub(width(&row)))));
-        row.push(Span::styled("│", look.muted()));
-        row.extend(grid.get(i).cloned().unwrap_or_default());
-        put(side(row), buf);
+        let left = presets.get(i).cloned().unwrap_or_default();
+        // The grid's gutter goes in front of its rows: they lead with a day's space,
+        // and `▌21` would read as part of the number.
+        let mut right = vec![Span::raw(" ")];
+        right.extend(grid.get(i).cloned().unwrap_or_default());
+        let mut row = vec![Span::styled("│", edge)];
+        row.extend(rows(Focus::Presets, pad_to(left, PRESETS)));
+        row.push(Span::styled("│", edge));
+        row.extend(rows(Focus::Grid, pad_to(right, grid_w)));
+        row.push(Span::styled("│", edge));
+        put(row, buf);
     }
 
     let mut keys: Spans = Vec::new();
@@ -113,8 +160,8 @@ pub fn render_date_picker(p: &DatePicker, look: &Look, area: Rect, buf: &mut Buf
     if let Some(first) = keys.first_mut() {
         *first = Span::raw(" ");
     }
-    put(side(keys), buf);
-    put(vec![Span::raw(format!("╰{}╯", "─".repeat(iw)))], buf);
+    put(focus::side(keys, edge, w), buf);
+    put(focus::bottom(edge, w), buf);
 
     // The cursor: only in the input line, where text is typed.
     if p.focus() == Focus::Input {
@@ -124,6 +171,26 @@ pub fn render_date_picker(p: &DatePicker, look: &Look, area: Rect, buf: &mut Buf
             cell.set_style(Style::new().add_modifier(Modifier::REVERSED));
         }
     }
+}
+
+/// `spans` cut or padded to exactly `w` columns.
+fn pad_to(spans: Spans, w: usize) -> Spans {
+    let mut out = fit(spans, w);
+    let n = width(&out);
+    if n < w {
+        out.push(Span::raw(" ".repeat(w - n)));
+    }
+    out
+}
+
+/// `─ name ────`, exactly `room` wide: a section's name in a shared edge.
+fn named_edge(name: Span<'static>, room: usize, edge: Style) -> Spans {
+    let used = 3 + name.content.width();
+    vec![
+        Span::styled("─ ", edge),
+        name,
+        Span::styled(format!(" {}", "─".repeat(room.saturating_sub(used))), edge),
+    ]
 }
 
 fn input_line(p: &DatePicker, look: &Look) -> Spans {
@@ -171,7 +238,8 @@ fn preset_rows(p: &DatePicker, look: &Look) -> Vec<Spans> {
         .map(|preset| {
             let on = *preset == p.preset();
             let marker = if on { "▸" } else { " " };
-            let text = pad(&format!("{marker}{}", preset.label()), PRESETS);
+            // The first column is the section's gutter.
+            let text = pad(&format!(" {marker}{}", preset.label()), PRESETS);
             let style = match (on, p.focus()) {
                 (true, Focus::Presets) => look.selected().add_modifier(Modifier::BOLD),
                 (true, _) => Style::new().add_modifier(Modifier::BOLD),
@@ -377,7 +445,9 @@ mod tests {
         assert!(screen.iter().any(|l| l.contains("Mo Tu We Th Fr Sa Su")));
         // November 2026 begins on a Sunday: the 1st is alone in the first week.
         assert!(
-            screen.iter().any(|l| l.contains("│                    1 ")),
+            screen
+                .iter()
+                .any(|l| l.contains("│                     1 ")),
             "{}",
             screen.join("\n")
         );
@@ -388,6 +458,177 @@ mod tests {
         for l in &screen[..15] {
             assert_eq!(l.chars().count(), 47, "{l:?}");
         }
+    }
+
+    fn draw_in(p: &DatePicker, theme: Theme) -> Buffer {
+        let look = Look::new(theme, IconSet::Unicode);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 47, 15));
+        render_date_picker(p, &look, buf.area, &mut buf);
+        buf
+    }
+
+    #[test]
+    fn the_focused_section_is_named_in_border_focus_and_the_edges_stay_muted() {
+        let theme = Theme::default();
+        let focus = crate::view::tui_color(theme.border_focus);
+        let muted = crate::view::tui_color(theme.text_muted);
+        let mut p = picker();
+        let screen = lines(&draw_in(&p, theme.clone()));
+        assert!(
+            screen[3].starts_with("├─ Presets ────┬─ Month ──"),
+            "{}",
+            screen[3]
+        );
+        assert!(screen[3].ends_with('┤'), "{}", screen[3]);
+        // Every edge is muted whichever section has the focus: the corners, the
+        // sides, the rule and the column, the `┬` where they meet included.
+        let edges = [
+            (0, 0),
+            (46, 0),
+            (0, 1),
+            (46, 2),
+            (0, 3),
+            (1, 3),
+            (13, 3),
+            (15, 3),
+            (30, 3),
+            (46, 3),
+            (0, 5),
+            (15, 5),
+            (46, 5),
+            (0, 14),
+        ];
+        let name = |buf: &Buffer, needle: &str| {
+            let (x, y) = find(buf, needle);
+            (
+                buf[(x, y)].fg,
+                buf[(x, y)].modifier.contains(Modifier::BOLD),
+            )
+        };
+        // Presets (the first focus), then the month, then the input.
+        let steps: [(Option<Key>, Focus, &str); 3] = [
+            (None, Focus::Presets, "Presets"),
+            (Some(Key::Tab), Focus::Grid, "Month"),
+            (Some(Key::Char('/')), Focus::Input, "Date"),
+        ];
+        for (key, want, named) in steps {
+            if let Some(k) = key {
+                p.key(k);
+            }
+            assert_eq!(p.focus(), want);
+            let buf = draw_in(&p, theme.clone());
+            for (x, y) in edges {
+                assert_eq!(buf[(x, y)].fg, muted, "{want:?}: edge at {x},{y}");
+            }
+            for other in ["Presets", "Month", "Date"] {
+                if other == named {
+                    assert_eq!(name(&buf, other), (focus, true), "{want:?}: {other}");
+                } else {
+                    assert_eq!(name(&buf, other), (muted, false), "{want:?}: {other}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_focused_section_has_a_bar_down_its_gutter_with_no_fill() {
+        // bg.focus off (the default): the bar is what marks the section, besides
+        // its name. Input rows 1-2 at column 1, presets and month rows 4-12 at
+        // columns 1 and 16.
+        let theme = Theme::default();
+        let focus = crate::view::tui_color(theme.border_focus);
+        let input = [(1, 1), (1, 2)];
+        let presets: Vec<(u16, u16)> = (4..13).map(|y| (1, y)).collect();
+        let month: Vec<(u16, u16)> = (4..13).map(|y| (16, y)).collect();
+        let mut p = picker();
+        let steps: [(Option<Key>, Focus); 3] = [
+            (None, Focus::Presets),
+            (Some(Key::Tab), Focus::Grid),
+            (Some(Key::Char('/')), Focus::Input),
+        ];
+        for (key, want) in steps {
+            if let Some(k) = key {
+                p.key(k);
+            }
+            assert_eq!(p.focus(), want);
+            let buf = draw_in(&p, theme.clone());
+            for (section, cells) in [
+                (Focus::Input, &input[..]),
+                (Focus::Presets, &presets[..]),
+                (Focus::Grid, &month[..]),
+            ] {
+                for &(x, y) in cells {
+                    let c = &buf[(x, y)];
+                    if section == want {
+                        assert_eq!(c.symbol(), "▌", "{want:?}: {x},{y}");
+                        assert_eq!(c.fg, focus, "{want:?}: {x},{y}");
+                    } else {
+                        assert_eq!(c.symbol(), " ", "{want:?}: {section:?} at {x},{y}");
+                    }
+                    assert_eq!(c.bg, TuiColor::Reset, "no fill: {x},{y}");
+                }
+            }
+            // Same size whichever has the focus: the hints and the bottom edge stay put.
+            let screen = lines(&buf);
+            assert!(screen[14].starts_with('╰') && screen[14].ends_with('╯'));
+            assert!(
+                screen.iter().all(|l| l.width() <= 47),
+                "{}",
+                screen.join("\n")
+            );
+        }
+    }
+
+    #[test]
+    fn readable_at_50_columns_every_preset_whole() {
+        let p = picker();
+        let buf = draw(&p, 50, 15);
+        let screen = lines(&buf);
+        for preset in Preset::ALL {
+            assert!(
+                screen
+                    .iter()
+                    .any(|l| l.contains(&format!("│▌ {}", preset.label()))
+                        || l.contains(&format!("│▌▸{}", preset.label()))),
+                "{}: {}",
+                preset.label(),
+                screen.join("\n")
+            );
+        }
+        assert!(screen.iter().any(|l| l.contains("  16 17 18 19 20 21 22")));
+    }
+
+    #[test]
+    fn bg_focus_fills_the_focused_section_and_the_range_keeps_its_fill() {
+        let theme = Theme {
+            bg_focus: tde_core::Color::Indexed(236),
+            ..Theme::default()
+        };
+        let fill = TuiColor::Indexed(236);
+        let mut p = picker();
+        let buf = draw_in(&p, theme.clone());
+        // Presets: their cells are filled, the chosen one keeps reverse video.
+        assert_eq!(buf[(2, 5)].bg, fill, "Yesterday");
+        assert_eq!(buf[(14, 12)].bg, fill, "a blank cell of the column");
+        let (x, y) = find(&buf, "Today");
+        assert!(buf[(x, y)].modifier.contains(Modifier::REVERSED));
+        assert_ne!(buf[(x, y)].bg, fill);
+        assert_eq!(buf[(0, 5)].bg, TuiColor::Reset, "never the edge");
+        assert_eq!(buf[(30, 5)].bg, TuiColor::Reset, "never the month");
+        assert_eq!(buf[(5, 1)].bg, TuiColor::Reset, "never the input");
+        // The month: filled, the marked range still the selected fill.
+        p.key(Key::Tab);
+        let buf = draw_in(&p, theme.clone());
+        assert_eq!(buf[(30, 4)].bg, fill);
+        assert_eq!(buf[(2, 5)].bg, TuiColor::Reset);
+        // Today, the marked range of the `Today` preset.
+        let (x, y) = find(&buf, " 16 17 18 19 20 21 22");
+        assert!(buf[(x + 10, y)].modifier.contains(Modifier::REVERSED));
+        assert_ne!(buf[(x + 10, y)].bg, fill);
+        assert_eq!(buf[(x + 1, y)].bg, fill, "the 16th, outside it");
+        // Unset, nothing is filled.
+        let buf = draw_in(&p, Theme::default());
+        assert_eq!(buf[(30, 4)].bg, TuiColor::Reset);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 @scene dash sizes=180,120,80,50 cmd=dash
 Shot dash
 
-# l moves the focus (▌ and the accent frame) one card on, j a row down.
+# l moves the focus (▌ and the border.focus frame) one card on, j a row down.
 @scene dash-focus sizes=180 cmd=dash
 Type "lj"
 Shot dash-focus
@@ -40,6 +40,13 @@ Shot dash-grid
 Type "v"
 Sleep 300ms
 Shot dash-list
+
+# Below 120 the entries and the cards share one frame: the focused section's heading
+# has `▌` and border.focus. Tab takes the focus to the entries.
+@scene dash-narrow-focus sizes=80,50 cmd=dash
+Tab
+Sleep 300ms
+Shot dash-narrow-decisions
 
 # --full, the phone (boards SurfPhone, SurfPhoneMore): what needs you first, its
 # choices as buttons to tap, then the cards as two-line rows.

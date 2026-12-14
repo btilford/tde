@@ -256,6 +256,43 @@ fn theme_check_fails_on_low_contrast_and_passes_by_default() {
     assert!(o.status.success(), "{}", stderr(&o));
 }
 
+/// A light `bg.focus` fill fails the check where it is drawn (256 colors), and is
+/// not checked, with a note saying so, on a 16-color terminal that draws no fill.
+#[test]
+fn theme_check_skips_bg_focus_where_no_fill_is_drawn() {
+    let dir = scratch("theme-check-focus");
+    let path = dir.join("config.yaml");
+    fs::write(&path, "theme:\n  bg:\n    focus: color252\n").expect("write");
+    let check = |term: &str| {
+        bin()
+            .args([
+                "--config",
+                path.to_str().expect("utf-8"),
+                "theme",
+                "--check",
+            ])
+            .env_remove("TDE_CONFIG")
+            .env_remove("COLORTERM")
+            .env("TERM", term)
+            // No wallust palette from this machine: xterm's.
+            .env("HOME", &dir)
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .output()
+            .expect("run tde")
+    };
+    let o = check("xterm-256color");
+    assert!(!o.status.success(), "{}", stderr(&o));
+    assert!(stderr(&o).contains("on bg.focus"), "{}", stderr(&o));
+    let o = check("xterm");
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(!stderr(&o).contains("on bg.focus"), "{}", stderr(&o));
+    assert!(
+        stderr(&o).contains("bg.focus not checked"),
+        "{}",
+        stderr(&o)
+    );
+}
+
 #[test]
 fn theme_check_uses_a_wallust_palette() {
     let dir = scratch("wallust");
@@ -6796,6 +6833,48 @@ mod configure {
         assert_eq!(fs::read_to_string(&path).expect("read"), example());
     }
 
+    /// `--fake` draws in the config's theme (here a `bg.focus` fill), so a theme can
+    /// be captured on the form, and still writes nothing: not the config it read the
+    /// theme from, no backup, nothing else in the directory.
+    #[cfg(unix)]
+    #[test]
+    fn fake_takes_the_configs_look_and_writes_nothing() {
+        let dir = scratch("configure-pty-fake");
+        let path = dir.join("config.yaml");
+        let text = "theme:\n  bg:\n    focus: color236\n";
+        fs::write(&path, text).expect("write");
+        let listing = |d: &Path| {
+            let mut v: Vec<String> = fs::read_dir(d)
+                .expect("read dir")
+                .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        let before = listing(&dir);
+        let home = dir.display();
+        let cmd = format!(
+            "env -u TDE_CONFIG -u CLAUDE_CONFIG_DIR -u REX_SESSION -u REX_BLOCK -u ZELLIJ \
+             -u ZELLIJ_SESSION_NAME HOME={home} XDG_CONFIG_HOME={home}/.config \
+             TDE_STATE_DIR={home}/state XDG_RUNTIME_DIR={home}/run COLORTERM=truecolor \
+             {} --config {} configure --fake; echo tde-exit=$?; sleep 30",
+            env!("CARGO_BIN_EXE_tde"),
+            path.display()
+        );
+        let Some(t) = PrivateTmux::start_sized("cfg-fake", &cmd, 200) else {
+            return;
+        };
+        t.wait_for("%0", "SECTIONS");
+        // The focused pane is on the fill: color 236 behind it.
+        let colored = t.tmux(&["capture-pane", "-p", "-e", "-t", "%0"]);
+        assert!(colored.contains("48;5;236"), "no bg.focus fill:\n{colored}");
+        press(&t, &["q"]);
+        let screen = t.wait_for("%0", "tde-exit=0");
+        assert!(screen.contains("sample: nothing written"), "{screen}");
+        assert_eq!(fs::read_to_string(&path).expect("read"), text);
+        assert_eq!(listing(&dir), before, "{screen}");
+    }
+
     #[test]
     fn a_config_that_does_not_load_is_not_edited() {
         let dir = scratch("configure-bad");
@@ -9337,7 +9416,9 @@ fn dash_fake_draws_cards_and_answers_its_keys() {
         screen.contains("api v2 routes") && screen.contains("│▌"),
         "{screen}"
     );
-    assert!(!screen.contains("NEEDS A DECISION"), "{screen}");
+    // One frame: the entries and the cards under headings, not a column.
+    assert!(!screen.contains("─ NEEDS A DECISION"), "{screen}");
+    assert!(screen.contains("│▌WORK ITEMS"), "{screen}");
     t.tmux(&["send-keys", "-t", "%0", "q"]);
     t.wait_for("%0", "CLOSED");
 }

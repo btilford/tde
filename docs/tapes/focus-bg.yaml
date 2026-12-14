@@ -1,0 +1,6 @@
+# The focus-bg scenes' config (docs/tapes/scenes/focus.tape): a faint `bg.focus`
+# panel behind the focused section, on a dark palette. Read with `--config`, from the
+# repo root. The capture terminal draws 256 colors, so the fill is drawn.
+theme:
+  bg:
+    focus: color236
