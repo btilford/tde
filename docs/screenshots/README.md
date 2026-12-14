@@ -53,6 +53,10 @@ One shot per surface, captured from `tde <surface> --fake` on Linux.
 
 ![history-date-picker at 120 columns](history-date-picker-120.png)
 
+## configure-hooks
+
+![configure-hooks at 120 columns](configure-hooks-120.png)
+
 ## Linux and macOS
 
 The same scene on each system. macOS draws the font narrower.

@@ -92,7 +92,8 @@ pub struct Config {
     /// The portal preview: `preview.layout`, `preview.position`, `preview.show`, and
     /// a `command` override for each row kind (`preview.project.command`).
     pub preview: PreviewConfig,
-    /// The nav: `nav.share`, whether the navs in every session act as one.
+    /// The nav: `nav.share`, whether the navs in every session act as one, and
+    /// `nav.start`, whether it opens full or condensed.
     pub nav: NavConfig,
     /// `tde mcp`: `mcp.allow_push` and `mcp.push_kinds`, the push tools an agent's MCP
     /// client may use. Off by default.

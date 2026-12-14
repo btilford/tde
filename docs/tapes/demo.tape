@@ -148,7 +148,7 @@ Sleep 2s
 Ctrl+C
 Sleep 800ms
 
-## Configure: one question, the diff, and nothing written until you say so (tde-configure)
+## Configure: full screen, a live diff, and nothing written until you say so (tde-configure)
 Hide
 Type "tde config init >/dev/null && clear"
 Enter
@@ -157,12 +157,15 @@ Type "tde configure theme"
 Sleep 500ms
 Enter
 Sleep 1.5s
-Type "unicode"
+Type "ll"
+Sleep 1s
+Type "j"
 Sleep 400ms
+Type "llllll"
+Sleep 2s
 Enter
-Sleep 2.5s
+Sleep 2s
 Type "n"
-Enter
 Sleep 1.5s
 Type "clear"
 Enter

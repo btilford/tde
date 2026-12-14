@@ -1,5 +1,5 @@
-//! Targeted edits of YAML text: set one key, or append items to one list, and leave
-//! every other line as it was, comments and line endings included.
+//! Targeted edits of YAML text: set one key, remove one, or append items to one
+//! list, and leave every other line as it was, comments and line endings included.
 //!
 //! This is not a YAML parser. It walks block mappings by indentation, which is the
 //! shape `tde config init` writes and people keep. Anything else on the way to the key
@@ -309,6 +309,21 @@ impl Doc {
         }
     }
 
+    /// Remove the lines `from..=to`, whatever they hold.
+    fn drop_lines(&mut self, from: usize, to: usize) {
+        let was_last = to + 1 == self.lines.len();
+        let had_none = self.ends.get(to).is_some_and(|e| e.is_empty());
+        self.lines.drain(from..=to);
+        self.ends.drain(from..=to);
+        // The file's last line keeps having no ending, if it had none.
+        if was_last
+            && had_none
+            && let Some(last) = self.ends.last_mut()
+        {
+            *last = "";
+        }
+    }
+
     fn text(&self) -> String {
         let mut out = String::new();
         for (l, e) in self.lines.iter().zip(&self.ends) {
@@ -335,6 +350,76 @@ pub(crate) fn append(
     items: &[Vec<String>],
 ) -> Result<String, EditError> {
     edit(text, segs, &Value::Items(items))
+}
+
+/// Remove the key at `segs`: its line and its block, the comment lines directly
+/// above it (at its indent, no blank line between), and any parent it leaves with no
+/// key of its own, the same way. A key that is not there is no change. Refused in the
+/// cases [`set`] refuses: the path runs through a flow value, an anchor, alias or tag,
+/// a flow value over several lines, or a `key:` with no space after the colon.
+pub(crate) fn remove(text: &str, segs: &[&str]) -> Result<String, EditError> {
+    let mut doc = Doc::new(text);
+    let (mut from, mut to) = (0, doc.lines.len());
+    let mut indent = 0;
+    // Each key on the path: its line and its block's last line.
+    let mut path: Vec<(usize, usize)> = Vec::new();
+    for (d, seg) in segs.iter().enumerate() {
+        let Some(i) = find(&doc.lines, (from, to), indent, seg, d)? else {
+            return Ok(text.to_owned());
+        };
+        let k = key_line(&doc.lines[i]).ok_or(EditError::NotABlock { depth: d })?;
+        let (val, _) = split_comment(&doc.lines[i][k.value_at..]);
+        if val.starts_with(['[', '{']) && !flow_closes(val) {
+            return Err(EditError::MultiLineFlow { depth: d });
+        }
+        let end = block_end(&doc.lines, i, k.indent);
+        path.push((i, end));
+        if d + 1 == segs.len() {
+            break;
+        }
+        match val {
+            "" => {}
+            // An empty map or null holds no key to remove.
+            "{}" | "~" | "null" => return Ok(text.to_owned()),
+            _ => return Err(EditError::NotABlock { depth: d }),
+        }
+        if end == i {
+            return Ok(text.to_owned());
+        }
+        from = i + 1;
+        to = end + 1;
+        indent = (from..to)
+            .find(|&j| is_content(&doc.lines[j]))
+            .map_or(k.indent + 2, |j| indent_of(&doc.lines[j]));
+    }
+    let Some(&(mut a, mut b)) = path.last() else {
+        return Ok(text.to_owned());
+    };
+    // A parent left with no content goes too: `theme:` alone would load as null.
+    for &(p, end) in path.iter().rev().skip(1) {
+        let left = (p + 1..=end).any(|j| !(a..=b).contains(&j) && is_content(&doc.lines[j]));
+        if left {
+            break;
+        }
+        (a, b) = (p, end);
+    }
+    let at = indent_of(&doc.lines[a]);
+    while a > 0 && {
+        let l = &doc.lines[a - 1];
+        l.trim_start().starts_with('#') && indent_of(l) == at
+    } {
+        a -= 1;
+    }
+    doc.drop_lines(a, b);
+    // The blank line that set off what went goes with it, when nothing follows it or
+    // another blank line does.
+    if a > 0
+        && doc.lines[a - 1].trim().is_empty()
+        && doc.lines.get(a).is_none_or(|l| l.trim().is_empty())
+    {
+        doc.drop_lines(a - 1, a - 1);
+    }
+    Ok(doc.text())
 }
 
 fn edit(text: &str, segs: &[&str], value: &Value<'_>) -> Result<String, EditError> {
@@ -607,6 +692,92 @@ nav:
         assert_eq!(
             set(text, &["icons", "set"], "\"ascii\""),
             Err(EditError::MultiLineFlow { depth: 0 })
+        );
+    }
+
+    /// The text loads with the strict loader: valid YAML, and a valid config.
+    fn parses(text: &str) -> tde_core::Config {
+        tde_core::Config::parse(text, std::path::Path::new("x")).expect("loads")
+    }
+
+    #[test]
+    fn remove_drops_the_key_and_its_comment_and_keeps_the_rest() {
+        let out = remove(DOC, &["keys", "prefix"]).expect("remove");
+        assert_eq!(out, DOC.replace("  # the prefix\n  prefix: \"C-b\"\n", ""));
+        let out = remove(DOC, &["default_mux"]).expect("remove");
+        assert_eq!(out, DOC.replace("default_mux: \"tmux\"   # mine\n\n", ""));
+        parses(&out);
+    }
+
+    #[test]
+    fn remove_of_a_missing_key_changes_nothing() {
+        for segs in [&["nope"][..], &["keys", "nope"], &["layouts", "dev"]] {
+            assert_eq!(
+                remove(DOC, segs).map_err(|e| e.to_string()),
+                Ok(DOC.to_owned()),
+                "{segs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn remove_takes_a_parent_it_leaves_empty_and_set_then_remove_is_no_change() {
+        let text = "mouse: true\n";
+        let set_ = set(text, &["theme", "status", "blocked"], "\"red\"").expect("set");
+        assert_eq!(
+            set_,
+            "mouse: true\n\ntheme:\n  status:\n    blocked: \"red\"\n"
+        );
+        assert_eq!(
+            remove(&set_, &["theme", "status", "blocked"]).expect("remove"),
+            text
+        );
+        // A parent with another key keeps it, and the result loads.
+        let text = "theme:\n  # mine\n  accent: blue\n  status:\n    blocked: red\nmouse: true\n";
+        let out = remove(text, &["theme", "status", "blocked"]).expect("remove");
+        assert_eq!(out, "theme:\n  # mine\n  accent: blue\nmouse: true\n");
+        assert_eq!(parses(&out), parses("theme: {accent: blue}\nmouse: true\n"));
+        assert_eq!(parses(&out).theme.status.blocked, None);
+        // The last key of every parent: all of them go, nothing like `theme: {}` stays.
+        let text = "theme:\n  status:\n    # red, loud\n    blocked: red\nmouse: true\n";
+        let out = remove(text, &["theme", "status", "blocked"]).expect("remove");
+        assert_eq!(out, "mouse: true\n");
+        parses(&out);
+    }
+
+    #[test]
+    fn remove_keeps_crlf_and_a_last_line_without_an_ending() {
+        let crlf = DOC.replace('\n', "\r\n");
+        let out = remove(&crlf, &["keys", "preset"]).expect("remove");
+        assert_eq!(out, crlf.replace("  preset: \"vi\"\r\n", ""));
+        assert!(!out.replace("\r\n", "").contains('\n'), "{out:?}");
+        assert_eq!(remove("a: 1\nb: 2", &["b"]).expect("remove"), "a: 1");
+        assert_eq!(
+            remove("a: 1\r\nb: 2\r\n", &["a"]).expect("remove"),
+            "b: 2\r\n"
+        );
+    }
+
+    #[test]
+    fn remove_refuses_where_set_does() {
+        assert_eq!(
+            remove("icons: {set: nerd}\n", &["icons", "set"]),
+            Err(EditError::NotABlock { depth: 0 })
+        );
+        assert_eq!(
+            remove("keys: &k\n  preset: vi\n", &["keys", "preset"]),
+            Err(EditError::NotABlock { depth: 0 })
+        );
+        assert_eq!(
+            remove(
+                "keys:\n  dash: [\"a d\",\n    \"g d\"]\n",
+                &["keys", "dash"]
+            ),
+            Err(EditError::MultiLineFlow { depth: 1 })
+        );
+        assert_eq!(
+            remove("keys:\n  preset:#c\n", &["keys", "preset"]),
+            Err(EditError::NotAKey { depth: 1, line: 2 })
         );
     }
 

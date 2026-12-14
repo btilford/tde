@@ -58,9 +58,15 @@ pub struct NavArgs {
     #[arg(long, value_name = "NAME")]
     lens: Option<String>,
     /// Start condensed: one row per session, grouped by the lens. `z` switches.
-    #[arg(long, conflicts_with = "full")]
+    /// Without it, `nav.start` in the config decides (default `full`).
+    #[arg(long, conflicts_with_all = ["full", "no_dense"])]
     dense: bool,
+    /// Start full (session blocks, cards, last output) even when `nav.start` in the
+    /// config says `condensed`. `z` switches.
+    #[arg(long)]
+    no_dense: bool,
     /// The phone's layout (decision 37): the whole screen, two-line rows to tap.
+    /// Never condensed, whatever `nav.start` says.
     #[arg(long)]
     full: bool,
     /// The side of the window `--toggle` opens the nav on.
@@ -68,14 +74,14 @@ pub struct NavArgs {
     side: Side,
     /// Close the nav in this tmux window, or open it if there is none. What the
     /// `prefix a n` bind from `tde keys export` runs.
-    #[arg(long, conflicts_with_all = ["fake", "full", "dense"])]
+    #[arg(long, conflicts_with_all = ["fake", "full", "dense", "no_dense"])]
     toggle: bool,
     /// With --toggle or --back: the tmux client that pressed the key
     /// (`#{client_name}`).
     #[arg(long, value_name = "NAME")]
     client: Option<String>,
     /// Go back to the nav the last go (`o`) left: switch the client to its pane.
-    #[arg(long, conflicts_with_all = ["toggle", "fake", "full", "dense", "follow"])]
+    #[arg(long, conflicts_with_all = ["toggle", "fake", "full", "dense", "no_dense", "follow"])]
     back: bool,
     /// Run the preview float's follower, driven through this order file by the nav
     /// that opened it. Internal: the nav starts it.
@@ -730,7 +736,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     let now = if args.fake { FAKE_NOW } else { unix_now() };
     let nav = Nav::new(lenses, &lens, now)
         .with_keys(keys)
-        .with_dense(args.dense)
+        .with_dense(opens_dense(args, &config))
         .with_phone(args.full)
         .with_cmd_history(crate::cmd::shared_history(args.fake));
     let opts = Options {
@@ -840,6 +846,12 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     }
     ran?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Whether the nav opens condensed: `--dense`, or `nav.start: condensed` unless
+/// `--no-dense` or `--full` (the phone's layout, never condensed) says otherwise.
+fn opens_dense(args: &NavArgs, config: &Config) -> bool {
+    args.dense || (!args.no_dense && !args.full && config.nav.start.condensed())
 }
 
 /// How the nav's preview float is drawn here: the phone layout draws it over the
@@ -1152,6 +1164,39 @@ fn open_nav(
 mod tests {
     use super::*;
     use tde_store::{Event, Panes, Source, signal::Signal};
+
+    fn nav_args(argv: &[&str]) -> Result<NavArgs, clap::Error> {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            nav: NavArgs,
+        }
+        Cli::try_parse_from(std::iter::once("nav").chain(argv.iter().copied())).map(|c| c.nav)
+    }
+
+    /// `nav.start: condensed` opens condensed; `--no-dense` and the phone's `--full`
+    /// open it full; `--dense` is condensed whatever the config says.
+    #[test]
+    fn nav_start_flags_and_the_phone_never_open_dense_and_phone_together() {
+        let condensed = Config::parse("nav:\n  start: condensed\n", Path::new("x")).expect("loads");
+        let full = Config::default();
+        let dense = |argv: &[&str], c: &Config| opens_dense(&nav_args(argv).expect("parses"), c);
+        assert!(dense(&[], &condensed));
+        assert!(!dense(&[], &full));
+        assert!(!dense(&["--no-dense"], &condensed));
+        assert!(!dense(&["--full"], &condensed));
+        assert!(dense(&["--dense"], &full));
+        assert!(nav_args(&["--dense", "--no-dense"]).is_err());
+        assert!(nav_args(&["--dense", "--full"]).is_err());
+        // And the nav itself: the phone clears dense, whichever came first.
+        let args = nav_args(&["--full"]).expect("parses");
+        let lenses = condensed.resolved_lenses().expect("lenses");
+        let nav = Nav::new(lenses, "repo-worktree", 0)
+            .with_dense(true)
+            .with_phone(args.full);
+        assert!(nav.phone() && !nav.dense());
+    }
 
     fn ev(at: i64, pane: &str, signal: Signal) -> Event {
         Event {

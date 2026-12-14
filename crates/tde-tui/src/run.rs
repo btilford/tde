@@ -866,6 +866,37 @@ pub fn run_observe(
     result
 }
 
+/// Run `tde configure` full screen until it ends: written, printed, skipped or
+/// quit. Nothing is written here; the caller reads [`crate::Configure::outcome`] and
+/// the answers once the terminal is back.
+pub fn run_configure(
+    mut form: crate::Configure,
+    drafter: &dyn crate::Drafter,
+    look: &Look,
+) -> io::Result<crate::Configure> {
+    let mut terminal = start(false)?;
+    let result = (|| -> io::Result<()> {
+        while !form.closed() {
+            form.refresh(drafter);
+            terminal.draw(|f| {
+                let area = f.area();
+                if let Some((x, y)) = crate::render_configure(&form, look, area, f.buffer_mut()) {
+                    f.set_cursor_position(Position::new(x, y));
+                }
+            })?;
+            if event::poll(TICK)?
+                && let Event::Key(k) = event::read()?
+                && k.kind == KeyEventKind::Press
+            {
+                form.key(decode(k));
+            }
+        }
+        Ok(())
+    })();
+    stop(false)?;
+    result.map(|()| form)
+}
+
 /// Decide whether agent logos are drawn and, if so, upload each one. Runs in raw
 /// mode, before the first frame. `look: None` keeps the caller's look (text labels,
 /// or logos already set with [`Look::with_slots`]).

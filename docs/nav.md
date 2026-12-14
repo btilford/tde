@@ -2,7 +2,9 @@
 
 `tde nav` is a narrow pane (34 columns in a layout) that lists every host, session
 and agent, grouped by a lens (`L` or `:lens` switches). `--dense` (or `z`) shows one
-row per session; `--full` is the phone's layout, with two-line rows to tap.
+row per session (`nav.start: condensed` in the config opens it that way, and
+`--no-dense` opens it full anyway); `--full` is the phone's layout, with two-line rows
+to tap, never condensed.
 
 ![The nav](screenshots/nav-full-42.png)
 
@@ -263,7 +265,7 @@ switches, so the nav in the session you land in has it.
 - **Only what you do is shared.** A nav writes the state after your key, click or
   paste, never after a snapshot: a nav whose rows are a moment behind cannot move
   the cursor of the one you are using. The last write wins.
-- **Each nav keeps** its scroll, `--dense` and `--full`, which depend on the size of
+- **Each nav keeps** its scroll, `--dense`, `--no-dense` and `--full`, which depend on the size of
   its pane, and anything open in it: a filter being typed, the `:` line, the lens
   picker, the preview float.
 - **A row it does not show** (a lens or filter that hides it, a snapshot that has not

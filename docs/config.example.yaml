@@ -191,12 +191,20 @@ mcp:
 # Mouse and touch: `true` (the default) or `false`.
 mouse: true
 
-# The nav: `nav.share`, whether the navs in every session act as one.
+# The nav: `nav.share`, whether the navs in every session act as one, and
+# `nav.start`, whether it opens full or condensed.
 nav:
   # Whether the navs in every session share their lens, folds, filter and
   # cursor, so they act as one nav: `all` (the default) or `none`.
   # Values: all, none
   share: "all"
+  # How `tde nav` opens: `full` (the default: session blocks with their agents,
+  # cards and last output) or `condensed` (one row per session). `z` switches
+  # either way; `tde nav --dense` opens condensed and `--no-dense` (or the phone's
+  # `--full`) full, whatever this says. Asked by `tde configure` (decision 44);
+  # the default is decision 42's.
+  # Values: full, condensed
+  start: "full"
   # The status line as the nav's last row, above its footer: `auto` (the
   # default) in Rex, which has no room for the 1-row status bar; `always`; or
   # `never`.
