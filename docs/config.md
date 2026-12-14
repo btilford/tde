@@ -942,6 +942,13 @@ icons:
   an unknown kind or state, is a config error that names the key.
 - **Logos** drawn as images keep their own colors; `agents.<name>.logo` still says
   which image.
+- **Logos come after the first frame.** The portal, the nav and the context sidebar
+  draw text labels at once. Finding the logos (and rasterizing an SVG) runs on a
+  worker; once it is done, between two frames, tde asks the terminal whether it
+  draws images, uploads them, and redraws with them. The question stays on the
+  surface's own thread because the terminal answers on standard input, which the
+  surface reads too: it waits at most 400 ms, and a reply that comes later is not
+  taken as keys.
 
 ## Motion
 

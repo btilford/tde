@@ -768,7 +768,7 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
         terminal_theme(&config, args.colors),
         terminal_glyphs(&config, args.colors),
     )
-    .with_logos(logos::plan(&config, config_path, args.fake));
+    .with_logos_later(logos::plan_later(&config, config_path, args.fake));
     let filter = args
         .profile
         .map_or(ProfileFilter::ALL, |p| ProfileFilter::only(p.into()));

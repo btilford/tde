@@ -117,6 +117,18 @@ pub fn plan(config: &Config, config_path: &Path, fake: bool) -> Plan {
     plan
 }
 
+/// [`plan`], to run on a worker ([`tde_tui::Look::with_logos_later`]): the surface
+/// draws text labels until the logos are read.
+pub fn plan_later(
+    config: &Config,
+    config_path: &Path,
+    fake: bool,
+) -> impl FnOnce() -> Plan + Send + 'static {
+    let config = config.clone();
+    let path = config_path.to_owned();
+    move || plan(&config, &path, fake)
+}
+
 /// The decision, asking the terminal when it must (in raw mode, then restored).
 fn decide(config: &Config, env: &Env) -> Decision {
     graphics::decide(config.icons.agents, env, || {

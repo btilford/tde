@@ -19,7 +19,7 @@ use tde_core::{Attach, Graph, ItemId, MuxActions, Switched, Target, WorkItemSour
 
 use crate::attach::Attacher;
 use crate::context_view::render_context;
-use crate::graphics::LateReply;
+use crate::graphics::{LateReply, Plan};
 use crate::graphics::term::Uploads;
 use crate::keys::Key;
 use crate::portal::{Outcome, Portal, Request};
@@ -407,9 +407,10 @@ pub fn run_fed(
     // A paste arrives as one event, never as keys: a pasted Enter must not send a
     // reply, and a digit after it must not answer a card.
     execute!(io::stdout(), EnableBracketedPaste)?;
-    let mut active = logos(look);
-    let logo_look = active.look.take();
-    let look = logo_look.as_ref().unwrap_or(look);
+    let base = look;
+    let mut logos = Logos::new(base);
+    let mut active = Active::default();
+    let mut logo_look: Option<Look> = None;
     let mut last_click: Option<(u16, u16, Instant)> = None;
     let mut last_tick = Instant::now();
     let mut redraw = Redraw::new();
@@ -418,6 +419,13 @@ pub fn run_fed(
         // Enter; asked again whenever a source arrives (the multiplexer among them).
         portal.set_reach(reach(feed.mux()));
         loop {
+            // Agent logos take the labels' place once the first frame is up.
+            if let Some(a) = logos.ready(base) {
+                active = a;
+                logo_look = active.look.take();
+                redraw.mark();
+            }
+            let look = logo_look.as_ref().unwrap_or(base);
             if feed.pump(&mut portal) {
                 portal.set_reach(reach(feed.mux()));
                 redraw.mark();
@@ -438,6 +446,7 @@ pub fn run_fed(
                     }
                 })?;
             }
+            logos.drawn = true;
             // A portal with a clock looks again now and then, so a row ages out of
             // the live window and `(ended 12m)` moves while it sits open.
             // Steady input does not hold it back: the tick is due by time, not by
@@ -460,6 +469,7 @@ pub fn run_fed(
             let wait = [
                 wake_in(portal.preview_busy(), portal.preview_due(), tick_left),
                 fed,
+                logos.waiting().then_some(FEED_TICK),
             ]
             .into_iter()
             .flatten()
@@ -614,12 +624,20 @@ pub fn run_context(
     let mut terminal = start(false)?;
     // A paste into the `:` line arrives as one event, never as keys.
     execute!(io::stdout(), EnableBracketedPaste)?;
-    let mut active = logos(look);
-    let logo_look = active.look.take();
-    let look = logo_look.as_ref().unwrap_or(look);
+    let base = look;
+    let mut logos = Logos::new(base);
+    let mut active = Active::default();
+    let mut logo_look: Option<Look> = None;
     let mut redraw = Redraw::new();
     let result = (|| -> io::Result<()> {
         loop {
+            // Agent logos take the labels' place once the first frame is up.
+            if let Some(a) = logos.ready(base) {
+                active = a;
+                logo_look = active.look.take();
+                redraw.mark();
+            }
+            let look = logo_look.as_ref().unwrap_or(base);
             redraw.mark_if(driver.pump());
             if redraw.due(look.motion(), driver.loading()) {
                 terminal.draw(|f| {
@@ -631,7 +649,12 @@ pub fn run_context(
                     }
                 })?;
             }
-            if driver.poll(Redraw::wait(driver.wait(), look.motion(), driver.loading()))? {
+            logos.drawn = true;
+            if driver.poll(logos.cap(Redraw::wait(
+                driver.wait(),
+                look.motion(),
+                driver.loading(),
+            )))? {
                 let ev = event::read()?;
                 redraw.mark();
                 active
@@ -660,6 +683,7 @@ pub fn run_context(
 /// What [`logos`] leaves the event loop: the look to draw with, the uploads to
 /// send again when the terminal may have dropped them, and the filter for a
 /// graphics reply that comes after the probe gave up.
+#[derive(Default)]
 struct Active {
     look: Option<Look>,
     uploads: Uploads,
@@ -885,18 +909,83 @@ pub fn run_configure(
     result.map(|()| form)
 }
 
+/// Agent logos, carried out after a surface's first frame: the surface draws text
+/// labels at once, and its logos take their place when they are ready.
+///
+/// Reading them (the environment, each logo, an SVG rasterized) runs on a worker
+/// ([`Look::with_logos_later`]). The terminal probe and the uploads stay on the
+/// loop's thread: the probe writes a query and reads the reply from standard input
+/// (up to [`crate::graphics::term::TIMEOUT`]), which nothing else may read at the
+/// same time, so it runs between frames, before the next event is read. A reply
+/// that comes after the probe gave up is swallowed by [`late_key`] as before.
+struct Logos {
+    /// A plan already read ([`Look::with_logos`]).
+    now: Option<Plan>,
+    /// A plan still being read.
+    later: Option<std::sync::mpsc::Receiver<Plan>>,
+    /// Whether the first frame is drawn: nothing happens before it.
+    pub(crate) drawn: bool,
+}
+
+impl Logos {
+    fn new(look: &Look) -> Self {
+        let later = look
+            .logos_later
+            .as_ref()
+            .and_then(|l| l.0.lock().ok().and_then(|mut rx| rx.take()));
+        Self {
+            now: look.logos.clone(),
+            later,
+            drawn: false,
+        }
+    }
+
+    /// Whether a plan is still to come: the loop wakes every [`FEED_TICK`] for it.
+    fn waiting(&self) -> bool {
+        self.later.is_some() || (self.now.is_some() && !self.drawn)
+    }
+
+    /// `wait`, no longer than [`FEED_TICK`] while a plan is still to come.
+    fn cap(&self, wait: Duration) -> Duration {
+        if self.waiting() {
+            wait.min(FEED_TICK)
+        } else {
+            wait
+        }
+    }
+
+    /// Once the first frame is drawn and the plan is in: probe, upload, and the
+    /// look that draws them. `None` until then, and after.
+    fn ready(&mut self, look: &Look) -> Option<Active> {
+        if !self.drawn {
+            return None;
+        }
+        let plan = match self.now.take() {
+            Some(p) => p,
+            None => match self.later.as_ref()?.try_recv() {
+                Ok(p) => {
+                    self.later = None;
+                    p
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.later = None;
+                    return None;
+                }
+            },
+        };
+        Some(logos(look, &plan))
+    }
+}
+
 /// Decide whether agent logos are drawn and, if so, upload each one. Runs in raw
-/// mode, before the first frame. `look: None` keeps the caller's look (text labels,
-/// or logos already set with [`Look::with_slots`]).
-fn logos(look: &Look) -> Active {
-    let mut active = Active {
-        look: None,
-        uploads: Uploads::default(),
-        late: LateReply::default(),
-    };
-    let Some(plan) = look.logos.as_ref().filter(|p| !p.logos.is_empty()) else {
+/// mode, after the first frame ([`Logos`]). `look: None` keeps the caller's look
+/// (text labels, or logos already set with [`Look::with_slots`]).
+fn logos(look: &Look, plan: &Plan) -> Active {
+    let mut active = Active::default();
+    if plan.logos.is_empty() {
         return active;
-    };
+    }
     let decision = crate::graphics::decide(plan.mode, &plan.env, || {
         let p = crate::graphics::term::probe(plan.env.tmux);
         if p.timed_out {
@@ -1867,13 +1956,21 @@ pub fn run_nav(
     // with `focus-events on`; with it off, the focus poll still sees a move to
     // another pane or window of the nav's session.
     let _ = execute!(io::stdout(), EnableFocusChange);
-    let mut active = logos(look);
-    let logo_look = active.look.take();
-    let look = logo_look.as_ref().unwrap_or(look);
+    let base = look;
+    let mut logos = Logos::new(base);
+    let mut active = Active::default();
+    let mut logo_look: Option<Look> = None;
     let mut last_click: Option<(u16, u16, Instant)> = None;
     let mut redraw = Redraw::new();
     let result = (|| -> io::Result<((), Option<Attach>)> {
         loop {
+            // Agent logos take the labels' place once the first frame is up.
+            if let Some(a) = logos.ready(base) {
+                active = a;
+                logo_look = active.look.take();
+                redraw.mark();
+            }
+            let look = logo_look.as_ref().unwrap_or(base);
             redraw.mark_if(driver.pump());
             // Actions go to what this snapshot shows, never a session that once had
             // a row's name.
@@ -1904,7 +2001,8 @@ pub fn run_nav(
                     }
                 })?;
             }
-            let wait = Redraw::wait(driver.wait(), look.motion(), spinning);
+            logos.drawn = true;
+            let wait = logos.cap(Redraw::wait(driver.wait(), look.motion(), spinning));
             if !driver.listener.poll(wait)? {
                 continue;
             }
@@ -2483,6 +2581,43 @@ pub fn run_cmd(
 mod tests {
     use super::*;
     use crate::fake_mux::{NoMux, RecordingMux};
+
+    /// Logos read on a worker wait for the first frame and never block it: before
+    /// the frame nothing happens, a plan still being read is waited for with
+    /// FEED_TICK polls, and a plan with no logos probes nothing.
+    #[test]
+    fn logos_come_after_the_first_frame_and_never_block_it() {
+        let (tx, rx) = std::sync::mpsc::channel::<std::sync::mpsc::Sender<()>>();
+        let base = Look::new(tde_core::Theme::default(), tde_core::IconSet::Unicode)
+            .with_logos_later(move || {
+                // Held until the test lets it go: a wedged read.
+                let (go, wait) = std::sync::mpsc::channel();
+                let _ = tx.send(go);
+                let _ = wait.recv();
+                Plan::default()
+            });
+        let mut logos = Logos::new(&base);
+        assert!(logos.waiting());
+        assert!(logos.ready(&base).is_none(), "nothing before the first frame");
+        logos.drawn = true;
+        assert!(logos.ready(&base).is_none(), "still being read: labels stay");
+        assert_eq!(logos.cap(Duration::from_secs(5)), FEED_TICK);
+        let go = rx.recv().expect("the worker runs");
+        go.send(()).expect("let it finish");
+        let t = Instant::now();
+        let active = loop {
+            if let Some(a) = logos.ready(&base) {
+                break a;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "never arrived");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(active.look.is_none(), "no logos: the labels stay");
+        assert!(!logos.waiting());
+        assert_eq!(logos.cap(Duration::from_secs(5)), Duration::from_secs(5));
+        // A second surface on the same look finds nothing left to read.
+        assert!(!Logos::new(&base).waiting());
+    }
 
     #[test]
     fn woken_reloads_are_spaced_and_none_is_lost() {

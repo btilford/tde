@@ -71,6 +71,12 @@ pub fn tui_color(c: Color) -> TuiColor {
     }
 }
 
+/// A logo plan being read on a thread: taken once, by the first surface to run.
+#[derive(Debug, Clone)]
+pub(crate) struct LaterPlan(
+    pub(crate) std::sync::Arc<std::sync::Mutex<Option<std::sync::mpsc::Receiver<Plan>>>>,
+);
+
 /// The styles the portal draws with, resolved once from the theme.
 #[derive(Debug, Clone)]
 pub struct Look {
@@ -80,6 +86,8 @@ pub struct Look {
     pub(crate) slots: Slots,
     /// The logos to upload when the terminal starts, if any.
     pub(crate) logos: Option<Plan>,
+    /// The logos, still being read on a worker ([`Look::with_logos_later`]).
+    pub(crate) logos_later: Option<LaterPlan>,
     /// Whether a section still loading turns its spinner (`ui.motion`).
     pub(crate) motion: bool,
 }
@@ -93,6 +101,7 @@ impl Look {
             icons: icons.into(),
             slots: Slots::EMPTY,
             logos: None,
+            logos_later: None,
             motion: true,
         }
     }
@@ -116,6 +125,25 @@ impl Look {
     #[must_use]
     pub fn with_logos(mut self, plan: Plan) -> Self {
         self.logos = Some(plan);
+        self
+    }
+
+    /// Draw agent logos where the terminal can, once `read` has found them: it runs
+    /// on a thread of its own (reading the environment and each logo, an SVG
+    /// rasterized, is slow), and the surface draws text labels until it is done.
+    #[must_use]
+    pub fn with_logos_later(mut self, read: impl FnOnce() -> Plan + Send + 'static) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("tde-logos".to_owned())
+            .spawn(move || {
+                let _ = tx.send(read());
+            });
+        if spawned.is_ok() {
+            self.logos_later = Some(LaterPlan(std::sync::Arc::new(std::sync::Mutex::new(Some(
+                rx,
+            )))));
+        }
         self
     }
 
