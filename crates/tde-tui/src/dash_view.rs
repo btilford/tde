@@ -33,6 +33,7 @@ use unicode_width::UnicodeWidthStr as _;
 use crate::card::{Card, CardKind, Phase, press_again};
 use crate::dash::{Columns, Dash, DashCard, DashHit, DashTab, DashView, Decision, Side, columns};
 use crate::entry::HostStatus;
+use crate::focus::{FocusStyle, bottom, side, top};
 use crate::keys::{Action, format_keys};
 use crate::status_bar::{Tone, duration, quota_tone};
 use crate::view::{Look, age, badge, fit, spread, width};
@@ -349,52 +350,6 @@ const fn view_word(dash: &Dash) -> &'static str {
     }
 }
 
-/// A frame `w` wide with `title` (bold) in its top edge and `right` before the
-/// corner: `╭─ title ──── right ─╮`.
-pub(crate) fn top(title: Spans, right: Spans, edge: Style, w: usize) -> Spans {
-    let room = w.saturating_sub(4);
-    let rw = if right.is_empty() {
-        0
-    } else {
-        width(&right) + 2
-    };
-    let title = fit(title, room.saturating_sub(rw + 3).max(1));
-    let mut out = vec![Span::styled("╭─", edge)];
-    if !title.is_empty() {
-        out.push(Span::raw(" "));
-        out.extend(title);
-        out.push(Span::raw(" "));
-    }
-    let used = width(&out) + rw + 2;
-    out.push(Span::styled("─".repeat(w.saturating_sub(used)), edge));
-    if !right.is_empty() {
-        out.push(Span::raw(" "));
-        out.extend(right);
-        out.push(Span::raw(" "));
-    }
-    out.push(Span::styled("─╮", edge));
-    fit(out, w)
-}
-
-pub(crate) fn bottom(edge: Style, w: usize) -> Spans {
-    vec![Span::styled(
-        format!("╰{}╯", "─".repeat(w.saturating_sub(2))),
-        edge,
-    )]
-}
-
-/// A body line inside a frame: `│`, the line cut or padded to fit, `│`.
-pub(crate) fn side(line: Spans, edge: Style, w: usize) -> Spans {
-    let inner = w.saturating_sub(2);
-    let line = fit(line, inner);
-    let pad = inner.saturating_sub(width(&line));
-    let mut out = vec![Span::styled("│", edge)];
-    out.extend(line);
-    out.push(Span::raw(" ".repeat(pad)));
-    out.push(Span::styled("│", edge));
-    out
-}
-
 /// An agent as a card names it: state glyph, agent glyph, program, and the host
 /// when it is not this one.
 fn agent_spans(a: &crate::dash::DashAgent, look: &Look) -> Spans {
@@ -454,7 +409,7 @@ fn time_line(c: &DashCard, now: i64, look: &Look) -> Spans {
 /// progress. The focused card has `▌` down its left edge as well as the focused
 /// frame ([`crate::focus`]).
 pub fn card(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Vec<Spans> {
-    let fr = crate::focus::frame(&look.theme, focused);
+    let fr = FocusStyle::of(&look.theme, focused);
     let st = state_of(c.attention);
     let right = vec![
         glyph(c.attention, look),
@@ -864,7 +819,7 @@ fn window(hs: &[usize], at: usize, room: usize) -> (usize, usize) {
 /// The "needs a decision" column, `h` lines high, in its frame: the focused frame
 /// while the decisions have the focus.
 fn decisions(dash: &Dash, look: &Look, w: usize, h: usize) -> Drawn {
-    let fr = crate::focus::frame(&look.theme, dash.side() == Side::Decisions);
+    let fr = FocusStyle::of(&look.theme, dash.side() == Side::Decisions);
     let inner = w.saturating_sub(2);
     let mut out = Drawn::default();
     out.push(fr.top(

@@ -5,7 +5,7 @@
 @scene dash sizes=180,120,80,50 cmd=dash
 Shot dash
 
-# l moves the focus (▌ and the accent frame) one card on, j a row down.
+# l moves the focus (▌ and the border.focus frame) one card on, j a row down.
 @scene dash-focus sizes=180 cmd=dash
 Type "lj"
 Shot dash-focus

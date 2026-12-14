@@ -23,7 +23,7 @@ use ratatui::text::{Line, Span};
 use tde_core::{Color, State, Theme};
 
 use crate::configure::{Answer, Configure, Focus, Kind, Preview, Question, Row};
-use crate::focus::{self, Frame};
+use crate::focus::FocusStyle;
 use crate::nav::wrap;
 use crate::view::{Look, badge, fit, pad, spread, width};
 
@@ -119,11 +119,11 @@ fn draw(buf: &mut Buffer, x: u16, y: u16, lines: &[Spans]) {
 
 /// A framed pane `w` by `h`: the body cut to fit above the footer, in the focused
 /// frame or not ([`crate::focus`]).
-fn frame(
+fn framed_pane(
     title: Spans,
     body: Vec<Spans>,
     footer: Vec<Spans>,
-    fr: Frame,
+    fr: FocusStyle,
     w: usize,
     h: usize,
 ) -> Vec<Spans> {
@@ -216,11 +216,11 @@ fn sections_pane(c: &Configure, look: &Look, w: usize, h: usize) -> Vec<Spans> {
         )]);
     }
     let title = vec![bold("tde"), muted(look, " · configure")];
-    frame(
+    framed_pane(
         title,
         body,
         Vec::new(),
-        focus::frame(&look.theme, matches!(c.focus(), Focus::Sections(_))),
+        FocusStyle::of(&look.theme, matches!(c.focus(), Focus::Sections(_))),
         w,
         h,
     )
@@ -311,12 +311,12 @@ fn questions_pane(
         )));
     }
     let footer = vec![hints(c, look), mode_line(c, look, alone)];
-    let fr = focus::frame(&look.theme, c.focus() == Focus::Questions);
+    let fr = FocusStyle::of(&look.theme, c.focus() == Focus::Questions);
     let room = h.saturating_sub(2 + footer.len());
     let cursor = at
         .filter(|(y, _)| *y < room)
         .and_then(|(y, x)| Some((u16::try_from(x.min(iw)).ok()?, u16::try_from(y + 1).ok()?)));
-    (frame(title, body, footer, fr, w, h), cursor)
+    (framed_pane(title, body, footer, fr, w, h), cursor)
 }
 
 /// The section list on one line, for a pane without it: `3/9 layout ✓✓◔○○○○○○`,
@@ -690,11 +690,11 @@ fn preview_pane(c: &Configure, look: &Look, w: usize, h: usize) -> Vec<Spans> {
     let mut lines = head;
     lines.extend(body.into_iter().skip(scroll));
     // The preview is never focused: it scrolls with the keys of the question pane.
-    frame(
+    framed_pane(
         vec![bold("PREVIEW")],
         lines,
         footer,
-        focus::frame(&look.theme, false),
+        FocusStyle::of(&look.theme, false),
         w,
         h,
     )
@@ -810,8 +810,8 @@ fn swatch_lines(p: &Preview, look: &Look, iw: usize) -> Vec<Spans> {
 fn focus_swatch(sw: &Look, iw: usize) -> Vec<Spans> {
     const BOX: usize = 18;
     let boxes = [
-        (focus::frame(&sw.theme, true), "focused"),
-        (focus::frame(&sw.theme, false), "other"),
+        (FocusStyle::of(&sw.theme, true), "focused"),
+        (FocusStyle::of(&sw.theme, false), "other"),
     ];
     let body = || {
         vec![
@@ -897,16 +897,12 @@ fn help(look: &Look, area: Rect, buf: &mut Buffer) {
             ]
         }))
         .collect();
-    let lines = frame(
+    let lines = framed_pane(
         vec![bold("keys"), muted(look, " · tde configure")],
         body,
         Vec::new(),
         // An overlay, not a section: its frame is the accent, as before.
-        Frame {
-            border: look.accent(),
-            title: Style::new(),
-            fill: Style::new(),
-        },
+        FocusStyle::plain(look.accent()),
         w,
         h,
     );

@@ -114,7 +114,7 @@
               "type": "null"
             }
           ],
-          "description": "The background of the focused section, inside its frame. Default `default`:\nno fill. A dark grey such as `color236` or `\"#1e2030\"` suits a dark palette."
+          "description": "The background of the focused section, inside its frame. Default `default`:\nno fill. Needs a 256-color or truecolor terminal (no fill on 16 colors). A\ndark grey such as `color236` or `\"#1e2030\"` suits a dark palette."
         },
         "selected": {
           "anyOf": [
@@ -191,7 +191,7 @@
               "type": "null"
             }
           ],
-          "description": "The focused section's frame and title (the dashboard's cards and column,\nconfigure's panes, the date picker's parts), the portal's rule under its tabs\nand the `NORMAL` badge. Default blue (ANSI 4)."
+          "description": "The focused section's frame and title (the dashboard's cards and column,\nconfigure's panes, the date picker's section names), the portal's rule under\nits tabs and the `NORMAL` badge. Default blue (ANSI 4)."
         }
       },
       "type": "object"

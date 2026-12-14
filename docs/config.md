@@ -297,17 +297,26 @@ config error naming the key, never masked into one of the 16.
   `text.selected` that reads on it; tde never assumes ANSI 7 is grey.
 - `border.focus` (default: blue) marks the focused section where a surface has more
   than one to move between: the dashboard's cards and its "needs a decision" column,
-  `tde configure`'s section list and questions, the date picker's input, presets and
-  month (Tab moves between them). The focused section's frame and title are drawn in
-  it, the title bold; the other frames are `text.muted`. The configure preview is
-  never focused. It also colors the portal's rule under its tabs and the `NORMAL`
-  badge.
+  and `tde configure`'s section list and questions. The focused section's frame and
+  title are drawn in it, the title bold; the other frames are `text.muted`. The
+  focused dashboard card used to be framed in `accent`: it is `border.focus` now,
+  like every other focused section. The date picker's sections share their edges,
+  so there it colors a name, not a frame: `Date` (the input), `Presets` and `Month`
+  sit in the edge above each section, the focused one in `border.focus`, bold, and
+  every edge stays muted (Tab moves the focus). The configure preview is never
+  focused. It also colors the portal's rule under its tabs and the `NORMAL` badge.
 - `bg.focus` (default: `default`, no fill) is the background of the focused section,
-  inside its frame (never the frame itself). No fill is right for any 16-color
-  palette, light or dark; on a dark one, `color236` or `"#1e2030"` gives the focused
-  section a faint panel. The selected row keeps its own `bg.selected` on top of it,
-  and text keeps its colors. `tde configure theme` shows a focused and an unfocused
-  frame in its swatch.
+  inside its frame (never the frame itself). It needs a 256-color or truecolor
+  terminal: on a 16-color one tde draws no fill whatever it is set to, since a
+  subtle fill has no 16-color equivalent (`color236` would be black, a lighter grey
+  bright black, where dim muted text does not read). No fill is right for a
+  16-color palette, light or dark; on a dark palette in a 256-color or truecolor
+  terminal, `color236` or `"#1e2030"` gives the focused section a faint panel. The
+  selected row keeps its own `bg.selected` on top of it, and text keeps its colors.
+  `tde theme --check` warns when `bg.focus` is close to `bg.selected` (the selected
+  row would not stand out in the focused section) and fails when text or
+  `text.muted` does not read on it. `tde configure theme` shows a focused and an
+  unfocused frame in its swatch.
 - `selection` (default: foreground, bold) is the `●` on rows in the selection. Selected
   rows also draw their name bold and underlined, so the mark never depends on telling
   two palette colors apart. A row that is both the cursor's and selected keeps `▌` and

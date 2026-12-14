@@ -524,8 +524,8 @@ pub struct Theme {
     pub status_quiet: Color,
     /// `border.focus`: the focused section's frame and title, where a surface has
     /// more than one section to move between (the dashboard's cards and its "needs a
-    /// decision" column, configure's panes, the date picker's input, presets and
-    /// month); also the portal's rule under its tabs and the `NORMAL` badge.
+    /// decision" column, configure's panes; in the date picker, the focused
+    /// section's name); also the portal's rule under its tabs and the `NORMAL` badge.
     pub border_focus: Color,
     /// `accent`
     pub accent: Color,
@@ -541,7 +541,8 @@ pub struct Theme {
     pub bg_selected: Color,
     /// `bg.focus`: the background of the focused section, inside its frame. `default`
     /// (the default) draws no fill, so a light or dark 16-color palette looks right;
-    /// the frame in `border.focus` marks the section either way.
+    /// the frame in `border.focus` marks the section either way. Needs a 256-color or
+    /// truecolor terminal: [`Theme::for_depth`] drops it on 16 colors.
     pub bg_focus: Color,
     /// `text.selected`: every text on the selected row's fill (and the active mode
     /// tab). Muted and status colors give way to it there, since a palette color on
@@ -727,6 +728,12 @@ impl Theme {
     /// the nearest ANSI color, so the default `status.stalled` (`color208`, orange)
     /// is yellow. Glyph and word still tell stalled from working, which is yellow
     /// too.
+    ///
+    /// `bg.focus` is the exception: it needs a 256-color or truecolor terminal and is
+    /// dropped (no fill) on a 16-color one, whatever it is set to. A subtle fill has
+    /// no 16-color equivalent (`color236` is nearest black, `color238` and up bright
+    /// black), and muted text, which is dim there, does not read on bright black.
+    /// RGB colors are left as they are at every depth, like every other token's.
     #[must_use]
     pub fn for_depth(mut self, depth: ColorDepth) -> Self {
         if depth > ColorDepth::Ansi16 {
@@ -754,7 +761,8 @@ impl Theme {
             down(self.text_muted)
         };
         self.bg_selected = down(self.bg_selected);
-        self.bg_focus = down(self.bg_focus);
+        // No subtle fill on 16 colors (see above): no fill at all.
+        self.bg_focus = Color::Default;
         self.text_selected = down(self.text_selected);
         self.syntax_comment = if self.syntax_comment == DEFAULT_MUTED {
             Color::Dim
@@ -785,6 +793,10 @@ impl Theme {
     ///   terminal background ([`MIN_DIM_CONTRAST`], the floor for glyphs and UI parts: the word
     ///   says the state too). Its RGB is fixed, so it can be measured on any palette;
     ///   the ANSI status colors are the palette's own and are not.
+    /// - When `bg.focus` draws a fill, `text` (the default foreground) and
+    ///   `text.muted` are legible on it: [`MIN_MUTED_CONTRAST`], or
+    ///   [`MIN_DIM_CONTRAST`] for a `dim` `text.muted` (an estimate, blended toward
+    ///   the fill).
     pub fn check(&self, palette: &Palette) -> Vec<Finding> {
         self.check_with(palette, &[])
     }
@@ -859,14 +871,42 @@ impl Theme {
             estimate: false,
             advisory: false,
         });
+        // Inside the focused section the text sits on `bg.focus`, when it fills.
+        if self.has_focus_fill() {
+            let fill = self.bg_focus.resolve(palette, Layer::Background);
+            for (name, color) in [("text", Color::Default), ("text.muted", self.text_muted)] {
+                out.push(Finding {
+                    fg: name,
+                    bg: "bg.focus",
+                    ratio: color
+                        .resolve_on(palette, Layer::Foreground, fill)
+                        .contrast(fill),
+                    min: if color.is_dim() {
+                        MIN_DIM_CONTRAST
+                    } else {
+                        MIN_MUTED_CONTRAST
+                    },
+                    estimate: color.is_dim(),
+                    advisory: false,
+                });
+            }
+        }
         out.retain(|f| f.ratio < f.min);
         out
     }
 
+    /// Whether `bg.focus` draws a fill: any color but `default` (and the attributes
+    /// `dim` and `inverse`, which are not a fill color).
+    pub const fn has_focus_fill(&self) -> bool {
+        !matches!(self.bg_focus, Color::Default | Color::Dim | Color::Inverse)
+    }
+
     /// Token pairs that must be told apart but resolve, under `palette`, to colors
-    /// closer than [`SIMILAR_DISTANCE`]: `selection` against `accent`, and the status
-    /// colors against each other. `blocked` and `error` share a color on purpose
-    /// (decision 50: they differ by glyph) and are not compared.
+    /// closer than [`SIMILAR_DISTANCE`]: `selection` against `accent`, the status
+    /// colors against each other, and (when it fills) `bg.focus` against
+    /// `bg.selected`, or the selected row vanishes in the focused section. `blocked`
+    /// and `error` share a color on purpose (decision 50: they differ by glyph) and
+    /// are not compared.
     pub fn similar(&self, palette: &Palette) -> Vec<Similar> {
         let fg = |c: Color| c.resolve(palette, Layer::Foreground);
         let mut pairs: Vec<(&'static str, Color, &'static str, Color)> =
@@ -883,13 +923,25 @@ impl Theme {
                 }
             }
         }
-        pairs
+        let mut out: Vec<Similar> = pairs
             .into_iter()
             .filter_map(|(a, ca, b, cb)| {
                 let distance = fg(ca).distance(fg(cb));
                 (distance < SIMILAR_DISTANCE).then_some(Similar { a, b, distance })
             })
-            .collect()
+            .collect();
+        if self.has_focus_fill() {
+            let bg = |c: Color| c.resolve(palette, Layer::Background);
+            let distance = bg(self.bg_focus).distance(bg(self.bg_selected));
+            if distance < SIMILAR_DISTANCE {
+                out.push(Similar {
+                    a: "bg.focus",
+                    b: "bg.selected",
+                    distance,
+                });
+            }
+        }
+        out
     }
 }
 
@@ -1066,8 +1118,8 @@ pub struct StatusColors {
 #[serde(default, deny_unknown_fields)]
 pub struct BorderColors {
     /// The focused section's frame and title (the dashboard's cards and column,
-    /// configure's panes, the date picker's parts), the portal's rule under its tabs
-    /// and the `NORMAL` badge. Default blue (ANSI 4).
+    /// configure's panes, the date picker's section names), the portal's rule under
+    /// its tabs and the `NORMAL` badge. Default blue (ANSI 4).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub focus: Option<Color>,
 }
@@ -1094,7 +1146,8 @@ pub struct BgColors {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected: Option<Color>,
     /// The background of the focused section, inside its frame. Default `default`:
-    /// no fill. A dark grey such as `color236` or `"#1e2030"` suits a dark palette.
+    /// no fill. Needs a 256-color or truecolor terminal (no fill on 16 colors). A
+    /// dark grey such as `color236` or `"#1e2030"` suits a dark palette.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub focus: Option<Color>,
 }
@@ -1686,19 +1739,108 @@ mod tests {
             serde_saphyr::from_str("bg:\n  focus: color236\n").expect("parses");
         assert_eq!(config.set_names(), vec!["bg.focus"]);
         assert_eq!(Theme::from_config(&config).bg_focus, Color::Indexed(236));
-        // A 256-color slot becomes the nearest ANSI color on a 16-color terminal.
-        assert!(matches!(
-            Theme::from_config(&config)
-                .for_depth(ColorDepth::Ansi16)
-                .bg_focus,
-            Color::Ansi(_)
-        ));
         let config: ThemeConfig =
             serde_saphyr::from_str("bg:\n  focus: \"#1e2030\"\n").expect("parses");
         assert_eq!(
             Theme::from_config(&config).bg_focus,
             Color::Rgb(Rgb(0x1e, 0x20, 0x30))
         );
+    }
+
+    #[test]
+    fn bg_focus_needs_256_colors_and_is_no_fill_on_16() {
+        let rgb = Color::Rgb(Rgb(0x1e, 0x20, 0x30));
+        for (set, at256, at16) in [
+            (Color::Indexed(236), Color::Indexed(236), Color::Default),
+            (Color::Indexed(250), Color::Indexed(250), Color::Default),
+            (rgb, rgb, Color::Default),
+            (Color::Ansi(4), Color::Ansi(4), Color::Default),
+            (Color::Default, Color::Default, Color::Default),
+        ] {
+            let theme = Theme {
+                bg_focus: set,
+                ..Theme::default()
+            };
+            assert_eq!(
+                theme.clone().for_depth(ColorDepth::TrueColor).bg_focus,
+                set,
+                "{set}"
+            );
+            assert_eq!(
+                theme.clone().for_depth(ColorDepth::Indexed256).bg_focus,
+                at256,
+                "{set}"
+            );
+            let sixteen = theme.for_depth(ColorDepth::Ansi16);
+            assert_eq!(sixteen.bg_focus, at16, "{set}");
+            assert!(!sixteen.has_focus_fill());
+        }
+    }
+
+    #[test]
+    fn bg_focus_equal_to_bg_selected_warns() {
+        let theme = Theme {
+            bg_focus: Color::Indexed(236),
+            bg_selected: Color::Indexed(236),
+            ..Theme::default()
+        };
+        let pair = |t: &Theme| {
+            t.similar(&Palette::XTERM)
+                .iter()
+                .any(|w| (w.a, w.b) == ("bg.focus", "bg.selected"))
+        };
+        assert!(pair(&theme));
+        // Distinct fills, or no focus fill at all, do not warn.
+        assert!(!pair(&Theme {
+            bg_selected: Color::Ansi(4),
+            ..theme.clone()
+        }));
+        assert!(!pair(&Theme {
+            bg_focus: Color::Default,
+            bg_selected: Color::Default,
+            ..theme
+        }));
+    }
+
+    #[test]
+    fn text_on_bg_focus_is_checked_when_it_fills() {
+        let on_focus = |t: &Theme| -> Vec<&'static str> {
+            t.check(&Palette::XTERM)
+                .into_iter()
+                .filter(|f| f.bg == "bg.focus")
+                .map(|f| f.fg)
+                .collect()
+        };
+        // No fill: nothing to check.
+        assert!(on_focus(&Theme::default()).is_empty());
+        // A dark grey under the default grey muted and xterm's white text reads.
+        let dark = Theme {
+            bg_focus: Color::Indexed(236),
+            ..Theme::default()
+        };
+        assert!(
+            on_focus(&dark).is_empty(),
+            "{:?}",
+            dark.check(&Palette::XTERM)
+        );
+        // A light grey fill: white text and the grey muted are both lost on it.
+        let light = Theme {
+            bg_focus: Color::Indexed(252),
+            ..Theme::default()
+        };
+        assert_eq!(on_focus(&light), vec!["text", "text.muted"]);
+        // A dim muted is held to the dim floor, as an estimate.
+        let dim = Theme {
+            text_muted: Color::Dim,
+            ..light
+        };
+        let f = dim
+            .check(&Palette::XTERM)
+            .into_iter()
+            .find(|f| (f.fg, f.bg) == ("text.muted", "bg.focus"))
+            .expect("dim muted on a light fill fails");
+        assert!(f.estimate);
+        assert!((f.min - MIN_DIM_CONTRAST).abs() < 1e-9);
     }
 
     #[test]
