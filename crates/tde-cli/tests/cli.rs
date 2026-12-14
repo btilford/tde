@@ -7057,6 +7057,33 @@ mod configure {
         assert_eq!(listing(&dir), before, "{screen}");
     }
 
+    /// The form draws and takes keys at once; the preview spins until its draft is
+    /// in (`--fake-delay` holds the first back).
+    #[test]
+    fn the_form_draws_before_its_preview_is_drafted() {
+        let dir = scratch("configure-pty-delay");
+        let path = dir.join("config.yaml");
+        fs::write(&path, "theme: {}\n").expect("write");
+        let home = dir.display();
+        let cmd = format!(
+            "env -u TDE_CONFIG -u CLAUDE_CONFIG_DIR -u REX_SESSION -u REX_BLOCK -u ZELLIJ \
+             -u ZELLIJ_SESSION_NAME HOME={home} XDG_CONFIG_HOME={home}/.config \
+             TDE_STATE_DIR={home}/state XDG_RUNTIME_DIR={home}/run \
+             {} --config {} configure --fake --fake-delay 1500; echo tde-exit=$?; sleep 30",
+            env!("CARGO_BIN_EXE_tde"),
+            path.display()
+        );
+        let Some(t) = PrivateTmux::start_sized("cfg-delay", &cmd, 200) else {
+            return;
+        };
+        let first = t.wait_for("%0", "SECTIONS");
+        assert!(first.contains("drafting the preview"), "{first}");
+        let done = t.wait_for("%0", "~/.config/tde/config.yaml");
+        assert!(!done.contains("drafting the preview"), "{done}");
+        press(&t, &["q"]);
+        t.wait_for("%0", "tde-exit=0");
+    }
+
     #[test]
     fn a_config_that_does_not_load_is_not_edited() {
         let dir = scratch("configure-bad");

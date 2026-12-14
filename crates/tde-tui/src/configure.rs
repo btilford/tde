@@ -328,6 +328,9 @@ pub struct Configure {
     answers: Answers,
     preview: Option<Preview>,
     dirty: bool,
+    /// Since when a preview has been drafting on a worker ([`Configure::to_draft`]),
+    /// while one is: the preview pane spins.
+    drafting: Option<std::time::Instant>,
     /// The section shown; `form.sections.len()` is the review.
     section: usize,
     row: usize,
@@ -353,6 +356,7 @@ impl Configure {
             answers,
             preview: None,
             dirty: true,
+            drafting: None,
             section: 0,
             row: 0,
             focus: Focus::Questions,
@@ -449,6 +453,32 @@ impl Configure {
     /// The row the cursor is on.
     pub fn cursor(&self) -> Option<Row> {
         self.rows().get(self.row).copied()
+    }
+
+    /// The answers to draft a preview of, when one changed since the last: the
+    /// caller drafts them on a worker and hands the preview to [`Configure::drafted`].
+    /// The pane spins until then.
+    pub fn to_draft(&mut self) -> Option<Answers> {
+        if !self.dirty {
+            return None;
+        }
+        self.dirty = false;
+        self.drafting.get_or_insert_with(std::time::Instant::now);
+        Some(self.answers.clone())
+    }
+
+    /// A drafted preview. `last`: it is of the latest answers handed out, so the
+    /// pane stops spinning; an older one is shown meanwhile.
+    pub fn drafted(&mut self, preview: Preview, last: bool) {
+        self.preview = Some(preview);
+        if last && !self.dirty {
+            self.drafting = None;
+        }
+    }
+
+    /// Since when the preview has been drafting, while it is.
+    pub const fn drafting(&self) -> Option<std::time::Instant> {
+        self.drafting
     }
 
     /// Ask the drafter again when an answer changed since it last said.

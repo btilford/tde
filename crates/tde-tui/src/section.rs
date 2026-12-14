@@ -340,7 +340,7 @@ impl<T: Send + 'static, A: Send + 'static> Section<T, A> {
 }
 
 /// `…`, or `...` where the glyphs are ascii.
-fn ellipsis(glyphs: Glyphs) -> &'static str {
+pub(crate) fn ellipsis(glyphs: Glyphs) -> &'static str {
     if glyphs == IconSet::Ascii {
         "..."
     } else {

@@ -129,6 +129,8 @@ pub struct ConfigureArgs {
     /// the look; nothing is written or installed.
     #[arg(long, conflicts_with_all = ["yes", "plain"])]
     fake: bool,
+    #[command(flatten)]
+    delay: crate::stagger::FakeDelay,
 }
 
 /// How one run of `tde configure` goes.
@@ -261,7 +263,8 @@ fn configure(path: &Path, opts: Options<'_>) -> Result<ExitCode> {
         let look = Look::new(
             crate::terminal_theme(&config, None),
             crate::terminal_glyphs(&config, None),
-        );
+        )
+        .with_motion(config.ui.motion);
         let done = tde_tui::run_configure(
             Configure::new(questions.clone(), opts.dry_run),
             &live,
@@ -449,9 +452,14 @@ fn sample(args: &ConfigureArgs, config_path: &Path) -> Result<ExitCode> {
     };
     let (theme, glyphs) = sample_look(config_path, None)?;
     let look = Look::new(theme, glyphs);
+    // `--fake-delay` holds the first draft back, as a slow one would be.
+    let slow = Slow {
+        inner: &live,
+        stagger: args.delay.stagger(),
+    };
     tde_tui::run_configure(
         Configure::new(questions.clone(), args.dry_run),
-        &live,
+        &slow,
         &look,
     )
     .context("configure")?;
@@ -468,6 +476,19 @@ fn sample_look(path: &Path, colors: Option<crate::ColorsArg>) -> Result<(Theme, 
         crate::terminal_theme(&config, colors),
         crate::terminal_glyphs(&config, colors),
     ))
+}
+
+/// A drafter whose first draft comes after `--fake-delay`.
+struct Slow<'a> {
+    inner: &'a Live<'a>,
+    stagger: crate::stagger::Stagger,
+}
+
+impl Drafter for Slow<'_> {
+    fn preview(&self, answers: &Answers) -> form::Preview {
+        self.stagger.wait(0);
+        self.inner.preview(answers)
+    }
 }
 
 /// The full-screen form's preview: the answers applied to a copy of the config.

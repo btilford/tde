@@ -109,6 +109,11 @@ above; `custom RGB` once one is `#rrggbb`) and the icon set. Hosts and dispatch 
 (`3/9 layout ✓✓◔○○○○○○`) heads the questions instead, and under 80 the preview moves
 below the questions.
 
+The preview is drafted on a worker, so the form draws and takes keys at once. Until
+the draft of the latest answers is in, the preview pane says `⠹ drafting the
+preview…` (`drafting the preview again…` over the last draft, after a change).
+Answers changed while a draft runs are drafted next, once.
+
 | Keys | |
 | ---- | - |
 | `j` `k` | the row |

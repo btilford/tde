@@ -19,8 +19,8 @@ use tde_core::{Attach, Graph, ItemId, MuxActions, Switched, Target, WorkItemSour
 
 use crate::attach::Attacher;
 use crate::context_view::render_context;
-use crate::graphics::{LateReply, Plan};
 use crate::graphics::term::Uploads;
+use crate::graphics::{LateReply, Plan};
 use crate::keys::Key;
 use crate::portal::{Outcome, Portal, Request};
 use crate::section::{Load, Redraw, Section, spinner_now};
@@ -880,31 +880,83 @@ pub fn run_observe(
 
 /// Run `tde configure` full screen until it ends: written, printed, skipped or
 /// quit. Nothing is written here; the caller reads [`crate::Configure::outcome`] and
-/// the answers once the terminal is back.
+/// the answers once the terminal is back. The preview (the answers
+/// applied to a copy of the config, and its diff) is drafted on a worker: the form
+/// draws and takes keys at once, and the preview pane spins until the draft of the
+/// latest answers is in. Answers changed while a draft runs are drafted next, once,
+/// whatever came between. The draft is pure work on the config in memory, so the
+/// form waits for the one running (if any) when it closes.
 pub fn run_configure(
     mut form: crate::Configure,
-    drafter: &dyn crate::Drafter,
+    drafter: &(dyn crate::Drafter + Sync),
     look: &Look,
 ) -> io::Result<crate::Configure> {
+    use std::sync::mpsc;
     let mut terminal = start(false)?;
-    let result = (|| -> io::Result<()> {
-        while !form.closed() {
-            form.refresh(drafter);
-            terminal.draw(|f| {
-                let area = f.area();
-                if let Some((x, y)) = crate::render_configure(&form, look, area, f.buffer_mut()) {
-                    f.set_cursor_position(Position::new(x, y));
+    let result = std::thread::scope(|scope| -> io::Result<()> {
+        let (ask, asked) = mpsc::channel::<(u64, crate::configure::Answers)>();
+        let (tell, told) = mpsc::channel::<(u64, crate::configure::Preview)>();
+        scope.spawn(move || {
+            while let Ok(mut job) = asked.recv() {
+                // Only the latest answers: the ones in between are stale already.
+                while let Ok(newer) = asked.try_recv() {
+                    job = newer;
                 }
-            })?;
-            if event::poll(TICK)?
-                && let Event::Key(k) = event::read()?
-                && k.kind == KeyEventKind::Press
-            {
-                form.key(decode(k));
+                if tell.send((job.0, drafter.preview(&job.1))).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut asked_for = 0u64;
+        let mut redraw = Redraw::new();
+        while !form.closed() {
+            if let Some(answers) = form.to_draft() {
+                asked_for += 1;
+                if ask.send((asked_for, answers)).is_err() {
+                    // No worker: draft here, as before.
+                    form.refresh(drafter);
+                }
+                redraw.mark();
+            }
+            while let Ok((n, preview)) = told.try_recv() {
+                form.drafted(preview, n == asked_for);
+                redraw.mark();
+            }
+            let spinning = form.drafting().is_some();
+            if redraw.due(look.motion(), spinning) {
+                terminal.draw(|f| {
+                    let area = f.area();
+                    if let Some((x, y)) = crate::render_configure(&form, look, area, f.buffer_mut())
+                    {
+                        f.set_cursor_position(Position::new(x, y));
+                    }
+                })?;
+            }
+            let wait = if spinning {
+                Redraw::wait(FEED_TICK, look.motion(), true)
+            } else {
+                TICK
+            };
+            if event::poll(wait)? {
+                let ev = event::read()?;
+                redraw.mark();
+                if let Event::Key(k) = ev
+                    && k.kind == KeyEventKind::Press
+                {
+                    form.key(decode(k));
+                }
+            }
+        }
+        drop(ask);
+        // The last draft, if the form closed before it came: the review reads it.
+        while form.drafting().is_some() {
+            match told.recv() {
+                Ok((n, preview)) => form.drafted(preview, n == asked_for),
+                Err(_) => break,
             }
         }
         Ok(())
-    })();
+    });
     stop(false)?;
     result.map(|()| form)
 }
@@ -2598,9 +2650,15 @@ mod tests {
             });
         let mut logos = Logos::new(&base);
         assert!(logos.waiting());
-        assert!(logos.ready(&base).is_none(), "nothing before the first frame");
+        assert!(
+            logos.ready(&base).is_none(),
+            "nothing before the first frame"
+        );
         logos.drawn = true;
-        assert!(logos.ready(&base).is_none(), "still being read: labels stay");
+        assert!(
+            logos.ready(&base).is_none(),
+            "still being read: labels stay"
+        );
         assert_eq!(logos.cap(Duration::from_secs(5)), FEED_TICK);
         let go = rx.recv().expect("the worker runs");
         go.send(()).expect("let it finish");
