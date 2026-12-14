@@ -17,7 +17,11 @@ use tde_core::{
     Attach, Detail, EntityKind, HostId, Item, ItemId, MuxKind, Profile, Switched, marks,
 };
 
-use super::{Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Screen, check_name, place};
+use tde_core::spawn::SpawnParent;
+
+use super::{
+    Binding, Env, Float, Ids, KeyTable, Mux, NewSession, Screen, check_name, place, spawn,
+};
 use crate::{Adapter, AdapterError, Runner};
 
 /// Between fields. Printable on purpose: tmux rewrites a tab or any other control
@@ -428,6 +432,60 @@ impl<R: Runner> Mux for Tmux<R> {
             .map(|p| self.ids.id(EntityKind::Pane, p))
     }
 
+    fn spawn_parent(&self) -> SpawnParent {
+        self.env.spawn_parent()
+    }
+
+    /// `$TMUX`'s pid when it names this server, else `#{pid}`.
+    fn server_pid(&self) -> Option<u32> {
+        if self.socket.is_none()
+            && let Some(pid) = self.env.tmux_server_pid()
+        {
+            return Some(pid);
+        }
+        self.tmux(&["display-message", "-p", "#{pid}"])
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    fn session_key(&self, session: &ItemId) -> Option<String> {
+        let key = self.ids.session(session).ok()?;
+        if is_session_id(key) {
+            return Some(key.to_owned());
+        }
+        // `=name:`, a window target: `display-message -t =name` prints nothing
+        // for a session no client is in.
+        let out = self
+            .tmux(&[
+                "display-message",
+                "-p",
+                "-t",
+                &format!("={key}:"),
+                "#{session_id}",
+            ])
+            .ok()?;
+        Some(out.trim().to_owned()).filter(|id| is_session_id(id))
+    }
+
+    /// The session's environment: `TDE_SPAWN_PARENT`, else `TMUX_PANE`, which tmux
+    /// never sets in a session environment itself, so one there is the creating
+    /// client's (its `update-environment` names it).
+    fn spawned_from(&self, session: &str) -> Option<SpawnParent> {
+        let out = self.list(&["show-environment", "-t", session]).ok()?;
+        let var = |name: &str| lines(&out).find_map(|l| l.strip_prefix(name)?.strip_prefix('='));
+        if let Some(p) = var(tde_core::spawn::SPAWN_PARENT_ENV).and_then(SpawnParent::parse) {
+            return Some(p);
+        }
+        var("TMUX_PANE")
+            .filter(|p| p.starts_with('%'))
+            .map(|p| SpawnParent {
+                pane: Some(p.to_owned()),
+                ..SpawnParent::default()
+            })
+    }
+
     fn switch(&self, target: &ItemId) -> Result<Switched, AdapterError> {
         let (kind, key) = self.ids.parse(target)?;
         let t = if kind == EntityKind::Session {
@@ -464,6 +522,9 @@ impl<R: Runner> Mux for Tmux<R> {
             "-c",
             &cwd,
         ];
+        // What it was spawned from, in its session environment (tmux 3.2+).
+        let parent = spawn::assignment(&self.env);
+        args.extend(parent.iter().flat_map(|p| ["-e", p.as_str()]));
         let argv = new
             .command
             .as_deref()
@@ -487,6 +548,8 @@ impl<R: Runner> Mux for Tmux<R> {
         let cwd = place::tmux_literal(cwd);
         let argv = place::tmux_argv(argv);
         let mut args = vec!["new-window", "-P", "-F", "#{pane_id}", "-c", &cwd];
+        let parent = spawn::assignment(&self.env);
+        args.extend(parent.iter().flat_map(|p| ["-e", p.as_str()]));
         let target;
         let key = match session {
             Some(s) => {

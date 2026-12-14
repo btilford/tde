@@ -176,6 +176,10 @@ impl<R: Runner> Mux for Zellij<R> {
         self.warnings.take()
     }
 
+    fn spawn_parent(&self) -> tde_core::spawn::SpawnParent {
+        self.env.spawn_parent()
+    }
+
     fn current(&self) -> Result<Option<ItemId>, AdapterError> {
         Ok(self
             .env
@@ -229,14 +233,26 @@ impl<R: Runner> Mux for Zellij<R> {
 
     fn create(&self, new: &NewSession) -> Result<ItemId, AdapterError> {
         check_name(MuxKind::Zellij, &new.name)?;
-        self.zellij(&[
-            "attach",
-            "--create-background",
-            &new.name,
-            "options",
-            "--default-cwd",
-            &new.cwd,
-        ])?;
+        // A new session's server is started by this client and inherits its
+        // environment: what it was spawned from goes there.
+        let parent = self.env.spawn_parent();
+        let parent = (!parent.is_empty()).then(|| parent.to_json());
+        let env: Vec<(&str, &str)> = parent
+            .iter()
+            .map(|j| (tde_core::spawn::SPAWN_PARENT_ENV, j.as_str()))
+            .collect();
+        self.runner.stdout_env(
+            "zellij",
+            &[
+                "attach",
+                "--create-background",
+                &new.name,
+                "options",
+                "--default-cwd",
+                &new.cwd,
+            ],
+            &env,
+        )?;
         if let Some(argv) = new.command.as_ref().filter(|a| !a.is_empty()) {
             // The program and its arguments as they are: no shell reads them.
             let flag = session_flag(&new.name);

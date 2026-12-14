@@ -1087,3 +1087,78 @@ fn killing_by_the_sessions_own_id_kills_that_one_on_a_private_server() {
         .collect();
     assert_eq!(names, ["seed"], "the one asked about (now `old`) is gone");
 }
+
+/// A session tde creates from a pane carries `TDE_SPAWN_PARENT` in its session
+/// environment, where the daemon reads it back; a raw `tmux new-session` that
+/// left the creating client's `TMUX_PANE` there is placed by that pane; one with
+/// neither says nothing. The server pid and the session's `$N` are what a lineage
+/// row keeps.
+#[test]
+fn spawn_lineage_reads_back_from_the_session_environment_on_a_private_server() {
+    use tde_core::spawn::SpawnParent;
+    let dir = scratch();
+    let Some(server) = Server::start(&dir) else {
+        return;
+    };
+    let cwd = dir.to_str().expect("utf-8").to_owned();
+    // As if run from pane %9 of session $0 of some tmux.
+    let from_pane = Env {
+        tmux: Some("/path/to/socket,1,0".to_owned()),
+        tmux_pane: Some("%9".to_owned()),
+        ..Env::default()
+    };
+    let t = server.adapter(from_pane);
+    let id = t
+        .create(&NewSession {
+            name: "child".to_owned(),
+            cwd: cwd.clone(),
+            command: None,
+        })
+        .expect("create");
+    let key = t.session_key(&id).expect("a $N id");
+    assert!(key.starts_with('$'), "{key}");
+    assert_eq!(
+        t.spawned_from(&key),
+        Some(SpawnParent {
+            session: Some("$0".to_owned()),
+            pane: Some("%9".to_owned()),
+            agent: None,
+        })
+    );
+    let pid = server.tmux(&["display-message", "-p", "#{pid}"]);
+    assert_eq!(t.server_pid(), pid.trim().parse().ok());
+    let row = tde_adapters::mux::spawn_record(&t, &id, 7).expect("a row");
+    assert_eq!(row.child_id, key);
+    assert_eq!(row.server_pid, t.server_pid());
+    assert_eq!(row.parent.pane.as_deref(), Some("%9"));
+
+    server.tmux(&["new-session", "-d", "-s", "raw", "-e", "TMUX_PANE=%4"]);
+    let raw = server
+        .tmux(&["display-message", "-p", "-t", "=raw", "#{session_id}"])
+        .trim()
+        .to_owned();
+    let outside = server.adapter(Env::default());
+    assert_eq!(
+        outside.spawned_from(&raw),
+        Some(SpawnParent {
+            pane: Some("%4".to_owned()),
+            ..SpawnParent::default()
+        })
+    );
+    server.tmux(&["new-session", "-d", "-s", "plain"]);
+    let plain = server
+        .tmux(&["display-message", "-p", "-t", "=plain", "#{session_id}"])
+        .trim()
+        .to_owned();
+    assert_eq!(outside.spawned_from(&plain), None);
+    // Created outside any multiplexer: no `-e`, so nothing to read back.
+    let id = outside
+        .create(&NewSession {
+            name: "top".to_owned(),
+            cwd,
+            command: None,
+        })
+        .expect("create");
+    let key = outside.session_key(&id).expect("a $N id");
+    assert_eq!(outside.spawned_from(&key), None);
+}
