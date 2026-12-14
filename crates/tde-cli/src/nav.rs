@@ -20,7 +20,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use clap::Args;
 use tde_adapters::fake::{FAKE_MOVED_ON_AGENT, FAKE_MOVED_ON_MESSAGE, FAKE_NOW, FAKE_SLOW_AGENT};
-use tde_adapters::mux::{self, Env, MuxBridge};
+use tde_adapters::mux::{self, Env};
 use tde_adapters::{Adapter, Fake, LocalHost, Runner, SystemRunner};
 use tde_core::history_state::HistoryMarks;
 use tde_core::{
@@ -151,10 +151,7 @@ pub(crate) fn fake_data(filter: ProfileFilter) -> Result<NavData, String> {
     let graph = Graph::build(items).map_err(|e| e.to_string())?.view(filter);
     // The sample's conversations, their answers cut as a store's read cuts them.
     let (runs, talks) = tde_tui::talk::sample(FAKE_NOW);
-    let agents = runs
-        .iter()
-        .filter_map(|(agent, run)| Some((agent.clone(), run.session.clone()?)))
-        .collect();
+    let agents = crate::lineage::agent_sessions(&runs);
     let spawned_by = tde_core::spawn::resolve(
         &graph,
         &HostId::new("host-a"),
@@ -442,11 +439,7 @@ pub(crate) fn live_data(
     }
     let graph = Graph::build(items).map_err(|e| e.to_string())?.view(filter);
     let spawned_by = host.map_or_else(BTreeMap::new, |host| {
-        let agents = runs
-            .iter()
-            .filter_map(|(agent, run)| Some((agent.clone(), run.session.clone()?)))
-            .collect();
-        crate::lineage::spawned_by(&graph, host, &agents)
+        crate::lineage::spawned_by(&graph, host, &crate::lineage::agent_sessions(&runs))
     });
     let marks = if runs.is_empty() {
         HistoryMarks::default()
@@ -790,7 +783,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
         std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
     let mut bridge = found
         .mux
-        .map(|m| MuxBridge::new(m, &found.items, cwd).on_spawn(crate::lineage::record));
+        .map(|m| crate::lineage::bridge(m, &found.items, cwd));
     let focus = match (kind, &host) {
         (Some(k), Some(h)) => Some(mux::local_shared(
             k,

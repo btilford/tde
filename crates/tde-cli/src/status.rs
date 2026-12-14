@@ -230,7 +230,7 @@ pub(crate) fn live_bar(
         std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
     let bridge = found
         .mux
-        .map(|m| MuxBridge::new(m, &found.items, cwd).on_spawn(crate::lineage::record));
+        .map(|m| crate::lineage::bridge(m, &found.items, cwd));
     let focus = match bridge.as_ref().map(|b| {
         crate::panes::focused(
             b.kind(),

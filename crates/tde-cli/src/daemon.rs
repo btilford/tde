@@ -68,7 +68,7 @@ mod unix {
     use tde_adapters::mux::tmux::Tmux;
     use tde_adapters::mux::{self, Env, Rex};
     use tde_adapters::tickets::{Held, TicketWork};
-    use tde_adapters::{AdapterError, BoundedRunner, LocalHost, SystemRunner};
+    use tde_adapters::{AdapterError, BoundedRunner};
     use tde_core::{Config, HostId, MuxKind, Profile, ProfileFilter, TicketId};
     use tde_daemon::validate::{check_mux_server, is_pane_id};
     use tde_daemon::{Client, DaemonError, Hub, Provider, Pushed, Pushes, Server};
@@ -345,7 +345,7 @@ mod unix {
         fold: fn(&mut [MuxSession]),
         /// Told the sessions a read found that the read before did not: where
         /// spawn lineage infers a parent for one tde did not make
-        /// ([`crate::lineage::infer`]; none in tests).
+        /// ([`crate::lineage::Infer`]; none in tests).
         infer: InferFn,
         /// How long a poller may go unasked before it is no longer read and is
         /// dropped ([`PANES_IDLE`]; shorter in tests).
@@ -401,18 +401,14 @@ mod unix {
     impl Muxes {
         fn new(hub: Hub) -> Self {
             let env = Env::from_process();
-            let host = LocalHost::new(SystemRunner, Profile::Personal)
-                .host_id()
-                .ok();
+            let host = crate::lineage::local_host();
+            let infer = crate::lineage::Infer::new(host.clone(), env.clone());
             let read_env = env.clone();
             let read = Box::new(move |kind, server: Option<&str>| {
                 read_server(kind, server, host.as_ref(), &read_env)
             });
-            let infer_env = env.clone();
             let mut muxes = Self::with(hub, &env, read, fold_agents);
-            muxes.infer = Box::new(move |kind, server, new| {
-                crate::lineage::infer(kind, server, new, &infer_env);
-            });
+            muxes.infer = Box::new(move |kind, server, new| infer.sessions(kind, server, new));
             muxes
         }
 

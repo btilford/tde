@@ -8,6 +8,7 @@
 //! child is gone is simply not placed ([`tde_core::spawn::resolve`]).
 
 use rusqlite::params;
+use tde_core::MuxKind;
 use tde_core::spawn::{NodeKind, Spawn, SpawnParent};
 
 use crate::event::StoreError;
@@ -34,7 +35,7 @@ impl WorktreeStore {
                  WHERE lineage.inferred = 1 AND excluded.inferred = 0",
                 params![
                     spawn.host,
-                    spawn.mux,
+                    spawn.mux.map_or("", MuxKind::name),
                     spawn.server_pid.unwrap_or(0),
                     spawn.child.name(),
                     spawn.child_id,
@@ -54,7 +55,7 @@ impl WorktreeStore {
     pub fn has_spawn(
         &self,
         host: &str,
-        mux: &str,
+        mux: MuxKind,
         server_pid: Option<u32>,
         child: NodeKind,
         child_id: &str,
@@ -63,7 +64,13 @@ impl WorktreeStore {
             .query_row(
                 "SELECT count(*) FROM lineage WHERE host = ?1 AND mux = ?2
                    AND server_pid = ?3 AND child_kind = ?4 AND child_id = ?5",
-                params![host, mux, server_pid.unwrap_or(0), child.name(), child_id],
+                params![
+                    host,
+                    mux.name(),
+                    server_pid.unwrap_or(0),
+                    child.name(),
+                    child_id
+                ],
                 |r| r.get::<_, i64>(0),
             )
             .map(|n| n > 0)
@@ -86,7 +93,7 @@ impl WorktreeStore {
                 Ok((
                     Spawn {
                         host: r.get(0)?,
-                        mux: r.get(1)?,
+                        mux: MuxKind::parse(&r.get::<_, String>(1)?),
                         server_pid: u32::try_from(pid).ok().filter(|p| *p != 0),
                         child: NodeKind::Session,
                         child_id: r.get(4)?,
@@ -137,7 +144,7 @@ mod tests {
     fn spawn(child: &str, pid: Option<u32>, parent: Option<&str>, inferred: bool) -> Spawn {
         Spawn {
             host: "my-host".to_owned(),
-            mux: "tmux".to_owned(),
+            mux: Some(MuxKind::Tmux),
             server_pid: pid,
             child: NodeKind::Session,
             child_id: child.to_owned(),
@@ -160,7 +167,7 @@ mod tests {
         assert!(!s.record_spawn(&spawn("$2", Some(100), Some("$9"), false))?);
         // An agent, which has no multiplexer or server.
         let agent = Spawn {
-            mux: String::new(),
+            mux: None,
             server_pid: None,
             child: NodeKind::Agent,
             child_id: "a1b2c3".to_owned(),
@@ -174,8 +181,8 @@ mod tests {
         let rows = s.spawns("my-host")?;
         assert_eq!(rows, [spawn("$2", Some(100), Some("$1"), false), agent]);
         assert!(s.spawns("other-host")?.is_empty());
-        assert!(s.has_spawn("my-host", "tmux", Some(100), NodeKind::Session, "$2")?);
-        assert!(!s.has_spawn("my-host", "tmux", Some(101), NodeKind::Session, "$2")?);
+        assert!(s.has_spawn("my-host", MuxKind::Tmux, Some(100), NodeKind::Session, "$2")?);
+        assert!(!s.has_spawn("my-host", MuxKind::Tmux, Some(101), NodeKind::Session, "$2")?);
         Ok(())
     }
 

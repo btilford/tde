@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::kind::EntityKind;
 use crate::model::{Detail, Graph, HostId, Item, ItemId, LinkKind};
+use crate::mux::MuxKind;
 
 /// The environment variable that names a spawn's parent, as JSON
 /// ([`SpawnParent`]).
@@ -125,9 +126,9 @@ impl NodeKind {
 pub struct Spawn {
     /// The host the child is on.
     pub host: String,
-    /// The child's multiplexer (`tmux`, `rex`, `zellij`). For an agent, `tmux` when
-    /// its parent is in tmux, else empty: its parent may be in any multiplexer.
-    pub mux: String,
+    /// The child's multiplexer. For an agent, tmux when its parent is in tmux, else
+    /// none: its parent may be in any multiplexer.
+    pub mux: Option<MuxKind>,
     /// The pid of the tmux server the child (or an agent's parent) is on. `None`
     /// for other multiplexers.
     pub server_pid: Option<u32>,
@@ -168,13 +169,15 @@ pub struct SpawnedBy {
 /// else that session. A parent that is not live is [`Parent::Gone`]; an item with
 /// no row, or a row with no parent, has no entry and shows at the top level.
 ///
-/// Only rows of `host` count. A tmux row counts only when its server pid is
-/// `live_pids["tmux"]`; `agents` maps each live agent item to its agent session id.
+/// Only rows of `host` count. A row counts only when its server pid is
+/// `live_pids` of its multiplexer: the pid of the server `graph` was read from
+/// (tmux's; none for the others); `agents` maps each live agent item to its agent
+/// session id.
 pub fn resolve(
     graph: &Graph,
     host: &HostId,
     spawns: &[Spawn],
-    live_pids: &BTreeMap<String, u32>,
+    live_pids: &BTreeMap<MuxKind, u32>,
     agents: &BTreeMap<ItemId, String>,
 ) -> BTreeMap<ItemId, SpawnedBy> {
     let ix = Live::new(graph, host, agents);
@@ -185,11 +188,11 @@ pub fn resolve(
     for s in spawns.iter().filter(|s| s.host == host.as_str()) {
         // A row of another server names ids that may now be someone else's. An
         // agent row still names its parent agent, whose id is never reused.
-        let pid_ok = s.server_pid == live_pids.get(&s.mux).copied();
+        let pid_ok = s.server_pid == s.mux.and_then(|m| live_pids.get(&m).copied());
         if (!pid_ok && s.child != NodeKind::Agent) || s.parent.is_empty() {
             continue;
         }
-        let Some(child) = ix.find(s.child, &s.mux, &s.child_id) else {
+        let Some(child) = ix.find(s.child, s.mux, &s.child_id) else {
             continue;
         };
         let parent = ix.parent_of(s, pid_ok);
@@ -230,26 +233,26 @@ impl<'a> Live<'a> {
         }
     }
 
-    /// The live item a row's id names.
-    fn find(&self, kind: NodeKind, mux: &str, id: &str) -> Option<&'a Item> {
+    /// The live item a row's id names. A session or pane needs its multiplexer.
+    fn find(&self, kind: NodeKind, mux: Option<MuxKind>, id: &str) -> Option<&'a Item> {
         match kind {
             NodeKind::Agent => self.agents.get(id).and_then(|a| self.graph.get(a)),
-            NodeKind::Session => self.session(mux, id),
-            NodeKind::Pane => self.pane(mux, id),
+            NodeKind::Session => self.session(mux?, id),
+            NodeKind::Pane => self.pane(mux?, id),
         }
     }
 
-    fn session(&self, mux: &str, id: &str) -> Option<&'a Item> {
+    fn session(&self, mux: MuxKind, id: &str) -> Option<&'a Item> {
         let by_key = format!("{mux}/{id}");
         self.graph.on_host(self.host).find(|i| match &i.detail {
-            Detail::Session { mux: m, key, .. } if m == mux => {
+            Detail::Session { mux: m, key, .. } if m == mux.name() => {
                 key.as_deref() == Some(id) || i.id.as_str().ends_with(&format!(":{by_key}"))
             }
             _ => false,
         })
     }
 
-    fn pane(&self, mux: &str, id: &str) -> Option<&'a Item> {
+    fn pane(&self, mux: MuxKind, id: &str) -> Option<&'a Item> {
         let wanted = ItemId::on_host(EntityKind::Pane, self.host, &format!("{mux}/{id}"));
         // Or keyed by the pane alone, as the sample data keys its panes.
         let bare = ItemId::on_host(EntityKind::Pane, self.host, id);
@@ -294,18 +297,17 @@ impl<'a> Live<'a> {
         let p = &s.parent;
         if s.child == NodeKind::Agent
             && let Some(agent) = p.agent.as_deref()
-            && let Some(item) = self.find(NodeKind::Agent, "", agent)
+            && let Some(item) = self.find(NodeKind::Agent, None, agent)
         {
             return Parent::Item(item.id.clone());
         }
         if !same_server {
             return Parent::Gone(label(p));
         }
-        let muxes: Vec<&str> = if s.mux.is_empty() {
-            vec!["tmux", "rex", "zellij"]
-        } else {
-            vec![s.mux.as_str()]
-        };
+        let muxes: Vec<MuxKind> = s.mux.map_or_else(
+            || vec![MuxKind::Tmux, MuxKind::Rex, MuxKind::Zellij],
+            |m| vec![m],
+        );
         for mux in muxes {
             let from_pane = p
                 .pane

@@ -380,7 +380,7 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
             std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
         let bridge = found
             .mux
-            .map(|m| MuxBridge::new(m, &found.items, cwd).on_spawn(crate::lineage::record));
+            .map(|m| crate::lineage::bridge(m, &found.items, cwd));
         let graph = Graph::build(found.items)?.view(filter);
         let by_checkout = pin.is_none() && !config.tickets.sources.is_empty();
         let source: Box<dyn WorkItemSource> = if pin.is_some() || !config.tickets.sources.is_empty()

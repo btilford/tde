@@ -24,7 +24,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use clap::Args;
 use tde_adapters::fake::FAKE_NOW;
-use tde_adapters::mux::{self, Env, MuxBridge};
+use tde_adapters::mux::{self, Env};
 use tde_adapters::{Adapter, Fake, LocalHost, SystemRunner};
 use tde_core::layout::Side;
 use tde_core::{
@@ -249,11 +249,7 @@ impl World {
         let cwd =
             std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
         let bridge: Box<dyn MuxActions> = match mux {
-            Some(m) => Box::new(
-                MuxBridge::new(m, &items, cwd)
-                    .with_current(current)
-                    .on_spawn(crate::lineage::record),
-            ),
+            Some(m) => Box::new(crate::lineage::bridge(m, &items, cwd).with_current(current)),
             None => Box::new(NoMux),
         };
         let entries = Entries::build(&Graph::build(items)?);

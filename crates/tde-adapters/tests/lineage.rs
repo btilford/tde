@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use tde_adapters::{Adapter, Fake};
 use tde_core::lens::{Level, Section, SectionKey};
 use tde_core::spawn::{NodeKind, Parent, Spawn, SpawnParent, SpawnedBy, resolve};
-use tde_core::{EntityKind, Graph, HostId, Inputs, ItemId, Lenses};
+use tde_core::{EntityKind, Graph, HostId, Inputs, ItemId, Lenses, MuxKind};
 
 const LIVE_PID: u32 = 4242;
 
@@ -32,7 +32,7 @@ fn agent(pane: &str) -> ItemId {
 fn row(child: NodeKind, id: &str, parent: SpawnParent) -> Spawn {
     Spawn {
         host: "host-a".to_owned(),
-        mux: if child == NodeKind::Agent { "" } else { "tmux" }.to_owned(),
+        mux: (child != NodeKind::Agent).then_some(MuxKind::Tmux),
         server_pid: (child != NodeKind::Agent).then_some(LIVE_PID),
         child,
         child_id: id.to_owned(),
@@ -51,8 +51,8 @@ fn from(session: Option<&str>, pane: Option<&str>, agent: Option<&str>) -> Spawn
     }
 }
 
-fn live_pids() -> BTreeMap<String, u32> {
-    BTreeMap::from([("tmux".to_owned(), LIVE_PID)])
+fn live_pids() -> BTreeMap<MuxKind, u32> {
+    BTreeMap::from([(MuxKind::Tmux, LIVE_PID)])
 }
 
 /// The agents' own session ids, as the status log names them.
@@ -292,7 +292,7 @@ fn a_row_from_another_tmux_server_never_matches_a_reused_id() {
 #[test]
 fn an_agent_row_from_another_tmux_server_never_takes_a_reused_pane() {
     let stale = Spawn {
-        mux: "tmux".to_owned(),
+        mux: Some(MuxKind::Tmux),
         server_pid: Some(LIVE_PID - 1),
         ..row(
             NodeKind::Agent,

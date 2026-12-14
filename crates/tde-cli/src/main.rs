@@ -52,7 +52,7 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use project::{PersistedFrecency, PreviewSource};
 use tde_adapters::fake::{FAKE_NOW, mockup_visits, sample_startups};
-use tde_adapters::mux::{self, Env, MuxBridge};
+use tde_adapters::mux::{self, Env};
 use tde_adapters::{Adapter, AdapterError, Fake, LocalHost, SystemRunner};
 use tde_core::config::resolve_config_path;
 use tde_core::history_state::HistoryMarks;
@@ -835,12 +835,11 @@ fn portal(config_path: &Path, args: &PortalArgs) -> Result<ExitCode> {
     let mut bridge = live_mux.map(|m| {
         let cwd =
             std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
-        MuxBridge::new(m, &items, cwd)
+        lineage::bridge(m, &items, cwd)
             .with_home(conversation::home())
             .with_current(current.clone())
             .with_startups(startups)
             .on_launch(conversation::record_launch)
-            .on_spawn(lineage::record)
     });
     // Bookmarks: the sample data carries its own; on this machine they are the
     // config's plus the state file's, written back by the portal.

@@ -31,6 +31,11 @@ impl MuxKind {
             Self::Zellij => "zellij",
         }
     }
+
+    /// The multiplexer [`MuxKind::name`] names.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.name() == name)
+    }
 }
 
 impl fmt::Display for MuxKind {

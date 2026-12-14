@@ -86,9 +86,9 @@ fn read_capped(r: impl io::Read) -> io::Result<String> {
 }
 
 /// Decode and append one event, and return the agent session it names, for its
-/// lineage: none for Hermes, whose hooks run in its gateway's environment, and none
-/// for an event tde ignores, which writes nothing and is not an error. When the signal is `Done`, spawns a background snapshot for the
-/// matching worktree.
+/// lineage: none for Hermes, whose hooks run in its gateway's environment, and
+/// none for an event tde ignores, which writes nothing and is not an error. When
+/// the signal is `Done`, spawns a background snapshot for the matching worktree.
 fn record_one(
     log: &EventLog,
     agent: &str,
@@ -102,13 +102,11 @@ fn record_one(
     let Some(h) = signal::from_hook(agent, event, &payload) else {
         return Ok(None);
     };
-    let lineage = h.session.clone().filter(|_| agent != "hermes");
-    // Hermes hooks run in the gateway: any pane variable there is the gateway's.
-    let pane = if agent == "hermes" {
-        Panes::default()
-    } else {
-        pane
-    };
+    // Hermes hooks run in the gateway: any pane variable there is the gateway's,
+    // and so is any `TDE_SPAWN_PARENT`.
+    let in_gateway = agent == "hermes";
+    let lineage = h.session.clone().filter(|_| !in_gateway);
+    let pane = if in_gateway { Panes::default() } else { pane };
     // At `done`, snapshot the worktree in the background: the agent is never
     // blocked, and a snapshot that fails cannot break it.
     let snapshot_cwd = (h.signal == Signal::Done).then(|| h.cwd.clone()).flatten();

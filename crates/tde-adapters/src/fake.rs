@@ -165,7 +165,7 @@ pub fn sample_spawns() -> Vec<tde_core::spawn::Spawn> {
     use tde_core::spawn::{NodeKind, Spawn, SpawnParent};
     let row = |child: &str, session: Option<&str>, pane: Option<&str>| Spawn {
         host: "host-a".to_owned(),
-        mux: "tmux".to_owned(),
+        mux: Some(tde_core::MuxKind::Tmux),
         server_pid: None,
         child: NodeKind::Session,
         child_id: child.to_owned(),

@@ -106,7 +106,7 @@ pub fn spawn_record(mux: &dyn Mux, child: &ItemId, now: i64) -> Option<Spawn> {
     };
     Some(Spawn {
         host: host.to_owned(),
-        mux: mux.kind().name().to_owned(),
+        mux: Some(mux.kind()),
         server_pid: mux.server_pid(),
         child: kind,
         child_id,
