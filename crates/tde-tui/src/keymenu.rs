@@ -880,7 +880,7 @@ pub fn render_key_menu(m: &KeyMenu, look: &Look, area: Rect, buf: &mut Buffer) {
         ("tde · keys", "? or :keys")
     };
     let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
-    rows.push(crate::dash_view::top(
+    rows.push(crate::focus::top(
         vec![Span::styled(
             title.to_owned(),
             Style::new().add_modifier(Modifier::BOLD),
@@ -903,12 +903,8 @@ pub fn render_key_menu(m: &KeyMenu, look: &Look, area: Rect, buf: &mut Buffer) {
         Span::styled(" / ", look.accent().add_modifier(Modifier::BOLD)),
         q,
     ];
-    rows.push(crate::dash_view::side(
-        spread(search, count, inner),
-        edge,
-        w,
-    ));
-    rows.push(crate::dash_view::side(Vec::new(), edge, w));
+    rows.push(crate::focus::side(spread(search, count, inner), edge, w));
+    rows.push(crate::focus::side(Vec::new(), edge, w));
     // Body: everything between the search and the footer, with a blank above it.
     let body_h = h.saturating_sub(6);
     let (lines, at) = m.body(look, inner.saturating_sub(1), narrow);
@@ -916,15 +912,11 @@ pub fn render_key_menu(m: &KeyMenu, look: &Look, area: Rect, buf: &mut Buffer) {
     for i in 0..body_h {
         let mut l = vec![Span::raw(" ")];
         l.extend(lines.get(skip + i).cloned().unwrap_or_default());
-        rows.push(crate::dash_view::side(l, edge, w));
+        rows.push(crate::focus::side(l, edge, w));
     }
-    rows.push(crate::dash_view::side(Vec::new(), edge, w));
-    rows.push(crate::dash_view::side(
-        m.footer(look, inner, narrow),
-        edge,
-        w,
-    ));
-    rows.push(crate::dash_view::bottom(edge, w));
+    rows.push(crate::focus::side(Vec::new(), edge, w));
+    rows.push(crate::focus::side(m.footer(look, inner, narrow), edge, w));
+    rows.push(crate::focus::bottom(edge, w));
     for (y, row) in rows.into_iter().enumerate() {
         let y = area.y + u16::try_from(y).unwrap_or(u16::MAX);
         if y < area.y + area.height {
