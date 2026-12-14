@@ -5,6 +5,8 @@
 //! database moves it forward one migration at a time. A database newer than this tde
 //! is refused rather than guessed at.
 //!
+//! The same database keeps spawn lineage ([`crate::lineage`]).
+//!
 //! A record holds what git does not: the feature a worktree belongs to, the host it
 //! lives on, its base branch, the work item it tracks, when it was created, whether
 //! tde made it or adopted it, and the state of each setup step. Git state (dirty,
@@ -22,7 +24,7 @@ use crate::event::{StoreError, state_dir};
 pub const DB_FILE: &str = "tde.db";
 
 /// Migrations, in order. Entry `n` takes the schema from version `n` to `n + 1`.
-const MIGRATIONS: &[&str] = &[
+pub(crate) const MIGRATIONS: &[&str] = &[
     // 1: worktrees and their setup steps.
     "CREATE TABLE worktrees (
         id INTEGER PRIMARY KEY,
@@ -55,6 +57,22 @@ const MIGRATIONS: &[&str] = &[
         work_item TEXT NOT NULL,
         created INTEGER NOT NULL,
         PRIMARY KEY (host, path)
+    );",
+    // 3: spawn lineage (`crate::lineage`): one parent per child. `server_pid` is
+    // the tmux server the child is on, 0 when none (another multiplexer, an agent):
+    // a reused `$N` or `%N` on a newer server is another child.
+    "CREATE TABLE lineage (
+        host TEXT NOT NULL,
+        mux TEXT NOT NULL,
+        server_pid INTEGER NOT NULL,
+        child_kind TEXT NOT NULL,
+        child_id TEXT NOT NULL,
+        parent_session TEXT,
+        parent_pane TEXT,
+        parent_agent TEXT,
+        created_at INTEGER NOT NULL,
+        inferred INTEGER NOT NULL,
+        PRIMARY KEY (host, mux, server_pid, child_kind, child_id)
     );",
 ];
 
@@ -202,7 +220,7 @@ pub enum Inserted {
 /// The worktree records.
 #[derive(Debug)]
 pub struct WorktreeStore {
-    conn: Connection,
+    pub(crate) conn: Connection,
     path: PathBuf,
 }
 
@@ -244,7 +262,7 @@ impl WorktreeStore {
         &self.path
     }
 
-    fn db(&self) -> impl FnOnce(rusqlite::Error) -> StoreError + '_ {
+    pub(crate) fn db(&self) -> impl FnOnce(rusqlite::Error) -> StoreError + '_ {
         move |source| StoreError::Db {
             path: self.path.clone(),
             source,
