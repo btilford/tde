@@ -63,7 +63,8 @@ fn record(args: &HookArgs, config: Option<&Path>) -> anyhow::Result<()> {
     // `TDE_SPAWN_PARENT`: its hooks say which agent spawned it.
     if let Some(session) = session {
         let raw = std::env::var(tde_core::spawn::SPAWN_PARENT_ENV).ok();
-        crate::lineage::record_agent(&session, raw.as_deref());
+        let tmux = std::env::var("TMUX").ok();
+        crate::lineage::record_agent(&session, raw.as_deref(), tmux.as_deref());
     }
     Ok(())
 }

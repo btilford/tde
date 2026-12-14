@@ -53,15 +53,34 @@ pub(crate) fn agent_of_pane(kind: MuxKind, pane: &str) -> Option<String> {
 /// hook's environment, `raw`) says it was spawned. The parent is the agent that
 /// spawned it, else the session and pane. Nothing when the variable is unset or
 /// names nothing, or when it names this very agent.
-pub(crate) fn agent_spawn(host: &str, session: &str, raw: Option<&str>, now: i64) -> Option<Spawn> {
+///
+/// `tmux` is the hook's `$TMUX`. When the parent's ids are tmux ids (`$N`, `%N`)
+/// the row is a tmux row with that server's pid, so a session or pane id reused by
+/// a later server is never taken for the parent.
+pub(crate) fn agent_spawn(
+    host: &str,
+    session: &str,
+    raw: Option<&str>,
+    tmux: Option<&str>,
+    now: i64,
+) -> Option<Spawn> {
     let parent = SpawnParent::parse(raw?)?;
     if parent.agent.as_deref() == Some(session) {
         return None;
     }
+    let tmux_ids = parent
+        .session
+        .as_deref()
+        .is_some_and(|s| s.starts_with('$'))
+        || parent.pane.as_deref().is_some_and(|p| p.starts_with('%'));
+    let pid = tmux
+        .filter(|_| tmux_ids)
+        .and_then(|t| t.split(',').nth(1)?.parse::<u32>().ok());
+    let mux = if pid.is_some() { "tmux" } else { "" };
     Some(Spawn {
         host: host.to_owned(),
-        mux: String::new(),
-        server_pid: None,
+        mux: mux.to_owned(),
+        server_pid: pid,
         child: NodeKind::Agent,
         child_id: session.to_owned(),
         parent,
@@ -70,15 +89,16 @@ pub(crate) fn agent_spawn(host: &str, session: &str, raw: Option<&str>, now: i64
     })
 }
 
-/// [`agent_spawn`] kept, for `tde hook`: `raw` is the hook's `TDE_SPAWN_PARENT`.
-pub(crate) fn record_agent(session: &str, raw: Option<&str>) {
+/// [`agent_spawn`] kept, for `tde hook`: `raw` is the hook's `TDE_SPAWN_PARENT`,
+/// `tmux` its `$TMUX`.
+pub(crate) fn record_agent(session: &str, raw: Option<&str>, tmux: Option<&str>) {
     let Some(raw) = raw.filter(|r| !r.trim().is_empty()) else {
         return;
     };
     let Ok(host) = tde_adapters::LocalHost::new(SystemRunner, Profile::Personal).host_id() else {
         return;
     };
-    if let Some(spawn) = agent_spawn(host.as_str(), session, Some(raw), unix_now()) {
+    if let Some(spawn) = agent_spawn(host.as_str(), session, Some(raw), tmux, unix_now()) {
         record(&spawn);
     }
 }
@@ -161,7 +181,7 @@ mod tests {
     #[test]
     fn a_hook_names_the_agent_that_spawned_it() {
         let raw = r#"{"session":"$1","pane":"%2","agent":"parent-agent"}"#;
-        let s = agent_spawn("my-host", "child-agent", Some(raw), 10).expect("row");
+        let s = agent_spawn("my-host", "child-agent", Some(raw), None, 10).expect("row");
         assert_eq!(s.child, NodeKind::Agent);
         assert_eq!(s.child_id, "child-agent");
         assert_eq!(s.parent.agent.as_deref(), Some("parent-agent"));
@@ -171,13 +191,25 @@ mod tests {
     }
 
     #[test]
+    fn a_hook_in_tmux_keeps_the_server_pid_for_tmux_parents_only() {
+        let tmux = Some("/path/to/socket,4242,1");
+        let raw = r#"{"session":"$1","pane":"%2","agent":"parent-agent"}"#;
+        let s = agent_spawn("my-host", "child", Some(raw), tmux, 10).expect("row");
+        assert_eq!((s.mux.as_str(), s.server_pid), ("tmux", Some(4242)));
+        // Ids from another multiplexer: no tmux pid guards them.
+        let raw = r#"{"session":"work","pane":"7","agent":"parent-agent"}"#;
+        let s = agent_spawn("my-host", "child", Some(raw), tmux, 10).expect("row");
+        assert_eq!((s.mux.as_str(), s.server_pid), ("", None));
+    }
+
+    #[test]
     fn a_hook_with_no_parent_or_its_own_id_records_nothing() {
-        assert_eq!(agent_spawn("my-host", "a", None, 1), None);
-        assert_eq!(agent_spawn("my-host", "a", Some("{}"), 1), None);
-        assert_eq!(agent_spawn("my-host", "a", Some("junk"), 1), None);
+        assert_eq!(agent_spawn("my-host", "a", None, None, 1), None);
+        assert_eq!(agent_spawn("my-host", "a", Some("{}"), None, 1), None);
+        assert_eq!(agent_spawn("my-host", "a", Some("junk"), None, 1), None);
         // The agent's own session started another session, and runs in it.
         assert_eq!(
-            agent_spawn("my-host", "a", Some(r#"{"agent":"a"}"#), 1),
+            agent_spawn("my-host", "a", Some(r#"{"agent":"a"}"#), None, 1),
             None
         );
     }

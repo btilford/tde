@@ -177,14 +177,16 @@ pub fn resolve(
     // the agents themselves, which say more.
     let mut by_pane: Vec<(ItemId, SpawnedBy)> = Vec::new();
     for s in spawns.iter().filter(|s| s.host == host.as_str()) {
-        let pid_ok = s.child == NodeKind::Agent || s.server_pid == live_pids.get(&s.mux).copied();
-        if !pid_ok || s.parent.is_empty() {
+        // A row of another server names ids that may now be someone else's. An
+        // agent row still names its parent agent, whose id is never reused.
+        let pid_ok = s.server_pid == live_pids.get(&s.mux).copied();
+        if (!pid_ok && s.child != NodeKind::Agent) || s.parent.is_empty() {
             continue;
         }
         let Some(child) = ix.find(s.child, &s.mux, &s.child_id) else {
             continue;
         };
-        let parent = ix.parent_of(s);
+        let parent = ix.parent_of(s, pid_ok);
         let placed = SpawnedBy {
             parent,
             inferred: s.inferred,
@@ -279,13 +281,19 @@ impl<'a> Live<'a> {
     /// Where a row's parent is now. The parent's multiplexer is the child's; an
     /// agent's row names the multiplexer of no one, so its session and pane are
     /// looked for in every one.
-    fn parent_of(&self, s: &Spawn) -> Parent {
+    ///
+    /// `same_server` is false for an agent row from another tmux server: only its
+    /// parent agent can be found, never a session or pane by its reused id.
+    fn parent_of(&self, s: &Spawn, same_server: bool) -> Parent {
         let p = &s.parent;
         if s.child == NodeKind::Agent
             && let Some(agent) = p.agent.as_deref()
             && let Some(item) = self.find(NodeKind::Agent, "", agent)
         {
             return Parent::Item(item.id.clone());
+        }
+        if !same_server {
+            return Parent::Gone(label(p));
         }
         let muxes: Vec<&str> = if s.mux.is_empty() {
             vec!["tmux", "rex", "zellij"]
@@ -304,14 +312,17 @@ impl<'a> Live<'a> {
                 return Parent::Item(session.id.clone());
             }
         }
-        let label = p
-            .session
-            .clone()
-            .or_else(|| p.pane.clone())
-            .or_else(|| p.agent.clone().map(|a| format!("agent {}", short(&a))))
-            .unwrap_or_default();
-        Parent::Gone(label)
+        Parent::Gone(label(p))
     }
+}
+
+/// How a parent that has ended is named: its session, else its pane, else its agent.
+fn label(p: &SpawnParent) -> String {
+    p.session
+        .clone()
+        .or_else(|| p.pane.clone())
+        .or_else(|| p.agent.clone().map(|a| format!("agent {}", short(&a))))
+        .unwrap_or_default()
 }
 
 /// The first eight characters of an agent session id, as a label.

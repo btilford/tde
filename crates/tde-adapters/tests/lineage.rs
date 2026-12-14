@@ -238,6 +238,45 @@ fn a_row_from_another_tmux_server_never_matches_a_reused_id() {
     assert!(none.is_empty());
 }
 
+/// An agent's row from another tmux server names its parent session and pane by
+/// ids that may now be other ones: only its parent agent, whose id is never
+/// reused, still places it.
+#[test]
+fn an_agent_row_from_another_tmux_server_never_takes_a_reused_pane() {
+    let stale = Spawn {
+        mux: "tmux".to_owned(),
+        server_pid: Some(LIVE_PID - 1),
+        ..row(
+            NodeKind::Agent,
+            "billing-agent",
+            from(None, Some("%3"), None),
+        )
+    };
+    // %3 is now api-docs-sync's pane: billing's agent must not land under it.
+    assert_eq!(
+        parent_of(&placed(std::slice::from_ref(&stale)), &agent("%7")),
+        Some(Parent::Gone("%3".to_owned()))
+    );
+    // The same row on the live server does.
+    let live = Spawn {
+        server_pid: Some(LIVE_PID),
+        ..stale.clone()
+    };
+    assert_eq!(
+        parent_of(&placed(&[live]), &agent("%7")),
+        Some(Parent::Item(session("api-docs-sync")))
+    );
+    // A parent agent still places it across servers.
+    let by_agent = Spawn {
+        parent: from(Some("$0"), Some("%3"), Some("docs-agent")),
+        ..stale
+    };
+    assert_eq!(
+        parent_of(&placed(&[by_agent]), &agent("%7")),
+        Some(Parent::Item(agent("%3")))
+    );
+}
+
 #[test]
 fn another_host_s_rows_are_left_alone() {
     let mut other = row(NodeKind::Session, "infra", from(None, Some("%3"), None));
