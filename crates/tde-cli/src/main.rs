@@ -244,6 +244,8 @@ struct KeysArgs {
     /// data.
     #[arg(long, requires = "surface")]
     fake: bool,
+    #[command(flatten)]
+    delay: stagger::FakeDelay,
     #[command(subcommand)]
     command: Option<KeysCommand>,
 }

@@ -3277,6 +3277,25 @@ fn portal_cmd(dir: &std::path::Path, args: &str) -> String {
     )
 }
 
+/// The key menu draws tde's keys at once; the multiplexer's group spins until its
+/// keys arrive (`--fake-delay` holds the sample's back), and the query stays.
+#[cfg(unix)]
+#[test]
+fn key_menu_draws_at_once_and_fills_in_the_multiplexer_group() {
+    let dir = scratch("keys-menu-load");
+    let cmd =
+        portal_cmd(&dir, "").replace(" portal --fake ", " keys --menu --fake --fake-delay 1500 ");
+    let Some(t) = PrivateTmux::start_sized("kload", &cmd, 120) else {
+        return;
+    };
+    t.tmux(&["send-keys", "-t", "%0", "split"]);
+    t.wait_for("%0", "reading tmux list-keys");
+    let done = t.wait_for("%0", "from tmux list-keys");
+    assert!(done.contains("/ split"), "{done}");
+    t.tmux(&["send-keys", "-t", "%0", "C-c"]);
+    t.wait_for("%0", "CLOSED");
+}
+
 /// The portal is drawn before its rows are read, the search line usable at once:
 /// `--fake-delay` holds each source back, the header shows a chip per source, and
 /// what is typed meanwhile stays as the rows arrive.

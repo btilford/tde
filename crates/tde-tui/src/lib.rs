@@ -104,6 +104,6 @@ pub use renderer::{Ansi, Renderer};
 pub use run::{
     DashDriver, DashFeed, Exit, NavDriver, Options, Order, QuotaRead, follow_line, run, run_cmd,
     run_configure, run_context, run_dash, run_date_picker, run_fed, run_follow, run_key_menu,
-    run_nav, run_observe, run_which_key, terminal_cols, terminal_size,
+    run_key_menu_fed, run_nav, run_observe, run_which_key, terminal_cols, terminal_size,
 };
 pub use view::{Look, render};

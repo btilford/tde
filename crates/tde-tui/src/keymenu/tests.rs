@@ -438,3 +438,62 @@ fn a_bind_file_lists_its_prefix_table_and_root_keys() {
     let e = file_entries(Source::Rex, &rex, "keys.lua");
     assert!(e.iter().any(|e| e.keys == "prefix |"), "{e:?}");
 }
+
+#[test]
+fn the_multiplexer_group_spins_until_its_keys_arrive_and_the_query_stays() {
+    let keys = KeysConfig::default();
+    let keymap = Keymap::from_config(&keys).expect("keymap");
+    let nav = NavKeys::from_config(&keys).expect("nav keys");
+    let entries = tde_entries(&keymap, &nav, Some(&exports()));
+    let g = |source| Group {
+        source,
+        from: String::new(),
+    };
+    let mut m = KeyMenu::new(vec![g(Source::Tde), g(Source::Tmux)], entries);
+    m.loading(Source::Tmux, "tmux list-keys");
+    assert!(m.is_loading());
+    // The first frame: tde's keys, and a spinner where tmux's go.
+    let s = screen(&m, 100, 40);
+    assert!(s.contains("tmux ⠋ · ") || s.contains("tmux ⠙ · "), "{s}");
+    // Its place in the list, below tde's keys.
+    let s = screen(&m, 100, 200);
+    assert!(s.contains("reading tmux list-keys"), "{s}");
+    typed(&mut m, "s");
+    m.key(Key::Down);
+    let on = m.current().map(|e| e.keys.clone());
+    assert!(on.is_some());
+    m.fill(
+        Source::Tmux,
+        live_entries(Source::Tmux, &sample_bindings(Source::Tmux), true),
+        "from tmux list-keys",
+    );
+    assert!(!m.is_loading());
+    assert_eq!(m.query(), "s");
+    assert_eq!(m.current().map(|e| e.keys.clone()), on, "the cursor stays");
+    let s = screen(&m, 100, 200);
+    assert!(s.contains("from tmux list-keys"), "{s}");
+    assert!(!s.contains("reading tmux"), "{s}");
+}
+
+#[test]
+fn a_read_that_failed_says_why_in_its_group() {
+    let keys = KeysConfig::default();
+    let keymap = Keymap::from_config(&keys).expect("keymap");
+    let nav = NavKeys::from_config(&keys).expect("nav keys");
+    let g = |source| Group {
+        source,
+        from: String::new(),
+    };
+    let mut m = KeyMenu::new(
+        vec![g(Source::Tde), g(Source::Rex)],
+        tde_entries(&keymap, &nav, Some(&exports())),
+    );
+    m.loading(Source::Rex, "rex keymap");
+    m.fill(Source::Rex, Vec::new(), "not read: timed out");
+    let s = screen(&m, 120, 200);
+    assert!(
+        s.contains("no rex keys read") || s.contains("no Rex keys read"),
+        "{s}"
+    );
+    assert!(s.contains("not read: timed out"), "{s}");
+}

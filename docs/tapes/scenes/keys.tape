@@ -74,3 +74,12 @@ Shot keys-menu-copied
 Ctrl+U
 Type "A"
 Shot keys-menu-capital
+
+# Loading (`--fake-delay`): tde's keys at once, the multiplexer's group spinning
+# (on the search line, and in its place below tde's) until its keys land at 4s.
+# The query typed meanwhile stays.
+@scene keys-menu-loading sizes=120,50 cmd=keys args=--menu --fake-delay 4000
+Type "split"
+Shot keys-menu-loading
+Sleep 3s
+Shot keys-menu-loaded

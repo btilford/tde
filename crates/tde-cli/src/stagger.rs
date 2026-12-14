@@ -23,6 +23,11 @@ impl FakeDelay {
     pub(crate) fn stagger(self) -> Stagger {
         Stagger::new(self.fake_delay)
     }
+
+    /// Whether `--fake-delay` was given.
+    pub(crate) const fn is_set(self) -> bool {
+        self.fake_delay.is_some()
+    }
 }
 
 /// When each part of the sample arrives.

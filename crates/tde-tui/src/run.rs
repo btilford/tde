@@ -722,18 +722,41 @@ pub fn run_which_key(mut which: crate::whichkey::WhichKey, look: &Look) -> io::R
 /// Run the key menu (`tde keys --menu`) until it closes: the entry to run, or
 /// `None`. `C-y` copies the entry's binding with OSC 52 and the menu stays open.
 pub fn run_key_menu(menu: &mut crate::keymenu::KeyMenu, look: &Look) -> io::Result<Option<usize>> {
+    run_key_menu_fed(menu, look, &mut |_| false)
+}
+
+/// [`run_key_menu`] with a group still being read: `pump` takes in what arrived
+/// (never waiting) and says whether anything changed. The menu draws at once, the
+/// group shows a spinner until its keys arrive, and the loop draws only on a
+/// change, a key, or a spinner's frame (`ui.motion`).
+pub fn run_key_menu_fed(
+    menu: &mut crate::keymenu::KeyMenu,
+    look: &Look,
+    pump: &mut dyn FnMut(&mut crate::keymenu::KeyMenu) -> bool,
+) -> io::Result<Option<usize>> {
     use crate::keymenu::Outcome as O;
     let mut terminal = start(false)?;
+    let mut redraw = Redraw::new();
     let result = (|| -> io::Result<Option<usize>> {
         loop {
-            terminal.draw(|f| {
-                let area = f.area();
-                crate::keymenu::render_key_menu(menu, look, area, f.buffer_mut());
-            })?;
-            if event::poll(TICK)?
+            redraw.mark_if(pump(menu));
+            let spinning = menu.is_loading();
+            if redraw.due(look.motion(), spinning) {
+                terminal.draw(|f| {
+                    let area = f.area();
+                    crate::keymenu::render_key_menu(menu, look, area, f.buffer_mut());
+                })?;
+            }
+            let wait = if spinning {
+                Redraw::wait(FEED_TICK, look.motion(), true)
+            } else {
+                TICK
+            };
+            if event::poll(wait)?
                 && let Event::Key(k) = event::read()?
                 && k.kind == KeyEventKind::Press
             {
+                redraw.mark();
                 match menu.key(decode(k)) {
                     O::Continue => {}
                     O::Close => return Ok(None),

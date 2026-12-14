@@ -27,7 +27,8 @@ use tde_tui::bindfiles::{self, Exports};
 use tde_tui::keymenu::{self, Bind, Entry, Group, KeyMenu, Run, Source};
 use tde_tui::keys::{Key, Keymap};
 use tde_tui::nav::NavKeys;
-use tde_tui::{Look, run_key_menu};
+use tde_tui::section::{Load, Section};
+use tde_tui::{Look, run_key_menu_fed};
 
 use crate::{
     EnvMuxError, KeysArgs, env_mux, export_keys, keys_list, terminal_glyphs, terminal_theme,
@@ -72,6 +73,11 @@ struct Sources<'a> {
     config: &'a Config,
     fake: bool,
     live: &'a LiveMux,
+    /// Leave the live read to a worker: the group is drawn loading, and
+    /// [`Built::deferred`] says which one to read.
+    defer: bool,
+    /// With `--fake-delay`, the sample's keys are read on the worker too, this late.
+    delay: Option<crate::stagger::Stagger>,
 }
 
 impl Sources<'_> {
@@ -89,6 +95,53 @@ struct Built {
     menu: KeyMenu,
     read: Vec<LiveKeys>,
     exports: Option<Exports>,
+    /// The group whose live keys are still to be read, and what reads them.
+    deferred: Option<(Source, &'static str)>,
+}
+
+/// How long the live read of the keys may take: a wedged multiplexer then says why
+/// in the group instead of spinning for good.
+const READ_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What the worker read: the keys as the menu lists them and, read live, the
+/// bindings to run them by.
+struct Read {
+    binds: Vec<Bind>,
+    keys: Vec<(Bind, Binding)>,
+    live: bool,
+}
+
+/// The live keys of `kind`, read on a worker of the menu's: a multiplexer handle of
+/// its own, with a deadline.
+fn live_reader(kind: MuxKind) -> impl Fn() -> Result<Read, String> + Send + Sync {
+    move || {
+        let read = tde_adapters::BoundedRunner::within(READ_BUDGET);
+        let host = LocalHost::new(SystemRunner, Profile::Personal)
+            .host_id()
+            .map_err(|e| e.to_string())?;
+        let m = mux::local_shared(kind, read, host, Profile::Personal, Env::from_process());
+        let keys = read_live_keys(m.as_ref())?;
+        Ok(Read {
+            binds: keys.iter().map(|(b, _)| b.clone()).collect(),
+            keys,
+            live: true,
+        })
+    }
+}
+
+/// The sample's keys of `source`, `stagger` late (`--fake-delay`).
+fn sample_reader(
+    source: Source,
+    stagger: crate::stagger::Stagger,
+) -> impl Fn() -> Result<Read, String> + Send + Sync {
+    move || {
+        stagger.wait(0);
+        Ok(Read {
+            binds: keymenu::sample_bindings(source),
+            keys: Vec::new(),
+            live: false,
+        })
+    }
 }
 
 /// `tde keys --menu`.
@@ -120,16 +173,76 @@ pub fn run(config_path: &Path, config: Config, args: &KeysArgs) -> Result<ExitCo
         config: &config,
         fake: args.fake,
         live: &live,
+        defer: true,
+        delay: args
+            .fake
+            .then(|| args.delay.stagger())
+            .filter(|_| args.delay.is_set()),
     };
     let mut built = build(&sources, &keymap, &nav);
     let look = Look::new(
         terminal_theme(&config, None),
         terminal_glyphs(&config, None),
-    );
-    let Some(i) = run_key_menu(&mut built.menu, &look)? else {
+    )
+    .with_motion(config.ui.motion);
+    // TDE's group is drawn at once; the multiplexer's keys (`tmux list-keys`, `rex
+    // keymap`) are read on a worker, the group spinning until they arrive.
+    let mut reading = built.deferred.map(|(source, list)| {
+        let mut s = match sources.delay {
+            Some(stagger) => Section::new(list, sample_reader(source, stagger), READ_BUDGET * 2),
+            None => {
+                let kind = sources.live_kind().unwrap_or(MuxKind::Tmux);
+                Section::new(list, live_reader(kind), READ_BUDGET * 2)
+            }
+        };
+        s.start();
+        (source, list, s)
+    });
+    let read = &mut built.read;
+    let chosen = run_key_menu_fed(&mut built.menu, &look, &mut |menu| {
+        let Some((source, list, s)) = reading.as_mut() else {
+            return false;
+        };
+        if !s.poll() {
+            return false;
+        }
+        match s.load() {
+            Load::Ready(got) | Load::Stale(got, _) => {
+                let sample = if got.live { "" } else { " (sample)" };
+                menu.fill(
+                    *source,
+                    keymenu::live_entries(*source, &got.binds, got.live),
+                    format!("from {list}{sample}"),
+                );
+                if got.live {
+                    read.push(LiveKeys {
+                        source: *source,
+                        keys: got.keys.clone(),
+                    });
+                }
+            }
+            Load::Failed(e) => menu.fill(*source, Vec::new(), format!("not read: {e}")),
+            Load::Loading { .. } => {}
+        }
+        reading = None;
+        true
+    })?;
+    let still_reading = reading.is_some();
+    let Some(i) = chosen else {
         return Ok(ExitCode::SUCCESS);
     };
     let entry = built.menu.entries()[i].clone();
+    // A tde key runs through the multiplexer's own binding in Rex: not known yet.
+    if still_reading
+        && matches!(entry.run, Run::Sub(_))
+        && sources.live_kind() == Some(MuxKind::Rex)
+    {
+        eprintln!(
+            "tde keys --menu: {}: the Rex keys were still loading; open the menu again",
+            entry.keys
+        );
+        return Ok(ExitCode::FAILURE);
+    }
     let mux = match live {
         Ok(Some(m)) => m,
         Ok(None) => {
@@ -164,11 +277,15 @@ fn build(sources: &Sources<'_>, keymap: &Keymap, nav: &NavKeys) -> Built {
         from: String::new(),
     }];
     let mut read = Vec::new();
+    let mut deferred = None;
     if let Some(source) = mux_source(sources) {
-        let from = mux_group(sources, source, &mut entries, &mut read);
+        let from = mux_group(sources, source, &mut entries, &mut read, &mut deferred);
         groups.push(Group { source, from });
     }
     let mut menu = KeyMenu::new(groups, entries);
+    if let Some((source, list)) = deferred {
+        menu.loading(source, list);
+    }
     if let Some(e) = export_error {
         menu.say(format!("the sub-prefix keys are not listed: {e}"));
     }
@@ -176,6 +293,7 @@ fn build(sources: &Sources<'_>, keymap: &Keymap, nav: &NavKeys) -> Built {
         menu,
         read,
         exports,
+        deferred,
     }
 }
 
@@ -200,6 +318,7 @@ fn mux_group(
     source: Source,
     entries: &mut Vec<Entry>,
     read: &mut Vec<LiveKeys>,
+    deferred: &mut Option<(Source, &'static str)>,
 ) -> String {
     let keys = &sources.config.keys;
     let (kind, file, list, inside, key) = match source {
@@ -212,12 +331,20 @@ fn mux_group(
             "keys.tmux",
         ),
     };
+    if sources.fake && sources.delay.is_some() {
+        *deferred = Some((source, list));
+        return String::new();
+    }
     if sources.fake {
         let binds = keymenu::sample_bindings(source);
         entries.extend(keymenu::live_entries(source, &binds, false));
         return format!("from {list} (sample)");
     }
     if sources.live_kind() == Some(kind) {
+        if sources.defer && matches!(sources.live, Ok(Some(_))) {
+            *deferred = Some((source, list));
+            return String::new();
+        }
         let got = match sources.live {
             Ok(Some(m)) => read_live_keys(m.as_ref()),
             Ok(None) => Err("no multiplexer".to_owned()),
@@ -412,6 +539,8 @@ mod tests {
         };
         let live: LiveMux = Ok(None);
         mux_source(&Sources {
+            defer: false,
+            delay: None,
             config_path: Path::new("config.yaml"),
             config: &config,
             fake: false,
@@ -436,6 +565,8 @@ mod tests {
             ..Config::default()
         };
         let sources = Sources {
+            defer: false,
+            delay: None,
             config_path: Path::new("config.yaml"),
             config: &config,
             fake: false,
@@ -511,6 +642,8 @@ mod tests {
         config.keys.rex = Some(file.display().to_string());
         let live: LiveMux = Ok(None);
         let sources = Sources {
+            defer: false,
+            delay: None,
             config_path: Path::new("config.yaml"),
             config: &config,
             fake: false,
@@ -518,7 +651,7 @@ mod tests {
         };
         let mut entries = Vec::new();
         let mut read = Vec::new();
-        let from = mux_group(&sources, Source::Rex, &mut entries, &mut read);
+        let from = mux_group(&sources, Source::Rex, &mut entries, &mut read, &mut None);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(from.ends_with("view only, not in Rex"), "{from}");
     }
@@ -528,6 +661,8 @@ mod tests {
         let config = Config::default();
         let live: LiveMux = Ok(None);
         let sources = Sources {
+            defer: false,
+            delay: None,
             config_path: Path::new("config.yaml"),
             config: &config,
             fake: true,

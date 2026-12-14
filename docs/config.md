@@ -577,6 +577,13 @@ multiplexer, **tmux** or **Rex** (in tmux a popup, 80% x 70%, the whole window b
   the group line says `view only, not in tmux` (or Rex). A group with neither says
   so.
 
+The menu draws at once with the TDE group. The running multiplexer's keys are read on
+a worker: until they arrive its group shows `⠹ reading tmux list-keys…` in its place
+and a spinner beside the count on the search line, and what you type meanwhile stays.
+A read that fails, or takes more than five seconds, says why on the group line
+(`not read: …`). In Rex, `Enter` on a `prefix a` key needs those keys: chosen before
+they arrive it says so and runs nothing.
+
 Type to filter: every word must match the keys, the command or the description. The
 search is smart case, as in vim and fzf: `a` matches `a` and `A`, while `A` finds only
 the capital, and a query that is one key (`A`, `C-s`, `]`) lists the entries bound to
