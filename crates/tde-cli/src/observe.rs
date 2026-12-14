@@ -329,6 +329,15 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
             );
         }
         return Ok(match chosen {
+            // Probe names are already filtered; this also covers a config source,
+            // so `--print` never writes a control character to the terminal.
+            Some(s) if !tde_core::text::is_clean(&s.command) => {
+                eprintln!(
+                    "tde observe: the command has a control character or bidi mark; not printing it: {}",
+                    tde_core::text::clean_line(&s.command)
+                );
+                ExitCode::FAILURE
+            }
             Some(s) => {
                 crate::emit(&format!("{}\n", s.command))?;
                 ExitCode::SUCCESS

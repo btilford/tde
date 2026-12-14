@@ -161,7 +161,10 @@ pub fn parse(text: &str, host: Option<&str>, target: &str, viewer: Viewer) -> Fo
         if part == JOURNALD || part == JOURNALD_USER {
             // `api.service loaded active running API server`
             let unit = line.split_whitespace().next().unwrap_or_default();
-            if unit.ends_with(".service") {
+            // systemd escapes anything odd in a name (`\x1b`), so a raw control
+            // character or bidi mark is a host lying about its units: skip it, as it
+            // would end up in a command `--print` writes to the terminal.
+            if unit.ends_with(".service") && tde_core::text::is_clean(unit) {
                 if part == JOURNALD {
                     units.push(unit.to_owned());
                 } else {
@@ -177,7 +180,10 @@ pub fn parse(text: &str, host: Option<&str>, target: &str, viewer: Viewer) -> Fo
             }
             let mut f = line.split('|');
             let name = f.next().unwrap_or_default().trim();
-            if name.is_empty() {
+            // docker names are `[a-zA-Z0-9][a-zA-Z0-9_.-]*`; the whole line is
+            // checked, so no field brings a control character or bidi mark into a
+            // command tde prints.
+            if name.is_empty() || !tde_core::text::is_clean(line) {
                 continue;
             }
             containers.push(Container {
@@ -328,6 +334,24 @@ mod tests {
             problems,
             ["docker: permission denied (on its socket: is the user in the docker group?)"]
         );
+    }
+
+    #[test]
+    fn names_with_control_characters_or_bidi_marks_are_skipped() {
+        let probe = "@tde-journald\n\
+            api.service loaded active running API\n\
+            api\u{1b}]0;owned\u{7}.service loaded active running x\n\
+            api\u{202e}.service loaded active running x\n\
+            @tde-docker\n\
+            api-app|app:1|false|api\n\
+            api\u{1b}[2J|app:1|false|api\n\
+            @tde-end\n";
+        let (sources, _, _) = up(probe, "api");
+        assert!(
+            sources.iter().all(|s| tde_core::text::is_clean(&s.command)),
+            "{sources:?}"
+        );
+        assert_eq!(sources.len(), 2, "{sources:?}");
     }
 
     #[test]
