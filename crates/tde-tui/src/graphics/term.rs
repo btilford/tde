@@ -61,7 +61,7 @@ pub(crate) fn read_with(timeout: Duration, mut next: impl FnMut(Duration) -> Rea
     let start = Instant::now();
     let mut got = Vec::new();
     let end = |got: Vec<u8>, timed_out: bool| {
-        let reply = final_reply(&got);
+        let reply = final_reply(&without_pastes(&got));
         Probe {
             reply,
             timed_out,
@@ -69,7 +69,7 @@ pub(crate) fn read_with(timeout: Duration, mut next: impl FnMut(Duration) -> Rea
         }
     };
     loop {
-        if let Some(r) = parse_reply(&got) {
+        if let Some(r) = parse_reply(&without_pastes(&got)) {
             return Probe {
                 reply: r,
                 timed_out: false,
@@ -122,14 +122,52 @@ fn read_reply(timeout: Duration) -> Probe {
     read_with(timeout, |_| Read::End)
 }
 
+/// Where a bracketed paste starts and ends: the terminal wraps what is pasted in
+/// these while bracketed paste is on.
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+
+/// `bytes` without its bracketed pastes, a cut-off one at the end included: what
+/// the probe's reply is read from, so pasted text never passes for one.
+fn without_pastes(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &bytes[i..];
+        if rest.starts_with(PASTE_START) {
+            i += paste_len(rest);
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+/// How long the bracketed paste at the start of `rest` is, its end marker
+/// included: all of `rest` when it is cut off.
+fn paste_len(rest: &[u8]) -> usize {
+    rest[PASTE_START.len()..]
+        .windows(PASTE_END.len())
+        .position(|w| w == PASTE_END)
+        .map_or(rest.len(), |n| PASTE_START.len() + n + PASTE_END.len())
+}
+
 /// `bytes` without the probe's replies: the graphics reply (`ESC _ G … ESC \`) and
 /// the device attributes (`ESC [ ? … c`), a cut-off one at the end included (the
-/// rest of it comes late, as keys [`super::LateReply`] swallows).
+/// rest of it comes late, as keys [`super::LateReply`] swallows). A bracketed paste
+/// is kept whole, its markers included: what was pasted is never read as a reply.
 fn not_reply(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         let rest = &bytes[i..];
+        if rest.starts_with(PASTE_START) {
+            let len = paste_len(rest);
+            out.extend_from_slice(&rest[..len]);
+            i += len;
+            continue;
+        }
         if rest.starts_with(b"\x1b_G") {
             match rest.windows(2).position(|w| w == b"\x1b\\") {
                 Some(end) => i += end + 2,
@@ -153,7 +191,10 @@ fn not_reply(bytes: &[u8]) -> Vec<u8> {
 /// Keys typed while the probe read standard input, as the event loop would have
 /// read them: printable characters, Enter, Tab, Backspace, Esc, control and Alt
 /// keys, and the arrows, Home, End, Delete and the page keys. A sequence it does
-/// not know is dropped whole, never typed as its characters.
+/// not know is dropped whole, never typed as its characters. A bracketed paste is
+/// one [`Event::Paste`], as the event loop reads it with bracketed paste on, so a
+/// pasted newline is never an Enter; one cut off before its end is dropped with
+/// all that follows it, never typed.
 pub fn typed_events(bytes: &[u8]) -> Vec<Event> {
     let key = |code, mods| Event::Key(KeyEvent::new(code, mods));
     let none = KeyModifiers::NONE;
@@ -165,6 +206,16 @@ pub fn typed_events(bytes: &[u8]) -> Vec<Event> {
         let c = chars[i];
         i += 1;
         match c {
+            '\x1b' if chars[i..].starts_with(&['[', '2', '0', '0', '~']) => {
+                let start = i + 5;
+                let end = ['\x1b', '[', '2', '0', '1', '~'];
+                let Some(n) = chars[start..].windows(end.len()).position(|w| w == end) else {
+                    // Cut off: the rest is pasted text, not keys.
+                    break;
+                };
+                out.push(Event::Paste(chars[start..start + n].iter().collect()));
+                i = start + n + end.len();
+            }
             '\x1b' => match chars.get(i) {
                 None => out.push(key(KeyCode::Esc, none)),
                 Some('[' | 'O') => {
@@ -408,5 +459,51 @@ mod tests {
             ]
         );
         assert_eq!(typed_events("é".as_bytes()), [k(KeyCode::Char('é'), none)]);
+    }
+
+    #[test]
+    fn a_paste_typed_while_the_probe_reads_is_one_paste_never_keys() {
+        let k = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        // Keys before and after a paste holding a newline, a tab and a Ctrl char.
+        assert_eq!(
+            typed_events(b"a\x1b[200~rm -rf x\r\n\ty\x03\x1b[201~b"),
+            [
+                k(KeyCode::Char('a')),
+                Event::Paste("rm -rf x\r\n\ty\x03".to_owned()),
+                k(KeyCode::Char('b')),
+            ]
+        );
+        // Cut off before its end: nothing of it is typed.
+        assert_eq!(typed_events(b"a\x1b[200~yes\r"), [k(KeyCode::Char('a'))]);
+        assert_eq!(typed_events(b"\x1b[200~"), []);
+    }
+
+    #[test]
+    fn a_paste_is_kept_whole_beside_the_reply() {
+        // What was pasted looks like a reply; the real reply follows it.
+        let pasted = "\x1b[200~x\x1b[?1c\x1b_Gi=1;OK\x1b\\\r\x1b[201~";
+        let p = read_with(
+            TIMEOUT,
+            bytes(&["a", pasted, "\x1b_Gi=31;OK\x1b\\b\x1b[?62;4c"]),
+        );
+        assert_eq!(p.reply, Reply::Ok);
+        assert_eq!(p.typed, format!("a{pasted}b").into_bytes());
+        assert_eq!(
+            typed_events(&p.typed)
+                .into_iter()
+                .filter(|e| matches!(e, Event::Paste(_)))
+                .count(),
+            1
+        );
+        // A paste cut off at the timeout is kept as it came, and typed as nothing.
+        let p = read_with(TIMEOUT, bytes(&["a\x1b[200~x\r"]));
+        assert!(p.timed_out);
+        assert_eq!(
+            typed_events(&p.typed),
+            [Event::Key(KeyEvent::new(
+                KeyCode::Char('a'),
+                KeyModifiers::NONE
+            ))]
+        );
     }
 }
