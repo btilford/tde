@@ -312,6 +312,29 @@ fn an_agent_row_from_another_tmux_server_never_takes_a_reused_pane() {
     );
 }
 
+/// A session only an agent was placed under (tde opened a pane there) spawned no
+/// session: under the session lens it stays at the top level, heading nothing.
+#[test]
+fn a_session_that_only_an_agent_came_from_stays_at_the_top_level() {
+    let map = placed(&[row(NodeKind::Pane, "%7", from(None, Some("%3"), None))]);
+    assert_eq!(
+        parent_of(&map, &agent("%7")),
+        Some(Parent::Item(session("api-docs-sync")))
+    );
+    let view = Lenses::default()
+        .apply(
+            "lineage",
+            &graph(),
+            &Inputs {
+                spawned_by: map,
+                ..Inputs::default()
+            },
+        )
+        .expect("lineage lens");
+    assert_eq!(view.sections.len(), 1, "only the top level");
+    assert!(rows(&view.sections[0]).contains(&"api-docs-sync"));
+}
+
 #[test]
 fn another_host_s_rows_are_left_alone() {
     let mut other = row(NodeKind::Session, "infra", from(None, Some("%3"), None));

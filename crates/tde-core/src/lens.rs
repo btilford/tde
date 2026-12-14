@@ -874,8 +874,9 @@ struct Index<'a> {
     up: BTreeMap<&'a ItemId, Vec<&'a ItemId>>,
     /// The work items that track an item.
     tracked_by: BTreeMap<&'a ItemId, Vec<&'a ItemId>>,
-    /// The live items something was spawned from.
-    spawned_from: BTreeSet<&'a ItemId>,
+    /// The live items something was spawned from, with the kind of what they
+    /// spawned: a session that only an agent was placed under spawned no session.
+    spawned_from: BTreeSet<(&'a ItemId, EntityKind)>,
 }
 
 impl<'a> Index<'a> {
@@ -902,9 +903,9 @@ impl<'a> Index<'a> {
         }
         let spawned_from = inputs
             .spawned_by
-            .values()
-            .filter_map(|s| match &s.parent {
-                Parent::Item(id) if graph.get(id).is_some() => Some(id),
+            .iter()
+            .filter_map(|(child, s)| match &s.parent {
+                Parent::Item(id) if graph.get(id).is_some() => Some((id, graph.get(child)?.kind())),
                 _ => None,
             })
             .collect();
@@ -1107,7 +1108,7 @@ impl<'a> Index<'a> {
                 (_, Some(label)) => vec![SectionKey::Gone(label)],
                 (chain, None) => match chain.first() {
                     Some(root) => vec![SectionKey::Item(root.id.clone())],
-                    None if self.spawned_from.contains(&leaf.id) => {
+                    None if self.spawned_from.contains(&(&leaf.id, leaf.kind())) => {
                         vec![SectionKey::Item(leaf.id.clone())]
                     }
                     None => Vec::new(),
