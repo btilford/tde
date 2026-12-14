@@ -2407,10 +2407,11 @@ pub fn run_dash(
     close_then_attach(restore, result, attacher)
 }
 
-/// Run `tde cmd`'s line in this terminal until it closes: `Esc`, `⏎` on an empty
-/// line, or a command that closes it. `resize` is told the lines the command line
-/// wants whenever that changes (its pane grows for completion and shrinks after);
-/// the terminal's own size is what is drawn.
+/// Run `tde cmd`'s line until it closes. The line takes keys from its first frame;
+/// targets read on a worker arrive through [`crate::cmdline::Exec::pump`], a
+/// spinner on the line until then (`cmd.loading`). The loop draws on a key, an
+/// arrival, or a spinner's frame (`ui.motion`). `resize` sizes the line's own
+/// pane, called again whenever something arrives (the pane itself may be what did).
 pub fn run_cmd(
     cmd: &mut crate::cmdline::CmdLine,
     look: &Look,
@@ -2426,28 +2427,42 @@ pub fn run_cmd(
     let mut terminal = start(false)?;
     execute!(io::stdout(), EnableBracketedPaste)?;
     let mut wanted = 0;
+    let mut redraw = Redraw::new();
     let result = (|| -> io::Result<()> {
         loop {
-            let comp = cmd.completion();
-            let w = usize::from(terminal.size()?.width);
-            let h = crate::cmdline_view::height(&cmd.edit, &comp, &cmd.said, look, w);
-            if h != wanted {
-                wanted = h;
-                resize(h);
+            if exec.pump(cmd) {
+                redraw.mark();
+                wanted = 0;
             }
-            terminal.draw(|f| {
-                let area = f.area();
-                let (x, y) = crate::cmdline_view::render(
-                    &cmd.edit,
-                    &comp,
-                    &cmd.said,
-                    look,
-                    area,
-                    f.buffer_mut(),
-                    cmd.ctx.now,
-                );
-                f.set_cursor_position(Position::new(x, y));
-            })?;
+            let spinning = cmd.loading.is_some();
+            if redraw.due(look.motion(), spinning) {
+                let spin = spinner_now(look.icons, look.motion());
+                let comp = cmd.completion_spinning(spin);
+                let w = usize::from(terminal.size()?.width);
+                let h = crate::cmdline_view::height(&cmd.edit, &comp, &cmd.said, look, w);
+                if h != wanted {
+                    wanted = h;
+                    resize(h);
+                }
+                terminal.draw(|f| {
+                    let area = f.area();
+                    let (x, y) = crate::cmdline_view::render(
+                        &cmd.edit,
+                        &comp,
+                        &cmd.said,
+                        look,
+                        area,
+                        f.buffer_mut(),
+                        cmd.ctx.now,
+                    );
+                    f.set_cursor_position(Position::new(x, y));
+                })?;
+            }
+            let wait = Redraw::wait(FEED_TICK, look.motion(), spinning);
+            if !event::poll(if spinning { wait } else { TICK })? {
+                continue;
+            }
+            redraw.mark();
             match event::read()? {
                 Event::Key(k) if k.kind == KeyEventKind::Press => {
                     if !cmd.key(decode(k), exec) {
@@ -2455,6 +2470,7 @@ pub fn run_cmd(
                     }
                 }
                 Event::Paste(text) => cmd.paste(&text),
+                // A resize redraws.
                 _ => {}
             }
         }

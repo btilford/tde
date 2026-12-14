@@ -32,9 +32,11 @@ use tde_core::{
 };
 use tde_tui::card::BlockedOn;
 use tde_tui::cmdline::{self, CmdLine, Ctx, Exec, History, Line, Ran, Scope, Surface, TargetRow};
+use tde_tui::section::{Load, Section};
+use tde_tui::worker::Fetch;
 use tde_tui::{Entries, Look, NoMux, RecordingMux};
 
-use crate::{local, nav, split, unix_now};
+use crate::{nav, split, unix_now};
 
 /// The tmux pane option that marks the pane `--open` made.
 pub(crate) const MARK: &str = tde_core::marks::CMD;
@@ -61,6 +63,8 @@ pub struct CmdArgs {
     /// Use the built-in sample data and a recording multiplexer.
     #[arg(long)]
     fake: bool,
+    #[command(flatten)]
+    delay: crate::stagger::FakeDelay,
     /// Print the verb table as markdown (`docs/command-line.md`) and exit.
     #[arg(long, conflicts_with_all = ["open", "line"])]
     verbs: bool,
@@ -154,6 +158,7 @@ pub fn verb(config_path: &Path, v: &Verb<'_>) -> Result<ExitCode> {
     let ran = Executor {
         world: &mut world,
         interactive: false,
+        reads: None,
     }
     .run_line(&line, &scope);
     if let Some(a) = world.attach.take() {
@@ -189,10 +194,71 @@ struct World {
     /// A switch with no client to move: how to attach the terminal, once the line
     /// has closed.
     attach: Option<Attach>,
+    /// The targets are still being read ([`World::waiting`]): a line that acts on
+    /// one says so instead of running.
+    loading: bool,
+}
+
+/// What a worker reads for the line's targets: the panes and agents, the session
+/// tde runs in, and which multiplexer.
+#[derive(Debug, Clone, Default)]
+struct WorldRead {
+    items: Vec<tde_core::Item>,
+    current: Option<ItemId>,
+    kind: Option<MuxKind>,
+    host: Option<tde_core::HostId>,
+    /// What could not be read; the rest still loads.
+    warnings: Vec<String>,
+}
+
+/// This machine's panes and agents, on any thread.
+fn read_world(config: &Config) -> Result<WorldRead> {
+    let mut warnings = Vec::new();
+    let crate::LocalRead {
+        mut items,
+        current,
+        mux,
+        host,
+    } = crate::read_local(config, Env::from_process(), true, &mut |w| warnings.push(w))?;
+    match nav::statuses() {
+        Ok(s) => nav::add_agents(&mut items, &host, &s, unix_now(), nav::timeouts(config)),
+        Err(e) => warnings.push(format!("{e:#}")),
+    }
+    Ok(WorldRead {
+        items,
+        current,
+        kind: mux,
+        host: Some(host),
+        warnings,
+    })
+}
+
+/// The sample's panes and agents.
+fn read_sample() -> Result<WorldRead> {
+    Ok(WorldRead {
+        items: Fake::sample().snapshot()?,
+        ..WorldRead::default()
+    })
 }
 
 impl World {
     fn new(config: &Config, config_path: &Path, fake: bool, pane: Option<&str>) -> Result<Self> {
+        let mut w = Self::waiting(config, config_path, fake);
+        let read = if fake {
+            read_sample()?
+        } else {
+            read_world(config)?
+        };
+        for warning in &read.warnings {
+            eprintln!("tde: {warning}");
+        }
+        w.take(read, pane)?;
+        Ok(w)
+    }
+
+    /// The world before its targets are read: no rows, and a multiplexer that says
+    /// the sessions are still loading. [`World::take`] fills it in.
+    fn waiting(config: &Config, config_path: &Path, fake: bool) -> Self {
         let lenses = config
             .resolved_lenses()
             .map(|l| {
@@ -207,51 +273,75 @@ impl World {
                     .collect()
             })
             .unwrap_or_default();
-        if fake {
-            let items = Fake::sample().snapshot()?;
-            let entries = Entries::build(&Graph::build(items)?);
-            let rows = cmdline::rows_of(&entries.rows);
-            // The sample's shell pane: where the line was opened from.
-            let focused = Some(TargetRow::pane(
-                ItemId::new("pane:host-a:%4"),
-                pane.unwrap_or("%4"),
-                "host-a",
-            ));
-            let read: BlockedOn =
-                Arc::new(|a: &ItemId| nav::fake_blocked_on(Fake::sample(), a, true));
-            return Ok(Self {
-                scope: Scope {
-                    rows,
-                    selection: Vec::new(),
-                    focused,
-                },
-                mux: Box::new(RecordingMux::sample()),
-                read: Some(read),
-                fake: true,
-                config_path: config_path.to_owned(),
-                now: FAKE_NOW,
-                kind: None,
-                lenses,
-                attach: None,
-            });
-        }
-        let crate::Local {
-            mut items,
-            current,
+        let read: BlockedOn = if fake {
+            Arc::new(|a: &ItemId| nav::fake_blocked_on(Fake::sample(), a, true))
+        } else {
+            Arc::new(nav::blocked_now)
+        };
+        let mux: Box<dyn MuxActions> = if fake {
+            Box::new(RecordingMux::sample())
+        } else {
+            Box::new(tde_tui::portal_feed::Pending)
+        };
+        Self {
+            scope: Scope::default(),
             mux,
-        } = local(config)?;
-        let host = LocalHost::new(SystemRunner, Profile::Personal).host_id()?;
-        match nav::statuses() {
-            Ok(s) => nav::add_agents(&mut items, &host, &s, unix_now(), nav::timeouts(config)),
-            Err(e) => eprintln!("tde: {e:#}"),
+            read: Some(read),
+            fake,
+            config_path: config_path.to_owned(),
+            now: if fake { FAKE_NOW } else { unix_now() },
+            kind: None,
+            lenses,
+            attach: None,
+            loading: true,
         }
-        let kind = mux.as_ref().map(|m| m.kind());
+    }
+
+    /// Take in the targets a worker read: the rows, the pane the line was opened
+    /// from (`pane`), and the multiplexer to act through.
+    fn take(&mut self, read: WorldRead, pane: Option<&str>) -> Result<()> {
+        let WorldRead {
+            items,
+            current,
+            kind,
+            host,
+            ..
+        } = read;
+        self.loading = false;
+        if self.fake {
+            let entries = Entries::build(&Graph::build(items)?);
+            // The sample's shell pane: where the line was opened from.
+            self.scope = Scope {
+                rows: cmdline::rows_of(&entries.rows),
+                selection: Vec::new(),
+                focused: Some(TargetRow::pane(
+                    ItemId::new("pane:host-a:%4"),
+                    pane.unwrap_or("%4"),
+                    "host-a",
+                )),
+            };
+            return Ok(());
+        }
+        let host = match host {
+            Some(h) => h,
+            None => LocalHost::new(SystemRunner, Profile::Personal).host_id()?,
+        };
         let cwd =
             std::env::current_dir().map_or_else(|_| String::from("."), |d| d.display().to_string());
-        let bridge: Box<dyn MuxActions> = match mux {
-            Some(m) => Box::new(crate::lineage::bridge(m, &items, cwd).with_current(current)),
+        self.mux = match kind {
+            Some(k) => {
+                let m = mux::local(
+                    k,
+                    SystemRunner,
+                    host.clone(),
+                    Profile::Personal,
+                    Env::from_process(),
+                );
+                Box::new(crate::lineage::bridge(m, &items, cwd).with_current(current))
+            }
             None => Box::new(NoMux),
         };
+        self.kind = kind;
         let entries = Entries::build(&Graph::build(items)?);
         let rows = cmdline::rows_of(&entries.rows);
         let focused = pane.map(|p| {
@@ -268,22 +358,12 @@ impl World {
                 .and_then(TargetRow::of)
                 .unwrap_or_else(|| TargetRow::pane(id, p, host.as_str()))
         });
-        let read: BlockedOn = Arc::new(nav::blocked_now);
-        Ok(Self {
-            scope: Scope {
-                rows,
-                selection: Vec::new(),
-                focused,
-            },
-            mux: bridge,
-            read: Some(read),
-            fake: false,
-            config_path: config_path.to_owned(),
-            now: unix_now(),
-            kind,
-            lenses,
-            attach: None,
-        })
+        self.scope = Scope {
+            rows,
+            selection: Vec::new(),
+            focused,
+        };
+        Ok(())
     }
 
     /// `tde --config <path> <args>` run to its end, and what it printed.
@@ -341,7 +421,26 @@ struct Executor<'a> {
     /// The line is open in a terminal: `:yank` copies with OSC 52, long output
     /// opens a pane.
     interactive: bool,
+    /// The interactive line's reads, on workers ([`Exec::pump`]).
+    reads: Option<Reads>,
 }
+
+/// What the open line reads after its first frame.
+struct Reads {
+    /// The targets: the panes and agents.
+    world: Section<WorldRead>,
+    /// The pane the line was opened from, as `--pane` named it.
+    pane: Option<String>,
+    /// Whether this pane is the one `--open` made (a tmux `display-message`), so the
+    /// line sizes it; told to the resize through `own`.
+    own_read: Option<Fetch<Option<String>>>,
+    own: std::rc::Rc<std::cell::RefCell<Option<String>>>,
+    /// What could not be read, said once the line has closed.
+    warnings: Vec<String>,
+}
+
+/// How long the targets may take before the line says so: they keep loading.
+const READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The rows `line`'s targets name, and the text after them.
 fn rows_of(line: &Line, scope: &Scope) -> Result<(Vec<TargetRow>, String), Ran> {
@@ -568,6 +667,13 @@ impl Executor<'_> {
 
 impl Exec for Executor<'_> {
     fn run_line(&mut self, line: &Line, scope: &Scope) -> Ran {
+        let acts = matches!(
+            line.verb.name,
+            "send" | "kill" | "rename" | "switch" | "yank"
+        );
+        if acts && self.world.loading {
+            return Ran::said(tde_tui::portal_feed::STILL_LOADING, true);
+        }
         match line.verb.name {
             "q" => Ran {
                 close: true,
@@ -595,6 +701,47 @@ impl Exec for Executor<'_> {
             }
             other => Ran::said(format!(":{other} is not a tde cmd command"), true),
         }
+    }
+
+    fn pump(&mut self, cmd: &mut CmdLine) -> bool {
+        let Some(r) = self.reads.as_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(own) = r.own_read.as_mut()
+            && let Some(p) = own.poll()
+        {
+            *r.own.borrow_mut() = p;
+            r.own_read = None;
+            changed = true;
+        }
+        if r.world.poll() {
+            changed = true;
+            cmd.loading = None;
+            match r.world.load() {
+                Load::Ready(read) | Load::Stale(read, _) => {
+                    r.warnings.extend(read.warnings.iter().cloned());
+                    if let Err(e) = self.world.take(read.clone(), r.pane.as_deref()) {
+                        r.warnings.push(format!("{e:#}"));
+                        cmd.said = tde_tui::cmdline_view::Said {
+                            output: vec![format!("targets not read: {e:#}")],
+                            problem: true,
+                        };
+                    }
+                }
+                Load::Failed(e) => {
+                    self.world.loading = false;
+                    self.world.mux = Box::new(NoMux);
+                    cmd.said = tde_tui::cmdline_view::Said {
+                        output: vec![format!("targets not read: {e}")],
+                        problem: true,
+                    };
+                }
+                Load::Loading { .. } => {}
+            }
+            cmd.ctx.scope = self.world.scope.clone();
+        }
+        changed
     }
 }
 
@@ -631,13 +778,14 @@ pub fn run(config_path: &Path, args: &CmdArgs) -> Result<ExitCode> {
     if args.open {
         return open(args, config_path);
     }
-    let mut world = World::new(&config, config_path, args.fake, args.pane.as_deref())?;
     if let Some(text) = &args.line {
+        let mut world = World::new(&config, config_path, args.fake, args.pane.as_deref())?;
         let scope = world.scope.clone();
         let ran = match cmdline::parse(Surface::Cmd, text) {
             Ok(Some(line)) => Executor {
                 world: &mut world,
                 interactive: false,
+                reads: None,
             }
             .run_line(&line, &scope),
             Ok(None) => Ran::default(),
@@ -655,9 +803,24 @@ pub fn run(config_path: &Path, args: &CmdArgs) -> Result<ExitCode> {
     let look = Look::new(
         crate::terminal_theme(&config, None),
         crate::terminal_glyphs(&config, None),
-    );
+    )
+    .with_motion(config.ui.motion);
+    // The line takes keys at once: its targets (the panes and agents) are read on a
+    // worker and fill in its completion when they arrive.
+    let mut world = World::waiting(&config, config_path, args.fake);
+    let reader: Box<dyn Fn() -> Result<WorldRead, String> + Send + Sync> = if args.fake {
+        let stagger = args.delay.stagger();
+        Box::new(move || {
+            stagger.wait(0);
+            read_sample().map_err(|e| format!("{e:#}"))
+        })
+    } else {
+        let config = config.clone();
+        Box::new(move || read_world(&config).map_err(|e| format!("{e:#}")))
+    };
+    let mut targets = Section::new("the sessions", reader, READ_DEADLINE);
+    targets.start();
     let mut ctx = Ctx::new(Surface::Cmd, world.now);
-    ctx.scope = world.scope.clone();
     ctx.lenses = world.lenses.clone();
     let history = if args.fake {
         History::in_memory(&[":lens status", ":send @api-refactor \"go on\""])
@@ -665,19 +828,30 @@ pub fn run(config_path: &Path, args: &CmdArgs) -> Result<ExitCode> {
         shared_history(false)
     };
     let mut cmd = CmdLine::new(ctx, history);
+    cmd.loading = Some(std::time::Instant::now());
     // The pane `--open` made grows and shrinks with the line; any other terminal is
-    // left its own size.
+    // left its own size. Which one this is takes a tmux call: on a worker too.
     let env = Env::from_process();
-    let own = (!args.fake && mux::detect(&env, None, &SystemRunner) == Some(MuxKind::Tmux))
+    let own_read = (!args.fake && mux::detect(&env, None, &SystemRunner) == Some(MuxKind::Tmux))
         .then(|| env.tmux_pane.clone())
         .flatten()
-        .filter(|p| {
-            split::Tmux::current()
-                .run(&["display-message", "-p", "-t", p, &format!("#{{{MARK}}}")])
-                .is_ok_and(|v| v.trim() == "1")
+        .map(|p| {
+            let mut f = Fetch::new(
+                move || {
+                    split::Tmux::current()
+                        .run(&["display-message", "-p", "-t", &p, &format!("#{{{MARK}}}")])
+                        .is_ok_and(|v| v.trim() == "1")
+                        .then(|| p.clone())
+                },
+                READ_DEADLINE,
+            );
+            f.start();
+            f
         });
+    let own = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
+    let own_pane = std::rc::Rc::clone(&own);
     let mut resize = |h: usize| {
-        if let Some(p) = &own {
+        if let Some(p) = own_pane.borrow().as_ref() {
             let rows = h.clamp(1, tde_tui::cmdline_view::MAX_HEIGHT).to_string();
             let _ = split::Tmux::current().run(&["resize-pane", "-t", p, "-y", &rows]);
         }
@@ -685,8 +859,19 @@ pub fn run(config_path: &Path, args: &CmdArgs) -> Result<ExitCode> {
     let mut exec = Executor {
         world: &mut world,
         interactive: true,
+        reads: Some(Reads {
+            world: targets,
+            pane: args.pane.clone(),
+            own_read,
+            own,
+            warnings: Vec::new(),
+        }),
     };
-    tde_tui::run_cmd(&mut cmd, &look, &mut exec, &mut resize).context("tde cmd")?;
+    let ran = tde_tui::run_cmd(&mut cmd, &look, &mut exec, &mut resize).context("tde cmd");
+    for w in exec.reads.take().map(|r| r.warnings).unwrap_or_default() {
+        eprintln!("tde: {w}");
+    }
+    ran?;
     // The line has given the terminal back: attach it, when a switch had no client.
     match world.attach.take() {
         Some(a) => crate::attach::finish(Switched::Attach(a)),

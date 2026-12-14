@@ -3277,6 +3277,26 @@ fn portal_cmd(dir: &std::path::Path, args: &str) -> String {
     )
 }
 
+/// `tde cmd` takes keys from its first frame: while its targets load (held back
+/// by `--fake-delay`), a line that names one spins instead of saying it names
+/// nothing, and the rows fill in when they arrive.
+#[cfg(unix)]
+#[test]
+fn cmd_takes_keys_at_once_and_fills_in_its_targets() {
+    let dir = scratch("cmd-load");
+    let cmd = portal_cmd(&dir, "").replace(" portal --fake ", " cmd --fake --fake-delay 1500 ");
+    let Some(t) = PrivateTmux::start_sized("cload", &cmd, 120) else {
+        return;
+    };
+    t.tmux(&["send-keys", "-t", "%0", "send @api"]);
+    let s = t.wait_for("%0", "reading the sessions");
+    assert!(!s.contains("names nothing"), "{s}");
+    let done = t.wait_for("%0", "api-refactor");
+    assert!(done.contains("send @api"), "{done}");
+    t.tmux(&["send-keys", "-t", "%0", "Escape"]);
+    t.wait_for("%0", "CLOSED");
+}
+
 /// The key menu draws tde's keys at once; the multiplexer's group spins until its
 /// keys arrive (`--fake-delay` holds the sample's back), and the query stays.
 #[cfg(unix)]
