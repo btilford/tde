@@ -53,3 +53,10 @@ Shot dash-narrow-decisions
 @scene dash-phone sizes=50 cmd=dash args=--full
 Sleep 800ms
 Shot dash-phone
+
+# Loading (`--fake-delay`): the frame, the column and a spinner where the cards go,
+# in the summary and for the quota; the snapshot lands at 3s, the quota at 4.5s.
+@scene dash-loading sizes=120 cmd=dash args=--fake-delay 3000
+Shot dash-loading
+Sleep 1s
+Shot dash-loading-quota

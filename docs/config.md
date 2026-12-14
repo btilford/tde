@@ -936,6 +936,18 @@ icons:
 - **Logos** drawn as images keep their own colors; `agents.<name>.logo` still says
   which image.
 
+## Motion
+
+Surfaces draw at once and fill in as what they read arrives; a part still loading
+shows a spinner (`⠹`, or `|/-\` with ascii icons). `ui.motion: false` draws the
+still `working` glyph of the icon set instead, and the surface then redraws only as
+its data changes.
+
+```yaml
+ui:
+  motion: false
+```
+
 ## Nav
 
 `nav.share` says whether the navs in every session act as one nav: `all` (the

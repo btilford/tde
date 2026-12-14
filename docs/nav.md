@@ -9,6 +9,10 @@ to tap, never condensed.
 
 ![The nav](screenshots/nav-full-42.png)
 
+The nav draws at once and reads its hosts in the background: until the first
+snapshot arrives its body says `⠹ reading the hosts…`, with a turning spinner, and a
+host still loading says so on its header. Keys work meanwhile.
+
 ## Rows
 
 Each agent and each pane is one row: its state, its name and its age. The cursor's

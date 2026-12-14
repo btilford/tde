@@ -45,3 +45,13 @@ Shot context-cmd
 Type "link API-150"
 Enter
 Shot context-cmd-link
+
+# Loading (the sample held back with the hidden `--fake-delay`): the frame draws at
+# once and each part fills in as it arrives, a spinner in its place until then.
+# Parts land at 4s (the panes), 6s (the ticket) and 8s (the todo lists).
+@scene context-loading sizes=42 cmd=context args=--fake-delay 4000
+Shot context-loading
+Sleep 2.5s
+Shot context-loading-panes
+Sleep 500ms
+Shot context-loading-todos

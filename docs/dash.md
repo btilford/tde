@@ -19,6 +19,14 @@ do for `tde nav`.
 
 ![the dashboard at 120 columns](screenshots/dash-120.png)
 
+## While it loads
+
+The frame, the tabs and the "needs a decision" column draw at once. Until the first
+snapshot arrives, a spinner stands where the cards go, in the column and on the
+summary line (`⠹ reading the agents…`); the quota is read on its own and has its own
+spinner, so a slow quota never holds the cards. A snapshot that fails says why on the
+footer; the last one stays shown.
+
 ## Tabs
 
 `[Overview]`, Review, Dispatch, Cleanup and Metrics, switched with `gt` and `gT`.

@@ -37,6 +37,18 @@ tab lists the acceptance criteria, links and agents instead of counting them.
 | `j` `k` | scroll |
 | `c` | hide (close; also `q` and Esc) |
 
+## While it loads
+
+The sidebar draws at once. The panes, the ticket, the agents' todo lists and the
+branch's change are each read in the background, and each part not there yet shows a
+spinner where it goes (`⠹ reading the ticket…`); one that cannot be read says why
+(`✗ the ticket: …`) and the empty state follows it. A part that has arrived stays as
+it is while it is read again. Keys work from the first frame.
+
+`--follow TARGET` waits for the first read of the panes to find its target; a name
+that matches nothing says so on the problem line. `ui.motion: false` in the config
+draws a still glyph instead of the spinner ([config.md](config.md#motion)).
+
 ## Following focus
 
 The sidebar asks the multiplexer which pane has focus twice a second, and installs
