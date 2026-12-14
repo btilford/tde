@@ -9870,7 +9870,8 @@ fn observe_print_writes_the_providers_commands() {
          \x20     service: /ecs/{target}-{env}\n      region: us-east-1\n\
          \x20   - name: gcp-staging\n      kind: gcp\n      env: staging\n\
          \x20     project: my-project\n\
-         \x20   - name: dd\n      kind: datadog\n      env: staging\n",
+         \x20   - name: dd\n      kind: datadog\n      env: staging\n\
+         \x20 envs:\n    prod:\n      profile: prod\n",
     )
     .expect("write config");
     let print = |extra: &[&str]| {
@@ -9884,7 +9885,7 @@ fn observe_print_writes_the_providers_commands() {
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(
         stdout(&o),
-        "aws logs tail /ecs/api-prod --follow --since 10m --format short --region us-east-1 | lnav\n"
+        "aws logs tail --follow --since 10m --format short --profile prod --region us-east-1 -- /ecs/api-prod | lnav\n"
     );
     let o = print(&["--env", "staging", "--project", "other-project"]);
     assert!(o.status.success(), "{}", stderr(&o));

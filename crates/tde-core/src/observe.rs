@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod provider;
 
-pub use provider::{ProviderConfig, ProviderKind, Scope};
+pub use provider::{EnvDefaults, ProviderConfig, ProviderKind};
 
 /// `observe:` in the config file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -37,6 +37,11 @@ pub struct ObserveConfig {
     /// this machine, where the credentials are.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<ProviderConfig>,
+    /// Defaults per environment, merged under each provider whose `env` names
+    /// it: `{prod: {profile: prod, region: us-east-1}}`. A provider's own key
+    /// wins, and a provider takes only the keys its kind reads.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub envs: std::collections::BTreeMap<String, EnvDefaults>,
 }
 
 /// One source of your own in `observe.sources`.
@@ -96,7 +101,7 @@ impl SignalKind {
 }
 
 /// Where a source came from.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Origin {
     /// A systemd unit's journal.
     Journald,
@@ -109,7 +114,6 @@ pub enum Origin {
     /// A netdata agent's charts for the target.
     Netdata,
     /// `observe.sources` in the config.
-    #[default]
     Config,
     /// A hosted provider of `observe.providers`.
     Provider(ProviderKind),
@@ -131,7 +135,7 @@ impl Origin {
 }
 
 /// One source: where it came from, what it shows, and the command that opens it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
     /// The adapter that found it, or the config.
     pub origin: Origin,
@@ -161,6 +165,16 @@ pub struct Source {
 }
 
 impl Source {
+    /// Whether it is shown when the picker (or `--print`) is on environment
+    /// `want`: a source of no environment always is, and every source with no
+    /// `want`.
+    pub fn in_env(&self, want: Option<&str>) -> bool {
+        match (want, self.env.as_deref()) {
+            (Some(want), Some(have)) => want == have,
+            _ => true,
+        }
+    }
+
     /// The text a search matches: the adapter, the kind, the label, the tool and the
     /// subject, lowercased.
     pub fn haystack(&self) -> String {
@@ -604,7 +618,10 @@ fn journal(host: Option<&str>, label: String, unit: &str, select: &[&str]) -> So
             sh_quote(JOURNAL_JQ)
         ),
         subject: unit.to_owned(),
-        ..Source::default()
+        env: None,
+        url: None,
+        needs: None,
+        missing: None,
     }
 }
 
@@ -663,7 +680,10 @@ pub fn docker(host: Option<&str>, container: &str, service: &str, coolify: bool)
             )
         ),
         subject,
-        ..Source::default()
+        env: None,
+        url: None,
+        needs: None,
+        missing: None,
     }
 }
 
@@ -685,7 +705,10 @@ pub fn traefik(host: Option<&str>, proxy: &str, target: &str) -> Source {
             sh_quote(&filter)
         ),
         subject: target.to_owned(),
-        ..Source::default()
+        env: None,
+        url: None,
+        needs: None,
+        missing: None,
     }
 }
 
@@ -773,7 +796,10 @@ pub fn netdata(host: Option<&str>, target: &str, viewer: Viewer) -> Source {
             )
         ),
         subject: target.to_owned(),
-        ..Source::default()
+        env: None,
+        url: None,
+        needs: None,
+        missing: None,
     }
 }
 
@@ -790,7 +816,7 @@ pub fn netdata_browser(host: Option<&str>, target: &str) -> Source {
     } else {
         name.to_owned()
     };
-    provider::browser(
+    provider::browser_row(
         Origin::Netdata,
         SignalKind::Metrics,
         format!("{} · dashboard", host.unwrap_or(THIS_MACHINE)),
@@ -862,7 +888,10 @@ pub fn traefik_rate(
         tool: tool.to_owned(),
         command: format!("{} | {view}", on_host(host, &["sh", "-c", &twice])),
         subject: target.to_owned(),
-        ..Source::default()
+        env: None,
+        url: None,
+        needs: None,
+        missing: None,
     }
 }
 
@@ -934,7 +963,10 @@ pub fn prometheus_rate(
         tool: tool.to_owned(),
         command: format!("{ask} | {view}"),
         subject: target.to_owned(),
-        ..Source::default()
+        env: None,
+        url: None,
+        needs: None,
+        missing: None,
     }
 }
 
@@ -963,7 +995,10 @@ impl ObserveSourceConfig {
             tool: self.tool.clone().unwrap_or_default(),
             command,
             subject: target.to_owned(),
-            ..Source::default()
+            env: None,
+            url: None,
+            needs: None,
+            missing: None,
         }
     }
 }
@@ -972,10 +1007,21 @@ impl ObserveConfig {
     /// The checks a schema cannot express: names unique and not empty, commands not
     /// empty, providers' keys and values ([`ProviderConfig::check`]).
     pub fn validate(&self) -> Result<(), String> {
+        for (env, defaults) in &self.envs {
+            check_word("an env in observe.envs", env)?;
+            defaults
+                .check()
+                .map_err(|e| format!("observe.envs.{env}: {e}"))?;
+            if !self.providers.iter().any(|p| p.env.as_ref() == Some(env)) {
+                return Err(format!(
+                    "observe.envs.{env}: no provider in observe.providers has env {env}"
+                ));
+            }
+        }
         let mut names = std::collections::BTreeSet::new();
-        for p in &self.providers {
+        for p in self.resolved_providers() {
             p.check()?;
-            if !names.insert(p.name.as_str()) {
+            if !names.insert(p.name.clone()) {
                 return Err(format!("observe.providers: {:?} is listed twice", p.name));
             }
         }
@@ -994,14 +1040,36 @@ impl ObserveConfig {
         Ok(())
     }
 
-    /// The providers' sources offered for `target` under `scope` (`--env`,
-    /// `--project`), in the order listed.
-    pub fn provider_sources(&self, target: &str, scope: Scope<'_>, viewer: Viewer) -> Vec<Source> {
+    /// The providers, each with its env's defaults (`observe.envs`) merged
+    /// under its own keys.
+    pub fn resolved_providers(&self) -> Vec<ProviderConfig> {
         self.providers
             .iter()
-            .filter(|p| p.offers(target, scope))
-            .flat_map(|p| p.sources(target, scope, viewer))
+            .map(|p| match p.env.as_ref().and_then(|e| self.envs.get(e)) {
+                Some(defaults) => p.with_defaults(defaults),
+                None => p.clone(),
+            })
             .collect()
+    }
+
+    /// The providers' sources offered for `target`, every environment's (the
+    /// picker and `--print` keep one with [`Source::in_env`]), in the order
+    /// listed, with `--project` over the GCP providers' `project`. Each provider
+    /// is checked again after that ([`ProviderConfig::check`]); the error names
+    /// it.
+    pub fn provider_sources(
+        &self,
+        target: &str,
+        project: Option<&str>,
+        viewer: Viewer,
+    ) -> Result<Vec<Source>, String> {
+        let mut out = Vec::new();
+        for p in self.resolved_providers() {
+            if p.offers(target) {
+                out.extend(p.sources(target, project, viewer)?);
+            }
+        }
+        Ok(out)
     }
 
     /// The sources of the config offered for `target`, in the order listed.
@@ -1751,6 +1819,7 @@ mod tests {
                 },
             ],
             providers: Vec::new(),
+            envs: std::collections::BTreeMap::new(),
         };
         assert!(cfg.validate().is_ok());
         let api = cfg.sources_for("api", Some("my-host"));
@@ -1800,25 +1869,113 @@ mod tests {
     }
 
     #[test]
-    fn providers_are_offered_by_target_and_env() {
+    fn every_env_s_providers_are_offered_and_in_env_keeps_one() {
         let cfg = ObserveConfig {
             providers: provider::sample(),
             ..ObserveConfig::default()
         };
-        let all = cfg.provider_sources("api", Scope::default(), Viewer::Visidata);
+        let all = cfg
+            .provider_sources("api", None, Viewer::Visidata)
+            .expect("sources");
         assert!(all.iter().any(|s| s.env.as_deref() == Some("staging")));
-        let prod = cfg.provider_sources(
-            "api",
-            Scope {
-                env: Some("prod"),
-                project: None,
-            },
-            Viewer::Visidata,
-        );
+        assert!(all.iter().any(|s| s.env.as_deref() == Some("prod")));
+        let prod: Vec<_> = all.iter().filter(|s| s.in_env(Some("prod"))).collect();
         assert!(!prod.is_empty());
         assert!(
             prod.iter().all(|s| s.env.as_deref() == Some("prod")),
             "{prod:?}"
+        );
+        let host = journald(Some("my-host"), "api.service");
+        assert!(host.in_env(Some("prod")), "a host's source has no env");
+    }
+
+    fn with_envs() -> ObserveConfig {
+        let mut gcp = ProviderConfig::new("gcp-prod", ProviderKind::Gcp);
+        gcp.env = Some("prod".to_owned());
+        let mut aws = ProviderConfig::new("aws-prod", ProviderKind::Cloudwatch);
+        aws.env = Some("prod".to_owned());
+        aws.region = Some("eu-west-1".to_owned());
+        let mut staging = ProviderConfig::new("aws-staging", ProviderKind::Cloudwatch);
+        staging.env = Some("staging".to_owned());
+        let prod = EnvDefaults {
+            service: Some("/ecs/{target}-{env}".to_owned()),
+            profile: Some("prod".to_owned()),
+            region: Some("us-east-1".to_owned()),
+            project: Some("my-project".to_owned()),
+            ..EnvDefaults::default()
+        };
+        ObserveConfig {
+            providers: vec![gcp, aws, staging],
+            envs: [("prod".to_owned(), prod)].into(),
+            ..ObserveConfig::default()
+        }
+    }
+
+    #[test]
+    fn env_defaults_merge_under_the_providers_of_that_env() {
+        let cfg = with_envs();
+        assert_eq!(cfg.validate(), Ok(()));
+        let p = cfg.resolved_providers();
+        // GCP takes the project and the service, not the AWS keys.
+        assert_eq!(p[0].project.as_deref(), Some("my-project"));
+        assert_eq!(p[0].profile, None);
+        assert_eq!(p[0].service_for("api"), "/ecs/api-prod");
+        // CloudWatch takes the profile; its own region wins.
+        assert_eq!(p[1].profile.as_deref(), Some("prod"));
+        assert_eq!(p[1].region.as_deref(), Some("eu-west-1"));
+        assert_eq!(p[1].project, None);
+        // Another env's provider takes none of them.
+        assert_eq!(p[2].profile, None);
+        assert_eq!(p[2].service, None);
+    }
+
+    #[test]
+    fn env_defaults_are_checked_and_must_name_a_provider_s_env() {
+        let mut cfg = with_envs();
+        cfg.envs.insert("prd".to_owned(), EnvDefaults::default());
+        assert_eq!(
+            cfg.validate(),
+            Err("observe.envs.prd: no provider in observe.providers has env prd".to_owned())
+        );
+        let mut cfg = with_envs();
+        if let Some(d) = cfg.envs.get_mut("prod") {
+            d.region = Some("US EAST".to_owned());
+        }
+        assert!(cfg.validate().is_err());
+        let mut cfg = with_envs();
+        if let Some(d) = cfg.envs.get_mut("prod") {
+            d.region = Some("US_EAST".to_owned());
+        }
+        assert!(
+            cfg.validate()
+                .is_err_and(|e| e.contains("not an AWS region")),
+            "a word, but no AWS region, even where no provider takes it"
+        );
+    }
+
+    #[test]
+    fn project_flag_reaches_gcp_only_and_is_checked_again() {
+        let mut cfg = with_envs();
+        let mut nr = ProviderConfig::new("nr", ProviderKind::Newrelic);
+        nr.account = Some("1234567".to_owned());
+        cfg.providers.push(nr);
+        let all = cfg
+            .provider_sources("api", Some("other-project"), Viewer::Plain)
+            .expect("sources");
+        let gcp: Vec<_> = all.iter().filter(|s| s.origin.name() == "gcp").collect();
+        assert!(
+            gcp[0].command.contains("--project=other-project"),
+            "{gcp:?}"
+        );
+        let nr = all
+            .iter()
+            .find(|s| s.origin.name() == "newrelic")
+            .expect("newrelic");
+        assert!(nr.command.contains("--accountId 1234567"), "{}", nr.command);
+        // A flag that would not pass the check is refused, not written.
+        assert!(
+            cfg.provider_sources("api", Some("a b"), Viewer::Plain)
+                .is_err()
         );
     }
 

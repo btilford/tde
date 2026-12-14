@@ -2,22 +2,8 @@ use super::*;
 
 fn provider(kind: ProviderKind) -> ProviderConfig {
     ProviderConfig {
-        name: format!("{}-prod", kind.name()),
-        kind,
         env: Some("prod".to_owned()),
-        targets: Vec::new(),
-        service: None,
-        services: BTreeMap::new(),
-        project: None,
-        profile: None,
-        region: None,
-        url: None,
-        ui_url: None,
-        index: None,
-        service_field: None,
-        env_field: None,
-        auth_env: None,
-        metric: None,
+        ..ProviderConfig::new(&format!("{}-prod", kind.name()), kind)
     }
 }
 
@@ -31,8 +17,8 @@ fn ready(kind: ProviderKind) -> ProviderConfig {
             p.auth_env = Some("ES_API_KEY".to_owned());
         }
         ProviderKind::Splunk => p.url = Some("https://splunk.example.com:8089".to_owned()),
-        ProviderKind::Azure => p.project = Some("my-workspace".to_owned()),
-        ProviderKind::Newrelic => p.project = Some("1234567".to_owned()),
+        ProviderKind::Azure => p.workspace = Some("my-workspace".to_owned()),
+        ProviderKind::Newrelic => p.account = Some("1234567".to_owned()),
         ProviderKind::Datadog => p.metric = Some("trace.http.request.hits".to_owned()),
         _ => {}
     }
@@ -40,9 +26,19 @@ fn ready(kind: ProviderKind) -> ProviderConfig {
 }
 
 fn commands(p: &ProviderConfig, target: &str) -> Vec<String> {
-    p.sources(target, Scope::default(), Viewer::Visidata)
+    p.sources(target, None, Viewer::Visidata)
+        .expect("sources")
         .into_iter()
         .map(|s| s.command)
+        .collect()
+}
+
+/// The URLs of its browser rows.
+fn urls(p: &ProviderConfig, target: &str) -> Vec<String> {
+    p.sources(target, None, Viewer::Visidata)
+        .expect("sources")
+        .into_iter()
+        .filter_map(|s| s.url)
         .collect()
 }
 
@@ -89,7 +85,7 @@ fn every_kind_has_a_config_that_checks_and_builds() {
     for kind in ProviderKind::ALL {
         let p = ready(kind);
         assert_eq!(p.check(), Ok(()), "{kind:?}");
-        let sources = p.sources("api", Scope::default(), Viewer::Plain);
+        let sources = p.sources("api", None, Viewer::Plain).expect("sources");
         assert!(!sources.is_empty(), "{kind:?}");
         for s in &sources {
             assert_eq!(s.origin, Origin::Provider(kind));
@@ -109,16 +105,25 @@ fn cloudwatch_tails_the_log_group_with_the_profile_and_region() {
     p.profile = Some("prod".to_owned());
     p.region = Some("us-east-1".to_owned());
     assert_eq!(
-        commands(&p, "api"),
+        commands(&p, "api")[0],
+        "aws logs tail --follow --since 10m --format short \
+         --profile prod --region us-east-1 -- /ecs/api-prod | lnav"
+    );
+    assert_eq!(
+        urls(&p, "api"),
         [
-            "aws logs tail /ecs/api-prod --follow --since 10m --format short \
-          --profile prod --region us-east-1 | lnav"
+            "https://us-east-1.console.aws.amazon.com/cloudwatch/home?region=us-east-1#logsV2:log-groups/log-group/$252Fecs$252Fapi-prod"
         ]
     );
     // Unset, the CLI's own defaults stand.
+    let plain = provider(ProviderKind::Cloudwatch);
     assert_eq!(
-        commands(&provider(ProviderKind::Cloudwatch), "api"),
-        ["aws logs tail api --follow --since 10m --format short | lnav"]
+        commands(&plain, "api")[0],
+        "aws logs tail --follow --since 10m --format short -- api | lnav"
+    );
+    assert_eq!(
+        urls(&plain, "api"),
+        ["https://console.aws.amazon.com/cloudwatch/home#logsV2:log-groups/log-group/api"]
     );
 }
 
@@ -147,24 +152,27 @@ fn gcp_tails_and_reads_with_the_project_and_the_env_label() {
         "{}",
         c[1]
     );
-    let scoped = p.sources(
-        "api",
-        Scope {
-            env: None,
-            project: Some("other-project"),
-        },
-        Viewer::Plain,
-    );
+    let scoped = p
+        .sources("api", Some("other-project"), Viewer::Plain)
+        .expect("sources");
     assert!(scoped[0].command.contains("--project=other-project"));
+    assert_eq!(
+        scoped[2].url.as_deref(),
+        Some(
+            "https://console.cloud.google.com/logs/query;query=resource.labels.service_name%3D%22api%22%20AND%20labels.env%3D%22prod%22?project=other-project"
+        )
+    );
 }
 
 #[test]
 fn datadog_reads_keys_from_the_environment_never_the_command() {
-    let s = ready(ProviderKind::Datadog).sources("api", Scope::default(), Viewer::Visidata);
+    let s = ready(ProviderKind::Datadog)
+        .sources("api", None, Viewer::Visidata)
+        .expect("sources");
     assert_eq!(s.len(), 3, "logs, metric, browser: {s:?}");
     assert!(
         s[0].command.starts_with(
-            r#"printf 'DD-API-KEY: %s'\\'nDD-APPLICATION-KEY: %s'\\'n' "$DD_API_KEY" "$DD_APP_KEY" | curl -fsS -H @- "#
+            r#"printf 'DD-API-KEY: %s'\\'nDD-APPLICATION-KEY: %s'\\'n' "$DD_API_KEY" "$DD_APP_KEY" | curl -fsS --globoff -H @- "#
         ),
         "{}",
         s[0].command
@@ -198,11 +206,13 @@ fn datadog_reads_keys_from_the_environment_never_the_command() {
 
 #[test]
 fn elasticsearch_searches_the_index_and_opens_kibana() {
-    let s = ready(ProviderKind::Elasticsearch).sources("api", Scope::default(), Viewer::Plain);
+    let s = ready(ProviderKind::Elasticsearch)
+        .sources("api", None, Viewer::Plain)
+        .expect("sources");
     assert_eq!(s.len(), 2);
     assert!(
         s[0].command.starts_with(
-            r#"printf 'Authorization: ApiKey %s'\\'n' "$ES_API_KEY" | curl -fsS -H @- "#
+            r#"printf 'Authorization: ApiKey %s'\\'n' "$ES_API_KEY" | curl -fsS --globoff -H @- "#
         ),
         "{}",
         s[0].command
@@ -224,7 +234,9 @@ fn elasticsearch_searches_the_index_and_opens_kibana() {
         url.contains("query:'service.name%3A%22api%22%20and%20service.environment%3A%22prod%22'"),
         "{url}"
     );
-    let os = ready(ProviderKind::Opensearch).sources("api", Scope::default(), Viewer::Plain);
+    let os = ready(ProviderKind::Opensearch)
+        .sources("api", None, Viewer::Plain)
+        .expect("sources");
     assert!(os[0].command.contains("Authorization: Basic %s"));
 }
 
@@ -232,7 +244,7 @@ fn elasticsearch_searches_the_index_and_opens_kibana() {
 fn loki_azure_splunk_and_newrelic_write_their_queries() {
     let mut loki = provider(ProviderKind::Loki);
     loki.url = Some("https://loki.example.com".to_owned());
-    loki.project = Some("tenant-1".to_owned());
+    loki.tenant = Some("tenant-1".to_owned());
     assert_eq!(
         commands(&loki, "api"),
         [
@@ -284,7 +296,8 @@ fn hostile_service_names_never_split_a_shell_word() {
     for kind in ProviderKind::ALL {
         let plain = ready(kind);
         let want: Vec<usize> = plain
-            .sources("api", Scope::default(), Viewer::Plain)
+            .sources("api", None, Viewer::Plain)
+            .expect("sources")
             .iter()
             .map(|s| sh_words(&s.command).len())
             .collect();
@@ -292,7 +305,7 @@ fn hostile_service_names_never_split_a_shell_word() {
             let mut p = ready(kind);
             p.services.insert("api".to_owned(), e.to_owned());
             assert_eq!(p.check(), Ok(()), "{kind:?} {e}");
-            let sources = p.sources("api", Scope::default(), Viewer::Plain);
+            let sources = p.sources("api", None, Viewer::Plain).expect("sources");
             let got: Vec<usize> = sources.iter().map(|s| sh_words(&s.command).len()).collect();
             // A Datadog name that is no tag value gets no metric row.
             if kind == ProviderKind::Datadog && got.len() + 1 == want.len() {
@@ -306,7 +319,7 @@ fn hostile_service_names_never_split_a_shell_word() {
 
 #[test]
 fn query_strings_escape_their_quotes() {
-    assert_eq!(dq(r#"a"b\c"#), r#""a\"b\\c""#);
+    assert_eq!(dquote(r#"a"b\c"#), r#""a\"b\\c""#);
     assert_eq!(nrql_str(r"it's\"), r"'it\'s\\'");
     assert_eq!(rison("a'b!"), "a!'b!!");
     // A hostile name stays inside its LogQL string.
@@ -382,7 +395,7 @@ fn keys_a_kind_does_not_read_or_needs_are_said() {
         Err("observe.providers[splunk-prod]: splunk needs `url`".to_owned())
     );
     let mut nr = ready(ProviderKind::Newrelic);
-    nr.project = Some("my-account".to_owned());
+    nr.account = Some("my-account".to_owned());
     assert!(nr.check().is_err());
     let mut loki = provider(ProviderKind::Loki);
     loki.service_field = Some("service.name".to_owned());
@@ -396,16 +409,12 @@ fn env_scope_keeps_its_providers_and_those_with_none() {
     staging.env = Some("staging".to_owned());
     let mut any = provider(ProviderKind::Cloudwatch);
     any.env = None;
-    let scope = Scope {
-        env: Some("staging"),
-        project: None,
-    };
-    assert!(!prod.offers("api", scope));
-    assert!(staging.offers("api", scope));
-    assert!(any.offers("api", scope));
+    // Every env's are offered: the picker and --print keep one.
+    assert!(prod.offers("api"));
+    assert!(staging.offers("api"));
     assert_eq!(envs(&[prod, staging, any.clone()]), ["prod", "staging"]);
     // With no env, a row says the provider's name.
-    let s = any.sources("api", Scope::default(), Viewer::Plain);
+    let s = any.sources("api", None, Viewer::Plain).expect("sources");
     assert!(
         s[0].label.starts_with("cloudwatch-prod · "),
         "{}",
@@ -413,7 +422,7 @@ fn env_scope_keeps_its_providers_and_those_with_none() {
     );
     let mut only = provider(ProviderKind::Cloudwatch);
     only.targets = vec!["web".to_owned()];
-    assert!(!only.offers("api", Scope::default()));
+    assert!(!only.offers("api"));
 }
 
 #[test]
@@ -424,10 +433,291 @@ fn the_sample_checks() {
 }
 
 #[test]
-fn the_browser_opener_takes_the_url_as_one_argument() {
-    let argv = open_url_argv("https://example.com/?a=1&b=2");
+fn the_browser_opener_takes_an_http_url_as_one_argument_and_nothing_else() {
+    let argv = open_url_argv("https://example.com/?a=1&b=2").expect("http(s)");
     assert_eq!(
         argv.last().map(String::as_str),
         Some("https://example.com/?a=1&b=2")
     );
+    for bad in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "-a https://example.com",
+        "/usr/bin/id",
+        "https://example.com/ x",
+        "https://example.com/\u{1b}[2J",
+    ] {
+        assert!(open_url_argv(bad).is_err(), "{bad}");
+    }
+    // A row on such a URL is greyed, says why, and has no URL to open.
+    let s = browser_row(
+        Origin::Netdata,
+        SignalKind::Metrics,
+        "x".to_owned(),
+        "api",
+        "file:///etc/passwd".to_owned(),
+    );
+    assert_eq!(s.url, None);
+    assert!(s.missing.is_some_and(|m| m.contains("not an http(s) URL")));
+}
+
+#[test]
+fn urls_with_user_info_are_refused_and_keys_need_https() {
+    let mut es = ready(ProviderKind::Elasticsearch);
+    es.url = Some("https://user:pw@es.example.com:9200".to_owned());
+    assert!(es.check().is_err(), "user info in url");
+    let mut es = ready(ProviderKind::Elasticsearch);
+    es.ui_url = Some("https://kibana.example.com@203.0.113.9".to_owned());
+    assert!(es.check().is_err(), "user info in ui_url");
+    // An @ in the path is not user info.
+    let mut es = ready(ProviderKind::Elasticsearch);
+    es.url = Some("https://es.example.com/@proxy".to_owned());
+    assert_eq!(es.check(), Ok(()));
+    // auth_env sends a key: https, or http to this machine only.
+    let mut es = ready(ProviderKind::Elasticsearch);
+    es.url = Some("http://es.example.com:9200".to_owned());
+    assert!(
+        es.check().is_err_and(|e| e.contains("use https")),
+        "{:?}",
+        es.check()
+    );
+    for local in [
+        "http://localhost:9200",
+        "http://127.0.0.1:9200",
+        "http://[::1]:9200",
+    ] {
+        es.url = Some(local.to_owned());
+        assert_eq!(es.check(), Ok(()), "{local}");
+    }
+    es.url = Some("http://localhost.example.com:9200".to_owned());
+    assert!(es.check().is_err(), "not the loopback");
+    // Without a key, plain http is the user's choice.
+    es.url = Some("http://es.example.com:9200".to_owned());
+    es.auth_env = None;
+    assert_eq!(es.check(), Ok(()));
+    // Splunk always sends its token.
+    let mut splunk = ready(ProviderKind::Splunk);
+    splunk.url = Some("http://splunk.example.com:8089".to_owned());
+    assert!(splunk.check().is_err());
+}
+
+#[test]
+fn a_service_never_starts_with_a_dash_and_env_needs_an_env() {
+    let mut p = provider(ProviderKind::Cloudwatch);
+    p.service = Some("--profile=evil".to_owned());
+    assert!(p.check().is_err());
+    let mut p = provider(ProviderKind::Cloudwatch);
+    p.services.insert("api".to_owned(), "-x".to_owned());
+    assert!(p.check().is_err());
+    let mut p = provider(ProviderKind::Cloudwatch);
+    p.env = None;
+    p.service = Some("/ecs/{target}-{env}".to_owned());
+    assert_eq!(
+        p.check(),
+        Err(
+            "observe.providers[cloudwatch-prod]: service \"/ecs/{target}-{env}\" has {env}, \
+             and the provider names no env"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn every_curl_call_turns_globbing_off() {
+    let mut seen = 0;
+    for kind in ProviderKind::ALL {
+        for c in commands(&ready(kind), "api") {
+            for (i, _) in c.match_indices("curl ") {
+                seen += 1;
+                assert!(c[i..].starts_with("curl -fsS --globoff "), "{c}");
+            }
+        }
+    }
+    assert!(
+        seen >= 4,
+        "datadog logs and metric, elasticsearch, opensearch, splunk"
+    );
+}
+
+#[test]
+fn azure_brackets_fields_that_are_no_identifier() {
+    assert_eq!(kql_field("AppRoleName"), "AppRoleName");
+    assert_eq!(kql_field("service-name"), "['service-name']");
+    assert_eq!(kql_field("@env"), "['@env']");
+    assert_eq!(
+        kql_field("Properties.service-name"),
+        "Properties['service-name']"
+    );
+    assert_eq!(kql_field("Properties.env"), "Properties.env");
+    let mut p = ready(ProviderKind::Azure);
+    p.service_field = Some("Properties.service-name".to_owned());
+    p.env_field = Some("@env".to_owned());
+    assert_eq!(p.check(), Ok(()));
+    let c = commands(&p, "api");
+    assert!(
+        sh_words(&c[0]).iter().any(|w| w
+            == r#"AppTraces | where TimeGenerated > ago(15m) | where tostring(Properties['service-name']) == "api" | where tostring(['@env']) == "prod" | order by TimeGenerated asc"#),
+        "{}",
+        c[0]
+    );
+}
+
+#[test]
+fn discover_opens_on_the_data_view_in_kibana_and_dashboards() {
+    let mut es = ready(ProviderKind::Elasticsearch);
+    es.data_view = Some("logs-view".to_owned());
+    let url = urls(&es, "api").remove(0);
+    assert!(
+        url.starts_with(
+            "https://kibana.example.com/app/discover#/?_g=(time:(from:now-15m,to:now))&_a=(index:'logs-view',query:(language:kuery,query:'"
+        ),
+        "{url}"
+    );
+    // OpenSearch Dashboards 2.11 and later: the data explorer's Discover.
+    let os = ready(ProviderKind::Opensearch);
+    let url = urls(&os, "api").remove(0);
+    assert_eq!(
+        url,
+        "https://kibana.example.com/app/data-explorer/discover#?_a=(discover:(columns:!(_source),isDirty:!f,sort:!()),metadata:(view:discover))\
+         &_g=(filters:!(),refreshInterval:(pause:!t,value:0),time:(from:now-15m,to:now))\
+         &_q=(filters:!(),query:(language:kuery,query:'service.name%3A%22api%22%20and%20service.environment%3A%22prod%22'))"
+    );
+    let mut os = ready(ProviderKind::Opensearch);
+    os.data_view = Some("d1d3-0042".to_owned());
+    assert!(urls(&os, "api")[0].contains("metadata:(indexPattern:'d1d3-0042',view:discover)"));
+    let mut bad = ready(ProviderKind::Opensearch);
+    bad.data_view = Some("x'y".to_owned());
+    assert!(bad.check().is_err());
+}
+
+#[test]
+fn datadog_s_site_names_its_api_and_its_app() {
+    for (site, api, app) in [
+        (
+            None,
+            "https://api.datadoghq.com",
+            "https://app.datadoghq.com",
+        ),
+        (
+            Some("us3.datadoghq.com"),
+            "https://api.us3.datadoghq.com",
+            "https://us3.datadoghq.com",
+        ),
+        (
+            Some("us5.datadoghq.com"),
+            "https://api.us5.datadoghq.com",
+            "https://us5.datadoghq.com",
+        ),
+        (
+            Some("datadoghq.eu"),
+            "https://api.datadoghq.eu",
+            "https://app.datadoghq.eu",
+        ),
+        (
+            Some("ap1.datadoghq.com"),
+            "https://api.ap1.datadoghq.com",
+            "https://ap1.datadoghq.com",
+        ),
+        (
+            Some("ap2.datadoghq.com"),
+            "https://api.ap2.datadoghq.com",
+            "https://ap2.datadoghq.com",
+        ),
+        (
+            Some("ddog-gov.com"),
+            "https://api.ddog-gov.com",
+            "https://app.ddog-gov.com",
+        ),
+    ] {
+        let mut p = ready(ProviderKind::Datadog);
+        p.site = site.map(str::to_owned);
+        assert_eq!(p.check(), Ok(()), "{site:?}");
+        let s = p.sources("api", None, Viewer::Plain).expect("sources");
+        assert!(
+            s[0].command
+                .contains(&format!("{api}/api/v2/logs/events/search")),
+            "{site:?}: {}",
+            s[0].command
+        );
+        assert!(
+            s[1].command.contains(&format!("{api}/api/v1/query")),
+            "{site:?}"
+        );
+        assert!(
+            s[2].url
+                .as_deref()
+                .is_some_and(|u| u.starts_with(&format!("{app}/logs?query="))),
+            "{site:?}: {:?}",
+            s[2].url
+        );
+    }
+    let mut p = ready(ProviderKind::Datadog);
+    p.site = Some("evil.example.com".to_owned());
+    assert!(
+        p.check()
+            .is_err_and(|e| e.contains("is not a Datadog site"))
+    );
+    let mut p = ready(ProviderKind::Datadog);
+    p.url = Some("https://api.datadoghq.com".to_owned());
+    assert!(p.check().is_err(), "datadog reads site, not url");
+}
+
+#[test]
+fn loki_opens_grafana_explore_with_the_query() {
+    let mut loki = provider(ProviderKind::Loki);
+    loki.ui_url = Some("https://grafana.example.com/".to_owned());
+    loki.datasource = Some("loki-uid".to_owned());
+    let url = urls(&loki, "api").remove(0);
+    let panes = url
+        .strip_prefix("https://grafana.example.com/explore?schemaVersion=1&panes=")
+        .expect("the Explore URL");
+    let json = percent_decode(panes);
+    let v: serde_json::Value = serde_json::from_str(&json).expect("JSON");
+    assert_eq!(v["a"]["datasource"], "loki-uid");
+    assert_eq!(
+        v["a"]["queries"][0]["expr"],
+        r#"{service_name="api",env="prod"}"#
+    );
+    assert_eq!(v["a"]["queries"][0]["datasource"]["type"], "loki");
+    assert_eq!(v["a"]["range"]["from"], "now-15m");
+    assert!(!panes.contains(['{', '"', ' ']), "{panes}");
+}
+
+#[test]
+fn a_dashboard_url_is_a_browser_row_of_any_kind() {
+    for kind in ProviderKind::ALL {
+        let mut p = ready(kind);
+        p.dashboard_url = Some(
+            "https://console.aws.amazon.com/cloudwatch/home?region=us-east-1#dashboards/dashboard/api-prod"
+                .to_owned(),
+        );
+        assert_eq!(p.check(), Ok(()), "{kind:?}");
+        let s = p.sources("api", None, Viewer::Plain).expect("sources");
+        let last = s.last().expect("a row");
+        assert_eq!(last.label, "prod · dashboard");
+        assert_eq!(last.tool, "browser ↗");
+        assert_eq!(last.kind, SignalKind::Metrics);
+        assert_eq!(last.url, p.dashboard_url);
+    }
+    let mut p = ready(ProviderKind::Gcp);
+    p.dashboard_url = Some("https://grafana.example.com/d/x?var='a'".to_owned());
+    assert!(p.check().is_err(), "a quote");
+}
+
+/// `%XX` decoded, for reading a URL back in a test.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = std::str::from_utf8(&b[i + 1..i + 3]).expect("hex");
+            out.push(u8::from_str_radix(hex, 16).expect("hex"));
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).expect("utf-8")
 }

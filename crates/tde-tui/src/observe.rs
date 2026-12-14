@@ -483,10 +483,7 @@ impl Observe {
         found
             .chain(own)
             .filter(|r| self.kind.is_none_or(|k| r.source.kind == k))
-            .filter(|r| match (&self.env, &r.source.env) {
-                (Some(want), Some(have)) => want == have,
-                _ => true,
-            })
+            .filter(|r| r.source.in_env(self.env.as_deref()))
             .collect()
     }
 
@@ -495,14 +492,20 @@ impl Observe {
         self.all_rows().into_iter().map(|r| r.source).collect()
     }
 
-    /// The rows the query keeps, logs first, then metrics, each in found order.
+    /// The rows the query keeps, logs first, then metrics, each in found order
+    /// with the hosted providers' last.
     pub fn rows(&self) -> Vec<Row<'_>> {
         let mut out: Vec<Row<'_>> = self
             .all_rows()
             .into_iter()
             .filter(|r| r.source.matches(&self.query))
             .collect();
-        out.sort_by_key(|r| r.source.kind);
+        out.sort_by_key(|r| {
+            (
+                r.source.kind,
+                matches!(r.source.origin, tde_core::observe::Origin::Provider(_)),
+            )
+        });
         out
     }
 
@@ -770,7 +773,8 @@ pub(crate) mod tests {
             providers: providers.clone(),
             ..tde_core::ObserveConfig::default()
         }
-        .provider_sources("api", tde_core::observe::Scope::default(), Viewer::Visidata);
+        .provider_sources("api", None, Viewer::Visidata)
+        .expect("sources");
         let mut o = Observe::new("api", Some("my-host"), None, own)
             .with_envs(tde_core::observe::provider::envs(&providers), None);
         o.answer(up(
@@ -823,11 +827,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_missing_program_greys_its_row_and_says_how_to_get_it() {
-        let mut aws = tde_core::observe::provider::sample()[0].sources(
-            "api",
-            tde_core::observe::Scope::default(),
-            Viewer::Plain,
-        );
+        let mut aws = tde_core::observe::provider::sample()[0]
+            .sources("api", None, Viewer::Plain)
+            .expect("sources");
         aws[0].missing = Some("aws is not on PATH: install the AWS CLI".to_owned());
         let mut o = Observe::new("api", None, None, aws);
         o.answer(up(Vec::new(), Vec::new()));

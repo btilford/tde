@@ -284,41 +284,32 @@ fn body(o: &Observe, look: &Look, w: usize, room: usize) -> Vec<Spans> {
         }
         _ => {}
     }
-    // Rows, with a section heading where the kind changes, scrolled to the cursor.
+    // Rows, with a section heading where the kind changes, and one more where a
+    // section's hosted providers start (they run here, not on the host, so the
+    // host's heading must not cover them), scrolled to the cursor.
     let mut rows: Vec<(Option<usize>, Spans)> = Vec::new();
-    let mut last = None;
-    let mut hosted = false;
+    let mut last: Option<(SignalKind, bool)> = None;
     for (i, r) in visible.iter().enumerate() {
         let s = r.source;
-        if last != Some(s.kind) {
+        let hosted = matches!(s.origin, Origin::Provider(_));
+        if last != Some((s.kind, hosted)) {
             if last.is_some() {
                 rows.push((None, Vec::new()));
             }
-            let heading = match (s.kind, last) {
-                (SignalKind::Logs, _) | (SignalKind::Metrics, None) if o.untouched() => {
-                    format!(
-                        "{} · {} on {host}",
-                        s.kind.word().to_uppercase(),
-                        o.target()
-                    )
+            let word = s.kind.word().to_uppercase();
+            let heading = if hosted {
+                format!("{word} · hosted · runs on this machine")
+            } else if s.kind == SignalKind::Logs || last.is_none() {
+                if o.untouched() {
+                    format!("{word} · {} on {host}", o.target())
+                } else {
+                    format!("{word} on {host}")
                 }
-                (SignalKind::Logs, _) | (SignalKind::Metrics, None) => {
-                    format!("{} on {host}", s.kind.word().to_uppercase())
-                }
-                (SignalKind::Metrics, Some(_)) => "METRICS".to_owned(),
+            } else {
+                word
             };
             rows.push((None, vec![Span::styled(printable(&heading), bold())]));
-            last = Some(s.kind);
-            hosted = false;
-        }
-        // A section's hosted providers follow its host's sources, under their own
-        // muted line: they run here, whatever the host.
-        if matches!(s.origin, Origin::Provider(_)) && !hosted {
-            hosted = true;
-            rows.push((
-                None,
-                vec![Span::styled(" hosted · runs on this machine", look.muted())],
-            ));
+            last = Some((s.kind, hosted));
         }
         rows.push((Some(i), row(s, i == o.cursor(), r.greyed, false, look, w)));
     }
@@ -902,7 +893,8 @@ mod tests {
             providers: providers.clone(),
             ..tde_core::ObserveConfig::default()
         }
-        .provider_sources("api", tde_core::observe::Scope::default(), Viewer::Visidata);
+        .provider_sources("api", None, Viewer::Visidata)
+        .expect("sources");
         let mut o = Observe::new("api", Some("my-host"), None, own)
             .with_envs(tde_core::observe::provider::envs(&providers), Some("prod"));
         o.answer(up(
@@ -911,7 +903,20 @@ mod tests {
         ));
         let t = text(&o, 100, 40);
         assert!(t.contains("api · my-host · prod"), "{t}");
-        assert!(t.contains("hosted · runs on this machine"), "{t}");
+        assert!(t.contains("LOGS · api on my-host"), "{t}");
+        assert!(t.contains("LOGS · hosted · runs on this machine"), "{t}");
+        assert!(t.contains("METRICS · hosted · runs on this machine"), "{t}");
+        // The host's heading is above the host's rows only.
+        let host_at = t.find("LOGS · api on my-host").unwrap_or_default();
+        let hosted_at = t.find("LOGS · hosted").unwrap_or_default();
+        let journald_at = t.find("journald api.service").unwrap_or_default();
+        let aws_at = t
+            .find("cloudwatch prod · /ecs/api-prod")
+            .unwrap_or_default();
+        assert!(
+            host_at < journald_at && journald_at < hosted_at && hosted_at < aws_at,
+            "{t}"
+        );
         assert!(t.contains("cloudwatch prod · /ecs/api-prod, follow"), "{t}");
         assert!(t.contains("elasticsearch prod · Kibana Discover"), "{t}");
         assert!(t.contains("browser ↗"), "{t}");

@@ -20,8 +20,8 @@ tde observe api --print --source coolify # or the first whose row matches these 
 tde observe api --host my-host --fresh   # forget the last list kept for my-host
 tde observe api --full                   # the phone's layout
 tde observe api --fake --host my-host    # the built-in sample host
-tde observe api --env prod               # hosted providers of prod only
-tde observe api --env staging --project my-project   # and another GCP project
+tde observe api --env prod               # start on prod's hosted providers; E steps on
+tde observe api --env staging --project my-project   # another GCP project
 ```
 
 ```text
@@ -188,67 +188,99 @@ only when the config names it; tde never looks for credentials.
 
 ```yaml
 observe:
+  envs:                            # defaults per env, merged under its providers
+    prod:
+      profile: prod                # CloudWatch takes it
+      region: us-east-1
+      project: my-project          # GCP takes it
+      service: /ecs/{target}-{env} # every kind takes it
+    staging:
+      profile: staging
+      project: my-project-staging
   providers:
     - name: aws-prod               # unique; drop-ins replace by name
       kind: cloudwatch
-      env: prod                    # on its rows; --env prod keeps it
+      env: prod                    # on its rows; the picker's E steps to it
       targets: [api, web]          # default: every target
-      service: /ecs/{target}-{env} # the provider's name for a target; default {target}
       services: {web: /aws/lambda/frontend}   # one target's own name
-      profile: prod                # default: the AWS CLI's (AWS_PROFILE, else default)
-      region: us-east-1            # default: the profile's
+      dashboard_url: https://console.aws.amazon.com/cloudwatch/home#dashboards/dashboard/api-prod
     - name: aws-staging
       kind: cloudwatch
       env: staging
-      service: /ecs/{target}-{env}
-      profile: staging
-    - name: gcp
+    - name: gcp-prod
       kind: gcp
       env: prod
-      project: my-project          # default: gcloud's current project
     - name: datadog
       kind: datadog
       env: prod                    # the env: tag
+      site: datadoghq.eu           # DD_SITE; default datadoghq.com
       metric: trace.http.request.hits   # optional: a metrics row
     - name: kibana
       kind: elasticsearch
       env: prod
       url: https://es.example.com:9200
       ui_url: https://kibana.example.com
+      data_view: logs-view         # the data view Discover opens on
       index: logs-*
       auth_env: ES_API_KEY         # the variable's name, never the key
 ```
 
 Every key but `name` and `kind` is optional, and a key the kind does not read is an
 error that names the provider. Two providers of one kind differ by `env` (and
-whatever else): prod and staging side by side. Their rows follow the host's in each
-section, under `hosted · runs on this machine`, as `<kind> <env> · <what>`.
+whatever else): prod and staging side by side. In each section their rows follow
+the host's, under a heading of their own, `LOGS · hosted · runs on this machine`, as
+`<kind> <env> · <what>`.
 
-`--env NAME` keeps the providers whose `env` is NAME, and those that name none, and
-the picker starts on it; `E` steps to the next environment (all, then each in the
-order listed). `--project ID` replaces `project` for the kinds that read one. Both
-take the characters of a target, and an `--env` no provider names is said on
-stderr.
+**Defaults per env.** `observe.envs` maps an env to keys its providers share:
+`service`, `profile`, `region`, `project`, `tenant`, `workspace`, `account` and
+`site`. Each is merged under every provider whose `env` names it, and only where the
+kind reads that key: `profile` reaches CloudWatch, `project` GCP, `account` New
+Relic, `service` every kind. A provider's own key wins. An env in `observe.envs` that
+no provider names is an error, so a typo is not silently ignored.
+
+**Picking an env.** Every env's rows are built. `--env NAME` starts the picker on
+NAME (its providers, and those that name none); `E` steps to the next env, in the
+order listed, then to all. With `--print`, `--env` keeps NAME's alone. An `--env` no
+provider names is said on stderr. `--project ID` replaces `project` for the `gcp`
+providers only (the one kind where "project" is the provider's own word); the other
+kinds name theirs in the config (`tenant`, `workspace`, `account`). The provider is
+checked again after that, as the config is.
 
 | `kind` | Reads | Writes | Default fields |
 |---|---|---|---|
-| `cloudwatch` | `profile`, `region` | `aws logs tail <service> --follow --since 10m --format short \| lnav`; the service is the log group | |
-| `gcp` | `project`, `service_field`, `env_field` | `gcloud beta logging tail '<filter>' \| lnav` (Logging's tail is beta), and the last hour with `gcloud logging read '<filter>' --freshness=1h --format=json \| jq \| lnav` | `resource.labels.service_name`, `labels.env` |
-| `datadog` | `url` (default `https://api.datadoghq.com`), `ui_url`, `index`, `metric` | the Logs API's search of the last 15 minutes (`service:"api" env:"prod"`) with curl, `\| jq \| lnav`; `metric`'s average over the last hour, `\| vd`; the Log Explorer in the browser | the `service:` and `env:` tags |
-| `elasticsearch`, `opensearch` | `url` (needed), `ui_url`, `index` (`logs-*`), `service_field`, `env_field`, `auth_env` | `curl … <url>/<index>/_search` of the last 15 minutes, newest 500, `\| jq \| lnav`; with `ui_url`, Kibana's (or Dashboards') Discover with the query, in the browser | `service.name`, `service.environment` |
-| `loki` | `url` (default: logcli's, `LOKI_ADDR`), `project` (the tenant, `--org-id`), `service_field`, `env_field` | `logcli query --tail '{service_name="api",env="prod"}' \| lnav` | `service_name`, `env` |
-| `azure` | `project` (the workspace id, needed), `index` (the table, `AppTraces`), `service_field`, `env_field` | `az monitor log-analytics query --workspace … --analytics-query '<KQL>' \| jq \| lnav`, the last 15 minutes | `AppRoleName`, none |
+| `cloudwatch` | `profile`, `region` | `aws logs tail --follow --since 10m --format short [--profile …] [--region …] -- <service> \| lnav`, the service being the log group; the log group in the CloudWatch console | |
+| `gcp` | `project`, `service_field`, `env_field` | `gcloud beta logging tail '<filter>' \| lnav` (Logging's tail is beta), and the last hour with `gcloud logging read '<filter>' --freshness=1h --format=json \| jq \| lnav`; the Logs Explorer on the filter | `resource.labels.service_name`, `labels.env` |
+| `datadog` | `site` (default `datadoghq.com`), `index`, `metric` | the Logs API's search of the last 15 minutes (`service:"api" env:"prod"`) with curl, `\| jq \| lnav`; `metric`'s average over the last hour, `\| vd`; the Log Explorer in the browser | the `service:` and `env:` tags |
+| `elasticsearch`, `opensearch` | `url` (needed), `ui_url`, `data_view`, `index` (`logs-*`), `service_field`, `env_field`, `auth_env` | `curl … <url>/<index>/_search` of the last 15 minutes, newest 500, `\| jq \| lnav`; with `ui_url`, Kibana's (or Dashboards') Discover with the query | `service.name`, `service.environment` |
+| `loki` | `url` (default: logcli's, `LOKI_ADDR`), `tenant` (`--org-id`), `ui_url` (Grafana), `datasource`, `service_field`, `env_field` | `logcli query --tail '{service_name="api",env="prod"}' \| lnav`; with `ui_url`, Grafana's Explore on the same query | `service_name`, `env` |
+| `azure` | `workspace` (needed), `index` (the table, `AppTraces`), `service_field`, `env_field` | `az monitor log-analytics query --workspace … --analytics-query '<KQL>' \| jq \| lnav`, the last 15 minutes | `AppRoleName`, none |
 | `splunk` | `url` (the management port, needed), `index`, `service_field`, `env_field`, `auth_env` (`SPLUNK_TOKEN`) | `curl … <url>/services/search/v2/jobs/export` of the last 15 minutes, `\| jq \| lnav` | `service`, `env` |
-| `newrelic` | `project` (the account id, needed), `service_field`, `env_field` | `newrelic nrql query` of the service's logs (last 15 minutes) `\| jq \| lnav`, and its transactions a minute over the last hour `\| vd` | `service.name`, `environment` |
+| `newrelic` | `account` (needed, digits), `service_field`, `env_field` | `newrelic nrql query` of the service's logs (last 15 minutes) `\| jq \| lnav`, and its transactions a minute over the last hour `\| vd` | `service.name`, `environment` |
+
+Every kind also reads `dashboard_url`: a dashboard of your own (CloudWatch, GCP,
+Grafana) for that provider's env, opened in the browser from a `dashboard` row.
 
 `env` filters only where the kind has an env field (or `env_field` names one): Azure
 has none by default, and CloudWatch scopes by `profile`, `region` and the log group,
-so there `env` is a label and `{env}` in `service`.
+so there `env` is a label and `{env}` in `service`. `{env}` in `service` on a
+provider with no `env` is an error. A `service` that starts with `-` is refused, so
+no CLI reads it as an option, and `aws logs tail` gets `--` before the log group.
+
+**Datadog's site.** `site` takes `DD_SITE`'s values: `datadoghq.com` (the default),
+`us3.datadoghq.com`, `us5.datadoghq.com`, `datadoghq.eu`, `ap1.datadoghq.com`,
+`ap2.datadoghq.com` and `ddog-gov.com`. The API is `api.<site>`; the app is the site
+itself where it starts with a region (`https://us3.datadoghq.com`), else
+`app.<site>` (`https://app.datadoghq.eu`).
 
 **Where they run.** On this machine, never through `--host`'s ssh, whatever the
 host: the credentials (an AWS profile, `gcloud auth login`, `az login`, the New Relic
 CLI's profile, an API key in your environment) are on the workstation. A host that
-is down does not grey them.
+is down does not grey them. Two CLIs need more than themselves: `gcloud beta logging
+tail` needs the `beta` component and the `grpcio` Python package (`pip install
+grpcio`, in gcloud's Python), and `az monitor log-analytics query` is in the
+`log-analytics` extension, which `az` may prompt to install the first time (in a
+pane, answer there, or install it first with `az extension add --name
+log-analytics`).
 
 **Keys and tokens.** A key never enters a command, the config, `--print`'s output or
 the last list (which holds a host's names only, never a provider's). Datadog reads
@@ -257,33 +289,59 @@ the last list (which holds a host's names only, never a provider's). Datadog rea
 Bearer`) read the variable `auth_env` names. The pane's `sh` reads the variable and
 hands curl the header on its standard input, `printf 'DD-API-KEY: %s\n' "$DD_API_KEY"
 | curl -H @- …`, so the key is in neither the command line nor curl's arguments. An
-unset variable sends an empty header, and the provider says so in the pane.
+unset variable sends an empty header, and the provider says so in the pane. A `url`
+that gets a key (Splunk's, or one with `auth_env`) must be https, except to this
+machine (`localhost`, `127.0.0.1`, `[::1]`); Datadog's is always https. Every curl
+call runs with `--globoff`, so `[` `]` `{` `}` in a URL are never read as a range.
 
 **Missing programs.** A provider's row needs its program (`aws`, `gcloud`, `curl`,
 `logcli`, `az`, `newrelic`) on this machine's `PATH`, checked each run. Without it the
 row is greyed, its tool reads `aws not on PATH`, and `⏎` says how to install it.
 `jq` and `lnav` are not checked, as for the host's rows.
 
-**In the browser.** A row whose tool is `browser ↗` (Kibana's Discover, Datadog's
-Log Explorer, netdata's dashboard) opens its URL in the browser with `⏎` or `t`, and
-the picker stays. The opener is `open` on macOS and `xdg-open` elsewhere, run with
-the URL as its one argument, no shell; its command line is what `y` and `--print`
-give. netdata's dashboard is `http://<host>:19999/`, the host as ssh names it without
-its user, so that name must resolve here and the port be reachable.
+**In the browser.** A row whose tool is `browser ↗` opens its URL in the browser with
+`⏎` or `t`, and the picker stays: CloudWatch's log group, GCP's Logs Explorer,
+Datadog's Log Explorer, Kibana's or Dashboards' Discover, Grafana's Explore, a
+`dashboard_url`, and netdata's dashboard. The opener is `open` on macOS and
+`xdg-open` elsewhere, run with the URL as its one argument, no shell, and it opens
+only an `http(s)` URL with no space or control character (a `file:` URL or a path
+would run what it names); a row with any other URL is greyed and says why. Its
+command line is what `y` and `--print` give. netdata's dashboard is
+`http://<host>:19999/`, the host as ssh names it without its user, so that name must
+resolve here and the port be reachable.
+
+- Kibana: `<ui_url>/app/discover#/?_g=(time:…)&_a=(index:'<data_view>',query:…)`.
+  `data_view` is the data view's id (in its URL in Kibana, or Stack Management),
+  not its name: Discover's URL takes no other. Without it, Discover opens on the
+  default data view.
+- OpenSearch Dashboards: the data explorer's Discover, 2.11 and later,
+  `<ui_url>/app/data-explorer/discover#?_a=(…metadata:(indexPattern:'<data_view>',view:discover))&_g=(…)&_q=(…query:…)`,
+  `data_view` being the index pattern's id. Older Dashboards redirect `/app/discover`
+  but not this form.
+- Grafana (Loki's `ui_url`): `<ui_url>/explore?schemaVersion=1&panes=<JSON>`, the
+  query over the last 15 minutes, on `datasource` (the Loki data source's uid) when
+  set, else Grafana's default data source.
+- CloudWatch: the log group's page in the console, in `region` when set.
+- GCP: `https://console.cloud.google.com/logs/query;query=<filter>?project=<project>`.
 
 **Quoting.** Every value from the config or a flag is checked first: `env`,
-`project`, `profile`, `region` and `targets` as a target is; URLs as `http(s)` with no
-quote, space or backslash; index patterns, field names and variable names by their
-own narrow rules. Then each lands quoted twice: as a string of the query language it
-is in (LogQL, KQL, SPL, NRQL, a Logging filter, JSON, a Datadog query, rison in a
-Kibana URL), and as one shell word. A service name may hold anything printable.
+`project`, `tenant`, `workspace`, `profile` and `targets` as a target is; `region` as
+an AWS region, `account` as digits, `site` against Datadog's list; URLs as `http(s)`
+with no quote, space, backslash or `user@` before the host; ids, index patterns,
+field names and variable names by their own narrow rules. Then each lands quoted
+twice: as a string of the query language it is in (LogQL, KQL, SPL, NRQL, a Logging
+filter, JSON, a Datadog query, rison in a Kibana URL), and as one shell word. In KQL
+a field segment that is not an identifier is bracketed (`['service-name']`). A
+service name may hold anything printable but a leading `-`.
 
 **Not built.** CloudWatch metrics (`get-metric-data` needs a namespace, a metric,
 dimensions and a time window the shell would have to work out per platform), GCP and
 Azure metrics (no CLI reads a time series without a resource id or a monitoring
-query), and Grafana dashboards. A follow mode for the API kinds (Datadog,
+query); link those with `dashboard_url`. A follow mode for the API kinds (Datadog,
 Elasticsearch, Splunk, New Relic): their rows read the last 15 minutes once; reopen
-for newer lines. `observe.sources` covers any of these with your own command.
+for newer lines. A config shape per kind (a tagged enum, so a kind's keys are the
+schema's): the keys are checked by `tde` instead. `observe.sources` covers anything
+else with your own command.
 
 ## The last list
 

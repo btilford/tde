@@ -100,24 +100,33 @@ impl ProviderKind {
     }
 
     /// The optional keys of `observe.providers` it reads, beside `name`, `kind`,
-    /// `env`, `targets`, `service` and `services`, which every kind reads.
+    /// `env`, `targets`, `service`, `services` and `dashboard_url`, which every
+    /// kind reads.
     const fn keys(self) -> &'static [&'static str] {
         match self {
             Self::Cloudwatch => &["profile", "region"],
             Self::Gcp => &["project", "service_field", "env_field"],
-            Self::Datadog => &["url", "ui_url", "index", "metric"],
+            Self::Datadog => &["site", "index", "metric"],
             Self::Elasticsearch | Self::Opensearch => &[
                 "url",
                 "ui_url",
+                "data_view",
                 "index",
                 "service_field",
                 "env_field",
                 "auth_env",
             ],
-            Self::Loki => &["url", "project", "service_field", "env_field"],
-            Self::Azure => &["project", "index", "service_field", "env_field"],
+            Self::Loki => &[
+                "url",
+                "ui_url",
+                "datasource",
+                "tenant",
+                "service_field",
+                "env_field",
+            ],
+            Self::Azure => &["workspace", "index", "service_field", "env_field"],
             Self::Splunk => &["url", "index", "service_field", "env_field", "auth_env"],
-            Self::Newrelic => &["project", "service_field", "env_field"],
+            Self::Newrelic => &["account", "service_field", "env_field"],
         }
     }
 
@@ -125,7 +134,8 @@ impl ProviderKind {
     const fn required(self) -> &'static [&'static str] {
         match self {
             Self::Elasticsearch | Self::Opensearch | Self::Splunk => &["url"],
-            Self::Azure | Self::Newrelic => &["project"],
+            Self::Azure => &["workspace"],
+            Self::Newrelic => &["account"],
             _ => &[],
         }
     }
@@ -169,6 +179,29 @@ impl ProviderKind {
     }
 }
 
+/// The Datadog sites (`DD_SITE`'s values) `site` takes.
+pub const DATADOG_SITES: [&str; 7] = [
+    "datadoghq.com",
+    "us3.datadoghq.com",
+    "us5.datadoghq.com",
+    "datadoghq.eu",
+    "ap1.datadoghq.com",
+    "ap2.datadoghq.com",
+    "ddog-gov.com",
+];
+
+/// A Datadog site's API and app base URLs: the API is `api.<site>` everywhere;
+/// the app is the site itself where it has a region in front
+/// (`us3.datadoghq.com`), else `app.<site>` (`app.datadoghq.eu`).
+pub fn datadog_hosts(site: &str) -> (String, String) {
+    let ui = if site.matches('.').count() >= 2 {
+        format!("https://{site}")
+    } else {
+        format!("https://app.{site}")
+    };
+    (format!("https://api.{site}"), ui)
+}
+
 /// One provider in `observe.providers`: a kind and the scope of its queries. Every
 /// key but `name` and `kind` is optional; which ones a kind reads is in
 /// docs/observe.md, and a key the kind does not read is an error.
@@ -181,9 +214,10 @@ pub struct ProviderConfig {
     /// `azure`, `splunk` or `newrelic`.
     pub kind: ProviderKind,
     /// The environment it reads, for example `prod`: shown on its rows, picked
-    /// with `tde observe --env`, filled in for `{env}` in `service`, and a filter
-    /// in the query (Datadog's `env:` tag, `env_field` elsewhere). Two providers of
-    /// one kind can differ only by it (prod and staging).
+    /// with `tde observe --env`, filled in for `{env}` in `service`, a filter in
+    /// the query (Datadog's `env:` tag, `env_field` elsewhere), and the key of its
+    /// defaults in `observe.envs`. Two providers of one kind can differ only by it
+    /// (prod and staging).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
     /// The targets it is offered for, for example `[api, web]`. Empty (the
@@ -191,17 +225,26 @@ pub struct ProviderConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<String>,
     /// The provider's name for a target: a CloudWatch log group, a service tag or
-    /// field. `{target}` and `{env}` are filled in. Default: `{target}`.
+    /// field. `{target}` and `{env}` are filled in (`{env}` needs `env`). Default:
+    /// `{target}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
     /// The provider's name for some targets, over `service`: `{api: /ecs/api-v2}`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub services: BTreeMap<String, String>,
-    /// The project it reads: GCP's project id, Loki's tenant (`X-Scope-OrgID`),
-    /// Azure's Log Analytics workspace id, New Relic's account id. `tde observe
-    /// --project` overrides it. Default: the CLI's own (GCP's current project).
+    /// GCP: the project id. `tde observe --project` overrides it. Default:
+    /// gcloud's current project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// Loki: the tenant (`X-Scope-OrgID`, logcli's `--org-id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
+    /// Azure: the Log Analytics workspace id. Needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// New Relic: the account id, digits. Needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// CloudWatch: the AWS CLI profile. Default: the CLI's (`AWS_PROFILE`, else
     /// `default`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -209,16 +252,31 @@ pub struct ProviderConfig {
     /// CloudWatch: the AWS region. Default: the profile's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
+    /// Datadog: the site, as `DD_SITE` names it (`datadoghq.com`,
+    /// `us3.datadoghq.com`, `us5.datadoghq.com`, `datadoghq.eu`,
+    /// `ap1.datadoghq.com`, `ap2.datadoghq.com`, `ddog-gov.com`). The API and the
+    /// app's URLs follow from it. Default: `datadoghq.com`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
     /// The API's base URL: Elasticsearch, OpenSearch and Splunk (its management
-    /// port, `https://splunk.example.com:8089`) need it; Datadog's defaults to
-    /// `https://api.datadoghq.com`, Loki's to logcli's (`LOKI_ADDR`).
+    /// port, `https://splunk.example.com:8089`) need it; Loki's defaults to
+    /// logcli's (`LOKI_ADDR`). https where a key is sent (Splunk, `auth_env`),
+    /// unless the host is this machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// The web UI's base URL, for a row that opens it in the browser: Kibana,
-    /// OpenSearch Dashboards, Datadog's app (default: `url` with `api.` made
-    /// `app.`).
+    /// OpenSearch Dashboards (2.11 or later), Grafana for Loki.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_url: Option<String>,
+    /// Elasticsearch and OpenSearch: the id of the Kibana data view (or
+    /// Dashboards index pattern) that Discover opens on, from its URL. Default:
+    /// the UI's default one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_view: Option<String>,
+    /// Loki: the uid of Grafana's Loki data source that Explore opens on.
+    /// Default: Grafana's default data source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub datasource: Option<String>,
     /// Elasticsearch and OpenSearch: the index pattern (default `logs-*`). Splunk:
     /// the index. Datadog: the log index. Azure: the table (default `AppTraces`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -240,15 +298,98 @@ pub struct ProviderConfig {
     /// example `trace.http.request.hits`. Without it, no metrics row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metric: Option<String>,
+    /// A dashboard of your own for this provider (a CloudWatch, GCP or Grafana
+    /// dashboard of this env), opened in the browser from a `dashboard` row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dashboard_url: Option<String>,
 }
 
-/// What `--env` and `--project` ask of the providers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Scope<'a> {
-    /// `--env`: only the providers of this environment (and those with none).
-    pub env: Option<&'a str>,
-    /// `--project`: over each provider's `project`, for the kinds that read one.
-    pub project: Option<&'a str>,
+/// One environment's defaults in `observe.envs`, merged under each provider whose
+/// `env` names it. A provider's own key wins, and a provider takes only the keys
+/// its kind reads: `profile` reaches CloudWatch, `project` GCP, and so on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EnvDefaults {
+    /// The providers' name for a target, as a provider's `service`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    /// CloudWatch's AWS CLI profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// CloudWatch's AWS region.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// GCP's project id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Loki's tenant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
+    /// Azure's workspace id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// New Relic's account id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Datadog's site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+}
+
+impl EnvDefaults {
+    /// Its values, checked by the rules a provider's are, so a default no
+    /// provider takes is still sane; each is checked again in every provider that
+    /// takes it.
+    pub fn check(&self) -> Result<(), String> {
+        for (what, v) in [
+            ("profile", &self.profile),
+            ("project", &self.project),
+            ("tenant", &self.tenant),
+            ("workspace", &self.workspace),
+        ] {
+            if let Some(v) = v {
+                check_word(what, v)?;
+            }
+        }
+        check_region(self.region.as_deref())?;
+        check_account(self.account.as_deref())?;
+        check_site(self.site.as_deref())?;
+        if let Some(n) = &self.service {
+            check_service(n)?;
+        }
+        Ok(())
+    }
+}
+
+/// `region`, when set, is an AWS region.
+fn check_region(r: Option<&str>) -> Result<(), String> {
+    match r {
+        Some(r) if !region(r) => Err(format!(
+            "region {r:?} is not an AWS region (lowercase letters, digits and -)"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// `account`, when set, is a New Relic account id.
+fn check_account(a: Option<&str>) -> Result<(), String> {
+    match a {
+        Some(a) if a.is_empty() || !a.chars().all(|c| c.is_ascii_digit()) => Err(format!(
+            "account {a:?} is not a New Relic account id (digits)"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// `site`, when set, is a Datadog site.
+fn check_site(s: Option<&str>) -> Result<(), String> {
+    match s {
+        Some(s) if !DATADOG_SITES.contains(&s) => Err(format!(
+            "site {s:?} is not a Datadog site: {}",
+            DATADOG_SITES.join(", ")
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Whether `s` is an environment variable's name: `[A-Za-z_][A-Za-z0-9_]*`.
@@ -257,8 +398,9 @@ fn env_var(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Whether `s` is a field name a query can hold bare: letters, digits, `_`, `.`,
-/// `@` and `-`, starting with a letter, `_` or `@`.
+/// Whether `s` is a field name a query can hold: letters, digits, `_`, `.`, `@`
+/// and `-`, starting with a letter, `_` or `@`. KQL writes the segments that are
+/// not identifiers in brackets ([`kql_field`]).
 fn field(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '@')
         && s.len() <= 128
@@ -271,6 +413,25 @@ fn label(s: &str) -> bool {
     env_var(s)
 }
 
+/// Whether `s` is an AWS region: lowercase letters, digits and `-`.
+fn region(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.len() <= 32
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Whether `s` is an id of a UI's object (a data view, a data source): letters,
+/// digits and `. _ - : *`, not starting with `-`.
+fn ui_id(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.len() <= 128
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '*'))
+}
+
 /// Whether `s` is an index pattern or table: letters, digits, `. _ - * , :`, not
 /// starting with `-` or `_`.
 fn index(s: &str) -> bool {
@@ -281,24 +442,86 @@ fn index(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '*' | ',' | ':'))
 }
 
-/// Whether `s` is an http(s) URL tde puts in a command: the scheme, then
-/// characters a URL holds that no shell or query here reads specially once
-/// quoted. No quote, backslash, space or control character.
-fn http_url(s: &str) -> bool {
+/// What follows `http(s)://` in `s`, and the authority: up to the first `/`, `?`
+/// or `#`. `None` for any other scheme.
+fn after_scheme(s: &str) -> Option<(&str, &str)> {
     let rest = s
         .strip_prefix("https://")
-        .or_else(|| s.strip_prefix("http://"));
-    rest.is_some_and(|r| {
-        !r.is_empty()
-            && !r.starts_with(['/', '-'])
+        .or_else(|| s.strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    Some((rest, authority))
+}
+
+/// Whether `s` is an http(s) URL whose characters are all `allowed`, with a host
+/// and no user info (`user@host`, which could hide where it really goes).
+fn url_of(s: &str, allowed: impl Fn(char) -> bool) -> bool {
+    after_scheme(s).is_some_and(|(rest, authority)| {
+        !authority.is_empty()
+            && !authority.starts_with('-')
+            && !authority.contains('@')
             && s.len() <= 2048
-            && r.chars().all(|c| {
-                c.is_ascii_alphanumeric()
-                    || matches!(
-                        c,
-                        '-' | '.' | '_' | '~' | ':' | '/' | '[' | ']' | '@' | '%' | '+'
-                    )
-            })
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || allowed(c))
+    })
+}
+
+/// Whether `s` is an http(s) URL tde puts in a command or builds a URL on: the
+/// scheme, then characters no shell or query here reads specially once quoted.
+/// No quote, backslash, space, control character, query or fragment.
+fn http_url(s: &str) -> bool {
+    url_of(s, |c| {
+        matches!(
+            c,
+            '-' | '.' | '_' | '~' | ':' | '/' | '[' | ']' | '@' | '%' | '+'
+        )
+    })
+}
+
+/// Whether `s` is an http(s) URL of a page that only the browser opens (as one
+/// argument, never through a shell): as [`http_url`], with a query and a
+/// fragment. Still no quote, backslash, space or control character.
+fn page_url(s: &str) -> bool {
+    url_of(s, |c| {
+        matches!(
+            c,
+            '-' | '.'
+                | '_'
+                | '~'
+                | ':'
+                | '/'
+                | '?'
+                | '#'
+                | '['
+                | ']'
+                | '@'
+                | '!'
+                | '$'
+                | '&'
+                | '('
+                | ')'
+                | '*'
+                | '+'
+                | ','
+                | ';'
+                | '='
+                | '%'
+        )
+    })
+}
+
+/// Whether `url`'s host is this machine (`localhost`, `127.0.0.1`, `[::1]`), where
+/// plain http carries a key no further than the loopback.
+fn loopback(url: &str) -> bool {
+    after_scheme(url).is_some_and(|(_, authority)| {
+        let host = if authority.starts_with('[') {
+            authority
+                .find(']')
+                .map_or(authority, |end| &authority[..=end])
+        } else {
+            authority.split(':').next().unwrap_or(authority)
+        };
+        matches!(host, "localhost" | "127.0.0.1" | "[::1]")
     })
 }
 
@@ -317,9 +540,21 @@ fn tag_value(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':'))
 }
 
+/// A `service` or `services` name: printable, not empty, not too long, and not
+/// starting with `-`, which a CLI would read as an option.
+fn check_service(n: &str) -> Result<(), String> {
+    if n.trim().is_empty() || !crate::text::is_clean(n) || n.len() > 512 {
+        return Err(format!("service {n:?} is empty, too long or unprintable"));
+    }
+    if n.starts_with('-') {
+        return Err(format!("service {n:?} starts with `-`"));
+    }
+    Ok(())
+}
+
 /// `s` in double quotes, `\` and `"` escaped: a string in LogQL, KQL, SPL, a
 /// Logging filter and Datadog's query syntax alike.
-fn dq(s: &str) -> String {
+fn dquote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         if matches!(c, '"' | '\\') {
@@ -344,6 +579,31 @@ fn nrql_str(s: &str) -> String {
     out
 }
 
+/// A field as KQL names it: each `.`-separated segment bare when it is an
+/// identifier, else in brackets (`['service-name']`, `Properties['@env']`), its
+/// `\` and `'` escaped.
+fn kql_field(f: &str) -> String {
+    let mut out = String::new();
+    for (i, seg) in f.split('.').enumerate() {
+        if env_var(seg) {
+            if i > 0 {
+                out.push('.');
+            }
+            out.push_str(seg);
+        } else {
+            out.push_str("['");
+            for c in seg.chars() {
+                if matches!(c, '\'' | '\\') {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+            out.push_str("']");
+        }
+    }
+    out
+}
+
 /// `s` as a rison string's body: `!` and `'` escaped with `!`.
 fn rison(s: &str) -> String {
     s.replace('!', "!!").replace('\'', "!'")
@@ -354,9 +614,10 @@ fn base(url: &str) -> &str {
     url.trim_end_matches('/')
 }
 
-/// `printf … | ` that hands curl the header `name: <scheme> $VAR`, one line each,
-/// on its standard input: the key is read from the environment by the pane's
-/// `sh`, never written in the command. `vars` pass [`env_var`].
+/// `printf … | ` that hands curl one header line per `(prefix, var)` pair,
+/// `<prefix> <value of $var>`, on its standard input (curl's `-H @-`): the key is
+/// read from the environment by the pane's `sh`, never written in the command.
+/// Each `var` passes [`env_var`].
 fn headers_from_env(lines: &[(&str, &str)]) -> String {
     let format: String = lines.iter().map(|(h, _)| format!("{h} %s\\n")).collect();
     let args: Vec<String> = lines.iter().map(|(_, v)| format!("\"${v}\"")).collect();
@@ -365,8 +626,18 @@ fn headers_from_env(lines: &[(&str, &str)]) -> String {
 
 /// The argv that opens `url` in the browser on this platform: `open` on macOS,
 /// `rundll32 url.dll,FileProtocolHandler` on Windows (no `cmd` parsing of `&`),
-/// `xdg-open` elsewhere.
-pub fn open_url_argv(url: &str) -> Vec<String> {
+/// `xdg-open` elsewhere. Only an http(s) URL with no space or control character
+/// is opened: an opener given a `file:` URL or a path would run what it names.
+pub fn open_url_argv(url: &str) -> Result<Vec<String>, String> {
+    if !(url.starts_with("https://") || url.starts_with("http://"))
+        || !crate::text::is_clean(url)
+        || url.contains(char::is_whitespace)
+    {
+        return Err(format!(
+            "{:?} is not an http(s) URL; not opened",
+            crate::text::clean_line(url)
+        ));
+    }
     let program: &[&str] = if cfg!(target_os = "macos") {
         &["open"]
     } else if cfg!(windows) {
@@ -374,46 +645,93 @@ pub fn open_url_argv(url: &str) -> Vec<String> {
     } else {
         &["xdg-open"]
     };
-    program
+    Ok(program
         .iter()
         .map(|s| (*s).to_owned())
         .chain([url.to_owned()])
-        .collect()
+        .collect())
 }
 
 /// A row that opens `url` in the browser: its command is the opener's, for `y`
-/// and `--print`; `⏎` opens the URL itself.
-pub fn browser(
+/// and `--print`; `⏎` opens the URL itself. A URL the opener refuses
+/// ([`open_url_argv`]) makes a greyed row that says why, with no URL.
+pub fn browser_row(
     origin: Origin,
     kind: SignalKind,
     label: String,
     subject: &str,
     url: String,
 ) -> Source {
-    let argv = open_url_argv(&url);
-    let words: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let (command, url, needs, missing) = match open_url_argv(&url) {
+        Ok(argv) => {
+            let words: Vec<&str> = argv.iter().map(String::as_str).collect();
+            (
+                on_host(None, &words),
+                Some(url),
+                argv.first().cloned(),
+                None,
+            )
+        }
+        Err(e) => (String::new(), None, None, Some(e)),
+    };
     Source {
         origin,
         kind,
         label,
         tool: "browser ↗".to_owned(),
-        command: on_host(None, &words),
+        command,
         subject: subject.to_owned(),
-        needs: argv.first().cloned(),
-        url: Some(url),
-        ..Source::default()
+        env: None,
+        url,
+        needs,
+        missing,
     }
 }
 
 impl ProviderConfig {
+    /// A provider named `name` of `kind`, every other key unset.
+    pub fn new(name: &str, kind: ProviderKind) -> Self {
+        Self {
+            name: name.to_owned(),
+            kind,
+            env: None,
+            targets: Vec::new(),
+            service: None,
+            services: BTreeMap::new(),
+            project: None,
+            tenant: None,
+            workspace: None,
+            account: None,
+            profile: None,
+            region: None,
+            site: None,
+            url: None,
+            ui_url: None,
+            data_view: None,
+            datasource: None,
+            index: None,
+            service_field: None,
+            env_field: None,
+            auth_env: None,
+            metric: None,
+            dashboard_url: None,
+        }
+    }
+
     /// The keys it sets beyond the common ones, by name.
     fn set_keys(&self) -> Vec<&'static str> {
         [
             ("project", self.project.is_some()),
+            ("tenant", self.tenant.is_some()),
+            ("workspace", self.workspace.is_some()),
+            ("account", self.account.is_some()),
             ("profile", self.profile.is_some()),
             ("region", self.region.is_some()),
+            ("site", self.site.is_some()),
             ("url", self.url.is_some()),
             ("ui_url", self.ui_url.is_some()),
+            ("data_view", self.data_view.is_some()),
+            ("datasource", self.datasource.is_some()),
             ("index", self.index.is_some()),
             ("service_field", self.service_field.is_some()),
             ("env_field", self.env_field.is_some()),
@@ -423,6 +741,58 @@ impl ProviderConfig {
         .into_iter()
         .filter_map(|(k, set)| set.then_some(k))
         .collect()
+    }
+
+    /// Whether it reads `key`.
+    fn reads(&self, key: &str) -> bool {
+        self.kind.keys().contains(&key)
+    }
+
+    /// It with `d` merged under its own keys: a key it leaves unset and its kind
+    /// reads takes `d`'s value (`service` every kind reads).
+    pub fn with_defaults(&self, d: &EnvDefaults) -> Self {
+        let mut p = self.clone();
+        let reads: Vec<bool> = [
+            "profile",
+            "region",
+            "project",
+            "tenant",
+            "workspace",
+            "account",
+            "site",
+        ]
+        .iter()
+        .map(|k| self.reads(k))
+        .collect();
+        let slots = [
+            (&mut p.profile, &d.profile),
+            (&mut p.region, &d.region),
+            (&mut p.project, &d.project),
+            (&mut p.tenant, &d.tenant),
+            (&mut p.workspace, &d.workspace),
+            (&mut p.account, &d.account),
+            (&mut p.site, &d.site),
+        ];
+        for ((slot, from), reads) in slots.into_iter().zip(reads) {
+            if reads && slot.is_none() {
+                slot.clone_from(from);
+            }
+        }
+        if p.service.is_none() {
+            p.service.clone_from(&d.service);
+        }
+        p
+    }
+
+    /// Whether it sends a key or token with its API calls: Splunk always, and
+    /// Elasticsearch and OpenSearch with `auth_env`. Datadog does too, always to
+    /// its site over https.
+    fn sends_key(&self) -> bool {
+        match self.kind {
+            ProviderKind::Splunk => true,
+            ProviderKind::Elasticsearch | ProviderKind::Opensearch => self.auth_env.is_some(),
+            _ => false,
+        }
     }
 
     /// The checks a schema cannot express: keys the kind reads, and values that
@@ -435,34 +805,31 @@ impl ProviderConfig {
             );
         }
         let kind = self.kind;
-        for k in self.set_keys() {
-            if !kind.keys().contains(&k) {
+        let set = self.set_keys();
+        for k in &set {
+            if !self.reads(k) {
                 return Err(at(format!("{} does not read `{k}`", kind.name())));
             }
         }
         for k in kind.required() {
-            if !self.set_keys().contains(k) {
+            if !set.contains(k) {
                 return Err(at(format!("{} needs `{k}`", kind.name())));
             }
         }
         for (what, v) in [
             ("env", &self.env),
             ("project", &self.project),
+            ("tenant", &self.tenant),
+            ("workspace", &self.workspace),
             ("profile", &self.profile),
-            ("region", &self.region),
         ] {
             if let Some(v) = v {
                 check_word(what, v).map_err(at)?;
             }
         }
-        if kind == ProviderKind::Newrelic
-            && let Some(p) = &self.project
-            && !p.chars().all(|c| c.is_ascii_digit())
-        {
-            return Err(at(format!(
-                "project {p:?} is not a New Relic account id (digits)"
-            )));
-        }
+        check_region(self.region.as_deref()).map_err(at)?;
+        check_account(self.account.as_deref()).map_err(at)?;
+        check_site(self.site.as_deref()).map_err(at)?;
         for t in &self.targets {
             check_word("a target", t).map_err(at)?;
         }
@@ -471,7 +838,36 @@ impl ProviderConfig {
                 && !http_url(v)
             {
                 return Err(at(format!(
-                    "{what} {v:?} is not an http(s) URL of letters, digits and - . _ ~ : / [ ] @ % +"
+                    "{what} {v:?} is not an http(s) URL of letters, digits and - . _ ~ : / [ ] @ % +, \
+                     with no user@ before the host"
+                )));
+            }
+        }
+        if let Some(u) = &self.url
+            && self.sends_key()
+            && !u.starts_with("https://")
+            && !loopback(u)
+        {
+            return Err(at(format!(
+                "url {u:?} gets a key: use https (http only to localhost, 127.0.0.1 or [::1])"
+            )));
+        }
+        if let Some(v) = &self.dashboard_url
+            && !page_url(v)
+        {
+            return Err(at(format!(
+                "dashboard_url {v:?} is not an http(s) URL with no quote, space or user@ before the host"
+            )));
+        }
+        for (what, v) in [
+            ("data_view", &self.data_view),
+            ("datasource", &self.datasource),
+        ] {
+            if let Some(v) = v
+                && !ui_id(v)
+            {
+                return Err(at(format!(
+                    "{what} {v:?}: use letters, digits and . _ - : *"
                 )));
             }
         }
@@ -509,11 +905,11 @@ impl ProviderConfig {
         {
             return Err(at(format!("metric {m:?}: use letters, digits, _ and .")));
         }
-        let names = self.service.iter().chain(self.services.values());
-        for n in names {
-            if n.trim().is_empty() || !crate::text::is_clean(n) || n.len() > 512 {
+        for n in self.service.iter().chain(self.services.values()) {
+            check_service(n).map_err(at)?;
+            if n.contains("{env}") && self.env.is_none() {
                 return Err(at(format!(
-                    "service {n:?} is empty, too long or unprintable"
+                    "service {n:?} has {{env}}, and the provider names no env"
                 )));
             }
         }
@@ -523,18 +919,16 @@ impl ProviderConfig {
         Ok(())
     }
 
-    /// Whether it is offered for `target` under `scope`'s `--env`.
-    pub fn offers(&self, target: &str, scope: Scope<'_>) -> bool {
-        let env_ok = match (scope.env, &self.env) {
-            (Some(want), Some(have)) => want == have,
-            _ => true,
-        };
-        env_ok && (self.targets.is_empty() || self.targets.iter().any(|t| t == target))
+    /// Whether it is offered for `target`. Every environment's are: the picker
+    /// and `--print` keep one ([`Source::in_env`]).
+    pub fn offers(&self, target: &str) -> bool {
+        self.targets.is_empty() || self.targets.iter().any(|t| t == target)
     }
 
     /// The provider's name for `target`: `services`, else `service`, else the
     /// target, with `{target}` and `{env}` filled in (as they are: the target
-    /// passed [`check_word`], and so did the env).
+    /// passed [`check_word`], and so did the env; [`ProviderConfig::check`]
+    /// refuses `{env}` without one).
     pub fn service_for(&self, target: &str) -> String {
         let template = self
             .services
@@ -556,57 +950,89 @@ impl ProviderConfig {
         self.env_field.as_deref().or(self.kind.env_field())
     }
 
+    /// Its env and the field that names it, when the query can filter by env.
+    fn env_filter(&self) -> Option<(&str, &str)> {
+        Some((self.env.as_deref()?, self.env_field()?))
+    }
+
     /// What its rows say first: `prod · ` or the provider's name.
     fn lead(&self) -> String {
         format!("{} · ", self.env.as_deref().unwrap_or(&self.name))
     }
 
     /// Its sources for `target`, as the kind writes them: logs first, then a
-    /// metrics row where the kind has one, then a browser row where it has a UI.
-    /// `scope.project` stands in for `project`. The config passed
-    /// [`ProviderConfig::check`], and `target` and `scope` [`check_word`].
-    pub fn sources(&self, target: &str, scope: Scope<'_>, viewer: Viewer) -> Vec<Source> {
+    /// metrics row where the kind has one, then the browser rows (its UI, then
+    /// `dashboard_url`). `project` (`--project`) stands in for a GCP provider's
+    /// `project`; the provider is checked again after that, so no flag skips
+    /// [`ProviderConfig::check`]. `target` passed [`check_word`].
+    pub fn sources(
+        &self,
+        target: &str,
+        project: Option<&str>,
+        viewer: Viewer,
+    ) -> Result<Vec<Source>, String> {
         let mut p = self.clone();
-        if let Some(project) = scope.project
-            && p.kind.keys().contains(&"project")
+        if let Some(project) = project
+            && p.kind == ProviderKind::Gcp
         {
             p.project = Some(project.to_owned());
         }
+        p.check()?;
         let service = p.service_for(target);
         let mut out = match p.kind {
-            ProviderKind::Cloudwatch => vec![p.cloudwatch(&service)],
+            ProviderKind::Cloudwatch => p.cloudwatch(&service),
             ProviderKind::Gcp => p.gcp(&service),
             ProviderKind::Datadog => p.datadog(&service, viewer),
             ProviderKind::Elasticsearch | ProviderKind::Opensearch => p.search(&service),
-            ProviderKind::Loki => vec![p.loki(&service)],
+            ProviderKind::Loki => p.loki(&service),
             ProviderKind::Azure => vec![p.azure(&service)],
             ProviderKind::Splunk => vec![p.splunk(&service)],
             ProviderKind::Newrelic => p.newrelic(&service, viewer),
         };
+        if let Some(url) = &p.dashboard_url {
+            out.push(p.ui_row(SignalKind::Metrics, "dashboard", url.clone()));
+        }
         for s in &mut out {
-            s.origin = Origin::Provider(p.kind);
             s.env.clone_from(&p.env);
             s.subject = format!("{target} {service} {}", p.name);
-            if s.needs.is_none() {
+            if s.url.is_none() && s.missing.is_none() && s.needs.is_none() {
                 s.needs = Some(p.kind.program().to_owned());
             }
         }
-        out
+        Ok(out)
     }
 
+    /// A row of this provider that runs `command` in a pane.
     fn row(&self, kind: SignalKind, what: String, tool: &str, command: String) -> Source {
         Source {
+            origin: Origin::Provider(self.kind),
             kind,
             label: format!("{}{what}", self.lead()),
             tool: tool.to_owned(),
             command,
-            ..Source::default()
+            subject: String::new(),
+            env: None,
+            url: None,
+            needs: None,
+            missing: None,
         }
     }
 
-    /// `aws logs tail <group> --follow`, in lnav. The log group is the service.
-    fn cloudwatch(&self, group: &str) -> Source {
-        let mut argv = vec!["aws", "logs", "tail", group, "--follow", "--since", "10m"];
+    /// A row of this provider that opens `url` in the browser.
+    fn ui_row(&self, kind: SignalKind, what: &str, url: String) -> Source {
+        browser_row(
+            Origin::Provider(self.kind),
+            kind,
+            format!("{}{what}", self.lead()),
+            "",
+            url,
+        )
+    }
+
+    /// `aws logs tail <group> --follow`, in lnav, the log group being the
+    /// service; and the log group in the CloudWatch console.
+    fn cloudwatch(&self, group: &str) -> Vec<Source> {
+        let mut argv = vec!["aws", "logs", "tail", "--follow", "--since", "10m"];
         argv.extend(["--format", "short"]);
         if let Some(p) = &self.profile {
             argv.extend(["--profile", p]);
@@ -614,25 +1040,40 @@ impl ProviderConfig {
         if let Some(r) = &self.region {
             argv.extend(["--region", r]);
         }
-        self.row(
-            SignalKind::Logs,
-            format!("{group}, follow"),
-            "lnav",
-            format!("{} | lnav", on_host(None, &argv)),
-        )
+        // `--` ends the options: the group is never read as one.
+        argv.extend(["--", group]);
+        // The console's fragment encodes the group twice over, `%` as `$25`.
+        let encoded = url_encode(group).replace('%', "$25");
+        let console = match &self.region {
+            Some(r) => format!(
+                "https://{r}.console.aws.amazon.com/cloudwatch/home?region={r}#logsV2:log-groups/log-group/{encoded}"
+            ),
+            None => format!(
+                "https://console.aws.amazon.com/cloudwatch/home#logsV2:log-groups/log-group/{encoded}"
+            ),
+        };
+        vec![
+            self.row(
+                SignalKind::Logs,
+                format!("{group}, follow"),
+                "lnav",
+                format!("{} | lnav", on_host(None, &argv)),
+            ),
+            self.ui_row(SignalKind::Logs, "CloudWatch console", console),
+        ]
     }
 
     /// The Logging filter for the service and env.
     fn gcp_filter(&self, service: &str) -> String {
-        let mut f = format!("{}={}", self.service_field(), dq(service));
-        if let (Some(env), Some(field)) = (&self.env, self.env_field()) {
-            f.push_str(&format!(" AND {field}={}", dq(env)));
+        let mut f = format!("{}={}", self.service_field(), dquote(service));
+        if let Some((env, field)) = self.env_filter() {
+            f.push_str(&format!(" AND {field}={}", dquote(env)));
         }
         f
     }
 
     /// `gcloud beta logging tail` (Logging's tail is beta-only), and the last hour
-    /// with `gcloud logging read`, in lnav.
+    /// with `gcloud logging read`, in lnav; the Logs Explorer in the browser.
     fn gcp(&self, service: &str) -> Vec<Source> {
         let filter = self.gcp_filter(service);
         let project = self.project.as_ref().map(|p| format!("--project={p}"));
@@ -650,6 +1091,13 @@ impl ProviderConfig {
             tail.push(p);
             read.push(p);
         }
+        let mut explorer = format!(
+            "https://console.cloud.google.com/logs/query;query={}",
+            url_encode(&filter)
+        );
+        if let Some(p) = &self.project {
+            explorer.push_str(&format!("?project={}", url_encode(p)));
+        }
         vec![
             self.row(
                 SignalKind::Logs,
@@ -663,23 +1111,24 @@ impl ProviderConfig {
                 "lnav + jq",
                 format!("{} | jq -c '.[]' | lnav", on_host(None, &read)),
             ),
+            self.ui_row(SignalKind::Logs, "Logs Explorer", explorer),
         ]
     }
 
     /// The Datadog query for the service and env: `service:"api" env:"prod"`.
     fn datadog_query(&self, service: &str) -> String {
-        let mut q = format!("service:{}", dq(service));
+        let mut q = format!("service:{}", dquote(service));
         if let Some(env) = &self.env {
-            q.push_str(&format!(" env:{}", dq(env)));
+            q.push_str(&format!(" env:{}", dquote(env)));
         }
         q
     }
 
     /// Datadog's logs of the last [`LOOKBACK`] from its Logs API (it has no CLI
-    /// that reads logs), its app's Log Explorer in the browser, and a metric of
-    /// the last hour when `metric` is set.
+    /// that reads logs), a metric of the last hour when `metric` is set, and its
+    /// app's Log Explorer in the browser, all on `site`.
     fn datadog(&self, service: &str, viewer: Viewer) -> Vec<Source> {
-        let api = base(self.url.as_deref().unwrap_or("https://api.datadoghq.com"));
+        let (api, ui) = datadog_hosts(self.site.as_deref().unwrap_or(DATADOG_SITES[0]));
         let keys = headers_from_env(&[
             ("DD-API-KEY:", "DD_API_KEY"),
             ("DD-APPLICATION-KEY:", "DD_APP_KEY"),
@@ -707,6 +1156,7 @@ impl ProviderConfig {
                 &[
                     "curl",
                     "-fsS",
+                    "--globoff",
                     "-H",
                     "@-",
                     "-H",
@@ -739,6 +1189,7 @@ impl ProviderConfig {
                 &[
                     "curl",
                     "-fsS",
+                    "--globoff",
                     "-G",
                     "-H",
                     "@-",
@@ -758,20 +1209,34 @@ impl ProviderConfig {
                 ),
             ));
         }
-        let ui = self
-            .ui_url
-            .clone()
-            .unwrap_or_else(|| api.replacen("://api.", "://app.", 1));
-        let url = format!("{}/logs?query={}", base(&ui), url_encode(&query));
-        out.push(self.browse(SignalKind::Logs, "Log Explorer", url));
+        let url = format!("{ui}/logs?query={}", url_encode(&query));
+        out.push(self.ui_row(SignalKind::Logs, "Log Explorer", url));
         out
     }
 
-    /// A browser row of this provider.
-    fn browse(&self, kind: SignalKind, what: &str, url: String) -> Source {
-        let mut s = browser(Origin::Provider(self.kind), kind, String::new(), "", url);
-        s.label = format!("{}{what}", self.lead());
-        s
+    /// Discover's URL in Kibana, or in OpenSearch Dashboards 2.11 and later (the
+    /// data explorer's), with the KQL query over the last [`LOOKBACK`], on
+    /// `data_view` when set.
+    fn discover_url(&self, ui: &str, kql: &str) -> String {
+        let query = url_encode(&rison(kql));
+        let view = self.data_view.as_deref().map(|v| url_encode(&rison(v)));
+        let time = format!("time:(from:now-{LOOKBACK},to:now)");
+        if self.kind == ProviderKind::Opensearch {
+            let metadata = match &view {
+                Some(v) => format!("indexPattern:'{v}',view:discover"),
+                None => "view:discover".to_owned(),
+            };
+            format!(
+                "{}/app/data-explorer/discover#?_a=(discover:(columns:!(_source),isDirty:!f,sort:!()),metadata:({metadata}))&_g=(filters:!(),refreshInterval:(pause:!t,value:0),{time})&_q=(filters:!(),query:(language:kuery,query:'{query}'))",
+                base(ui)
+            )
+        } else {
+            let index = view.map(|v| format!("index:'{v}',")).unwrap_or_default();
+            format!(
+                "{}/app/discover#/?_g=({time})&_a=({index}query:(language:kuery,query:'{query}'))",
+                base(ui)
+            )
+        }
     }
 
     /// Elasticsearch's or OpenSearch's `_search` over the last [`LOOKBACK`], the
@@ -784,7 +1249,7 @@ impl ProviderConfig {
             serde_json::json!({"term": {self.service_field(): service}}),
             serde_json::json!({"range": {"@timestamp": {"gte": format!("now-{LOOKBACK}")}}}),
         ];
-        if let (Some(env), Some(field)) = (&self.env, self.env_field()) {
+        if let Some((env, field)) = self.env_filter() {
             filter.insert(1, serde_json::json!({"term": {field: env}}));
         }
         let body = serde_json::json!({
@@ -794,7 +1259,7 @@ impl ProviderConfig {
         })
         .to_string();
         let endpoint = format!("{url}/{index}/_search");
-        let mut argv = vec!["curl", "-fsS"];
+        let mut argv = vec!["curl", "-fsS", "--globoff"];
         let auth = match &self.auth_env {
             Some(var) => {
                 argv.extend(["-H", "@-"]);
@@ -824,44 +1289,59 @@ impl ProviderConfig {
             ),
         )];
         if let Some(ui) = &self.ui_url {
-            let mut kql = format!("{}:{}", self.service_field(), dq(service));
-            if let (Some(env), Some(field)) = (&self.env, self.env_field()) {
-                kql.push_str(&format!(" and {field}:{}", dq(env)));
+            let mut kql = format!("{}:{}", self.service_field(), dquote(service));
+            if let Some((env, field)) = self.env_filter() {
+                kql.push_str(&format!(" and {field}:{}", dquote(env)));
             }
             let what = if self.kind == ProviderKind::Opensearch {
                 "Dashboards Discover"
             } else {
                 "Kibana Discover"
             };
-            let url = format!(
-                "{}/app/discover#/?_g=(time:(from:now-{LOOKBACK},to:now))&_a=(query:(language:kuery,query:'{}'))",
-                base(ui),
-                url_encode(&rison(&kql))
-            );
-            out.push(self.browse(SignalKind::Logs, what, url));
+            out.push(self.ui_row(SignalKind::Logs, what, self.discover_url(ui, &kql)));
         }
         out
     }
 
-    /// `logcli query --tail` of the service's stream, in lnav.
-    fn loki(&self, service: &str) -> Source {
-        let mut selector = format!("{}={}", self.service_field(), dq(service));
-        if let (Some(env), Some(field)) = (&self.env, self.env_field()) {
-            selector.push_str(&format!(",{field}={}", dq(env)));
+    /// `logcli query --tail` of the service's stream, in lnav; Grafana's Explore
+    /// on the same query with `ui_url`.
+    fn loki(&self, service: &str) -> Vec<Source> {
+        let mut selector = format!("{}={}", self.service_field(), dquote(service));
+        if let Some((env, field)) = self.env_filter() {
+            selector.push_str(&format!(",{field}={}", dquote(env)));
         }
         let selector = format!("{{{selector}}}");
         let addr = self.url.as_ref().map(|u| format!("--addr={u}"));
-        let org = self.project.as_ref().map(|p| format!("--org-id={p}"));
+        let org = self.tenant.as_ref().map(|t| format!("--org-id={t}"));
         let mut argv = vec!["logcli", "query", "--tail", "--quiet"];
         argv.extend(addr.iter().map(String::as_str));
         argv.extend(org.iter().map(String::as_str));
         argv.push(&selector);
-        self.row(
+        let mut out = vec![self.row(
             SignalKind::Logs,
             format!("{selector}, follow"),
             "lnav",
             format!("{} | lnav", on_host(None, &argv)),
-        )
+        )];
+        if let Some(ui) = &self.ui_url {
+            let mut query =
+                serde_json::json!({"refId": "A", "expr": selector, "queryType": "range"});
+            let mut pane =
+                serde_json::json!({"range": {"from": format!("now-{LOOKBACK}"), "to": "now"}});
+            if let Some(uid) = &self.datasource {
+                query["datasource"] = serde_json::json!({"type": "loki", "uid": uid});
+                pane["datasource"] = serde_json::json!(uid);
+            }
+            pane["queries"] = serde_json::json!([query]);
+            let panes = serde_json::json!({"a": pane}).to_string();
+            let url = format!(
+                "{}/explore?schemaVersion=1&panes={}",
+                base(ui),
+                url_encode(&panes)
+            );
+            out.push(self.ui_row(SignalKind::Logs, "Grafana Explore", url));
+        }
+        out
     }
 
     /// Azure Monitor's table, the last [`LOOKBACK`] of the service, oldest first,
@@ -870,14 +1350,18 @@ impl ProviderConfig {
         let table = self.index.as_deref().unwrap_or("AppTraces");
         let mut kql = format!(
             "{table} | where TimeGenerated > ago({LOOKBACK}) | where tostring({}) == {}",
-            self.service_field(),
-            dq(service)
+            kql_field(self.service_field()),
+            dquote(service)
         );
-        if let (Some(env), Some(field)) = (&self.env, self.env_field()) {
-            kql.push_str(&format!(" | where tostring({field}) == {}", dq(env)));
+        if let Some((env, field)) = self.env_filter() {
+            kql.push_str(&format!(
+                " | where tostring({}) == {}",
+                kql_field(field),
+                dquote(env)
+            ));
         }
         kql.push_str(" | order by TimeGenerated asc");
-        let workspace = self.project.as_deref().unwrap_or_default();
+        let workspace = self.workspace.as_deref().unwrap_or_default();
         let argv = [
             "az",
             "monitor",
@@ -903,11 +1387,11 @@ impl ProviderConfig {
         let url = base(self.url.as_deref().unwrap_or_default());
         let mut spl = String::from("search");
         if let Some(i) = &self.index {
-            spl.push_str(&format!(" index={}", dq(i)));
+            spl.push_str(&format!(" index={}", dquote(i)));
         }
-        spl.push_str(&format!(" {}={}", self.service_field(), dq(service)));
-        if let (Some(env), Some(field)) = (&self.env, self.env_field()) {
-            spl.push_str(&format!(" {field}={}", dq(env)));
+        spl.push_str(&format!(" {}={}", self.service_field(), dquote(service)));
+        if let Some((env, field)) = self.env_filter() {
+            spl.push_str(&format!(" {field}={}", dquote(env)));
         }
         let token = self.auth_env.as_deref().unwrap_or("SPLUNK_TOKEN");
         let keys = headers_from_env(&[("Authorization: Bearer", token)]);
@@ -917,6 +1401,7 @@ impl ProviderConfig {
         let argv = [
             "curl",
             "-fsS",
+            "--globoff",
             "-H",
             "@-",
             "--data-urlencode",
@@ -941,13 +1426,13 @@ impl ProviderConfig {
     /// New Relic: the service's logs of the last [`LOOKBACK`], and its
     /// transactions a minute over the last hour, with `newrelic nrql query`.
     fn newrelic(&self, service: &str, viewer: Viewer) -> Vec<Source> {
-        let account = self.project.as_deref().unwrap_or_default();
+        let account = self.account.as_deref().unwrap_or_default();
         let mut logs = format!(
             "SELECT * FROM Log WHERE `{}` = {}",
             self.service_field(),
             nrql_str(service)
         );
-        if let (Some(env), Some(field)) = (&self.env, self.env_field()) {
+        if let Some((env, field)) = self.env_filter() {
             logs.push_str(&format!(" AND `{field}` = {}", nrql_str(env)));
         }
         logs.push_str(" SINCE 15 minutes ago LIMIT MAX");
@@ -999,33 +1484,25 @@ pub fn envs(providers: &[ProviderConfig]) -> Vec<String> {
     out
 }
 
-/// The sample providers of `--fake`, for the tapes: CloudWatch in prod, Datadog
-/// in staging, and Elasticsearch with Kibana in prod, for the target `api`.
+/// The sample providers of `--fake`, for the tapes: CloudWatch (with a
+/// dashboard) in prod, Datadog in staging, and Elasticsearch with Kibana in prod,
+/// for the target `api`.
 /// Placeholders only.
 pub fn sample() -> Vec<ProviderConfig> {
     let p = |name: &str, kind, env: &str| ProviderConfig {
-        name: name.to_owned(),
-        kind,
         env: Some(env.to_owned()),
         targets: vec!["api".to_owned()],
-        service: None,
-        services: BTreeMap::new(),
-        project: None,
-        profile: None,
-        region: None,
-        url: None,
-        ui_url: None,
-        index: None,
-        service_field: None,
-        env_field: None,
-        auth_env: None,
-        metric: None,
+        ..ProviderConfig::new(name, kind)
     };
     vec![
         ProviderConfig {
             service: Some("/ecs/{target}-{env}".to_owned()),
             profile: Some("prod".to_owned()),
             region: Some("us-east-1".to_owned()),
+            dashboard_url: Some(
+                "https://console.aws.amazon.com/cloudwatch/home?region=us-east-1#dashboards/dashboard/api-prod"
+                    .to_owned(),
+            ),
             ..p("aws-prod", ProviderKind::Cloudwatch, "prod")
         },
         p("datadog-staging", ProviderKind::Datadog, "staging"),

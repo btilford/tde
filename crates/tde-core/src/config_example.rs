@@ -424,6 +424,17 @@ const EXAMPLES: &[(&str, &str)] = &[
     tool: lnav                     # shown at the end of the row",
     ),
     (
+        "observe.envs",
+        "envs:
+  prod:                            # merged under every provider with env: prod
+    profile: prod                  # CloudWatch's
+    region: us-east-1
+    project: my-project            # GCP's
+    service: /ecs/{target}-{env}   # every kind's; a provider's own key wins
+providers:                         # an env here must be some provider's
+  - {name: aws-prod, kind: cloudwatch, env: prod}",
+    ),
+    (
         "observe.providers",
         "providers:
   - name: aws-prod                 # unique; drop-ins replace by name
@@ -433,6 +444,10 @@ const EXAMPLES: &[(&str, &str)] = &[
     services: {web: /aws/lambda/frontend}   # per target, over service
     profile: prod                  # default: the AWS CLI's
     region: us-east-1
+    dashboard_url: https://console.aws.amazon.com/cloudwatch/home#dashboards/dashboard/api-prod
+  - name: gcp-prod
+    kind: gcp
+    env: prod                      # project from observe.envs.prod
   - name: elastic-staging
     kind: elasticsearch
     env: staging

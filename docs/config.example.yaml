@@ -214,6 +214,19 @@ nav:
 # `tde observe`: `observe.sources`, sources of logs and metrics of your own,
 # beside the ones adapters find.
 # observe:
+#   # Defaults per environment, merged under each provider whose `env` names
+#   # it: `{prod: {profile: prod, region: us-east-1}}`. A provider's own key
+#   # wins, and a provider takes only the keys its kind reads.
+#   # Example:
+#   #   envs:
+#   #     prod:                            # merged under every provider with env: prod
+#   #       profile: prod                  # CloudWatch's
+#   #       region: us-east-1
+#   #       project: my-project            # GCP's
+#   #       service: /ecs/{target}-{env}   # every kind's; a provider's own key wins
+#   #   providers:                         # an env here must be some provider's
+#   #     - {name: aws-prod, kind: cloudwatch, env: prod}
+#   envs:
 #   # Hosted log and metric providers (CloudWatch, GCP, Datadog,
 #   # Elasticsearch/Kibana, OpenSearch, Loki, Azure Monitor, Splunk, New Relic):
 #   # each a kind and the scope of its queries (env, project, region, profile,
@@ -228,6 +241,10 @@ nav:
 #   #       services: {web: /aws/lambda/frontend}   # per target, over service
 #   #       profile: prod                  # default: the AWS CLI's
 #   #       region: us-east-1
+#   #       dashboard_url: https://console.aws.amazon.com/cloudwatch/home#dashboards/dashboard/api-prod
+#   #     - name: gcp-prod
+#   #       kind: gcp
+#   #       env: prod                      # project from observe.envs.prod
 #   #     - name: elastic-staging
 #   #       kind: elasticsearch
 #   #       env: staging
