@@ -1831,6 +1831,13 @@
           "$ref": "#/$defs/PathTemplate",
           "default": "~/worktrees/{feature}/{repo}",
           "description": "Where a feature's worktrees go. Placeholders: `{feature}`, `{repo}`,\n`{branch}`, `{host}`, `{ticket}`. Default `~/worktrees/{feature}/{repo}`."
+        },
+        "snapshot_dir": {
+          "description": "Where `tde worktree snapshot` writes its notes for the default `vault` sink,\nfor example a vault's inbox folder. A leading `~` is the home directory; a\nrelative path is relative to this file. `--output` and `$TDE_SNAPSHOT_DIR`\nwin over it. Unset: the vault sink writes nothing and `tde hook` starts no\nsnapshot.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "type": "object"

@@ -1807,7 +1807,8 @@ impl GitBox {
             .env("GIT_COMMITTER_EMAIL", "user@example.com")
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE");
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("TDE_SNAPSHOT_DIR");
     }
 
     /// Run git in `dir` (relative to the box), and require it to succeed.
@@ -2043,6 +2044,94 @@ fn worktree_ls_shows_drift_and_repair_fixes_only_the_record() {
     assert_eq!(rows[0]["branch"], "feat/renamed");
     assert_eq!(rows[0]["drift"], serde_json::Value::Null);
     assert!(b.ok(&["worktree", "repair"]).contains("nothing to repair"));
+}
+
+/// `tde worktree snapshot` with a scratch config and state dir, and no
+/// `TDE_SNAPSHOT_DIR` from the environment.
+fn snapshot_cmd(dir: &std::path::Path, args: &[&str]) -> Output {
+    bin()
+        .args(["worktree", "snapshot"])
+        .args(args)
+        .env("TDE_CONFIG", dir.join("none.yaml"))
+        .env("TDE_STATE_DIR", dir.join("state"))
+        .env_remove("TDE_SNAPSHOT_DIR")
+        .output()
+        .expect("run tde")
+}
+
+#[test]
+fn worktree_snapshot_that_fails_exits_non_zero() {
+    let dir = scratch("snapshot-fails");
+    let out = dir.join("out");
+    let o = snapshot_cmd(
+        &dir,
+        &[
+            "no-such-item",
+            "--sink",
+            "directory",
+            "--output",
+            out.to_str().expect("utf-8"),
+        ],
+    );
+    assert!(!o.status.success(), "{}", stderr(&o));
+    assert!(stderr(&o).contains("no worktree found"), "{}", stderr(&o));
+    assert!(!out.exists(), "nothing written");
+}
+
+#[test]
+fn worktree_snapshot_with_no_inbox_is_a_quiet_no_op() {
+    let dir = scratch("snapshot-unconfigured");
+    let o = snapshot_cmd(&dir, &["no-such-item"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stderr(&o).contains("no vault inbox"), "{}", stderr(&o));
+    assert_eq!(
+        fs::read_dir(&dir).expect("read").count(),
+        0,
+        "no state dir, no note"
+    );
+}
+
+#[test]
+fn worktree_snapshot_writes_to_the_configured_dir() {
+    let Some(b) = adopted_box("wt-snapshot") else {
+        return;
+    };
+    let inbox = b.path("inbox");
+    fs::write(
+        b.path("config.yaml"),
+        format!(
+            "worktree:\n  snapshot_dir: \"{}\"\n",
+            inbox.to_str().expect("utf-8")
+        ),
+    )
+    .expect("write config");
+    fs::write(b.path("home/worktrees/big-change/api/new.txt"), "x\n").expect("write");
+    let id = b
+        .ls_json()
+        .iter()
+        .find(|r| r["branch"] == "feat/big-change")
+        .expect("big-change row")["id"]
+        .to_string();
+    let o = b.tde(&["worktree", "snapshot", &id]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let notes: Vec<_> = fs::read_dir(&inbox)
+        .expect("inbox written")
+        .map(|e| e.expect("entry").file_name().into_string().expect("utf-8"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].starts_with("snapshot-big-change-api-") && notes[0].ends_with(".md"),
+        "the host is in the id: {notes:?}"
+    );
+    let note = fs::read_to_string(inbox.join(&notes[0])).expect("read note");
+    assert!(
+        note.contains("- commit or discard 1 uncommitted change\n"),
+        "{note}"
+    );
+    assert!(
+        note.contains("- push the branch: it has no upstream\n"),
+        "{note}"
+    );
 }
 
 #[test]

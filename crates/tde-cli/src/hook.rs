@@ -9,12 +9,15 @@
 //! EOF, so `rex events --json --all | tde hook rex events` streams Rex's own
 //! status into the same log.
 
+use std::ffi::OsStr;
 use std::io::{self, BufRead as _, IsTerminal as _, Read as _};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
 use serde_json::Value;
-use tde_store::{Event, EventLog, Panes, Source, rex, signal};
+use tde_core::Config;
+use tde_store::{Event, EventLog, Panes, Signal, Source, rex, signal};
 
 use crate::unix_now;
 
@@ -27,14 +30,16 @@ pub struct HookArgs {
     event: String,
 }
 
-pub fn run(args: &HookArgs) -> ExitCode {
-    if let Err(e) = record(args) {
+/// `config` is the global `--config` / `TDE_CONFIG`, read only to decide whether a
+/// snapshot is wanted.
+pub fn run(args: &HookArgs, config: Option<&Path>) -> ExitCode {
+    if let Err(e) = record(args, config) {
         eprintln!("tde hook {} {}: {e:#}", args.agent, args.event);
     }
     ExitCode::SUCCESS
 }
 
-fn record(args: &HookArgs) -> anyhow::Result<()> {
+fn record(args: &HookArgs, config: Option<&Path>) -> anyhow::Result<()> {
     let log = EventLog::new(&tde_store::state_dir()?);
     if args.agent == "rex" {
         return rex_stream(&log);
@@ -52,6 +57,7 @@ fn record(args: &HookArgs) -> anyhow::Result<()> {
         &text,
         Panes::from_env(|k| std::env::var(k).ok()),
         unix_now(),
+        config,
     )
 }
 
@@ -72,7 +78,8 @@ fn read_capped(r: impl io::Read) -> io::Result<String> {
 }
 
 /// Decode and append one event. An event tde ignores writes nothing and is not an
-/// error.
+/// error. When the signal is `Done`, spawns a background snapshot for the
+/// matching worktree.
 fn record_one(
     log: &EventLog,
     agent: &str,
@@ -80,6 +87,7 @@ fn record_one(
     payload: &str,
     pane: Panes,
     at: i64,
+    config: Option<&Path>,
 ) -> anyhow::Result<()> {
     let payload: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
     let Some(h) = signal::from_hook(agent, event, &payload) else {
@@ -91,6 +99,9 @@ fn record_one(
     } else {
         pane
     };
+    // At `done`, snapshot the worktree in the background: the agent is never
+    // blocked, and a snapshot that fails cannot break it.
+    let snapshot_cwd = (h.signal == Signal::Done).then(|| h.cwd.clone()).flatten();
     log.append(&Event {
         at,
         agent: agent.to_owned(),
@@ -101,7 +112,55 @@ fn record_one(
         signal: h.signal,
         source: Source::Hook,
     })?;
+    if let Some(dir) = snapshot_cwd {
+        spawn_snapshot(&dir, config);
+    }
     Ok(())
+}
+
+/// Spawn a background `tde worktree snapshot` in the session's cwd, where it finds
+/// its worktree. Only when a vault inbox is configured, by `TDE_SNAPSHOT_DIR` or
+/// `worktree.snapshot_dir`: without one there is nothing to write, so no process
+/// starts on every turn.
+fn spawn_snapshot(dir: &str, config: Option<&Path>) {
+    let config = config
+        .map(Path::to_owned)
+        .or_else(|| Config::default_path().ok());
+    if !snapshot_wanted(
+        std::env::var_os("TDE_SNAPSHOT_DIR").as_deref(),
+        config.as_deref(),
+    ) {
+        return;
+    }
+    // This process is `tde hook`, so its own executable is the tde to run.
+    let Ok(tde) = std::env::current_exe() else {
+        return;
+    };
+    let mut cmd = std::process::Command::new(tde);
+    if let Some(path) = config {
+        cmd.arg("--config").arg(path);
+    }
+    // Fire and forget: the child is not waited for.
+    let _ = cmd
+        .args(["worktree", "snapshot", "--sink", "vault"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+/// Whether a snapshot has somewhere to go: `env` (`TDE_SNAPSHOT_DIR`) is set, or the
+/// config at `config` sets `worktree.snapshot_dir`. A config that does not load
+/// means no: a hook never fails, and never acts on a config it cannot read.
+fn snapshot_wanted(env: Option<&OsStr>, config: Option<&Path>) -> bool {
+    if env.is_some_and(|d| !d.is_empty()) {
+        return true;
+    }
+    let Some(path) = config.map(PathBuf::from) else {
+        return false;
+    };
+    Config::load_from(&path).is_ok_and(|c| c.worktree.snapshot_dir(&path).is_some())
 }
 
 fn rex_stream(log: &EventLog) -> anyhow::Result<()> {
@@ -142,7 +201,7 @@ mod tests {
             tmux: Some("%1".into()),
             ..Panes::default()
         };
-        record_one(&log, "claude", "PreCompact", "{}", pane.clone(), 1).expect("ignored");
+        record_one(&log, "claude", "PreCompact", "{}", pane.clone(), 1, None).expect("ignored");
         assert!(log.read_recent(1).expect("read").is_empty());
         record_one(
             &log,
@@ -151,14 +210,47 @@ mod tests {
             r#"{"session_id":"s"}"#,
             pane,
             2,
+            None,
         )
         .expect("record");
-        record_one(&log, "claude", "Stop", "not json", Panes::default(), 3).expect("record");
+        record_one(
+            &log,
+            "claude",
+            "Stop",
+            "not json",
+            Panes::default(),
+            3,
+            None,
+        )
+        .expect("record");
         let got = log.read_recent(1).expect("read");
         assert_eq!(got.len(), 2);
         assert!(got[0].pane.is_empty());
         assert_eq!(got[0].key(), "hermes:s");
         assert_eq!(got[1].signal, Signal::Done);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_snapshot_is_wanted_only_when_env_or_config_names_a_dir() {
+        let dir = std::env::temp_dir().join(format!("tde-cli-hook-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let none = dir.join("none.yaml");
+        let set = dir.join("set.yaml");
+        std::fs::write(&set, "worktree:\n  snapshot_dir: inbox\n").expect("write");
+        let bad = dir.join("bad.yaml");
+        std::fs::write(&bad, "worktree:\n  snapshot_dir: [\n").expect("write");
+
+        assert!(snapshot_wanted(Some(OsStr::new("/path/to/inbox")), None));
+        assert!(!snapshot_wanted(Some(OsStr::new("")), Some(&none)));
+        assert!(!snapshot_wanted(None, None));
+        assert!(
+            !snapshot_wanted(None, Some(&none)),
+            "missing file: defaults"
+        );
+        assert!(snapshot_wanted(None, Some(&set)));
+        assert!(!snapshot_wanted(None, Some(&bad)), "config error: no spawn");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

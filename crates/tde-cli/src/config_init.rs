@@ -319,7 +319,7 @@ fn write_fresh(path: &Path, text: &str, dry_run: bool) -> Result<ExitCode> {
 
 /// Write `text` to a temp file beside `path`, then rename it over `path`, so an
 /// interrupted write never leaves half a config. `perms` is the old file's mode.
-fn replace(path: &Path, text: &str, perms: Option<&fs::Permissions>) -> io::Result<()> {
+pub(crate) fn replace(path: &Path, text: &str, perms: Option<&fs::Permissions>) -> io::Result<()> {
     // Unique per process and call, so two inits at once cannot trip over each other.
     static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

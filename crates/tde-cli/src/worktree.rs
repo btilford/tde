@@ -33,6 +33,8 @@ pub enum WorktreeCommand {
     /// Make one worktree per repo for a feature, from the fetched
     /// `origin/<default branch>`, and record them.
     New(crate::worktree_new::NewArgs),
+    /// Write a summary note so closing a worktree loses nothing.
+    Snapshot(crate::worktree_snapshot::SnapshotArgs),
 }
 
 #[derive(Debug, Args)]
@@ -77,6 +79,7 @@ pub struct RepairArgs {
 
 pub fn run(cmd: &WorktreeCommand, config_path: &Path) -> Result<ExitCode> {
     match cmd {
+        WorktreeCommand::Snapshot(args) => crate::worktree_snapshot::run(args, config_path),
         // `new` opens the database itself, and not at all for a dry run.
         WorktreeCommand::New(args) => crate::worktree_new::run(args, config_path),
         WorktreeCommand::Ls(args) => with_ctx(config_path, |ctx, _| ls(ctx, args)),

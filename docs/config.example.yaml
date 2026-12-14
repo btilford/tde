@@ -409,3 +409,9 @@ worktree:
   # Where a feature's worktrees go. Placeholders: `{feature}`, `{repo}`,
   # `{branch}`, `{host}`, `{ticket}`. Default `~/worktrees/{feature}/{repo}`.
   path: "~/worktrees/{feature}/{repo}"
+#   # Where `tde worktree snapshot` writes its notes for the default `vault` sink,
+#   # for example a vault's inbox folder. A leading `~` is the home directory; a
+#   # relative path is relative to this file. `--output` and `$TDE_SNAPSHOT_DIR`
+#   # win over it. Unset: the vault sink writes nothing and `tde hook` starts no
+#   # snapshot.
+#   snapshot_dir:
