@@ -634,10 +634,18 @@ impl Portal {
     }
 
     /// Take in a new set of rows: a source arrived ([`crate::portal_feed`]). The
-    /// query, the mode and the cursor's row stay; the rows re-rank around them. The
+    /// query, the mode and the row the user moved the cursor to stay; the rows
+    /// re-rank around them. A cursor no one moved stays on the first row. The
     /// bookmarks given with [`Portal::with_marks`] mark the new rows.
     pub fn set_entries(&mut self, entries: Entries) {
-        let keep = self.cursor_entry().map(|e| e.id.clone());
+        // A cursor on the first row of an unscrolled list was put there by no one:
+        // it stays on the first row, whatever arrives above what was first. Only a
+        // cursor the user moved stays on its row.
+        let at_head = self.cursor == 0 && self.top == 0;
+        let keep = self
+            .cursor_entry()
+            .filter(|_| !at_head)
+            .map(|e| e.id.clone());
         let anchor = self
             .anchor
             .and_then(|a| self.order.get(a))
@@ -653,6 +661,8 @@ impl Portal {
         let at = |p: &Self, id: &ItemId| p.order.iter().position(|&i| p.entries.rows[i].id == *id);
         if let Some(c) = keep.as_ref().and_then(|id| at(self, id)) {
             self.cursor = c;
+        } else if at_head {
+            self.cursor = 0;
         }
         // The first row drawn stays where it was, so rows arriving below do not
         // scroll the list; the view still keeps the cursor in sight.

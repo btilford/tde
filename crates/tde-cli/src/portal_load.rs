@@ -801,6 +801,45 @@ mod tests {
         assert_eq!(feed.warnings(), ["projects: no roots"]);
     }
 
+    /// Whichever source answers first, a cursor no one moved ends on the first
+    /// row: the projects first put `api` there, then the sessions rank a blocked
+    /// agent above it.
+    #[test]
+    fn an_unmoved_cursor_stays_on_the_first_row_whatever_arrives_first() {
+        let all = sample();
+        let (s, s_tx) = gated::<Sessions>("the sessions");
+        let (a, a_tx) = gated::<Agents>("the agents");
+        let (h, h_tx) = gated::<conversation::Found>("History");
+        let (p, p_tx) = gated::<Projects>("the projects");
+        let mut feed = Feed::with(s, a, h, p, HostId::new("host-a"), ProfileFilter::ALL);
+        feed.fake = true;
+        feed.fake_mux = Some(RecordingMux::sample());
+        let mut portal = Portal::new(Entries::default(), tde_adapters::fake::FAKE_NOW);
+        p_tx.send(Ok(Projects {
+            items: of_kinds(&all, &PROJECT_KINDS),
+            ..Projects::default()
+        }))
+        .expect("send");
+        pump_until(&mut feed, &mut portal, |p| !p.entries().rows.is_empty());
+        let before = portal.row_at(0).map(|e| e.id.clone());
+        s_tx.send(Ok(Sessions {
+            items: of_kinds(&all, &SESSION_KINDS),
+            ..Sessions::default()
+        }))
+        .expect("send");
+        a_tx.send(Ok(Agents {
+            items: of_kinds(&all, &[EntityKind::Agent]),
+            ..Agents::default()
+        }))
+        .expect("send");
+        h_tx.send(Ok(conversation::Found::default())).expect("send");
+        pump_until(&mut feed, &mut portal, |p| !p.loading());
+        let first = portal.row_at(0).map(|e| e.id.clone());
+        assert_ne!(first, before, "a row ranked above the first projects row");
+        assert_eq!(portal.cursor(), 0);
+        assert_eq!(portal.row_at(portal.cursor()).map(|e| e.id.clone()), first);
+    }
+
     #[test]
     fn actions_before_the_sessions_say_they_are_still_loading() {
         let (s, _s_tx) = gated::<Sessions>("the sessions");
