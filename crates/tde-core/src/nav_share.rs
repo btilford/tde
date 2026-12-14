@@ -32,6 +32,28 @@ pub struct NavConfig {
     /// default) in Rex, which has no room for the 1-row status bar; `always`; or
     /// `never`.
     pub status_line: StatusLine,
+    /// How `tde nav` opens: `full` (the default: session blocks with their agents,
+    /// cards and last output) or `condensed` (one row per session). `z` switches
+    /// either way, and `tde nav --dense` opens condensed whatever this says.
+    pub start: NavStart,
+}
+
+/// `nav.start`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum NavStart {
+    /// Session blocks with their agents, cards and last output (decision 42).
+    #[default]
+    Full,
+    /// One row per session: state glyph, name, agent and age.
+    Condensed,
+}
+
+impl NavStart {
+    /// Whether the nav opens condensed.
+    pub const fn condensed(self) -> bool {
+        matches!(self, Self::Condensed)
+    }
 }
 
 /// `nav.status_line`.
@@ -184,5 +206,16 @@ mod tests {
     #[test]
     fn share_defaults_to_all() {
         assert_eq!(NavConfig::default().share, NavShare::All);
+    }
+
+    #[test]
+    fn nav_start_is_full_unless_the_config_says_condensed() {
+        let path = std::path::Path::new("x");
+        let c = crate::Config::parse("mouse: true\n", path).expect("loads");
+        assert_eq!(c.nav.start, NavStart::Full);
+        assert!(!c.nav.start.condensed());
+        let c = crate::Config::parse("nav:\n  start: condensed\n", path).expect("loads");
+        assert!(c.nav.start.condensed());
+        assert!(crate::Config::parse("nav:\n  start: folded\n", path).is_err());
     }
 }

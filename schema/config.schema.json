@@ -987,6 +987,11 @@
           "default": "all",
           "description": "Whether the navs in every session share their lens, folds, filter and\ncursor, so they act as one nav: `all` (the default) or `none`."
         },
+        "start": {
+          "$ref": "#/$defs/NavStart",
+          "default": "full",
+          "description": "How `tde nav` opens: `full` (the default: session blocks with their agents,\ncards and last output) or `condensed` (one row per session). `z` switches\neither way, and `tde nav --dense` opens condensed whatever this says."
+        },
         "status_line": {
           "$ref": "#/$defs/StatusLine",
           "default": "auto",
@@ -1006,6 +1011,21 @@
         {
           "const": "none",
           "description": "Each nav keeps its own.",
+          "type": "string"
+        }
+      ]
+    },
+    "NavStart": {
+      "description": "`nav.start`.",
+      "oneOf": [
+        {
+          "const": "full",
+          "description": "Session blocks with their agents, cards and last output (decision 42).",
+          "type": "string"
+        },
+        {
+          "const": "condensed",
+          "description": "One row per session: state glyph, name, agent and age.",
           "type": "string"
         }
       ]
@@ -2040,9 +2060,10 @@
       "$ref": "#/$defs/NavConfig",
       "default": {
         "share": "all",
+        "start": "full",
         "status_line": "auto"
       },
-      "description": "The nav: `nav.share`, whether the navs in every session act as one."
+      "description": "The nav: `nav.share`, whether the navs in every session act as one, and\n`nav.start`, whether it opens full or condensed."
     },
     "observe": {
       "$ref": "#/$defs/ObserveConfig",

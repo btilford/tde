@@ -58,6 +58,7 @@ pub struct NavArgs {
     #[arg(long, value_name = "NAME")]
     lens: Option<String>,
     /// Start condensed: one row per session, grouped by the lens. `z` switches.
+    /// Without it, `nav.start` in the config decides (default `full`).
     #[arg(long, conflicts_with = "full")]
     dense: bool,
     /// The phone's layout (decision 37): the whole screen, two-line rows to tap.
@@ -730,7 +731,7 @@ pub fn run(config_path: &Path, args: &NavArgs) -> Result<ExitCode> {
     let now = if args.fake { FAKE_NOW } else { unix_now() };
     let nav = Nav::new(lenses, &lens, now)
         .with_keys(keys)
-        .with_dense(args.dense)
+        .with_dense(args.dense || config.nav.start.condensed())
         .with_phone(args.full)
         .with_cmd_history(crate::cmd::shared_history(args.fake));
     let opts = Options {

@@ -29,6 +29,9 @@
 //! - [`whichkey`]: tde's which-key after the sub-prefix, for `tde keys --which-key`.
 //! - [`keymenu`]: every key, searchable, grouped TDE and the current multiplexer,
 //!   for `tde keys --menu`.
+//! - [`configure`] and [`configure_view`]: `tde configure` full screen (board
+//!   SurfConfigure): the sections, the questions of one, and a live preview of the
+//!   YAML diff.
 //! - [`worker`]: a read on a worker thread with a deadline, for the nav's snapshots.
 //! - [`run()`]: the terminal loop, mouse included (decision 37).
 //! - [`attach`]: attaching the terminal when a switch outside the multiplexer has no
@@ -39,6 +42,8 @@ pub mod bindfiles;
 pub mod card;
 pub mod cmdline;
 pub mod cmdline_view;
+pub mod configure;
+pub mod configure_view;
 pub mod context;
 pub mod context_view;
 pub mod cycle;
@@ -72,6 +77,8 @@ pub mod wake;
 pub mod whichkey;
 pub mod worker;
 
+pub use configure::{Configure, Drafter};
+pub use configure_view::render_configure;
 pub use context::{Follow, Sidebar, Tab};
 pub use context_view::render_context;
 pub use dash::{Dash, DashModel, DashOutcome, DashTab, DashView};
@@ -88,7 +95,7 @@ pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
 pub use renderer::{Ansi, Renderer};
 pub use run::{
     DashDriver, DashFeed, Exit, Feed, NavDriver, Options, Order, follow_line, run, run_cmd,
-    run_context, run_dash, run_date_picker, run_follow, run_key_menu, run_nav, run_observe,
-    run_which_key, terminal_cols, terminal_size,
+    run_configure, run_context, run_dash, run_date_picker, run_follow, run_key_menu, run_nav,
+    run_observe, run_which_key, terminal_cols, terminal_size,
 };
 pub use view::{Look, render};

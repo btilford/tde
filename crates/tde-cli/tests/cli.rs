@@ -6619,7 +6619,7 @@ mod configure {
         fs::create_dir_all(&conf).expect("mkdir");
         let link = conf.join("config.yaml");
         std::os::unix::fs::symlink(&real, &link).expect("symlink");
-        let args = format!("--config {} configure theme", link.display());
+        let args = format!("--config {} configure theme --plain", link.display());
         for (n, answer) in ["p", "n", "w"].into_iter().enumerate() {
             let Some(t) = in_pane(&format!("cfg-link-{n}"), &dir, &args) else {
                 return;
@@ -6660,7 +6660,7 @@ mod configure {
         let dir = scratch("configure-pty-hooks");
         let path = dir.join("config.yaml");
         fs::write(&path, example()).expect("write");
-        let args = format!("--config {} configure hooks", path.display());
+        let args = format!("--config {} configure hooks --plain", path.display());
         let settings = dir.join(".claude").join("settings.json");
         for (n, confirm) in ["", "n", "y"].into_iter().enumerate() {
             let Some(t) = in_pane(&format!("cfg-hooks-{n}"), &dir, &args) else {
@@ -6694,7 +6694,7 @@ mod configure {
         let dir = scratch("configure-pty-stale");
         let path = dir.join("config.yaml");
         fs::write(&path, example()).expect("write");
-        let args = format!("--config {} configure theme", path.display());
+        let args = format!("--config {} configure theme --plain", path.display());
         let Some(t) = in_pane("cfg-stale", &dir, &args) else {
             return;
         };
@@ -6719,12 +6719,79 @@ mod configure {
         let Some(t) = in_pane("cfg-first", &dir, &args) else {
             return;
         };
-        t.wait_for("%0", "First install: a few questions");
-        t.wait_for("%0", "multiplexer (tmux, rex, zellij, none)");
-        type_lines(&t, &["q"]);
+        // A terminal that fits it gets the full-screen form; q leaves it.
+        t.wait_for("%0", "SECTIONS · 1 of 9");
+        press(&t, &["q"]);
         let screen = t.wait_for("%0", "tde-exit=0");
         assert!(screen.contains("quit: nothing written"), "{screen}");
         // The init file stays as `tde config init` wrote it.
+        assert_eq!(fs::read_to_string(&path).expect("read"), example());
+    }
+
+    /// Keys into the pane: `Enter`, `Space` and `Escape` by name, anything else as
+    /// typed.
+    #[cfg(unix)]
+    fn press(t: &PrivateTmux, keys: &[&str]) {
+        for k in keys {
+            let _ = match *k {
+                "Enter" | "Space" | "Escape" => t.tmux(&["send-keys", "-t", "%0", k]),
+                _ => t.tmux(&["send-keys", "-t", "%0", "-l", k]),
+            };
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn full_screen_the_review_writes_only_on_w() {
+        let dir = scratch("configure-pty-tui");
+        let path = dir.join("config.yaml");
+        let args = format!("--config {} configure theme", path.display());
+        for (n, answer) in ["n", "w"].into_iter().enumerate() {
+            fs::write(&path, example()).expect("write");
+            let Some(t) = in_pane(&format!("cfg-tui-{n}"), &dir, &args) else {
+                return;
+            };
+            t.wait_for("%0", "SECTIONS · 1 of 2");
+            // icons: nerd → unicode → ascii, then the review.
+            press(&t, &["l", "l"]);
+            t.wait_for("%0", "+ icons: \"ascii\"");
+            press(&t, &["Enter"]);
+            t.wait_for("%0", "REVIEW AND WRITE");
+            press(&t, &[answer]);
+            let screen = t.wait_for("%0", "tde-exit=0");
+            let now = fs::read_to_string(&path).expect("read");
+            if answer == "w" {
+                assert!(now.contains("icons: \"ascii\""), "{screen}");
+                assert_eq!(backups(&dir), 1, "{screen}");
+            } else {
+                assert!(screen.contains("not written"), "{screen}");
+                assert_eq!(now, example());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn full_screen_hooks_and_a_dry_run() {
+        let dir = scratch("configure-pty-tui-hooks");
+        let path = dir.join("config.yaml");
+        fs::write(&path, example()).expect("write");
+        let args = format!("--config {} configure hooks --dry-run", path.display());
+        let Some(t) = in_pane("cfg-tui-hooks", &dir, &args) else {
+            return;
+        };
+        t.wait_for("%0", "[ ] claude");
+        press(&t, &["Space"]);
+        t.wait_for("%0", "[x] claude");
+        t.wait_for("%0", "+ claude: ~/.claude/settings.json");
+        press(&t, &["Enter", "Enter"]);
+        let screen = t.wait_for("%0", "tde-exit=0");
+        assert!(screen.contains("dry run: no hooks installed"), "{screen}");
+        assert!(
+            screen.contains("claude: ~/.claude/settings.json"),
+            "{screen}"
+        );
+        assert!(!dir.join(".claude").exists(), "{screen}");
         assert_eq!(fs::read_to_string(&path).expect("read"), example());
     }
 
