@@ -4096,59 +4096,53 @@ fn block_lines(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>
 /// a worktree's, `project ⑂ name` joined to its project.
 fn head_name(g: Glyphs, b: &Block) -> String {
     let wt = g.kind(EntityKind::Worktree);
-    let name = match &b.nest {
+    match &b.nest {
         Nest::Top
         | Nest::Under {
             worktree: false, ..
         } => b.name.clone(),
         Nest::Under { worktree: true, .. } => format!("{wt} {}", b.name),
         Nest::Joined { project } => format!("{project} {wt} {}", b.name),
-    };
-    if b.inferred {
-        format!("{name}{INFERRED}")
-    } else {
-        name
     }
 }
 
 /// After the name of a block whose lineage is inferred ([`Block::inferred`]), dim.
+/// Added where the name is drawn ([`name_segs`]); never part of the name.
 const INFERRED: &str = " ~";
+
+/// The columns the inferred mark takes after `b`'s name.
+fn mark_width(b: &Block) -> usize {
+    if b.inferred { INFERRED.width() } else { 0 }
+}
+
+/// The columns `b`'s whole head name takes, its inferred mark included.
+fn head_width(g: Glyphs, b: &Block) -> usize {
+    head_name(g, b).width() + mark_width(b)
+}
 
 /// The head's name in `room` columns: a joined block's project gives way first
 /// (`⑂ api-docs-sync` for `api ⑂ api-docs-sync`), so the session's own name stays
 /// whole where it can. The breadcrumb and the header above still say whose it is.
 fn head_name_in(g: Glyphs, b: &Block, room: usize) -> String {
+    // The inferred mark keeps its cells: the name gives way before it does.
+    let room = room.saturating_sub(mark_width(b));
     let full = head_name(g, b);
     let name = match &b.nest {
         Nest::Joined { .. } if full.width() > room => {
-            let short = format!("{} {}", g.kind(EntityKind::Worktree), b.name);
-            if b.inferred {
-                format!("{short}{INFERRED}")
-            } else {
-                short
-            }
+            format!("{} {}", g.kind(EntityKind::Worktree), b.name)
         }
         _ => full,
     };
-    // The inferred mark keeps its cells: the name gives way before it does.
-    match name.strip_suffix(INFERRED).filter(|_| b.inferred) {
-        Some(own) if name.width() > room => {
-            format!(
-                "{}{INFERRED}",
-                cut(own, room.saturating_sub(INFERRED.width()))
-            )
-        }
-        _ => name,
+    if b.inferred && name.width() > room {
+        cut(&name, room)
+    } else {
+        name
     }
 }
 
 /// A head's `name` ([`head_name_in`]) as pieces: a joined block's `project ⑂` is
 /// parent context, muted like a header's; the session's own name keeps `tone`.
 fn name_segs(g: Glyphs, b: &Block, name: String, tone: Tone) -> Vec<Seg> {
-    let (name, inferred) = match name.strip_suffix(INFERRED).filter(|_| b.inferred) {
-        Some(own) => (own.to_owned(), true),
-        None => (name, false),
-    };
     let mut out = vec![seg(name.clone(), tone)];
     if let Nest::Joined { project } = &b.nest {
         let parent = format!("{project} {} ", g.kind(EntityKind::Worktree));
@@ -4156,7 +4150,7 @@ fn name_segs(g: Glyphs, b: &Block, name: String, tone: Tone) -> Vec<Seg> {
             out = vec![seg(parent.clone(), Tone::Muted), seg(own.to_owned(), tone)];
         }
     }
-    if inferred {
+    if b.inferred {
         out.push(seg(INFERRED, Tone::Muted));
     }
     out
@@ -4206,9 +4200,13 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
         if b.gone {
             // A leftover: what to do with it, not who ran in it. Never `claude gone`.
             let age = age_of(now, b.changed_at);
-            let word = gone_word(2 + head_name(g, b).width(), age.width() + 1, w);
+            let word = gone_word(2 + head_width(g, b), age.width() + 1, w);
+            let mut left = vec![seg("  ", Tone::Muted), seg(head_name(g, b), Tone::Muted)];
+            if b.inferred {
+                left.push(seg(INFERRED, Tone::Muted));
+            }
             out.push(NavLine {
-                left: vec![seg("  ", Tone::Muted), seg(head_name(g, b), Tone::Muted)],
+                left,
                 right: vec![seg(format!("{word} {age:>3}"), Tone::Muted)],
                 key: Some(key.clone()),
                 hit: Some(Hit::Line(key)),
@@ -4244,7 +4242,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
         // still told apart), then a joined project's name before the worktree's,
         // then the host's sign; the state, its word and the age stay.
         let full = head_name(g, b);
-        let fits = |name: &str, r: &[Seg]| 2 + name.width() <= room_of(w, r);
+        let fits = |name: &str, r: &[Seg]| 2 + name.width() + mark_width(b) <= room_of(w, r);
         let mut at_mark = mark.is_some().then_some(at_mark);
         if lead.is_some() && !fits(&full, &right) {
             right.remove(0);
@@ -4259,7 +4257,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
             // before the sign too; the line's own gap is still between them), then,
             // as a last resort, the host's last character against the sign, `⋯c`.
             // The sign goes alone only where not even that fits.
-            let spare = room_of(w, &right).saturating_sub(2 + full.width());
+            let spare = room_of(w, &right).saturating_sub(2 + full.width() + mark_width(b));
             let host = b.host.to_string();
             let end = host_end(&host);
             if let Some(hint) = spare.checked_sub(1).and_then(|r| host_hint(&host, r)) {
@@ -4347,7 +4345,7 @@ fn block_body(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>)
         // Every pane in it is in a removed worktree: a leftover to close, whatever
         // its agents last said. The name says which, so it stays whole.
         let age = age_of(now, b.changed_at);
-        let word = gone_word(2 + head_name(g, b).width(), age.width() + 1, w);
+        let word = gone_word(2 + head_width(g, b), age.width() + 1, w);
         right.push(seg(format!("{word} {age}"), Tone::Muted));
     } else if phone {
         // Under a host header the host is said once, by the header.
