@@ -55,28 +55,38 @@ pub(crate) enum Read {
     End,
 }
 
+/// How much longer than [`TIMEOUT`] the probe reads while a bracketed paste it
+/// saw start has not ended: what is left of it would otherwise reach the event
+/// loop without its start marker, and a pasted newline would act as Enter.
+pub const PASTE_GRACE: Duration = Duration::from_millis(300);
+
 /// Read until a complete reply or `timeout`, with `next` reading what comes within
-/// the time it is given. The bytes that are not the reply are kept as typed.
+/// the time it is given. The bytes that are not the reply are kept as typed. While
+/// a bracketed paste is open the read goes on, reply or not, until it ends or
+/// [`PASTE_GRACE`] past `timeout`.
 pub(crate) fn read_with(timeout: Duration, mut next: impl FnMut(Duration) -> Read) -> Probe {
     let start = Instant::now();
     let mut got = Vec::new();
     let end = |got: Vec<u8>, timed_out: bool| {
-        let reply = final_reply(&without_pastes(&got));
+        let clean = without_pastes(&got);
+        let parsed = parse_reply(&clean);
         Probe {
-            reply,
-            timed_out,
+            timed_out: timed_out && parsed.is_none(),
+            reply: parsed.unwrap_or_else(|| final_reply(&clean)),
             typed: not_reply(&got),
         }
     };
     loop {
-        if let Some(r) = parse_reply(&without_pastes(&got)) {
+        let open = paste_open(&got);
+        if !open && let Some(r) = parse_reply(&without_pastes(&got)) {
             return Probe {
                 reply: r,
                 timed_out: false,
                 typed: not_reply(&got),
             };
         }
-        let Some(left) = timeout.checked_sub(start.elapsed()) else {
+        let limit = if open { timeout + PASTE_GRACE } else { timeout };
+        let Some(left) = limit.checked_sub(start.elapsed()) else {
             return end(got, true);
         };
         match next(left) {
@@ -142,6 +152,26 @@ fn without_pastes(bytes: &[u8]) -> Vec<u8> {
         i += 1;
     }
     out
+}
+
+/// Whether `bytes` ends inside a bracketed paste: one started and has not ended.
+fn paste_open(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &bytes[i..];
+        if rest.starts_with(PASTE_START) {
+            let closed = rest[PASTE_START.len()..]
+                .windows(PASTE_END.len())
+                .any(|w| w == PASTE_END);
+            if !closed {
+                return true;
+            }
+            i += paste_len(rest);
+            continue;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// How long the bracketed paste at the start of `rest` is, its end marker
@@ -494,6 +524,42 @@ mod tests {
                 .filter(|e| matches!(e, Event::Paste(_)))
                 .count(),
             1
+        );
+        // The reply comes while a paste is open: the read goes on until the paste
+        // ends, so none of it reaches the event loop without its start marker.
+        let p = read_with(
+            TIMEOUT,
+            bytes(&[
+                "\x1b_Gi=31;OK\x1b\\\x1b[?62;4ca\x1b[200~x\r",
+                "y\r\x1b[201~b",
+            ]),
+        );
+        assert_eq!(p.reply, Reply::Ok);
+        assert!(!p.timed_out);
+        let k = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        assert_eq!(
+            typed_events(&p.typed),
+            [k('a'), Event::Paste("x\ry\r".to_owned()), k('b')]
+        );
+        // A paste open at the timeout is read to its end within the grace.
+        let timeout = Duration::from_millis(40);
+        let mut chunks = vec![b"a\x1b[200~x\r".to_vec(), b"y\r\x1b[201~".to_vec()].into_iter();
+        let mut first = true;
+        let p = read_with(timeout, |left| {
+            if first {
+                // The paste starts after the timeout has passed: only the grace
+                // lets the read go on to its end.
+                std::thread::sleep(timeout + Duration::from_millis(20));
+            } else {
+                assert!(left > Duration::ZERO);
+            }
+            first = false;
+            chunks.next().map_or(Read::Quiet, Read::Bytes)
+        });
+        assert!(p.timed_out);
+        assert_eq!(
+            typed_events(&p.typed),
+            [k('a'), Event::Paste("x\ry\r".to_owned())]
         );
         // A paste cut off at the timeout is kept as it came, and typed as nothing.
         let p = read_with(TIMEOUT, bytes(&["a\x1b[200~x\r"]));
