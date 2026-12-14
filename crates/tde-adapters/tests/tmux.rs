@@ -1228,8 +1228,8 @@ fn the_creating_pane_wins_over_a_copied_parent_variable_on_a_private_server() {
         })
         .expect("create b");
     let outside = server.adapter(Env::default());
-    let b_key = outside.session_key(&b).expect("a $N id");
-    let b_value = server.tmux(&["show-environment", "-t", &b_key, "TDE_SPAWN_PARENT"]);
+    assert_eq!(b.as_str(), "session:host-a:tmux/b");
+    let b_value = server.tmux(&["show-environment", "-t", "=b", "TDE_SPAWN_PARENT"]);
     let b_value = b_value.trim().to_owned();
     assert!(b_value.contains(&a_pane), "B names A's pane: {b_value}");
     let b_pane = server
