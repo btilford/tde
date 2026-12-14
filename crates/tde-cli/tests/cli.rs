@@ -1,7 +1,7 @@
 //! End-to-end tests of the `tde` binary.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
 
@@ -40,7 +40,32 @@ fn spawn(program: impl AsRef<std::ffi::OsStr>) -> Command {
         dir
     });
     cmd.env("XDG_RUNTIME_DIR", run);
+    // A tmux server passes the environment of the client that started it to every
+    // pane, and some panes run tde (a nav, a status line): never on the user's
+    // home, config or state (`tde.db`, the event log). Commands that start tde
+    // themselves set their own on top of these.
+    if Path::new(cmd.get_program()).file_name() == Some(std::ffi::OsStr::new("tmux")) {
+        let home = tmux_home();
+        cmd.env("HOME", home)
+            .env("TDE_STATE_DIR", home.join("state"))
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_STATE_HOME", home.join("xdg-state"))
+            .env("XDG_DATA_HOME", home.join("data"));
+    }
     cmd
+}
+
+/// The scratch home of every private tmux server's panes ([`spawn`]): one
+/// directory, created once and never deleted, since tests run in parallel.
+fn tmux_home() -> &'static Path {
+    static HOME: OnceLock<PathBuf> = OnceLock::new();
+    HOME.get_or_init(|| {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("tmux-home");
+        for sub in ["state", "config", "xdg-state", "data"] {
+            fs::create_dir_all(dir.join(sub)).expect("create tmux scratch home");
+        }
+        dir
+    })
 }
 
 /// The tde binary, outside any multiplexer, with an empty scratch HOME.
@@ -2834,6 +2859,33 @@ impl Drop for PrivateTmux {
             .status();
         let _ = fs::remove_file(&self.path);
     }
+}
+
+/// A private tmux server's panes run on the scratch home and state of [`spawn`],
+/// never the user's: a tde started in one (a nav, a status line) would otherwise
+/// open and migrate the real `tde.db`.
+#[cfg(unix)]
+#[test]
+fn a_private_tmux_server_s_panes_see_the_scratch_state() {
+    let Some(t) = PrivateTmux::start_sized(
+        "scratch-env",
+        "printenv TDE_STATE_DIR HOME XDG_CONFIG_HOME; sleep 30",
+        250,
+    ) else {
+        return;
+    };
+    let home = tmux_home().to_str().expect("utf-8");
+    let screen = t.wait_for("%0", "tmux-home/config");
+    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    assert!(
+        lines.contains(&format!("{home}/state").as_str()),
+        "{screen}"
+    );
+    assert!(lines.contains(&home), "{screen}");
+    assert!(
+        lines.contains(&format!("{home}/config").as_str()),
+        "{screen}"
+    );
 }
 
 /// Re-sourcing `tmux.conf` (`prefix r`) must not stack copies of what tde prints:

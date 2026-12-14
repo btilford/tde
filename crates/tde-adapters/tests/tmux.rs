@@ -55,6 +55,9 @@ impl Server {
             ])
             .arg(cwd)
             .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env_remove("TDE_SPAWN_PARENT")
+            .envs(scratch_home())
             .status()
             .expect("run tmux")
             .success();
@@ -93,6 +96,24 @@ impl Drop for Server {
             let _ = std::fs::remove_file(p);
         }
     }
+}
+
+/// The environment a private server hands its panes: a scratch home, config and
+/// tde state, never the user's, whatever a pane runs.
+fn scratch_home() -> Vec<(&'static str, PathBuf)> {
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("tmux-home");
+    let vars = [
+        ("HOME", home.clone()),
+        ("TDE_STATE_DIR", home.join("state")),
+        ("XDG_CONFIG_HOME", home.join("config")),
+        ("XDG_STATE_HOME", home.join("xdg-state")),
+        ("XDG_DATA_HOME", home.join("data")),
+        ("XDG_RUNTIME_DIR", home.join("run")),
+    ];
+    for (_, dir) in &vars {
+        std::fs::create_dir_all(dir).expect("scratch home");
+    }
+    vars.into()
 }
 
 fn scratch() -> PathBuf {
