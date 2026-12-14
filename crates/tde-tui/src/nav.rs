@@ -261,6 +261,9 @@ pub struct Block {
     /// How far down its spawn chain it is under the lineage lens
     /// ([`tde_core::lens::Row::depth`]): each step is two columns in.
     pub depth: usize,
+    /// Whether rows of its spawn chain follow it, deeper ([`Block::depth`]): it
+    /// opens by default so they show, and folding it hides them.
+    pub spawned: bool,
     /// Whether its place under the lineage lens is inferred (the daemon read it from
     /// the session's environment, tde did not record it): a dim `~` after its name.
     pub inferred: bool,
@@ -677,6 +680,7 @@ impl Parts<'_> {
             nest: Nest::Top,
             gone,
             depth: 0,
+            spawned: false,
             inferred: false,
         })
     }
@@ -767,6 +771,7 @@ impl Parts<'_> {
             nest: Nest::Top,
             gone: false,
             depth: 0,
+            spawned: false,
             inferred: false,
         }
     }
@@ -829,6 +834,10 @@ impl Parts<'_> {
                     blocks.push(b);
                 }
             }
+        }
+        for i in 0..blocks.len() {
+            let next = blocks.get(i + 1).map_or(0, |n| n.depth);
+            blocks[i].spawned = next > blocks[i].depth;
         }
         let host_status = match &s.key {
             SectionKey::Host(h) => Some(self.status(h)),
@@ -2114,7 +2123,24 @@ impl Nav {
         self.folds
             .get(&block.id)
             .copied()
-            .unwrap_or(!block.agents.is_empty() && !block.cached())
+            .unwrap_or((!block.agents.is_empty() || block.spawned) && !block.cached())
+    }
+
+    /// `blocks` without those a folded block of their spawn chain hides: what
+    /// follows a folded block, deeper than it. While a filter is typed nothing is
+    /// hidden, as no group is.
+    fn unfolded<'b>(&self, blocks: impl IntoIterator<Item = &'b Block>) -> Vec<&'b Block> {
+        let filtering = !self.filter().is_empty();
+        let mut under: Option<usize> = None;
+        let mut out = Vec::new();
+        for b in blocks {
+            if under.is_some_and(|d| b.depth > d) {
+                continue;
+            }
+            under = (!filtering && b.spawned && !self.open(b)).then_some(b.depth);
+            out.push(b);
+        }
+        out
     }
 
     /// Whether focus is in `block`.
@@ -2165,7 +2191,8 @@ impl Nav {
                     shown.push(b);
                 }
             });
-            self.block_keys(std::mem::take(&mut shown), &mut out);
+            let shown = self.unfolded(std::mem::take(&mut shown));
+            self.block_keys(shown, &mut out);
         }
         out
     }
@@ -3820,7 +3847,7 @@ fn group_lines(
     w: usize,
     out: &mut Vec<NavLine>,
 ) {
-    let blocks: Vec<&Block> = group.blocks.iter().filter(|b| b.matches(needle)).collect();
+    let blocks: Vec<&Block> = nav.unfolded(group.blocks.iter().filter(|b| b.matches(needle)));
     let shown_below = group.groups.iter().any(|c| has_match(c, needle));
     if blocks.is_empty() && !shown_below && !(needle.is_empty() && group.host_status.is_some()) {
         return;
@@ -4092,11 +4119,26 @@ const INFERRED: &str = " ~";
 /// whole where it can. The breadcrumb and the header above still say whose it is.
 fn head_name_in(g: Glyphs, b: &Block, room: usize) -> String {
     let full = head_name(g, b);
-    match &b.nest {
+    let name = match &b.nest {
         Nest::Joined { .. } if full.width() > room => {
-            format!("{} {}", g.kind(EntityKind::Worktree), b.name)
+            let short = format!("{} {}", g.kind(EntityKind::Worktree), b.name);
+            if b.inferred {
+                format!("{short}{INFERRED}")
+            } else {
+                short
+            }
         }
         _ => full,
+    };
+    // The inferred mark keeps its cells: the name gives way before it does.
+    match name.strip_suffix(INFERRED).filter(|_| b.inferred) {
+        Some(own) if name.width() > room => {
+            format!(
+                "{}{INFERRED}",
+                cut(own, room.saturating_sub(INFERRED.width()))
+            )
+        }
+        _ => name,
     }
 }
 

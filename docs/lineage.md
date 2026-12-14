@@ -27,6 +27,10 @@ two columns further in:
   ...
 ```
 
+A session that spawned others opens by default so its tree shows, even with no
+agent in it; folding it ([nav.md](nav.md#folds): `h`, `space`, a click on `▾`) hides everything it spawned,
+down the chain, until it is opened again.
+
 A session that is placed shows in its tree only, never again at the top level. A
 session with no recorded parent that spawned nothing, or one tde could not place,
 is under **top level**.
@@ -38,7 +42,8 @@ the id it had: `ended $98`, `ended %12`, or `ended agent 1a2b3c4d` for an agent.
 
 A dim `~` after a session's name says its place is **inferred**: the daemon read it
 from the session's environment ([below](#sessions-tde-did-not-make)) and tde did
-not record it when the session was made.
+not record it when the session was made. A name too long for the nav is cut
+before the `~`, so the mark always shows.
 
 A lens of your own can group agents the same way:
 
