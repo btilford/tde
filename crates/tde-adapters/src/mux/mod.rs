@@ -405,6 +405,25 @@ pub trait Mux: Adapter {
         })
     }
 
+    /// Open `split` beside the pane the user is in, running its command and
+    /// closing with it: tmux `split-window -h`, a Rex split after the focused
+    /// block, a zellij pane to the right. Its `cols` is not used. A custom action's
+    /// `open: split`.
+    fn split(&self, split: &Float) -> Result<(), AdapterError> {
+        let _ = split;
+        Err(AdapterError::Unsupported {
+            adapter: self.kind().name().to_owned(),
+            operation: "a split",
+        })
+    }
+
+    /// Whether this process runs in the multiplexer's popup rather than a pane: a
+    /// tmux popup, which cannot open another over it ([`Mux::float`] would do
+    /// nothing). tmux gives a popup's command no `$TMUX_PANE`.
+    fn in_popup(&self) -> bool {
+        false
+    }
+
     /// What a session's focused pane, or a pane, shows now: its visible screen as
     /// terminal text, SGR colors kept, for the portal preview (decision 18). Read
     /// only; it never starts a server or changes the pane. Unsupported where the

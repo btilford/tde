@@ -168,6 +168,12 @@ impl<R: Runner> Mux for Zellij<R> {
         self.zellij(&args).map(drop)
     }
 
+    fn split(&self, split: &Float) -> Result<(), AdapterError> {
+        let args = place::zellij_split(split);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.zellij(&args).map(drop)
+    }
+
     fn kind(&self) -> MuxKind {
         MuxKind::Zellij
     }
@@ -657,6 +663,22 @@ old [Created 3days ago] (EXITED - attach to resurrect)
         let z = zellij(FixtureRunner::new(), Env::default());
         assert!(z.bindings().expect("empty").is_empty());
         assert!(z.root_keys().expect("empty").is_empty());
+    }
+
+    #[test]
+    fn split_opens_a_tiled_pane_to_the_right() {
+        let f = Float {
+            title: "tde · lazygit".to_owned(),
+            command: ["sh", "-c", "lazygit"].map(str::to_owned).into(),
+            cwd: Some("/path/to/api".to_owned()),
+            cols: None,
+        };
+        let r = FixtureRunner::new().with(
+            "zellij action new-pane --direction right --close-on-exit --name tde · lazygit \
+             --cwd /path/to/api -- sh -c lazygit",
+            CommandOutput::ok(""),
+        );
+        zellij(r, Env::default()).split(&f).expect("pane");
     }
 
     #[test]

@@ -378,6 +378,18 @@ const EXAMPLES: &[(&str, &str)] = &[
     order: 2",
     ),
     (
+        "actions",
+        "actions:
+  - name: lazygit
+    run: lazygit -p {worktree}     # values are put in quoted: never quote a variable
+    when: {in: repo}               # in, remote, files, kind, state
+    key: g                         # prefix a x g, for tde keys export
+  - name: review
+    run: tuicr {mr}                # no change request: hidden, never run empty
+    when: {remote: [github, gitlab]}
+    open: split                    # popup (the default) or split",
+    ),
+    (
         "keys.normal",
         "normal:
   A: tde:actions   # an extra key

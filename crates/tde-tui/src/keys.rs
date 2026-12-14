@@ -8,102 +8,8 @@
 //! [`KeyPreset`] and applying the config's overrides. It refuses a binding that
 //! starts with the multiplexer prefix.
 
-use std::fmt;
-
+pub use tde_core::keys::{Key, format_keys};
 use tde_core::{KeyPreset, KeysConfig};
-
-/// A key, already decoded from the terminal, so the portal never sees crossterm.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Key {
-    /// A printable character. Space is `Char(' ')`.
-    Char(char),
-    /// Control plus a character, lowercase: `C-k` is `Ctrl('k')`.
-    Ctrl(char),
-    /// Alt (meta) plus a character.
-    Alt(char),
-    /// Escape.
-    Esc,
-    /// Enter.
-    Enter,
-    /// Tab.
-    Tab,
-    /// Shift-Tab.
-    BackTab,
-    /// Backspace.
-    Backspace,
-    /// Arrow up.
-    Up,
-    /// Arrow down.
-    Down,
-    /// Arrow left.
-    Left,
-    /// Arrow right.
-    Right,
-    /// Page up.
-    PageUp,
-    /// Page down.
-    PageDown,
-    /// Home.
-    Home,
-    /// End.
-    End,
-    /// A function key, `F(1)` to `F(12)`.
-    F(u8),
-    /// Anything else. Never bound.
-    Other,
-}
-
-const NAMED: &[(&str, Key)] = &[
-    ("esc", Key::Esc),
-    ("escape", Key::Esc),
-    ("enter", Key::Enter),
-    ("ret", Key::Enter),
-    ("tab", Key::Tab),
-    ("s-tab", Key::BackTab),
-    ("btab", Key::BackTab),
-    ("space", Key::Char(' ')),
-    ("spc", Key::Char(' ')),
-    ("bs", Key::Backspace),
-    ("backspace", Key::Backspace),
-    ("up", Key::Up),
-    ("down", Key::Down),
-    ("left", Key::Left),
-    ("right", Key::Right),
-    ("pgup", Key::PageUp),
-    ("pageup", Key::PageUp),
-    ("pgdn", Key::PageDown),
-    ("pagedown", Key::PageDown),
-    ("home", Key::Home),
-    ("end", Key::End),
-];
-
-impl fmt::Display for Key {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Char(' ') => f.write_str("space"),
-            Self::Char(c) => write!(f, "{c}"),
-            Self::Ctrl(' ') => f.write_str("C-space"),
-            Self::Ctrl(c) => write!(f, "C-{c}"),
-            Self::Alt(' ') => f.write_str("M-space"),
-            Self::Alt(c) => write!(f, "M-{c}"),
-            Self::Esc => f.write_str("esc"),
-            Self::Enter => f.write_str("enter"),
-            Self::Tab => f.write_str("tab"),
-            Self::BackTab => f.write_str("S-tab"),
-            Self::Backspace => f.write_str("bs"),
-            Self::Up => f.write_str("up"),
-            Self::Down => f.write_str("down"),
-            Self::Left => f.write_str("left"),
-            Self::Right => f.write_str("right"),
-            Self::PageUp => f.write_str("pgup"),
-            Self::PageDown => f.write_str("pgdn"),
-            Self::Home => f.write_str("home"),
-            Self::End => f.write_str("end"),
-            Self::F(n) => write!(f, "f{n}"),
-            Self::Other => f.write_str("?"),
-        }
-    }
-}
 
 /// A key spec that does not parse.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -133,68 +39,12 @@ pub enum KeyError {
     Typed(String),
 }
 
-fn modified(rest: &str, wrap: fn(char) -> Key) -> Option<Key> {
-    if rest.eq_ignore_ascii_case("space") {
-        return Some(wrap(' '));
-    }
-    // C-_ and C-/ are one byte (0x1f) on a terminal: one key, named `C-/`.
-    if rest == "_" && wrap('_') == Key::Ctrl('_') {
-        return Some(Key::Ctrl('/'));
-    }
-    let mut cs = rest.chars();
-    match (cs.next(), cs.next()) {
-        (Some(c), None) => Some(wrap(c.to_ascii_lowercase())),
-        _ => None,
-    }
-}
-
-fn token(t: &str) -> Result<Vec<Key>, KeyError> {
-    let lower = t.to_ascii_lowercase();
-    if let Some((_, k)) = NAMED.iter().find(|(n, _)| *n == lower) {
-        return Ok(vec![*k]);
-    }
-    if let Some(n) = lower.strip_prefix('f').and_then(|n| n.parse::<u8>().ok())
-        && (1..=12).contains(&n)
-    {
-        return Ok(vec![Key::F(n)]);
-    }
-    if t.chars().count() > 2 {
-        if let Some(rest) = t.strip_prefix("C-") {
-            return modified(rest, Key::Ctrl)
-                .map(|k| vec![k])
-                .ok_or_else(|| KeyError::Bad(t.into()));
-        }
-        if let Some(rest) = t.strip_prefix("M-") {
-            return modified(rest, Key::Alt)
-                .map(|k| vec![k])
-                .ok_or_else(|| KeyError::Bad(t.into()));
-        }
-    }
-    let keys: Vec<Key> = t.chars().map(Key::Char).collect();
-    if keys.is_empty() || t.chars().any(char::is_control) {
-        return Err(KeyError::Bad(t.into()));
-    }
-    Ok(keys)
-}
-
-/// Parse a key spec into the sequence it stands for.
+/// Parse a key spec into the sequence it stands for ([`tde_core::keys::parse_keys`]).
 pub fn parse_keys(spec: &str) -> Result<Vec<Key>, KeyError> {
-    let mut out = Vec::new();
-    for t in spec.split_whitespace() {
-        out.extend(token(t)?);
-    }
-    if out.is_empty() {
-        return Err(KeyError::Empty);
-    }
-    Ok(out)
-}
-
-/// A key sequence as the config writes it: `g g`, `C-k`, `m`.
-pub fn format_keys(keys: &[Key]) -> String {
-    keys.iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(" ")
+    tde_core::keys::parse_keys(spec).map_err(|e| match e {
+        tde_core::keys::KeySpecError::Empty => KeyError::Empty,
+        tde_core::keys::KeySpecError::Bad(t) => KeyError::Bad(t),
+    })
 }
 
 /// One surface's single keys, each to an action: its defaults, then the config's

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::AgentsConfig;
 use crate::bookmarks::BookmarkDef;
+use crate::custom_actions::ActionDef;
 use crate::daterange::WeekStart;
 use crate::history::HistoryConfig;
 use crate::icons::Icons;
@@ -101,6 +102,12 @@ pub struct Config {
     /// `tde observe`: `observe.sources`, sources of logs and metrics of your own,
     /// beside the ones adapters find.
     pub observe: ObserveConfig,
+    /// Your own actions: a `name`, the command to `run` with `{worktree}`, `{repo}`,
+    /// `{branch}`, `{file}`, `{mr}`, `{plan}` and `{host}` put in quoted, `when` it
+    /// applies, where it `open`s (`popup` or `split`), and a `key` after `prefix a x`.
+    /// Run one with `:run <name>` or `tde run <name>`; the actions menu offers the
+    /// ones that apply to the row.
+    pub actions: Vec<ActionDef>,
 }
 
 /// Display settings that more than one surface reads.
@@ -235,7 +242,12 @@ impl Config {
             .validate()
             .map_err(|message| ConfigError::Merge {
                 message: format!("{}: {message}", path.display()),
-            })
+            })?;
+        crate::custom_actions::validate(&self.actions).map_err(|(entry, message)| {
+            ConfigError::Merge {
+                message: format!("{}: {message}", origin(&entry).unwrap_or(path).display()),
+            }
+        })
     }
 
     /// The built-in lenses with this config's lenses and groups merged in.
@@ -627,5 +639,39 @@ mod tests {
         assert!(parse("").expect("empty").ui.motion);
         assert!(!parse("ui:\n  motion: false\n").expect("valid").ui.motion);
         assert!(parse("ui:\n  motion: sometimes\n").is_err());
+    }
+
+    #[test]
+    fn actions_parse_and_a_bad_run_key_or_name_names_its_line_and_column() {
+        let c = parse(
+            "actions:\n  \
+               - name: lazygit\n    \
+                 run: lazygit -p {worktree}\n    \
+                 when:\n      in: repo\n    \
+                 key: g\n  \
+               - name: review\n    \
+                 run: tuicr {mr}\n    \
+                 open: split\n    \
+                 on: [mr.opened]\n",
+        )
+        .expect("valid");
+        assert_eq!(c.actions.len(), 2);
+        assert_eq!(c.actions[0].run.as_str(), "lazygit -p {worktree}");
+        assert_eq!(c.actions[1].open, crate::custom_actions::Open::Split);
+        let (line, column, message) =
+            parse_err("actions:\n  - name: a\n    run: echo x\n    key: g g\n");
+        assert_eq!((line, column), (4, 10), "{message}");
+        assert!(message.contains("one key"), "{message}");
+        let (line, column, message) =
+            parse_err("actions:\n  - name: a\n    run: echo '{branch}'\n");
+        assert_eq!((line, column), (3, 10), "{message}");
+        assert!(message.contains("inside quotes"), "{message}");
+        let (line, _, message) = parse_err("actions:\n  - name: tde:kill\n    run: x\n");
+        assert_eq!(line, 2, "{message}");
+        let (line, _, message) = parse_err("actions:\n  - name: a\n    rnu: x\n");
+        assert_eq!(line, 3, "{message}");
+        let err = parse("actions:\n  - name: a\n    run: x\n  - name: a\n    run: y\n")
+            .expect_err("twice");
+        assert!(err.to_string().contains("defined twice"), "{err}");
     }
 }

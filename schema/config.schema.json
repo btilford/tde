@@ -1,5 +1,51 @@
 {
   "$defs": {
+    "ActionDef": {
+      "additionalProperties": false,
+      "description": "One custom action, an entry of `actions:`.",
+      "properties": {
+        "auto": {
+          "description": "Open on its `on` events without asking. Needs `on`.",
+          "type": "boolean"
+        },
+        "key": {
+          "description": "One key after `prefix a x` that runs it on the pane you are in, for\n`tde keys export`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its name: letters, digits, `-` and `_`. `:run <name>` and `tde run <name>`\nrun it; a drop-in with the same name replaces it.",
+          "type": "string"
+        },
+        "on": {
+          "description": "Events it is suggested on: `agent.done`, `mr.opened`, `pipeline.failed`,\n`plan.changed`. Read and checked; the suggestions come in a later release.",
+          "items": {
+            "$ref": "#/$defs/Event"
+          },
+          "type": "array"
+        },
+        "open": {
+          "$ref": "#/$defs/Open",
+          "default": "popup",
+          "description": "Where it opens: `popup` (the default) or `split`."
+        },
+        "run": {
+          "description": "The command, run by `sh -c` in the row's checkout (or its directory), with\n`{worktree}` `{repo}` `{branch}` `{file}` `{mr}` `{plan}` `{host}` put in\nquoted. Write a variable bare, never inside quotes. A variable with no value\nhides the action.",
+          "type": "string"
+        },
+        "when": {
+          "$ref": "#/$defs/When",
+          "description": "Where it applies: `in`, `remote`, `files`, `kind`, `state`. Unset: everywhere\nits variables have values."
+        }
+      },
+      "required": [
+        "name",
+        "run"
+      ],
+      "type": "object"
+    },
     "AgentConfig": {
       "additionalProperties": false,
       "description": "One agent's settings.",
@@ -333,6 +379,31 @@
       },
       "type": "object"
     },
+    "Event": {
+      "description": "An event an action is suggested on (`on:`). Read and checked now; the\nsuggestion it drives comes with the hook event log's surfaces.",
+      "oneOf": [
+        {
+          "const": "agent.done",
+          "description": "An agent finished.",
+          "type": "string"
+        },
+        {
+          "const": "mr.opened",
+          "description": "A change request was opened.",
+          "type": "string"
+        },
+        {
+          "const": "pipeline.failed",
+          "description": "A pipeline failed.",
+          "type": "string"
+        },
+        {
+          "const": "plan.changed",
+          "description": "A plan changed.",
+          "type": "string"
+        }
+      ]
+    },
     "Filter": {
       "additionalProperties": false,
       "description": "Which rows a lens keeps. Every field that is set must match; a list matches when\nany of its entries does. The default keeps everything.",
@@ -374,6 +445,21 @@
         }
       },
       "type": "object"
+    },
+    "Forge": {
+      "description": "A forge, from the `origin` remote's host: `github` when it names GitHub,\n`gitlab` when it names GitLab.",
+      "oneOf": [
+        {
+          "const": "github",
+          "description": "GitHub.",
+          "type": "string"
+        },
+        {
+          "const": "gitlab",
+          "description": "GitLab, gitlab.com or a host whose name says gitlab.",
+          "type": "string"
+        }
+      ]
     },
     "GroupChange": {
       "additionalProperties": false,
@@ -654,6 +740,21 @@
       "format": "regex",
       "type": "string"
     },
+    "Inside": {
+      "description": "`when.in`: where the row's directory must be.",
+      "oneOf": [
+        {
+          "const": "repo",
+          "description": "Any git checkout: a clone or a linked worktree.",
+          "type": "string"
+        },
+        {
+          "const": "worktree",
+          "description": "A linked worktree (`git worktree add`), not the main clone.",
+          "type": "string"
+        }
+      ]
+    },
     "KeyPreset": {
       "description": "The keymap a surface starts from.",
       "oneOf": [
@@ -796,6 +897,56 @@
         }
       },
       "type": "object"
+    },
+    "Kind": {
+      "description": "`when.kind`: what the row is.",
+      "oneOf": [
+        {
+          "const": "session",
+          "description": "A multiplexer session.",
+          "type": "string"
+        },
+        {
+          "const": "agent",
+          "description": "A coding agent.",
+          "type": "string"
+        },
+        {
+          "const": "mr",
+          "description": "A row whose branch has a change request (`{mr}` is known).",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "A project.",
+          "type": "string"
+        },
+        {
+          "const": "worktree",
+          "description": "A worktree.",
+          "type": "string"
+        },
+        {
+          "const": "pane",
+          "description": "A pane.",
+          "type": "string"
+        },
+        {
+          "const": "conversation",
+          "description": "A saved conversation.",
+          "type": "string"
+        },
+        {
+          "const": "work_item",
+          "description": "A work item: a story, issue or plan.",
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "A host.",
+          "type": "string"
+        }
+      ]
     },
     "KindPreview": {
       "additionalProperties": false,
@@ -1181,6 +1332,21 @@
         "command"
       ],
       "type": "object"
+    },
+    "Open": {
+      "description": "Where an action opens.",
+      "oneOf": [
+        {
+          "const": "popup",
+          "description": "Over the window, closing when the command ends: tmux `display-popup`, a Rex\nfloating layer, a zellij floating pane.",
+          "type": "string"
+        },
+        {
+          "const": "split",
+          "description": "Beside the pane you are in: tmux `split-window`, a Rex split, a zellij pane.",
+          "type": "string"
+        }
+      ]
     },
     "PathTemplate": {
       "default": "~/worktrees/{feature}/{repo}",
@@ -1787,6 +1953,46 @@
       "pattern": "^([0-9]+h([0-9]+m)?([0-9]+s)?|[0-9]+m([0-9]+s)?|[0-9]+s)$",
       "type": "string"
     },
+    "State": {
+      "description": "The state of an entity (decision 39). Each has its own glyph; color is a second\ncue, never the only one.",
+      "oneOf": [
+        {
+          "const": "blocked",
+          "description": "Waiting on the user.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "Finished, result not seen yet.",
+          "type": "string"
+        },
+        {
+          "const": "working",
+          "description": "Running.",
+          "type": "string"
+        },
+        {
+          "const": "stalled",
+          "description": "Working, but silent for too long (`status.stalled_after`): it looks busy and\nhas stopped (decision 50).",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "Alive and waiting for input.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Failed.",
+          "type": "string"
+        },
+        {
+          "const": "quiet",
+          "description": "Nothing live: quiet or cached.",
+          "type": "string"
+        }
+      ]
+    },
     "StateGlyph": {
       "additionalProperties": false,
       "description": "A state's glyph (`icons.states.<state>`). States keep their `status.*` theme\ncolors.",
@@ -2239,6 +2445,52 @@
         }
       ]
     },
+    "When": {
+      "additionalProperties": false,
+      "description": "`when:` — every condition set must hold; a list holds when any entry does.",
+      "properties": {
+        "files": {
+          "description": "Files that must be at the top of the checkout: names or globs with `*` and\n`?`, relative, `/` between directories (`Cargo.toml`, `*.go`,\n`.github/workflows/*.yml`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "in": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Inside"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The row's directory is in a git checkout (`repo`) or a linked worktree\n(`worktree`)."
+        },
+        "kind": {
+          "description": "What the row is: `session`, `agent`, `mr`, `project`, `worktree`, `pane`,\n`conversation`, `work_item`, `host`.",
+          "items": {
+            "$ref": "#/$defs/Kind"
+          },
+          "type": "array"
+        },
+        "remote": {
+          "description": "The forge of the checkout's `origin`: `[github]`, `[gitlab]`.",
+          "items": {
+            "$ref": "#/$defs/Forge"
+          },
+          "type": "array"
+        },
+        "state": {
+          "description": "The row's state: `done`, `blocked`, `error` and the other states.",
+          "items": {
+            "$ref": "#/$defs/State"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "WorktreeConfig": {
       "additionalProperties": false,
       "description": "The `worktree:` section of the config.",
@@ -2293,6 +2545,14 @@
   "additionalProperties": false,
   "description": "The whole config file. Every key is optional.",
   "properties": {
+    "actions": {
+      "default": [],
+      "description": "Your own actions: a `name`, the command to `run` with `{worktree}`, `{repo}`,\n`{branch}`, `{file}`, `{mr}`, `{plan}` and `{host}` put in quoted, `when` it\napplies, where it `open`s (`popup` or `split`), and a `key` after `prefix a x`.\nRun one with `:run <name>` or `tde run <name>`; the actions menu offers the\nones that apply to the row.",
+      "items": {
+        "$ref": "#/$defs/ActionDef"
+      },
+      "type": "array"
+    },
     "agents": {
       "$ref": "#/$defs/AgentsConfig",
       "default": {},
