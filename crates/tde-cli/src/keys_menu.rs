@@ -1,10 +1,12 @@
-//! `tde keys --menu`: every key, searchable, grouped TDE, tmux and Rex (P5, board
-//! SurfKeys). `prefix a ?` opens it in a tmux popup or a Rex float, and so does
-//! `tde keys --menu --float` (`:keys` in `tde cmd`).
+//! `tde keys --menu`: every key, searchable, grouped TDE and the current
+//! multiplexer, tmux or Rex (P5, board SurfKeys). `prefix a ?` opens it in a tmux
+//! popup or a Rex float, and so does `tde keys --menu --float` (`:keys` in `tde cmd`).
 //!
-//! tmux's and Rex's keys come from the running multiplexer through its adapter
-//! (`tmux list-keys`, with each key's `list-keys -N` note; `rex keymap`), else from
-//! the bind file `tde keys --check` reads (`keys.tmux`, `keys.rex`). Enter runs a key
+//! The multiplexer's group is the one tde runs in, else the config's `default_mux`
+//! (zellij and `none`: tde's keys alone). Its keys come from the running multiplexer
+//! through its adapter (`tmux list-keys`, with each key's `list-keys -N` note;
+//! `rex keymap`), else from the bind file `tde keys --check` reads (`keys.tmux`,
+//! `keys.rex`), view only. Enter runs a key
 //! where it can, always once the menu is out of the way: in tmux, the tmux commands
 //! that replay it are left in `--tmux-option` for the bind line to run once the
 //! popup closed (a key that opens a popup could not open it over this one); in Rex
@@ -28,12 +30,13 @@ use tde_tui::nav::NavKeys;
 use tde_tui::{Look, run_key_menu};
 
 use crate::{
-    KeysArgs, env_mux, export_keys, keys_list, terminal_glyphs, terminal_theme, tmux_set_option,
+    EnvMuxError, KeysArgs, env_mux, export_keys, keys_list, terminal_glyphs, terminal_theme,
+    tmux_set_option,
 };
 
 /// The multiplexer this process runs in, by its environment: `Ok(None)` outside
-/// every one (and with `--fake`).
-type LiveMux = Result<Option<Box<dyn mux::Mux>>, String>;
+/// every one (and with `--fake`); an error names the one detected but not opened.
+type LiveMux = Result<Option<Box<dyn mux::Mux>>, EnvMuxError>;
 
 /// The keys read live from one multiplexer: each as the menu shows it, beside the
 /// adapter's binding it came from, to run.
@@ -72,11 +75,12 @@ struct Sources<'a> {
 }
 
 impl Sources<'_> {
+    /// The multiplexer tde runs in, by its environment, whether or not it opened.
     fn live_kind(&self) -> Option<MuxKind> {
-        self.live
-            .as_ref()
-            .ok()
-            .and_then(|m| m.as_ref().map(|m| m.kind()))
+        match self.live {
+            Ok(m) => m.as_ref().map(|m| m.kind()),
+            Err(e) => Some(e.kind),
+        }
     }
 }
 
@@ -177,10 +181,9 @@ fn build(sources: &Sources<'_>, keymap: &Keymap, nav: &NavKeys) -> Built {
 /// config's `default_mux`. Only the current one: the other's keys do nothing here.
 /// zellij and `none` have no group (zellij's keys are not read yet).
 fn mux_source(sources: &Sources<'_>) -> Option<Source> {
-    let kind = match sources.live {
-        Ok(Some(m)) => Some(m.kind()),
-        _ => sources.config.default_mux.kind(),
-    };
+    let kind = sources
+        .live_kind()
+        .or_else(|| sources.config.default_mux.kind());
     match kind? {
         MuxKind::Tmux => Some(Source::Tmux),
         MuxKind::Rex => Some(Source::Rex),
@@ -215,7 +218,8 @@ fn mux_group(
     if sources.live_kind() == Some(kind) {
         let got = match sources.live {
             Ok(Some(m)) => read_live_keys(m.as_ref()),
-            _ => Err("no multiplexer".to_owned()),
+            Ok(None) => Err("no multiplexer".to_owned()),
+            Err(e) => Err(e.to_string()),
         };
         return match got {
             Ok(keys) => {
@@ -238,7 +242,8 @@ fn mux_group(
                 .unwrap_or_default();
             let shown = crate::worktree::tilde(&path, &home);
             entries.extend(keymenu::file_entries(source, &binds, &shown));
-            format!("from {shown}")
+            // Enter cannot run them: tde is not inside that multiplexer.
+            format!("from {shown} · view only, not {inside}")
         }
         Err(e) => format!("not read: {e:#}"),
     }
@@ -418,6 +423,102 @@ mod tests {
         assert_eq!(source_for(DefaultMux::Rex), Some(Source::Rex));
         assert_eq!(source_for(DefaultMux::Zellij), None);
         assert_eq!(source_for(DefaultMux::None), None);
+    }
+
+    /// The menu's groups, each with where its keys came from, as built with `live`
+    /// and `default_mux = tmux` (no real multiplexer is called: the fixture runner
+    /// answers nothing).
+    fn groups_with(live: &LiveMux) -> Vec<(Source, String)> {
+        let config = Config {
+            default_mux: DefaultMux::Tmux,
+            ..Config::default()
+        };
+        let sources = Sources {
+            config_path: Path::new("config.yaml"),
+            config: &config,
+            fake: false,
+            live,
+        };
+        let keymap = Keymap::from_config(&config.keys).expect("keymap");
+        let nav = NavKeys::from_config(&config.keys).expect("nav");
+        let built = build(&sources, &keymap, &nav);
+        built
+            .menu
+            .groups()
+            .iter()
+            .map(|g| (g.source, g.from.clone()))
+            .collect()
+    }
+
+    fn fixture_mux(kind: MuxKind) -> LiveMux {
+        Ok(Some(mux::local(
+            kind,
+            tde_adapters::FixtureRunner::new(),
+            tde_core::HostId::new("my-host"),
+            Profile::Personal,
+            Env::default(),
+        )))
+    }
+
+    #[test]
+    fn inside_rex_only_rex_has_a_group() {
+        let shown: Vec<Source> = groups_with(&fixture_mux(MuxKind::Rex))
+            .into_iter()
+            .map(|(s, _)| s)
+            .collect();
+        assert_eq!(
+            shown,
+            vec![Source::Tde, Source::Rex],
+            "not default_mux's tmux"
+        );
+    }
+
+    #[test]
+    fn inside_zellij_only_tde_has_a_group() {
+        let shown: Vec<Source> = groups_with(&fixture_mux(MuxKind::Zellij))
+            .into_iter()
+            .map(|(s, _)| s)
+            .collect();
+        assert_eq!(shown, vec![Source::Tde], "not default_mux's tmux");
+    }
+
+    #[test]
+    fn a_detected_multiplexer_that_did_not_open_keeps_its_group() {
+        let live: LiveMux = Err(EnvMuxError {
+            kind: MuxKind::Rex,
+            error: "no host id".to_owned(),
+        });
+        let groups = groups_with(&live);
+        assert_eq!(groups.len(), 2, "{groups:?}");
+        let (source, from) = &groups[1];
+        assert_eq!(*source, Source::Rex, "not default_mux's tmux");
+        assert!(from.starts_with("not read: "), "{from}");
+        assert!(from.contains("no host id"), "{from}");
+    }
+
+    #[test]
+    fn a_bind_file_outside_its_multiplexer_is_view_only() {
+        let dir = std::env::temp_dir().join(format!("tde-keys-menu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("rex.keys");
+        std::fs::write(&file, "").expect("write");
+        let mut config = Config {
+            default_mux: DefaultMux::Rex,
+            ..Config::default()
+        };
+        config.keys.rex = Some(file.display().to_string());
+        let live: LiveMux = Ok(None);
+        let sources = Sources {
+            config_path: Path::new("config.yaml"),
+            config: &config,
+            fake: false,
+            live: &live,
+        };
+        let mut entries = Vec::new();
+        let mut read = Vec::new();
+        let from = mux_group(&sources, Source::Rex, &mut entries, &mut read);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(from.ends_with("view only, not in Rex"), "{from}");
     }
 
     #[test]

@@ -397,8 +397,9 @@ multiplexer, **tmux** or **Rex** (in tmux a popup, 80% x 70%, the whole window b
   note (`tmux list-keys -N`, which `bind-key -N` sets: `prefix % Split window
   horizontally`) with the command on the right; a key with no note, and every Rex
   key, reads as its command. Outside the multiplexer, the bind file
-  `tde keys --check` reads (`keys.tmux`, `keys.rex`), tmux's defaults included. A group
-  with neither says so.
+  `tde keys --check` reads (`keys.tmux`, `keys.rex`), tmux's defaults included, and
+  the group line says `view only, not in tmux` (or Rex). A group with neither says
+  so.
 
 Type to filter: every word must match the keys, the command or the description. The
 search is smart case, as in vim and fzf: `a` matches `a` and `A`, while `A` finds only
@@ -415,7 +416,8 @@ the binding acts there. Opened from a shell rather than a popup or float, the
 multiplexer runs the binding when the menu closes. Keys that live
 inside the portal or the nav cannot run from here: `Enter` says what they do and
 where. A tmux or Rex key read from a bind file does not run either: the file may not
-be what is loaded. `C-y` copies the binding with OSC 52: for tmux a line `.tmux.conf` takes back as it
+be what is loaded. Outside a multiplexer the whole menu is view only: `Enter` on any
+key says `not inside tmux or Rex`. `C-y` copies the binding with OSC 52: for tmux a line `.tmux.conf` takes back as it
 is (`bind-key -r -T prefix Up select-pane -U`, `bind-key -T prefix "\;" last-pane`:
 the table and `-r` kept, a key tmux reads as syntax quoted), for Rex the keys and the
 action. The footer then says `copied the binding of <keys>`, as the portal says its

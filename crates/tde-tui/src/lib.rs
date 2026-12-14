@@ -25,8 +25,8 @@
 //!   `:send`'s send guard (decision 22, P4), for `tde cmd` and the `:` of the portal
 //!   and the nav.
 //! - [`whichkey`]: tde's which-key after the sub-prefix, for `tde keys --which-key`.
-//! - [`keymenu`]: every key, searchable, grouped TDE, tmux and Rex, for `tde keys
-//!   --menu`.
+//! - [`keymenu`]: every key, searchable, grouped TDE and the current multiplexer,
+//!   for `tde keys --menu`.
 //! - [`worker`]: a read on a worker thread with a deadline, for the nav's snapshots.
 //! - [`run()`]: the terminal loop, mouse included (decision 37).
 //! - [`attach`]: attaching the terminal when a switch outside the multiplexer has no

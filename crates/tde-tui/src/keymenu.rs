@@ -1,5 +1,5 @@
 //! The searchable key menu, `tde keys --menu` (P5, board SurfKeys): every key,
-//! grouped TDE, tmux and Rex, filtered as you type. `prefix a ?` opens it.
+//! grouped TDE and the current multiplexer (tmux or Rex), filtered as you type. `prefix a ?` opens it.
 //!
 //! ```text
 //! ╭─ tde · keys ─────────────────────────────────────────────── ? or :keys ─╮
@@ -18,9 +18,9 @@
 //!
 //! The TDE group comes from the one source every other key list reads: the
 //! sub-prefix's keys ([`crate::bindfiles::Exports::sub_entries`]), the portal's
-//! keymap and the nav's keys. tmux and Rex come from the running multiplexer
-//! (`tmux list-keys`, `rex keymap`) or, outside it, from the bind file `tde keys
-//! --check` reads. The search is smart case (story tde-key-menu-case-filter): a
+//! keymap and the nav's keys. The multiplexer's group (the one tde runs in, else
+//! `default_mux`) comes from it running (`tmux list-keys`, `rex keymap`) or, outside
+//! it, from the bind file `tde keys --check` reads, view only. The search is smart case (story tde-key-menu-case-filter): a
 //! capital in the query matches case-sensitively, and a query that is exactly one key
 //! puts the entries bound to that key first. The portal's `?` menu filters the same
 //! way ([`matches`], [`bound_to`], [`order`]).

@@ -210,9 +210,9 @@ struct KeysArgs {
     #[arg(long, conflicts_with = "check", group = "surface")]
     which_key: bool,
     /// Every key, searchable: tde's, then the current multiplexer's (tmux or Rex; outside
-    /// one, default_mux's), read live, else from keys.tmux or keys.rex. Enter runs a key where
-    /// it can, `C-y` copies its binding. What `prefix a ?` opens. Not on a terminal,
-    /// it prints the `tde keys` list instead.
+    /// one, default_mux's), read live, else from keys.tmux or keys.rex (view only). Enter
+    /// runs a key where it can, `C-y` copies its binding. What `prefix a ?` opens. Not
+    /// on a terminal, it prints the `tde keys` list instead.
     #[arg(long, conflicts_with_all = ["check", "which_key"], group = "surface")]
     menu: bool,
     /// With --which-key or --menu: the tmux user option to leave the chosen key in
@@ -1603,19 +1603,37 @@ fn live_keys() -> Live {
     match env_mux() {
         Ok(Some(mux)) => read_live_binds(mux.as_ref()),
         Ok(None) => Live::Outside,
-        Err(e) => Live::Failed(e),
+        Err(e) => Live::Failed(e.to_string()),
+    }
+}
+
+/// A multiplexer the environment names that could not be opened: which one it is,
+/// kept so a caller still knows where it runs, and why.
+#[derive(Debug, Clone)]
+struct EnvMuxError {
+    kind: tde_core::MuxKind,
+    error: String,
+}
+
+impl std::fmt::Display for EnvMuxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.kind, self.error)
     }
 }
 
 /// The multiplexer this process runs inside, by its environment only (never
-/// `default_mux`): `None` outside every one.
-fn env_mux() -> Result<Option<Box<dyn mux::Mux>>, String> {
+/// `default_mux`): `None` outside every one. An error only after one was detected,
+/// and it carries that one's kind.
+fn env_mux() -> Result<Option<Box<dyn mux::Mux>>, EnvMuxError> {
     let env = Env::from_process();
     let Some(kind) = mux::detect(&env, None, &SystemRunner) else {
         return Ok(None);
     };
     let host = LocalHost::new(SystemRunner, Profile::Personal);
-    let id = host.host_id().map_err(|e| format!("{kind}: {e}"))?;
+    let id = host.host_id().map_err(|e| EnvMuxError {
+        kind,
+        error: e.to_string(),
+    })?;
     Ok(Some(mux::local(
         kind,
         SystemRunner,
