@@ -25,7 +25,9 @@
 //! ```
 //!
 //! A down host and a target no adapter knows draw the SurfEmpty states instead of
-//! the list. Every color is a theme token.
+//! the list; a down host's last list follows its state, greyed. `--full` draws the
+//! phone's layout (board SurfPhoneMore) instead, and says what a tap hits. Every
+//! color is a theme token.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -35,7 +37,7 @@ use tde_core::observe::{Source, THIS_MACHINE};
 use tde_core::ticket::printable;
 use tde_core::{SignalKind, State};
 
-use crate::observe::{Input, Observe, Phase};
+use crate::observe::{Hit, Input, Observe, ObserveAction, Phase};
 use crate::view::{Look, badge, fit, spread, width};
 
 type Spans = Vec<Span<'static>>;
@@ -44,14 +46,24 @@ fn bold() -> Style {
     Style::new().add_modifier(Modifier::BOLD)
 }
 
-/// `tde · observe`'s frame title and the right side of its top edge.
+/// `tde · observe`'s frame title and the right side of its top edge: the target
+/// and host, or on the phone `tde` and `observe`, as board SurfPhoneMore has it.
 fn top(o: &Observe, look: &Look, w: usize) -> Spans {
     let edge = look.muted();
-    let title = vec![Span::styled("tde · observe", bold())];
-    let right = vec![Span::raw(printable(&match o.host() {
-        Some(h) => format!("{} · {h}", o.target()),
-        None => o.target().to_owned(),
-    }))];
+    let (title, right) = if o.full() {
+        (
+            vec![Span::styled("tde", bold())],
+            vec![Span::styled("observe", look.muted())],
+        )
+    } else {
+        (
+            vec![Span::styled("tde · observe", bold())],
+            vec![Span::raw(printable(&match o.host() {
+                Some(h) => format!("{} · {h}", o.target()),
+                None => o.target().to_owned(),
+            }))],
+        )
+    };
     let mut left = vec![Span::styled("╭─ ", edge)];
     left.extend(title);
     left.push(Span::raw(" "));
@@ -96,23 +108,35 @@ const fn mark(kind: SignalKind) -> &'static str {
 }
 
 /// One source row, `w` wide: the focus bar, the mark, the adapter, the label, and
-/// the tool flush right.
-fn row(s: &Source, focused: bool, look: &Look, w: usize) -> Spans {
+/// the tool flush right. A greyed row (a down host's last list) is all muted. The
+/// phone's row (`short`) has the label up to its first comma and no tool.
+fn row(s: &Source, focused: bool, greyed: bool, short: bool, look: &Look, w: usize) -> Spans {
     let bar = if focused {
         Span::styled("▌", look.accent())
     } else {
         Span::raw(" ")
     };
-    let name = if focused { bold() } else { Style::new() };
+    let mut name = if focused { bold() } else { Style::new() };
+    let (mut glyph, mut adapter) = (look.accent(), look.muted());
+    if greyed {
+        name = look.muted();
+        glyph = look.muted();
+        adapter = look.muted();
+    }
+    let label = if short {
+        s.label.split(", ").next().unwrap_or_default()
+    } else {
+        &s.label
+    };
     let left = vec![
         bar,
-        Span::styled(mark(s.kind), look.accent()),
+        Span::styled(mark(s.kind), glyph),
         Span::raw(" "),
-        Span::styled(s.origin.name(), look.muted()),
+        Span::styled(s.origin.name(), adapter),
         Span::raw(" "),
-        Span::styled(printable(&s.label), name),
+        Span::styled(printable(label), name),
     ];
-    let right = if s.tool.is_empty() {
+    let right = if s.tool.is_empty() || short {
         Vec::new()
     } else {
         vec![Span::styled(printable(&s.tool), look.muted())]
@@ -236,8 +260,8 @@ fn body(o: &Observe, look: &Look, w: usize, room: usize) -> Vec<Spans> {
             )]);
             return out;
         }
-        Phase::Down(why) => {
-            out.extend(down(o, why, look, w));
+        Phase::Down { why, age } => {
+            out.extend(down(o, why, *age, look, w));
             if visible.is_empty() {
                 return out;
             }
@@ -272,7 +296,10 @@ fn body(o: &Observe, look: &Look, w: usize, room: usize) -> Vec<Spans> {
             rows.push((None, vec![Span::styled(printable(&heading), bold())]));
             last = Some(s.kind);
         }
-        rows.push((Some(i), row(s, i == o.cursor(), look, w)));
+        rows.push((
+            Some(i),
+            row(s, i == o.cursor(), o.greyed(s), false, look, w),
+        ));
     }
     let command = o.command().unwrap_or_default();
     let cmd_lines = match o.input() {
@@ -304,21 +331,29 @@ fn body(o: &Observe, look: &Look, w: usize, room: usize) -> Vec<Spans> {
     }
     out.push(Vec::new());
     out.push(vec![Span::styled("OPEN IN", bold())]);
-    let keys: &[(&str, &str)] = match o.input() {
-        Input::Edit(..) => &[
-            ("⏎", "new pane beside"),
-            ("C-t", "new tab"),
-            ("esc", "cancel"),
+    let k = |a: ObserveAction| o.keys().hint(a);
+    let keys: Vec<(String, &str)> = match o.input() {
+        Input::Edit(..) => vec![
+            ("⏎".to_owned(), "new pane beside"),
+            ("C-t".to_owned(), "new tab"),
+            ("esc".to_owned(), "cancel"),
         ],
-        _ => &[
-            ("⏎", "new pane beside"),
-            ("t", "new tab"),
-            ("y", "copy"),
-            ("e", "edit first"),
+        // A down host's greyed source is only copied.
+        _ if o.selected().is_some_and(|s| o.greyed(s)) => {
+            vec![(
+                k(ObserveAction::Copy),
+                "copy the commands, for when it is back",
+            )]
+        }
+        _ => vec![
+            (k(ObserveAction::Open), "new pane beside"),
+            (k(ObserveAction::Tab), "new tab"),
+            (k(ObserveAction::Copy), "copy"),
+            (k(ObserveAction::Edit), "edit first"),
         ],
     };
     let mut line = Vec::new();
-    for (k, what) in keys {
+    for (k, what) in keys.iter().filter(|(k, _)| !k.is_empty()) {
         line.push(Span::raw(" "));
         line.push(Span::styled(format!("{k:<2}"), look.accent()));
         line.push(Span::raw(format!(" {what}   ")));
@@ -327,18 +362,19 @@ fn body(o: &Observe, look: &Look, w: usize, room: usize) -> Vec<Spans> {
     out
 }
 
-/// SurfEmpty's down host: what failed, that tde has no list to show, and the keys.
-fn down(o: &Observe, why: &str, look: &Look, w: usize) -> Vec<Spans> {
+/// SurfEmpty's down host: what failed, how old the last list is (or that there is
+/// none), and the keys.
+fn down(o: &Observe, why: &str, age: Option<i64>, look: &Look, w: usize) -> Vec<Spans> {
     let host = o.host().unwrap_or(THIS_MACHINE);
-    let mut keys = vec![
-        Span::raw("  "),
-        Span::styled("C-r", look.accent()),
-        Span::raw(" retry"),
-    ];
-    if !o.visible().is_empty() {
+    let mut keys = vec![Span::raw("  ")];
+    let retry = o.keys().hint(ObserveAction::Retry);
+    if !retry.is_empty() {
+        keys.extend([Span::styled(retry, look.accent()), Span::raw(" retry   ")]);
+    }
+    let copy = o.keys().hint(ObserveAction::Copy);
+    if !o.visible().is_empty() && !copy.is_empty() {
         keys.extend([
-            Span::raw("   "),
-            Span::styled("y", look.accent()),
+            Span::styled(copy, look.accent()),
             Span::raw(" copy the commands anyway"),
         ]);
     }
@@ -352,11 +388,14 @@ fn down(o: &Observe, why: &str, look: &Look, w: usize) -> Vec<Spans> {
         Vec::new(),
     ];
     out.extend(wrap(&printable(why), w, look.muted()));
-    out.extend(wrap(
-        "Sources need the host, and tde keeps no list of them.",
-        w,
-        Style::new(),
-    ));
+    let said = match age {
+        Some(age) => format!(
+            "Sources need the host. The last list is from {}, and every source is greyed.",
+            tde_core::observe::ago(age)
+        ),
+        None => "Sources need the host, and there is no earlier list of them.".to_owned(),
+    };
+    out.extend(wrap(&said, w, Style::new()));
     out.push(Vec::new());
     out.push(keys);
     out
@@ -400,6 +439,10 @@ fn none(
         Vec::new(),
         vec![Span::raw(format!("  {}", asked[0]))],
     ];
+    let (search, help) = (
+        o.keys().hint(ObserveAction::Search),
+        o.keys().hint(ObserveAction::Help),
+    );
     if !asked[1].is_empty() {
         out.push(vec![Span::raw(format!("  {}", asked[1]))]);
     }
@@ -414,9 +457,9 @@ fn none(
         Vec::new(),
         vec![
             Span::raw("  "),
-            Span::styled("/", look.accent()),
+            Span::styled(search, look.accent()),
             Span::raw(" search all sources   "),
-            Span::styled("?", look.accent()),
+            Span::styled(help, look.accent()),
             Span::raw(" add your own"),
         ],
     ]);
@@ -435,7 +478,11 @@ fn help(look: &Look) -> Vec<Spans> {
         ("docker    every container `docker ps` lists", false),
         ("coolify   containers labelled coolify.managed=true", false),
         (
-            "traefik   a traefik container's access log, kept to target.*",
+            "traefik   a traefik container's access log, kept to target.*,",
+            false,
+        ),
+        (
+            "          and its request rate when its metrics are on",
             false,
         ),
         (
@@ -444,16 +491,25 @@ fn help(look: &Look) -> Vec<Spans> {
         ),
         ("", false),
         (
-            "Asked in one run, over ssh with --host. tde keeps nothing:",
+            "Asked in one run, over ssh with --host. tde keeps the names it",
             false,
         ),
-        ("C-r asks again.", false),
+        (
+            "found, never a log or a metric, so a down host shows its last list.",
+            false,
+        ),
+        ("C-r asks again; --fresh forgets the last list.", false),
         ("", false),
         ("ADD YOUR OWN in the config, observe.sources:", true),
         ("  - name: nginx access log", false),
         ("    targets: [api]", false),
         (
             "    command: ssh {host} tail -F /var/log/{target}.log | lnav",
+            false,
+        ),
+        ("", false),
+        (
+            "Keys: keys.observe in the config, tde keys for the names.",
             false,
         ),
         ("", false),
@@ -480,18 +536,28 @@ fn help(look: &Look) -> Vec<Spans> {
 
 /// The mode line: the mode, then a message or the keys of the mode.
 fn footer(o: &Observe, look: &Look, w: usize) -> Spans {
-    let (mode, keys): (&str, &[(&str, &str)]) = match o.input() {
-        Input::Normal if o.help() => (" NOR ", &[("esc", "back")]),
+    let k = |a: ObserveAction| o.keys().hint(a);
+    let own = |pairs: &[(&str, &'static str)]| -> Vec<(String, &'static str)> {
+        pairs.iter().map(|(k, w)| ((*k).to_owned(), *w)).collect()
+    };
+    let (mode, keys): (&str, Vec<(String, &str)>) = match o.input() {
+        Input::Normal if o.help() => (" NOR ", own(&[("esc", "back")])),
         Input::Normal => (
             " NOR ",
-            &[("/", "search"), ("C-r", "retry"), ("esc", "close")],
+            vec![
+                (k(ObserveAction::Search), "search"),
+                (k(ObserveAction::Retry), "retry"),
+                (k(ObserveAction::Quit), "close"),
+            ],
         ),
+        Input::Search if o.full() => (" INS ", own(&[("esc", "normal")])),
         Input::Search => (
             " INS ",
-            &[("⏎", "keep"), ("C-u", "clear"), ("esc", "normal")],
+            own(&[("⏎", "keep"), ("C-u", "clear"), ("esc", "normal")]),
         ),
-        Input::Edit(..) => (" INS ", &[("⏎", "open"), ("esc", "normal")]),
+        Input::Edit(..) => (" INS ", own(&[("⏎", "open"), ("esc", "normal")])),
     };
+    let keys: Vec<(String, &str)> = keys.into_iter().filter(|(k, _)| !k.is_empty()).collect();
     let mut left = vec![badge(mode, look.theme.accent)];
     let right = match o.message() {
         Some(Ok(m)) => vec![Span::styled(printable(m), look.state(State::Done))],
@@ -500,18 +566,22 @@ fn footer(o: &Observe, look: &Look, w: usize) -> Spans {
     };
     for (k, what) in keys {
         left.push(Span::raw("  "));
-        left.push(Span::styled(*k, look.muted()));
+        left.push(Span::styled(k, look.muted()));
         left.push(Span::raw(format!(" {what}")));
     }
     spread(left, right, w)
 }
 
-/// Draw the picker into `area`.
-pub fn render_observe(o: &Observe, look: &Look, area: Rect, buf: &mut Buffer) {
+/// Draw the picker into `area`. Returns what a tap on each line hits, by row of
+/// `area`: only the phone's layout (`--full`) has any.
+pub fn render_observe(o: &Observe, look: &Look, area: Rect, buf: &mut Buffer) -> Vec<(u16, Hit)> {
     let w = usize::from(area.width);
     let h = usize::from(area.height);
     if w < 10 || h < 4 {
-        return;
+        return Vec::new();
+    }
+    if o.full() {
+        return render_phone(o, look, area, buf);
     }
     let inner = w.saturating_sub(4);
     put(buf, area, 0, top(o, look, w));
@@ -541,11 +611,12 @@ pub fn render_observe(o: &Observe, look: &Look, area: Rect, buf: &mut Buffer) {
     while lines.len() < room + 2 {
         lines.push(Vec::new());
     }
-    lines.push(if o.help() {
+    let help = o.keys().hint(ObserveAction::Help);
+    lines.push(if o.help() || help.is_empty() {
         Vec::new()
     } else {
         vec![
-            Span::styled("?", look.accent()),
+            Span::styled(help, look.accent()),
             Span::raw(" where the sources come from"),
         ]
     });
@@ -562,11 +633,167 @@ pub fn render_observe(o: &Observe, look: &Look, area: Rect, buf: &mut Buffer) {
             look.muted(),
         )],
     );
+    Vec::new()
+}
+
+/// The command as the phone shows it: the first stage cut to fit with `…`, then
+/// the last, after `|`, as board SurfPhoneMore has it.
+fn phone_command(command: &str, w: usize) -> Vec<String> {
+    let stages = stages(command);
+    let cut = |s: String| -> String {
+        if s.chars().count() <= w {
+            s
+        } else {
+            let mut t: String = s.chars().take(w.saturating_sub(1)).collect();
+            t.push('…');
+            t
+        }
+    };
+    let mut out = vec![cut(format!(
+        "$ {}",
+        stages.first().copied().unwrap_or_default()
+    ))];
+    if let Some(last) = stages.get(1..).and_then(<[&str]>::last) {
+        out.push(cut(format!("  | {last}")));
+    }
+    out
+}
+
+/// `--full`, the phone (board SurfPhoneMore): `tde` and `observe` on the frame,
+/// the search line, the sources without sections or tools, the command in two
+/// lines, and a button to open it. Every line a tap can hit is returned.
+fn render_phone(o: &Observe, look: &Look, area: Rect, buf: &mut Buffer) -> Vec<(u16, Hit)> {
+    let w = usize::from(area.width);
+    let h = usize::from(area.height);
+    let inner = w.saturating_sub(4);
+    put(buf, area, 0, top(o, look, w));
+    let search_style = if matches!(o.input(), Input::Search) {
+        look.accent()
+    } else {
+        look.muted()
+    };
+    let mut q = vec![
+        Span::styled("/ ", search_style),
+        Span::raw(printable(o.query())),
+    ];
+    if matches!(o.input(), Input::Search) {
+        q.push(Span::styled(
+            " ",
+            Style::new().add_modifier(Modifier::REVERSED),
+        ));
+    }
+    let count = format!("{} of {}", o.visible().len(), o.all().len());
+    let mut lines: Vec<(Spans, Option<Hit>)> = vec![
+        (
+            spread(q, vec![Span::styled(count, look.muted())], inner),
+            None,
+        ),
+        (Vec::new(), None),
+    ];
+    // The body: what stands in for the list, or before it, then the rows.
+    let room = h.saturating_sub(2 + 1);
+    let visible = o.visible();
+    let host = o.host().unwrap_or(THIS_MACHINE);
+    let mut only_state = false;
+    match o.phase() {
+        _ if o.help() => {
+            lines.extend(help(look).into_iter().map(|l| (l, None)));
+            only_state = true;
+        }
+        Phase::Looking if visible.is_empty() => {
+            lines.push((
+                vec![Span::styled(
+                    format!("  Looking for sources on {}…", printable(host)),
+                    look.muted(),
+                )],
+                None,
+            ));
+            only_state = true;
+        }
+        Phase::Down { why, age } => {
+            lines.extend(
+                down(o, why, *age, look, inner)
+                    .into_iter()
+                    .map(|l| (l, None)),
+            );
+            lines.push((Vec::new(), None));
+            only_state = visible.is_empty();
+        }
+        Phase::Up { adapters, problems } if visible.is_empty() => {
+            lines.extend(
+                none(o, adapters, problems, look, inner)
+                    .into_iter()
+                    .map(|l| (l, None)),
+            );
+            only_state = true;
+        }
+        _ => {}
+    }
+    if !only_state {
+        let command = o.command().unwrap_or_default();
+        let cmd: Vec<Spans> = match o.input() {
+            Input::Edit(text, at) => edit_lines(text, *at, look, inner),
+            _ => phone_command(&command, inner)
+                .into_iter()
+                .map(|l| vec![Span::raw(printable(&l))])
+                .collect(),
+        };
+        let openable = o.selected().is_some_and(|s| !o.greyed(s));
+        // A gap, the command, a gap, the button.
+        let after = 1 + cmd.len() + if openable { 2 } else { 0 };
+        let fit_rows = room.saturating_sub(lines.len() + after).max(1);
+        let first = o.cursor().saturating_sub(fit_rows.saturating_sub(1));
+        for (i, s) in visible.iter().enumerate().skip(first).take(fit_rows) {
+            lines.push((
+                row(s, i == o.cursor(), o.greyed(s), true, look, inner),
+                Some(Hit::Row(i)),
+            ));
+        }
+        lines.push((Vec::new(), None));
+        lines.extend(cmd.into_iter().map(|l| (l, None)));
+        if openable {
+            lines.push((Vec::new(), None));
+            lines.push((
+                vec![
+                    Span::raw("   "),
+                    Span::styled(
+                        "[ Open in a pane ]",
+                        look.accent().add_modifier(Modifier::BOLD),
+                    ),
+                ],
+                Some(Hit::Open),
+            ));
+        }
+    }
+    lines.truncate(room);
+    let drawn = lines.len();
+    let mut hits = Vec::new();
+    for (i, (l, hit)) in lines.into_iter().enumerate() {
+        if let (Some(hit), Ok(y)) = (hit, u16::try_from(i + 1)) {
+            hits.push((area.y + y, hit));
+        }
+        put(buf, area, i + 1, side(l, look, w));
+    }
+    for y in 1 + drawn..h.saturating_sub(2) {
+        put(buf, area, y, side(Vec::new(), look, w));
+    }
+    put(buf, area, h - 2, side(footer(o, look, inner), look, w));
+    put(
+        buf,
+        area,
+        h - 1,
+        vec![Span::styled(
+            format!("╰{}╯", "─".repeat(w.saturating_sub(2))),
+            look.muted(),
+        )],
+    );
+    hits
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::observe::Hit;
     use crate::observe::tests::up;
     use tde_core::observe::{Found, Viewer, journald, netdata};
     use tde_core::{IconSet, Theme};
@@ -666,6 +893,127 @@ mod tests {
         assert!(t.lines().all(|l| l.chars().count() <= 50), "{t}");
         assert!(t.contains("tde · observe"), "{t}");
         assert!(t.contains("THE COMMAND"), "{t}");
+    }
+
+    #[test]
+    fn a_down_host_shows_its_last_list_greyed_with_its_age() {
+        let mut o = Observe::new("api", Some("my-host"), None, Vec::new());
+        o.answer(Found::Last {
+            why: "ssh: connect to host my-host port 22: No route to host".to_owned(),
+            sources: vec![
+                journald(Some("my-host"), "api.service"),
+                netdata(Some("my-host"), "api", Viewer::Visidata),
+            ],
+            age: 2 * 3600 + 120,
+        });
+        let t = text(&o, 100, 30);
+        for want in [
+            "✗ my-host is down",
+            "The last list is from 2h ago, and every source is greyed.",
+            "C-r retry   y copy the commands anyway",
+            "y  copy the commands, for when it is back",
+            "≡ journald api.service, follow",
+            "≈ netdata my-host · api values",
+        ] {
+            assert!(t.contains(want), "{want:?} in\n{t}");
+        }
+        // Greyed: the label is drawn muted, not in the default color.
+        let area = Rect::new(0, 0, 100, 30);
+        let mut buf = Buffer::empty(area);
+        render_observe(&o, &look(), area, &mut buf);
+        let y = (0..30)
+            .find(|y| {
+                (0..100)
+                    .map(|x| buf[(x, *y)].symbol().to_owned())
+                    .collect::<String>()
+                    .contains("api.service, follow")
+            })
+            .expect("the row");
+        let x = (0..100)
+            .find(|x| buf[(*x, y)].symbol() == "a" && buf[(*x + 1, y)].symbol() == "p")
+            .expect("the label");
+        assert_eq!(
+            buf[(x, y)].fg,
+            look().muted().fg.expect("muted has a color")
+        );
+        // No last list: says there is none.
+        let mut o = Observe::new("api", Some("my-host"), None, Vec::new());
+        o.down("no route".to_owned());
+        assert!(
+            text(&o, 100, 20).contains("there is no earlier list of them"),
+            "{}",
+            text(&o, 100, 20)
+        );
+    }
+
+    #[test]
+    fn the_phone_layout_follows_board_surf_phone_more() {
+        let o = picker().with_full(true);
+        let area = Rect::new(0, 0, 50, 20);
+        let mut buf = Buffer::empty(area);
+        let hits = render_observe(&o, &look(), area, &mut buf);
+        let t = text(&o, 50, 20);
+        assert!(t.lines().all(|l| l.chars().count() <= 50), "{t}");
+        assert!(t.lines().all(|l| l.starts_with(['╭', '│', '╰'])), "{t}");
+        let first = t.lines().next().unwrap_or_default();
+        assert!(
+            first.starts_with("╭─ tde ─") && first.ends_with("─ observe ─╮"),
+            "{t}"
+        );
+        for want in [
+            "/ api",
+            "2 of 3",
+            "▌≡ journald api.service",
+            "≈ netdata my-host · api values",
+            "$ ssh -- my-host 'journalctl -u api.service -…",
+            "  | lnav",
+            "[ Open in a pane ]",
+            "INS",
+            "esc normal",
+        ] {
+            assert!(t.contains(want), "{want:?} in\n{t}");
+        }
+        assert!(
+            !t.contains("LOGS") && !t.contains("follow"),
+            "no sections, short labels\n{t}"
+        );
+        assert!(!t.contains("visidata"), "no tools\n{t}");
+        // A row and the button can be tapped, each on its line.
+        let line_of = |want: &str| {
+            t.lines()
+                .position(|l| l.contains(want))
+                .and_then(|y| u16::try_from(y).ok())
+                .expect("drawn")
+        };
+        assert!(
+            hits.contains(&(line_of("journald api.service"), Hit::Row(0))),
+            "{hits:?}"
+        );
+        assert!(
+            hits.contains(&(line_of("netdata"), Hit::Row(1))),
+            "{hits:?}"
+        );
+        assert!(
+            hits.contains(&(line_of("[ Open in a pane ]"), Hit::Open)),
+            "{hits:?}"
+        );
+        // Not the phone: nothing to tap.
+        assert!(render_observe(&picker(), &look(), area, &mut buf).is_empty());
+    }
+
+    #[test]
+    fn a_greyed_source_has_no_open_button_on_the_phone() {
+        let mut o = Observe::new("api", Some("my-host"), None, Vec::new()).with_full(true);
+        o.answer(Found::Last {
+            why: "no route".to_owned(),
+            sources: vec![journald(Some("my-host"), "api.service")],
+            age: 60,
+        });
+        let t = text(&o, 50, 24);
+        assert!(t.contains("my-host is down"), "{t}");
+        assert!(t.contains("from 1m ago"), "{t}");
+        assert!(t.contains("journald api.service"), "{t}");
+        assert!(!t.contains("Open in a pane"), "{t}");
     }
 
     #[test]

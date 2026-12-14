@@ -1266,6 +1266,8 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
         .with_context(|| format!("{}: keys", config_path.display()))?;
     let nav_keys = tde_tui::nav::NavKeys::from_config(&config.keys)
         .with_context(|| format!("{}: keys.nav", config_path.display()))?;
+    let observe_keys = tde_tui::observe::ObserveKeys::from_config(&config.keys)
+        .with_context(|| format!("{}: keys.observe", config_path.display()))?;
     if let Some(KeysCommand::Export { mux }) = &args.command {
         let (e, yielded) = export_keys(config_path, &config)?;
         emit(&match mux {
@@ -1286,7 +1288,7 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
     if args.menu {
         return keys_menu::run(config_path, config, args);
     }
-    keys_list(config_path, &config, &keymap, &nav_keys)
+    keys_list(config_path, &config, &keymap, &nav_keys, &observe_keys)
 }
 
 /// `tde keys`: every key as a list, for a pager. `tde keys --menu` prints it too
@@ -1296,6 +1298,7 @@ fn keys_list(
     config: &Config,
     keymap: &Keymap,
     nav_keys: &tde_tui::nav::NavKeys,
+    observe_keys: &tde_tui::observe::ObserveKeys,
 ) -> Result<ExitCode> {
     // An export error (a sub-prefix key a configured bind takes) is the config's
     // to fix: list the rest, then say so and fail, as `tde keys export` does.
@@ -1303,7 +1306,12 @@ fn keys_list(
         Ok((e, _)) => (render_sub_keys(&e), None),
         Err(e) => (String::new(), Some(e)),
     };
-    emit(&(render_keys(keymap) + &render_nav_keys(nav_keys) + &sub))?;
+    emit(
+        &(render_keys(keymap)
+            + &render_nav_keys(nav_keys)
+            + &render_observe_keys(observe_keys)
+            + &sub),
+    )?;
     if let Some(e) = failed {
         eprintln!("tde keys: {e:#}");
         return Ok(ExitCode::FAILURE);
@@ -1396,6 +1404,22 @@ fn render_nav_keys(keys: &tde_tui::nav::NavKeys) -> String {
         );
     }
     out.push_str("In the nav, 1-3 answer a blocked agent's card.\n");
+    out
+}
+
+/// `tde observe`'s actions and their keys (`keys.observe`).
+fn render_observe_keys(keys: &tde_tui::observe::ObserveKeys) -> String {
+    let mut out = format!("\n{:<20} {:<18} {}\n", "OBSERVE", "KEYS", "WHAT");
+    for a in tde_tui::observe::ObserveAction::ALL {
+        let _ = writeln!(
+            out,
+            "{:<20} {:<18} {}",
+            a.name(),
+            keys.keys_for(a).join("  "),
+            a.what()
+        );
+    }
+    out.push_str("In tde observe, the search line and the edited command keep their keys.\n");
     out
 }
 

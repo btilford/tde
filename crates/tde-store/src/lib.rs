@@ -17,11 +17,13 @@
 //! - [`rex`]: `rex events --json --all` lines (OSC 7501 program status), read before
 //!   hooks in Rex.
 //! - [`frecency`]: how often and how recently items were opened, `frecency.json`.
+//! - [`observe`]: `tde observe`'s last list of a host's sources, names only.
 //! - [`worktree`]: worktree records in the SQLite database `tde.db`.
 
 pub mod event;
 pub mod frecency;
 pub mod hermes;
+pub mod observe;
 pub mod rex;
 pub mod signal;
 pub mod status;

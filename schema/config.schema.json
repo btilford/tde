@@ -682,6 +682,13 @@
           "description": "Normal-mode keys added over the preset: a key spec to an action name, for\nexample `x: tde:kill` or `\"d d\": tde:kill`. `none` unbinds the key. Run\n`tde keys` for the action names.",
           "type": "object"
         },
+        "observe": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "`tde observe`'s keys added over its defaults: one key to an `observe:`\naction, for example `o: observe:open`, or `none` to unbind it. Run `tde keys`\nfor the names. The search line and the edited command keep their keys.",
+          "type": "object"
+        },
         "prefix": {
           "default": "C-b",
           "description": "The multiplexer prefix, which tde never binds (decision 20). Write it as tde\nwrites keys: `C-b`, `C-a`, `M-space`.",

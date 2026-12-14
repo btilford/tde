@@ -881,6 +881,19 @@ observe:
       command: ssh {host} tail -F /var/log/nginx/{target}.log | lnav
 ```
 
+`keys.observe` rebinds the picker's normal-mode keys, one key to an `observe:` action
+(`observe:open`, `observe:tab`, `observe:copy`, `observe:edit`, `observe:retry` and the
+rest; `tde keys` lists them), or `none` to unbind one. The search line and the edited
+command keep their keys. A sequence, an unknown action or the multiplexer prefix is
+refused, as in `keys.nav`.
+
+```yaml
+keys:
+  observe:
+    o: observe:open
+    enter: none
+```
+
 ## Layouts
 
 `layouts:` adds named layouts for `tde layout apply <name>`, or replaces the built-in

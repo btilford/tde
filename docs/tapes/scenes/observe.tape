@@ -21,9 +21,27 @@ Shot observe-edit
 Type "?"
 Shot observe-help
 
-# The host is down (board SurfEmpty): no list is kept, so none is shown.
+# G moves to traefik's request rate, read twice from its metrics endpoint.
+@scene observe-rate sizes=120 cmd=observe args=--host my-host api
+Type "G"
+Shot observe-rate
+
+# The host is down (board SurfEmpty): the last list, from 2h ago, greyed; y copies
+# the commands anyway.
 @scene observe-down sizes=120,50 cmd=observe args=--down --host my-host api
 Shot observe-down
+
+# Down with --fresh: the last list forgotten, so there is none to show.
+@scene observe-down-fresh sizes=120,50 cmd=observe args=--down --fresh --host my-host api
+Shot observe-down-fresh
+
+# The phone's layout (board SurfPhoneMore): rows to tap and a button to open.
+@scene observe-full sizes=50 cmd=observe args=--full --host my-host api
+Shot observe-full
+
+# The phone's layout with the host down: the last list greyed, no button.
+@scene observe-full-down sizes=50 cmd=observe args=--full --down --host my-host api
+Shot observe-full-down
 
 # No adapter knows the target (board SurfEmpty); / searches every source.
 @scene observe-none sizes=120,50 cmd=observe args=--host my-host thing

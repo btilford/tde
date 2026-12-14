@@ -9,15 +9,199 @@
 //!
 //! | Where | Keys |
 //! |---|---|
-//! | normal | `j` `k` move, `⏎` open in a pane beside, `t` in a new tab, `y` copy, `e` edit first, `/` search, `?` where sources come from, `C-r` look again, `Esc` `q` close |
+//! | any | `C-c` close |
+//! | normal | `j` `k` move, `⏎` open in a pane beside, `t` in a new tab, `y` copy, `e` edit first, `/` search, `?` where sources come from, `C-r` look again, `Esc` `q` close; rebound with `keys.observe` ([`ObserveKeys`]) |
 //! | search | type to filter, `⏎` or `Esc` back to normal, `C-u` clear |
 //! | edit | type, `←` `→` `Home` `End` move, `⏎` open beside, `C-t` open in a new tab, `Esc` drop the edit |
+//!
+//! A down host whose last list was kept (board SurfEmpty) shows that list greyed:
+//! its sources cannot be opened, and `y` copies every command shown anyway.
 
 use tde_core::SignalKind;
+use tde_core::keys::KeysConfig;
 use tde_core::observe::{Found, Source};
 use unicode_width::UnicodeWidthChar as _;
 
-use crate::keys::Key;
+use crate::keys::{Key, KeyError, format_keys, parse_keys};
+
+/// `tde observe`'s normal-mode actions, which `keys.observe` binds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ObserveAction {
+    /// The next source.
+    Down,
+    /// The source before.
+    Up,
+    /// The first source.
+    Top,
+    /// The last source.
+    Bottom,
+    /// Open the command in a new pane beside this one.
+    Open,
+    /// Open it in a new tab.
+    Tab,
+    /// Copy it (the commands, for a down host).
+    Copy,
+    /// Edit it before opening it.
+    Edit,
+    /// The search line.
+    Search,
+    /// Where the sources come from.
+    Help,
+    /// Ask the host again.
+    Retry,
+    /// Close the picker.
+    Quit,
+}
+
+impl ObserveAction {
+    /// Every action, in `tde keys` order.
+    pub const ALL: [Self; 12] = [
+        Self::Down,
+        Self::Up,
+        Self::Top,
+        Self::Bottom,
+        Self::Open,
+        Self::Tab,
+        Self::Copy,
+        Self::Edit,
+        Self::Search,
+        Self::Help,
+        Self::Retry,
+        Self::Quit,
+    ];
+
+    /// The name `keys.observe` uses, `observe:open`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Down => "observe:down",
+            Self::Up => "observe:up",
+            Self::Top => "observe:top",
+            Self::Bottom => "observe:bottom",
+            Self::Open => "observe:open",
+            Self::Tab => "observe:tab",
+            Self::Copy => "observe:copy",
+            Self::Edit => "observe:edit",
+            Self::Search => "observe:search",
+            Self::Help => "observe:help",
+            Self::Retry => "observe:retry",
+            Self::Quit => "observe:quit",
+        }
+    }
+
+    /// What it does, for `tde keys`.
+    pub const fn what(self) -> &'static str {
+        match self {
+            Self::Down => "next source",
+            Self::Up => "previous source",
+            Self::Top => "first source",
+            Self::Bottom => "last source",
+            Self::Open => "open the command in a new pane beside",
+            Self::Tab => "open it in a new tab",
+            Self::Copy => "copy it (a down host: every command shown)",
+            Self::Edit => "edit it first",
+            Self::Search => "search the sources",
+            Self::Help => "where the sources come from",
+            Self::Retry => "ask the host again",
+            Self::Quit => "close",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.name() == name)
+    }
+}
+
+/// `tde observe`'s normal-mode keys: the defaults, then `keys.observe`. One key
+/// each. The search line and the edited command keep their own keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObserveKeys {
+    map: Vec<(Key, ObserveAction)>,
+}
+
+impl Default for ObserveKeys {
+    fn default() -> Self {
+        use ObserveAction as A;
+        let c = Key::Char;
+        Self {
+            map: vec![
+                (c('j'), A::Down),
+                (Key::Down, A::Down),
+                (Key::Ctrl('n'), A::Down),
+                (c('k'), A::Up),
+                (Key::Up, A::Up),
+                (Key::Ctrl('p'), A::Up),
+                (c('g'), A::Top),
+                (Key::Home, A::Top),
+                (c('G'), A::Bottom),
+                (Key::End, A::Bottom),
+                (Key::Enter, A::Open),
+                (c('t'), A::Tab),
+                (c('y'), A::Copy),
+                (c('e'), A::Edit),
+                (c('/'), A::Search),
+                (c('?'), A::Help),
+                (Key::Ctrl('r'), A::Retry),
+                (Key::Esc, A::Quit),
+                (c('q'), A::Quit),
+            ],
+        }
+    }
+}
+
+impl ObserveKeys {
+    /// The defaults with `keys.observe` over them. A sequence, an unknown action or
+    /// the multiplexer prefix is refused, like the nav's keys.
+    pub fn from_config(config: &KeysConfig) -> Result<Self, KeyError> {
+        let mut keys = Self::default();
+        let prefix = parse_keys(&config.prefix)?;
+        for (spec, name) in &config.observe {
+            let k = parse_keys(spec)?;
+            if k.starts_with(&prefix) {
+                return Err(KeyError::Prefix {
+                    keys: spec.clone(),
+                    prefix: format_keys(&prefix),
+                });
+            }
+            let [key] = k.as_slice() else {
+                return Err(KeyError::Sequence(spec.clone()));
+            };
+            keys.map.retain(|(have, _)| have != key);
+            if name != "none" {
+                let a = ObserveAction::from_name(name)
+                    .ok_or_else(|| KeyError::UnknownAction(name.clone()))?;
+                keys.map.push((*key, a));
+            }
+        }
+        Ok(keys)
+    }
+
+    /// The action on `key`.
+    pub fn action(&self, key: Key) -> Option<ObserveAction> {
+        self.map.iter().find(|(k, _)| *k == key).map(|(_, a)| *a)
+    }
+
+    /// The keys of `action`, as `tde keys` writes them.
+    pub fn keys_for(&self, action: ObserveAction) -> Vec<String> {
+        self.map
+            .iter()
+            .filter(|(_, a)| *a == action)
+            .map(|(k, _)| k.to_string())
+            .collect()
+    }
+
+    /// The first key of `action`, for a hint on screen: `⏎`, `esc`, `C-r`. Empty
+    /// when it has none.
+    pub fn hint(&self, action: ObserveAction) -> String {
+        self.map
+            .iter()
+            .find(|(_, a)| *a == action)
+            .map(|(k, _)| match k {
+                Key::Enter => "⏎".to_owned(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default()
+    }
+}
 
 /// Where an opened command goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,8 +236,23 @@ pub enum Phase {
         /// One line for each adapter that could not answer.
         problems: Vec<String>,
     },
-    /// The host could not be reached: why.
-    Down(String),
+    /// The host could not be reached: why, and how old the last list is, in
+    /// seconds, when one was kept and is shown greyed.
+    Down {
+        /// Why, one line.
+        why: String,
+        /// The last list's age; `None` when there is none.
+        age: Option<i64>,
+    },
+}
+
+/// What a tap on the phone layout hits ([`crate::observe_view::render_observe`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    /// A source, by its index in [`Observe::visible`].
+    Row(usize),
+    /// The `[ Open in a pane ]` button.
+    Open,
 }
 
 /// Which line has the keys.
@@ -82,6 +281,8 @@ pub struct Observe {
     help: bool,
     message: Option<Result<String, String>>,
     closed: bool,
+    full: bool,
+    keys: ObserveKeys,
 }
 
 impl Observe {
@@ -107,7 +308,37 @@ impl Observe {
             help: false,
             message: None,
             closed: false,
+            full: false,
+            keys: ObserveKeys::default(),
         }
+    }
+
+    /// The phone's layout (`--full`, board SurfPhoneMore): one column, rows to
+    /// tap, a button to open, and the search line taking the keys from the start.
+    #[must_use]
+    pub fn with_full(mut self, full: bool) -> Self {
+        self.full = full;
+        if full {
+            self.input = Input::Search;
+        }
+        self
+    }
+
+    /// Normal mode's keys (`keys.observe`).
+    #[must_use]
+    pub fn with_keys(mut self, keys: ObserveKeys) -> Self {
+        self.keys = keys;
+        self
+    }
+
+    /// Whether it draws the phone's layout.
+    pub fn full(&self) -> bool {
+        self.full
+    }
+
+    /// Normal mode's keys.
+    pub fn keys(&self) -> &ObserveKeys {
+        &self.keys
     }
 
     /// The probe answered: every source on the host and the adapters that
@@ -124,14 +355,27 @@ impl Observe {
                 self.clamp();
             }
             Found::Down(why) => self.down(why),
+            Found::Last { why, sources, age } => {
+                self.found = sources;
+                self.phase = Phase::Down {
+                    why,
+                    age: Some(age),
+                };
+                self.clamp();
+            }
         }
     }
 
-    /// The host could not be reached.
+    /// The host could not be reached, and there is no last list to show.
     pub fn down(&mut self, why: String) {
         self.found.clear();
-        self.phase = Phase::Down(why);
+        self.phase = Phase::Down { why, age: None };
         self.clamp();
+    }
+
+    /// Whether `s` is from a down host's last list: greyed, not opened.
+    pub fn greyed(&self, s: &Source) -> bool {
+        matches!(self.phase, Phase::Down { .. }) && self.found.iter().any(|f| std::ptr::eq(f, s))
     }
 
     /// Looking again ([`Request::Retry`]).
@@ -249,6 +493,11 @@ impl Observe {
         if !matches!(key, Key::Other) {
             self.message = None;
         }
+        // C-c closes from every line, as a terminal program's interrupt.
+        if key == Key::Ctrl('c') {
+            self.closed = true;
+            return None;
+        }
         match self.input.clone() {
             Input::Normal => self.normal(key),
             Input::Search => {
@@ -260,41 +509,107 @@ impl Observe {
     }
 
     fn normal(&mut self, key: Key) -> Option<Request> {
+        use ObserveAction as A;
         if self.help {
-            if matches!(key, Key::Esc | Key::Char('?' | 'q')) {
+            if matches!(key, Key::Esc | Key::Char('?' | 'q'))
+                || matches!(self.keys.action(key), Some(A::Help | A::Quit))
+            {
                 self.help = false;
             }
             return None;
         }
-        match key {
-            Key::Char('j') | Key::Down | Key::Ctrl('n') => self.step(true),
-            Key::Char('k') | Key::Up | Key::Ctrl('p') => self.step(false),
-            Key::Char('g') | Key::Home => self.cursor = 0,
-            Key::Char('G') | Key::End => {
+        match self.keys.action(key)? {
+            A::Down => self.step(true),
+            A::Up => self.step(false),
+            A::Top => self.cursor = 0,
+            A::Bottom => {
                 self.cursor = self.visible().len().saturating_sub(1);
             }
-            Key::Enter => return self.command().map(|c| Request::Open(Place::Beside, c)),
-            Key::Char('t') => return self.command().map(|c| Request::Open(Place::Tab, c)),
-            Key::Char('y') => return self.command().map(Request::Copy),
-            Key::Char('e') => {
+            A::Open => return self.open(Place::Beside),
+            A::Tab => return self.open(Place::Tab),
+            A::Copy => return self.copy(),
+            A::Edit => {
+                if self.refused() {
+                    return None;
+                }
                 if let Some(c) = self.command() {
                     let end = c.chars().count();
                     self.input = Input::Edit(c, end);
                 }
             }
-            Key::Char('/') => {
+            A::Search => {
                 // From a target nothing matched, `/` searches every source.
                 if self.visible().is_empty() && self.untouched() {
                     self.query.clear();
                 }
                 self.input = Input::Search;
             }
-            Key::Char('?') => self.help = true,
-            Key::Ctrl('r') => return Some(Request::Retry),
-            Key::Esc | Key::Char('q') => self.closed = true,
-            _ => {}
+            A::Help => self.help = true,
+            A::Retry => return Some(Request::Retry),
+            A::Quit => self.closed = true,
         }
         None
+    }
+
+    /// Whether the selected source is greyed, saying so on the footer when it is:
+    /// a down host's last list is shown, not opened.
+    fn refused(&mut self) -> bool {
+        if !self.selected().is_some_and(|s| self.greyed(s)) {
+            return false;
+        }
+        let host = self
+            .host
+            .as_deref()
+            .unwrap_or(tde_core::observe::THIS_MACHINE);
+        let copy = self.keys.hint(ObserveAction::Copy);
+        self.message = Some(Err(if copy.is_empty() {
+            format!("{host} is down")
+        } else {
+            format!("{host} is down: {copy} copies the commands")
+        }));
+        true
+    }
+
+    /// Open the selected command in `place`, unless its host is down.
+    fn open(&mut self, place: Place) -> Option<Request> {
+        if self.refused() {
+            return None;
+        }
+        self.command().map(|c| Request::Open(place, c))
+    }
+
+    /// Copy the selected command; with the host down, every command shown, one a
+    /// line (board SurfEmpty: "copy the commands anyway").
+    fn copy(&self) -> Option<Request> {
+        if matches!(self.phase, Phase::Down { .. }) {
+            let all: Vec<String> = self.visible().iter().map(|s| s.command.clone()).collect();
+            return (!all.is_empty()).then(|| Request::Copy(all.join("\n")));
+        }
+        self.command().map(Request::Copy)
+    }
+
+    /// A tap on the phone layout: a row selects it, the button opens it beside.
+    pub fn tap(&mut self, hit: Hit) -> Option<Request> {
+        self.message = None;
+        match hit {
+            Hit::Row(i) => {
+                if i < self.visible().len() {
+                    self.cursor = i;
+                }
+                None
+            }
+            Hit::Open => {
+                if matches!(self.input, Input::Edit(..)) {
+                    return self.edit(Key::Enter, self.command().unwrap_or_default(), 0);
+                }
+                self.open(Place::Beside)
+            }
+        }
+    }
+
+    /// Scroll the list: the wheel on the phone layout.
+    pub fn scroll(&mut self, down: bool) {
+        self.step(down);
     }
 
     fn search(&mut self, key: Key) {
@@ -478,11 +793,136 @@ pub(crate) mod tests {
         let own = vec![journald(Some("my-host"), "api.service")];
         let mut o = Observe::new("api", Some("my-host"), None, own);
         o.down("no route to host".to_owned());
-        assert_eq!(o.phase(), &Phase::Down("no route to host".to_owned()));
+        assert_eq!(
+            o.phase(),
+            &Phase::Down {
+                why: "no route to host".to_owned(),
+                age: None
+            }
+        );
         assert_eq!(o.visible().len(), 1);
         assert_eq!(o.key(Key::Ctrl('r')), Some(Request::Retry));
         o.looking();
         assert_eq!(o.phase(), &Phase::Looking);
+    }
+
+    #[test]
+    fn a_down_host_s_last_list_is_greyed_and_copied_whole() {
+        let own = vec![journald(Some("my-host"), "own.service")];
+        let mut o = Observe::new("api", Some("my-host"), None, own);
+        o.answer(Found::Last {
+            why: "no route to host".to_owned(),
+            sources: vec![
+                journald(Some("my-host"), "api.service"),
+                docker(Some("my-host"), "api", "", false),
+            ],
+            age: 7200,
+        });
+        assert_eq!(
+            o.phase(),
+            &Phase::Down {
+                why: "no route to host".to_owned(),
+                age: Some(7200)
+            }
+        );
+        let visible = o.visible();
+        assert_eq!(visible.len(), 2, "own.service is not the target");
+        assert!(visible.iter().all(|s| o.greyed(s)));
+        // A greyed source is not opened or edited: the footer says why.
+        assert_eq!(o.key(Key::Enter), None);
+        assert_eq!(
+            o.message(),
+            Some(&Err("my-host is down: y copies the commands".to_owned()))
+        );
+        assert_eq!(o.key(Key::Char('t')), None);
+        o.key(Key::Char('e'));
+        assert_eq!(o.input(), &Input::Normal);
+        // y copies every command shown, one a line.
+        let Some(Request::Copy(all)) = o.key(Key::Char('y')) else {
+            panic!("copies");
+        };
+        assert_eq!(all.lines().count(), 2, "{all}");
+        assert!(
+            all.lines().all(|l| l.starts_with("ssh -- my-host")),
+            "{all}"
+        );
+        // The config's own source is not greyed, and still opens.
+        o.key(Key::Char('/'));
+        o.key(Key::Ctrl('u'));
+        for c in "own".chars() {
+            o.key(Key::Char(c));
+        }
+        o.key(Key::Esc);
+        let own = o.selected().expect("own");
+        assert!(!o.greyed(own));
+        assert!(matches!(
+            o.key(Key::Enter),
+            Some(Request::Open(Place::Beside, _))
+        ));
+        // The host answering again ungreys the list.
+        o.answer(up(
+            vec![journald(Some("my-host"), "api.service")],
+            vec!["journald"],
+        ));
+        assert!(o.all().iter().all(|s| !o.greyed(s)));
+    }
+
+    #[test]
+    fn keys_observe_rebinds_normal_mode() {
+        let mut cfg = KeysConfig::default();
+        cfg.observe.insert("o".into(), "observe:open".into());
+        cfg.observe.insert("enter".into(), "none".into());
+        let keys = ObserveKeys::from_config(&cfg).expect("keys");
+        assert_eq!(keys.hint(ObserveAction::Open), "o");
+        let mut o = picker().with_keys(keys);
+        assert_eq!(o.key(Key::Enter), None, "enter unbound");
+        assert!(matches!(
+            o.key(Key::Char('o')),
+            Some(Request::Open(Place::Beside, _))
+        ));
+        // The prefix, a sequence or an unknown action is refused.
+        for (k, a) in [
+            ("C-b", "observe:open"),
+            ("g g", "observe:top"),
+            ("x", "observe:nope"),
+        ] {
+            let mut cfg = KeysConfig::default();
+            cfg.observe.insert(k.into(), a.into());
+            assert!(ObserveKeys::from_config(&cfg).is_err(), "{k}: {a}");
+        }
+        assert_eq!(
+            ObserveKeys::default().keys_for(ObserveAction::Down),
+            ["j", "down", "C-n"]
+        );
+    }
+
+    #[test]
+    fn the_phone_starts_in_search_and_taps_select_and_open() {
+        let mut o = picker().with_full(true);
+        assert!(o.full());
+        assert_eq!(o.input(), &Input::Search);
+        o.key(Key::Char('j'));
+        assert_eq!(o.query(), "apij", "typed, not moved");
+        o.key(Key::Backspace);
+        assert_eq!(o.tap(Hit::Row(1)), None);
+        assert_eq!(o.cursor(), 1);
+        assert_eq!(o.tap(Hit::Row(99)), None);
+        assert_eq!(o.cursor(), 1);
+        let second = o.selected().expect("a row").command.clone();
+        assert_eq!(o.tap(Hit::Open), Some(Request::Open(Place::Beside, second)));
+        o.scroll(false);
+        assert_eq!(o.cursor(), 0);
+    }
+
+    #[test]
+    fn ctrl_c_closes_from_every_line() {
+        let mut o = picker();
+        o.key(Key::Char('e'));
+        o.key(Key::Ctrl('c'));
+        assert!(o.closed());
+        let mut o = picker().with_full(true);
+        o.key(Key::Ctrl('c'));
+        assert!(o.closed(), "from the search line");
     }
 
     #[test]

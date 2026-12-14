@@ -136,6 +136,10 @@ keys:
   #     A: tde:actions   # an extra key
   #     a: none          # and unbind a default
   normal: {}
+#   # `tde observe`'s keys added over its defaults: one key to an `observe:`
+#   # action, for example `o: observe:open`, or `none` to unbind it. Run `tde keys`
+#   # for the names. The search line and the edited command keep their keys.
+#   observe:
   # The multiplexer prefix, which tde never binds (decision 20). Write it as tde
   # writes keys: `C-b`, `C-a`, `M-space`.
   prefix: "C-b"
