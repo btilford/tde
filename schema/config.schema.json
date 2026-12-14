@@ -2136,6 +2136,11 @@
       "additionalProperties": false,
       "description": "Display settings that more than one surface reads.",
       "properties": {
+        "motion": {
+          "default": true,
+          "description": "Whether a section still loading turns its spinner (`true`, the default).\n`false` draws a still glyph instead, and the surface redraws no more often\nthan its data changes.",
+          "type": "boolean"
+        },
         "week_start": {
           "$ref": "#/$defs/WeekStart",
           "default": "monday",
@@ -2451,9 +2456,10 @@
     "ui": {
       "$ref": "#/$defs/UiConfig",
       "default": {
+        "motion": true,
         "week_start": "monday"
       },
-      "description": "Display settings shared by every surface: `ui.week_start`."
+      "description": "Display settings shared by every surface: `ui.week_start`, `ui.motion`."
     },
     "views": {
       "additionalProperties": {

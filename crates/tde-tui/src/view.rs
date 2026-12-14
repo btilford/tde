@@ -80,6 +80,8 @@ pub struct Look {
     pub(crate) slots: Slots,
     /// The logos to upload when the terminal starts, if any.
     pub(crate) logos: Option<Plan>,
+    /// Whether a section still loading turns its spinner (`ui.motion`).
+    pub(crate) motion: bool,
 }
 
 impl Look {
@@ -91,7 +93,22 @@ impl Look {
             icons: icons.into(),
             slots: Slots::EMPTY,
             logos: None,
+            motion: true,
         }
+    }
+
+    /// Turn the spinners of sections still loading, or draw them still
+    /// (`ui.motion: false`).
+    #[must_use]
+    pub const fn with_motion(mut self, motion: bool) -> Self {
+        self.motion = motion;
+        self
+    }
+
+    /// Whether spinners turn: a loop redraws every [`crate::section::SPIN`] only
+    /// then.
+    pub const fn motion(&self) -> bool {
+        self.motion
     }
 
     /// Draw agent logos where the terminal can: [`mod@crate::run`] decides and uploads

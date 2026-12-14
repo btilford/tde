@@ -33,6 +33,8 @@
 //!   SurfConfigure): the sections, the questions of one, and a live preview of the
 //!   YAML diff.
 //! - [`worker`]: a read on a worker thread with a deadline, for the nav's snapshots.
+//! - [`section`]: a part of a surface that loads on its own, its spinner while it
+//!   loads and why it failed.
 //! - [`run()`]: the terminal loop, mouse included (decision 37).
 //! - [`attach`]: attaching the terminal when a switch outside the multiplexer has no
 //!   client to move.
@@ -71,6 +73,7 @@ pub mod preview;
 pub mod rank;
 pub mod renderer;
 pub mod run;
+pub mod section;
 pub mod status_bar;
 pub mod talk;
 pub mod view;
