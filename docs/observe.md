@@ -12,6 +12,7 @@ down host still shows its sources ([the last list](#the-last-list)).
 
 ```sh
 tde observe api                     # sources of `api` on this machine
+tde observe                         # asks which service first (what `prefix a o` runs)
 tde observe api --host my-host      # on another host, through ssh
 tde observe api --logs              # logs only (--metrics: metrics only)
 tde observe api --host my-host --print   # print the first source's command, open nothing
@@ -74,6 +75,20 @@ command. zellij has no new tab yet.
 
 Windows has no `sh`, which both the probe and the commands need, so there
 `tde observe` says so and stops (`--fake` still draws the sample).
+
+### From a pane: `prefix a o`
+
+`tde keys export` binds `prefix a o`, after the [sub-prefix](config.md#the-sub-prefix-prefix-a),
+to `tde observe` with no target: it asks which service on the terminal (`Enter` on
+nothing closes it), then shows the picker for it on this machine. In tmux it runs in a
+popup sized like the portal's, 80% x 70%, and below 60 columns the whole window in
+[the phone layout](#the-phone-layout) (`--full`). In Rex it runs the action
+`tde_observe`, which tde does not define; the export prints it as a comment after the
+bind, a float the size of the portal's running `tde observe`. `⏎` on a source opens it
+in a pane beside the one you pressed the key in.
+
+Without a target and without a terminal to ask on (or with `--print`), `tde observe`
+says it needs one and exits non-zero.
 
 ## Which sources match
 
@@ -508,7 +523,4 @@ characters removed, in the picker and on `--print`'s stderr.
 - **The request rate over the last hour without Prometheus** (board SurfObserve):
   that needs a store of samples, which is observability data tde does not keep. A
   host with no Prometheus server gets the rate over 10 seconds, labelled so.
-- **The `prefix a o` key**: decision P13 put observe at `prefix t o`; decision 46
-  moved every tde pane key behind `prefix a`, and `prefix a o` comes with the
-  sub-prefix keys, on their own branch. `tde keys export` prints no observe line yet.
 - **A new tab in zellij.**

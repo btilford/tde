@@ -56,7 +56,7 @@ Type "b"
 Shot portal-marked
 
 # tde's own which-key after the sub-prefix (`prefix a`, board SurfKeys): what the tmux
-# bind runs, along the bottom. Three across, two at 50 columns; observe is not there yet.
+# bind runs, along the bottom. Three across, two at 50 columns.
 @scene sub-which-key sizes=120,50 cmd=keys args=--which-key
 Shot keys-which-key
 
