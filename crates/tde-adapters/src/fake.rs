@@ -156,9 +156,11 @@ pub fn sample_startups() -> crate::mux::Startups {
 }
 
 /// The sample's spawn lineage ([`tde_core::spawn`]), for the `lineage` lens under
-/// `--fake`: infra was spawned from api-docs-sync's agent pane, cli from web, and
-/// site-deploy from a session that has since ended. The sample has no tmux server,
-/// so its rows keep no pid. Every other session is at the top level.
+/// `--fake`: a chain, infra spawned from api-docs-sync's agent pane and
+/// billing-fix from infra; cli from web, inferred (the daemon read it from the
+/// session's environment); and site-deploy, inferred too, from a session that has
+/// since ended. The sample has no tmux server, so its rows keep no pid. Every
+/// other session is at the top level.
 pub fn sample_spawns() -> Vec<tde_core::spawn::Spawn> {
     use tde_core::spawn::{NodeKind, Spawn, SpawnParent};
     let row = |child: &str, session: Option<&str>, pane: Option<&str>| Spawn {
@@ -177,7 +179,11 @@ pub fn sample_spawns() -> Vec<tde_core::spawn::Spawn> {
     };
     vec![
         row("infra", None, Some("%3")),
-        row("cli", Some("web"), None),
+        row("billing-fix", Some("infra"), None),
+        Spawn {
+            inferred: true,
+            ..row("cli", Some("web"), None)
+        },
         Spawn {
             inferred: true,
             ..row("site-deploy", Some("$98"), Some("%98"))

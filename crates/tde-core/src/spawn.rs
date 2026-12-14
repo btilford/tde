@@ -120,10 +120,11 @@ impl NodeKind {
 pub struct Spawn {
     /// The host the child is on.
     pub host: String,
-    /// The child's multiplexer (`tmux`, `rex`, `zellij`); empty for an agent.
+    /// The child's multiplexer (`tmux`, `rex`, `zellij`). For an agent, `tmux` when
+    /// its parent is in tmux, else empty: its parent may be in any multiplexer.
     pub mux: String,
-    /// The pid of the tmux server the child is on. `None` for other multiplexers
-    /// and for agents.
+    /// The pid of the tmux server the child (or an agent's parent) is on. `None`
+    /// for other multiplexers.
     pub server_pid: Option<u32>,
     /// What the child is.
     pub child: NodeKind,

@@ -9,11 +9,35 @@ piece of work stays next to what started it.
 tde nav --lens lineage     # or `:lens lineage` in the nav
 ```
 
-The lens has session headers (the parent) over session rows (the children). A
-session with no recorded parent, or one tde could not place, is under **top level**.
-A parent that has ended still heads its children, marked `(gone)`: `$3 (gone)`, or
-`agent 1a2b3c4d (gone)` for an agent. Each child is under its nearest parent only,
-so a nested spawn reads as one header per step: A over B, then B over C.
+Each spawn chain is one header: the session at its root. Under it the chain
+reads as a tree, the root's own row first, then what it spawned, each generation
+two columns further in:
+
+```text
+▾ api-docs-sync
+  ▾ api-docs-sync
+  ▸ infra
+    ▾ billing-fix
+▾ web
+  ▾ web
+    ▾ cli ~
+▾ $98                    gone
+  ▾ site-deploy ~
+▾ top level
+  ...
+```
+
+A session that is placed shows in its tree only, never again at the top level. A
+session with no recorded parent that spawned nothing, or one tde could not place,
+is under **top level**.
+
+A parent that has ended still heads what it spawned: a dim header with `gone` on
+the right, as a gone session shows. It is named by the id its row kept (`$98`, or
+`agent 1a2b3c4d` for an agent); tde does not keep the name it had.
+
+A dim `~` after a session's name says its place is **inferred**: the daemon read it
+from the session's environment ([below](#sessions-tde-did-not-make)) and tde did
+not record it when the session was made.
 
 A lens of your own can group agents the same way:
 
@@ -75,7 +99,14 @@ the nav or the dashboard starts.
 An agent started in that session inherits the variable, and so do its hooks:
 `tde hook` reads it and records the agent's own row, whose parent is the agent named
 in `agent`. That is how a loop, handoff or dispatch session started from an agent
-names the agent that started it.
+names the agent that started it. In tmux the row also keeps the server pid from the
+hook's `$TMUX`, so after a tmux restart it is placed only by its parent agent, never
+by a session or pane id that now names something else.
+
+The variable is set once per session, at creation. A window or pane opened later in
+that session without tde (a raw `tmux new-window`, a split) inherits the session's
+value, so an agent started there records the session's own parent agent, not the
+agent in the pane it was opened from. Panes tde opens carry their own value.
 
 ## Sessions tde did not make
 

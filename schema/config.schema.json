@@ -1001,7 +1001,7 @@
         },
         {
           "const": "parent",
-          "description": "What spawned it ([`crate::spawn`]): the session, or for an agent the agent,\nit was started from. Only as a header. A parent that has ended still heads its\nchildren, marked gone; what has no recorded parent is under \"top level\".",
+          "description": "What spawned it ([`crate::spawn`]): the root of its spawn chain (a session,\nor for an agent an agent), which heads the whole chain with its own row\nfirst. Only as a header. As the last header, the rows under it are the tree\nin order, each with its [`Row::depth`]. A parent that has ended still heads\nwhat it spawned, marked gone; a root that spawned nothing, and anything with\nno recorded parent, is under \"top level\".",
           "type": "string"
         }
       ]

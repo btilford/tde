@@ -141,9 +141,12 @@ pub enum Level {
     Status,
     /// Your own groups from `groups:`. Only as a header.
     Group,
-    /// What spawned it ([`crate::spawn`]): the session, or for an agent the agent,
-    /// it was started from. Only as a header. A parent that has ended still heads its
-    /// children, marked gone; what has no recorded parent is under "top level".
+    /// What spawned it ([`crate::spawn`]): the root of its spawn chain (a session,
+    /// or for an agent an agent), which heads the whole chain with its own row
+    /// first. Only as a header. As the last header, the rows under it are the tree
+    /// in order, each with its [`Row::depth`]. A parent that has ended still heads
+    /// what it spawned, marked gone; a root that spawned nothing, and anything with
+    /// no recorded parent, is under "top level".
     Parent,
 }
 
@@ -648,6 +651,10 @@ pub struct Row {
     pub attention: Attention,
     /// The latest activity of the item and everything under it.
     pub changed_at: Option<i64>,
+    /// How far down its spawn chain it is, when the lens's last header is
+    /// `parent`: 0 for the chain's root (or the first live item under a parent that
+    /// has ended), 1 for what it spawned, and so on. 0 under any other lens.
+    pub depth: usize,
 }
 
 /// A header and what is under it: rows, or the next level's sections.
@@ -716,6 +723,7 @@ impl Lens {
             return view;
         };
         let ix = Index::new(graph, inputs);
+        let tree = headers.last() == Some(&Level::Parent);
         let mut members: Vec<(Vec<SectionKey>, Row)> = Vec::new();
         for leaf in graph.items().filter(|i| i.kind() == kind) {
             for path in ix.paths(headers, leaf, groups) {
@@ -734,6 +742,7 @@ impl Lens {
                     host: host.cloned().unwrap_or_else(|| leaf.host.clone()),
                     attention,
                     changed_at,
+                    depth: if tree { ix.lineage(leaf).0.len() } else { 0 },
                 };
                 members.push((path, row));
             }
@@ -784,6 +793,12 @@ fn nest(
 ) -> (Vec<Section>, Vec<Row>) {
     if depth == headers.len() {
         let mut rows: Vec<Row> = members.into_iter().map(|(_, r)| r).collect();
+        // Under a parent header the rows are its spawn tree, read top down: each
+        // item before what it spawned, siblings by name.
+        if headers.last() == Some(&Level::Parent) {
+            rows.sort_by_cached_key(|r| ix.tree_key(r));
+            return (Vec::new(), rows);
+        }
         rows.sort_by(|a, b| {
             (a.attention, Reverse(a.changed_at), &a.name, &a.id).cmp(&(
                 b.attention,
@@ -859,6 +874,8 @@ struct Index<'a> {
     up: BTreeMap<&'a ItemId, Vec<&'a ItemId>>,
     /// The work items that track an item.
     tracked_by: BTreeMap<&'a ItemId, Vec<&'a ItemId>>,
+    /// The live items something was spawned from.
+    spawned_from: BTreeSet<&'a ItemId>,
 }
 
 impl<'a> Index<'a> {
@@ -883,13 +900,67 @@ impl<'a> Index<'a> {
                 }
             }
         }
+        let spawned_from = inputs
+            .spawned_by
+            .values()
+            .filter_map(|s| match &s.parent {
+                Parent::Item(id) if graph.get(id).is_some() => Some(id),
+                _ => None,
+            })
+            .collect();
         Self {
             graph,
             inputs,
             down,
             up,
             tracked_by,
+            spawned_from,
         }
+    }
+
+    /// The live items `item` descends from by spawn, its chain's root first, and
+    /// the label of the parent that ended above them, if the chain stops at one.
+    fn lineage(&self, item: &Item) -> (Vec<&'a Item>, Option<String>) {
+        let mut chain: Vec<&'a Item> = Vec::new();
+        let mut seen: BTreeSet<&ItemId> = BTreeSet::from([&item.id]);
+        let mut at = &item.id;
+        let mut gone = None;
+        while let Some(by) = self.inputs.spawned_by.get(at) {
+            match &by.parent {
+                Parent::Item(id) => match self.graph.get(id) {
+                    // A loop in the rows: stop where it closes.
+                    Some(p) if seen.insert(&p.id) => {
+                        chain.push(p);
+                        at = &p.id;
+                    }
+                    Some(_) => break,
+                    None => {
+                        gone = Some(id.to_string());
+                        break;
+                    }
+                },
+                Parent::Gone(label) => {
+                    gone = Some(label.clone());
+                    break;
+                }
+            }
+        }
+        chain.reverse();
+        (chain, gone)
+    }
+
+    /// Where a row sorts in its spawn tree: the names (then ids) down its chain.
+    fn tree_key(&self, row: &Row) -> Vec<(String, ItemId)> {
+        let chain = self
+            .graph
+            .get(&row.id)
+            .map(|i| self.lineage(i).0)
+            .unwrap_or_default();
+        chain
+            .into_iter()
+            .map(|i| (i.name.to_lowercase(), i.id.clone()))
+            .chain(std::iter::once((row.name.to_lowercase(), row.id.clone())))
+            .collect()
     }
 
     fn walk(&self, start: &Item, edges: &BTreeMap<&'a ItemId, Vec<&'a ItemId>>) -> Vec<&'a Item> {
@@ -1030,13 +1101,17 @@ impl<'a> Index<'a> {
                 .map(SectionKey::Host)
                 .collect(),
             Level::Status => vec![SectionKey::Status(self.rollup(leaf, host).0)],
-            Level::Parent => match self.inputs.spawned_by.get(&leaf.id).map(|s| &s.parent) {
-                Some(Parent::Item(id)) if self.graph.get(id).is_some() => {
-                    vec![SectionKey::Item(id.clone())]
-                }
-                Some(Parent::Item(id)) => vec![SectionKey::Gone(id.to_string())],
-                Some(Parent::Gone(label)) => vec![SectionKey::Gone(label.clone())],
-                None => Vec::new(),
+            // The root of its spawn chain heads the whole tree, the root's own row
+            // first under it; a root that spawned nothing is at the top level.
+            Level::Parent => match self.lineage(leaf) {
+                (_, Some(label)) => vec![SectionKey::Gone(label)],
+                (chain, None) => match chain.first() {
+                    Some(root) => vec![SectionKey::Item(root.id.clone())],
+                    None if self.spawned_from.contains(&leaf.id) => {
+                        vec![SectionKey::Item(leaf.id.clone())]
+                    }
+                    None => Vec::new(),
+                },
             },
             Level::Group => groups
                 .iter()

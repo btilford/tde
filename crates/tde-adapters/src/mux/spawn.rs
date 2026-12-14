@@ -149,4 +149,26 @@ mod tests {
             Some(r#"TDE_SPAWN_PARENT={"session":"$3","pane":"%7"}"#)
         );
     }
+
+    /// A name with quotes, backslashes, braces or a newline (a zellij session can
+    /// be called anything) survives the variable intact and never breaks it.
+    #[test]
+    fn hostile_values_round_trip_through_the_variable() {
+        let hostile = "a \"b\" \\ } {\nc=d";
+        let env = Env {
+            zellij: Some("0".to_owned()),
+            zellij_session: Some(hostile.to_owned()),
+            zellij_pane: Some("7".to_owned()),
+            ..Env::default()
+        };
+        let line = assignment(&env).expect("set");
+        let value = line
+            .strip_prefix(&format!("{}=", tde_core::spawn::SPAWN_PARENT_ENV))
+            .expect("the variable");
+        assert!(!value.contains('\n'), "one line: {value}");
+        let back = SpawnParent::parse(value).expect("parses");
+        assert_eq!(back.session.as_deref(), Some(hostile));
+        assert_eq!(back.pane.as_deref(), Some("7"));
+        assert_eq!(SpawnParent::parse(&back.to_json()), Some(back));
+    }
 }

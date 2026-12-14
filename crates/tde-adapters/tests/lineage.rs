@@ -113,7 +113,8 @@ fn nested_spawns_place_each_child_under_its_parent() {
         "a root has no parent"
     );
 
-    // The lens: one header per parent, the root at the top level.
+    // The lens: the chain's root heads it, and the chain reads as a tree under
+    // it, the root's own row first. Neither the root nor infra shows anywhere else.
     let inputs = Inputs {
         spawned_by: map,
         ..Inputs::default()
@@ -123,12 +124,20 @@ fn nested_spawns_place_each_child_under_its_parent() {
         .expect("lineage lens");
     let docs = section(&view.sections, "api-docs-sync");
     assert_eq!(docs.key, SectionKey::Item(session("api-docs-sync")));
-    assert_eq!(rows(docs), ["infra"]);
-    assert_eq!(rows(section(&view.sections, "infra")), ["billing-fix"]);
+    assert_eq!(rows(docs), ["api-docs-sync", "infra", "billing-fix"]);
+    let depths: Vec<usize> = docs.rows.iter().map(|r| r.depth).collect();
+    assert_eq!(depths, [0, 1, 2]);
+    assert!(
+        !view.sections.iter().any(|s| s.label == "infra"),
+        "a parent mid-chain heads nothing of its own"
+    );
     let top = view.sections.last().expect("top level");
     assert_eq!(top.key, SectionKey::Ungrouped);
     assert_eq!(top.label, Level::Parent.none_label());
-    assert!(rows(top).contains(&"api-docs-sync"));
+    for placed in ["api-docs-sync", "infra", "billing-fix"] {
+        assert!(!rows(top).contains(&placed), "{placed} is in its tree only");
+    }
+    assert!(top.rows.iter().all(|r| r.depth == 0));
 }
 
 #[test]
@@ -171,6 +180,32 @@ fn a_dead_parent_still_heads_its_children_marked_gone() {
     assert_eq!(
         view.sections.last().map(|s| &s.key),
         Some(&SectionKey::Ungrouped)
+    );
+    let with_live = Lenses::default()
+        .apply(
+            "lineage",
+            &graph(),
+            &Inputs {
+                spawned_by: placed(&[
+                    spawns[0].clone(),
+                    row(
+                        NodeKind::Session,
+                        "billing-fix",
+                        from(Some("api-docs-sync"), None, None),
+                    ),
+                ]),
+                ..Inputs::default()
+            },
+        )
+        .expect("lineage lens");
+    let keys: Vec<&SectionKey> = with_live.sections.iter().map(|s| &s.key).collect();
+    assert_eq!(
+        keys,
+        [
+            &SectionKey::Item(session("api-docs-sync")),
+            &SectionKey::Gone("$9".to_owned()),
+            &SectionKey::Ungrouped,
+        ]
     );
 }
 

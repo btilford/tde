@@ -753,7 +753,7 @@ A lens is a `group_by` path (headers, then the kind of row), a `filter` and a
 | `work-item-session` | `3` | work-item headers over sessions |
 | `repo-worktree` | `4` | project headers over worktrees (the nav's default) |
 | `group-session` | `5` | your `groups:` over sessions |
-| `lineage` | none | the session each session was spawned from over the sessions it spawned ([lineage.md](lineage.md)) |
+| `lineage` | none | each spawn chain under the session at its root, read as a tree ([lineage.md](lineage.md)) |
 | `work-item` | none | one card per work item, layout `cards` (`tde dash`'s default, [dash.md](dash.md#the-lens)) |
 
 A lens of your own named `repo-worktree` replaces the built-in, so the nav opens on

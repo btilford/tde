@@ -258,6 +258,12 @@ pub struct Block {
     /// Whether every pane in it is in a directory that is gone: the whole session
     /// is a leftover of a removed worktree.
     pub gone: bool,
+    /// How far down its spawn chain it is under the lineage lens
+    /// ([`tde_core::lens::Row::depth`]): each step is two columns in.
+    pub depth: usize,
+    /// Whether its place under the lineage lens is inferred (the daemon read it from
+    /// the session's environment, tde did not record it): a dim `~` after its name.
+    pub inferred: bool,
 }
 
 /// Where a session block sits under the project lens (story tde-nav-density).
@@ -670,6 +676,8 @@ impl Parts<'_> {
             path: row.and_then(|r| r.path.clone()),
             nest: Nest::Top,
             gone,
+            depth: 0,
+            inferred: false,
         })
     }
 
@@ -758,6 +766,8 @@ impl Parts<'_> {
             path,
             nest: Nest::Top,
             gone: false,
+            depth: 0,
+            inferred: false,
         }
     }
 
@@ -797,7 +807,15 @@ impl Parts<'_> {
     fn group(&self, s: &Section) -> Group {
         let mut blocks: Vec<Block> = Vec::new();
         for row in &s.rows {
-            for b in self.blocks_of(row) {
+            for mut b in self.blocks_of(row) {
+                if row.depth > 0 || matches!(s.key, SectionKey::Gone(_)) {
+                    b.depth = row.depth;
+                    b.inferred = self
+                        .data
+                        .spawned_by
+                        .get(&row.id)
+                        .is_some_and(|by| by.inferred);
+                }
                 // A session reached through two rows of one header shows once, with
                 // the agents of both.
                 if let Some(have) = blocks.iter_mut().find(|h| h.id == b.id) {
@@ -819,6 +837,8 @@ impl Parts<'_> {
         let label = match &s.key {
             SectionKey::Host(h) => h.as_str().to_uppercase(),
             SectionKey::Status(a) => a.label().to_uppercase(),
+            // Said in the state column, dim, as a gone session is.
+            SectionKey::Gone(name) => name.clone(),
             _ => s.label.clone(),
         };
         Group {
@@ -3831,6 +3851,8 @@ fn group_lines(
             )],
             (SectionKey::Status(_), _) => vec![seg(group.count().to_string(), Tone::Muted)],
             (SectionKey::Host(_), _) => Vec::new(),
+            // A parent that has ended: dim, `gone` where a session's state goes.
+            (SectionKey::Gone(_), _) => vec![seg("gone", Tone::Muted)],
             _ => vec![seg(group.count().to_string(), Tone::Muted)],
         };
         // Folded, the header says what it hides in words, as a folded block does
@@ -3864,14 +3886,19 @@ fn group_lines(
                 mark_tone(g.kind_color(EntityKind::Host)),
             ));
         }
-        left.push(seg(group.label.clone(), Tone::Header));
+        let tone = if matches!(group.key, SectionKey::Gone(_)) {
+            Tone::Muted
+        } else {
+            Tone::Header
+        };
+        left.push(seg(group.label.clone(), tone));
         if !open {
             left.push(seg(format!(" · {}", folded_count(group)), Tone::Muted));
         }
         let key = fold.clone().map(LineKey::Group);
         let label = left
             .iter()
-            .position(|s| s.tone == Tone::Header)
+            .rposition(|s| s.text == group.label)
             .map(|at| (at, 0));
         out.push(NavLine {
             label,
@@ -4014,7 +4041,7 @@ const fn attention_state(a: Attention) -> State {
 /// nested block's lines name its project before it.
 fn block_lines(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>) {
     let mut lines = Vec::new();
-    let by = if b.child() { 2 } else { 0 };
+    let by = if b.child() { 2 } else { 0 } + 2 * b.depth;
     block_body(nav, g, b, w.saturating_sub(by), &mut lines);
     let head = LineKey::Block(b.id.clone());
     for l in &mut lines {
@@ -4042,15 +4069,23 @@ fn block_lines(nav: &Nav, g: Glyphs, b: &Block, w: usize, out: &mut Vec<NavLine>
 /// a worktree's, `project ⑂ name` joined to its project.
 fn head_name(g: Glyphs, b: &Block) -> String {
     let wt = g.kind(EntityKind::Worktree);
-    match &b.nest {
+    let name = match &b.nest {
         Nest::Top
         | Nest::Under {
             worktree: false, ..
         } => b.name.clone(),
         Nest::Under { worktree: true, .. } => format!("{wt} {}", b.name),
         Nest::Joined { project } => format!("{project} {wt} {}", b.name),
+    };
+    if b.inferred {
+        format!("{name}{INFERRED}")
+    } else {
+        name
     }
 }
+
+/// After the name of a block whose lineage is inferred ([`Block::inferred`]), dim.
+const INFERRED: &str = " ~";
 
 /// The head's name in `room` columns: a joined block's project gives way first
 /// (`⑂ api-docs-sync` for `api ⑂ api-docs-sync`), so the session's own name stays
@@ -4068,13 +4103,21 @@ fn head_name_in(g: Glyphs, b: &Block, room: usize) -> String {
 /// A head's `name` ([`head_name_in`]) as pieces: a joined block's `project ⑂` is
 /// parent context, muted like a header's; the session's own name keeps `tone`.
 fn name_segs(g: Glyphs, b: &Block, name: String, tone: Tone) -> Vec<Seg> {
+    let (name, inferred) = match name.strip_suffix(INFERRED).filter(|_| b.inferred) {
+        Some(own) => (own.to_owned(), true),
+        None => (name, false),
+    };
+    let mut out = vec![seg(name.clone(), tone)];
     if let Nest::Joined { project } = &b.nest {
         let parent = format!("{project} {} ", g.kind(EntityKind::Worktree));
         if let Some(own) = name.strip_prefix(&parent) {
-            return vec![seg(parent.clone(), Tone::Muted), seg(own.to_owned(), tone)];
+            out = vec![seg(parent.clone(), Tone::Muted), seg(own.to_owned(), tone)];
         }
     }
-    vec![seg(name, tone)]
+    if inferred {
+        out.push(seg(INFERRED, Tone::Muted));
+    }
+    out
 }
 
 /// The columns a row's left part has in a body `w` wide with `right` on it: the
