@@ -666,6 +666,7 @@ fn before_the_first_snapshot_the_nav_says_it_reads_the_hosts_with_its_spinner() 
     let mut n = Nav::new(Lenses::default(), "host-project", FAKE_NOW);
     let text = screen(&mut n, 34, 20);
     assert!(text.contains("⋯ reading the hosts…"), "{text}");
+    assert!(text.contains("? … need you"), "no count yet, not 0: {text}");
     n.set_spin("⠹");
     let text = screen(&mut n, 34, 20);
     assert!(text.contains("⠹ reading the hosts…"), "{text}");

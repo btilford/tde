@@ -119,6 +119,11 @@ pub fn lens_line(nav: &Nav, w: usize) -> NavLine {
 }
 
 fn need_you(nav: &Nav, long: bool) -> Vec<Seg> {
+    // Before the first snapshot there is no count to give: not a zero.
+    if nav.loading() {
+        let text = if long { "? … need you" } else { "? …" };
+        return vec![seg(text, Tone::Muted)];
+    }
     let n = nav.need_you();
     let tone = if n > 0 {
         Tone::State(tde_core::State::Blocked)
