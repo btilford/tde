@@ -75,7 +75,7 @@ pub(crate) fn agent_spawn(
         || parent.pane.as_deref().is_some_and(|p| p.starts_with('%'));
     let pid = tmux
         .filter(|_| tmux_ids)
-        .and_then(|t| t.split(',').nth(1)?.parse::<u32>().ok());
+        .and_then(tde_adapters::mux::tmux_var_pid);
     let mux = if pid.is_some() { "tmux" } else { "" };
     Some(Spawn {
         host: host.to_owned(),
@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn a_hook_in_tmux_keeps_the_server_pid_for_tmux_parents_only() {
-        let tmux = Some("/path/to/socket,4242,1");
+        let tmux = Some("/path/to/a,b/socket,4242,1");
         let raw = r#"{"session":"$1","pane":"%2","agent":"parent-agent"}"#;
         let s = agent_spawn("my-host", "child", Some(raw), tmux, 10).expect("row");
         assert_eq!((s.mux.as_str(), s.server_pid), ("tmux", Some(4242)));

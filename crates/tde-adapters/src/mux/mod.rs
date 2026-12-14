@@ -24,7 +24,7 @@ use crate::{Adapter, AdapterError, Runner};
 pub use bridge::{Launched, MuxBridge, Startups, shell_line};
 pub use place::Float;
 pub use rex::Rex;
-pub use spawn::{set_agent_of_pane, spawn_record};
+pub use spawn::{set_agent_of_pane, spawn_record, tmux_var_pid};
 pub use tmux::Tmux;
 pub use zellij::Zellij;
 

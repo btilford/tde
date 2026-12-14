@@ -72,10 +72,16 @@ impl Env {
         }
     }
 
-    /// The pid of the tmux server `$TMUX` names (its second field).
+    /// The pid of the tmux server `$TMUX` names ([`tmux_var_pid`]).
     pub fn tmux_server_pid(&self) -> Option<u32> {
-        self.tmux.as_deref()?.split(',').nth(1)?.parse().ok()
+        tmux_var_pid(self.tmux.as_deref()?)
     }
+}
+
+/// The server pid in a `$TMUX` value, `socket,pid,session`: the field before the
+/// last, counted from the end, since the socket path may itself contain commas.
+pub fn tmux_var_pid(tmux: &str) -> Option<u32> {
+    tmux.rsplit(',').nth(1)?.parse().ok()
 }
 
 /// The row of a child `mux` just created: a session or pane id it returned. `None`
@@ -148,6 +154,19 @@ mod tests {
             assignment(&tmux).as_deref(),
             Some(r#"TDE_SPAWN_PARENT={"session":"$3","pane":"%7"}"#)
         );
+    }
+
+    #[test]
+    fn the_tmux_pid_is_read_from_the_end_so_a_comma_in_the_socket_is_fine() {
+        assert_eq!(tmux_var_pid("/path/to/socket,4242,3"), Some(4242));
+        assert_eq!(tmux_var_pid("/path/to/a,b/socket,4242,3"), Some(4242));
+        assert_eq!(tmux_var_pid("/path/to/socket"), None);
+        assert_eq!(tmux_var_pid(""), None);
+        let env = Env {
+            tmux: Some("/path/to/a,b/socket,4242,3".to_owned()),
+            ..Env::default()
+        };
+        assert_eq!(env.tmux_server_pid(), Some(4242));
     }
 
     /// A name with quotes, backslashes, braces or a newline (a zellij session can
