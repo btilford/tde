@@ -23,7 +23,8 @@ rust = "1.97.1"       # toolchain for the workspace (story tde-workspace-scaffol
 [tasks.install]
 description = "Install tde, then run `tde setup` (writes the default config if there is none)"
 # `tde setup` with no agent runs `tde config init`, which leaves an existing
-# config.yaml alone, so an update never touches your settings.
+# config.yaml alone, so an update never touches your settings. On a first install
+# with a terminal it then runs `tde configure`.
 run = """
 set -eu
 cargo install --locked --path crates/tde-cli

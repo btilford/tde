@@ -7,6 +7,7 @@ mod attach;
 mod bookmark;
 mod cmd;
 mod config_init;
+mod configure;
 mod context;
 mod conversation;
 mod daemon;
@@ -37,6 +38,7 @@ mod ticket;
 mod worktree;
 mod worktree_new;
 mod worktree_snapshot;
+mod yaml_edit;
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -125,6 +127,9 @@ enum Command {
     /// Inspect the config file.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// A few questions that fill in config.yaml: multiplexer, hosts, layout, agent
+    /// hooks, keys, theme, groups, dispatch. Shows the diff and writes after you confirm.
+    Configure(configure::ConfigureArgs),
     /// Worktree records: list them with their git state, adopt existing ones, repair.
     #[command(subcommand)]
     Worktree(worktree::WorktreeCommand),
@@ -635,6 +640,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Config(ConfigCommand::Init(ref args)) => config_init::run(args, &config_path()?),
+        Command::Configure(ref args) => configure::run(args, &config_path()?),
         Command::Config(ConfigCommand::Path) => {
             emit(&format!("{}\n", config_path()?.display()))?;
             Ok(ExitCode::SUCCESS)

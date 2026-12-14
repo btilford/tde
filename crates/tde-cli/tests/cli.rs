@@ -113,8 +113,24 @@ fn version_prints_the_lowercase_name() {
 #[test]
 fn every_planned_subcommand_exists() {
     for cmd in [
-        "portal", "p", "hook", "setup", "shell", "host", "bookmark", "keys", "theme", "snapshot",
-        "config", "context", "nav", "new", "cd", "status", "layout",
+        "portal",
+        "p",
+        "hook",
+        "setup",
+        "shell",
+        "host",
+        "bookmark",
+        "keys",
+        "theme",
+        "snapshot",
+        "config",
+        "configure",
+        "context",
+        "nav",
+        "new",
+        "cd",
+        "status",
+        "layout",
     ] {
         let o = tde(&[cmd, "--help"]);
         assert!(o.status.success(), "{cmd}: {}", stderr(&o));
@@ -6368,6 +6384,387 @@ mod config_init {
         let o = setup(&dir, &["claude", "--home", home.to_str().expect("utf-8")]);
         assert!(o.status.success(), "{}", stderr(&o));
         assert!(!dir.join("config.yaml").exists());
+    }
+}
+
+// ---- tde configure (story tde-configure) ----
+
+mod configure {
+    use super::*;
+    use std::path::Path;
+    use std::process::Stdio;
+
+    const MODELINE: &str = "# yaml-language-server: $schema=";
+
+    /// `tde --config <path> configure <args>` with no terminal on stdin. HOME and
+    /// XDG_CONFIG_HOME are the scratch directory too (the nearest one that exists
+    /// above the config), a backstop so nothing can reach a real home.
+    fn run(path: &Path, args: &[&str]) -> Output {
+        run_with(path, args, &[])
+    }
+
+    fn run_with(path: &Path, args: &[&str], env: &[(&str, &Path)]) -> Output {
+        let home = path
+            .ancestors()
+            .skip(1)
+            .find(|d| d.is_dir())
+            .expect("a scratch directory");
+        let mut cmd = bin();
+        cmd.env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("TDE_STATE_DIR", home.join("state"))
+            .env_remove("TDE_CONFIG")
+            .env_remove("CLAUDE_CONFIG_DIR");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        cmd.arg("--config")
+            .arg(path)
+            .arg("configure")
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run tde")
+    }
+
+    fn backups(dir: &Path) -> usize {
+        fs::read_dir(dir)
+            .expect("dir")
+            .filter(|e| {
+                e.as_ref()
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("config.yaml.bak-")
+            })
+            .count()
+    }
+
+    fn example() -> String {
+        stdout(&bin().args(["config", "example"]).output().expect("run tde"))
+    }
+
+    #[test]
+    fn with_no_terminal_it_refuses_and_writes_nothing() {
+        let dir = scratch("configure-refuse");
+        let path = dir.join("config.yaml");
+        let o = run(&path, &[]);
+        assert!(!o.status.success());
+        let err = stderr(&o);
+        assert!(err.contains("not a terminal"), "{err}");
+        assert!(err.contains("--dry-run") && err.contains("--yes"), "{err}");
+        assert!(!path.exists());
+        fs::write(&path, "icons: ascii\n").expect("write");
+        let o = run(&path, &["keys"]);
+        assert!(!o.status.success());
+        assert_eq!(fs::read_to_string(&path).expect("read"), "icons: ascii\n");
+    }
+
+    #[test]
+    fn dry_run_shows_the_diff_from_the_init_file_and_writes_nothing() {
+        let dir = scratch("configure-dry");
+        let path = dir.join("sub").join("config.yaml");
+        let o = run(&path, &["--dry-run"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let out = stdout(&o);
+        assert!(out.contains(&format!("+{MODELINE}")), "{out}");
+        assert!(out.contains("dry run: nothing written"), "{out}");
+        // Every section ran, taking its default.
+        for s in [
+            "multiplexer",
+            "hosts",
+            "layout",
+            "agent hooks",
+            "keys",
+            "theme",
+            "groups",
+            "dispatch",
+        ] {
+            assert!(out.contains(&format!(" {s} ──")), "{s}: {out}");
+        }
+        assert!(!dir.join("sub").exists());
+    }
+
+    #[test]
+    fn yes_with_no_answer_changed_writes_nothing_not_even_the_modeline() {
+        let dir = scratch("configure-yes");
+        let path = dir.join("config.yaml");
+        let old = "# my settings\nicons: ascii   # plain terminal\nmouse: false\n";
+        fs::write(&path, old).expect("write");
+        let o = run(&path, &["--yes"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(stdout(&o).contains("nothing to change"), "{}", stdout(&o));
+        assert_eq!(fs::read_to_string(&path).expect("read"), old);
+        assert_eq!(backups(&dir), 0);
+        // The same in CRLF: not rewritten either.
+        let crlf = old.replace('\n', "\r\n");
+        fs::write(&path, &crlf).expect("write");
+        let o = run(&path, &["--yes"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert_eq!(fs::read_to_string(&path).expect("read"), crlf);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_no_terminal_the_first_run_keeps_the_documented_multiplexer() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = scratch("configure-mux-default");
+        let bin_dir = dir.join("bin");
+        fs::create_dir_all(&bin_dir).expect("mkdir");
+        let zellij = bin_dir.join("zellij");
+        fs::write(&zellij, "#!/bin/sh\n").expect("write");
+        fs::set_permissions(&zellij, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let path = dir.join("config.yaml");
+        // Only zellij on the PATH, and nobody to ask: tmux, the default, stays.
+        let o = run_with(&path, &["--yes"], &[("PATH", &bin_dir)]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(
+            stdout(&o).contains("Found on PATH: zellij"),
+            "{}",
+            stdout(&o)
+        );
+        assert_eq!(fs::read_to_string(&path).expect("written"), example());
+    }
+
+    #[test]
+    fn yes_with_no_file_writes_the_init_file() {
+        let dir = scratch("configure-fresh");
+        let path = dir.join("config.yaml");
+        let o = run(&path, &["theme", "--yes"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert_eq!(fs::read_to_string(&path).expect("written"), example());
+        assert!(!dir.join("config.d").exists());
+    }
+
+    #[test]
+    fn hooks_are_never_installed_without_a_terminal() {
+        let dir = scratch("configure-hooks");
+        let path = dir.join("config.yaml");
+        fs::write(&path, example()).expect("write");
+        let o = run(&path, &["hooks", "--yes"]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        let out = stdout(&o);
+        assert!(out.contains("tde setup <agent>"), "{out}");
+        assert!(!out.contains("\ntde setup claude"), "{out}");
+        assert_eq!(fs::read_to_string(&path).expect("read"), example());
+        // The scratch HOME, where hooks would go, is untouched.
+        assert!(!dir.join(".claude").exists());
+        assert!(!dir.join(".config").join("opencode").exists());
+        assert!(!dir.join(".pi").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_no_terminal_a_symlink_with_nothing_to_change_is_left_alone() {
+        let dir = scratch("configure-link");
+        let dots = dir.join("dotfiles");
+        fs::create_dir_all(&dots).expect("mkdir");
+        let real = dots.join("config.yaml");
+        fs::write(&real, "mouse: false\n").expect("write");
+        let conf = dir.join("conf");
+        fs::create_dir_all(&conf).expect("mkdir");
+        let link = conf.join("config.yaml");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        for args in [&["--dry-run"][..], &["--yes"]] {
+            let o = run(&link, args);
+            assert!(o.status.success(), "{}", stderr(&o));
+            assert!(stdout(&o).contains("nothing to change"), "{}", stdout(&o));
+        }
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("link")
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_to_string(&real).expect("read"), "mouse: false\n");
+    }
+
+    // ---- at a terminal: a private tmux server's pane is the pty ----
+
+    /// `tde <args>` in the one pane of a private tmux server, 200 columns wide, with
+    /// HOME, XDG_CONFIG_HOME and the state directory all in `dir`. The pane prints
+    /// `tde-exit=<code>` when tde ends. `None`: no tmux here (the test is skipped).
+    #[cfg(unix)]
+    fn in_pane(name: &str, dir: &Path, args: &str) -> Option<PrivateTmux> {
+        let home = dir.display();
+        let cmd = format!(
+            "env -u TDE_CONFIG -u CLAUDE_CONFIG_DIR -u REX_SESSION -u REX_BLOCK -u ZELLIJ \
+             -u ZELLIJ_SESSION_NAME HOME={home} XDG_CONFIG_HOME={home}/.config \
+             TDE_STATE_DIR={home}/state XDG_RUNTIME_DIR={home}/run {} {args}; \
+             echo tde-exit=$?; sleep 30",
+            env!("CARGO_BIN_EXE_tde")
+        );
+        PrivateTmux::start_sized(name, &cmd, 200)
+    }
+
+    #[cfg(unix)]
+    fn type_lines(t: &PrivateTmux, lines: &[&str]) {
+        for l in lines {
+            if !l.is_empty() {
+                t.tmux(&["send-keys", "-t", "%0", "-l", l]);
+            }
+            t.tmux(&["send-keys", "-t", "%0", "Enter"]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn at_a_terminal_a_link_offers_write_print_or_skip() {
+        let dir = scratch("configure-pty-link");
+        let dots = dir.join("dotfiles");
+        fs::create_dir_all(&dots).expect("mkdir");
+        let real = dots.join("config.yaml");
+        fs::write(&real, "mouse: false\n").expect("write");
+        let conf = dir.join("conf");
+        fs::create_dir_all(&conf).expect("mkdir");
+        let link = conf.join("config.yaml");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        let args = format!("--config {} configure theme", link.display());
+        for (n, answer) in ["p", "n", "w"].into_iter().enumerate() {
+            let Some(t) = in_pane(&format!("cfg-link-{n}"), &dir, &args) else {
+                return;
+            };
+            t.wait_for("%0", "Icon set");
+            type_lines(&t, &["ascii"]);
+            t.wait_for("%0", "w write through the link, p print the YAML, n skip");
+            type_lines(&t, &[answer]);
+            let screen = t.wait_for("%0", "tde-exit=0");
+            let now = fs::read_to_string(&real).expect("read");
+            match answer {
+                "p" => {
+                    assert!(screen.contains("icons: \"ascii\""), "{screen}");
+                    assert_eq!(now, "mouse: false\n");
+                }
+                "n" => {
+                    assert!(screen.contains("not written"), "{screen}");
+                    assert_eq!(now, "mouse: false\n");
+                }
+                _ => {
+                    assert!(now.starts_with(MODELINE), "{now}");
+                    assert!(now.contains("icons: \"ascii\""), "{now}");
+                    assert!(now.contains("mouse: false\n"), "{now}");
+                }
+            }
+        }
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("link")
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn at_a_terminal_hooks_are_installed_only_after_the_confirmation() {
+        let dir = scratch("configure-pty-hooks");
+        let path = dir.join("config.yaml");
+        fs::write(&path, example()).expect("write");
+        let args = format!("--config {} configure hooks", path.display());
+        let settings = dir.join(".claude").join("settings.json");
+        for (n, confirm) in ["", "n", "y"].into_iter().enumerate() {
+            let Some(t) = in_pane(&format!("cfg-hooks-{n}"), &dir, &args) else {
+                return;
+            };
+            t.wait_for("%0", "install its hooks?");
+            // claude yes; opencode, pi and hermes take the default, which is no.
+            type_lines(&t, &["y", "", "", ""]);
+            let screen = t.wait_for("%0", "Install these hooks? (y/n) [n]");
+            assert!(
+                screen.contains("claude: ~/.claude/settings.json"),
+                "{screen}"
+            );
+            assert!(!screen.contains("  pi: "), "{screen}");
+            type_lines(&t, &[confirm]);
+            let screen = t.wait_for("%0", "tde-exit=0");
+            if confirm == "y" {
+                assert!(settings.is_file(), "{screen}");
+            } else {
+                assert!(screen.contains("hooks: none installed"), "{screen}");
+                assert!(!dir.join(".claude").exists(), "{screen}");
+            }
+            assert!(!dir.join(".pi").exists());
+            assert_eq!(fs::read_to_string(&path).expect("read"), example());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn at_a_terminal_a_file_edited_meanwhile_is_not_overwritten() {
+        let dir = scratch("configure-pty-stale");
+        let path = dir.join("config.yaml");
+        fs::write(&path, example()).expect("write");
+        let args = format!("--config {} configure theme", path.display());
+        let Some(t) = in_pane("cfg-stale", &dir, &args) else {
+            return;
+        };
+        t.wait_for("%0", "Icon set");
+        let edited = format!("{}# edited meanwhile\n", example());
+        fs::write(&path, &edited).expect("write");
+        type_lines(&t, &["ascii"]);
+        t.wait_for("%0", "Write ~/config.yaml? (y/n) [n]");
+        type_lines(&t, &["y"]);
+        let screen = t.wait_for("%0", "tde-exit=1");
+        assert!(screen.contains("changed on disk"), "{screen}");
+        assert_eq!(fs::read_to_string(&path).expect("read"), edited);
+        assert_eq!(backups(&dir), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn at_a_terminal_the_first_install_goes_on_to_configure() {
+        let dir = scratch("configure-pty-first");
+        let path = dir.join("config.yaml");
+        let args = format!("--config {} setup", path.display());
+        let Some(t) = in_pane("cfg-first", &dir, &args) else {
+            return;
+        };
+        t.wait_for("%0", "First install: a few questions");
+        t.wait_for("%0", "multiplexer (tmux, rex, zellij, none)");
+        type_lines(&t, &["q"]);
+        let screen = t.wait_for("%0", "tde-exit=0");
+        assert!(screen.contains("quit: nothing written"), "{screen}");
+        // The init file stays as `tde config init` wrote it.
+        assert_eq!(fs::read_to_string(&path).expect("read"), example());
+    }
+
+    #[test]
+    fn a_config_that_does_not_load_is_not_edited() {
+        let dir = scratch("configure-bad");
+        let path = dir.join("config.yaml");
+        fs::write(&path, "nope: 1\n").expect("write");
+        let o = run(&path, &["--yes"]);
+        assert!(!o.status.success());
+        assert!(stderr(&o).contains("config check"), "{}", stderr(&o));
+        assert_eq!(fs::read_to_string(&path).expect("read"), "nope: 1\n");
+    }
+
+    #[test]
+    fn an_unknown_section_is_refused() {
+        let dir = scratch("configure-section");
+        let o = run(&dir.join("config.yaml"), &["fonts", "--dry-run"]);
+        assert!(!o.status.success());
+        assert!(stderr(&o).contains("multiplexer"), "{}", stderr(&o));
+    }
+
+    #[test]
+    fn first_install_points_at_configure_and_an_update_does_not() {
+        let dir = scratch("configure-first-install");
+        let setup = || {
+            bin()
+                .arg("--config")
+                .arg(dir.join("config.yaml"))
+                .arg("setup")
+                .stdin(Stdio::null())
+                .output()
+                .expect("run tde")
+        };
+        let o = setup();
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(stdout(&o).contains("tde configure"), "{}", stdout(&o));
+        let o = setup();
+        assert!(o.status.success(), "{}", stderr(&o));
+        assert!(!stdout(&o).contains("tde configure"), "{}", stdout(&o));
     }
 }
 

@@ -172,10 +172,23 @@ fn rex_in_bin_dir() -> Option<std::path::PathBuf> {
     rex.is_file().then_some(rex)
 }
 
-/// Whether `name` is a file in a directory on `PATH`.
-fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+/// The first file named `name` (on Windows, also `name.exe`) in a directory of
+/// `path_var`, a `PATH`-style list. The one lookup tde does by hand: `tde doctor`,
+/// `tde configure` and the rex fallback below all use it.
+pub fn find_on_path(name: &str, path_var: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    std::env::split_paths(path_var?).find_map(|d| {
+        let p = d.join(name);
+        if p.is_file() {
+            return Some(p);
+        }
+        let exe = d.join(format!("{name}.exe"));
+        (cfg!(windows) && exe.is_file()).then_some(exe)
+    })
+}
+
+/// Whether `name` is a file in a directory on this process's `PATH`.
+pub fn on_path(name: &str) -> bool {
+    find_on_path(name, std::env::var_os("PATH").as_deref()).is_some()
 }
 
 /// What to start for `program`: itself, except `rex` when it is not on `PATH`

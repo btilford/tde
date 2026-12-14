@@ -27,7 +27,8 @@ cd tde
 cargo install --locked --path crates/tde-cli
 tde setup
 tde doctor</code></pre>
-<p><code>tde setup</code> writes the documented default config if there is none and leaves an
+<p><code>tde setup</code> writes the documented default config if there is none, then asks a
+few questions to fill it in (<code>tde configure</code>; run it again any time), and leaves an
 existing one alone. <code>tde doctor</code> checks that the <code>tde</code> on your PATH
 runs from any folder. With <a href="https://mise.jdx.dev/">mise</a>, <code>mise run install</code>
 does the first three steps.</p>

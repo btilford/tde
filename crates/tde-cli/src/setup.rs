@@ -8,7 +8,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, IsTerminal as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -17,7 +17,7 @@ use clap::{Args, ValueEnum};
 use tde_adapters::setup::plugin::{self, Found, Plugin};
 use tde_adapters::setup::{Report, claude, hermes};
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Agent {
     /// Claude Code: hooks in ~/.claude/settings.json.
     Claude,
@@ -27,6 +27,33 @@ pub enum Agent {
     Opencode,
     /// pi: an extension in ~/.pi/agent/extensions/.
     Pi,
+}
+
+impl Agent {
+    /// Every agent, in the order `tde configure` asks about them.
+    pub(crate) const ALL: [Self; 4] = [Self::Claude, Self::Opencode, Self::Pi, Self::Hermes];
+
+    /// Its name on the command line, which is also its program's name.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Hermes => "hermes",
+            Self::Opencode => "opencode",
+            Self::Pi => "pi",
+        }
+    }
+
+    /// The file `tde setup <agent>` writes its hooks into, under `home` (`explicit`:
+    /// given with `--home`, which wins over `$CLAUDE_CONFIG_DIR`). Hermes also writes
+    /// its allowlist beside it.
+    pub(crate) fn target(self, home: &Path, explicit: bool) -> PathBuf {
+        match self {
+            Self::Claude => claude_settings(home, explicit),
+            Self::Hermes => hermes_dir(home).join("config.yaml"),
+            Self::Opencode => home.join(plugin::OPENCODE.path),
+            Self::Pi => home.join(plugin::PI.path),
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -54,6 +81,19 @@ pub struct SetupArgs {
     bin: Option<String>,
 }
 
+impl SetupArgs {
+    /// `tde setup <agent> [--home DIR]`: install its hooks, for `tde configure`.
+    pub(crate) const fn install(agent: Agent, home: Option<PathBuf>) -> Self {
+        Self {
+            agent: Some(agent),
+            status: false,
+            uninstall: false,
+            home,
+            bin: None,
+        }
+    }
+}
+
 /// `config` is the global `--config` / `TDE_CONFIG`, used only by the no-agent form.
 pub fn run(args: &SetupArgs, config: Option<&Path>) -> Result<ExitCode> {
     let home = match &args.home {
@@ -69,13 +109,32 @@ pub fn run(args: &SetupArgs, config: Option<&Path>) -> Result<ExitCode> {
                 (None, Some(p)) => p.to_owned(),
                 (None, None) => tde_core::Config::default_path()?,
             };
-            crate::config_init::first_install(&path)
+            first_install(&path, args.home.as_deref())
         }
         Some(Agent::Claude) => run_claude(args, &home),
         Some(Agent::Hermes) => run_hermes(args, &home),
-        Some(Agent::Opencode) => run_plugin(args, &home, plugin::OPENCODE),
-        Some(Agent::Pi) => run_plugin(args, &home, plugin::PI),
+        Some(a @ Agent::Opencode) => run_plugin(args, &a.target(&home, true), plugin::OPENCODE),
+        Some(a @ Agent::Pi) => run_plugin(args, &a.target(&home, true), plugin::PI),
     }
+}
+
+/// Write the default config when there is none; on a first install (the file is new)
+/// with a terminal, go on to `tde configure`. An update finds the file and asks nothing.
+fn first_install(path: &Path, home: Option<&Path>) -> Result<ExitCode> {
+    let existed = fs::symlink_metadata(path).is_ok();
+    let code = crate::config_init::first_install(path)?;
+    if existed || !path.exists() || code != ExitCode::SUCCESS {
+        return Ok(code);
+    }
+    if io::stdin().is_terminal() && io::stdout().is_terminal() {
+        println!("\nFirst install: a few questions to fill in the config.");
+        return crate::configure::first_install(path, home);
+    }
+    println!(
+        "Run `tde configure` in a terminal to answer a few questions and fill it in \
+         (`tde configure <section>` asks about one)."
+    );
+    Ok(code)
 }
 
 fn read_opt(path: &Path) -> Result<Option<String>> {
@@ -245,7 +304,7 @@ fn claude_settings(home: &Path, explicit_home: bool) -> PathBuf {
 }
 
 fn run_claude(args: &SetupArgs, home: &Path) -> Result<ExitCode> {
-    let path = claude_settings(home, args.home.is_some());
+    let path = Agent::Claude.target(home, args.home.is_some());
     let old = read_opt(&path)?;
     let at = || shown(&path);
     if args.status {
@@ -299,9 +358,13 @@ fn hermes_cli(hermes_home: &Path, args: &[&str]) -> io::Result<std::process::Out
         .output()
 }
 
+fn hermes_dir(home: &Path) -> PathBuf {
+    home.join(".hermes")
+}
+
 fn run_hermes(args: &SetupArgs, home: &Path) -> Result<ExitCode> {
-    let dir = home.join(".hermes");
-    let config = dir.join("config.yaml");
+    let dir = hermes_dir(home);
+    let config = Agent::Hermes.target(home, true);
     let allow = dir.join("shell-hooks-allowlist.json");
     let at = |p: &Path| shown(p);
     let Some(old) = read_opt(&config)? else {
@@ -377,15 +440,14 @@ fn run_hermes(args: &SetupArgs, home: &Path) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_plugin(args: &SetupArgs, home: &Path, p: Plugin) -> Result<ExitCode> {
-    let path = home.join(p.path);
-    let old = read_opt(&path)?;
+fn run_plugin(args: &SetupArgs, path: &Path, p: Plugin) -> Result<ExitCode> {
+    let old = read_opt(path)?;
     let bin = match &args.bin {
         Some(b) => b.clone(),
         None => this_binary()?,
     };
     let found = p.found(old.as_deref(), &bin);
-    let at = shown(&path);
+    let at = shown(path);
     if args.status {
         let word = match found {
             Found::Missing => "not installed",
@@ -411,12 +473,12 @@ fn run_plugin(args: &SetupArgs, home: &Path, p: Plugin) -> Result<ExitCode> {
         }
         (Found::Missing, true) => println!("{at}: not installed, nothing to remove"),
         (_, true) => {
-            fs::remove_file(&path).with_context(|| format!("removing {at}"))?;
+            fs::remove_file(path).with_context(|| format!("removing {at}"))?;
             println!("removed {at}");
         }
         (_, false) => {
-            let changed = write_if_changed(&path, old.as_deref(), &p.render(&bin))?;
-            done(&path, changed, "installed");
+            let changed = write_if_changed(path, old.as_deref(), &p.render(&bin))?;
+            done(path, changed, "installed");
         }
     }
     Ok(ExitCode::SUCCESS)

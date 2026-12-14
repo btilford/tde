@@ -13,14 +13,9 @@ use std::path::{Path, PathBuf};
 
 use tde_adapters::runner::Runner;
 
-/// The program's file name on this platform.
-const EXE: &str = if cfg!(windows) { "tde.exe" } else { "tde" };
-
 /// The first `tde` in `path_var` (the PATH), when there is one.
 pub fn on_path(path_var: Option<&OsStr>) -> Option<PathBuf> {
-    std::env::split_paths(path_var?)
-        .map(|dir| dir.join(EXE))
-        .find(|p| p.is_file())
+    tde_adapters::runner::find_on_path("tde", path_var)
 }
 
 /// Whether `p` is a mise shim: a file in a `shims` folder under a `mise` folder.
@@ -79,7 +74,8 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let dir = root.join(rel);
         fs::create_dir_all(&dir).expect("mkdir");
-        fs::write(dir.join(EXE), "").expect("tde");
+        let exe = if cfg!(windows) { "tde.exe" } else { "tde" };
+        fs::write(dir.join(exe), "").expect("tde");
         let path = std::env::join_paths([root.join("empty"), dir]).expect("PATH");
         (path, root)
     }

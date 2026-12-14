@@ -4,8 +4,8 @@
 //! `tde config schema`). The loader is strict and typed: unknown keys and duplicate
 //! keys are errors, booleans are YAML 1.2 only (`no` is not `false`), numbers are not
 //! octal, and every error names the line and column. A missing file means the
-//! defaults. tde reads this file; only `tde config init` writes it (see
-//! [`crate::config_example`]).
+//! defaults. tde reads this file; only `tde config init` and `tde configure` write it
+//! (see [`crate::config_example`]).
 
 use std::collections::BTreeMap;
 use std::io;

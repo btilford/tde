@@ -1,7 +1,8 @@
 //! `tde config init`: write the documented default config (story tde-config-init).
 //!
-//! This is the only place tde writes `config.yaml`. It reads and writes that one file:
-//! `config.d/` is never read here, written or deleted (decision 56).
+//! This and `tde configure` are the only commands that write `config.yaml`. Both read
+//! and write that one file: `config.d/` is never read here, written or deleted
+//! (decision 56).
 //!
 //! - No file: write the example, creating the folder.
 //! - A file: refuse, unless `--preserve` (the file's own keys kept, the rest added at
@@ -16,7 +17,7 @@ use std::io::{self, BufRead as _, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::Args;
 use tde_core::{Config, Date};
 
@@ -68,14 +69,26 @@ pub fn first_install(path: &Path) -> Result<ExitCode> {
 }
 
 /// Where the config really lives when a link is in the way.
-struct Through {
+pub(crate) struct Through {
     /// What to tell the user, one line.
-    note: String,
+    pub(crate) note: String,
     /// Where the write lands.
-    write_to: PathBuf,
+    pub(crate) write_to: PathBuf,
     /// A symlinked folder holds the file (stow folds a whole directory when nothing
     /// conflicts), so the backup must not be written beside it.
     folded: bool,
+}
+
+#[cfg(test)]
+impl Through {
+    /// A link to `write_to`, for tests.
+    pub(crate) fn for_test(write_to: &str) -> Self {
+        Self {
+            note: format!("a link to {write_to}"),
+            write_to: PathBuf::from(write_to),
+            folded: false,
+        }
+    }
 }
 
 /// The nearest symlinked ancestor of `path` and what it resolves to. Looks no higher
@@ -100,28 +113,35 @@ fn folded_ancestor(path: &Path) -> Option<(PathBuf, Result<PathBuf, PathBuf>)> {
     None
 }
 
-fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<ExitCode> {
-    let lenient = existing == Existing::Skip;
+/// What [`locate`] found at the config path.
+pub(crate) enum Located {
+    /// The file can be read (or is absent and can be created). `through` is set when a
+    /// link is in the way; `old` is the file's text, `None` when there is no file.
+    Found {
+        through: Option<Through>,
+        old: Option<String>,
+    },
+    /// A link to nothing: the message to print. Nothing can be written.
+    Dangling(String),
+}
+
+/// Resolve the links around `path` and read it. Shared by `tde config init` and
+/// `tde configure`, so both say the same thing about stow links.
+pub(crate) fn locate(path: &Path) -> Result<Located> {
     let mut through: Option<Through> = None;
     let mut real = path.to_owned();
     if let Some((anc, resolved)) = folded_ancestor(path) {
         let resolved = match resolved {
             Ok(r) => r,
             Err(target) => {
-                eprintln!(
+                return Ok(Located::Dangling(format!(
                     "tde: {} is a symlink to {}, which does not exist (a stow package not \
                      installed?), so {} cannot be written. Fix or remove the link, then run \
                      again, or print the YAML with `tde config example`.",
                     shown(&anc),
                     shown(&target),
                     shown(path)
-                );
-                // The first-install step must not abort `mise run install`.
-                return Ok(if lenient {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::FAILURE
-                });
+                )));
             }
         };
         real = resolved.join(path.strip_prefix(&anc).unwrap_or(path));
@@ -152,13 +172,76 @@ fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<Exi
         Err(e) if e.kind() == io::ErrorKind::NotFound && !is_link => None,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let t = through.as_ref().map_or(path, |t| t.write_to.as_path());
-            eprintln!(
+            return Ok(Located::Dangling(format!(
                 "tde: {} is a symlink to {}, which does not exist (a stow package not \
                  installed?). Fix or remove the link, then run again, or print the YAML \
                  with `tde config example`.",
                 shown(path),
                 shown(t)
-            );
+            )));
+        }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", shown(path))),
+    };
+    Ok(Located::Found { through, old })
+}
+
+/// Write `new` to the config at `path`, through `through` when a link is in the way.
+/// `old` is the file as it was read (`None`: there was none). If the file on disk is
+/// no longer that, someone edited it meanwhile: nothing is written, and the error says
+/// to run again. Otherwise the file as it is now is first saved as
+/// `config.yaml.bak-<time>` (beside the link, or in the state directory when a
+/// symlinked folder holds the file); with no file, the folder is created. The write
+/// goes through a temp file and a rename.
+pub(crate) fn save(
+    path: &Path,
+    through: Option<&Through>,
+    old: Option<&str>,
+    new: &str,
+) -> Result<()> {
+    let write_to = through.map_or(path, |t| t.write_to.as_path());
+    let ctx = || format!("writing {}", shown(write_to));
+    let now = match fs::read_to_string(path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("reading {}", shown(path))),
+    };
+    if now.as_deref() != old {
+        bail!(
+            "{} changed on disk since tde read it, so it was not written (your edits are \
+             kept). Run the command again to start from the file as it is now.",
+            shown(path)
+        );
+    }
+    let Some(old) = now.as_deref() else {
+        if let Some(dir) = write_to.parent() {
+            fs::create_dir_all(dir).with_context(ctx)?;
+        }
+        replace(write_to, new, None).with_context(ctx)?;
+        println!("wrote {}", shown(write_to));
+        return Ok(());
+    };
+    let perms = fs::metadata(write_to).ok().map(|m| m.permissions());
+    let backup = if through.is_some_and(|t| t.folded) {
+        // Beside the file would be inside the linked tree (a dotfiles repo).
+        let dir = tde_store::state_dir()?.join("config-backups");
+        fs::create_dir_all(&dir).with_context(ctx)?;
+        backup_path(&dir.join("config.yaml"))
+    } else {
+        backup_path(path)
+    };
+    write_new(&backup, old, perms.as_ref()).with_context(ctx)?;
+    println!("saved the previous file as {}", shown(&backup));
+    replace(write_to, new, perms.as_ref()).with_context(ctx)?;
+    println!("wrote {}", shown(write_to));
+    Ok(())
+}
+
+fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<ExitCode> {
+    let lenient = existing == Existing::Skip;
+    let (through, old) = match locate(path)? {
+        Located::Found { through, old } => (through, old),
+        Located::Dangling(message) => {
+            eprintln!("{message}");
             // The first-install step must not abort `mise run install`.
             return Ok(if lenient {
                 ExitCode::SUCCESS
@@ -166,7 +249,6 @@ fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<Exi
                 ExitCode::FAILURE
             });
         }
-        Err(e) => return Err(e).with_context(|| format!("reading {}", shown(path))),
     };
 
     let Some(old) = old else {
@@ -250,21 +332,7 @@ fn init(path: &Path, existing: Existing, yes: bool, dry_run: bool) -> Result<Exi
         None => {}
     }
 
-    let write_to = through.as_ref().map_or(path, |t| t.write_to.as_path());
-    let ctx = || format!("writing {}", shown(write_to));
-    let perms = fs::metadata(write_to).ok().map(|m| m.permissions());
-    let backup = if through.as_ref().is_some_and(|t| t.folded) {
-        // Beside the file would be inside the linked tree (a dotfiles repo).
-        let dir = tde_store::state_dir()?.join("config-backups");
-        fs::create_dir_all(&dir).with_context(ctx)?;
-        backup_path(&dir.join("config.yaml"))
-    } else {
-        backup_path(path)
-    };
-    write_new(&backup, &old, perms.as_ref()).with_context(ctx)?;
-    println!("saved the previous file as {}", shown(&backup));
-    replace(write_to, &new, perms.as_ref()).with_context(ctx)?;
-    println!("wrote {}", shown(write_to));
+    save(path, through.as_ref(), Some(&old), &new)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -514,6 +582,33 @@ mod tests {
         assert!(b.to_string_lossy().ends_with("Z-1"), "{b:?}");
         let later = backup_path_at(&path, 1_700_000_001);
         assert!(later > a, "later backups sort after");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_refuses_a_file_that_changed_since_it_was_read() {
+        let dir = std::env::temp_dir().join(format!("tde-init-stale-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("config.yaml");
+        fs::write(&path, "mouse: true\n").expect("write");
+        // Read as `mouse: false`, then edited on disk: nothing written, no backup.
+        let e = save(&path, None, Some("mouse: false\n"), "icons: ascii\n").expect_err("stale");
+        assert!(e.to_string().contains("changed on disk"), "{e}");
+        assert_eq!(fs::read_to_string(&path).expect("read"), "mouse: true\n");
+        // Created since it was found missing: the same.
+        assert!(save(&path, None, None, "icons: ascii\n").is_err());
+        assert_eq!(fs::read_dir(&dir).expect("dir").count(), 1);
+        // Unchanged: written, the backup holding the file as it was.
+        save(&path, None, Some("mouse: true\n"), "icons: ascii\n").expect("save");
+        assert_eq!(fs::read_to_string(&path).expect("read"), "icons: ascii\n");
+        let backups: Vec<String> = fs::read_dir(&dir)
+            .expect("dir")
+            .map(|e| e.expect("entry").path())
+            .filter(|p| p != &path)
+            .map(|p| fs::read_to_string(p).expect("backup"))
+            .collect();
+        assert_eq!(backups, ["mouse: true\n"]);
         let _ = fs::remove_dir_all(&dir);
     }
 }

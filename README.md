@@ -16,7 +16,7 @@ Needs Rust 1.97 or newer. Build from source:
 git clone https://github.com/btilford/tde.git
 cd tde
 cargo install --locked --path crates/tde-cli
-tde setup    # writes the default config if there is none
+tde setup    # writes the default config if there is none, then asks a few questions
 tde doctor   # checks that `tde` runs from any folder
 ```
 
@@ -66,6 +66,7 @@ tde config path      # where tde reads
 tde config check     # validate
 tde config show      # effective config
 tde config init      # write the documented defaults
+tde configure        # a few questions; shows the diff, writes after you confirm
 ```
 
 Details: [docs/config.md](docs/config.md), every key in
