@@ -416,6 +416,15 @@ pub(crate) fn here(
     env: &Env,
     client: Option<&str>,
 ) -> Result<Result<(Here, String), ExitCode>> {
+    Ok(find_here(env, client)?.map_err(|why| {
+        eprintln!("{what}: {why}");
+        ExitCode::FAILURE
+    }))
+}
+
+/// [`here`] without printing: elsewhere, why there is no pane to split. For a
+/// surface that holds the screen (`tde observe`'s picker), which shows it itself.
+pub(crate) fn find_here(env: &Env, client: Option<&str>) -> Result<Result<(Here, String), String>> {
     match mux::detect(env, None, &SystemRunner) {
         Some(MuxKind::Tmux) => {
             let tmux = Tmux::current();
@@ -427,16 +436,10 @@ pub(crate) fn here(
             let window = rex.window()?;
             Ok(Ok((Here::Rex(Box::new(rex)), window)))
         }
-        Some(other) => {
-            eprintln!("{what}: tmux and Rex only for now, not {other}");
-            Ok(Err(ExitCode::FAILURE))
-        }
-        None => {
-            eprintln!(
-                "{what}: not inside tmux or Rex ($TMUX, $REX_BLOCK and $REX_SESSION are not set)"
-            );
-            Ok(Err(ExitCode::FAILURE))
-        }
+        Some(other) => Ok(Err(format!("tmux and Rex only for now, not {other}"))),
+        None => Ok(Err(
+            "not inside tmux or Rex ($TMUX, $REX_BLOCK and $REX_SESSION are not set)".to_owned(),
+        )),
     }
 }
 

@@ -199,6 +199,21 @@ nav:
   # Values: auto, always, never
   status_line: "auto"
 
+# `tde observe`: `observe.sources`, sources of logs and metrics of your own,
+# beside the ones adapters find.
+# observe:
+#   # Sources of your own, listed beside the ones adapters find (journald, docker,
+#   # coolify, traefik, netdata). Each is a shell command line with `{target}` and
+#   # `{host}` filled in, quoted.
+#   # Example:
+#   #   sources:
+#   #     - name: nginx access log         # unique; shown on its row
+#   #       kind: logs                     # logs or metrics
+#   #       targets: [api, web]            # offered for these targets; empty: every target
+#   #       command: ssh {host} tail -F /var/log/nginx/{target}.log | lnav
+#   #       tool: lnav                     # shown at the end of the row
+#   sources:
+
 # The portal preview: `preview.layout`, `preview.position`, `preview.show`, and
 # a `command` override for each row kind (`preview.project.command`).
 preview:

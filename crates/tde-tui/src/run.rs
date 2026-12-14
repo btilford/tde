@@ -786,6 +786,70 @@ pub fn run_key_menu(menu: &mut crate::keymenu::KeyMenu, look: &Look) -> io::Resu
     result
 }
 
+/// Run `tde observe` full screen until it closes (decision P7). `probe` looks for
+/// the sources on a worker thread, so a slow or down host never holds the keys: past
+/// `deadline` it counts as down. `open` opens a command in a pane beside or a new
+/// tab and says what it did; a command opened closes the picker, a failure is shown
+/// on its footer and it stays, so `open` must never print while the picker holds the
+/// screen. `y` copies with OSC 52. A probe still running when it closes is the
+/// caller's to stop (its runner's cancel): nothing here waits on it.
+pub fn run_observe(
+    mut picker: crate::observe::Observe,
+    look: &Look,
+    probe: impl Fn() -> tde_core::observe::Found + Send + Sync + 'static,
+    deadline: Duration,
+    open: &mut dyn FnMut(crate::observe::Place, &str) -> Result<String, String>,
+) -> io::Result<()> {
+    use crate::observe::Request;
+    let mut fetch = crate::worker::Fetch::new(probe, deadline);
+    fetch.start();
+    let mut terminal = start(false)?;
+    let result = (|| -> io::Result<()> {
+        while !picker.closed() {
+            if let Some(found) = fetch.poll() {
+                picker.answer(found);
+            } else if fetch.stalled() && *picker.phase() == crate::observe::Phase::Looking {
+                picker.down(tde_core::observe::NO_ANSWER.to_owned());
+            }
+            terminal.draw(|f| {
+                let area = f.area();
+                crate::observe_view::render_observe(&picker, look, area, f.buffer_mut());
+            })?;
+            if !event::poll(FOLLOW_TICK)? {
+                continue;
+            }
+            let Event::Key(k) = event::read()? else {
+                continue;
+            };
+            if k.kind != KeyEventKind::Press {
+                continue;
+            }
+            match picker.key(decode(k)) {
+                Some(Request::Open(place, command)) => match open(place, &command) {
+                    Ok(_) => break,
+                    Err(e) => picker.say(Err(e)),
+                },
+                Some(Request::Copy(command)) => picker.say(
+                    copy(&command)
+                        .map(|()| "copied".to_owned())
+                        .map_err(|e| e.to_string()),
+                ),
+                Some(Request::Retry) => {
+                    if fetch.start() {
+                        picker.looking();
+                    } else {
+                        picker.say(Err("still waiting on the last try".to_owned()));
+                    }
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    })();
+    stop(false)?;
+    result
+}
+
 /// Decide whether agent logos are drawn and, if so, upload each one. Runs in raw
 /// mode, before the first frame. `look: None` keeps the caller's look (text labels,
 /// or logos already set with [`Look::with_slots`]).

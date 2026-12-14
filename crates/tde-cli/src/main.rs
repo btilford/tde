@@ -23,6 +23,7 @@ mod logos;
 mod mcp;
 mod nav;
 mod new;
+mod observe;
 mod panes;
 mod peek;
 mod project;
@@ -136,6 +137,10 @@ enum Command {
     /// Open the dashboard: a card for each work item, sorted by what needs you,
     /// with counts, quota and hosts on one summary line. Full screen.
     Dash(dash::DashArgs),
+    /// Logs and metrics of a service in a pane: pick a source (journald, docker,
+    /// coolify, traefik, netdata, or your own `observe.sources`), see the command
+    /// tde writes for it, then open it beside, in a new tab, copy or edit it.
+    Observe(observe::ObserveArgs),
     /// Print the status bar: one line with the focused work item, its MR and stack,
     /// and how many things need you. Never sets the tmux or Rex status line.
     Status(status::StatusArgs),
@@ -645,6 +650,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Layout(ref args) => layout::run(&config_path()?, args),
         Command::Nav(ref args) => nav::run(&config_path()?, args),
         Command::Dash(ref args) => dash::run(&config_path()?, args),
+        Command::Observe(ref args) => observe::run(&config_path()?, args),
         Command::Date(ref args) => date::run(&config_path()?, args),
         Command::Conversation(ref cmd) => conversation::run(cmd, &config_path()?),
         Command::Ticket(ticket::TicketCommand::Schema) => {
@@ -1724,7 +1730,7 @@ fn local_in(
     warn: &mut dyn FnMut(String),
 ) -> Result<Local> {
     let read = tde_adapters::BoundedRunner::within(SNAPSHOT_BUDGET);
-    let host = LocalHost::new(read, Profile::Personal);
+    let host = LocalHost::new(read.clone(), Profile::Personal);
     let mut items = host.snapshot()?;
     let Some(kind) = mux::detect(&env, config.default_mux.kind(), &read) else {
         return Ok(Local {
@@ -1736,7 +1742,13 @@ fn local_in(
     let host_id = host.host_id()?;
     // Read with a deadline; what acts later (attach, send keys, kill) runs as long
     // as it needs.
-    let reader = mux::local(kind, read, host_id.clone(), Profile::Personal, env.clone());
+    let reader = mux::local(
+        kind,
+        read.clone(),
+        host_id.clone(),
+        Profile::Personal,
+        env.clone(),
+    );
     // From the daemon when one serves this server, else through this process's
     // own poller ([`panes`]).
     let (current, installed) = read_mux_with(

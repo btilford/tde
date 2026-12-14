@@ -23,6 +23,7 @@
 //! Nothing here prints or talks to a multiplexer: the bar never sets the tmux or Rex
 //! status line (decision 45).
 
+use tde_core::text::clean_line as clean;
 use tde_core::{EntityKind, IconSet, RefGroup, State, WorkItem};
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
@@ -166,21 +167,6 @@ impl Bar {
         }
         self
     }
-}
-
-/// `s` with every control character (newlines, ESC, DEL, C1) and every bidi
-/// embedding, override and isolate (U+202A to U+202E, U+2066 to U+2069) made a
-/// space, so a source cannot reorder what the line shows.
-fn clean(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect()
 }
 
 /// `2/3` as `(2, 3)`.
