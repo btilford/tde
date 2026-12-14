@@ -939,9 +939,10 @@ icons:
 ## Motion
 
 Surfaces draw at once and fill in as what they read arrives; a part still loading
-shows a spinner (`⠹`, or `|/-\` with ascii icons). `ui.motion: false` draws the
-still `working` glyph of the icon set instead, and the surface then redraws only as
-its data changes.
+shows a spinner (`⠹`, or `|/-\` with ascii icons), and the surface redraws for each
+of its frames. `ui.motion: false` draws the still `working` glyph of the icon set
+instead, and the surface then redraws only as its data changes, or for a key: a read
+that hangs draws nothing.
 
 ```yaml
 ui:

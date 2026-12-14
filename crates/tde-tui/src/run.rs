@@ -23,6 +23,7 @@ use crate::graphics::LateReply;
 use crate::graphics::term::Uploads;
 use crate::keys::Key;
 use crate::portal::{Outcome, Portal, Request};
+use crate::section::{Load, Redraw, Section, spinner_now};
 use crate::view::{Look, render};
 use crate::wake::{Listener, Wake};
 
@@ -567,17 +568,23 @@ pub fn run_context(
     let mut active = logos(look);
     let logo_look = active.look.take();
     let look = logo_look.as_ref().unwrap_or(look);
+    let mut redraw = Redraw::new();
     let result = (|| -> io::Result<()> {
         loop {
-            driver.pump();
-            terminal.draw(|f| {
-                let area = f.area();
-                if let Some((x, y)) = render_context(driver.sidebar(), look, area, f.buffer_mut()) {
-                    f.set_cursor_position(Position::new(x, y));
-                }
-            })?;
-            if driver.poll(driver.wait(look.motion()))? {
+            redraw.mark_if(driver.pump());
+            if redraw.due(look.motion(), driver.loading()) {
+                terminal.draw(|f| {
+                    let area = f.area();
+                    if let Some((x, y)) =
+                        render_context(driver.sidebar(), look, area, f.buffer_mut())
+                    {
+                        f.set_cursor_position(Position::new(x, y));
+                    }
+                })?;
+            }
+            if driver.poll(Redraw::wait(driver.wait(), look.motion(), driver.loading()))? {
                 let ev = event::read()?;
+                redraw.mark();
                 active
                     .uploads
                     .on_event(&ev, Instant::now(), &mut io::stdout())?;
@@ -593,12 +600,6 @@ pub fn run_context(
                 if driver.sidebar().closed() {
                     return Ok(());
                 }
-            }
-            if let Some(line) = driver.sidebar_mut().take_command() {
-                driver.command(&line);
-            }
-            if driver.sidebar_mut().take_refresh() {
-                driver.refresh();
             }
         }
     })();
@@ -1101,8 +1102,6 @@ pub struct NavDriver {
     bar: Option<(BarFetch, Option<Instant>)>,
     /// What the daemon's feed wakes the loop with ([`crate::wake`]).
     listener: Listener,
-    /// When the driver started: what the spinner turns by.
-    born: Instant,
 }
 
 /// The status line's worker ([`NavDriver::with_status_line`]).
@@ -1183,7 +1182,6 @@ impl NavDriver {
             share: None,
             bar: None,
             listener: Listener::process(),
-            born: Instant::now(),
         }
     }
 
@@ -1221,18 +1219,21 @@ impl NavDriver {
 
     /// Take in what another nav wrote, if anything changed since this one last
     /// wrote or read it. Called every [`NAV_FOCUS`] from [`NavDriver::pump`].
-    pub fn read_shared(&mut self) {
+    /// Returns whether it changed anything.
+    pub fn read_shared(&mut self) -> bool {
         let Some(share) = self.share.as_mut() else {
-            return;
+            return false;
         };
         share.read = Some(Instant::now());
         let Some(found) = tde_core::nav_share::NavShared::load(&share.path) else {
-            return;
+            return false;
         };
-        if share.last.as_ref() != Some(&found) {
-            self.nav.apply_shared(&found);
-            share.last = Some(found);
+        if share.last.as_ref() == Some(&found) {
+            return false;
         }
+        self.nav.apply_shared(&found);
+        share.last = Some(found);
+        true
     }
 
     /// After the user's key, click or paste: write what this nav shares, if the
@@ -1350,11 +1351,28 @@ impl NavDriver {
         &mut self.nav
     }
 
+    /// Which reads are out: one that answers, or starts, is a change to draw.
+    fn busy(&self) -> [bool; 5] {
+        [
+            self.snap.busy(),
+            self.focus.busy(),
+            self.screens.busy(),
+            self.last.busy(),
+            self.pending.is_some(),
+        ]
+    }
+
     /// Take in what the workers answered and start the reads that are due. Never
-    /// waits on a read.
-    pub fn pump(&mut self) {
+    /// waits on a read. Returns whether anything shown may have changed: the loop
+    /// draws only then, or for a spinner.
+    pub fn pump(&mut self) -> bool {
+        let busy = self.busy();
+        let status = self.nav.status().map(str::to_owned);
+        let told = self.debounce.told().cloned();
+        let mut changed = false;
         self.nav.set_now(self.source.now());
         if let Some(r) = self.snap.poll() {
+            changed = true;
             match r {
                 Ok(d) => {
                     self.problem = d.problem.clone();
@@ -1363,10 +1381,15 @@ impl NavDriver {
                     self.screens.invalidate_all();
                     self.last.invalidate();
                 }
-                Err(e) => self.problem = Some(e),
+                Err(e) => {
+                    // The first snapshot failed: not loading any more, and why.
+                    self.nav.set_failed(e.clone());
+                    self.problem = Some(e);
+                }
             }
         }
         if let Some(Ok(Some(f))) = self.focus.poll() {
+            changed |= self.nav.focus() != Some(&f);
             // Focus moved off the nav (another pane or window of its session): the
             // float closes, as on a focus report, for a tmux with focus-events off.
             // Only a read asked once the float was open: one asked before says where
@@ -1405,11 +1428,12 @@ impl NavDriver {
             .as_ref()
             .is_some_and(|s| s.read.is_none_or(|t| t.elapsed() >= NAV_FOCUS))
         {
-            self.read_shared();
+            changed |= self.read_shared();
         }
         if let Some((fetch, started)) = self.bar.as_mut() {
             // A read that fails keeps the line shown: the next one tries again.
             if let Some(Ok(bar)) = fetch.poll() {
+                changed |= self.nav.bar() != bar.as_ref();
                 self.nav.set_bar(bar);
             }
             if started.is_none_or(|t| t.elapsed() >= self.listener.every(NAV_BAR)) && fetch.start()
@@ -1443,6 +1467,10 @@ impl NavDriver {
                 None => {}
             }
         }
+        changed
+            || busy != self.busy()
+            || status.as_deref() != self.nav.status()
+            || told != self.debounce.told().cloned()
     }
 
     /// The float follows the cursor: the row it rests on is told to it once it has
@@ -1771,37 +1799,44 @@ pub fn run_nav(
     let logo_look = active.look.take();
     let look = logo_look.as_ref().unwrap_or(look);
     let mut last_click: Option<(u16, u16, Instant)> = None;
+    let mut redraw = Redraw::new();
     let result = (|| -> io::Result<((), Option<Attach>)> {
         loop {
-            driver.pump();
+            redraw.mark_if(driver.pump());
             // Actions go to what this snapshot shows, never a session that once had
             // a row's name.
             if let Some(items) = driver.fresh.take() {
                 mux.refresh(&items);
             }
+            let checking = driver.checking();
             driver.settle(mux);
+            redraw.mark_if(checking != driver.checking());
             if let Some(a) = driver.take_attach() {
                 return Ok(((), Some(a)));
             }
-            let spin = crate::section::spinner(look.icons, driver.born.elapsed(), look.motion);
-            driver.nav_mut().set_spin(spin);
-            terminal.draw(|f| {
-                let area = f.area();
-                if let Some((x, y)) =
-                    crate::nav_view::render_nav_peek(driver.nav_mut(), look, area, f.buffer_mut())
-                {
-                    f.set_cursor_position(Position::new(x, y));
-                }
-            })?;
-            // The spinner turns while the first snapshot is read.
-            let wait = if look.motion && driver.nav().loading() {
-                crate::section::SPIN.min(driver.wait())
-            } else {
-                driver.wait()
-            };
+            // The spinner turns while the first snapshot, or a host, is read.
+            let spinning = driver.nav().spinning();
+            if redraw.due(look.motion(), spinning) {
+                driver
+                    .nav_mut()
+                    .set_spin(spinner_now(look.icons, look.motion()));
+                terminal.draw(|f| {
+                    let area = f.area();
+                    if let Some((x, y)) = crate::nav_view::render_nav_peek(
+                        driver.nav_mut(),
+                        look,
+                        area,
+                        f.buffer_mut(),
+                    ) {
+                        f.set_cursor_position(Position::new(x, y));
+                    }
+                })?;
+            }
+            let wait = Redraw::wait(driver.wait(), look.motion(), spinning);
             if !driver.listener.poll(wait)? {
                 continue;
             }
+            redraw.mark();
             let ev = event::read()?;
             active
                 .uploads
@@ -1975,9 +2010,9 @@ pub struct DashDriver {
     /// multiplexer bridge ([`MuxActions::refresh`]), as the nav does.
     fresh: Option<Vec<tde_core::Item>>,
     feed: DashFeed,
-    snap: crate::section::Section<crate::nav::NavData>,
+    snap: Section<crate::nav::NavData>,
     /// The quota, read on its own worker so a slow source never holds the cards.
-    quota: Option<crate::section::Section<Option<crate::status_bar::Quota>>>,
+    quota: Option<Section<Option<crate::status_bar::Quota>>>,
     screens: Screens,
     /// A choice waiting for its fresh read.
     pending: Option<crate::card::Recheck<crate::dash::DashSend>>,
@@ -2007,11 +2042,11 @@ impl DashDriver {
         screens: impl Fn() -> crate::preview::PreviewState + 'static,
     ) -> Self {
         let src = std::sync::Arc::clone(&feed.source);
-        let snap = crate::section::Section::new("the agents", move || src.snapshot(), NAV_DEADLINE);
+        let snap = Section::new("the hosts", move || src.snapshot(), NAV_DEADLINE);
         let quota = feed
             .quota
             .clone()
-            .map(|read| crate::section::Section::new("the quota", move || read(), NAV_DEADLINE));
+            .map(|read| Section::new("the quota", move || read(), NAV_DEADLINE));
         Self {
             dash,
             fresh: None,
@@ -2057,25 +2092,44 @@ impl DashDriver {
         &mut self.dash
     }
 
+    /// Which reads are out: one that answers, or starts, is a change to draw.
+    fn busy(&self) -> [bool; 4] {
+        [
+            self.snap.busy(),
+            self.quota.as_ref().is_some_and(Section::busy),
+            self.screens.busy(),
+            self.pending.is_some(),
+        ]
+    }
+
     /// Take in what the workers answered and start the reads that are due. Never
-    /// waits on a read.
-    pub fn pump(&mut self) {
+    /// waits on a read. Returns whether anything shown may have changed: the loop
+    /// draws only then, or for a spinner.
+    pub fn pump(&mut self) -> bool {
+        let busy = self.busy();
+        let status = self.dash.status().map(str::to_owned);
+        let before = self.dash.load().clone();
         let now = self.feed.source.now();
         self.dash.set_now(now);
+        let mut changed = false;
+        if let Some(q) = self.quota.as_mut()
+            && q.poll()
+        {
+            changed = true;
+            if let Some(v) = q.value() {
+                self.dash.set_quota(*v);
+            }
+        }
         let quota = self
             .quota
-            .as_mut()
-            .and_then(|q| {
-                q.poll();
-                q.value().copied()
-            })
+            .as_ref()
+            .and_then(Section::value)
+            .copied()
             .flatten();
-        if self.quota.as_ref().is_some_and(|q| q.value().is_some()) {
-            self.dash.set_quota(quota);
-        }
         if self.snap.poll() {
+            changed = true;
             match self.snap.load() {
-                crate::section::Load::Ready(d) => {
+                Load::Ready(d) => {
                     self.fresh = Some(d.graph.items().cloned().collect());
                     let work = (self.feed.work)(&d.graph);
                     self.dash.set_data(d, work.as_ref(), quota, now);
@@ -2084,10 +2138,10 @@ impl DashDriver {
                         self.dash.set_status(Some(p.clone()));
                     }
                 }
-                crate::section::Load::Stale(_, e) | crate::section::Load::Failed(e) => {
+                Load::Stale(_, e) | Load::Failed(e) => {
                     self.dash.set_status(Some(e.clone()));
                 }
-                crate::section::Load::Loading { .. } => {}
+                Load::Loading { .. } => {}
             }
         }
         // The daemon said something changed: read again now (see `NavDriver::pump`).
@@ -2104,8 +2158,8 @@ impl DashDriver {
             q.start();
         }
         self.dash.set_load(crate::dash::DashLoad {
-            agents: self.snap.status(),
-            quota: self.quota.as_ref().map(crate::section::Section::status),
+            hosts: self.snap.status(),
+            quota: self.quota.as_ref().map(Section::status),
         });
         let choices = self.dash.wants_choices();
         let wanted = choices.iter().map(|(_, p)| p.clone()).collect();
@@ -2120,18 +2174,15 @@ impl DashDriver {
                 None => {}
             }
         }
+        changed
+            || busy != self.busy()
+            || status.as_deref() != self.dash.status()
+            || before != *self.dash.load()
     }
 
     /// How long the loop may wait for an event: soon while a read is out.
     pub fn wait(&self) -> Duration {
-        if self.pending.is_some()
-            || self.snap.busy()
-            || self
-                .quota
-                .as_ref()
-                .is_some_and(crate::section::Section::busy)
-            || self.screens.busy()
-        {
+        if self.busy().contains(&true) {
             Duration::from_millis(60)
         } else {
             TICK
@@ -2234,28 +2285,33 @@ pub fn run_dash(
     let mut terminal = start(mouse)?;
     // A paste arrives as one event, never as keys: a pasted digit must not answer.
     execute!(io::stdout(), EnableBracketedPaste)?;
+    let mut redraw = Redraw::new();
     let result = (|| -> io::Result<((), Option<Attach>)> {
         loop {
-            driver.pump();
+            redraw.mark_if(driver.pump());
             // Actions go to what this snapshot shows, never a session that once had
             // a row's name.
             if let Some(items) = driver.fresh.take() {
                 mux.refresh(&items);
             }
+            let checking = driver.checking();
             driver.settle(mux);
-            terminal.draw(|f| {
-                let area = f.area();
-                crate::dash_view::render_dash(driver.dash_mut(), look, area, f.buffer_mut());
-            })?;
-            // A spinner turns while a part loads.
-            let wait = if look.motion() && driver.dash().load().loading() {
-                crate::section::SPIN
-            } else {
-                driver.wait()
-            };
-            if !driver.listener.poll(wait)? {
+            redraw.mark_if(checking != driver.checking());
+            // A spinner turns while a part, or a host, loads.
+            let spinning = driver.dash().spinning();
+            if redraw.due(look.motion(), spinning) {
+                terminal.draw(|f| {
+                    let area = f.area();
+                    crate::dash_view::render_dash(driver.dash_mut(), look, area, f.buffer_mut());
+                })?;
+            }
+            if !driver
+                .listener
+                .poll(Redraw::wait(driver.wait(), look.motion(), spinning))?
+            {
                 continue;
             }
+            redraw.mark();
             let outcome = match event::read()? {
                 Event::Key(k) if k.kind == KeyEventKind::Press => driver.dash_mut().key(decode(k)),
                 Event::Paste(_) => {
@@ -3983,7 +4039,11 @@ mod tests {
 
     /// Pump `pump` until `source` has read `n` times, or two seconds pass: far less
     /// than the safety interval a followed surface waits otherwise.
-    fn reads_within_two_seconds(source: &Counting, n: usize, mut pump: impl FnMut()) -> bool {
+    fn reads_within_two_seconds(
+        source: &Counting,
+        n: usize,
+        mut pump: impl FnMut() -> bool,
+    ) -> bool {
         let end = Instant::now() + Duration::from_secs(2);
         while source.reads() < n && Instant::now() < end {
             pump();
@@ -4172,7 +4232,7 @@ mod tests {
         assert!(s.contains("tde · dashboard"), "{s}");
         assert!(s.contains("reading the hosts…"), "the cards' place: {s}");
         assert!(s.contains("NEEDS A DECISION"), "the column's frame: {s}");
-        assert!(s.contains("reading the agents…"), "{s}");
+        assert!(!s.contains("the agents"), "one name for one read: {s}");
         let turning = |s: &str| {
             s.split("quota ")
                 .nth(1)
@@ -4197,11 +4257,107 @@ mod tests {
         let s = dash_screen(&mut d);
         assert!(!s.contains("reading the"), "{s}");
         assert!(s.contains("need you"), "the counts: {s}");
+        assert!(s.contains("hosts ███░ 3/4"), "hosts answered so far: {s}");
+        assert!(d.dash().spinning(), "a host still loads: its spinner turns");
         assert!(turning(&s) && !s.contains("62%"), "{s}");
 
         quota.open();
         until(&mut d, &|d| !d.dash().load().loading());
         let s = dash_screen(&mut d);
         assert!(s.contains("62%"), "{s}");
+    }
+
+    /// A source whose every snapshot fails.
+    struct Failing;
+
+    impl crate::nav::NavSource for Failing {
+        fn snapshot(&self) -> Result<crate::nav::NavData, String> {
+            Err("tmux: no server running".into())
+        }
+        fn now(&self) -> i64 {
+            0
+        }
+    }
+
+    #[test]
+    fn a_first_snapshot_that_fails_ends_the_loading_state_and_the_spinner() {
+        let nav = crate::nav::Nav::new(tde_core::Lenses::default(), "host-project", 0);
+        let mut d = NavDriver::new(
+            nav,
+            std::sync::Arc::new(Failing),
+            crate::preview::PreviewState::default,
+            false,
+        )
+        .with_wake(std::sync::Arc::new(Wake::new()));
+        assert!(d.nav().spinning());
+        for _ in 0..400 {
+            d.pump();
+            if !d.nav().loading() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!d.nav().loading(), "still loading after a failed read");
+        assert!(!d.nav().spinning(), "the spinner stops");
+        assert_eq!(d.nav().failed(), Some("tmux: no server running"));
+        assert_eq!(d.nav().status(), Some("tmux: no server running"));
+        // Nothing changes while nothing answers: no redraw with motion off.
+        let mut redraw = Redraw::new();
+        assert!(redraw.due(false, d.nav().spinning()));
+        redraw.mark_if(d.pump());
+        assert!(!redraw.due(false, d.nav().spinning()));
+    }
+
+    fn dash_loading(full: bool, view: bool) -> DashDriver {
+        let feed = DashFeed {
+            source: std::sync::Arc::new(HeldSample(Held::new())),
+            work: Box::new(|_: &tde_core::Graph| {
+                Box::new(tde_core::NoWork) as Box<dyn tde_core::WorkItemSource>
+            }),
+            quota: None,
+        };
+        let mut dash =
+            crate::dash::Dash::new(tde_core::Lenses::default(), "work-item", 0).with_full(full);
+        if view {
+            dash.key(crate::keys::Key::Char('v'));
+        }
+        let mut d = DashDriver::new(dash, feed, crate::preview::PreviewState::default)
+            .with_wake(std::sync::Arc::new(Wake::new()));
+        d.pump();
+        d
+    }
+
+    fn dash_at(d: &mut DashDriver, w: u16, h: u16) -> String {
+        let area = ratatui::layout::Rect::new(0, 0, w, h);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        let look = Look::new(tde_core::Theme::default(), tde_core::IconSet::Unicode);
+        crate::dash_view::render_dash(d.dash_mut(), &look, area, &mut buf);
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| buf[(x, y)].symbol().to_owned())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_narrow_list_and_phone_dashboards_show_spinners_while_they_load() {
+        for (what, full, view, w) in [
+            ("narrow", false, false, 80),
+            ("the list (v)", false, true, 120),
+            ("the grid (v at 80)", false, true, 80),
+            ("the phone", true, false, 50),
+        ] {
+            let mut d = dash_loading(full, view);
+            let s = dash_at(&mut d, w, 24);
+            assert!(s.contains("reading the hosts…"), "{what}: {s}");
+            assert!(
+                s.contains('⠋') || s.contains('⠙') || s.contains('⠹'),
+                "{what}: a spinner: {s}"
+            );
+            assert!(!s.contains("the agents"), "{what}: {s}");
+        }
     }
 }

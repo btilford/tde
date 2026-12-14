@@ -39,15 +39,22 @@ tab lists the acceptance criteria, links and agents instead of counting them.
 
 ## While it loads
 
-The sidebar draws at once. The panes, the ticket, the agents' todo lists and the
-branch's change are each read in the background, and each part not there yet shows a
-spinner where it goes (`⠹ reading the ticket…`); one that cannot be read says why
-(`✗ the ticket: …`) and the empty state follows it. A part that has arrived stays as
-it is while it is read again. Keys work from the first frame.
+The sidebar draws at once, before it reads anything: not the panes, not even this
+host's name or which multiplexer it runs in. The panes, where focus is, the ticket,
+the agents' todo lists and the branch's change are each read in the background, and
+each part not there yet shows a spinner where it goes (`⠹ reading the ticket…`),
+under the tab bar's place, dimmed until the ticket says which tabs it has. A part
+that cannot be read says why (`✗ the ticket: …`) and the empty state follows it. A
+part that has arrived stays as it is while it is read again. A multiplexer slow to
+say where focus is says so on the problem line, and each focus read gives up after
+two seconds. Keys work from the first frame; `:link` and `:unlink` run in the
+background too (`⋯ running :link`, then what they did).
 
 `--follow TARGET` waits for the first read of the panes to find its target; a name
-that matches nothing says so on the problem line. `ui.motion: false` in the config
-draws a still glyph instead of the spinner ([config.md](config.md#motion)).
+that matches nothing says so on the problem line (no pane or session named
+`TARGET`) and the sidebar stays open. It no longer exits nonzero before drawing.
+`ui.motion: false` in the config draws a still glyph instead of the spinner, and the
+sidebar then redraws only as what it shows changes ([config.md](config.md#motion)).
 
 ## Following focus
 

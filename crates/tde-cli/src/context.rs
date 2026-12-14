@@ -14,7 +14,8 @@ use std::collections::HashSet;
 use std::io::{self, IsTerminal as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use clap::Args;
@@ -22,7 +23,7 @@ use serde_json::Value;
 use tde_adapters::fake::{FAKE_NOW, FAKE_TODO_HOOKS, FAKE_TODO_PANE};
 use tde_adapters::mux::{self, Env};
 use tde_adapters::tickets::Pin;
-use tde_adapters::{Adapter, Fake, FakeWork, LocalHost, Runner as _, SystemRunner};
+use tde_adapters::{Adapter, BoundedRunner, Fake, FakeWork, LocalHost, Runner as _, SystemRunner};
 use tde_core::{
     Config, EntityKind, Graph, HostId, ItemId, Locus, MuxKind, NoWork, Profile, ProfileFilter,
     TicketId,
@@ -33,7 +34,7 @@ use tde_tui::context_driver::{ContextSnap, ContextSource, TodoLists, Work};
 use tde_tui::{ContextDriver, Follow, Look, Showing, Sidebar, Tab};
 
 use crate::split;
-use crate::stagger::Stagger;
+use crate::stagger::{FakeDelay, Stagger};
 use crate::{ProfileArg, local_with, unix_now};
 
 /// The tmux pane option that marks a pane as running the sidebar, for `--toggle`.
@@ -76,10 +77,8 @@ pub struct ContextArgs {
     /// Show the built-in sample data instead of this machine.
     #[arg(long)]
     fake: bool,
-    /// With --fake: the sample's parts arrive this many milliseconds apart, to see
-    /// the sidebar load.
-    #[arg(long, value_name = "MS", requires = "fake", hide = true)]
-    fake_delay: Option<u64>,
+    #[command(flatten)]
+    delay: FakeDelay,
     /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
     /// from COLORTERM and TERM.
     #[arg(long, value_enum, value_name = "DEPTH")]
@@ -147,15 +146,33 @@ fn todo_lists(todos: Todos, host: Option<HostId>) -> TodoLists {
 struct LiveContext {
     config: Config,
     filter: ProfileFilter,
-    /// This machine, whose event log the todo lists come from.
-    host: Option<HostId>,
-    /// A multiplexer handle of the focus worker's own.
-    focus: Option<Arc<dyn mux::Mux + Send + Sync>>,
+    env: Env,
+    /// This host and its multiplexer, read once, by the first worker that needs
+    /// them ([`LiveContext::here`]): nothing is read before the first frame.
+    here: OnceLock<Here>,
     /// What `--ticket`, `--branch` or `--worktree` pinned.
     pin: Option<Pin>,
     /// The config file, to read the ticket links again after `:link`.
     config_path: PathBuf,
 }
+
+/// This host and the multiplexer the sidebar runs in.
+#[derive(Debug)]
+struct Here {
+    /// This machine, whose event log the todo lists come from, or why its name
+    /// could not be read.
+    host: Result<HostId, String>,
+    /// The multiplexer ([`mux::detect`]), `None` outside every one.
+    kind: Option<MuxKind>,
+}
+
+/// How long one focus read may take: what the multiplexer is asked twice a second.
+/// A wedged one then fails the read, which the next one tries again, instead of
+/// holding the focus worker for good.
+const FOCUS_BUDGET: Duration = Duration::from_secs(2);
+
+/// How long finding this host and its multiplexer may take, once.
+const HERE_BUDGET: Duration = Duration::from_secs(2);
 
 impl LiveContext {
     /// Whether the work item comes from the ticket sources by the pane's checkout
@@ -163,16 +180,60 @@ impl LiveContext {
     fn by_checkout(&self) -> bool {
         self.pin.is_none() && !self.config.tickets.sources.is_empty()
     }
+
+    /// This host and its multiplexer: read by the first worker to ask, within
+    /// [`HERE_BUDGET`]; the others wait for it.
+    fn here(&self) -> &Here {
+        self.here.get_or_init(|| {
+            let read = BoundedRunner::within(HERE_BUDGET);
+            Here {
+                host: LocalHost::new(read.clone(), Profile::Personal)
+                    .host_id()
+                    .map_err(|e| format!("this host's name: {e:#}")),
+                kind: mux::detect(&self.env, self.config.default_mux.kind(), &read),
+            }
+        })
+    }
+
+    /// This host, if its name was read.
+    fn host(&self) -> Option<&HostId> {
+        self.here().host.as_ref().ok()
+    }
+
+    /// The multiplexer, for one read on its own time budget: `None` outside every
+    /// one, or with no host name to build its ids.
+    fn mux(&self, runner: BoundedRunner) -> Option<Box<dyn mux::Mux>> {
+        let here = self.here();
+        let (kind, host) = (here.kind?, here.host.as_ref().ok()?);
+        Some(mux::local(
+            kind,
+            runner,
+            host.clone(),
+            Profile::Personal,
+            self.env.clone(),
+        ))
+    }
+
+    /// Whether the sidebar runs in tmux, as far as is known: once found, what was
+    /// found; before, whether `$TMUX` is set.
+    fn in_tmux(&self) -> bool {
+        self.here
+            .get()
+            .map_or(self.env.tmux.is_some(), |h| h.kind == Some(MuxKind::Tmux))
+    }
 }
 
 impl ContextSource for LiveContext {
     fn snapshot(&self) -> Result<ContextSnap, String> {
         let mut problems = Vec::new();
+        if let Err(e) = &self.here().host {
+            problems.push(e.clone());
+        }
         let mut found =
             local_with(&self.config, &mut |w| problems.push(w)).map_err(|e| format!("{e:#}"))?;
         // The agents in the panes from the status log, so a stalled one shows here
         // as it does in the nav and the portal.
-        if let Some(host) = &self.host {
+        if let Some(host) = self.host() {
             match crate::nav::statuses() {
                 Ok(s) => crate::nav::add_agents(
                     &mut found.items,
@@ -191,23 +252,31 @@ impl ContextSource for LiveContext {
         })
     }
 
+    /// Asked of the multiplexer within [`FOCUS_BUDGET`].
     fn focus(&self) -> Result<Option<ItemId>, String> {
-        let Some(m) = &self.focus else {
+        let Some(m) = self.mux(BoundedRunner::within(FOCUS_BUDGET)) else {
             return Ok(None);
         };
-        let focused = crate::panes::focused(
-            m.kind(),
-            &tde_adapters::mux::Env::from_process(),
-            m.own_pane(),
-            || m.focused(),
-        )
-        .map_err(|e| format!("{}: {e}", m.kind()))?;
+        let own = m.own_pane();
+        let focused = crate::panes::focused(m.kind(), &self.env, own.clone(), || m.focused())
+            .map_err(|e| format!("{}: {e}", m.kind()))?;
         // On the sidebar itself: keep showing the pane the user came from.
-        Ok(focused.filter(|f| Some(f) != m.own_pane().as_ref()))
+        Ok(focused.filter(|f| Some(f) != own.as_ref()))
     }
 
+    /// From the environment: never blocks. Asked once a focus read answered, so
+    /// the multiplexer is known by then.
     fn own_pane(&self) -> Option<ItemId> {
-        self.focus.as_ref()?.own_pane()
+        let here = self.here.get()?;
+        let (kind, host) = (here.kind?, here.host.as_ref().ok()?);
+        mux::local(
+            kind,
+            SystemRunner,
+            host.clone(),
+            Profile::Personal,
+            self.env.clone(),
+        )
+        .own_pane()
     }
 
     fn work(&self) -> Result<Work, String> {
@@ -227,7 +296,7 @@ impl ContextSource for LiveContext {
         let events = EventLog::new(&dir)
             .read_recent(2)
             .map_err(|e| format!("reading the event log: {e:#}"))?;
-        Ok(todo_lists(Todos::fold(&events), self.host.clone()))
+        Ok(todo_lists(Todos::fold(&events), self.host().cloned()))
     }
 
     fn branch(&self, at: &Locus) -> Vec<tde_core::Reference> {
@@ -371,13 +440,7 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         return Ok(ExitCode::FAILURE);
     }
     let config = Config::load_from(config_path)?;
-    // `--toggle` marks the pane it opens; on the way out the mark goes with the
-    // sidebar, so the pane, if it outlives it, is never taken for one.
     let env = Env::from_process();
-    let kind = mux::detect(&env, config.default_mux.kind(), &SystemRunner);
-    let own_tmux_pane = (kind == Some(MuxKind::Tmux))
-        .then(|| env.tmux_pane.clone())
-        .flatten();
     let look = Look::new(
         crate::terminal_theme(&config, args.colors),
         crate::terminal_glyphs(&config, args.colors),
@@ -398,35 +461,26 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
         (None, Showing::Target(t)) => Some(t.clone()),
         (None, _) => None,
     };
-    // Nothing is read here: the sidebar draws at once, and its workers read the
-    // panes, the ticket, the todo lists and the branch.
+    // Nothing is read here, not even the hostname or which multiplexer this is:
+    // the sidebar draws at once, and its workers read the panes, the ticket, the
+    // todo lists and the branch.
+    let mut live = None;
     let source: Arc<dyn ContextSource> = if args.fake {
         Arc::new(FakeContext {
             filter,
-            stagger: Stagger::new(args.fake_delay),
+            stagger: args.delay.stagger(),
         })
     } else {
-        let host = LocalHost::new(SystemRunner, Profile::Personal)
-            .host_id()
-            .ok();
-        let focus = match (kind, &host) {
-            (Some(k), Some(h)) => Some(mux::local_shared(
-                k,
-                SystemRunner,
-                h.clone(),
-                Profile::Personal,
-                env,
-            )),
-            _ => None,
-        };
-        Arc::new(LiveContext {
+        let l = Arc::new(LiveContext {
             config,
             filter,
-            host,
-            focus,
+            env: env.clone(),
+            here: OnceLock::new(),
             pin: pin.map(|(p, _)| p),
             config_path: config_path.to_owned(),
-        })
+        });
+        live = Some(Arc::clone(&l));
+        l
     };
     let now = source.now();
     let mut sidebar = Sidebar::new(Graph::default(), now)
@@ -442,8 +496,10 @@ pub fn run(config_path: &Path, args: &ContextArgs) -> Result<ExitCode> {
     }
     let driver = ContextDriver::new(sidebar, source, showing);
     let ran = tde_tui::run_context(driver, &look).context("context");
-    if let Some(pane) = own_tmux_pane {
-        let _ = SystemRunner.stdout("tmux", &["set-option", "-p", "-u", "-t", &pane, MARK]);
+    // `--toggle` marks the pane it opens; on the way out the mark goes with the
+    // sidebar, so the pane, if it outlives it, is never taken for one.
+    if let Some(pane) = live.filter(|l| l.in_tmux()).and(env.tmux_pane.as_deref()) {
+        let _ = SystemRunner.stdout("tmux", &["set-option", "-p", "-u", "-t", pane, MARK]);
     }
     ran?;
     Ok(ExitCode::SUCCESS)

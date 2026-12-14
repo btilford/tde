@@ -8,6 +8,23 @@
 
 use std::time::{Duration, Instant};
 
+/// `--fake-delay MS`, flattened into each surface's arguments: one flag, one help
+/// text, for the nav, the dashboard and the context sidebar.
+#[derive(Debug, Clone, Copy, Default, clap::Args)]
+pub(crate) struct FakeDelay {
+    /// With --fake: the sample's parts arrive this many milliseconds apart, to see
+    /// the surface load.
+    #[arg(long = "fake-delay", value_name = "MS", requires = "fake", hide = true)]
+    fake_delay: Option<u64>,
+}
+
+impl FakeDelay {
+    /// When each part arrives, from now.
+    pub(crate) fn stagger(self) -> Stagger {
+        Stagger::new(self.fake_delay)
+    }
+}
+
 /// When each part of the sample arrives.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Stagger {

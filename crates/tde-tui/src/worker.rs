@@ -13,17 +13,20 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
-/// A read of `T` that runs on a worker thread of its own, kept for every read.
-pub struct Fetch<T> {
-    read: Arc<dyn Fn() -> T + Send + Sync>,
+/// A read of `T` that runs on a worker thread of its own, kept for every read. A
+/// fetch with an argument `A` hands each read what it is for
+/// ([`Fetch::with_arg`], [`Fetch::start_with`]): the branch of one checkout, one
+/// `:` line.
+pub struct Fetch<T, A = ()> {
+    read: Arc<dyn Fn(A) -> T + Send + Sync>,
     /// The worker: where to ask, and where it answers. Started on the first read,
     /// and again if it died.
-    worker: Option<(Sender<()>, Receiver<T>)>,
+    worker: Option<(Sender<A>, Receiver<T>)>,
     started: Option<Instant>,
     deadline: Duration,
 }
 
-impl<T> std::fmt::Debug for Fetch<T> {
+impl<T, A> std::fmt::Debug for Fetch<T, A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Fetch")
             .field("busy", &self.started.is_some())
@@ -35,6 +38,19 @@ impl<T> std::fmt::Debug for Fetch<T> {
 impl<T: Send + 'static> Fetch<T> {
     /// A fetch that runs `read`, stalled after `deadline`.
     pub fn new(read: impl Fn() -> T + Send + Sync + 'static, deadline: Duration) -> Self {
+        Self::with_arg(move |()| read(), deadline)
+    }
+
+    /// Start a read, unless one is in flight. Returns whether one started.
+    pub fn start(&mut self) -> bool {
+        self.start_with(())
+    }
+}
+
+impl<T: Send + 'static, A: Send + 'static> Fetch<T, A> {
+    /// A fetch that runs `read` on what each [`Fetch::start_with`] hands it,
+    /// stalled after `deadline`.
+    pub fn with_arg(read: impl Fn(A) -> T + Send + Sync + 'static, deadline: Duration) -> Self {
         Self {
             read: Arc::new(read),
             worker: None,
@@ -44,14 +60,14 @@ impl<T: Send + 'static> Fetch<T> {
     }
 
     fn spawn(&mut self) {
-        let (ask_tx, ask_rx) = mpsc::channel::<()>();
+        let (ask_tx, ask_rx) = mpsc::channel::<A>();
         let (tx, rx) = mpsc::channel();
         let read = Arc::clone(&self.read);
         std::thread::spawn(move || {
             // Ends when the fetch is dropped (its sender goes) or the surface stops
             // listening.
-            while ask_rx.recv().is_ok() {
-                if tx.send(read()).is_err() {
+            while let Ok(a) = ask_rx.recv() {
+                if tx.send(read(a)).is_err() {
                     break;
                 }
             }
@@ -59,25 +75,25 @@ impl<T: Send + 'static> Fetch<T> {
         self.worker = Some((ask_tx, rx));
     }
 
-    /// Start a read, unless one is in flight. Returns whether one started.
-    pub fn start(&mut self) -> bool {
+    /// Start a read of `arg`, unless one is in flight. Returns whether one started.
+    pub fn start_with(&mut self, arg: A) -> bool {
         if self.started.is_some() {
             return false;
         }
         if self.worker.is_none() {
             self.spawn();
         }
-        let sent = self
-            .worker
-            .as_ref()
-            .is_some_and(|(ask, _)| ask.send(()).is_ok());
-        if !sent {
+        let sent = match self.worker.as_ref() {
+            Some((ask, _)) => ask.send(arg),
+            None => return false,
+        };
+        if let Err(mpsc::SendError(arg)) = sent {
             // The worker died (a read panicked): a new one takes the read.
             self.spawn();
             if !self
                 .worker
                 .as_ref()
-                .is_some_and(|(ask, _)| ask.send(()).is_ok())
+                .is_some_and(|(ask, _)| ask.send(arg).is_ok())
             {
                 return false;
             }
@@ -199,5 +215,23 @@ mod tests {
         }
         assert!(ids.windows(2).all(|w| w[0] == w[1]), "{ids:?}");
         assert_ne!(ids[0], std::thread::current().id());
+    }
+
+    #[test]
+    fn a_read_with_an_argument_answers_for_what_it_was_asked() {
+        let mut f = Fetch::with_arg(|n: u32| n * 2, Duration::from_secs(5));
+        for n in [3, 5] {
+            assert!(f.start_with(n));
+            assert!(!f.start_with(9), "one in flight at a time");
+            let mut got = None;
+            for _ in 0..200 {
+                got = f.poll();
+                if got.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(got, Some(n * 2));
+        }
     }
 }

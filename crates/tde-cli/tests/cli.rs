@@ -3021,6 +3021,23 @@ fn context_draws_before_its_parts_arrive_and_fills_in() {
     );
 }
 
+/// `--follow` a name nothing has: the sidebar still draws and stays open, and the
+/// problem line says what it did not find (it used to exit nonzero before drawing).
+#[cfg(unix)]
+#[test]
+fn context_follow_of_an_unknown_target_draws_and_says_so() {
+    let dir = scratch("context-follow-missing");
+    let Some(t) = PrivateTmux::start("unfound", &context_cmd(&dir, "--fake --follow nowhere"))
+    else {
+        return;
+    };
+    let screen = t.wait_for("%0", "no pane or session named `nowhere`");
+    assert!(screen.contains("tde · context"), "{screen}");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let still = t.tmux(&["capture-pane", "-p", "-t", "%0"]);
+    assert!(still.contains("tde · context"), "still open: {still}");
+}
+
 #[cfg(unix)]
 #[test]
 fn context_follows_the_focused_pane_of_a_private_tmux() {
@@ -9521,11 +9538,28 @@ fn dash_draws_before_its_parts_arrive_and_fills_in() {
     };
     let first = t.wait_for("%0", "reading the hosts");
     assert!(first.contains("NEEDS A DECISION"), "{first}");
-    assert!(first.contains("reading the agents"), "{first}");
+    assert!(!first.contains("reading the agents"), "one name: {first}");
     assert!(!first.contains("62%"), "{first}");
     let screen = t.wait_for("%0", "│▌story · in-progress · size M");
     assert!(screen.contains("3 need you"), "{screen}");
     t.wait_for("%0", "62%");
+}
+
+/// `--empty` honours `--fake-delay` too: the frame first, then the empty state.
+#[cfg(unix)]
+#[test]
+fn dash_empty_waits_for_its_fake_delay() {
+    let dir = scratch("dash-empty-load");
+    let Some(t) = PrivateTmux::start_sized(
+        "dashempty",
+        &dash_cmd(&dir, "--fake --empty --fake-delay 1500"),
+        120,
+    ) else {
+        return;
+    };
+    let first = t.wait_for("%0", "reading the hosts");
+    assert!(first.contains("tde · dashboard"), "{first}");
+    t.wait_for("%0", "need you");
 }
 
 /// The decision column in a private tmux: Tab focuses it, the approver's choices

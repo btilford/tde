@@ -10,8 +10,12 @@ to tap, never condensed.
 ![The nav](screenshots/nav-full-42.png)
 
 The nav draws at once and reads its hosts in the background: until the first
-snapshot arrives its body says `⠹ reading the hosts…`, with a turning spinner, and a
-host still loading says so on its header. Keys work meanwhile.
+snapshot arrives its body says `⠹ reading the hosts…`, with a turning spinner (the
+footer's count is `⠹ need you` until there is one), and a host still loading says so
+on its header. A first snapshot that fails says why (`✗ the hosts: …`) and is tried
+again at the next read. Keys work meanwhile; a jump or a reply before the first
+snapshot says `still reading the hosts`, and `no multiplexer available` once it
+found none.
 
 ## Rows
 

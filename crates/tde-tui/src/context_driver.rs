@@ -1,21 +1,25 @@
 //! The context sidebar's reads, on workers: the panes, where focus is, the
 //! work-item source, the agents' todo lists and the focused branch, each a
-//! [`Section`] of its own. The sidebar is drawn at once and fills in as each one
-//! arrives; a part not there yet shows a spinner ([`crate::section`]). The UI thread
-//! never waits on a multiplexer, git, a forge or the event log.
+//! [`Section`] of its own, and the `:link` / `:unlink` lines the user runs. The
+//! sidebar is drawn at once and fills in as each one arrives; a part not there yet
+//! shows a spinner ([`crate::section`]). Nothing the loop runs waits on a
+//! multiplexer, git, a forge or the event log: the source is made without reading
+//! any of them ([`ContextSource`]), and `r` only marks the ticket to fetch again
+//! (the fetch runs on the work-item source's own thread).
 //!
 //! [`ContextSource`] is what the workers read; [`ContextDriver`] owns the
 //! [`Sidebar`] and decides when each read is due. [`crate::run::run_context`] is
 //! the terminal loop around it.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tde_core::{Check, Graph, ItemId, Locus, NoWork, Reference, WorkItemSource};
 
+use crate::cmdline::Line;
 use crate::context::{ContextLoad, PaneKey, Sidebar, resolve_target};
 use crate::run::{NAV_DEADLINE, RELOAD, TICK, WOKEN_RELOAD, WokenReloads};
-use crate::section::{Load, SPIN, Section};
+use crate::section::{Load, Section};
 use crate::wake::{Listener, Wake};
 use crate::worker::Fetch;
 
@@ -34,9 +38,10 @@ pub struct ContextSnap {
     pub problem: Option<String>,
 }
 
-/// What the sidebar's workers read. Every method but [`ContextSource::command`]
+/// What the sidebar's workers read. Every method but [`ContextSource::own_pane`]
 /// and [`ContextSource::now`] runs on a worker thread, and may take as long as a
-/// multiplexer, git or a forge does.
+/// multiplexer, git or a forge does; those two run on the UI thread and must not
+/// block.
 pub trait ContextSource: Send + Sync {
     /// The panes and agents now. `Err` says why not: the sidebar keeps the last.
     fn snapshot(&self) -> Result<ContextSnap, String>;
@@ -45,7 +50,8 @@ pub trait ContextSource: Send + Sync {
     fn focus(&self) -> Result<Option<ItemId>, String> {
         Ok(None)
     }
-    /// The sidebar's own pane: what it shows while focus has never left it.
+    /// The sidebar's own pane: what it shows while focus has never left it. On the
+    /// UI thread, after a focus read answered.
     fn own_pane(&self) -> Option<ItemId> {
         None
     }
@@ -63,12 +69,15 @@ pub trait ContextSource: Send + Sync {
     /// Now, in seconds since the Unix epoch. On the UI thread: must not block.
     fn now(&self) -> i64;
     /// Run a `:` line the sidebar cannot answer itself (`:link`, `:unlink`) for the
-    /// checkout at `at`, on the UI thread: what it said, or the problem.
-    fn command(&self, line: &crate::cmdline::Line, at: &Locus) -> Result<String, String> {
+    /// checkout at `at`: what it said, or the problem.
+    fn command(&self, line: &Line, at: &Locus) -> Result<String, String> {
         let _ = at;
         Err(format!(":{} is not available here", line.verb.name))
     }
 }
+
+/// A `:` line that ran: the line, and what it said.
+type Ran = (Line, Result<String, String>);
 
 /// What the sidebar shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,18 +97,16 @@ pub struct ContextDriver {
     source: Arc<dyn ContextSource>,
     showing: Showing,
     snap: Section<ContextSnap>,
-    focus: Fetch<Result<Option<ItemId>, String>>,
-    /// When the last focus read was asked.
-    focused: Option<Instant>,
-    focus_problem: Option<String>,
+    /// Where focus is, asked every [`TICK`] while following it.
+    focus: Section<Option<ItemId>>,
     work: Section<Work>,
     todos: Section<TodoLists>,
     /// The branch's links, with the checkout they were read for.
-    branch: Section<(Locus, Vec<Reference>)>,
-    /// The checkout the next branch read is for.
-    branch_at: Arc<Mutex<Locus>>,
-    /// The checkout the last branch read was asked for, and when.
-    branch_asked: Option<(Locus, Instant)>,
+    branch: Section<(Locus, Vec<Reference>), Locus>,
+    /// The checkout the last branch read was asked for.
+    branch_asked: Option<Locus>,
+    /// The `:` line running, for the checkout it was typed in.
+    cmd: Fetch<Ran, (Line, Locus)>,
     shown: Option<ItemId>,
     target_problem: Option<String>,
     woken: WokenReloads,
@@ -131,19 +138,25 @@ impl ContextDriver {
         let s = Arc::clone(&source);
         let snap = Section::new("the panes", move || s.snapshot(), deadline);
         let s = Arc::clone(&source);
-        let focus = Fetch::new(move || s.focus(), deadline);
+        let focus = Section::new("where focus is", move || s.focus(), deadline);
         let s = Arc::clone(&source);
         let work = Section::new("the ticket", move || s.work(), deadline);
         let s = Arc::clone(&source);
         let todos = Section::new("the todo lists", move || s.todos(), deadline);
-        let branch_at = Arc::new(Mutex::new(Locus::default()));
-        let (s, at) = (Arc::clone(&source), Arc::clone(&branch_at));
-        let branch = Section::new(
+        let s = Arc::clone(&source);
+        let branch = Section::with_arg(
             "the branch",
-            move || {
-                let at = at.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            move |at: Locus| {
                 let links = s.branch(&at);
                 Ok((at, links))
+            },
+            deadline,
+        );
+        let s = Arc::clone(&source);
+        let cmd = Fetch::with_arg(
+            move |(line, at): (Line, Locus)| {
+                let said = s.command(&line, &at);
+                (line, said)
             },
             deadline,
         );
@@ -153,13 +166,11 @@ impl ContextDriver {
             showing,
             snap,
             focus,
-            focused: None,
-            focus_problem: None,
             work,
             todos,
             branch,
-            branch_at,
             branch_asked: None,
+            cmd,
             shown: None,
             target_problem: None,
             woken: WokenReloads::new(WOKEN_RELOAD),
@@ -191,9 +202,19 @@ impl ContextDriver {
         self.shown.as_ref()
     }
 
-    /// Take in what the workers answered and start the reads that are due. Never
-    /// waits on a read.
-    pub fn pump(&mut self) {
+    /// Take in what the workers answered, run what the keys asked for (a `:` line,
+    /// `r`), and start the reads that are due. Never waits on a read. Returns
+    /// whether anything shown changed: the loop draws only then, or for a spinner.
+    pub fn pump(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(line) = self.sidebar.take_command() {
+            self.command(line);
+            changed = true;
+        }
+        if self.sidebar.take_refresh() {
+            self.refresh();
+            changed = true;
+        }
         self.sidebar.set_now(self.source.now());
         let mut again = false;
         if self.snap.poll() {
@@ -205,8 +226,8 @@ impl ContextDriver {
         }
         again |= self.work.poll();
         again |= self.todos.poll();
-        if let Some(r) = self.focus.poll() {
-            again |= self.focused_on(r);
+        if self.focus.poll() {
+            again |= self.focused_on();
         }
         // A ticket fetched in the background, or a refresh: look again.
         again |= self.work.value().is_some_and(|w| w.changed());
@@ -215,20 +236,30 @@ impl ContextDriver {
         }
         if self.branch.poll() {
             self.set_branch();
+            changed = true;
+        }
+        if let Some((line, said)) = self.cmd.poll() {
+            self.ran(&line, said);
+            changed = true;
         }
         self.start_due();
+        let before = self.sidebar.load().clone();
         self.publish_load();
-        self.sidebar.set_status(self.problem());
+        changed |= *self.sidebar.load() != before;
+        let status = self.problem();
+        changed |= self.sidebar.status() != status.as_deref();
+        self.sidebar.set_status(status);
+        changed || again
     }
 
-    /// A focus read answered.
-    fn focused_on(&mut self, r: Result<Option<ItemId>, String>) -> bool {
-        match r {
-            Ok(Some(f)) => {
-                self.focus_problem = None;
-                if self.shown.as_ref() == Some(&f) {
+    /// A focus read answered: whether what is shown moved.
+    fn focused_on(&mut self) -> bool {
+        match self.focus.load() {
+            Load::Ready(Some(f)) => {
+                if self.shown.as_ref() == Some(f) {
                     return false;
                 }
+                let f = f.clone();
                 // A pane the graph does not have yet: read the panes now.
                 if self.sidebar.graph().get(&f).is_none() {
                     self.snap.soon();
@@ -236,21 +267,13 @@ impl ContextDriver {
                 self.shown = Some(f);
                 true
             }
-            Ok(None) => {
-                self.focus_problem = None;
-                // Focus has never left the sidebar: show where it runs.
-                if self.shown.is_none()
-                    && let Some(own) = self.source.own_pane()
-                {
-                    self.shown = Some(own);
-                    return true;
-                }
-                false
+            // Focus has never left the sidebar: show where it runs.
+            Load::Ready(None) if self.shown.is_none() => {
+                self.shown = self.source.own_pane();
+                self.shown.is_some()
             }
-            Err(e) => {
-                self.focus_problem = Some(e);
-                false
-            }
+            // A read that failed keeps the pane shown; the problem line says why.
+            _ => false,
         }
     }
 
@@ -268,7 +291,7 @@ impl ContextDriver {
                 self.target_problem = None;
             }
             None => {
-                self.target_problem = Some(format!("--follow: no pane or session named `{t}`"));
+                self.target_problem = Some(format!("no pane or session named `{t}`"));
             }
         }
     }
@@ -313,22 +336,16 @@ impl ContextDriver {
         if self.work.due(Duration::MAX) {
             self.work.start();
         }
-        if self.showing == Showing::Focus
-            && self.focused.is_none_or(|t| t.elapsed() >= TICK)
-            && self.focus.start()
-        {
-            self.focused = Some(Instant::now());
+        if self.showing == Showing::Focus && self.focus.due(TICK) {
+            self.focus.start();
         }
         let at = self.sidebar.locus().clone();
-        let moved = self.branch_asked.as_ref().is_none_or(|(a, _)| a != &at);
-        if (moved || self.branch.due(every)) && !self.branch.busy() {
-            *self
-                .branch_at
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = at.clone();
-            if self.branch.start() {
-                self.branch_asked = Some((at, Instant::now()));
-            }
+        let moved = self.branch_asked.as_ref() != Some(&at);
+        if (moved || self.branch.due(every))
+            && !self.branch.busy()
+            && self.branch.start_with(at.clone())
+        {
+            self.branch_asked = Some(at);
         }
     }
 
@@ -336,9 +353,9 @@ impl ContextDriver {
     /// checkout than the one shown are loading again, for this one.
     fn publish_load(&mut self) {
         let here = self.sidebar.locus();
-        let branch = match (self.branch.value(), &self.branch_asked) {
-            (Some((at, _)), Some((asked, since))) if at != here && asked == here => {
-                Load::Loading { since: *since }
+        let branch = match (self.branch.value(), &self.branch_asked, self.branch.asked()) {
+            (Some((at, _)), Some(asked), Some(since)) if at != here && asked == here => {
+                Load::Loading { since }
             }
             _ => self.branch.status(),
         };
@@ -350,8 +367,9 @@ impl ContextDriver {
         });
     }
 
-    /// The status line: a focus read that failed, a target not found, what the
-    /// last snapshot could not read, or that the panes are slow.
+    /// The status line: the panes or focus slow to answer, a focus read that
+    /// failed, a target not found, a `:` line still running, or what the last
+    /// snapshot could not read.
     fn problem(&self) -> Option<String> {
         if self.snap.stalled() {
             return Some(if self.snap.is_loading() {
@@ -360,8 +378,16 @@ impl ContextDriver {
                 "⋯ the panes are slow: showing the last ones".to_owned()
             });
         }
-        self.focus_problem
-            .clone()
+        if self.focus.stalled() {
+            return Some("⋯ the multiplexer is slow to say where focus is".to_owned());
+        }
+        if self.cmd.stalled() {
+            return Some("⋯ the command is slow".to_owned());
+        }
+        self.focus
+            .load()
+            .problem()
+            .map(str::to_owned)
             .or_else(|| self.target_problem.clone())
             .or_else(|| self.snap.load().problem().map(str::to_owned))
             .or_else(|| self.snap.value().and_then(|s| s.problem.clone()))
@@ -372,16 +398,16 @@ impl ContextDriver {
         self.sidebar.load().loading()
     }
 
-    /// How long the loop may wait for an event: a spinner's turn while a part
-    /// loads (with `motion`), soon while a read is out, else a tick.
-    pub fn wait(&self, motion: bool) -> Duration {
-        if motion && self.loading() {
-            SPIN
-        } else if self.snap.busy()
+    /// How long the loop may wait for an event: soon while a read is out, so its
+    /// answer shows when it comes, else a tick. [`crate::section::Redraw::wait`]
+    /// cuts it to a spinner's frame.
+    pub fn wait(&self) -> Duration {
+        if self.snap.busy()
             || self.focus.busy()
             || self.work.busy()
             || self.todos.busy()
             || self.branch.busy()
+            || self.cmd.busy()
         {
             Duration::from_millis(60)
         } else {
@@ -395,11 +421,21 @@ impl ContextDriver {
         self.listener.poll(wait)
     }
 
-    /// Run a `:` line the sidebar handed over; after a `:link` or `:unlink`, the
-    /// work-item source is made again, so the pane's ticket follows the link.
-    pub fn command(&mut self, line: &crate::cmdline::Line) {
+    /// Run a `:` line the sidebar handed over, on its worker: one at a time.
+    fn command(&mut self, line: Line) {
         let at = self.sidebar.locus().clone();
-        let said = self.source.command(line, &at);
+        let verb = line.verb.name;
+        if self.cmd.start_with((line, at)) {
+            self.sidebar.said(Ok(format!("⋯ running :{verb}")));
+        } else {
+            self.sidebar
+                .said(Err(format!(":{verb}: the last command is still running")));
+        }
+    }
+
+    /// A `:` line ran. After a `:link` or `:unlink`, the work-item source is made
+    /// again, so the pane's ticket follows the link.
+    fn ran(&mut self, line: &Line, said: Result<String, String>) {
         let ok = said.is_ok();
         self.sidebar.said(said);
         if ok && matches!(line.verb.name, "link" | "unlink") {
@@ -408,8 +444,9 @@ impl ContextDriver {
         }
     }
 
-    /// `r`: fetch the ticket shown again.
-    pub fn refresh(&self) {
+    /// `r`: mark the ticket shown to fetch again. Nothing runs here: the source
+    /// fetches on its own thread and [`WorkItemSource::changed`] says when.
+    fn refresh(&self) {
         if let Some(w) = self.work.value() {
             w.refresh();
         }

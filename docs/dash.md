@@ -21,11 +21,16 @@ do for `tde nav`.
 
 ## While it loads
 
-The frame, the tabs and the "needs a decision" column draw at once. Until the first
-snapshot arrives, a spinner stands where the cards go, in the column and on the
-summary line (`⠹ reading the agents…`); the quota is read on its own and has its own
-spinner, so a slow quota never holds the cards. A snapshot that fails says why on the
-footer; the last one stays shown.
+The frame, the tabs and the "needs a decision" column draw at once, in every
+layout (cards, list, grid and `--full`). Until the first snapshot of the hosts
+arrives, a spinner stands where the cards go, in the column and on the summary line
+(`⠹ reading the hosts…`, or `hosts ⠹` where words do not fit); the quota is read on
+its own and has its own spinner, so a slow quota never holds the cards. After it,
+while a host is still loading, the summary counts the hosts that have answered
+(`hosts ███░ 3/4`) and that host's dot turns. A snapshot that fails says why on the
+footer; the last one stays shown. Keys that act on a session (`⏎`, a digit) say
+`still reading the hosts` until the first snapshot, and `no multiplexer available`
+when it found none.
 
 ## Tabs
 

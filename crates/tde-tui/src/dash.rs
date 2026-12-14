@@ -659,8 +659,9 @@ pub enum DashOutcome {
 /// ([`crate::run::DashDriver`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DashLoad {
-    /// The snapshot: the cards, the decisions, the counts and the hosts.
-    pub agents: Status,
+    /// The snapshot of the hosts: the cards, the decisions, the counts and the
+    /// hosts' dots.
+    pub hosts: Status,
     /// The quota, when a source reports one: `None` where none does.
     pub quota: Option<Status>,
 }
@@ -669,7 +670,7 @@ impl Default for DashLoad {
     /// Waiting for the first snapshot, with no quota source.
     fn default() -> Self {
         Self {
-            agents: Load::loading(),
+            hosts: Load::loading(),
             quota: None,
         }
     }
@@ -678,7 +679,7 @@ impl Default for DashLoad {
 impl DashLoad {
     /// Whether any part is still on its first read.
     pub fn loading(&self) -> bool {
-        self.agents.is_loading() || self.quota.as_ref().is_some_and(Load::is_loading)
+        self.hosts.is_loading() || self.quota.as_ref().is_some_and(Load::is_loading)
     }
 }
 
@@ -797,7 +798,7 @@ impl Dash {
         self.model = DashModel::build(data, &self.lenses, &self.lens, source, quota);
         self.updated = Some(at);
         self.loaded = true;
-        self.load.agents = Load::Ready(());
+        self.load.hosts = Load::Ready(());
         let kept = self
             .focus
             .as_ref()
@@ -856,6 +857,17 @@ impl Dash {
     /// Where each part stands.
     pub const fn load(&self) -> &DashLoad {
         &self.load
+    }
+
+    /// Whether a spinner shows: a part is on its first read, or a host in the
+    /// summary is still loading.
+    pub fn spinning(&self) -> bool {
+        self.load.loading()
+            || self
+                .model
+                .hosts
+                .iter()
+                .any(|h| h.status == HostStatus::Loading)
     }
 
     /// The quota, read on its own worker: shown from the next frame.

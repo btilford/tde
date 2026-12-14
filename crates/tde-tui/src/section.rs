@@ -4,9 +4,10 @@
 //! one that has not ([`loading_spans`]), and why for one that failed
 //! ([`failed_spans`]).
 //!
-//! [`Load`] is a section's state, [`Section`] a section with its worker. A loop
-//! redraws every [`SPIN`] while any section it shows is [`Load::Loading`], and
-//! only as its data changes otherwise.
+//! [`Load`] is a section's state, [`Section`] a section with its worker.
+//! [`Redraw`] is when a loop draws: as its data changes, and every [`SPIN`] while a
+//! spinner turns (`ui.motion`). With motion off it never draws more often than its
+//! data changes, however often it polls.
 //!
 //! ```text
 //! ⠹ reading the panes…
@@ -14,6 +15,7 @@
 //! ███░░ 3/5
 //! ```
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use ratatui::text::Span;
@@ -45,6 +47,86 @@ pub fn spinner(glyphs: Glyphs, elapsed: Duration, motion: bool) -> &'static str 
     let n = elapsed.as_millis() / SPIN.as_millis();
     let i = usize::try_from(n % frames.len() as u128).unwrap_or(0);
     frames[i]
+}
+
+/// When the spinners of this process started: what [`spinner_now`] and
+/// [`Redraw`] turn by, so every spinner on screen turns on the same frame.
+fn epoch() -> Instant {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    *EPOCH.get_or_init(Instant::now)
+}
+
+/// The spinner's frame now: [`spinner`] by the process's one clock, for a part
+/// with no start of its own (a host still loading).
+pub fn spinner_now(glyphs: Glyphs, motion: bool) -> &'static str {
+    spinner(glyphs, epoch().elapsed(), motion)
+}
+
+/// The spinner's frame number now, by the process's one clock.
+fn frame() -> u128 {
+    epoch().elapsed().as_millis() / SPIN.as_millis()
+}
+
+/// When a surface's loop draws, and how long it may wait for an event. One rule for
+/// every loop: draw when something changed ([`Redraw::mark`]: a key, a read that
+/// answered, a status that moved), or, with `motion` on while a spinner shows, when
+/// the spinner's frame turned. A wedged read, or a spinner with `ui.motion: false`,
+/// draws nothing.
+#[derive(Debug)]
+pub struct Redraw {
+    dirty: bool,
+    /// The spinner frame last drawn, while one turns.
+    frame: Option<u128>,
+}
+
+impl Default for Redraw {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Redraw {
+    /// Drawn at once: the first frame.
+    pub const fn new() -> Self {
+        Self {
+            dirty: true,
+            frame: None,
+        }
+    }
+
+    /// Something changed: draw on the next [`Redraw::due`].
+    pub const fn mark(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Mark when `changed`.
+    pub const fn mark_if(&mut self, changed: bool) {
+        self.dirty |= changed;
+    }
+
+    /// Whether to draw now: something changed, or with `motion` and a spinner
+    /// showing (`spinning`), its frame turned. Clears the mark.
+    pub fn due(&mut self, motion: bool, spinning: bool) -> bool {
+        let frame = (motion && spinning).then(frame);
+        let due = self.dirty || (frame.is_some() && frame != self.frame);
+        if due {
+            self.dirty = false;
+            self.frame = frame;
+        }
+        due
+    }
+
+    /// How long the loop may wait for an event: `base` (what its reads ask for),
+    /// cut to the spinner's next frame while one turns.
+    pub fn wait(base: Duration, motion: bool, spinning: bool) -> Duration {
+        if !(motion && spinning) {
+            return base;
+        }
+        let spin = SPIN.as_millis();
+        let into = epoch().elapsed().as_millis() % spin;
+        let next = u64::try_from(spin - into).unwrap_or(1).max(1);
+        base.min(Duration::from_millis(next))
+    }
 }
 
 /// Where one section stands.
@@ -126,16 +208,17 @@ impl<T> Load<T> {
 }
 
 /// A section and the worker that reads it, the way [`Fetch`] reads: one read at a
-/// time, never waited on, stalled past its deadline.
-pub struct Section<T> {
+/// time, never waited on, stalled past its deadline. A section with an argument
+/// `A` hands each read what it is for ([`Section::with_arg`]).
+pub struct Section<T, A = ()> {
     what: String,
-    fetch: Fetch<Result<T, String>>,
+    fetch: Fetch<Result<T, String>, A>,
     load: Load<T>,
     /// When the read in flight, or the last one, started.
     asked: Option<Instant>,
 }
 
-impl<T> std::fmt::Debug for Section<T> {
+impl<T, A> std::fmt::Debug for Section<T, A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Section")
             .field("what", &self.what)
@@ -152,9 +235,25 @@ impl<T: Send + 'static> Section<T> {
         read: impl Fn() -> Result<T, String> + Send + Sync + 'static,
         deadline: Duration,
     ) -> Self {
+        Self::with_arg(what, move |()| read(), deadline)
+    }
+
+    /// Start a read unless one is in flight. Returns whether one started.
+    pub fn start(&mut self) -> bool {
+        self.start_with(())
+    }
+}
+
+impl<T: Send + 'static, A: Send + 'static> Section<T, A> {
+    /// [`Section::new`], each read handed what [`Section::start_with`] says.
+    pub fn with_arg(
+        what: impl Into<String>,
+        read: impl Fn(A) -> Result<T, String> + Send + Sync + 'static,
+        deadline: Duration,
+    ) -> Self {
         Self {
             what: what.into(),
-            fetch: Fetch::new(read, deadline),
+            fetch: Fetch::with_arg(read, deadline),
             load: Load::loading(),
             asked: None,
         }
@@ -165,9 +264,9 @@ impl<T: Send + 'static> Section<T> {
         &self.what
     }
 
-    /// Start a read unless one is in flight. Returns whether one started.
-    pub fn start(&mut self) -> bool {
-        let started = self.fetch.start();
+    /// Start a read of `arg` unless one is in flight. Returns whether one started.
+    pub fn start_with(&mut self, arg: A) -> bool {
+        let started = self.fetch.start_with(arg);
         if started {
             self.asked = Some(Instant::now());
         }
@@ -178,6 +277,11 @@ impl<T: Send + 'static> Section<T> {
     /// `every` ago.
     pub fn due(&self, every: Duration) -> bool {
         self.asked.is_none_or(|t| t.elapsed() >= every)
+    }
+
+    /// When the read in flight, or the last one, was asked.
+    pub const fn asked(&self) -> Option<Instant> {
+        self.asked
     }
 
     /// Read again at the next [`Section::due`], whatever the interval.
@@ -239,7 +343,7 @@ fn ellipsis(glyphs: Glyphs) -> &'static str {
 
 /// One section still loading, `elapsed` in: `⠹ reading <what>…`, muted.
 pub fn loading_spans(look: &Look, what: &str, elapsed: Duration) -> Vec<Span<'static>> {
-    let spin = spinner(look.icons, elapsed, look.motion);
+    let spin = spinner(look.icons, elapsed, look.motion());
     vec![
         Span::styled(spin, look.state(State::Working)),
         Span::styled(
@@ -415,5 +519,36 @@ mod tests {
         assert_eq!(progress(u, 9, 3, 3), "███ 9/3");
         let a: Glyphs = IconSet::Ascii.into();
         assert_eq!(progress(a, 1, 2, 4), "##-- 1/2");
+    }
+
+    #[test]
+    fn a_loop_draws_on_a_change_and_on_a_turn_only_with_motion() {
+        let mut r = Redraw::new();
+        assert!(r.due(false, false), "the first frame");
+        assert!(!r.due(false, false), "nothing changed");
+        assert!(!r.due(false, true), "a spinner with motion off: no redraw");
+        r.mark();
+        assert!(r.due(false, true));
+        assert!(!r.due(false, true));
+        // With motion, the next frame of the spinner is a redraw, and only it.
+        assert!(r.due(true, true), "the first spinning frame");
+        assert!(!r.due(true, true), "same frame");
+        std::thread::sleep(SPIN + Duration::from_millis(5));
+        assert!(r.due(true, true), "the spinner turned");
+        assert!(!r.due(true, false), "no spinner shown: nothing to turn");
+    }
+
+    #[test]
+    fn the_wait_is_cut_to_the_next_frame_only_while_a_spinner_turns() {
+        let base = Duration::from_millis(500);
+        assert_eq!(Redraw::wait(base, false, true), base);
+        assert_eq!(Redraw::wait(base, true, false), base);
+        assert!(Redraw::wait(base, true, true) <= SPIN);
+        let short = Duration::from_millis(1);
+        assert_eq!(
+            Redraw::wait(short, true, true),
+            short,
+            "never longer than base"
+        );
     }
 }

@@ -1558,6 +1558,9 @@ pub struct Nav {
     unread: HashSet<ItemId>,
     reach: Reach,
     loading: bool,
+    /// Why the first snapshot could not be read: no rows ever arrived. The next
+    /// read that answers clears it.
+    failed: Option<String>,
     /// The spinner's frame for what is loading: the first snapshot, a host still
     /// loading. Turned by the loop ([`Nav::set_spin`]).
     spin: &'static str,
@@ -1628,6 +1631,7 @@ impl Nav {
             unread: HashSet::new(),
             reach: Reach::default(),
             loading: true,
+            failed: None,
             spin: "⋯",
             hits: Vec::new(),
             rows: 0,
@@ -1713,6 +1717,7 @@ impl Nav {
         self.said = crate::talk::said(&data.runs, &data.talks, &data.sessions);
         self.data = data;
         self.loading = false;
+        self.failed = None;
         self.rebuild();
         self.forget_answered();
         self.settle();
@@ -1836,15 +1841,46 @@ impl Nav {
         self.phone
     }
 
-    /// Whether no snapshot has arrived yet.
+    /// Whether the first snapshot is still being read: no snapshot has arrived
+    /// and none has failed.
     pub const fn loading(&self) -> bool {
         self.loading
+    }
+
+    /// A snapshot read failed. Before any arrived, the nav stops loading and says
+    /// why in its body until one does; after, the rows it has stay.
+    pub fn set_failed(&mut self, why: String) {
+        if self.loading || self.failed.is_some() {
+            self.loading = false;
+            self.failed = Some(why);
+        }
+    }
+
+    /// Why the nav has no rows: its first snapshot failed, and none has come since.
+    pub fn failed(&self) -> Option<&str> {
+        self.failed.as_deref()
+    }
+
+    /// Whether a spinner shows: the first snapshot is read, or a host's header says
+    /// it is still loading.
+    pub fn spinning(&self) -> bool {
+        self.loading
+            || self
+                .data
+                .graph
+                .items()
+                .any(|i| i.kind() == EntityKind::Host && HostStatus::of(i) == HostStatus::Loading)
     }
 
     /// The spinner's frame to draw what is loading with
     /// ([`crate::section::spinner`]).
     pub const fn set_spin(&mut self, frame: &'static str) {
         self.spin = frame;
+    }
+
+    /// The spinner's frame drawn now.
+    pub const fn spin(&self) -> &'static str {
+        self.spin
     }
 
     /// Now.
@@ -3826,15 +3862,20 @@ pub fn layout(nav: &Nav, g: impl Into<Glyphs>, w: usize) -> Vec<NavLine> {
         group_lines(nav, g, group, 0, &needle, w, &mut out);
     }
     if out.is_empty() {
-        let msg = if nav.loading() {
-            format!("{} reading the hosts…", nav.spin)
+        let (msg, tone) = if nav.loading() {
+            (format!("{} reading the hosts…", nav.spin), Tone::Muted)
+        } else if let Some(why) = nav.failed() {
+            (
+                format!("{} the hosts: {why}", g.state(State::Error)),
+                Tone::State(State::Error),
+            )
         } else if !needle.is_empty() {
-            "no session matches".to_owned()
+            ("no session matches".to_owned(), Tone::Muted)
         } else {
-            "nothing to show".to_owned()
+            ("nothing to show".to_owned(), Tone::Muted)
         };
         out.push(NavLine {
-            left: vec![seg(msg, Tone::Muted)],
+            left: vec![seg(msg, tone)],
             ..NavLine::default()
         });
     }

@@ -19,18 +19,16 @@ use clap::Args;
 use tde_adapters::fake::{FAKE_NOW, FakeWork};
 use tde_adapters::mux::{self, Env};
 use tde_adapters::{LocalHost, SystemRunner};
-use tde_core::{
-    Config, EntityKind, Graph, HostId, MuxActions, NoWork, Profile, ProfileFilter, WorkItemSource,
-};
+use tde_core::{Config, EntityKind, Graph, HostId, NoWork, Profile, ProfileFilter, WorkItemSource};
 use tde_tui::attach::ProcessAttacher;
 use tde_tui::nav::{NavData, NavSource, find_lens};
 use tde_tui::preview::PreviewState;
-use tde_tui::{Dash, DashDriver, DashFeed, DashTab, Look, NoMux, QuotaRead, RecordingMux};
+use tde_tui::{Dash, DashDriver, DashFeed, DashTab, Look, QuotaRead, RecordingMux};
 
 use crate::ProfileArg;
 use crate::nav::{FakeSource, LiveSource, Shared};
 use crate::project::PreviewSource;
-use crate::stagger::Stagger;
+use crate::stagger::{FakeDelay, Stagger};
 
 #[derive(Debug, Args)]
 pub struct DashArgs {
@@ -52,10 +50,8 @@ pub struct DashArgs {
     /// With --fake: the sample with no work items, for the empty state.
     #[arg(long, requires = "fake", hide = true)]
     empty: bool,
-    /// With --fake: the sample's parts arrive this many milliseconds apart, to see
-    /// the dashboard load.
-    #[arg(long, value_name = "MS", requires = "fake", hide = true)]
-    fake_delay: Option<u64>,
+    #[command(flatten)]
+    delay: FakeDelay,
     /// How many colors the terminal draws: 16, 256 or truecolor. Default: guessed
     /// from COLORTERM and TERM.
     #[arg(long, value_enum, value_name = "DEPTH")]
@@ -77,10 +73,13 @@ pub const DEFAULT_LENS: &str = "work-item";
 /// The sample with every work item taken out: what the empty state looks like.
 struct EmptySource {
     filter: ProfileFilter,
+    /// When the snapshot arrives (`--fake-delay`).
+    stagger: Stagger,
 }
 
 impl NavSource for EmptySource {
     fn snapshot(&self) -> Result<NavData, String> {
+        self.stagger.wait(0);
         let mut data = crate::nav::fake_data(self.filter)?;
         let items = data
             .graph
@@ -140,9 +139,9 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
     // A tap is how the phone answers: `--full` always takes the mouse.
     let mouse = args.full || config.mouse.on();
     if args.fake {
-        let stagger = Stagger::new(args.fake_delay);
+        let stagger = args.delay.stagger();
         let source: Arc<dyn NavSource> = if args.empty {
-            Arc::new(EmptySource { filter })
+            Arc::new(EmptySource { filter, stagger })
         } else {
             Arc::new(FakeSource { filter, stagger })
         };
@@ -163,14 +162,16 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
     }
     // Wake on the daemon's `changed` lines, instead of the timer alone.
     crate::feed::start();
-    let host = LocalHost::new(SystemRunner, Profile::Personal)
+    let host_read = LocalHost::new(SystemRunner, Profile::Personal)
         .host_id()
-        .ok();
+        .map_err(|e| format!("{e:#}"));
+    let host = host_read.as_ref().ok().cloned();
     let env = Env::from_process();
     let kind = mux::detect(&env, config.default_mux.kind(), &SystemRunner);
-    // The bridge carries out `⏎`, the way the nav's does: filled in by the first
-    // snapshot, read on a worker.
-    let mut bridge = crate::nav::unread_bridge(kind, host.as_ref(), &env);
+    // The bridge carries out `⏎`, the way the nav's does: its keys act once the
+    // first snapshot, read on a worker, has found the multiplexer.
+    let (mut bridge, seen) =
+        crate::nav::unread_bridge(kind, host_read.as_ref().map_err(String::as_str), &env);
     // One capture source for every pane's screen: the choices an entry offers.
     let shared = Shared(Arc::new(PreviewSource::of(
         false,
@@ -188,17 +189,13 @@ pub fn run(config_path: &Path, args: &DashArgs) -> Result<ExitCode> {
             talks: None,
             cursor: std::sync::Mutex::new(None),
             status: None,
+            seen: Some(seen),
         }),
         work: Box::new(|_: &Graph| Box::new(NoWork) as Box<dyn WorkItemSource>),
         quota: None,
     };
-    let mut no_mux = NoMux;
-    let mux: &mut dyn MuxActions = match bridge.as_mut() {
-        Some(b) => b,
-        None => &mut no_mux,
-    };
     let driver = DashDriver::new(dash, feed, screens);
-    tde_tui::run_dash(driver, &look, mux, mouse, &mut ProcessAttacher).context("dash")?;
+    tde_tui::run_dash(driver, &look, &mut bridge, mouse, &mut ProcessAttacher).context("dash")?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -214,9 +211,21 @@ mod tests {
     }
 
     #[test]
+    fn the_empty_sample_arrives_as_late_as_fake_delay_says() {
+        let src = EmptySource {
+            filter: ProfileFilter::ALL,
+            stagger: Stagger::new(Some(150)),
+        };
+        let t = std::time::Instant::now();
+        src.snapshot().expect("snapshot");
+        assert!(t.elapsed() >= std::time::Duration::from_millis(140));
+    }
+
+    #[test]
     fn the_empty_sample_has_no_work_items_and_still_has_agents() {
         let d = EmptySource {
             filter: ProfileFilter::ALL,
+            stagger: Stagger::default(),
         }
         .snapshot()
         .expect("snapshot");

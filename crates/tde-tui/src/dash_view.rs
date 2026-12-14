@@ -37,7 +37,7 @@ use crate::dash::{Columns, Dash, DashCard, DashHit, DashTab, DashView, Decision,
 use crate::entry::HostStatus;
 use crate::focus::{self, FocusStyle, bottom, side, top};
 use crate::keys::{Action, format_keys};
-use crate::section::{Load, loading_spans, spinner, status_spans};
+use crate::section::{Load, loading_spans, progress, spinner, spinner_now, status_spans};
 use crate::status_bar::{Tone, duration, quota_tone};
 use crate::view::{Look, age, badge, fit, spread, width};
 
@@ -149,9 +149,24 @@ pub fn summary(dash: &Dash, look: &Look, w: usize) -> Spans {
 fn summary_at(dash: &Dash, look: &Look, d: &Detail) -> Spans {
     let m = dash.model();
     let mut out = Vec::new();
-    // No snapshot yet: no counts to give, only that they are being read.
+    // No snapshot of the hosts yet: no counts to give, only that they are read
+    // (`⠹ reading the hosts…`, or `hosts ⠹` where words do not fit).
     if !dash.loaded() {
-        out.extend(status_spans(look, "the agents", &dash.load().agents).unwrap_or_default());
+        let st = &dash.load().hosts;
+        if d.words {
+            out.extend(status_spans(look, "the hosts", st).unwrap_or_default());
+        } else {
+            out.push(Span::styled("hosts ", look.muted()));
+            out.push(match st {
+                Load::Failed(_) => {
+                    Span::styled(look.icons.state(State::Error), look.state(State::Error))
+                }
+                _ => Span::styled(
+                    spinner(look.icons, st.elapsed(), look.motion()),
+                    look.state(State::Working),
+                ),
+            });
+        }
     }
     for (i, (level, long, short)) in [
         (Attention::NeedsYou, "need you", "need you"),
@@ -224,10 +239,24 @@ fn summary_at(dash: &Dash, look: &Look, d: &Detail) -> Spans {
         } else {
             "●"
         };
+        // Hosts still loading: how many have answered, `██░ 2/3`.
+        let loading = m
+            .hosts
+            .iter()
+            .filter(|h| h.status == HostStatus::Loading)
+            .count();
+        if loading > 0 && d.words {
+            let total = m.hosts.len();
+            out.push(Span::raw(" "));
+            out.push(Span::styled(
+                progress(look.icons, total - loading, total, total.min(5)),
+                look.muted(),
+            ));
+        }
         for h in &m.hosts {
             let (g, st) = match h.status {
                 HostStatus::Local | HostStatus::Up => (dot, State::Done),
-                HostStatus::Loading => (look.icons.state(State::Working), State::Working),
+                HostStatus::Loading => (spinner_now(look.icons, look.motion()), State::Working),
                 HostStatus::Down => (look.icons.state(State::Error), State::Error),
             };
             out.push(Span::raw(" "));
@@ -793,8 +822,8 @@ fn decision_lines(
     if !dash.loaded() {
         if room > 0 {
             out.push(
-                status_spans(look, "the agents", &dash.load().agents)
-                    .unwrap_or_else(|| loading_spans(look, "the agents", Duration::ZERO)),
+                status_spans(look, "the hosts", &dash.load().hosts)
+                    .unwrap_or_else(|| loading_spans(look, "the hosts", Duration::ZERO)),
             );
         }
         return out;
@@ -990,7 +1019,7 @@ fn no_cards(dash: &Dash, look: &Look, w: usize, room: usize, phone: bool) -> Opt
     if !dash.loaded() {
         let mut row = vec![Span::raw("   ")];
         row.extend(
-            status_spans(look, "the hosts", &dash.load().agents)
+            status_spans(look, "the hosts", &dash.load().hosts)
                 .unwrap_or_else(|| loading_spans(look, "the hosts", Duration::ZERO)),
         );
         return Some(lines(vec![Vec::new(), row]));

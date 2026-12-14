@@ -24,7 +24,7 @@ use tde_core::{Check, CheckState, RefGroup, State};
 use unicode_width::UnicodeWidthStr;
 
 use crate::context::{Sidebar, Tab, tally};
-use crate::section::status_spans;
+use crate::section::{spinner, status_spans};
 use crate::view::{Look, age, fit, hints, spread, width};
 
 type Spans = Vec<Span<'static>>;
@@ -565,6 +565,25 @@ fn tab_bar(s: &Sidebar, look: &Look, w: usize) -> Vec<Spans> {
     rows
 }
 
+/// The tab bar while the ticket is read, before any tab is known: the usual tabs
+/// dimmed after a spinner, where the real bar will stand, so the body does not move
+/// down when the ticket arrives.
+fn loading_tab_bar(s: &Sidebar, look: &Look) -> Vec<Spans> {
+    let ticket = &s.load().ticket;
+    let mut row = vec![Span::styled(
+        spinner(look.icons, ticket.elapsed(), look.motion()),
+        look.state(State::Working),
+    )];
+    for t in [Tab::Ticket, Tab::Checks, Tab::Plan, Tab::Links] {
+        row.push(Span::raw(" "));
+        row.push(Span::styled(
+            t.label().to_owned(),
+            look.muted().add_modifier(Modifier::DIM),
+        ));
+    }
+    vec![row]
+}
+
 /// The footer: the mode badge and the key hints that fit in `w` columns. Hints are
 /// listed most needed first and drop from the end, so a narrow pane loses `r refresh`
 /// before `c hide`, and never shows a hint cut in half.
@@ -968,6 +987,21 @@ pub fn render_context(
     buf.set_line(area.x, area.y, &top, area.width);
 
     let (head, body): (Vec<Spans>, Vec<Spans>) = match s.tab() {
+        // The ticket is still read: its tabs' place, dimmed.
+        None if s.load().ticket.is_loading() => (
+            loading_tab_bar(s, look)
+                .into_iter()
+                .chain(std::iter::once(Vec::new()))
+                .collect(),
+            {
+                // The bar's blank line stands above the spinners already.
+                let mut body = no_tab(s, look, iw);
+                if body.first().is_some_and(Vec::is_empty) {
+                    body.remove(0);
+                }
+                body
+            },
+        ),
         None => (Vec::new(), no_tab(s, look, iw)),
         Some(t) => (
             tab_bar(s, look, iw)
