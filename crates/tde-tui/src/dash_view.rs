@@ -351,7 +351,7 @@ const fn view_word(dash: &Dash) -> &'static str {
 
 /// A frame `w` wide with `title` (bold) in its top edge and `right` before the
 /// corner: `╭─ title ──── right ─╮`.
-fn top(title: Spans, right: Spans, edge: Style, w: usize) -> Spans {
+pub(crate) fn top(title: Spans, right: Spans, edge: Style, w: usize) -> Spans {
     let room = w.saturating_sub(4);
     let rw = if right.is_empty() {
         0
@@ -376,7 +376,7 @@ fn top(title: Spans, right: Spans, edge: Style, w: usize) -> Spans {
     fit(out, w)
 }
 
-fn bottom(edge: Style, w: usize) -> Spans {
+pub(crate) fn bottom(edge: Style, w: usize) -> Spans {
     vec![Span::styled(
         format!("╰{}╯", "─".repeat(w.saturating_sub(2))),
         edge,
@@ -384,7 +384,7 @@ fn bottom(edge: Style, w: usize) -> Spans {
 }
 
 /// A body line inside a frame: `│`, the line cut or padded to fit, `│`.
-fn side(line: Spans, edge: Style, w: usize) -> Spans {
+pub(crate) fn side(line: Spans, edge: Style, w: usize) -> Spans {
     let inner = w.saturating_sub(2);
     let line = fit(line, inner);
     let pad = inner.saturating_sub(width(&line));

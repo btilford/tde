@@ -25,6 +25,8 @@
 //!   `:send`'s send guard (decision 22, P4), for `tde cmd` and the `:` of the portal
 //!   and the nav.
 //! - [`whichkey`]: tde's which-key after the sub-prefix, for `tde keys --which-key`.
+//! - [`keymenu`]: every key, searchable, grouped TDE, tmux and Rex, for `tde keys
+//!   --menu`.
 //! - [`worker`]: a read on a worker thread with a deadline, for the nav's snapshots.
 //! - [`run()`]: the terminal loop, mouse included (decision 37).
 //! - [`attach`]: attaching the terminal when a switch outside the multiplexer has no
@@ -48,6 +50,7 @@ pub mod graphics;
 pub mod highlight;
 pub mod history;
 pub mod history_view;
+pub mod keymenu;
 pub mod keys;
 pub mod mode;
 pub mod nav;
@@ -81,7 +84,7 @@ pub use rank::{Frecency, MemoryFrecency, Search, Signals, Tier, rank};
 pub use renderer::{Ansi, Renderer};
 pub use run::{
     DashDriver, DashFeed, Exit, Feed, NavDriver, Options, Order, follow_line, run, run_cmd,
-    run_context, run_dash, run_date_picker, run_follow, run_nav, run_which_key, terminal_cols,
-    terminal_size,
+    run_context, run_dash, run_date_picker, run_follow, run_key_menu, run_nav, run_which_key,
+    terminal_cols, terminal_size,
 };
 pub use view::{Look, render};

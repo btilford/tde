@@ -2164,7 +2164,7 @@ pub enum SubKind {
     Command,
     /// `tde observe`, which is not there yet.
     Observe,
-    /// Every key (`tde keys` in a pager or float).
+    /// Every key, searchable (`tde keys --menu` in a popup or float).
     Keys,
 }
 
@@ -2381,12 +2381,30 @@ fn tmux_sub_action(kind: SubKind) -> Option<String> {
             Some("run-shell -b \"tde cmd --open --client '#{client_name}'\"".to_owned())
         }
         SubKind::Observe => None,
-        SubKind::Keys => Some(sized_popup(
-            "tde · keys",
-            "'tde keys | less -S'",
-            "'tde keys | less -S'",
-        )),
+        SubKind::Keys => Some(key_menu_action()),
     }
+}
+
+/// What `prefix a ?` runs in tmux: the key menu (`tde keys --menu`, P5) in a
+/// borderless popup (the menu draws its own frame), the whole window below 60
+/// columns and 80% x 70% above. Enter in the menu leaves
+/// the tmux commands that replay the chosen key in this client's
+/// [`WHICH_KEY_OPTION`], and they run once the popup has closed: a key that opens
+/// a popup of its own (the portal) could not open it over this one.
+///
+/// As in [`which_key_action`], the outer `run-shell -C` expands the formats once:
+/// `#{client_pid}` into the option's name, and the width test into the popup's size
+/// (`display-popup` reads `-w` and `-h` as they are). `##{` survives as `#{`, read
+/// after the popup closed. `-EE` keeps the popup open when `tde keys --menu` fails.
+fn key_menu_action() -> String {
+    let opt = format!("{WHICH_KEY_OPTION}#{{client_pid}}");
+    let value = format!("##{{{opt}}}");
+    format!(
+        "run-shell -C \"set-option -gu {opt} ; \
+         display-popup -B -EE -w #{{?{NARROW_CLIENT},100%,80%}} -h #{{?{NARROW_CLIENT},100%,70%}} \
+         'tde keys --menu --tmux-option {opt}' ; \
+         if-shell -F '{value}' 'run-shell -C \\\"{value} ; set-option -gu {opt}\\\"'\""
+    )
 }
 
 /// The header comment of the sub-prefix's lines, from [`SUB_KEYS`]: the keys the
@@ -2440,7 +2458,7 @@ pub fn export_tmux_sub(exports: &Exports) -> String {
 
 /// The `keys.lua` lines for the same keys ([`export_tmux_sub`]): sequences after
 /// `prefix <sub>` naming the actions the other lines name, and `tde_keys`, which
-/// runs `tde keys` in a float. Rex shows no which-key of tde's: a key that starts
+/// runs `tde keys --menu` in a float. Rex shows no which-key of tde's: a key that starts
 /// a sequence cannot also run an action.
 pub fn export_rex_sub(prefix: &[Key], exports: &Exports) -> String {
     let Some(sub) = exports.sub_prefix() else {
@@ -2480,7 +2498,7 @@ pub fn export_rex_sub(prefix: &[Key], exports: &Exports) -> String {
             SubKind::Keys => {
                 let _ = writeln!(
                     out,
-                    "rex.bind(\"{seq}\", \"tde_keys\") -- tde keys in a float"
+                    "rex.bind(\"{seq}\", \"tde_keys\") -- tde keys --menu in a float"
                 );
             }
             SubKind::Observe => {}
@@ -2948,13 +2966,20 @@ mod followup_tests {
             assert!(!t.contains(&format!("#{{{op}:")), "{op}: {t}");
         }
         // One popup per launch key, view, attention, dash, and the sub-prefix's
-        // portal and keys: each sizes by the one numeric condition. The only other
-        // `if-shell` is the which-key's replay, which tests its own option.
+        // portal: each sizes by the one numeric condition. The key menu's popup
+        // sizes by it inside its `run-shell -C`, for width and height. The only
+        // other `if-shell`s are the which-key's and the key menu's replays, which
+        // test their own option.
         let popups = t
             .matches(&format!("if-shell -F \"{NARROW_CLIENT}\""))
             .count();
-        assert_eq!(popups, 6, "{t}");
-        assert_eq!(t.matches("if-shell -F").count(), popups + 1, "{t}");
+        assert_eq!(popups, 5, "{t}");
+        assert_eq!(
+            t.matches(&format!("#{{?{NARROW_CLIENT},")).count(),
+            2,
+            "{t}"
+        );
+        assert_eq!(t.matches("if-shell -F").count(), popups + 2, "{t}");
         assert!(
             t.contains(&format!(
                 "if-shell -F '##{{{WHICH_KEY_OPTION}#{{client_pid}}}}'"
@@ -3258,7 +3283,18 @@ mod jump_tests {
             t.contains("bind-key -T tde-nav : run-shell -b \"tde cmd --open"),
             "{t}"
         );
-        assert!(t.contains("bind-key -T tde-nav ? if-shell"), "{t}");
+        // `?` opens the key menu, and runs what Enter chose once the popup closed.
+        assert!(
+            t.contains(
+                "bind-key -T tde-nav ? run-shell -C \"set-option -gu @tde-key-#{client_pid} ; "
+            ),
+            "{t}"
+        );
+        assert!(
+            t.contains("'tde keys --menu --tmux-option @tde-key-#{client_pid}'"),
+            "{t}"
+        );
+        assert!(!t.contains("less -S"), "{t}");
         // `tde observe` is not there yet: a comment, never a bind to nothing.
         assert!(!t.contains("bind-key -T tde-nav o "), "{t}");
         assert!(t.contains("prefix a o is kept for `tde observe`"), "{t}");

@@ -58,9 +58,12 @@ tde setup claude --uninstall  # remove tde's hooks, and only tde's</code></pre>
 <h2 id="keys">Key bindings</h2>
 <pre><code>tde keys export tmux
 tde keys export rex
-tde keys --check    # keys the multiplexer takes first</code></pre>
+tde keys --check    # keys the multiplexer takes first
+tde keys --menu     # every key, searchable: tde's, tmux's and Rex's</code></pre>
 <p>Every tde key from a pane sits behind <code>prefix a</code>; in tmux it shows tde's
-which-key. See <a href="@REPO@/blob/master/docs/config.md#the-sub-prefix-prefix-a">the sub-prefix</a>.</p>
+which-key, and <code>prefix a ?</code> opens the key menu. See
+<a href="@REPO@/blob/master/docs/config.md#the-sub-prefix-prefix-a">the sub-prefix</a> and
+<a href="@REPO@/blob/master/docs/config.md#the-key-menu-tde-keys---menu">the key menu</a>.</p>
 </main>
 <footer><div class="wrap">tde 0.0.1, MIT licensed. <a href="@REPO@">Source</a> ·
 

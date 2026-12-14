@@ -106,7 +106,7 @@ pub fn base64(bytes: &[u8]) -> String {
 
 /// Copy text to the clipboard with OSC 52, which reaches the local clipboard
 /// through ssh and tmux (`set-clipboard on`).
-fn copy(text: &str) -> io::Result<()> {
+pub(crate) fn copy(text: &str) -> io::Result<()> {
     let mut out = io::stdout().lock();
     write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
     out.flush()
@@ -750,6 +750,38 @@ pub fn run_which_key(mut which: crate::whichkey::WhichKey, look: &Look) -> io::R
                     crate::whichkey::Outcome::Continue => {}
                     crate::whichkey::Outcome::Cancel => return Ok(None),
                     crate::whichkey::Outcome::Chosen(key) => return Ok(Some(key)),
+                }
+            }
+        }
+    })();
+    stop(false)?;
+    result
+}
+
+/// Run the key menu (`tde keys --menu`) until it closes: the entry to run, or
+/// `None`. `C-y` copies the entry's binding with OSC 52 and the menu stays open.
+pub fn run_key_menu(menu: &mut crate::keymenu::KeyMenu, look: &Look) -> io::Result<Option<usize>> {
+    use crate::keymenu::Outcome as O;
+    let mut terminal = start(false)?;
+    let result = (|| -> io::Result<Option<usize>> {
+        loop {
+            terminal.draw(|f| {
+                let area = f.area();
+                crate::keymenu::render_key_menu(menu, look, area, f.buffer_mut());
+            })?;
+            if event::poll(TICK)?
+                && let Event::Key(k) = event::read()?
+                && k.kind == KeyEventKind::Press
+            {
+                match menu.key(decode(k)) {
+                    O::Continue => {}
+                    O::Close => return Ok(None),
+                    O::Run(i) => return Ok(Some(i)),
+                    O::Copy(text) => {
+                        if copy(&text).is_err() {
+                            menu.say("could not copy: the terminal took no OSC 52");
+                        }
+                    }
                 }
             }
         }
