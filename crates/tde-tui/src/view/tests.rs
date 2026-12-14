@@ -1883,7 +1883,7 @@ fn while_sources_load_the_empty_list_says_so_and_never_that_nothing_matches() {
         screen.join("\n")
     );
     let (lead, l) = line_with(&screen, "loading history, projects and bookmarks…");
-    assert!(l.contains('⠋') || l.contains('⠙') || l.contains('⠹'), "{l}");
+    assert!(crate::section::shows_spinner(l), "{l}");
     let (then, _) = line_with(&screen, "Nothing matches \"zzqx\" yet.");
     assert!(lead < then);
     // The bookmarks pane waits with their chip and their tab: a spinner, not
