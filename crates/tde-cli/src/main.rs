@@ -220,6 +220,11 @@ struct KeysArgs {
     /// line to replay once the popup closed.
     #[arg(long, value_name = "OPTION", requires = "surface")]
     tmux_option: Option<String>,
+    /// With --menu: open it where `prefix a ?` does, in a tmux popup (the chosen
+    /// key replayed once it closed) or a Rex or zellij floating layer, rather than in
+    /// this terminal. What `:keys` in `tde cmd` runs.
+    #[arg(long, requires = "menu")]
+    float: bool,
     /// With --which-key or --menu: ignore the config file and show the built-in
     /// default keys, and sample multiplexer keys in the menu. The media tapes add
     /// `--fake` to every scene's command so screenshots never show this machine's
@@ -1596,7 +1601,7 @@ impl Live {
 /// and `-T prefix`).
 fn live_keys() -> Live {
     match env_mux() {
-        Ok(Some(mux)) => read_live(mux.as_ref()),
+        Ok(Some(mux)) => read_live_binds(mux.as_ref()),
         Ok(None) => Live::Outside,
         Err(e) => Live::Failed(e),
     }
@@ -1622,7 +1627,7 @@ fn env_mux() -> Result<Option<Box<dyn mux::Mux>>, String> {
 
 /// Read one multiplexer's root and prefix tables. Split out so tests drive it with
 /// fixtures.
-fn read_live(mux: &dyn mux::Mux) -> Live {
+fn read_live_binds(mux: &dyn mux::Mux) -> Live {
     let kind = mux.kind();
     let all = match mux.bindings() {
         Ok(all) => all,
@@ -1638,10 +1643,7 @@ fn read_live(mux: &dyn mux::Mux) -> Live {
             mux::KeyTable::Prefix => {
                 let keys = match kind {
                     tde_core::MuxKind::Rex => b.keys,
-                    _ => b
-                        .keys
-                        .split_once(' ')
-                        .map_or(b.keys.clone(), |(_, k)| k.to_owned()),
+                    _ => tde_tui::keymenu::after_prefix(&b.keys, false),
                 };
                 prefix.push((keys, b.command));
             }
@@ -1994,7 +1996,7 @@ mod tests {
     use tde_core::{HostId, Profile};
     use tde_tui::Keymap;
 
-    use super::{Cli, Live, bindfiles, read_live};
+    use super::{Cli, Live, bindfiles, read_live_binds};
 
     /// Every command-line verb maps to a CLI verb (decision 22): its subcommands
     /// are in the clap tree, and its flags are that command's.
@@ -2056,7 +2058,7 @@ mod tests {
     }
 
     fn live(root: CommandOutput, keymap: &Keymap) -> Vec<String> {
-        let Live::Binds(binds) = read_live(&tmux(root)) else {
+        let Live::Binds(binds) = read_live_binds(&tmux(root)) else {
             panic!("expected binds");
         };
         bindfiles::describe(&bindfiles::collisions(keymap, &binds), "")
@@ -2099,7 +2101,7 @@ mod tests {
                     )),
                 ),
         );
-        let Live::Binds(binds) = read_live(&mux) else {
+        let Live::Binds(binds) = read_live_binds(&mux) else {
             panic!("expected binds");
         };
         let keys: Vec<String> = binds
@@ -2113,7 +2115,7 @@ mod tests {
     #[test]
     fn an_unreadable_multiplexer_says_why() {
         // No fixture answers: the call fails, as with tmux not installed.
-        match read_live(&tmux_on(FixtureRunner::new())) {
+        match read_live_binds(&tmux_on(FixtureRunner::new())) {
             Live::Failed(why) => assert!(why.contains("tmux key bindings not read"), "{why}"),
             _ => panic!("expected a failure"),
         }

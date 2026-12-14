@@ -1,24 +1,28 @@
 //! `tde keys --menu`: every key, searchable, grouped TDE, tmux and Rex (P5, board
-//! SurfKeys). `prefix a ?` opens it in a tmux popup or a Rex float.
+//! SurfKeys). `prefix a ?` opens it in a tmux popup or a Rex float, and so does
+//! `tde keys --menu --float` (`:keys` in `tde cmd`).
 //!
 //! tmux's and Rex's keys come from the running multiplexer through its adapter
-//! (`tmux list-keys`, `rex keymap`), else from the bind file `tde keys --check`
-//! reads (`keys.tmux`, `keys.rex`). Enter runs a key where it can: in tmux, the
-//! tmux commands that replay it are left in `--tmux-option` for the bind line to run
-//! once the popup closed (a key that opens a popup could not open it over this
-//! one); without the option, and in Rex, the adapter runs the binding once the menu
-//! has given the terminal back.
+//! (`tmux list-keys`, with each key's `list-keys -N` note; `rex keymap`), else from
+//! the bind file `tde keys --check` reads (`keys.tmux`, `keys.rex`). Enter runs a key
+//! where it can, always once the menu is out of the way: in tmux, the tmux commands
+//! that replay it are left in `--tmux-option` for the bind line to run once the
+//! popup closed (a key that opens a popup could not open it over this one); in Rex
+//! the menu hides its float first, so the binding acts on the pane below; opened in
+//! a plain pane, the adapter runs the binding once the menu has given the terminal
+//! back.
 
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context as _, Result};
-use tde_adapters::mux::{self, Binding, KeyTable};
+use tde_adapters::mux::{self, Binding, Env, KeyTable};
+use tde_adapters::{LocalHost, SystemRunner};
 use tde_core::config::resolve_config_path;
-use tde_core::{Config, MuxKind};
-use tde_tui::bindfiles;
-use tde_tui::keymenu::{self, Bind, Group, KeyMenu, Run, Source};
+use tde_core::{Config, MuxKind, Profile};
+use tde_tui::bindfiles::{self, Exports};
+use tde_tui::keymenu::{self, Bind, Entry, Group, KeyMenu, Run, Source};
 use tde_tui::keys::{Key, Keymap};
 use tde_tui::nav::NavKeys;
 use tde_tui::{Look, run_key_menu};
@@ -27,31 +31,60 @@ use crate::{
     KeysArgs, env_mux, export_keys, keys_list, terminal_glyphs, terminal_theme, tmux_set_option,
 };
 
-/// One multiplexer's keys as read: the menu's binds and the adapter's bindings
-/// they came from, index for index, to run.
-struct Read {
-    binds: Vec<Bind>,
-    bindings: Vec<Binding>,
+/// The multiplexer this process runs in, by its environment: `Ok(None)` outside
+/// every one (and with `--fake`).
+type LiveMux = Result<Option<Box<dyn mux::Mux>>, String>;
+
+/// The keys read live from one multiplexer: each as the menu shows it, beside the
+/// adapter's binding it came from, to run.
+struct LiveKeys {
+    source: Source,
+    keys: Vec<(Bind, Binding)>,
 }
 
 /// The root and prefix tables of the running multiplexer, no mouse.
-fn read_live(mux: &dyn mux::Mux) -> Result<Read, String> {
+fn read_live_keys(mux: &dyn mux::Mux) -> Result<Vec<(Bind, Binding)>, String> {
     let all = mux
         .bindings()
         .map_err(|e| format!("{} key bindings not read: {e}", mux.kind()))?;
-    let bindings: Vec<Binding> = all
+    Ok(all
         .into_iter()
         .filter(|b| matches!(b.table, KeyTable::Root | KeyTable::Prefix) && !b.is_mouse())
-        .collect();
-    let binds = bindings
-        .iter()
-        .map(|b| Bind {
-            prefix: b.table == KeyTable::Prefix,
-            keys: b.keys.clone(),
-            command: b.command.clone(),
+        .map(|b| {
+            let bind = Bind {
+                prefix: b.table == KeyTable::Prefix,
+                keys: b.keys.clone(),
+                command: b.command.clone(),
+                note: b.note.clone(),
+                repeat: b.repeat,
+            };
+            (bind, b)
         })
-        .collect();
-    Ok(Read { binds, bindings })
+        .collect())
+}
+
+/// What the menu is built from.
+struct Sources<'a> {
+    config_path: &'a Path,
+    config: &'a Config,
+    fake: bool,
+    live: &'a LiveMux,
+}
+
+impl Sources<'_> {
+    fn live_kind(&self) -> Option<MuxKind> {
+        self.live
+            .as_ref()
+            .ok()
+            .and_then(|m| m.as_ref().map(|m| m.kind()))
+    }
+}
+
+/// The menu, with what it was built from that running an entry needs.
+struct Built {
+    menu: KeyMenu,
+    read: Vec<LiveKeys>,
+    exports: Option<Exports>,
 }
 
 /// `tde keys --menu`.
@@ -68,87 +101,29 @@ pub fn run(config_path: &Path, config: Config, args: &KeysArgs) -> Result<ExitCo
         eprintln!("tde keys --menu: --tmux-option {o}: a tmux user option starts with @");
         return Ok(ExitCode::FAILURE);
     }
+    if args.float {
+        return float(config_path);
+    }
     // Not on a terminal (piped, say): the list, for a pager.
     if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
         return keys_list(config_path, &config, &keymap, &nav);
     }
-    // A config the export refuses still lists the rest, and says why at the top.
-    let (exports, export_error) = match export_keys(config_path, &config) {
-        Ok((e, _)) => (Some(e), None),
-        Err(e) => (None, Some(format!("{e:#}"))),
-    };
-    let mut entries = keymenu::tde_entries(&keymap, &nav, exports.as_ref());
-    let mut groups = vec![Group {
-        source: Source::Tde,
-        from: String::new(),
-    }];
     let live = if args.fake { Ok(None) } else { env_mux() };
-    let live_kind = live
-        .as_ref()
-        .ok()
-        .and_then(|m| m.as_ref().map(|m| m.kind()));
-    let mut read: Vec<(Source, Read)> = Vec::new();
-    for (source, kind, file, list) in [
-        (
-            Source::Tmux,
-            MuxKind::Tmux,
-            &config.keys.tmux,
-            "tmux list-keys",
-        ),
-        (Source::Rex, MuxKind::Rex, &config.keys.rex, "rex keymap"),
-    ] {
-        let from = if args.fake {
-            let binds = keymenu::sample_bindings(source);
-            entries.extend(keymenu::live_entries(source, &binds, false));
-            format!("from {list} (sample)")
-        } else if live_kind == Some(kind) {
-            let got = match &live {
-                Ok(Some(m)) => read_live(m.as_ref()),
-                _ => Err("no multiplexer".to_owned()),
-            };
-            match got {
-                Ok(r) => {
-                    entries.extend(keymenu::live_entries(source, &r.binds, true));
-                    read.push((source, r));
-                    format!("from {list}")
-                }
-                Err(e) => format!("not read: {e}"),
-            }
-        } else if let Some(path) = file {
-            let path = resolve_config_path(path, config_path);
-            match read_file(source, &path) {
-                Ok(binds) => {
-                    let shown = home_relative(&path);
-                    entries.extend(keymenu::file_entries(source, &binds, &shown));
-                    format!("from {shown}")
-                }
-                Err(e) => format!("not read: {e:#}"),
-            }
-        } else {
-            let (inside, key) = match source {
-                Source::Rex => ("in Rex", "keys.rex"),
-                _ => ("in tmux", "keys.tmux"),
-            };
-            format!("not read: not {inside} and no {key}")
-        };
-        groups.push(Group { source, from });
-    }
-    // The multiplexer tde runs in comes first after TDE.
-    if live_kind == Some(MuxKind::Rex) {
-        groups.swap(1, 2);
-    }
-    let mut menu = KeyMenu::new(groups, entries);
-    if let Some(e) = export_error {
-        menu.say(format!("the sub-prefix keys are not listed: {e}"));
-    }
+    let sources = Sources {
+        config_path,
+        config: &config,
+        fake: args.fake,
+        live: &live,
+    };
+    let mut built = build(&sources, &keymap, &nav);
     let look = Look::new(
         terminal_theme(&config, None),
         terminal_glyphs(&config, None),
     );
-    let Some(i) = run_key_menu(&mut menu, &look)? else {
+    let Some(i) = run_key_menu(&mut built.menu, &look)? else {
         return Ok(ExitCode::SUCCESS);
     };
-    let entry = menu.entries()[i].clone();
+    let entry = built.menu.entries()[i].clone();
     let mux = match live {
         Ok(Some(m)) => m,
         Ok(None) => {
@@ -160,55 +135,206 @@ pub fn run(config_path: &Path, config: Config, args: &KeysArgs) -> Result<ExitCo
             return Ok(ExitCode::FAILURE);
         }
     };
-    let tmux = mux.kind() == MuxKind::Tmux;
-    let ran = match entry.run {
-        Run::None => return Ok(ExitCode::SUCCESS),
-        Run::Sub(k) if tmux => replay(
-            mux.as_ref(),
-            option,
-            keymenu::tmux_replay_sub(k),
-            &entry.keys,
-        ),
-        Run::Sub(k) => {
-            let sub = exports.as_ref().and_then(bindfiles::Exports::sub_prefix);
-            let found = sub.and_then(|sub| {
-                let seq = rex_seq(&keymap, &[sub, k]);
-                read.iter()
-                    .filter(|(s, _)| *s == Source::Rex)
-                    .flat_map(|(_, r)| r.bindings.iter())
-                    .find(|b| b.keys == seq)
-                    .cloned()
-            });
-            match found {
-                Some(b) => mux.run_binding(&b).map_err(|e| e.to_string()),
-                None => Err(format!(
-                    "{} is not bound in Rex: add the lines `tde keys export rex` prints",
-                    entry.keys
-                )),
-            }
-        }
-        Run::Mux(j) => {
-            let Some((_, r)) = read.iter().find(|(s, _)| *s == entry.source) else {
-                return Ok(ExitCode::SUCCESS);
-            };
-            match (r.binds.get(j), r.bindings.get(j)) {
-                (Some(bind), Some(_)) if tmux && option.is_some() => replay(
-                    mux.as_ref(),
-                    option,
-                    keymenu::tmux_replay_binding(bind),
-                    &entry.keys,
-                ),
-                (_, Some(b)) => mux.run_binding(b).map_err(|e| e.to_string()),
-                _ => Ok(()),
-            }
-        }
-    };
+    let ran = dispatch(mux.as_ref(), &entry, option, &keymap, &built);
     match ran {
         Ok(()) => Ok(ExitCode::SUCCESS),
         Err(e) => {
             eprintln!("tde keys --menu: {}: {e}", entry.keys);
             Ok(ExitCode::FAILURE)
         }
+    }
+}
+
+/// The menu: the TDE group, then a group for tmux and one for Rex, the multiplexer
+/// tde runs in first.
+fn build(sources: &Sources<'_>, keymap: &Keymap, nav: &NavKeys) -> Built {
+    // A config the export refuses still lists the rest, and says why at the top.
+    let (exports, export_error) = match export_keys(sources.config_path, sources.config) {
+        Ok((e, _)) => (Some(e), None),
+        Err(e) => (None, Some(format!("{e:#}"))),
+    };
+    let mut entries = keymenu::tde_entries(keymap, nav, exports.as_ref());
+    let mut groups = vec![Group {
+        source: Source::Tde,
+        from: String::new(),
+    }];
+    let mut read = Vec::new();
+    for source in [Source::Tmux, Source::Rex] {
+        let from = mux_group(sources, source, &mut entries, &mut read);
+        groups.push(Group { source, from });
+    }
+    if sources.live_kind() == Some(MuxKind::Rex) {
+        groups.swap(1, 2);
+    }
+    let mut menu = KeyMenu::new(groups, entries);
+    if let Some(e) = export_error {
+        menu.say(format!("the sub-prefix keys are not listed: {e}"));
+    }
+    Built {
+        menu,
+        read,
+        exports,
+    }
+}
+
+/// One multiplexer's group: its entries added to `entries` (and, read live, its
+/// keys to `read`), and where they came from or why there are none.
+fn mux_group(
+    sources: &Sources<'_>,
+    source: Source,
+    entries: &mut Vec<Entry>,
+    read: &mut Vec<LiveKeys>,
+) -> String {
+    let keys = &sources.config.keys;
+    let (kind, file, list, inside, key) = match source {
+        Source::Rex => (MuxKind::Rex, &keys.rex, "rex keymap", "in Rex", "keys.rex"),
+        _ => (
+            MuxKind::Tmux,
+            &keys.tmux,
+            "tmux list-keys",
+            "in tmux",
+            "keys.tmux",
+        ),
+    };
+    if sources.fake {
+        let binds = keymenu::sample_bindings(source);
+        entries.extend(keymenu::live_entries(source, &binds, false));
+        return format!("from {list} (sample)");
+    }
+    if sources.live_kind() == Some(kind) {
+        let got = match sources.live {
+            Ok(Some(m)) => read_live_keys(m.as_ref()),
+            _ => Err("no multiplexer".to_owned()),
+        };
+        return match got {
+            Ok(keys) => {
+                let binds: Vec<Bind> = keys.iter().map(|(b, _)| b.clone()).collect();
+                entries.extend(keymenu::live_entries(source, &binds, true));
+                read.push(LiveKeys { source, keys });
+                format!("from {list}")
+            }
+            Err(e) => format!("not read: {e}"),
+        };
+    }
+    let Some(path) = file else {
+        return format!("not read: not {inside} and no {key}");
+    };
+    let path = resolve_config_path(path, sources.config_path);
+    match read_file(source, &path) {
+        Ok(binds) => {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            let shown = crate::worktree::tilde(&path, &home);
+            entries.extend(keymenu::file_entries(source, &binds, &shown));
+            format!("from {shown}")
+        }
+        Err(e) => format!("not read: {e:#}"),
+    }
+}
+
+/// Run the chosen entry, once the menu is out of the way.
+fn dispatch(
+    mux: &dyn mux::Mux,
+    entry: &Entry,
+    option: Option<&str>,
+    keymap: &Keymap,
+    built: &Built,
+) -> Result<(), String> {
+    let tmux = mux.kind() == MuxKind::Tmux;
+    let binding = match entry.run {
+        Run::None => return Ok(()),
+        Run::Sub(k) if tmux => {
+            return replay(mux, option, keymenu::tmux_replay_sub(k), &entry.keys);
+        }
+        Run::Sub(k) => {
+            let seq = built
+                .exports
+                .as_ref()
+                .and_then(Exports::sub_prefix)
+                .map(|sub| rex_seq(keymap, &[sub, k]));
+            let found = built
+                .read
+                .iter()
+                .filter(|r| r.source == Source::Rex)
+                .flat_map(|r| r.keys.iter())
+                .find(|(_, b)| seq.as_deref() == Some(b.keys.as_str()));
+            let Some((_, b)) = found else {
+                return Err(format!(
+                    "{} is not bound in Rex: add the lines `tde keys export rex` prints",
+                    entry.keys
+                ));
+            };
+            b
+        }
+        Run::Mux(j) => {
+            let Some((bind, b)) = built
+                .read
+                .iter()
+                .find(|r| r.source == entry.source)
+                .and_then(|r| r.keys.get(j))
+            else {
+                return Ok(());
+            };
+            if tmux && option.is_some() {
+                return replay(mux, option, keymenu::tmux_replay_binding(bind), &entry.keys);
+            }
+            b
+        }
+    };
+    // In a Rex float, hide it first: the binding then acts on the pane below, as a
+    // tmux key does once the popup has closed. Outside a float there is nothing to
+    // hide.
+    mux.leave_float()
+        .map_err(|e| format!("hiding the menu's float: {e}"))?;
+    mux.run_binding(binding).map_err(|e| e.to_string())
+}
+
+/// `tde keys --menu --float`: open the menu where `prefix a ?` opens it. In tmux
+/// that is the bind line's own command (a popup, and the chosen key replayed once it
+/// closed); in Rex and zellij a floating layer running `tde keys --menu`.
+fn float(config_path: &Path) -> Result<ExitCode> {
+    let env = Env::from_process();
+    let Some(kind) = mux::detect(&env, None, &SystemRunner) else {
+        eprintln!(
+            "tde keys --menu --float: not inside tmux, Rex or zellij \
+             (none of $TMUX, $REX_SESSION, $ZELLIJ is set)"
+        );
+        return Ok(ExitCode::FAILURE);
+    };
+    let host = LocalHost::new(SystemRunner, Profile::Personal);
+    let m = mux::local(kind, SystemRunner, host.host_id()?, Profile::Personal, env);
+    if kind == MuxKind::Tmux {
+        m.run_binding(&tmux_command(bindfiles::key_menu_action()))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let exe = std::env::current_exe().context("finding the tde binary")?;
+    let command = vec![
+        exe.display().to_string(),
+        "--config".to_owned(),
+        config_path.display().to_string(),
+        "keys".to_owned(),
+        "--menu".to_owned(),
+    ];
+    let cols = m.window_cols().or_else(tde_tui::terminal_cols);
+    m.float(&mux::Float {
+        title: "tde · keys".to_owned(),
+        command,
+        cwd: None,
+        cols,
+    })?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A tmux command line to run through the adapter, as a binding of no key.
+fn tmux_command(command: String) -> Binding {
+    Binding {
+        table: KeyTable::Other(String::new()),
+        keys: String::new(),
+        command,
+        args: Vec::new(),
+        note: String::new(),
+        repeat: false,
     }
 }
 
@@ -228,12 +354,7 @@ fn replay(
         Some(o) if tmux_set_option(o, &commands) => Ok(()),
         Some(o) => Err(format!("tmux set-option {o} failed")),
         None => mux
-            .run_binding(&Binding {
-                table: KeyTable::Other(String::new()),
-                keys: String::new(),
-                command: commands,
-                args: Vec::new(),
-            })
+            .run_binding(&tmux_command(commands))
             .map_err(|e| e.to_string()),
     }
 }
@@ -258,14 +379,5 @@ fn read_file(source: Source, path: &PathBuf) -> Result<bindfiles::MuxBinds> {
     } else {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         bindfiles::read_tmux(path, home.as_deref()).map_err(anyhow::Error::msg)
-    }
-}
-
-/// `path` with the home directory as `~`, as the group heading shows it.
-fn home_relative(path: &Path) -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
-        Some(rest) => format!("~/{}", rest.display()),
-        None => path.display().to_string(),
     }
 }

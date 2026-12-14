@@ -786,6 +786,53 @@ impl<R: Runner + Sync> Mux for Rex<R> {
         args.extend(binding.args.iter().map(String::as_str));
         self.rex(&args).map(drop)
     }
+
+    fn leave_float(&self) -> Result<bool, AdapterError> {
+        let (Some(session), Some(block)) = (
+            self.env.rex_session.as_deref(),
+            self.env.rex_block.as_deref(),
+        ) else {
+            return Ok(false);
+        };
+        let view = self.json(&["api", "call", "-s", session, "session.view"])?;
+        let Some(layer) = float_of(&view, block) else {
+            return Ok(false);
+        };
+        // Minimized, not closed: closing the layer would end this process with it.
+        // Rex gives focus back to the layer used before, where the binding then acts.
+        let args = serde_json::json!({
+            "session_id": session,
+            "layer_id": layer,
+            "state": "minimized",
+        })
+        .to_string();
+        self.rex(&[
+            "api",
+            "call",
+            "-s",
+            session,
+            "session.set_layer_state",
+            &args,
+        ])
+        .map(|_| true)
+    }
+}
+
+/// The floating layer of `session.view` that holds `block`, if it is in one.
+fn float_of(view: &Value, block: &str) -> Option<String> {
+    view.get("windows")?
+        .as_array()?
+        .iter()
+        .filter_map(|w| w.get("layers")?.as_array())
+        .flatten()
+        .filter(|l| json_str(l, &["kind"]).as_deref() == Some("floating"))
+        .find(|l| {
+            l.get("blocks").and_then(Value::as_array).is_some_and(|bs| {
+                bs.iter()
+                    .any(|b| json_str(b, &["block_id"]).as_deref() == Some(block))
+            })
+        })
+        .and_then(|l| json_str(l, &["layer_id"]))
 }
 
 /// `rex keymap --json` as bindings: one key is the root table, a sequence the
@@ -832,6 +879,8 @@ fn parse_keymap(v: &Value) -> Vec<Binding> {
                 keys: keys.join(">"),
                 command,
                 args,
+                note: String::new(),
+                repeat: false,
             })
         })
         .collect()
@@ -1686,6 +1735,40 @@ mod tests {
                     "pane.split direction=right ratio=0.5".to_owned()
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn leaving_a_float_minimizes_the_layer_this_block_is_in() {
+        let set = serde_json::json!({
+            "session_id": S1, "layer_id": "layer:3", "state": "minimized",
+        })
+        .to_string();
+        let r = FixtureRunner::new()
+            .with(
+                &format!("rex api call -s {S1} session.view"),
+                CommandOutput::ok(S1_WINDOWS),
+            )
+            .with(
+                &format!("rex api call -s {S1} session.set_layer_state {set}"),
+                CommandOutput::ok("{}"),
+            );
+        let env = |block: &str| Env {
+            rex_session: Some(S1.to_owned()),
+            rex_block: Some(block.to_owned()),
+            ..Env::default()
+        };
+        assert!(
+            rex(r.clone(), env("block:01a2-0122"))
+                .leave_float()
+                .expect("left")
+        );
+        // A block in the window's layout is in no float: nothing to hide.
+        assert!(!rex(r, env("block:01a2-0111")).leave_float().expect("tiled"));
+        assert!(
+            !rex(FixtureRunner::new(), Env::default())
+                .leave_float()
+                .expect("outside")
         );
     }
 

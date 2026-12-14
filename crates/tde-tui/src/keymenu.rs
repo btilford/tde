@@ -6,8 +6,8 @@
 //! │ / split                                                       4 of 212   │
 //! │                                                                          │
 //! │ TMUX · from tmux list-keys                                               │
-//! │ ▌prefix % split-window -h                                                │
-//! │  prefix " split-window -v                                                │
+//! │ ▌prefix % split pane left/right                        split-window -h   │
+//! │  prefix " split pane top/bottom                        split-window -v   │
 //! │                                                                          │
 //! │ TDE                                                                      │
 //! │  no match in TDE keys                                                    │
@@ -102,8 +102,9 @@ pub struct Entry {
 }
 
 /// A multiplexer key as the menu takes it: from its root or prefix table, the keys
-/// as the multiplexer writes them (`C-b %`, `ctrl+b>|`, `C-h`) and the command.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// as the multiplexer writes them (`C-b %`, `ctrl+b>|`, `C-h`), the command and
+/// what it does in words.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Bind {
     /// In the prefix table (else the root table).
     pub prefix: bool,
@@ -111,6 +112,10 @@ pub struct Bind {
     pub keys: String,
     /// What it runs: a tmux command line, or a Rex action and its arguments.
     pub command: String,
+    /// What it does in words (tmux's `list-keys -N` note), or empty.
+    pub note: String,
+    /// tmux's `bind-key -r`: it repeats without the prefix.
+    pub repeat: bool,
 }
 
 /// A group of the menu: where its keys were read from, or why none were.
@@ -132,6 +137,15 @@ pub fn matches(hay: &str, query: &str) -> bool {
     } else {
         let hay = hay.to_lowercase();
         query.split_whitespace().all(|t| hay.contains(t))
+    }
+}
+
+/// Whether `hay` starts with `query`, by the same smart case as [`matches`].
+pub fn starts_with(hay: &str, query: &str) -> bool {
+    if query.chars().any(char::is_uppercase) {
+        hay.starts_with(query)
+    } else {
+        hay.to_lowercase().starts_with(query)
     }
 }
 
@@ -273,24 +287,70 @@ pub fn tde_entries(keymap: &Keymap, nav: &NavKeys, exports: Option<&Exports>) ->
     out
 }
 
+/// The keys after the prefix of a prefix-table key as the multiplexer writes it,
+/// space-separated: tmux's `C-b %` is `%`, Rex's `ctrl+b>a>p` is `a p`. Keys with
+/// no prefix in front come back as they are.
+pub fn after_prefix(keys: &str, rex: bool) -> String {
+    if rex {
+        let rest: Vec<&str> = keys.split('>').skip(1).collect();
+        if rest.is_empty() {
+            keys.to_owned()
+        } else {
+            rest.join(" ")
+        }
+    } else {
+        keys.split_once(' ').map_or(keys, |(_, k)| k).to_owned()
+    }
+}
+
 /// The keys as the menu shows them: `prefix %` for a key after the prefix (tmux's
 /// `C-b %`, Rex's `ctrl+b>%`), a root key as the multiplexer writes it.
 fn shown_keys(b: &Bind, rex: bool) -> String {
-    if !b.prefix {
-        return b.keys.clone();
+    if b.prefix {
+        format!("prefix {}", after_prefix(&b.keys, rex))
+    } else {
+        b.keys.clone()
     }
-    if rex {
-        let rest: Vec<&str> = b.keys.split('>').skip(1).collect();
-        return format!("prefix {}", rest.join(" "));
+}
+
+/// A tmux key name as one `.tmux.conf` argument: quoted as [`tmux_key_arg`] quotes
+/// it, or, for a name tde does not know, as it is when that needs no quoting and in
+/// single quotes otherwise.
+///
+/// [`tmux_key_arg`]: crate::bindfiles::tmux_key_arg
+fn tmux_conf_key(key: &str) -> String {
+    match crate::bindfiles::tmux_key(key) {
+        Some(k) => crate::bindfiles::tmux_key_arg(k),
+        None if key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+        {
+            key.to_owned()
+        }
+        None => format!("'{key}'"),
     }
-    b.keys
-        .split_once(' ')
-        .map_or_else(|| b.keys.clone(), |(_, k)| format!("prefix {k}"))
+}
+
+/// The `.tmux.conf` line that makes a tmux binding: `bind-key [-r] -T <table> <key>
+/// <command>`, its key quoted where tmux would read it as syntax.
+pub fn tmux_bind_line(b: &Bind) -> String {
+    let (table, key) = if b.prefix {
+        ("prefix", after_prefix(&b.keys, false))
+    } else {
+        ("root", b.keys.clone())
+    };
+    let r = if b.repeat { "-r " } else { "" };
+    format!(
+        "bind-key {r}-T {table} {} {}",
+        tmux_conf_key(&key),
+        b.command
+    )
 }
 
 /// The running multiplexer's keys, its root and prefix tables, as `tmux list-keys`
-/// or `rex keymap` report them. An entry runs the bind at its index in `binds` when
-/// `runnable` (not for the sample keys of `--fake`).
+/// or `rex keymap` report them: what each does in words where the multiplexer keeps
+/// a note, with the command on the right, else the command. An entry runs the bind
+/// at its index in `binds` when `runnable` (not for the sample keys of `--fake`).
 pub fn live_entries(source: Source, binds: &[Bind], runnable: bool) -> Vec<Entry> {
     let rex = source == Source::Rex;
     binds
@@ -301,16 +361,19 @@ pub fn live_entries(source: Source, binds: &[Bind], runnable: bool) -> Vec<Entry
             let copy = if rex {
                 format!("{} {}", b.keys, b.command)
             } else {
-                let key = keys.strip_prefix("prefix ").unwrap_or(&keys);
-                let n = if b.prefix { "" } else { "-n " };
-                format!("bind-key {n}{key} {}", b.command)
+                tmux_bind_line(b)
+            };
+            let (what, detail) = if b.note.is_empty() {
+                (b.command.clone(), String::new())
+            } else {
+                (b.note.clone(), b.command.clone())
             };
             Entry {
                 source,
-                note: format!("{keys}: {} (a sample key, not run)", b.command),
+                note: format!("{keys}: {what} (a sample key, not run)"),
                 keys,
-                what: b.command.clone(),
-                detail: String::new(),
+                what,
+                detail,
                 run: if runnable { Run::Mux(i) } else { Run::None },
                 copy,
             }
@@ -382,30 +445,32 @@ fn base(path: &str) -> &str {
 /// A few of each multiplexer's default keys, for `--fake`: the screenshots never
 /// show this machine's binds.
 pub fn sample_bindings(source: Source) -> Vec<Bind> {
-    let b = |prefix: bool, keys: &str, command: &str| Bind {
+    let b = |prefix: bool, keys: &str, command: &str, note: &str| Bind {
         prefix,
         keys: keys.to_owned(),
         command: command.to_owned(),
+        note: note.to_owned(),
+        repeat: false,
     };
     match source {
         Source::Tde => Vec::new(),
         Source::Tmux => vec![
-            b(true, "C-b c", "new-window"),
-            b(true, "C-b n", "next-window"),
-            b(true, "C-b p", "previous-window"),
-            b(true, "C-b %", "split-window -h"),
-            b(true, "C-b \"", "split-window -v"),
-            b(true, "C-b z", "resize-pane -Z"),
-            b(true, "C-b d", "detach-client"),
-            b(true, "C-b s", "choose-tree -Zs"),
-            b(true, "C-b [", "copy-mode"),
-            b(false, "C-h", "select-pane -L"),
+            b(true, "C-b c", "new-window", "new window"),
+            b(true, "C-b n", "next-window", "next window"),
+            b(true, "C-b p", "previous-window", "previous window"),
+            b(true, "C-b %", "split-window -h", "split pane left/right"),
+            b(true, "C-b \"", "split-window -v", "split pane top/bottom"),
+            b(true, "C-b z", "resize-pane -Z", "zoom the pane"),
+            b(true, "C-b d", "detach-client", "detach"),
+            b(true, "C-b s", "choose-tree -Zs", "choose a session"),
+            b(true, "C-b [", "copy-mode", "copy mode"),
+            b(false, "C-h", "select-pane -L", "pane to the left"),
         ],
         Source::Rex => vec![
-            b(true, "ctrl+b>|", "block.split right"),
-            b(true, "ctrl+b>-", "block.split down"),
-            b(true, "ctrl+b>c", "client.tab.new"),
-            b(true, "ctrl+b>x", "block.close"),
+            b(true, "ctrl+b>|", "block.split right", "split block right"),
+            b(true, "ctrl+b>-", "block.split down", "split block down"),
+            b(true, "ctrl+b>c", "client.tab.new", "new tab"),
+            b(true, "ctrl+b>x", "block.close", "close block"),
         ],
     }
 }
@@ -436,8 +501,7 @@ fn tmux_replay(table: Option<&str>, key: &str) -> Option<String> {
 /// closed: its key typed again in its table.
 pub fn tmux_replay_binding(b: &Bind) -> Option<String> {
     if b.prefix {
-        let key = b.keys.split_once(' ').map_or(b.keys.as_str(), |(_, k)| k);
-        tmux_replay(Some("prefix"), key)
+        tmux_replay(Some("prefix"), &after_prefix(&b.keys, false))
     } else {
         tmux_replay(None, &b.keys)
     }
@@ -459,7 +523,8 @@ pub enum Outcome {
     Close,
     /// Close and run this entry (an index into [`KeyMenu::entries`]).
     Run(usize),
-    /// Copy this text (the run loop writes it with OSC 52).
+    /// Copy this text (the run loop writes it with OSC 52, then says so with
+    /// [`KeyMenu::copied`]).
     Copy(String),
 }
 
@@ -538,9 +603,11 @@ impl KeyMenu {
             })
             .collect();
         // What starts with the query (`new-window` for `new-win`) before what only
-        // holds it somewhere (a long `display-menu` line).
-        let lead = q.to_lowercase();
-        hits.sort_by_key(|&i| !self.entries[i].what.to_lowercase().starts_with(&lead));
+        // holds it somewhere (a long `display-menu` line), by the filter's case rule.
+        hits.sort_by_key(|&i| {
+            let e = &self.entries[i];
+            !(starts_with(&e.what, &q) || starts_with(&e.detail, &q))
+        });
         // Nothing holds every word: the closest fuzzy matches instead.
         if hits.is_empty() && !q.is_empty() {
             let mut search = crate::rank::Search::new();
@@ -548,7 +615,7 @@ impl KeyMenu {
                 .filter_map(|i| {
                     let e = &self.entries[i];
                     search
-                        .score(&q, &format!("{} {}", e.keys, e.what))
+                        .score(&q, &format!("{} {} {}", e.keys, e.what, e.detail))
                         .map(|s| (s, i))
                 })
                 .collect();
@@ -650,14 +717,19 @@ impl KeyMenu {
     }
 
     fn copy(&mut self) -> Outcome {
-        match self.current() {
-            Some(e) => {
-                let text = e.copy.clone();
-                self.note = Some(format!("copied {}", e.keys));
-                Outcome::Copy(text)
-            }
-            None => Outcome::Continue,
-        }
+        self.current()
+            .map_or(Outcome::Continue, |e| Outcome::Copy(e.copy.clone()))
+    }
+
+    /// Say how the copy of the current entry went: as the portal says its copies,
+    /// `copied …` once the OSC 52 sequence is written (whether the terminal takes it
+    /// cannot be seen from here), else why not.
+    pub fn copied(&mut self, written: Result<(), String>) {
+        let keys = self.current().map(|e| e.keys.clone()).unwrap_or_default();
+        self.note = Some(match written {
+            Ok(()) => format!("copied the binding of {keys}"),
+            Err(e) => format!("could not copy: {e}"),
+        });
     }
 
     /// The body lines and the line the cursor is on.
@@ -710,7 +782,7 @@ impl KeyMenu {
                     Span::raw(format!(" {}", e.what)),
                 ];
                 if !narrow && !e.detail.is_empty() {
-                    let right = vec![Span::styled(format!("{}  ", e.detail), look.muted())];
+                    let right = vec![Span::styled(format!("{}   ", e.detail), look.muted())];
                     let room = w.saturating_sub(width(&right) + 2);
                     let left = fit(l, room.max(1));
                     l = spread(left, right, w);

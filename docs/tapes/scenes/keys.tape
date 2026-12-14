@@ -62,12 +62,15 @@ Shot keys-which-key
 
 # The key menu (`prefix a ?`, `tde keys --menu`, board SurfKeys): every key, grouped
 # TDE, tmux and Rex (the sample keys with --fake). "split" finds the multiplexers'
-# splits and says TDE has none; "A" finds the capital key first (smart case). At 50
-# columns the command column and the group notes go (SurfPhoneMore).
+# splits, each as what it does with its command on the right, and says TDE has none;
+# C-y copies the bind line and says so; "A" finds the capital key first (smart case).
+# At 50 columns the command column and the group notes go (SurfPhoneMore).
 @scene keys-menu sizes=120,50 cmd=keys args=--menu
 Shot keys-menu
 Type "split"
 Shot keys-menu-split
+Ctrl+Y
+Shot keys-menu-copied
 Ctrl+U
 Type "A"
 Shot keys-menu-capital

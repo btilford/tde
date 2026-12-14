@@ -84,7 +84,7 @@ takes. The table is generated from the code (`tde cmd --verbs`).
 | `:cd` | print a feature's worktree directory | `:cd api-v2` | `tde cd` | tde cmd |
 | `:yank` | copy the targets' paths | `:yank @web` | `tde yank` | portal, tde cmd |
 | `:tmux` | run a tmux command | `:tmux display-message hello` | `tmux` | tde cmd |
-| `:keys` | show every key | `:keys` | `tde keys` | portal, nav, tde cmd |
+| `:keys` | show every key | `:keys` | `tde keys --menu` | portal, nav, tde cmd |
 | `:prune` | close every leftover of a removed worktree (prune! without asking) | `:prune` | `tde nav` | nav |
 | `:edit` `:e` | open $EDITOR in the row's directory, or on a file in it | `:e Cargo.toml` | `tde portal` | portal |
 | `:bookmark` | bookmark the row on a mark | `:bookmark` | `tde bookmark` | portal |

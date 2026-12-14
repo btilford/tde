@@ -777,11 +777,7 @@ pub fn run_key_menu(menu: &mut crate::keymenu::KeyMenu, look: &Look) -> io::Resu
                     O::Continue => {}
                     O::Close => return Ok(None),
                     O::Run(i) => return Ok(Some(i)),
-                    O::Copy(text) => {
-                        if copy(&text).is_err() {
-                            menu.say("could not copy: the terminal took no OSC 52");
-                        }
-                    }
+                    O::Copy(text) => menu.copied(copy(&text).map_err(|e| e.to_string())),
                 }
             }
         }

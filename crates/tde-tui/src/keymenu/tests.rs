@@ -201,9 +201,129 @@ fn c_y_copies_the_bind_line() {
     typed(&mut m, "split-window -h");
     assert_eq!(
         m.key(Key::Ctrl('y')),
-        Outcome::Copy("bind-key % split-window -h".to_owned())
+        Outcome::Copy("bind-key -T prefix % split-window -h".to_owned())
     );
-    assert!(screen(&m, 120, 24).contains("copied prefix %"));
+    // Said once the run loop wrote it, as the portal says its copies.
+    assert!(!screen(&m, 120, 24).contains("copied"));
+    m.copied(Ok(()));
+    assert!(
+        screen(&m, 120, 24).contains("copied the binding of prefix %"),
+        "{}",
+        screen(&m, 120, 24)
+    );
+    m.copied(Err("broken pipe".to_owned()));
+    assert!(screen(&m, 120, 24).contains("could not copy: broken pipe"));
+}
+
+/// The copied line is one `.tmux.conf` takes back: keys tmux reads as syntax are
+/// quoted, `-r` and the table are kept.
+#[test]
+fn the_copied_tmux_line_quotes_its_key_and_keeps_r_and_the_table() {
+    let b = |prefix, keys: &str, command: &str, repeat| Bind {
+        prefix,
+        keys: keys.to_owned(),
+        command: command.to_owned(),
+        note: String::new(),
+        repeat,
+    };
+    let line = |bind: Bind| live_entries(Source::Tmux, &[bind], true)[0].copy.clone();
+    assert_eq!(
+        line(b(true, "C-b ;", "last-pane", false)),
+        "bind-key -T prefix \"\\;\" last-pane"
+    );
+    assert_eq!(
+        line(b(true, "C-b #", "list-buffers", false)),
+        "bind-key -T prefix \"#\" list-buffers"
+    );
+    assert_eq!(
+        line(b(true, "C-b \"", "split-window -v", false)),
+        "bind-key -T prefix '\"' split-window -v"
+    );
+    assert_eq!(
+        line(b(true, "C-b '", "command-prompt", false)),
+        "bind-key -T prefix \"'\" command-prompt"
+    );
+    assert_eq!(
+        line(b(true, "C-b \\", "send-prefix", false)),
+        "bind-key -T prefix '\\' send-prefix"
+    );
+    assert_eq!(
+        line(b(true, "C-b Up", "select-pane -U", true)),
+        "bind-key -r -T prefix Up select-pane -U"
+    );
+    assert_eq!(
+        line(b(false, "M-Up", "resize-pane -U", true)),
+        "bind-key -r -T root M-Up resize-pane -U"
+    );
+}
+
+/// Board SurfKeys: a tmux key reads as what it does, its command on the right.
+#[test]
+fn a_noted_key_reads_as_its_note_with_the_command_on_the_right() {
+    let mut m = menu();
+    typed(&mut m, "split");
+    let e = m.shown()[0].clone();
+    assert_eq!(
+        (e.keys.as_str(), e.what.as_str(), e.detail.as_str()),
+        ("prefix %", "split pane left/right", "split-window -h")
+    );
+    let s = screen(&m, 120, 24);
+    let row = s
+        .lines()
+        .find(|l| l.contains("prefix %"))
+        .expect("the % row");
+    assert!(
+        row.contains("split pane left/right") && row.trim_end().ends_with("split-window -h   │"),
+        "{row}"
+    );
+    // A key with no note keeps its command as the description.
+    let bare = live_entries(
+        Source::Tmux,
+        &[Bind {
+            prefix: true,
+            keys: "C-b c".to_owned(),
+            command: "new-window".to_owned(),
+            ..Bind::default()
+        }],
+        true,
+    );
+    assert_eq!(
+        (bare[0].what.as_str(), bare[0].detail.as_str()),
+        ("new-window", "")
+    );
+}
+
+/// The "starts with" ranking uses the filter's smart case: `New` puts what starts
+/// with a capital `New` first, not `new-window`.
+#[test]
+fn starts_with_ranks_by_the_same_case_rule_as_the_filter() {
+    assert!(starts_with("new-window", "new"));
+    assert!(starts_with("New window", "new"));
+    assert!(!starts_with("new-window", "New"));
+    assert!(starts_with("New window", "New"));
+    let e = |what: &str| Entry {
+        source: Source::Tmux,
+        keys: "x".to_owned(),
+        what: what.to_owned(),
+        detail: String::new(),
+        run: Run::None,
+        copy: String::new(),
+        note: String::new(),
+    };
+    let mut m = KeyMenu::new(
+        vec![Group {
+            source: Source::Tmux,
+            from: String::new(),
+        }],
+        vec![e("make a new-window"), e("new-window"), e("New window")],
+    );
+    typed(&mut m, "New");
+    let shown: Vec<&str> = m.shown().iter().map(|e| e.what.as_str()).collect();
+    assert_eq!(shown, ["New window"]);
+    m.key(Key::Ctrl('u'));
+    typed(&mut m, "new");
+    let shown: Vec<&str> = m.shown().iter().map(|e| e.what.as_str()).collect();
+    assert_eq!(shown, ["new-window", "New window", "make a new-window"]);
 }
 
 #[test]
@@ -223,7 +343,7 @@ fn nothing_matching_every_word_falls_back_to_fuzzy() {
     let mut m = menu();
     typed(&mut m, "splitwin");
     assert!(
-        m.shown().iter().any(|e| e.what == "split-window -h"),
+        m.shown().iter().any(|e| e.detail == "split-window -h"),
         "{:?}",
         m.shown()
     );
@@ -279,7 +399,7 @@ fn a_mux_key_replays_in_its_table_once_the_popup_closed() {
     let b = |prefix, keys: &str| Bind {
         prefix,
         keys: keys.to_owned(),
-        command: String::new(),
+        ..Bind::default()
     };
     assert_eq!(
         tmux_replay_binding(&b(true, "C-b %")).as_deref(),

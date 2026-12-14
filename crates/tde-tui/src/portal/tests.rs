@@ -1306,7 +1306,31 @@ fn the_key_menu_finds_a_capital_key_by_typing_it() {
     assert_eq!(p.mode(), Mode::History);
     p.handle(Key::Char('?'));
     typed(&mut p, "A");
-    let first = p.help_shown().into_iter().next().expect("a match");
+    let in_history_upper = p.help_shown();
+    let first = in_history_upper.first().expect("a match");
     assert!(first.keys.starts_with('A'), "{first:?}");
     assert_eq!(first.what, "keep only this agent, or stop");
+    // `a` in History matches regardless of case: the capital `A` filter too, and
+    // more besides, with History's own `A` kept in the list.
+    p.handle(Key::Backspace);
+    typed(&mut p, "a");
+    let in_history_lower = p.help_shown();
+    assert!(
+        in_history_lower.len() > in_history_upper.len(),
+        "{} of {}",
+        in_history_lower.len(),
+        in_history_upper.len()
+    );
+    assert!(
+        in_history_lower
+            .iter()
+            .any(|h| h.keys.starts_with('A') && h.what == "keep only this agent, or stop"),
+        "{in_history_lower:?}"
+    );
+    assert!(
+        in_history_lower
+            .iter()
+            .any(|h| !format!("{} {} {}", h.group, h.keys, h.what).contains('A')),
+        "lowercase-only matches too: {in_history_lower:?}"
+    );
 }

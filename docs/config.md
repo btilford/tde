@@ -354,9 +354,27 @@ On an older tmux, change the `prefix a` line to `bind-key a switch-client -T tde
 the keys after it still work, without the which-key.
 
 In Rex a key that starts a sequence cannot also run an action, so Rex
-gets the sequences (`ctrl+b>a>p`, `ctrl+b>a>'>x` ...) and no which-key of tde's;
-`prefix a ?` runs the action `tde_keys`, which your `keys.lua` defines to run
-`tde keys --menu` in a float.
+gets the sequences (`ctrl+b>a>p`, `ctrl+b>a>'>x` ...) and no which-key of tde's.
+`prefix a ?` runs the action `tde_keys`, which tde does not define. The export prints
+it as a comment after the bind; this is all your `keys.lua` needs:
+
+```lua
+rex.action({
+  name = "tde_keys",
+  title = "tde: every key",
+  run = function(ctx)
+    rex.session.new_layer({
+      bounds = { 0.1, 0.15, 0.8, 0.7 },
+      focus = true,
+      layout = { block = {
+        flavor = "com.superlogical.terminal.shell",
+        label = "tde · keys",
+        options = { command = { "tde", "keys", "--menu" } },
+      } },
+    })
+  end,
+})
+```
 
 `p`, `'`, `:`, `o` and `?` are the sub-prefix's own: a two-key `keys.attention`,
 `keys.dash` or `keys.context_toggle` that starts with the sub-prefix may not use them.
@@ -367,12 +385,17 @@ With a one-key `keys.nav_toggle` there is no sub-prefix and no which-key. The ba
 
 `prefix a ?` opens every key in one searchable list, grouped **TDE**, **tmux** and
 **Rex** (in tmux a popup, 80% x 70%, the whole window below 60 columns; in Rex the
-float your `tde_keys` action opens). Run `tde keys --menu` from a shell for the same.
+float your `tde_keys` action opens). `:keys` in `tde cmd` opens it in the same place
+(`tde keys --menu --float`); a line run from a shell (`tde cmd ':keys'`) prints the
+`tde keys` list instead. Run `tde keys --menu` from a shell to open it there.
 
 - **TDE**: the keys after `prefix a`, the portal's keys (the actions menu's chords,
   `a a`, included) and the nav's, with each action's name on the right.
 - **tmux** and **Rex**: the running multiplexer's root and prefix tables (`tmux
-  list-keys`, `rex keymap`), so a plugin's binds are there. Outside it, the bind file
+  list-keys`, `rex keymap`), so a plugin's binds are there. A tmux key reads as its
+  note (`tmux list-keys -N`, which `bind-key -N` sets: `prefix % Split window
+  horizontally`) with the command on the right; a key with no note, and every Rex
+  key, reads as its command. Outside the multiplexer, the bind file
   `tde keys --check` reads (`keys.tmux`, `keys.rex`), tmux's defaults included. A group
   with neither says so.
 
@@ -385,11 +408,18 @@ instead. The portal's `?` menu filters the same way.
 `Enter` runs the key: in tmux the menu leaves the commands that replay it (the key,
 typed again in its table) in `@tde-key-<client pid>`, as the which-key does, and the
 bind line runs them once the popup has closed, so `prefix a p` opens the portal and
-`prefix %` splits the pane you came from. Opened from a shell rather than the popup,
-and in Rex, the multiplexer runs the binding when the menu closes. Keys that live
+`prefix %` splits the pane you came from. In Rex the menu first minimizes its own
+floating layer (`session.set_layer_state`), so focus goes back to the pane below and
+the binding acts there. Opened from a shell rather than a popup or float, the
+multiplexer runs the binding when the menu closes. Keys that live
 inside the portal or the nav cannot run from here: `Enter` says what they do and
 where. A tmux or Rex key read from a bind file does not run either: the file may not
-be what is loaded. `C-y` copies the binding (OSC 52). `Esc` goes to normal mode
+be what is loaded. `C-y` copies the binding with OSC 52: for tmux a line `.tmux.conf` takes back as it
+is (`bind-key -r -T prefix Up select-pane -U`, `bind-key -T prefix "\;" last-pane`:
+the table and `-r` kept, a key tmux reads as syntax quoted), for Rex the keys and the
+action. The footer then says `copied the binding of <keys>`, as the portal says its
+copies: tde cannot see whether the terminal took the sequence (tmux needs
+`set-clipboard on`). `Esc` goes to normal mode
 (`j` `k` `g` `G` move, `/` types again, `q` or `Esc` closes); with nothing typed it
 closes at once. Below 60 columns the command column and the group notes go.
 

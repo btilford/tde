@@ -477,6 +477,24 @@ fn keys_menu_off_a_terminal_prints_the_list_and_prefix_a_question_opens_it() {
         "{line}"
     );
     assert!(!export.contains("less -S"), "{export}");
+    // --float opens it where `prefix a ?` does: outside every multiplexer it says so.
+    let o = tde_with(&p, &["keys", "--menu", "--float"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("not inside tmux"), "{}", stderr(&o));
+    assert!(!tde_with(&p, &["keys", "--float"]).status.success());
+}
+
+/// `:keys` opens the key menu where a float can open; a line run from a shell has
+/// none, so it lists the keys, as `tde keys` does.
+#[test]
+fn cmd_keys_from_a_shell_lists_the_keys() {
+    let dir = scratch("cmd-keys");
+    let p = dir.join("config.yaml");
+    let list = stdout(&tde_with(&p, &["keys"]));
+    let o = tde_with(&p, &["cmd", "--fake", ":keys"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let first = list.lines().next().expect("a list");
+    assert!(stdout(&o).contains(first), "{}", stdout(&o));
 }
 
 #[test]
