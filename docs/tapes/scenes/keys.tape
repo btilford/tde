@@ -59,3 +59,18 @@ Shot portal-marked
 # bind runs, along the bottom. Three across, two at 50 columns; observe is not there yet.
 @scene sub-which-key sizes=120,50 cmd=keys args=--which-key
 Shot keys-which-key
+
+# The key menu (`prefix a ?`, `tde keys --menu`, board SurfKeys): every key, grouped
+# TDE and the current multiplexer (tmux's sample keys with --fake). "split" finds
+# tmux's splits, each as what it does with its command on the right, and says TDE
+# has none; C-y copies the bind line and says so; "A" finds the capital key first (smart case).
+# At 50 columns the command column and the group notes go (SurfPhoneMore).
+@scene keys-menu sizes=120,50 cmd=keys args=--menu
+Shot keys-menu
+Type "split"
+Shot keys-menu-split
+Ctrl+Y
+Shot keys-menu-copied
+Ctrl+U
+Type "A"
+Shot keys-menu-capital

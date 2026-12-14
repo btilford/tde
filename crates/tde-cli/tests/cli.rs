@@ -449,6 +449,54 @@ fn tde_with(config: &std::path::Path, args: &[&str]) -> Output {
     cmd.output().expect("run tde")
 }
 
+/// `tde keys --menu` off a terminal is the `tde keys` list, for a pager; `prefix a
+/// ?` opens the menu, never `less`.
+#[test]
+fn keys_menu_off_a_terminal_prints_the_list_and_prefix_a_question_opens_it() {
+    let dir = scratch("keys-menu");
+    let p = dir.join("config.yaml");
+    let list = tde_with(&p, &["keys"]);
+    let menu = tde_with(&p, &["keys", "--menu"]);
+    assert!(menu.status.success(), "{}", stderr(&menu));
+    assert_eq!(stdout(&menu), stdout(&list));
+    let bad = tde_with(&p, &["keys", "--menu", "--tmux-option", "tde-key"]);
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(stderr(&bad).contains("starts with @"), "{}", stderr(&bad));
+    // --fake and --tmux-option belong to a surface.
+    let o = tde_with(&p, &["keys", "--fake"]);
+    assert!(!o.status.success(), "{}", stdout(&o));
+    let o = tde_with(&p, &["keys", "--menu", "--which-key"]);
+    assert!(!o.status.success(), "{}", stdout(&o));
+    let export = stdout(&tde_with(&p, &["keys", "export", "tmux"]));
+    let line = export
+        .lines()
+        .find(|l| l.starts_with("bind-key -T tde-nav ? "))
+        .expect("prefix a ? bind");
+    assert!(
+        line.contains("'tde keys --menu --tmux-option @tde-key-#{client_pid}'"),
+        "{line}"
+    );
+    assert!(!export.contains("less -S"), "{export}");
+    // --float opens it where `prefix a ?` does: outside every multiplexer it says so.
+    let o = tde_with(&p, &["keys", "--menu", "--float"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stderr(&o).contains("not inside tmux"), "{}", stderr(&o));
+    assert!(!tde_with(&p, &["keys", "--float"]).status.success());
+}
+
+/// `:keys` opens the key menu where a float can open; a line run from a shell has
+/// none, so it lists the keys, as `tde keys` does.
+#[test]
+fn cmd_keys_from_a_shell_lists_the_keys() {
+    let dir = scratch("cmd-keys");
+    let p = dir.join("config.yaml");
+    let list = stdout(&tde_with(&p, &["keys"]));
+    let o = tde_with(&p, &["cmd", "--fake", ":keys"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let first = list.lines().next().expect("a list");
+    assert!(stdout(&o).contains(first), "{}", stdout(&o));
+}
+
 #[test]
 fn keys_lists_every_action_with_its_keys() {
     let dir = scratch("keys-list");

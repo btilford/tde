@@ -221,6 +221,11 @@ pub struct Binding {
     /// How to run it from the CLI: for Rex, the action's `key=value` arguments, one
     /// argument each. Empty for tmux, which takes [`Binding::command`] whole.
     pub args: Vec<String>,
+    /// What it does in words, where the multiplexer keeps a note for it (tmux's
+    /// `list-keys -N`: `Split window horizontally`). Empty when there is none.
+    pub note: String,
+    /// tmux's `bind-key -r`: the key repeats, pressed again without the prefix.
+    pub repeat: bool,
 }
 
 impl Binding {
@@ -367,6 +372,15 @@ pub trait Mux: Adapter {
             adapter: self.kind().name().to_owned(),
             operation: "running a key binding",
         })
+    }
+
+    /// Step out of the float this process runs in before it runs a binding (the key
+    /// menu's Enter): hide that floating layer, so focus goes back to the pane it
+    /// came from and the binding acts there, as if the float had closed first.
+    /// `Ok(false)` when this process is not in a float the adapter can hide: tmux
+    /// runs the key menu's choice after its popup has closed instead.
+    fn leave_float(&self) -> Result<bool, AdapterError> {
+        Ok(false)
     }
 
     /// The width in columns of the window or client the portal would float over, as

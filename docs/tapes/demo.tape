@@ -614,6 +614,31 @@ Type "clear"
 Enter
 Sleep 300ms
 
+## Keys: prefix a shows tde's which-key, ? lists every key, searchable (tde-keys-subprefix)
+Type "tde keys --which-key --fake"
+Sleep 500ms
+Enter
+Sleep 2.5s
+Escape
+Sleep 500ms
+Type "tde keys --menu --fake"
+Sleep 500ms
+Enter
+Sleep 2s
+Type "split"
+Sleep 2s
+Ctrl+U
+Sleep 300ms
+Type "A"
+Sleep 1.5s
+Escape
+Sleep 300ms
+Escape
+Sleep 500ms
+Type "clear"
+Enter
+Sleep 300ms
+
 ## Dashboard: a card per work item, sorted by what needs you (tde-dashboard-overview)
 Type "tde dash --fake"
 Sleep 500ms

@@ -207,7 +207,7 @@ pub const VERBS: &[Verb] = &[
         aliases: &[],
         about: "show every key",
         example: ":keys",
-        cli: Cli::Tde(&["keys"]),
+        cli: Cli::Tde(&["keys", "--menu"]),
         arg: Arg::None,
         surfaces: &[Portal, Nav, Cmd],
     },

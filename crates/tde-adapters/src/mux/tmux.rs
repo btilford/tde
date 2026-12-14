@@ -599,11 +599,22 @@ impl<R: Runner> Mux for Tmux<R> {
     fn bindings(&self) -> Result<Vec<Binding>, AdapterError> {
         let prefix = self.list(&["show-options", "-gv", "prefix"])?;
         let prefix = prefix.trim();
-        let mut out = parse_list_keys(&self.list(&["list-keys", "-T", "root"])?, "");
-        out.extend(parse_list_keys(
-            &self.list(&["list-keys", "-T", "prefix"])?,
-            prefix,
-        ));
+        let mut out = Vec::new();
+        for (table, shown) in [("root", ""), ("prefix", prefix)] {
+            let mut binds = parse_list_keys(&self.list(&["list-keys", "-T", table])?, shown);
+            // The notes are a nicety: a tmux without `-N` (before 3.1) lists none.
+            let notes = self
+                .list(&["list-keys", "-N", "-P", "", "-T", table])
+                .map(|o| parse_list_notes(&o))
+                .unwrap_or_default();
+            for b in &mut binds {
+                let key = b.keys.rsplit(' ').next().unwrap_or(&b.keys);
+                if let Some(n) = notes.get(key) {
+                    b.note.clone_from(n);
+                }
+            }
+            out.extend(binds);
+        }
         Ok(out)
     }
 
@@ -728,6 +739,7 @@ fn parse_list_keys(out: &str, prefix: &str) -> Vec<Binding> {
         .filter_map(|l| {
             let mut rest = l.trim_start().strip_prefix("bind-key")?;
             let mut table = None;
+            let mut repeat = false;
             loop {
                 let (word, after) = split_word(rest)?;
                 rest = after;
@@ -737,6 +749,7 @@ fn parse_list_keys(out: &str, prefix: &str) -> Vec<Binding> {
                         table = Some(t);
                         rest = after;
                     }
+                    "-r" if table.is_none() => repeat = true,
                     w if w.starts_with('-') && table.is_none() => {}
                     key => {
                         let table = match table? {
@@ -755,10 +768,24 @@ fn parse_list_keys(out: &str, prefix: &str) -> Vec<Binding> {
                             keys,
                             command: rest.trim().to_owned(),
                             args: Vec::new(),
+                            note: String::new(),
+                            repeat,
                         });
                     }
                 }
             }
+        })
+        .collect()
+}
+
+/// `tmux list-keys -N -P '' -T <table>` lines, `<key> <note>` (the key unescaped,
+/// padded to a column), as each key's note. A key with no note is left out.
+fn parse_list_notes(out: &str) -> HashMap<String, String> {
+    lines(out)
+        .filter_map(|l| {
+            let (key, note) = split_word(l)?;
+            let note = note.trim();
+            (!note.is_empty()).then(|| (key.to_owned(), note.to_owned()))
         })
         .collect()
 }
@@ -1543,6 +1570,8 @@ mod tests {
             .iter()
             .map(|b| (b.table.clone(), b.keys.as_str(), b.command.as_str()))
             .collect();
+        assert!(got[2].repeat, "bind-key -r: {:?}", got[2]);
+        assert!(!got[3].repeat);
         assert_eq!(
             pairs,
             [
@@ -1562,6 +1591,44 @@ mod tests {
                 (KeyTable::Prefix, "C-a ;", "last-pane"),
                 (KeyTable::Prefix, "C-a #", "list-buffers"),
                 (KeyTable::Prefix, "C-a \\", "send-prefix"),
+            ]
+        );
+    }
+
+    #[test]
+    fn bindings_carry_the_notes_list_keys_n_prints() {
+        // tmux prints the key unescaped, padded to a column, after `-P`'s text.
+        let notes = concat!(
+            " c       Create a new window\n",
+            " \"       Split window vertically\n",
+            " ;       Move to the previously active pane\n",
+            " #       List all paste buffers\n",
+        );
+        let r = bound()
+            .with(
+                &key(&["list-keys", "-N", "-P", "", "-T", "prefix"]),
+                CommandOutput::ok(notes),
+            )
+            .with(
+                &key(&["list-keys", "-N", "-P", "", "-T", "root"]),
+                CommandOutput::ok(" M-Up    Resize the pane up\n"),
+            );
+        let got = tmux(r, Env::default()).bindings().expect("bindings");
+        let noted: Vec<(&str, &str)> = got
+            .iter()
+            .map(|b| (b.keys.as_str(), b.note.as_str()))
+            .collect();
+        assert_eq!(
+            noted,
+            [
+                ("C-h", ""),
+                ("MouseDown1Pane", ""),
+                ("M-Up", "Resize the pane up"),
+                ("C-a c", "Create a new window"),
+                ("C-a \"", "Split window vertically"),
+                ("C-a ;", "Move to the previously active pane"),
+                ("C-a #", "List all paste buffers"),
+                ("C-a \\", ""),
             ]
         );
     }
@@ -1635,6 +1702,8 @@ mod tests {
                 keys: "C-b %".to_owned(),
                 command: "split-window -h".to_owned(),
                 args: Vec::new(),
+                note: String::new(),
+                repeat: false,
             })
             .expect("run");
     }

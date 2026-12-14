@@ -1277,3 +1277,60 @@ fn send_to_agent_is_listed_as_the_a_a_chord_in_the_key_menu() {
         .expect("rename");
     assert_eq!(rename.keys, "R");
 }
+
+/// Story tde-key-menu-case-filter: `A` finds the capital key, first; `a` matches
+/// regardless of case. Outside History `A` is the Agents tab, in History its filter.
+#[test]
+fn the_key_menu_finds_a_capital_key_by_typing_it() {
+    let mut p = portal();
+    p.handle(Key::Esc);
+    p.handle(Key::Char('?'));
+    typed(&mut p, "a");
+    let lower = p.help_shown().len();
+    p.handle(Key::Backspace);
+    typed(&mut p, "A");
+    let upper = p.help_shown();
+    assert!(upper.len() < lower, "{} of {lower}", upper.len());
+    assert_eq!(
+        upper.first().map(|h| (h.keys.as_str(), h.what.as_str())),
+        Some(("A", "Agents"))
+    );
+    // Every match holds a capital A: case-sensitive.
+    assert!(
+        upper
+            .iter()
+            .all(|h| format!("{} {} {}", h.group, h.keys, h.what).contains('A'))
+    );
+    p.handle(Key::Esc);
+    p.handle(Key::Char('H'));
+    assert_eq!(p.mode(), Mode::History);
+    p.handle(Key::Char('?'));
+    typed(&mut p, "A");
+    let in_history_upper = p.help_shown();
+    let first = in_history_upper.first().expect("a match");
+    assert!(first.keys.starts_with('A'), "{first:?}");
+    assert_eq!(first.what, "keep only this agent, or stop");
+    // `a` in History matches regardless of case: the capital `A` filter too, and
+    // more besides, with History's own `A` kept in the list.
+    p.handle(Key::Backspace);
+    typed(&mut p, "a");
+    let in_history_lower = p.help_shown();
+    assert!(
+        in_history_lower.len() > in_history_upper.len(),
+        "{} of {}",
+        in_history_lower.len(),
+        in_history_upper.len()
+    );
+    assert!(
+        in_history_lower
+            .iter()
+            .any(|h| h.keys.starts_with('A') && h.what == "keep only this agent, or stop"),
+        "{in_history_lower:?}"
+    );
+    assert!(
+        in_history_lower
+            .iter()
+            .any(|h| !format!("{} {} {}", h.group, h.keys, h.what).contains('A')),
+        "lowercase-only matches too: {in_history_lower:?}"
+    );
+}

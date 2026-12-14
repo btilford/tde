@@ -287,6 +287,24 @@ impl World {
     }
 
     /// `tde --config <path> <args>` run to its end, and what it printed.
+    /// Start `tde ARGS` and leave it running after the line closes: `:keys`'s menu
+    /// replays the chosen key in the pane the line was opened from, so the line's
+    /// own pane must be gone by then. Its own process group, and no terminal, so
+    /// closing the line's pane does not end it.
+    fn tde_detached(&self, args: &[&str]) -> Result<(), String> {
+        let argv = split::tde_argv(&self.config_path, args).map_err(|e| format!("{e:#}"))?;
+        let mut cmd = std::process::Command::new(&argv[0]);
+        cmd.args(&argv[1..])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        cmd.spawn()
+            .map(drop)
+            .map_err(|e| format!("tde {}: {e}", args.join(" ")))
+    }
+
     fn tde(&self, args: &[&str]) -> Ran {
         let argv = match split::tde_argv(&self.config_path, args) {
             Ok(a) => a,
@@ -498,6 +516,34 @@ impl Executor<'_> {
         ran
     }
 
+    /// `:keys`: the key menu where `prefix a ?` opens it (`tde keys --menu --float`),
+    /// and the line closes; the `tde keys` list where no float can open: a line
+    /// run from a shell (`tde cmd LINE`), outside a multiplexer, or a float that
+    /// did not start (its error first).
+    fn keys(&self, line: &Line) -> Ran {
+        let mut said = Vec::new();
+        if self.interactive && self.world.fake {
+            return Ran::said("would open the key menu in a float (sample data)", false);
+        }
+        if self.interactive && self.world.kind.is_some() {
+            match self.world.tde_detached(&["keys", "--menu", "--float"]) {
+                Ok(()) => {
+                    return Ran {
+                        close: true,
+                        ..Ran::default()
+                    };
+                }
+                Err(e) => said.push(e),
+            }
+        }
+        let mut args = vec!["keys"];
+        args.extend(line.words.iter().map(String::as_str));
+        let mut ran = self.world.tde(&args);
+        said.append(&mut ran.output);
+        ran.output = said;
+        self.long(ran, "tde keys")
+    }
+
     fn tmux(&self, line: &Line) -> Ran {
         if line.words.is_empty() {
             return Ran::said("tmux: the command, as tmux takes it", true);
@@ -534,7 +580,8 @@ impl Exec for Executor<'_> {
             "yank" => self.yank(line, scope),
             "mode" | "lens" => self.open_surface(line),
             "tmux" => self.tmux(line),
-            "new" | "cd" | "keys" | "link" | "unlink" => {
+            "keys" => self.keys(line),
+            "new" | "cd" | "link" | "unlink" => {
                 let mut args = vec![line.verb.name];
                 args.extend(line.words.iter().map(String::as_str));
                 if self.world.fake && line.verb.name == "new" {

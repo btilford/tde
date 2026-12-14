@@ -1662,13 +1662,16 @@ pub fn export_rex_views(prefix: &[Key], views: &[(String, Vec<Key>)]) -> String 
     out
 }
 
-/// A key as one tmux argument: tmux reads an unquoted `'`, `"`, `#` or `;` as syntax.
-fn tmux_key_arg(k: Key) -> String {
+/// A key as one tmux argument: tmux reads an unquoted `'`, `"`, `#`, `;`, `$`, `~`,
+/// `{`, `}` or `\` as syntax. Single quotes keep the rest literal (in double quotes
+/// `$` and `\` still expand).
+pub fn tmux_key_arg(k: Key) -> String {
     match k {
         Key::Char('"') => "'\"'".to_owned(),
         Key::Char('\'') => "\"'\"".to_owned(),
         Key::Char('#') => "\"#\"".to_owned(),
         Key::Char(';') => "\"\\;\"".to_owned(),
+        Key::Char(c @ ('$' | '~' | '{' | '}' | '\\')) => format!("'{c}'"),
         other => to_tmux(other),
     }
 }
@@ -1789,15 +1792,38 @@ pub fn which_key_replay(k: Key) -> Option<String> {
 /// keys --which-key` fails, so its error stays on screen; a cancel exits 0 and
 /// closes it.
 fn which_key_action() -> String {
+    popup_then_run(
+        |opt| {
+            format!(
+                "display-popup -B -EE -w 100% -h {WHICH_KEY_ROWS} -y S \
+                 'tde keys --which-key --tmux-option {opt}'"
+            )
+        },
+        &format!("switch-client -T {NAV_TABLE} ; "),
+        |value| format!("send-keys -K {value}"),
+    )
+}
+
+/// The skeleton the which-key's and the key menu's bind lines share: `run-shell
+/// -C` unsets this client's [`WHICH_KEY_OPTION`], runs `popup(option)` (the popup
+/// that leaves its answer in the option), then, if the popup left one, `lead` and
+/// `run(value)` in an inner `run-shell -C`, which unsets the option after.
+///
+/// The outer `run-shell -C` expands `#{client_pid}` once, into every option name;
+/// `##{` survives that as `#{`, so the value is read after the popup closed.
+fn popup_then_run(
+    popup: impl FnOnce(&str) -> String,
+    lead: &str,
+    run: impl FnOnce(&str) -> String,
+) -> String {
     let opt = format!("{WHICH_KEY_OPTION}#{{client_pid}}");
     // The option's value, read after the popup: `##{` is `#{` once expanded.
     let value = format!("##{{{opt}}}");
     format!(
-        "run-shell -C \"set-option -gu {opt} ; \
-         display-popup -B -EE -w 100% -h {WHICH_KEY_ROWS} -y S \
-         'tde keys --which-key --tmux-option {opt}' ; \
-         if-shell -F '{value}' 'switch-client -T {NAV_TABLE} ; \
-         run-shell -C \\\"send-keys -K {value} ; set-option -gu {opt}\\\"'\""
+        "run-shell -C \"set-option -gu {opt} ; {} ; \
+         if-shell -F '{value}' '{lead}run-shell -C \\\"{} ; set-option -gu {opt}\\\"'\"",
+        popup(&opt),
+        run(&value),
     )
 }
 
@@ -2164,7 +2190,7 @@ pub enum SubKind {
     Command,
     /// `tde observe`, which is not there yet.
     Observe,
-    /// Every key (`tde keys` in a pager or float).
+    /// Every key, searchable (`tde keys --menu` in a popup or float).
     Keys,
 }
 
@@ -2381,12 +2407,32 @@ fn tmux_sub_action(kind: SubKind) -> Option<String> {
             Some("run-shell -b \"tde cmd --open --client '#{client_name}'\"".to_owned())
         }
         SubKind::Observe => None,
-        SubKind::Keys => Some(sized_popup(
-            "tde · keys",
-            "'tde keys | less -S'",
-            "'tde keys | less -S'",
-        )),
+        SubKind::Keys => Some(key_menu_action()),
     }
+}
+
+/// What `prefix a ?` runs in tmux: the key menu (`tde keys --menu`, P5) in a
+/// borderless popup (the menu draws its own frame), the whole window below 60
+/// columns and 80% x 70% above. Enter in the menu leaves
+/// the tmux commands that replay the chosen key in this client's
+/// [`WHICH_KEY_OPTION`], and they run once the popup has closed: a key that opens
+/// a popup of its own (the portal) could not open it over this one.
+///
+/// As in [`which_key_action`], the outer `run-shell -C` expands the formats once:
+/// `#{client_pid}` into the option's name, and the width test into the popup's size
+/// (`display-popup` reads `-w` and `-h` as they are). `##{` survives as `#{`, read
+/// after the popup closed. `-EE` keeps the popup open when `tde keys --menu` fails.
+pub fn key_menu_action() -> String {
+    popup_then_run(
+        |opt| {
+            format!(
+                "display-popup -B -EE -w #{{?{NARROW_CLIENT},100%,80%}} \
+                 -h #{{?{NARROW_CLIENT},100%,70%}} 'tde keys --menu --tmux-option {opt}'"
+            )
+        },
+        "",
+        str::to_owned,
+    )
 }
 
 /// The header comment of the sub-prefix's lines, from [`SUB_KEYS`]: the keys the
@@ -2440,7 +2486,7 @@ pub fn export_tmux_sub(exports: &Exports) -> String {
 
 /// The `keys.lua` lines for the same keys ([`export_tmux_sub`]): sequences after
 /// `prefix <sub>` naming the actions the other lines name, and `tde_keys`, which
-/// runs `tde keys` in a float. Rex shows no which-key of tde's: a key that starts
+/// runs `tde keys --menu` in a float. Rex shows no which-key of tde's: a key that starts
 /// a sequence cannot also run an action.
 pub fn export_rex_sub(prefix: &[Key], exports: &Exports) -> String {
     let Some(sub) = exports.sub_prefix() else {
@@ -2480,14 +2526,39 @@ pub fn export_rex_sub(prefix: &[Key], exports: &Exports) -> String {
             SubKind::Keys => {
                 let _ = writeln!(
                     out,
-                    "rex.bind(\"{seq}\", \"tde_keys\") -- tde keys in a float"
+                    "rex.bind(\"{seq}\", \"tde_keys\") -- tde keys --menu in a float"
                 );
+                out.push_str(REX_KEYS_ACTION);
             }
             SubKind::Observe => {}
         }
     }
     out + &sub_not_yet(sub, "--")
 }
+
+/// The `tde_keys` action `prefix a ?` names in Rex, as a comment after its bind:
+/// tde never writes `keys.lua`, so the action is the user's to define, and this is
+/// all it takes. It opens `tde keys --menu` in a floating layer the size of the
+/// portal's float; the menu hides that layer before it runs a key, so the key acts
+/// on the pane the float was opened over.
+pub const REX_KEYS_ACTION: &str = "\
+-- tde_keys is yours to define in keys.lua, exactly this:
+-- rex.action({
+--   name = \"tde_keys\",
+--   title = \"tde: every key\",
+--   run = function(ctx)
+--     rex.session.new_layer({
+--       bounds = { 0.1, 0.15, 0.8, 0.7 },
+--       focus = true,
+--       layout = { block = {
+--         flavor = \"com.superlogical.terminal.shell\",
+--         label = \"tde · keys\",
+--         options = { command = { \"tde\", \"keys\", \"--menu\" } },
+--       } },
+--     })
+--   end,
+-- })
+";
 
 /// The collisions as `tde keys --check` prints them: one line per tde key and
 /// multiplexer binding, naming every context the key is bound in.
@@ -2948,13 +3019,20 @@ mod followup_tests {
             assert!(!t.contains(&format!("#{{{op}:")), "{op}: {t}");
         }
         // One popup per launch key, view, attention, dash, and the sub-prefix's
-        // portal and keys: each sizes by the one numeric condition. The only other
-        // `if-shell` is the which-key's replay, which tests its own option.
+        // portal: each sizes by the one numeric condition. The key menu's popup
+        // sizes by it inside its `run-shell -C`, for width and height. The only
+        // other `if-shell`s are the which-key's and the key menu's replays, which
+        // test their own option.
         let popups = t
             .matches(&format!("if-shell -F \"{NARROW_CLIENT}\""))
             .count();
-        assert_eq!(popups, 6, "{t}");
-        assert_eq!(t.matches("if-shell -F").count(), popups + 1, "{t}");
+        assert_eq!(popups, 5, "{t}");
+        assert_eq!(
+            t.matches(&format!("#{{?{NARROW_CLIENT},")).count(),
+            2,
+            "{t}"
+        );
+        assert_eq!(t.matches("if-shell -F").count(), popups + 2, "{t}");
         assert!(
             t.contains(&format!(
                 "if-shell -F '##{{{WHICH_KEY_OPTION}#{{client_pid}}}}'"
@@ -3258,7 +3336,18 @@ mod jump_tests {
             t.contains("bind-key -T tde-nav : run-shell -b \"tde cmd --open"),
             "{t}"
         );
-        assert!(t.contains("bind-key -T tde-nav ? if-shell"), "{t}");
+        // `?` opens the key menu, and runs what Enter chose once the popup closed.
+        assert!(
+            t.contains(
+                "bind-key -T tde-nav ? run-shell -C \"set-option -gu @tde-key-#{client_pid} ; "
+            ),
+            "{t}"
+        );
+        assert!(
+            t.contains("'tde keys --menu --tmux-option @tde-key-#{client_pid}'"),
+            "{t}"
+        );
+        assert!(!t.contains("less -S"), "{t}");
         // `tde observe` is not there yet: a comment, never a bind to nothing.
         assert!(!t.contains("bind-key -T tde-nav o "), "{t}");
         assert!(t.contains("prefix a o is kept for `tde observe`"), "{t}");
@@ -3273,6 +3362,13 @@ mod jump_tests {
         );
         assert!(r.contains("rex.bind(\"ctrl+b>a>:\", \"tde_cmd\")"), "{r}");
         assert!(r.contains("rex.bind(\"ctrl+b>a>?\", \"tde_keys\")"), "{r}");
+        // The action it names is the user's, and the export says exactly what to add.
+        assert!(r.contains(REX_KEYS_ACTION), "{r}");
+        assert!(
+            REX_KEYS_ACTION.lines().all(|l| l.starts_with("-- ")),
+            "every line a Lua comment: {REX_KEYS_ACTION}"
+        );
+        assert!(REX_KEYS_ACTION.contains("command = { \"tde\", \"keys\", \"--menu\" }"));
         // The whole export reads back as tde's own: no collision with itself.
         let own = e.own("tmux", &k("C-b"));
         assert!(own.iter().any(|(keys, _)| *keys == k("a")), "{own:?}");

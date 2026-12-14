@@ -193,6 +193,30 @@ pub fn menu_chord(
     Some(format!("{open} {letter}"))
 }
 
+/// The keys of `action` as the `?` menu lists them: `first`'s keys, then insert
+/// mode's that differ; with none, the actions key then its letter in `menu` (`a a`
+/// sends to the agent, decision 57). The portal's `?` menu and `tde keys --menu`
+/// both list them.
+pub fn action_keys(
+    keymap: &Keymap,
+    first: Context,
+    action: Action,
+    menu: impl IntoIterator<Item = (char, Action)>,
+) -> Vec<String> {
+    let mut keys = keymap.keys_for(first, action);
+    for k in keymap.keys_for(Context::Insert, action) {
+        if !keys.contains(&k) {
+            keys.push(k);
+        }
+    }
+    if keys.is_empty()
+        && let Some(chord) = menu_chord(keymap, menu, action)
+    {
+        keys.push(chord);
+    }
+    keys
+}
+
 /// The actions menu of a History row: its own list, not the session actions that
 /// mean nothing for a saved conversation. A letter is the key History binds to the
 /// action where it has one (`D`, `p`, `t`, `o`, `E`), so the menu teaches the keys.
@@ -269,12 +293,13 @@ pub struct HelpItem {
 }
 
 impl HelpItem {
+    /// Smart case, as `tde keys --menu` filters: `A` finds the capital key, `a`
+    /// both (story tde-key-menu-case-filter).
     fn matches(&self, query: &str) -> bool {
-        let hay = format!("{} {} {}", self.group, self.keys, self.what).to_lowercase();
-        query
-            .to_lowercase()
-            .split_whitespace()
-            .all(|t| hay.contains(t))
+        crate::keymenu::matches(
+            &format!("{} {} {}", self.group, self.keys, self.what),
+            query,
+        )
     }
 }
 
@@ -1596,11 +1621,15 @@ impl Portal {
         }
     }
 
+    /// The `?` menu's entries that match `query`; when it is one key, the ones bound
+    /// to it first ([`crate::keymenu::order`]).
     fn help_matches(&self, query: &str) -> Vec<HelpItem> {
-        self.help_items()
+        let found: Vec<HelpItem> = self
+            .help_items()
             .into_iter()
             .filter(|h| h.matches(query))
-            .collect()
+            .collect();
+        crate::keymenu::order(found, |h| h.group.clone(), |h| h.keys.clone(), query)
     }
 
     /// Every `?` menu entry: tde's keys by group, then the multiplexer's. The keys are
@@ -1620,24 +1649,10 @@ impl Portal {
         } else {
             Context::Normal
         };
-        let rest: &[Context] = &[Context::Insert];
+        let menu: Vec<(char, Action)> = self.menu().into_iter().map(|(k, a, _)| (k, a)).collect();
         for g in groups {
             for a in Action::ALL.iter().filter(|a| a.group() == g) {
-                let mut keys = self.keymap.keys_for(first, *a);
-                for &ctx in rest {
-                    for k in self.keymap.keys_for(ctx, *a) {
-                        if !keys.contains(&k) {
-                            keys.push(k);
-                        }
-                    }
-                }
-                // An action with no key of its own is the actions key, then its
-                // letter in the menu: `a a` sends to the agent (decision 57).
-                if keys.is_empty()
-                    && let Some(chord) = self.menu_chord(*a)
-                {
-                    keys.push(chord);
-                }
+                let keys = action_keys(&self.keymap, first, *a, menu.iter().copied());
                 if keys.is_empty() {
                     continue;
                 }

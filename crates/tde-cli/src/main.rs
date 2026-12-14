@@ -16,6 +16,7 @@ mod date;
 mod feed;
 mod hook;
 mod install_check;
+mod keys_menu;
 mod layout;
 mod link;
 mod logos;
@@ -206,17 +207,30 @@ struct KeysArgs {
     /// tde's which-key after the sub-prefix (`prefix a`): wait for one key, then
     /// leave it in the tmux option --tmux-option names for the bind line to replay,
     /// or print it. What the `prefix a` line from `tde keys export tmux` runs.
-    #[arg(long, conflicts_with = "check")]
+    #[arg(long, conflicts_with = "check", group = "surface")]
     which_key: bool,
-    /// With --which-key: the tmux user option to leave the chosen key in (the bind
-    /// line passes `@tde-key-<client pid>`, one per client).
-    #[arg(long, value_name = "OPTION", requires = "which_key")]
+    /// Every key, searchable: tde's, then the current multiplexer's (tmux or Rex; outside
+    /// one, default_mux's), read live, else from keys.tmux or keys.rex (view only). Enter
+    /// runs a key where it can, `C-y` copies its binding. What `prefix a ?` opens. Not
+    /// on a terminal, it prints the `tde keys` list instead.
+    #[arg(long, conflicts_with_all = ["check", "which_key"], group = "surface")]
+    menu: bool,
+    /// With --which-key or --menu: the tmux user option to leave the chosen key in
+    /// (the bind line passes `@tde-key-<client pid>`, one per client), for the bind
+    /// line to replay once the popup closed.
+    #[arg(long, value_name = "OPTION", requires = "surface")]
     tmux_option: Option<String>,
-    /// With --which-key: ignore the config file and show the built-in default keys.
-    /// The media tapes add `--fake` to every scene's command so screenshots never
-    /// show this machine's config; for `tde keys` that means the defaults, since
-    /// keys have no sample data.
-    #[arg(long, requires = "which_key")]
+    /// With --menu: open it where `prefix a ?` does, in a tmux popup (the chosen
+    /// key replayed once it closed) or a Rex or zellij floating layer, rather than in
+    /// this terminal. What `:keys` in `tde cmd` runs.
+    #[arg(long, requires = "menu")]
+    float: bool,
+    /// With --which-key or --menu: ignore the config file and show the built-in
+    /// default keys, and sample multiplexer keys in the menu. The media tapes add
+    /// `--fake` to every scene's command so screenshots never show this machine's
+    /// config; for `tde keys` that means the defaults, since keys have no sample
+    /// data.
+    #[arg(long, requires = "surface")]
     fake: bool,
     #[command(subcommand)]
     command: Option<KeysCommand>,
@@ -1257,13 +1271,27 @@ fn keys(config_path: &Path, args: &KeysArgs) -> Result<ExitCode> {
         let config = if args.fake { Config::default() } else { config };
         return which_key(config_path, &config, args.tmux_option.as_deref());
     }
+    if args.menu {
+        return keys_menu::run(config_path, config, args);
+    }
+    keys_list(config_path, &config, &keymap, &nav_keys)
+}
+
+/// `tde keys`: every key as a list, for a pager. `tde keys --menu` prints it too
+/// when it is not on a terminal.
+fn keys_list(
+    config_path: &Path,
+    config: &Config,
+    keymap: &Keymap,
+    nav_keys: &tde_tui::nav::NavKeys,
+) -> Result<ExitCode> {
     // An export error (a sub-prefix key a configured bind takes) is the config's
     // to fix: list the rest, then say so and fail, as `tde keys export` does.
-    let (sub, failed) = match export_keys(config_path, &config) {
+    let (sub, failed) = match export_keys(config_path, config) {
         Ok((e, _)) => (render_sub_keys(&e), None),
         Err(e) => (String::new(), Some(e)),
     };
-    emit(&(render_keys(&keymap) + &render_nav_keys(&nav_keys) + &sub))?;
+    emit(&(render_keys(keymap) + &render_nav_keys(nav_keys) + &sub))?;
     if let Some(e) = failed {
         eprintln!("tde keys: {e:#}");
         return Ok(ExitCode::FAILURE);
@@ -1327,15 +1355,20 @@ fn which_key(config_path: &Path, config: &Config, option: Option<&str>) -> Resul
         println!("{key}");
         return Ok(ExitCode::SUCCESS);
     };
-    let ok = std::process::Command::new("tmux")
-        .args(["set-option", "-g", option, &replay])
-        .status()
-        .is_ok_and(|s| s.success());
-    if !ok {
+    if !tmux_set_option(option, &replay) {
         eprintln!("tde keys --which-key: tmux set-option {option} failed");
         return Ok(ExitCode::FAILURE);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Leave `value` in the global tmux user option `option`, for a bind line to read
+/// once its popup closed (`tde keys --which-key`, `tde keys --menu`).
+fn tmux_set_option(option: &str, value: &str) -> bool {
+    std::process::Command::new("tmux")
+        .args(["set-option", "-g", option, value])
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// The nav's actions and their keys (`keys.nav`).
@@ -1567,23 +1600,52 @@ impl Live {
 /// not send this check to a server tde is not in. Read-only (`tmux list-keys -T root`
 /// and `-T prefix`).
 fn live_keys() -> Live {
+    match env_mux() {
+        Ok(Some(mux)) => read_live_binds(mux.as_ref()),
+        Ok(None) => Live::Outside,
+        Err(e) => Live::Failed(e.to_string()),
+    }
+}
+
+/// A multiplexer the environment names that could not be opened: which one it is,
+/// kept so a caller still knows where it runs, and why.
+#[derive(Debug, Clone)]
+struct EnvMuxError {
+    kind: tde_core::MuxKind,
+    error: String,
+}
+
+impl std::fmt::Display for EnvMuxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.kind, self.error)
+    }
+}
+
+/// The multiplexer this process runs inside, by its environment only (never
+/// `default_mux`): `None` outside every one. An error only after one was detected,
+/// and it carries that one's kind.
+fn env_mux() -> Result<Option<Box<dyn mux::Mux>>, EnvMuxError> {
     let env = Env::from_process();
     let Some(kind) = mux::detect(&env, None, &SystemRunner) else {
-        return Live::Outside;
+        return Ok(None);
     };
     let host = LocalHost::new(SystemRunner, Profile::Personal);
-    match host.host_id() {
-        Ok(id) => {
-            let mux = mux::local(kind, SystemRunner, id, Profile::Personal, env);
-            read_live(mux.as_ref())
-        }
-        Err(e) => Live::Failed(format!("{kind}: {e}")),
-    }
+    let id = host.host_id().map_err(|e| EnvMuxError {
+        kind,
+        error: e.to_string(),
+    })?;
+    Ok(Some(mux::local(
+        kind,
+        SystemRunner,
+        id,
+        Profile::Personal,
+        env,
+    )))
 }
 
 /// Read one multiplexer's root and prefix tables. Split out so tests drive it with
 /// fixtures.
-fn read_live(mux: &dyn mux::Mux) -> Live {
+fn read_live_binds(mux: &dyn mux::Mux) -> Live {
     let kind = mux.kind();
     let all = match mux.bindings() {
         Ok(all) => all,
@@ -1599,10 +1661,7 @@ fn read_live(mux: &dyn mux::Mux) -> Live {
             mux::KeyTable::Prefix => {
                 let keys = match kind {
                     tde_core::MuxKind::Rex => b.keys,
-                    _ => b
-                        .keys
-                        .split_once(' ')
-                        .map_or(b.keys.clone(), |(_, k)| k.to_owned()),
+                    _ => tde_tui::keymenu::after_prefix(&b.keys, false),
                 };
                 prefix.push((keys, b.command));
             }
@@ -1955,7 +2014,7 @@ mod tests {
     use tde_core::{HostId, Profile};
     use tde_tui::Keymap;
 
-    use super::{Cli, Live, bindfiles, read_live};
+    use super::{Cli, Live, bindfiles, read_live_binds};
 
     /// Every command-line verb maps to a CLI verb (decision 22): its subcommands
     /// are in the clap tree, and its flags are that command's.
@@ -2017,7 +2076,7 @@ mod tests {
     }
 
     fn live(root: CommandOutput, keymap: &Keymap) -> Vec<String> {
-        let Live::Binds(binds) = read_live(&tmux(root)) else {
+        let Live::Binds(binds) = read_live_binds(&tmux(root)) else {
             panic!("expected binds");
         };
         bindfiles::describe(&bindfiles::collisions(keymap, &binds), "")
@@ -2060,7 +2119,7 @@ mod tests {
                     )),
                 ),
         );
-        let Live::Binds(binds) = read_live(&mux) else {
+        let Live::Binds(binds) = read_live_binds(&mux) else {
             panic!("expected binds");
         };
         let keys: Vec<String> = binds
@@ -2074,7 +2133,7 @@ mod tests {
     #[test]
     fn an_unreadable_multiplexer_says_why() {
         // No fixture answers: the call fails, as with tmux not installed.
-        match read_live(&tmux_on(FixtureRunner::new())) {
+        match read_live_binds(&tmux_on(FixtureRunner::new())) {
             Live::Failed(why) => assert!(why.contains("tmux key bindings not read"), "{why}"),
             _ => panic!("expected a failure"),
         }
