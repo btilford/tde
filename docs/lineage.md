@@ -46,7 +46,13 @@ from the session's environment ([below](#sessions-tde-did-not-make)) and tde did
 not record it when the session was made. A name too long for the nav is cut
 before the `~`, so the mark always shows.
 
-A lens of your own can group agents the same way:
+The built-in lens's rows are sessions. Agents show inside their session's block,
+as under every session lens, and an agent another agent spawned shows there too:
+its session sits in the tree under the spawning agent's session. The built-in lens
+does not draw the agent-to-agent link itself.
+
+To see agents by the agent that spawned them, add a lens whose rows are agents to
+`config.yaml`:
 
 ```yaml
 lenses:
@@ -54,8 +60,11 @@ lenses:
     group_by: [parent, agent]   # the agent that spawned each agent
 ```
 
-An agent's parent is the agent that spawned it; without one, the session it was
-spawned from.
+and open it with `tde nav --lens agent-lineage` (or `:lens agent-lineage`). Each
+header is the agent at the root of a chain, its own row first, then the agents it
+spawned, a step further in per generation. An agent's parent is the agent that
+spawned it; without one, the session it was spawned from, and then it heads
+nothing and is under **top level**.
 
 ## What is recorded
 
@@ -112,8 +121,11 @@ the nav or the dashboard starts.
 
 An agent started in that session inherits the variable, and so do its hooks:
 `tde hook` reads it and records the agent's own row, whose parent is the agent named
-in `agent`. That is how a loop, handoff or dispatch session started from an agent
-names the agent that started it. In tmux the row also keeps the server pid from the
+in `agent`. A loop, handoff or dispatch session names the agent that started it
+only when whatever launched it set `TDE_SPAWN_PARENT` with `agent`: tde does for
+the sessions it makes; an outside launcher has to
+([below](#for-an-outside-launcher)). Without it, an agent in that session is placed
+under the session it was spawned from, or at the top level. In tmux the row also keeps the server pid from the
 hook's `$TMUX`, so after a tmux restart it is placed only by its parent agent, never
 by a session or pane id that now names something else.
 
@@ -156,12 +168,17 @@ them by setting the variable in the new session, with the ids of the pane it run
 from:
 
 ```sh
-parent=$(printf '{"session":"%s","pane":"%s","agent":"%s"}' \
-  "$(tmux display-message -p '#{session_id}')" "$TMUX_PANE" "$AGENT_SESSION_ID")
+parent=$(printf '{"session":"%s","pane":"%s"}' \
+  "$(tmux display-message -p '#{session_id}')" "$TMUX_PANE")
 tmux new-session -d -s child -e "TDE_SPAWN_PARENT=$parent"
 ```
 
-Leave out `agent` when no agent runs there. `rex new --env TDE_SPAWN_PARENT=...`
+That places the new session under the launcher's session. `agent` is the agent's
+own session id, the `session_id` its hooks report; tde has no command that reads it
+from a pane, so add `"agent":"<id>"` only when the launcher already has that id
+(an agent that launches it can pass its own). Left out, the new session is still
+placed, and an agent started in it is placed under the session it was spawned
+from, not under the agent that launched it. `rex new --env TDE_SPAWN_PARENT=...`
 works the same for Rex, but the daemon cannot read it back: such a launcher's agent
 still names its parent agent through its hooks.
 

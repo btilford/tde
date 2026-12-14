@@ -377,6 +377,41 @@ fn a_pane_row_gives_its_agent_a_parent() {
     );
 }
 
+/// The built-in lens's rows are sessions. A lens of `[parent, agent]`, as
+/// docs/lineage.md shows, heads each agent with the agent that spawned it, that
+/// agent's own row first.
+#[test]
+fn an_agent_lens_groups_agents_by_the_agent_that_spawned_them() {
+    let spawns = [row(
+        NodeKind::Agent,
+        "billing-agent",
+        from(None, Some("%3"), Some("docs-agent")),
+    )];
+    let inputs = Inputs {
+        spawned_by: placed(&spawns),
+        ..Inputs::default()
+    };
+    let lens = tde_core::lens::Lens {
+        name: "agent-lineage".into(),
+        key: None,
+        group_by: vec![Level::Parent, Level::Agent],
+        filter: tde_core::lens::Filter::default(),
+        layout: tde_core::lens::Layout::List,
+    };
+    let view = lens.apply(&graph(), &[], &inputs);
+    let head = view
+        .sections
+        .iter()
+        .find(|s| s.key == SectionKey::Item(agent("%3")))
+        .expect("the spawning agent heads its chain");
+    let ids: Vec<&ItemId> = head.rows.iter().map(|r| &r.id).collect();
+    assert_eq!(ids, [&agent("%3"), &agent("%7")]);
+    assert_eq!(
+        head.rows.iter().map(|r| r.depth).collect::<Vec<_>>(),
+        [0, 1]
+    );
+}
+
 fn section<'a>(sections: &'a [Section], label: &str) -> &'a Section {
     sections
         .iter()
