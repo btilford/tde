@@ -473,6 +473,11 @@ impl<R: Runner> Mux for Tmux<R> {
     /// never sets in a session environment itself, so one there is the creating
     /// client's (its `update-environment` names it).
     fn spawned_from(&self, session: &str) -> Option<SpawnParent> {
+        // Only a `$N` id: an empty target is tmux's newest session, never the
+        // one asked about.
+        if !is_session_id(session) {
+            return None;
+        }
         let out = self.list(&["show-environment", "-t", session]).ok()?;
         let var = |name: &str| lines(&out).find_map(|l| l.strip_prefix(name)?.strip_prefix('='));
         if let Some(p) = var(tde_core::spawn::SPAWN_PARENT_ENV).and_then(SpawnParent::parse) {

@@ -1153,11 +1153,14 @@ fn spawn_lineage_reads_back_from_the_session_environment_on_a_private_server() {
     assert_eq!(row.server_pid, t.server_pid());
     assert_eq!(row.parent.pane.as_deref(), Some("%9"));
 
-    server.tmux(&["new-session", "-d", "-s", "raw", "-e", "TMUX_PANE=%4"]);
-    let raw = server
-        .tmux(&["display-message", "-p", "-t", "=raw", "#{session_id}"])
-        .trim()
-        .to_owned();
+    let new_id = |args: &[&str]| {
+        let mut full = vec!["new-session", "-d", "-P", "-F", "#{session_id}"];
+        full.extend_from_slice(args);
+        let id = server.tmux(&full).trim().to_owned();
+        assert!(id.starts_with('$'), "not a session id: {id:?}");
+        id
+    };
+    let raw = new_id(&["-s", "raw", "-e", "TMUX_PANE=%4"]);
     let outside = server.adapter(Env::default());
     assert_eq!(
         outside.spawned_from(&raw),
@@ -1166,11 +1169,7 @@ fn spawn_lineage_reads_back_from_the_session_environment_on_a_private_server() {
             ..SpawnParent::default()
         })
     );
-    server.tmux(&["new-session", "-d", "-s", "plain"]);
-    let plain = server
-        .tmux(&["display-message", "-p", "-t", "=plain", "#{session_id}"])
-        .trim()
-        .to_owned();
+    let plain = new_id(&["-s", "plain"]);
     assert_eq!(outside.spawned_from(&plain), None);
     // Created outside any multiplexer: no `-e`, so nothing to read back.
     let id = outside
@@ -1182,4 +1181,18 @@ fn spawn_lineage_reads_back_from_the_session_environment_on_a_private_server() {
         .expect("create");
     let key = outside.session_key(&id).expect("a $N id");
     assert_eq!(outside.spawned_from(&key), None);
+}
+
+/// `spawned_from` takes a `$N` id only: an empty or name target would be read by
+/// tmux as some other session.
+#[test]
+fn spawned_from_refuses_anything_but_a_session_id_on_a_private_server() {
+    let dir = scratch();
+    let Some(server) = Server::start(&dir) else {
+        return;
+    };
+    server.tmux(&["new-session", "-d", "-s", "raw", "-e", "TMUX_PANE=%4"]);
+    let t = server.adapter(Env::default());
+    assert_eq!(t.spawned_from(""), None);
+    assert_eq!(t.spawned_from("raw"), None);
 }
