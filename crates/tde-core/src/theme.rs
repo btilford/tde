@@ -522,7 +522,10 @@ pub struct Theme {
     pub status_error: Color,
     /// `status.quiet`
     pub status_quiet: Color,
-    /// `border.focus`: the focused pane's divider.
+    /// `border.focus`: the focused section's frame and title, where a surface has
+    /// more than one section to move between (the dashboard's cards and its "needs a
+    /// decision" column, configure's panes, the date picker's input, presets and
+    /// month); also the portal's rule under its tabs and the `NORMAL` badge.
     pub border_focus: Color,
     /// `accent`
     pub accent: Color,
@@ -536,6 +539,10 @@ pub struct Theme {
     pub text_muted: Color,
     /// `bg.selected`: the selected row.
     pub bg_selected: Color,
+    /// `bg.focus`: the background of the focused section, inside its frame. `default`
+    /// (the default) draws no fill, so a light or dark 16-color palette looks right;
+    /// the frame in `border.focus` marks the section either way.
+    pub bg_focus: Color,
     /// `text.selected`: every text on the selected row's fill (and the active mode
     /// tab). Muted and status colors give way to it there, since a palette color on
     /// a palette-colored fill is the worst case for legibility; the state glyph
@@ -589,6 +596,7 @@ impl Default for Theme {
             mark: Color::Ansi(3),
             text_muted: DEFAULT_MUTED,
             bg_selected: Color::Inverse,
+            bg_focus: Color::Default,
             text_selected: Color::Default,
             // Syntax colors in previews: the palette's own, so they follow the
             // terminal's light or dark scheme; comments in the muted grey.
@@ -656,7 +664,7 @@ impl Theme {
     }
 
     /// Every token with its color, in display order.
-    pub fn tokens(&self) -> [(&'static str, Color); 20] {
+    pub fn tokens(&self) -> [(&'static str, Color); 21] {
         [
             ("status.blocked", self.status_blocked),
             ("status.done", self.status_done),
@@ -671,6 +679,7 @@ impl Theme {
             ("mark", self.mark),
             ("text.muted", self.text_muted),
             ("bg.selected", self.bg_selected),
+            ("bg.focus", self.bg_focus),
             ("text.selected", self.text_selected),
             ("syntax.comment", self.syntax_comment),
             ("syntax.keyword", self.syntax_keyword),
@@ -702,6 +711,7 @@ impl Theme {
         set(&mut t.mark, config.mark);
         set(&mut t.text_muted, config.text.muted);
         set(&mut t.bg_selected, config.bg.selected);
+        set(&mut t.bg_focus, config.bg.focus);
         set(&mut t.text_selected, config.text.selected);
         set(&mut t.syntax_comment, config.syntax.comment);
         set(&mut t.syntax_keyword, config.syntax.keyword);
@@ -744,6 +754,7 @@ impl Theme {
             down(self.text_muted)
         };
         self.bg_selected = down(self.bg_selected);
+        self.bg_focus = down(self.bg_focus);
         self.text_selected = down(self.text_selected);
         self.syntax_comment = if self.syntax_comment == DEFAULT_MUTED {
             Color::Dim
@@ -961,7 +972,7 @@ pub struct ThemeConfig {
 
 impl ThemeConfig {
     /// Every token the config sets, with its key as written (`status.stalled`).
-    fn set_tokens(&self) -> [(&'static str, Option<Color>); 20] {
+    fn set_tokens(&self) -> [(&'static str, Option<Color>); 21] {
         [
             ("status.blocked", self.status.blocked),
             ("status.done", self.status.done),
@@ -976,6 +987,7 @@ impl ThemeConfig {
             ("mark", self.mark),
             ("text.muted", self.text.muted),
             ("bg.selected", self.bg.selected),
+            ("bg.focus", self.bg.focus),
             ("text.selected", self.text.selected),
             ("syntax.comment", self.syntax.comment),
             ("syntax.keyword", self.syntax.keyword),
@@ -1053,7 +1065,9 @@ pub struct StatusColors {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct BorderColors {
-    /// The focused pane's divider.
+    /// The focused section's frame and title (the dashboard's cards and column,
+    /// configure's panes, the date picker's parts), the portal's rule under its tabs
+    /// and the `NORMAL` badge. Default blue (ANSI 4).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub focus: Option<Color>,
 }
@@ -1079,6 +1093,10 @@ pub struct BgColors {
     /// The selected row.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected: Option<Color>,
+    /// The background of the focused section, inside its frame. Default `default`:
+    /// no fill. A dark grey such as `color236` or `"#1e2030"` suits a dark palette.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus: Option<Color>,
 }
 
 /// `theme.syntax`
@@ -1653,6 +1671,34 @@ mod tests {
         let config: ThemeConfig =
             serde_saphyr::from_str("status:\n  stalled: red\n").expect("parses");
         assert_eq!(Theme::from_config(&config).status_stalled, Color::Ansi(1));
+    }
+
+    #[test]
+    fn bg_focus_defaults_to_no_fill_and_parses_a_color() {
+        assert_eq!(Theme::default().bg_focus, Color::Default);
+        assert!(
+            Theme::default()
+                .tokens()
+                .iter()
+                .any(|(n, _)| *n == "bg.focus")
+        );
+        let config: ThemeConfig =
+            serde_saphyr::from_str("bg:\n  focus: color236\n").expect("parses");
+        assert_eq!(config.set_names(), vec!["bg.focus"]);
+        assert_eq!(Theme::from_config(&config).bg_focus, Color::Indexed(236));
+        // A 256-color slot becomes the nearest ANSI color on a 16-color terminal.
+        assert!(matches!(
+            Theme::from_config(&config)
+                .for_depth(ColorDepth::Ansi16)
+                .bg_focus,
+            Color::Ansi(_)
+        ));
+        let config: ThemeConfig =
+            serde_saphyr::from_str("bg:\n  focus: \"#1e2030\"\n").expect("parses");
+        assert_eq!(
+            Theme::from_config(&config).bg_focus,
+            Color::Rgb(Rgb(0x1e, 0x20, 0x30))
+        );
     }
 
     #[test]

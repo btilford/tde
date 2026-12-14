@@ -1309,3 +1309,69 @@ fn arming_a_choice_keeps_the_entry_the_same_height() {
         assert_eq!(rows(&before), rows(&after), "at {w}");
     }
 }
+
+/// The dash drawn at 120 by 30 in `theme`, as a buffer.
+fn buffer_in(d: &mut Dash, theme: Theme) -> Buffer {
+    let area = Rect::new(0, 0, 120, 30);
+    let mut buf = Buffer::empty(area);
+    render_dash(d, &Look::new(theme, IconSet::Unicode), area, &mut buf);
+    buf
+}
+
+/// Where the top-left corner of each frame on the row of the first cards is.
+fn corners(buf: &Buffer) -> Vec<u16> {
+    (0..buf.area.width)
+        .filter(|&x| buf[(x, 4)].symbol() == "╭")
+        .collect()
+}
+
+#[test]
+fn the_focused_card_or_column_is_framed_in_border_focus() {
+    use ratatui::style::{Color as TuiColor, Modifier};
+    let theme = Theme::default();
+    let focus = crate::view::tui_color(theme.border_focus);
+    let muted = crate::view::tui_color(theme.text_muted);
+    let mut d = dash_of(&sample());
+    let buf = buffer_in(&mut d, theme.clone());
+    let xs = corners(&buf);
+    assert_eq!(xs.len(), 3, "two cards and the column");
+    let (card, other, column) = (xs[0], xs[1], xs[2]);
+    // The focused card: its frame and its title in border.focus, the title bold.
+    assert_eq!(buf[(card, 4)].fg, focus);
+    assert_eq!(buf[(card, 5)].fg, focus, "its side");
+    assert_eq!(buf[(card + 3, 4)].fg, focus, "its title");
+    assert!(buf[(card + 3, 4)].modifier.contains(Modifier::BOLD));
+    // The others muted.
+    assert_eq!(buf[(other, 4)].fg, muted);
+    assert_eq!(buf[(column, 4)].fg, muted);
+    // No bg.focus set: nothing is filled.
+    assert_eq!(buf[(card + 2, 6)].bg, TuiColor::Reset);
+    // Tab takes the focus to the column: it is framed, the cards are not.
+    d.key(Key::Tab);
+    assert_eq!(d.side(), Side::Decisions);
+    let buf = buffer_in(&mut d, theme);
+    assert_eq!(buf[(column, 4)].fg, focus);
+    assert_eq!(buf[(column + 3, 4)].fg, focus, "NEEDS A DECISION");
+    assert_eq!(buf[(card, 4)].fg, muted);
+}
+
+#[test]
+fn bg_focus_fills_inside_the_focused_frame_only() {
+    use ratatui::style::Color as TuiColor;
+    let theme = Theme {
+        bg_focus: tde_core::Color::Indexed(236),
+        ..Theme::default()
+    };
+    let mut d = dash_of(&sample());
+    let buf = buffer_in(&mut d, theme);
+    let xs = corners(&buf);
+    let (card, other) = (xs[0], xs[1]);
+    let fill = TuiColor::Indexed(236);
+    // Inside the focused card, on text and on its blank cells.
+    assert_eq!(buf[(card + 3, 6)].bg, fill);
+    assert_eq!(buf[(other - 2, 6)].bg, fill);
+    // Never its edges, never another card.
+    assert_eq!(buf[(card, 6)].bg, TuiColor::Reset);
+    assert_eq!(buf[(card, 4)].bg, TuiColor::Reset);
+    assert_eq!(buf[(other + 3, 6)].bg, TuiColor::Reset);
+}

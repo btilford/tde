@@ -295,6 +295,19 @@ config error naming the key, never masked into one of the 16.
   state color (reverse video of that color), so a blocked row still reads as blocked. On the `inverse` fill `default`
   means the terminal's background. With a colored `bg.selected`, pick a
   `text.selected` that reads on it; tde never assumes ANSI 7 is grey.
+- `border.focus` (default: blue) marks the focused section where a surface has more
+  than one to move between: the dashboard's cards and its "needs a decision" column,
+  `tde configure`'s section list and questions, the date picker's input, presets and
+  month (Tab moves between them). The focused section's frame and title are drawn in
+  it, the title bold; the other frames are `text.muted`. The configure preview is
+  never focused. It also colors the portal's rule under its tabs and the `NORMAL`
+  badge.
+- `bg.focus` (default: `default`, no fill) is the background of the focused section,
+  inside its frame (never the frame itself). No fill is right for any 16-color
+  palette, light or dark; on a dark one, `color236` or `"#1e2030"` gives the focused
+  section a faint panel. The selected row keeps its own `bg.selected` on top of it,
+  and text keeps its colors. `tde configure theme` shows a focused and an unfocused
+  frame in its swatch.
 - `selection` (default: foreground, bold) is the `●` on rows in the selection. Selected
   rows also draw their name bold and underlined, so the mark never depends on telling
   two palette colors apart. A row that is both the cursor's and selected keeps `▌` and

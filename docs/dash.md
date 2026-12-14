@@ -189,8 +189,11 @@ Digits answer entries here, so vim's count (`3gt`) is not taken. A prefix follow
 that key does nothing. While one waits, the footer shows it and what can follow
 (`] …  ]a next needs you`).
 
-The focused card or entry has a `▌` down its left edge as well as an accent frame or
-bold name, so focus never rests on color alone. The footer lists only the keys that
+The focused card or entry has a `▌` down its left edge as well as a focused frame or
+bold name, so focus never rests on color alone. The focused card, or the "needs a decision" column
+while an entry has the focus, has its frame and title in `theme.border.focus`, and its
+inside on `theme.bg.focus` when that is set; the other frames are `theme.text.muted`
+(see [config.md](config.md#theme)). The footer lists only the keys that
 apply: the digits only on an entry with choices, `Tab` and `]a` only when there is
 something in the column.
 

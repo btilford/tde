@@ -451,16 +451,17 @@ fn time_line(c: &DashCard, now: i64, look: &Look) -> Spans {
 
 /// One card, `w` columns wide and [`CARD_HEIGHT`] lines high (SurfDashboard): the
 /// title and state, kind · status · size, the agents, `next:`, then the time and
-/// progress. The focused card has `▌` down its left edge as well as an accent frame.
+/// progress. The focused card has `▌` down its left edge as well as the focused
+/// frame ([`crate::focus`]).
 pub fn card(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Vec<Spans> {
-    let edge = if focused { look.accent() } else { look.muted() };
+    let fr = crate::focus::frame(&look.theme, focused);
     let st = state_of(c.attention);
     let right = vec![
         glyph(c.attention, look),
         Span::styled(format!(" {}", word(c.attention)), look.state(st)),
     ];
     let title = vec![Span::styled(printable(&c.name), bold())];
-    let mut out = vec![top(title, right, edge, w)];
+    let mut out = vec![fr.top(title, right, w)];
     // The frame, the mark and a column of air on the right.
     let inner = w.saturating_sub(4);
     let mark = || {
@@ -481,26 +482,21 @@ pub fn card(c: &DashCard, focused: bool, now: i64, look: &Look, w: usize) -> Vec
         .map(|m| printable(m))
         .collect::<Vec<_>>()
         .join(" · ");
-    out.push(side(
-        with_mark(vec![Span::styled(meta, look.muted())]),
-        edge,
-        w,
-    ));
-    out.push(side(with_mark(agents_line(c, look)), edge, w));
+    out.push(fr.side(with_mark(vec![Span::styled(meta, look.muted())]), w));
+    out.push(fr.side(with_mark(agents_line(c, look)), w));
     let next = c.next.as_ref().map_or_else(Vec::new, |n| {
         vec![
             Span::styled("next: ", look.muted()),
             Span::raw(printable(n)),
         ]
     });
-    out.push(side(with_mark(next), edge, w));
-    out.push(side(
+    out.push(fr.side(with_mark(next), w));
+    out.push(fr.side(
         with_mark(spread(Vec::new(), time_line(c, now, look), inner)),
-        edge,
         w,
     ));
-    out.push(side(Vec::new(), edge, w));
-    out.push(bottom(edge, w));
+    out.push(fr.side(Vec::new(), w));
+    out.push(fr.bottom(w));
     out
 }
 
@@ -865,15 +861,15 @@ fn window(hs: &[usize], at: usize, room: usize) -> (usize, usize) {
     (from, to)
 }
 
-/// The "needs a decision" column, `h` lines high, in its frame.
+/// The "needs a decision" column, `h` lines high, in its frame: the focused frame
+/// while the decisions have the focus.
 fn decisions(dash: &Dash, look: &Look, w: usize, h: usize) -> Drawn {
-    let edge = look.muted();
+    let fr = crate::focus::frame(&look.theme, dash.side() == Side::Decisions);
     let inner = w.saturating_sub(2);
     let mut out = Drawn::default();
-    out.push(top(
+    out.push(fr.top(
         vec![Span::styled("NEEDS A DECISION", bold())],
         Vec::new(),
-        edge,
         w,
     ));
     let body = h.saturating_sub(2);
@@ -882,7 +878,7 @@ fn decisions(dash: &Dash, look: &Look, w: usize, h: usize) -> Drawn {
     for i in 0..body {
         let mut l = vec![Span::raw(" ")];
         l.extend(lines.lines.get(i).cloned().unwrap_or_default());
-        out.push(side(l, edge, w));
+        out.push(fr.side(l, w));
     }
     out.hits.extend(
         lines
@@ -891,7 +887,7 @@ fn decisions(dash: &Dash, look: &Look, w: usize, h: usize) -> Drawn {
             .filter(|(y, ..)| *y < body)
             .map(|(y, x0, x1, hit)| (y + 1, x0 + 2, x1 + 2, hit)),
     );
-    out.push(bottom(edge, w));
+    out.push(fr.bottom(w));
     out
 }
 
