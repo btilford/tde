@@ -14,14 +14,10 @@
 //! | edit | type, `←` `→` `Home` `End` move, `⏎` open beside, `C-t` open in a new tab, `Esc` drop the edit |
 
 use tde_core::SignalKind;
-use tde_core::observe::Source;
+use tde_core::observe::{Found, Source};
 use unicode_width::UnicodeWidthChar as _;
 
 use crate::keys::Key;
-
-/// What a probe of the host came to: every source it has and the adapters that
-/// answered, or why the host could not be reached.
-pub type Probe = Result<(Vec<Source>, Vec<&'static str>), String>;
 
 /// Where an opened command goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,8 +44,14 @@ pub enum Request {
 pub enum Phase {
     /// The probe is running.
     Looking,
-    /// The host answered; these adapters had something.
-    Up(Vec<&'static str>),
+    /// The host answered: the adapters that had something, and what failed on the
+    /// way (`docker: permission denied`).
+    Up {
+        /// The adapters that answered, by name.
+        adapters: Vec<&'static str>,
+        /// One line for each adapter that could not answer.
+        problems: Vec<String>,
+    },
     /// The host could not be reached: why.
     Down(String),
 }
@@ -85,7 +87,7 @@ pub struct Observe {
 impl Observe {
     /// A picker for `target` on `host` (this machine for `None`), kept to `kind`
     /// when given, with the config's sources `own`. It starts looking: give it what
-    /// the probe found with [`Observe::found`] or [`Observe::down`].
+    /// the probe found with [`Observe::answer`] or [`Observe::down`].
     pub fn new(
         target: &str,
         host: Option<&str>,
@@ -108,11 +110,21 @@ impl Observe {
         }
     }
 
-    /// The probe answered: every source on the host, and the adapters that answered.
-    pub fn found(&mut self, sources: Vec<Source>, adapters: Vec<&'static str>) {
-        self.found = sources;
-        self.phase = Phase::Up(adapters);
-        self.clamp();
+    /// The probe answered: every source on the host and the adapters that
+    /// answered, or why the host could not be reached.
+    pub fn answer(&mut self, found: Found) {
+        match found {
+            Found::Up {
+                sources,
+                adapters,
+                problems,
+            } => {
+                self.found = sources;
+                self.phase = Phase::Up { adapters, problems };
+                self.clamp();
+            }
+            Found::Down(why) => self.down(why),
+        }
     }
 
     /// The host could not be reached.
@@ -341,21 +353,30 @@ impl Observe {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use tde_core::observe::{docker, journald, netdata};
+    use tde_core::observe::{Viewer, docker, journald, netdata};
+
+    /// What a probe that answered says.
+    pub(crate) fn up(sources: Vec<Source>, adapters: Vec<&'static str>) -> Found {
+        Found::Up {
+            sources,
+            adapters,
+            problems: Vec::new(),
+        }
+    }
 
     fn picker() -> Observe {
         let mut o = Observe::new("api", Some("my-host"), None, Vec::new());
-        o.found(
+        o.answer(up(
             vec![
                 journald(Some("my-host"), "api.service"),
-                netdata(Some("my-host"), "api"),
+                netdata(Some("my-host"), "api", Viewer::Visidata),
                 journald(Some("my-host"), "sshd.service"),
-                docker(Some("my-host"), "api", true),
+                docker(Some("my-host"), "api", "", true),
             ],
             vec!["journald", "docker", "coolify", "netdata"],
-        );
+        ));
         o
     }
 
@@ -368,7 +389,7 @@ mod tests {
             [
                 "api.service, follow",
                 "api container",
-                "my-host · api cgroup"
+                "my-host · api values"
             ]
         );
         assert_eq!(o.all().len(), 4);
@@ -419,10 +440,13 @@ mod tests {
     #[test]
     fn kind_keeps_logs_or_metrics() {
         let mut o = Observe::new("api", None, Some(SignalKind::Metrics), Vec::new());
-        o.found(
-            vec![journald(None, "api.service"), netdata(None, "api")],
+        o.answer(up(
+            vec![
+                journald(None, "api.service"),
+                netdata(None, "api", Viewer::Plain),
+            ],
             vec!["journald", "netdata"],
-        );
+        ));
         assert_eq!(o.visible().len(), 1);
         assert_eq!(o.visible()[0].kind, SignalKind::Metrics);
     }
@@ -430,10 +454,10 @@ mod tests {
     #[test]
     fn no_match_then_slash_searches_every_source() {
         let mut o = Observe::new("thing", Some("my-host"), None, Vec::new());
-        o.found(
+        o.answer(up(
             vec![journald(Some("my-host"), "api.service")],
             vec!["journald"],
-        );
+        ));
         assert!(o.visible().is_empty());
         assert_eq!(o.key(Key::Enter), None);
         o.key(Key::Char('/'));

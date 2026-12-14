@@ -9254,9 +9254,37 @@ fn observe_print_writes_the_command_only() {
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(
         stdout(&o),
-        "ssh my-host journalctl -u api.service -f -o json \
+        "ssh -- my-host 'journalctl -u api.service -f -o json' \
          | jq -c '{t: .__REALTIME_TIMESTAMP, m: .MESSAGE}' | lnav\n"
     );
+    // The others are listed on stderr, numbered for --source.
+    assert!(
+        stderr(&o).contains("4 sources; printed the first")
+            && stderr(&o).contains("   3  logs traefik access log api.* hosts"),
+        "{}",
+        stderr(&o)
+    );
+    let o = tde_with(
+        &config,
+        &[
+            "observe", "--fake", "--host", "my-host", "api", "--print", "--source", "coolify",
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(
+        stdout(&o),
+        "ssh -- my-host 'docker logs -f --tail 500 api-app' 2>&1 | lnav\n"
+    );
+    assert_eq!(stderr(&o), "");
+    let o = tde_with(
+        &config,
+        &[
+            "observe", "--fake", "--host", "my-host", "api", "--print", "--source", "9",
+        ],
+    );
+    assert!(!o.status.success());
+    assert_eq!(stdout(&o), "");
+    assert!(stderr(&o).contains("there are 4 sources"), "{}", stderr(&o));
     let o = tde_with(
         &config,
         &[
@@ -9270,7 +9298,8 @@ fn observe_print_writes_the_command_only() {
         ],
     );
     assert!(o.status.success(), "{}", stderr(&o));
-    assert!(stdout(&o).ends_with("| vd -f json\n"), "{}", stdout(&o));
+    assert!(stdout(&o).ends_with("| vd -f jsonl\n"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("/api/v1/allmetrics"), "{}", stdout(&o));
     assert!(!config.exists(), "observe never writes the config");
 }
 

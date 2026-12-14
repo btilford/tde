@@ -271,11 +271,76 @@ pub const READ_CAP: u64 = 64 * 1024;
 /// [`Runner::read`] here only returns a regular file, reached through links, and at
 /// most [`READ_CAP`] bytes of it, decoded lossily. A FIFO, a device or a directory is
 /// refused, so a README that is `/dev/zero` or a named pipe cannot hang or fill memory.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct BoundedRunner {
     timeout: std::time::Duration,
     /// One deadline shared by every command run, when set: each gets what is left.
     deadline: Option<std::time::Instant>,
+    /// Stops the command in flight from another thread, when set.
+    cancel: Option<Cancel>,
+}
+
+/// A way to stop a [`BoundedRunner`]'s command from another thread: a surface that
+/// closes while its worker still waits on a slow host kills the command (and what
+/// it started) on its way out, rather than leaving it to run to its budget after
+/// tde has exited.
+#[derive(Debug, Clone, Default)]
+pub struct Cancel(std::sync::Arc<std::sync::Mutex<Cancelling>>);
+
+#[derive(Debug, Default)]
+struct Cancelling {
+    cancelled: bool,
+    /// The command in flight, the leader of its own process group: cleared, under
+    /// the lock, as it is reaped, so a cancel never signals a reused pid.
+    pid: Option<u32>,
+}
+
+impl Cancel {
+    /// A cancel nothing has asked for yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, Cancelling> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Stop the command in flight now, with everything it started, and every one
+    /// after it before it starts. Returns at once; the runner reports
+    /// [`io::ErrorKind::Interrupted`].
+    pub fn cancel(&self) {
+        let mut s = self.state();
+        s.cancelled = true;
+        #[cfg(unix)]
+        if let Some(pid) = s.pid.and_then(|p| i32::try_from(p).ok()) {
+            use nix::sys::signal::{Signal, killpg};
+            use nix::unistd::Pid;
+            let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+        }
+        // Elsewhere the runner's own loop sees the flag within a tick and kills it.
+    }
+
+    /// Whether [`Cancel::cancel`] was called.
+    pub fn is_cancelled(&self) -> bool {
+        self.state().cancelled
+    }
+}
+
+/// A [`Cancel`] that cancels when dropped: held by a surface, it stops the command
+/// in flight on every way out, an error's included.
+#[derive(Debug)]
+pub struct CancelOnDrop(pub Cancel);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+fn interrupted(program: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, format!("{program}: cancelled"))
 }
 
 impl BoundedRunner {
@@ -284,7 +349,15 @@ impl BoundedRunner {
         Self {
             timeout,
             deadline: None,
+            cancel: None,
         }
+    }
+
+    /// This runner, its commands stopped by `cancel` too.
+    #[must_use]
+    pub fn cancelled_by(mut self, cancel: Cancel) -> Self {
+        self.cancel = Some(cancel);
+        self
     }
 
     /// A runner whose commands share one budget: `budget` from now, for all of them
@@ -293,6 +366,7 @@ impl BoundedRunner {
         Self {
             timeout: budget,
             deadline: std::time::Instant::now().checked_add(budget),
+            cancel: None,
         }
     }
 
@@ -356,25 +430,46 @@ impl BoundedRunner {
         if let Some(dir) = dir {
             cmd.current_dir(dir);
         }
+        if self.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
+            return Err(interrupted(program));
+        }
         let mut child = crate::tickets::spawn_grouped(&mut cmd).map_err(|e| explain(program, e))?;
+        if let Some(c) = &self.cancel {
+            let mut s = c.state();
+            if s.cancelled {
+                drop(s);
+                crate::tickets::kill_all(&mut child);
+                return Err(interrupted(program));
+            }
+            s.pid = Some(child.id());
+        }
         let out = crate::tickets::drain(child.stdout.take());
         let err = crate::tickets::drain(child.stderr.take());
         let start = Instant::now();
         let status = loop {
-            match child.try_wait()? {
-                Some(s) => break s,
-                None if start.elapsed() >= limit => {
+            match self.reap(&mut child)? {
+                Reaped::Exited(s) => break s,
+                Reaped::Cancelled => {
+                    crate::tickets::kill_all(&mut child);
+                    return Err(interrupted(program));
+                }
+                Reaped::Running if start.elapsed() >= limit => {
+                    self.forget();
                     crate::tickets::kill_all(&mut child);
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
                         format!("{program} took longer than {:?}", limit),
                     ));
                 }
-                None => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Reaped::Running => std::thread::sleep(std::time::Duration::from_millis(5)),
             }
         };
         // Not joined past the timeout: something the command started may hold the pipes.
         while !(out.is_finished() && err.is_finished()) {
+            if self.cancel.as_ref().is_some_and(Cancel::is_cancelled) {
+                crate::tickets::kill_all(&mut child);
+                return Err(interrupted(program));
+            }
             if start.elapsed() >= limit {
                 crate::tickets::kill_all(&mut child);
                 return Err(io::Error::new(io::ErrorKind::TimedOut, program.to_owned()));
@@ -388,6 +483,48 @@ impl BoundedRunner {
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
         })
+    }
+}
+
+/// Where a command stands, from [`BoundedRunner::reap`].
+enum Reaped {
+    Exited(std::process::ExitStatus),
+    Running,
+    Cancelled,
+}
+
+impl BoundedRunner {
+    /// Whether `child` has ended, reaped under the cancel's lock, so the pid a
+    /// cancel would signal is cleared in the same step as it stops being the
+    /// child's.
+    fn reap(&self, child: &mut std::process::Child) -> io::Result<Reaped> {
+        let Some(c) = &self.cancel else {
+            return Ok(child.try_wait()?.map_or(Reaped::Running, Reaped::Exited));
+        };
+        let mut s = c.state();
+        if s.cancelled {
+            s.pid = None;
+            return Ok(Reaped::Cancelled);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                s.pid = None;
+                Ok(Reaped::Exited(status))
+            }
+            Ok(None) => Ok(Reaped::Running),
+            Err(e) => {
+                s.pid = None;
+                Err(e)
+            }
+        }
+    }
+
+    /// The command in flight is about to be killed and reaped here: a cancel must
+    /// not signal its pid after.
+    fn forget(&self) {
+        if let Some(c) = &self.cancel {
+            c.state().pid = None;
+        }
     }
 }
 
@@ -592,6 +729,54 @@ mod tests {
         assert!(BoundedRunner::new(T).run("sh", &["-c", &script]).is_err());
         std::thread::sleep(std::time::Duration::from_millis(1500));
         assert!(!marker.exists(), "the grandchild survived");
+    }
+
+    /// A surface that closes cancels its worker's command: it and what it started
+    /// are killed at once, from the closing thread, long before the budget.
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_command_is_killed_with_what_it_started() {
+        let d = tmp("cancel");
+        let pid_file = d.join("pid");
+        let marker = d.join("late");
+        let script = format!(
+            "echo $$ > {}; (sleep 1; touch {}) & sleep 30",
+            pid_file.display(),
+            marker.display()
+        );
+        let cancel = Cancel::new();
+        let runner =
+            BoundedRunner::new(std::time::Duration::from_secs(60)).cancelled_by(cancel.clone());
+        let start = std::time::Instant::now();
+        let worker = std::thread::spawn(move || runner.run("sh", &["-c", &script]));
+        while std::fs::read_to_string(&pid_file).map_or(true, |p| p.trim().is_empty())
+            && start.elapsed() < std::time::Duration::from_secs(5)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("pid")
+            .trim()
+            .parse()
+            .expect("a pid");
+        drop(CancelOnDrop(cancel.clone()));
+        let err = worker.join().expect("join").expect_err("cancelled");
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        // Reaped, and its group with it: nothing left to signal.
+        let gone = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None);
+        assert!(gone.is_err(), "the command survived");
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(!marker.exists(), "the grandchild survived");
+        // A cancelled runner starts nothing more.
+        let again = BoundedRunner::new(T).cancelled_by(cancel);
+        assert_eq!(
+            again
+                .run("sh", &["-c", "echo hi"])
+                .expect_err("cancelled")
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
     }
 
     #[cfg(unix)]

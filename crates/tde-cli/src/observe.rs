@@ -3,8 +3,12 @@
 //! The sources come from one probe of the host ([`tde_adapters::observe`]) and from
 //! `observe.sources` in the config. The picker shows the command the selected source
 //! opens; `⏎` opens it in a pane beside this one, `t` in a new tab, `y` copies it and
-//! `e` edits it first. `--print` prints the first source's command and opens nothing.
-//! tde writes the command and keeps nothing (principle 7).
+//! `e` edits it first. `--print` prints one source's command (the first, or the one
+//! `--source` picks) and opens nothing. tde writes the command and keeps nothing
+//! (principle 7).
+//!
+//! Every command is a POSIX shell line, run with `sh`: on Windows, which has no
+//! `sh`, `tde observe` says so and stops, except with the sample (`--fake`).
 
 use std::io::{self, IsTerminal as _};
 use std::path::Path;
@@ -14,19 +18,22 @@ use std::time::Duration;
 use anyhow::Result;
 use clap::Args;
 use tde_adapters::observe::{FAKE_PROBE, Found, discover, parse};
-use tde_adapters::{BoundedRunner, LocalHost, SystemRunner};
+use tde_adapters::{BoundedRunner, Cancel, CancelOnDrop, LocalHost, SystemRunner};
 use tde_core::layout::Side;
-use tde_core::observe::{Source, check_word};
+use tde_core::observe::{Source, THIS_MACHINE, Viewer, check_word};
+use tde_core::text::clean_line;
 use tde_core::{Config, Profile, SignalKind};
 use tde_tui::Look;
-use tde_tui::observe::{Observe, Place, Probe};
+use tde_tui::observe::{Observe, Place};
 
 use crate::split::{self, Panes as _, Split};
 
 #[derive(Debug, Args)]
 pub struct ObserveArgs {
     /// The service to observe, as a unit, a container or a compose service names it,
-    /// for example `api`.
+    /// for example `api`. It matches a name that starts with it, or a part of one
+    /// after `-`, `_`, `.` or `@`: `api` finds `api.service` and `api-gateway`,
+    /// not `rapid.service`.
     #[arg(value_name = "TARGET")]
     target: String,
     /// The host it runs on, as ssh names it (an alias from ~/.ssh/config, or
@@ -39,9 +46,15 @@ pub struct ObserveArgs {
     /// Only the sources of metrics.
     #[arg(long)]
     metrics: bool,
-    /// Print the first source's command and exit: open nothing, show no picker.
+    /// Print one source's command and exit: open nothing, show no picker. The
+    /// first, logs first; with more than one, stderr lists them all, numbered.
     #[arg(long)]
     print: bool,
+    /// With --print: which source, by its number in that list (1 is the first) or
+    /// by words of its row, as the picker's search reads them (`coolify`,
+    /// `traefik`).
+    #[arg(long, value_name = "N|WORDS", requires = "print")]
+    source: Option<String>,
     /// Use the built-in sample host instead of asking a real one.
     #[arg(long)]
     fake: bool,
@@ -54,7 +67,8 @@ pub struct ObserveArgs {
     colors: Option<crate::ColorsArg>,
 }
 
-/// How long the probe may take, ssh's connect included: then the host is down.
+/// How long the probe may take, ssh's connect included and the remote commands
+/// too: past it the runner kills ssh (and what it started) and the host is down.
 const PROBE_BUDGET: Duration = Duration::from_secs(8);
 
 /// The picker's own deadline, a little past the probe's, for a probe that the
@@ -66,27 +80,37 @@ const PROBE_DEADLINE: Duration = Duration::from_secs(10);
 const MARK: &str = "@tde-observe";
 
 /// The program every opened command runs in: POSIX sh, never the user's login
-/// shell, whose quoting may differ (fish).
+/// shell, whose quoting may differ (fish). Not on Windows: [`run`] stops first.
 fn pane_argv(command: &str) -> Vec<String> {
     vec!["sh".to_owned(), "-c".to_owned(), command.to_owned()]
+}
+
+/// Whether `name` is a program on this machine's `PATH`.
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+}
+
+/// Where the netdata rows go: visidata when `vd` is installed here, else a plain
+/// table. The sample always says visidata, so its captures do not depend on the
+/// machine.
+fn viewer(fake: bool) -> Viewer {
+    if fake || on_path("vd") {
+        Viewer::Visidata
+    } else {
+        Viewer::Plain
+    }
 }
 
 /// What the sample host says: its sources, or that it is down.
 fn fake_probe(host: Option<&str>, target: &str, down: bool) -> Found {
     if down {
-        let name = host.unwrap_or("localhost");
+        let name = host.unwrap_or(tde_core::observe::LOCAL_HOST);
         return Found::Down(format!(
             "ssh: connect to host {name} port 22: No route to host"
         ));
     }
-    parse(FAKE_PROBE, host, target)
-}
-
-fn to_probe(found: Found) -> Probe {
-    match found {
-        Found::Up { sources, adapters } => Ok((sources, adapters)),
-        Found::Down(why) => Err(why),
-    }
+    parse(FAKE_PROBE, host, target, Viewer::Visidata)
 }
 
 /// The sources `--print` chooses from, logs first: what the probe found, then the
@@ -112,31 +136,85 @@ fn printable_sources(
     out
 }
 
-/// `--print`'s answer when there is no source: board SurfEmpty's words.
+/// The source `--source` names among `sources`: a number from 1, or the first
+/// whose row matches the words. `None` picks the first.
+fn pick<'a>(sources: &'a [Source], which: Option<&str>) -> Result<Option<&'a Source>, String> {
+    let Some(which) = which else {
+        return Ok(sources.first());
+    };
+    if let Ok(n) = which.trim().parse::<usize>() {
+        return match n.checked_sub(1).and_then(|i| sources.get(i)) {
+            Some(s) => Ok(Some(s)),
+            None => Err(format!(
+                "--source {n}: there are {} sources (1 to {})",
+                sources.len(),
+                sources.len()
+            )),
+        };
+    }
+    sources
+        .iter()
+        .find(|s| s.matches(which))
+        .map(Some)
+        .ok_or_else(|| format!("--source {which:?}: no source's row matches it"))
+}
+
+/// One numbered line per source, as `--print` lists them on stderr.
+fn listing(sources: &[Source]) -> String {
+    sources
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            format!(
+                "  {:>2}  {} {} {}\n",
+                i + 1,
+                s.kind.word(),
+                s.origin.name(),
+                clean_line(&s.label)
+            )
+        })
+        .collect()
+}
+
+/// `--print`'s answer when there is no source: board SurfEmpty's words, and what
+/// failed on the way.
 fn empty_message(found: &Found, target: &str, host: Option<&str>) -> String {
-    let name = host.unwrap_or("this machine");
+    let name = host.unwrap_or(THIS_MACHINE);
     match found {
-        Found::Down(why) => {
-            format!("{name} is down: {why}\nSources need the host, and tde keeps no list of them.")
+        Found::Down(why) => format!(
+            "{name} is down: {}\nSources need the host, and tde keeps no list of them.",
+            clean_line(why)
+        ),
+        Found::Up {
+            adapters, problems, ..
+        } => {
+            let mut out = if adapters.is_empty() && !problems.is_empty() {
+                format!("No sources for \"{target}\": nothing answered on {name}.")
+            } else if adapters.is_empty() {
+                format!(
+                    "No sources for \"{target}\": nothing answered on {name} (no systemd units, no containers)."
+                )
+            } else {
+                format!(
+                    "No sources for \"{target}\": no adapter knows a service by that name on {name} ({}).",
+                    adapters.join(", ")
+                )
+            };
+            for p in problems {
+                out.push_str(&format!("\n{}", clean_line(p)));
+            }
+            out
         }
-        Found::Up { adapters, .. } if adapters.is_empty() => format!(
-            "No sources for \"{target}\": nothing answered on {name} (no systemd units, no containers)."
-        ),
-        Found::Up { adapters, .. } => format!(
-            "No sources for \"{target}\": no adapter knows a service by that name on {name} ({}).",
-            adapters.join(", ")
-        ),
     }
 }
 
-/// Open `command` in a pane beside this one: half the window, to the right.
+/// Open `command` in a pane beside this one: half the window, to the right. Says
+/// why it could not, never prints: the picker holds the screen.
 fn open_beside(command: &str) -> Result<String, String> {
     let env = tde_adapters::mux::Env::from_process();
-    let (here, window) = match split::here("tde observe", &env, None) {
+    let (here, window) = match split::find_here(&env, None) {
         Ok(Ok(h)) => h,
-        Ok(Err(_)) => {
-            return Err("not inside tmux or Rex: y copies the command".to_owned());
-        }
+        Ok(Err(why)) => return Err(format!("{why}: y copies the command")),
         Err(e) => return Err(format!("{e:#}")),
     };
     let cols = here.window_size(&window).map_or(80, |(c, _)| c);
@@ -150,8 +228,9 @@ fn open_beside(command: &str) -> Result<String, String> {
         .map_err(|e| format!("{e:#}"))
 }
 
-/// Open `command` in a new tab: a tmux window, a Rex block, in the session tde runs
-/// in.
+/// Open `command` in a new tab (a tmux window, a Rex tab) in the session tde runs
+/// in, and bring it to the front: tmux's new window is current already, Rex opens
+/// its tab in the background until switched to.
 fn open_tab(config: &Config, command: &str) -> Result<String, String> {
     let env = tde_adapters::mux::Env::from_process();
     let Some(kind) = tde_adapters::mux::detect(&env, config.default_mux.kind(), &SystemRunner)
@@ -166,12 +245,22 @@ fn open_tab(config: &Config, command: &str) -> Result<String, String> {
     let cwd = std::env::current_dir()
         .map(|d| d.display().to_string())
         .unwrap_or_else(|_| ".".to_owned());
-    mux.open_pane(session.as_ref(), &cwd, &pane_argv(command))
-        .map(|pane| format!("opened in {pane}"))
-        .map_err(|e| e.to_string())
+    let pane = mux
+        .open_pane(session.as_ref(), &cwd, &pane_argv(command))
+        .map_err(|e| e.to_string())?;
+    mux.switch(&pane)
+        .map(|_| format!("opened in {pane}"))
+        .map_err(|e| format!("opened in {pane}, but {e}"))
 }
 
 pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
+    if cfg!(windows) && !args.fake {
+        eprintln!(
+            "tde observe: needs a POSIX shell (sh) on this machine, to probe and to run \
+             the commands it writes; Windows has none"
+        );
+        return Ok(ExitCode::FAILURE);
+    }
     if let Err(e) = check_word("target", &args.target) {
         eprintln!("tde observe: {e}");
         return Ok(ExitCode::FAILURE);
@@ -195,14 +284,20 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
     let target = args.target.clone();
     let own = config.observe.sources_for(&target, host.as_deref());
     let (fake, down) = (args.fake, args.down);
+    let viewer = viewer(fake);
+    // Stops the probe's ssh on every way out of here, so quitting while a slow
+    // host is asked leaves nothing running.
+    let cancel = Cancel::new();
+    let _stop = CancelOnDrop(cancel.clone());
     let probe = move || -> Found {
         if fake {
             fake_probe(host.as_deref(), &target, down)
         } else {
             discover(
-                &BoundedRunner::within(PROBE_BUDGET),
+                &BoundedRunner::within(PROBE_BUDGET).cancelled_by(cancel.clone()),
                 host.as_deref(),
                 &target,
+                viewer,
             )
         }
     };
@@ -210,13 +305,30 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
     if args.print {
         let found = probe();
         let sources = printable_sources(&found, &own, &args.target, kind);
+        let chosen = match pick(&sources, args.source.as_deref()) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("tde observe: {e}\n{}", listing(&sources).trim_end());
+                return Ok(ExitCode::FAILURE);
+            }
+        };
         if let Found::Down(why) = &found
-            && !sources.is_empty()
+            && chosen.is_some()
         {
-            let name = args.host.as_deref().unwrap_or("this machine");
-            eprintln!("tde observe: {name} is down ({why}); printing your own source");
+            let name = args.host.as_deref().unwrap_or(THIS_MACHINE);
+            eprintln!(
+                "tde observe: {name} is down ({}); printing your own source",
+                clean_line(why)
+            );
         }
-        return Ok(match sources.first() {
+        if sources.len() > 1 && args.source.is_none() {
+            eprintln!(
+                "tde observe: {} sources; printed the first, --source N prints another:\n{}",
+                sources.len(),
+                listing(&sources).trim_end()
+            );
+        }
+        return Ok(match chosen {
             Some(s) => {
                 crate::emit(&format!("{}\n", s.command))?;
                 ExitCode::SUCCESS
@@ -253,13 +365,7 @@ pub fn run(config_path: &Path, args: &ObserveArgs) -> Result<ExitCode> {
             Place::Tab => open_tab(&config, command),
         }
     };
-    tde_tui::run_observe(
-        picker,
-        &look,
-        move || to_probe(probe()),
-        PROBE_DEADLINE,
-        &mut open,
-    )?;
+    tde_tui::run_observe(picker, &look, probe, PROBE_DEADLINE, &mut open)?;
     if let Some((place, command)) = opened {
         let to = match place {
             Place::Beside => "a pane beside",
@@ -287,12 +393,12 @@ mod tests {
         assert!(
             all[0]
                 .command
-                .starts_with("ssh my-host journalctl -u api.service"),
+                .starts_with("ssh -- my-host 'journalctl -u api.service"),
             "{all:?}"
         );
         let metrics = printable_sources(&found, &[], "api", Some(SignalKind::Metrics));
         assert_eq!(metrics.len(), 1);
-        assert!(metrics[0].command.contains("vd -f json"));
+        assert!(metrics[0].command.contains("vd -f jsonl"));
     }
 
     #[test]
@@ -312,6 +418,46 @@ mod tests {
             empty_message(&found, "thing", Some("my-host")),
             "No sources for \"thing\": no adapter knows a service by that name on my-host \
              (journald, docker, coolify)."
+        );
+    }
+
+    #[test]
+    fn source_picks_by_number_or_by_words() {
+        let found = fake_probe(Some("my-host"), "api", false);
+        let all = printable_sources(&found, &[], "api", None);
+        assert_eq!(all.len(), 4, "{all:?}");
+        assert_eq!(pick(&all, None).expect("first"), all.first());
+        assert_eq!(pick(&all, Some("2")).expect("second"), all.get(1));
+        let traefik = pick(&all, Some("traefik")).expect("by words").expect("one");
+        assert_eq!(traefik.origin.name(), "traefik");
+        assert!(pick(&all, Some("0")).is_err());
+        assert!(pick(&all, Some("9")).is_err());
+        assert!(pick(&all, Some("nothing-like-it")).is_err());
+        let list = listing(&all);
+        assert!(
+            list.starts_with("   1  logs journald api.service, follow\n"),
+            "{list}"
+        );
+        assert!(
+            list.contains("   4  metrics netdata my-host · api values\n"),
+            "{list}"
+        );
+    }
+
+    #[test]
+    fn a_docker_failure_is_named_when_nothing_is_found() {
+        let found = Found::Up {
+            sources: Vec::new(),
+            adapters: Vec::new(),
+            problems: vec!["docker: permission denied".to_owned()],
+        };
+        assert_eq!(
+            empty_message(&found, "api", None),
+            "No sources for \"api\": nothing answered on this machine.\ndocker: permission denied"
+        );
+        let down = Found::Down("no route\u{1b}[2J".to_owned());
+        assert!(
+            empty_message(&down, "api", None).starts_with("this machine is down: no route [2J")
         );
     }
 }

@@ -9,10 +9,10 @@
 //! │  ≡ coolify api-app container (api)                      lnav  │
 //! │                                                               │
 //! │ METRICS                                                       │
-//! │  ≈ netdata my-host · api cgroup                     visidata  │
+//! │  ≈ netdata my-host · api values                     visidata  │
 //! │                                                               │
 //! │ THE COMMAND · tde writes it, the pane runs it                 │
-//! │ $ ssh my-host journalctl -u api.service -f -o json \          │
+//! │ $ ssh -- my-host 'journalctl -u api.service -f -o json' \     │
 //! │     | jq -c '{t: .__REALTIME_TIMESTAMP, m: .MESSAGE}' \       │
 //! │     | lnav                                                    │
 //! │                                                               │
@@ -31,7 +31,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use tde_core::observe::Source;
+use tde_core::observe::{Source, THIS_MACHINE};
 use tde_core::ticket::printable;
 use tde_core::{SignalKind, State};
 
@@ -225,7 +225,7 @@ fn body(o: &Observe, look: &Look, w: usize, room: usize) -> Vec<Spans> {
         return help(look);
     }
     let visible = o.visible();
-    let host = o.host().unwrap_or("this machine");
+    let host = o.host().unwrap_or(THIS_MACHINE);
     let mut out: Vec<Spans> = Vec::new();
     match o.phase() {
         Phase::Looking if visible.is_empty() => {
@@ -243,8 +243,8 @@ fn body(o: &Observe, look: &Look, w: usize, room: usize) -> Vec<Spans> {
             }
             out.push(Vec::new());
         }
-        Phase::Up(adapters) if visible.is_empty() => {
-            return none(o, adapters, look);
+        Phase::Up { adapters, problems } if visible.is_empty() => {
+            return none(o, adapters, problems, look, w);
         }
         _ => {}
     }
@@ -329,7 +329,7 @@ fn body(o: &Observe, look: &Look, w: usize, room: usize) -> Vec<Spans> {
 
 /// SurfEmpty's down host: what failed, that tde has no list to show, and the keys.
 fn down(o: &Observe, why: &str, look: &Look, w: usize) -> Vec<Spans> {
-    let host = o.host().unwrap_or("this machine");
+    let host = o.host().unwrap_or(THIS_MACHINE);
     let mut keys = vec![
         Span::raw("  "),
         Span::styled("C-r", look.accent()),
@@ -362,15 +362,28 @@ fn down(o: &Observe, why: &str, look: &Look, w: usize) -> Vec<Spans> {
     out
 }
 
-/// SurfEmpty's no source: the target, the adapters asked, and the keys.
-fn none(o: &Observe, adapters: &[&'static str], look: &Look) -> Vec<Spans> {
-    let host = o.host().unwrap_or("this machine");
+/// SurfEmpty's no source: the target, the adapters asked, what failed (so an
+/// adapter that could not answer is not taken for one that has nothing), and the
+/// keys.
+fn none(
+    o: &Observe,
+    adapters: &[&'static str],
+    problems: &[String],
+    look: &Look,
+    w: usize,
+) -> Vec<Spans> {
+    let host = o.host().unwrap_or(THIS_MACHINE);
     let what = if o.untouched() {
         format!("No sources for \"{}\"", printable(o.target()))
     } else {
         format!("Nothing matches \"{}\"", printable(o.query()))
     };
-    let asked = if adapters.is_empty() {
+    let asked = if adapters.is_empty() && !problems.is_empty() {
+        [
+            format!("Nothing answered on {}.", printable(host)),
+            String::new(),
+        ]
+    } else if adapters.is_empty() {
         [
             format!("Nothing answered on {}:", printable(host)),
             "no systemd units, no containers.".to_owned(),
@@ -381,12 +394,23 @@ fn none(o: &Observe, adapters: &[&'static str], look: &Look) -> Vec<Spans> {
             format!("on {} ({}).", printable(host), adapters.join(", ")),
         ]
     };
-    vec![
+    let mut out = vec![
         Vec::new(),
         vec![Span::styled(format!("  {what}"), bold())],
         Vec::new(),
         vec![Span::raw(format!("  {}", asked[0]))],
-        vec![Span::raw(format!("  {}", asked[1]))],
+    ];
+    if !asked[1].is_empty() {
+        out.push(vec![Span::raw(format!("  {}", asked[1]))]);
+    }
+    for p in problems {
+        out.extend(wrap(
+            &format!("{} {}", look.icons.state(State::Error), printable(p)),
+            w,
+            look.state(State::Error),
+        ));
+    }
+    out.extend([
         Vec::new(),
         vec![
             Span::raw("  "),
@@ -395,7 +419,8 @@ fn none(o: &Observe, adapters: &[&'static str], look: &Look) -> Vec<Spans> {
             Span::styled("?", look.accent()),
             Span::raw(" add your own"),
         ],
-    ]
+    ]);
+    out
 }
 
 /// Where the sources come from (`?`).
@@ -404,7 +429,7 @@ fn help(look: &Look) -> Vec<Spans> {
         ("WHERE THE SOURCES COME FROM", true),
         ("", false),
         (
-            "journald  every service unit `systemctl list-units` lists",
+            "journald  every service unit, the system's and the user's",
             false,
         ),
         ("docker    every container `docker ps` lists", false),
@@ -414,7 +439,7 @@ fn help(look: &Look) -> Vec<Spans> {
             false,
         ),
         (
-            "netdata   a netdata container or unit: the target's charts",
+            "netdata   a netdata container or unit: the target's values",
             false,
         ),
         ("", false),
@@ -542,7 +567,8 @@ pub fn render_observe(o: &Observe, look: &Look, area: Rect, buf: &mut Buffer) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tde_core::observe::{journald, netdata};
+    use crate::observe::tests::up;
+    use tde_core::observe::{Found, Viewer, journald, netdata};
     use tde_core::{IconSet, Theme};
 
     fn look() -> Look {
@@ -567,14 +593,14 @@ mod tests {
 
     fn picker() -> Observe {
         let mut o = Observe::new("api", Some("my-host"), None, Vec::new());
-        o.found(
+        o.answer(up(
             vec![
                 journald(Some("my-host"), "api.service"),
-                netdata(Some("my-host"), "api"),
+                netdata(Some("my-host"), "api", Viewer::Visidata),
                 journald(Some("my-host"), "sshd.service"),
             ],
             vec!["journald", "netdata"],
-        );
+        ));
         o
     }
 
@@ -589,9 +615,9 @@ mod tests {
             "LOGS · api on my-host",
             "▌≡ journald api.service, follow",
             "METRICS",
-            "≈ netdata my-host · api cgroup",
+            "≈ netdata my-host · api values",
             "THE COMMAND",
-            "$ ssh my-host journalctl -u api.service -f -o json \\",
+            "$ ssh -- my-host 'journalctl -u api.service -f -o json' \\",
             "    | lnav",
             "new pane beside",
             "edit first",
@@ -612,14 +638,26 @@ mod tests {
         assert!(!t.contains("copy the commands anyway"), "{t}");
 
         let mut o = Observe::new("thing", Some("my-host"), None, Vec::new());
-        o.found(
+        o.answer(up(
             vec![journald(Some("my-host"), "api.service")],
             vec!["journald", "docker"],
-        );
+        ));
         let t = text(&o, 60, 16);
         assert!(t.contains("No sources for \"thing\""), "{t}");
         assert!(t.contains("(journald, docker)"), "{t}");
         assert!(t.contains("/ search all sources"), "{t}");
+
+        // docker could not answer: the empty state says so, not just "nothing".
+        let mut o = Observe::new("api", Some("my-host"), None, Vec::new());
+        o.answer(Found::Up {
+            sources: Vec::new(),
+            adapters: Vec::new(),
+            problems: vec!["docker: permission denied".to_owned()],
+        });
+        let t = text(&o, 60, 16);
+        assert!(t.contains("Nothing answered on my-host."), "{t}");
+        assert!(t.contains("✗ docker: permission denied"), "{t}");
+        assert!(!t.contains("no containers"), "{t}");
     }
 
     #[test]

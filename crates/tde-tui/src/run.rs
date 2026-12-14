@@ -790,11 +790,13 @@ pub fn run_key_menu(menu: &mut crate::keymenu::KeyMenu, look: &Look) -> io::Resu
 /// the sources on a worker thread, so a slow or down host never holds the keys: past
 /// `deadline` it counts as down. `open` opens a command in a pane beside or a new
 /// tab and says what it did; a command opened closes the picker, a failure is shown
-/// and it stays. `y` copies with OSC 52.
+/// on its footer and it stays, so `open` must never print while the picker holds the
+/// screen. `y` copies with OSC 52. A probe still running when it closes is the
+/// caller's to stop (its runner's cancel): nothing here waits on it.
 pub fn run_observe(
     mut picker: crate::observe::Observe,
     look: &Look,
-    probe: impl Fn() -> crate::observe::Probe + Send + Sync + 'static,
+    probe: impl Fn() -> tde_core::observe::Found + Send + Sync + 'static,
     deadline: Duration,
     open: &mut dyn FnMut(crate::observe::Place, &str) -> Result<String, String>,
 ) -> io::Result<()> {
@@ -805,12 +807,9 @@ pub fn run_observe(
     let result = (|| -> io::Result<()> {
         while !picker.closed() {
             if let Some(found) = fetch.poll() {
-                match found {
-                    Ok((sources, adapters)) => picker.found(sources, adapters),
-                    Err(why) => picker.down(why),
-                }
+                picker.answer(found);
             } else if fetch.stalled() && *picker.phase() == crate::observe::Phase::Looking {
-                picker.down("it did not answer in time".to_owned());
+                picker.down(tde_core::observe::NO_ANSWER.to_owned());
             }
             terminal.draw(|f| {
                 let area = f.area();

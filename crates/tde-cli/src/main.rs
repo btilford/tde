@@ -1730,7 +1730,7 @@ fn local_in(
     warn: &mut dyn FnMut(String),
 ) -> Result<Local> {
     let read = tde_adapters::BoundedRunner::within(SNAPSHOT_BUDGET);
-    let host = LocalHost::new(read, Profile::Personal);
+    let host = LocalHost::new(read.clone(), Profile::Personal);
     let mut items = host.snapshot()?;
     let Some(kind) = mux::detect(&env, config.default_mux.kind(), &read) else {
         return Ok(Local {
@@ -1742,7 +1742,13 @@ fn local_in(
     let host_id = host.host_id()?;
     // Read with a deadline; what acts later (attach, send keys, kill) runs as long
     // as it needs.
-    let reader = mux::local(kind, read, host_id.clone(), Profile::Personal, env.clone());
+    let reader = mux::local(
+        kind,
+        read.clone(),
+        host_id.clone(),
+        Profile::Personal,
+        env.clone(),
+    );
     // From the daemon when one serves this server, else through this process's
     // own poller ([`panes`]).
     let (current, installed) = read_mux_with(

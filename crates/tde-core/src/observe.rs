@@ -6,9 +6,13 @@
 //! adapter found (`tde_adapters::observe`) or from `observe.sources` in the config.
 //!
 //! A command is one POSIX shell line, run in its pane as `sh -c <line>`. Every value
-//! tde puts into it is quoted with [`sh_quote`]; a target and a host are also held to
-//! [`check_word`], so the part that `ssh` hands to the remote login shell (which may
-//! be fish, whose quoting differs from POSIX) never needs a backslash.
+//! tde puts into it is quoted with [`sh_quote`]. The part that runs on a host is
+//! quoted twice ([`on_host`]): once as words, once as the one command ssh hands to
+//! the remote login shell, which parses it again (and may be fish, whose quoting
+//! differs from POSIX: [`sh_quote`] never puts a backslash inside quotes, so both
+//! read it alike). A target and a host are also held to [`check_word`], whose
+//! characters no shell reads specially, so `{target}` and `{host}` in a source of
+//! the config are safe however many shells parse them.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -144,14 +148,63 @@ impl Source {
         .to_lowercase()
     }
 
-    /// Whether every word of `query` is in [`Source::haystack`]. An empty query
-    /// matches every source.
+    /// Whether every word of `query` starts a name in [`Source::haystack`]: at its
+    /// start, or after a `-`, `_`, `.`, `@` or other mark. So `api` matches
+    /// `api.service`, `api-gateway`, `api@1` and `my-api`, but not `rapid.service`.
+    /// An empty query matches every source.
     pub fn matches(&self, query: &str) -> bool {
         let hay = self.haystack();
-        query
-            .split_whitespace()
-            .all(|w| hay.contains(&w.to_lowercase()))
+        query.split_whitespace().all(|w| {
+            hay.split_whitespace()
+                .any(|h| starts_a_name(h, &w.to_lowercase()))
+        })
     }
+}
+
+/// Whether `word` holds `q` at the start of one of its names: at index 0 or right
+/// after a character that is not a letter or digit. A `q` that itself starts with
+/// a mark (`@1`) is looked for anywhere.
+fn starts_a_name(word: &str, q: &str) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    if !q.starts_with(|c: char| c.is_alphanumeric()) {
+        return word.contains(q);
+    }
+    let mut after_mark = true;
+    for (i, c) in word.char_indices() {
+        if after_mark && word[i..].starts_with(q) {
+            return true;
+        }
+        after_mark = !c.is_alphanumeric();
+    }
+    false
+}
+
+/// What `--print`, the picker and the empty states call the machine tde runs on.
+pub const THIS_MACHINE: &str = "this machine";
+
+/// What a probe that ran out of time says.
+pub const NO_ANSWER: &str = "it did not answer in time";
+
+/// What a probe of a host found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found {
+    /// The host answered.
+    Up {
+        /// Every source it has, for any target: units, then containers, then the
+        /// derived ones.
+        sources: Vec<Source>,
+        /// The adapters that answered, by name.
+        adapters: Vec<&'static str>,
+        /// What failed on the way, one line each (`docker: permission denied`):
+        /// the empty state names it, so an adapter that could not answer is not
+        /// mistaken for one that has nothing.
+        problems: Vec<String>,
+    },
+    /// The host could not be reached, or the probe could not run: why, one line,
+    /// with no control characters.
+    Down(String),
 }
 
 /// Characters a word passes through a shell unquoted, in sh and in fish alike.
@@ -182,7 +235,9 @@ pub fn sh_quote(s: &str) -> String {
 
 /// Check a target or host name typed on the command line: not empty, not starting
 /// with `-` (an option to ssh or the tool), and only letters, digits and
-/// `. _ - @ :`. `what` names it in the error.
+/// `. _ - @ :`. `what` names it in the error. Every character it lets through is
+/// one [`sh_quote`] leaves bare, so a checked word reads as itself however many
+/// shells parse it (here, then on the far side of ssh).
 pub fn check_word(what: &str, s: &str) -> Result<(), String> {
     if s.is_empty() {
         return Err(format!("{what} is empty"));
@@ -201,13 +256,23 @@ pub fn check_word(what: &str, s: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `argv` as a shell line, run on `host` through `ssh` when one is given. ssh joins
-/// its arguments with spaces for the remote shell, so each is quoted here.
+/// `argv` as a shell line, run on `host` through `ssh` when one is given.
+///
+/// The line is parsed twice on the way to a remote host: by the pane's `sh -c`
+/// here, then, since ssh joins the words it gets with spaces, by the login shell on
+/// the host. So each word is quoted, and the joined remote line is quoted once more
+/// as ssh's one command word: `ssh -- my-host 'journalctl -u '\''x;y'\'' -f'`. The
+/// remote shell then sees `journalctl -u 'x;y' -f`, one word per argument, whatever
+/// a unit or container is named. `--` ends ssh's options before the host.
 pub fn on_host(host: Option<&str>, argv: &[&str]) -> String {
-    let words: Vec<String> = argv.iter().map(|a| sh_quote(a)).collect();
+    let line = argv
+        .iter()
+        .map(|a| sh_quote(a))
+        .collect::<Vec<_>>()
+        .join(" ");
     match host {
-        Some(h) => format!("ssh {} {}", sh_quote(h), words.join(" ")),
-        None => words.join(" "),
+        Some(h) => format!("ssh -- {} {}", sh_quote(h), sh_quote(&line)),
+        None => line,
     }
 }
 
@@ -218,30 +283,57 @@ const JOURNAL_JQ: &str = "{t: .__REALTIME_TIMESTAMP, m: .MESSAGE}";
 /// How many lines of a container's past a docker source starts with.
 const DOCKER_TAIL: &str = "500";
 
-/// A systemd unit's journal, followed, as JSON lines kept to time and message, in
-/// lnav.
-pub fn journald(host: Option<&str>, unit: &str) -> Source {
+fn journal(host: Option<&str>, label: String, unit: &str, select: &[&str]) -> Source {
+    let mut argv = vec!["journalctl"];
+    argv.extend(select);
+    argv.extend(["-f", "-o", "json"]);
     Source {
         origin: Origin::Journald,
         kind: SignalKind::Logs,
-        label: format!("{unit}, follow"),
+        label,
         tool: "lnav".to_owned(),
         command: format!(
             "{} | jq -c {} | lnav",
-            on_host(host, &["journalctl", "-u", unit, "-f", "-o", "json"]),
+            on_host(host, &argv),
             sh_quote(JOURNAL_JQ)
         ),
         subject: unit.to_owned(),
     }
 }
 
-/// A container's log, followed from its last lines, in lnav. `coolify` marks one
-/// Coolify manages.
-pub fn docker(host: Option<&str>, container: &str, coolify: bool) -> Source {
-    let (origin, label) = if coolify {
-        (Origin::Coolify, format!("{container} container"))
+/// A systemd unit's journal, followed, as JSON lines kept to time and message, in
+/// lnav.
+pub fn journald(host: Option<&str>, unit: &str) -> Source {
+    journal(host, format!("{unit}, follow"), unit, &["-u", unit])
+}
+
+/// A user's systemd unit (`systemctl --user`) and its journal, as [`journald`]:
+/// the user ssh logs in as on `host`, or the one tde runs as.
+pub fn journald_user(host: Option<&str>, unit: &str) -> Source {
+    journal(
+        host,
+        format!("{unit} (user), follow"),
+        unit,
+        &["--user-unit", unit],
+    )
+}
+
+/// A container's log, followed from its last lines, in lnav. `service` is its
+/// compose service, searched with its name and shown beside it when it differs.
+/// `coolify` marks one Coolify manages.
+pub fn docker(host: Option<&str>, container: &str, service: &str, coolify: bool) -> Source {
+    let origin = if coolify {
+        Origin::Coolify
     } else {
-        (Origin::Docker, format!("{container} container"))
+        Origin::Docker
+    };
+    let (label, subject) = if service.is_empty() || service == container {
+        (format!("{container} container"), container.to_owned())
+    } else {
+        (
+            format!("{container} container ({service})"),
+            format!("{container} {service}"),
+        )
     };
     Source {
         origin,
@@ -255,7 +347,7 @@ pub fn docker(host: Option<&str>, container: &str, coolify: bool) -> Source {
                 &["docker", "logs", "-f", "--tail", DOCKER_TAIL, container]
             )
         ),
-        subject: container.to_owned(),
+        subject,
     }
 }
 
@@ -280,22 +372,58 @@ pub fn traefik(host: Option<&str>, proxy: &str, target: &str) -> Source {
     }
 }
 
-/// The netdata agent's charts whose id names `target` (its cgroup and service
-/// charts), in visidata. `target` must pass [`check_word`].
-pub fn netdata(host: Option<&str>, target: &str) -> Source {
-    let filter = format!(r#".charts | with_entries(select(.key | contains("{target}")))"#);
+/// Where a netdata source's rows go: visidata when it is installed here, else a
+/// plain table in `less`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Viewer {
+    /// `vd`, reading JSON lines.
+    Visidata,
+    /// `jq -r … @tsv | less -S`: needs nothing but jq.
+    Plain,
+}
+
+/// The netdata agent's current values, one row per dimension of every chart whose
+/// id has a name starting with `target` (`cgroup_api.cpu`, `systemd_api.mem`), as
+/// [`Source::matches`] reads a name. Read from `/api/v1/allmetrics`, which holds
+/// each chart's latest value, so the rows are numbers, not chart metadata.
+/// `target` must pass [`check_word`]: it goes into a jq regex.
+pub fn netdata(host: Option<&str>, target: &str, viewer: Viewer) -> Source {
+    // A `.` in the target is the only character check_word lets through that a
+    // regex reads specially. `\\.` in the jq string is `\.` to the regex.
+    let re = target.replace('.', r"\\.");
+    let rows = format!(
+        r#"to_entries[] | select(.key | test("(^|[^a-z0-9]){re}"; "i")) | .value as $c | $c.dimensions | to_entries[] | {{chart: $c.name, dimension: .value.name, value: .value.value, units: $c.units}}"#
+    );
+    let (tool, view) = match viewer {
+        Viewer::Visidata => (
+            "visidata",
+            format!("jq -c {} | vd -f jsonl", sh_quote(&rows)),
+        ),
+        Viewer::Plain => (
+            "jq + less",
+            format!(
+                "jq -r {} | less -S",
+                sh_quote(&format!(
+                    "{rows} | [.chart, .dimension, .value, .units] | @tsv"
+                ))
+            ),
+        ),
+    };
     Source {
         origin: Origin::Netdata,
         kind: SignalKind::Metrics,
-        label: format!("{} · {target} cgroup", host.unwrap_or("this machine")),
-        tool: "visidata".to_owned(),
+        label: format!("{} · {target} values", host.unwrap_or(THIS_MACHINE)),
+        tool: tool.to_owned(),
         command: format!(
-            "{} | jq {} | vd -f json",
+            "{} | {view}",
             on_host(
                 host,
-                &["curl", "-fsS", "http://localhost:19999/api/v1/charts"]
-            ),
-            sh_quote(&filter)
+                &[
+                    "curl",
+                    "-fsS",
+                    "http://localhost:19999/api/v1/allmetrics?format=json"
+                ]
+            )
         ),
         subject: target.to_owned(),
     }
@@ -310,7 +438,10 @@ impl ObserveSourceConfig {
         self.targets.is_empty() || self.targets.iter().any(|t| t == target)
     }
 
-    /// The source, with `{target}` and `{host}` filled in, each shell-quoted.
+    /// The source, with `{target}` and `{host}` filled in, each shell-quoted. tde
+    /// cannot tell which part of a command of the config runs on the host, so the
+    /// values are not quoted a second time: the CLI holds both to [`check_word`],
+    /// whose words read as themselves in every shell, here and past ssh.
     pub fn source(&self, target: &str, host: Option<&str>) -> Source {
         let command = self
             .command
@@ -416,7 +547,7 @@ mod tests {
         let s = journald(Some("my-host"), "api.service");
         assert_eq!(
             s.command,
-            "ssh my-host journalctl -u api.service -f -o json \
+            "ssh -- my-host 'journalctl -u api.service -f -o json' \
              | jq -c '{t: .__REALTIME_TIMESTAMP, m: .MESSAGE}' | lnav"
         );
         assert_eq!(s.label, "api.service, follow");
@@ -426,45 +557,186 @@ mod tests {
             "{}",
             local.command
         );
+        let user = journald_user(Some("my-host"), "sync.service");
+        assert!(
+            user.command
+                .starts_with("ssh -- my-host 'journalctl --user-unit sync.service -f"),
+            "{}",
+            user.command
+        );
+        assert_eq!(user.label, "sync.service (user), follow");
     }
 
     #[test]
     fn docker_and_coolify_follow_the_container_log() {
-        let d = docker(Some("my-host"), "api", false);
+        let d = docker(Some("my-host"), "api", "", false);
         assert_eq!(d.origin, Origin::Docker);
+        assert_eq!(d.label, "api container");
         assert_eq!(
             d.command,
-            "ssh my-host docker logs -f --tail 500 api 2>&1 | lnav"
+            "ssh -- my-host 'docker logs -f --tail 500 api' 2>&1 | lnav"
         );
-        assert_eq!(docker(None, "api-1", true).origin, Origin::Coolify);
+        let c = docker(None, "api-app", "api", true);
+        assert_eq!(c.origin, Origin::Coolify);
+        assert_eq!(c.label, "api-app container (api)");
+        assert_eq!(c.subject, "api-app api");
+        assert_eq!(docker(None, "db", "db", false).label, "db container");
     }
 
     #[test]
-    fn traefik_keeps_the_targets_hosts_and_netdata_its_charts() {
+    fn traefik_keeps_the_targets_hosts_and_netdata_reads_values() {
         let t = traefik(Some("my-host"), "proxy", "api");
         assert_eq!(
             t.command,
-            "ssh my-host docker logs -f --tail 500 proxy 2>&1 | jq -cR \
+            "ssh -- my-host 'docker logs -f --tail 500 proxy' 2>&1 | jq -cR \
              'fromjson? | select((.RequestHost // \"\") | startswith(\"api.\"))' | lnav"
         );
-        let n = netdata(Some("my-host"), "api");
+        let n = netdata(Some("my-host"), "api", Viewer::Visidata);
         assert_eq!(n.kind, SignalKind::Metrics);
-        assert_eq!(
-            n.command,
-            "ssh my-host curl -fsS http://localhost:19999/api/v1/charts | jq \
-             '.charts | with_entries(select(.key | contains(\"api\")))' | vd -f json"
+        assert_eq!(n.tool, "visidata");
+        assert!(
+            n.command.starts_with(
+                "ssh -- my-host 'curl -fsS '\\''http://localhost:19999/api/v1/allmetrics?format=json'\\''' | jq -c "
+            ),
+            "{}",
+            n.command
+        );
+        assert!(n.command.ends_with("| vd -f jsonl"), "{}", n.command);
+        let plain = netdata(None, "api.v2", Viewer::Plain);
+        assert_eq!(plain.tool, "jq + less");
+        assert!(
+            plain.command.ends_with("@tsv' | less -S"),
+            "{}",
+            plain.command
+        );
+        assert!(
+            plain.command.contains(r"api'\\''\\'.v2"),
+            "{}",
+            plain.command
         );
     }
 
+    /// One POSIX shell's split of `line` into words: quotes and backslashes
+    /// removed, as `sh` would hand them to a program. Panics on anything that would
+    /// make the shell do more than split (an unquoted `;`, `|`, `&`, `$`, a
+    /// backtick, a redirect, a glob): a line that holds one would run it.
+    fn sh_words(line: &str) -> Vec<String> {
+        let mut words = Vec::new();
+        let mut word: Option<String> = None;
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                ' ' | '\t' => {
+                    if let Some(w) = word.take() {
+                        words.push(w);
+                    }
+                }
+                '\'' => {
+                    let w = word.get_or_insert_with(String::new);
+                    loop {
+                        match chars.next() {
+                            Some('\'') => break,
+                            Some(c) => w.push(c),
+                            None => panic!("unclosed ' in {line}"),
+                        }
+                    }
+                }
+                '\\' => word
+                    .get_or_insert_with(String::new)
+                    .push(chars.next().expect("a character after \\")),
+                ';' | '|' | '&' | '$' | '`' | '<' | '>' | '(' | ')' | '*' | '?' | '[' | '"'
+                | '\n' | '~' | '#' => {
+                    panic!("{c:?} unquoted in {line}")
+                }
+                c => word.get_or_insert_with(String::new).push(c),
+            }
+        }
+        words.extend(word);
+        words
+    }
+
+    const HOSTILE: [&str; 9] = [
+        "x;touch${IFS}/tmp/p.service",
+        "x; rm -rf ~",
+        "$(reboot).service",
+        "`reboot`.service",
+        "a'b\"c.service",
+        r"dev-disk-by\x2dlabel.service",
+        "x\ny.service",
+        "a b\\",
+        "*",
+    ];
+
     #[test]
-    fn a_hostile_unit_name_stays_one_word() {
-        let s = journald(Some("my-host"), "x; rm -rf ~");
-        assert!(
-            s.command
-                .starts_with("ssh my-host journalctl -u 'x; rm -rf ~' -f"),
-            "{}",
-            s.command
+    fn a_hostile_unit_name_is_one_word_on_the_far_side_of_ssh() {
+        for name in HOSTILE {
+            let argv = ["journalctl", "-u", name, "-f"];
+            let line = on_host(Some("my-host"), &argv);
+            // Here: the pane's sh hands ssh its options, the host and one command.
+            let here = sh_words(&line);
+            assert_eq!(here[..3], ["ssh", "--", "my-host"], "{line}");
+            assert_eq!(here.len(), 4, "{line} -> {here:?}");
+            // There: ssh joins what it got with spaces, and the login shell splits
+            // it again, into the words tde meant.
+            let there = sh_words(&here[3..].join(" "));
+            assert_eq!(there, argv, "{name:?}: {line}");
+            // And with no host, one split is all it gets.
+            assert_eq!(sh_words(&on_host(None, &argv)), argv, "{name:?}");
+        }
+    }
+
+    /// The same, through real shells: the pane's `sh -c`, a stand-in `ssh` that
+    /// does what ssh does with its command (join the words, hand them to the
+    /// remote shell), and `printf` printing each argument it got.
+    #[cfg(unix)]
+    #[test]
+    fn a_hostile_unit_name_survives_two_real_shells() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("tde-observe-ssh-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch");
+        let ssh = dir.join("ssh");
+        std::fs::write(
+            &ssh,
+            "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nexec sh -c \"$*\"\n",
+        )
+        .expect("stub");
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let path = format!(
+            "{}:{}",
+            dir.display(),
+            std::env::var("PATH").unwrap_or_default()
         );
+        for name in HOSTILE {
+            let name = name.replace("/tmp/p", &dir.join("p").display().to_string());
+            let line = on_host(Some("my-host"), &["printf", "<%s>", "-u", &name]);
+            let out = std::process::Command::new("sh")
+                .args(["-c", &line])
+                .current_dir(&dir)
+                .env("PATH", &path)
+                .output()
+                .expect("sh");
+            assert!(out.status.success(), "{line}: {out:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                format!("<-u><{name}>"),
+                "{line}"
+            );
+        }
+        assert!(!dir.join("p.service").exists(), "nothing ran");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checked_words_are_bare_in_every_shell() {
+        let allowed = ('a'..='z')
+            .chain('A'..='Z')
+            .chain('0'..='9')
+            .chain(['.', '_', '-', '@', ':']);
+        for c in allowed {
+            let w = format!("a{c}");
+            assert!(check_word("target", &w).is_ok(), "{w}");
+            assert_eq!(sh_quote(&w), w, "{c:?} would need quoting");
+        }
     }
 
     #[test]
@@ -528,5 +800,25 @@ mod tests {
         assert!(s.matches(""));
         assert!(!s.matches("api metrics"));
         assert!(!s.matches("web"));
+    }
+
+    #[test]
+    fn a_target_matches_names_not_the_middle_of_words() {
+        for unit in [
+            "api",
+            "api.service",
+            "api-gateway.service",
+            "api@1",
+            "my-api.service",
+        ] {
+            assert!(journald(None, unit).matches("api"), "{unit}");
+        }
+        for unit in ["rapid.service", "tapir.service", "capi.service"] {
+            assert!(!journald(None, unit).matches("api"), "{unit}");
+        }
+        // Typing narrows by the start of a name, and a name with marks matches whole.
+        assert!(journald(None, "api-gateway.service").matches("api-gate"));
+        assert!(journald(None, "api-gateway.service").matches("jour gate"));
+        assert!(!journald(None, "api-gateway.service").matches("gateway-api"));
     }
 }
