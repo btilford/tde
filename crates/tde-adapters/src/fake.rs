@@ -173,6 +173,7 @@ pub fn sample_spawns() -> Vec<tde_core::spawn::Spawn> {
             session: session.map(str::to_owned),
             pane: pane.map(str::to_owned),
             agent: None,
+            name: None,
         },
         created_at: FAKE_NOW - HOUR,
         inferred: false,

@@ -56,6 +56,10 @@ pub struct SpawnParent {
     /// The agent session running in the parent pane.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The parent session's name when it was spawned, so a parent that has since
+    /// ended is still named by more than its id. Names no place on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl SpawnParent {
@@ -78,6 +82,7 @@ impl SpawnParent {
             session: keep(p.session),
             pane: keep(p.pane),
             agent: keep(p.agent),
+            name: keep(p.name),
         };
         (!p.is_empty()).then_some(p)
     }
@@ -317,12 +322,17 @@ impl<'a> Live<'a> {
     }
 }
 
-/// How a parent that has ended is named: its session, else its pane, else its agent.
+/// How a parent that has ended is named: the session name it had, when its row
+/// kept one; else `ended` and its session id, pane id or agent (`ended $98`).
 fn label(p: &SpawnParent) -> String {
+    if let Some(name) = &p.name {
+        return name.clone();
+    }
     p.session
         .clone()
         .or_else(|| p.pane.clone())
-        .or_else(|| p.agent.clone().map(|a| format!("agent {}", short(&a))))
+        .or_else(|| p.agent.as_deref().map(|a| format!("agent {}", short(a))))
+        .map(|id| format!("ended {id}"))
         .unwrap_or_default()
 }
 
@@ -341,6 +351,7 @@ mod tests {
             session: Some("$3".to_owned()),
             pane: Some("%7".to_owned()),
             agent: None,
+            name: None,
         };
         assert_eq!(p.to_json(), r#"{"session":"$3","pane":"%7"}"#);
         assert_eq!(SpawnParent::parse(&p.to_json()), Some(p));

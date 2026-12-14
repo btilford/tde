@@ -1144,6 +1144,8 @@ fn spawn_lineage_reads_back_from_the_session_environment_on_a_private_server() {
             session: Some("$0".to_owned()),
             pane: Some("%9".to_owned()),
             agent: None,
+            // `$0` is this server's first session: its name, read while it is there.
+            name: Some("seed".to_owned()),
         })
     );
     let pid = server.tmux(&["display-message", "-p", "#{pid}"]);
@@ -1160,12 +1162,22 @@ fn spawn_lineage_reads_back_from_the_session_environment_on_a_private_server() {
         assert!(id.starts_with('$'), "not a session id: {id:?}");
         id
     };
-    let raw = new_id(&["-s", "raw", "-e", "TMUX_PANE=%4"]);
+    let raw = new_id(&["-s", "raw", "-e", "TMUX_PANE=%0"]);
     let outside = server.adapter(Env::default());
     assert_eq!(
         outside.spawned_from(&raw),
         Some(SpawnParent {
-            pane: Some("%4".to_owned()),
+            pane: Some("%0".to_owned()),
+            name: Some("seed".to_owned()),
+            ..SpawnParent::default()
+        })
+    );
+    // A creating pane that has ended: placed by its id, with no name to read.
+    let late = new_id(&["-s", "late", "-e", "TMUX_PANE=%999"]);
+    assert_eq!(
+        outside.spawned_from(&late),
+        Some(SpawnParent {
+            pane: Some("%999".to_owned()),
             ..SpawnParent::default()
         })
     );

@@ -432,8 +432,14 @@ impl<R: Runner> Mux for Tmux<R> {
             .map(|p| self.ids.id(EntityKind::Pane, p))
     }
 
+    /// [`Env::spawn_parent`], with the parent session's name when `$TMUX` names
+    /// this adapter's server.
     fn spawn_parent(&self) -> SpawnParent {
-        self.env.spawn_parent()
+        let mut p = self.env.spawn_parent();
+        if self.socket.is_none() {
+            p.name = p.name.or_else(|| self.name_of(p.session.as_deref()?));
+        }
+        p
     }
 
     /// `$TMUX`'s pid when it names this server, else `#{pid}`.
@@ -480,15 +486,22 @@ impl<R: Runner> Mux for Tmux<R> {
         }
         let out = self.list(&["show-environment", "-t", session]).ok()?;
         let var = |name: &str| lines(&out).find_map(|l| l.strip_prefix(name)?.strip_prefix('='));
-        if let Some(p) = var(tde_core::spawn::SPAWN_PARENT_ENV).and_then(SpawnParent::parse) {
-            return Some(p);
+        let mut p = var(tde_core::spawn::SPAWN_PARENT_ENV)
+            .and_then(SpawnParent::parse)
+            .or_else(|| {
+                var("TMUX_PANE")
+                    .filter(|p| p.starts_with('%'))
+                    .map(|p| SpawnParent {
+                        pane: Some(p.to_owned()),
+                        ..SpawnParent::default()
+                    })
+            })?;
+        // The parent's name while it is still there to ask.
+        if p.name.is_none() {
+            let target = p.session.clone().or_else(|| p.pane.clone());
+            p.name = target.and_then(|t| self.name_of(&t));
         }
-        var("TMUX_PANE")
-            .filter(|p| p.starts_with('%'))
-            .map(|p| SpawnParent {
-                pane: Some(p.to_owned()),
-                ..SpawnParent::default()
-            })
+        Some(p)
     }
 
     fn switch(&self, target: &ItemId) -> Result<Switched, AdapterError> {
@@ -710,6 +723,21 @@ impl<R: Runner> Mux for Tmux<R> {
 }
 
 /// Whether a session key is tmux's own `$N` id rather than a name.
+impl<R: Runner> Tmux<R> {
+    /// The name of the session a `$N` session id or `%N` pane id is in, on this
+    /// adapter's server. `None` for anything else, or when it has ended.
+    fn name_of(&self, id: &str) -> Option<String> {
+        if !(is_session_id(id) || id.starts_with('%')) {
+            return None;
+        }
+        let name = self
+            .list(&["display-message", "-p", "-t", id, "#{session_name}"])
+            .ok()?;
+        let name = name.trim();
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+}
+
 fn is_session_id(key: &str) -> bool {
     key.strip_prefix('$')
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))

@@ -21,7 +21,7 @@ two columns further in:
 ▾ web
   ▾ web
     ▾ cli ~
-▾ $98                    gone
+▾ ended $98              gone
   ▾ site-deploy ~
 ▾ top level
   ...
@@ -32,8 +32,9 @@ session with no recorded parent that spawned nothing, or one tde could not place
 is under **top level**.
 
 A parent that has ended still heads what it spawned: a dim header with `gone` on
-the right, as a gone session shows. It is named by the id its row kept (`$98`, or
-`agent 1a2b3c4d` for an agent); tde does not keep the name it had.
+the right, as a gone session shows. It is named by the session name its row kept,
+when there is one (tde keeps it for tmux and zellij parents); else by `ended` and
+the id it had: `ended $98`, `ended %12`, or `ended agent 1a2b3c4d` for an agent.
 
 A dim `~` after a session's name says its place is **inferred**: the daemon read it
 from the session's environment ([below](#sessions-tde-did-not-make)) and tde did
@@ -57,7 +58,8 @@ daemon restarts:
 
 - the child: a session or pane id as the multiplexer names it (tmux's `$4` and
   `%12`, a Rex session or block id, a zellij session name), or an agent session id;
-- its parent session, parent pane and parent agent session, each when known;
+- its parent session, parent pane and parent agent session, each when known, and
+  the parent session's name;
 - the pid of the tmux server the child is on;
 - when it was recorded, and whether it was **inferred** (see below).
 
@@ -75,10 +77,11 @@ Every session and pane tde creates gets `TDE_SPAWN_PARENT` in its environment:
 JSON naming where it was spawned from.
 
 ```json
-{"session": "$3", "pane": "%7", "agent": "<agent session id>"}
+{"session": "$3", "pane": "%7", "agent": "<agent session id>", "name": "web"}
 ```
 
-Each key is optional and an unknown one is ignored. tde fills it from its own
+Each key is optional and an unknown one is ignored. `name` is the parent
+session's name, kept only to label the parent once it has ended. tde fills it from its own
 `$TMUX`, `$TMUX_PANE`, `$REX_SESSION`, `$REX_BLOCK`, `$ZELLIJ_SESSION_NAME` and
 `$ZELLIJ_PANE_ID`, and `agent` from the status log: the agent whose hooks last
 reported from that pane. Outside any multiplexer it sets nothing, and the child is

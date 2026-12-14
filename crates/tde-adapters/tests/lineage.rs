@@ -47,6 +47,7 @@ fn from(session: Option<&str>, pane: Option<&str>, agent: Option<&str>) -> Spawn
         session: session.map(str::to_owned),
         pane: pane.map(str::to_owned),
         agent: agent.map(str::to_owned),
+        name: None,
     }
 }
 
@@ -157,11 +158,11 @@ fn a_dead_parent_still_heads_its_children_marked_gone() {
     let map = placed(&spawns);
     assert_eq!(
         parent_of(&map, &session("infra")),
-        Some(Parent::Gone("$9".to_owned()))
+        Some(Parent::Gone("ended $9".to_owned()))
     );
     assert_eq!(
         parent_of(&map, &agent("%3")),
-        Some(Parent::Gone("agent 01234567".to_owned()))
+        Some(Parent::Gone("ended agent 01234567".to_owned()))
     );
     let view = Lenses::default()
         .apply(
@@ -173,8 +174,8 @@ fn a_dead_parent_still_heads_its_children_marked_gone() {
             },
         )
         .expect("lineage lens");
-    let gone = section(&view.sections, "$9 (gone)");
-    assert_eq!(gone.key, SectionKey::Gone("$9".to_owned()));
+    let gone = section(&view.sections, "ended $9 (gone)");
+    assert_eq!(gone.key, SectionKey::Gone("ended $9".to_owned()));
     assert_eq!(rows(gone), ["infra"]);
     // Gone parents sort after live ones and before the top level.
     assert_eq!(
@@ -203,9 +204,21 @@ fn a_dead_parent_still_heads_its_children_marked_gone() {
         keys,
         [
             &SectionKey::Item(session("api-docs-sync")),
-            &SectionKey::Gone("$9".to_owned()),
+            &SectionKey::Gone("ended $9".to_owned()),
             &SectionKey::Ungrouped,
         ]
+    );
+}
+
+/// A parent whose row kept its session name is named by it once it has ended.
+#[test]
+fn a_dead_parent_with_a_kept_name_is_named_by_it() {
+    let mut parent = from(Some("$9"), Some("%99"), None);
+    parent.name = Some("old-web".to_owned());
+    let map = placed(&[row(NodeKind::Session, "infra", parent)]);
+    assert_eq!(
+        parent_of(&map, &session("infra")),
+        Some(Parent::Gone("old-web".to_owned()))
     );
 }
 
@@ -290,7 +303,7 @@ fn an_agent_row_from_another_tmux_server_never_takes_a_reused_pane() {
     // %3 is now api-docs-sync's pane: billing's agent must not land under it.
     assert_eq!(
         parent_of(&placed(std::slice::from_ref(&stale)), &agent("%7")),
-        Some(Parent::Gone("%3".to_owned()))
+        Some(Parent::Gone("ended %3".to_owned()))
     );
     // The same row on the live server does.
     let live = Spawn {

@@ -74,6 +74,9 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         inferred INTEGER NOT NULL,
         PRIMARY KEY (host, mux, server_pid, child_kind, child_id)
     );",
+    // 4: the parent session's name, so a parent that has ended is named by more
+    // than its id.
+    "ALTER TABLE lineage ADD COLUMN parent_name TEXT;",
 ];
 
 /// The schema version this tde writes.

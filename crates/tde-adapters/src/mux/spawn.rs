@@ -65,10 +65,14 @@ impl Env {
         let agent = pane
             .as_deref()
             .and_then(|p| AGENT_OF_PANE.get().and_then(|f| f(kind, p)));
+        // A zellij session's id is its name; tmux's and Rex's names are the
+        // adapter's to look up ([`crate::mux::Mux::spawn_parent`]).
+        let name = (kind == MuxKind::Zellij).then(|| session.clone()).flatten();
         SpawnParent {
             session,
             pane,
             agent,
+            name,
         }
     }
 
@@ -146,6 +150,7 @@ mod tests {
                 session: Some("session:01".to_owned()),
                 pane: Some("block:1".to_owned()),
                 agent: None,
+                name: None,
             }
         );
         assert!(Env::default().spawn_parent().is_empty());

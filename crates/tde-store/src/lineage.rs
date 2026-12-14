@@ -21,12 +21,14 @@ impl WorktreeStore {
             .conn
             .execute(
                 "INSERT INTO lineage (host, mux, server_pid, child_kind, child_id,
-                   parent_session, parent_pane, parent_agent, created_at, inferred)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                   parent_session, parent_pane, parent_agent, created_at, inferred,
+                   parent_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT (host, mux, server_pid, child_kind, child_id) DO UPDATE SET
                    parent_session = excluded.parent_session,
                    parent_pane = excluded.parent_pane,
                    parent_agent = excluded.parent_agent,
+                   parent_name = excluded.parent_name,
                    created_at = excluded.created_at,
                    inferred = excluded.inferred
                  WHERE lineage.inferred = 1 AND excluded.inferred = 0",
@@ -41,6 +43,7 @@ impl WorktreeStore {
                     spawn.parent.agent,
                     spawn.created_at,
                     spawn.inferred,
+                    spawn.parent.name,
                 ],
             )
             .map_err(self.db())?;
@@ -73,7 +76,7 @@ impl WorktreeStore {
             .conn
             .prepare(
                 "SELECT host, mux, server_pid, child_kind, child_id, parent_session,
-                        parent_pane, parent_agent, created_at, inferred
+                        parent_pane, parent_agent, created_at, inferred, parent_name
                  FROM lineage WHERE host = ?1 ORDER BY created_at, child_id",
             )
             .map_err(self.db())?;
@@ -91,6 +94,7 @@ impl WorktreeStore {
                             session: r.get(5)?,
                             pane: r.get(6)?,
                             agent: r.get(7)?,
+                            name: r.get(10)?,
                         },
                         created_at: r.get(8)?,
                         inferred: r.get(9)?,
@@ -141,6 +145,7 @@ mod tests {
                 session: parent.map(str::to_owned),
                 pane: parent.map(|_| "%1".to_owned()),
                 agent: None,
+                name: None,
             },
             created_at: 1_700_000_000,
             inferred,
@@ -203,6 +208,42 @@ mod tests {
         Ok(())
     }
 
+    /// A database made while lineage had no parent name (version 3, the table
+    /// without the column): its rows stay, and gain one.
+    #[test]
+    fn a_version_3_database_gains_the_parent_name() -> Result<(), StoreError> {
+        let path = scratch("upgrade-3");
+        let db = |source| StoreError::Db {
+            path: path.clone(),
+            source,
+        };
+        {
+            let conn = Connection::open(&path).map_err(db)?;
+            for sql in &MIGRATIONS[..3] {
+                conn.execute_batch(sql).map_err(db)?;
+            }
+            conn.pragma_update(None, "user_version", 3).map_err(db)?;
+            conn.execute(
+                "INSERT INTO lineage (host, mux, server_pid, child_kind, child_id,
+                   parent_session, created_at, inferred)
+                 VALUES ('my-host', 'tmux', 100, 'session', '$2', '$1', 1, 0)",
+                [],
+            )
+            .map_err(db)?;
+        }
+        let s = WorktreeStore::open(&path)?;
+        let rows = s.spawns("my-host")?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].parent.name, None);
+        let mut named = spawn("$3", Some(100), Some("$1"), false);
+        named.parent.name = Some("web".to_owned());
+        s.record_spawn(&named)?;
+        let back = s.spawns("my-host")?;
+        let got = back.iter().find(|r| r.child_id == "$3").expect("row");
+        assert_eq!(got.parent.name.as_deref(), Some("web"));
+        Ok(())
+    }
+
     /// A database made by the tde before lineage: its records stay, and the
     /// lineage table is added.
     #[test]
@@ -230,7 +271,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(db)?;
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 3);
+        assert_eq!(SCHEMA_VERSION, 4);
         assert_eq!(
             s.links("my-host")?,
             [(Path::new("/path/to/project").to_owned(), "API-1".to_owned())]
