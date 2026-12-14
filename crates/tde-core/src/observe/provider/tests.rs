@@ -763,10 +763,10 @@ fn dash0_queries_logs_with_its_cli_and_never_writes_the_token() {
         s[0].command
     );
     assert!(
-        s[0].command.ends_with(
-            "--from now-15m --to now --limit 1000 -o json \
-             | jq -c '.resourceLogs[]?.scopeLogs[]?.logRecords[]?' | lnav"
-        ),
+        s[0].command.ends_with(&format!(
+            "--from now-15m --to now --limit 1000 -o json | jq -r {} | lnav",
+            sh_quote(DASH0_LOG_LINES)
+        )),
         "{}",
         s[0].command
     );
@@ -785,12 +785,13 @@ fn dash0_queries_logs_with_its_cli_and_never_writes_the_token() {
             {"key": "deployment.environment.name", "operator": "is", "value": "prod"},
         ])
     );
-    // The metric: curl with the token on its standard input.
+    // The metric: curl with the token on its standard input, and only when
+    // there is one (a `dash0 login` profile's is not curl's).
     assert_eq!(s[1].kind, SignalKind::Metrics);
     assert_eq!(s[1].needs.as_deref(), Some("curl"));
     assert!(
         s[1].command.starts_with(
-            r#"printf 'Authorization: Bearer %s'\\'n' "$DASH0_AUTH_TOKEN" | curl -fsS --globoff -G -H @- "#
+            r#"if [ -z "$DASH0_AUTH_TOKEN" ]; then echo 'dash0 metric: set DASH0_AUTH_TOKEN to a static auth token; a dash0 login profile is not enough' >&2; exit 1; fi; now=$(date +%s); printf 'Authorization: Bearer %s'\\'n' "$DASH0_AUTH_TOKEN" | curl -fsS --globoff -G -H @- "#
         ),
         "{}",
         s[1].command
@@ -804,9 +805,9 @@ fn dash0_queries_logs_with_its_cli_and_never_writes_the_token() {
     );
     assert!(
         s[1].command.contains(
-            "--data-urlencode start=now-1h --data-urlencode end=now --data-urlencode step=60 \
-             --data-urlencode dataset=prod-data \
-             https://api.eu-west-1.aws.dash0.com/api/prometheus/api/v1/query_range | "
+            "--data-urlencode step=60 --data-urlencode dataset=prod-data \
+             https://api.eu-west-1.aws.dash0.com/api/prometheus/api/v1/query_range \
+             --data-urlencode \"start=$((now - 3600))\" --data-urlencode \"end=$now\" | "
         ),
         "{}",
         s[1].command
@@ -832,13 +833,24 @@ fn dash0_hands_another_token_variable_over_in_the_environment() {
     let mut p = ready(ProviderKind::Dash0);
     p.auth_env = Some("DASH0_PROD_TOKEN".to_owned());
     let c = commands(&p, "api");
+    // Only when it is set: an empty one would mask the CLI profile's token.
     assert!(
-        c[0].starts_with(r#"DASH0_AUTH_TOKEN="$DASH0_PROD_TOKEN" dash0 logs query "#),
+        c[0].starts_with(
+            r#"(if [ -n "$DASH0_PROD_TOKEN" ]; then export DASH0_AUTH_TOKEN="$DASH0_PROD_TOKEN"; fi; dash0 logs query "#
+        ),
         "{}",
         c[0]
     );
+    assert!(c[0].contains(" -o json) | jq -r "), "{}", c[0]);
     assert!(
-        c[1].starts_with(r#"printf 'Authorization: Bearer %s'\\'n' "$DASH0_PROD_TOKEN" | curl "#),
+        c[1].starts_with(
+            r#"if [ -z "$DASH0_PROD_TOKEN" ]; then echo 'dash0 metric: set DASH0_PROD_TOKEN "#
+        ),
+        "{}",
+        c[1]
+    );
+    assert!(
+        c[1].contains(r#"printf 'Authorization: Bearer %s'\\'n' "$DASH0_PROD_TOKEN" | curl "#),
         "{}",
         c[1]
     );
@@ -1001,5 +1013,199 @@ fn dash0_s_filter_keeps_a_hostile_name_inside_its_json_string() {
         )),
         "{}",
         c[1]
+    );
+}
+
+#[test]
+fn dash0_takes_a_cli_profile_of_its_own_or_the_env_s() {
+    let mut p = ready(ProviderKind::Dash0);
+    p.profile = Some("staging".to_owned());
+    assert_eq!(p.check(), Ok(()));
+    let c = commands(&p, "api");
+    assert!(
+        c[0].starts_with("dash0 logs query --profile staging --api-url "),
+        "{}",
+        c[0]
+    );
+    // The env's profile reaches it too, under its own.
+    let d = EnvDefaults {
+        profile: Some("prod".to_owned()),
+        ..EnvDefaults::default()
+    };
+    let merged = provider(ProviderKind::Dash0).with_defaults(&d);
+    assert_eq!(merged.profile.as_deref(), Some("prod"));
+    assert_eq!(p.with_defaults(&d).profile.as_deref(), Some("staging"));
+    for bad in ["--api-url=x", "a b", "p;id", ""] {
+        let mut b = ready(ProviderKind::Dash0);
+        b.profile = Some(bad.to_owned());
+        assert!(b.check().is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn prom_labels_collapse_runs_of_underscores() {
+    assert_eq!(prom_label("service.name"), "service_name");
+    assert_eq!(prom_label("app@-name..x"), "app_name_x");
+    assert_eq!(prom_label("a__b"), "a_b");
+    assert_eq!(prom_label("_a.b_"), "_a_b_");
+}
+
+#[test]
+fn dash0_s_app_link_leaves_out_the_default_dataset() {
+    let mut p = ready(ProviderKind::Dash0);
+    p.dataset = Some("default".to_owned());
+    let u = urls(&p, "api");
+    assert!(
+        u[0].starts_with("https://app.dash0.com/goto/logs?filter="),
+        "{u:?}"
+    );
+    // The CLI still gets it: it names the dataset, whatever it is called.
+    assert!(commands(&p, "api")[0].contains("--dataset default "));
+}
+
+/// A directory of stand-ins for `dash0`, `curl` and `vd` that write what they
+/// got to `log`, ahead of the system's `PATH` (`sh`, `date`, `jq`).
+#[cfg(unix)]
+fn stand_ins(name: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("tde-dash0-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let log = dir.join("log");
+    for (program, body) in [
+        (
+            "dash0",
+            "echo \"token=${DASH0_AUTH_TOKEN-unset}\" >> \"$LOG\"; echo '{}'",
+        ),
+        (
+            "curl",
+            "for a in \"$@\"; do echo \"arg=$a\" >> \"$LOG\"; done; \
+             echo \"stdin=$(cat)\" >> \"$LOG\"; echo '{\"data\":{\"result\":[]}}'",
+        ),
+        ("vd", "cat > /dev/null"),
+        ("lnav", "cat > /dev/null"),
+    ] {
+        let path = dir.join(program);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    std::fs::write(&log, "").expect("log");
+    dir
+}
+
+/// `command` run by `sh` with the stand-ins first on `PATH` and only `vars`
+/// beside: its exit status, standard error and the stand-ins' log.
+#[cfg(unix)]
+fn run_with_stand_ins(
+    dir: &std::path::Path,
+    command: &str,
+    vars: &[(&str, &str)],
+) -> (bool, String, String) {
+    let path = format!(
+        "{}:{}",
+        dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = std::process::Command::new("sh")
+        .args(["-c", command])
+        .env_clear()
+        .env("PATH", path)
+        .env("LOG", dir.join("log"))
+        .envs(vars.iter().copied())
+        .output()
+        .expect("sh");
+    let log = std::fs::read_to_string(dir.join("log")).expect("log");
+    std::fs::write(dir.join("log"), "").expect("log");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        log,
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn dash0_s_commands_run_in_sh_as_they_read() {
+    if std::process::Command::new("jq")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let dir = stand_ins("run");
+    let mut p = ready(ProviderKind::Dash0);
+    p.auth_env = Some("DASH0_PROD_TOKEN".to_owned());
+    let c = commands(&p, "api");
+    // An unset or empty auth_env leaves the CLI its own token (its profile's).
+    for vars in [&[][..], &[("DASH0_PROD_TOKEN", "")][..]] {
+        let (_, _, log) = run_with_stand_ins(&dir, &c[0], vars);
+        assert_eq!(log, "token=unset\n", "{vars:?}");
+    }
+    let (_, _, log) = run_with_stand_ins(&dir, &c[0], &[("DASH0_PROD_TOKEN", "tok-1")]);
+    assert_eq!(log, "token=tok-1\n");
+    // The metric without a token: a message, and no curl.
+    let (ok, err, log) = run_with_stand_ins(&dir, &c[1], &[]);
+    assert!(!ok);
+    assert!(
+        err.contains("set DASH0_PROD_TOKEN to a static auth token"),
+        "{err}"
+    );
+    assert_eq!(log, "");
+    // With one: on curl's standard input, and the last hour in unix seconds.
+    let (ok, err, log) = run_with_stand_ins(&dir, &c[1], &[("DASH0_PROD_TOKEN", "tok-2")]);
+    assert!(ok, "{err}");
+    assert!(log.contains("stdin=Authorization: Bearer tok-2\n"), "{log}");
+    assert!(!log.contains("arg=Authorization"), "{log}");
+    let second = |key: &str| -> i64 {
+        log.lines()
+            .find_map(|l| l.strip_prefix(&format!("arg={key}=")))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| panic!("{key}: {log}"))
+    };
+    let (start, end) = (second("start"), second("end"));
+    assert_eq!(end - start, 3600, "{log}");
+    assert!(end > 1_700_000_000, "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The jq of Dash0's log row, run on OTLP/JSON when jq is here: one line each
+/// record, which lnav reads as time, level and body.
+#[cfg(unix)]
+#[test]
+fn dash0_s_otlp_records_become_lines_lnav_reads() {
+    if std::process::Command::new("jq")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let input = r#"{"resourceLogs":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"api"}}]},"scopeLogs":[{"logRecords":[
+        {"timeUnixNano":"1765584000123456789","severityText":"ERROR","body":{"stringValue":"boom"}},
+        {"timeUnixNano":"0","observedTimeUnixNano":"1765584001000000000","severityNumber":13,"body":{"kvlistValue":{"values":[]}}},
+        {"timeUnixNano":"1765584002000000000","severityNumber":"SEVERITY_NUMBER_DEBUG2","body":{"stringValue":"x"}}]}]},
+        {"resource":{},"scopeLogs":[{"logRecords":[{"timeUnixNano":"1765584004000000000","severityNumber":24,"body":{"intValue":"5"}}]}]}]}"#;
+    let mut child = std::process::Command::new("jq")
+        .args(["-r", DASH0_LOG_LINES])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("jq");
+    use std::io::Write as _;
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(input.as_bytes())
+        .expect("write");
+    let out = child.wait_with_output().expect("jq");
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "2025-12-13T00:00:00.123Z ERROR [api] boom\n\
+         2025-12-13T00:00:01.000Z WARN [api] {\"kvlistValue\":{\"values\":[]}}\n\
+         2025-12-13T00:00:02.000Z DEBUG [api] x\n\
+         2025-12-13T00:00:04.000Z FATAL [-] {\"intValue\":\"5\"}\n"
     );
 }

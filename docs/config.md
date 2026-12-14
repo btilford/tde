@@ -954,8 +954,8 @@ a `kind`; everything else is optional, with the provider CLI's own defaults: `en
 provider's name for a target, `{target}` and `{env}` filled in; default
 `{target}`), `services` (per-target overrides), `dashboard_url`, and the kind's own:
 `project` (GCP), `tenant` (Loki), `workspace` (Azure), `account` (New Relic),
-`profile` and `region` (CloudWatch), `site` (Datadog), `region` and `dataset`
-(Dash0), `url`, `ui_url`, `data_view`,
+`profile` and `region` (CloudWatch), `site` (Datadog), `profile`, `region` and
+`dataset` (Dash0), `url`, `ui_url`, `data_view`,
 `datasource`, `index`, `service_field`, `env_field`, `auth_env` (the name of the
 variable holding a key, never the key) and `metric`. A key the kind does not read is
 an error. Drop-ins merge the list by `name`.

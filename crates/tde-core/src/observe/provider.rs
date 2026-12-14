@@ -115,6 +115,7 @@ impl ProviderKind {
             Self::Gcp => &["project", "service_field", "env_field"],
             Self::Datadog => &["site", "index", "metric"],
             Self::Dash0 => &[
+                "profile",
                 "region",
                 "url",
                 "dataset",
@@ -220,6 +221,27 @@ pub fn datadog_hosts(site: &str) -> (String, String) {
     (format!("https://api.{site}"), ui)
 }
 
+/// jq that turns `dash0 logs query -o json` (OTLP/JSON) into one plain line a
+/// record, which lnav's generic format reads: `<ISO time> <level> [<service>]
+/// <body>`. The time is the record's (its observed time when that is unset),
+/// to the millisecond; the level its `severityText`, else its
+/// `severityNumber`'s; the body its string, else its JSON.
+const DASH0_LOG_LINES: &str = concat!(
+    "def ts: ((.timeUnixNano // \"0\" | tostring) as $t",
+    " | if $t == \"0\" then (.observedTimeUnixNano // \"0\" | tostring) else $t end) as $s",
+    " | ($s | tonumber / 1e9 | floor | todate) as $d",
+    " | if ($s | test(\"^[0-9]{10,}$\")) then $d[:-1] + \".\" + $s[-9:-6] + \"Z\" else $d end;",
+    " def lvl: (.severityText // \"\") as $x | if $x != \"\" then $x",
+    " else (.severityNumber // 0) as $n",
+    " | if ($n | type) == \"string\" then ($n | ltrimstr(\"SEVERITY_NUMBER_\") | sub(\"[0-9]+$\"; \"\"))",
+    " elif $n < 1 then \"INFO\"",
+    " else [\"TRACE\", \"DEBUG\", \"INFO\", \"WARN\", \"ERROR\", \"FATAL\"][($n - 1) / 4 | floor] // \"FATAL\" end end;",
+    " .resourceLogs[]?",
+    " | ([.resource.attributes[]? | select(.key == \"service.name\") | .value.stringValue][0] // \"-\") as $svc",
+    " | .scopeLogs[]?.logRecords[]?",
+    " | \"\\(ts) \\(lvl) [\\($svc)] \\(.body.stringValue // (.body // \"\" | tostring))\"",
+);
+
 /// The Dash0 regions `region` takes, and the cloud each is in: the API of one is
 /// `https://api.<region>.<cloud>.dash0.com`, as Dash0's API reference lists them.
 pub const DASH0_REGIONS: [(&str, &str); 5] = [
@@ -245,10 +267,10 @@ pub fn dash0_api_url(region: &str) -> Option<String> {
 /// where no app can be named.
 pub fn dash0_app_url(api: &str) -> Option<String> {
     let (_, authority) = after_scheme(api)?;
-    if authority.starts_with('[') {
+    let host = host_of(authority);
+    if host.starts_with('[') {
         return None;
     }
-    let host = authority.split(':').next().unwrap_or(authority);
     let host = host.trim_end_matches('.');
     if host.parse::<std::net::Ipv4Addr>().is_ok() {
         return None;
@@ -306,7 +328,8 @@ pub struct ProviderConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     /// CloudWatch: the AWS CLI profile. Default: the CLI's (`AWS_PROFILE`, else
-    /// `default`).
+    /// `default`). Dash0: the Dash0 CLI's profile (`--profile`). Default: its
+    /// `DASH0_PROFILE`, else its active profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// CloudWatch: the AWS region. Default: the profile's. Dash0: its region
@@ -384,7 +407,8 @@ pub struct EnvDefaults {
     /// The providers' name for a target, as a provider's `service`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
-    /// CloudWatch's AWS CLI profile.
+    /// CloudWatch's AWS CLI profile, and Dash0's CLI profile: one name for both,
+    /// so a provider sets its own where they differ.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// CloudWatch's AWS region; Dash0's too, when it is one of Dash0's and the
@@ -605,18 +629,23 @@ fn page_url(s: &str) -> bool {
     })
 }
 
+/// The host of an authority, without its port: an IPv6 address keeps its
+/// brackets (`[::1]`).
+fn host_of(authority: &str) -> &str {
+    if authority.starts_with('[') {
+        authority
+            .find(']')
+            .map_or(authority, |end| &authority[..=end])
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    }
+}
+
 /// Whether `url`'s host is this machine (`localhost`, `127.0.0.1`, `[::1]`), where
 /// plain http carries a key no further than the loopback.
 fn loopback(url: &str) -> bool {
     after_scheme(url).is_some_and(|(_, authority)| {
-        let host = if authority.starts_with('[') {
-            authority
-                .find(']')
-                .map_or(authority, |end| &authority[..=end])
-        } else {
-            authority.split(':').next().unwrap_or(authority)
-        };
-        matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+        matches!(host_of(authority), "localhost" | "127.0.0.1" | "[::1]")
     })
 }
 
@@ -637,12 +666,18 @@ fn prom_metric(s: &str) -> bool {
 }
 
 /// An OpenTelemetry attribute as Dash0's PromQL names it: every character that
-/// is no letter, digit or `_` becomes `_` (`service.name` is `service_name`).
-/// `f` passed [`field`], so it starts with no digit.
+/// is no letter, digit or `_` becomes `_`, and a run of `_` is one
+/// (`service.name` is `service_name`, `app@-name` is `app_name`). `f` passed
+/// [`field`], so it starts with no digit.
 fn prom_label(f: &str) -> String {
-    f.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect()
+    let mut out = String::with_capacity(f.len());
+    for c in f.chars() {
+        let c = if c.is_ascii_alphanumeric() { c } else { '_' };
+        if !(c == '_' && out.ends_with('_')) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Whether `s` is a Datadog tag value tde writes unquoted in a metric query.
@@ -1400,9 +1435,9 @@ impl ProviderConfig {
     }
 
     /// Dash0: the service's logs of the last [`LOOKBACK`] with `dash0 logs
-    /// query` (OTLP/JSON, each log record a line) in lnav; with `metric`, its
-    /// summed per-second rate over the last hour from the Prometheus API with
-    /// curl; and the web app's logs explorer in the browser.
+    /// query` in lnav; with `metric`, its summed per-second rate over the last
+    /// hour from the Prometheus API with curl; and the web app's logs explorer
+    /// in the browser.
     ///
     /// The token never enters a command: the CLI reads `DASH0_AUTH_TOKEN` (or its
     /// profile) itself, and `auth_env` other than that is handed over in the
@@ -1410,93 +1445,125 @@ impl ProviderConfig {
     fn dash0(&self, service: &str, viewer: Viewer) -> Vec<Source> {
         let api = self.dash0_api();
         let filter = self.dash0_filter(service);
-        let token = self.auth_env.as_deref().unwrap_or("DASH0_AUTH_TOKEN");
-        let env = if token == "DASH0_AUTH_TOKEN" {
-            String::new()
-        } else {
-            format!("DASH0_AUTH_TOKEN=\"${token}\" ")
-        };
+        let mut out = vec![self.dash0_logs(service, api.as_deref(), &filter)];
+        if let (Some(m), Some(a)) = (&self.metric, &api) {
+            out.push(self.dash0_metric(m, a, service, viewer));
+        }
+        out.extend(self.dash0_app(api.as_deref(), &filter));
+        out
+    }
+
+    /// The variable that holds Dash0's token: `auth_env`, else
+    /// `DASH0_AUTH_TOKEN`.
+    fn dash0_token(&self) -> &str {
+        self.auth_env.as_deref().unwrap_or("DASH0_AUTH_TOKEN")
+    }
+
+    /// `dash0 logs query`'s OTLP/JSON, one log line each record
+    /// ([`DASH0_LOG_LINES`]), in lnav. An `auth_env` of another name becomes
+    /// the CLI's `DASH0_AUTH_TOKEN` only when it is set and not empty: an empty
+    /// one would mask the token of the CLI's profile.
+    fn dash0_logs(&self, service: &str, api: Option<&str>, filter: &str) -> Source {
         let from = format!("now-{LOOKBACK}");
         let mut argv = vec!["dash0", "logs", "query"];
-        if let Some(a) = &api {
+        if let Some(p) = &self.profile {
+            argv.extend(["--profile", p]);
+        }
+        if let Some(a) = api {
             argv.extend(["--api-url", a]);
         }
         if let Some(d) = &self.dataset {
             argv.extend(["--dataset", d]);
         }
         argv.extend([
-            "--filter", &filter, "--from", &from, "--to", "now", "--limit", "1000", "-o", "json",
+            "--filter", filter, "--from", &from, "--to", "now", "--limit", "1000", "-o", "json",
         ]);
-        let mut out = vec![self.row(
+        let mut query = on_host(None, &argv);
+        let token = self.dash0_token();
+        if token != "DASH0_AUTH_TOKEN" {
+            query = format!(
+                "(if [ -n \"${token}\" ]; then export DASH0_AUTH_TOKEN=\"${token}\"; fi; {query})"
+            );
+        }
+        self.row(
             SignalKind::Logs,
             format!("{} {service}, last {LOOKBACK}", self.service_field()),
             "lnav + jq",
+            format!("{query} | jq -r {} | lnav", sh_quote(DASH0_LOG_LINES)),
+        )
+    }
+
+    /// `sum(rate(<metric>{…}[5m]))` over the last hour from Dash0's Prometheus
+    /// API at `api`, with curl. curl reads only the token's variable (no
+    /// profile), so the row says so and stops when it is empty. The window is
+    /// unix seconds, worked out by the pane's `sh`.
+    fn dash0_metric(&self, m: &str, api: &str, service: &str, viewer: Viewer) -> Source {
+        let mut matchers = format!("{}={}", prom_label(self.service_field()), dquote(service));
+        if let Some((env, field)) = self.env_filter() {
+            matchers.push_str(&format!(",{}={}", prom_label(field), dquote(env)));
+        }
+        let q = format!("query=sum(rate({m}{{{matchers}}}[5m]))");
+        let token = self.dash0_token();
+        let keys = headers_from_env(&[("Authorization: Bearer", token)]);
+        let dataset = self.dataset.as_ref().map(|d| format!("dataset={d}"));
+        let endpoint = format!("{api}/api/prometheus/api/v1/query_range");
+        let mut ask = vec![
+            "curl",
+            "-fsS",
+            "--globoff",
+            "-G",
+            "-H",
+            "@-",
+            "--data-urlencode",
+            &q,
+            "--data-urlencode",
+            "step=60",
+        ];
+        if let Some(d) = &dataset {
+            ask.extend(["--data-urlencode", d]);
+        }
+        ask.push(&endpoint);
+        let rows = ".data.result[] | .values[] | {time: (.[0] | floor | todate), value: .[1]}";
+        let (tool, tail) = view(rows, &["time", "value"], false, viewer);
+        let unset = sh_quote(&format!(
+            "dash0 metric: set {token} to a static auth token; a dash0 login profile is not enough"
+        ));
+        let mut row = self.row(
+            SignalKind::Metrics,
+            format!("rate({m}), last 1h"),
+            tool,
             format!(
-                "{env}{} | jq -c '.resourceLogs[]?.scopeLogs[]?.logRecords[]?' | lnav",
-                on_host(None, &argv)
+                "if [ -z \"${token}\" ]; then echo {unset} >&2; exit 1; fi; now=$(date +%s); \
+                 {keys}{} --data-urlencode \"start=$((now - 3600))\" --data-urlencode \"end=$now\" | {tail}",
+                on_host(None, &ask)
             ),
-        )];
-        if let (Some(m), Some(a)) = (&self.metric, &api) {
-            let mut matchers = format!("{}={}", prom_label(self.service_field()), dquote(service));
-            if let Some((env, field)) = self.env_filter() {
-                matchers.push_str(&format!(",{}={}", prom_label(field), dquote(env)));
-            }
-            let q = format!("query=sum(rate({m}{{{matchers}}}[5m]))");
-            let keys = headers_from_env(&[("Authorization: Bearer", token)]);
-            let dataset = self.dataset.as_ref().map(|d| format!("dataset={d}"));
-            let endpoint = format!("{a}/api/prometheus/api/v1/query_range");
-            let mut ask = vec![
-                "curl",
-                "-fsS",
-                "--globoff",
-                "-G",
-                "-H",
-                "@-",
-                "--data-urlencode",
-                &q,
-                "--data-urlencode",
-                "start=now-1h",
-                "--data-urlencode",
-                "end=now",
-                "--data-urlencode",
-                "step=60",
-            ];
-            if let Some(d) = &dataset {
-                ask.extend(["--data-urlencode", d]);
-            }
-            ask.push(&endpoint);
-            let rows = ".data.result[] | .values[] | {time: (.[0] | floor | todate), value: .[1]}";
-            let (tool, tail) = view(rows, &["time", "value"], false, viewer);
-            let mut row = self.row(
-                SignalKind::Metrics,
-                format!("rate({m}), last 1h"),
-                tool,
-                format!("{keys}{} | {tail}", on_host(None, &ask)),
-            );
-            row.needs = Some("curl".to_owned());
-            out.push(row);
-        }
-        let app = match &api {
-            Some(a) => dash0_app_url(a),
-            None => Some("https://app.dash0.com".to_owned()),
+        );
+        row.needs = Some("curl".to_owned());
+        row
+    }
+
+    /// The web app's logs explorer for the filter, on the app of `api` (the
+    /// default one without), as the Dash0 CLI links it: its `dataset` only when
+    /// it is not `default`. `None` where no app can be named.
+    fn dash0_app(&self, api: Option<&str>, filter: &str) -> Option<Source> {
+        let app = match api {
+            Some(a) => dash0_app_url(a)?,
+            None => "https://app.dash0.com".to_owned(),
         };
-        if let Some(app) = app {
-            let mut params = String::new();
-            if let Some(d) = &self.dataset {
-                params.push_str(&format!("dataset={}&", url_encode(d)));
-            }
-            params.push_str(&format!(
-                "filter={}&from={}&to=now",
-                url_encode(&filter),
-                url_encode(&from)
-            ));
-            out.push(self.ui_row(
-                SignalKind::Logs,
-                "Dash0 logs",
-                format!("{app}/goto/logs?{params}"),
-            ));
+        let mut params = String::new();
+        if let Some(d) = self.dataset.as_deref().filter(|d| *d != "default") {
+            params.push_str(&format!("dataset={}&", url_encode(d)));
         }
-        out
+        params.push_str(&format!(
+            "filter={}&from={}&to=now",
+            url_encode(filter),
+            url_encode(&format!("now-{LOOKBACK}"))
+        ));
+        Some(self.ui_row(
+            SignalKind::Logs,
+            "Dash0 logs",
+            format!("{app}/goto/logs?{params}"),
+        ))
     }
 
     /// Discover's URL in Kibana, or in OpenSearch Dashboards 2.11 and later (the

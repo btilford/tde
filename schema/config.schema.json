@@ -271,7 +271,7 @@
           ]
         },
         "profile": {
-          "description": "CloudWatch's AWS CLI profile.",
+          "description": "CloudWatch's AWS CLI profile, and Dash0's CLI profile: one name for both,\nso a provider sets its own where they differ.",
           "type": [
             "string",
             "null"
@@ -1472,7 +1472,7 @@
           "type": "string"
         },
         "profile": {
-          "description": "CloudWatch: the AWS CLI profile. Default: the CLI's (`AWS_PROFILE`, else\n`default`).",
+          "description": "CloudWatch: the AWS CLI profile. Default: the CLI's (`AWS_PROFILE`, else\n`default`). Dash0: the Dash0 CLI's profile (`--profile`). Default: its\n`DASH0_PROFILE`, else its active profile.",
           "type": [
             "string",
             "null"

@@ -190,7 +190,7 @@ only when the config names it; tde never looks for credentials.
 observe:
   envs:                            # defaults per env, merged under its providers
     prod:
-      profile: prod                # CloudWatch takes it
+      profile: prod                # CloudWatch and Dash0 take it
       region: us-east-1
       project: my-project          # GCP takes it
       service: /ecs/{target}-{env} # every kind takes it
@@ -219,6 +219,7 @@ observe:
       kind: dash0
       env: prod                    # deployment.environment.name
       region: eu-west-1            # or url:; default: the dash0 CLI's
+      profile: dash0-prod          # the dash0 CLI's --profile; default: DASH0_PROFILE, its active one
       dataset: prod-data           # default: the CLI's (DASH0_DATASET, its profile)
       auth_env: DASH0_PROD_TOKEN   # default DASH0_AUTH_TOKEN
       metric: http_server_request_duration_seconds_count   # optional: its rate
@@ -241,7 +242,8 @@ the host's, under a heading of their own, `LOGS · hosted · runs on this machin
 **Defaults per env.** `observe.envs` maps an env to keys its providers share:
 `service`, `profile`, `region`, `project`, `tenant`, `workspace`, `account`,
 `site` and `dataset`. Each is merged under every provider whose `env` names it, and
-only where the kind reads that key: `profile` reaches CloudWatch, `project` GCP,
+only where the kind reads that key: `profile` reaches CloudWatch and Dash0 (one
+name for both CLIs: a provider sets its own where they differ), `project` GCP,
 `account` New Relic, `dataset` Dash0, `service` every kind. `region` reaches
 CloudWatch, and Dash0 only when it is one of Dash0's regions and the Dash0 provider
 sets no `url`. A provider's own key wins. An env in `observe.envs` that
@@ -260,7 +262,7 @@ checked again after that, as the config is.
 | `cloudwatch` | `profile`, `region` | `aws logs tail --follow --since 10m --format short [--profile …] [--region …] -- <service> \| lnav`, the service being the log group; the log group in the CloudWatch console | |
 | `gcp` | `project`, `service_field`, `env_field` | `gcloud beta logging tail '<filter>' \| lnav` (Logging's tail is beta), and the last hour with `gcloud logging read '<filter>' --freshness=1h --format=json \| jq \| lnav`; the Logs Explorer on the filter | `resource.labels.service_name`, `labels.env` |
 | `datadog` | `site` (default `datadoghq.com`), `index`, `metric` | the Logs API's search of the last 15 minutes (`service:"api" env:"prod"`) with curl, `\| jq \| lnav`; `metric`'s average over the last hour, `\| vd`; the Log Explorer in the browser | the `service:` and `env:` tags |
-| `dash0` | `region` or `url` (default: the CLI's, `DASH0_API_URL` or its profile), `dataset`, `service_field`, `env_field`, `auth_env` (`DASH0_AUTH_TOKEN`), `metric` | `dash0 logs query [--api-url …] [--dataset …] --filter '<JSON>' --from now-15m --limit 1000 -o json \| jq \| lnav`; with `metric` (needs `region` or `url`), `sum(rate(<metric>{service_name="api",deployment_environment_name="prod"}[5m]))` over the last hour from the Prometheus API with curl, `\| vd`; the logs explorer in the browser | `service.name`, `deployment.environment.name` |
+| `dash0` | `profile` (the CLI's `--profile`), `region` or `url` (default: the CLI's, `DASH0_API_URL` or its profile), `dataset`, `service_field`, `env_field`, `auth_env` (`DASH0_AUTH_TOKEN`), `metric` | `dash0 logs query [--profile …] [--api-url …] [--dataset …] --filter '<JSON>' --from now-15m --limit 1000 -o json \| jq \| lnav`; with `metric` (needs `region` or `url`, and a static token), `sum(rate(<metric>{service_name="api",deployment_environment_name="prod"}[5m]))` over the last hour from the Prometheus API with curl, `\| vd`; the logs explorer in the browser | `service.name`, `deployment.environment.name` |
 | `elasticsearch`, `opensearch` | `url` (needed), `ui_url`, `data_view`, `index` (`logs-*`), `service_field`, `env_field`, `auth_env` | `curl … <url>/<index>/_search` of the last 15 minutes, newest 500, `\| jq \| lnav`; with `ui_url`, Kibana's (or Dashboards') Discover with the query | `service.name`, `service.environment` |
 | `loki` | `url` (default: logcli's, `LOKI_ADDR`), `tenant` (`--org-id`), `ui_url` (Grafana), `datasource`, `service_field`, `env_field` | `logcli query --tail '{service_name="api",env="prod"}' \| lnav`; with `ui_url`, Grafana's Explore on the same query | `service_name`, `env` |
 | `azure` | `workspace` (needed), `index` (the table, `AppTraces`), `service_field`, `env_field` | `az monitor log-analytics query --workspace … --analytics-query '<KQL>' \| jq \| lnav`, the last 15 minutes | `AppRoleName`, none |
@@ -289,7 +291,12 @@ filters on OpenTelemetry resource attributes: `service.name` for the service and
 `deployment.environment.name` for the env, unless `service_field` and `env_field`
 name others. The filter is the CLI's JSON form, the one Dash0's UI copies, so a
 service name lands inside a JSON string. `logs query` reads the last 15 minutes
-once; it has no follow mode.
+once; it has no follow mode. `--limit 1000` raises the CLI's default of 50 (its
+docs give no maximum), and the CLI's adaptive sampling (`--precision`) is left at
+the server's default. Its OTLP/JSON goes through jq to one plain line a record,
+`<time> <level> [<service>] <body>`, which lnav's generic format reads: the time to
+the millisecond, the level from `severityText` (else `severityNumber`), the body's
+string (else its JSON).
 
 `region` names the API, as Dash0's API reference lists them: `eu-west-1`,
 `eu-central-1`, `us-east-1` and `us-west-2` are `https://api.<region>.aws.dash0.com`,
@@ -298,14 +305,24 @@ once; it has no follow mode.
 other. With neither, the CLI's own `DASH0_API_URL` or profile stands, and there is
 no metric row. `dataset` is the dataset's slug, not its display name; without it,
 the CLI's `DASH0_DATASET` or profile picks it, and for the metric the token's
-default dataset. The logs explorer is the app's `/goto/logs` link, carrying the
-same filter, the last 15 minutes and the dataset, on `https://app.dash0.com` (for
+default dataset. `profile` picks the CLI's profile for the logs row (`--profile`;
+without it, `DASH0_PROFILE`, else the active one): its URL, token and dataset,
+under any of `region`, `url`, `dataset` and `auth_env`. The logs explorer is the
+app's `/goto/logs` link, carrying the same filter, the last 15 minutes and the
+dataset (left out when it is `default`, as the CLI does), on `https://app.dash0.com` (for
 every region) or, with `url`, on `app.` and the host's last two labels, as the CLI
 derives it; a `url` on an IP address or `localhost` has no browser row. `metric`
 must be a Prometheus metric name (a counter: Dash0 names OpenTelemetry metrics the
 Prometheus way, `http.server.request.duration` as
 `http_server_request_duration_seconds_count`), and the attributes are labels with
-`.` as `_`.
+every other character as `_` and a run of `_` as one (`service.name` is
+`service_name`). The window is the last hour in unix seconds, worked out by the
+pane's `sh` (`$(date +%s)`).
+
+**Dash0's metric needs a static token.** curl reads only the variable (`auth_env`,
+else `DASH0_AUTH_TOKEN`), never a CLI profile, so a `dash0 login` (OAuth) profile is
+not enough for it: with the variable unset or empty, the row says so and does not
+call the API. Set it to a static `auth_…` token from Dash0's settings.
 
 **Where they run.** On this machine, never through `--host`'s ssh, whatever the
 host: the credentials (an AWS profile, `gcloud auth login`, `az login`, the New Relic
@@ -321,8 +338,10 @@ log-analytics`).
 the last list (which holds a host's names only, never a provider's). Datadog reads
 `DD_API_KEY` and `DD_APP_KEY`; the Dash0 CLI reads `DASH0_AUTH_TOKEN` itself (or
 its profile's token, after `dash0 login`), and an `auth_env` of another name is
-handed to it in its environment by the pane's `sh`, `DASH0_AUTH_TOKEN="$DASH0_PROD_TOKEN"
-dash0 logs query …`, never as `--auth-token`; Dash0's metric reads the same variable
+handed to it in its environment by the pane's `sh` when it is set and not empty
+(`(if [ -n "$DASH0_PROD_TOKEN" ]; then export DASH0_AUTH_TOKEN="$DASH0_PROD_TOKEN";
+fi; dash0 logs query …)`, so an unset one leaves the profile's token), never as
+`--auth-token`; Dash0's metric reads the same variable
 for its `Authorization: Bearer` header; Elasticsearch (`Authorization: ApiKey`), OpenSearch
 (`Authorization: Basic`, the base64 of `user:password`) and Splunk (`Authorization:
 Bearer`) read the variable `auth_env` names. The pane's `sh` reads the variable and

@@ -220,7 +220,7 @@ nav:
 #   # Example:
 #   #   envs:
 #   #     prod:                            # merged under every provider with env: prod
-#   #       profile: prod                  # CloudWatch's
+#   #       profile: prod                  # CloudWatch's and Dash0's CLI profile
 #   #       region: us-east-1
 #   #       project: my-project            # GCP's
 #   #       service: /ecs/{target}-{env}   # every kind's; a provider's own key wins
