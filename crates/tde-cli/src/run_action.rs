@@ -15,11 +15,11 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
-use tde_adapters::action_facts::{GitFacts, SampleFacts};
+use tde_adapters::action_facts::{Reachable, SampleFacts, ssh_config_path};
 use tde_adapters::mux::{self, Env};
 use tde_adapters::{Adapter as _, Fake, SystemRunner};
 use tde_core::custom_actions::binds::{Scope, Surface};
-use tde_core::custom_actions::{Context, Facts, Prepared, Var, find};
+use tde_core::custom_actions::{Context, Facts, Prepared, Var, Via, find};
 use tde_core::{
     Attach, Config, Detail, EntityKind, Graph, Item, ItemId, MuxActions, Profile, Switched,
 };
@@ -125,7 +125,7 @@ pub fn run(config_path: &Path, args: &RunArgs) -> Result<ExitCode> {
         }
     };
     if args.print {
-        crate::emit(&format!("{}\n", prepared.line))?;
+        crate::emit(&format!("{}{}\n", on_rex(&prepared), prepared.line))?;
         return Ok(ExitCode::SUCCESS);
     }
     if args.here && !aim.fake {
@@ -158,7 +158,47 @@ fn list(config: &Config, aim: &Aim) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Where an action on a Rex server runs, as a comment line before what it runs
+/// there; empty for any other.
+fn on_rex(p: &Prepared) -> String {
+    match &p.via {
+        Some(Via::Rex {
+            server, session, ..
+        }) => format!(
+            "# rex -S {server}, session {session}, in {}:\n",
+            p.cwd.as_deref().unwrap_or("its directory")
+        ),
+        _ => String::new(),
+    }
+}
+
 fn open(p: &Prepared, aim: Aim) -> Result<ExitCode> {
+    // A row on another Rex server opens there, whatever opens actions here: never
+    // in this terminal.
+    if !aim.fake
+        && let Some(Via::Rex {
+            server,
+            session,
+            block,
+        }) = &p.via
+    {
+        let f = tde_adapters::mux::Float {
+            title: p.title.clone(),
+            command: p.argv.clone(),
+            cwd: p.cwd.clone(),
+            cols: None,
+        };
+        tde_adapters::mux::rex::open_on_server(
+            &SystemRunner,
+            server,
+            session,
+            block.as_deref(),
+            &f,
+            p.open == tde_core::custom_actions::Open::Split,
+        )
+        .map_err(|e| anyhow::anyhow!("tde run {}: {e}", p.name))?;
+        return Ok(ExitCode::SUCCESS);
+    }
     match aim.opener {
         Opener::Here => {
             crate::attach::finish(Switched::Attach(Attach::in_dir(&p.argv, p.cwd.as_deref())))
@@ -236,9 +276,10 @@ fn local(config: &Config, target: &str) -> Result<Aim> {
         cx,
         shown,
         opener,
-        facts: Box::new(GitFacts(tde_adapters::BoundedRunner::within(
-            std::time::Duration::from_secs(5),
-        ))),
+        facts: Box::new(Reachable::new(
+            tde_adapters::BoundedRunner::within(std::time::Duration::from_secs(5)),
+            ssh_config_path(),
+        )),
         fake: false,
     })
 }
@@ -284,7 +325,7 @@ fn resolve(
             .rows
             .iter()
             .find(|e| e.pane.as_ref() == Some(&item.id) && e.kind == EntityKind::Agent);
-        pane_context(item, agent, &item.host == local)
+        pane_context(item, agent, &item.host == local, &entries)
     };
     // An item id, as a surface names its row: `pane:<host>:tmux/%3`.
     if let Some(item) = items.iter().find(|i| i.id.as_str() == target) {
@@ -292,7 +333,7 @@ fn resolve(
             return Ok((of_pane(item), item.name.clone()));
         }
         if let Some(row) = entries.rows.iter().find(|e| e.id == item.id) {
-            return Ok((context_of(row), row.name.clone()));
+            return Ok((context_of(row, &entries), row.name.clone()));
         }
     }
     if target == "@pane" || target.starts_with('%') {
@@ -319,7 +360,7 @@ fn resolve(
             _ => 2,
         })
         .with_context(|| format!("no session, agent or project named {name}"))?;
-    Ok((context_of(row), name.to_owned()))
+    Ok((context_of(row, &entries), name.to_owned()))
 }
 
 /// The config's actions for a surface's menu and `:run`, with git read through a
@@ -330,9 +371,10 @@ pub(crate) fn for_surface(config: &Config, fake: bool) -> Result<tde_tui::custom
     let facts: std::sync::Arc<dyn Facts + Send + Sync> = if fake {
         std::sync::Arc::new(SampleFacts)
     } else {
-        std::sync::Arc::new(GitFacts(tde_adapters::BoundedRunner::within(
-            std::time::Duration::from_secs(2),
-        )))
+        std::sync::Arc::new(Reachable::new(
+            tde_adapters::BoundedRunner::within(std::time::Duration::from_secs(2)),
+            ssh_config_path(),
+        ))
     };
     tde_tui::custom::Actions::from_config(config, facts)
 }
@@ -525,5 +567,53 @@ mod tests {
         let a = sample("pane:host-a:%10").expect("a pane by its id");
         assert_eq!(a.cx.kind, Some(EntityKind::Agent));
         assert_eq!(a.cx.dir.as_deref(), Some("/path/to/src/web"));
+    }
+
+    #[test]
+    fn a_samples_remote_rows_run_on_their_host_with_the_snapshots_worktree() {
+        let action = |yaml: &str| {
+            Config::parse(yaml, Path::new("/path/to/config.yaml"))
+                .expect("valid")
+                .actions
+                .remove(0)
+        };
+        let log = action("actions:\n  - {name: log, run: 'git log {branch}', open: split}\n");
+        // host-b's session is in Rex, which knows host-b: through its API.
+        let mut a = sample("api-refactor").expect("a Rex session on host-b");
+        assert!(!a.cx.local);
+        a.cx.probe(a.facts.as_ref(), true);
+        let p = log.prepare(&a.cx).expect("on host-b");
+        assert_eq!(
+            p.via,
+            Some(Via::Rex {
+                server: "host-b".to_owned(),
+                session: "api-refactor".to_owned(),
+                block: None,
+            })
+        );
+        assert_eq!(p.argv[..2], ["sh", "-c"]);
+        assert!(p.line.ends_with("git log 'feat/api-v2'"), "{}", p.line);
+        assert_eq!(p.cwd.as_deref(), Some("/path/to/worktrees/api-v2/api"));
+        assert_eq!(
+            recorded(&p),
+            format!(
+                "open split log on rex host-b api-refactor in /path/to/worktrees/api-v2/api: {}",
+                p.line
+            )
+        );
+        // host-c's session is in tmux: over ssh, into the snapshot's worktree.
+        let mut a = sample("api-gateway-tests").expect("a tmux session on host-c");
+        a.cx.probe(a.facts.as_ref(), true);
+        let p = log.prepare(&a.cx).expect("on host-c");
+        assert_eq!(p.argv[..4], ["ssh", "-t", "--", "host-c"]);
+        assert!(p.argv[4].contains("/path/to/src/api"), "{}", p.argv[4]);
+        assert!(p.line.starts_with("ssh -t -- host-c 'sh -c "), "{}", p.line);
+        assert_eq!(p.cwd, None);
+        // `{repo}` needs git there: hidden.
+        let repo = action("actions:\n  - {name: repo, run: 'gh repo view {repo}'}\n");
+        assert_eq!(
+            repo.prepare(&a.cx),
+            Err(tde_core::custom_actions::Hidden::Missing(Var::Repo))
+        );
     }
 }
