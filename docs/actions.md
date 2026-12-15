@@ -27,6 +27,10 @@ actions:
 | `open` | `popup` (the default) or `split`. |
 | `key` | One key after `prefix a x`. Two actions may not share one. In the portal's actions menu, a key the menu reads itself (`q`, `j`, `k`, or a built-in item's letter) gives the action a digit there instead. |
 | `on`, `auto` | The events it is suggested on (`agent.done`, `mr.opened`, `pipeline.failed`, `plan.changed`). Checked when the config loads; nothing acts on them yet. `auto` needs `on`. |
+| `menu` | The menus it is in besides what [`menus:`](#menus) lists: `[portal, nav, context]`. Unset: the portal's (when `menus.portal` is unset). `[]`: none. |
+| `bind` | More [keys](#keys) that run it: `g` (after `prefix a x`, as `key`) or `{key: G, scope: nav}`. |
+
+The name `none` is refused: under `keys:` it unbinds a key.
 
 A drop-in in `config.d/` that names an action already declared replaces that action
 whole; a new name is added ([drop-ins](config.md#drop-ins-and-merge-rules)).
@@ -140,8 +144,101 @@ answered within five seconds it is not run, and the portal says so.
   the names.
 - **`prefix a x` then its key**, from any pane: `tde run <name>` on that pane.
   `prefix a x` is listed by the which-key and the key menu once an action has a
-  `key`.
+  `key`. In tmux it opens the which-key again, listing your actions' keys.
+- **A key of yours** in the portal, the nav or the sidebar, or with no prefix
+  ([keys](#keys)).
+- **The nav's and the sidebar's menus**, listed by the key menu ([menus](#menus)).
 - **`tde run <name> [--target …]`** from a shell.
+
+## Menus
+
+`menus:` says what each surface's menu shows and in what order: sections, each an
+optional `title` and its `items`. An item is one of your actions or a built-in by
+its name.
+
+```yaml
+menus:
+  portal:
+    - items: [lazygit, tde:switch, tde:rename]
+    - title: session
+      items: [tde:kill, tde:copy-path]
+```
+
+| Surface | Built-ins it can hold |
+| --- | --- |
+| `portal` | `tde:switch` `tde:new` `tde:rename` `tde:kill` `tde:edit` `tde:copy-path` `tde:bookmark` `tde:send` `tde:command` |
+| `nav` | none yet |
+| `context` | none yet |
+
+- **With no `menus:`** the portal's actions menu is what it was: the built-ins in the
+  order above, then every action whose `menu:` is unset or names `portal`.
+- **A surface you set shows exactly its sections.** A built-in you leave out is
+  hidden, its letter with it (`a a`, send to agent, is gone when `tde:send` is). A
+  built-in keeps its letter wherever you put it; your actions take their `key`, else
+  the next free digit. A `title` is drawn above its section in the side panel.
+- **`menu: [nav, portal]` on an action appends it** to those menus, after what
+  `menus:` lists there. An action `menus:` lists already stays where `menus:` puts it.
+- **The nav and the context sidebar have no menu of their own yet.** Their menu,
+  `menus.nav` or `menus.context` (and `menu: [nav]`), is listed in the key menu
+  (`prefix a ?`, `tde keys`) as `:run <name>`, and `:run` there completes those
+  names first, in that order. A key of yours there (below) runs one at once.
+- History's menu is its own and does not change.
+
+A name that is not an action, a built-in the surface's menu does not hold, or an
+item listed twice is an error with its file, line and column.
+
+## Keys
+
+A key runs an action in one scope. Write it under `keys:`, or on the action as
+`key` and `bind:`.
+
+| Scope | Under `keys:` | Where the key works |
+| --- | --- | --- |
+| `global` | `keys.global` | from any pane, after `prefix a x` (as `key`) |
+| `root` | `keys.root` | from any pane, no prefix: the multiplexer's root table |
+| `portal` | `keys.normal` | the portal, normal mode, on the cursor's row |
+| `nav` | `keys.nav` | the nav, on the cursor's row |
+| `context` | `keys.context` | the context sidebar, on the pane it shows |
+
+```yaml
+keys:
+  global: {g: lazygit}      # prefix a x g
+  root: {M-g: lazygit}      # M-g in any pane
+  normal: {G: lazygit}      # the portal's own keys, now with one of yours
+  nav: {G: lazygit}
+actions:
+  - name: review
+    run: tuicr {mr}
+    bind: [r, {key: R, scope: nav}, {key: C-k, scope: root, override: true}]
+```
+
+`keys.normal` and `keys.nav` are the maps that already rebind the portal's and the
+nav's own keys: a value with a `:` (`tde:kill`, `nav:toggle`) or `none` is tde's, a
+bare name is one of your actions. Each takes one key.
+
+- **One key, one action** in a scope: two entries on the same key in one scope are
+  an error. The same key in two scopes is fine. `keys:` comes first, then each
+  action's `key` and `bind:` in config order.
+- **A key under `keys:` replaces what tde binds there,** as `keys.normal` always
+  has: `keys.nav: {j: lazygit}` takes `j` from the nav's down (`↓` still moves).
+- **A `bind:` on a key tde binds by default is refused** unless it says
+  `override: true`: `bind: [{key: o, scope: nav}]` fails with `o is the nav's
+  nav:go`. A key that starts one of tde's (`g` in the portal starts `gg`) counts.
+  A digit answers a blocked agent's card, so it counts too.
+- **No preset binds `C-h` `C-j` `C-k` `C-l`** (decision 57): pane navigators own
+  them. A `bind:` outside `global` may take one only with `override: true`.
+- **The multiplexer prefix** (`keys.prefix`) is never bound, override or not.
+- In the portal your keys work in normal mode; in search a letter is typed.
+
+`tde keys` lists every key of yours with its scope, the which-key and the key menu
+(`prefix a ?`) list them, and the portal's `?` and the nav's `?` list the keys that
+work there. `tde keys export` binds `global` and `root`; the others are tde's own.
+`tde keys --check` reports a `root` key the multiplexer's root table holds, and a
+key of yours inside a surface that the multiplexer takes first:
+
+```text
+  M-g        keys.root.M-g    collides with bind-key -n M-g display-popup lazygit (/path/to/tmux.conf:2)
+```
 
 ## `tde run`
 
@@ -177,14 +274,17 @@ directory (`$TDE_STATE_DIR`, else `~/.local/state/tde`).
 tmux cannot open a popup over a popup, so an action run from inside one (from the
 portal in its popup, say) takes the popup's place instead.
 
-In tmux, `tde keys export tmux` binds the keys in a `tde-actions` table:
+In tmux, `tde keys export tmux` binds the keys in a `tde-actions` table. `x` in
+the `tde-nav` table opens the which-key over them (`tde keys --which-key
+--actions`) and replays the key you press there; a key it cannot replay leaves `x`
+a plain `switch-client -T tde-actions`. A `root` key is bound with `-n`:
 
 ```
-bind-key -T tde-nav x switch-client -T tde-actions
 bind-key -T tde-actions g run-shell -b "tde run lazygit --target '#{pane_id}'"
+bind-key -n M-g run-shell -b "tde run lazygit --target '#{pane_id}'"
 ```
 
-In Rex the export binds `ctrl+b>a>x>g` to an action named `tde_run_lazygit`, which
-tde does not define. It prints how after the binds: a floating layer running
+In Rex the export binds `ctrl+b>a>x>g` (and a `root` key as itself, `alt+g`) to an
+action named `tde_run_lazygit`, which tde does not define. It prints how after the binds: a floating layer running
 `tde run lazygit --here`. That float runs on its own directory, not the pane you
 pressed the keys in; use `:run` from a surface for another row.

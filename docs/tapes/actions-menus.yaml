@@ -1,0 +1,17 @@
+# The actions-menu-sections scene's config (docs/tapes/scenes/actions.tape): the
+# portal's menu set by `menus:`, two sections, a built-in moved and the rest hidden.
+# Read with `--config`, from the repo root.
+actions:
+  - name: lazygit
+    run: lazygit -p {worktree}
+    when: { in: repo }
+    key: g
+  - name: review
+    run: tuicr {mr} --branch {branch}
+    when: { remote: [github, gitlab] }
+    open: split
+menus:
+  portal:
+    - items: [lazygit, review, tde:switch]
+    - title: session
+      items: [tde:rename, tde:kill, tde:copy-path]
