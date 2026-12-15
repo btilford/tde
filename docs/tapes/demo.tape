@@ -673,8 +673,43 @@ Type "A"
 Sleep 1.5s
 Escape
 Sleep 300ms
-Escape
+Ctrl+C
 Sleep 500ms
+Type "clear"
+Enter
+Sleep 300ms
+
+## Your actions: the menu offers the ones that apply to the row, tde run lists and prints them (tde-custom-actions)
+Type "tde --config docs/tapes/actions.yaml portal --fake"
+Sleep 500ms
+Enter
+Sleep 1.5s
+Escape
+Down
+Sleep 400ms
+Type "a"
+Sleep 2s
+Escape
+Sleep 300ms
+Type ":run "
+Sleep 400ms
+Tab
+Sleep 1.5s
+Escape
+Sleep 300ms
+Ctrl+C
+Sleep 500ms
+Type "clear"
+Enter
+Sleep 300ms
+Type "tde --config docs/tapes/actions.yaml run --fake --target web"
+Sleep 500ms
+Enter
+Sleep 2s
+Type "tde --config docs/tapes/actions.yaml run review --fake --target web --print"
+Sleep 500ms
+Enter
+Sleep 2s
 Type "clear"
 Enter
 Sleep 300ms
