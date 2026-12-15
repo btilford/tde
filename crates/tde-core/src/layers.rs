@@ -556,7 +556,11 @@ fn merge(
         (Node::Seq(b, _), Node::Seq(o, _)) if named.contains(&path) => {
             for entry in o {
                 let name = entry.entry_name().unwrap_or_default().to_owned();
-                origins.insert(format!("{path}[{name}]"), origin_of(&entry, files));
+                let at = format!("{path}[{name}]");
+                // The entry replaces any earlier one whole, its parts' places too.
+                forget(&at, origins);
+                record_parts(&entry, &at, files, origins, named);
+                origins.insert(at, origin_of(&entry, files));
                 match b.iter().position(|e| e.entry_name() == Some(name.as_str())) {
                     Some(i) => b[i] = entry,
                     None => b.push(entry),
@@ -590,14 +594,33 @@ fn record(node: &Node, path: &str, files: &[PathBuf], origins: &mut Origins, nam
         }
         Node::Seq(items, _) if named.contains(&path) => {
             for item in items {
-                let name = item.entry_name().unwrap_or_default();
-                origins.insert(format!("{path}[{name}]"), origin_of(item, files));
+                let at = format!("{path}[{}]", item.entry_name().unwrap_or_default());
+                record_parts(item, &at, files, origins, named);
+                origins.insert(at, origin_of(item, files));
             }
         }
         _ if path.is_empty() => {}
+        Node::Seq(items, _) => {
+            // A list is one value, and each item is recorded too (`menus.portal[0]`,
+            // `menus.portal[0].items[2]`), so an error can name the item's place.
+            for (i, item) in items.iter().enumerate() {
+                let at = format!("{path}[{i}]");
+                record_parts(item, &at, files, origins, named);
+                origins.insert(at, origin_of(item, files));
+            }
+            origins.insert(path.to_owned(), origin_of(node, files));
+        }
         _ => {
             origins.insert(path.to_owned(), origin_of(node, files));
         }
+    }
+}
+
+/// The places of the parts of a list item or named entry, under `at`: a map's
+/// values, a list's items. A scalar has no parts.
+fn record_parts(node: &Node, at: &str, files: &[PathBuf], origins: &mut Origins, named: &[&str]) {
+    if !matches!(node, Node::Scalar(_)) {
+        record(node, at, files, origins, named);
     }
 }
 

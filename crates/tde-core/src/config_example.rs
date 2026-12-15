@@ -392,6 +392,14 @@ const EXAMPLES: &[(&str, &str)] = &[
     run: wc -l \"$TDE_FILE\"         # shell syntax: read \"$TDE_…\", never {file}",
     ),
     (
+        "menus",
+        "menus:
+  portal:                          # also nav and context: your actions only there
+    - items: [tde:switch, tde:rename, tde:kill]   # built-ins, and yours by name
+    - title: more                  # a heading above this section
+      items: [tde:copy-path]       # a built-in not listed is hidden",
+    ),
+    (
         "keys.normal",
         "normal:
   A: tde:actions   # an extra key

@@ -113,6 +113,10 @@ keys:
   # `a`, `a`, sharing the `a` table with `nav_toggle`. `]a` and `[a` then step
   # through the rest. One or two keys; empty prints no lines.
   attention: ["a a"]
+#   # The context sidebar's keys for your actions: one key to an action's name
+#   # (`G: lazygit`), run on the pane the sidebar shows. It replaces the sidebar's
+#   # own key there.
+#   context:
   # Keys after the prefix that show or hide the context sidebar
   # (`tde context --toggle`), for `tde keys export`. Default `a c`: the prefix,
   # `a`, `c`, sharing the `a` table with `nav_toggle`. One or two keys; empty
@@ -122,6 +126,10 @@ keys:
   # `tde keys export`. Default `a d`: the prefix, `a`, `d`, sharing the `a` table
   # with `nav_toggle` and `attention`. One or two keys; empty prints no lines.
   dash: ["a d"]
+#   # Keys after `prefix a x` that run one of your actions on the pane you are in,
+#   # for `tde keys export`: one key to an action's name (`g: lazygit`), as an
+#   # action's own `key` does.
+#   global:
 #   # History's keys added over the preset, in the same form: `h`, `l`, `g`, `s`,
 #   # `d`, `F`, `X` and the rest. Normal-mode keys History does not bind still work
 #   # there.
@@ -142,6 +150,7 @@ keys:
   launch: ["C-s"]
 #   # The nav's keys added over its defaults: one key to a `nav:` action, for
 #   # example `n: nav:toggle`, or `none` to unbind it. Run `tde keys` for the names.
+#   # One of your actions by its bare name (`G: lazygit`) runs it on the row.
 #   nav:
   # Keys after the prefix that show or hide the nav, for `tde keys export`
   # (decision 42). Default `a n`: the prefix, then `a`, then `n`. One or two keys;
@@ -149,7 +158,8 @@ keys:
   nav_toggle: ["a n"]
   # Normal-mode keys added over the preset: a key spec to an action name, for
   # example `x: tde:kill` or `"d d": tde:kill`. `none` unbinds the key. Run
-  # `tde keys` for the action names.
+  # `tde keys` for the action names. One key to one of your actions by its bare
+  # name (`G: lazygit`) runs it on the cursor's row.
   # Example:
   #   normal:
   #     A: tde:actions   # an extra key
@@ -168,6 +178,11 @@ keys:
 #   # Rex's `keys.lua`, for `tde keys --check`. Relative to the config file's
 #   # directory; `~` is the home directory. Read only.
 #   rex:
+#   # Keys with no prefix (the multiplexer's root table) that run one of your
+#   # actions on the pane you are in, for `tde keys export`: `M-g: lazygit`. They
+#   # reach no program in the pane any more; `tde keys --check` lists the root
+#   # keys they take.
+#   root:
 #   # tmux's `.tmux.conf`, for `tde keys --check`. Same rules as `rex`.
 #   tmux:
 
@@ -206,6 +221,19 @@ mcp:
   # (`post_status`), `link` (`attach_link`), `check` (`attach_check`) and `note`
   # (`note`). Empty (the default): none.
   push_kinds: []
+
+# The menus your actions and tde's show in, by surface (`portal`, `nav`,
+# `context`): ordered sections, each a `title` and its `items`, action names
+# (`tde:rename`, `lazygit`). A surface set here shows exactly these, then the
+# actions whose `menu:` names it; unset, the portal shows its built-ins then your
+# actions.
+# Example:
+#   menus:
+#     portal:                          # also nav and context: your actions only there
+#       - items: [tde:switch, tde:rename, tde:kill]   # built-ins, and yours by name
+#       - title: more                  # a heading above this section
+#         items: [tde:copy-path]       # a built-in not listed is hidden
+# menus:
 
 # Mouse and touch: `true` (the default) or `false`.
 mouse: true

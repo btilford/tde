@@ -40,7 +40,8 @@ pub struct KeysConfig {
     pub prefix: String,
     /// Normal-mode keys added over the preset: a key spec to an action name, for
     /// example `x: tde:kill` or `"d d": tde:kill`. `none` unbinds the key. Run
-    /// `tde keys` for the action names.
+    /// `tde keys` for the action names. One key to one of your actions by its bare
+    /// name (`G: lazygit`) runs it on the cursor's row.
     pub normal: BTreeMap<String, String>,
     /// Insert-mode (search) keys added over the preset, in the same form. Plain
     /// characters are always typed into the query in insert mode.
@@ -60,8 +61,25 @@ pub struct KeysConfig {
     pub jump: Vec<String>,
     /// The nav's keys added over its defaults: one key to a `nav:` action, for
     /// example `n: nav:toggle`, or `none` to unbind it. Run `tde keys` for the names.
+    /// One of your actions by its bare name (`G: lazygit`) runs it on the row.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub nav: BTreeMap<String, String>,
+    /// The context sidebar's keys for your actions: one key to an action's name
+    /// (`G: lazygit`), run on the pane the sidebar shows. It replaces the sidebar's
+    /// own key there.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub context: BTreeMap<String, String>,
+    /// Keys after `prefix a x` that run one of your actions on the pane you are in,
+    /// for `tde keys export`: one key to an action's name (`g: lazygit`), as an
+    /// action's own `key` does.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub global: BTreeMap<String, String>,
+    /// Keys with no prefix (the multiplexer's root table) that run one of your
+    /// actions on the pane you are in, for `tde keys export`: `M-g: lazygit`. They
+    /// reach no program in the pane any more; `tde keys --check` lists the root
+    /// keys they take.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub root: BTreeMap<String, String>,
     /// Keys after the prefix that show or hide the nav, for `tde keys export`
     /// (decision 42). Default `a n`: the prefix, then `a`, then `n`. One or two keys;
     /// empty prints no nav lines.
@@ -105,6 +123,9 @@ impl Default for KeysConfig {
             launch: vec!["C-s".to_owned()],
             jump: vec!["'".to_owned()],
             nav: BTreeMap::new(),
+            context: BTreeMap::new(),
+            global: BTreeMap::new(),
+            root: BTreeMap::new(),
             nav_toggle: vec!["a n".to_owned()],
             attention: vec!["a a".to_owned()],
             dash: vec!["a d".to_owned()],
