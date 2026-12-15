@@ -20,7 +20,7 @@
 //!
 //! | Where | Keys |
 //! |---|---|
-//! | questions | `j` `k` row, `g` `G` first or last row, `h` `l` choose, `space` toggle, `i` or `e` type, `a` add, `x` or `d` remove, `⏎` next section, `b` back, `1`-`9` a section, `Tab` the section list |
+//! | questions | `j` `k` row, `g` `G` first or last row, `h` `l` choose, `space` toggle, `i` or `e` type, `a` add, `x` or `d` remove, `⏎` next section, `b` back, `1`-`9` a section, `0` the review, `Tab` the section list |
 //! | section list | `j` `k` move, `g` `G` first or last, `⏎` or `l` open, `Esc`, `Tab` or `h` back to the questions |
 //! | review | `w` write, `p` print the YAML, `n` skip, `b` back |
 //! | typing (INS) | type, `⏎` take it, `Esc` drop it, `C-u` clear |
@@ -685,6 +685,12 @@ impl Configure {
                 }
                 return;
             }
+            // The last step, "review and write", whatever the count: past nine
+            // sections a digit no longer reaches it.
+            Key::Char('0') => {
+                self.go(self.steps() - 1);
+                return;
+            }
             Key::Esc => {
                 self.status = Some("q quits with nothing written; b goes back".to_owned());
                 return;
@@ -1087,6 +1093,16 @@ mod tests {
         assert!(c.section().is_none());
         keys(&mut c, "w");
         assert_eq!(c.outcome(), Outcome::Write);
+    }
+
+    #[test]
+    fn zero_goes_to_the_review_however_many_sections() {
+        let mut c = Configure::new(form(), false);
+        keys(&mut c, "0");
+        assert!(c.section().is_none());
+        assert_eq!(c.section_index(), c.steps() - 1);
+        keys(&mut c, "b1");
+        assert_eq!(c.section_index(), 0);
     }
 
     #[test]

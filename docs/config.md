@@ -89,7 +89,7 @@ in this order; with one, only that one, as often as you like.
 | `keys` | The preset, the multiplexer prefix, and tde's sub-prefix (the `a` in `a n`, `a a`, `a c`, `a d`) | `keys.preset`, `keys.prefix`, `keys.nav_toggle`, `keys.attention`, `keys.context_toggle`, `keys.dash` |
 | `theme` | The icon set; full screen, also every `theme:` color, with a swatch | `icons` (or `icons.set` when `icons` is a map), `theme.<token>` |
 | `groups` | New groups, each a name and its directories | appends to `groups` |
-| `actions` | Which [presets](actions.md#presets) to add, for the tools on the PATH that `actions:` lacks (none checked by default); whether each takes the key tmux binds the tool to | appends to `actions` |
+| `actions` | Which [presets](actions.md#presets) to add, for the tools on the PATH that `actions:` lacks (none checked by default); whether each takes the key tmux binds the tool to (only when run inside tmux) | appends to `actions` |
 | `dispatch` | Nothing yet: filling idle capacity (decision 48) arrives with the dashboard's Dispatch tab | nothing |
 
 ### Full screen or a line prompt
@@ -127,7 +127,7 @@ again.
 | `a` | add a group: its name, then its directories |
 | `x` `d` | remove a group added |
 | `⏎` | the next section |
-| `b` | back a section; `1` to `9` go to that section, `Tab` opens the section list |
+| `b` | back a section; `1` to `9` go to that section, `0` to review and write, `Tab` opens the section list |
 | `C-d` `C-u` | scroll the preview |
 | `w` `p` `n` | at "review and write": write (and install the hooks), print the YAML, skip |
 | `q`, `C-c` | quit: nothing written, nothing installed |

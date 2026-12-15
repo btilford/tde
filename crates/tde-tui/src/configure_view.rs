@@ -914,6 +914,7 @@ fn help(look: &Look, area: Rect, buf: &mut Buffer) {
         ("⏎", "next section"),
         ("b", "back a section; answers are kept"),
         ("1-9", "go to that section"),
+        ("0", "review and write"),
         ("Tab", "the section list"),
         ("C-d C-u", "scroll the preview"),
         ("w p n", "at the end: write, print the YAML, skip"),

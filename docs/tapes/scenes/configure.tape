@@ -30,11 +30,9 @@ Shot configure-theme
 Type "5ji"
 Shot configure-keys-typing
 
-# The last step: the summary, then w, p or n. `9` is the last section, dispatch;
-# Enter goes on to the review.
+# The last step: the summary, then w, p or n. `0` goes to it.
 @scene configure-review sizes=180,120,80 cmd=configure
-Type "3l9"
-Enter
+Type "3l0"
 Shot configure-review
 
 # The actions section: presets for the tools on the PATH (`--fake`: tuicr, lazygit
