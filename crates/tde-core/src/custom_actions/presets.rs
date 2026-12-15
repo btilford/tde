@@ -36,8 +36,12 @@ pub struct Preset {
     /// More than a program: a command and what its output must contain.
     #[serde(default)]
     pub probe: Option<Probe>,
-    /// Text a tmux prefix-table bind's command contains when it opens this tool.
-    pub tmux: Vec<String>,
+    /// The words a command line starts with when it opens this tool (`gh dash`):
+    /// how a tmux bind, or an action you have, is known to run it.
+    pub tool: String,
+    /// What to know before adding it, said beside it when it is offered.
+    #[serde(default)]
+    pub note: Option<String>,
     /// The entry it adds under `actions:`.
     pub action: ActionDef,
 }
@@ -48,10 +52,153 @@ impl Preset {
         &self.action.name
     }
 
-    /// Whether a multiplexer bind running `command` opens this tool.
-    pub fn matches_bind(&self, command: &str) -> bool {
-        self.tmux.iter().any(|t| command.contains(t.as_str()))
+    /// Whether the shell command line `line` runs this tool: one of its commands
+    /// (between `;`, `&&`, `||`, `|` and `&`) starts with [`Preset::tool`]'s words,
+    /// whole, after any `exec`, `env` and `NAME=value`. The first word is compared
+    /// by its file name, so `/usr/bin/tuicr` is tuicr; `tuicr-foo`, `echo tuicr` and
+    /// `gh dashboard` are not.
+    pub fn runs_tool(&self, line: &str) -> bool {
+        let tool: Vec<&str> = self.tool.split_whitespace().collect();
+        let words = words(line);
+        words
+            .split(|w| matches!(w, Word::Sep))
+            .any(|cmd| starts_with_tool(cmd, &tool))
     }
+
+    /// Whether a tmux bind's command opens this tool: a `display-popup`,
+    /// `new-window`, `split-window` or `run-shell` (after `\;` too) whose shell
+    /// command [`Preset::runs_tool`].
+    pub fn opened_by_bind(&self, command: &str) -> bool {
+        // tmux's own words: an escaped `\;` and a bare `;` both end a command.
+        let words: Vec<String> = words(command)
+            .into_iter()
+            .map(|w| match w {
+                Word::Sep => ";".to_owned(),
+                Word::Text(t) => t,
+            })
+            .collect();
+        words
+            .split(|w| w == ";")
+            .filter_map(shell_of_tmux)
+            .any(|line| self.runs_tool(&line))
+    }
+}
+
+/// The shell command a tmux command runs: what follows the flags of
+/// `display-popup`, `new-window`, `split-window` or `run-shell`. `None` for any
+/// other command, or one with no shell command.
+fn shell_of_tmux(cmd: &[String]) -> Option<String> {
+    let (name, rest) = cmd.split_first()?;
+    // Each command's flags that take a value (tmux(1)).
+    let with_value = match name.as_str() {
+        "display-popup" | "popup" => "bcdehsStTwxy",
+        "new-window" | "neww" => "cenFt",
+        "split-window" | "splitw" => "celFpt",
+        "run-shell" | "run" => "cdt",
+        _ => return None,
+    };
+    let mut i = 0;
+    while let Some(w) = rest.get(i) {
+        if w == "--" {
+            i += 1;
+            break;
+        }
+        if !w.starts_with('-') || w.len() < 2 {
+            break;
+        }
+        i += if w.ends_with(|c| with_value.contains(c)) {
+            2
+        } else {
+            1
+        };
+    }
+    let line = rest.get(i..)?.join(" ");
+    (!line.is_empty()).then_some(line)
+}
+
+fn starts_with_tool(cmd: &[Word], tool: &[&str]) -> bool {
+    let mut words = cmd.iter().filter_map(|w| match w {
+        Word::Text(t) => Some(t.as_str()),
+        Word::Sep => None,
+    });
+    let mut first = words.next();
+    // `exec tuicr`, `env A=1 tuicr`, `A=1 tuicr`.
+    while let Some(w) = first {
+        let assignment = w
+            .split_once('=')
+            .is_some_and(|(k, _)| !k.is_empty() && !k.contains('/'));
+        if w == "exec" || w == "env" || assignment {
+            first = words.next();
+        } else {
+            break;
+        }
+    }
+    let Some(first) = first else {
+        return false;
+    };
+    let Some((head, tail)) = tool.split_first() else {
+        return false;
+    };
+    let base = first.rsplit('/').next().unwrap_or(first);
+    base == *head && tail.iter().all(|t| words.next() == Some(*t))
+}
+
+/// A word of a command line, quotes taken off, or a separator between commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Word {
+    Text(String),
+    Sep,
+}
+
+/// `text` split as sh splits it, enough to find the commands in it: `'…'` and
+/// `"…"` quote (a `\` escapes in the second and outside), and `;` `&` `|` outside
+/// quotes separate. Not a shell: no expansion, no redirection.
+fn words(text: &str) -> Vec<Word> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_word = false;
+    let mut chars = text.chars();
+    let end = |out: &mut Vec<Word>, cur: &mut String, in_word: &mut bool| {
+        if *in_word {
+            out.push(Word::Text(std::mem::take(cur)));
+            *in_word = false;
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                in_word = true;
+                cur.extend(chars.by_ref().take_while(|c| *c != '\''));
+            }
+            '"' => {
+                in_word = true;
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => cur.extend(chars.next()),
+                        c => cur.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                cur.extend(chars.next());
+            }
+            ';' | '&' | '|' => {
+                end(&mut out, &mut cur, &mut in_word);
+                if out.last() != Some(&Word::Sep) {
+                    out.push(Word::Sep);
+                }
+            }
+            c if c.is_whitespace() => end(&mut out, &mut cur, &mut in_word),
+            c => {
+                in_word = true;
+                cur.push(c);
+            }
+        }
+    }
+    end(&mut out, &mut cur, &mut in_word);
+    out
 }
 
 /// Every preset, in the order `tde configure` offers them.
@@ -121,8 +268,10 @@ mod tests {
         assert_eq!(c.actions.len(), p.len());
         for p in p {
             assert!(!p.requires.is_empty(), "{}: requires", p.name());
-            assert!(!p.tmux.is_empty(), "{}: tmux", p.name());
+            assert!(!p.tool.trim().is_empty(), "{}: tool", p.name());
             assert!(p.action.bind.is_empty(), "{}: no bind:", p.name());
+            // Its own action runs its tool: an action added is never offered again.
+            assert!(p.runs_tool(p.action.run.as_str()), "{}: run", p.name());
         }
     }
 
@@ -132,13 +281,11 @@ mod tests {
         let actions: Vec<ActionDef> = all().iter().map(|p| p.action.clone()).collect();
         let bound = binds::bindings(&keys, &actions).expect("bindings");
         assert!(bound.iter().all(|b| !b.override_default));
-        // The portal's actions menu reads these itself (tde-tui's MENU and MENU_KEYS).
-        let menu = ['s', 'n', 'r', 'x', 'e', 'y', 'b', 'a', ':', 'q', 'j', 'k'];
         for p in all() {
             let key = p.action.key.as_ref().expect("a key").key();
             assert_eq!(binds::held(&keys, Scope::Global, key), None);
             assert!(
-                !menu.iter().any(|c| key == crate::keys::Key::Char(*c)),
+                !binds::menu_reads(key),
                 "{}: {key} is the actions menu's",
                 p.name()
             );
@@ -164,21 +311,50 @@ mod tests {
         assert!(available(on(&["gh"]), other).is_empty());
     }
 
+    fn preset(name: &str) -> &'static Preset {
+        all().iter().find(|p| p.name() == name).expect("preset")
+    }
+
     #[test]
-    fn a_bind_matches_by_the_text_of_its_command() {
-        let p = |n: &str| all().iter().find(|p| p.name() == n).expect("preset");
-        assert!(p("gh-dash").matches_bind(r#"display-popup -E -h "85%" "gh dash""#));
-        assert!(p("tuicr").matches_bind("display-popup -E tuicr"));
-        assert!(!p("tuicr").matches_bind("display-popup -E lazygit"));
+    fn a_bind_opens_a_tool_when_its_shell_command_starts_with_the_tools_words() {
+        let dash = preset("gh-dash");
+        let tuicr = preset("tuicr");
+        let lazygit = preset("lazygit");
+        // As `tmux list-keys` prints them.
+        assert!(dash.opened_by_bind(
+            r##"display-popup -E -d "#{pane_current_path}" -h "85%" -w "90%" "gh dash""##
+        ));
+        assert!(tuicr.opened_by_bind("display-popup -E tuicr"));
+        assert!(tuicr.opened_by_bind("new-window -n review /usr/bin/tuicr"));
+        assert!(tuicr.opened_by_bind(r"select-pane -t = \; split-window -h tuicr"));
+        assert!(lazygit.opened_by_bind(r#"display-popup -E "cd /path/to/repo && exec lazygit""#));
+        assert!(preset("glab-ci").opened_by_bind("display-popup -E 'glab ci view'"));
+        // Whole words, at the start of a command, of a command that runs one.
+        assert!(!tuicr.opened_by_bind("display-popup -E tuicr-foo"));
+        assert!(!tuicr.opened_by_bind(r#"run-shell "echo tuicr""#));
+        assert!(!tuicr.opened_by_bind("send-keys tuicr Enter"));
+        assert!(!tuicr.opened_by_bind("display-popup -E -T tuicr lazygit"));
+        assert!(!dash.opened_by_bind(r#"display-popup -E "gh dashboard""#));
+        assert!(!dash.opened_by_bind(r#"display-popup -E "gh pr list""#));
+        assert!(!tuicr.opened_by_bind("display-popup -E lazygit"));
+    }
+
+    #[test]
+    fn an_action_runs_a_tool_by_its_first_words() {
+        assert!(preset("tuicr").runs_tool("tuicr --theme dark"));
+        assert!(preset("tuicr").runs_tool("A=1 exec tuicr"));
+        assert!(preset("gh-dash").runs_tool("gh dash --config \"$TDE_WORKTREE/x\""));
+        assert!(!preset("gh-dash").runs_tool("gh pr view"));
+        assert!(!preset("tuicr").runs_tool("echo tuicr"));
     }
 
     #[test]
     fn a_bad_preset_is_refused() {
         assert!(
-            parse("- requires: [x]\n  tmux: [x]\n  action: {name: a, run: x, nope: 1}\n").is_err()
+            parse("- requires: [x]\n  tool: x\n  action: {name: a, run: x, nope: 1}\n").is_err()
         );
         assert!(
-            parse("- requires: [x]\n  tmux: [x]\n  action: {name: a, run: \"echo '{file}'\"}\n")
+            parse("- requires: [x]\n  tool: x\n  action: {name: a, run: \"echo '{file}'\"}\n")
                 .is_err()
         );
     }

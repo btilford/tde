@@ -4,14 +4,17 @@
 #
 #   requires  programs that must all be on the PATH
 #   probe     optional: a command, and text one line of its output must contain
-#   tmux      text a tmux prefix-table bind's command must contain to be imported
+#   tool      the words a command line starts with when it runs the tool: a tmux
+#             prefix-table bind that runs them gives its key; an action whose run
+#             starts with them means the preset is not offered again
+#   note      optional: said beside it when it is offered
 #   action    the entry `tde configure` appends under `actions:`
 #
 # Keys are after `prefix a x`. None is a letter the portal's actions menu reads
-# itself (s n r x e y b a : q j k), and none is bound with `override`.
+# itself (custom_actions::binds::menu_reads), and none is bound with `override`.
 
 - requires: [tuicr]
-  tmux: [tuicr]
+  tool: tuicr
   action:
     name: tuicr
     run: tuicr
@@ -19,7 +22,7 @@
     key: t
 
 - requires: [lazygit]
-  tmux: [lazygit]
+  tool: lazygit
   action:
     name: lazygit
     run: lazygit -p {worktree}
@@ -28,14 +31,14 @@
 
 - requires: [gh]
   probe: { run: [gh, extension, list], contains: gh-dash }
-  tmux: [gh dash]
+  tool: gh dash
   action:
     name: gh-dash
     run: gh dash
     key: d
 
 - requires: [glab]
-  tmux: [glab ci]
+  tool: glab ci
   action:
     name: glab-ci
     run: glab ci view
@@ -44,14 +47,15 @@
     on: [pipeline.failed]
 
 - requires: [lazydocker]
-  tmux: [lazydocker]
+  tool: lazydocker
   action:
     name: lazydocker
     run: lazydocker
     key: D
 
 - requires: [plannotator-tui]
-  tmux: [plannotator-tui]
+  tool: plannotator-tui
+  note: hidden until a plan is given, as tde run plannotator --set plan=PATH
   action:
     name: plannotator
     run: plannotator-tui {plan}

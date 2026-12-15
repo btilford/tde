@@ -172,7 +172,7 @@ impl RowStyle {
 /// The letters the actions menu reads as its own whatever the items are: `q`
 /// closes it, `j` and `k` move. An action whose `key` is one of these is given a
 /// digit instead.
-pub const MENU_KEYS: [char; 3] = ['q', 'j', 'k'];
+pub const MENU_KEYS: [char; 3] = tde_core::custom_actions::binds::MENU_KEYS;
 
 /// The actions menu, in order, with each item's key inside the menu (decision 20).
 pub const MENU: [(char, Action, &str); 9] = [

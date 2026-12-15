@@ -6787,6 +6787,8 @@ mod configure {
             "{out}"
         );
         assert!(out.contains("nothing to change"), "{out}");
+        // Not run in tmux (the test clears TMUX): no keys to import, and it says so.
+        assert!(out.contains("Not in tmux"), "{out}");
         let o = run_with(&path, &["actions", "--yes"], &[("PATH", &bin_dir)]);
         assert!(o.status.success(), "{}", stderr(&o));
         assert_eq!(fs::read_to_string(&path).expect("read"), example());

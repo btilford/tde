@@ -954,6 +954,12 @@ pub fn find<'a>(actions: &'a [ActionDef], name: &str) -> Result<&'a ActionDef, U
         })
 }
 
+/// An action's name as Rex reads it, `-` written `_`: two names the same here are
+/// one Rex action (`tde_run_<name>`).
+pub fn rex_name(name: &str) -> String {
+    name.replace('-', "_")
+}
+
 /// The checks on `actions:` a parse cannot make: names are unique (also with `-`
 /// read as `_`, as Rex names them), `auto` has events, `files` are relative globs,
 /// and no two actions share a key.
@@ -970,7 +976,7 @@ pub fn validate(actions: &[ActionDef]) -> Result<(), (String, String)> {
         if let Some(other) = actions
             .iter()
             .take_while(|o| !std::ptr::eq(*o, a))
-            .find(|o| o.name != a.name && o.name.replace('-', "_") == a.name.replace('-', "_"))
+            .find(|o| o.name != a.name && rex_name(&o.name) == rex_name(&a.name))
         {
             return Err((
                 at,

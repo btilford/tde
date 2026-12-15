@@ -305,8 +305,9 @@ key of yours inside a surface that the multiplexer takes first:
 
 `tde configure actions` (and the actions section of a full `tde configure`) offers a
 preset for each of these tools on the PATH, and adds the ones you check under
-`actions:`. A preset whose name `actions:` already has (also with `-` read as `_`) is
-not offered again; once added it is yours to edit.
+`actions:`. A preset is not offered again when `actions:` has its name (also with
+`-` read as `_`), or an action whose `run` starts with the preset's tool (below):
+`review: tuicr --theme dark` counts as tuicr. Once added it is yours to edit.
 
 | Preset | Needs on the PATH | `run` | `when`, `on` | `key` |
 | --- | --- | --- | --- | --- |
@@ -317,20 +318,29 @@ not offered again; once added it is yours to edit.
 | `lazydocker` | `lazydocker` | `lazydocker` | | `D` |
 | `plannotator` | `plannotator-tui` | `plannotator-tui {plan}` | `on: [plan.changed]` | `p` |
 
-Each opens as a popup. The keys are after `prefix a x`; none is a letter the portal's
-actions menu reads itself, and none takes a key with `override`. The presets are data
+`plannotator` stays hidden until something gives `{plan}` a value, which today is only
+`tde run plannotator --set plan=PATH`; configure says so beside it.
+
+Each opens as a popup (the default, so the entry does not say `open`). The keys are
+after `prefix a x` (`a` being tde's sub-prefix, the first key of `keys.nav_toggle`;
+configure writes the one you have); none is a letter the portal's actions menu reads
+itself, and none takes a key with `override`. The presets are data
 in the repo (`crates/tde-core/data/action-presets.yaml`), loaded and checked by the
 same rules as your `actions:`.
 
-**tmux binds.** Inside tmux, configure reads the prefix table (`tmux list-keys -T
-prefix`) and looks for binds that open an offered tool: a bind whose command contains
-the preset's text (`tuicr`, `lazygit`, `gh dash`, `glab ci`, `lazydocker`,
-`plannotator-tui`). It lists them, and asks whether the presets you add take those
+**tmux binds.** Run inside tmux, configure reads the prefix table (`tmux list-keys
+-T prefix`); outside tmux it says it imports no keys. A bind opens an offered tool when
+it is a `display-popup`, `new-window`, `split-window` or `run-shell` whose shell
+command, past the flags, starts with the tool's words, whole: `tuicr`, `lazygit`,
+`gh dash`, `glab ci`, `lazydocker`, `plannotator-tui` (after `exec`, `env`,
+`NAME=value`, or `&&` and `;`; a path such as `/usr/bin/tuicr` counts). `tuicr-foo`,
+`echo tuicr` and `gh dashboard` do not. It lists them, and asks whether the presets you add take those
 keys: `prefix P` running `display-popup -E tuicr` gives the tuicr action `key: P`, so
 it runs as `prefix a x P`. Your tmux bind is left as it is.
 
-A key that another action's `key` or `bind:`, or `keys.global`, already holds is not
-taken. The action keeps the preset's own key instead, or, when that is held too, is
+A key that another action's `key` or `bind:`, or `keys.global`, already holds, or a
+letter the portal's actions menu reads itself (`prefix e` would be its `$EDITOR`), is
+not taken. The action keeps the preset's own key instead, or, when that is held too, is
 added with no key; configure says which, and never adds `override`. Each entry is
 loaded back with the strict loader before it is kept.
 
