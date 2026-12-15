@@ -463,8 +463,9 @@ portal) and `keys.nav` take one of your actions by its bare name beside tde's
 `keys.dash` already names the dashboard's key, so there is no dashboard scope.
 A key under `keys:` replaces tde's on that key, as these maps always have; a `bind:`
 on an action needs `override: true` for that, and for `C-h` `C-j` `C-k` `C-l`
-outside `global`. `keys.normal` and `keys.nav` leave the digits to a blocked
-agent's card. An unknown action name, and a key a surface refuses, is an error
+outside `global`. `keys.normal` and `keys.nav` refuse one of your actions on a
+digit, which answers a blocked agent's card; a built-in on a digit (`"1": tde:down`)
+still loads. An unknown action name, and a key a surface refuses, is an error
 with its line and column when the config loads.
 
 ### Answering a blocked agent

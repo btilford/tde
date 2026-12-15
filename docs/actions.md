@@ -229,7 +229,8 @@ bare name is one of your actions. Each takes one key.
   starts one of tde's (`g` in the portal starts `gg`) counts. Your own
   `keys.normal` and `keys.nav` entries count too: `keys.nav: {o: none}` frees `o`.
 - **Digits answer a blocked agent's card** in the portal and the nav, so
-  `keys.normal` and `keys.nav` refuse one. A `bind:` with `override: true` takes it,
+  `keys.normal` and `keys.nav` refuse one of your actions on a digit (`"1": lazygit`).
+  A built-in there still loads (`"1": tde:down`). A `bind:` with `override: true` takes it,
   and runs your action only when no card is open: an open card answers first. In
   the sidebar a digit is a count (`3gt`), refused there without `override` too.
 - **`none` unbinds tde's own key** under `keys.normal`, `keys.nav` and

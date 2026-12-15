@@ -969,4 +969,117 @@ mod tests {
             "a user binding on the prefix is refused"
         );
     }
+
+    /// tde-core's [`defaults::portal`] and [`defaults::nav`] say which keys a `bind:`
+    /// may take without `override: true`, by applying `keys.normal` and `keys.nav`
+    /// over their own copy of the defaults. They must agree with the surfaces
+    /// themselves for every key, under each way the config can change them.
+    ///
+    /// [`defaults::portal`]: tde_core::custom_actions::binds::defaults::portal
+    /// [`defaults::nav`]: tde_core::custom_actions::binds::defaults::nav
+    #[test]
+    fn tde_core_s_held_keys_match_the_portal_and_the_nav_under_each_keys_config() {
+        use tde_core::custom_actions::binds::defaults;
+
+        use crate::nav::NavKeys;
+
+        let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        let base = KeysConfig::default;
+        let configs: Vec<(&str, KeysConfig)> = vec![
+            ("default", base()),
+            (
+                "fzf",
+                KeysConfig {
+                    preset: KeyPreset::Fzf,
+                    ..base()
+                },
+            ),
+            (
+                "remap",
+                KeysConfig {
+                    normal: map(&[("w", "tde:down"), ("1", "tde:up")]),
+                    nav: map(&[("n", "nav:toggle"), ("j", "nav:top")]),
+                    ..base()
+                },
+            ),
+            (
+                "none",
+                KeysConfig {
+                    normal: map(&[
+                        ("q", "none"),
+                        ("g g", "none"),
+                        ("[", "none"),
+                        ("C-c", "none"),
+                    ]),
+                    nav: map(&[("q", "none"), ("]", "none"), ("enter", "none")]),
+                    ..base()
+                },
+            ),
+            (
+                "sequence",
+                KeysConfig {
+                    normal: map(&[
+                        ("g g", "tde:bottom"),
+                        ("z z", "tde:top"),
+                        ("] b", "tde:down"),
+                    ]),
+                    ..base()
+                },
+            ),
+            (
+                "a sequence over a key",
+                KeysConfig {
+                    normal: map(&[("q q", "tde:close"), ("g", "tde:top")]),
+                    ..base()
+                },
+            ),
+            (
+                "your action",
+                KeysConfig {
+                    normal: map(&[("G", "lazygit"), ("g", "lazygit"), ("w", "lazygit")]),
+                    nav: map(&[("G", "lazygit"), ("]", "lazygit"), ("w", "lazygit")]),
+                    ..base()
+                },
+            ),
+            (
+                "prefix",
+                KeysConfig {
+                    prefix: "C-d".to_owned(),
+                    ..base()
+                },
+            ),
+            (
+                "prefix sequence",
+                KeysConfig {
+                    prefix: "C-a".to_owned(),
+                    normal: map(&[("C-x", "tde:close")]),
+                    ..base()
+                },
+            ),
+        ];
+        for (name, config) in &configs {
+            let portal = Keymap::from_config(config).expect(name);
+            let nav = NavKeys::from_config(config).expect(name);
+            for k in every_key() {
+                let surface = !matches!(portal.lookup(Context::Normal, &[k]), Lookup::None)
+                    || defaults::card_digit(k);
+                assert_eq!(
+                    defaults::portal(config, k).is_some(),
+                    surface,
+                    "{name}: the portal on {k}"
+                );
+                let surface = nav.taken(k).is_some() || defaults::card_digit(k);
+                assert_eq!(
+                    defaults::nav(config, k).is_some(),
+                    surface,
+                    "{name}: the nav on {k}"
+                );
+            }
+        }
+    }
 }

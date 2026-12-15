@@ -255,10 +255,10 @@ pub fn held(keys: &KeysConfig, scope: Scope, key: Key) -> Option<String> {
 /// is an error that says so.
 ///
 /// Checked: the names exist, each key is one key, no two actions hold one key in
-/// one scope, no `keys.normal` or `keys.nav` entry takes a digit (a blocked agent's
-/// card answers on it), the multiplexer prefix is never bound, and a `bind:` takes
-/// `C-h` `C-j` `C-k` `C-l` or a key tde binds in its scope ([`held`]) only with
-/// `override: true`. The error is `(entry, message)`.
+/// one scope, no `keys.normal` or `keys.nav` entry puts one of your actions on a
+/// digit (a blocked agent's card answers on it), the multiplexer prefix is never
+/// bound, and a `bind:` takes `C-h` `C-j` `C-k` `C-l` or a key tde binds in its scope
+/// ([`held`]) only with `override: true`. The error is `(entry, message)`.
 pub fn bindings(keys: &KeysConfig, actions: &[ActionDef]) -> Result<Vec<Bound>, (String, String)> {
     let mut out: Vec<Bound> = Vec::new();
     let maps: [(Scope, &BTreeMap<String, String>); 5] = [
